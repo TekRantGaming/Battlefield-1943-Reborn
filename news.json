@@ -1,172 +1,105 @@
 {
-  "edition": "0.4.8 release edition",
+  "edition": "0.4.8.7 edition",
   "status": "",
   "items": [
     {
-      "id": "release-048",
-      "kind": "video",
-      "kicker": "Out now · Update 0.4.8",
-      "title": "Update 0.4.8 is out",
-      "text": "Night Ops and Daybreak, a full day and night cycle, dynamic weather, bots and servers for up to 64 players. You are already on it. Watch the trailer, then read everything that is new.",
-      "date": "2026-11-27",
-      "youtube": "DF_Ls8N3miM",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read everything new",
+      "id": "release-0487",
+      "kind": "update",
+      "kicker": "Out now · Update 0.4.8.7",
+      "title": "Update 0.4.8.7 is out",
+      "text": "Gameplay is reaching a stable point, so our focus now shifts to making the bots much better: navigation meshes for every map and tuned bot behaviour. Coming: kick bots out of vehicles, as in earlier Battlefield games, so they don't hog them.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md",
+      "button": "Read the notes",
       "lead": true
     },
     {
-      "id": "048-reborn-servers",
+      "id": "0487-bots-focus",
       "kind": "news",
-      "kicker": "0.4.8 · Reborn servers",
-      "title": "Three new Reborn servers",
-      "text": "All Conquest Maps in three flavours, all with bots: Classic (24 players, the original look), Night Ops (32) and Daybreak (32).",
-      "date": "2026-11-27",
-      "link": "https://bf1943.tekrantgaming.com/servers",
-      "button": "See the servers",
-      "priority": 51
+      "kicker": "What's next · Bots",
+      "title": "Our focus now: better bots",
+      "text": "We are building navigation meshes for every map and tuning how bots behave. Coming: kick a bot out of a vehicle, as in earlier Battlefield games, so bots don't hog them.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#whats-next",
+      "button": "Read more",
+      "priority": 60
     },
     {
-      "id": "048-night-ops",
+      "id": "0487-bots",
       "kind": "update",
-      "kicker": "0.4.8 · Night Ops",
-      "title": "Night Ops",
-      "text": "A new kind of server for night battles, held at dusk. A storm builds as the tickets fall, and the buildings, lamps and headlights light the dark.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "kicker": "0.4.8.7 · Bots",
+      "title": "Bots find their way",
+      "text": "Navigation meshes on Wake Island, Iwo Jima and Guadalcanal. Bots get themselves unstuck, break fences in their path and stay in a damaged vehicle while you hit it, so you get the kill.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#bots",
       "button": "Read more",
-      "priority": 50
+      "priority": 59
     },
     {
-      "id": "048-daybreak",
+      "id": "0487-gun",
       "kind": "update",
-      "kicker": "0.4.8 · Daybreak",
-      "title": "Daybreak",
-      "text": "A new server type. The round starts as the sun rises, and the dynamic weather can bring rain or a storm as the battle goes on.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "kicker": "0.4.8.7 · First person",
+      "title": "A steady gun",
+      "text": "Your gun no longer trails and snaps back on very fast turns, no longer shakes below 60 FPS, and its sway is smooth on every frame.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#gameplay",
       "button": "Read more",
-      "priority": 49
+      "priority": 58
     },
     {
-      "id": "048-weather",
+      "id": "0487-performance",
       "kind": "update",
-      "kicker": "0.4.8 · Weather and sky",
-      "title": "Day, night and the weather",
-      "text": "A moving sun and its shadows, the moon and stars, clouds you can fly through, rain, fog, thunderstorms and the hurricane. On Night Ops servers and in Custom Matches.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "kicker": "0.4.8.7 · Performance",
+      "title": "More frames, cleaner sound",
+      "text": "The game's code runs leaner on the CPU (about 9% more FPS in our tests), drawing is cheaper, and sound runs at high priority so a busy PC no longer crackles.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#performance",
       "button": "Read more",
-      "priority": 48
+      "priority": 57
     },
     {
-      "id": "048-server-sizes",
+      "id": "0487-weather",
       "kind": "update",
-      "kicker": "0.4.8 · Bigger servers",
-      "title": "24, 32 or 64 players",
-      "text": "24 stays as the original, 32 is the new default and up to 64 for the biggest battles. Tickets scale with the size, and the scoreboard scrolls.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "kicker": "0.4.8.7 · Weather",
+      "title": "Rain and Night Ops fixes",
+      "text": "Rain always falls down and blows with the clouds, a destroyed house's room goes dark at night, and the seams in the ground are gone.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#graphics-and-weather",
       "button": "Read more",
-      "priority": 47
+      "priority": 56
     },
     {
-      "id": "048-bots",
+      "id": "0487-reports",
       "kind": "update",
-      "kicker": "0.4.8 · Bots",
-      "title": "Bots fill the empty seats",
-      "text": "Where a server's owner turns them on, bots take the free slots and give way when a player joins. They play the flags, drive tanks and show as BOT.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "kicker": "0.4.8.7 · Bug reports",
+      "title": "Report an issue in game",
+      "text": "Report an issue is now in the pause menu too, and a new logs folder keeps your last few runs, so a log you send us shows the match, not only the menu.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#logs-and-bug-reports",
       "button": "Read more",
-      "priority": 46
+      "priority": 55
     },
     {
-      "id": "048-custom-match",
+      "id": "0487-fixes",
       "kind": "update",
-      "kicker": "0.4.8 · Custom Match",
-      "title": "Custom Match, rebuilt",
-      "text": "A page of its own with Match and Weather tabs: tickets, match time, bots, an ordered rotation, the time of day and the storm. Host online or on LAN.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "kicker": "0.4.8.7 · Fixes",
+      "title": "Controls, HUD and menus",
+      "text": "Diagonal mouse aim in a tank, HUD markers below 100% scale, name tags on ultrawide screens, a deploy screen crash, and backends you can switch without a restart.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#fixes",
       "button": "Read more",
-      "priority": 45
+      "priority": 54
     },
     {
-      "id": "048-electric-skin",
-      "kind": "update",
-      "kicker": "0.4.8 · Unlockables",
-      "title": "The electric skin",
-      "text": "A new skin for the Thompson and the Type 100: dark metal, gold wood, smoke and lightning. Unlock it by playing one full Night Ops match, then equip it from Unlockables.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
+      "id": "0487-macos",
+      "kind": "news",
+      "kicker": "0.4.8.7 · macOS",
+      "title": "Running on Apple Silicon",
+      "text": "1943 Reborn now runs on Apple Silicon Macs through Metal, thanks to HollywoodExplorer. There is no Mac download yet.",
+      "date": "2026-12-02",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#macos",
       "button": "Read more",
-      "priority": 44
-    },
-    {
-      "id": "048-plane-keys",
-      "kind": "update",
-      "kicker": "0.4.8 · Controls",
-      "title": "Fly with your keys and mouse",
-      "text": "Remap yaw, pitch and roll for planes in Settings, Controls, Bindings, Air vehicles, with a plane mouse sensitivity and invert options of their own.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read more",
-      "priority": 43
-    },
-    {
-      "id": "048-menus",
-      "kind": "update",
-      "kicker": "0.4.8 · Menus",
-      "title": "Pings, sharp text, a new name page",
-      "text": "Every player's ping on the scoreboard, a warning before a far away server, sharp menu text with Windows display scaling, and a new first start name page.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read more",
-      "priority": 42
-    },
-    {
-      "id": "048-sound",
-      "kind": "update",
-      "kicker": "0.4.8 · Sound",
-      "title": "Choose your audio devices",
-      "text": "Pick the device for game sound, chat output and chat input in Settings, Audio. Plus a Weather volume, and no more sounds cutting out on a busy PC.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read more",
-      "priority": 41
-    },
-    {
-      "id": "048-graphics",
-      "kind": "update",
-      "kicker": "0.4.8 · Graphics",
-      "title": "Shadows, reflections, sharper HUD",
-      "text": "Soft sun shadows, sea reflections, a high resolution HUD and a vehicle field of view. Some defaults change once with the update; you can set them back.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read more",
-      "priority": 40
-    },
-    {
-      "id": "048-smoother",
-      "kind": "update",
-      "kicker": "0.4.8 · Smoother play",
-      "title": "60 ticks that feel like 30",
-      "text": "Movement, jumping, swimming and recoil now behave at 60 ticks a second as they did at the original 30, and drawing is faster.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read more",
-      "priority": 39
-    },
-    {
-      "id": "048-hosts",
-      "kind": "update",
-      "kicker": "0.4.8 · Server hosts",
-      "title": "New tools for hosts",
-      "text": "Server sizes, bots and tickets on each server's page, your own ban list, kicks and mutes, a Dashboard, an optional public community page and F9 for admins.",
-      "date": "2026-11-26",
-      "link": "https://bf1943.tekrantgaming.com/updates/0-4-8",
-      "button": "Read more",
-      "priority": 38
+      "priority": 53
     },
     {
       "id": "discord-community",
@@ -183,15 +116,15 @@
   "upcoming": [
     {
       "label": "Now",
-      "text": "Update 0.4.8 out for everyone"
+      "text": "Update 0.4.8.7 out for everyone"
     },
     {
-      "label": "Now",
-      "text": "The 0.4.8 trailer is on YouTube"
+      "label": "Next",
+      "text": "Much better bots on every map"
     },
     {
-      "label": "Now",
-      "text": "Our new website is live"
+      "label": "Soon",
+      "text": "Kick bots out of vehicles"
     }
   ]
 }
