@@ -8,7 +8,6 @@
 
 #include "generated/default/bf1943_init.h"
 #include "compat/cvar_bridge.h"
-#include "user_dir.h"
 
 #include <imgui.h>
 
@@ -46,10 +45,12 @@ double SecondsSince(std::chrono::steady_clock::time_point t) {
 // The player's folder: "user" beside the exe, or on Linux RecompLauncher's data folder when it starts the game
 // (RECOMPLAUNCHER_DATA, <install>/recompdata). The launcher runs the unpacked AppImage, so beside the exe is
 // <install>/usr/bin, and the launcher's backups, cloud saves and Uninstall only look after the paths its manifest
-// names; the data folder is one of them. Nothing is copied from or written to a folder an earlier start kept in
-// usr/bin/user: players move their saves from there by hand. The choice is UserDirFor (user_dir.h, unit tested).
+// names; the data folder is one of them.
 std::filesystem::path PlayerUserDir() {
-  return bf1943::UserDirFor(bf1943::PlayerRoot(), std::getenv("RECOMPLAUNCHER_DATA"));
+#if defined(__linux__)
+  if (const char* data = std::getenv("RECOMPLAUNCHER_DATA"); data && *data) return data;
+#endif
+  return bf1943::PlayerRoot() / "user";
 }
 #endif
 
