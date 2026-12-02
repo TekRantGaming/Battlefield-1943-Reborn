@@ -52,9 +52,7 @@
         "{install}/user/bf1943-settings.txt",
         "{install}/user/achievements",
         "{data}/bf1943-settings.txt",
-        "{data}/achievements",
-        "{install}/usr/bin/user/bf1943-settings.txt",
-        "{install}/usr/bin/user/achievements"
+        "{data}/achievements"
     ],
     "system": {
         "windows": {
@@ -76,10 +74,6 @@
                 "if": "{data}/bf1943.log"
             },
             {
-                "path": "{install}/usr/bin/user",
-                "if": "{install}/usr/bin/bf1943"
-            },
-            {
                 "path": "{install}/user"
             }
         ],
@@ -87,10 +81,6 @@
             {
                 "path": "{data}/crashes",
                 "if": "{data}/bf1943.log"
-            },
-            {
-                "path": "{install}/usr/bin/user/crashes",
-                "if": "{install}/usr/bin/bf1943"
             },
             {
                 "path": "{install}/user/crashes"
