@@ -318,6 +318,9 @@ class DrawPath {
     intact_counts_ = index_counts;
     intact_report_ = report;
   }
+  // NXR_ROOMS_PARTS=1 (tests, 0.4.8.6 rain2): every such draw reported, whatever its index count (what each building
+  // is drawn of, to tell its parts that go when it is destroyed).
+  void SetIntactAll(bool all) { intact_all_ = all; }
   // The vote of the main view's draws since the last call (column form: last clip = r x this clip), and starts the
   // next. False when no draw offered one. The winner is also kept for DrawObjectMotion (D120).
   bool TakeCameraVote(Mat4d& reprojection, uint32_t& votes, uint32_t& offers) {
@@ -637,6 +640,7 @@ class DrawPath {
   void (*model_lamp_report_)(uint32_t, const Mat4d&) = nullptr;
   const std::vector<uint32_t>* intact_counts_ = nullptr;  // D222
   void (*intact_report_)(uint32_t, const float*, uint32_t) = nullptr;
+  bool intact_all_ = false;  // NXR_ROOMS_PARTS
   TerrainFrame* terrain_ = nullptr;  // the grass prototype's (grass.h)
   std::vector<std::pair<GtaoProjection, uint32_t>> projections_;
   std::vector<std::pair<float, float>> projection_ranges_;  // each candidate's viewport depth range (its first draw's)

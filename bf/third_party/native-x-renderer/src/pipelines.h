@@ -34,9 +34,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "Buffer.h"
@@ -145,6 +147,8 @@ struct Pipeline {
   std::array<std::vector<uint32_t>, 2> sampler_indices;
   std::unordered_multimap<uint64_t, std::unique_ptr<BindingSet>> binding_sets;
   BindingSet* current_set = nullptr;
+  // D259 (macOS): the pipeline's key across runs (PipelineCache::SetFailedList).
+  uint64_t lasting_key = 0;
 };
 
 class PipelineCache {
@@ -153,6 +157,12 @@ class PipelineCache {
   void Initialize(Diligent::IRenderDevice* device, const PipelineBuffers& buffers);
   // DiligentCore's pipeline cache the pipelines are compiled with (D42); none by default.
   void SetCache(Diligent::IPipelineStateCache* cache) { cache_ = cache; }
+#if defined(__APPLE__)
+  // D259: the file listing the pipelines Metal's compiler could not compile on this Mac (its compiler service crashed
+  // on them, again at every try). Get gives none for those from then on, as for a pipeline that could not be created,
+  // instead of compiling them again at every start. The list holds for one macOS version.
+  void SetFailedList(const std::filesystem::path& path);
+#endif
 
   // The pipeline for a state, its compilation started on first use (`created` set then). nullptr if it
   // could not be created. `motion`: a motion pipeline (D48), whose pixel shader is not a guest shader
@@ -162,6 +172,8 @@ class PipelineCache {
   // Whether the pipeline can draw now: false while it compiles, and if it failed. The first call after
   // the compilation finished sets up its resources.
   bool Ready(Pipeline& pipeline);
+  // Whether the pipeline's compilation failed (logged once, and on macOS listed, D259); false while it compiles.
+  bool CompileFailed(Pipeline& pipeline);
 
   size_t count() const { return pipelines_.size(); }
   // Resets the texture variables of the pipelines not drawn for `unused_frames` (D55). A variable holds its
@@ -209,6 +221,10 @@ class PipelineCache {
  private:
   uint32_t ReleaseSets(Pipeline& pipeline, uint64_t frame, uint64_t unused_frames,
                        const std::function<void(Diligent::ITexture*)>& let_go);
+#if defined(__APPLE__)
+  std::filesystem::path failed_path_;
+  std::unordered_set<uint64_t> failed_keys_;
+#endif
 
   Diligent::IRenderDevice* device_ = nullptr;
   Diligent::IPipelineStateCache* cache_ = nullptr;

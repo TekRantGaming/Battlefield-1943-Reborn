@@ -43,13 +43,18 @@
 #else
 #include <cxxabi.h>
 #include <dlfcn.h>
-#include <elf.h>
 #include <fstream>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <time.h>
-#include <ucontext.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <pthread.h>
+#else
+#include <elf.h>
+#include <ucontext.h>
+#endif
 #endif
 
 namespace bf1943::diagnostics {
@@ -70,6 +75,10 @@ std::vector<Symbol> g_symbols;
 
 #if !defined(_WIN32)
 void ReadOwnSymbols() {
+#if defined(__APPLE__)
+  // macOS: a Mach-O binary; its samples are named by dladdr and the game's function table only.
+}
+#else
   std::ifstream f("/proc/self/exe", std::ios::binary);
   if (!f) return;
   Elf64_Ehdr eh{};
@@ -99,6 +108,7 @@ void ReadOwnSymbols() {
   }
   std::sort(g_symbols.begin(), g_symbols.end(), [](const Symbol& a, const Symbol& b) { return a.start < b.start; });
 }
+#endif
 
 std::string Demangled(const std::string& name) {
   if (name.rfind("_Z", 0) != 0) return name;
@@ -147,6 +157,8 @@ void Store(uintptr_t pc) {
 
 #if defined(_WIN32)
 std::atomic<DWORD> g_thread_id{0};
+#elif defined(__APPLE__)
+std::atomic<mach_port_t> g_thread_port{0};  // macOS: the frame thread suspended and read, as on Windows
 #else
 std::atomic<pid_t> g_tid{0};
 const int kSampleSignal = SIGRTMAX - 2;
@@ -178,6 +190,18 @@ void SamplerThread() {
     const bool ok = GetThreadContext(thread, &c);
     ResumeThread(thread);
     if (ok) Store(uintptr_t(c.Rip));
+  }
+#elif defined(__APPLE__)
+  for (;;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const mach_port_t thread = g_thread_port.load();
+    if (!thread || !Want(Area::kBlackBox, Level::kDetailed)) continue;
+    if (thread_suspend(thread) != KERN_SUCCESS) continue;
+    arm_thread_state64_t state{};
+    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+    const kern_return_t r = thread_get_state(thread, ARM_THREAD_STATE64, thread_state_t(&state), &count);
+    thread_resume(thread);
+    if (r == KERN_SUCCESS) Store(uintptr_t(arm_thread_state64_get_pc(state)));
   }
 #else
   const pid_t pid = getpid();
@@ -271,7 +295,7 @@ void StartProfiler() {
 #if !defined(_WIN32)
   ReadOwnSymbols();
 #endif
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
   struct sigaction sa{};
   sa.sa_sigaction = OnSample;
   sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -293,6 +317,9 @@ void NoteFrameThread() {
 #if defined(_WIN32)
   DWORD zero = 0;
   g_thread_id.compare_exchange_strong(zero, GetCurrentThreadId());
+#elif defined(__APPLE__)
+  mach_port_t zero = 0;
+  g_thread_port.compare_exchange_strong(zero, pthread_mach_thread_np(pthread_self()));
 #else
   pid_t zero = 0;
   g_tid.compare_exchange_strong(zero, pid_t(syscall(SYS_gettid)));

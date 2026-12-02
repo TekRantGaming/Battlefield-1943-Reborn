@@ -40,11 +40,12 @@ spv::Id SPIRVShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id ope
 
 void SPIRVShaderTranslator::KillPixel(spv::Id condition,
                                       u8 memexport_em_potentially_written_before) {
+  if (spv::Id mask = LaneMask()) condition = builder_->createBinOp(spv::OpLogicalAnd, type_bool, condition, mask);
   SPIRVBuilder::IfBuilder kill_if(condition, spv::SelectionControlMaskNone, *builder_);
   {
     ExportToMemory(memexport_em_potentially_written_before);
     if (var_main_kill_pixel_ != spv::NoResult) {
-      builder_->createStore(builder_->makeBoolConstant(true), var_main_kill_pixel_);
+      MaskedStore(builder_->makeBoolConstant(true), var_main_kill_pixel_);
     }
     if (features_.demote_to_helper_invocation) {
       builder_->createNoResultOp(spv::OpDemoteToHelperInvocationEXT);
@@ -70,7 +71,7 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
                                                     predicate_written_scalar);
   if (scalar_result != spv::NoResult) {
     StartNewBlockIfTerminated();
-    builder_->createStore(scalar_result, var_main_previous_scalar_);
+    MaskedStore(scalar_result, var_main_previous_scalar_);
   } else {
     if (instr.scalar_result.GetUsedWriteMask()) {
       StartNewBlockIfTerminated();
@@ -277,7 +278,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         } else {
           maxa_operand_0_w = operand_0;
         }
-        builder_->createStore(
+        MaskedStore(
             builder_->createUnaryOp(
                 spv::OpConvertFToS, type_int,
                 builder_->CreateTriBuiltinCall(
@@ -623,7 +624,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         }
       }
       spv::Op op = static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]);
-      builder_->createStore(
+      MaskedStore(
           builder_->createBinOp(
               spv::OpLogicalAnd, type_bool,
               builder_->createBinOp(spv::OpFOrdEqual, type_bool, operands_w[0], const_float_0),
@@ -879,7 +880,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
         } else {
           maxa_address = a;
         }
-        builder_->createStore(
+        MaskedStore(
             builder_->createUnaryOp(
                 spv::OpConvertFToS, type_int,
                 builder_->CreateTriBuiltinCall(
@@ -1006,7 +1007,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
           static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_bool,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
           const_float_0);
-      builder_->createStore(predicate, var_main_predicate_);
+      MaskedStore(predicate, var_main_predicate_);
       predicate_written = true;
       return builder_->createTriOp(spv::OpSelect, type_float, predicate, const_float_0,
                                    const_float_1);
@@ -1014,7 +1015,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kSetpInv: {
       spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
       spv::Id predicate = builder_->createBinOp(spv::OpFOrdEqual, type_bool, a, const_float_1);
-      builder_->createStore(predicate, var_main_predicate_);
+      MaskedStore(predicate, var_main_predicate_);
       predicate_written = true;
       return builder_->createTriOp(
           spv::OpSelect, type_float, predicate, const_float_0,
@@ -1030,17 +1031,17 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
           const_float_1);
       spv::Id predicate =
           builder_->createBinOp(spv::OpFOrdLessThanEqual, type_bool, a_minus_1, const_float_0);
-      builder_->createStore(predicate, var_main_predicate_);
+      MaskedStore(predicate, var_main_predicate_);
       predicate_written = true;
       return builder_->createTriOp(spv::OpSelect, type_float, predicate, const_float_0, a_minus_1);
     }
     case xenos::ucode::AluScalarOpcode::kSetpClr:
-      builder_->createStore(builder_->makeBoolConstant(false), var_main_predicate_);
+      MaskedStore(builder_->makeBoolConstant(false), var_main_predicate_);
       return builder_->makeFloatConstant(FLT_MAX);
     case xenos::ucode::AluScalarOpcode::kSetpRstr: {
       spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
       spv::Id predicate = builder_->createBinOp(spv::OpFOrdEqual, type_bool, a, const_float_0);
-      builder_->createStore(predicate, var_main_predicate_);
+      MaskedStore(predicate, var_main_predicate_);
       predicate_written = true;
       return builder_->createTriOp(spv::OpSelect, type_float, predicate, const_float_0, a);
     }

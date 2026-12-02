@@ -12,6 +12,9 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#include <unistd.h>
 #else
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
@@ -19,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -38,6 +42,7 @@
 #include <rex/logging.h>
 
 #include "account_key.h"
+#include "run_logs.h"
 #include "diagnostics.h"
 #include "http.h"
 #include "lang.h"
@@ -374,6 +379,23 @@ const System& GetSystem(const fs::path& user_dir) {
       ms.dwLength = sizeof(ms);
       if (GlobalMemoryStatusEx(&ms)) s.ram_gb = double(ms.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0);
     }
+#elif defined(__APPLE__)
+    {
+      // macOS: everything from sysctl (no /proc, /etc/os-release or sysinfo).
+      auto text = [](const char* name) {
+        char buf[256] = {};
+        size_t len = sizeof(buf) - 1;
+        return sysctlbyname(name, buf, &len, nullptr, 0) == 0 ? std::string(buf) : std::string();
+      };
+      s.os = "macOS " + text("kern.osproductversion");
+      s.cpu = text("machdep.cpu.brand_string");  // "Apple M4 Max"
+      int cores = 0;
+      size_t len = sizeof(cores);
+      if (sysctlbyname("hw.physicalcpu", &cores, &len, nullptr, 0) == 0) s.cores = cores;
+      uint64_t ram = 0;
+      len = sizeof(ram);
+      if (sysctlbyname("hw.memsize", &ram, &len, nullptr, 0) == 0) s.ram_gb = double(ram) / (1024.0 * 1024.0 * 1024.0);
+    }
 #else
     {
       std::ifstream osr("/etc/os-release");
@@ -501,6 +523,10 @@ const fs::file_time_type g_run_started = fs::file_time_type::clock::now();
 // The whole log's files, oldest first: the run's rotated parts (bf1943.2.log, bf1943.1.log, written since this run
 // started: the SDK's log_max_files), then the file itself. The run that crashed (bf1943.previous.log) is the file alone.
 std::vector<fs::path> WholeLogFiles(const fs::path& log, bool this_run) {
+  // In the logs folder (run_logs.h) a run's parts carry its name: all of them, whichever run it is.
+  if (run_logs::On())
+    for (const run_logs::Run& r : run_logs::List(log.parent_path().parent_path()))
+      if (r.file == log) return r.files;
   std::vector<fs::path> files;
   std::error_code ec;
   if (this_run)
@@ -958,6 +984,8 @@ std::vector<Part> Gather(const Context& c, int type) {
   const std::string platform =
 #if defined(_WIN32)
       "Windows";
+#elif defined(__APPLE__)
+      "macOS";
 #else
       "Linux";
 #endif
@@ -1070,31 +1098,77 @@ std::vector<Part> Gather(const Context& c, int type) {
     }
     parts.push_back(p);
   }
-  const fs::path cur = LogPath(c.user_dir), prev = cur.parent_path() / "bf1943.previous.log";
+  // This run's log and the run before it: in the logs folder (run_logs.h, a player's game), else the log file given
+  // and bf1943.previous.log beside it (KeepPreviousLog).
+  const bool folder = run_logs::On();
+  run_logs::Run prev_run;
+  const bool have_prev = folder && run_logs::Previous(c.user_dir, prev_run);
+  const fs::path cur = folder ? run_logs::ThisRun() : LogPath(c.user_dir);
+  const fs::path prev = folder ? (have_prev ? prev_run.file : fs::path()) : cur.parent_path() / "bf1943.previous.log";
   fs::path use = cur;
+  std::string prev_map;  // the run before this one was sent for its match (this run had none): the map it played
   {
     Part p{"log", TR("Log")};
-    // The run that crashed: its log was kept as bf1943.previous.log at this start (KeepPreviousLog); a crash report
-    // from before this run started points there.
+    // The run that crashed: its log is the run before this one (a crash ends its run); a crash report from before this
+    // run started points there.
     std::error_code ec;
     bool older = false;  // the run that crashed was logged by an older version: its log is not sent
-    if (!crash_file.empty() && fs::exists(prev, ec)) {
+    bool crashed = false;
+    if (!crash_file.empty() && !prev.empty() && fs::exists(prev, ec)) {
       const auto crash_t = fs::last_write_time(crash_file, ec);
       const auto prev_t = fs::last_write_time(prev, ec);
       if (!ec && crash_t <= prev_t + std::chrono::minutes(2)) {
-        if (LogAnonymized(prev)) use = prev;
+        if (LogAnonymized(prev)) use = prev, crashed = true;
         else older = true;
+      }
+    }
+    // The problem was in a match, the report comes from a run that never reached one (the game started again to
+    // report it: the logs that only had the main menu): the run before, when it played a match in the last day.
+    if (folder && use == cur && have_prev && type != kSuggestion) {
+      run_logs::Run this_run;
+      this_run.file = cur, this_run.files = {cur};
+      for (const run_logs::Run& r : run_logs::List(c.user_dir))
+        if (r.this_run) this_run = r;
+      const run_logs::Reached now = run_logs::Scan(this_run);
+      if (!now.match && AgeHours(fs::last_write_time(prev, ec)) < 24 && LogAnonymized(prev)) {
+        const run_logs::Reached before = run_logs::Scan(prev_run);
+        if (before.match) use = prev, prev_map = before.map.empty() ? "?" : before.map;
       }
     }
     const std::string text = Scrub(Tail(use, kLogLines, kLogBytes), sc);
     p.available = !text.empty();
     const int lines = int(std::count(text.begin(), text.end(), '\n'));
-    p.summary = use == prev ? TRF("The last {} lines of {} (the run that crashed)", lines, use.filename().string())
-                : older     ? TRF("The last {} lines of {} (this run: the run that crashed was logged by an older "
-                                  "version, not anonymized)",
-                                  lines, use.filename().string())
-                            : TRF("The last {} lines of {} (this run)", lines, use.filename().string());
+    p.summary = crashed       ? TRF("The last {} lines of {} (the run that crashed)", lines, use.filename().string())
+                : !prev_map.empty()
+                    ? TRF("The last {} lines of {} (the run before this one, which played {}: this run has no match)",
+                          lines, use.filename().string(), prev_map)
+                : older ? TRF("The last {} lines of {} (this run: the run that crashed was logged by an older "
+                              "version, not anonymized)",
+                              lines, use.filename().string())
+                        : TRF("The last {} lines of {} (this run)", lines, use.filename().string());
     p.text = Details("Log: the last " + std::to_string(lines) + " lines of " + use.filename().string(), text);
+    p.on = p.available && type != kSuggestion;
+    parts.push_back(p);
+  }
+  if (folder) {
+    // The logs folder's runs (run_logs.h): their names, sizes and what each reached, so we can ask for the right one.
+    // Only that list: a run's log goes only as the parts above, or attached by the player.
+    Part p{"runs", TR("Recent runs")};
+    std::string list;
+    int n = 0;
+    for (const run_logs::Run& r : run_logs::List(c.user_dir)) {
+      char size[48];
+      std::snprintf(size, sizeof(size), "%.1f MB", double(r.bytes) / 1048576.0);
+      list += r.file.filename().string() + " \xC2\xB7 " + size +
+              (r.files.size() > 1 ? " in " + std::to_string(r.files.size()) + " parts" : std::string()) + " \xC2\xB7 " +
+              run_logs::Describe(run_logs::Scan(r), r.this_run) + (r.this_run ? " (this run)" : "") +
+              (r.file == use && !r.this_run ? " (its log is attached)" : "") + "\n";
+      ++n;
+    }
+    p.available = n > 0;
+    p.summary = TRF("{} run(s) in your logs folder: their names, sizes and what each reached", n);
+    p.text = "| Recent runs | " + std::to_string(n) + " in the logs folder, the newest first |\n\n" +
+             Details("Recent runs: the logs folder", Scrub(list, sc));
     p.on = p.available && type != kSuggestion;
     parts.push_back(p);
   }
@@ -1528,8 +1602,71 @@ BOOL CALLBACK FindOwnWindow(HWND h, LPARAM p) {
 }  // namespace
 #endif
 
+#if defined(_WIN32) || defined(__APPLE__)
+namespace {
+// The shot as a JPEG in <user dir>/screenshots: 1280 wide at most (a box filter), the 20 newest kept. `src` is 32-bit
+// pixels, `pitch` bytes a row, BGRA or RGBA.
+bool SaveShot(const fs::path& user_dir, const uint8_t* src, int w, int h, size_t pitch, bool bgra) {
+  if (!src || w <= 0 || h <= 0) return false;
+  const int step = std::max(1, (w + 1279) / 1280);
+  const int ow = w / step, oh = h / step;
+  const int r = bgra ? 2 : 0, b = bgra ? 0 : 2;
+  std::vector<uint8_t> rgb(size_t(ow) * oh * 3);
+  for (int y = 0; y < oh; ++y)
+    for (int x = 0; x < ow; ++x) {
+      uint32_t sum[3] = {};
+      for (int yy = 0; yy < step; ++yy)
+        for (int xx = 0; xx < step; ++xx) {
+          const uint8_t* p = src + size_t(y * step + yy) * pitch + size_t(x * step + xx) * 4;
+          sum[0] += p[r], sum[1] += p[1], sum[2] += p[b];
+        }
+      uint8_t* o = &rgb[(size_t(y) * ow + x) * 3];
+      for (int k = 0; k < 3; ++k) o[k] = uint8_t(sum[k] / uint32_t(step * step));
+    }
+  std::string jpg;
+  stbi_write_jpg_to_func([](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size_t(size)); },
+                         &jpg, ow, oh, 3, rgb.data(), 85);
+  if (jpg.empty()) return false;
+  std::error_code ec;
+  const fs::path dir = user_dir / "screenshots";
+  fs::create_directories(dir, ec);
+  const fs::path file = dir / ("shot-" + Stamp() + ".jpg");
+  WriteFile(file, jpg);
+  std::vector<std::pair<fs::file_time_type, fs::path>> all;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.path().filename().string().rfind("shot-", 0) == 0) all.push_back({e.last_write_time(ec), e.path()});
+  std::sort(all.begin(), all.end());
+  for (size_t i = 0; i + 20 < all.size(); ++i) fs::remove(all[i].second, ec);
+  REXLOG_INFO("BF report: screenshot {} ({} x {}, {} KB)", file.filename().string(), ow, oh, jpg.size() / 1024);
+  return true;
+}
+}  // namespace
+#endif
+
+#if defined(__APPLE__)
+}  // namespace bf1943::report
+namespace native_x_renderer {
+// device.cpp TakeShot: the next presented frame goes once to this function (on the render thread).
+using ShotSink = void (*)(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, bool bgra);
+extern std::atomic<ShotSink> g_shot_sink;
+}  // namespace native_x_renderer
+namespace bf1943::report {
+namespace {
+fs::path g_shot_dir;
+void ShotTaken(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, bool bgra) {
+  if (!SaveShot(g_shot_dir, pixels, int(width), int(height), pitch, bgra))
+    REXLOG_WARN("BF report: the screenshot could not be saved");
+}
+}  // namespace
+#endif
+
 bool TakeScreenshot(const fs::path& user_dir) {
-#if defined(_WIN32)
+#if defined(__APPLE__)
+  // macOS: the renderer copies the frame it presents next (no screen recording permission needed). True once asked.
+  g_shot_dir = user_dir;
+  native_x_renderer::g_shot_sink.store(ShotTaken);
+  return true;
+#elif defined(_WIN32)
   // The game's window as the test harness and bf_list_shot.cpp copy it (PrintWindow sees this renderer's swap chain).
   FindWindowData fw{GetCurrentProcessId(), nullptr, 0};
   EnumWindows(FindOwnWindow, reinterpret_cast<LPARAM>(&fw));
@@ -1545,51 +1682,17 @@ bool TakeScreenshot(const fs::path& user_dir) {
   bi.bmiHeader.biWidth = w, bi.bmiHeader.biHeight = -h, bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32;
   void* bits = nullptr;
   HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  std::vector<uint8_t> rgb;
-  int ow = w, oh = h;
+  bool saved = false;
   if (bmp && bits) {
     HGDIOBJ old = SelectObject(mem, bmp);
-    if (PrintWindow(fw.best, mem, 3)) {  // PW_CLIENTONLY | PW_RENDERFULLCONTENT
-      // 1280 wide at most (a box filter), BGRA to RGB.
-      const int step = std::max(1, (w + 1279) / 1280);
-      ow = w / step, oh = h / step;
-      rgb.resize(size_t(ow) * oh * 3);
-      const auto* src = static_cast<const uint8_t*>(bits);
-      for (int y = 0; y < oh; ++y)
-        for (int x = 0; x < ow; ++x) {
-          uint32_t sum[3] = {};
-          for (int yy = 0; yy < step; ++yy)
-            for (int xx = 0; xx < step; ++xx) {
-              const uint8_t* p = src + (size_t(y * step + yy) * w + size_t(x * step + xx)) * 4;
-              sum[0] += p[2], sum[1] += p[1], sum[2] += p[0];
-            }
-          uint8_t* o = &rgb[(size_t(y) * ow + x) * 3];
-          for (int k = 0; k < 3; ++k) o[k] = uint8_t(sum[k] / uint32_t(step * step));
-        }
-    }
+    if (PrintWindow(fw.best, mem, 3))  // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+      saved = SaveShot(user_dir, static_cast<const uint8_t*>(bits), w, h, size_t(w) * 4, true);
     SelectObject(mem, old);
   }
   if (bmp) DeleteObject(bmp);
   DeleteDC(mem);
   ReleaseDC(nullptr, screen);
-  if (rgb.empty()) return false;
-  std::string jpg;
-  stbi_write_jpg_to_func([](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size_t(size)); },
-                         &jpg, ow, oh, 3, rgb.data(), 85);
-  if (jpg.empty()) return false;
-  std::error_code ec;
-  const fs::path dir = user_dir / "screenshots";
-  fs::create_directories(dir, ec);
-  const fs::path file = dir / ("shot-" + Stamp() + ".jpg");
-  WriteFile(file, jpg);
-  // The 20 newest kept.
-  std::vector<std::pair<fs::file_time_type, fs::path>> all;
-  for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.path().filename().string().rfind("shot-", 0) == 0) all.push_back({e.last_write_time(ec), e.path()});
-  std::sort(all.begin(), all.end());
-  for (size_t i = 0; i + 20 < all.size(); ++i) fs::remove(all[i].second, ec);
-  REXLOG_INFO("BF report: screenshot {} ({} x {}, {} KB)", file.filename().string(), ow, oh, jpg.size() / 1024);
-  return true;
+  return saved;
 #else
   (void)user_dir;
   return false;

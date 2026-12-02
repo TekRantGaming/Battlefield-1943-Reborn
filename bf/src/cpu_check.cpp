@@ -23,7 +23,7 @@
 #endif
 #include <intrin.h>
 #include <windows.h>
-#else
+#elif defined(__x86_64__)
 #include <cpuid.h>
 #endif
 
@@ -44,9 +44,13 @@ CpuFeatures ReadFeatures() {
   if (regs[0] < 1) return f;
   __cpuid(regs, 1);
   ecx = unsigned(regs[2]);
-#else
+#elif defined(__x86_64__)
   unsigned int eax = 0, ebx = 0, edx = 0;
   if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return f;
+#else
+  // arm64: nothing to check. simde turns the generated code's SSE into NEON, which every arm64 processor has.
+  f.sse3 = f.ssse3 = f.sse41 = f.sse42 = f.popcnt = f.cx16 = true;
+  return f;
 #endif
   f.sse3 = ecx & (1u << 0);
   f.ssse3 = ecx & (1u << 9);

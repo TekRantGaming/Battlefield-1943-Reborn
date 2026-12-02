@@ -19,6 +19,17 @@ REXCVAR_DEFINE_STRING(native_x_renderer_soft_shadows, "off", "NativeXRenderer",
                       "The sun's shadows (D197): off (the game's own edge, one texel of its shadow map wide), soft (a "
                       "penumbra that widens with the distance to what casts it) or softer; taken at once. Off by default "
                       "(TekRantGaming, 20 Nov 2026)");
+// D258: off by default on macOS only; elsewhere on, as before (suggested there too: TekRantGaming's call).
+#if defined(__APPLE__)
+constexpr bool kSoftShadowsAlphaTested = false;
+#else
+constexpr bool kSoftShadowsAlphaTested = true;
+#endif
+REXCVAR_DEFINE_BOOL(native_x_renderer_soft_shadows_alpha_tested, kSoftShadowsAlphaTested, "NativeXRenderer",
+                    "D258: the soft shadows also on draws with the game's alpha test (leaves, branches, nets). Off (the "
+                    "default on macOS): those keep the game's own edge, which in their shade does not show, and costs a "
+                    "fraction: their layers are each shaded in full, and the soft filter was most of the GPU time they "
+                    "took");
 
 namespace native_x_renderer {
 

@@ -217,8 +217,13 @@ extern "C" REX_FUNC(__imp__XamNotifyCreateListener) {
   }
 }
 
+namespace bf1943 {
+void PollOnlineBackendSwitch(PPCContext& ctx, uint8_t* base);  // online_services.cpp
+}
+
 extern "C" REX_FUNC(__imp__XNotifyGetNext) {
   const uint32_t listener = ctx.r3.u32, filter = ctx.r4.u32, id_ptr = ctx.r5.u32, param_ptr = ctx.r6.u32;
+  bf1943::PollOnlineBackendSwitch(ctx, base);  // a call the game makes all the time, on its own thread
   CALL_ORIGINAL(__imp__XNotifyGetNext);
   if (ctx.r3.u32 != 0 || !id_ptr || (filter != 0 && filter != kLiveConnectionChanged)) return;
   {

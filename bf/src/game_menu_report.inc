@@ -177,14 +177,27 @@
 #endif
   }
   void ReportLeave() {
-    if (rp_dirty_) report::SaveDraft(UserDir(), rp_), rp_dirty_ = false;
-    rp_active_ = false, rp_keys_ = false;
+    ReportPutAway();
     RpBackHome();
   }
+  // The form put away (left, or the pause closed over it): the draft saved, the next visit starts afresh from it.
+  void ReportPutAway() {
+    if (rp_dirty_) report::SaveDraft(UserDir(), rp_), rp_dirty_ = false;
+    rp_active_ = false, rp_keys_ = false;
+  }
+  // Opened from the pause in a match (2 Dec 2026): the pause again, on its row; the match goes on behind.
+  bool rp_from_pause_ = false;
   // Home (MenuPage makes it the main menu itself once the game's menu is up), as the Projects page goes back. Not
   // BackToMenu: with the game started behind Home for its shaders (pre_game_ false, its menu not up yet) that went to
-  // a main menu that never drew (run rep_relay1).
+  // a main menu that never drew (run rep_relay1). From the pause: back to the pause.
   void RpBackHome() {
+    if (rp_from_pause_ && InMatch()) {
+      rp_from_pause_ = false;
+      page_ = Page::kPause, pause_row_ = kPauseReport, pause_confirm_ = -1;
+      REXLOG_INFO("BF pause: back from Report an issue");
+      return;
+    }
+    rp_from_pause_ = false;
     page_ = Page::kHome, home_row_ = kRowReport, row_ = kRowReport;
   }
 
@@ -212,7 +225,13 @@
         bound = bound || (k.rfind("cvar.keybind_", 0) == 0 && v.find("F12") != std::string::npos);
       if (!bound) rp_shot_ok_ = report::TakeScreenshot(UserDir()), rp_shot_at_ = ImGui::GetTime();
     }
-    if (ImGui::GetTime() - rp_shot_at_ < 2.0 && d) {
+#if defined(__APPLE__)
+    // Not on the frame F12 was pressed: macOS takes the shot from that frame as it is presented (report.cpp).
+    const bool shot_note = ImGui::GetTime() > rp_shot_at_ && ImGui::GetTime() - rp_shot_at_ < 2.0;
+#else
+    const bool shot_note = ImGui::GetTime() - rp_shot_at_ < 2.0;
+#endif
+    if (shot_note && d) {
       const kit::Fonts& f = kit::GetFonts();
       const std::string t = rp_shot_ok_ ? TR("SCREENSHOT SAVED FOR A REPORT (F12)") : TR("COULD NOT TAKE A SCREENSHOT");
       const float s = io.DisplaySize.y / 720.0f;
@@ -454,6 +473,18 @@
     rp_step_ = step;
     REXLOG_INFO("BF report: step {}", step + 1);
   }
+  // The run's display and graphics settings, once in the log as the menus first show (the logs folder, run_logs.h: a log
+  // someone sends says what they played with). The report's own lists (RpContext); never the name or its code.
+  bool run_settings_logged_ = false;
+  void LogRunSettings() {
+    if (run_settings_logged_) return;
+    run_settings_logged_ = true;
+    const report::Context c = RpContext();
+    std::string list;
+    for (const auto& [k, v] : c.settings) list += (list.empty() ? "" : ", ") + k + " " + v;
+    REXLOG_INFO("BF run: display {}; {} ticks a second; language {}; settings: {}", c.display, c.tick_rate,
+                lang::Code(lang::Current()), list.empty() ? "the defaults" : list);
+  }
   report::Context RpContext() {
     report::Context c;
     c.user_dir = UserDir();
@@ -515,6 +546,10 @@
       }
       ++rp_version_;
       REXLOG_INFO("BF report: {} parts gathered", rp_parts_.size());
+      // Which run's log each part holds (the logs folder): the summaries as the review page shows them.
+      for (const report::Part& p : rp_parts_)
+        if (p.id == "log" || p.id == "runs" || p.id == "fulllog" || p.id == "crash")
+          REXLOG_INFO("BF report: part {} ({}): {}", p.id, p.available ? (p.on ? "attached" : "not ticked") : "none", p.summary);
     }
     return !rp_gather_ && !rp_parts_.empty();
   }
@@ -1005,6 +1040,19 @@
     if (in.next_tab || in.start) return RpGoStep(2);
   }
 
+  // The logs folder (run_logs.h) in the PC's file manager, this run's log selected: the runs' logs to attach by hand.
+  void RpOpenLogs() {
+    const fs::path file = run_logs::ThisRun(), folder = run_logs::Folder(UserDir());
+    REXLOG_INFO("BF report: the logs folder opened");
+    rp_note_ = TR("Your logs folder is open (this run's log selected)."), rp_note_at_ = ImGui::GetTime();
+    if (const char* v = std::getenv("BF_DEV_NO_OPEN"); v && *v == '1') return;  // tests: logged only
+#if defined(_WIN32)
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+#else
+    OpenUrl(folder.string());
+#endif
+  }
+
   // Step 3: send.
   void RpSendStep(ImDrawList* d, ImGuiIO& io, const Stage& st, Input in) {
     const kit::Fonts& f = kit::GetFonts();
@@ -1015,10 +1063,11 @@
       return;
     }
     const bool relay = !report::Endpoint().empty() || report::DryRun();
-    enum { kSendNow, kBrowser, kCopy };
+    enum { kSendNow, kBrowser, kCopy, kLogs };
     std::vector<int> rows;
     if (relay) rows.push_back(kSendNow);
     rows.push_back(kBrowser), rows.push_back(kCopy);
+    if (run_logs::On()) rows.push_back(kLogs);  // the logs folder (2 Dec 2026): the runs' logs, to attach yourself
     rp_send_row_ = std::clamp(rp_send_row_, 0, int(rows.size()) - 1);
     const int state = rp_job_ ? rp_job_->state.load() : -1;
     const bool done = state == report::Send::kSent || state == report::Send::kDuplicate;
@@ -1033,29 +1082,36 @@
     const kit::Style style = PromptStyle();
     for (int i = 0; i < int(rows.size()); ++i) {
       const int r = rows[size_t(i)];
-      const kit::Button btn = r == kSendNow ? kit::Button::kA : r == kBrowser ? kit::Button::kY : kit::Button::kX;
+      const kit::Button btn = r == kSendNow ? kit::Button::kA : r == kBrowser ? kit::Button::kY
+                              : r == kCopy ? kit::Button::kX : kit::Button::kRB;
       const char* head = r == kSendNow ? (report::DryRun() ? TR("SEND NOW (DRY RUN)") : TR("SEND NOW"))
-                         : r == kBrowser ? TR("OPEN ON GITHUB WITH MY ACCOUNT") : TR("COPY THE REPORT");
+                         : r == kBrowser ? TR("OPEN ON GITHUB WITH MY ACCOUNT")
+                         : r == kCopy ? TR("COPY THE REPORT") : TR("OPEN MY LOGS FOLDER");
       const char* sub = r == kSendNow ? TR("No GitHub account needed")
                         : r == kBrowser ? TR("Your browser, the form filled in: you press Submit")
-                                        : TR("For Discord, or anywhere else");
+                        : r == kCopy ? TR("For Discord, or anywhere else") : TR("Your last runs' logs, to attach yourself");
+      const std::string logs_text = TRF("Each run's log is named by the date and time it started; the last {} runs are "
+                                        "kept. Drag the ones from when it went wrong into GitHub or Discord. This run's "
+                                        "log is selected.",
+                                        std::clamp(int(REXCVAR_GET(bf_log_runs)), 1, 100));
       const char* text =
           r == kSendNow ? TR("Sent to our report service, which files it on GitHub for you. If the same crash is already "
                              "filed, yours is added to it instead.")
           : r == kBrowser ? TR("For players with a GitHub account who want replies by e-mail. What does not fit in the link "
                                "(the log) is copied: paste it into the Log box. The screenshot's folder opens to drag it in.")
-                          : TR("The whole report as text on your clipboard.");
+          : r == kCopy ? TR("The whole report as text on your clipboard.") : logs_text.c_str();
       const float hw = kit::SpacedWidth(f.ui_bold, st(12.5f), head, st(1.2f));
-      const ImVec2 b0(x0 + st(14), y), b1(b0.x + std::max(hw, kit::TextWidth(f.ui, st(9.5f), sub)) + st(52), y + st(38));
+      const float pad = r == kLogs ? st(48) : st(38);  // RB's glyph is wider than a face button's
+      const ImVec2 b0(x0 + st(14), y), b1(b0.x + std::max(hw, kit::TextWidth(f.ui, st(9.5f), sub)) + pad + st(14), y + st(38));
       const bool sel = rp_send_row_ == i;
       const ImU32 fill = r == kSendNow ? kit::kGreen : r == kBrowser ? kit::kStrip : kit::kPaperLight;
       d->AddRectFilled(b0, b1, fill);
-      if (r == kCopy) d->AddRect(b0, b1, kit::kInk, 0, 0, st(1.5f));
+      if (r == kCopy || r == kLogs) d->AddRect(b0, b1, kit::kInk, 0, 0, st(1.5f));
       if (sel) d->AddRect(ImVec2(b0.x - st(4), b0.y - st(4)), ImVec2(b1.x + st(4), b1.y + st(4)), kit::kStamp, 0, 0, st(2.5f));
-      const ImU32 ink = r == kCopy ? kit::kInk : kit::kStripText;
+      const ImU32 ink = r == kCopy || r == kLogs ? kit::kInk : kit::kStripText;
       kit::Glyph(d, style, btn, KeyFor(btn), ImVec2(b0.x + st(10), (b0.y + b1.y) * 0.5f), st(20));
-      kit::Spaced(d, f.ui_bold, st(12.5f), ImVec2(b0.x + st(38), b0.y + st(5)), ink, head, st(1.2f));
-      d->AddText(f.ui, st(9.5f), ImVec2(b0.x + st(38), b0.y + st(23)), ink, sub);
+      kit::Spaced(d, f.ui_bold, st(12.5f), ImVec2(b0.x + pad, b0.y + st(5)), ink, head, st(1.2f));
+      d->AddText(f.ui, st(9.5f), ImVec2(b0.x + pad, b0.y + st(23)), ink, sub);
       kit::Wrapped(d, f.ui, st(11), ImVec2(x0 + st(14), b1.y + st(8)), kit::kInkFaint, text, x1 - x0 - st(28));
       if (ImGui::IsMouseHoveringRect(b0, b1)) {
         if (ImGui::GetIO().MouseDelta.x + ImGui::GetIO().MouseDelta.y != 0) rp_send_row_ = i;
@@ -1118,6 +1174,7 @@
     if (relay) cues.push_back({kit::Button::kA, done ? TR("Open the issue") : state == report::Send::kKept ? TR("Try again") : TR("Send now")});
     cues.push_back({kit::Button::kY, TR("GitHub instead")});
     cues.push_back({kit::Button::kX, TR("Copy")});
+    if (run_logs::On()) cues.push_back({kit::Button::kRB, TR("Logs folder")});
     cues.push_back({kit::Button::kB, done ? TR("Back to the menu") : TR("Back"), "Esc"});
     Prompts(d, st, st.P(64, 720 - 30 - 36), cues, in, 15);
     // ---- the input
@@ -1127,6 +1184,11 @@
     if (in.accept) act = rows[size_t(rp_send_row_)];
     if (in.y) act = kBrowser;
     if (in.x) act = kCopy;
+    if (in.next_tab && run_logs::On()) act = kLogs;
+    if (act == kLogs) {
+      RpOpenLogs();
+      act = -1;
+    }
     if (act == kSendNow && relay) {
       if (done) {
         OpenUrl(rp_job_->url);

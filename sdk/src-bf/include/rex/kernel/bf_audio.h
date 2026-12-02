@@ -35,4 +35,15 @@ REX_KERNEL_API void NotifyGameMixerTick();
 REX_KERNEL_API void BeginDeferredXmaKicks();
 REX_KERNEL_API void EndDeferredXmaKicks();
 
+/**
+ * The calling thread, one the sound depends on, at high priority (0.4.8.6.1, issues 113 and 126): the audio worker
+ * that runs the title's render callback, the XMA decoder and its kick threads, and the title's own mixer thread (the
+ * title calls it there). On the console those ran on hardware threads of their own; here they share the PC's cores
+ * with the game's main loop and the renderer's threads, all at normal priority (the guest's priorities are ignored),
+ * and on a 4 core PC with the frame rate unlimited the mixer missed its 5 ms ticks: crackling, distorted effects in a
+ * busy fight. Windows: THREAD_PRIORITY_HIGHEST. Linux: the thread's nice value -10 where the user may raise it (else
+ * left as it is). BF_AB_AUDIO_PRIORITY=0 leaves every thread as before (tests). Says once per thread in the log.
+ */
+REX_KERNEL_API void RaiseAudioThreadPriority(const char* what);
+
 }  // namespace rex::kernel::bf

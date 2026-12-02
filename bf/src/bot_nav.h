@@ -31,6 +31,10 @@ namespace bf1943::botnav {
 
 // Area ids (Recast's 0..63; 0 is no ground).
 constexpr uint8_t kAreaGround = 1, kAreaFence = 2, kAreaWater = 3;
+// Ground over Config::steep_deg (2 Dec 2026): walkable, but routes keep off it where there is a way round (three times
+// the cost): soldiers crossing a steep hillside slide down it (Guadalcanal's Japanese base: the route over the hill
+// ran across 32 to 42 degree polygons, and bots slid into the strip behind the fence at its foot).
+constexpr uint8_t kAreaSteep = 4;
 
 // The build's settings (the soldier and the voxels).
 struct Config {
@@ -39,6 +43,8 @@ struct Config {
   float agent_height = 1.8f;    // a standing soldier
   float agent_radius = 0.4f;    // kept this far from walls (a 1 m doorway leaves a 0.2 m way through its middle)
   float agent_climb = 0.55f;    // a step up without a jump (bot_brain.h kClimb)
+  float max_slope_deg = 50.0f;  // steeper ground is not stood on (a soldier slides down it)
+  float steep_deg = 30.0f;      // steeper ground is kAreaSteep
   int tile = 128;               // columns a tile's side (25.6 m)
   int border = 4;               // columns round a tile sampled with it (radius and a margin)
 };
@@ -68,6 +74,7 @@ class Builder {
   bool AddTile(int i, const std::vector<Column>& columns, std::string* log);
   int TilesAdded() const;
   int Polys() const;
+  long long SteepColumns() const;  // ground columns left out as too steep (Config::max_slope_deg)
   // The mesh to its file (data/bots/navmesh/<map>.nav), a written file then renamed: false on failure.
   bool Save(const std::string& path, const std::string& map) const;
 
@@ -91,9 +98,14 @@ struct PathPoint {
 using CostFn = std::function<float(const float a[3], const float b[3])>;
 // A route from start to end (metres). False: start off the mesh (no polygon within 1.5 m across, 3 m up or down).
 // *complete: the route reaches end (else it ends at the reachable point nearest it). The points start after start.
-bool FindPath(const float start[3], const float end[3], const CostFn& cost, std::vector<PathPoint>* out, bool* complete);
+// *miss (when given): why no points came back (kMissNone when some did).
+enum Miss { kMissNone = 0, kMissStart, kMissEnd, kMissRoute, kMissHere, kMissKinds };
+bool FindPath(const float start[3], const float end[3], const CostFn& cost, std::vector<PathPoint>* out, bool* complete,
+              int* miss = nullptr);
 // Whether a point is on the mesh (within r across and 2 m up or down).
 bool OnMesh(const float p[3], float r);
+// The mesh's nearest point to p within r across (and r up or down): false when there is none.
+bool Nearest(const float p[3], float r, float out[3]);
 
 // Places the routes keep off (a fence that would not break, a spot a bot was stuck at) for `seconds`; Unblock removes
 // those within r of (x, z) (a fence that broke after all).

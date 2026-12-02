@@ -432,9 +432,30 @@ REX_HOOK_RAW(sub_82623DB8) {
 // matrix, r6 view-projection, r7 out float2 pixels; r3 = in front), sub_8241D038 (the same with a margin test, out in
 // r7) and sub_8241B598(r3 out, r5 position, r6 view, r7 projection). Each point is noted for NativeXRenderer, which then
 // places the HUD draw on it where the widened 3D view shows that point (HudMode::kPoint), not in the 16:9 box.
+// Issue 100 ("name tags flying around the player as is the base flags", a 16:9 screen with the HUD at 80%): the HUD's
+// scale and the minimap's (Settings > Graphics) also place the HUD's draws (draw.cpp: a boxed draw is scaled about
+// its side of the screen), and a marker not known as one was scaled with them, off its flag or soldier and sliding as
+// the view turned. So the points are noted while either is below 100% too, not only on a wider screen.
+REXCVAR_DECLARE(double, native_x_renderer_hud_scale);      // NativeXRenderer renderer.cpp
+REXCVAR_DECLARE(double, native_x_renderer_minimap_scale);  // NativeXRenderer renderer.cpp
 namespace {
+bool HudPlacesDraws() {
+#if defined(BF_DEV_TOOLS)
+  // BF_AB_HUD_MARKERS=0: as before (only on a wider screen), for the A/B test.
+  static const bool before = [] {
+    const char* v = std::getenv("BF_AB_HUD_MARKERS");
+    return v && *v == '0';
+  }();
+  if (before) return native_x_renderer::AspectFactor() != 1.0;
+#endif
+  if (native_x_renderer::AspectFactor() != 1.0) return true;
+  // As renderer.cpp reads them (the HUD 50 to 100 percent, the minimap 50 to 150).
+  auto scaled = [](double v, double most) { return std::isfinite(v) && std::clamp(v, 50.0, most) != 100.0; };
+  return scaled(REXCVAR_GET(native_x_renderer_hud_scale), 100.0) ||
+         scaled(REXCVAR_GET(native_x_renderer_minimap_scale), 150.0);
+}
 void NoteMarker(const uint8_t* base, uint32_t out) {
-  if (!out || native_x_renderer::AspectFactor() == 1.0) return;
+  if (!out || !HudPlacesDraws()) return;
   native_x_renderer::NoteHudMarker(LoadF(base, out), LoadF(base, out + 4));
 }
 }  // namespace

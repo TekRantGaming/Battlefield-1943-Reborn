@@ -12,7 +12,13 @@
 #include <rex/logging.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
 #include <string>
+
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 #include <xxhash.h>
 
@@ -66,11 +72,62 @@ void PipelineCache::Initialize(IRenderDevice* device, const PipelineBuffers& buf
   binding_cache_ = REXCVAR_GET(native_x_renderer_binding_cache);
 }
 
+#if defined(__APPLE__)
+namespace {
+// D259: a pipeline's key that holds across runs: its state with its shaders by name (the guest shader and its
+// translation's modification), not by address.
+uint64_t LastingKey(const PipelineState& s) {
+  PipelineState state = s;
+  state.vertex_shader = state.pixel_shader = nullptr;
+  uint64_t key = XXH3_64bits(&state, sizeof(state));
+  for (const IShader* shader : {s.vertex_shader, s.pixel_shader}) {
+    const char* name = shader ? shader->GetDesc().Name : nullptr;
+    if (name) key = XXH3_64bits_withSeed(name, std::strlen(name), key);
+  }
+  return key;
+}
+
+std::string MacOSVersion() {
+  char version[64] = {};
+  size_t size = sizeof(version) - 1;
+  return sysctlbyname("kern.osproductversion", version, &size, nullptr, 0) == 0 ? std::string(version) : std::string();
+}
+}  // namespace
+
+void PipelineCache::SetFailedList(const std::filesystem::path& path) {
+  failed_path_ = path;
+  failed_keys_.clear();
+  const std::string header = "macOS " + MacOSVersion();
+  std::ifstream in(path);
+  std::string line;
+  if (std::getline(in, line) && line == header) {
+    while (std::getline(in, line)) {
+      if (!line.empty()) failed_keys_.insert(std::strtoull(line.c_str(), nullptr, 16));
+    }
+    if (!failed_keys_.empty())
+      REXLOG_INFO("[native_x_renderer] {} pipelines Metal could not compile on this Mac are left out (D259)",
+                  failed_keys_.size());
+    return;
+  }
+  // None yet, or made under another macOS version, whose compiler may take them: the list starts again.
+  in.close();
+  std::ofstream(path, std::ios::trunc) << header << "\n";
+}
+#endif
+
 Pipeline* PipelineCache::Get(const PipelineState& s, const rg::SpirvShader& vertex_shader,
                              const rg::SpirvShader* pixel_shader, bool* created, bool motion) {
   if (created) *created = false;
   auto it = pipelines_.find(s);
   if (it != pipelines_.end()) return it->second.get();
+#if defined(__APPLE__)
+  // D259: one Metal could not compile here before is not compiled again (none, as when it cannot be created).
+  const uint64_t lasting_key = LastingKey(s);
+  if (failed_keys_.count(lasting_key)) {
+    pipelines_[s] = nullptr;
+    return nullptr;
+  }
+#endif
   std::unique_ptr<Pipeline>& slot = pipelines_[s];
   internal::ScopedCreationTime time(time_);
 
@@ -185,6 +242,9 @@ Pipeline* PipelineCache::Get(const PipelineState& s, const rg::SpirvShader& vert
   pipeline->binding_sets_on = binding_sets;
   pipeline->created_at = std::chrono::steady_clock::now();
   pending_.push_back(pipeline.get());
+#if defined(__APPLE__)
+  pipeline->lasting_key = lasting_key;
+#endif
   slot = std::move(pipeline);
   if (created) *created = true;
   return slot.get();
@@ -202,17 +262,25 @@ void PipelineCache::PollPending() {
   });
 }
 
+bool PipelineCache::CompileFailed(Pipeline& p) {
+  if (p.ready || p.failed) return p.failed;
+  const PIPELINE_STATE_STATUS status = p.pso->GetStatus();
+  if (status == PIPELINE_STATE_STATUS_COMPILING || status == PIPELINE_STATE_STATUS_READY) return false;
+  p.failed = true;
+  REXLOG_ERROR("[native_x_renderer] {} failed to compile (VS {:016X}, PS {:016X})", p.pso->GetDesc().Name,
+               p.shaders[0]->GetUcodeDataHash(), p.shaders[1] ? p.shaders[1]->GetUcodeDataHash() : 0);
+#if defined(__APPLE__)
+  // D259: kept out of later runs on this Mac.
+  if (!failed_path_.empty() && failed_keys_.insert(p.lasting_key).second)
+    std::ofstream(failed_path_, std::ios::app) << fmt::format("{:016X}\n", p.lasting_key);
+#endif
+  return true;
+}
+
 bool PipelineCache::Ready(Pipeline& p) {
   if (p.ready) return true;
-  if (p.failed) return false;
-  PIPELINE_STATE_STATUS status = p.pso->GetStatus();
-  if (status == PIPELINE_STATE_STATUS_COMPILING) return false;
-  if (status != PIPELINE_STATE_STATUS_READY) {
-    p.failed = true;
-    REXLOG_ERROR("[native_x_renderer] {} failed to compile (VS {:016X}, PS {:016X})", p.pso->GetDesc().Name,
-                 p.shaders[0]->GetUcodeDataHash(), p.shaders[1] ? p.shaders[1]->GetUcodeDataHash() : 0);
-    return false;
-  }
+  if (CompileFailed(p)) return false;
+  if (p.pso->GetStatus() == PIPELINE_STATE_STATUS_COMPILING) return false;
   internal::ScopedCreationTime ready_time(ready_total_);  // win-0486: the first use's cost
   Pipeline* pipeline = &p;
   const auto& shaders = p.shaders;
@@ -359,7 +427,9 @@ uint32_t PipelineCache::ReleaseSets(Pipeline& pipeline, uint64_t frame, uint64_t
 
 uint32_t PipelineCache::ReleaseSets(uint64_t frame, uint64_t unused_frames) {
   uint32_t released = 0;
-  for (auto& [state, pipeline] : pipelines_) released += ReleaseSets(*pipeline, frame, unused_frames, nullptr);
+  for (auto& [state, pipeline] : pipelines_) {
+    if (pipeline) released += ReleaseSets(*pipeline, frame, unused_frames, nullptr);
+  }
   return released;
 }
 
@@ -373,6 +443,7 @@ PipelineCache::Released PipelineCache::ReleaseTextures(uint64_t frame, uint64_t 
     }
   };
   for (auto& [state, pipeline] : pipelines_) {
+    if (!pipeline) continue;  // none could be created, or left out (D259)
     // D111: the binding sets not used for as long.
     released.sets += ReleaseSets(*pipeline, frame, unused_frames, let_go_texture);
     if (!pipeline->textures_set || pipeline->last_drawn + unused_frames > frame) continue;

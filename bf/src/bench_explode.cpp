@@ -156,12 +156,24 @@ std::string BenchFile(const char* name) {
   return dir && *dir ? std::string(dir) + "/" + name : std::string();
 }
 
+// BF_BENCH_EXPLODE_WHAT=<word> (rain tests, 0.4.8.6 rain2): the objects whose names hold that word instead of the
+// explosive props (architecture: the buildings, so a test can break one), of any class with the data at +0x14.
+const std::string& What() {
+  static const std::string what = [] {
+    const char* v = std::getenv("BF_BENCH_EXPLODE_WHAT");
+    std::string w = v ? v : "";
+    for (char& c : w) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return w;
+  }();
+  return what;
+}
 bool PropName(const std::string& text) {
   std::string low = text;
   for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
   if (low.rfind("objects/", 0) != 0) return false;
   for (const char* skip : {"_havok", "_mesh", "_mask", "/textures/", "/weapons/", "_ladder"})
     if (low.find(skip) != std::string::npos) return false;
+  if (!What().empty()) return low.find(What()) != std::string::npos;
   for (const char* word : {"explosive", "propane", "gascylinder"})
     if (low.find(word) != std::string::npos) return true;
   return false;
@@ -208,7 +220,9 @@ std::vector<Target> ScanMemory(const uint8_t* base, size_t* name_count, size_t* 
     for (uint64_t a = (std::max<uint64_t>(s, 0xC0000000ull) + 3) & ~3ull; a + 0x18 <= std::min<uint64_t>(e, 0xE0000000ull);
          a += 4) {
       const uint32_t vt = Load32(base, uint32_t(a));
-      if (std::find(std::begin(kPropVtables), std::end(kPropVtables), vt) == std::end(kPropVtables)) continue;
+      if (What().empty() ? std::find(std::begin(kPropVtables), std::end(kPropVtables), vt) == std::end(kPropVtables)
+                         : !InImage(vt))
+        continue;
       const auto it = data.find(Load32(base, uint32_t(a) + 0x14));
       if (it == data.end()) continue;
       targets.push_back(Target{uint32_t(a), it->second});
@@ -278,6 +292,15 @@ bool FinishScan(PPCContext& ctx, uint8_t* base) {
     call.r3.u64 = t.entity;
     sub_822A7BB0(call, base);
     for (int i = 0; i < 3 && call.r3.u32; ++i) t.at[i] = LoadF(base, call.r3.u32 + 48 + 4 * i);
+    // BF_BENCH_EXPLODE_NEAR=<x>,<z>,<m> (rain2): only those within that many metres of (x, z).
+    static float near_at[3] = {0.f, 0.f, -1.f};
+    static const bool near_read = [] {
+      const char* v = std::getenv("BF_BENCH_EXPLODE_NEAR");
+      if (v && *v) std::sscanf(v, "%f,%f,%f", &near_at[0], &near_at[1], &near_at[2]);
+      return true;
+    }();
+    (void)near_read;
+    if (near_at[2] > 0.f && std::hypot(t.at[0] - near_at[0], t.at[2] - near_at[1]) > near_at[2]) continue;
     if (std::isfinite(t.at[0]) && std::isfinite(t.at[2]) && std::fabs(t.at[0]) < 5000.f && std::fabs(t.at[2]) < 5000.f &&
         (t.at[0] != 0.f || t.at[1] != 0.f || t.at[2] != 0.f))
       g_targets.push_back(std::move(t));

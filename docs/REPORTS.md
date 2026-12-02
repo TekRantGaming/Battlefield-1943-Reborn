@@ -11,7 +11,11 @@ Mockups: runs/ui-designs/build_report.py (out/r1_form.png, r2_review.png, r3_out
 
 ## The pages
 
-REPORT AN ISSUE on Home (and on the main menu once the game runs) opens three steps on one paper sheet:
+REPORT AN ISSUE on Home (and on the main menu once the game runs) opens three steps on one paper sheet. Since
+0.4.8.6.1 the pause menu in a match has it too (the ninth row, with "F12 first: a screenshot" beside it): the same form
+over the match, which goes on behind it as with the pause's other pages; B on the first step, or after a send, goes
+back to the pause on that row, and the controller's pause button (Start) closes it from any step straight back to the
+match, the draft kept. Mouse, keyboard and controller all work on it as on the main menu (tested in a match, 2 Dec).
 
 1. **Your report.** Type of issue (Crash, Bug, Performance, Server or connection, Suggestion), Title (required, up to
    100), What happened (required, up to 2000), Steps to reproduce, What you expected, What happened instead (each
@@ -26,7 +30,8 @@ REPORT AN ISSUE on Home (and on the main menu once the game runs) opens three st
 2. **What gets sent.** Every attached part with its own tick and its size, and the issue exactly as GitHub will show
    it (the same Markdown the relay or the browser gets). A ticks or unticks; RT and LT scroll the preview.
 3. **Send.** Send now (the relay: no GitHub account), Open on GitHub with my account (the browser route), Copy the
-   report (clipboard, for Discord). The result: sent (the issue's number, A opens it), already known (added to an
+   report (clipboard, for Discord), and Open my logs folder (RB: the logs folder with this run's log selected, to attach
+   logs by hand). The result: sent (the issue's number, A opens it), already known (added to an
    open issue), or saved for later (kept, sent by itself at the next start; copy or GitHub instead).
 
 ## What is attached (each part can be unticked)
@@ -38,13 +43,41 @@ REPORT AN ISSUE on Home (and on the main menu once the game runs) opens three st
 | Display and graphics | resolution, window mode, refresh, renderer, the graphics settings (a fixed list of keys) | always |
 | Last match | server name, official or community, map, players, when (never its address) | if one was played this run or the last |
 | Crash report | the newest crash-*.txt or hang-*.txt from the last 7 days (text only; the minidump stays on the PC) | Crash type |
-| Log | the last 400 lines (up to 40 KB) of bf1943.log, or of bf1943.previous.log when the last run crashed | not for Suggestion |
-| Whole log | the same log whole (with this run's rotated parts), gzip, at most 1.4 MB compressed (else its start and newest part); kept 30 days by the relay and linked from the issue | not for Suggestion |
+| Log | the last 400 lines (up to 40 KB) of this run's log; the run before when it crashed, or when this run never reached a match and the run before (in the last day) played one | not for Suggestion |
+| Recent runs | the logs folder's runs: each file's name, size and what it reached (menus only, a match on a map, crashed, closed normally); only the list | not for Suggestion |
+| Whole log | the same log whole (with its rotated parts), gzip, at most 1.4 MB compressed (else its start and newest part); kept 30 days by the relay and linked from the issue | not for Suggestion |
 | Screenshot | the newest picture the game saved with F12 (user\screenshots), downscaled to 1280 wide JPEG | when there is one from the last day |
 | Contact | the soldier name or a name the player types, if they want a reply | off (anonymous) |
 
-The log of a run that crashed is kept: at each start bf1943.log is moved to bf1943.previous.log before the new one
-opens (before this, the next start wrote over it).
+### The logs folder (0.4.8.6.1; bf/src/run_logs.h)
+
+Each run writes its own log into `user\logs` (Linux: `logs` in the game's data folder, the AppImage's too), named
+by the time it started and the version: `bf1943_2026-12-02_14-03-11_0.4.8.6.1.log`. The last 10 runs are kept, at
+most 300 MB in all (the newest two always stay); the oldest go at the start (`bf_log_runs`, `bf_log_runs_mb`). The log
+is written to the disk on a thread of its own and flushed after every batch of lines, so a run that crashes or is
+killed keeps its log up to its last moments; a log without the closing banner (`BF run ===== THE GAME CLOSED
+NORMALLY =====`) was killed or crashed. A very long run's log is split at the Log file size (Settings > Diagnostics)
+into `<name>.1.log`, `<name>.2.log`... (the higher, the older).
+
+`bf1943.log` beside the folder is still the latest run's log: a second name (hard link) of this run's file, so nothing
+is written twice and old instructions still work (if the disk cannot make one, for example FAT32, the log says so
+and only the folder has it). At the first start of 0.4.8.6.1 the older `bf1943.log`, `bf1943.previous.log` and their
+rotated parts move into the folder as `bf1943_<their start>_older.log`. A log file given on the command line, in
+the environment or bf1943.toml (tests, the server package, the server manager's servers) is written where it says,
+as before (with `bf1943.previous.log` beside it).
+
+Every run's log starts with a header (`BF run:` lines: the version and build, when it started with its UTC offset,
+this log's file name and how many runs are kept, then `BF build:` with the commit, and a few seconds later `BF health:
+the system:` with Windows, CPU, cores, RAM, GPU and driver) and, at the first scene after the start (the menus, or a join), `BF run: display ...;
+settings: ...` (resolution, window mode, refresh, the graphics preset and settings, the language). The run's phases
+are banners, so a gameplay log is unmistakable: `BF run ===== MAIN MENU =====`, `JOINING: "<server name>" · <map> ·
+<Classic or Reborn Operations>, <official, community, ...>, <tick> Hz, <players>` (never an address), `LOADING A MAP`,
+`IN THE MATCH: <map> on "<server>"`, `ROUND OVER (round n)`, `NEXT ROUND`, `BACK IN THE MENUS (left the match)`,
+`THE GAME CLOSED NORMALLY`. A crash or hang report in `crashes` ends with `Log: logs\<this run's file>`, and the log has
+the report's lines.
+
+Settings > Diagnostics > Open the log folder, and the report's last step (OPEN MY LOGS FOLDER, RB), open the folder
+with this run's log selected, for players who attach logs by hand (Discord, GitHub).
 
 ### Scrubbed before anything is shown or sent (report.cpp Scrub; its cases in ScrubSelfTest)
 
@@ -61,7 +94,7 @@ Each one is replaced by a word in brackets, `[user]`, `[name]`, `[ip]`, `[recove
 
 ### The log itself is anonymized as it is written (Settings > Diagnostics, 26 Nov 2026; bf/src/diagnostics.h)
 
-A player's bf1943.log goes through the same rules on its way to the disk (the SDK's SetLogFileFilter, on a thread of
+A player's log (each run's, in the logs folder) goes through the same rules on its way to the disk (the SDK's SetLogFileFilter, on a thread of
 its own: the game's threads never wait for the disk or the rules), with more: the soldier name becomes `[you]`, other
 players' names `[player N]` (from the host's player list and chat lines), addresses `[ip N]` (numbered per run, so
 lines about one server still match up), and chat text is left out of the log. A report scrubs it again before

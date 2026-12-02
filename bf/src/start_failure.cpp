@@ -58,6 +58,11 @@ void OpenLogFolder(const std::filesystem::path& log) {
 #if defined(_WIN32)
   ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + log.wstring() + L"\"").c_str(), nullptr,
                 SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+  const std::string file = log.string();
+  const char* argv[] = {"open", "-R", file.c_str(), nullptr};  // -R: Finder with the log selected
+  pid_t pid;
+  posix_spawnp(&pid, "open", nullptr, nullptr, const_cast<char* const*>(argv), environ);
 #else
   const std::string folder = log.parent_path().string();
   const char* argv[] = {"xdg-open", folder.c_str(), nullptr};

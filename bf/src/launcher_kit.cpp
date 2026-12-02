@@ -125,15 +125,18 @@ void LoadFonts(ImFontAtlas* atlas, const fs::path& exe_dir, ImFont* ui, ImFont* 
   };
   const fs::path ours = exe_dir / "fonts";
 #if defined(_WIN32)
-  const fs::path windows = "C:\\Windows\\Fonts";
+  const fs::path stencil = "C:\\Windows\\Fonts\\STENCIL.TTF", courier = "C:\\Windows\\Fonts\\courbd.ttf";
+#elif defined(__APPLE__)
+  const fs::path stencil;  // macOS has no Stencil
+  const fs::path courier = "/System/Library/Fonts/Supplemental/Courier New Bold.ttf";
 #else
-  const fs::path windows = "/usr/share/fonts";
+  const fs::path stencil = "/usr/share/fonts/STENCIL.TTF", courier = "/usr/share/fonts/courbd.ttf";
 #endif
   for (const char* f : {"BigShouldersStencilDisplay-Black.ttf", "BigShouldersStencilDisplay-ExtraBold.ttf",
                         "BigShouldersStencilDisplay-Bold.ttf"})
     if (!g_fonts.stencil) g_fonts.stencil = add(ours / f, 64);
   const char* stencil_from = "Big Shoulders Stencil Display";
-  if (!g_fonts.stencil && (g_fonts.stencil = add(windows / "STENCIL.TTF", 64))) {
+  if (!g_fonts.stencil && (g_fonts.stencil = add(stencil, 64))) {
     g_fonts.stencil_squeeze = 0.74f, stencil_from = "Windows' Stencil, narrowed";
   }
   if (!g_fonts.stencil) g_fonts.stencil = ui_bold, stencil_from = "Oswald Bold";
@@ -146,7 +149,7 @@ void LoadFonts(ImFontAtlas* atlas, const fs::path& exe_dir, ImFont* ui, ImFont* 
   };
   g_fonts.typed = add_typed(ours / "SpecialElite-Regular.ttf", 26);
   const char* typed_from = "Special Elite";
-  if (!g_fonts.typed && (g_fonts.typed = add_typed(windows / "courbd.ttf", 26))) typed_from = "Courier New Bold";
+  if (!g_fonts.typed && (g_fonts.typed = add_typed(courier, 26))) typed_from = "Courier New Bold";
   if (!g_fonts.typed) g_fonts.typed = ui, typed_from = "Oswald";
   g_fonts.ui = ui, g_fonts.ui_bold = ui_bold;
   REXLOG_INFO("BF launcher fonts: headings {}, captions {}", stencil_from, typed_from);

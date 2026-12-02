@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <unordered_map>
 
 #include "DetourCommon.h"
 #include "DetourNavMesh.h"
@@ -28,7 +29,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t kMagic = 0x4D4E4642;  // "BFNM"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;  // 2: Config gained max_slope_deg and steep_deg (2 Dec 2026); older meshes are refused, the grid serves
 constexpr int kMaxPolysPerTile = 1 << 15;
 constexpr uint16_t kFlagWalk = 1;
 
@@ -36,13 +37,17 @@ float AreaCost(uint8_t area) {
   switch (area) {
     case kAreaFence: return 4.0f;   // through a fence (a swing first) only when the way round is much longer
     case kAreaWater: return 10.0f;  // swimming: slow, no shooting (as the grid's kSwimCost)
+    case kAreaSteep: return 3.0f;   // a steep hillside: a soldier slides on it
     default: return 1.0f;
   }
 }
 
+// A spot the routes keep off (Block): its place, and the polygons it touches (found when it was set: a penalty on the
+// polygons the search enters, since a check of an A* edge's midpoint missed most spots, review of 1 Dec 2026).
 struct BlockSpot {
   float x, y, z, r;
   Clock::time_point until;
+  std::vector<dtPolyRef> polys;
 };
 
 // The players' server's mesh, its query and the blocked spots (the server's tick only; the mutex for the level change).
@@ -51,22 +56,27 @@ dtNavMesh* g_nav = nullptr;
 dtNavMeshQuery* g_query = nullptr;
 std::string g_desc;
 std::vector<BlockSpot> g_blocks;
+std::unordered_map<dtPolyRef, Clock::time_point> g_blocked;  // every blocked spot's polygons -> until (the latest)
+void RebuildBlocked() {
+  g_blocked.clear();
+  for (const BlockSpot& b : g_blocks)
+    for (dtPolyRef r : b.polys) {
+      auto& until = g_blocked[r];
+      until = std::max(until, b.until);
+    }
+}
 
 class Filter : public dtQueryFilter {
  public:
   const CostFn* cost = nullptr;
-  float getCost(const float* pa, const float* pb, const dtPolyRef, const dtMeshTile*, const dtPoly*, const dtPolyRef,
+  Clock::time_point now = Clock::now();  // (once a search, not once an edge)
+  float getCost(const float* pa, const float* pb, const dtPolyRef, const dtMeshTile*, const dtPoly*, const dtPolyRef cur_ref,
                 const dtMeshTile*, const dtPoly* cur_poly, const dtPolyRef, const dtMeshTile*,
                 const dtPoly*) const override {
     float c = dtVdist(pa, pb) * AreaCost(cur_poly->getArea());
-    if (!g_blocks.empty()) {
-      const float mx = 0.5f * (pa[0] + pb[0]), my = 0.5f * (pa[1] + pb[1]), mz = 0.5f * (pa[2] + pb[2]);
-      const auto now = Clock::now();
-      for (const BlockSpot& b : g_blocks) {
-        if (now >= b.until) continue;
-        const float dx = mx - b.x, dz = mz - b.z;
-        if (dx * dx + dz * dz < b.r * b.r && std::fabs(my - b.y) < 3.0f) c *= 1000.0f;
-      }
+    if (!g_blocked.empty()) {
+      const auto it = g_blocked.find(cur_ref);
+      if (it != g_blocked.end() && now < it->second) c *= 50.0f;  // (dear, not shut: the only way still goes through)
     }
     if (cost && *cost) c *= std::max(0.05f, (*cost)(pa, pb));
     return c;
@@ -88,6 +98,7 @@ struct Builder::Impl {
   Config cfg;
   float orig[2] = {0, 0};
   int tiles_x = 0, tiles_z = 0, added = 0, polys = 0;
+  long long steep = 0;  // ground columns found too steep (AddTile)
   dtNavMesh* nav = nullptr;
   ~Impl() {
     if (nav) dtFreeNavMesh(nav);
@@ -121,6 +132,7 @@ bool Builder::Begin(const float min_xz[2], const float max_xz[2], const Config& 
 int Builder::Tiles() const { return impl_->tiles_x * impl_->tiles_z; }
 int Builder::TilesAdded() const { return impl_->added; }
 int Builder::Polys() const { return impl_->polys; }
+long long Builder::SteepColumns() const { return impl_->steep; }
 
 void Builder::TileColumns(int i, float* x0, float* z0, int* w, int* h) const {
   const Impl& m = *impl_;
@@ -165,13 +177,53 @@ bool Builder::AddTile(int i, const std::vector<Column>& columns, std::string* lo
     return false;
   };
   if (!hf || !rcCreateHeightfield(&ctx, *hf, w, h, bmin, bmax, c.cs, c.ch)) return fail("heightfield");
+  // Too steep to stand on (2 Dec 2026): the columns' tops give no triangles for Recast's slope test, and its climb
+  // (0.55 m a 0.2 m column) alone let routes go down 70 degree rock (f17_guadalcanal_mesh: bots routed over the hill
+  // by Guadalcanal's Japanese base slid down the cliff into the strip behind its fence and stuck there). The slope is
+  // measured along the ground, up to 1 m each way, as far as each next column is within a step of the last (a drop
+  // or a wall ends it: a platform's edge is not a slope); over max_slope it is no ground.
+  const float max_rise = std::tan(c.max_slope_deg * 3.14159265f / 180.0f), steep_rise = std::tan(c.steep_deg * 3.14159265f / 180.0f);
+  auto span_near = [&](int x, int z, float y) -> const Span* {  // (the ground in column x, z within a step of y)
+    if (x < 0 || z < 0 || x >= w || z >= h) return nullptr;
+    const Span* best = nullptr;
+    float bd = c.agent_climb + 0.001f;
+    for (const Span& o : columns[size_t(z) * size_t(w) + size_t(x)])
+      if (o.area != 0 && std::fabs(o.hi - y) < bd) bd = std::fabs(o.hi - y), best = &o;
+    return best;
+  };
+  auto along = [&](int x, int z, int dx, int dz, float y, int* steps) {  // (the ground's height k columns along)
+    float at = y;
+    *steps = 0;
+    for (int k = 1; k <= 5; ++k) {
+      const Span* n = span_near(x + dx * k, z + dz * k, at);
+      if (!n) break;
+      at = n->hi, *steps = k;
+    }
+    return at;
+  };
+  int steep = 0;
   for (int z = 0; z < h; ++z)
     for (int x = 0; x < w; ++x)
       for (const Span& s : columns[size_t(z) * size_t(w) + size_t(x)]) {
+        uint8_t area = s.area;
+        if (area != 0 && area != kAreaWater) {
+          float g2 = 0;
+          for (int axis = 0; axis < 2; ++axis) {
+            int kp = 0, km = 0;
+            const float yp = along(x, z, axis == 0, axis == 1, s.hi, &kp), ym = along(x, z, -(axis == 0), -(axis == 1), s.hi, &km);
+            if (kp + km >= 2) {
+              const float g = (yp - ym) / (float(kp + km) * c.cs);
+              g2 += g * g;
+            }
+          }
+          if (g2 > max_rise * max_rise) area = 0, ++steep;
+          else if (g2 > steep_rise * steep_rise && area == kAreaGround) area = kAreaSteep;
+        }
         int lo = int(std::floor((s.lo - bmin[1]) / c.ch)), hi = int(std::ceil((s.hi - bmin[1]) / c.ch));
         lo = std::clamp(lo, 0, RC_SPAN_MAX_HEIGHT - 1), hi = std::clamp(hi, lo + 1, RC_SPAN_MAX_HEIGHT);
-        if (!rcAddSpan(&ctx, *hf, x, z, uint16_t(lo), uint16_t(hi), s.area, 1)) return fail("span");
+        if (!rcAddSpan(&ctx, *hf, x, z, uint16_t(lo), uint16_t(hi), area, 1)) return fail("span");
       }
+  m.steep += steep;
   const int height_vx = int(std::ceil(c.agent_height / c.ch)), climb_vx = int(std::floor(c.agent_climb / c.ch));
   const int radius_vx = int(std::ceil(c.agent_radius / c.cs));
   rcFilterLowHangingWalkableObstacles(&ctx, climb_vx, *hf);
@@ -266,7 +318,21 @@ void Unload() {
   if (g_query) dtFreeNavMeshQuery(g_query), g_query = nullptr;
   if (g_nav) dtFreeNavMesh(g_nav), g_nav = nullptr;
   g_desc.clear();
-  g_blocks.clear();
+  g_blocks.clear(), g_blocked.clear();
+}
+
+// A tile's size as its header's counts lay it out (dtCreateNavMeshData's layout, which addTile trusts): a damaged or
+// cut file whose counts do not match its size is refused (review of 1 Dec 2026).
+size_t TileSize(const dtMeshHeader& h) {
+  if (h.vertCount < 0 || h.polyCount < 0 || h.maxLinkCount < 0 || h.detailMeshCount < 0 || h.detailVertCount < 0 ||
+      h.detailTriCount < 0 || h.bvNodeCount < 0 || h.offMeshConCount < 0)
+    return 0;
+  return size_t(dtAlign4(sizeof(dtMeshHeader))) + size_t(dtAlign4(int(sizeof(float)) * 3 * h.vertCount)) +
+         size_t(dtAlign4(int(sizeof(dtPoly)) * h.polyCount)) + size_t(dtAlign4(int(sizeof(dtLink)) * h.maxLinkCount)) +
+         size_t(dtAlign4(int(sizeof(dtPolyDetail)) * h.detailMeshCount)) +
+         size_t(dtAlign4(int(sizeof(float)) * 3 * h.detailVertCount)) + size_t(dtAlign4(4 * h.detailTriCount)) +
+         size_t(dtAlign4(int(sizeof(dtBVNode)) * h.bvNodeCount)) +
+         size_t(dtAlign4(int(sizeof(dtOffMeshConnection)) * h.offMeshConCount));
 }
 
 bool Load(const std::string& path, std::string* why) {
@@ -285,6 +351,9 @@ bool Load(const std::string& path, std::string* why) {
   std::string map(name_len, '\0');
   if (!f.read(map.data(), name_len) || !GetV(f, &params) || !GetV(f, &count)) return no("a damaged header");
   if (params.maxTiles <= 0 || params.maxTiles > (1 << 16) || int(count) > params.maxTiles) return no("a damaged header");
+  if (!(params.tileWidth > 0 && params.tileWidth < 1e4f) || !(params.tileHeight > 0 && params.tileHeight < 1e4f) ||
+      !std::isfinite(params.orig[0]) || !std::isfinite(params.orig[1]) || !std::isfinite(params.orig[2]))
+    return no("a damaged header");
   dtNavMesh* nav = dtAllocNavMesh();
   if (!nav || dtStatusFailed(nav->init(&params))) {
     if (nav) dtFreeNavMesh(nav);
@@ -305,6 +374,7 @@ bool Load(const std::string& path, std::string* why) {
     }
     const dtMeshHeader* header = reinterpret_cast<const dtMeshHeader*>(data);
     if (size < sizeof(dtMeshHeader) || header->magic != DT_NAVMESH_MAGIC || header->version != DT_NAVMESH_VERSION ||
+        TileSize(*header) != size ||
         dtStatusFailed(nav->addTile(data, int(size), DT_TILE_FREE_DATA, 0, nullptr))) {
       dtFree(data);
       dtFreeNavMesh(nav);
@@ -313,7 +383,7 @@ bool Load(const std::string& path, std::string* why) {
     polys += header->polyCount;
   }
   dtNavMeshQuery* query = dtAllocNavMeshQuery();
-  if (!query || dtStatusFailed(query->init(nav, 16384))) {
+  if (!query || dtStatusFailed(query->init(nav, 8192))) {  // (bounds a search: about 1 ms at worst)
     if (query) dtFreeNavMeshQuery(query);
     dtFreeNavMesh(nav);
     return no("the query could not be made");
@@ -336,10 +406,14 @@ std::string Describe() {
   return g_desc;
 }
 
-bool FindPath(const float start[3], const float end[3], const CostFn& cost, std::vector<PathPoint>* out, bool* complete) {
+bool FindPath(const float start[3], const float end[3], const CostFn& cost, std::vector<PathPoint>* out, bool* complete,
+              int* miss) {
   std::lock_guard lock(g_mutex);
   out->clear();
   *complete = false;
+  int dummy = 0;
+  int& why = miss ? *miss : dummy;
+  why = kMissStart;
   if (!g_nav || !g_query) return false;
   Filter filter;
   filter.cost = &cost;
@@ -352,8 +426,12 @@ bool FindPath(const float start[3], const float end[3], const CostFn& cost, std:
   const float goal_ext[3] = {6.0f, 8.0f, 6.0f};
   if (dtStatusFailed(g_query->findNearestPoly(end, goal_ext, &filter, &eref, ep)) || !eref) {
     const float far_ext[3] = {20.0f, 20.0f, 20.0f};
-    if (dtStatusFailed(g_query->findNearestPoly(end, far_ext, &filter, &eref, ep)) || !eref) return true;  // (no way)
+    if (dtStatusFailed(g_query->findNearestPoly(end, far_ext, &filter, &eref, ep)) || !eref) {
+      why = kMissEnd;
+      return true;  // (no way)
+    }
   }
+  why = kMissRoute;
   constexpr int kMaxPolys = 1024, kMaxStraight = 256;
   static dtPolyRef polys[kMaxPolys];
   int npolys = 0;
@@ -375,6 +453,8 @@ bool FindPath(const float start[3], const float end[3], const CostFn& cost, std:
     pt.fence = i + 1 < nstraight && AreaOf(g_nav, refs[i]) == kAreaFence;
     out->push_back(pt);
   }
+  // (No point past the start: at the goal when the route reaches it, else as near it as the mesh gets.)
+  why = out->empty() ? (*complete ? kMissHere : kMissRoute) : kMissNone;
   return true;
 }
 
@@ -391,13 +471,37 @@ bool OnMesh(const float p[3], float r) {
   return dx * dx + dz * dz <= r * r;
 }
 
+bool Nearest(const float p[3], float r, float out[3]) {
+  std::lock_guard lock(g_mutex);
+  if (!g_nav || !g_query) return false;
+  dtQueryFilter filter;
+  filter.setIncludeFlags(kFlagWalk);
+  const float ext[3] = {r, 2.0f, r};  // (not a floor over or under it: review of 1 Dec 2026)
+  dtPolyRef ref = 0;
+  if (dtStatusFailed(g_query->findNearestPoly(p, ext, &filter, &ref, out)) || !ref) return false;
+  return std::fabs(out[1] - p[1]) <= 2.0f;
+}
+
 void Block(float x, float y, float z, float r, float seconds) {
   std::lock_guard lock(g_mutex);
+  if (!g_nav || !g_query) return;
   const auto now = Clock::now();
   g_blocks.erase(std::remove_if(g_blocks.begin(), g_blocks.end(), [&](const BlockSpot& b) { return now >= b.until; }),
                  g_blocks.end());
-  if (g_blocks.size() >= 256) g_blocks.erase(g_blocks.begin());
-  g_blocks.push_back({x, y, z, r, now + std::chrono::milliseconds(int64_t(seconds * 1000))});
+  if (g_blocks.size() >= 256)  // (the one due to end soonest goes: the level-long ones stay)
+    g_blocks.erase(std::min_element(g_blocks.begin(), g_blocks.end(),
+                                    [](const BlockSpot& a, const BlockSpot& b) { return a.until < b.until; }));
+  BlockSpot spot{x, y, z, r, now + std::chrono::milliseconds(int64_t(seconds * 1000)), {}};
+  dtQueryFilter filter;
+  filter.setIncludeFlags(kFlagWalk);
+  const float c[3] = {x, y, z}, ext[3] = {r, 2.0f, r};
+  dtPolyRef found[16];
+  int n = 0;
+  g_query->queryPolygons(c, ext, &filter, found, &n, 16);
+  spot.polys.assign(found, found + n);
+  if (spot.polys.empty()) return;
+  g_blocks.push_back(std::move(spot));
+  RebuildBlocked();
 }
 
 void ForEachPoly(const std::function<void(uint8_t, int, const float*)>& fn) {
@@ -425,6 +529,7 @@ void Unblock(float x, float z, float r) {
                                   return dx * dx + dz * dz < r * r;
                                 }),
                  g_blocks.end());
+  RebuildBlocked();
 }
 
 }  // namespace bf1943::botnav

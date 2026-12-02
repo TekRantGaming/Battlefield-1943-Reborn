@@ -16,6 +16,9 @@
 #if !defined(_WIN32)
 #include <dlfcn.h>
 #endif
+#if defined(__APPLE__)
+#include <native_x_renderer/native_x_renderer.h>
+#endif
 
 #include "gpu_choice.h"
 
@@ -164,6 +167,10 @@ void ChooseVulkan() {
       if (m) FreeLibrary(m);
     }
   } unload{loader};
+#elif defined(__APPLE__)
+  // macOS: the loader beside the program, kept loaded for the renderer (it also names MoltenVK's driver file for it).
+  void* loader = native_x_renderer::MacVulkanLoader();
+  auto get = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr")) : nullptr;
 #else
   void* loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
   auto get = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr")) : nullptr;
@@ -184,6 +191,13 @@ void ChooseVulkan() {
   app.apiVersion = VK_API_VERSION_1_1;
   VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   info.pApplicationInfo = &app;
+#if defined(__APPLE__)
+  // MoltenVK is a portability driver: the loader lists it only to an instance that asks for those.
+  const char* const portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+  info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  info.enabledExtensionCount = 1;
+  info.ppEnabledExtensionNames = &portability;
+#endif
   VkInstance instance = VK_NULL_HANDLE;
   if (create(&info, nullptr, &instance) != VK_SUCCESS) {
     REXLOG_WARN("BF GPU: Vulkan: no Vulkan instance; the SDK chooses");

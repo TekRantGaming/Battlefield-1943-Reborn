@@ -4,7 +4,8 @@
 # 1. The player zip's tree equals its bf-files.txt exactly (names, sizes, sha256), bf-files.txt itself aside; every
 #    path safe; the version is -Version.
 # 2. The assets (every file in the folder): only the player zip's name contains "windows-x64.zip" and only the
-#    AppImage's "linux-x86_64.AppImage" (an updater takes the name that ends so; old ones took any containing it);
+#    AppImage's "linux-x86_64.AppImage" and the macOS app's "macos-arm64.zip" (an updater takes the name that ends so;
+#    old ones took any containing it);
 #    SHA256SUMS.txt has a matching line for each of them.
 # 3. Required files: the program, its runtime and renderer, the backend setting, the shader list, the fonts and
 #    glyphs, bf-retired.txt, recomplauncher.json (RecompLauncher's file: the player zip's only, never a server package's).
@@ -76,17 +77,21 @@ if ($null -eq $listText) { Bad 'bf-files.txt missing beside bf1943.exe in the zi
 # 2. assets
 $assets = Get-ChildItem $Release -File
 $appimages = @($assets | Where-Object { $_.Name -like '*linux-x86_64.AppImage*' })
+$macs = @($assets | Where-Object { $_.Name -like '*macos-arm64.zip*' })
 foreach ($a in $assets) {
     if ($a.Name -like '*windows-x64.zip*' -and $zipItem -and $a.Name -ne $zipItem.Name) { Bad "asset name contains windows-x64.zip: $($a.Name)" }
     if ($a.Name -like '*linux-x86_64.AppImage*' -and -not $a.Name.EndsWith('linux-x86_64.AppImage')) { Bad "asset name contains linux-x86_64.AppImage: $($a.Name)" }
+    if ($a.Name -like '*macos-arm64.zip*' -and -not $a.Name.EndsWith('macos-arm64.zip')) { Bad "asset name contains macos-arm64.zip: $($a.Name)" }
 }
 if ($appimages.Count -gt 1) { Bad "more than one AppImage: $(($appimages | ForEach-Object Name) -join ', ')" }
 # The AppImage's name is the same in every release (no version: a Steam shortcut keeps starting the file of that name).
 foreach ($a in $appimages) { if ($a.Name -ne 'BF1943-Reborn-linux-x86_64.AppImage') { Bad "the AppImage must be named BF1943-Reborn-linux-x86_64.AppImage, not $($a.Name)" } }
+if ($macs.Count -gt 1) { Bad "more than one macOS app: $(($macs | ForEach-Object Name) -join ', ')" }
+foreach ($a in $macs) { if ($a.Name -ne 'BF1943-Reborn-macos-arm64.zip') { Bad "the macOS app must be named BF1943-Reborn-macos-arm64.zip, not $($a.Name)" } }
 $sums = Join-Path $Release 'SHA256SUMS.txt'
 if (!(Test-Path $sums)) { Bad 'SHA256SUMS.txt missing' } else {
     $sumLines = Get-Content $sums
-    foreach ($a in @($zipItem) + $appimages) {
+    foreach ($a in @($zipItem) + $appimages + $macs) {
         if (!$a) { continue }
         $h = (Get-FileHash $a.FullName -Algorithm SHA256).Hash.ToLower()
         $line = $sumLines | Where-Object { $_ -match "^([0-9a-f]{64})\s+\*?$([regex]::Escape($a.Name))$" } | Select-Object -First 1
@@ -96,6 +101,10 @@ if (!(Test-Path $sums)) { Bad 'SHA256SUMS.txt missing' } else {
 foreach ($a in $appimages) {
     $b = [IO.File]::ReadAllBytes($a.FullName)
     if ($b.Length -lt 1MB -or $b[0] -ne 0x7f -or $b[1] -ne 0x45 -or $b[2] -ne 0x4c -or $b[3] -ne 0x46) { Bad "$($a.Name) is not a program (ELF)" }
+}
+foreach ($a in $macs) {
+    $b = [IO.File]::ReadAllBytes($a.FullName)
+    if ($b.Length -lt 1MB -or $b[0] -ne 0x50 -or $b[1] -ne 0x4b -or $b[2] -ne 3 -or $b[3] -ne 4) { Bad "$($a.Name) is not a zip" }
 }
 "assets: $(($assets | ForEach-Object Name) -join ', ')"
 

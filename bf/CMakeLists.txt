@@ -6,6 +6,10 @@
 
 cmake_minimum_required(VERSION 3.25)
 project(bf1943 LANGUAGES C CXX)
+# macOS: NativeXRenderer's Apple MetalFX scaler is Objective-C++ (third_party/native-x-renderer/src/metalfx.mm).
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -130,6 +134,7 @@ set(BF1943_SOURCES
     src/dev_mem_dump.cpp
     src/dev_matscan.cpp
     src/dev_call_rate.cpp
+    src/job_poll.cpp
     src/dev_config_probe.cpp
     src/look.cpp
     src/playtest_mark.cpp
@@ -152,6 +157,7 @@ set(BF1943_SOURCES
     src/modern_mode.cpp
     src/pipeline_upload.cpp
     src/report.cpp
+    src/run_logs.cpp
     src/diagnostics.cpp
     src/diagnostics_health.cpp
     src/diagnostics_blackbox.cpp
@@ -211,10 +217,33 @@ target_link_libraries(bf1943 PRIVATE bf_compat_headers)
 target_link_libraries(bf1943 PRIVATE rexhid)
 # The compatibility headers first, ahead of the SDK's: some keep a name v0.11 still uses (rex/ui/window.h).
 target_include_directories(bf1943 BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/compat")
+# cpuopt (2 Dec 2026): the recompiled game code's guest memory accesses (volatile in the generated code) with standard
+# C++ volatile semantics on Windows, as on Linux and macOS. Clang's MSVC target defaults to -fms-volatile, which makes
+# every volatile load an acquire and every store a release in LLVM: nothing in PPCContext could then stay in a host
+# register across a guest load or store, so the guest stack pointer and argument registers were reloaded from ctx after
+# each one (bf1943_recomp.89.cpp: 5% more instructions, the job scheduler's sub_82609000 8%). The order of the guest's
+# own accesses is the same either way (volatile against volatile; x86 keeps stores in order and the generated code has
+# fences for the guest's sync and lwsync), and Linux builds have always compiled it so. BF_RECOMP_MS_VOLATILE=ON: as
+# before (MSVC semantics).
+option(BF_RECOMP_MS_VOLATILE "The recompiled code with MSVC volatile semantics on Windows (acquire/release)" OFF)
+if(WIN32 AND TARGET bf1943_recompiled AND NOT BF_RECOMP_MS_VOLATILE)
+    target_compile_options(bf1943_recompiled PRIVATE -fno-ms-volatile)
+endif()
 # Linux: the SDK compiles every target with -mcmodel=large ("large executable support"), which makes each call and
 # global access an absolute 64 bit load. The program is far under the 2 GB the default model allows, so the game's
 # own code goes back to it (the flag given last wins). King Kong found this on the ROG Ally (its commit 39064772):
 # its recompiled movie decoder went from 13 to 30 FPS. (The renderer's targets: after their add_subdirectory below.)
+# macOS: an executable exports every symbol, and dyld merges weak (template and inline) symbols across all loaded
+# images. Under SDK v0.10 the program's glslang (DiligentCore's, 16.6.0) stood in for parts of the SDK library's own:
+# its GLSL compile crashed in TIntermediate::addSwizzle<int> on the first frame. The program still carries a glslang
+# beside the SDK's libraries' (NativeXRenderer's utility shaders), so it exports only the global operators new and
+# delete: SDK v0.11 replaces them in the program (rexglue_host_alloc_stub.cpp), and a replacement reaches the system's
+# C++ library only when exported. Hidden, a string the library made with malloc was freed by the SDK's allocator: a
+# crash at the start, in cvar::ApplyEnvironment.
+if(APPLE)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/bf1943_exports.txt" "__Znw*\n__Zna*\n__Zdl*\n__Zda*\n")
+    target_link_options(bf1943 PRIVATE "-Wl,-exported_symbols_list,${CMAKE_CURRENT_BINARY_DIR}/bf1943_exports.txt")
+endif()
 if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     foreach(_bf_target bf1943 bf1943_recomp bf1943_recompiled bf_recast)
         if(TARGET ${_bf_target})
@@ -390,4 +419,7 @@ if(WIN32)
     target_link_options(bf1943 PRIVATE "LINKER:/MANIFEST:EMBED" "LINKER:/MANIFESTUAC:NO"
                         "LINKER:/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/bf1943.manifest"
                         "LINKER:/MAP")
+endif()
+if(APPLE)
+    target_link_libraries(bf1943 PRIVATE "-framework CoreGraphics")  # src/sharp_text.cpp: the display's height
 endif()

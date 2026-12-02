@@ -14,6 +14,8 @@ namespace native_x_renderer {
 inline void Pause() {
 #if defined(_M_X64) || defined(__x86_64__)
   _mm_pause();
+#elif defined(__aarch64__)
+  __builtin_arm_yield();  // arm64 YIELD: the spin-loop hint (std::this_thread::yield would be a syscall)
 #else
   std::this_thread::yield();
 #endif

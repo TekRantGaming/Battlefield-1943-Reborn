@@ -53,8 +53,18 @@ const bool g_registered = [] {
 }  // namespace
 
 // EA's mix tick (r3 = the mixer object): note the object and when it ticked.
+// 0.4.8.6.1 (issues 113 and 126): at its first tick EA's mixer thread goes to high priority (rex/kernel/bf_audio.h). The
+// guest's thread priorities are ignored, so it ran at normal beside the game's main loop and the renderer's threads;
+// with the frame rate unlimited on a 4 core PC (both reports: i7-3770, Xeon E3-1240 v3) it missed its ticks: 148
+// underruns in 5 s in a report's menus, crackling, effects distorted in a busy fight. Between ticks it waits for
+// XAudio (KeWaitForSingleObject, sub_829C56B0), so the priority costs nothing while it has no work.
 REX_EXTERN(__imp__sub_82190390);
 REX_HOOK_RAW(sub_82190390) {
+  static thread_local bool raised = false;
+  if (!raised) {
+    raised = true;
+    rex::audio::RaiseAudioThreadPriority("EA's mixer thread (RWAudioCore Dac)");
+  }
   g_mixer.store(ctx.r3.u32, std::memory_order_relaxed);
   g_base.store(base, std::memory_order_relaxed);
   g_last_tick_us.store(NowUs(), std::memory_order_relaxed);

@@ -12,7 +12,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/TekRantGaming/Battlefield-1943-Reborn?style=flat-square&label=release&color=d0b05e&labelColor=1d2620)](https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/TekRantGaming/Battlefield-1943-Reborn/total?style=flat-square&color=4b5a2a&labelColor=1d2620)](https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases)
-![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Steam%20Deck-2c4a6e?style=flat-square&labelColor=1d2620)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20macOS-2c4a6e?style=flat-square&labelColor=1d2620)
 ![Players](https://img.shields.io/badge/players-24%20%C2%B7%2032%20%C2%B7%2064-2f6b62?style=flat-square&labelColor=1d2620)
 [![Licence](https://img.shields.io/badge/licence-GPL%203.0-6b3a4a?style=flat-square&labelColor=1d2620)](LICENSE)
 ![Status](https://img.shields.io/badge/status-alpha%20playtest-a8322a?style=flat-square&labelColor=1d2620)
@@ -110,9 +110,10 @@ on each server's page, and **F9 for admins** in the match for the time, the weat
 
 <table>
 <tr>
-<td width="33%" valign="top"><img src="docs/images/readme/icons/windows.png" width="40" alt=""><br><b>Windows</b><br>Windows 10 or 11, 64 bit.<br><code>BF1943-Reborn-&lt;version&gt;-windows-x64.zip</code><br><br><a href="https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/latest"><b>Download for Windows</b></a></td>
-<td width="33%" valign="top"><img src="docs/images/readme/icons/linux.png" width="40" alt=""><br><b>Linux and Steam Deck</b><br>x86_64, glibc 2.35 or newer.<br><code>BF1943-Reborn-linux-x86_64.AppImage</code><br><br><a href="https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/latest"><b>Download for Linux</b></a></td>
-<td width="33%" valign="top"><img src="docs/images/readme/icons/server.png" width="40" alt=""><br><b>Server package</b><br>Optional, for hosts only. Windows or Linux.<br><code>BF1943-Reborn-Server-&lt;version&gt;-windows.zip</code>, <code>-linux.tar.gz</code> or the server AppImage<br><a href="#hosting-a-server"><b>About hosting</b></a></td>
+<td width="25%" valign="top"><img src="docs/images/readme/icons/windows.png" width="40" alt=""><br><b>Windows</b><br>Windows 10 or 11, 64 bit.<br><code>BF1943-Reborn-&lt;version&gt;-windows-x64.zip</code><br><br><a href="https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/latest"><b>Download for Windows</b></a></td>
+<td width="25%" valign="top"><img src="docs/images/readme/icons/linux.png" width="40" alt=""><br><b>Linux and Steam Deck</b><br>x86_64, glibc 2.35 or newer.<br><code>BF1943-Reborn-linux-x86_64.AppImage</code><br><br><a href="https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/latest"><b>Download for Linux</b></a></td>
+<td width="25%" valign="top"><img src="docs/images/readme/icons/screen.png" width="40" alt=""><br><b>macOS</b><br>Apple silicon (M1 or newer), macOS 14.4 or newer.<br><code>BF1943-Reborn-macos-arm64.zip</code><br><br><b>Coming soon:</b> the Mac app is not in a release yet.</td>
+<td width="25%" valign="top"><img src="docs/images/readme/icons/server.png" width="40" alt=""><br><b>Server package</b><br>Optional, for hosts only. Windows or Linux.<br><code>BF1943-Reborn-Server-&lt;version&gt;-windows.zip</code>, <code>-linux.tar.gz</code> or the server AppImage<br><a href="#hosting-a-server"><b>About hosting</b></a></td>
 </tr>
 </table>
 
@@ -123,13 +124,13 @@ on each server's page, and **F9 for admins** in the match for the time, the weat
 
 ### System requirements
 
-| | Windows | Linux |
-| :--- | :--- | :--- |
-| **System** | Windows 10 or 11, 64 bit | x86_64 with glibc 2.35 or newer: Ubuntu 22.04, Linux Mint 21, Debian 12, SteamOS, Bazzite and newer |
-| **Processor** | With SSE4.2: Intel Core i3, i5, i7, AMD FX, Ryzen or newer | the same |
-| **Memory** | 8 GB | 8 GB |
-| **Graphics** | Vulkan. NVIDIA GTX 10 series, AMD RX 5000 series, Intel Arc or newer recommended | Vulkan: Mesa's RADV or NVIDIA's driver |
-| **Online** | An internet connection to play online | the same, and `curl` for updates |
+| | Windows | Linux | macOS |
+| :--- | :--- | :--- | :--- |
+| **System** | Windows 10 or 11, 64 bit | x86_64 with glibc 2.35 or newer: Ubuntu 22.04, Linux Mint 21, Debian 12, SteamOS, Bazzite and newer | macOS 14.4 (Sonoma) or newer |
+| **Processor** | With SSE4.2: Intel Core i3, i5, i7, AMD FX, Ryzen or newer | the same | Apple silicon: M1 or newer (not Intel Macs) |
+| **Memory** | 8 GB | 8 GB | 8 GB |
+| **Graphics** | Vulkan. NVIDIA GTX 10 series, AMD RX 5000 series, Intel Arc or newer recommended | Vulkan: Mesa's RADV or NVIDIA's driver | The Mac's own (Metal; the Vulkan layer comes with the game) |
+| **Online** | An internet connection to play online | the same, and `curl` for updates | the same |
 
 The measurements behind them: [docs/SYSTEM-REQUIREMENTS.md](docs/SYSTEM-REQUIREMENTS.md).
 
@@ -161,11 +162,25 @@ not cleared this build's files.
 The game uses Wayland where it is available, and X11 or XWayland elsewhere. Videos in the news window open on YouTube
 in your browser.
 
+### Install on macOS
+
+The Mac app is not in a release yet: it follows once it has been built and tested on a Mac. When it is out:
+
+1. Download **BF1943-Reborn-macos-arm64.zip** from the [latest release](https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/latest),
+   open it, and move **BF1943 Reborn** to your **Applications** folder.
+2. The app is not notarised by Apple yet, so the first time, right click it and choose **Open**, then **Open** again
+   (or allow it under **System Settings, Privacy & Security**). After that it opens normally.
+3. The first start is the same as on Windows. macOS asks once for the microphone (voice chat) and, if you join games
+   on your network, for the local network.
+
+Your game files, settings, logs and crash reports are in `~/Library/Application Support/BF1943 Reborn`. MSAA is not
+offered on a Mac (Apple's shader compiler cannot build the game's shaders with it); Apple MetalFX upscaling is.
+
 ### Updates
 
 **The game updates itself.** At every start it looks at this page's latest release; a newer one is downloaded, checked
 against the release's `SHA256SUMS.txt`, installed and started. On Windows only the files that changed are replaced, and
-if any of them cannot be, every one is put back; on Linux the AppImage replaces itself. Your `game` and `user` folders
+if any of them cannot be, every one is put back; on Linux the AppImage replaces itself, and on macOS the app. Your `game` and `user` folders
 are never touched, and the shaders are prepared once more for the new version. The servers only let the newest version
 in: when a newer one is out, a pop-up says so, with **Update**.
 
@@ -523,8 +538,8 @@ cd bf
 build.bat bf-relwithdebinfo
 ```
 
-The game is in `bf\out\build\bf-relwithdebinfo`. Linux builds run in WSL with the scripts in `tools/linux`. All the
-steps: [BUILDING.md](BUILDING.md). Third party code and its licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The game is in `bf\out\build\bf-relwithdebinfo`. Linux builds run in WSL with the scripts in `tools/linux`; macOS
+builds on a Mac with Apple silicon, with the Vulkan SDK. All the steps: [BUILDING.md](BUILDING.md). Third party code and its licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 </details>
 
@@ -548,6 +563,11 @@ steps: [BUILDING.md](BUILDING.md). Third party code and its licences: [THIRD_PAR
 - **[@Erubadhron](https://github.com/Erubadhron)**: deploy map clicks that land where you click
   ([pull request 31](../../pull/31)).
 - **[@Xarishark](https://github.com/Xarishark)**: installing the game from RecompLauncher ([pull request 70](../../pull/70)).
+- **[@HollywoodExplorer](https://github.com/HollywoodExplorer)**: the game on macOS with Apple silicon
+  ([pull request 101](../../pull/101)), seamless ground on the infantry maps ([pull request 117](../../pull/117)),
+  teammate name tags on ultrawide screens ([pull request 128](../../pull/128)), a deploy screen crash fix
+  ([pull request 129](../../pull/129)), the shader check's cache folder ([pull request 116](../../pull/116)) and switching
+  backends without a restart ([pull request 130](../../pull/130)).
 - **[@DicksonWu654](https://github.com/DicksonWu654)** (Dickson Wu, from SEAL & CertiK): reported an issue to us
   privately, fixed in 0.4.7.5.
 - [**ReXGlue SDK**](https://github.com/rexglue/rexglue-sdk) (BSD 3 Clause), derived from

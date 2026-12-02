@@ -97,6 +97,9 @@ void GameMenuPadRaw(const uint8_t* gamepad);  // game_menu.cpp: the controller's
 void ShowGameMenu();
 void ShowPauseMenu();
 void PressBf(const std::vector<uint16_t>& presses);
+bool OnlineBackendSwitchedLately();  // online_services.cpp: a backend switch in the last 20 s
+bool OnlineBackendReady();           // online_services.cpp: signed in again since the last switch
+bool GameDialogsOpen();              // below: one of the game's dialogs is up (its numDialogs)
 bool GameMenuPassing();
 void NoteMatchDevice(bool keyboard);  // game_menu.cpp: the device used in the match, for the HUD's prompts
 void NoteGameMenuSignal();  // game_menu.cpp: BF's own menu screen is up
@@ -264,6 +267,15 @@ uint16_t Step() {
     g.script.clear();
     Enter(Stage::kReturning);
     g_walking = true;
+  }
+  // A backend switch (online_services.cpp SwitchOnlineBackend, 1 Dec 2026): the game says its connection to EA was
+  // lost, signs in to the new backend at once, and leaves the notice up. The player never chose that: A takes it away
+  // behind our menu (the user: "should automatically be accepted in the background"), but only once the sign in is
+  // done: an A while it ran stopped it (run of 1 Dec 17:51, A 0.3 s after the cut: no Theater again, the join waited).
+  if (bf1943::OnlineBackendSwitchedLately() && bf1943::OnlineBackendReady() && g.stage != Stage::kInGame &&
+      g.stage != Stage::kBoot && g.dialogs > 0 && now >= g.next_press) {
+    Press(kA), g.next_press = now + std::chrono::seconds(1);
+    REXLOG_INFO("BF menu driver: the backend switch's lost connection notice taken away ({} dialog(s) open)", g.dialogs);
   }
   switch (g.stage) {
     case Stage::kReturning:
@@ -565,6 +577,10 @@ bool LevelReady() {
 int MenuDriverStage() {
   std::lock_guard<std::mutex> lock(g.mutex);
   return static_cast<int>(g.stage);
+}
+bool GameDialogsOpen() {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  return g.dialogs > 0;
 }
 
 }  // namespace bf1943
@@ -1546,22 +1562,36 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     }
   }
 #if defined(BF_DEV_TOOLS)
-  // Benchmarks (tools/bench). BF_BENCH_TURN=<seconds>[,<strength>]: from that many seconds after joining, the right
-  // stick held to the right (default half way): the soldier turns on the spot at a steady rate, so a benchmark sweeps
-  // the whole view around the spawn point the same way every run.
+  // Benchmarks (tools/bench). BF_BENCH_TURN=<seconds>[,<strength>[,<swing>]]: from that many seconds after joining, the
+  // right stick held to the right (default half way): the soldier turns on the spot at a steady rate, so a benchmark
+  // sweeps the whole view around the spawn point the same way every run. With a swing (seconds), the stick goes from
+  // right to left and back over that time instead, as a thumb does (the gun's lag follows the stick's changes); a
+  // negative swing slams it full right and full left by turns. A fourth value, the stick's direction in degrees (0
+  // right, 90 up, 45 up and right; fastturn-gun-0487 pitch), moves it along that line instead of across.
   {
-    static const std::pair<double, double> turn = [] {
+    struct Turn {
+      double at = -1, strength = 0.5, swing = 0, angle = 0;
+    };
+    static const Turn turn = [] {
       const char* v = std::getenv("BF_BENCH_TURN");
-      double at = -1, strength = 0.5;
-      if (v && *v) std::sscanf(v, "%lf,%lf", &at, &strength);
-      return std::make_pair(at, std::clamp(strength, -1.0, 1.0));
+      Turn t;
+      if (v && *v) std::sscanf(v, "%lf,%lf,%lf,%lf", &t.at, &t.strength, &t.swing, &t.angle);
+      t.strength = std::clamp(t.strength, -1.0, 1.0);
+      return t;
     }();
     static std::chrono::steady_clock::time_point turn_joined{};
-    if (turn.first >= 0 && bf1943::InMatch() && !menu && !hidden) {
+    if (turn.at >= 0 && bf1943::InMatch() && !menu && !hidden) {
       if (!turn_joined.time_since_epoch().count()) turn_joined = std::chrono::steady_clock::now();
-      if (std::chrono::duration<double>(std::chrono::steady_clock::now() - turn_joined).count() > turn.first) {
-        const int16_t x = int16_t(turn.second * 32767);
+      const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - turn_joined).count();
+      if (since > turn.at) {
+        // A negative swing (fastturn-gun-0487): the stick slammed full one way and the other by turns over that time.
+        const double wave = turn.swing != 0 ? std::sin(6.283185307 * (since - turn.at) / std::fabs(turn.swing)) : 1.0;
+        const double held = turn.swing < 0 ? (wave >= 0 ? 1.0 : -1.0) : wave;
+        const double rad = turn.angle * 3.14159265358979 / 180.0;
+        const int16_t x = int16_t(std::clamp(turn.strength * held * std::cos(rad), -1.0, 1.0) * 32767);
+        const int16_t y = int16_t(std::clamp(turn.strength * held * std::sin(rad), -1.0, 1.0) * 32767);
         p[12] = uint8_t(uint16_t(x) >> 8), p[13] = uint8_t(x);
+        if (turn.angle != 0) p[14] = uint8_t(uint16_t(y) >> 8), p[15] = uint8_t(y);
       }
     }
   }

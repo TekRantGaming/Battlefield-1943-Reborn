@@ -82,6 +82,35 @@ REXCVAR_DEFINE_BOOL(bf_smooth_motion_predict, false, "BF1943",
 REXCVAR_DEFINE_BOOL(bf_smooth_bones, false, "BF1943",
                     "Experimental, with bf_smooth_motion: each bone's own movement blended between the game's ticks "
                     "too, the first person arms and gun included");
+// perf-04861 (GitHub issue 127, 2 Dec 2026: "the first-person gun shakes violently" below 60 FPS). The game poses the
+// first person arms and gun (bones of the local soldier's own skeleton) from its own per tick state: from the soldier's
+// yaw at the tick, never with the view's per frame turn (look.cpp's offset), and with a sway that follows how the turn
+// was split over the update's ticks. At 60 ticks and 40 to 59 FPS a frame holds one tick or two by turns, so against a
+// view that turns evenly the gun went back and forth by 0.8 degrees a frame (7 mm a frame at 40 FPS: run gr_r05_40, 66%
+// of frames over 5 mm, 83% reversing; steady at 30 and 60 FPS). Measured: the gun's angle against the view = -1.06 x the
+// offset - 0.33 x the update's own turn (run ar_40); with the tick clock off, 0.86 degrees per tick held (run arnt_40).
+// With this on, while the client's updates hold different numbers of ticks and the soldier is on foot, the arms and
+// gun's angle against the view (the aim matrix the camera copies) is followed with a 60 ms time constant and the
+// skeleton is turned about the eye by what the frame's own value is off that: their slow sway and lag stay, the frame
+// to frame back and forth goes. Drawn only: the game's own state, the aim and the server never see it.
+REXCVAR_DEFINE_BOOL(bf_steady_fp_gun, true, "BF1943",
+                    "The first person arms and gun held steady against the view while frames hold different numbers of "
+                    "game ticks (an uneven frame rate below or around the tick rate): their frame to frame back and "
+                    "forth is smoothed over 60 ms; their own sway stays");
+REXCVAR_DEFINE_DOUBLE(bf_steady_fp_gun_time, 0.06, "BF1943",
+                      "bf_steady_fp_gun: the time constant (seconds) the arms and gun's angle against the view follows");
+// fastturn-gun-0487 (TekRantGaming, 2 Dec 2026: on fast view turns, most with a fast mouse, the gun moves in ways it
+// should not). Skeleton roots are blended between their last two tick values by the frame's phase unless something
+// moves them between ticks (Follow, kRootTolerance). The local soldier's own first person skeleton on foot follows the
+// aim matrix, which look.cpp turns and carries on every frame for the camera; but at 60 FPS every frame holds a tick,
+// so its root never changed between ticks, was blended a tick behind, and the arms and gun trailed the view by the
+// phase's share of a frame's turn (run h_flick_60: 2.0 degrees at 1500 degrees a second, snapping back in one frame
+// when the turn stopped; up to a frame's whole turn at other phases). At 120 FPS the same after a second without a
+// turn: the root counted as still and the first frames of a flick were blended behind. With this on, that root is
+// drawn as the game and look.cpp place it on every frame, as the camera is: never blended. Drawn only.
+REXCVAR_DEFINE_BOOL(bf_fp_frame_root, true, "BF1943",
+                    "The first person arms and gun placed with the frame's view on foot, never blended a tick behind "
+                    "it (at 60 FPS they trailed the view on fast turns and jumped when the turn stopped)");
 REXCVAR_DEFINE_BOOL(bf_smooth_bones_aim, true, "BF1943",
                     "With bf_smooth_bones: a bone the game also moves on every frame (the first person arms and gun "
                     "follow the aim) has its change at each tick eased in over the tick, the rest left as it is");
@@ -92,8 +121,11 @@ uint64_t ClientTicks();     // vehicle_camera.cpp
 bool VehicleCameraFrame();  // vehicle_camera.cpp: the camera manager is running for a vehicle
 uint32_t LocalSoldierEntity();  // look.cpp
 bool LocalOnFoot();             // look.cpp
+bool LocalSeated(const uint8_t* base);  // look.cpp
 double TickBlendPhase();        // below
 double FramePhase();            // below
+void GunBlendPublish(uint8_t* base);  // tick_rate.cpp: the gun's lag and springs at this frame's phase
+void GunBlendRestore(uint8_t* base);  // tick_rate.cpp: and the tick's own back for the tick
 bool DevClientUpdate(PPCContext& ctx, uint8_t* base);  // dev_call_rate.cpp: true when it ran the update itself
 extern std::atomic<bool> g_in_client_tick;  // vehicle_camera.cpp
 }  // namespace bf1943
@@ -222,7 +254,7 @@ struct Parts {
   bool mirrored;  // a left handed basis (a camera's forward row points back): the third row taken negated
   Quat q;
 };
-bool Split(const Xf& a, Parts& p) {
+bool SplitCompute(const Xf& a, Parts& p) {
   double r[3][3];
   for (int i = 0; i < 3; ++i) {
     const double len = std::sqrt(double(a.m[i][0]) * a.m[i][0] + double(a.m[i][1]) * a.m[i][1] +
@@ -246,6 +278,38 @@ bool Split(const Xf& a, Parts& p) {
     for (int c = 0; c < 3; ++c)
       if (std::abs(back[i][c] - r[i][c]) > 2e-3) return false;  // not a rotation (a mirror or a skew)
   return true;
+}
+// cpuopt (2 Dec 2026): the same split remembered. Blend splits a root's last two tick transforms on every frame, but they
+// change only at the game's 30 Hz tick: at 150 FPS each split was worked out five times over (Split and Blend were 2.4
+// and 2.9% of the main thread's samples at 3 cores in a full Guadalcanal, run prof2_gc3_base). A small table on each
+// thread, keyed by the rotation part's exact bits, gives back the same result (Split is a function of those bits only).
+// BF_AB_SPLIT_NOCACHE=1: worked out every time.
+bool Split(const Xf& a, Parts& p) {
+  static const bool nocache = [] {
+    const char* v = std::getenv("BF_AB_SPLIT_NOCACHE");
+    return v && *v == '1';
+  }();
+  if (nocache) return SplitCompute(a, p);
+  struct Entry {
+    uint32_t key[9];
+    bool valid, ok;
+    Parts parts;
+  };
+  thread_local std::array<Entry, 256> cache{};
+  uint32_t key[9];
+  std::memcpy(key, a.m, sizeof(key));  // m[0..2][0..2]: the scaled rotation rows
+  uint32_t h = 2166136261u;
+  for (uint32_t w : key) h = (h ^ w) * 16777619u;
+  Entry& e = cache[(h ^ (h >> 16)) & 255];
+  if (e.valid && std::memcmp(e.key, key, sizeof(key)) == 0) {
+    if (e.ok) p = e.parts;
+    return e.ok;
+  }
+  const bool ok = SplitCompute(a, p);
+  std::memcpy(e.key, key, sizeof(key));
+  e.valid = true, e.ok = ok;
+  if (ok) e.parts = p;
+  return ok;
 }
 
 // a to b at t (0 a, 1 b, above 1 on past b): the position when `move`, the rotation and scale when `turn`, b's own
@@ -510,6 +574,8 @@ constexpr uint32_t kPoseSlots = 1u << 16;  // 32 bytes each
 std::atomic<uint32_t> g_pose_scratch{0}, g_pose_slot{0};
 std::mutex g_pose_alloc;
 thread_local bool t_in_skeleton = false;  // inside a skeleton update we look after
+std::atomic<bool> g_uneven_ticks{false};  // perf-04861: the client's last 32 updates held different numbers of ticks
+thread_local bool t_steady_relog = false;  // perf-04861: the skeleton's second pass (BF_DEV_BONELOG logs it again)
 thread_local uint32_t t_root = 0;         // that update's root as the game gave it (BF_DEV_BONELOG=identity)
 thread_local const char* t_bone_why = "";  // why the last bone was or was not blended (BF_DEV_BONELOG)
 
@@ -1328,6 +1394,7 @@ void TickBlendBeforeTick(uint8_t* base) {
     RestoreCameraForTick(base);
   RestoreTreesLocked(base);
   g_trees_updated.clear();
+  GunBlendRestore(base);
 }
 
 // The ground fog's movers (NativeXRenderer's D231: "ground fog that can be pushed around by any dynamic object ...
@@ -1471,6 +1538,7 @@ void TickBlendAfterTick(uint8_t* base) {
   // camera manager's camera ours again.
   g_frame_phase.store(TickBlendPhase(), std::memory_order_relaxed);
   PublishTreesLocked(base, false);
+  GunBlendPublish(base);
 #if defined(BF_DEV_TOOLS)
   static const bool no_reapply = std::getenv("BF_DEV_NO_REAPPLY") != nullptr;  // to compare
   if (no_reapply) g.reapply = 0;
@@ -2026,11 +2094,13 @@ REX_HOOK_RAW(sub_823961E8) {
 #if defined(BF_DEV_TOOLS)
   DevMark("upd+");
 #endif
+  const uint64_t ticks_before = bf1943::ClientTicks();
   {
     std::lock_guard lock(g.mutex);
     g_frame_phase.store(bf1943::TickBlendPhase(), std::memory_order_relaxed);
     PublishTreesLocked(base, false);
     PublishCameraEstimateLocked(base);
+    bf1943::GunBlendPublish(base);
   }
 #if defined(BF_DEV_TOOLS)
   if (!bf1943::DevClientUpdate(ctx, base))
@@ -2040,6 +2110,18 @@ REX_HOOK_RAW(sub_823961E8) {
   DevMark("upd-");
 #endif
   g_updates.fetch_add(1, std::memory_order_relaxed);
+  {  // perf-04861: the ticks this update held; uneven when the last 32 differ (a long frame of 4 or more is left out)
+    static uint8_t held[32] = {};
+    static uint32_t at = 0, filled = 0;
+    const uint64_t n = bf1943::ClientTicks() - ticks_before;
+    if (n <= 3) {
+      held[at++ % 32] = uint8_t(n);
+      filled = std::min<uint32_t>(filled + 1, 32);
+      uint8_t lo = 255, hi = 0;
+      for (uint32_t i = 0; i < filled; ++i) lo = std::min(lo, held[i]), hi = std::max(hi, held[i]);
+      g_uneven_ticks.store(filled >= 8 && lo != hi, std::memory_order_relaxed);
+    }
+  }
 }
 
 REX_EXTERN(__imp__sub_822AE5D0);
@@ -2280,6 +2362,222 @@ void DevSkeleton(PPCContext& ctx, const uint8_t* base, const Xf* root_xf) {
 #endif
 
 // A skeleton's update (sub_826D41B8; r9 the root transform, null for none).
+namespace {
+// bf_steady_fp_gun: the local soldier's skeleton just posed (its bone transforms at bones, count of them): the angle of
+// its bones near the eye against the aim (yaw about the vertical, pitch about the view's right), followed with the time
+// constant, and the whole skeleton turned about the eye by the follower's lead over this frame's value, while the
+// frames are uneven. Returns whether it turned it.
+struct SteadyGun {
+  std::mutex mutex;
+  bool have = false;
+  double yaw = 0, pitch = 0;  // the followed angles against the aim, radians
+  Clock::time_point at{};
+  uint64_t turned = 0, frames = 0;
+} g_steady;
+// BF_DEV_FPROOT_WORLD=1 (dev builds, A/B): the first person skeleton known, and the steady gun measured and turned, in
+// the world's axes as in f0966a354, not the view's (fastturn-gun-0487 pitch). BF_DEV_GUNVIEW always uses the view's.
+bool DevWorldAxes() {
+#if defined(BF_DEV_TOOLS)
+  static const bool on = std::getenv("BF_DEV_FPROOT_WORLD") != nullptr;
+  return on;
+#else
+  return false;
+#endif
+}
+// v turned by angle a about the unit axis u (Rodrigues).
+void SteadyTurn(const double u[3], double a, double v[3]) {
+  const double c = std::cos(a), sn = std::sin(a), d = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const double x[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+  for (int i = 0; i < 3; ++i) v[i] = v[i] * c + x[i] * sn + u[i] * d * (1 - c);
+}
+// The mean direction from the eye of the bones near it (the arms and the gun), into d (not unit length); returns how
+// many count. Each bone weighs 1 from 0.1 to 0.6 m and fades to 0 at 0.05 and 0.8 m (fastturn-gun-0487): with a hard
+// 0.8 m edge one bone stepping across it (120 bones near, then 121) moved the mean 0.22 degrees in one frame, and the
+// follower turned the arms and gun back and forth by up to half a degree with the view standing still (run f_still_120).
+int NearBoneDirection(const uint8_t* base, uint32_t bones, uint32_t count, const double eye[3], double d[3]) {
+  d[0] = d[1] = d[2] = 0;
+#if defined(BF_DEV_TOOLS)
+  static const bool hard = std::getenv("BF_DEV_STEADY_HARD") != nullptr;  // A/B: the hard edges as before
+#else
+  constexpr bool hard = false;
+#endif
+  int nearby = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* b = base + bones + i * 64;
+    const double v[3] = {BeF(b + 48) - eye[0], BeF(b + 52) - eye[1], BeF(b + 56) - eye[2]};
+    const double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (!(l > 0.05 && l < 0.8)) continue;
+    const double w = hard ? 1.0 : std::min({1.0, (l - 0.05) / 0.05, (0.8 - l) / 0.2});
+    for (int c = 0; c < 3; ++c) d[c] += w * v[c] / l;
+    ++nearby;
+  }
+  return nearby;
+}
+bool SteadyFirstPersonGun(const uint8_t* base, uint32_t entity, uint32_t bones, uint32_t count, double up[3],
+                          double right[3], double& turn_yaw, double& turn_pitch) {
+  turn_yaw = turn_pitch = 0;
+  if (!entity || !bones || count == 0 || count > 512) return false;
+  const uint8_t* aim = base + entity + 688;
+  const double fwd[3] = {BeF(aim + 32), BeF(aim + 36), BeF(aim + 40)};
+  const double eye[3] = {BeF(base + entity + 736), BeF(base + entity + 740), BeF(base + entity + 744)};
+  const double fh = std::hypot(fwd[0], fwd[2]);
+  if (!(fh > 1e-3) || !std::isfinite(eye[0] + eye[1] + eye[2])) return false;
+  // The mean direction from the eye of the bones within 0.8 m of it (the arms and the gun).
+  double d[3];
+  const int nearby = NearBoneDirection(base, bones, count, eye, d);
+  if (nearby < 4) return false;
+  const double dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  if (!(dl > 1e-3)) return false;
+  // The view's own axes (its yaw and pitch, no roll), and the angles in them: across (about the view's up) and up
+  // (about its right), as the screen shows them. fastturn-gun-0487 (pitch): measured about the world's vertical, the
+  // arms and gun's direction ran through it looking down (the gun sits some 40 degrees below the view), its yaw swung
+  // round and the follower turned the gun about the screen's middle; turned about the world's vertical it rolled.
+  const double fl = std::sqrt(fh * fh + fwd[1] * fwd[1]);
+  const double vf[3] = {fwd[0] / fl, fwd[1] / fl, fwd[2] / fl};
+  const double vr[3] = {fwd[2] / fh, 0, -fwd[0] / fh};
+  const double vu[3] = {-vf[1] * fwd[0] / fh, fh / fl, -vf[1] * fwd[2] / fh};
+  const auto angles = [&](const double v[3], double& across, double& upward) {
+    const double x = v[0] * vr[0] + v[2] * vr[2], y = v[0] * vu[0] + v[1] * vu[1] + v[2] * vu[2];
+    const double z = v[0] * vf[0] + v[1] * vf[1] + v[2] * vf[2];
+    across = std::atan2(x, z), upward = std::atan2(y, std::hypot(x, z));
+  };
+  double yaw, pitch;
+  angles(d, yaw, pitch);
+  const bool world = DevWorldAxes();
+  if (world) {
+    yaw = std::atan2(fwd[0] * d[2] - fwd[2] * d[0], fwd[0] * d[0] + fwd[2] * d[2]);
+    pitch = std::asin(std::clamp(d[1] / dl, -1.0, 1.0)) - std::asin(std::clamp(fwd[1] / fl, -1.0, 1.0));
+  }
+  const auto now = Clock::now();
+  {
+    std::lock_guard lock(g_steady.mutex);
+    const double dt = g_steady.have ? std::chrono::duration<double>(now - g_steady.at).count() : 1.0;
+    g_steady.at = now;
+    // A new pose (a weapon change, a reload's big move, a respawn) or a pause: followed at once.
+    if (!g_steady.have || dt > 0.25 || std::abs(yaw - g_steady.yaw) > 0.15 || std::abs(pitch - g_steady.pitch) > 0.15) {
+      g_steady.have = true, g_steady.yaw = yaw, g_steady.pitch = pitch;
+      return false;
+    }
+    const double tau = std::clamp(REXCVAR_GET(bf_steady_fp_gun_time), 0.005, 0.5);
+    const double k = 1.0 - std::exp(-dt / tau);
+    g_steady.yaw += (yaw - g_steady.yaw) * k;
+    g_steady.pitch += (pitch - g_steady.pitch) * k;
+    ++g_steady.frames;
+    const bool uneven = g_uneven_ticks.load(std::memory_order_relaxed);
+    if (uneven) turn_yaw = g_steady.yaw - yaw, turn_pitch = g_steady.pitch - pitch, ++g_steady.turned;
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_STEADY_LOG=<lines>: each update's raw angles and the turn given (shown = raw + turn); BF_DEV_STEADY_TEST=
+    // <degrees>: a fixed extra yaw turn, to see in a picture that the drawn arms follow the rewritten bones.
+    static const int log_lines = [] {
+      const char* v = std::getenv("BF_DEV_STEADY_LOG");
+      return v && *v ? std::atoi(v) : 0;
+    }();
+    static const double test_deg = [] {
+      const char* v = std::getenv("BF_DEV_STEADY_TEST");
+      return v && *v ? std::atof(v) : 0.0;
+    }();
+    static int logged = 0;
+    if (logged < log_lines) {
+      ++logged;
+      REXLOG_INFO("BF steady gun: update {} tick {} raw {:.5f} {:.5f} turn {:.5f} {:.5f} uneven {} near {}",
+                  bf1943::ClientUpdates(), bf1943::ClientTicks(), yaw, pitch, turn_yaw, turn_pitch, uneven, nearby);
+    }
+    if (test_deg != 0.0) turn_yaw += test_deg * 3.14159265358979 / 180.0;
+#endif
+    if (turn_yaw == 0.0 && turn_pitch == 0.0) return false;
+  }
+  // The view's axes, signed so that a positive turn raises the measured angle (checked on the bones' own direction).
+  for (int c = 0; c < 3; ++c) up[c] = vu[c], right[c] = vr[c];
+  if (world) {
+    up[0] = 0, up[1] = 1, up[2] = 0;
+    double probe[3] = {d[0] / dl, d[1] / dl, d[2] / dl};
+    SteadyTurn(up, 0.01, probe);
+    if (std::atan2(fwd[0] * probe[2] - fwd[2] * probe[0], fwd[0] * probe[0] + fwd[2] * probe[2]) < yaw) up[1] = -1;
+    double probe2[3] = {d[0] / dl, d[1] / dl, d[2] / dl};
+    SteadyTurn(right, 0.01, probe2);
+    if (probe2[1] < d[1] / dl) right[0] = -right[0], right[1] = -right[1], right[2] = -right[2];
+  } else {
+    double a, b;
+    double probe[3] = {d[0] / dl, d[1] / dl, d[2] / dl};
+    SteadyTurn(up, 0.01, probe);
+    angles(probe, a, b);
+    if (a < yaw) up[0] = -up[0], up[1] = -up[1], up[2] = -up[2];
+    double probe2[3] = {d[0] / dl, d[1] / dl, d[2] / dl};
+    SteadyTurn(right, 0.01, probe2);
+    angles(probe2, a, b);
+    if (b < pitch) right[0] = -right[0], right[1] = -right[1], right[2] = -right[2];
+  }
+  return true;
+}
+
+#if defined(BF_DEV_TOOLS)
+// BF_DEV_GUNVIEW=<lines> (fastturn-gun-0487): the local soldier's skeleton as drawn (after its last pass): the mean
+// direction from the eye of its bones within 0.8 m (the arms and the gun) against the aim matrix (yaw about the
+// vertical, pitch), the aim's own yaw, and the direction and eye in the world (for the rendered camera of the same
+// update offline: BF_DEV_VIEWLINES), with the time, frame, client update, tick and frame phase.
+int DevGunViewLines() {
+  static const int n = [] {
+    const char* v = std::getenv("BF_DEV_GUNVIEW");
+    return v && *v ? std::atoi(v) : 0;
+  }();
+  return n;
+}
+bool DevGunViewOn() { return DevGunViewLines() > 0; }
+void DevGunView(const uint8_t* base, uint32_t entity, uint32_t bones, uint32_t count) {
+  static std::atomic<int> lines{0};
+  static const auto start = Clock::now();
+  if (!bones || count == 0 || count > 512 || lines.load(std::memory_order_relaxed) >= DevGunViewLines()) return;
+  const uint8_t* aim = base + entity + 688;
+  const double fwd[3] = {BeF(aim + 32), BeF(aim + 36), BeF(aim + 40)};
+  const double eye[3] = {BeF(base + entity + 736), BeF(base + entity + 740), BeF(base + entity + 744)};
+  const double fh = std::hypot(fwd[0], fwd[2]);
+  if (!(fh > 1e-3)) return;
+  double d[3];
+  const int nearby = NearBoneDirection(base, bones, count, eye, d);
+  const double dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  if (nearby < 4 || !(dl > 1e-3)) return;
+  for (double& x : d) x /= dl;
+  const double yaw = std::atan2(fwd[0] * d[2] - fwd[2] * d[0], fwd[0] * d[0] + fwd[2] * d[2]);
+  const double pitch = std::asin(std::clamp(d[1], -1.0, 1.0)) -
+                       std::asin(std::clamp(fwd[1] / std::sqrt(fh * fh + fwd[1] * fwd[1]), -1.0, 1.0));
+  lines.fetch_add(1, std::memory_order_relaxed);
+  REXLOG_INFO("BF gunview: t {} frame {} update {} tick {} f {:.3f} yaw {:.5f} pitch {:.5f} aim {:.5f} dir {:.6f} {:.6f} "
+              "{:.6f} eye {:.4f} {:.4f} {:.4f} near {}",
+              std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count(),
+              g_frame.load(std::memory_order_relaxed), bf1943::ClientUpdates(), bf1943::ClientTicks(),
+              bf1943::FramePhase(), yaw, pitch, std::atan2(fwd[0], fwd[2]), d[0], d[1], d[2], eye[0], eye[1], eye[2],
+              nearby);
+}
+#endif
+
+// Whether a skeleton's root (its transform as the update was handed it) is the local soldier's own first person one: it
+// sits under the eye, within 1 m across and from 0.5 m above to 2.5 m below it. Measured in the aim's own frame, with
+// the view's pitch (fastturn-gun-0487, TekRantGaming on 0.4.8.7-test4: "when moving up or down it glitches out"): that
+// root turns with the view about the eye, so the same test in the world's axes held only within about 40 degrees of
+// level (run pb_flick_60: no frame steeper than that passed). Looking further up or down the skeleton was not known as
+// ours: bf_fp_frame_root let its root be blended a tick behind the view again (the arms and gun trailed it and snapped
+// back, as on fast turns before f0966a354), and bf_steady_fp_gun let go of it, then took it up again on the way back.
+// Level, the two tests are the same.
+bool RootUnderEye(const uint8_t* base, uint32_t entity, const Xf& root, bool world = DevWorldAxes()) {
+  const double eye[3] = {BeF(base + entity + 736), BeF(base + entity + 740), BeF(base + entity + 744)};
+  const double v[3] = {root.m[3][0] - eye[0], root.m[3][1] - eye[1], root.m[3][2] - eye[2]};
+  if (!std::isfinite(v[0] + v[1] + v[2])) return false;
+  const uint8_t* aim = base + entity + 688;
+  const double fwd[3] = {BeF(aim + 32), BeF(aim + 36), BeF(aim + 40)};
+  const double fl = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+  const double fh = std::hypot(fwd[0], fwd[2]);
+  // The aim's up (its yaw and pitch, no roll): level, the world's.
+  double up[3] = {0, 1, 0};
+  if (!world && fl > 1e-3 && fh > 1e-3 * fl) {
+    const double s = fwd[1] / fl, c = fh / fl;  // the pitch's sine and cosine
+    up[0] = -s * fwd[0] / fh, up[1] = c, up[2] = -s * fwd[2] / fh;
+  }
+  const double below = -(v[0] * up[0] + v[1] * up[1] + v[2] * up[2]);
+  const double across = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - below * below;
+  return across < 1.0 && below > -0.5 && below < 2.5;
+}
+}  // namespace
+
 REX_EXTERN(__imp__sub_826D41B8);
 REX_HOOK_RAW(sub_826D41B8) {
   const uint32_t root = ctx.r9.u32;
@@ -2335,6 +2633,13 @@ REX_HOOK_RAW(sub_826D41B8) {
   uint32_t find_scratch = 0;
   bool shake_find = false;
 #endif
+  // bf_fp_frame_root: the local soldier's own skeleton on foot (its root under the eye, RootUnderEye), out of a
+  // vehicle's seats. Asked before g.mutex (look.cpp's lock is held where it calls into this file).
+  bool fp_root = false;
+  if (REXCVAR_GET(bf_fp_frame_root) && bones && ctx.r5.u32 && bf1943::LocalOnFoot() && !bf1943::LocalSeated(base)) {
+    const uint32_t entity = bf1943::LocalSoldierEntity();
+    fp_root = entity && RootUnderEye(base, entity, now_xf);
+  }
   {
     std::lock_guard lock(g.mutex);
     Track& t = g.tracks[key];
@@ -2402,7 +2707,7 @@ REX_HOOK_RAW(sub_826D41B8) {
       }
     }
 #endif
-    if (plan.any() && !skip_rider) {
+    if (plan.any() && !skip_rider && !(fp_root && !InVehicleView(frame))) {
       const double f = bf1943::FramePhase() + (t_own ? 1.0 : 0.0);
       if (Blend(t.prev, t.cur, f, out, plan.move, plan.turn)) {
         copy = Copy(base, out);
@@ -2472,7 +2777,53 @@ REX_HOOK_RAW(sub_826D41B8) {
 #endif
   t_in_skeleton = true;
   t_root = root;
+  // perf-04861 (bf_steady_fp_gun): the local soldier's own skeleton on foot: its root under the eye (RootUnderEye).
+  uint32_t steady_entity = 0;
+  if (REXCVAR_GET(bf_steady_fp_gun) && bones && ctx.r5.u32 && bf1943::LocalOnFoot()) {
+    const uint32_t entity = bf1943::LocalSoldierEntity();
+    if (entity && RootUnderEye(base, entity, now_xf)) steady_entity = entity;
+  }
+  const uint32_t steady_count = ctx.r5.u32;
+  const PPCContext steady_saved = ctx;
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_GUNVIEW: the local soldier's own skeleton whatever bf_steady_fp_gun says (logged after its last pass).
+  uint32_t gunview_entity = steady_entity;
+  if (!gunview_entity && DevGunViewOn() && bones && ctx.r5.u32 && bf1943::LocalOnFoot()) {
+    const uint32_t entity = bf1943::LocalSoldierEntity();
+    if (entity && RootUnderEye(base, entity, now_xf, false)) gunview_entity = entity;
+  }
+#endif
   __imp__sub_826D41B8(ctx, base);
+  if (steady_entity) {
+    // A second pass with the root turned about the eye: the bones and their skinning built from it this frame.
+    double up[3], right[3], turn_yaw = 0, turn_pitch = 0;
+    if (SteadyFirstPersonGun(base, steady_entity, key, steady_count, up, right, turn_yaw, turn_pitch)) {
+      const double eye[3] = {BeF(base + steady_entity + 736), BeF(base + steady_entity + 740),
+                             BeF(base + steady_entity + 744)};
+      Xf x = LoadXf(base + steady_saved.r9.u32);
+      double rows[4][3];
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 3; ++c) rows[r][c] = x.m[r][c] - (r == 3 ? eye[c] : 0.0);
+      for (int r = 0; r < 4; ++r) SteadyTurn(right, turn_pitch, rows[r]), SteadyTurn(up, turn_yaw, rows[r]);
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 3; ++c) x.m[r][c] = float(rows[r][c] + (r == 3 ? eye[c] : 0.0));
+      uint32_t turned = 0;
+      {
+        std::lock_guard lock(g.mutex);
+        turned = Copy(base, x);
+      }
+      if (turned) {
+        ctx = steady_saved;
+        ctx.r9.u64 = turned;
+        t_steady_relog = true;
+        __imp__sub_826D41B8(ctx, base);
+        t_steady_relog = false;
+      }
+    }
+  }
+#if defined(BF_DEV_TOOLS)
+  if (gunview_entity) DevGunView(base, gunview_entity, key, steady_count);
+#endif
   t_in_skeleton = false;
   t_own = false;
 #if defined(BF_DEV_TOOLS)
@@ -2544,7 +2895,7 @@ void DevBone(const uint8_t* base, uint32_t bone, const Pose& game, bool blended,
     return;
   }
   followed_frame = frame;
-  if (frame == logged_frame) return;
+  if (frame == logged_frame && !t_steady_relog) return;
   logged_frame = frame;
   ++lines;
   double view[3] = {};  // the bone in the rendered camera's frame (right, up, forward)

@@ -1,0 +1,36 @@
+# cpuopt (2 Dec 2026): functions that keep their non volatile registers (r14-r31, f14-f31, v14-v31, v64-v127) in
+# PPCContext while the rest of the game keeps them in C++ locals (bf1943_manifest.toml non_volatile_as_local). Their
+# callers copy their locals to ctx around a direct call to them (codegen-pipeline.md, Non Volatile Live Ins).
+[functions]
+
+# Codegen's own liveness analysis: these read vector registers their caller set (the Xbox 360 compiler's helpers).
+0x82200798 = { share_registers = true }
+0x822C9C60 = { share_registers = true }
+0x8231C770 = { share_registers = true }
+0x82341F48 = { share_registers = true }
+0x825C2F20 = { share_registers = true }
+0x825C3368 = { share_registers = true }
+0x825C34F8 = { share_registers = true }
+0x825C3730 = { share_registers = true }
+0x825C38C8 = { share_registers = true }
+0x825CA8C8 = { share_registers = true }
+0x825E1950 = { share_registers = true }
+0x825E1B00 = { share_registers = true }
+0x829CA278 = { share_registers = true }
+0x829D7660 = { share_registers = true }
+0x829D7940 = { share_registers = true }
+0x829D7D98 = { share_registers = true }
+
+# Our hooks that read their caller's non volatile registers from ctx: the hooked function (its direct callers sync
+# to ctx) and the caller the hook reads (it may call through a pointer, where no sync is written, so its registers
+# stay in ctx throughout).
+0x822BDB90 = { share_registers = true }  # native_input.cpp: the pad mapper; reads r23, r27, r29, r31
+0x82264278 = { share_registers = true }  #   its caller (kMapCaller 822644B0, a call through the vtable)
+0x8216B640 = { share_registers = true }  # frame_rate.cpp: the D3D throttle's poll; D3DFencePassed reads r30, r31
+0x821659B0 = { share_registers = true }  #   its caller, the frame throttle (82165A6C)
+0x82583248 = { share_registers = true }  # fov.cpp: setFovY; reads r31 at kCameraFovCaller
+0x82294A58 = { share_registers = true }  #   its caller (82294CB0)
+0x826A4E48 = { share_registers = true }  # capture_points.cpp: the HUD icon; reads r31, r28 (dev: r25, r24)
+0x82457EE8 = { share_registers = true }  #   kRowCaller 824580EC
+0x8246F960 = { share_registers = true }  #   kWorldCaller 8246FCE8
+0x824354B0 = { share_registers = true }  #   kMinimapCaller 824356FC

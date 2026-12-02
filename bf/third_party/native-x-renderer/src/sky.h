@@ -175,6 +175,17 @@ class Sky {
   bool shoving() const;
   // D190: the sky's zenith and horizon as the view shows them (exposure in), greyed by the clouds' cover, from the
   // last frame's constants; false before there are any.
+  // 0.4.8.6 (rain2): whether a lit room's roof still stands, from the game's shadow map (the sea's probe pass, every
+  // 30 fog passes): for each room in view, how many of five places under its roof's underside are in a cascade
+  // (`known`) and how many of those are under cover (`covered`). `seq` counts the readings.
+  struct RoomRoof {
+    float centre[3];
+    int known, covered;
+  };
+  const std::vector<RoomRoof>& RoomRoofs(uint64_t* seq) const {
+    if (seq) *seq = room_roofs_seq_;
+    return room_roofs_;
+  }
   bool SeaSkyColours(float zenith[3], float horizon[3]) const;  // D189: a strong storm's sway now (0 to 1)
   // D205: the sea's height as read from the view (ReadSea); false before it is known.
   bool SeaLevel(float* sea) const {
@@ -272,6 +283,14 @@ class Sky {
   // frames are drawn (Sky::Fog).
   double rain_clock_ = 0.0;
   std::chrono::steady_clock::time_point rain_clock_at_{};
+  // 0.4.8.6 (rain2): the same clock in 64ths of the seconds, wrapped at 64 (kFogPS's RainField); the rain's lean as
+  // drawn (radians from straight down: toward the weather's at a slow steady rate) and its turn in the last pass
+  // (radians a second, for the shader's guard); where the eye was last pass (a jump of the camera sets the lean at
+  // once); passes in a row without rain here.
+  double rain_clock64_ = 0.0;
+  double rain_lean_ = -1.0, rain_turn_ = 0.0;
+  float rain_eye_[3] = {};
+  int rain_dry_passes_ = 0;
   bool eye_open_ = true;  // the eye is not under cover (read with the sea's heights)
   std::chrono::steady_clock::time_point lens_at_{};
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> cloud_pso_, resolve_pso_, sky_pso_, fog_pso_, sea_pso_;
@@ -282,6 +301,9 @@ class Sky {
   uint32_t fog_frames_ = 0;
   int sea_wait_ = 0;
   std::deque<float> sea_seen_;
+  std::vector<RoomRoof> room_roofs_, room_probe_;  // (rain2) the last reading; the rooms the probe in flight looks at
+  std::vector<uint32_t> room_order_;               // (rain2) the rooms packed this pass (their indices in Inputs::rooms)
+  uint64_t room_roofs_seq_ = 0;
   float sea_ = 0.0f;
   bool sea_known_ = false;
   // The clouds over frames: each frame's march starts at another depth in each pixel, and the frames are blended

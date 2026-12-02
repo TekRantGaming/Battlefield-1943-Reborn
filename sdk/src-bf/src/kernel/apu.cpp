@@ -20,10 +20,17 @@
 #include <rex/platform/sync.h>
 #include <rex/kernel/bf_audio.h>
 #include <rex/platform/thread.h>
+#include <rex/platform/process.h>
 
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+
+#if REX_PLATFORM_LINUX
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "kernel/thread_wait.h"
 #include "kernel/xma/decoder.h"
@@ -134,6 +141,7 @@ Result<void> APU::Setup() {
 }
 
 void APU::WorkerMain() {
+  bf::RaiseAudioThreadPriority("the audio worker (the title's render callback)");  // (Battlefield 1943 Reborn patch)
   std::array<std::chrono::steady_clock::time_point, kMaxClients> next_callback{};  // (Battlefield 1943 Reborn patch)
   bool wait_armed = true;
   while (worker_running_) {
@@ -363,5 +371,24 @@ void NotifyGameMixerTick() {
   // The lock orders this notice after a waiter's check of ready(), so none is missed between the two.
   { std::lock_guard lock(g_mixer_tick_mutex); }
   g_mixer_tick_cv.notify_all();
+}
+void RaiseAudioThreadPriority(const char* what) {
+  static const bool off = platform::GetEnvironmentValue("BF_AB_AUDIO_PRIORITY").value_or("") == "0";
+  if (off) {
+    REXAPU_INFO("audio: {} left at normal priority (BF_AB_AUDIO_PRIORITY=0)", what);
+    return;
+  }
+#if REX_PLATFORM_WIN32
+  // THREAD_PRIORITY_HIGHEST (threading_win.cpp: SetThreadPriority on the calling thread).
+  platform::SetCurrentThreadPriority(platform::ThreadPriority::kHighest);
+  const bool ok = true;
+#elif REX_PLATFORM_LINUX
+  // The thread's own nice value (Linux keeps one per thread). Lowering it needs CAP_SYS_NICE or an RLIMIT_NICE that
+  // allows it: refused, the thread stays as it was. (Never the SDK's SetCurrentThreadPriority: SCHED_FIFO there.)
+  const bool ok = setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), -10) == 0;
+#else
+  const bool ok = false;
+#endif
+  REXAPU_INFO("audio: {} at high priority{}", what, ok ? "" : ": refused by the system, left at normal");
 }
 }  // namespace rex::kernel::bf

@@ -63,6 +63,9 @@
 #include <rex/ui/window.h>
 #if !defined(_WIN32)
 #include <SDL3/SDL.h>
+#if defined(__APPLE__)
+#include <SDL3/SDL_metal.h>
+#endif
 #endif
 
 #include "Query.h"
@@ -490,7 +493,27 @@ std::vector<uint32_t> g_room_missing;
 constexpr uint32_t kRoomMissing = 180;
 uint64_t g_room_frame = 0;
 uint32_t g_room_matches = 0;  // since the last log line
+// NXR_ROOMS_PARTS=1 (tests, 0.4.8.6 rain2): every part drawn at a room's building (index count -> the frame last seen),
+// logged every 600 frames for the rooms within 40 m of the eye (ApplyFog).
+bool RoomsPartsDiag() {
+  static const bool on = [] {
+    const char* v = std::getenv("NXR_ROOMS_PARTS");
+    return v && *v == '1';
+  }();
+  return on;
+}
+std::vector<std::map<uint32_t, uint64_t>> g_room_parts;
 void NoteIntactPart(uint32_t index_count, const float* places, uint32_t n) {
+  if (RoomsPartsDiag()) {
+    if (g_room_parts.size() != g_night_rooms_render.size()) g_room_parts.assign(g_night_rooms_render.size(), {});
+    for (size_t i = 0; i < g_night_rooms_render.size(); ++i) {
+      const NightRoom& r = g_night_rooms_render[i];
+      for (uint32_t k = 0; k < n; ++k) {
+        const float dx = places[k * 3] - r.building[0], dy = places[k * 3 + 1] - r.building[1], dz = places[k * 3 + 2] - r.building[2];
+        if (dx * dx + dy * dy + dz * dz < 0.75f * 0.75f) g_room_parts[i][index_count] = g_room_frame;
+      }
+    }
+  }
   for (size_t i = 0; i < g_night_rooms_render.size(); ++i) {
     const NightRoom& r = g_night_rooms_render[i];
     if (r.intact[0] != index_count && r.intact[1] != index_count) continue;
@@ -1583,6 +1606,22 @@ double TicksMs(uint64_t ticks) {
   }();
   return double(ticks) * ms_per_tick;
 }
+#elif defined(__aarch64__)
+// arm64 (Apple Silicon): the generic timer's virtual count, readable from user mode like the TSC, at the fixed
+// frequency in CNTFRQ_EL0 (24 MHz on Apple Silicon): no calibration loop needed.
+uint64_t Ticks() {
+  uint64_t v;
+  asm volatile("mrs %0, cntvct_el0" : "=r"(v));
+  return v;
+}
+double TicksMs(uint64_t ticks) {
+  static const double ms_per_tick = [] {
+    uint64_t f;
+    asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    return 1000.0 / double(f);
+  }();
+  return double(ticks) * ms_per_tick;
+}
 #else
 uint64_t Ticks() { return uint64_t(Pacing::Clock::now().time_since_epoch().count()); }
 double TicksMs(uint64_t ticks) { return Pacing::Ms(Pacing::Clock::duration(ticks)); }
@@ -1651,7 +1690,18 @@ namespace {
 // writes a target takes its one-sample texture, after MsaaRead or MsaaWrite here. Not with a reduced view (D49).
 uint32_t MsaaSetting() {
   const int32_t v = REXCVAR_GET(native_x_renderer_msaa);
+#if defined(__APPLE__)
+  // D260: none on Apple GPUs. Metal's shader compiler runs out of memory on the shadow receivers' pixel shaders compiled
+  // for MSAA (2x as 4x), and their draws go missing.
+  static bool said = false;
+  if (v > 1 && !said) {
+    said = true;
+    REXLOG_WARN("[native_x_renderer] MSAA {}x is not available on this GPU (D260): drawn without", v);
+  }
+  return 1;
+#else
   return g_reduced ? 1 : v >= 4 ? 4 : v >= 2 ? 2 : 1;
+#endif
 }
 
 // The one-sample texture brought up to date from the twin: the colour's samples averaged, the depth's first taken.
@@ -2216,6 +2266,7 @@ void ExecuteDraw(const Command& c) {
                             : nullptr,
                         &ReportNightModelDraw);
   // D222: the buildings' standing parts, while the rooms may be lit.
+  g_draw->SetIntactAll(RoomsPartsDiag());
   g_draw->SetIntactParts(g_scene_view && !g_room_intact_counts.empty() && g_cycle_dark.load(std::memory_order_relaxed) > 0.0f
                              ? &g_room_intact_counts
                              : nullptr,
@@ -3928,13 +3979,29 @@ void ApplyFog() {
       if (g_room_missing.size() != g_night_rooms_render.size()) g_room_missing.assign(g_night_rooms_render.size(), kRoomMissing);
       // Whether a room's top (where its building's roof is: its middle and four points toward its corners) is in the
       // view, well inside its edges and within 200 m, so the game would draw a standing roof.
+      // 0.4.8.6 (rain2): and the roof's foot along the walls (its underside there, at the corners and the walls'
+      // middles), which a standing roof reaches down to, so the game draws it when that is in view. (TekRantGaming, 1
+      // Dec 2026, outside a destroyed house: its room's light box stayed lit. A broken beach house goes all at once,
+      // run r2_houseA2; standing beside it, looking at its floor, its top's five points were over the top of the
+      // picture, so its missing roof was never counted and the box stayed lit as if roofed, for as long as he did not
+      // look up.) NXR_ROOMS_RULE=old (tests): the top's five points alone.
+      static const bool rule_old = [] {
+        const char* v = std::getenv("NXR_ROOMS_RULE");
+        return v && std::strcmp(v, "old") == 0;
+      }();
       const auto top_in_view = [](const NightRoom& r) {
         const Sky::Inputs& f = g_fog_in;
         if (std::abs(f.to_ndc[0]) < 1e-6f || std::abs(f.to_ndc[1]) < 1e-6f) return false;
-        static const float kAt[5][2] = {{0.0f, 0.0f}, {0.8f, 0.8f}, {-0.8f, 0.8f}, {0.8f, -0.8f}, {-0.8f, -0.8f}};
+        // x, z (of the half sizes), and 1 for the roof's foot (its underside, not 0.3 m over it).
+        static const float kAt[13][3] = {{0.0f, 0.0f, 0}, {0.8f, 0.8f, 0}, {-0.8f, 0.8f, 0}, {0.8f, -0.8f, 0},
+                                         {-0.8f, -0.8f, 0}, {1.0f, 1.0f, 1}, {-1.0f, 1.0f, 1}, {1.0f, -1.0f, 1},
+                                         {-1.0f, -1.0f, 1}, {0.0f, 1.0f, 1}, {0.0f, -1.0f, 1}, {1.0f, 0.0f, 1},
+                                         {-1.0f, 0.0f, 1}};
         for (const auto& at : kAt) {
+          if (rule_old && at[2] > 0.5f) break;
           const float l[3] = {at[0] * r.half[0],
-                              r.half[1] - r.slope[0] * std::abs(at[0] * r.half[0]) - r.slope[1] * std::abs(at[1] * r.half[2]) + 0.3f,
+                              r.half[1] - r.slope[0] * std::abs(at[0] * r.half[0]) - r.slope[1] * std::abs(at[1] * r.half[2]) +
+                                  (at[2] > 0.5f ? 0.0f : 0.3f),
                               at[1] * r.half[2]};
           float d[3];
           for (int a = 0; a < 3; ++a)
@@ -3948,20 +4015,63 @@ void ApplyFog() {
         }
         return false;
       };
+      // 0.4.8.6 (rain2): the roofs' probe (Sky::RoomRoofs, from the game's shadow map, whatever way the camera looks):
+      // a room whose places under its roof were open (3 or more of the 5 known, at most 1 covered) in two readings in a
+      // row, about half a second apart, has no roof over it: destroyed, though its roof's place was never in view (his
+      // case: beside a broken house, looking at its floor). Covered again (2 or more), or its roof drawn, and it stands.
+      static std::vector<uint8_t> open;
+      static uint64_t open_version = 0;
+      if (open.size() != g_night_rooms_render.size() || open_version != g_night_rooms_render_version)
+        open.assign(g_night_rooms_render.size(), 0), open_version = g_night_rooms_render_version;
+      {
+        static uint64_t done = 0;
+        uint64_t seq = 0;
+        const auto& roofs = g_own_sky.RoomRoofs(&seq);
+        if (seq != done) {
+          done = seq;
+          for (const auto& roof : roofs)
+            for (size_t i = 0; i < g_night_rooms_render.size(); ++i) {
+              const NightRoom& r = g_night_rooms_render[i];
+              if (std::abs(r.centre[0] - roof.centre[0]) + std::abs(r.centre[1] - roof.centre[1]) +
+                      std::abs(r.centre[2] - roof.centre[2]) > 0.05f)
+                continue;
+              if (roof.known >= 3 && roof.covered <= 1) open[i] = uint8_t(std::min(open[i] + 1, 100));
+              else if (roof.covered >= 2) open[i] = 0;
+              static const bool rooms_log = [] {
+                const char* v = std::getenv("NXR_ROOMS_LOG");
+                return v && *v == '1';
+              }();
+              static uint32_t said = 0;
+              if (rooms_log && said < 400 && (open[i] == 2 || (open[i] == 0 && roof.known >= 3 && said < 60))) {
+                ++said;
+                REXLOG_INFO("[native_x_renderer] night rooms (rain2): room {} at {:.1f} {:.1f} {:.1f}: under its roof {} of "
+                            "{} places covered (of 5){}", i, r.building[0], r.building[1], r.building[2], roof.covered,
+                            roof.known, open[i] >= 2 ? ": no roof over it" : "");
+              }
+            }
+        }
+      }
       for (size_t i = 0; i < g_night_rooms_render.size(); ++i) {
         const NightRoom& r = g_night_rooms_render[i];
         bool live = !r.intact[0] && !r.intact[1];
         if (!live) {
           uint32_t& missing = g_room_missing[i];
           if (i < g_room_seen.size() && g_room_seen[i] && g_room_frame - g_room_seen[i] <= 1)
-            missing = 0;
+            missing = 0, open[i] = 0;
+          else if (!rule_old && open[i] >= 2)
+            missing = kRoomMissing;
           else if (missing < kRoomMissing && top_in_view(r))
             ++missing;
           live = missing < kRoomMissing;
         }
         float& w = g_room_weight[i];
         // With the developer's view (native_x_renderer_night_rooms_debug): each room's light going on or off, logged.
-        if (g_fog_in.room_debug && (live ? w <= 0.0f : w >= 1.0f)) {
+        // NXR_ROOMS_LOG=1 (tests, rain2): logged without the view's tint.
+        static const bool rooms_log = [] {
+          const char* v = std::getenv("NXR_ROOMS_LOG");
+          return v && *v == '1';
+        }();
+        if ((g_fog_in.room_debug || rooms_log) && (live ? w <= 0.0f : w >= 1.0f)) {
           static uint32_t said = 0;
           if (said++ < 400)
             REXLOG_INFO("[native_x_renderer] night rooms (D222): room {} at {:.1f} {:.1f} {:.1f} {} at frame {} (its part "
@@ -3978,6 +4088,19 @@ void ApplyFog() {
           g_night_rooms_frame.push_back(lit);
         }
         if (!live) ++down;
+      }
+    }
+    if (RoomsPartsDiag() && g_room_frame % 600 == 0) {
+      for (size_t i = 0; i < g_night_rooms_render.size() && i < g_room_parts.size(); ++i) {
+        const NightRoom& r = g_night_rooms_render[i];
+        const float dx = r.building[0] - g_fog_in.eye[0], dz = r.building[2] - g_fog_in.eye[2];
+        if (dx * dx + dz * dz > 40.0f * 40.0f) continue;
+        std::string parts;
+        for (const auto& [count, at] : g_room_parts[i])
+          if (g_room_frame - at <= 600) parts += fmt::format(" {}({})", count, g_room_frame - at);
+        REXLOG_INFO("[native_x_renderer] night rooms parts: room {} at {:.1f} {:.1f} {:.1f} (standing parts {} {}), drawn "
+                    "there in the last 600 frames (index count, frames ago):{}", i, r.building[0], r.building[1],
+                    r.building[2], r.intact[0], r.intact[1], parts);
       }
     }
     static uint64_t said_at = 0;
@@ -4945,7 +5068,7 @@ class GpuBenchmark {
     QueryDataDuration data;
     if (query_->GetData(&data, sizeof(data), true) && data.Frequency) {
       const double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
-      best_ms_ = best_ms_ < 0 ? ms : std::min(best_ms_, ms);
+      if (Plausible(ms)) best_ms_ = best_ms_ < 0 ? ms : std::min(best_ms_, ms);
       // The next run's work about 40 ms of this GPU's (four dispatches timed, the rest before them untimed): enough to
       // keep any GPU busy between frames, so its clock rises to its full (partly busy, an RTX 4070 Ti stayed at 1.3 to
       // 1.6 GHz of its 2.8, run ad3, and a slower GPU, busy throughout, would have looked faster than it is); never a
@@ -5030,6 +5153,16 @@ void main() {
     qd.Type = QUERY_TYPE_DURATION;
     device->CreateQuery(qd, &query_);
     if (!src_ || !dst_ || !query_) return false;
+#if defined(__APPLE__)
+    BufferDesc mark;
+    mark.Name = "NativeXRenderer GPU benchmark encoder break";
+    mark.Size = 16;
+    mark.Usage = USAGE_DEFAULT;
+    mark.BindFlags = BIND_UNORDERED_ACCESS;
+    mark.Mode = BUFFER_MODE_RAW;
+    device->CreateBuffer(mark, nullptr, &mark_);
+    if (!mark_) return false;
+#endif
     pso_->CreateShaderResourceBinding(&srb_, true);
     if (!srb_) return false;
     if (auto* v = srb_->GetVariableByName(SHADER_TYPE_COMPUTE, "g_src")) v->Set(src_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
@@ -5044,16 +5177,38 @@ void main() {
     // Outside the timing first, the rest of the run's burst (the caches, and the clock rising: with one, on a GPU idling
     // in the game's start, a run read 5.85 ms on one start and 11.45 on the next, run smoke123).
     for (int i = 4; i < burst_; ++i) context->DispatchCompute(groups);
+    EncoderBreak(context);
     context->BeginQuery(query_);
     for (int i = 0; i < 4; ++i) context->DispatchCompute(groups);
     context->EndQuery(query_);
+    EncoderBreak(context);
+  }
+  // D261 (macOS): a run that read less than any GPU takes is a timestamp out of place, not a time, and the shortest run
+  // is the result (two of four starts on an M4 Max each had one run of 0.002 ms among sixteen of 8.3). 0.25 ms would
+  // be a GPU twenty times an RTX 4070 Ti's speed.
+  static bool Plausible([[maybe_unused]] double ms) {
+#if defined(__APPLE__)
+    return ms >= 0.25;
+#else
+    return true;
+#endif
+  }
+  // D261: Apple GPUs take a timestamp only where a Metal encoder ends, and MoltenVK writes one at the end of the encoder open
+  // when it was asked for: the query's start and end fell in the dispatches' one compute encoder and read the same
+  // moment (0.002 ms; an RTX 4070 Ti takes 5.58). A copy is an encoder of its own (a blit), so one on each side puts
+  // the start before the timed dispatches and the end after them. Elsewhere nothing.
+  void EncoderBreak([[maybe_unused]] IDeviceContext* context) {
+#if defined(__APPLE__)
+    static constexpr uint32_t kZero[4] = {};
+    context->UpdateBuffer(mark_, 0, sizeof(kZero), kZero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+#endif
   }
   void Finish(double ms) {
     result_ms_ = ms;
     done_.store(true);
     REXLOG_INFO("[native_x_renderer] GPU benchmark (D150): {:.3f} ms (an RTX 4070 Ti takes about {:.3f})", ms,
                 kReferenceMs);
-    pso_.Release(), srb_.Release(), src_.Release(), dst_.Release(), query_.Release();
+    pso_.Release(), srb_.Release(), src_.Release(), dst_.Release(), query_.Release(), mark_.Release();
   }
 
  public:
@@ -5070,6 +5225,7 @@ void main() {
   RefCntAutoPtr<IShaderResourceBinding> srb_;
   RefCntAutoPtr<ITexture> src_, dst_;
   RefCntAutoPtr<IQuery> query_;
+  RefCntAutoPtr<IBuffer> mark_;  // EncoderBreak's (macOS)
 } g_gpu_benchmark;
 
 // Shows the composed frame: the swap chain's Present, the frame fence, the pacing. Present ends DiligentCore's
@@ -5365,11 +5521,14 @@ struct ReplaySlot {
   std::atomic<uint32_t> state{kReplayIdle}, pending{0};
   std::atomic<bool> credited{false};
 };
-std::vector<ReplaySlot*> g_replay_slots;
+// What the replay workers use is never destroyed: they are detached and run until the process ends, and at an exit
+// that runs the static destructors (a quit by signal) a worker waking locked a destroyed mutex, which macOS reports
+// (std::system_error from mutex::lock: the program aborted).
+std::vector<ReplaySlot*>& g_replay_slots = *new std::vector<ReplaySlot*>;
 std::atomic<uint64_t> g_replays_dispatched{0}, g_replays_enqueued{0};
 std::atomic<uint32_t> g_replay_burst{0}, g_replay_sleepers{0}, g_replay_wake{0};
-std::mutex g_replay_mutex;
-std::condition_variable g_replay_cv;
+std::mutex& g_replay_mutex = *new std::mutex;
+std::condition_variable& g_replay_cv = *new std::condition_variable;
 std::vector<uint32_t> g_replay_carry;
 const StateTracker::Program* g_replay_programs[2] = {};
 const uint8_t* g_replay_base = nullptr;
@@ -5779,10 +5938,24 @@ void WaitForFullscreenSize(rex::ui::Window* window, Device& device) {
               synced ? "synced" : "SDL_SyncWindow timed out");
   device.swap_chain()->Resize(uint32_t(width), uint32_t(height));
 }
+#if defined(__APPLE__)
+SDL_MetalView g_metal_view = nullptr;
+#endif
 void* LinuxHostWindow(rex::ui::Window* window) {
   static HostWindow host;
   SDL_Window* sdl = window ? window->sdl_window() : nullptr;
   if (!sdl) return nullptr;
+#if defined(__APPLE__)
+  // macOS: MoltenVK draws to the CAMetalLayer of a Metal view on the window, made once and kept for the run: the
+  // pages' presenter before the game (PreGameHostWindow) and the renderer after it draw to the same one.
+  host = HostWindow{};
+  if (!g_metal_view) g_metal_view = SDL_Metal_CreateView(sdl);
+  if (!g_metal_view) {
+    REXLOG_ERROR("[native_x_renderer] no Metal view on the game window: {}", SDL_GetError());
+    return nullptr;
+  }
+  host.metal_view = g_metal_view;
+#else
   const SDL_PropertiesID props = SDL_GetWindowProperties(sdl);
   host = HostWindow{};
   host.display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr);
@@ -5793,10 +5966,12 @@ void* LinuxHostWindow(rex::ui::Window* window) {
     host.x11_window = uint32_t(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
     if (!host.display || !host.x11_window) return nullptr;
   }
+#endif
   g_host_window = window;
   host.pixel_size = HostPixelSize;
   host.real_pixel_size = HostRealPixelSize;
-  REXLOG_INFO("[native_x_renderer] the game window is on {}", host.wayland_surface ? "Wayland" : "X11");
+  REXLOG_INFO("[native_x_renderer] the game window is on {}",
+              host.metal_view ? "Metal" : host.wayland_surface ? "Wayland" : "X11");
   return &host;
 }
 }  // namespace

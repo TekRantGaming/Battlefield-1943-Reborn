@@ -9,7 +9,8 @@
 // - sends to a match this PC hosts go through 127.0.0.1 (private_match.h), and a reply reads as from the public
 //   address again;
 // - players accept packets only from addresses they sent to (bf_net_only_from_server);
-// - Linux: ports below 1024 move up by kHostPortShift on the host, and back for the guest;
+// - Linux: ports below 1024 move up by kHostPortShift on the host, and back for the guest; macOS: as well, and a game's
+//   127.0.0.N is 127.0.0.1 with a block of ports of its own (macOS's loopback has no other address);
 // - test runs (BF_LOOPBACK_ONLY=1, tools\run_game.ps1) bind to 127.0.0.1, so Windows Firewall never asks.
 // Addresses and ports below are the host's, in network byte order.
 #include <algorithm>
@@ -27,6 +28,10 @@
 #include <rex/xam/net_hooks.h>
 
 #include "diagnostics.h"
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#endif
+
 #include "private_match.h"
 
 REXCVAR_DEFINE_BOOL(bf_net_only_from_server, true, "BF1943",
@@ -74,8 +79,9 @@ void DevCountSend(uint32_t ip, uint16_t port) {
 
 }  // namespace
 
-// Ports below 1024 moved on Linux (private_match.h). On Windows only in a developer build with BF_DEV_MOVE_LOW_PORTS=1
-// (tests, 0.4.8.6 horizon-0486: the Windows build under Wine or Proton on Linux, where a user cannot bind them either).
+// Ports below 1024 moved on Linux and macOS (private_match.h). On Windows only in a developer build with
+// BF_DEV_MOVE_LOW_PORTS=1 (tests, 0.4.8.6 horizon-0486: the Windows build under Wine or Proton on Linux, where a user
+// cannot bind them either).
 namespace bf1943 {
 namespace {
 [[maybe_unused]] uint16_t Swap16(uint16_t v) { return uint16_t(v >> 8 | v << 8); }
@@ -93,24 +99,85 @@ bool MoveLowPorts() {
   return true;
 #endif
 }
+#if defined(__APPLE__)
+// macOS has only 127.0.0.1 on its loopback interface (Linux and Windows answer all of 127/8): our private match's
+// server could not bind its own 127.0.0.11, and died reading through the sockets it never got. Here a game's
+// 127.0.0.N is 127.0.0.1 on the host, its ports below 1024 moved into a block of N's own, kHostPortShift + (N - 1) *
+// 1024. N goes to 16, so every block stays below 49152, where macOS's ephemeral ports start.
+constexpr uint32_t kLoopbackBlocks = 16;
+uint32_t LoopbackBlock(uint32_t ip) {  // 127.0.0.N's N (network order), 0 for any other address
+  const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip);
+  return b[0] == 127 && !b[1] && !b[2] && b[3] >= 1 && b[3] <= kLoopbackBlocks ? b[3] : 0;
+}
+uint32_t OwnBlock() {  // this game's own (BF_LOOPBACK_ADDR: our private match's server is 127.0.0.11), else 1
+  static const uint32_t own = [] {
+    const char* v = std::getenv("BF_LOOPBACK_ADDR");
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!v || std::sscanf(v, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 1u;
+    return a == 127 && !b && !c && d >= 1 && d <= kLoopbackBlocks ? d : 1u;
+  }();
+  return own;
+}
+uint16_t BlockStart(uint32_t block) { return uint16_t(kHostPortShift + (block - 1) * 1024); }
+#endif
 }  // namespace
 uint16_t HostBindPort(uint16_t port) {
   if (!MoveLowPorts()) return port;
   const uint16_t p = Swap16(port);
+#if defined(__APPLE__)
+  return p > 0 && p < 1024 ? Swap16(uint16_t(p + BlockStart(OwnBlock()))) : port;
+#else
   return p > 0 && p < 1024 ? Swap16(uint16_t(p + kHostPortShift)) : port;
+#endif
 }
 uint16_t HostSendPort(uint32_t ip, uint16_t port) {
   if (!MoveLowPorts()) return port;
+#if defined(__APPLE__)
+  const uint32_t block = LoopbackBlock(ip);
+  if (!block) return port;
+  const uint16_t p = Swap16(port);
+  return p > 0 && p < 1024 ? Swap16(uint16_t(p + BlockStart(block))) : port;
+#else
   return LoopbackIp(ip) ? HostBindPort(port) : port;
+#endif
 }
 uint16_t GuestOwnPort(uint16_t port) {
   if (!MoveLowPorts()) return port;
+#if defined(__APPLE__)
+  const uint16_t p = Swap16(port), start = BlockStart(OwnBlock());
+  return p >= start && p < start + 1024 ? Swap16(uint16_t(p - start)) : port;
+#else
   const uint16_t p = Swap16(port);
   return p > kHostPortShift && p < kHostPortShift + 1024 ? Swap16(uint16_t(p - kHostPortShift)) : port;
+#endif
 }
 uint16_t GuestSourcePort(uint32_t ip, uint16_t port) {
   if (!MoveLowPorts()) return port;
+#if defined(__APPLE__)
+  const uint16_t p = Swap16(port);
+  if (ip != htonl(INADDR_LOOPBACK) || p < kHostPortShift || p >= kHostPortShift + kLoopbackBlocks * 1024) return port;
+  const uint32_t block = (p - kHostPortShift) / 1024 + 1;
+  return Swap16(uint16_t(p - BlockStart(block)));
+#else
   return LoopbackIp(ip) ? GuestOwnPort(port) : port;
+#endif
+}
+uint32_t HostSendAddress(uint32_t ip) {
+#if defined(__APPLE__)
+  return LoopbackBlock(ip) ? htonl(INADDR_LOOPBACK) : ip;
+#else
+  return ip;
+#endif
+}
+uint32_t GuestSourceAddress(uint32_t ip, uint16_t port) {
+#if defined(__APPLE__)
+  const uint16_t p = Swap16(port);
+  if (ip != htonl(INADDR_LOOPBACK) || p < kHostPortShift || p >= kHostPortShift + kLoopbackBlocks * 1024) return ip;
+  return htonl(INADDR_LOOPBACK + (p - kHostPortShift) / 1024);  // block N is 127.0.0.N
+#else
+  (void)port;
+  return ip;
+#endif
 }
 
 // Packets only from where the game sent (TekRantGaming, 11 Nov 2026): a packet reaches the game only from an address
@@ -170,7 +237,8 @@ void OnSend(uint32_t& ip, uint16_t& port) {
   const uint32_t guest_ip = ip;
   const uint16_t guest_port = port;
   bf1943::SelfHostedSend(ip, port);        // a match this PC hosts: through 127.0.0.1
-  port = bf1943::HostSendPort(ip, port);   // Linux: a moved port on this machine
+  port = bf1943::HostSendPort(ip, port);   // a moved port on this machine (Linux, macOS)
+  ip = bf1943::HostSendAddress(ip);        // macOS: 127.0.0.N is 127.0.0.1
   bf1943::NoteSent(ip, port);              // it may answer (SenderAllowed)
   if (TraceOn()) {  // where each send went (the first 200)
     static std::atomic<int> traced{0};
@@ -185,7 +253,9 @@ void OnSend(uint32_t& ip, uint16_t& port) {
 
 bool OnReceive(uint32_t& ip, uint16_t& port) {
   if (!bf1943::SenderAllowed(ip, port)) return false;
-  port = bf1943::GuestSourcePort(ip, port);  // Linux: a moved port here
+  const uint16_t from_port = port;
+  port = bf1943::GuestSourcePort(ip, from_port);  // a moved port here (Linux, macOS)
+  ip = bf1943::GuestSourceAddress(ip, from_port);  // macOS: its 127.0.0.N
   bf1943::SelfHostedReceive(ip, port);        // a match this PC hosts: its replies read as from its public address
   return true;
 }
@@ -197,6 +267,9 @@ void OnBind(uint32_t& ip, uint16_t& port) {
     const char* v = std::getenv("BF_LOOPBACK_ONLY");
     return v && *v == '1';
   }();
+#if defined(__APPLE__)
+  static const uint32_t loopback = htonl(INADDR_LOOPBACK);  // always: the address's own block of ports (HostBindPort)
+#else
   static const uint32_t loopback = [] {
     const char* v = std::getenv("BF_LOOPBACK_ADDR");
     unsigned a = 127, b = 0, c = 0, d = 1;
@@ -206,10 +279,11 @@ void OnBind(uint32_t& ip, uint16_t& port) {
     o[0] = uint8_t(a), o[1] = uint8_t(b), o[2] = uint8_t(c), o[3] = uint8_t(d);
     return out;
   }();
+#endif
   const uint32_t guest_ip = ip;
   const uint16_t guest_port = port;
   if (loopback_only && ip == 0) ip = loopback;
-  port = bf1943::HostBindPort(port);  // Linux: a port below 1024 moved up (private_match.h)
+  port = bf1943::HostBindPort(port);  // Linux and macOS: a port below 1024 moved up (private_match.h)
   if (port != guest_port) {
     const auto* g = reinterpret_cast<const uint8_t*>(&guest_port);
     const auto* h = reinterpret_cast<const uint8_t*>(&port);
@@ -242,7 +316,9 @@ void OnData(bool sent, uint32_t ip, uint16_t port, const uint8_t* bytes, uint32_
 }
 
 void OnName(uint32_t& ip, uint16_t& port, bool peer) {
-  port = peer ? bf1943::GuestSourcePort(ip, port) : bf1943::GuestOwnPort(port);
+  const uint16_t host_port = port;
+  port = peer ? bf1943::GuestSourcePort(ip, host_port) : bf1943::GuestOwnPort(host_port);
+  if (peer) ip = bf1943::GuestSourceAddress(ip, host_port);  // macOS: its 127.0.0.N
 }
 
 // Settings > Diagnostics > Network: our sends (their gaps), the black box's packets out.

@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -29,6 +30,7 @@
 
 #include "capture_points.h"
 #include "dev_guest_memory.h"
+#include "guest_readable.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -47,6 +49,8 @@
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xmemory.h>
 
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DEFINE_BOOL(bf_hud_squad_icons_smooth, true, "BF1943",
@@ -85,11 +89,29 @@ void StoreF(uint8_t* base, uint32_t a, float f) {
 // Whether guest memory is there (dev_guest_memory.h: a one byte read of each page through the kernel; VirtualQuery,
 // used here before, took up to 100 us in the game's large committed regions, for every marker and every team mate
 // every frame: 12 FPS at the start of a round with bots, the user, 20 Nov 2026).
+// cpuopt (2 Dec 2026): asked of the guest's own page table (guest_readable.h, as the bots' checks are) instead of the
+// kernel: a lock and a few table reads instead of a system call (ReadProcessMemory about 0.35 us, Linux's
+// process_vm_readv 1.2 us) for every squad marker and two for every team mate on every frame: 1% of a game thread's
+// samples in a full Guadalcanal at 3 cores (run prof2_gc3_base). The answer is the same: the game's memory is
+// committed and readable in its page table exactly where it is on the host. BF_AB_SQUAD_KERNEL_READ=1: the kernel read.
+bool KernelRead() {
+  static const bool on = [] {
+    const char* v = std::getenv("BF_AB_SQUAD_KERNEL_READ");
+    return v && *v == '1';
+  }();
+  return on;
+}
 bool Mapped(const uint8_t* base, uint32_t address, uint32_t size) {
   // Linux too (ally-0486, 30 Nov 2026): dev::GuestReadable reads through process_vm_readv there; this returned false
   // on Linux since 19 Nov (written a day before the Linux read existed), so map icons and the smooth squad markers
   // never took the chosen colour for a Linux player.
-  return address >= 0x10000 && bf1943::dev::GuestReadable(base, address, size);
+  if (address < 0x10000) return false;
+  if (!KernelRead()) {
+    auto* state = rex::system::kernel_state();
+    if (rex::memory::Memory* memory = state ? state->memory() : nullptr)
+      return bf1943::GuestCommittedReadable(memory, address, size);
+  }
+  return bf1943::dev::GuestReadable(base, address, size);
 }
 
 // The colours replaced: the squad's light blue and the player's olive, as the game's floats (big endian words).
@@ -234,6 +256,11 @@ void Scan(uint8_t* base, int target, uint32_t used) {
   // mapped page, took 10 s and 1.9 GB of the ROG Ally's memory (run a_new_1). The physical memory's 0xC0000000 and
   // 0xE0000000 views are the same pages as 0xA0000000's, so only that one is read.
   const long page = std::max(4096L, sysconf(_SC_PAGESIZE));
+  #if defined(__APPLE__)
+  using MincoreVec = char*;  // macOS's mincore takes char*, Linux's unsigned char*
+  #else
+  using MincoreVec = unsigned char*;
+  #endif
   std::vector<unsigned char> resident;
   auto scan_resident = [&](uint64_t start, uint64_t end) {
     start = (start + uint64_t(page) - 1) & ~uint64_t(page - 1);
@@ -241,7 +268,7 @@ void Scan(uint8_t* base, int target, uint32_t used) {
       const uint64_t chunk_end = std::min<uint64_t>(end, chunk + (64ull << 20));
       const size_t pages = size_t((chunk_end - chunk + uint64_t(page) - 1) / uint64_t(page));
       resident.assign(pages, 0);
-      if (mincore(base + chunk, size_t(chunk_end - chunk), resident.data()) == 0) {
+      if (mincore(base + chunk, size_t(chunk_end - chunk), reinterpret_cast<MincoreVec>(resident.data())) == 0) {
         for (size_t i = 0; i < pages;) {
           if (!(resident[i] & 1)) {
             ++i;

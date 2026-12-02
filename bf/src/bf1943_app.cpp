@@ -8,9 +8,12 @@
 
 #include "generated/default/bf1943_init.h"
 #include "compat/cvar_bridge.h"
+#include "run_logs.h"
+#include "update.h"
 
 #include <imgui.h>
 
+#include <csignal>
 #include <fstream>
 #include <ranges>
 #include <vector>
@@ -26,6 +29,11 @@
 // they were; --log.categories.title=info shows it again.
 REXLOG_CATEGORY(title, "The game's own debug text (DbgPrint, OutputDebugString)")
 REXLOG_TABLE(kBfTitleLog, title)
+
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <SDL3/SDL_hints.h>
+#endif
 
 namespace {
 
@@ -246,15 +254,26 @@ rex::Result<void> Bf1943App::OnSettingsSettled(rex::SettingsRegistry& settings) 
   // Before the SDK starts its modules: a crash while the graphics driver, the window or audio start leaves a report
   // (v0.10 installed them first in OnPreSetup; the port had them only from OnInit, after every module was up).
   bf1943::InstallCrashReports(UserRoot());
+  // The logs folder (run_logs.h, 2 Dec 2026): a player's game whose log file is the game's own choice (not given on the
+  // command line, in the environment or bf1943.toml: tests, the server package) writes this run's log into
+  // <user>\logs, named by its start and version, the last runs kept; bf1943.log stays as this run's second name.
+  if (!server) {
+    auto found = REX_SETTINGS().Find("log.file_name");
+    const bool given = found.has_value() && *found && (*found)->GetLayer() > rex::SettingLayer::kTitle;
+    if (!given)
+      if (const std::filesystem::path file = bf1943::run_logs::Prepare(UserRoot(), InstallOnly() ? "install" : "");
+          !file.empty())
+        SetSdk(settings, "log.file_name", file.string());
+  }
   // An install-only start (--install_game, --install_progress) unpacks the game and ends in OnInit: none of the player's
   // settings, name or graphics device are touched (v0.10 ran the install before all of this, in OnPostInitLogging).
   if (InstallOnly()) return {};
-  // The last run's log kept as bf1943.previous.log before this one opens over it: a crash's report sends the log of the
-  // run that crashed (report.cpp).
   // Settings > Diagnostics (diagnostics.h): what a player's log holds, its size, and its anonymizer, before it opens
   // (the SDK opens it right after this hook). A dedicated server's log is left as it is (its admins moderate from it).
   if (!server) bf1943::diagnostics::ApplyAtStart(UserRoot());
-  if (!server) bf1943::report::KeepPreviousLog(LogFile());
+  // A log file given on the command line (not the logs folder): the last run's log kept as bf1943.previous.log before
+  // this one opens over it, as before the folder (a crash's report sends the log of the run that crashed, report.cpp).
+  if (!server && !bf1943::run_logs::On()) bf1943::report::KeepPreviousLog(LogFile());
   bf1943::ApplyStartupDisplaySettings(UserRoot());  // before the window is made
   bf1943::ApplyPlayerIdentity(UserRoot());          // the player's own name and XUID
 #if defined(BF_DEV_TOOLS)
@@ -329,6 +348,9 @@ void Bf1943App::NoteExit() {
 rex::Result<void> Bf1943App::OnInit() {
   const bool server = REXCVAR_GET(server);
   bf1943::InstallCrashReports(UserRoot());  // first: a crash from here on leaves a report
+#if defined(__APPLE__)
+  bf1943::update::WaitForRestartingProgram();  // Metal's shader cache is the old program's until it ends
+#endif
   bf1943::RaiseTimerResolution();           // 1 ms sleeps for the game's waits and our frame limit (frame_rate.cpp)
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_DEFAULTS=<name>,<name>... (tests): each cvar's default and value as the Settings pages' Reset and Restore
@@ -540,6 +562,22 @@ void Bf1943App::OnShutdown() {
 // The program's start: the game's own options out of the command line (its cvars, compat/cvar.cpp) and the rest to the
 // SDK; then the pages before the game, the game, and the end.
 int Bf1943Main(Bf1943App& app, const rex::CLIArgList& args) {
+#if defined(__APPLE__)
+  // A send to a socket whose peer has gone raises SIGPIPE, and by default that ends the process with no report: on
+  // macOS a first start died so in its sign in behind the shader page (exit 141). The SDK's guest sockets set
+  // SO_NOSIGPIPE; ignored here, our own sockets' sends fail with EPIPE too.
+  std::signal(SIGPIPE, SIG_IGN);
+  // No window restoration: the game has no windows to reopen. With it, a start after a crash asked "reopen its windows?"
+  // while the window was going fullscreen; either answer made the window key mid-transition, AppKit trapped
+  // (-[NSWindow _adjustNeedsDisplayRegionForNewFrame:]), and every start after that crashed the same way. SDL registers
+  // the same setting, but only once the app has finished launching, after the question. Here, before SDL starts.
+  CFPreferencesSetAppValue(CFSTR("ApplePersistenceIgnoreState"), kCFBooleanTrue, kCFPreferencesCurrentApplication);
+  CFPreferencesSetAppValue(CFSTR("NSQuitAlwaysKeepsWindows"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+  // Fullscreen without a Space of its own: the window covers the screen at once, with no slide into a new Space. With
+  // one, every start slid from the desktop into the game's Space, and a start again (a Custom Match's end, which starts
+  // the game again on the main servers) went back to the desktop and slid into a new Space.
+  SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+#endif
   std::vector<std::string> tokens{"bf1943"};
   for (const std::string& a : args.GetAll()) tokens.push_back(a);
   std::vector<char*> argv;

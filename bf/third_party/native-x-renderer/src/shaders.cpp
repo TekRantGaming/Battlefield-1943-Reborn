@@ -27,6 +27,7 @@ namespace native_x_renderer {
 
 using namespace Diligent;
 namespace rg = rex::graphics;
+bool QuadPredication(uint64_t pixel_shader_hash);  // draw.cpp (D264)
 
 namespace {
 
@@ -94,6 +95,11 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale) {
   translator_->SetSoftShadowFetchConstant(soft_shadow_fetch_constant_);
   // NXR_NAN_CLIP_LARGEST=<value> (a diagnosis aid, D256): the largest coordinate a good vertex position may have.
   if (const char* v = std::getenv("NXR_NAN_CLIP_LARGEST"); v && *v) translator_->SetNanClipLargest(float(std::atof(v)));
+#if defined(__APPLE__)
+  // MoltenVK's MSL makes each NoContraction operation an un-inlined call, which Apple GPUs spill registers around
+  // (the M1 Air at 720p: 19.5 FPS with, 90 without); positions stay invariant (SetNoContraction).
+  translator_->SetNoContraction(false);
+#endif
   // Two workers: a level load translates about a hundred shaders at up to 2.7 ms each, and the game's
   // threads and DiligentCore's pipeline compilation threads (D28) need the cores at the same time. With 16 threads
   // or more, four (D128: Battlefield 1943 translates hundreds at a spawn).
@@ -196,6 +202,11 @@ void ShaderCache::Worker() {
   // The scale the shaders revert where they read pixel positions and resolved textures (the SDK's recomp change 30).
   translator.SetFractionalResolutionScale(scale_.x, scale_.y);
   translator.SetSoftShadowFetchConstant(soft_shadow_fetch_constant_);  // D197
+#if defined(__APPLE__)
+  // MoltenVK's MSL makes each NoContraction operation an un-inlined call, which Apple GPUs spill registers around
+  // (the M1 Air at 720p: 19.5 FPS with, 90 without); positions stay invariant (SetNoContraction).
+  translator.SetNoContraction(false);
+#endif
   while (!shutdown_.load(std::memory_order_acquire)) {
     Job job;
     {
@@ -228,6 +239,7 @@ void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& jo
   bool vertex = shader.GetType() == rg::xenos::ShaderType::kVertex;
   auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
   bool translated = false;
+  translator.SetQuadPredication(!vertex && QuadPredication(shader.GetUcodeDataHash()));  // D264
   try {
     translated = translator.TranslateAnalyzedShader(*translation);
   } catch (const std::exception& e) {

@@ -23,7 +23,8 @@ python tools/bench/bench.py compare runs/bench-*                       # one lin
 ## What the view does
 
 - Default: the soldier turns on the spot at a steady rate from 30 s after joining (`--turn`, `--turn-at`; `--turn 0`
-  stands still), so the view sweeps the whole spawn point.
+  stands still), so the view sweeps the whole spawn point. `--turn-swing <s>` swings the stick right to left and back
+  over that time instead, as a thumb does: the first person gun's lag follows the stick's changes.
 - `--freecam <s>[,<path>[,<value>]]`: from that many seconds after joining, the game's own free camera on a timed path
   (`bf/src/bench_freecam.cpp`), the same every run:
   - `orbit[,<s a lap>]`: a circle around the capture points, 60 m above the highest, looking down at the middle;

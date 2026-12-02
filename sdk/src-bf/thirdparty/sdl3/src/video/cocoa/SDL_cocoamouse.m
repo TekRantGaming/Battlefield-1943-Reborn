@@ -27,6 +27,10 @@
 
 #include "../../events/SDL_mouse_c.h"
 
+#ifdef SDL_JOYSTICK_MFI
+#import <GameController/GameController.h>
+#endif
+
 #if 0
 #define DEBUG_COCOAMOUSE
 #endif
@@ -424,6 +428,30 @@ static SDL_MouseButtonFlags Cocoa_GetGlobalMouseState(float *x, float *y)
     return result;
 }
 
+#ifdef SDL_JOYSTICK_MFI
+/* Battlefield 1943 Reborn: relative motion without the system's acceleration, as SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE
+ * says it is by default. NSEvent's deltas have macOS's acceleration curve in them, so while a GCMouse is connected
+ * and the hint is off, relative motion comes from GCMouse's raw deltas instead (as in SDL_uikitevents.m). Their
+ * handlers run on the main queue, which the event loop drains, so the motion arrives with the other events.
+ */
+static id Cocoa_MouseConnectObserver = nil;
+
+static bool Cocoa_RawRelativeMotion(void) API_AVAILABLE(macos(11.0))
+{
+    return !SDL_GetMouse()->enable_relative_system_scale && [GCMouse mice].count > 0;
+}
+
+static void Cocoa_OnGCMouseConnected(GCMouse *gcmouse) API_AVAILABLE(macos(11.0))
+{
+    gcmouse.mouseInput.mouseMovedHandler = ^(GCMouseInput *input, float deltaX, float deltaY) {
+      SDL_Mouse *mouse = SDL_GetMouse();
+      if (mouse->relative_mode && mouse->focus && !mouse->enable_relative_system_scale) {
+          SDL_SendMouseMotion(SDL_GetTicksNS(), mouse->focus, SDL_DEFAULT_MOUSE_ID, true, deltaX, -deltaY);
+      }
+    };
+}
+#endif
+
 bool Cocoa_InitMouse(SDL_VideoDevice *_this)
 {
     NSPoint location;
@@ -450,6 +478,20 @@ bool Cocoa_InitMouse(SDL_VideoDevice *_this)
     location = [NSEvent mouseLocation];
     data->lastMoveX = location.x;
     data->lastMoveY = location.y;
+
+#ifdef SDL_JOYSTICK_MFI
+    if (@available(macOS 11.0, *)) {
+        Cocoa_MouseConnectObserver = [[NSNotificationCenter defaultCenter] addObserverForName:GCMouseDidConnectNotification
+                                                                                       object:nil
+                                                                                        queue:nil
+                                                                                   usingBlock:^(NSNotification *note) {
+                                                                                     Cocoa_OnGCMouseConnected(note.object);
+                                                                                   }];
+        for (GCMouse *gcmouse in [GCMouse mice]) {
+            Cocoa_OnGCMouseConnected(gcmouse);
+        }
+    }
+#endif
     return true;
 }
 
@@ -598,6 +640,14 @@ void Cocoa_HandleMouseEvent(SDL_VideoDevice *_this, NSEvent *event)
         }
     }
 
+#ifdef SDL_JOYSTICK_MFI
+    if (@available(macOS 11.0, *)) {
+        if (Cocoa_RawRelativeMotion()) {
+            return; // GCMouse sends this motion (Cocoa_OnGCMouseConnected)
+        }
+    }
+#endif
+
     deltaX = [event deltaX];
     deltaY = [event deltaY];
 
@@ -649,6 +699,17 @@ void Cocoa_HandleMouseWarp(CGFloat x, CGFloat y)
 
 void Cocoa_QuitMouse(SDL_VideoDevice *_this)
 {
+#ifdef SDL_JOYSTICK_MFI
+    if (@available(macOS 11.0, *)) {
+        if (Cocoa_MouseConnectObserver) {
+            [[NSNotificationCenter defaultCenter] removeObserver:Cocoa_MouseConnectObserver];
+            Cocoa_MouseConnectObserver = nil;
+        }
+        for (GCMouse *gcmouse in [GCMouse mice]) {
+            gcmouse.mouseInput.mouseMovedHandler = nil;
+        }
+    }
+#endif
 }
 
 #endif // SDL_VIDEO_DRIVER_COCOA

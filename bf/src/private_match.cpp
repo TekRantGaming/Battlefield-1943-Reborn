@@ -33,6 +33,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>  // _NSGetExecutablePath
+#endif
 
 extern char** environ;
 #endif
@@ -185,7 +188,14 @@ std::wstring CommandLine(const std::string& exe, const std::vector<Arg>& args) {
 // we pass on).
 std::string OwnExecutable() {
   std::error_code ec;
+#if defined(__APPLE__)
+  char buffer[4096];
+  uint32_t size = sizeof(buffer);
+  if (_NSGetExecutablePath(buffer, &size) != 0) return std::string();
+  const fs::path p = fs::canonical(buffer, ec);
+#else
   const fs::path p = fs::read_symlink("/proc/self/exe", ec);
+#endif
   return ec ? std::string() : p.string();
 }
 

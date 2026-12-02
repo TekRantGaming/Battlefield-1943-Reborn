@@ -105,6 +105,24 @@ def cpu_snapshot(pid):
     return out
 
 
+def memory_mb(pid):
+    """A process's memory now, in MB: macOS its footprint (what Activity Monitor shows, compressed pages included),
+    Linux its resident size, elsewhere psutil's when installed; else None."""
+    if sys.platform == 'darwin':
+        r = subprocess.run(['footprint', '-p', str(pid)], capture_output=True, text=True)
+        m = re.search(r'Footprint: ([\d.]+) (KB|MB|GB)', r.stdout)
+        return round(float(m.group(1)) * {'KB': 1 / 1024, 'MB': 1, 'GB': 1024}[m.group(2)]) if m else None
+    status = Path(f'/proc/{pid}/status')
+    if status.exists():
+        m = re.search(r'VmRSS:\s+(\d+) kB', status.read_text())
+        return round(int(m.group(1)) / 1024) if m else None
+    try:
+        import psutil
+        return round(psutil.Process(pid).memory_info().rss / 2**20)
+    except Exception:
+        return None
+
+
 def stop(proc):
     if proc is None or proc.poll() is not None:
         return
@@ -187,17 +205,19 @@ def run_one(a, preset):
             cenv['BF_BENCH_FREECAM'] = a.freecam
             a.turn = 0  # the free camera instead of the soldier's view
         elif a.turn:
-            cenv['BF_BENCH_TURN'] = f'{a.turn_at},{a.turn}'
+            cenv['BF_BENCH_TURN'] = f'{a.turn_at},{a.turn}' + (f',{a.turn_swing}' if a.turn_swing else '')
+        # SDK v0.11 keeps the shader cache in the user folder, a new one each run: one cache beside the build for all runs.
         client_args = [str(exe), *common, f'--user_data_root={out / "user"}', f'--log_file={out / "bf1943.log"}',
+                       f'--cache_root={build / "bench-cache"}',
                        '--bf_online_host=127.0.0.1', '--native_x_renderer=true', '--bf_engine_d3d_path=true',
                        f'--native_x_renderer_hitch_ms={a.hitch_ms}']
         if a.mode == 'uncapped':
-            client_args += ['--bf_max_fps=0', '--vsync=false']
+            client_args += ['--bf_max_fps=0', '--native_x_renderer_present_mode=immediate']  # (SDK v0.11: no --vsync)
         client_args += a.arg
         with open(out / 'stdout.txt', 'w') as co:
             client = subprocess.Popen(client_args, cwd=build, env=cenv, stdout=co, stderr=subprocess.STDOUT,
                                       creationflags=flags)
-        if not wait_for(out / 'bf1943.log', 'level loaded, spawning', 240, client):
+        if not wait_for(out / 'bf1943.log', 'level loaded, spawning', 240 * float(os.environ.get('BF_BENCH_WAIT_SCALE', 1)), client):
             sys.exit('the game never reached the level (bf1943.log)')
         duration = a.duration if a.duration is not None else ('lap' if a.freecam else '60')
         if duration == 'lap':
@@ -205,7 +225,7 @@ def run_one(a, preset):
             # --freecam delay is the settling time).
             if not a.freecam:
                 sys.exit('--duration lap needs --freecam')
-            if not wait_for(out / 'bf1943.log', 'BF bench: free camera on', 300, client):
+            if not wait_for(out / 'bf1943.log', 'BF bench: free camera on', 300 * float(os.environ.get('BF_BENCH_WAIT_SCALE', 1)), client):
                 sys.exit('the free camera never took the view (bf1943.log)')
             m = re.search(r'a lap of ([\d.]+) s', (out / 'bf1943.log').read_text(errors='replace'))
             seconds = float(m.group(1)) if m else 60.0
@@ -223,7 +243,8 @@ def run_one(a, preset):
         meta['duration'] = round(seconds, 1)
         label = a.label or f'{build.name}-{a.mode}'
         meta.update(build=str(build.name), label=f'{label}-{preset}' if preset else label, preset=preset or '',
-                    frames0=f0, frames1=f1, wall0=w0, wall1=w1)
+                    frames0=f0, frames1=f1, wall0=w0, wall1=w1,
+                    client_mb=memory_mb(client.pid), server_mb=memory_mb(server.pid))
         (out / 'bench.json').write_text(json.dumps(meta, indent=1))
         (out / 'cpu.json').write_text(json.dumps({'before': c0, 'after': c1}))
     finally:
@@ -275,6 +296,7 @@ def summarize(d):
         out[f'over{int(th)}'] = sum(x > th for x in win)
     # The renderer's own long frame lines (native_x_renderer_hitch_ms) and DiligentCore's GPU memory pages made or
     # freed, in the window.
+    out['client_mb'], out['server_mb'] = m.get('client_mb', ''), m.get('server_mb', '')  # at the window's end
     out['renderer_hitches'] = len(log_times(d / 'bf1943.log', r'\] hitch: frame', m['wall0'], m['wall1']))
     out['gpu_page_events'] = len(log_times(d / 'bf1943.log', r'MemoryManager.*page', m['wall0'], m['wall1']))
     out['explosions'] = len(log_times(d / 'server.log', r'BF explode: \d+ of', m['wall0'], m['wall1']))
@@ -307,7 +329,7 @@ def report(d):
 
 def compare(dirs):
     keys = ['label', 'mode', 'preset', 'freecam', 'bots', 'storm', 'explode', 'fps', 'low1_fps', 'low01_fps', 'p99_ms', 'p999_ms',
-            'max_ms', 'over33', 'over50', 'renderer_hitches', 'gpu_page_events', 'explosions', 'cpu_total_cores']
+            'max_ms', 'over33', 'over50', 'renderer_hitches', 'gpu_page_events', 'explosions', 'cpu_total_cores', 'client_mb', 'server_mb']
     rows = [[str(summarize(d)[0].get(k, '')) for k in keys] + [Path(d).name] for d in dirs]
     widths = [max(len(r[i]) for r in rows + [keys + ['run']]) for i in range(len(keys) + 1)]
     for r in [keys + ['run']] + rows:
@@ -330,6 +352,8 @@ def main():
     r.add_argument('--turn', type=float, default=0.5,
                    help='the soldier turns on the spot at this stick strength (default 0.5; 0 stands still)')
     r.add_argument('--turn-at', type=float, default=30, help='seconds after joining the turn starts (default 30)')
+    r.add_argument('--turn-swing', type=float, help='the stick swings right to left and back over this many seconds '
+                   '(a thumb on the stick: the gun\'s lag follows its changes)')
     r.add_argument('--freecam', help='<s after joining>[,orbit|flags|props[,<s a lap | m/s>]]: the game\'s free camera '
                    'on a timed path instead of the soldier (bench_freecam.cpp)')
     r.add_argument('--explode', help='<metres>[,<half angle>]: the level\'s explosive props blow up in the free '

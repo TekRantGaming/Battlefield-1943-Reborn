@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.4.8.7 (2 December 2026): an update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Bots**
+- **Bots find their way on every map:** the navigation mesh now covers Guadalcanal, Wake Island and Iwo Jima. Routes
+  go round buildings, through doorways and over water, and keep off ground too steep to climb.
+- **Stuck bots get themselves out:** off the mesh they walk back along their own trail, try a crouch or a step back,
+  and only jump over something low at their feet.
+- **Bots break fences and low obstacles in their way** with their melee weapon when close enough, and never swing at a
+  soldier standing in the way. A flag they cannot get any closer to is given up after 45 seconds.
+- **Bots stay in a damaged tank, jeep or boat while you are hitting it,** so the player who wore it down gets the kill.
+
+**Fixed and improved**
+- **The first person gun follows the view on fast turns:** it no longer trails and snaps back when turning very fast
+  with the mouse or a controller, left, right, up or down, and no longer twitches while the view is still.
+- **Smooth motion:** the first person gun's sway and the camera's springs are blended between server ticks on every
+  frame, so controller turns no longer step the gun at the tick rate. By HollywoodExplorer.
+- **The gun stays steady at uneven frame rates** (the gun shake below 60 FPS).
+- **Faster on busy PCs:** about 9% more frames a second where the processor is the limit, cheaper drawing, and lighter
+  checks for squad markers.
+- **No crackling or stutter in the sound on a busy PC.**
+- **Rain always falls down the picture** and is blown the same way as the clouds and mist.
+- **Night Ops:** a destroyed house's room goes dark wherever you look from.
+- **Mouse in a tank:** a diagonal move turns the gun at the same speed as a straight one.
+- **HUD scale below 100%:** markers stay on their flags and soldiers.
+- **Teammate name tags sit in the right place on ultrawide monitors.** By HollywoodExplorer.
+- **No crash on the deploy screen.** By HollywoodExplorer.
+- **No more seams in the ground on the infantry maps.** By HollywoodExplorer.
+- **No restart to switch servers' backends:** leaving a LAN match, joining a server on its own backend and hosting a
+  LAN match no longer close and reopen the game. By HollywoodExplorer.
+- **Custom Match:** Host online hosts on your LAN when the main server does not answer, and the update pop-up offers
+  Host offline for your own match.
+- **Shader building never uses more threads than your PC or its memory can take.**
+- General bug fixes.
+
+**Logs and bug reports**
+- **A logs folder that keeps your last several runs,** each with a timestamp, so a log you send us includes your
+  gameplay and not only the main menu. Each log starts with your version, system and settings, and marks menus,
+  loading, matches and round ends.
+- **Report an issue is in the pause menu** as well as the main menu.
+
+**macOS**
+- **The game and its server now build and run on macOS with Apple silicon** (Metal through MoltenVK, with MetalFX
+  upscaling). The Mac app is not in this release yet: it follows once it has been built and tested on a Mac. By
+  HollywoodExplorer.
+
+**Thanks**
+- Thanks to HollywoodExplorer for macOS, smooth motion and these fixes (pull requests 101, 116, 117, 128, 129 and
+  130), and to everyone who played the 0.4.8.7 test builds.
+
 ## 0.4.8.6 (1 December 2026): an update
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your

@@ -1795,6 +1795,8 @@ void CommandProcessor::ObserveDraw(u32 opcode, bool issued) {
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <os/os_sync_wait_on_address.h>  // macOS 14.4+: its futex
 #else
 #include <climits>
 #include <ctime>
@@ -1839,6 +1841,8 @@ void CommandProcessor::NoteSignalWritten() {
   if (const auto wake = Waits().wake) {
     wake(SequenceAddress());
   }
+#elif defined(__APPLE__)
+  os_sync_wake_by_address_all(SequenceAddress(), sizeof(u32), OS_SYNC_WAKE_BY_ADDRESS_NONE);
 #else
   syscall(SYS_futex, SequenceAddress(), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #endif
@@ -1858,6 +1862,9 @@ bool CommandProcessor::WaitForSignal(u32 seen, u32 timeout_us) {
     } else {
       SwitchToThread();
     }
+#elif defined(__APPLE__)
+    os_sync_wait_on_address_with_timeout(SequenceAddress(), seen, sizeof(u32), OS_SYNC_WAIT_ON_ADDRESS_NONE,
+                                         OS_CLOCK_MACH_ABSOLUTE_TIME, uint64_t(timeout_us) * 1000);
 #else
     const timespec timeout{time_t(timeout_us / 1000000), long(timeout_us % 1000000) * 1000};
     syscall(SYS_futex, SequenceAddress(), FUTEX_WAIT_PRIVATE, seen, &timeout, nullptr, 0);

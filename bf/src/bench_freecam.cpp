@@ -169,6 +169,23 @@ void Pose(double t, V3* place, V3* look) {
     *look = V3{spot[3], spot[4], spot[5]};
     return;
   }
+  if (g_cfg.path == "at") {
+    // at (rain tests, 0.4.8.6 rain2): standing still at BF_BENCH_AT=<x>,<y>,<z>,<look x>,<look y>,<look z> (the world's
+    // metres), looking at the second point; BF_BENCH_AT_SWAY=<m> sways the look point that far side to side every 8 s.
+    static float at[6] = {0, 0, 0, 0, 0, 1}, sway = 0;
+    static const bool read = [] {
+      if (const char* v = std::getenv("BF_BENCH_AT"); v && *v)
+        std::sscanf(v, "%f,%f,%f,%f,%f,%f", &at[0], &at[1], &at[2], &at[3], &at[4], &at[5]);
+      if (const char* v = std::getenv("BF_BENCH_AT_SWAY"); v && *v) sway = float(std::atof(v));
+      return true;
+    }();
+    (void)read;
+    *place = V3{at[0], at[1], at[2]};
+    const V3 to = Norm(V3{at[3] - at[0], 0, at[5] - at[2]});
+    const float side = sway * float(std::sin(2.0 * 3.14159265 * t / 8.0));
+    *look = V3{at[3] - to.z * side, at[4], at[5] + to.x * side};
+    return;
+  }
   if (g_cfg.path == "wind") {
     const V3 way = Norm(V3{6, 0, 3}), across = Norm(V3{-3, 0, 6});
     const double leg = std::fmod(t, 16.0);
@@ -183,9 +200,24 @@ void Pose(double t, V3* place, V3* look) {
       const char* v = std::getenv("BF_BENCH_PAN_HEIGHT");
       return v && *v ? float(std::atof(v)) : 18.f;
     }();
+    // BF_BENCH_PAN_PITCH=<degrees> (rain tests, 0.4.8.6 rain2; default 2): how far over the horizon it looks; "sweep":
+    // nodding from 60 under it to 75 over it and back every 9.7 s while it turns, so every way up and down is looked.
+    static const float pitch = [] {
+      const char* v = std::getenv("BF_BENCH_PAN_PITCH");
+      return v && *v ? (std::strcmp(v, "sweep") == 0 ? 1000.f : float(std::atof(v))) : 2.f;
+    }();
     const float angle = float(std::fmod(t / LapSeconds(), 1.0)) * 2 * kPi;
     *place = g_start + V3{0, height - 18.f, 0};
-    *look = *place + V3{std::cos(angle) * 100.f, 3.5f, std::sin(angle) * 100.f};
+    // BF_BENCH_PAN_AT=<x>,<y>,<z> (rain2): turning there (the world's metres) instead.
+    static float pan_at[3] = {0, 0, 0};
+    static const bool pan_at_set = [] {
+      const char* v = std::getenv("BF_BENCH_PAN_AT");
+      return v && *v && std::sscanf(v, "%f,%f,%f", &pan_at[0], &pan_at[1], &pan_at[2]) == 3;
+    }();
+    if (pan_at_set) *place = V3{pan_at[0], pan_at[1], pan_at[2]};
+    const float p = pitch > 999.f ? 7.5f + 67.5f * float(std::sin(2.0 * 3.14159265 * t / 9.7)) : pitch;
+    const float up = std::tan(std::clamp(p, -89.f, 89.f) * kPi / 180.f) * 100.f;
+    *look = *place + V3{std::cos(angle) * 100.f, pitch == 2.f ? 3.5f : up, std::sin(angle) * 100.f};
     return;
   }
   if ((g_cfg.path == "flags" || g_cfg.path == "props") && g_spline.Length() > 0) {

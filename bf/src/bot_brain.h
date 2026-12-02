@@ -456,4 +456,31 @@ inline Unstick UnstickStage(int stucks, float pinned_s) {
   return Unstick::kSideStep;
 }
 
+// Walking back along its trail: can a soldier go from a trail point to the one before it, `rise` metres up over `dist`
+// metres across? Not when it is over 1.5 m up and steeper than 45 degrees: the bot came that way by falling (a ledge,
+// a slope it slid down), and its trail climbs a wall. (2 Dec 2026, f19_guadalcanal_mesh: a bot slid off a ledge into
+// a pocket behind the Japanese base's fence and walked back at the ledge 3 m above it, every target on its trail up
+// there, for six minutes; the mesh's floor was 0.4 m away.)
+inline bool TrailClimbable(float rise, float dist) { return rise <= 1.5f || rise <= dist; }
+
+// Following a mesh route's leg from (ax, az) to (bx, bz), standing at (px, pz): drifted `off` metres or more off the
+// leg's line, it aims back at the line `ahead` metres past the point nearest it (no further than b), written to
+// (*ox, *oz), and true; on the line (or a leg under 1 m), false: it aims at b as before. (2 Dec 2026,
+// f21_guadalcanal_mesh: bots crossing the Japanese base's steep hillside at a slant slid 2.7 m downhill off their
+// leg, aiming at its end all the while, and dropped 2 m off the mesh into the pocket below; 52 of 65 drops off the
+// mesh were on mesh routes.)
+inline bool LegPursuit(float ax, float az, float bx, float bz, float px, float pz, float off, float ahead, float* ox,
+                       float* oz) {
+  const float dx = bx - ax, dz = bz - az;
+  const float len = std::sqrt(dx * dx + dz * dz);
+  if (len < 1.0f) return false;
+  const float ux = dx / len, uz = dz / len;
+  const float t = (px - ax) * ux + (pz - az) * uz;                // along the leg
+  const float side = std::fabs((px - ax) * uz - (pz - az) * ux);  // off its line
+  if (side < off) return false;
+  const float at = std::clamp(t + ahead, 0.0f, len);
+  *ox = ax + ux * at, *oz = az + uz * at;
+  return true;
+}
+
 }  // namespace bf1943::botbrain

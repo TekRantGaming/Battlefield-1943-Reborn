@@ -1,0 +1,55 @@
+From 82cd5adc25fbc14e9fded6f383033552efc778d7 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 18:28:23 -0800
+Subject: [PATCH] Apple: SetCurrentThreadName with pthread_setname_np
+
+macOS had the Basic platform's, which only warns ("SetCurrentThreadName is not implemented on this platform"), so
+the shader compile threads were unnamed in Instruments and crash reports. Apple's pthread_setname_np names the
+calling thread only.
+---
+ Platforms/Apple/interface/ApplePlatformMisc.hpp |  1 +
+ Platforms/Apple/src/ApplePlatformMisc.cpp       | 11 +++++++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/Platforms/Apple/interface/ApplePlatformMisc.hpp b/Platforms/Apple/interface/ApplePlatformMisc.hpp
+index ada5e07..d75853f 100644
+--- a/Platforms/Apple/interface/ApplePlatformMisc.hpp
++++ b/Platforms/Apple/interface/ApplePlatformMisc.hpp
+@@ -37,6 +37,7 @@ namespace Diligent
+ struct AppleMisc : public LinuxMisc
+ {
+     static Uint64 SetCurrentThreadAffinity(Uint64 Mask);
++    static void   SetCurrentThreadName(const char* Name);
+ };
+ 
+ } // namespace Diligent
+diff --git a/Platforms/Apple/src/ApplePlatformMisc.cpp b/Platforms/Apple/src/ApplePlatformMisc.cpp
+index a26ea36..fbb4189 100644
+--- a/Platforms/Apple/src/ApplePlatformMisc.cpp
++++ b/Platforms/Apple/src/ApplePlatformMisc.cpp
+@@ -26,6 +26,8 @@
+ 
+ #include "ApplePlatformMisc.hpp"
+ 
++#include <pthread.h>
++
+ namespace Diligent
+ {
+ 
+@@ -35,4 +37,13 @@ Uint64 AppleMisc::SetCurrentThreadAffinity(Uint64 Mask)
+     return 0;
+ }
+ 
++void AppleMisc::SetCurrentThreadName(const char* Name)
++{
++    if (Name == nullptr || Name[0] == '\0')
++        return;
++
++    // Apple's pthread_setname_np names the calling thread only
++    pthread_setname_np(Name);
++}
++
+ } // namespace Diligent
+-- 
+2.54.0 (Apple Git-157)
+

@@ -38,7 +38,21 @@ holding the game to two or four of its cores. You also need your own copy of the
   ([tools/linux/build_in_ubuntu2204.sh](../tools/linux/build_in_ubuntu2204.sh)). Versions up to 0.4.6 need glibc 2.38
   (Ubuntu 24.04 and newer).
 
+## macOS
+
+Measured on one Mac (an M4 Max, macOS 26.7, 28 November 2026; a 240 Hz 5120x1440 display).
+
+- **Apple silicon (M1 or newer), macOS 14.4 or newer.** The game is built for arm64 only; Intel Macs cannot run it.
+  14.4 is the first macOS with the wait the frame limiter uses (`os_sync_wait_on_address`).
+- **Graphics:** the Mac's own GPU, through Metal: the Vulkan loader and MoltenVK come with the game. MSAA is not offered
+  (Apple's shader compiler runs out of memory on the game's largest shaders compiled for it); Apple MetalFX upscaling is.
+- **Memory:** about 2.7 GB in use by the game during a match (resident; Wake Island, 16 bots), flat over 30 minutes
+  (2.68 GB at 2 minutes, 2.71 GB at 30). **8 GB** of memory is the sensible minimum, as on a PC.
+- **Frame rate:** the M4 Max held 120 FPS on all four maps with 16 bots (the highest a window or borderless fullscreen
+  on that display reached: macOS shows each frame at one of the display's refreshes), no frame over 25 ms in 30
+  minutes.
+
 ## Not tested
 
-Weaker or older graphics cards, AMD and Intel graphics, Windows on ARM, and Intel processors with performance and
-efficiency cores have not been measured; what is above follows from the programs themselves and the one PC.
+Weaker or older graphics cards, AMD and Intel graphics, Windows on ARM, Intel processors with performance and
+efficiency cores, and Macs other than an M4 Max (an M1 with 8 GB above all) have not been measured; what is above follows from the programs themselves and the one PC.

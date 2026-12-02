@@ -48,6 +48,9 @@
 #include <rex/ui/ui_event.h>
 #include <rex/ui/window.h>
 #include <rex/ui/window_listener.h>
+#if defined(__APPLE__)
+#include <SDL3/SDL_hints.h>
+#endif
 
 #include "comms.h"
 #include "free_cam.h"
@@ -69,6 +72,11 @@ REXCVAR_DEFINE_BOOL(bf_look_tick_clock, true, "BF1943/Controls",
 REXCVAR_DEFINE_BOOL(bf_look_motion, true, "BF1943/Controls",
                     "Walking on every frame: the first person view and gun move on between the game's 30 Hz ticks "
                     "along the soldier's own movement (false: they step 30 times a second, as on the Xbox 360)");
+#if defined(__APPLE__)
+REXCVAR_DEFINE_BOOL(bf_mouse_raw, true, "BF1943/Controls",
+                    "macOS: the mouse's own movement turns the camera, without the system's pointer acceleration "
+                    "(false: macOS's pointer speed and acceleration apply)");
+#endif
 REXCVAR_DECLARE(double, bf_camera_sensitivity);  // input_settings.cpp
 namespace bf1943 {
 double VehicleCameraGain();  // input_settings.cpp: the controller's camera gain in a vehicle's seat, 0 on foot
@@ -202,9 +210,23 @@ bool DevLog() {
 }
 // BF_DEV_MOUSE="<counts/s across>,<counts/s down>": the mouse moves that fast, without Keyboard & mouse (King Kong's
 // KK_DEV_MOUSE), from BF_DEV_MOUSE_AT seconds after the first aim update, for BF_DEV_MOUSE_FOR seconds.
+// BF_DEV_MOUSE_FLICK=<moving s>,<still s> (fastturn-gun-0487: fast mouse flicks): the move goes one way for the moving
+// time, stops for the still time, goes back the other way, stops, and so on; BF_DEV_MOUSE_SWING=<s> instead swings it
+// smoothly right and left over that period (a sine).
 struct DevMouse {
   double x = 0, y = 0, at = 0, seconds = 1e9;
+  double flick_on = 0, flick_off = 0, swing = 0;
   bool on = false;
+  // The share of the move at t seconds into it (-1 to 1).
+  double Scale(double t) const {
+    if (swing > 0) return std::sin(2.0 * kPi * t / swing);
+    if (flick_on <= 0) return 1.0;
+    const double cycle = 2.0 * (flick_on + flick_off), p = std::fmod(t, cycle);
+    if (p < flick_on) return 1.0;
+    if (p < flick_on + flick_off) return 0.0;
+    if (p < 2.0 * flick_on + flick_off) return -1.0;
+    return 0.0;
+  }
 };
 const DevMouse& GetDevMouse() {
   static const DevMouse m = [] {
@@ -215,6 +237,11 @@ const DevMouse& GetDevMouse() {
       if (const char* comma = std::strchr(v, ',')) d.y = std::atof(comma + 1);
       if (const char* at = std::getenv("BF_DEV_MOUSE_AT")) d.at = std::atof(at);
       if (const char* f = std::getenv("BF_DEV_MOUSE_FOR")) d.seconds = std::atof(f);
+      if (const char* f = std::getenv("BF_DEV_MOUSE_FLICK"); f && *f) {
+        d.flick_on = std::atof(f);
+        if (const char* c = std::strchr(f, ',')) d.flick_off = std::atof(c + 1);
+      }
+      if (const char* s = std::getenv("BF_DEV_MOUSE_SWING"); s && *s) d.swing = std::atof(s);
     }
     return d;
   }();
@@ -386,6 +413,15 @@ void InstallLook(rex::ui::Window* window) {
 // Once a frame (VdSwap, frame_stats.cpp): this frame's time, the mouse since the last frame, and the offsets the
 // getters give until the next frame.
 void LookFrame() {
+#if defined(__APPLE__)
+  // Raw mouse: our SDL's Cocoa backend takes relative motion from GCMouse, without acceleration, while this hint is
+  // off (SDL's default). SDL reads the hint as it changes, so the setting applies at once.
+  static int raw = -1;
+  if (int(REXCVAR_GET(bf_mouse_raw)) != raw) {
+    raw = REXCVAR_GET(bf_mouse_raw);
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, raw ? "0" : "1");
+  }
+#endif
   const auto now = Clock::now();
   std::lock_guard lock(g.mutex);
   const double since = g.frame_valid ? std::chrono::duration<double>(now - g.frame_at).count() : 0.0;
@@ -409,7 +445,7 @@ void LookFrame() {
   const double dev_t = std::chrono::duration<double>(now - g.first_aim).count();
   if (GetDevMouse().on && Alive(g, now) && since < kMaxStep && !menu && dev_t > GetDevMouse().at &&
       dev_t < GetDevMouse().at + GetDevMouse().seconds) {
-    const double d = Density(g);
+    const double d = Density(g) * GetDevMouse().Scale(dev_t - GetDevMouse().at);
     g.raw_dx += GetDevMouse().x * since * d;
     g.raw_dy += GetDevMouse().y * since * d;
   }
@@ -1252,6 +1288,28 @@ void DevRemoteAim(uint8_t* base, uint32_t e) {
 }  // namespace
 #endif
 
+#if defined(BF_DEV_TOOLS)
+// BF_DEV_AIMREADS=<lines> (perf-04861): each read of the local soldier's aim matrix (+688) by the first person model and
+// the camera: the client update, the tick, the matrix's yaw and our turn offset then.
+void DevAimRead(const uint8_t* base, uint32_t entity, const char* reader) {
+  static const int lines_max = [] {
+    const char* v = std::getenv("BF_DEV_AIMREADS");
+    return v && *v ? std::atoi(v) : 0;
+  }();
+  static std::atomic<int> lines{0};
+  if (lines_max <= 0 || !entity || lines.load(std::memory_order_relaxed) >= lines_max) return;
+  double off;
+  {
+    std::lock_guard lock(g.mutex);
+    if (entity != g.entity) return;
+    off = g.off_yaw;
+  }
+  lines.fetch_add(1, std::memory_order_relaxed);
+  REXLOG_INFO("BF aim read: {} update {} tick {} yaw {:.5f} off {:.5f}", reader, bf1943::ClientUpdates(),
+              bf1943::ClientTicks(), std::atan2(LoadF(base, entity + 688 + 40), LoadF(base, entity + 688 + 32)), off);
+}
+#endif
+
 // The first person model's placement (sub_821F99B0(entity)) reads the aim matrix too (+688): this frame's first.
 REX_EXTERN(__imp__sub_821F99B0);
 REX_HOOK_RAW(sub_821F99B0) {
@@ -1259,6 +1317,9 @@ REX_HOOK_RAW(sub_821F99B0) {
   DevRemoteAim(base, ctx.r3.u32);
 #endif
   PrepareAim(ctx, base, ctx.r3.u32, "model");
+#if defined(BF_DEV_TOOLS)
+  DevAimRead(base, ctx.r3.u32, "model");
+#endif
   __imp__sub_821F99B0(ctx, base);
 }
 
@@ -1443,6 +1504,9 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
 REX_HOOK_RAW(sub_82201188) {
   const uint32_t entity = ctx.r3.u32;
   const bool refresh = PrepareAim(ctx, base, entity, "camera");
+#if defined(BF_DEV_TOOLS)
+  DevAimRead(base, entity, refresh ? "camera+" : "camera");
+#endif
   if (uint32_t(ctx.lr) == kFootCameraCaller && entity) {
     std::lock_guard lock(g.mutex);
     if (entity == g.entity) g.foot_camera_frame = g.frame_id;

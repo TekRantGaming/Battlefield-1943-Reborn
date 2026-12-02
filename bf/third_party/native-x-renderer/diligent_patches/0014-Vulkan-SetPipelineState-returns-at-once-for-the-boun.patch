@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 02:30:00 +0000
+Subject: [PATCH] Vulkan: SetPipelineState returns at once for the bound pipeline
+
+NativeXRenderer records a SetPipelineState for every draw, and most draws keep the last draw's pipeline. The
+base class finds that and returns false, but only after a reference counted copy of the old pipeline and a
+QueryInterface of the new one: four atomic reference count changes per draw, on objects the recording threads
+share (3.5% of the renderer thread's samples in AddRef at 3 cores, run prof2_gc3_base). The same object is
+recognised first and nothing else changes.
+---
+ Graphics/GraphicsEngineVulkan/src/DeviceContextVkImpl.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/Graphics/GraphicsEngineVulkan/src/DeviceContextVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/DeviceContextVkImpl.cpp
+--- a/Graphics/GraphicsEngineVulkan/src/DeviceContextVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/DeviceContextVkImpl.cpp
+@@ -274,6 +274,12 @@
+ 
+ void DeviceContextVkImpl::SetPipelineState(IPipelineState* pPipelineState)
+ {
++    // The pipeline already bound: nothing to do, as the base class finds (it returns false), but without the two
++    // reference count round trips (the old pipeline's copy and the implementation's query) that cost the renderer
++    // thread about 3.5% of its time at one call a draw (NativeXRenderer).
++    if (pPipelineState != nullptr && m_pPipelineState &&
++        static_cast<IPipelineState*>(m_pPipelineState.RawPtr()) == pPipelineState)
++        return;
+     RefCntAutoPtr<PipelineStateVkImpl> pOldPipeline = m_pPipelineState;
+     if (!TDeviceContextBase::SetPipelineState(pPipelineState, PipelineStateVkImpl::IID_InternalImpl))
+         return;
+--
+2.39.0.windows.2

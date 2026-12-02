@@ -277,19 +277,26 @@ bool GameMenuRecently() {
                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(1500)).count();
 }
 
-bool NearHudMarker(double x, double y, double radius, double* marker_x) {
+bool NearHudMarker(double x, double y, double radius, double* marker_x, double* marker_y, bool newest) {
   std::lock_guard lock(g_hud_markers_mutex);
   const auto now = std::chrono::steady_clock::now();
   double best = radius * radius;
   bool found = false;
+  std::chrono::steady_clock::time_point latest{};
   for (int row = MarkerRow(y - radius); row <= MarkerRow(y + radius); ++row) {
     for (int column = MarkerColumn(x - radius); column <= MarkerColumn(x + radius); ++column) {
       for (const HudMarker& m : g_hud_markers[row * kMarkerColumns + column]) {
         if (now - m.at > std::chrono::milliseconds(200)) continue;
         const double dx = m.x - x, dy = m.y - y;
-        if (dx * dx + dy * dy > best) continue;
-        best = dx * dx + dy * dy, found = true;
+        if (newest) {
+          if (dx * dx + dy * dy > radius * radius || (found && m.at <= latest)) continue;
+          latest = m.at, found = true;
+        } else {
+          if (dx * dx + dy * dy > best) continue;
+          best = dx * dx + dy * dy, found = true;
+        }
         if (marker_x) *marker_x = m.x;
+        if (marker_y) *marker_y = m.y;
       }
     }
   }

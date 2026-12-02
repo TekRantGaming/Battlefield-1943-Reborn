@@ -114,6 +114,7 @@ X_STATUS XMADecoder::Setup() {
 }
 
 void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
+  bf::RaiseAudioThreadPriority("the XMA decoder");  // (Battlefield 1943 Reborn patch, bf_audio.h)
   while (!stop.stop_requested()) {
     bool did_work = false;
     for (u32 n = 0; n < kContextCount && !stop.stop_requested(); n++) {
@@ -392,6 +393,8 @@ void XMADecoder::EndDeferredKicks() {
 
 void XMADecoder::KickThreadMain(int index) {
   rex::platform::SetCurrentThreadName("XMA Kick " + std::to_string(index));
+  // EA's mixer thread waits for these at the end of its control step (EndDeferredKicks): at its priority too.
+  bf::RaiseAudioThreadPriority(("XMA kick thread " + std::to_string(index)).c_str());
   u64 seen = 0;
   std::unique_lock<std::mutex> lock(kick_mutex_);
   while (true) {

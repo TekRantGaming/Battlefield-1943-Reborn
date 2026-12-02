@@ -374,8 +374,8 @@
       kit::Spaced(d, f.typed, st(9.5f), ImVec2(s0.x + st(16), s0.y + st(10)), kit::kStamp, TR("FOUND A BUG?"),
                   st(1.5f));
       kit::Wrapped(d, f.ui, st(12), ImVec2(s0.x + st(16), s0.y + st(24)), kit::kInk,
-                   TR("Report an issue on the main menu shows your log file and opens our Discord: tell us what you "
-                      "did, what you saw and what you expected."),
+                   TR("Report an issue, on the main menu or in the pause menu, sends us your report with the log of "
+                      "your game, or opens our Discord: tell us what you did, what you saw and what you expected."),
                    s1.x - s0.x - st(32));
       y = s1.y + st(16);
     }

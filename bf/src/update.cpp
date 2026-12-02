@@ -22,6 +22,13 @@
 #include <spawn.h>
 #include <unistd.h>
 extern char** environ;
+#if defined(__APPLE__)
+#include <crt_externs.h>  // _NSGetArgc, _NSGetArgv
+#include <mach-o/dyld.h>  // _NSGetExecutablePath
+#include <sys/wait.h>
+
+#include <cerrno>
+#endif
 #endif
 
 #include <rex/cvar.h>
@@ -53,9 +60,11 @@ constexpr const char* kFromRecompLauncher = N_("Updates come from RecompLauncher
 constexpr const char* kDownloadFailed =
     N_("The download failed. Check your internet connection; it tries again later.");
 constexpr const char* kDamaged = N_("The download did not pass its check, so nothing was changed.");
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 constexpr const char* kUnpackFailed = N_("Could not unpack the update.");
 constexpr const char* kNoProgram = N_("The update did not contain the game's program.");
+#endif
+#if defined(_WIN32)
 constexpr const char* kListDamaged = N_("The update's file list is damaged, so nothing was changed.");
 #endif
 
@@ -64,7 +73,7 @@ std::atomic<bool> g_working{false};
 std::mutex g_protect_mutex;
 std::vector<fs::path> g_protect;
 // The checked release, ready to install (kChecked): Windows, the unpacked folder holding bf1943.exe; Linux, the
-// checked AppImage in the work folder. Set and read under g_status.mutex.
+// checked AppImage in the work folder; macOS, the checked zip of the app in the work folder. Set and read under g_status.mutex.
 fs::path g_ready;
 
 void SetState(State s, const std::string& message = {}) {
@@ -88,6 +97,8 @@ const char* DevUpdateZip() {
 // it, so no other asset may contain it either; tools/make_packages.ps1 checks).
 #if defined(_WIN32)
 constexpr const char* kAssetTail = "windows-x64.zip";
+#elif defined(__APPLE__)
+constexpr const char* kAssetTail = "macos-arm64.zip";  // tools/macos/build_app.sh
 #else
 constexpr const char* kAssetTail = "linux-x86_64.AppImage";
 #endif
@@ -103,6 +114,9 @@ fs::path WorkDir(const char* name) {
   std::error_code ec;
 #if defined(_WIN32)
   return fs::temp_directory_path(ec) / name;
+#elif defined(__APPLE__)
+  const char* home = std::getenv("HOME");
+  return (home && *home ? fs::path(home) / "Library" / "Caches" : fs::temp_directory_path(ec)) / "bf1943-reborn" / name;
 #else
   // Not /tmp (often memory): the cache, on the same disk as the player's games.
   const char* xdg = std::getenv("XDG_CACHE_HOME");
@@ -181,7 +195,12 @@ bool FetchFile(const Release& r, bool dev, const fs::path& file, std::string& wh
     REXLOG_WARN("BF update: the download is {} bytes, the release lists {}", data.size(), r.size);
     return why = kDamaged, false;
   }
-#if !defined(_WIN32)
+#if defined(__APPLE__)
+  if (data.size() < (1u << 20) || std::memcmp(data.data(), "PK\x03\x04", 4) != 0) {
+    REXLOG_WARN("BF update: the download ({} bytes) is not a zip", data.size());
+    return why = kDamaged, false;
+  }
+#elif !defined(_WIN32)
   if (data.size() < (1u << 20) || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) {
     REXLOG_WARN("BF update: the download ({} bytes) is not a program", data.size());
     return why = kDamaged, false;
@@ -207,6 +226,31 @@ bool FetchFile(const Release& r, bool dev, const fs::path& file, std::string& wh
               want.empty() ? ", developer file: size only" : ", SHA256 matches SHA256SUMS.txt");
   return true;
 }
+
+#if defined(__APPLE__)
+// The app this program runs from (BF1943 Reborn.app: the program is its Contents/MacOS/bf1943), or empty when it runs
+// from a build folder.
+fs::path AppBundle() {
+  const fs::path exe_dir = ExecutableDir();
+  if (exe_dir.filename() != "MacOS" || exe_dir.parent_path().filename() != "Contents") return {};
+  return exe_dir.parent_path().parent_path();
+}
+
+// Beside the app, on its disk: the update unpacked there, and the app it replaced until the next start removes it.
+fs::path UpdateFolder(const fs::path& app) { return app.parent_path() / ".bf1943-reborn-update"; }
+
+bool Unzip(const fs::path& zip, const fs::path& into) {
+  const std::string from = zip.string(), to = into.string();
+  // ditto: the app's links, permissions and signature come out as they went in.
+  const char* argv[] = {"ditto", "-x", "-k", from.c_str(), to.c_str(), nullptr};
+  pid_t pid = 0;
+  if (posix_spawn(&pid, "/usr/bin/ditto", nullptr, nullptr, const_cast<char* const*>(argv), environ) != 0) return false;
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+#endif
 
 #if defined(_WIN32)
 bool RunAndWait(std::wstring command) {
@@ -317,7 +361,13 @@ void Check() {
     REXLOG_INFO("BF update: started by RecompLauncher, which installs the updates: not looked for here");
     return SetState(State::kNone, TR(kFromRecompLauncher));
   }
-#if !defined(_WIN32)
+#if defined(__APPLE__)
+  // The app replaces itself; a program run from its build folder has nothing to replace.
+  if (AppBundle().empty()) {
+    REXLOG_INFO("BF update: not started from BF1943 Reborn.app: updates are not looked for");
+    return SetState(State::kNone, "Not an app");
+  }
+#elif !defined(_WIN32)
   // The AppImage replaces itself; a program started some other way (a developer's build) has nothing to replace.
   const char* appimage = std::getenv("APPIMAGE");
   if (!appimage || !*appimage) {
@@ -432,6 +482,49 @@ void Install() {
     return SetState(State::kFailed, InstallMessage(result, true));
   }
   fs::remove_all(work, ec);
+#elif defined(__APPLE__)
+  // The app is a folder: the checked zip unpacked beside it (same disk, so each rename is one step), then the app
+  // moved aside and the new one renamed into its place (allowed while it runs: this program's files stay open until
+  // it quits). The old one goes at the next start (CleanUpAfterUpdate).
+  const fs::path app = AppBundle();
+  if (app.empty()) return SetState(State::kFailed, "Updates install themselves in BF1943 Reborn.app only.");
+  // Opened from a download without being moved, macOS runs a read only copy of the app from a hidden folder.
+  if (app.string().find("/AppTranslocation/") != std::string::npos)
+    return SetState(State::kFailed, "Move BF1943 Reborn to your Applications folder, open it from there, and update again.");
+  const fs::path folder = UpdateFolder(app), unpacked = folder / "new", old = folder / "old";
+  fs::remove_all(folder, ec);
+  if (!fs::create_directories(unpacked, ec)) {
+    REXLOG_WARN("BF update: could not make {}: {}", Utf8(unpacked), ec.message());
+    return SetState(State::kFailed, "Could not save the update beside the app, so nothing was changed. Is its "
+                                    "folder read only?");
+  }
+  if (!Unzip(ready, unpacked)) {
+    fs::remove_all(folder, ec);
+    return SetState(State::kFailed, kUnpackFailed);
+  }
+  fs::path fresh;
+  for (auto& e : fs::directory_iterator(unpacked, ec))
+    if (e.path().extension() == ".app" && fs::is_regular_file(e.path() / "Contents" / "MacOS" / "bf1943", ec))
+      fresh = e.path();
+  if (fresh.empty()) {
+    fs::remove_all(folder, ec);
+    return SetState(State::kFailed, kNoProgram);
+  }
+  fs::create_directories(old, ec);
+  fs::rename(app, old / app.filename(), ec);
+  if (ec) {
+    REXLOG_WARN("BF update: could not move {} aside: {}", Utf8(app), ec.message());
+    fs::remove_all(folder, ec);
+    return SetState(State::kFailed, "Could not replace the app with the new version, so nothing was changed.");
+  }
+  fs::rename(fresh, app, ec);
+  if (ec) {
+    REXLOG_WARN("BF update: could not move the new app to {}: {}", Utf8(app), ec.message());
+    std::error_code e;
+    fs::rename(old / app.filename(), app, e);  // the old one back
+    return SetState(State::kFailed, "Could not replace the app with the new version, so nothing was changed.");
+  }
+  fs::remove(ready, ec);
 #else
   // The AppImage is one file: the checked download copied beside it (same disk, so the rename is one step), made
   // runnable, and renamed over it (allowed while it runs: this program keeps the old one open until it quits).
@@ -564,10 +657,14 @@ void Finish(const fs::path& state_file) {
 // This program again (the AppImage itself when it runs from one), with the same arguments.
 bool SpawnSelf() {
   std::vector<std::string> args;
+#if defined(__APPLE__)
+  for (int i = 0; i < *_NSGetArgc(); ++i) args.push_back((*_NSGetArgv())[i]);
+#else
   {
     std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
     for (std::string arg; std::getline(cmdline, arg, '\0');) args.push_back(arg);
   }
+#endif
   const char* appimage = std::getenv("APPIMAGE");
   // In a Flatpak (TekRantGaming, 13 Nov 2026: "the Linux version of the game should now be a flatpack version") the
   // program is the release's AppImage in the sandbox's data folder, unpacked and started by the package's launcher
@@ -575,15 +672,25 @@ bool SpawnSelf() {
   // launcher names itself in BF_RESTART_WITH, and a restart goes through it.
   const char* launcher = std::getenv("BF_RESTART_WITH");
   std::error_code ec;
+#if defined(__APPLE__)
+  char own[4096];
+  uint32_t own_size = sizeof(own);
+  const std::string self = _NSGetExecutablePath(own, &own_size) == 0 ? fs::canonical(own, ec).string() : std::string();
+#else
+  const std::string self = fs::read_symlink("/proc/self/exe", ec).string();
+#endif
   const std::string exe = launcher && *launcher  ? std::string(launcher)
                           : appimage && *appimage ? std::string(appimage)
-                                                  : fs::read_symlink("/proc/self/exe", ec).string();
+                                                  : self;
   if (exe.empty()) return false;
   std::vector<char*> argv;
   argv.push_back(const_cast<char*>(exe.c_str()));
   for (size_t i = 1; i < args.size(); ++i) argv.push_back(args[i].data());
   argv.push_back(nullptr);
   // An AppImage sets its own library path again (AppRun); the old one names the copy this program runs from.
+#if defined(__APPLE__)
+  setenv("BF_RESTARTED_BY", std::to_string(getpid()).c_str(), 1);  // WaitForRestartingProgram
+#endif
   std::vector<char*> env;
   for (char** e = environ; *e; ++e)
     if (!((appimage || launcher) && std::strncmp(*e, "LD_LIBRARY_PATH=", 16) == 0)) env.push_back(*e);
@@ -680,6 +787,28 @@ bool RestartSelf() {
 #endif
 }
 
+#if defined(__APPLE__)
+void WaitForRestartingProgram() {
+  const char* by_text = std::getenv("BF_RESTARTED_BY");
+  if (!by_text || !*by_text) return;
+  const pid_t by = pid_t(std::atoi(by_text));
+  unsetenv("BF_RESTARTED_BY");  // not passed on to the private match's server or a later restart
+  // The program that started this one is its parent until it ends.
+  const auto start = std::chrono::steady_clock::now();
+  bool ended = getppid() != by;
+  while (!ended && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    ended = getppid() != by;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+  if (ended)
+    REXLOG_INFO("BF restart: the program before this one (PID {}) ended {} ms after this one started", int(by),
+                ms.count());
+  else REXLOG_WARN("BF restart: the program before this one (PID {}) still runs after 30 s: going on (its pipelines "
+                   "compile again)", int(by));
+}
+#endif
+
 void CleanUpAfterUpdate() {
 #if defined(_WIN32)
   // On a worker, tried for 20 s: right after an update the program that installed it may still be closing, and its
@@ -705,6 +834,12 @@ void CleanUpAfterUpdate() {
     }
     REXLOG_WARN("BF update: old files from the last update are still in use; removed at a later start");
   }).detach();
+#elif defined(__APPLE__)
+  // The app the last update replaced, and an update left half unpacked.
+  if (const fs::path app = AppBundle(); !app.empty()) {
+    std::error_code ec;
+    if (fs::remove_all(UpdateFolder(app), ec) > 0) REXLOG_INFO("BF update: {} removed", Utf8(UpdateFolder(app)));
+  }
 #else
   // A copy an update could not rename over the AppImage.
   if (const char* appimage = std::getenv("APPIMAGE"); appimage && *appimage) {

@@ -34,7 +34,7 @@
 #include <rex/logging.h>
 
 #include "server_list.h"  // JsonField, JsonString; winsock2.h
-#include "private_match.h"  // HostBindPort
+#include "private_match.h"  // HostSendPort
 #include "server_stats.h"   // each player's counts, sent with the status
 
 #if defined(_WIN32)
@@ -337,8 +337,10 @@ struct BotLine {
   std::string name, text;
   int team = 0, squad = 0, channel = 0;
 };
-std::mutex g_bot_lines_mutex;
-std::vector<BotLine> g_bot_lines;  // the bots' chat lines, sent from the host's thread
+// Never destroyed: the host's thread is detached and runs until the process ends, and at an exit that runs the static
+// destructors (a quit by signal) it locked a destroyed mutex, which macOS reports (std::system_error: the server aborted).
+std::mutex& g_bot_lines_mutex = *new std::mutex;
+std::vector<BotLine>& g_bot_lines = *new std::vector<BotLine>;  // the bots' chat lines, sent from the host's thread
 
 struct Peer {
   struct Unacked {
@@ -1455,7 +1457,7 @@ struct Link {
       fd_set read;
       FD_ZERO(&read);
       FD_SET(s, &read);
-      timeval tv{long(left / 1000), long((left % 1000) * 1000)};
+      timeval tv{decltype(timeval::tv_sec)(left / 1000), decltype(timeval::tv_usec)((left % 1000) * 1000)};
       if (select(int(s) + 1, &read, nullptr, nullptr, &tv) <= 0) return false;
       if (!Fill()) return false;
     }
@@ -1613,8 +1615,9 @@ void Serve() {
     const char* v = std::getenv("BF_LOOPBACK_ADDR");
     ParseAddress(std::string(v && *v ? v : "127.0.0.1") + ":1003", host.game_server);
     // Linux: the server's own bind to 1003 got the moved port (private_match.h kHostPortShift: 31003), so its players'
-    // datagrams go there. Windows: the same port.
-    host.game_server.sin_port = bf1943::HostBindPort(host.game_server.sin_port);
+    // datagrams go there; macOS: 127.0.0.1 and its address's block of ports. Windows: the same port.
+    host.game_server.sin_port = bf1943::HostSendPort(host.game_server.sin_addr.s_addr, host.game_server.sin_port);
+    host.game_server.sin_addr.s_addr = bf1943::HostSendAddress(host.game_server.sin_addr.s_addr);
   }
   Status st;
   st.listed = REXCVAR_GET(bf_gm_listed);

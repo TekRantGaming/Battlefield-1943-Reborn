@@ -21,6 +21,10 @@
 #else
 #include <spawn.h>
 #include <unistd.h>  // environ (declared there with C linkage)
+#if defined(__APPLE__)
+#include <crt_externs.h>  // _NSGetEnviron, _NSGetArgc, _NSGetArgv
+#include <mach-o/dyld.h>  // _NSGetExecutablePath
+#endif
 #endif
 
 #include <rex/logging.h>
@@ -209,6 +213,12 @@ fs::path ThisExe() {
   wchar_t buf[MAX_PATH * 4];
   const DWORD n = GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)));
   return n ? fs::path(std::wstring(buf, n)) : fs::path();
+#elif defined(__APPLE__)
+  char buf[4096];
+  uint32_t size = sizeof(buf);
+  if (_NSGetExecutablePath(buf, &size) != 0) return fs::path();
+  std::error_code ec;
+  return fs::canonical(buf, ec);
 #else
   if (const char* appimage = std::getenv("APPIMAGE"); appimage && *appimage) return appimage;
   std::error_code ec;
@@ -227,6 +237,8 @@ std::string LaunchOptions() {
     for (int i = 1; i < argc; ++i) args.push_back(Utf8(fs::path(argv[i])));
     LocalFree(argv);
   }
+#elif defined(__APPLE__)
+  for (int i = 1; i < *_NSGetArgc(); ++i) args.push_back((*_NSGetArgv())[i]);
 #else
   std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
   bool first = true;
@@ -256,6 +268,8 @@ std::vector<fs::path> SteamRoots() {
     roots.push_back(fs::path(buf).lexically_normal());
   if (const wchar_t* pf = _wgetenv(L"ProgramFiles(x86)")) roots.push_back(fs::path(pf) / L"Steam");
   roots.push_back(L"C:\\Program Files (x86)\\Steam");
+#elif defined(__APPLE__)
+  if (const char* home = std::getenv("HOME")) roots.push_back(fs::path(home) / "Library" / "Application Support" / "Steam");
 #else
   if (const char* home = std::getenv("HOME")) {
     for (const char* dir : {".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam",
@@ -427,6 +441,10 @@ void OpenSteamUrl(const char* url) {
 #if defined(_WIN32)
   const std::string s(url);
   ShellExecuteW(nullptr, L"open", std::wstring(s.begin(), s.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+  const char* argv[] = {"open", url, nullptr};
+  pid_t pid = 0;
+  posix_spawnp(&pid, "open", nullptr, nullptr, const_cast<char* const*>(argv), *_NSGetEnviron());
 #else
   const char* argv[] = {"xdg-open", url, nullptr};
   pid_t pid = 0;

@@ -633,7 +633,7 @@ std::string BusyThreadsAround(int64_t at_us, int64_t span_us) {
 }
 
 void LogSystem(const std::filesystem::path& user_dir) {
-  if (!On(Area::kSystem)) return;
+  // Every run, with the System area off too (2 Dec 2026, the logs folder: a log someone sends names its PC).
   REXLOG_INFO("BF health: the system: {}", report::SystemLine(user_dir));
 }
 

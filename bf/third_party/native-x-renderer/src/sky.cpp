@@ -279,6 +279,7 @@ layout(std140, set = 0, binding = 0) uniform SkyConstants {
   vec4 rooms[192];           // D222: per room (kMaxRooms) the world to its space (three rows), its half size and lift (w), its box on the view (0 to 1), its roof's slopes (xy)
   vec4 room_info;            // D222: x how many rooms; y 1 to tint them
   vec4 room_depth;           // D222: the world's farthest partition: stored depth = x / distance + y, from z down (z 0: none)
+  vec4 rain_b;               // 0.4.8.6 (rain2): x the rain's lean turning now (radians a second), y the way it leans
 };
 layout(set = 0, binding = 1) uniform sampler2D weatherTex;
 
@@ -1226,12 +1227,77 @@ vec4 Drop(vec2 xz, float amount, float tsec) {
   vec2 centre = id + 0.3 + 0.4 * vec2(h21(id + turn), h21(id - turn));
   return vec4(centre * 0.32, fract(clock), step(1.0 - amount * 0.6, h21(id + turn * 3.1)));
 }
+// 0.4.8.6 (rain2): the streaks of one field of rain round the eye (main's rain here): cylinders round `axis`, the way
+// the rain falls from (e1 level across the wind, the same whatever the lean, so a change of the lean turns the whole
+// field as one), in each column a drop every 0.8 to 1.6 m falling at 8 to 11 m/s. How they were made before (0.4.8.6
+// test2 and earlier, still in main for NXR_RAIN_OLD) put the drops a column holds at (their place along it plus the
+// clock times their speed) over a spacing that shrank with the rain here (a downpour's more drops) and columns that
+// narrowed with it: with the clock at thousands of seconds, a change of the rain here by a few thousandths a second (as
+// the storm's cells go over, or the eye goes through them) slid every drop along its column by tens to hundreds of
+// metres a second, up as the rain eased and down as it grew, and the columns sideways (TekRantGaming, 1 Dec 2026, on
+// 0.4.8.6-test2: "the rain, again, moving in the wrong direction during certain points"; and over a lit room, where
+// rain shows best at night, "it looked to have froze ... in place": streaks stepping their own spacing a frame). Now
+// the spacing and the columns are a downpour's at all weathers, a lighter rain having fewer of its drops (the same
+// number a cubic metre as before), so nothing but the clock moves a drop. The clock: `clock64`, the rain's seconds over
+// 64, wrapped at 64 (Sky::Fog); each column's drops pass a place a whole number of times in 64 seconds, so the wrap
+// moves none of them (it jumped every drop once an hour before). The drops a slot holds by its number in 64.
+// `turn`: how fast the field turns now (the lean easing to the weather's, radians a second, its share along a drop's
+// way on the view here): a far drop whose fall the turn would outrun is let go (none while the lean holds). Returns the
+// streaks here, 0 to 1, faded as main's were toward where the rain comes from.
+float RainField(vec3 rd, vec3 rdx, vec3 rdy, vec3 axis, vec3 e1, float seen, float amount, float heavy, float clock64,
+                float turn) {
+  vec3 e2 = cross(axis, e1);
+  float along_ray = dot(rd, axis);
+  vec3 off = rd - along_ray * axis;
+  float flat_len = length(off);
+  if (flat_len < 0.05) return 0.0;
+  float a = dot(off, e1), b = dot(off, e2);
+  float ang = atan(a, b);
+  // The angle's change to the next pixels worked out, not fwidth's: no line where atan wraps, and none in pixels this
+  // runs for alone (the upright field's).
+  float ab2 = max(a * a + b * b, 1e-10);
+  float dang = (abs(b * dot(rdx, e1) - a * dot(rdx, e2)) + abs(b * dot(rdy, e1) - a * dot(rdy, e2))) / ab2;
+  // As many drops as before in a cubic metre: the share of the downpour's that falls now.
+  float share = min(amount * 0.85 + 0.13 * heavy, 1.0) * (1.0 + 0.8 * heavy) / 1.8 * (1.0 - 0.35 * heavy) / 0.65;
+  float sum = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    float fi = float(i);
+    if (i == 5 && heavy < 0.01) break;
+    float R = 3.0 * pow(1.8, fi);
+    float t = R / flat_len;
+    if (t > seen) continue;
+    float y = along_ray * t;
+    float per_m = 14.0 / (1.0 + 0.7 * fi) * 1.8;
+    float u = ang * R * per_m + fi * 17.3;
+    float wpx = max(dang * R * per_m, 1e-4);
+    float col = floor(u);
+    float h1 = h21(vec2(col, fi * 7.0 + 1.0));
+    float half_w = 0.002 * per_m;
+    float across = 1.0 - smoothstep(0.0, max(half_w, wpx), abs(fract(u) - 0.5 - (h1 - 0.5) * 0.6));
+    across *= clamp(half_w / wpx, 0.15, 1.0);
+    if (across <= 0.0) continue;
+    float h2 = h21(vec2(col, fi * 7.0 + 2.0)), h3 = h21(vec2(col, fi * 7.0 + 3.0));
+    float period = (1.2 + 1.3 * h2) * 0.65;
+    float rate = floor((8.0 + 3.0 * h1) / period * 64.0 + 0.5);  // drops past a place in 64 seconds
+    float v = y / period + rate * clock64 + h3 * 10.0;
+    float on = step(1.0 - share, h21(vec2(col + mod(floor(v), 64.0) * 13.0, fi + 40.0)));
+    if (i == 5) on *= heavy;
+    float f = fract(v);
+    float len = 0.3 / period * (1.0 + 0.15 * fi) * (1.0 + 0.45 * heavy);
+    float drop_here = on * across * smoothstep(0.0, len * 0.2, f) * (1.0 - smoothstep(len * 0.6, len, f));
+    if (turn > 0.0) drop_here *= smoothstep(1.0, 2.0, 8.0 * flat_len * flat_len / R / turn);
+    if (drop_here <= 0.0 || Covered(eye_world.xyz + rd * t) > 0.5) continue;
+    sum += drop_here * 0.55 / (1.0 + 0.3 * fi);
+  }
+  return min(sum, 1.0) * smoothstep(0.05, 0.16, flat_len) * mix(0.25, 1.0, smoothstep(0.16, 0.5, flat_len));
+}
 void main() {
   float depth = texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r;
   vec3 r = ViewRay(gl_FragCoord.xy);
   vec3 r_down = dFdy(r);
   float rl = length(r);
   vec3 rd = r / rl;
+  vec3 rd_dx = dFdx(rd), rd_dy = dFdy(rd);  // (rain2: RainField's, taken here where every pixel runs)
   bool nothing = depth <= 1e-6;  // the sky
   float L = nothing ? 60000.0 : fog_b.x / depth * rl;
   // What is seen there, and which way it faces (from its neighbours in the picture).
@@ -1427,7 +1493,8 @@ void main() {
       float dt = (t_end - t_from) / float(n);
       float t = t_from + dt * dither;
       float edge = mix(0.74, 0.44, shafts_now);
-      vec2 along = normalize(vec2(6.0, 3.0));
+      // (0.4.8.6 rain2: rain_b.y -1, slanted the clouds' wind's way: see the streaks' wind_way.)
+      vec2 along = normalize(vec2(6.0, 3.0)) * (rain_b.y < 0.0 ? -1.0 : 1.0);
       for (int i = 0; i < n; ++i) {
         float a = eye_h + rd.y * t;
         vec2 wp = eye.xz + rd.xz * t + drift.xy - along * (base - a) * (0.1 + rain.x);
@@ -1474,9 +1541,11 @@ void main() {
   float wet = 1.0, streaks = 0.0;
   if (rain_now > 0.0 && (fog_off & 32) == 0) {
     // (0.4.8.6: the rain's own clock, rain.z (Sky::Fog), not the world's: it only runs forward and never stops while
-    // frames are drawn. See the streaks' place below. rain.w: NXR_RAIN_OLD's test, the way before.)
-    bool rain_old = rain.w > 0.5;
-    float amount = rain_now, tsec = rain_old ? eye.w : rain.z;
+    // frames are drawn. See the streaks' place below. rain.w: NXR_RAIN_OLD's tests: 1 the way before 0.4.8.6, 2 the
+    // way of 0.4.8.6-test2; 0 now (rain2), its clock in 64ths of the seconds, see RainField.)
+    int rain_way = int(rain.w + 0.5);
+    bool rain_old = rain_way == 1;
+    float amount = rain_now, tsec = rain_old ? eye.w : rain_way == 0 ? rain.z * 64.0 : rain.z;
     // (With most of the lightning's light again, now that a flash is one smooth swell: unlit, the streaks went dark
     // against the lit scene for the flash's half second and came back after it, as if the rain stopped and began
     // again: runs fl0 and fl1.)
@@ -1484,7 +1553,11 @@ void main() {
     // The cylinders' axis is the way the rain falls (straight down, leant by the wind), so every streak runs along
     // it: they lean together and draw toward one point, as rain does. (Upright cylinders with a lean on each made
     // streaks that crossed: run cov2.)
-    vec2 wind_way = normalize(vec2(6.0, 3.0)) * rain.x;
+    // 0.4.8.6 (rain2): rain_b.y -1, the rain blown the way the clouds' wind blows (toward -6, -3: the weather map is read
+    // at a place plus its drift, so what it shows goes that way: the clouds, the storm's mist and the ground fog; and the
+    // clouds' mass is pushed so, renderer.cpp's step.wind). It leant the other way: its streaks and far shafts came from
+    // where the clouds and the mist went to.
+    vec2 wind_way = normalize(vec2(6.0, 3.0)) * rain.x * (rain_b.y < 0.0 ? -1.0 : 1.0);
     vec3 axis = normalize(vec3(-wind_way.x, 1.0, -wind_way.y));
     vec3 e1 = normalize(cross(axis, vec3(0.0, 0.0, 1.0)));
     vec3 e2 = cross(axis, e1);
@@ -1499,11 +1572,37 @@ void main() {
     // walking with the wind slowed them, a jeep driven with it (the eye going 7 to 8 m/s along the rain's way) held
     // them still in the air and faster sent them up, and a jump of the camera (out of a vehicle, a respawn) jerked
     // them all (NXR_RAIN_TRACE, runs rain_b1 and rain_b2). Now they always fall at 8 to 11 m/s past the eye.
-    float eye_along = rain_old ? dot(eye_world.xyz, axis) : 0.0;
-    float sum = 0.0;
     // A downpour (the user, 17 Nov 2026: "make the rain itself more visible/dense at 100% weather"): from 75% of the
     // weather up, more drops in each column, longer and brighter, and a sixth cylinder further out.
     float heavy = smoothstep(0.75, 1.0, amount);
+    if (rain_way == 0) {
+      // 0.4.8.6 (rain2, TekRantGaming, 1 Dec 2026: "make sure ... it's definitely always just moving in from the sky
+      // down to the ground"). The streaks: RainField's (see there why the old way's slid along their columns). Their
+      // frame turns about e1, level across the wind, so a change of the lean turns them as one (the frame before twisted
+      // round the rain's way as the lean changed, so the columns swept round). And every streak goes down the picture:
+      // on the view, the drops of a leaned rain go away from the point it comes from, so above that point (looking up
+      // into the wind, where a storm's rain comes from 25 degrees over the horizon) and below the point it goes to
+      // (looking down with the wind from up high), they went UP the picture, as rain blown at the eye does. There the
+      // leaned field gives way to an upright one, whose drops go away from straight up, down the picture whatever way
+      // one looks: `down` is how a leaned drop's way here lies to straight down on the view (cos), the leaned field
+      // shown from 0.3 (73 degrees off) and gone by 0.05 (sideways), the upright field in the rest.
+      vec3 downw = rd * rd.y - vec3(0.0, 1.0, 0.0);
+      vec3 fallw = rd * along_ray - axis;
+      float fall_len = length(fallw);
+      float down = dot(fallw, downw) / max(fall_len * length(downw), 1e-6);
+      float lean_show = smoothstep(0.05, 0.3, down);
+      vec3 e1_level = normalize(vec3(3.0, 0.0, -6.0));
+      // The lean's turn (rain_b.x, radians a second): how far it pushes a leaned drop here across the view, over how much
+      // of the drop's fall goes down the picture (RainField lets a drop go whose fall down would not stay at least twice
+      // the push, so no push can turn it up the picture: a drop going nearly sideways, in the band where the upright field
+      // takes over, was tipped up by the turn, run r2_orbit1).
+      float turn = abs(rain_b.x) * length(cross(e1_level, rd)) / max(down, 1e-3);
+      float s_lean = lean_show > 0.0 ? RainField(rd, rd_dx, rd_dy, axis, e1_level, seen, amount, heavy, rain.z, turn) : 0.0;
+      float s_up = lean_show < 1.0 ? RainField(rd, rd_dx, rd_dy, vec3(0.0, 1.0, 0.0), e1_level, seen, amount, heavy, rain.z, 0.0) : 0.0;
+      streaks = s_lean * lean_show + s_up * (1.0 - lean_show);
+    } else {
+    float eye_along = rain_old ? dot(eye_world.xyz, axis) : 0.0;
+    float sum = 0.0;
     for (int i = 0; i < 6; ++i) {
       float fi = float(i);
       if (i == 5 && heavy < 0.01) break;
@@ -1549,6 +1648,7 @@ void main() {
     // D195: thinner still within about 30 degrees of that point (the user, 18 Nov 2026: looking "toward the direction
     // rain is coming from ... looks like the player is in a circular tunnel": the cylinders' streaks lined up in rings).
     streaks = min(sum, 1.0) * smoothstep(0.05, 0.16, flat_len) * mix(0.25, 1.0, smoothstep(0.16, 0.5, flat_len));
+    }
     rain_light = streak * streaks * (0.45 + 0.45 * heavy);
     // (Not what faces down, a roof's or a porch's underside: 30 cm over a thin roof's underside is out in the rain
     // above it, and rings, splashes and the wet showed on the inside of the roofs: the user, 17 Nov 2026.)
@@ -2009,6 +2109,36 @@ void main() {
       if (dist < 6.0 || dist > 150.0) continue;
       lowest = min(lowest, eye_world.y + r.y * w);
     }
+  // 0.4.8.6 (rain2): row 16 the lit rooms' roofs (Sky::RoomRoofs): for room x, five places 40 cm under its roof's
+  // underside (its middle and halfway to its corners), how many the game's shadow map holds and how many of those are
+  // under cover, as 5e8 + (held x 8 + covered) x 1024 (over the sea's heights' 1e8: not taken for heights). A roof that
+  // stands covers them whatever way the camera looks; a destroyed house's are open.
+  if (ivec2(gl_FragCoord.xy).y == 16) {
+    int j = ivec2(gl_FragCoord.xy).x;
+    if (j < int(room_info.x + 0.5) && rain.y > 0.5) {
+      vec4 r0 = rooms[j * 6], r1 = rooms[j * 6 + 1], r2 = rooms[j * 6 + 2], hl = rooms[j * 6 + 3];
+      vec2 roof = rooms[j * 6 + 5].xy;
+      float held = 0.0, under = 0.0;
+      for (int c = 0; c < 5; ++c) {
+        vec2 lxz = c == 0 ? vec2(0.0) : vec2((c & 1) != 0 ? 0.5 : -0.5, (c & 2) != 0 ? 0.5 : -0.5) * hl.xz;
+        vec3 l = vec3(lxz.x, hl.y - roof.x * abs(lxz.x) - roof.y * abs(lxz.y) - 0.4, lxz.y);
+        vec3 p = r0.xyz * (l.x - r0.w) + r1.xyz * (l.y - r1.w) + r2.xyz * (l.z - r2.w);
+        for (int i = 0; i < 3; ++i) {
+          vec4 rx = cover_m[i * 3], ry = cover_m[i * 3 + 1], rz = cover_m[i * 3 + 2];
+          vec2 at = vec2(dot(rx.xyz, p) + rx.w, dot(ry.xyz, p) + ry.w);
+          if (abs(at.x) < 0.48 && abs(at.y) < 0.48) {
+            float stored = textureLod(coverTex, vec3(at + 0.5, float(i)), 0.0).r;
+            held += 1.0;
+            under += dot(rz.xyz, p) + rz.w > stored + 0.4 * length(rz.xyz) ? 1.0 : 0.0;
+            break;
+          }
+        }
+      }
+      lowest = 5e8 + (held * 8.0 + under) * 1024.0;
+    } else {
+      lowest = 1e9;
+    }
+  }
   // The last pixel tells whether the eye is under cover (3e9) or not (2e9), for the rain on the lens and the wetness.
   // (Five places, the eye's and four 1.2 m around it: under cover when most are. One place alone took a davit's
   // arm over a carrier's deck for a roof, and nothing got wet there: run kitJ3.)
@@ -2483,6 +2613,7 @@ struct SkyConstantBlock {
   float rooms[kMaxRooms * kRoomRows][4];  // D222: per room the world to its space (three rows), its half size and lift, its box on the view, its roof
   float room_info[4];             // D222: x how many rooms; y 1 to tint them (the developer's view)
   float room_depth[4];            // D222: the farthest partition's depth curve for the rooms (Sky::Inputs::room_depth)
+  float rain_b[4];                // 0.4.8.6 (rain2): the lean's turn (rad/s), the way it leans
 };
 
 static_assert(kMaxRooms * kRoomRows == 192, "kCommon's rooms[] holds six vec4 a room");
@@ -2490,7 +2621,7 @@ static_assert(kMaxRooms * kRoomRows == 192, "kCommon's rooms[] holds six vec4 a 
 // D222: the nearest rooms in view into the fog pass's constants: each its world to its space, its half size and lift
 // (1 + (lift - 1) times the amount), and the part of the view (0 to 1) its box can show in. A box that reaches behind
 // the eye covers the whole view. Returns how many.
-static uint32_t PackRooms(const Sky::Inputs& in, SkyConstantBlock& k) {
+static uint32_t PackRooms(const Sky::Inputs& in, SkyConstantBlock& k, std::vector<uint32_t>* order = nullptr) {
   if (!in.rooms || !in.room_count || in.room_amount <= 0.001f || !in.width || !in.height ||
       std::abs(in.to_ndc[0]) < 1e-6f || std::abs(in.to_ndc[1]) < 1e-6f)
     return 0;
@@ -2534,8 +2665,10 @@ static uint32_t PackRooms(const Sky::Inputs& in, SkyConstantBlock& k) {
     near.resize(kMaxRooms);
   }
   uint32_t n = 0;
+  if (order) order->clear();
   for (const Near& e : near) {
     const NightRoom& r = in.rooms[e.i];
+    if (order) order->push_back(e.i);
     float (*out)[4] = k.rooms + n * kRoomRows;
     for (int a = 0; a < 3; ++a) std::memcpy(out[a], r.to_local[a], sizeof(float) * 4);
     out[3][0] = r.half[0], out[3][1] = r.half[1], out[3][2] = r.half[2];
@@ -3669,6 +3802,19 @@ void Sky::ReadSea(IDeviceContext* context) {
   std::vector<float> seen;
   for (uint32_t y = 0; y < 18; ++y) {
     const float* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + y * mapped.Stride);
+    if (y == 16) {  // (rain2) the rooms' roofs: 5e8 + (known x 8 + covered) x 1024
+      std::vector<RoomRoof> roofs;
+      for (uint32_t x = 0; x < room_probe_.size() && x < 32; ++x) {
+        if (!(row[x] >= 4.9e8f && row[x] < 6e8f)) continue;
+        const int code = int(std::lround((double(row[x]) - 5e8) / 1024.0));
+        RoomRoof r = room_probe_[x];
+        r.known = code / 8, r.covered = code % 8;
+        roofs.push_back(r);
+      }
+      room_roofs_.swap(roofs);
+      ++room_roofs_seq_;
+      continue;
+    }
     if (y == 17 && row[31] > 1.5e9f) {
       eye_open_ = row[31] < 2.5e9f;
       NoteEyeCovered(!eye_open_);  // (the weather's sounds: rain muffled under cover)
@@ -3698,76 +3844,237 @@ void Sky::ReadSea(IDeviceContext* context) {
   sea_ = sea, sea_known_ = true;
 }
 
-// NXR_RAIN_TRACE=1 (tests): how fast the rain's streaks fall past the eye in each fog pass, worked out as kFogPS does,
-// both ways: as now (the rain's own clock, rain.z, its speed of 8 to 11 m/s alone) and as before 0.4.8.6 (the world's
-// clock, eye.w, plus the eye's own speed along the way the rain falls). A line a second with each way's clock steps
-// and the slowest and the fastest drops' fall (m/s, above 0: down); the passes where the slowest went up or all but
-// stood (under 1 m/s) are counted, and the first ones logged as they come.
-static void TraceRain(const SkyConstantBlock& k) {
+// NXR_RAIN_TRACE=1 (tests; 0.4.8.6 rain2): how the rain's streaks move, worked out each fog pass from the very
+// constants kFogPS gets, three ways at once: now (rain2), as 0.4.8.6-test2 made them and as before 0.4.8.6 (the
+// NXR_RAIN_OLD ways; only the one chosen is drawn). Over a grid of 24 x 14 places on the view, for each cylinder and
+// for the slowest and fastest columns (their speed and spacing), the bit of rain seen there in the last pass is found
+// again in this one (its column and its place in it: the drop and how far along it) and its move is measured: on the
+// view (radians, and pixels at this view's scale) against straight down there (where a point falling straight down
+// would go on the view), and in the world (m/s). Each counted by how much it shows (as kFogPS fades it; depth is not
+// known here, so drops behind what is drawn count too: the worst case). A line a second for each way: the share of
+// what shows that went UP the picture (more than 6 degrees over level), went sideways, or all but stood (under a
+// quarter of its own fall's speed on the view), the slowest fall down the picture of what shows well (px/s), the
+// fastest drops in the world, the lean and the rain here; the first passes with streaks going up logged as they come.
+struct RainTraceInputs {
+  double target, lean, turn;  // the weather's lean (radians), the lean drawn now (rain2), its turn (rad/s)
+  double clock, clock64;      // the rain's clock (seconds, wrapped at 3600) and in 64ths (wrapped at 64)
+  double step;                // the clock's step this pass
+  int way;                    // the way drawn (NXR_RAIN_OLD)
+  bool cut;                   // the camera jumped this pass (a respawn, a seat's view): the picture is new, not counted
+};
+namespace rain_trace {
+struct V3 {
+  double x = 0, y = 0, z = 0;
+};
+inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline V3 operator*(V3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+inline double Dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline V3 Cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline double Len(V3 a) { return std::sqrt(Dot(a, a)); }
+inline V3 Unit(V3 a) {
+  const double l = Len(a);
+  return l > 1e-12 ? a * (1.0 / l) : V3{};
+}
+inline double SmoothD(double a, double b, double x) {
+  const double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+inline double Fract(double x) { return x - std::floor(x); }
+// One way's field of streaks at one pass: what kFogPS's streak code has for it.
+struct Field {
+  V3 axis, e1, e2;
+  double clock = 0;      // test2: seconds; old: the world's seconds; rain2: 64ths
+  double eye_along = 0;  // old: the eye's place along the axis
+  double amount = 0, heavy = 0;
+  bool rain2 = false;
+};
+Field Make(int way, double lean_tan, double clock, const float* eye_world, double amount, double lean_way = 1.0) {
+  Field f;
+  const double n6 = 6.0 / std::sqrt(45.0) * lean_way, n3 = 3.0 / std::sqrt(45.0) * lean_way;
+  f.axis = Unit(V3{-n6 * lean_tan, 1.0, -n3 * lean_tan});
+  f.rain2 = way == 0;
+  f.e1 = f.rain2 ? Unit(V3{3.0, 0.0, -6.0}) : Unit(Cross(f.axis, V3{0.0, 0.0, 1.0}));
+  f.e2 = Cross(f.axis, f.e1);
+  f.clock = clock;
+  f.eye_along = way == 1 ? Dot(V3{eye_world[0], eye_world[1], eye_world[2]}, f.axis) : 0.0;
+  f.amount = amount, f.heavy = SmoothD(0.75, 1.0, amount);
+  return f;
+}
+double PerM(const Field& f, int i) { return 14.0 / (1.0 + 0.7 * i) * (f.rain2 ? 1.8 : 1.0 + 0.8 * f.heavy); }
+double Period(const Field& f, double h2) { return (1.2 + 1.3 * h2) * (f.rain2 ? 0.65 : 1.0 - 0.35 * f.heavy); }
+// A drop's label (along its column) for a place y along the axis.
+double Label(const Field& f, double y, double s, double period, double h3) {
+  if (f.rain2) return y / period + std::floor(s / period * 64.0 + 0.5) * f.clock + h3 * 10.0;
+  return (y + f.eye_along + f.clock * s) / period + h3 * 10.0;
+}
+double PlaceOf(const Field& f, double label, double s, double period, double h3) {
+  if (f.rain2) return (label - h3 * 10.0 - std::floor(s / period * 64.0 + 0.5) * f.clock) * period;
+  return (label - h3 * 10.0) * period - f.clock * s - f.eye_along;
+}
+double Shows(double flat_len) {
+  return SmoothD(0.05, 0.16, flat_len) * (0.25 + 0.75 * SmoothD(0.16, 0.5, flat_len));
+}
+struct Tally {
+  double shown = 0, up = 0, side = 0, held = 0;
+  double slowest_px = 1e9, fall_min = 1e9, fall_max = -1e9;
+  int up_passes = 0, passes = 0, cuts = 0;
+  long long up_passes_all = 0, passes_all = 0;
+};
+}  // namespace rain_trace
+
+static void TraceRain(const SkyConstantBlock& k, const RainTraceInputs& in) {
+  using namespace rain_trace;
   static const bool on = [] {
     const char* v = std::getenv("NXR_RAIN_TRACE");
     return v && *v == '1';
   }();
   if (!on) return;
-  struct Way {
-    int up = 0, held = 0;
-    double step_min = 1e9, step_max = -1e9, slow_min = 1e9, fast_max = -1e9;
-  };
-  static Way ways[2];  // 0 now, 1 before
-  static int passes = 0, told = 0;
-  static double eye_min = 1e9, eye_max = -1e9;
+  static const char* kName[3] = {"now", "before 0.4.8.6", "0.4.8.6-test2"};
+  static Field last[3];
   static bool have = false;
-  static double last_t[2] = {}, last_along = 0.0;
+  static Tally tally[3];
+  static int told = 0;
+  static double heavy_rate = 0.0, eye_speed = 0.0, lean_turn = 0.0;
+  static float last_eye[3] = {};
   static auto said = std::chrono::steady_clock::now();
   static auto last_at = said;
   const auto now = std::chrono::steady_clock::now();
-  const double lean = k.rain[0];
-  const double wx = 6.0 / std::sqrt(45.0) * lean, wz = 3.0 / std::sqrt(45.0) * lean;
-  const double norm = std::sqrt(wx * wx + 1.0 + wz * wz);
-  const double along = (-wx * k.eye_world[0] + k.eye_world[1] - wz * k.eye_world[2]) / norm;
-  const double t[2] = {k.rain[2], k.eye[3]};
+  const double amount = k.fog_b[3];
+  Field cur[3];
+  cur[0] = Make(0, std::tan(in.lean), in.clock64, k.eye_world, amount, k.rain_b[1] < 0.0f ? -1.0 : 1.0);
+  cur[1] = Make(1, std::tan(in.target), k.eye[3], k.eye_world, amount);
+  cur[2] = Make(2, std::tan(in.target), in.clock, k.eye_world, amount);
   const double wall = std::chrono::duration<double>(now - last_at).count();
-  if (have && wall > 1e-4) {  // (a second pass in the same frame moves nothing)
-    ++passes;
-    const double eye_speed = (along - last_along) / wall;
-    eye_min = std::min(eye_min, eye_speed), eye_max = std::max(eye_max, eye_speed);
-    for (int w = 0; w < 2; ++w) {
-      double dt = t[w] - last_t[w];
-      if (dt < -1800.0) dt += 3600.0;  // the clocks' hourly wrap
-      const double d_along = w == 1 ? along - last_along : 0.0;
-      const double slow = (d_along + dt * 8.0) / wall, fast = (d_along + dt * 11.0) / wall;
-      Way& s = ways[w];
-      s.step_min = std::min(s.step_min, dt), s.step_max = std::max(s.step_max, dt);
-      s.slow_min = std::min(s.slow_min, slow), s.fast_max = std::max(s.fast_max, fast);
-      if (slow < 0.0) ++s.up;
-      else if (slow < 1.0) ++s.held;
-      if (w == 1) {  // NXR_FRAME_DUMP's "rain" start: the old way's streaks going up for a second and a half
+  if (have && wall > 1e-4 && amount > 0.0 && in.cut) {
+    for (int w = 0; w < 3; ++w) ++tally[w].cuts;
+  } else if (have && wall > 1e-4 && amount > 0.0) {
+    // The view's rays (ViewRay) and its scale: pixels a radian, from the middle column's top and bottom.
+    auto ray = [&](double u, double v) {
+      const double nx = u * k.to_ndc[0] + k.to_ndc[2], ny = v * k.to_ndc[1] + k.to_ndc[3];
+      return Unit(V3{k.inv[0][0] * nx + k.inv[0][1] * ny + k.inv[0][2], k.inv[1][0] * nx + k.inv[1][1] * ny + k.inv[1][2],
+                     k.inv[2][0] * nx + k.inv[2][1] * ny + k.inv[2][2]});
+    };
+    const double vfov = std::acos(std::clamp(Dot(ray(0.5, 0.0), ray(0.5, 1.0)), -1.0, 1.0));
+    const double px_rad = vfov > 1e-4 ? k.view[1] / vfov : 0.0;
+    const double dt = wall;
+    heavy_rate = std::max(heavy_rate, std::abs(cur[0].heavy - last[0].heavy) / dt);
+    const double dx = k.eye_world[0] - last_eye[0], dy = k.eye_world[1] - last_eye[1], dz = k.eye_world[2] - last_eye[2];
+    eye_speed = std::max(eye_speed, std::sqrt(dx * dx + dy * dy + dz * dz) / dt);
+    lean_turn = std::max(lean_turn, std::abs(in.turn));
+    const V3 up{0.0, 1.0, 0.0};
+    const V3 level = Unit(V3{3.0, 0.0, -6.0});
+    for (int w = 0; w < 3; ++w) {
+      const Field& a = last[w];
+      const Field& b = cur[w];
+      // The clocks' wraps: test2's hourly one moved every drop (left in: it is so); rain2's moves none (whole drops).
+      Field bw = b;
+      if (b.rain2 && b.clock < a.clock - 32.0) bw.clock += 64.0;
+      double shown = 0, up_w = 0, side_w = 0, held_w = 0, slowest = 1e9;
+      for (int gy = 0; gy < 14; ++gy)
+        for (int gx = 0; gx < 24; ++gx) {
+          const V3 d = ray((gx + 0.5) / 24.0, (gy + 0.5) / 14.0);
+          const V3 down_raw = d * d.y - up;  // straight down on the view here
+          if (Len(down_raw) < 1e-3) continue;
+          const V3 down = Unit(down_raw);
+          // rain2: the leaned field where its drops go down the picture, the upright one in the rest (kFogPS).
+          double lean_show = 1.0, lean_down = 1.0;
+          if (b.rain2) {
+            const V3 fallw = d * Dot(d, b.axis) - b.axis;
+            lean_down = Dot(fallw, down_raw) / std::max(Len(fallw) * Len(down_raw), 1e-9);
+            lean_show = SmoothD(0.05, 0.3, lean_down);
+          }
+          for (int field = 0; field < (b.rain2 ? 2 : 1); ++field) {
+            const double fw = field == 0 ? lean_show : 1.0 - lean_show;
+            if (fw <= 0.0) continue;
+            Field fa = a, fb = bw;
+            if (field == 1) fa.axis = fb.axis = up, fa.e2 = Cross(up, level), fb.e2 = fa.e2;
+            const double al_a = Dot(d, fa.axis);
+            const double fl_a = Len(d - fa.axis * al_a);
+            if (fl_a < 0.05) continue;
+            const double ang = std::atan2(Dot(d, fa.e1), Dot(d, fa.e2));
+            const double turn = field == 0 && b.rain2 ? std::abs(in.turn) * Len(Cross(level, d)) / std::max(lean_down, 1e-3) : 0.0;
+            for (int i = 0; i < 6; ++i) {
+              if (i == 5 && b.heavy < 0.01) break;
+              const double R = 3.0 * std::pow(1.8, i);
+              double weight = fw * Shows(fl_a) / (1.0 + 0.3 * i) * (i == 5 ? b.heavy : 1.0);
+              if (turn > 0.0) weight *= SmoothD(1.0, 2.0, 8.0 * fl_a * fl_a / R / turn);
+              if (weight < 0.02) continue;
+              const double t = R / fl_a, y = al_a * t;
+              const double u = ang * R * PerM(fa, i) + i * 17.3;  // the bit's place across: its column, kept
+              for (int c = 0; c < 4; ++c) {
+                const double h1 = c & 1 ? 0.98 : 0.02, h2 = c & 2 ? 0.98 : 0.02, h3 = 0.37;
+                const double s = 8.0 + 3.0 * h1;
+                const double label = Label(fa, y, s, Period(fa, h2), h3);
+                const double y2 = PlaceOf(fb, label, s, Period(fb, h2), h3);
+                const double ang2 = (u - i * 17.3) / (R * PerM(fb, i));
+                const V3 p1 = d * t;
+                const V3 p2 = (fb.e1 * std::sin(ang2) + fb.e2 * std::cos(ang2)) * R + fb.axis * y2;
+                const V3 m = Unit(p2) - d;
+                const double ml = Len(m);
+                const double fall_world = (p2.y - p1.y) / dt;  // m/s, below 0 falling
+                Tally& tl = tally[w];
+                tl.fall_min = std::min(tl.fall_min, fall_world), tl.fall_max = std::max(tl.fall_max, fall_world);
+                const double cw = weight * 0.25;
+                shown += cw;
+                const double cosd = ml > 1e-12 ? Dot(m, down) / ml : 0.0;
+                const double own = 8.0 * fl_a * fl_a / R * dt;  // its own fall's move on the view this pass
+                if (ml < 0.25 * own) held_w += cw;
+                else if (cosd < -0.1) up_w += cw;
+                else if (cosd < 0.1) side_w += cw;
+                if (weight >= 0.25 && px_rad > 0.0) slowest = std::min(slowest, cosd * ml * px_rad / dt);
+                if (cosd < -0.1 && ml >= 0.25 * own && weight >= 0.1 && told < 40) {
+                  ++told;
+                  REXLOG_INFO("[native_x_renderer] rain trace: {}: a streak went UP the picture ({:.0f} px/s; {:+.1f} m/s "
+                              "in the world, up +): cylinder {} ({:.0f} m), the view {:.0f} deg over level, lean {:.1f} "
+                              "deg (drawn), the rain here {:.3f} (heavy {:.3f} -> {:.3f}), clock step {:.4f} s in {:.4f} s",
+                              kName[w], -cosd * ml * px_rad / dt, fall_world, i, R, std::asin(std::clamp(d.y, -1.0, 1.0)) * 57.2958,
+                              std::atan(Len(Cross(fb.axis, up))) * 57.2958, amount, a.heavy, b.heavy, in.step, dt);
+                }
+              }
+            }
+          }
+        }
+      Tally& tl = tally[w];
+      tl.shown += shown, tl.up += up_w, tl.side += side_w, tl.held += held_w;
+      tl.slowest_px = std::min(tl.slowest_px, slowest);
+      ++tl.passes, ++tl.passes_all;
+      if (shown > 0.0 && up_w / shown > 0.001) ++tl.up_passes, ++tl.up_passes_all;
+      if (w == 2) {  // NXR_FRAME_DUMP's "rain" start: test2's streaks going up for a second and a half
         static int up_run = 0;
-        up_run = slow < 0.0 ? up_run + 1 : 0;
+        up_run = shown > 0.0 && up_w / shown > 0.01 ? up_run + 1 : 0;
         if (up_run == 90 && !g_frame_dump_now.exchange(true))
-          REXLOG_INFO("[native_x_renderer] rain trace: the streaks as before would have gone up for 90 passes in a "
-                      "row: a frame dump starts now (if NXR_FRAME_DUMP says rain)");
-      }
-      if (slow < 1.0 && told < 60) {
-        ++told;
-        REXLOG_INFO("[native_x_renderer] rain trace: {}: the slowest streak {} this pass ({:+.2f} m/s, the fastest "
-                    "{:+.2f}): its clock {:+.4f} s in {:.4f} s, the eye {:+.2f} m/s along the rain's way (lean {:.2f})",
-                    w == 0 ? "now" : "before", slow < 0.0 ? "went UP" : "all but stood still", slow, fast, dt, wall,
-                    eye_speed, lean);
+          REXLOG_INFO("[native_x_renderer] rain trace: test2's streaks would have gone up for 90 passes in a row: a "
+                      "frame dump starts now (if NXR_FRAME_DUMP says rain)");
       }
     }
   }
-  have = true, last_t[0] = t[0], last_t[1] = t[1], last_along = along, last_at = now;
-  if (std::chrono::duration<double>(now - said).count() >= 1.0 && passes) {
-    REXLOG_INFO("[native_x_renderer] rain trace: {} passes, the eye {:+.2f} to {:+.2f} m/s along the rain's way (lean "
-                "{:.2f}, the rain here {:.2f}, eye {:.0f} {:.0f} {:.0f}); now: clock steps {:.4f} to {:.4f} s, the "
-                "streaks fall {:+.2f} to {:+.2f} m/s, up in {}, held in {}; before: clock steps {:.4f} to {:.4f} s, "
-                "they fell {:+.2f} to {:+.2f} m/s, up in {}, held in {}",
-                passes, eye_min, eye_max, lean, k.fog_b[3], k.eye_world[0], k.eye_world[1], k.eye_world[2],
-                ways[0].step_min, ways[0].step_max, ways[0].slow_min, ways[0].fast_max, ways[0].up, ways[0].held,
-                ways[1].step_min, ways[1].step_max, ways[1].slow_min, ways[1].fast_max, ways[1].up, ways[1].held);
-    ways[0] = ways[1] = Way{};
-    passes = 0, eye_min = 1e9, eye_max = -1e9;
+  if (amount > 0.0 || have) {
+    have = true;
+    for (int w = 0; w < 3; ++w) last[w] = cur[w];
+    for (int a = 0; a < 3; ++a) last_eye[a] = k.eye_world[a];
+  }
+  last_at = now;
+  if (std::chrono::duration<double>(now - said).count() >= 1.0 && tally[0].passes) {
+    for (int w : {0, 2, 1}) {
+      Tally& tl = tally[w];
+      const double sh = std::max(tl.shown, 1e-12);
+      REXLOG_INFO("[native_x_renderer] rain trace: {}: {} passes, of what shows {:.3f}% went up the picture, {:.3f}% "
+                  "sideways, {:.3f}% all but stood; up in {} passes ({} of {} so far); the slowest down the picture "
+                  "{:.0f} px/s; in the world {:+.1f} to {:+.1f} m/s; {} camera cuts not counted",
+                  kName[w], tl.passes, 100.0 * tl.up / sh, 100.0 * tl.side / sh, 100.0 * tl.held / sh, tl.up_passes,
+                  tl.up_passes_all, tl.passes_all, tl.slowest_px > 1e8 ? 0.0 : tl.slowest_px, tl.fall_min, tl.fall_max,
+                  tl.cuts);
+      const long long ua = tl.up_passes_all, pa = tl.passes_all;
+      tl = Tally{};
+      tl.up_passes_all = ua, tl.passes_all = pa;
+    }
+    REXLOG_INFO("[native_x_renderer] rain trace: the rain here {:.3f} (heavy changing {:.4f}/s at most), lean {:.1f} deg "
+                "(the weather's {:.1f}, turning {:.3f} deg/s at most), the eye {:.1f} m/s at most, at {:.0f} {:.0f} {:.0f}; "
+                "clock {:.1f} s",
+                amount, heavy_rate, in.lean * 57.2958, in.target * 57.2958, lean_turn * 57.2958, eye_speed,
+                k.eye_world[0], k.eye_world[1], k.eye_world[2], in.clock);
+    heavy_rate = eye_speed = lean_turn = 0.0;
     said = now;
   }
 }
@@ -3902,7 +4209,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   // (D229: laid this frame, the textures it laid still the clouds' own.)
   const bool over_known = clouds_over && clouds_over_frame_ == frames_ && over_tex_[0] && over_tex_[1];
   if (k.layers[2] > 0.5f && over_known) k.layers[2] = 2.0f;
-  k.room_info[0] = float(PackRooms(in, k));  // D222
+  k.room_info[0] = float(PackRooms(in, k, &room_order_));  // D222 (rain2: which rooms, for the roofs' probe)
   k.room_info[1] = in.room_debug ? 1.0f : 0.0f;
   k.room_info[2] = FogWanted(in) ? 0.0f : 1.0f;  // drawn for the rooms alone
   for (int i = 0; i < 3; ++i) k.room_depth[i] = in.room_depth[i];
@@ -3916,21 +4223,80 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     // under 30 it falls a little slower instead of a step a frame long enough to be seen going the wrong way (the
     // streaks repeat every 0.8 to 2.5 m along their columns).
     const auto now = std::chrono::steady_clock::now();
+    // NXR_RAIN_STEP=<s> (tests, rain2): the rain's clock goes on exactly that much a pass, so a frame dump's frames
+    // (each one stalls the game) follow its drops as a steady frame rate would show them.
+    static const double fixed_step = [] {
+      const char* v = std::getenv("NXR_RAIN_STEP");
+      return v && *v ? std::clamp(std::atof(v), 0.0, 1.0 / 30.0) : -1.0;
+    }();
+    double step = 0.0;
+    // NXR_RAIN_CLOCK0=<s> (tests, rain2): the rain's clock starts there, as after that long a game (the old ways' drops
+    // slid along their columns by the clock times the change of the rain here).
+    if (!rain_clock_at_.time_since_epoch().count())
+      if (const char* v = std::getenv("NXR_RAIN_CLOCK0"); v && *v)
+        rain_clock_ = std::clamp(std::atof(v), 0.0, 3599.0), rain_clock64_ = std::fmod(rain_clock_ / 64.0, 64.0);
     if (rain_clock_at_.time_since_epoch().count()) {
-      const double step = std::chrono::duration<double>(now - rain_clock_at_).count();
-      if (step > 0.0) rain_clock_ += std::min(step, 1.0 / 30.0);
+      step = std::chrono::duration<double>(now - rain_clock_at_).count();
+      step = step > 0.0 ? std::min(step, 1.0 / 30.0) : 0.0;
+      if (fixed_step >= 0.0) step = fixed_step;
+      rain_clock_ += step;
     }
     rain_clock_at_ = now;
     if (!(rain_clock_ >= 0.0 && rain_clock_ < 3600.0))
       rain_clock_ = std::isfinite(rain_clock_) && rain_clock_ > 0.0 ? std::fmod(rain_clock_, 3600.0) : 0.0;
-    k.rain[2] = float(rain_clock_);
-    static const bool old_rain = [] {  // NXR_RAIN_OLD=1 (tests): the streaks as before 0.4.8.6, for comparisons
-      const char* v = std::getenv("NXR_RAIN_OLD");
-      return v && *v == '1';
+    // (rain2) The same clock in 64ths of the seconds, wrapped at 64 (4096 s): see kFogPS's RainField.
+    rain_clock64_ += step / 64.0;
+    if (!(rain_clock64_ >= 0.0 && rain_clock64_ < 64.0))
+      rain_clock64_ = std::isfinite(rain_clock64_) && rain_clock64_ > 0.0 ? std::fmod(rain_clock64_, 64.0) : 0.0;
+    // NXR_RAIN_HERE=<middle>,<swing>,<seconds> (tests, rain2): the rain here (fog_b.w) swinging that much about the
+    // middle, once in that many seconds of the rain's clock, as the storm's cells going over do (his 0.85 to 0.99
+    // weather here as he moved, 1 Dec 2026), wherever the test stands.
+    static const std::array<float, 3> here = [] {
+      std::array<float, 3> h{-1.0f, 0.0f, 30.0f};
+      if (const char* v = std::getenv("NXR_RAIN_HERE"); v && *v) std::sscanf(v, "%f,%f,%f", &h[0], &h[1], &h[2]);
+      return h;
     }();
-    k.rain[3] = old_rain ? 1.0f : 0.0f;
+    if (here[0] >= 0.0f)
+      k.fog_b[3] = std::clamp(here[0] + here[1] * float(std::sin(6.283185307 * rain_clock_ / std::max(here[2], 1.0f))), 0.0f, 1.0f);
+    // NXR_RAIN_OLD (tests): 1 the streaks as before 0.4.8.6, 2 as 0.4.8.6-test2 (the world's clock, or the rain's in
+    // seconds, and the lean as the weather here has it), for comparisons in one build; else now.
+    static const int rain_way = [] {
+      const char* v = std::getenv("NXR_RAIN_OLD");
+      return v && *v == '1' ? 1 : v && *v == '2' ? 2 : 0;
+    }();
+    k.rain[3] = float(rain_way);
+    k.rain[2] = rain_way == 0 ? float(rain_clock64_) : float(rain_clock_);
+    // (rain2) The lean as drawn: toward the weather's lean at most kTurn a second (a turn of the streaks' field moves
+    // its far drops across the view; at this rate none of them visibly, kFogPS's guard taking the few it would). Set at
+    // once while no rain shows, on the first pass, and when the camera jumps (a respawn, getting in or out of a
+    // vehicle's seat view: the picture changes anyway). The weather here is the storm's where the eye is (its cells
+    // turn and drift over it), so the target moves as one goes through the storm; the lean used to follow it at once.
+    const double target = std::atan(double(k.rain[0]));
+    constexpr double kTurn = 0.5 * 3.14159265358979 / 180.0;  // radians a second
+    const float* eye = k.eye_world;
+    const double jump = std::sqrt(double(eye[0] - rain_eye_[0]) * (eye[0] - rain_eye_[0]) +
+                                  double(eye[1] - rain_eye_[1]) * (eye[1] - rain_eye_[1]) +
+                                  double(eye[2] - rain_eye_[2]) * (eye[2] - rain_eye_[2]));
+    rain_dry_passes_ = k.fog_b[3] > 0.0f ? 0 : rain_dry_passes_ + 1;
+    const double before = rain_lean_;
+    if (rain_lean_ < 0.0 || rain_dry_passes_ > 0 || jump > 25.0 || !std::isfinite(rain_lean_)) {
+      rain_lean_ = target;
+    } else {
+      rain_lean_ += std::clamp(target - rain_lean_, -kTurn * step, kTurn * step);
+    }
+    rain_turn_ = before >= 0.0 && step > 0.0 && jump <= 25.0 && rain_dry_passes_ == 0 ? (rain_lean_ - before) / step : 0.0;
+    for (int a = 0; a < 3; ++a) rain_eye_[a] = eye[a];
+    if (rain_way == 0) k.rain[0] = float(std::tan(rain_lean_));
+    k.rain_b[0] = rain_way == 0 ? float(rain_turn_) : 0.0f;
+    // (rain2) The way it leans: with the clouds' wind (see kFogPS's wind_way); NXR_RAIN_LEAN=old (tests) the other way,
+    // as before (the NXR_RAIN_OLD ways always so).
+    static const bool lean_old = [] {
+      const char* v = std::getenv("NXR_RAIN_LEAN");
+      return v && std::strcmp(v, "old") == 0;
+    }();
+    k.rain_b[1] = rain_way == 0 && !lean_old ? -1.0f : 1.0f;
+    TraceRain(k, RainTraceInputs{target, rain_lean_, rain_turn_, rain_clock_, rain_clock64_, step, rain_way, jump > 25.0});
   }
-  TraceRain(k);
   {
     static uint64_t said_at = 0;
     if (fog_frames_ >= said_at + 3600) {
@@ -4071,6 +4437,12 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     if (--sea_wait_ == 0) ReadSea(context);
   } else if (fog_frames_ % 30 == 0) {
     draw(sea_target_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), 32, 18, sea_pso_, sea_srb_);
+    room_probe_.clear();  // (rain2) the rooms its row 16 looks at
+    for (uint32_t j = 0; j < room_order_.size() && j < 32 && in.rooms; ++j) {
+      RoomRoof roof{};
+      std::memcpy(roof.centre, in.rooms[room_order_[j]].centre, sizeof(roof.centre));
+      room_probe_.push_back(roof);
+    }
     context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
     CopyTextureAttribs copy(sea_target_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, sea_staging_,
                             RESOURCE_STATE_TRANSITION_MODE_TRANSITION);

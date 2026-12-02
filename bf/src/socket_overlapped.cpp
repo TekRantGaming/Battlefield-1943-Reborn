@@ -136,7 +136,9 @@ int ReceiveNow(Receive& r, uint8_t* base, uint32_t* error) {
       if (part) std::memcpy(base + b.first, data.data() + at, part);
       at += part;
     }
-    host.sin_port = bf1943::GuestSourcePort(host.sin_addr.s_addr, host.sin_port);  // Linux: a moved port here
+    const uint16_t from_port = host.sin_port;
+    host.sin_port = bf1943::GuestSourcePort(host.sin_addr.s_addr, from_port);  // Linux: a moved port here
+    host.sin_addr.s_addr = bf1943::GuestSourceAddress(host.sin_addr.s_addr, from_port);  // macOS: its 127.0.0.N
     uint32_t ip = host.sin_addr.s_addr;  // a match this PC hosts: its replies read as from its public address
     if (bf1943::SelfHostedReceive(ip, host.sin_port)) host.sin_addr.s_addr = ip;
     if (r.from) {

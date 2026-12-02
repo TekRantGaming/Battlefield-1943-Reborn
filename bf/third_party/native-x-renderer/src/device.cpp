@@ -7,6 +7,7 @@
 #include "diag.h"
 #include "queries.h"
 
+#include <native_x_renderer/native_x_renderer.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
@@ -27,6 +28,14 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+
+#include <filesystem>
+#include <system_error>
+#endif
 
 #include "EngineFactoryVk.h"
 #include "GraphicsAccessories.hpp"
@@ -55,8 +64,13 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
+#include <cstdio>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -66,8 +80,9 @@ REXCVAR_DEFINE_INT32(native_x_renderer_dynamic_heap_mb, 256, "NativeXRenderer",
                      "Size of DiligentCore's dynamic heap in MB (D172): system memory for the draws' constants and "
                      "uploads, held for the whole run; when it is short, DiligentCore waits for the GPU");
 REXCVAR_DEFINE_INT32(native_x_renderer_compile_threads, 0, "NativeXRenderer",
-                     "Threads compiling pipelines (D135): 0 = the hardware's threads less two, from 4 to 16, below "
-                     "normal priority so the game's own threads come first");
+                     "Threads compiling pipelines (D135): 0 = the hardware's threads less two, from 4 to 16; -1 = all "
+                     "of them; never more than the machine's threads and its free memory take (D262). Below normal "
+                     "priority so the game's own threads come first");
 REXCVAR_DEFINE_INT32(native_x_renderer_compile_threads_apu, 6, "NativeXRenderer",
                      "Threads compiling pipelines at most on a power-limited APU (D257: the GPU is integrated and the "
                      "system has a battery: handhelds, laptops on their own graphics), when compile_threads is 0; "
@@ -126,9 +141,55 @@ void ApplyCompilePriority(uint64_t thread, bool low) {
   SetThreadPriority(reinterpret_cast<HANDLE>(thread), low ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
 #elif defined(__linux__)
   setpriority(PRIO_PROCESS, id_t(thread), low ? 5 : 0);  // a thread's own nice value on Linux
+#elif defined(__APPLE__)
+  // macOS: another thread's priority is set with pthread_setschedparam. 31 is the default the game's threads run at.
+  sched_param param{};
+  param.sched_priority = low ? 20 : 31;
+  pthread_setschedparam(reinterpret_cast<pthread_t>(thread), SCHED_OTHER, &param);
 #else
   (void)thread, (void)low;
 #endif
+}
+
+// The memory this machine could give the compilers now, without swapping: 0 where it cannot be read.
+uint64_t AvailableMemory() {
+#ifdef _WIN32
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  return GlobalMemoryStatusEx(&status) ? status.ullAvailPhys : 0;
+#elif defined(__linux__)
+  // The kernel's own estimate (MemAvailable): free memory and the caches it can drop.
+  FILE* f = std::fopen("/proc/meminfo", "r");
+  if (!f) return 0;
+  char line[128];
+  unsigned long long kb = 0;
+  while (std::fgets(line, sizeof(line), f) && std::sscanf(line, "MemAvailable: %llu kB", &kb) != 1) {
+  }
+  std::fclose(f);
+  return uint64_t(kb) * 1024;
+#elif defined(__APPLE__)
+  // Free pages, and the inactive and speculative ones macOS takes back before it swaps.
+  vm_statistics64_data_t vm{};
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  if (host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) !=
+      KERN_SUCCESS)
+    return 0;
+  return (uint64_t(vm.free_count) + vm.inactive_count + vm.speculative_count) * uint64_t(sysconf(_SC_PAGESIZE));
+#else
+  return 0;
+#endif
+}
+
+// D262: the most compilation threads this machine takes now: its hardware threads, and one for each 512 MB of memory
+// available beyond 1 GB left to the game. A Metal, NVIDIA or Mesa compiler holds a few hundred MB for one of the game's
+// largest pipelines (MoltenVK's MSAA variants ran Apple's compiler out of memory, D260). Measured on a cold Metal cache
+// (an M4 Max, 14 threads): 14 compiler processes held 3.6 to 3.8 GB, about 265 MB each, the largest 2 GB.
+uint32_t CompileThreadLimit() {
+  const uint32_t hardware = std::max(1u, std::thread::hardware_concurrency());
+  const uint64_t available = AvailableMemory(), kept = 1ull << 30, each = 512ull << 20;
+  if (available == 0) return hardware;
+  const uint64_t by_memory = available > kept ? (available - kept) / each : 0;
+  return uint32_t(std::clamp<uint64_t>(by_memory, 1, hardware));
 }
 }  // namespace
 
@@ -141,6 +202,8 @@ void RegisterCompileThread() {
   thread = reinterpret_cast<uint64_t>(handle);
 #elif defined(__linux__)
   thread = uint64_t(syscall(SYS_gettid));
+#elif defined(__APPLE__)
+  thread = reinterpret_cast<uint64_t>(pthread_self());
 #endif
   std::lock_guard<std::mutex> lock(g_compile_threads_mutex);
   g_compile_threads.push_back(thread);
@@ -330,8 +393,41 @@ namespace {
 void InstallRaceCheck(Recorder* recorder, VkDevice device);  // D229 (below)
 }  // namespace
 
+#if defined(__APPLE__)
+// DiligentCore's volk opens the loader by its bare name, which finds only a loader already loaded. Under SDK v0.10 the
+// SDK's own Vulkan presenter loaded it first; under v0.11 nothing does before this renderer, and DiligentCore could not
+// load Vulkan.
+void* MacVulkanLoader() {
+  static void* const loader = []() -> void* {
+    char buffer[4096];
+    uint32_t size = sizeof(buffer);
+    if (_NSGetExecutablePath(buffer, &size) != 0) return nullptr;
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::canonical(buffer, ec).parent_path() / "vulkan";
+    const std::filesystem::path icd = dir / "share" / "vulkan" / "icd.d" / "MoltenVK_icd.json";
+    if (std::filesystem::exists(icd, ec)) {
+      setenv("VK_DRIVER_FILES", icd.c_str(), 0);
+      setenv("VK_ICD_FILENAMES", icd.c_str(), 0);
+    }
+    // Metal compiles only a few shaders at once unless asked for more, and MoltenVK does not ask: the compile threads
+    // then sit waiting on Metal's compiler, and a first start's pipelines took minutes with the cores nearly idle.
+    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+    const std::filesystem::path path = dir / "lib" / "libvulkan.1.dylib";
+    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!handle)
+      REXLOG_WARN("[native_x_renderer] the Vulkan loader beside the program did not load ({}): {}", path.string(),
+                  dlerror());
+    return handle;
+  }();
+  return loader;
+}
+#endif
+
 bool Device::Create(void* native_window, bool half_precision) {
   window_ = native_window;
+#if defined(__APPLE__)
+  MacVulkanLoader();
+#endif
   IEngineFactoryVk* factory = GetEngineFactoryVk();
   if (!factory) {
     REXLOG_ERROR("[native_x_renderer] no DiligentCore Vulkan factory");
@@ -408,20 +504,24 @@ bool Device::Create(void* native_window, bool half_precision) {
   // every stored pipeline behind the game's setup screen (Battlefield 1943: 1,688, 49 s on six threads with the
   // driver's cache cold); in play the game's threads come first, and a burst of new pipelines still has the idle cores.
   // win-0486: counted from the processors this process may run on (AvailableProcessors), not the whole PC's.
+  // D262: whatever was asked (a count saved on another machine too), never more than this machine takes now.
   const int32_t wanted_threads = REXCVAR_GET(native_x_renderer_compile_threads);
   const uint32_t processors = AvailableProcessors();
-  uint32_t compile_threads =
-      wanted_threads > 0 ? uint32_t(wanted_threads) : std::clamp(processors > 2 ? processors - 2 : 4u, 4u, 16u);
+  const uint32_t limit = CompileThreadLimit();
+  uint32_t compile_threads = wanted_threads > 0 ? uint32_t(wanted_threads)
+                             : wanted_threads < 0 ? limit
+                                                  : std::clamp(processors > 2 ? processors - 2 : 4u, 4u, 16u);
   // D257 (ally-0486): on a power-limited APU (the GPU it draws on is integrated and the system runs on a battery: a
   // Steam Deck, a ROG Ally, a laptop on its own graphics) the automatic count is capped: there the compiling threads
   // share one power budget with the GPU and the game's own threads. Desktops and discrete GPUs keep D135's count.
   const int32_t apu_cap = REXCVAR_GET(native_x_renderer_compile_threads_apu);
   const char* apu_note = "";
-  if (wanted_threads <= 0 && apu_cap > 0 && uint32_t(apu_cap) < compile_threads &&
+  if (wanted_threads == 0 && apu_cap > 0 && uint32_t(apu_cap) < compile_threads &&
       PowerLimitedApu(factory, rex::cvar::Query<int32_t>("vulkan_device"))) {
     compile_threads = uint32_t(apu_cap);
     apu_note = "; D257: an integrated GPU on battery-powered hardware";
   }
+  compile_threads = std::min(compile_threads, limit);
   ThreadPoolCreateInfo pool_info;
   pool_info.NumThreads = compile_threads;
   pool_info.OnThreadStarted = [](Uint32) { RegisterCompileThread(); };
@@ -432,12 +532,23 @@ bool Device::Create(void* native_window, bool half_precision) {
   }
   create_info.pAsyncShaderCompilationThreadPool = compile_pool;
   create_info.NumAsyncShaderCompilationThreads = compile_threads;
-  REXLOG_INFO("[native_x_renderer] pipelines compile on {} threads (D135{})", compile_threads, apu_note);
+  REXLOG_INFO("[native_x_renderer] pipelines compile on {} threads (D135{}; this machine takes {} now, D262)",
+              compile_threads, apu_note, limit);
   // Every draw maps its constant buffers from the dynamic heap (system, bool/loop and fetch constants:
   // 1.4 KB, plus the float constants its shaders use), with several frames in flight.
   create_info.DynamicHeapSize = uint32_t(std::clamp(REXCVAR_GET(native_x_renderer_dynamic_heap_mb), 8, 1024)) << 20;
   create_info.DynamicHeapPageSize = 1 << 20;
   IDeviceContext* contexts[1] = {};
+#if defined(__APPLE__)
+  // Apple MetalFX (metalfx.h) takes Metal's own objects: MoltenVK hands out the Metal texture behind an image and the
+  // Metal command queue behind a queue through VK_EXT_metal_objects.
+  static std::vector<const char*> device_extensions;
+  device_extensions.assign(create_info.ppDeviceExtensionNames,
+                           create_info.ppDeviceExtensionNames + create_info.DeviceExtensionCount);
+  device_extensions.push_back("VK_EXT_metal_objects");
+  create_info.ppDeviceExtensionNames = device_extensions.data();
+  create_info.DeviceExtensionCount = uint32_t(device_extensions.size());
+#endif
   // Intel XeSS as the antialiasing (xess_*): the device made with the extensions it needs (xess.h); made without
   // them when that fails.
   if (rex::cvar::GetFlagByName("native_x_renderer_antialiasing").rfind("xess", 0) == 0) {
@@ -525,8 +636,16 @@ bool Device::CreateSwapChain() {
   swap_chain_desc.DepthBufferFormat = TEX_FORMAT_UNKNOWN;
   swap_chain_desc.BufferCount = 3;
   if (std::getenv("NXR_FRAME_DUMP")) swap_chain_desc.Usage |= SWAP_CHAIN_USAGE_COPY_SOURCE;  // DumpFrame
+#if defined(__APPLE__)
+  swap_chain_desc.Usage |= SWAP_CHAIN_USAGE_COPY_SOURCE;  // TakeShot (F12)
+#endif
 #ifdef _WIN32
   Win32NativeWindow window{static_cast<HWND>(window_)};
+#elif defined(__APPLE__)
+  // macOS: the SDL window's Metal view; DiligentCore's Vulkan swap chain makes a VkSurface on it through MoltenVK.
+  const auto* host = static_cast<const HostWindow*>(window_);
+  MacOSNativeWindow window{host->metal_view};
+  if (host->pixel_size) swap_chain_desc.Width = host->pixel_size(false), swap_chain_desc.Height = host->pixel_size(true);
 #else
   // Linux: Wayland when the window has a Wayland surface, else X11 (Xlib: display and window id).
   const auto* host = static_cast<const HostWindow*>(window_);
@@ -1917,6 +2036,9 @@ double Device::Present(double* submit_ms) {
   }
   try {
     DumpFrame();
+#if defined(__APPLE__)
+    TakeShot();
+#endif
     // V-Sync off: the game paces itself (above). After a swap chain failure, on (issue 26, RebuildSwapChain).
     swap_chain_->Present(vsync_fallback_ ? 1 : 0);
   } catch (const std::exception& e) {
@@ -2150,6 +2272,39 @@ void Device::DumpFrame() {
   }
   if (++dumped == config.frames) REXLOG_INFO("[native_x_renderer] frame dump: {} frames in {}", dumped, config.dir);
 }
+
+#if defined(__APPLE__)
+// F12 on macOS (bf report.cpp TakeScreenshot): the frame being presented, given once to the sink as 8-bit rows (the
+// back buffer read as DumpFrame reads it: one wait for the GPU, on that frame only). Windows copies the window instead.
+using ShotSink = void (*)(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, bool bgra);
+std::atomic<ShotSink> g_shot_sink{nullptr};
+void Device::TakeShot() {
+  const ShotSink sink = g_shot_sink.exchange(nullptr);
+  if (!sink) return;
+  ITextureView* view = swap_chain_->GetCurrentBackBufferRTV();
+  ITexture* back = view ? view->GetTexture() : nullptr;
+  if (!back) return sink(nullptr, 0, 0, 0, false);
+  const TextureDesc& desc = back->GetDesc();
+  TextureDesc staging = desc;
+  staging.Name = "NativeXRenderer screenshot";
+  staging.Usage = USAGE_STAGING;
+  staging.BindFlags = BIND_NONE;
+  staging.CPUAccessFlags = CPU_ACCESS_READ;
+  staging.MiscFlags = MISC_TEXTURE_FLAG_NONE;
+  RefCntAutoPtr<ITexture> texture;
+  device_->CreateTexture(staging, nullptr, &texture);
+  if (!texture) return sink(nullptr, 0, 0, 0, false);
+  CopyTextureAttribs copy(back, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, texture,
+                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context_->CopyTexture(copy);
+  context_->WaitForIdle();
+  MappedTextureSubresource mapped;
+  context_->MapTextureSubresource(texture, 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, mapped);
+  const bool bgra = desc.Format == TEX_FORMAT_BGRA8_UNORM || desc.Format == TEX_FORMAT_BGRA8_UNORM_SRGB;
+  sink(static_cast<const uint8_t*>(mapped.pData), desc.Width, desc.Height, uint32_t(mapped.Stride), bgra);
+  if (mapped.pData) context_->UnmapTextureSubresource(texture, 0, 0);
+}
+#endif
 
 double Device::FinishHiddenFrame() {
   context_->EnqueueSignal(frame_fence_, ++frame_);

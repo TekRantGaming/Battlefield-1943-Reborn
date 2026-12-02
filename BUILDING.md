@@ -110,3 +110,43 @@ bash tools/linux/build_appimage.sh <version> Release
 
 It writes `~/bf-linux/dist/BF1943-Reborn-linux-x86_64.AppImage`. The name has no version, so Steam shortcuts keep
 working after an update.
+
+## macOS (Apple silicon)
+
+You need a Mac with Apple silicon (M1 or newer) and macOS 14.4 or newer, and:
+
+- Xcode or its command line tools (`xcode-select --install`), CMake and Ninja (`brew install cmake ninja`), Git and
+  Python 3.12. Built with Xcode 27.2.
+- The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#mac) 1.4.328 or newer: its loader and MoltenVK draw the game
+  through Metal, and the build puts both beside the program. Install it system wide, or source its `setup-env.sh`
+  in the shell you build from.
+- Your own Battlefield 1943 package.
+
+```bash
+git clone --recursive https://github.com/TekRantGaming/Battlefield-1943-Reborn.git
+cd Battlefield-1943-Reborn
+python3 -I tools/stfs_extract.py "<your package file>" input/pkg
+ln -s ../input/pkg bf/assets
+cd bf
+cmake --preset mac-arm64-relwithdebinfo
+cmake --build out/build/mac-arm64-relwithdebinfo
+```
+
+The build generates the game's code itself (`bf/generated`) and applies NativeXRenderer's patches to DiligentCore, as
+on Windows. The game is in `bf/out/build/mac-arm64-relwithdebinfo`: `bf1943`, its libraries, `vulkan` (the loader and
+MoltenVK), `data`, `fonts` and `glyphs`. Add `-DBF_DEV_TOOLS=ON` to the configure for the developer aids
+(`tools/bench` needs them). With the Vulkan SDK somewhere CMake does not look, give it `-DVulkan_LIBRARY=`,
+`-DVulkan_MoltenVK_LIBRARY=` and `-DVulkan_MoltenVK_INCLUDE_DIR=`.
+
+The app and its release zip, from a build of the `mac-arm64-release` preset (or RelWithDebInfo) configured with
+`-DBF_VERSION=<version> -DREXGLUE_ENABLE_TRACY=OFF` (Tracy, the SDK's profiler, listens on the network: the script
+refuses a build that has it):
+
+```bash
+BF_ONLINE_HOST=<main backend address> bash tools/macos/build_app.sh <version>
+```
+
+It writes `runs/macos/BF1943 Reborn.app` and `runs/macos/BF1943-Reborn-macos-arm64.zip`, signed ad hoc. Run from the
+app, the game keeps its `game` and `user` folders in `~/Library/Application Support/BF1943 Reborn`, so an update can
+replace the app whole. The icon is made from the Linux one with `swift tools/macos/make_icon.swift
+bf/data/linux/bf1943-reborn.png bf/data/macos/bf1943-reborn.icns`.

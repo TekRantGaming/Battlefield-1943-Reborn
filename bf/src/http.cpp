@@ -103,7 +103,13 @@ int RunCapture(const std::vector<std::string>& argv, std::vector<uint8_t>& out, 
   // Close-on-exec (ally-0486): another thread's curl started while this pipe is open must not inherit its write end,
   // or this read waits for that other curl to end as well (the dup2 into the child's stdout clears the flag there).
   int fds[2];
+#if defined(__APPLE__)
+  // pipe2 is only in macOS 26's libc (null on older macOS, which the app supports): the flag set right after instead.
+  if (pipe(fds) != 0) return -1;
+  fcntl(fds[0], F_SETFD, FD_CLOEXEC), fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+#else
   if (pipe2(fds, O_CLOEXEC) != 0) return -1;
+#endif
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);

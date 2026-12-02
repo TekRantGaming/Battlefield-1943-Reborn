@@ -32,6 +32,8 @@
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 
+#include "guest_readable.h"
+
 REXCVAR_DEFINE_BOOL(bf_smooth_remote, true, "BF1943",
                     "Other players: ease network corrections over a moment instead of snapping (false: the game's own "
                     "jumps at each update)");
@@ -312,14 +314,23 @@ uint32_t EntityTransform(const uint8_t* base, uint32_t e) {
   if (!tree) return 0;
   return (flags & 0x100) ? tree + uint32_t(base[tree + 14]) * 80 + 16 : tree;
 }
-// The local soldier's place while it sits in a vehicle (false on foot or without one).
+// Committed, readable guest memory (guest_readable.h).
+bool Readable(uint32_t address, uint32_t size) {
+  auto* state = rex::system::kernel_state();
+  return state && bf1943::GuestCommittedReadable(state->memory(), address, size);
+}
+// The local soldier's place while it sits in a vehicle (false on foot or without one). Every pointer is checked before
+// it is read: on the deploy screen the soldier entity can be one already freed, and its seat's memory gone with it
+// (Mac Studio, 1 Dec 2026: SIGBUS reading 0x0FD00B49 here, twice; macOS faults on freed guest pages).
 bool LocalSeated(const uint8_t* base, std::array<double, 3>& at) {
   const uint32_t me = bf1943::LocalSoldierEntity();
-  if (!me) return false;
+  if (!me || !Readable(me, 548)) return false;
   const uint32_t seat = LoadBe32(base + me + 544);
-  if (!seat || !LoadBe32(base + seat + 304)) return false;
+  if (!seat || !Readable(seat + 304, 4) || !LoadBe32(base + seat + 304)) return false;
+  const uint32_t tree = LoadBe32(base + me + 48);
+  if (!tree || !Readable(tree, 16)) return false;
   const uint32_t x = EntityTransform(base, me);
-  if (!x) return false;
+  if (!x || !Readable(x + 48, 12)) return false;
   for (int c = 0; c < 3; ++c) at[c] = LoadBeF(base + x + 48 + 4 * c);
   return true;
 }

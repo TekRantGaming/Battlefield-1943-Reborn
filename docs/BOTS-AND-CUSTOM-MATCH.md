@@ -324,13 +324,31 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
   - Run a server with `BF_BOT_NAVBUILD=1` and one bot. Every 0.2 m column of the play area (the spawns' and flags'
     120 m round) gets rays from above for its floors (up to six, 6 m apart at most: roofs, upper floors, decks).
   - Rays across at the knee and waist find what is thin: a fence, a rail, a thin wall.
+  - Each column's slope is measured along the ground, up to 1 m each way (a drop or a wall ends it, so a platform's
+    edge is no slope). Over 50 degrees it is no ground; over 30 degrees it is steep ground, which routes cross at three
+    times the cost, only where there is no way round: soldiers crossing a steep hillside slide down it (2 Dec 2026,
+    Guadalcanal's Japanese base: the route over the hill slid 3 or 4 bots a match into the strip behind the fence at
+    its foot). The build log counts the columns left out as too steep.
   - Recast turns each 25.6 m tile into polygons, and the mesh is saved to `bots/navmesh/<map>.nav`.
-  - Guadalcanal: 980 tiles, 47 million rays, 4.5 minutes on the development PC. Parked vehicles are looked through.
+  - Guadalcanal: 980 tiles, 47 million rays, 5 to 6 minutes on the development PC.
+  - Vehicles parked at their spawns are looked through within their own size (planes 7.5 m, boats 6.5 m, tanks 4 m,
+    jeeps 3 m), since they move. Fixed guns (HMG, Bofors) stay solid. The build log names each vehicle and how it was
+    treated. (Until 2 Dec 2026 every vehicle had 5 m, guns too, so a gun nest's sandbags were left out of the mesh.)
+  - With `BF_BOT_NAVBUILD_EXIT=1` the program ends once the mesh is saved (TerminateProcess on Windows: an ordinary
+    exit hung in the null GPU's teardown).
   - The files go in `bf/data/bots/navmesh/` and ship beside the signed shared set, unsigned (TekRantGaming's choice,
-    1 Dec 2026). A missing or damaged file leaves the map on the grid.
+    1 Dec 2026). A missing or damaged file leaves the map on the grid, and so does a file of another format version
+    (version 2 since the slope rule, 2 Dec 2026: older meshes have no steep ground and are refused; make them again).
+  - The meshes of 2 Dec 2026: Guadalcanal 42,990 polygons (8.6 MB), Wake Island 31,044 (6.4 MB), Iwo Jima 33,424
+    (6.7 MB). Steep ground's edges split polygons, so there are 1.5 to 1.7 times as many as without the slope rule.
 - **Fences:**
-  - The game lets a soldier break a wooden fence with melee (B on foot: the Infantry's wrench, the Rifleman's bayonet,
-    the Scout's knife). The fence objects have health in the game data.
+  - The game lets a soldier break a wooden fence with melee. The fence objects have health in the game data.
+  - A bot's swing is its kit's melee weapon (the Infantry's wrench, the Rifleman's bayonet, the Scout's knife: the
+    kit's melee slot, taken as a player's buttons take it), swung with the trigger, about every 0.4 s for 3 s. It
+    stands at the fence facing it, within 1.3 m.
+  - Before this change B on foot was pressed. B is also the game's enter-a-vehicle button, and judged from where the
+    bot stood it cleared the way 2 times in 47 (run f7_guadalcanal_mesh). Earlier "broke" counts were mostly bots that
+    had walked on during the swing.
   - In the mesh, something thin and lower than 1.7 m is a fence's area: routes may cross it (four times the cost of
     ground), and the point where a route enters it is marked. A bot coming to that point with something at its waist
     swings first, before pushing at it.
@@ -338,10 +356,12 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
   - A swing that clears the way is logged ("broke what was in its way"); the steps there are opened again.
   - Two swings that do not clear it mark the place as unbreakable for the level (a sandbag wall, a kerb, barbed
     wire): never swung at again, and the routes go round it (YaPB's model).
-  - A bot's tries count per place (3 m round), so a side step no longer resets them.
+  - Tries count per 2 m square for every bot, all level long: a bot going between two rocks no longer swings at the
+    same one again and again (film_mid8, 2 Dec 2026), and a second bot at a place one bot already failed at counts on.
 - **Getting unstuck** (`bot_brain.h` `UnstickStage`): stuck is under 0.6 m in 2 s while asking to move, forward or
   sideways. Each time in a row goes one step further:
-  1. a side step (with a jump every second time);
+  1. a side step (with a jump only when something is at its feet and nothing at its waist: a kerb, a step; bots
+     that jumped at fences landed on top and stuck fast);
   2. backing off the way it came;
   3. a new way, with the step in front closed (on a mesh route, the spot kept off 20 s);
   4. 12 s without coming 3 m: back along its own trail (a point every 2 m it walked) to 10 m or more back;
@@ -350,6 +370,16 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
   It never stands still: until 0.4.8.6 a bot still pinned 25 s on stopped pushing for 20 s. A bot whose every step
   out of its square is closed by stuck closures has them cleared (the rays try again), and a search that finds no way
   is not repeated for 2 s.
+  - **Frozen** (not 5 cm in 6 s while asking to move: wedged in the level's collision): it is logged with what is near
+    it. It tries in turn, every 10 s: B, a jump backwards, crouching and backing out. The spot is kept off for the
+    level by every other bot (the mesh's routes go round it, the grid's steps into it close).
+  - **Off the mesh** (a corner the mesh left out): straight to the mesh's nearest point within 8 m, then a route.
+    Off it (no polygon within 0.25 m) and stuck twice, it walks back the way it came, point by point along its trail:
+    the mesh's nearest point may lie through the fence that holds it, and the way in is the way out.
+  - **At its goal** (the goal on its own polygon): straight to it, with no search.
+  - The cost line counts the mesh searches that gave no route by why: a start off it, a goal off it, no route,
+    already there, and the walks back off it along the trail.
+  - **A new life** starts with no trail.
 - **The grid's steps** (`bot_brain.h` `StepWalkable`):
   - A climb over 0.55 m between two 2 m cells is a step only where the ground half way lies between them (a slope).
     Where it is level with one end, it is a ledge (a wall's top, a fence's rail), closed.
@@ -446,6 +476,19 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
   opens its parachute with A once it starts to fall (from 0.4 seconds out), and presses again 1.5 seconds later
   while still falling faster than 12 m/s, three tries at most. Bots do not board a vehicle under 40% health (a ride
   along: under 30%), nor one they bailed out of in the last minute.
+- **Holding on (0.4.8.6.1):** players lost the kill on a tank they had worn down with rockets, because the bot got
+  out the moment the rule above fired. Now, out of anything but a plane, a bot that would bail stays in while the
+  other side has hit its vehicle in the last 5 seconds (it fights it out, and whoever finishes the vehicle gets the
+  kill). Hit by the other side in the last 15 seconds, it also waits 3 to 6 seconds of its own (picked at random: the
+  attacker's reload). It never stays more than 15 seconds past that moment: one still being hit then is left all the
+  same. With no hit of the other side's in the last 15 seconds it gets out at once, as before: the game's own wear
+  with no shooter (a tank driven into the sea loses about 16% a second, a landing craft wearing down 20%) would kill it
+  for nobody's kill. It gets out only if the rule above still holds then; a vehicle whose fall stopped is kept. Planes bail at once as before: a parachute out of a falling plane makes sense, and the plane
+  falls whoever shot it. The hits come from the vehicle damage handler (`sub_82316018`), with the shooter's side
+  read from the damage giver. `bf_bots_bail_hold` (default on; off, or `BF_AB_BAIL_HOLD=0`, is the old rule) is the
+  A/B switch. Every 30 seconds the log has a "BF bots: bail-outs since the start" line: doomed vehicles, bail-outs,
+  deaths aboard (and whether the other side got the kill), the seconds from the old rule's moment, and the hits on
+  vehicles by side.
 - Tested with `BF_BOT_BAILTEST=1` (developer builds: every driver's vehicle counted as doomed 25 seconds after it got
   in), 23 Nov 2026. Run bail2: drivers of tanks and planes got out at once, and the bail lines came in Squad chat; the
   pilots died in the fall (one RB press, no parachute). Run bail3: A opened the parachute (40 m/s down to a steady
@@ -802,7 +845,7 @@ holds **Back to Night Ops (N)** (see WEATHER-AND-SKY.md).
 - Bots flank only under pressure (dynamic aggression at 0.5 or more), and do not take cover under fire (the fight has
   only side steps). They use no AA guns or jeeps.
 - The level's own bail settings for a vehicle's spawner (`BotBailWhenHealthBelow`, `BotBailOutDelay`) are not read;
-  the bots use the fixed thresholds above.
+  the bots use the fixed thresholds and the holding on above.
 - Bots do not follow a squad leader's orders.
 - The Bots row's help text still says that bots fight on foot only and cannot leave Wake Island's carrier or fly; it
   predates the tank and plane code.

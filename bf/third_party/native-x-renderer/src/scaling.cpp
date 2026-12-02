@@ -189,6 +189,9 @@ SamplerDesc LinearClamp() {
 Scaling::Filter Scaling::ParseFilter(std::string_view name) {
   if (name == "fsr") return Filter::kFsr;
   if (name == "nis") return Filter::kNis;
+#if defined(__APPLE__)
+  if (name == "metalfx") return Filter::kMetalFx;
+#endif
   if (name != "bilinear") REXLOG_WARN("[native_x_renderer] scaling \"{}\" unknown: bilinear", name);
   return Filter::kBilinear;
 }
@@ -199,6 +202,8 @@ const char* Scaling::FilterName(Filter filter) {
       return "AMD FSR 1";
     case Filter::kNis:
       return "NVIDIA Image Scaling";
+    case Filter::kMetalFx:
+      return "Apple MetalFX";
     default:
       return "bilinear";
   }
@@ -207,10 +212,25 @@ const char* Scaling::FilterName(Filter filter) {
 bool Scaling::Initialize(IRenderDevice* device, Filter filter, float sharpness) {
   device_ = device;
   filter_ = filter;
+#if defined(__APPLE__)
+  if (filter_ == Filter::kMetalFx) {
+    if (MetalFxSpatial::Supported(device_)) {
+      metalfx_ = std::make_unique<MetalFxSpatial>();
+    } else {
+      REXLOG_WARN("[native_x_renderer] scaling: Apple MetalFX cannot run here: AMD FSR 1 instead");
+      filter_ = Filter::kFsr;
+    }
+  }
+#endif
   switch (filter_) {
     case Filter::kFsr:
       // AMD's default is 0.2 stops; 0 leaves RCAS out, 1 is RCAS's sharpest (0 stops).
       rcas_stops_ = sharpness < 0.0f ? 0.2f : sharpness == 0.0f ? -1.0f : 2.0f * (1.0f - std::min(sharpness, 1.0f));
+      break;
+    case Filter::kMetalFx:
+      // MetalFX sharpens its edges itself: by default nothing after it (RCAS's 0.2 stops on top left halos round the
+      // grass and the sand, run win-mfx); a sharpness asked for is FSR's RCAS, as with FSR 1.
+      rcas_stops_ = sharpness <= 0.0f ? -1.0f : 2.0f * (1.0f - std::min(sharpness, 1.0f));
       break;
     case Filter::kNis:
       nis_sharpness_ = sharpness < 0.0f ? 0.5f : std::min(sharpness, 1.0f);
@@ -277,6 +297,7 @@ bool Scaling::Initialize(IRenderDevice* device, Filter filter, float sharpness) 
   if (ok) {
     std::vector<Pass> passes;
     if (filter_ == Filter::kFsr) passes = {Pass::kEasu, Pass::kRcas};
+    if (filter_ == Filter::kMetalFx) passes = {Pass::kEasu, Pass::kRcas};  // FSR 1's too, should MetalFX fail
     if (filter_ == Filter::kNis) passes = {Pass::kNisScaler, Pass::kNisSharpen};
     if (filter_ == Filter::kBilinear) passes = {Pass::kCas};
     for (Pass pass : passes) {
@@ -292,7 +313,7 @@ bool Scaling::Initialize(IRenderDevice* device, Filter filter, float sharpness) 
     active_ = false;
     return false;
   }
-  std::string sharpening = filter_ == Filter::kFsr
+  std::string sharpening = filter_ == Filter::kFsr || filter_ == Filter::kMetalFx
                                ? (rcas_stops_ < 0.0f ? std::string("without RCAS")
                                                      : fmt::format("RCAS at {:.2f} stops", rcas_stops_))
                            : filter_ == Filter::kNis ? fmt::format("sharpness {:.2f}", nis_sharpness_)
@@ -518,6 +539,26 @@ bool Scaling::Apply(IDeviceContext* context, Blitter& blit, ITextureView* source
   bool same = in == out;
   bool shrinks = out.width < in.width || out.height < in.height;
   std::string passes;  // for the log
+#if defined(__APPLE__)
+  if (filter_ == Filter::kMetalFx) {
+    if (shrinks || (same && rcas_stops_ < 0.0f)) return false;
+    ITexture* scaled = same ? nullptr : Intermediate(0, out);
+    if (!same && !scaled) return false;
+    if (scaled && !metalfx_->Scale(device_, context, source->GetTexture(), in.width, in.height, scaled)) {
+      REXLOG_WARN("[native_x_renderer] scaling: AMD FSR 1 from now on");
+      filter_ = Filter::kFsr;
+      return Apply(context, blit, source, width, height, target, to);
+    }
+    ITextureView* image = scaled ? scaled->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : source;
+    const Size size = scaled ? out : in;
+    if (rcas_stops_ >= 0.0f) {
+      DrawPass(context, Pass::kRcas, image, size, target, to, rcas_stops_);
+    } else {
+      blit.Copy(context, image, Blitter::Source::kColor, {0, 0, size.width, size.height}, target, to);
+    }
+    passes = same ? std::string("RCAS") : rcas_stops_ < 0.0f ? std::string("MetalFX") : std::string("MetalFX, RCAS");
+  }
+#endif
   switch (filter_) {
     case Filter::kFsr: {
       if (shrinks || (same && rcas_stops_ < 0.0f)) return false;
@@ -560,6 +601,8 @@ bool Scaling::Apply(IDeviceContext* context, Blitter& blit, ITextureView* source
                     : fmt::format("{} NVScaler pass{}", steps.size(), steps.size() == 1 ? "" : "es");
       break;
     }
+    case Filter::kMetalFx:
+      break;  // done above
     default: {
       // CAS scales by itself up to 4x the pixels (CAS_AREA_LIMIT); beyond that the image is stretched first.
       if (double(out.width) * out.height <= 4.0 * double(in.width) * in.height) {

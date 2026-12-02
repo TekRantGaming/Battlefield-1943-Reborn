@@ -8,4 +8,5 @@ namespace rex::audio {
 using RenderReadyCheck = ::rex::kernel::bf::RenderReadyCheck;
 inline void SetRenderReadyCheck(RenderReadyCheck check) { ::rex::kernel::bf::SetRenderReadyCheck(check); }
 inline void NotifyGameMixerTick() { ::rex::kernel::bf::NotifyGameMixerTick(); }
+inline void RaiseAudioThreadPriority(const char* what) { ::rex::kernel::bf::RaiseAudioThreadPriority(what); }
 }  // namespace rex::audio

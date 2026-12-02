@@ -23,6 +23,7 @@
 #include <rex/logging.h>
 
 #include "report.h"
+#include "run_logs.h"
 #include "world_sync.h"
 
 namespace bf1943::diagnostics {
@@ -635,6 +636,7 @@ void AfterLogOpened() {
 #if defined(BF_DEV_TOOLS)
   if (const char* v = std::getenv("BF_DEV_LOG_SELFTEST"); v && *v == '1' && Anonymized()) SelfTest();
 #endif
+  run_logs::LogHeader();  // the run: when, this log's file in the logs folder, the runs kept
   REXLOG_INFO("BF build: {}", BuildLine());
   std::string on, off;
   for (size_t i = 0; i < g_level.size(); ++i) {
@@ -809,7 +811,10 @@ void NoteScene(Scene scene, const std::string& map) {
     }
   }
   if (!ended.empty()) REXLOG_INFO("{}", ended);
-  if (!began.empty()) REXLOG_INFO("{}", began);
+  if (!began.empty()) {
+    run_logs::NoteScene(s, map);  // a banner when the run reaches another phase (menus, loading, the match, a round's end)
+    REXLOG_INFO("{}", began);
+  }
   if (!join_line.empty()) REXLOG_INFO("{}", join_line);
   if (round_end) LogRoundMemory(round_end);
 }
@@ -833,6 +838,7 @@ void AtExit() {
   if (!line.empty()) REXLOG_INFO("{}", line);
   REXLOG_INFO("BF diagnostics: the game closed; marks {}, black box dumps {}", Marks(), BlackBoxDumps());
   LogRunSummary();
+  run_logs::NoteClosed();  // the last banner: a log without it was killed or crashed
 }
 
 int SceneIndex() { return g_scene.load(std::memory_order_relaxed); }

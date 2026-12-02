@@ -27,6 +27,8 @@
 //
 // XONLINE_SERVICE_INFO: DWORD dwServiceID, IN_ADDR serviceIP (network order), WORD wServicePort, WORD wReserved.
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -91,33 +93,39 @@ void Store16(uint8_t* base, uint32_t address, uint16_t value) {
   base[address + 1] = uint8_t(value);
 }
 
-// The main backend (bf_online_host, or BF_ONLINE_HOST for tests): an IPv4 address or a name, resolved once, as a host
-// order number; 127.0.0.1 when unset or not found.
-uint32_t OnlineHost() {
-  static const uint32_t host = [] {
-    std::string v = REXCVAR_GET(bf_online_host);
-    if (const char* e = std::getenv("BF_ONLINE_HOST"); e && *e) v = e;
-    unsigned x[4];
-    if (std::sscanf(v.c_str(), "%u.%u.%u.%u", &x[0], &x[1], &x[2], &x[3]) == 4 && x[0] < 256 && x[1] < 256 &&
-        x[2] < 256 && x[3] < 256) {
-      return uint32_t(x[0] << 24 | x[1] << 16 | x[2] << 8 | x[3]);
-    }
+// A backend's address (an IPv4 address or a name) as a host order number; 127.0.0.1 when empty or not found.
+uint32_t ResolveHost(const std::string& v) {
+  unsigned x[4];
+  if (std::sscanf(v.c_str(), "%u.%u.%u.%u", &x[0], &x[1], &x[2], &x[3]) == 4 && x[0] < 256 && x[1] < 256 &&
+      x[2] < 256 && x[3] < 256) {
+    return uint32_t(x[0] << 24 | x[1] << 16 | x[2] << 8 | x[3]);
+  }
 #if defined(_WIN32)
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);  // counted: harmless when the runtime has it started already
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);  // counted: harmless when the runtime has it started already
 #endif
-    addrinfo hints{}, *found = nullptr;
-    hints.ai_family = AF_INET;
-    if (!v.empty() && getaddrinfo(v.c_str(), nullptr, &hints, &found) == 0 && found) {
-      const uint32_t a = ntohl(reinterpret_cast<sockaddr_in*>(found->ai_addr)->sin_addr.s_addr);
-      freeaddrinfo(found);
-      REXLOG_INFO("BF online: the main backend {} is {}.{}.{}.{}", v, a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
-      return a;
-    }
-    REXLOG_WARN("BF online: the main backend '{}' was not found, using 127.0.0.1", v);
-    return 0x7F000001u;
-  }();
-  return host;
+  addrinfo hints{}, *found = nullptr;
+  hints.ai_family = AF_INET;
+  if (!v.empty() && getaddrinfo(v.c_str(), nullptr, &hints, &found) == 0 && found) {
+    const uint32_t a = ntohl(reinterpret_cast<sockaddr_in*>(found->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(found);
+    REXLOG_INFO("BF online: the backend {} is {}.{}.{}.{}", v, a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
+    return a;
+  }
+  REXLOG_WARN("BF online: the backend '{}' was not found, using 127.0.0.1", v);
+  return 0x7F000001u;
+}
+
+// The backend the game signs in to (bf_online_host, or BF_ONLINE_HOST for tests), resolved at the game's first
+// question; SwitchOnlineBackend changes it while the game runs.
+std::atomic<uint32_t> g_host{0};
+uint32_t OnlineHost() {
+  if (const uint32_t h = g_host.load(std::memory_order_acquire)) return h;
+  std::string v = REXCVAR_GET(bf_online_host);
+  if (const char* e = std::getenv("BF_ONLINE_HOST"); e && *e) v = e;
+  uint32_t expected = 0;
+  g_host.compare_exchange_strong(expected, ResolveHost(v));
+  return g_host.load(std::memory_order_acquire);
 }
 
 uint16_t OnlinePort(uint32_t service) {
@@ -167,6 +175,72 @@ extern "C" REX_FUNC(__imp__XMsgInProcessCall) {
   static PPCFunc* original = RuntimeExport("__imp__XMsgInProcessCall");
   if (original) original(ctx, base);
 }
+
+// Another backend without starting the game again (1 Dec 2026, replacing 0.4.2's restart to leave a LAN match, and
+// "Restart to join" for a server on its own backend). The game signs in to EA once and keeps that session: a lost
+// Xbox LIVE connection changes nothing (its notice is taken and ignored), and the address is asked only at a sign in.
+// When its connections to sign in (FESL, TCP 18241) and Theater (TCP 18246) end, it says the connection to EA was
+// lost, asks the service addresses again at once and signs in again (run of 1 Dec 2026: the new questions 15 ms after
+// the cut, Theater again 2.7 s later). So the switch is: the address changed, then those two connections shut down.
+namespace {
+constexpr uint16_t kFeslPort = 18241, kTheaterPort = 18246;
+std::mutex g_ea_mutex;
+std::set<uint32_t> g_ea_sockets;  // guest handles of the connections to sign in and Theater (ponytail: never pruned:
+                                  // the guest's handles go up, a cut clears them)
+std::atomic<bool> g_cut_pending{false};
+std::atomic<int64_t> g_switched_at{0}, g_theater_at{0};  // steady clock ticks
+int64_t Now() { return std::chrono::steady_clock::now().time_since_epoch().count(); }
+}  // namespace
+
+extern "C" REX_FUNC(__imp__NetDll_connect) {
+  const uint32_t socket = ctx.r4.u32, name = ctx.r5.u32;
+  const uint16_t port = name ? uint16_t(base[name + 2] << 8 | base[name + 3]) : 0;
+  static PPCFunc* original = RuntimeExport("__imp__NetDll_connect");
+  if (original) original(ctx, base);
+  if (port != kFeslPort && port != kTheaterPort) return;
+  {
+    std::lock_guard<std::mutex> lock(g_ea_mutex);
+    g_ea_sockets.insert(socket);
+  }
+  if (port == kTheaterPort) g_theater_at = Now();
+}
+
+namespace bf1943 {
+void SwitchOnlineBackend(const std::string& host) {
+  const uint32_t to = ResolveHost(host), from = OnlineHost();
+  if (to == from) return;
+  g_host.store(to, std::memory_order_release);
+  g_switched_at = Now();
+  g_cut_pending = true;
+  REXLOG_INFO("BF online: switching backends without a restart ({}.{}.{}.{} to {}), the game signs in again", from >> 24,
+              (from >> 16) & 255, (from >> 8) & 255, from & 255, host);
+}
+// Signed in again since the last switch (Theater connected), and settled for a moment: a join can go ahead.
+bool OnlineBackendReady() {
+  const int64_t switched = g_switched_at.load(), theater = g_theater_at.load();
+  if (!switched) return true;
+  return theater > switched &&
+         Now() - theater > std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(2)).count();
+}
+bool OnlineBackendSwitchedLately() {
+  const int64_t switched = g_switched_at.load();
+  return switched &&
+         Now() - switched < std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(20)).count();
+}
+// On a guest thread (live_layers.cpp's XNotifyGetNext, which the game calls all the time): the cut, once asked.
+void PollOnlineBackendSwitch(PPCContext& ctx, uint8_t* base) {
+  if (!g_cut_pending.exchange(false)) return;
+  static PPCFunc* shutdown = RuntimeExport("__imp__NetDll_shutdown");
+  std::lock_guard<std::mutex> lock(g_ea_mutex);
+  for (uint32_t socket : g_ea_sockets) {
+    PPCContext c = ctx;
+    c.r3.u64 = 0, c.r4.u64 = socket, c.r5.u64 = 2;  // caller, socket, SD_BOTH
+    if (shutdown) shutdown(c, base);
+  }
+  REXLOG_INFO("BF online: {} connection(s) to sign in and Theater ended for the switch", g_ea_sockets.size());
+  g_ea_sockets.clear();
+}
+}  // namespace bf1943
 
 extern "C" REX_FUNC(__imp__NetDll_XNetConnect) {
   const uint32_t address = ctx.r4.u32;

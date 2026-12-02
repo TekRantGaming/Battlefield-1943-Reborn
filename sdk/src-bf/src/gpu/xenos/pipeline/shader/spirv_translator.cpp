@@ -137,6 +137,12 @@ void SPIRVShaderTranslator::Reset() {
 
   main_interface_.clear();
   var_main_registers_ = spv::NoResult;
+  exec_lane_mask_ = instruction_lane_mask_ = 0;
+  jump_predication_ = false;
+  quad_jumps_.clear();
+  quad_execs_.clear();
+  exec_cf_ = 0;
+  exec_block_quad_ = false;
   var_main_memexport_address_ = spv::NoResult;
   std::ranges::fill(var_main_memexport_data_, spv::NoResult);
   var_main_memexport_data_written_ = spv::NoResult;
@@ -171,6 +177,7 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
 void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
+  builder_->no_contraction = no_contraction_;
   soft_shadow_register_ = UINT32_MAX;
   soft_shadow_tap_mask_ = 0;
   soft_shadow_sampler_index_ = SIZE_MAX;
@@ -493,6 +500,7 @@ void SPIRVShaderTranslator::StartTranslation() {
           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float3,
                                    "xe_var_soft_shadow_coordinates", const_float3_0);
     }
+    if (quad_predication_ && IsPixelShader()) FindQuadJumps();  // SetQuadPredication
     if (GetRegisterCount()) {
       spv::Id type_register_array =
           builder_->makeArrayType(type_float4, builder_->makeUintConstant(GetRegisterCount()), 1);
@@ -1239,6 +1247,7 @@ void SPIRVShaderTranslator::ProcessLabel(u32 cf_index) {
 }
 
 void SPIRVShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstruction& instr) {
+  exec_cf_ = instr.dword_index;
   UpdateExecConditionals(instr.type, instr.bool_constant_index, instr.condition);
 }
 
@@ -1432,7 +1441,13 @@ void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& 
   } else {
     type = ParsedExecInstruction::Type::kUnconditional;
   }
+  if (quad_predication_ && type == ParsedExecInstruction::Type::kPredicated) {
+    CloseExecConditionals();  // SetQuadPredication: a jump's block is its own (taken by a quad, or by pixels)
+    jump_predication_ = true;
+    jump_cf_ = instr.dword_index;
+  }
   UpdateExecConditionals(type, instr.bool_constant_index, instr.condition);
+  jump_predication_ = false;
 
   CloseInstructionPredication();
 
@@ -1443,6 +1458,8 @@ void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& 
       builder_->makeIntConstant(static_cast<int>(instr.target_address)));
   main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
   builder_->createBranch(main_loop_continue_);
+  // SetQuadPredication: what follows is for the pixels that did not jump, also those whose condition held.
+  if (quad_predication_ && type == ParsedExecInstruction::Type::kPredicated) CloseExecConditionals();
 }
 
 void SPIRVShaderTranslator::ProcessAllocInstruction(const ParsedAllocInstruction& instr,
@@ -1614,6 +1631,10 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
   builder_->addMemberName(type_struct_per_vertex, kOutputPerVertexMemberPosition, "gl_Position");
   builder_->addMemberDecoration(type_struct_per_vertex, kOutputPerVertexMemberPosition,
                                 spv::DecorationBuiltIn, spv::BuiltInPosition);
+  if (!no_contraction_) {
+    builder_->addMemberDecoration(type_struct_per_vertex, kOutputPerVertexMemberPosition,
+                                  spv::DecorationInvariant);
+  }
   if (output_per_vertex_member_clip_distance_ != UINT32_MAX) {
     builder_->addMemberName(type_struct_per_vertex,
                             static_cast<int>(output_per_vertex_member_clip_distance_),
@@ -3091,7 +3112,7 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   } else if (type == ParsedExecInstruction::Type::kPredicated) {
     if (!cf_exec_predicate_written_ && cf_exec_conditional_merge_ &&
         cf_exec_bool_constant_or_predicate_ == kCFExecBoolConstantPredicate &&
-        cf_exec_condition_ == condition) {
+        cf_exec_condition_ == condition && exec_block_quad_ == (QuadExec() && !jump_predication_)) {
       return;
     }
   } else {
@@ -3109,6 +3130,7 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
 
   StartNewBlockIfTerminated();
   spv::Id condition_id;
+  bool branch_on = condition;  // SetQuadPredication may branch on a quad's condition instead
   if (type == ParsedExecInstruction::Type::kConditional) {
     id_vector_temp_.clear();
     id_vector_temp_.push_back(const_int_0_);
@@ -3130,6 +3152,22 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   } else if (type == ParsedExecInstruction::Type::kPredicated) {
     condition_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
     cf_exec_bool_constant_or_predicate_ = kCFExecBoolConstantPredicate;
+    exec_block_quad_ = false;
+    if (quad_predication_ && IsPixelShader() && (jump_predication_ || QuadExec())) {
+      // SetQuadPredication: this pixel's condition, the block entered by the quad (a jump: only by all of it).
+      spv::Id lane = condition ? condition_id : builder_->createUnaryOp(spv::OpLogicalNot, type_bool, condition_id);
+      if (!jump_predication_) {
+        exec_block_quad_ = true;
+        exec_lane_mask_ = lane;
+        condition_id = QuadAny(lane);
+        branch_on = true;
+      } else if (jump_cf_ < quad_jumps_.size() && quad_jumps_[jump_cf_]) {
+        condition_id =
+            builder_->createUnaryOp(spv::OpLogicalNot, type_bool,
+                                    QuadAny(builder_->createUnaryOp(spv::OpLogicalNot, type_bool, lane)));
+        branch_on = true;
+      }
+    }
   } else {
     REX_UNHANDLED_CASE(type);
     return;
@@ -3140,8 +3178,8 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   builder_->createSelectionMerge(cf_exec_conditional_merge_, spv::SelectionControlDontFlattenMask);
   spv::Block& inner_block = builder_->makeNewBlock();
   builder_->createConditionalBranch(condition_id,
-                                    condition ? &inner_block : cf_exec_conditional_merge_,
-                                    condition ? cf_exec_conditional_merge_ : &inner_block);
+                                    branch_on ? &inner_block : cf_exec_conditional_merge_,
+                                    branch_on ? cf_exec_conditional_merge_ : &inner_block);
   builder_->setBuildPoint(&inner_block);
 }
 
@@ -3167,6 +3205,12 @@ void SPIRVShaderTranslator::UpdateInstructionPredication(bool predicated, bool c
   cf_instruction_predicate_condition_ = condition;
   StartNewBlockIfTerminated();
   spv::Id predicate_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
+  if (QuadExec() && IsPixelShader()) {  // SetQuadPredication: as UpdateExecConditionals
+    instruction_lane_mask_ =
+        condition ? predicate_id : builder_->createUnaryOp(spv::OpLogicalNot, type_bool, predicate_id);
+    predicate_id = QuadAny(instruction_lane_mask_);
+    condition = true;
+  }
   spv::Block& predicated_block = builder_->makeNewBlock();
   cf_instruction_predicate_merge_ =
       new spv::Block(builder_->getUniqueId(), builder_->getBuildPoint()->getParent());
@@ -3188,6 +3232,7 @@ void SPIRVShaderTranslator::CloseInstructionPredication() {
   inner_block.getParent().addBlock(cf_instruction_predicate_merge_);
   builder_->setBuildPoint(cf_instruction_predicate_merge_);
   cf_instruction_predicate_merge_ = nullptr;
+  instruction_lane_mask_ = 0;
 }
 
 void SPIRVShaderTranslator::CloseExecConditionals() {
@@ -3202,6 +3247,8 @@ void SPIRVShaderTranslator::CloseExecConditionals() {
     cf_exec_conditional_merge_ = nullptr;
   }
   cf_exec_predicate_written_ = false;
+  exec_lane_mask_ = 0;
+  exec_block_quad_ = false;
 }
 
 spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
@@ -3240,6 +3287,124 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
                                   builder_->makeIntConstant(static_cast<int>(storage_index)));
   }
   return index;
+}
+
+void SPIRVShaderTranslator::FindQuadJumps() {
+  // A predicated jump forward over CF that is only execs whose every instruction is predicated the other way (by the
+  // exec or each its own), with no predicate written, no other control flow and no label in between: pixels made to
+  // fall through by their quad do nothing there.
+  using namespace xenos::ucode;
+  const Shader& shader = GetCurrentShader();
+  const u32* ucode = shader.GetUcodeData().data();
+  const u32 cf_count = shader.GetCFPairIndexBound() * 2;
+  std::vector<ControlFlowInstruction> cfs(cf_count);
+  for (u32 i = 0; i < shader.GetCFPairIndexBound(); ++i) UnpackControlFlowInstructions(ucode + size_t{i} * 3, &cfs[i * 2]);
+  const std::set<u32>& labels = shader.GetLabelAddresses();
+  quad_jumps_.assign(cf_count, false);
+  quad_execs_.assign(cf_count, false);
+  for (u32 k = 0; k < cf_count; ++k) {
+    ParsedExecInstruction exec;
+    const ControlFlowInstruction& cf = cfs[k];
+    switch (cf.GetOpcode()) {
+      case ControlFlowOpcode::kExec:
+      case ControlFlowOpcode::kExecEnd:
+        ParseControlFlowExec(cf.exec, k, exec);
+        break;
+      case ControlFlowOpcode::kCondExec:
+      case ControlFlowOpcode::kCondExecEnd:
+      case ControlFlowOpcode::kCondExecPredClean:
+      case ControlFlowOpcode::kCondExecPredCleanEnd:
+        ParseControlFlowCondExec(cf.cond_exec, k, exec);
+        break;
+      case ControlFlowOpcode::kCondExecPred:
+      case ControlFlowOpcode::kCondExecPredEnd:
+        ParseControlFlowCondExecPred(cf.cond_exec_pred, k, exec);
+        break;
+      default:
+        continue;
+    }
+    u32 sequence = exec.sequence;
+    for (u32 a = exec.instruction_address; a < exec.instruction_address + exec.instruction_count; ++a, sequence >>= 2) {
+      if (!(sequence & 0b01)) continue;
+      auto& fetch = *reinterpret_cast<const FetchInstruction*>(ucode + size_t{a} * 3);
+      if (fetch.GetOpcode() == FetchOpcode::kVertexFetch) continue;
+      ParsedTextureFetchInstruction tfetch;
+      ParseTextureFetchInstruction(fetch.GetTextureFetch(), tfetch);
+      if (tfetch.opcode == FetchOpcode::kTextureFetch && tfetch.attributes.use_computed_lod) quad_execs_[k] = true;
+    }
+  }
+  auto masked_exec = [&](u32 k, bool needed) {
+    ParsedExecInstruction exec;
+    const ControlFlowInstruction& cf = cfs[k];
+    switch (cf.GetOpcode()) {
+      case ControlFlowOpcode::kNop:
+      case ControlFlowOpcode::kAlloc:
+        return true;
+      case ControlFlowOpcode::kExec:
+      case ControlFlowOpcode::kExecEnd:
+        ParseControlFlowExec(cf.exec, k, exec);
+        break;
+      case ControlFlowOpcode::kCondExec:
+      case ControlFlowOpcode::kCondExecEnd:
+      case ControlFlowOpcode::kCondExecPredClean:
+      case ControlFlowOpcode::kCondExecPredCleanEnd:
+        ParseControlFlowCondExec(cf.cond_exec, k, exec);
+        break;
+      case ControlFlowOpcode::kCondExecPred:
+      case ControlFlowOpcode::kCondExecPredEnd:
+        ParseControlFlowCondExecPred(cf.cond_exec_pred, k, exec);
+        break;
+      default:
+        return false;
+    }
+    if (exec.is_end) return false;
+    const bool exec_masked = exec.type == ParsedExecInstruction::Type::kPredicated && exec.condition == needed;
+    u32 sequence = exec.sequence;
+    for (u32 a = exec.instruction_address; a < exec.instruction_address + exec.instruction_count; ++a, sequence >>= 2) {
+      const u32* op = ucode + size_t{a} * 3;
+      if (sequence & 0b01) {
+        auto& fetch = *reinterpret_cast<const FetchInstruction*>(op);
+        if (fetch.GetOpcode() == FetchOpcode::kVertexFetch) return false;
+        ParsedTextureFetchInstruction tfetch;
+        ParseTextureFetchInstruction(fetch.GetTextureFetch(), tfetch);
+        if (!exec_masked && !(tfetch.is_predicated && tfetch.predicate_condition == needed)) return false;
+      } else {
+        ParsedALUInstruction alu;
+        ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op), shader.GetType(), alu);
+        switch (alu.vector_opcode) {
+          case AluVectorOpcode::kSetpEqPush: case AluVectorOpcode::kSetpNePush: case AluVectorOpcode::kSetpGtPush:
+          case AluVectorOpcode::kSetpGePush:
+            return false;
+          default:
+            break;
+        }
+        switch (alu.scalar_opcode) {
+          case AluScalarOpcode::kSetpEq: case AluScalarOpcode::kSetpNe: case AluScalarOpcode::kSetpGt:
+          case AluScalarOpcode::kSetpGe: case AluScalarOpcode::kSetpInv: case AluScalarOpcode::kSetpPop:
+          case AluScalarOpcode::kSetpClr: case AluScalarOpcode::kSetpRstr:
+            return false;
+          default:
+            break;
+        }
+        if (!exec_masked && !(alu.is_predicated && alu.predicate_condition == needed)) return false;
+      }
+    }
+    return true;
+  };
+  for (u32 i = 0; i < cf_count; ++i) {
+    if (cfs[i].GetOpcode() != ControlFlowOpcode::kCondJmp) continue;
+    ParsedJumpInstruction jump;
+    ParseControlFlowCondJmp(cfs[i].cond_jmp, i, jump);
+    if (jump.type != ParsedJumpInstruction::Type::kPredicated || jump.target_address <= i ||
+        jump.target_address > cf_count) {
+      continue;
+    }
+    bool ok = true;
+    for (u32 k = i + 1; ok && k < jump.target_address; ++k) {
+      ok = !labels.count(k) && masked_exec(k, !jump.condition);
+    }
+    quad_jumps_[i] = ok;
+  }
 }
 
 spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& operand) {
@@ -3630,7 +3795,39 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
         type_float3, 0);
   }
 
-  builder_->createStore(value_to_store, target_pointer);
+  MaskedStore(value_to_store, target_pointer);
+}
+
+spv::Id SPIRVShaderTranslator::LaneMask() {
+  if (!quad_predication_) return 0;
+  if (exec_lane_mask_ && instruction_lane_mask_) {
+    return builder_->createBinOp(spv::OpLogicalAnd, type_bool, exec_lane_mask_, instruction_lane_mask_);
+  }
+  return exec_lane_mask_ ? exec_lane_mask_ : instruction_lane_mask_;
+}
+
+spv::Id SPIRVShaderTranslator::QuadAny(spv::Id condition) {
+  // 0 or 1 here; with the horizontal neighbour's difference, nonzero if either is 1; then the vertical pair's.
+  builder_->addCapability(spv::CapabilityDerivativeControl);
+  spv::Id f = builder_->createTriOp(spv::OpSelect, type_float, condition, builder_->makeFloatConstant(1.0f),
+                                    builder_->makeFloatConstant(0.0f));
+  auto abs = [&](spv::Id v) { return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, v); };
+  spv::Id row = builder_->createBinOp(spv::OpFAdd, type_float, f,
+                                     abs(builder_->createUnaryOp(spv::OpDPdxFine, type_float, f)));
+  spv::Id quad = builder_->createBinOp(spv::OpFAdd, type_float, row,
+                                      abs(builder_->createUnaryOp(spv::OpDPdyFine, type_float, row)));
+  return builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, quad, builder_->makeFloatConstant(0.5f));
+}
+
+void SPIRVShaderTranslator::MaskedStore(spv::Id value, spv::Id pointer) {
+  if (spv::Id mask = LaneMask()) {
+    spv::Id type = builder_->getTypeId(value);
+    if (int n = builder_->getNumComponents(value); n > 1) {
+      mask = builder_->smearScalar(spv::NoPrecision, mask, builder_->makeVectorType(type_bool, n));
+    }
+    value = builder_->createTriOp(spv::OpSelect, type, mask, value, builder_->createLoad(pointer, spv::NoPrecision));
+  }
+  builder_->createStore(value, pointer);
 }
 
 spv::Id SPIRVShaderTranslator::EndianSwap32Uint(spv::Id value, spv::Id endian) {

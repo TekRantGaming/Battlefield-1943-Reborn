@@ -11,6 +11,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -372,10 +373,21 @@ private:
     if (!read)
       return false;
     double number = 0;
+#if defined(__APPLE__)
+    // Apple's libc++ has from_chars for doubles only from macOS 26. strtod
+    // reads the same numbers in the C locale (the game never sets another);
+    // what it takes and from_chars does not (spaces, a sign, hex) is refused.
+    char *end = nullptr;
+    if (!text.empty() && text.find_first_of(" \t\n+xX") == std::string::npos)
+      number = std::strtod(text.c_str(), &end);
+    const bool parsed = end && end == text.c_str() + text.size();
+#else
     const auto [end, error] =
         std::from_chars(text.data(), text.data() + text.size(), number);
-    if (error != std::errc() || end != text.data() + text.size() ||
-        !std::isfinite(number) || std::trunc(number) != number ||
+    const bool parsed =
+        error == std::errc() && end == text.data() + text.size();
+#endif
+    if (!parsed || !std::isfinite(number) || std::trunc(number) != number ||
         number < std::numeric_limits<int>::min() ||
         number > std::numeric_limits<int>::max())
       return false;

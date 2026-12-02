@@ -1,5 +1,6 @@
 #include "ui/sdl3/sdl3_ui_driver.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -8,6 +9,12 @@
 #include <thread>
 
 #include <SDL3/SDL.h>
+
+#if defined(__APPLE__)
+#include <CoreGraphics/CGGeometry.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 
 #include <rex/logging/log_category.h>
 #include <rex/driver.h>
@@ -83,6 +90,24 @@ f32 ToDetents(f32 turns) {
   return static_cast<f32>(static_cast<i32>(turns * static_cast<f32>(kScrollPerDetent))) /
          static_cast<f32>(kScrollPerDetent);
 }
+
+#if REX_PLATFORM_MAC
+// Battlefield 1943 Reborn patch: how much taller a Cocoa window's frame is than its content (its title bar), in points.
+// SDL does not report a Cocoa window's borders (SDL_GetWindowBordersSize: not supported).
+int CocoaTitleBarHeight(SDL_Window* window) {
+  id ns_window = static_cast<id>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                                        SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr));
+  if (!ns_window) {
+    return 0;
+  }
+  using FrameFn = CGRect (*)(id, SEL);
+  using ContentFn = CGRect (*)(id, SEL, CGRect);
+  const CGRect frame = reinterpret_cast<FrameFn>(objc_msgSend)(ns_window, sel_registerName("frame"));
+  const CGRect content = reinterpret_cast<ContentFn>(objc_msgSend)(
+      ns_window, sel_registerName("contentRectForFrameRect:"), frame);
+  return static_cast<int>(std::ceil(frame.size.height - content.size.height));
+}
+#endif
 
 f32 RatioOf(AspectRatio ratio) {
   switch (ratio) {
@@ -551,6 +576,30 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
   s.mode_height = static_cast<i32>(config.mode_height);
   s.monitor = config.monitor;
   SetLimits(config.min_width, config.min_height, config.aspect_ratio);
+#if REX_PLATFORM_MAC
+  // Battlefield 1943 Reborn patch: the window with its title bar kept within its display's usable area, with its
+  // shape. AppKit stops the program when it shows a window whose frame does not fit there (a size saved on a larger
+  // monitor, or 1920x1080 on a 1080 high screen with the menu bar); SDK v0.10 never asked for one.
+  {
+    SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    int display_count = 0;
+    if (SDL_DisplayID* displays = SDL_GetDisplays(&display_count)) {
+      if (config.monitor > 0 && config.monitor <= display_count) display = displays[config.monitor - 1];
+      SDL_free(displays);
+    }
+    SDL_Rect usable{};
+    if (display && SDL_GetDisplayUsableBounds(display, &usable)) {
+      const int room_width = usable.w, room_height = usable.h - CocoaTitleBarHeight(s.window);
+      if (room_width > 0 && room_height > 0 && (width > room_width || height > room_height)) {
+        const double fit = std::min(double(room_width) / width, double(room_height) / height);
+        const int fit_width = std::max(1, static_cast<int>(width * fit));
+        const int fit_height = std::max(1, static_cast<int>(height * fit));
+        REXUI_INFO("window {}x{} kept to its display: {}x{}", width, height, fit_width, fit_height);
+        SDL_SetWindowSize(s.window, fit_width, fit_height);
+      }
+    }
+  }
+#endif
   s.CenterOnMonitor();
   if (s.fullscreen) {
     s.ApplyFullscreenMode();

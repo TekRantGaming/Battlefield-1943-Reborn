@@ -4,6 +4,8 @@
 #   runs\release\<version>\BF1943-Reborn-linux-x86_64.AppImage  with -AppImage: the Linux game (tools\linux), its name the
 #   same in every release (King Kong's rule since its v2.0.0): a new download keeps the name of the one a Steam shortcut
 #   starts, and the updater writes each version over the file a player has, whatever its name
+#   runs\release\<version>\BF1943-Reborn-macos-arm64.zip  with -MacApp: the macOS game (made on a Mac,
+#   tools/macos/build_app.sh), its name the same in every release as the AppImage's
 #   runs\release\<version>\BF1943-Reborn-OfficialServers-<version>-windows.zip  with -Official: TekRantGaming's private package
 #   (the main backend and the official servers; never published, never in the release's sums)
 #   with -LinuxFiles: the other Linux downloads this version built (WSL, tools\linux\build_flatpak.sh and
@@ -16,6 +18,7 @@ param([Parameter(Mandatory = $true)][string]$Version, [string]$Preset = "bf-relw
       [Parameter(Mandatory = $true)][string]$OnlineHost,  # the main backend (the official servers' address or name; no default: 0.1.5 and 0.1.6 went out pointing at 127.0.0.1)
       [switch]$Official,  # also the private official server package (TekRantGaming only; never uploaded)
       [string]$AppImage = "",  # the Linux AppImage this version built (WSL, tools\linux\build_appimage.sh): a release file
+      [string]$MacApp = "",  # the macOS app's zip this version built (on a Mac, tools/macos/build_app.sh): a release file
       [string[]]$LinuxFiles = @(),  # the other Linux downloads (*.flatpak, the server's *.AppImage and *-linux.tar.gz)
       # The Python the server package carries is made from this one (python.org's Windows build).
       [string]$Python = $(if ($env:BF_PYTHON) { $env:BF_PYTHON } else { "python" }))  # Python 3.12
@@ -385,6 +388,12 @@ Compress-Archive -Path $c -DestinationPath (Join-Path $out "$name.zip")
 if ($AppImage) {
     if (-not (Test-Path $AppImage)) { throw "no AppImage at $AppImage" }
     Copy-Item $AppImage (Join-Path $out "BF1943-Reborn-linux-x86_64.AppImage")
+}
+# The macOS game, one file: its name ENDS with macos-arm64.zip (the updater's asset, bf\src\update.cpp) and has no
+# version, as the AppImage's.
+if ($MacApp) {
+    if (-not (Test-Path $MacApp)) { throw "no macOS app zip at $MacApp" }
+    Copy-Item $MacApp (Join-Path $out "BF1943-Reborn-macos-arm64.zip")
 }
 foreach ($dir in $serverDirs) { Compress-Archive -Path $dir -DestinationPath "$dir.zip" }
 # The other Linux downloads, as built (their names are the build scripts': none ends with the game AppImage's).

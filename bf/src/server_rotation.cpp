@@ -115,7 +115,9 @@ struct State {
   double round_seconds = 0, human_seconds = 0;  // this round: its seconds, and those with a player on the server
   bool round_over = false;
   Clock::time_point sampled{};
-} g;
+};
+// Never destroyed: the GM host's detached thread asks for the current map until the process ends (gm_host.cpp).
+State& g = *new State;
 
 // A rotation entry's key and its time, if it has one ("wake:night": wake, night).
 std::string KeyOf(std::string key, std::string* time = nullptr) {

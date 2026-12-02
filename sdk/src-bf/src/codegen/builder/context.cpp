@@ -245,8 +245,14 @@ void BuilderContext::EmitCallToFunction(const FunctionNode& target_fn) {
   const auto& name = target_fn.GetName();
 
   if (target_fn.GetMillicode()) {
-    if (CanLocalizeNonVolatiles())
+    if (CanLocalizeNonVolatiles()) {
+      // BF (cpuopt, 2 Dec 2026): the registers stay in locals, but the GPR save helper's one store a stack walk needs
+      // is kept: the return address (r12, from mflr) 8 below the caller's frame, where __savegprlr_N puts it. The
+      // game's own guest stack walks (crash reports, heap diagnostics, callers in the logs) read it there.
+      if (target_fn.GetMillicode()->type == MillicodeType::kGPRSave)
+        Println("\tREX_STACK_STORE_U32({}.u32 + -8, {}.u32);", R(1), R(12));
       return;
+    }
     for (size_t i : {11, 12}) {
       if (locals.r[i])
         Println("\tctx.r{} = r{};", i, i);

@@ -52,6 +52,14 @@
 #endif
 #include <windows.h>
 #include <timeapi.h>
+#elif defined(__APPLE__)
+#include <os/os_sync_wait_on_address.h>  // the futex of macOS 14.4+
+#include <sys/sysctl.h>
+#include <sched.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <ctime>
 #else
 #include <linux/futex.h>
 #include <sched.h>
@@ -448,6 +456,8 @@ void Ran() {
   if (!g_sleeping.load()) return;
 #if defined(_WIN32)
   SetEvent(Event());
+#elif defined(__APPLE__)
+  os_sync_wake_by_address_any(&g_runs, sizeof(uint32_t), OS_SYNC_WAKE_BY_ADDRESS_NONE);
 #else
   syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_runs), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
 #endif
@@ -470,6 +480,13 @@ uint32_t Processors() {
   DWORD_PTR process = 0, system = 0;
   if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system))
     for (; process; process &= process - 1) ++n;
+#elif defined(__APPLE__)
+  // macOS has no affinity masks. The performance cores only (perflevel0): the efficiency cores are too slow for the
+  // frame's jobs, and an M1 counted as 8 processors would poll where it should sleep.
+  int performance = 0;
+  size_t len = sizeof(performance);
+  if (sysctlbyname("hw.perflevel0.logicalcpu", &performance, &len, nullptr, 0) == 0 && performance > 0)
+    n = uint32_t(performance);
 #else
   cpu_set_t set;
   if (sched_getaffinity(0, sizeof(set), &set) == 0) n = uint32_t(CPU_COUNT(&set));
@@ -499,6 +516,11 @@ bool Sleep(uint32_t before) {
     const DWORD r = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
     woken = r == WAIT_OBJECT_0, ok = r == WAIT_OBJECT_0 || r == WAIT_OBJECT_0 + 1;
   }
+#elif defined(__APPLE__)
+  // 0.25 ms, as Linux. Returns at once when the word is no longer `before`; -1 with ETIMEDOUT on the timeout.
+  const int r = os_sync_wait_on_address_with_timeout(&g_runs, before, sizeof(uint32_t), OS_SYNC_WAIT_ON_ADDRESS_NONE,
+                                                     OS_CLOCK_MACH_ABSOLUTE_TIME, 250000);
+  woken = r >= 0, ok = r >= 0 || errno == ETIMEDOUT || errno == EINTR;
 #else
   const timespec timeout{0, 250000};
   const long r = syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_runs), FUTEX_WAIT_PRIVATE, before, &timeout,
@@ -579,13 +601,19 @@ REX_HOOK_RAW(sub_82608AF8) {
 }
 #endif
 
+namespace bf1943::jobwake_waiting {
+bool PollFindsNothing(uint32_t scheduler, uint32_t flags, const uint8_t* base);  // job_poll.cpp (cpuopt O22)
+}  // namespace bf1943::jobwake_waiting
 REX_EXTERN(__imp__sub_82609000);
 REX_HOOK_RAW(sub_82609000) {
   const uint32_t caller = uint32_t(ctx.lr);
   const bool frame_wait = caller == 0x823C24C8u;
   const bool wake = REXCVAR_GET(bf_job_wait_wake) && REXCVAR_GET(bf_job_wait_sleep);
   const uint32_t runs_before = wake && frame_wait ? jobwake::g_runs.load() : 0;
-  __imp__sub_82609000(ctx, base);
+  if (bf1943::jobwake_waiting::PollFindsNothing(ctx.r3.u32, ctx.r4.u32, base))
+    ctx.r3.u64 = 0;  // no slot the game's poll could pick: its answer, without its scan
+  else
+    __imp__sub_82609000(ctx, base);
   const bool ran = ctx.r3.u32 & 0xFF;
   if (wake && ran) jobwake::Ran();
   // The game's quit (SDK v0.11): the SDK asks each guest thread to stop and waits for it, but a thread sees that only

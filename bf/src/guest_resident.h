@@ -25,12 +25,17 @@ template <typename Fn>
 void ForEachResidentRun(const uint8_t* base, uint64_t start, uint64_t end, Fn&& fn) {
   const uint64_t page = uint64_t(std::max(4096L, sysconf(_SC_PAGESIZE)));
   start = (start + page - 1) & ~(page - 1);
+  #if defined(__APPLE__)
+  using MincoreVec = char*;  // macOS's mincore takes char*, Linux's unsigned char*
+  #else
+  using MincoreVec = unsigned char*;
+  #endif
   std::vector<unsigned char> resident;
   for (uint64_t chunk = start; chunk < end;) {
     const uint64_t chunk_end = std::min<uint64_t>(end, chunk + (64ull << 20));
     const size_t pages = size_t((chunk_end - chunk + page - 1) / page);
     resident.assign(pages, 0);
-    if (mincore(const_cast<uint8_t*>(base) + chunk, size_t(chunk_end - chunk), resident.data()) == 0) {
+    if (mincore(const_cast<uint8_t*>(base) + chunk, size_t(chunk_end - chunk), reinterpret_cast<MincoreVec>(resident.data())) == 0) {
       for (size_t i = 0; i < pages;) {
         if (!(resident[i] & 1)) {
           ++i;

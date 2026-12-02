@@ -455,9 +455,23 @@ struct RecordedDraws {
   };
   std::mutex mutex;
   std::map<uint32_t, Entry> by_begin;
-  std::deque<std::pair<uint32_t, uint64_t>> order;  // begin, generation: the oldest first
+  std::deque<std::pair<uint32_t, uint64_t>> order;  // begin, generation: the oldest first (NXR_AB_RECORDED=1 only)
   uint64_t generation = 0;
+  uint64_t swept = 0;  // the generation of the last sweep of old entries
 };
+// cpuopt (2 Dec 2026): each recorded draw (about 1,400 a frame in a full Guadalcanal, 220,000 a second at 150 FPS) cost
+// a map node freed and another allocated, and, with the order queue always full at 65,536, a lookup of its oldest
+// entry, all under the lock the game's recording threads share. Now a draw recorded again at the same address (a
+// command buffer recorded every frame) reuses its node, and an entry older than the last kRecordedDraws recordings is
+// skipped by its generation (as the queue's eviction did), its node swept away once every kRecordedDraws recordings.
+// NXR_AB_RECORDED=1: the queue as before (speed comparisons).
+bool RecordedQueue() {
+  static const bool on = [] {
+    const char* v = std::getenv("NXR_AB_RECORDED");
+    return v && *v == '1';
+  }();
+  return on;
+}
 RecordedDraws& Recorded() {
   static RecordedDraws r;
   return r;
@@ -467,11 +481,19 @@ std::unique_lock<std::mutex> Lock(RecordedDraws& r) {
     if (r.mutex.try_lock()) return std::unique_lock<std::mutex>(r.mutex, std::adopt_lock);
 #if defined(__x86_64__)
     __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __builtin_arm_yield();
 #endif
   }
   return std::unique_lock<std::mutex>(r.mutex);
 }
 constexpr size_t kRecordedDraws = 1u << 16;
+// Whether an entry is among the last kRecordedDraws recordings (the queue kept exactly those).
+bool Fresh(const RecordedDraws& r, const RecordedDraws::Entry& e) { return e.generation + kRecordedDraws > r.generation; }
+void Sweep(RecordedDraws& r) {
+  for (auto it = r.by_begin.begin(); it != r.by_begin.end();) it = Fresh(r, it->second) ? std::next(it) : r.by_begin.erase(it);
+  r.swept = r.generation;
+}
 }  // namespace
 
 std::atomic<uint64_t> g_replay_calls{0}, g_replay_unread{0}, g_replay_draws{0}, g_replay_unmatched{0};
@@ -484,6 +506,7 @@ ReplayStats GetReplayStats() {
 RecordedDrawsSize GetRecordedDrawsSize() {
   RecordedDraws& r = Recorded();
   std::lock_guard lock(r.mutex);
+  if (!RecordedQueue()) Sweep(r);
   return {r.by_begin.size(), r.generation, kRecordedDraws};
 }
 
@@ -496,8 +519,20 @@ void NoteRecordedDraw(uint32_t begin, uint32_t end, const std::array<SurfaceSnap
     auto before = std::prev(it);
     if (before->second.end > begin) it = before;
   }
-  while (it != r.by_begin.end() && it->first < end) it = r.by_begin.erase(it);
   const uint64_t generation = ++r.generation;
+  if (!RecordedQueue()) {
+    if (it != r.by_begin.end() && it->first == begin) {
+      // Recorded again where it was: the node kept, the ones after it that the new range overlaps erased.
+      for (auto next = std::next(it); next != r.by_begin.end() && next->first < end;) next = r.by_begin.erase(next);
+      it->second = RecordedDraws::Entry{end, generation, surfaces};
+    } else {
+      while (it != r.by_begin.end() && it->first < end) it = r.by_begin.erase(it);
+      r.by_begin.emplace_hint(it, begin, RecordedDraws::Entry{end, generation, surfaces});
+    }
+    if (r.generation - r.swept >= kRecordedDraws) Sweep(r);
+    return;
+  }
+  while (it != r.by_begin.end() && it->first < end) it = r.by_begin.erase(it);
   r.by_begin.emplace_hint(it, begin, RecordedDraws::Entry{end, generation, surfaces});
   r.order.emplace_back(begin, generation);
   while (r.order.size() > kRecordedDraws) {
@@ -511,7 +546,8 @@ bool FindRecordedDraw(uint32_t address, std::array<SurfaceSnapshot, 5>& surfaces
   RecordedDraws& r = Recorded();
   auto lock = Lock(r);
   auto it = r.by_begin.upper_bound(address);
-  if (it == r.by_begin.begin() || address >= std::prev(it)->second.end) {
+  if (it == r.by_begin.begin() || address >= std::prev(it)->second.end ||
+      (!RecordedQueue() && !Fresh(r, std::prev(it)->second))) {
     g_replay_unmatched.fetch_add(1, std::memory_order_relaxed);
     return false;
   }

@@ -109,7 +109,7 @@ TRACE_IMPORT(NetDll_XNetQosListen)
 TRACE_IMPORT(NetDll_XNetQosRelease)
 TRACE_IMPORT(NetDll_XNetRandom)
 TRACE_IMPORT(NetDll_WSAStartup)
-TRACE_IMPORT(NetDll_connect)
+// NetDll_connect: online_services.cpp answers it (the backend switch), not traced here
 TRACE_IMPORT(NetDll_listen)
 TRACE_IMPORT(NetDll_setsockopt)
 TRACE_IMPORT(NetDll_ioctlsocket)

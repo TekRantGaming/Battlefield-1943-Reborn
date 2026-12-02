@@ -1,6 +1,7 @@
 # Third party code kept in the tree: left out of GitHub's language statistics.
 sdk/** linguist-vendored
 bf/third_party/miniz/** linguist-vendored
+bf/third_party/recastnavigation/** linguist-vendored
 
 # Linux scripts and the Linux server's files keep Unix line ends in every checkout, whatever core.autocrlf says on the
 # PC that checks them out (a Windows checkout built in WSL as BUILDING.md says: with Windows line ends bash cannot run
@@ -8,3 +9,6 @@ bf/third_party/miniz/** linguist-vendored
 *.sh text eol=lf
 tools/linux/server/* text eol=lf
 tools/linux/ally/* text eol=lf
+
+# The levels' navigation meshes (bots2-0486, bf/data/bots/navmesh): binary.
+*.nav binary

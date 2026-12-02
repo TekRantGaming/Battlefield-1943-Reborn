@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 
@@ -55,9 +56,23 @@ REXCVAR_DECLARE(double, bf_mouse_vehicle_sensitivity);  // look.cpp
 REXCVAR_DECLARE(bool, bf_debug_vehicle_mouse);          // vehicle_mouse.cpp
 
 namespace bf1943 {
-unsigned VehicleMouseAxes();  // vehicle_mouse.cpp
+unsigned VehicleMouseAxes();         // vehicle_mouse.cpp
+unsigned VehicleMouseSquaredAxes();  // vehicle_mouse.cpp
 
 namespace {
+// Issue 112's round gun stick (below); BF_AB_GUN_ROUND=0 in a dev build turns it off (the square stick before, for
+// the A/B test).
+bool GunStickRound() {
+#if defined(BF_DEV_TOOLS)
+  static const bool off = [] {
+    const char* v = std::getenv("BF_AB_GUN_ROUND");
+    return v && *v == '0';
+  }();
+  return !off;
+#else
+  return true;
+#endif
+}
 using Clock = std::chrono::steady_clock;
 constexpr double kPerCount = 0.02;  // Beachhead: flight_mouse += relative x sensitivity x 0.02
 constexpr double kReturn = 10.0;    // Beachhead: back to the centre at 10 a second
@@ -221,6 +236,23 @@ bool PlaneMouse(uint8_t* gamepad, double dx, double dy) {
     g.roll6 = float(std::clamp(c[0], -1.0, 1.0));
     g.pitch5 = float(std::clamp(c[1], -1.0, 1.0));
     g.yaw4 = float(std::clamp(c[2], -1.0, 1.0));
+  } else if (GunStickRound()) {
+    // A gun (issue 112, "diagonal movements move much faster than vertical or horizontal ones"): the stick is kept
+    // within a circle, not a square. Each axis clamped on its own let a diagonal drive both at full, about 1.4 times a
+    // straight movement's turn (a steady 500 counts a second already reaches full), and the game squares a part's input
+    // (sub_822ADE38, unless UseLinearInput), which made a gentle diagonal slower instead. So the stick keeps the mouse's
+    // direction with a length of at most 1, and on a squared axis each part gets the root that the game's squaring
+    // turns back into the mouse's direction times the push a straight movement of that speed gives: a straight
+    // movement is as before, a diagonal turns at the same speed. A controller's own sticks are the game's as before.
+    double x = (axes & 1) ? g.x : 0.0, y = (axes & 2) ? -g.y : 0.0;
+    const double r = std::hypot(x, y);
+    if (r > 1.0) x /= r, y /= r;
+    const double len = std::min(r, 1.0);
+    const unsigned squared = VehicleMouseSquaredAxes();
+    auto shaped = [len](double v, bool sq) { return sq ? std::copysign(std::sqrt(std::fabs(v) * len), v) : v; };
+    g.roll6 = float(std::clamp(shaped(x, squared & 1), -1.0, 1.0));
+    g.pitch5 = float(std::clamp(shaped(y, squared & 2), -1.0, 1.0));
+    g.yaw4 = 0;
   } else {
     g.roll6 = float(std::clamp(g.x, -1.0, 1.0));
     g.pitch5 = float(std::clamp(-g.y, -1.0, 1.0));

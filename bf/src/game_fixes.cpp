@@ -34,6 +34,10 @@
 #include <windows.h>  // ReadProcessMemory (GuestLive)
 #else
 #include <sys/uio.h>  // process_vm_readv (GuestLive)
+#if defined(__APPLE__)
+#include <mach/mach.h>  // mach_vm_read_overwrite: macOS has no process_vm_readv
+#include <mach/mach_vm.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -522,6 +526,11 @@ bool HostReads(const uint8_t* at) {
 #if defined(_WIN32)
   SIZE_T got = 0;
   return ReadProcessMemory(GetCurrentProcess(), at, &byte, 1, &got) && got == 1;
+#elif defined(__APPLE__)
+  mach_vm_size_t got = 0;
+  const kern_return_t r = mach_vm_read_overwrite(mach_task_self(), mach_vm_address_t(at), 1, mach_vm_address_t(&byte),
+                                                 &got);
+  return r == KERN_SUCCESS && got == 1;
 #else
   iovec local{&byte, 1}, remote{const_cast<uint8_t*>(at), 1};
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == 1;

@@ -74,6 +74,12 @@ bool RelaunchSelf();
 // Starts this program again with its own command line (settings that apply at the start); the caller quits. Linux:
 // the AppImage itself ($APPIMAGE), not the copy it runs from.
 bool RestartSelf();
+#if defined(__APPLE__)
+// At start, before the window draws: a program RestartSelf started waits (up to 30 s) for the one that started it to
+// end. Until then that one holds Metal's shader cache file, and the new one would be given an empty file of its own
+// and compile every pipeline again, in play.
+void WaitForRestartingProgram();
+#endif
 // At start: the .old files an update left (in use then) removed; on Linux a half written AppImage.
 void CleanUpAfterUpdate();
 // At start, before the shaders are prepared and the renderer opens its storage: true when the shaders were last

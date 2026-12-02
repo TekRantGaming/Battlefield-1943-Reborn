@@ -49,11 +49,8 @@
         ]
     },
     "saves": [
-        "{install}/user/bf1943-settings.txt",
         "{install}/user/achievements",
-        "{data}/bf1943-settings.txt",
         "{data}/achievements",
-        "{install}/usr/bin/user/bf1943-settings.txt",
         "{install}/usr/bin/user/achievements"
     ],
     "system": {
@@ -73,6 +70,10 @@
         "logs": [
             {
                 "path": "{data}",
+                "if": "{data}/logs"
+            },
+            {
+                "path": "{data}",
                 "if": "{data}/bf1943.log"
             },
             {
@@ -84,6 +85,10 @@
             }
         ],
         "crashes": [
+            {
+                "path": "{data}/crashes",
+                "if": "{data}/logs"
+            },
             {
                 "path": "{data}/crashes",
                 "if": "{data}/bf1943.log"
@@ -101,7 +106,7 @@
         {
             "id": "logs",
             "label": "Logs",
-            "help": "The game's settings and logs, kept in the user folder next to the game.",
+            "help": "The game's settings and logs, kept in the user folder next to the game: the logs folder has the last 10 runs' logs, each named by the time it started.",
             "open": "logs"
         },
         {

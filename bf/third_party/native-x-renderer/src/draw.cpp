@@ -33,6 +33,7 @@
 #include <rex/system/kernel_state.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <bit>
 #include <cmath>
@@ -55,6 +56,7 @@
 REXCVAR_DEFINE_INT32(native_x_renderer_draw_log, 0, "NativeXRenderer",
                      "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
 REXCVAR_DECLARE(int32_t, anisotropic_override);  // the SDK's: forced anisotropic filtering (textures.cpp)
+REXCVAR_DECLARE(bool, native_x_renderer_soft_shadows_alpha_tested);  // shadows.cpp (D258)
 REXCVAR_DEFINE_STRING(native_x_renderer_alpha_to_coverage, "blend", "NativeXRenderer",
                       "Alpha to coverage on targets without MSAA (D69, D114): auto (blend on surfaces the game draws "
                       "with MSAA, dither on those it draws at 1x), blend (the color blended by its alpha, depth written "
@@ -107,6 +109,40 @@ namespace reg = rex::graphics::reg;
 namespace draw_util = rex::graphics::draw_util;
 using Translator = rg::SpirvShaderTranslator;
 
+REXCVAR_DEFINE_DOUBLE(native_partition_overlap, 0.005, "NativeXRenderer",
+                      "D263: how far a depth partition's draws reach past its inner bounds, a share of the bound's "
+                      "distance (0.005: 4 cm at 7.5 m), so neighbouring partitions overlap and leave no seam (0: off)");
+
+// D263: Battlefield 1943 draws the world in depth partitions (0.1 to 7.5 m, 7.5 to 21.4 m, beyond), each with its own
+// projection, viewport depth range and clipping, the stored depth 0.1 / distance in all. Clipped twice with different
+// matrices, ground that crosses a bound left a line of pixels drawn by neither (the sky through it, a wavy contour at
+// a fixed view depth over the ground; less visible at the console's 720p). A depth-writing draw's range is widened past
+// each bound inside 0..1 and its clip space z scaled to match, so a pixel's depth is as before and the partitions
+// overlap by a sliver. z: the range's ends, then the NDC z scale and offset; changed in place.
+void PartitionOverlap(float z[4], bool depth_write) {
+  const float k = float(REXCVAR_GET(native_partition_overlap));
+  const float d = z[1] - z[0];
+  if (!depth_write || k <= 0.0f || std::abs(d) < 1e-9f) return;
+  const auto inner = [](float v) { return v > 0.0f && v < 1.0f; };
+  const float ea = inner(z[0]) ? k * z[0] / std::abs(d) : 0.0f, eb = inner(z[1]) ? k * z[1] / std::abs(d) : 0.0f;
+  if (ea == 0.0f && eb == 0.0f) return;
+  static std::set<std::pair<int, int>> said;  // each partition once
+  if (said.size() < 8 && said.insert({int(z[0] * 1e5f), int(z[1] * 1e5f)}).second) {
+    REXLOG_INFO("[native_x_renderer] D263: ground partition {:.5f}..{:.5f} widened to {:.5f}..{:.5f} (to {:.3f} m..{:.3f} m)",
+                z[0], z[1], z[0] - ea * d, z[1] + eb * d, 0.1f / std::max(z[0] - ea * d, 1e-7f),
+                0.1f / std::max(z[1] + eb * d, 1e-7f));
+  }
+  z[0] = std::clamp(z[0] - ea * d, 0.0f, 1.0f), z[1] = std::clamp(z[1] + eb * d, 0.0f, 1.0f);
+  z[2] /= 1.0f + ea + eb, z[3] = (z[3] + ea) / (1.0f + ea + eb);
+}
+
+const rg::SpirvShader::TranslatedTextureBinding* TerrainHeightBinding(const rg::RegisterFile& regs,
+                                                      const rg::SpirvShader& vertex_shader);  // below
+
+namespace {
+uint8_t GroundKind(uint64_t hash);  // below (D241)
+}  // namespace
+
 // What one draw computed, for the system constants.
 struct DrawContext {
   const rg::RegisterFile* regs;
@@ -116,6 +152,7 @@ struct DrawContext {
   uint32_t used_texture_mask;
   bool alpha_to_coverage_blended;  // D69: no dither; a depth-writing draw tests alpha against 0.5
   bool depth_write;
+  bool terrain_overlap;  // D263: a depth-writing terrain draw (its partition widened)
 };
 
 namespace {
@@ -421,11 +458,23 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memo
 
 void DrawPath::OpenStorage(const std::filesystem::path& storage) {
   IRenderDevice* render_device = device_->device();
+  std::vector<uint8_t> blob;  // the cache's data
+#if defined(__APPLE__)
+  // No pipeline cache on macOS. MoltenVK's holds one lock over the whole cache while it translates each shader and
+  // compiles it into a Metal library, so the compile threads made their shaders one at a time (a first start: 2839
+  // pipelines in 334 s, the cores mostly idle). Without it each shader module has a lock of its own, and the
+  // compiled shaders are kept by Metal's own cache, which a cache of ours would only repeat as MSL text.
+  // D259: the pipelines Metal could not compile here, beside the records (the cache folder goes at every update).
+  {
+    std::filesystem::path failed = storage;
+    failed += ".metal-failed";
+    pipelines_->SetFailedList(failed);
+  }
+#else
   // DiligentCore's pipeline cache: the driver's binaries of the pipelines compiled before. Vulkan ignores
   // data from another device or driver.
   pipeline_cache_path_ = storage;
   pipeline_cache_path_ += ".vkcache";
-  std::vector<uint8_t> blob;
   {
     std::ifstream file(pipeline_cache_path_, std::ios::binary);
     if (file) blob.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
@@ -441,6 +490,7 @@ void DrawPath::OpenStorage(const std::filesystem::path& storage) {
   // start that met none in play never wrote the cache.
   cache_was_empty_ = blob.empty();
   if (pipeline_cache_) pipelines_->SetCache(pipeline_cache_);
+#endif
 
   // The shaders and pipelines of earlier runs: analyzed now, translated by the workers, and the pipelines
   // created as their shaders get ready (PrepareStored, every frame).
@@ -472,7 +522,18 @@ void DrawPath::OpenStorage(const std::filesystem::path& storage) {
   }
   // Records from a device with D24_UNORM_S8_UINT depth, on one without it: its draws ask for the fallback (D103).
   const bool depth_unorm24 = DepthUnorm24Supported(render_device);
+#if defined(__APPLE__)
+  size_t multisampled = 0;
+#endif
   for (const auto& record : pipelines) {
+#if defined(__APPLE__)
+    // D260: no MSAA on Apple GPUs (renderer.cpp's MsaaSetting), so no draw takes a multisampled pipeline; and compiling
+    // the shared list's (other players' MSAA) failed for the largest, after minutes of Metal's retries.
+    if (record.state.samples > 1) {
+      ++multisampled;
+      continue;
+    }
+#endif
     // D137: an object motion pipeline: kept apart until a draw asks for object motion.
     if (record.pixel_hash == PipelineStorage::kMotionPixelHash) {
       Stored stored{shaders_->Find(xenos::ShaderType::kVertex, record.vertex_hash), record.vertex_modification,
@@ -510,6 +571,12 @@ void DrawPath::OpenStorage(const std::filesystem::path& storage) {
   REXLOG_INFO("[native_x_renderer] pipeline storage {}: {} shaders, {} translations and {} pipelines from earlier runs; "
               "pipeline cache {} KB",
               records.string(), shaders.size(), translations.size(), pipelines.size(), blob.size() >> 10);
+#if defined(__APPLE__)
+  if (multisampled) {
+    REXLOG_INFO("[native_x_renderer] {} stored multisampled pipelines left out: no MSAA on this GPU (D260)",
+                multisampled);
+  }
+#endif
 }
 
 // D134: the stored pipelines' progress at start, for a game's setup screen (StorageProgress): read on any thread.
@@ -537,6 +604,7 @@ void DrawPath::PublishStoredProgress() {
       ++i;
       continue;
     }
+    if (p->pso) pipelines_->CompileFailed(*p);  // a failure logged (and on macOS listed, D259) without a draw
     ++stored_done_;
     stored_compiling_[i] = stored_compiling_.back();
     stored_compiling_.pop_back();
@@ -566,8 +634,16 @@ void DrawPath::PrepareStored() {
   if (stored_.empty()) return;
   // A bounded number per frame: each creation is quick (DiligentCore compiles them on its threads).
   constexpr uint32_t kPerFrame = 64;
+#if defined(__APPLE__)
+  // And on macOS no more than kInFlight still compiling: the pool takes its work first come, first served, so with
+  // every stored pipeline queued at once a pipeline the screen needs now waited behind all of them (with Metal's cache
+  // cold, minutes of missing draws: the logos, a red window). Topped up every frame, the threads stay as busy.
+  constexpr size_t kInFlight = 64;
+#else
+  constexpr size_t kInFlight = SIZE_MAX;
+#endif
   uint32_t created = 0;
-  for (size_t i = 0; i < stored_.size() && created < kPerFrame;) {
+  for (size_t i = 0; i < stored_.size() && created < kPerFrame && stored_compiling_.size() < kInFlight;) {
     Stored& s = stored_[i];
     bool vertex_pending = false, pixel_pending = false;
     if (s.motion) {
@@ -1886,8 +1962,13 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   memory_->PrepareForRead();
 
   // Constants.
+  // D263: the ground's depth-writing draws (the terrain's and the ground patches') overlap their partitions' bounds
+  // (other draws as they are).
+  const bool terrain_overlap =
+      state.depth_enable && state.depth_write && !state.targets[0].blend_enable &&
+      (TerrainHeightBinding(regs, *vertex_shader) || (pixel_shader && GroundKind(pixel_shader->GetUcodeDataHash())));
   DrawContext draw{&regs, &primitives, &viewport_info, polygonal, used_texture_mask, alpha_to_coverage_blended,
-                   state.depth_enable && state.depth_write};
+                   state.depth_enable && state.depth_write, terrain_overlap};
   FillSystemConstants(draw);
   uploads_.count = 0;
   {
@@ -2531,8 +2612,11 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   viewport.TopLeftY = offset_y + float(viewport_info.xy_offset[1]) * scale_y;
   viewport.Width = float(viewport_info.xy_extent[0]) * scale_x;
   viewport.Height = float(viewport_info.xy_extent[1]) * scale_y;
-  viewport.MinDepth = viewport_info.z_min;
-  viewport.MaxDepth = viewport_info.z_max;
+  {
+    float z[4] = {viewport_info.z_min, viewport_info.z_max, viewport_info.ndc_scale[2], viewport_info.ndc_offset[2]};
+    PartitionOverlap(z, terrain_overlap);  // D263
+    viewport.MinDepth = z[0], viewport.MaxDepth = z[1];
+  }
   // The temporal antialiasing's jitter (D47): the main 3D view's image is shifted by a sub-pixel offset,
   // different every frame. The scissor stays. A view found from the draws (D119) starts at its first depth-writing
   // draw of that size with a perspective matrix.
@@ -2585,6 +2669,13 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     r.right = std::max(r.right, r.left), r.bottom = std::max(r.bottom, r.top);
   };
   on_target(scissor_rect);
+  // A world marker moved into the wider picture (HudMode::kPoint: its icon, its name): the game's scissor is its 16:9
+  // canvas, which mapped with the marker cut a name off at the canvas's edge, short of the screen's (1 Dec 2026,
+  // 5120x1440: a name by the right edge cut mid word). Only a scissor of the whole canvas; the screen instead.
+  if (hud_placed && place.mode == HudMode::kPoint && sized && scissor.offset[0] == 0 && scissor.offset[1] == 0 &&
+      scissor.extent[0] >= sized->guest_width && scissor.extent[1] >= sized->guest_height)
+    scissor_rect = Rect{0, 0, int32_t(std::lround(float(sized->guest_width) * target_scale.x)),
+                        int32_t(std::lround(float(sized->guest_height) * target_scale.y))};
   // HudMode::kOversize: its first pass stretched with the 3D view (no box).
   const bool oversize = place.mode == HudMode::kOversize;
   Viewport stretched_viewport = viewport;
@@ -2902,7 +2993,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // matrices among its vertex shader's constants (its world matrix's register is not known for every shader, so the
   // renderer matches the places against the level's buildings).
   if (intact_counts_ && intact_report_ && index_buffer && output_sized && state.depth_write &&
-      std::binary_search(intact_counts_->begin(), intact_counts_->end(), primitives.guest_draw_vertex_count)) {
+      (intact_all_ ||
+       std::binary_search(intact_counts_->begin(), intact_counts_->end(), primitives.guest_draw_vertex_count))) {
     float found[12];
     uint32_t n = 0;
     for (uint32_t first = 16; first + 3 <= 48 && n < 4; ++first) {
@@ -3998,6 +4090,11 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
     c.ndc_scale[i] = viewport.ndc_scale[i];
     c.ndc_offset[i] = viewport.ndc_offset[i];
   }
+  {
+    float z[4] = {viewport.z_min, viewport.z_max, c.ndc_scale[2], c.ndc_offset[2]};
+    PartitionOverlap(z, draw.terrain_overlap);  // D263: as the draw's viewport
+    c.ndc_scale[2] = z[2], c.ndc_offset[2] = z[3];
+  }
 
   if (draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
     auto point_minmax = regs.Get<reg::PA_SU_POINT_MINMAX>();
@@ -4056,7 +4153,11 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
     std::memcpy(&c.color_exp_bias[i], &bits, sizeof(bits));
   }
   // D197: the soft shadows' numbers (0 with them off: the game's own filter).
-  std::memcpy(c.soft_shadow, soft_shadow_, sizeof(c.soft_shadow));
+  // D258: not on the game's alpha tested draws, unless asked for.
+  if (colorcontrol.alpha_test_enable && !REXCVAR_GET(native_x_renderer_soft_shadows_alpha_tested))
+    std::memset(c.soft_shadow, 0, sizeof(c.soft_shadow));
+  else
+    std::memcpy(c.soft_shadow, soft_shadow_, sizeof(c.soft_shadow));
 }
 
 uint32_t DrawPath::TakePackedRead() { return textures_->TakePackedRead(); }
@@ -4074,6 +4175,16 @@ std::mutex g_attached_mutex;
 std::array<AttachedMove, 16> g_attached{};
 uint32_t g_attached_next = 0;
 std::atomic<bool> g_attached_any{false};
+// perf-04861: the newest record's time (steady clock ns). FindAttachedMove takes no record older than 500 ms, so with
+// none newer no draw can be moved: MoveAttached returns before its matrix search (on foot, after any vehicle or deploy
+// camera ever set g_attached_any, every draw near the eye was searched for nothing: MoveAttached and
+// CameraVote::FindMatrix 6.8% of the render thread's samples on foot, run p1_gdawn_z1_0486).
+std::atomic<int64_t> g_attached_newest_ns{0};
+bool AttachedRecent() {
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  return now - g_attached_newest_ns.load(std::memory_order_relaxed) <= 500'000'000;
+}
 
 // The record whose frame camera is the draw's eye (within 5 mm) and whose placed camera the model holds (in its own
 // space, `world_inverse`: within half a metre, as a model placed from that camera does; D156).
@@ -4113,6 +4224,8 @@ void RecordAttachedCameraMove(const float* position, const float* move, const fl
   std::memcpy(m.placed, placed, sizeof(m.placed));
   for (int i = 0; i < 16; ++i) m.move[i] = move[i];
   m.at = std::chrono::steady_clock::now();
+  g_attached_newest_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(m.at.time_since_epoch()).count(),
+                             std::memory_order_relaxed);
   g_attached_any.store(true, std::memory_order_relaxed);
 }
 
@@ -4190,6 +4303,18 @@ float SkyReflectionLeft(const float* painted) {
   return keep ? 1.0f : std::max(0.0f, 0.2126f * painted[0] + 0.7152f * painted[1] + 0.0722f * painted[2]);
 }
 }  // namespace
+
+// D264: the ground's pixel shaders fetch textures in branches (steep ground's, flat ground's), and where a 2x2 quad
+// of pixels took both their mips were from undefined derivatives: dotted lines along the heightmap's grid. Their
+// predication is the console's mask (SetQuadPredication). NXR_QUAD_PREDICATION=0 (tests): branches as before.
+bool QuadPredication(uint64_t pixel_shader_hash) {
+  static const bool off = [] {
+    const char* v = std::getenv("NXR_QUAD_PREDICATION");
+    return v && *v == '0';
+  }();
+  // Wake Island's far terrain has one pixel shader of its own, not among the ground's (D241).
+  return !off && (GroundKind(pixel_shader_hash) != 0 || pixel_shader_hash == 0x0CA42FB2B62FA692ull);
+}
 
 namespace {
 // The rotation's basis for a direction: its columns the direction itself (toward the light), the horizontal to its
@@ -5029,6 +5154,7 @@ void DrawPath::MoveAttached(const uint32_t* regs, uint32_t first, const uint64_t
     return std::pair<double, int>{std::atof(v), colon ? std::atoi(colon + 1) : 2000};
   }();
   if (!g_attached_any.load(std::memory_order_relaxed) && gun_trace.first < 0) return;
+  if (gun_trace.first < 0 && !AttachedRecent()) return;  // perf-04861: nothing it could be moved by
   // The used registers in order: the mapped buffer holds them so, 16 bytes each.
   uint8_t numbers[256];
   uint32_t n = 0;
@@ -5843,22 +5969,31 @@ bool DrawPath::TakeProjection(GtaoProjection& out, float& z_min, float& z_max) {
 
 // The grass prototype (grass.h): a terrain draw is one whose vertex shader's only texture is a 2D k_16_FLOAT texture
 // of at least 1024 texels across (Battlefield 1943's heightmap, 2048 x 2048). The first one a frame is kept.
-void DrawPath::CaptureTerrain(const rg::RegisterFile& regs, const rg::SpirvShader& vertex_shader,
-                              const Viewport& viewport, const Rect& scissor, const PipelineState& state) {
+// A terrain draw: its vertex shader's only texture is a 2D k_16_FLOAT or k_16 texture of at least 1024 texels across
+// (Battlefield 1943's heightmap, 2048 x 2048). The texture's binding, or null.
+const rg::SpirvShader::TranslatedTextureBinding* TerrainHeightBinding(const rg::RegisterFile& regs, const rg::SpirvShader& vertex_shader) {
   // One fetch constant (the translator may bind it twice: as a 2D array and as a 3D texture).
   const auto& bindings = vertex_shader.GetTextureBindingsAfterTranslation();
-  if (bindings.empty()) return;
+  if (bindings.empty()) return nullptr;
   const auto* chosen = &bindings[0];
   for (const auto& b : bindings) {
-    if (b.fetch_constant != bindings[0].fetch_constant) return;
+    if (b.fetch_constant != bindings[0].fetch_constant) return nullptr;
     if (b.dimension != xenos::FetchOpDimension::k3DOrStacked && b.dimension != xenos::FetchOpDimension::kCube) chosen = &b;
   }
-  const auto& binding = *chosen;
-  const xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(binding.fetch_constant);
+  const xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(chosen->fetch_constant);
   if (fetch.type != xenos::FetchConstantType::kTexture || (fetch.format != xenos::TextureFormat::k_16_FLOAT && fetch.format != xenos::TextureFormat::k_16) ||
       fetch.dimension != xenos::DataDimension::k2DOrStacked || fetch.size_2d.width + 1 < 1024) {
-    return;
+    return nullptr;
   }
+  return chosen;
+}
+
+void DrawPath::CaptureTerrain(const rg::RegisterFile& regs, const rg::SpirvShader& vertex_shader,
+                              const Viewport& viewport, const Rect& scissor, const PipelineState& state) {
+  const auto* chosen = TerrainHeightBinding(regs, vertex_shader);
+  if (!chosen) return;
+  const auto& binding = *chosen;
+  const xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(binding.fetch_constant);
   TerrainFrame& t = *terrain_;
   ++t.draws;
   {  // D252: this patch, for the planar reflection's underwater test.
@@ -6095,6 +6230,33 @@ DrawPath::HudPlace DrawPath::ClassifyHudDraw(std::span<const Copy> copies, uint6
     // Not placed by a transform we know (a text batch): as the draw before it in this frame, the rest of its widget.
     ++t.unknown, result = "unknown";
     if (prev.valid && prev.place.mode == HudMode::kBox) place = prev.place, result = "unknown, as the last";
+  } else if (double label_x = -1;
+             // A name tag (a world marker's label): a line of text from a font sheet (format 2, 8 bit: the game's
+             // glyph atlases in every language), drawn whole, placed by its marker's projected point as the marker's
+             // icon is (below), before the edge rules (1 Dec 2026, a 5120x1440 screen, NXR_HUD_MARKER_LOG: names near
+             // the sides were taken as drawn from a screen edge and stretched to it; the others, too wide for the
+             // icon test, stayed in the 16:9 box and drifted off their soldiers outside the middle). Every logged name
+             // sat one of two ways to its point, within 12 canvas px: its left edge 12 px right of the point (the
+             // icon's centre, the name after it on its line), or its centre on the point. Only those two, within
+             // 16 px, so no other marker's point is taken. Sizes in canvas px (the HUD's 1280x720 at any resolution).
+             // Still short: a name past the canvas's own edge (x < 0 or > 1280) loses its glyphs, or all of it, near
+             // the screen's sides while its icon stays (the game drops them before they reach the renderer). The
+             // better fix, still to be researched (the function not yet found), is in the game: widen the bounds its
+             // HUD text clips and culls labels by to the widened canvas, so names are drawn as far out as the icons;
+             // this matching then places them unchanged.
+             aspect_box_ && !hud_menu_ && !hud_scope_ && hud_sheet_format_ == 2 && [&] {
+               const double w = (hi - lo) * 640.0, h = (y_hi - y_lo) * 360.0;
+               if (h < 6.0 || h > 96.0 || w <= h || w > 640.0) return false;
+               const double left = (lo + 1.0) * 640.0, cx = ((lo + hi) * 0.5 + 1.0) * 640.0,
+                            cy = (1.0 - (y_lo + y_hi) * 0.5) * 360.0;
+               // The latest point (the projections of the last 200 ms are kept: the nearest could be a frame old,
+               // and the name then lagged behind its icon).
+               return NearHudMarker(left - 12.0, cy, 16.0, &label_x, nullptr, true) ||
+                      NearHudMarker(cx, cy, 16.0, &label_x, nullptr, true);
+             }()) {
+    ++t.middle, ++t.markers, result = "world marker's label";
+    place.mode = HudMode::kPoint;
+    place.point_x = label_x;
   } else if (lo < -1.02 && hi > 1.02) {
     // Past both edges (a scope's mask: a round hole in black larger than the screen): drawn twice, stretched to reach
     // the screen's edges, then in the middle so its hole stays round (DrawInternal).

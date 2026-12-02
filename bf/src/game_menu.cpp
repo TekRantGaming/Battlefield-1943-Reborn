@@ -85,6 +85,7 @@
 #include "diagnostics.h"  // Settings > Diagnostics (DiagnosticsRows); the log's scene (NotePresence)
 #include "seat_info.h"    // the log's scene: in a vehicle or not
 #include "report.h"  // Report an issue (game_menu_report.inc)
+#include "run_logs.h"  // the logs folder: the join's and the settings' lines
 #include "update.h"
 
 #if defined(_WIN32)
@@ -144,6 +145,7 @@ REXCVAR_DEFINE_STRING(bf_upscaler_mode, "quality", "BF1943",
 REXCVAR_DECLARE(bool, bf_unlock_fps);  // frame_rate.cpp
 REXCVAR_DECLARE(bool, bf_flag_letters);  // capture_points.cpp: letters in the capture point flags (Enhancements)
 REXCVAR_DECLARE(bool, server);         // server_mode.cpp: a dedicated server has no menu
+REXCVAR_DECLARE(int32_t, bf_log_runs);  // run_logs.cpp: how many runs' logs the logs folder keeps
 REXCVAR_DECLARE(bool, bf_scoreboard_ping);  // voice_mute.cpp: the scoreboards show players' pings
 REXCVAR_DECLARE(std::string, cache_root);  // the runtime's: the shader cache's folder (empty: user\cache)
 REXCVAR_DECLARE(double, bf_max_fps);
@@ -153,6 +155,9 @@ REXCVAR_DECLARE(bool, native_x_renderer_fill_screen);  // NativeXRenderer: ultra
 void SetFrameRate(double fps);  // frame_rate.cpp
 
 namespace bf1943 {
+void SwitchOnlineBackend(const std::string& host);  // online_services.cpp: another backend, the game signs in again
+bool OnlineBackendReady();                          // signed in again since the last switch
+bool GameDialogsOpen();                             // auto_join.cpp: one of the game's dialogs is up
 
 namespace {
 // The menu's clock, in seconds: Dear ImGui's time inside a frame, as before. SDK v0.11+ makes the UI system's ImGui
@@ -218,6 +223,13 @@ struct GraphicsPreset {
   const char* name;
   std::vector<std::pair<const char*, const char*>> settings;
 };
+// The presets' upscaler, and a new install's: AMD FSR 1; on macOS Apple MetalFX, Apple's own for its GPUs (FSR 1 is
+// still offered there, and runs as before).
+#if defined(__APPLE__)
+constexpr const char* kPresetUpscaler = "metalfx";
+#else
+constexpr const char* kPresetUpscaler = "fsr";
+#endif
 const std::vector<GraphicsPreset>& GraphicsPresets() {
   // 0.4.8 (TekRantGaming, 26 Nov 2026: "graphic settings on by default on all presets"): every preset has the spatial
   // upscaler on, AMD FSR 1 at Quality (NVIDIA NIS stands in where this GPU is an NVIDIA card that runs it:
@@ -228,29 +240,29 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
   // for everyone (0.4.8 had Original, install_defaults 8).
   static const std::vector<GraphicsPreset> kPresets = {
       {N_("Potato"),
-       {{"bf_post_aa", "off"}, {"native_x_renderer_scaling", "fsr"}, {"bf_upscaler_mode", "quality"},
+       {{"bf_post_aa", "off"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "0"}, {"native_ao_mode", "0"},
         {"native_gi_mode", "0"}, {"native_grass_radius", "45.000000"}, {"native_x_renderer_hd_textures", "false"},
         {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"}}},
       {N_("Low"),
-       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", "fsr"}, {"bf_upscaler_mode", "quality"},
+       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "2"}, {"native_ao_mode", "0"},
         {"native_gi_mode", "0"}, {"native_grass_radius", "45.000000"}, {"native_x_renderer_hd_textures", "false"},
         {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"}}},
       {N_("Medium"),
-       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", "fsr"}, {"bf_upscaler_mode", "quality"},
+       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "4"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "1"}, {"native_gi_mode", "1"}, {"native_gi_quality", "1"}, {"native_gi_distance", "1"},
         {"native_grass_radius", "180.000000"}, {"native_x_renderer_soft_shadows", "off"},
         {"native_x_renderer_reflections", "false"}}},
       {N_("High"),
-       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", "fsr"}, {"bf_upscaler_mode", "quality"},
+       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "2.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "2"}, {"native_gi_mode", "1"}, {"native_gi_quality", "2"}, {"native_gi_distance", "2"},
         {"native_grass_radius", "1440.000000"}, {"native_x_renderer_soft_shadows", "soft"},
         {"native_x_renderer_reflections", "true"}}},
       {N_("Ultra"),
-       {{"native_x_renderer_antialiasing", "fxaa"}, {"native_x_renderer_scaling", "fsr"}, {"bf_upscaler_mode", "quality"},
+       {{"native_x_renderer_antialiasing", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "4.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "3"}, {"native_gi_mode", "1"}, {"native_gi_quality", "3"}, {"native_gi_distance", "3"},
         {"native_grass_radius", "1440.000000"}, {"native_x_renderer_soft_shadows", "soft"},
@@ -332,14 +344,20 @@ void ApplyUpscaler(bool log, const std::string& nis_support) {
     if (log) REXLOG_INFO("BF upscaler: NVIDIA NIS does not run on this GPU (its last start found): AMD FSR 1 instead");
     scaling = "fsr";
   }
-  if (scaling == "fsr" || scaling == "nis") {
+#if !defined(__APPLE__)
+  if (scaling == "metalfx") {  // Apple MetalFX is macOS's (settings brought from a Mac)
+    rex::cvar::SetFlagByName("native_x_renderer_scaling", "fsr");
+    scaling = "fsr";
+  }
+#endif
+  if (scaling == "fsr" || scaling == "nis" || scaling == "metalfx") {
     const std::string mode = rex::cvar::GetFlagByName("bf_upscaler_mode");
     const double ratio = UpscalerRatio(mode);
     rex::cvar::SetFlagByName("native_x_renderer_upscale_ratio", fmt::format("{:.6f}", ratio));
     rex::cvar::SetFlagByName("native_x_renderer_sharpness", "-1");
     if (log)
       REXLOG_INFO("BF upscaler: {} at {} (the display's size over {:.1f}, never below 720p), its own sharpening",
-                  scaling == "fsr" ? "AMD FSR 1" : "NVIDIA NIS", mode, ratio);
+                  scaling == "fsr" ? "AMD FSR 1" : scaling == "nis" ? "NVIDIA NIS" : "Apple MetalFX", mode, ratio);
     return;
   }
   if (scaling != "bilinear") rex::cvar::SetFlagByName("native_x_renderer_scaling", "bilinear");
@@ -739,7 +757,12 @@ ShaderProgressFn FindShaderProgress() {
     if (HMODULE m = GetModuleHandleA((std::string("rexgpu-") + name + ".dll").c_str()))
       if (auto f = reinterpret_cast<ShaderProgressFn>(GetProcAddress(m, "rex_gpu_shader_storage_progress"))) return f;
 #else
-    if (void* m = dlopen((std::string("librexgpu-") + name + ".so").c_str(), RTLD_NOW | RTLD_NOLOAD)) {
+#if defined(__APPLE__)
+    constexpr const char* kLibrarySuffix = ".dylib";
+#else
+    constexpr const char* kLibrarySuffix = ".so";
+#endif
+    if (void* m = dlopen((std::string("librexgpu-") + name + kLibrarySuffix).c_str(), RTLD_NOW | RTLD_NOLOAD)) {
       auto f = reinterpret_cast<ShaderProgressFn>(dlsym(m, "rex_gpu_shader_storage_progress"));
       dlclose(m);
       if (f) return f;
@@ -881,7 +904,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       main_cursor_ = 0;
       return;
     }
-    page_ = Page::kMain, row_ = 0, from_pause_ = false, lost_ = false;
+    page_ = Page::kMain, row_ = 0, from_pause_ = false, lost_ = false, rp_from_pause_ = false;
     main_cursor_ = 0;  // BF's own list, (re)entered, is on its first row
     // 0.4.2 ("upon exiting a LAN game, the game should reconnect to the master server instead of staying on
     // 127.0.0.1"): a match on a server's own backend is over. The game itself signs in once a run, so the game starts
@@ -1212,6 +1235,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     TickRejoinTick();    // the join asked for before a restart at the server's tick rate
     CountedAchievementsTick();  // an achievement whose counted progress is complete (issue 37)
     OwnBackendLeaveTick();  // a LAN match is over: back on the main servers
+    OwnSwitchJoinTick();    // a join on another backend, once the game signed in there
+    OwnBackendIdleTick();   // on another backend with no match to play there: back on the main servers
     HostLanAtStartTick();   // a LAN match asked for before a restart
     // The server list is wanted (server_list.h Want) by a match being played and the friends page here; the browser
     // and Quick Play ask for it themselves.
@@ -1714,6 +1739,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     std::string map = scene == S::kMenus || scene == S::kStarting ? std::string() : p.map;
     if (scene == S::kLoading && !map.empty()) map = "the server list said " + map;
     diagnostics::NoteScene(scene, map);
+    if (scene != S::kStarting) LogRunSettings();  // once: the display and graphics settings this run plays with
   }
   void Background(ImDrawList* d, ImGuiIO& io, float left, float right) {
     if (InMatch()) Shade(d, io, left, right);
@@ -2924,13 +2950,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // the update pop-up. Asked of the list's last answer first (no round trip), then of the reservation itself.
     std::string needs = list_.required_version();
     if (!precheck) needs.clear();
-    if (!needs.empty() && update::IsNewerVersion(needs, BfVersion())) return AskToUpdate(needs, sv.name);
+    if (!needs.empty() && update::IsNewerVersion(needs, BfVersion())) return AskToUpdate(needs, sv.name, sv.gid);
     ServerNotice refusal;
     QueuePlace place;
     switch (list_.Reserve(sv.gid, &needs, &refusal, &place)) {
       case ServerList::Reserved::kYes: break;
       case ServerList::Reserved::kQueued: return EnterQueue(sv, place);  // full: a place in its queue (QueuePopup)
-      case ServerList::Reserved::kOutdated: return AskToUpdate(needs, sv.name);
+      case ServerList::Reserved::kOutdated: return AskToUpdate(needs, sv.name, sv.gid);
       case ServerList::Reserved::kRefused: return ShowNotice(refusal, sv.name);
       case ServerList::Reserved::kServerOutdated: return ShowServerOutdated(sv.name, refusal.kind, "the reservation");
       case ServerList::Reserved::kNo:
@@ -2948,6 +2974,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     joining_ = sv.name;
     joining_map_ = sv.map;
     report::NoteLastMatch(UserDir(), sv.name, sv.Reborn(), sv.map, sv.players, sv.max_players, sv.ping_ms);  // a report's Last match
+    // The log's banner (run_logs.h): the server by its name and kind, never its address.
+    run_logs::NoteJoin(sv.name, sv.map,
+                       fmt::format("{}, {}, {} Hz, {} of {} players", sv.RebornOperations() ? "Reborn Operations" : "Classic",
+                                   pm_hosting_ ? "this PC's custom match" : !own_backend_.empty() ? "a LAN match"
+                                   : sv.Reborn() ? "an official server" : sv.promoted ? "a trusted community server"
+                                   : sv.player_hosted ? "a player's custom match" : "a community server",
+                                   sv.Tick(), sv.players, sv.max_players));
     presence_server_ = discord::ShownServerName(sv.name);  // Discord Rich Presence (NotePresence)
     presence_private_ = sv.player_hosted || pm_hosting_, presence_max_ = sv.max_players;
     // Reborn's own achievements (NoteRebornAchievements): this PC's custom match is joined through here as well.
@@ -3020,14 +3053,14 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (answer == ServerList::Reserved::kYes) reserved_at_ = MenuTime();
       return true;
     }
-    const std::string server = joining_;
+    const std::string server = joining_, gid = joined_gid_;
     joined_gid_.clear();
     comms::NoteJoined("");
     world::NoteJoined("");
     look_join_at_ = -1;
     ach_join_ = AchJoin::kNone;
     page_ = Page::kMain, row_ = 1;  // the game runs now: our main menu, the pop-up over it
-    if (answer == ServerList::Reserved::kOutdated) AskToUpdate(needs, server);
+    if (answer == ServerList::Reserved::kOutdated) AskToUpdate(needs, server, gid);
     else if (answer == ServerList::Reserved::kServerOutdated) ShowServerOutdated(server, refusal.kind, "the signed in reservation");
     else ShowNotice(refusal, server);
     return false;
@@ -3315,21 +3348,22 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     else unsetenv(name);
 #endif
   }
-  // The game started again without anything of a server's own backend: the launcher's Home, on the main servers
-  // (no startup cards again: BF_RESTARTED).
+  // Back on the main servers without a restart (1 Dec 2026; 0.4.2 started the game again): the main backend's address
+  // again, and the game signs in there again (online_services.cpp SwitchOnlineBackend).
+  std::string main_host_, main_registry_;  // the main backend's, kept by the first UseOwnBackend
   void OwnBackendLeaveTick() {
     if (!own_leave_) return;
     own_leave_ = false;
-    REXLOG_INFO("BF browser: the match on the backend at {} is over: starting again on the main servers", own_backend_);
+    REXLOG_INFO("BF browser: the match on the backend at {} is over: back on the main servers", own_backend_);
     bf1943::StopPrivateMatch();
     for (const char* name : {"BF_OWN_BACKEND", "BF_OWN_BACKEND_JOIN", "BF_ONLINE_HOST", "BF_JOIN_TICK", "BF_JOIN_ADDRESS"})
       SetEnv(name, "");
-    SetEnv("BF_RESTARTED", "1");
-#if defined(BF_DEV_TOOLS)
-    for (const char* name : {"BF_MENU_STEPS", "BF_PAUSE_TEST", "BF_SPAWN_PRESSES", "BF_WALK_TEST"}) SetEnv(name, "");  // a test's script is not run twice
-#endif
-    settings_.Save();
-    if (update::RestartSelf() && quit_) quit_();
+    if (main_host_.empty()) return;  // never on another backend in this run
+    rex::cvar::SetFlagByName("bf_online_host", main_host_);
+    rex::cvar::SetFlagByName("bf_backend_registry", main_registry_);
+    own_backend_.clear(), own_match_joined_ = false;
+    list_.BackendChanged();
+    bf1943::SwitchOnlineBackend(main_host_);
   }
   // A LAN match asked for while the game already ran (the first start after an update makes its shaders with the
   // game running): the game started again (HostPrivateMatch), and the match is hosted from Home, before the game.
@@ -3346,6 +3380,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     else pm_error_ = TR("The LAN match could not be started. Close the game, start it again and host it first.");
   }
   void UseOwnBackend(const std::string& host) {
+    if (main_host_.empty()) {
+      main_host_ = rex::cvar::GetFlagByName("bf_online_host");
+      main_registry_ = rex::cvar::GetFlagByName("bf_backend_registry");
+    }
     own_backend_ = host;
     rex::cvar::SetFlagByName("bf_online_host", host);
     rex::cvar::SetFlagByName("bf_backend_registry", host + ":18250");
@@ -3364,8 +3402,49 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       Join(sv);
       return;
     }
-    own_popup_ = true, own_popup_server_ = sv, popup_row_ = 1;
-    REXLOG_INFO("BF browser: {} is on its own backend at {}: the game must start again to join it (asked)", sv.name, host);
+    // The game runs, signed in to another backend: it signs in to this one (no restart since 1 Dec 2026), and the
+    // join follows once it has (OwnSwitchJoinTick).
+    UseOwnBackend(host);
+    bf1943::SwitchOnlineBackend(host);
+    switch_join_ = sv, switch_join_until_ = MenuTime() + 30;
+    REXLOG_INFO("BF browser: {} is on its own backend at {}: signing in there, then joining", sv.name, host);
+  }
+  ServerInfo switch_join_;  // a join waiting for the game to sign in to another backend
+  double switch_join_until_ = 0;
+  void OwnSwitchJoinTick() {
+    if (switch_join_.address.empty()) return;
+    // Signed in there, and the lost connection notice taken away (auto_join.cpp) before the join.
+    if (!bf1943::OnlineBackendReady() || bf1943::GameDialogsOpen()) {
+      if (MenuTime() < switch_join_until_) return;
+      switch_join_ = {};
+      menu_error_ = TR("The game could not sign in to that server's backend. Try again in a moment.");
+      menu_error_at_ = MenuTime();
+      return;
+    }
+    const ServerInfo sv = switch_join_;
+    switch_join_ = {};
+    REXLOG_INFO("BF browser: signed in on the backend at {}: joining {}", own_backend_, sv.name);
+    Join(sv);
+  }
+  // On another backend with nothing to do there: the switch's sign in timed out, the join failed or was refused, or a
+  // question before it was cancelled. Show() only goes back after a match played there, so this run would stay on
+  // that backend (Quick Play and the browser on its servers) until a restart. After 5 s idle at our menu: back on
+  // the main servers, as after a match.
+  double own_idle_since_ = -1;
+  void OwnBackendIdleTick() {
+    const bool busy = !switch_join_.address.empty() || !own_join_port_.empty() || !tick_join_address_.empty() ||
+                      pm_hosting_ || pm_joining_ || InMatch() ||
+                      (page_ == Page::kJoining && !failed_) || own_popup_ || tick_popup_ || pw_popup_ || exp_popup_ ||
+                      ping_popup_ || notice_popup_ || queue_popup_;
+    if (own_backend_.empty() || main_host_.empty() || own_leave_ || busy) {
+      own_idle_since_ = -1;
+      return;
+    }
+    if (own_idle_since_ < 0) own_idle_since_ = MenuTime();
+    if (MenuTime() - own_idle_since_ < 5) return;
+    own_idle_since_ = -1;
+    REXLOG_INFO("BF browser: no match on the backend at {}: back on the main servers", own_backend_);
+    own_leave_ = true;  // OwnBackendLeaveTick, next draw
   }
   void TickPopup(ImDrawList* d, ImGuiIO& io, Input in) {
     const Stage st = StageOf(io);
@@ -4405,13 +4484,21 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "sky looks the same standing still and a little softer while turning fast, for a noticeably "
                           "higher frame rate on handhelds and integrated graphics. Applies at once."),
                           "native_x_renderer_cloud_checkerboard"));
-    rows.push_back(Choice(N_("Image"), "MSAA",
+    SettingRow msaa = Choice(N_("Image"), "MSAA",
                           TR("Draws the edges of everything in the world with 2 or 4 samples in each pixel, so thin "
                           "distant things (masts, power lines, railings) stay whole instead of breaking into dots, "
                           "and edges are smoother. Works together with Antialiasing above. Costs frame rate and "
                           "video memory, 4x more than 2x; the first minutes after a change can stutter while the "
                           "game's shaders are prepared again. Applies at once."),
-                          "native_x_renderer_msaa", {{TR("Off"), "1"}, {"2x", "2"}, {"4x", "4"}}));
+                          "native_x_renderer_msaa", {{TR("Off"), "1"}, {"2x", "2"}, {"4x", "4"}});
+#if defined(__APPLE__)
+    // 27 Nov 2026 (NativeXRenderer D260): no MSAA on a Mac, the renderer draws without it whatever is set.
+    msaa.options = {TR("Off")};
+    msaa.index = 0;
+    msaa.disabled = true;
+    msaa.note = TR("Not on a Mac: Apple's shader compiler cannot build the game's shaders with MSAA.");
+#endif
+    rows.push_back(msaa);
     // The Upscaling section (13 Nov 2026): the temporal upscalers, their mode and their own sharpness. They work on
     // the 3D view before the game's post-processing, with the picture's motion, so they also steady shimmer that the
     // antialiasing above cannot. Not offered since 0.4.4 (kTemporalUpscalers): FSR 1 and NIS below stay.
@@ -4461,15 +4548,22 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     std::string scaling = Cvar("native_x_renderer_scaling");
     const bool nis_offered = settings_.Get("nis_support", "") == "1";
     if (scaling == "nis" && !nis_offered) scaling = "fsr";
-    const bool upscaler = scaling == "fsr" || scaling == "nis";
+    const bool upscaler = scaling == "fsr" || scaling == "nis" || scaling == "metalfx";
     {
       std::vector<std::pair<std::string, std::string>> choices = {{TR("Off"), "bilinear"}, {"AMD FSR 1", "fsr"}};
       if (nis_offered) choices.push_back({"NVIDIA NIS", "nis"});
+#if defined(__APPLE__)
+      // Apple MetalFX (NativeXRenderer's metalfx.h): Apple's own scaler, on every Mac this game runs on.
+      choices.push_back({"Apple MetalFX", "metalfx"});
+      const std::string which = TR("AMD FSR 1 and Apple MetalFX work on this Mac; MetalFX is Apple's own, made for its GPUs.");
+#else
+      const std::string which = nis_offered ? TR("AMD FSR 1 and NVIDIA Image Scaling (NIS) work on any graphics card.")
+                                            : TR("AMD FSR 1 works on any graphics card.");
+#endif
       SettingRow r = Choice(N_("Upscaling"), N_("Spatial upscaler"),
                             std::string(TR("Scales the picture up to your screen and sharpens it, for a clearer image "
                                         "when the game draws fewer pixels than your screen has.")) + " " +
-                                (nis_offered ? TR("AMD FSR 1 and NVIDIA Image Scaling (NIS) work on any graphics card.")
-                                             : TR("AMD FSR 1 works on any graphics card.")) + " " +
+                                which + " " +
                                 TR("Off draws the game at your display's resolution. Applies at the next start."),
                             "native_x_renderer_scaling", choices);
       if (Cvar("native_x_renderer_scaling") == "nis" && !nis_offered) r.index = 1;  // runs as FSR 1 here
@@ -4758,6 +4852,15 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                               });
       if (!mnk) veh.disabled = true, veh.note = mnk_note;
       rows.push_back(veh);
+#if defined(__APPLE__)
+      SettingRow raw = Toggle(N_("Keyboard & mouse"), N_("Raw mouse input"),
+                              TR("On: the camera follows the mouse's own movement, without macOS's pointer acceleration, "
+                              "so a hand movement always turns it the same distance. Off: macOS's pointer speed and "
+                              "acceleration apply."),
+                              "bf_mouse_raw");
+      if (!mnk) raw.disabled = true, raw.note = mnk_note;
+      rows.push_back(raw);
+#endif
       SettingRow aim = Toggle(N_("Keyboard & mouse"), N_("Aim"),
                               TR("Hold: keep the right mouse button held to aim. Toggle: click once to aim and again "
                               "to stop. The controller has its own choice."),
@@ -5322,7 +5425,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                               diagnostics::kVerbosityKey, "normal",
                               {{TR("Normal"), "normal"}, {TR("Detailed"), "detailed"}, {TR("Verbose"), "verbose"}}));
     rows.push_back(key_choice(N_("Log file"), N_("Log file size"),
-                              TR("How large bf1943.log may grow before an older part is set aside. Automatic: 25 MB "
+                              TR("How large a run's log may grow before an older part is set aside. Automatic: 25 MB "
                               "while any logging above is on, else 5 MB. Applies at the next start."),
                               diagnostics::kLogSizeKey, "auto",
                               {{TR("Automatic"), "auto"}, {TR("Small (5 MB)"), "small"}, {TR("Large (200 MB)"), "large"}}));
@@ -5332,9 +5435,15 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                        "issue sends it only when you choose to.")};
     privacy.value = diagnostics::Anonymized() ? TR("Anonymized") : "Not anonymized (BF_DEV_LOG_RAW, a dev build)";
     rows.push_back(privacy);
-    SettingRow folder{N_("Log file"), N_("Open the log folder"), TR("Shows bf1943.log in its folder, to attach it to a report yourself.")};
+    // The logs folder (run_logs.h, 2 Dec 2026): each run's log by its start time, the last runs kept.
+    SettingRow folder{N_("Log file"), N_("Open the log folder"),
+                      run_logs::On() ? TRF("Opens the logs folder: your last {} runs' logs, each named by the date and time "
+                                           "it started, this run's selected. Attach the ones with the problem to a report "
+                                           "yourself.",
+                                           std::clamp(int(REXCVAR_GET(bf_log_runs)), 1, 100))
+                                     : std::string(TR("Shows bf1943.log in its folder, to attach it to a report yourself.")) };
     folder.activate = [this] {
-      std::filesystem::path log = rex::cvar::GetFlagByName("log_file");
+      std::filesystem::path log = run_logs::On() ? run_logs::ThisRun() : std::filesystem::path(rex::cvar::GetFlagByName("log_file"));
       if (log.empty()) log = settings_.path.parent_path() / "bf1943.log";
       REXLOG_INFO("BF settings: the log's folder opened");
       if (const char* v = std::getenv("BF_DEV_NO_OPEN"); v && *v == '1') return;  // tests: logged only
@@ -5989,6 +6098,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       }
       // page/voice: the first start's step 7 (voice chat), whose A goes on to "Two ways to play"; page/setupbriefing
       // that step 8 itself; forget/briefing: as a player who never heard it (game_menu_briefing.inc's tests).
+      // page/report: Report an issue as Home's row opens it (the logs folder's tests, 2 Dec 2026).
+      else if (w == "page/report") {
+        open_ = true, page_ = Page::kReport;
+      }
       else if (w == "page/voice") {
         open_ = true, page_ = Page::kVoice;
       } else if (w == "page/setupbriefing") {
@@ -6083,6 +6196,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       else if (what == "y") pad_.y = true;  // Y: our private match card copies its address
       else if (what == "x") pad_.x = true;  // X: the map's zoom
       else if (what == "suicide") pause_row_ = kPauseSuicide, pad_.accept = true;
+      else if (what == "report") pause_row_ = kPauseReport, pad_.accept = true;  // Report an issue's form
+      else if (what == "start") pad_.start = true;  // the pause button: closes the pause from any of its pages
       else if (what == "bfb") PressBf({kPadB}), Passing(kPadB);  // the player's B on BF's own screen
       else if (what == "bfa") PressBf({kPadA}), Passing(kPadA);
       else if (what == "bfdown") PressBf({kPadDown}), Passing(kPadDown);
@@ -6139,11 +6254,14 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // console's game had no such row; a developer's test here has used the command since the comms work). The switch
   // leaves the soldier where it stands, so the game's suicide follows two seconds later and the player spawns at the
   // new team's base.
-  static constexpr const char* kPauseRows[] = {N_("RESUME"),   N_("MY SQUAD"),     N_("CHANGE TEAM"),  N_("SCOREBOARD"), N_("SETTINGS"),
-                                               N_("CONTROLS"), N_("LEADERBOARDS"), N_("ACHIEVEMENTS"), N_("EXIT GAME"),  N_("REDEPLOY")};
+  // 2 Dec 2026: Report an issue, the main menu's form, from the match too (back to the pause after it).
+  static constexpr const char* kPauseRows[] = {N_("RESUME"),       N_("MY SQUAD"),        N_("CHANGE TEAM"),
+                                               N_("SCOREBOARD"),   N_("SETTINGS"),        N_("CONTROLS"),
+                                               N_("LEADERBOARDS"), N_("ACHIEVEMENTS"),    N_("REPORT AN ISSUE"),
+                                               N_("EXIT GAME"),    N_("REDEPLOY")};
   static constexpr int kPauseResume = 0, kPauseSquad = 1, kPauseTeam = 2, kPauseScoreboard = 3, kPauseSettingsRow = 4,
-                       kPauseControls = 5, kPauseLeaderboards = 6, kPauseAchievements = 7, kPauseExit = 8,
-                       kPauseSuicide = 9;
+                       kPauseControls = 5, kPauseLeaderboards = 6, kPauseAchievements = 7, kPauseReport = 8,
+                       kPauseExit = 9, kPauseSuicide = 10;
   double smg_tune_dirty_at_ = -1;  // the SMG's sight tuning changed a value: saved a second after the last change
   double team_suicide_at_ = -1;  // after a change of team: the suicide that sends the soldier to its new base
   void ChangeTeamNow() {
@@ -6166,11 +6284,14 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool InPause() const {
     return page_ == Page::kPause || page_ == Page::kScoreboard || (page_ == Page::kControls && ctl_from_pause_) ||
            (page_ == Page::kLeaderboards && lb_from_pause_) || (page_ == Page::kAchievements && ach_from_pause_) ||
-           (page_ == Page::kSettings && from_pause_) || (page_ == Page::kServers && servers_from_pause_);
+           (page_ == Page::kSettings && from_pause_) || (page_ == Page::kServers && servers_from_pause_) ||
+           (page_ == Page::kReport && rp_from_pause_);
   }
   // Back to the match from wherever in the pause (its next opening starts on its first row).
   void ClosePause(const char* by) {
     REXLOG_INFO("BF pause: closed by {}", by);
+    if (page_ == Page::kReport && rp_from_pause_) ReportPutAway();  // Start on the form: its draft kept for later
+    rp_from_pause_ = false;
     open_ = false, page_ = Page::kPause, pause_confirm_ = -1, pause_focus_panel_ = false;
     ctl_from_pause_ = lb_from_pause_ = ach_from_pause_ = from_pause_ = servers_from_pause_ = false;
   }
@@ -6191,6 +6312,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     } else if (row == kPauseAchievements) {
       LoadTestProfile();
       page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = true;
+    } else if (row == kPauseReport) {  // the form, as from the main menu; back here after it (RpBackHome)
+      REXLOG_INFO("BF pause: Report an issue (the form, in the match)");
+      page_ = Page::kReport, rp_from_pause_ = true;
     } else if (row == kPauseExit || row == kPauseSuicide || row == kPauseTeam) {
       pause_confirm_ = row;
     }
@@ -6775,6 +6899,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // The version gate's pop-up (AskToUpdate): the version the server needs, the server that refused, and where Update
   // now goes back to when nothing could be installed.
   bool update_popup_ = false;
+  bool update_own_match_ = false;  // the match refused is the one our own Host online runs: Host offline offered
   std::string update_needs_, update_server_;
   // What's new after an update (changelog.h): waiting for the main menu and this version's shaders; open; listing
   // every version; the version run before (empty: not known); how far the notes are scrolled.
@@ -6885,7 +7010,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool ShadersPreparedForPlay() const {
     std::error_code ec;
     return settings_.Get("shaders_prepared_for", "") == BfVersion() &&
-           fs::is_regular_file(UserDir() / "cache" / "native_x_renderer" / "5841097E.pipelines", ec);
+           fs::is_regular_file((REXCVAR_GET(cache_root).empty() ? UserDir() / "cache" : fs::path(REXCVAR_GET(cache_root))) /
+                                   "native_x_renderer" / "5841097E.pipelines", ec);
   }
   std::mutex pad_mutex_;
   Input pad_;
@@ -6913,6 +7039,16 @@ void LoadMenuFonts(ImFontAtlas* atlas) {
   g_fonts.item = add("segoeui.ttf", 32);
   g_fonts.body = add("segoeui.ttf", 22);
   g_fonts.bold = add("seguisb.ttf", 32);
+#elif defined(__APPLE__)
+  // Every Mac has Arial among the system's supplemental fonts: the plain lettering, as Liberation Sans is on Linux.
+  const fs::path dir = "/System/Library/Fonts/Supplemental";
+  std::error_code ec;
+  if (fs::exists(dir / "Arial.ttf", ec) && fs::exists(dir / "Arial Bold.ttf", ec)) {
+    g_fonts.item = atlas->AddFontFromFileTTF((dir / "Arial.ttf").c_str(), 32);
+    g_fonts.body = atlas->AddFontFromFileTTF((dir / "Arial.ttf").c_str(), 22);
+    g_fonts.bold = atlas->AddFontFromFileTTF((dir / "Arial Bold.ttf").c_str(), 32);
+  }
+  if (!g_fonts.item) REXLOG_INFO("BF menu fonts: no Arial in {}: Oswald instead", dir.string());
 #else
   // Linux has none of Windows' fonts, and every distribution keeps its own in its own folders: the plain lettering
   // (the server message and chat boxes, the performance overlay) is the first of these families found under
@@ -7091,7 +7227,8 @@ void NewInstallDefaults(Settings& settings) {
                              settings.Get("cvar.bf_upscaler_mode", "quality");
     settings.values.erase("cvar.native_x_renderer_soft_shadows");
     settings.values.erase("cvar.native_x_renderer_reflections");
-    if (settings.Get("cvar.native_x_renderer_scaling", "") != "nis") settings.values["cvar.native_x_renderer_scaling"] = "fsr";
+    if (settings.Get("cvar.native_x_renderer_scaling", "") != "nis")
+      settings.values["cvar.native_x_renderer_scaling"] = kPresetUpscaler;
     settings.values["cvar.bf_upscaler_mode"] = "quality";
     settings.values["upscaler_auto"] = "1";
     settings.values["install_defaults"] = "6";
@@ -7110,7 +7247,8 @@ void NewInstallDefaults(Settings& settings) {
     const bool high = preset == "High" || preset == "Ultra" ||
                       (preset.empty() && std::atof(settings.Get("cvar.native_x_renderer_shadow_scale", "0").c_str()) >= 2.0);
     for (const auto& [key, value] : GraphicsDefaults048(high)) settings.values[key] = value;
-    if (settings.Get("cvar.native_x_renderer_scaling", "") != "nis") settings.values["cvar.native_x_renderer_scaling"] = "fsr";
+    if (settings.Get("cvar.native_x_renderer_scaling", "") != "nis")
+      settings.values["cvar.native_x_renderer_scaling"] = kPresetUpscaler;
     settings.values["upscaler_auto"] = "1";
     settings.values["install_defaults"] = "7";
     settings.Save();
@@ -7167,7 +7305,7 @@ void NewInstallDefaults(Settings& settings) {
       {"cvar.native_grass", "true"}, {"cvar.native_grass_radius", "1440.000000"},
       // Upscaler AMD FSR 1 at Quality, King Kong's default (TekRantGaming, 11 Nov 2026, v0.2.1); NVIDIA NIS from the first
       // answer of an NVIDIA GPU that runs it (upscaler_auto, NoteNisSupport; 20 Nov 2026).
-      {"cvar.native_x_renderer_scaling", "fsr"}, {"cvar.bf_upscaler_mode", "quality"},
+      {"cvar.native_x_renderer_scaling", kPresetUpscaler}, {"cvar.bf_upscaler_mode", "quality"},  // macOS: MetalFX
       // Controls: camera response Modern. Gameplay: performance metrics off (the setting's own default).
       {"cvar.bf_camera_modern", "true"}, {"cvar.bf_performance_metrics", "off"}};
   for (const auto& [key, value] : kDefaults) settings.values[key] = value;
@@ -7183,6 +7321,24 @@ void NewInstallDefaults(Settings& settings) {
   fs::create_directories(settings.path.parent_path(), ec);
   settings.Save();
   REXLOG_INFO("BF settings: a new install: its default settings written{}", test_window ? " (a test window: not fullscreen)" : "");
+}
+
+// Which "cvar.<name>" lines of the settings file are taken at the start: the settings the menus save. Addresses,
+// folders, files, programs, drivers and the server's own settings come only from the command line or the program's
+// defaults, never from the settings file (each one found there is logged and left as it is).
+static bool SettingsFileMayChange(const std::string& name) {
+  static constexpr const char* kExact[] = {"gpu_plugin", "server", "cl", "modules", "install_game", "install_progress",
+                                           "backend", "bf_backend_registry", "bf_discord_app_id", "bf_world_admins"};
+  for (const char* e : kExact)
+    if (name == e) return false;
+  static constexpr const char* kScopes[] = {"app.", "log.", "title.", "kernel.", "bf_gm_", "bf_dev_"};
+  for (const char* p : kScopes)
+    if (name.rfind(p, 0) == 0) return false;
+  static constexpr const char* kWords[] = {"url", "host", "feed", "endpoint", "root", "file", "path", "plugin",
+                                           "driver", "dump", "admin", "password"};
+  for (const char* w : kWords)
+    if (name.find(w) != std::string::npos) return false;
+  return true;
 }
 
 void ApplyStartupDisplaySettings(const fs::path& user_dir) {
@@ -7215,9 +7371,17 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
     if (auto it = settings.values.find(key); it != settings.values.end()) rex::cvar::SetFlagByName(cvar, it->second);
   };
   // Every runtime setting the menu saved ("cvar.<name>"), except the renderer, which OnPreSetup chooses itself
-  // (StartupGpuPlugin).
-  for (const auto& [key, value] : settings.values)
-    if (key.rfind("cvar.", 0) == 0 && key != "cvar.gpu_plugin") rex::cvar::SetFlagByName(key.substr(5), value);
+  // (StartupGpuPlugin), and what SettingsFileMayChange leaves to the command line.
+  for (const auto& [key, value] : settings.values) {
+    if (key.rfind("cvar.", 0) != 0) continue;
+    const std::string name = key.substr(5);
+    if (name == "gpu_plugin") continue;
+    if (!SettingsFileMayChange(name)) {
+      REXLOG_WARN("BF settings: {} in the settings file not taken (set only from the command line)", key);
+      continue;
+    }
+    rex::cvar::SetFlagByName(name, value);
+  }
   if (!REXCVAR_GET(server))
     REXLOG_INFO("BF lang: the game's language at its start: user_language {} (saved {})",
                 rex::cvar::GetFlagByName("user_language"), settings.Get("cvar.user_language", "none"));

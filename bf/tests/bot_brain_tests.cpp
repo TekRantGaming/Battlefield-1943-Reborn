@@ -184,6 +184,28 @@ int main() {
     Check(UnstickStage(5, 13) == Unstick::kBacktrack, "12 s pinned: back along its trail");
     Check(UnstickStage(9, 21) == Unstick::kNewGoal, "20 s pinned: a new flag");
   }
+  // Walking back: never up a fall.
+  {
+    Check(TrailClimbable(-3.0f, 2.0f), "down: always");
+    Check(TrailClimbable(1.2f, 2.0f), "a slope's 1.2 m over 2 m: walked back up");
+    Check(TrailClimbable(1.4f, 0.5f), "a step: under 1.5 m");
+    Check(TrailClimbable(1.9f, 2.0f), "1.9 m over 2 m (44 degrees): walkable");
+    Check(!TrailClimbable(3.4f, 2.3f), "f19's ledge: 3.4 m up over 2.3 m, it fell there");
+    Check(!TrailClimbable(2.0f, 0.4f), "a wall 2 m high");
+  }
+  // A mesh route's leg: back to its line when drifted off it.
+  {
+    float ox = 0, oz = 0;
+    Check(!LegPursuit(0, 0, 10, 0, 4, 0.3f, 0.5f, 2.0f, &ox, &oz), "on the line: aim at the leg's end");
+    Check(LegPursuit(0, 0, 10, 0, 4, -2.7f, 0.5f, 2.0f, &ox, &oz) && std::fabs(ox - 6) < 1e-4f && std::fabs(oz) < 1e-4f,
+          "2.7 m off: back at the line 2 m on");
+    Check(LegPursuit(0, 0, 10, 0, 9.5f, 1.0f, 0.5f, 2.0f, &ox, &oz) && std::fabs(ox - 10) < 1e-4f, "near the end: no further than it");
+    Check(LegPursuit(0, 0, 10, 0, -3, 1.0f, 0.5f, 2.0f, &ox, &oz) && std::fabs(ox) < 1e-4f, "behind the start: to the start");
+    Check(!LegPursuit(0, 0, 0.5f, 0, 3, 3, 0.5f, 2.0f, &ox, &oz), "a leg under 1 m: aim at its end");
+    // f21's slide: the leg 138.5 346.9 to 145.9 336.3, the bot at 138.7 342.8 (2.7 m downhill): it aims back uphill.
+    Check(LegPursuit(138.5f, 346.9f, 145.9f, 336.3f, 138.7f, 342.8f, 0.5f, 2.0f, &ox, &oz) && ox > 140.5f,
+          "f21's slide: aimed back east, up the hill");
+  }
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

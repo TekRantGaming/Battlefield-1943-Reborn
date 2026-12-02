@@ -152,7 +152,7 @@ void DrawMarkNotice(ImGuiIO& io) {
   if (age < 0 || age > 3) return;
   const float alpha = age > 2.5 ? float((3 - age) / 0.5) : 1.0f;
   const std::string text =
-      TRF("MARKED FOR THE LOG ({}): Report an issue on the main menu sends it", bf1943::diagnostics::Marks());
+      TRF("MARKED FOR THE LOG ({}): Report an issue in the pause menu sends it", bf1943::diagnostics::Marks());
   ImDrawList* d = ImGui::GetForegroundDrawList();
   const float size = std::max(16.0f, io.DisplaySize.y / 45.0f);
   ImFont* font = ImGui::GetFont();

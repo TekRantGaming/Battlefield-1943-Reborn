@@ -408,6 +408,15 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
     shm_unlink(full_path.c_str());
     return kFileMappingHandleInvalid;
   }
+#if REX_PLATFORM_MAC
+  // Battlefield 1943 Reborn patch (macOS): the name goes at once. Nothing opens the object by name again (its views
+  // are mapped from this descriptor), and a named object outlives its process: a crash, a kill or a quit that skipped
+  // CloseFileMappingHandle left the guest's memory behind, and every page the game had touched stayed in the
+  // compressor and the swap until a reboot (an M1 MacBook Air after a night of benchmark runs: ~45 GB compressed and
+  // 16.6 GB of swap that no process owned). Unnamed, it is freed with the process's last descriptor and mapping, as
+  // Linux's memfd is; CloseFileMappingHandle's shm_unlink then finds no name.
+  shm_unlink(full_path.c_str());
+#endif
   return ret;
 #endif
 }

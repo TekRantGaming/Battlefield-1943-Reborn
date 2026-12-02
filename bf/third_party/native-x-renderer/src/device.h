@@ -42,6 +42,7 @@ struct HostWindow {
   void* display = nullptr;          // wl_display* (Wayland) or Display* (X11)
   void* wayland_surface = nullptr;  // wl_surface*
   uint32_t x11_window = 0;
+  void* metal_view = nullptr;  // macOS: SDL_MetalView, an NSView whose layer is a CAMetalLayer (MoltenVK draws to it)
   uint32_t (*pixel_size)(bool height) = nullptr;
   // D159: the window's real size when the SDK's is out of date (an X11 surface keeps its own size): the SDK is told.
   void (*real_pixel_size)(uint32_t width, uint32_t height) = nullptr;
@@ -118,6 +119,9 @@ class Device {
   double WaitForFramesInFlight();
   // NXR_FRAME_DUMP (a diagnosis aid): the frame about to be presented, written to a file.
   void DumpFrame();
+#if defined(__APPLE__)
+  void TakeShot();  // F12 (g_shot_sink)
+#endif
   Diligent::RefCntAutoPtr<Diligent::ITexture> dump_staging_;
   struct StageCopy {
     std::string tag;

@@ -193,6 +193,14 @@ static void RefreshPhysicalDevices(void)
             if (spec.channels == 0) {
                 continue;
             }
+            // Battlefield 1943 Reborn: an audio interface can have more channels than PrepareAudioQueue has layouts
+            // for (a Focusrite Clarett 8PreX reports 28), and opening it with its own format then failed with
+            // "Unsupported audio channels". Opened with 8 or 6 of them it ran but played nothing until the default
+            // device changed and SDL reopened it with the streams' stereo. Such an interface plays stereo on the pair
+            // chosen in Audio MIDI Setup (kAudioDevicePropertyPreferredChannelsForStereo).
+            if (spec.channels > 8) {
+                spec.channels = 2;
+            }
 
             size = sizeof(sampleRate);
             if (AudioObjectGetPropertyData(dev, &freqaddr, 0, NULL, &size, &sampleRate) == noErr) {

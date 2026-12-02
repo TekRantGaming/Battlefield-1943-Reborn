@@ -8,7 +8,8 @@
 //   - NVIDIA Image Scaling 1.0.3 (thirdparty/nis, MIT): NVScaler, a compute shader that upscales and sharpens, in
 //     passes of at most 2x per axis (its range), sharpening in the last; NVSharpen at the same size;
 //   - with the bilinear stretch, AMD FidelityFX CAS (thirdparty/cas, MIT) as sharpening: it scales too, up to 4x
-//     the pixels, beyond which the image is stretched first.
+//     the pixels, beyond which the image is stretched first;
+//   - on macOS, Apple MetalFX's spatial scaler (metalfx.h), then FSR's RCAS as its sharpening. Where it cannot run, FSR 1.
 // They read the image as the game composed it, HUD included, in the display's gamma, which is what they are made for.
 // An image larger than the window (a smaller window) is still stretched: the upscalers do not shrink.
 
@@ -17,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -31,13 +33,16 @@
 #include "TextureView.h"
 
 #include "blit.h"
+#if defined(__APPLE__)
+#include "metalfx.h"
+#endif
 
 namespace native_x_renderer {
 
 class Scaling {
  public:
-  enum class Filter { kBilinear, kFsr, kNis };
-  // "bilinear", "fsr" or "nis"; anything else is bilinear (logged).
+  enum class Filter { kBilinear, kFsr, kNis, kMetalFx };
+  // "bilinear", "fsr", "nis" or, on macOS, "metalfx"; anything else is bilinear (logged).
   static Filter ParseFilter(std::string_view name);
   static const char* FilterName(Filter filter);
 
@@ -102,6 +107,9 @@ class Scaling {
   std::array<Diligent::RefCntAutoPtr<Diligent::IShader>, 5> shaders_;  // per Pass
   std::map<std::tuple<Pass, Diligent::TEXTURE_FORMAT>, Pipeline> pipelines_;
   std::array<Diligent::RefCntAutoPtr<Diligent::ITexture>, 3> intermediates_;  // a chain of passes takes them in turn
+#if defined(__APPLE__)
+  std::unique_ptr<MetalFxSpatial> metalfx_;
+#endif
   uint32_t applied_ = 0;
   // The sizes last logged: a line when they change.
   bool logged_ = false;

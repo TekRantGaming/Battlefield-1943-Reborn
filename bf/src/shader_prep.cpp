@@ -70,6 +70,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>  // _NSGetExecutablePath
+#endif
 #endif
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp: a dedicated server draws nothing (no grass map)
@@ -245,6 +248,12 @@ std::filesystem::path ExecutableDir() {
   wchar_t buffer[32768];
   const DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
   return fs::path(std::wstring(buffer, n)).parent_path();
+#elif defined(__APPLE__)
+  char buffer[4096];
+  uint32_t size = sizeof(buffer);
+  if (_NSGetExecutablePath(buffer, &size) != 0) return {};
+  std::error_code ec;
+  return fs::canonical(buffer, ec).parent_path();
 #else
   std::error_code ec;
   return fs::read_symlink("/proc/self/exe", ec).parent_path();
@@ -254,8 +263,15 @@ std::filesystem::path ExecutableDir() {
 // Where the player's own folders go (user, game): beside bf1943.exe, or on Linux beside the AppImage file. The
 // AppImage's program runs from a read only mount (or AppRun's copy of it), so its own folder cannot hold them; the
 // AppImage runtime gives the file's own path in $APPIMAGE (King Kong keeps its files beside the AppImage the same way).
+// macOS: an app bundle is signed and must not change, so from one they go in Application Support; a build run from
+// its build folder keeps them beside the program.
 std::filesystem::path PlayerRoot() {
-#if !defined(_WIN32)
+#if defined(__APPLE__)
+  const fs::path exe_dir = ExecutableDir();
+  if (exe_dir.filename() == "MacOS" && exe_dir.parent_path().filename() == "Contents")
+    if (const char* home = std::getenv("HOME"); home && *home)
+      return fs::path(home) / "Library" / "Application Support" / "BF1943 Reborn";
+#elif !defined(_WIN32)
   if (const char* appimage = std::getenv("APPIMAGE"); appimage && *appimage) return fs::path(appimage).parent_path();
 #endif
   return ExecutableDir();

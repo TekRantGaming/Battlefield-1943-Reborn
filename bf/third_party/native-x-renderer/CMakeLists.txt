@@ -194,6 +194,13 @@ if(TARGET Diligent-SuperResolution-static AND DILIGENT_DLSS_SUPPORTED)
   target_link_libraries(native_x_renderer PRIVATE Diligent-SuperResolution-static)
   target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_DLSS=1)
 endif()
+# Apple MetalFX's spatial scaler (src/metalfx.mm), presenting's fourth upscaler on macOS: Objective-C++ with ARC,
+# against Metal and MetalFX.
+if(APPLE)
+  target_sources(native_x_renderer PRIVATE src/metalfx.mm)
+  set_source_files_properties(src/metalfx.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(native_x_renderer PRIVATE "-framework Metal" "-framework MetalFX")
+endif()
 # The SuperResolution interfaces' headers in every build: src/upscaler.cpp keeps empty pointers to them without DLSS
 # (Linux).
 target_include_directories(native_x_renderer PRIVATE

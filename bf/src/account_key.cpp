@@ -13,6 +13,7 @@
 #include <bcrypt.h>
 #else
 #include <sys/random.h>
+#include <stdlib.h>  // arc4random_buf (macOS)
 #endif
 
 namespace account {
@@ -23,6 +24,9 @@ constexpr char kAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 bool RandomBytes(uint8_t* out, size_t size) {
 #if defined(_WIN32)
   return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, out, ULONG(size), BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#elif defined(__APPLE__)
+  arc4random_buf(out, size);  // macOS: the kernel's CSPRNG, cannot fail
+  return true;
 #else
   size_t got = 0;
   while (got < size) {

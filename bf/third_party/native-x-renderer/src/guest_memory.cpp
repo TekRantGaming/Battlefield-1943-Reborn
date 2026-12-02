@@ -25,6 +25,11 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>  // mach_vm_read_overwrite: macOS has no process_vm_readv
+#include <mach/mach_vm.h>
+#include <pthread/qos.h>  // pthread_set_qos_class_self_np
+#endif
 #endif
 
 #include <xxhash.h>
@@ -74,11 +79,16 @@ void ReleaseCopy(uint8_t* at, size_t size) {
 }
 // Reads `size` bytes of this process's memory at `from` without touching them directly: a page without access fails
 // the read instead of faulting (the SDK's handlers would take a fault as the game's access). ReadProcessMemory on
-// Windows, process_vm_readv on Linux.
+// Windows, process_vm_readv on Linux, mach_vm_read_overwrite on macOS.
 bool ReadOwnMemory(const uint8_t* from, uint8_t* to, size_t size) {
 #if defined(_WIN32)
   SIZE_T read = 0;
   return ReadProcessMemory(GetCurrentProcess(), from, to, size, &read) && read == size;
+#elif defined(__APPLE__)
+  mach_vm_size_t read = 0;
+  const kern_return_t r = mach_vm_read_overwrite(mach_task_self(), mach_vm_address_t(from), size, mach_vm_address_t(to),
+                                                 &read);
+  return r == KERN_SUCCESS && read == size;
 #else
   iovec local{to, size}, remote{const_cast<uint8_t*>(from), size};
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == ssize_t(size);
@@ -89,6 +99,9 @@ void MappingThreadSetup() {
 #if defined(_WIN32)
   SetThreadDescription(GetCurrentThread(), L"NativeXRenderer guest memory mapping");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+  rex::thread::set_current_thread_name("NXR map ahead");
+  pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);  // below the game's threads, as THREAD_PRIORITY_BELOW_NORMAL
 #else
   rex::thread::set_current_thread_name("NXR map ahead");
   setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 5);  // a Linux thread's own nice value

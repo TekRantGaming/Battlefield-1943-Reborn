@@ -80,5 +80,10 @@ uint16_t HostBindPort(uint16_t port);                  // the host port a guest 
 uint16_t HostSendPort(uint32_t ip, uint16_t port);     // a send's destination port
 uint16_t GuestSourcePort(uint32_t ip, uint16_t port);  // a received packet's source port as the guest sees it
 uint16_t GuestOwnPort(uint16_t port);                  // the socket's own port (getsockname) as the guest sees it
+// macOS has only 127.0.0.1 on its loopback: there a 127.0.0.N is 127.0.0.1 with its own block of moved ports
+// (socket_fixes.cpp). The address that goes with HostSendPort's and GuestSourcePort's port, from the same ip and port
+// they were given; elsewhere `ip` as it is.
+uint32_t HostSendAddress(uint32_t ip);
+uint32_t GuestSourceAddress(uint32_t ip, uint16_t port);
 
 }  // namespace bf1943

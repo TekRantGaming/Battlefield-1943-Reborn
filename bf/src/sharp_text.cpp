@@ -43,6 +43,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreGraphics/CoreGraphics.h>
 #endif
 
 #include <native_x_renderer/native_x_renderer.h>
@@ -127,6 +129,11 @@ int ScreenScale() {
   int lines = 1440;
 #if defined(_WIN32)
   if (const int h = GetSystemMetrics(SM_CYSCREEN); h > 0) lines = h;
+#elif defined(__APPLE__)
+  if (CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID())) {
+    lines = int(CGDisplayModeGetPixelHeight(mode));
+    CGDisplayModeRelease(mode);
+  }
 #endif
   return std::clamp((lines + 719) / 720, 2, 4);
 }

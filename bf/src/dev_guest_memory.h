@@ -16,6 +16,10 @@
 #else
 #include <sys/uio.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>  // mach_vm_read_overwrite: macOS has no process_vm_readv
+#include <mach/mach_vm.h>
+#endif
 #endif
 
 namespace bf1943::dev {
@@ -45,9 +49,17 @@ inline bool GuestReadable(const uint8_t* base, uint32_t address, uint32_t size) 
   const uintptr_t last = first + (size ? size - 1 : 0);
   for (uintptr_t p = first & ~(page - 1); p <= last; p += page) {
     uint8_t byte;
+#if defined(__APPLE__)
+    // macOS: mach_vm_read_overwrite of our own task fails the same way (KERN_INVALID_ADDRESS, KERN_PROTECTION_FAILURE).
+    mach_vm_size_t got = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), mach_vm_address_t(p < first ? first : p), 1, mach_vm_address_t(&byte),
+                               &got) != KERN_SUCCESS || got != 1)
+      return false;
+#else
     iovec local{&byte, 1};
     iovec remote{reinterpret_cast<void*>(p < first ? first : p), 1};
     if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != 1) return false;
+#endif
   }
   return true;
 #endif

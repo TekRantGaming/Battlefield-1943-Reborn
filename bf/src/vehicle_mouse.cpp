@@ -64,7 +64,21 @@ std::mutex g_mutex;
 uint32_t g_seat_key = 0;
 Clock::time_point g_axis_seen[8] = {};  // when a part on the concept last stepped in this seat
 bool g_yaw_free = false;                // the seat has a yaw part that turns all the way round (a turret, a mount)
+bool g_squared[8] = {};                 // a part on the concept squares its input (UseLinearInput off: data+0x44)
 std::set<uint32_t> g_logged;            // the seat's parts already logged (once each)
+
+// bf_debug_vehicle_mouse: how fast the seat's first part on each concept turns, from its body's quaternion (body+0x10,
+// four floats; the body at helper+4), with the input the game read and the push it made of it (input x |input| when
+// squared). Issue 112's evidence: a diagonal against a straight movement.
+struct PartRate {
+  uint32_t helper = 0;
+  float q[4] = {};
+  Clock::time_point at{};
+  double angle = 0, seconds = 0, input = 0, push = 0;
+  int steps = 0;
+};
+PartRate g_rate[8];
+Clock::time_point g_rate_logged{};
 }  // namespace
 }  // namespace bf1943
 
@@ -85,10 +99,13 @@ REX_HOOK_RAW(sub_822ADE38) {
       if (seat.key != g_seat_key) {
         g_seat_key = seat.key;
         g_axis_seen[5] = g_axis_seen[6] = {};
+        g_squared[5] = g_squared[6] = false;
         g_yaw_free = false;
         g_logged.clear();
+        g_rate[5] = g_rate[6] = {};
       }
       g_axis_seen[c] = Clock::now();
+      if (!(Load32(base, data + 0x44) >> 24)) g_squared[c] = true;
       if (c == 6 && (!constrained || !(lo < hi) || hi - lo >= 359.0f)) g_yaw_free = true;
       // Once for each part of a seat (13 Nov: with several parts on a concept the last-part test logged every step,
       // 5 MB of log in two minutes).
@@ -117,9 +134,49 @@ REX_HOOK_RAW(sub_822ADE38) {
     StoreF(base, data + 32, drive * float(rate) / 30.0f);
     __imp__sub_822ADE38(ctx, base);
     StoreF(base, data + 32, drive);
-    return;
+  } else {
+    __imp__sub_822ADE38(ctx, base);
   }
-  __imp__sub_822ADE38(ctx, base);
+  // bf_debug_vehicle_mouse: the local seat's parts' turning rates (PartRate above), logged four times a second.
+  if (REXCVAR_GET(bf_debug_vehicle_mouse) && Guest(data) && Guest(input) && Guest(helper)) {
+    using namespace bf1943;
+    const uint32_t c = Load32(base, data + 0x34), body = Load32(base, helper + 4);
+    SeatInfo seat;
+    if ((c == 5 || c == 6) && Guest(body) && LocalSeat(seat)) {
+      const uint32_t state = Load32(base, input + 0x160);
+      const double in = Guest(state) ? LoadF(base, state + (c + 2) * 4) : 0.0;
+      const bool squared = !(Load32(base, data + 0x44) >> 24);
+      float q[4];
+      for (int i = 0; i < 4; ++i) q[i] = LoadF(base, body + 0x10 + 4 * i);
+      const auto now = Clock::now();
+      std::lock_guard lock(g_mutex);
+      PartRate& r = g_rate[c];
+      if (r.helper == 0) r.helper = helper;
+      if (r.helper == helper) {
+        if (r.at != Clock::time_point{}) {
+          // The angle between two orientations: 2 acos |q1 . q2|.
+          const double dot = std::fabs(double(q[0]) * r.q[0] + double(q[1]) * r.q[1] + double(q[2]) * r.q[2] +
+                                       double(q[3]) * r.q[3]);
+          if (std::isfinite(dot)) r.angle += 2.0 * std::acos(std::min(dot, 1.0));
+          r.seconds += std::chrono::duration<double>(now - r.at).count();
+          r.input += std::fabs(in), r.push += std::fabs(squared ? in * std::fabs(in) : in), ++r.steps;
+        }
+        std::copy(q, q + 4, r.q);
+        r.at = now;
+      }
+      if (now - g_rate_logged > std::chrono::milliseconds(250) && (g_rate[5].steps || g_rate[6].steps)) {
+        g_rate_logged = now;
+        auto deg_s = [](const PartRate& p) { return p.seconds > 0 ? p.angle / p.seconds * 57.29578 : 0.0; };
+        auto avg = [](const PartRate& p, double v) { return p.steps ? v / p.steps : 0.0; };
+        REXLOG_INFO("BF vehicle mouse rate: yaw {:.1f} deg/s (input {:.3f}, push {:.3f}), pitch {:.1f} deg/s (input "
+                    "{:.3f}, push {:.3f}); push {:.3f} in all",
+                    deg_s(g_rate[6]), avg(g_rate[6], g_rate[6].input), avg(g_rate[6], g_rate[6].push), deg_s(g_rate[5]),
+                    avg(g_rate[5], g_rate[5].input), avg(g_rate[5], g_rate[5].push),
+                    std::hypot(avg(g_rate[6], g_rate[6].push), avg(g_rate[5], g_rate[5].push)));
+        for (int k : {5, 6}) g_rate[k].angle = g_rate[k].seconds = g_rate[k].input = g_rate[k].push = 0, g_rate[k].steps = 0;
+      }
+    }
+  }
 }
 
 namespace bf1943 {
@@ -145,6 +202,13 @@ unsigned VehicleMouseAxes() {
   if (seat.kind == SeatKind::kDriver && !g_yaw_free) return 0;
   const auto now = Clock::now();
   return (now - g_axis_seen[6] < kFresh ? 1u : 0u) | (now - g_axis_seen[5] < kFresh ? 2u : 0u);
+}
+
+// For plane_mouse.cpp: which of the seat's axes the game squares (bit 0 concept 6, bit 1 concept 5), so the mouse's
+// stick can be shaped to give the same turning speed in every direction (issue 112).
+unsigned VehicleMouseSquaredAxes() {
+  std::lock_guard lock(g_mutex);
+  return (g_squared[6] ? 1u : 0u) | (g_squared[5] ? 2u : 0u);
 }
 
 // Invert vehicle (Settings, Controls): the mouse's up and down for guns, turrets and a vehicle's view. Its own switch

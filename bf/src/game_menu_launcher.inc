@@ -103,6 +103,12 @@
     if (const char* v = std::getenv("BF_DEV_NO_OPEN"); v && *v == '1') return;  // tests: logged only
 #if defined(_WIN32)
     ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    if (fork() == 0) {
+      setsid();
+      execlp("open", "open", url.c_str(), static_cast<char*>(nullptr));
+      _exit(127);
+    }
 #else
     // The desktop's own opener (in a Flatpak it asks the portal). Detached: a browser outlives the game.
     if (fork() == 0) {
@@ -341,10 +347,20 @@
     // pipelines made on this GPU) gets NVIDIA NIS, from the next start (the renderer reads it when it starts). Any
     // other GPU keeps AMD FSR 1, which runs everywhere.
     if (settings_.Get("upscaler_auto", "") == "1") {
+      settings_.values.erase("upscaler_auto");
+#if defined(__APPLE__)
+      // A Mac gets Apple MetalFX, Apple's own scaler for its GPUs (NativeXRenderer's metalfx.h: FSR 1 where it cannot
+      // run).
+      if (settings_.Get("cvar.native_x_renderer_scaling", "") == "fsr") {
+        SetCvar("native_x_renderer_scaling", "metalfx");  // saves
+        REXLOG_INFO("BF upscaler: {}: the default upscaler is Apple MetalFX from the next start", gpu);
+      } else {
+        settings_.Save();
+      }
+#else
       std::string lower = gpu;
       for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
       const bool nvidia = lower.find("nvidia") != std::string::npos;
-      settings_.values.erase("upscaler_auto");
       if (runs && nvidia && settings_.Get("cvar.native_x_renderer_scaling", "") == "fsr") {
         settings_.values["nis_support"] = value, settings_.values["nis_support_gpu"] = gpu;
         SetCvar("native_x_renderer_scaling", "nis");  // saves
@@ -355,6 +371,7 @@
         REXLOG_INFO("BF upscaler: {}: the default upscaler stays AMD FSR 1 ({})", gpu,
                     !nvidia ? "not an NVIDIA card" : !runs ? "NVIDIA NIS does not run on it" : "another upscaler is chosen");
       }
+#endif
     }
     if (settings_.Get("nis_support", "") == value && settings_.Get("nis_support_gpu", "") == gpu) return;
     settings_.values["nis_support"] = value;
@@ -900,7 +917,7 @@
     // toast or video over it.
     static const char* const kAbout = N_("Your graphics card is building every shader the game uses, once, so nothing stutters or pops "
                                          "in while you play. This happens after you install and after each update.");
-    const bool full = std::atoi(Cvar("native_x_renderer_compile_threads").c_str()) > 0;
+    const bool full = std::atoi(Cvar("native_x_renderer_compile_threads").c_str()) != 0;  // -1, or a count saved before
     Chrome(d, io, st, 0);
     Prompts(d, st, st.P(40, 720 - 26 - 40), {{kit::Button::kA, full ? TR("FULL CPU: ON") : TR("FULL CPU: OFF")}}, in, 16);
     const float fraction = p.loading && p.queued ? std::clamp(float(p.done) / float(p.queued), 0.0f, 1.0f) : -1.0f;
@@ -974,8 +991,8 @@
     StampCorner(d, st);
     if (in.accept) clicked = 0;
     if (clicked == 0) {
-      const unsigned all = std::max(4u, std::thread::hardware_concurrency());
-      SetCvar("native_x_renderer_compile_threads", full ? "0" : std::to_string(all));
+      // -1: all the threads of the machine it runs on, as many as its memory takes (D262), not a count from this one.
+      SetCvar("native_x_renderer_compile_threads", full ? "0" : "-1");
       REXLOG_INFO("BF launcher: full CPU for the shaders {}", full ? "off" : "on");
     }
   }
@@ -2721,17 +2738,9 @@
     if (pm_lan_ && test_backend) REXLOG_INFO("BF private match: a LAN match under the test launcher: through its backend");
     o.lan = pm_lan_ && !test_backend;
     if (o.lan) {
-      // The game signs in to the match's own backend, which it can only choose before it starts (once it runs it is
-      // signed in to the main one).
-      if (!pre_game_ && own_backend_ != "127.0.0.1") {
-        // 0.4.2: no refusal; the game starts again and hosts the match from Home (game_menu.cpp HostLanAtStartTick).
-        REXLOG_INFO("BF private match: a LAN match with the game already running: starting again to host it");
-        SavePrivateMatchChoices();
-        SetEnv("BF_HOST_LAN_AT_START", "1"), SetEnv("BF_RESTARTED", "1");
-        if (update::RestartSelf() && quit_) quit_();
-        else pm_error_ = TR("The game could not start again. Close it, start it again and host the LAN match first.");
-        return;
-      }
+      // The game signs in to the match's own backend. Already running, signed in to the main one, it signs in again
+      // there once the match's server (and its backend) is up (PrivateMatchTick; 0.4.2 started the game again).
+      lan_switch_ = !pre_game_ && own_backend_ != "127.0.0.1";
       UseOwnBackend("127.0.0.1");
     }
     const std::string me = settings_.Get("player_name", "");
@@ -2788,7 +2797,9 @@
                 pm_time_limit_, o.dynamic_storm ? "on" : "off", kPmStormTypeNames[pm_storm_type_]);
   }
 
+  bool lan_switch_ = false;  // the game is to sign in to the LAN match's backend once its server is up
   void EndPrivateMatch() {
+    lan_switch_ = false;
     if (!pm_hosting_) return;
     bf1943::StopPrivateMatch();
     pm_hosting_ = pm_joining_ = false;
@@ -2812,12 +2823,29 @@
     if (!pm_hosting_) return;
     const double now = ImGui::GetTime();
     if (now - pm_read_at_ > 0.5) pm_read_at_ = now, pm_status_ = bf1943::ReadPrivateMatchStatus();
+    // Host online and the main backend does not answer (no internet: a Steam Deck away from home, playing with bots;
+    // or the backend down): the same match is hosted on LAN instead, with its own backend, as Host on LAN would. Only
+    // the browser and the players over the internet are missed.
+    if (!pm_lan_ && !pm_joining_ && pm_status_.state == "no backend") {
+      REXLOG_INFO("BF private match: the main backend ({}) does not answer: hosting on LAN instead", pm_status_.why);
+      EndPrivateMatch();
+      pm_lan_ = true;
+      HostPrivateMatch();
+      return;
+    }
     if (pm_joining_ && page_ == Page::kMain && MenuDriverStage() == 2) {
       REXLOG_INFO("BF private match: the player is back on the main menu: the match ends");
       EndPrivateMatch();
       return;
     }
     if (pm_joining_ || pm_status_.state != "registered" || pm_status_.gid.empty()) return;
+    if (lan_switch_) {
+      lan_switch_ = false;
+      bf1943::SwitchOnlineBackend("127.0.0.1");
+      return;
+    }
+    // Signing in to the match's backend, then its lost connection notice taken away (auto_join.cpp).
+    if (!bf1943::OnlineBackendReady() || bf1943::GameDialogsOpen()) return;
     // This PC's own public address, as the backend gives it to joiners, reached through 127.0.0.1 (private_match.h).
     const size_t colon = pm_status_.address.rfind(':');
     in_addr ip{};
@@ -5033,27 +5061,49 @@
 
   // ---- The version gate's pop-up (server_list.h; TekRantGaming, 13 Nov 2026: "reject and prompt outdated clicnt
   // connections give them a popup advising and a button to update now or close"). Over the page that asked to join.
-  void AskToUpdate(const std::string& needs, const std::string& server) {
+  void AskToUpdate(const std::string& needs, const std::string& server, const std::string& gid) {
     update_popup_ = true, update_needs_ = needs, update_server_ = server;
+    update_own_match_ = pm_hosting_ && gid == pm_status_.gid;
     popup_row_ = 1;  // Update now
     REXLOG_INFO("BF join: refused by the version gate: {} needs v{}, this is v{}: the update pop-up", server.empty() ? "the server" : server,
                 needs.empty() ? "?" : needs, BfVersion());
   }
   void UpdatePopup(ImDrawList* d, ImGuiIO& io, Input in) {
     const Stage st = StageOf(io);
+    // Our own Host online refused (the user, 27 Nov 2026: "That message should only show up with "Host Offline" when
+    // it's a self hosted custom game, otherwise it should be "Cancel" and "Update"").
+    const bool own = update_own_match_;
+    const std::string offline =
+        own ? std::string(" ") + TR("Or host offline: a match on this computer and your network, without the servers.") : "";
     const std::string text =
         update_needs_.empty()
             ? TRF("The servers play a newer version than this game's, {}. Update now: it takes a moment, and the game "
                   "starts again by itself.",
-                  BfVersion())
+                  BfVersion()) + offline
             : TRF("The servers play version {}, and this game is version {}. Update now: it takes a moment, and the "
                   "game starts again by itself.",
-                  update_needs_, BfVersion());
+                  update_needs_, BfVersion()) + offline;
+    // Back closes it: with our own match the left button is Host offline, not the way out.
+    if (own && in.back) {
+      update_popup_ = false;
+      REXLOG_INFO("BF join: the update pop-up closed");
+      return;
+    }
     bool yes = false;
-    if (!Question(d, io, st, TR("UPDATE NEEDED"), text, TR("Close"), TR("Update now"), in, yes)) return;
+    if (!Question(d, io, st, TR("UPDATE NEEDED"), text, own ? TR("Host offline") : TR("Cancel"), TR("Update now"), in, yes))
+      return;
     update_popup_ = false;
-    REXLOG_INFO("BF join: the update pop-up answered: {}", yes ? "Update now" : "Close");
-    if (!yes) return;
+    REXLOG_INFO("BF join: the update pop-up answered: {}", yes ? "Update now" : own ? "Host offline" : "Cancel");
+    if (!yes) {
+      if (!own) return;
+      // Host offline: Custom Match's Host on LAN with its saved choices. The match has its own backend in its server,
+      // so no version gate stands in the way.
+      LoadPrivateMatchChoices();
+      pm_lan_ = true;
+      page_ = Page::kPrivateMatch, pm_row_ = kPmHost;
+      HostPrivateMatch();
+      return;
+    }
     // Update now: the update page, which shows the check, the download and the install, then starts the game again.
     update_asked_ = true;
     const auto state = update::State(update::Get().state.load());

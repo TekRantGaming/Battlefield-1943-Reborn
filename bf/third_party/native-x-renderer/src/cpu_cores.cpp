@@ -17,6 +17,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #else
 #include <sched.h>
 
@@ -62,6 +64,13 @@ uint32_t CountCores() {
     at += entry->Size;
   }
   return cores;
+#elif defined(__APPLE__)
+  // macOS: no affinity, no SMT. The performance cores (perflevel0) are the ones the game's threads get; the
+  // efficiency cores would only make a spin wait look affordable when it is not. 0 (unknown) falls back to all.
+  int cores = 0;
+  size_t len = sizeof(cores);
+  if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &len, nullptr, 0) != 0 || cores <= 0) return 0;
+  return uint32_t(cores);
 #else
   cpu_set_t set;
   if (sched_getaffinity(0, sizeof(set), &set) != 0) return 0;
@@ -100,6 +109,8 @@ uint32_t AvailableProcessors() {
   DWORD_PTR process = 0, system = 0;
   if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system))
     for (; process; process &= process - 1) ++n;
+#elif defined(__APPLE__)
+  // macOS has no affinity masks: every processor the system has (hardware_concurrency, below).
 #else
   cpu_set_t set;
   if (sched_getaffinity(0, sizeof(set), &set) == 0) n = uint32_t(CPU_COUNT(&set));

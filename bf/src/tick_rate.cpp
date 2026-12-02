@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -31,7 +32,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
+#elif !defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -39,6 +40,9 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#if defined(__APPLE__)
+#include <rex/memory/virtual_memory.h>  // GetPageSize, Protect
+#endif
 
 // A player's game takes the rate of the server it joins: SetTickRate, before the game's timers are made (a join
 // from the launcher); once they are made the rate is the run's, and a server of another rate is joined by starting
@@ -68,6 +72,16 @@ bool WriteReadOnly(uint8_t* host, uint32_t bits) {
   host[0] = uint8_t(bits >> 24), host[1] = uint8_t(bits >> 16), host[2] = uint8_t(bits >> 8), host[3] = uint8_t(bits);
   DWORD unused = 0;
   VirtualProtect(host, 4, old, &unused);
+  return true;
+#elif defined(__APPLE__)
+  // The host's page is put back as it was, not made read only: on Apple Silicon it is 16 KB, four of the game's
+  // pages, and one of the others can be a writable one.
+  const size_t page = rex::memory::GetPageSize();
+  uint8_t* start = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(host) & ~uintptr_t(page - 1));
+  rex::memory::PageAccess old;
+  if (!rex::memory::Protect(start, page, rex::memory::PageAccess::kReadWrite, &old)) return false;
+  host[0] = uint8_t(bits >> 24), host[1] = uint8_t(bits >> 16), host[2] = uint8_t(bits >> 8), host[3] = uint8_t(bits);
+  rex::memory::Protect(start, page, old);
   return true;
 #else
   const long page = sysconf(_SC_PAGESIZE);
@@ -332,6 +346,106 @@ namespace {
 bool GuestData(uint32_t a) { return a >= 0x10000 && a < 0x80000000u; }  // the heaps (never the image)
 }  // namespace
 
+// The gun on every frame (bf_smooth_motion; 26 Nov 2026, a controller on a Mac: "the gun stuttered a lot when turning,
+// like it's position was updating separately from the view window. When using a mouse, it was locked in place"). The
+// call below ends by writing the gun's place and turn (effect +16 and +32: the lag plus the gun's springs) and the
+// camera's springs (+80 and +96), and nothing reads them back into the next tick; the first person view reads them on
+// every frame. The lag follows the turn stick, which the mouse leaves alone on foot, so turning with a controller the
+// gun stepped at the tick rate over a view that turns on every frame. As the skeletons are (tick_blend.cpp), each frame
+// gets them between their last two ticks' values by the frame's phase, and every tick gets the tick's own back.
+REXCVAR_DECLARE(bool, bf_smooth_motion);  // tick_blend.cpp
+namespace bf1943 {
+uint64_t ClientTicks();  // vehicle_camera.cpp
+double FramePhase();     // tick_blend.cpp
+}  // namespace bf1943
+namespace {
+constexpr uint32_t kGunVectors[] = {16, 32, 80, 96};  // four floats each
+struct GunTrack {
+  uint32_t effect = 0;
+  uint32_t data = 0;  // its camera data when it ran: another weapon at the same address has another
+  uint64_t tick = 0;  // the client ticks done when it ran (bf1943::ClientTicks)
+  bool have_prev = false;
+  float prev[16] = {}, cur[16] = {};
+};
+std::mutex g_gun_mutex;
+std::vector<GunTrack> g_guns;  // the local player's weapons that ran lately, a handful
+
+void ReadGun(const uint8_t* base, uint32_t effect, float out[16]) {
+  for (int v = 0; v < 4; ++v)
+    for (int i = 0; i < 4; ++i) out[v * 4 + i] = GuestFloat(base, effect + kGunVectors[v] + 4 * i);
+}
+void WriteGun(uint8_t* base, uint32_t effect, const float in[16]) {
+  for (int v = 0; v < 4; ++v)
+    for (int i = 0; i < 4; ++i) StoreGuestFloat(base, effect + kGunVectors[v] + 4 * i, in[v * 4 + i]);
+}
+
+// After the call: its new values, and the last ones when it also ran in the tick before.
+void NoteGunTick(const uint8_t* base, uint32_t effect) {
+  const uint64_t tick = bf1943::ClientTicks();
+  const uint32_t data = GuestU32(base, effect);
+  std::lock_guard lock(g_gun_mutex);
+  auto it = std::find_if(g_guns.begin(), g_guns.end(), [&](const GunTrack& t) { return t.effect == effect; });
+  if (it == g_guns.end()) {
+    if (g_guns.size() >= 8)
+      g_guns.erase(std::min_element(g_guns.begin(), g_guns.end(),
+                                    [](const GunTrack& a, const GunTrack& b) { return a.tick < b.tick; }));
+    g_guns.push_back(GunTrack{effect});
+    it = g_guns.end() - 1;
+  }
+  it->have_prev = it->data == data && it->tick + 1 == tick;
+  if (it->have_prev) std::copy(std::begin(it->cur), std::end(it->cur), it->prev);
+  ReadGun(base, effect, it->cur);
+  it->data = data, it->tick = tick;
+}
+
+// A gun that ran in the last tick and is still the same weapon: the only ones written to (a weapon put away may be
+// freed, and its memory reused, by the next tick).
+bool Live(const uint8_t* base, const GunTrack& t) {
+  return t.tick + 1 == bf1943::ClientTicks() && GuestU32(base, t.effect) == t.data;
+}
+}  // namespace
+
+namespace bf1943 {
+void GunBlendPublish(uint8_t* base) {
+  if (!REXCVAR_GET(bf_smooth_motion)) return;
+#if defined(BF_DEV_TOOLS)
+  static const bool off = std::getenv("BF_DEV_NO_GUNBLEND") != nullptr;  // to compare
+  if (off) return;
+#endif
+  const float f = float(std::clamp(FramePhase(), 0.0, 1.0));
+  std::lock_guard lock(g_gun_mutex);
+  int written = 0;
+  for (const GunTrack& t : g_guns) {
+    if (!t.have_prev || !Live(base, t)) continue;
+    float shown[16];
+    for (int i = 0; i < 16; ++i) shown[i] = t.prev[i] + (t.cur[i] - t.prev[i]) * f;
+    WriteGun(base, t.effect, shown);
+    ++written;
+  }
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_GUN_LOG: every 600 publishes, how many wrote a gun and how far the blend moved it from the tick's own.
+  static const bool log = std::getenv("BF_DEV_GUN_LOG") != nullptr;
+  static int publishes = 0, with_gun = 0;
+  static double moved = 0.0;
+  if (log) {
+    ++publishes, with_gun += written > 0;
+    for (const GunTrack& t : g_guns)
+      if (t.have_prev && Live(base, t)) moved += std::fabs(t.cur[0] - t.prev[0]) * (1.0f - f);
+    if (publishes == 600) {
+      REXLOG_INFO("BF gun blend: {} of 600 publishes wrote a gun; the gun's x held back by {:.5f} a publish on average",
+                  with_gun, moved / 600.0);
+      publishes = with_gun = 0, moved = 0.0;
+    }
+  }
+#endif
+}
+void GunBlendRestore(uint8_t* base) {
+  std::lock_guard lock(g_gun_mutex);
+  for (const GunTrack& t : g_guns)
+    if (t.have_prev && Live(base, t)) WriteGun(base, t.effect, t.cur);
+}
+}  // namespace bf1943
+
 REX_EXTERN(__imp__sub_821E68E8);
 REX_HOOK_RAW(sub_821E68E8) {
   const int rate = bf1943::TickRate();
@@ -343,7 +457,11 @@ REX_HOOK_RAW(sub_821E68E8) {
 #else
   constexpr bool log = false;
 #endif
-  if (!scale && !log) return __imp__sub_821E68E8(ctx, base);
+  if (!scale && !log) {
+    __imp__sub_821E68E8(ctx, base);
+    if (GuestData(effect)) NoteGunTick(base, effect);
+    return;
+  }
   // The shares this call takes: the camera data's ReleaseModifier and every spring axis's Damping (the data is shared
   // by every weapon with that camera: put back right after the call, one call at a time).
   static std::mutex mutex;
@@ -373,6 +491,7 @@ REX_HOOK_RAW(sub_821E68E8) {
   }
   __imp__sub_821E68E8(ctx, base);
   while (n > 0) --n, StoreGuestFloat(base, saved_at[n], saved[n]);
+  if (GuestData(effect)) NoteGunTick(base, effect);
 #if defined(BF_DEV_TOOLS)
   static int calls = 0;
   if (log && calls < 6000) {

@@ -7774,3 +7774,145 @@ threads (D135; D257: an integrated GPU on battery-powered hardware)". Desktops (
 D135's count exactly.
 
 **Measured** (ROG Ally, one build, the cap on and off by native_x_renderer_compile_threads_apu, cold starts: runs v257_off_1/2, v257_on_1/2, with cs_def/cs_6 before): the log line names D257 on the Ally; loading frames over 50 ms 13, 13 off against 4, 4 on (and 13, 15 against 4, 4 before); the process's cores while starting 14.4 to 15.2 against 7.2 to 9.5; stored pipelines made 2.7 to 2.8 s after the first draw against 1.4 to 1.8; time to play over all eight cold starts 34, 38, 34, 37 s off (35.8 on average) against 37, 36, 36, 39 on (37.0): about a second later, for a third of the loading hitches; the first seconds of play alike.
+
+## D263 — The ground's depth partitions overlap a little (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the game draws the world in three depth partitions, each with its own projection and viewport depth range
+(near 0.1 to 7.478 m, middle 7.480 to 21.34 m, far 21.34 to 6000 m, as measured). Between the near and middle
+partitions 2 mm were drawn by neither, and the sky showed through as a wavy dotted line on the ground about 7.5 m
+away.
+
+**What:** an opaque, depth-writing ground draw (the terrain's vertex shader, or a ground pixel shader, D241) has its
+viewport depth range widened past its inner bounds by `native_partition_overlap` (0.005 of the bound's distance:
+4 cm at 7.5 m), and its NDC z scaled to match, so the depth it stores is unchanged. Blended passes over the ground
+(tyre tracks) are left alone; drawn twice in the overlap they would darken it. 0 turns it off.
+**Tested:** Guadalcanal: the partitions logged widened to 0.1 to 7.529 m, 7.452 to 21.526 m, and from 21.309 m.
+
+## D264 — The ground shaders' predication is a mask, as on the console (2026-12-01, Claude for Battlefield 1943 Reborn)
+
+**Why:** the seams players saw all over the infantry maps' ground ("dotted lines on rock", long pale cracks across
+dirt) were not gaps. The terrain's and the ground patches' pixel shaders choose their textures per pixel (steep
+ground's rock, flat ground's dirt) from the heightmap's slope, in predicated code skipped by a predicated jump. The
+translator made that a branch per pixel, so where a 2x2 quad's pixels took both ways the textures fetched inside had
+undefined derivatives: a random, often tiny, mip along the edge, which follows the heightmap's 1 m grid. Forcing the
+top mip removed every one; textures fetched outside the branches were fine. The console masks predicated code across
+its threads instead.
+
+**What:** for the ground's pixel shaders (`SetQuadPredication`, NXR's `QuadPredication`): a predicated exec or
+instruction in an exec with a texture fetch runs for a whole quad if any of its pixels takes it ("any" from fine
+derivatives of 0 or 1: no subgroup operations), each pixel's writes (registers, the predicate, the previous scalar,
+the address register, kills, exports) kept only where its own condition holds; a predicated jump over code that is
+all predicated the other way, with no predicate written, is taken only if the whole quad takes it. ALU-only
+predicated execs still branch per pixel (their results are per pixel; derivatives are taken later, in uniform
+flow). `NXR_QUAD_PREDICATION=0` (tests): as before.
+**Tested:** Guadalcanal, the 27 seams a player marked, each captured at the player's camera: every one shows with it
+off and none with it on. M4 Max, 2560x1440
+Ultra, a pose on the ground: 117.0 FPS off, 113.6 on (about 3%). Wake Island and Iwo Jima, 20 poses on the ground around each map's
+flags, off and on: the same pictures (no seams there either way, those being flat). Wake's far terrain has one pixel
+shader not among the ground's (0CA42FB2B62FA692), added by hash. A player's own check on all three maps found no seams
+left.
+**Not taken:** each pixel's own gradients from its interpolators evaluated one pixel over (shadow registers, frac
+taken as its argument): it removed the seams too but cost 13% (8.5% trimmed to the instructions feeding the fetches),
+the shadow registers live through the translator's main loop.
+## D258 — No soft shadows on alpha tested draws (2026-11-27, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 26 Nov 2026, on an M4 Max: "it should be able to easily handle this game on ultra settings", and
+27 Nov: "Fix the alpha test costs". Timed by pass on Wake Island (a busy view, 16 bots, render 2954x720), the main pass
+was 10.6 ms of a 16 ms frame, nearly all of it pixel work, and the ~300 draws a frame with the game's alpha test
+(leaves, branches, nets: a quarter of the draws) about 4.7 ms of it. A fragment that may be discarded is shaded in full
+whether or not something nearer covers it later, and foliage is layer over layer of cards: each layer ran D197's soft
+filter (a blocker search and 16 gathers).
+
+**What:** draws with the game's alpha test get D197's numbers as 0, the game's own filter, unless
+`native_x_renderer_soft_shadows_alpha_tested` is on. Every other draw keeps the soft shadows; the shadows the leaves cast
+are drawn by what they fall on and stay soft. The setting is off by default on macOS only: elsewhere it is on, and the
+soft shadows stay on those draws as before. Suggested for every platform (TekRantGaming's call): a discarded fragment
+is shaded in full on any GPU, so the same saving should hold there; measured on Apple Silicon only.
+
+**Tested:** the same fly-over twice each way, alternating (runs at-hard, at-soft): 98.1 and 98.3 FPS against 90.1 and
+90.6, the 1 % low 49.9 and 49.7 against 40.2 and 41.0, the busy GPU time 12.8 ms against 15.5 (soft shadows off
+everywhere: 12.2). Frames saved at the same moment of the fly-over show no difference that can be seen. Also tried and
+dropped (runs last-*, pre-*): the alpha tested draws held back until after the opaque draws (the game's opaque draws
+write stencil where their depth test passes, so their order is visible; with that ignored, the pass took as long), and a
+depth-only first pass for them (MoltenVK and Metal keep the translated shader's colour work, so the leaves were shaded
+twice: 21 ms against 15).
+
+## D259 — Pipelines Metal cannot compile left out on that Mac (2026-11-27, Claude for Battlefield 1943 Reborn)
+
+**Why:** hotfix 0.4.8.1 shipped the players' 0.4.8 pipeline uploads (3,371 pipelines in all). On an M4 Max under macOS
+26.7, 16 of them (15 with vertex shader ACDC14B71948C0B0, one with 1B4EBA8B2370E9A7) crash Apple's shader compiler
+service every time (LLVM out of memory, `MTLCompilerService`), whether Metal compiles one shader at a time or many;
+Metal gives up after its retries and MoltenVK reports VK_ERROR_INITIALIZATION_FAILED. The same 16 fail on the 0.4.8
+build given the new list, so they came with the list, not with SDK v0.11. The retries took minutes at every start that
+compiled the stored pipelines: the shader page after the update stayed up for 4 minutes, and draws waiting for those
+pipelines (D101, 3 s each) stopped the picture for 15 s in a match.
+
+**What:** on macOS, a pipeline whose compilation failed is listed by a key that holds across runs (its state, its
+shaders by name) in `<storage>.metal-failed`, beside the stored pipelines in the cache folder (gone at every update),
+under the macOS version (another version's compiler may take them: the list starts again). PipelineCache::Get gives
+none for a listed pipeline, as for one that could not be created: the stored pipelines count it done, a draw needing it
+is skipped at once. A failure is listed whether a draw or the stored pipelines' progress met it (CompileFailed). Such
+a pipeline is an empty slot in the cache, as one that could not be created always was; the binding set and texture
+releases (D111) pass over empty slots (they read through one at the first release, 2.5 s in, at every start that left
+a pipeline out).
+
+**Tested:** two first starts after the update on one cache folder (run cold-d254): the first compiled 3195 stored
+pipelines with 16 failures in 255 s and listed them; the second left the 16 out ("16 pipelines Metal could not compile
+on this Mac are left out"), had no failure, and created its stored pipelines in 2.9 s. In matches (bench, Wake
+Island, 16 bots): with 3 pipelines listed, every start read through an empty slot 2.5 s in until the releases passed
+over them; after that, two runs with no crash, no failure and no frame over 50 ms (85.5 FPS both).
+
+## D260 — No MSAA on Apple GPUs (2026-11-27, Claude for Battlefield 1943 Reborn)
+
+**Why:** with host MSAA (2x or 4x), Metal's shader compiler on an M4 Max under macOS 26.7 runs out of memory on the
+shadow receivers' pixel shaders (19,000 to 50,000 lines of Metal once translated: hundreds of samples, each made twice
+for a signed and an unsigned view, and the soft shadows' filter at every compare, D197). The same pipeline at one sample
+compiles in 4 s; at 2x or 4x the compiler service dies (`llvm::report_bad_alloc_error` in the AGX back end) and Metal
+gives up after minutes of retries. These were D259's 16 pipelines: all 4x, from other players' MSAA in the shared list,
+compiled for every Mac player whatever their setting.
+
+Tried, with the failing pipelines rebuilt outside the game from MoltenVK's Metal source: optimizing for size, no early
+fragment tests, no signed samples, no derivatives: none compiled. Without the samples' gradients (or bias) the largest
+compiled alone, and a translator change to the implicit LOD (Battlefield 1943 never sets an LOD bias: 1.9 million draws
+measured) made each one compile; but two at once still ran the service out of memory, one at a time took 20 minutes at a
+first start, and a run still lost one. In a match at 2x, 13 pipelines failed (36 FPS, 220 frames over 50 ms).
+
+**What:** on macOS, `MsaaSetting` (renderer.cpp) is always 1, with one warning when the setting asks for more; the
+stored multisampled pipelines are left out when the storage opens (no draw can take them); the game's menu shows MSAA
+greyed out at Off with a note. Other platforms are unchanged.
+
+**Tested:** a match asking for 4x (bench, Wake Island, 16 bots): "MSAA 4x is not available on this GPU", the 598 stored
+multisampled pipelines left out, no pipeline failed, no frame over 50 ms; the stored pipelines made 5.1 s after the menu.
+
+## D261 — The GPU benchmark timed right on any MoltenVK (2026-11-28, Claude for Battlefield 1943 Reborn)
+
+**Why:** Apple GPUs take a timestamp only where a Metal encoder ends, and MoltenVK writes a `vkCmdWriteTimestamp` at
+the end of the encoder that is open when it is asked for. D150's duration query began and ended inside the dispatches'
+one compute encoder, so both ends read the same moment: 0.002 ms on an M4 Max (an RTX 4070 Ti takes 5.58), and the
+first start's auto detect took the Mac for the fastest GPU there is. A patch to MoltenVK fixed it on our builds, but SDK
+v0.11 takes MoltenVK from the Vulkan SDK, unpatched. And the result is the shortest of sixteen runs or more, so one run
+that read 0.002 ms decided it (two of four starts on our patched MoltenVK).
+
+**What:** on macOS, a 16-byte buffer update (a blit encoder of its own) just before the query begins and just after it
+ends, so the start is taken before the timed dispatches and the end after them; and a run that reads under 0.25 ms (a
+GPU twenty times an RTX 4070 Ti) is left out of the shortest. Other platforms are unchanged.
+
+**Tested:** six starts (bench, Wake Island), every run of each logged: three on our patched MoltenVK 1.4.1, three on
+Homebrew's stock MoltenVK 1.4.2. Every run read 8.30 to 8.68 ms; the results 8.306 to 8.325 ms on both.
+
+## D262 — Pipelines compile on no more threads than this machine has, and its memory takes (2026-11-28, Claude for Battlefield 1943 Reborn)
+
+**Why:** the launcher's full CPU switch saved this machine's thread count as `native_x_renderer_compile_threads`, and
+any count above 0 was used as it was. A settings file taken to another machine kept the count: one made on a 16 thread
+M4 Max compiled on 16 threads on a 10 core M4 Mac mini and an 8 core M1 MacBook Air. Nothing weighed memory either,
+though a GPU's compiler holds a few hundred MB for one of the game's largest pipelines (Apple's ran out on the MSAA
+variants, D260).
+
+**What:** at the device's creation, a limit for this machine: its hardware threads, and one for each 512 MB of memory
+available beyond 1 GB left to the game (Windows: the physical memory available; Linux: MemAvailable; macOS: the free,
+inactive and speculative pages). Every value is held to it: 0 (D135's all but two threads, 4 to 16), a count, and the
+switch's new value -1 (all this machine takes). The switch saves -1, not a count, and a count saved before counts as
+the switch on. The log line says both: `pipelines compile on 14 threads (D135; this machine takes 16 now, D262)`.
+**Tested:** an M4 Max (16 threads, 15.7 GB available): 0 compiled on 14 threads, -1 and 64 on 16. On a cold Metal
+cache (a new app, all 2,898 pipelines compiled), the 14 threads' Metal compiler processes held 3.6 to 3.8 GB in all,
+about 265 MB each on average and 2 GB the largest: 512 MB a thread leaves room for the uneven ones.

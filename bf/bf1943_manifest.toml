@@ -8,4 +8,13 @@ game_root = "assets"
 [entrypoint]
 file_path = "assets/default.xex"
 out_directory_path = "generated/default"
-includes = ["overrides.toml", "missing_funcs.toml"]
+includes = ["overrides.toml", "missing_funcs.toml", "share_registers.toml"]
+# cpuopt (2 Dec 2026): guest registers that no hook reads from its caller kept in C++ locals, which Clang keeps in
+# host registers, instead of PPCContext memory (docs: codegen-pipeline.md, Registers in Locals).
+cr_as_local = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+non_argument_as_local = true
+non_volatile_as_local = true
+forward_stack_stores = true

@@ -484,7 +484,7 @@ class ServerList {
       fd_set read;
       FD_ZERO(&read);
       FD_SET(s, &read);
-      timeval wait{0, long(std::max(0.0, until - Now()) * 1e6)};
+      timeval wait{0, decltype(timeval::tv_usec)(std::max(0.0, until - Now()) * 1e6)};
       if (select(int(s) + 1, &read, nullptr, nullptr, &wait) <= 0) break;
       char reply[64];
       const int n = recvfrom(s, reply, sizeof(reply), 0, nullptr, nullptr);
@@ -686,7 +686,7 @@ class ServerList {
       FD_ZERO(&read);
       FD_SET(s, &read);
       const double left = until - Now();
-      timeval wait{0, long(std::max(0.0, left) * 1e6)};
+      timeval wait{0, decltype(timeval::tv_usec)(std::max(0.0, left) * 1e6)};
       if (select(int(s) + 1, &read, nullptr, nullptr, &wait) <= 0) break;
       char reply[64];
       const int n = recvfrom(s, reply, sizeof(reply), 0, nullptr, nullptr);

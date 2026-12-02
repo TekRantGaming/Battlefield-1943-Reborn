@@ -409,6 +409,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetSoftShadowFetchConstant(u32 fetch_constant) { soft_shadow_fetch_constant_ = fetch_constant; }
   // Modification::vertex::nan_clip: the largest coordinate a good position may have (kNanClipLargest by default).
   void SetNanClipLargest(float largest) { nan_clip_largest_ = largest; }
+  // Pixel shaders: predication as the console does it, a mask, not a branch per pixel. A predicated exec or
+  // instruction runs for a whole 2x2 quad if any of its pixels takes it, each pixel's results (registers, the
+  // predicate, the previous scalar, the address register, kills, exports) kept only where it does; a predicated jump
+  // over code that is all predicated the other way is taken only if all of the quad's pixels take it. So a quad stays
+  // together, and the textures fetched in a branch have the quad's derivatives; with the quad split they were
+  // undefined, a random tiny mip, a dotted line where the branch changes (Battlefield 1943's ground on steep and
+  // flat ground: D264).
+  void SetQuadPredication(bool on) { quad_predication_ = on; }
+  // Battlefield 1943 Reborn patch (a host renderer's option, on by default): whether float operations are decorated
+  // NoContraction (no fusing into FMA, the console's rounding). Off for SPIRV-Cross's MSL (MoltenVK), which writes each
+  // such operation as a call to an [[clang::optnone]] (so not inlined) function: hundreds a shader, and Apple GPUs spill
+  // their registers around them (the M1 Air at 720p: 19.5 FPS with them, 90 without). Off, the position output is also
+  // decorated Invariant on its member, the one SPIRV-Cross reads: MSL's [[position, invariant]], so a depth prepass and
+  // the main pass still place a vertex alike.
+  void SetNoContraction(bool on) { no_contraction_ = on; }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -1029,6 +1044,23 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   // offset (u, v, layer) are in var_main_soft_shadow_coordinates_.
   u32 soft_shadow_fetch_constant_ = UINT32_MAX;
   float nan_clip_largest_ = kNanClipLargest;
+  bool quad_predication_ = false;     // SetQuadPredication
+  // While a predicated exec's or instruction's block is open (SetQuadPredication): this pixel's own condition.
+  spv::Id exec_lane_mask_ = 0, instruction_lane_mask_ = 0;
+  bool jump_predication_ = false;  // UpdateExecConditionals for a jump
+  u32 jump_cf_ = 0;
+  std::vector<bool> quad_jumps_;  // by CF index: the predicated jumps taken only if the whole quad takes them
+  std::vector<bool> quad_execs_;  // by CF index: the execs with texture fetches (the others branch per pixel)
+  u32 exec_cf_ = 0;               // the exec being translated
+  bool exec_block_quad_ = false;  // the open predicated exec block is a quad's
+  bool QuadExec() const {
+    return quad_predication_ && exec_cf_ < quad_execs_.size() && quad_execs_[exec_cf_];
+  }
+  void FindQuadJumps();
+  spv::Id LaneMask();                    // the open blocks' conditions for this pixel, or 0
+  spv::Id QuadAny(spv::Id condition);    // the condition for any pixel of the quad (uniform control flow only)
+  void MaskedStore(spv::Id value, spv::Id pointer);  // a store kept only where LaneMask holds
+  bool no_contraction_ = true;  // SetNoContraction
   u32 soft_shadow_register_ = UINT32_MAX;
   // The components of that register the taps wrote: the compare is replaced only when all four were.
   u32 soft_shadow_tap_mask_ = 0;

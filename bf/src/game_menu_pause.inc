@@ -268,11 +268,12 @@
     }
     pause_row_ = std::clamp(pause_row_, 0, count - 1);
     int clicked = -1;
-    float y = lst.P(0, 238).y;
+    // (2 Dec 2026, eleven rows with Report an issue: a little tighter, the last three small, clear of the prompts.)
+    float y = lst.P(0, 232).y;
     for (int i = 0; i < count; ++i) {
-      const bool compact = i >= kPauseExit;
-      if (i == kPauseExit) y += st(12);
-      const float h = compact ? st(36) : st(43);
+      const bool compact = i >= kPauseReport;
+      if (i == kPauseReport) y += st(8);
+      const float h = compact ? st(34) : st(40);
       const ImVec2 a(lst.P(48, 0).x, y), b(lst.P(400, 0).x, y + h);
       const bool sel = i == pause_row_;
       const bool hover = rows_have_input && ImGui::IsMouseHoveringRect(a, b);
@@ -292,6 +293,7 @@
       if (i == kPauseSuicide) note = TR("RESPAWN AT A FLAG");
       else if (i == kPauseSquad) note = comms::Squad() > 0 ? TRF("SQUAD {}", comms::Squad()) : TR("NO SQUAD");
       else if (i == kPauseTeam) note = TR("TO THE OTHER SIDE");
+      else if (i == kPauseReport) note = TR("F12 FIRST: A SCREENSHOT");
       if (sel) {
         kit::Glyph(d, PromptStyle(), kit::Button::kA, "Enter", ImVec2(b.x - st(18) - st(20), a.y + h * 0.5f), st(20));
       } else if (!note.empty()) {

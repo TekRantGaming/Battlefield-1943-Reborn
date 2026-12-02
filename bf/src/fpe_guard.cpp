@@ -150,7 +150,9 @@ const bool g_installed = (bf1943::InstallFpeGuard(), true);
 #else
 
 namespace bf1943 {
-void InstallFpeGuard() {}  // Windows: the vectored handler above is installed at startup.
+// Windows: the vectored handler above is installed at startup. macOS: Apple Silicon ignores FPCR's trap enables, so
+// float math never raises a signal there.
+void InstallFpeGuard() {}
 }  // namespace bf1943
 
 #endif  // __linux__
