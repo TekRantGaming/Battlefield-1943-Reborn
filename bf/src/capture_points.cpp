@@ -159,6 +159,14 @@ std::vector<CapturePoint> ReadPoints(const uint8_t* base) {
     }
     out.push_back(std::move(p));
   }
+  // A takeable point of another level (the last one's, LevelTagOfMost) is left out: no letter, no map name from it.
+  std::vector<std::pair<std::string, bool>> names;
+  for (const CapturePoint& p : out) names.emplace_back(p.name, p.capturable);
+  if (const std::string level = LevelTagOfMost(names); !level.empty())
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const CapturePoint& p) {
+                return p.capturable && !PointLevelTag(p.name).empty() && PointLevelTag(p.name) != level;
+              }),
+              out.end());
   // The letters: the points a team can take, by the level file's Index, then by name.
   std::stable_sort(out.begin(), out.end(), [](const CapturePoint& a, const CapturePoint& b) {
     if (a.capturable != b.capturable) return a.capturable;
