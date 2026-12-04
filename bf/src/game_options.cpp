@@ -22,9 +22,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
@@ -175,6 +177,56 @@ REX_HOOK_RAW(sub_82708590) {
   const bool scaled = REXCVAR_GET(bf_music_volume) < 100.0 || REXCVAR_GET(bf_effects_volume) < 100.0 ||
                       REXCVAR_GET(bf_voices_volume) < 100.0;
   if (sound && scaled) base[sound + 0x104] |= 0x40;
+}
+
+// Head bob (bf_head_bob): the first person camera (sub_82201188) takes the soldier's camera bone from its animation,
+// sub_82280FF8(soldier, ?, out 4x4 at r5), and puts it on the view, only with the game's own CameraBobbing option on
+// (its read at 0x822012B8). Original keeps it as the game has it; Medium and Low blend it toward its rest pose.
+REXCVAR_DEFINE_STRING(bf_head_bob, "original", "BF1943", "The walking and running camera bob: original, medium or low");
+constexpr uint32_t kCameraBoneCaller = 0x82201358;
+// The bone's rotation blended toward the identity (rows made orthonormal again) and its offset times k.
+static void ScaleBone(uint8_t* base, uint32_t out, float k) {
+  float r[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) r[i][j] = (i == j ? 1.0f - k : 0.0f) + k * LoadF(base, out + 16 * i + 4 * j);
+  auto unit = [](float* v) {
+    const float n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (n > 0) v[0] /= n, v[1] /= n, v[2] /= n;
+  };
+  auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+  unit(r[0]);
+  for (int j = 0; j < 3; ++j) r[1][j] -= dot(r[0], r[1]) * r[0][j];
+  unit(r[1]);
+  r[2][0] = r[0][1] * r[1][2] - r[0][2] * r[1][1];  // right x up = back, as the game's rows
+  r[2][1] = r[0][2] * r[1][0] - r[0][0] * r[1][2];
+  r[2][2] = r[0][0] * r[1][1] - r[0][1] * r[1][0];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) StoreF(base, out + 16 * i + 4 * j, r[i][j]);
+  for (int j = 0; j < 3; ++j) StoreF(base, out + 48 + 4 * j, k * LoadF(base, out + 48 + 4 * j));
+}
+
+REX_EXTERN(__imp__sub_82280FF8);
+REX_HOOK_RAW(sub_82280FF8) {
+  const uint32_t lr = uint32_t(ctx.lr), out = ctx.r5.u32;
+  __imp__sub_82280FF8(ctx, base);
+  if (lr != kCameraBoneCaller || !out) return;
+  // At rest the bone is the identity; walking and running sway it by about 2 cm and half a degree (run bob-probe).
+  const std::string mode = REXCVAR_GET(bf_head_bob);
+  const float k = mode == "low" ? 0.2f : mode == "medium" ? 0.5f : 1.0f;
+  if (k != 1.0f) ScaleBone(base, out, k);
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_BOB=1: the bone's matrix as the camera takes it (scaled), 5 times a second (rows: right, up, back, place).
+  if (static const bool dev = std::getenv("BF_DEV_BOB") != nullptr; dev) {
+    static auto at = std::chrono::steady_clock::now();
+    if (std::chrono::steady_clock::now() - at > std::chrono::milliseconds(200)) {
+      at = std::chrono::steady_clock::now();
+      float m[16];
+      for (int i = 0; i < 16; ++i) m[i] = LoadF(base, out + 4 * i);
+      REXLOG_INFO("BF bob: {:.4f} {:.4f} {:.4f} | {:.4f} {:.4f} {:.4f} | {:.4f} {:.4f} {:.4f} | {:.4f} {:.4f} {:.4f}",
+                  m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14]);
+    }
+  }
+#endif
 }
 
 namespace bf1943 {

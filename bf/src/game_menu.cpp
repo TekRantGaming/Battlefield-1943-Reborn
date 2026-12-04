@@ -5548,6 +5548,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                                  TR("How hard the camera shakes. 100% is the Xbox 360's; lower it if the shaking "
                                  "bothers you."),
                                  "bf_camera_shake_strength", 10, 200, 5, Percent, 100));
+    // The user, 2 Dec 2026: a friend got motion sick; "Low, Medium, and Original (default), for Head Bob"
+    // (game_options.cpp: the first person camera bone's sway, scaled). After Camera shake (the user, 4 Dec 2026).
+    rows.push_back(Choice(N_("Camera"), N_("Head bob"),
+                          TR("How much the view sways and bounces as you walk and run on foot. Lower it if the motion "
+                          "makes you feel sick. Original is the game's own. Applies at once."),
+                          "bf_head_bob", {{TR("Original"), "original"}, {TR("Medium"), "medium"}, {TR("Low"), "low"}}));
     // 13 Nov 2026: the HUD's size (the soldier's and the vehicles' HUD and the crosshair; NativeXRenderer scales each
     // part about the screen's corner, edge or centre it hangs on) and, apart from it, the minimap's.
     // 0.4.2 ("a toggle-able option above HUD scale for SMG ADS being either Zoom In or Iron Sight"): fov.cpp.
