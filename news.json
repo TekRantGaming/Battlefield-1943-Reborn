@@ -1,17 +1,52 @@
 {
-  "edition": "0.4.8.7 edition",
+  "edition": "0.4.8.8 edition",
   "status": "",
   "items": [
     {
-      "id": "release-0487",
-      "kind": "update",
-      "kicker": "Out now · Update 0.4.8.7",
-      "title": "Update 0.4.8.7 is out",
-      "text": "Gameplay is reaching a stable point, so our focus now shifts to making the bots much better: navigation meshes for every map and tuned bot behaviour. Coming: kick bots out of vehicles, as in earlier Battlefield games, so they don't hog them.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md",
-      "button": "Read the notes",
+      "id": "community-night-1",
+      "kind": "event",
+      "kicker": "Coming soon · Community Night",
+      "title": "Community Night starts soon",
+      "text": "Our first Community Night is about to start on an official 1943 Reborn server. Update to 0.4.8.8 so you are ready, and join the Discord for the start time. What the night holds stays a surprise until then.",
+      "date": "2026-12-04",
+      "link": "https://discord.gg/8eakYSvBZS",
+      "button": "Join the Discord",
+      "until": "2026-12-05",
+      "priority": 80,
       "lead": true
+    },
+    {
+      "id": "release-0488",
+      "kind": "update",
+      "kicker": "Out now · Update 0.4.8.8",
+      "title": "Update 0.4.8.8 is out",
+      "text": "Rifles aimed down the sights kick with every shot again, server owners get a bots_total setting, plus general bug fixes. Your game updates itself.",
+      "date": "2026-12-04",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.8.md",
+      "button": "Read the notes",
+      "priority": 70
+    },
+    {
+      "id": "0488-ads",
+      "kind": "update",
+      "kicker": "0.4.8.8 · Gameplay",
+      "title": "Aim down the sights",
+      "text": "Each shot's kick plays as the game animates it again, instead of being smoothed away. The steady gun now steadies your weapon only while the view turns.",
+      "date": "2026-12-04",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.8.md#gameplay",
+      "button": "Read more",
+      "priority": 65
+    },
+    {
+      "id": "0488-bots-total",
+      "kind": "update",
+      "kicker": "0.4.8.8 · Server owners",
+      "title": "Players and bots together",
+      "text": "A new bots_total setting in server.json holds players and bots at that many while bots play: 32 on a 64 player server gives 16 players 16 bots.",
+      "date": "2026-12-04",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.8.md#server-owners",
+      "button": "Read more",
+      "priority": 64
     },
     {
       "id": "0487-bots-focus",
@@ -115,8 +150,12 @@
   ],
   "upcoming": [
     {
+      "date": "2026-12-04",
+      "text": "Community Night"
+    },
+    {
       "label": "Now",
-      "text": "Update 0.4.8.7 out for everyone"
+      "text": "Update 0.4.8.8 out for everyone"
     },
     {
       "label": "Next",
