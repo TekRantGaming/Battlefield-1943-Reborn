@@ -241,6 +241,7 @@ GuestMemory::~GuestMemory() {
 bool GuestMemory::Initialize() {
   InitializeCommon();
   page_hashes_.assign(kBufferSize >> GetPageSizeLog2(), 0);
+  if (GetPageSizeLog2() > kSubPageShift) sub_hashes_.assign(kBufferSize >> kSubPageShift, 0);
   page_writes_.assign(kBufferSize >> GetPageSizeLog2(), PageWrites{});
   checked_window_.assign(kBufferSize >> GetPageSizeLog2(), 0);
   BufferDesc desc;
@@ -464,6 +465,7 @@ bool GuestMemory::UploadUnwatched(uint32_t page_first, uint32_t page_count) {
     // No hash of what the mirror holds now: once watched again, the page is copied at its first request.
     page_hashes_[page] = 0;
   }
+  HashSubPages(start, length, copy_ + start);  // (the 4 KB hashes: of the copy, what the mirror receives)
   uploaded_bytes_ += length;
   ++copies_;
   ++total_copies_;
@@ -638,6 +640,7 @@ bool GuestMemory::WriteIfChanged(uint32_t address, const uint8_t* data, uint32_t
     copy_valid_[page] = false;
     checked_window_[page] = 0;
   }
+  ClearSubPages((address >> page_shift) << page_shift, (((address + size - 1) >> page_shift) - (address >> page_shift) + 1) << page_shift);
   {
     auto watch_lock = AcquireLock();  // (SDK v0.11+: OnPhysicalWrite runs under the watch lock)
     OnPhysicalWrite({address, size}, true);
@@ -717,6 +720,7 @@ void GuestMemory::Upload(uint32_t page_first, uint32_t page_count) {
     page_hashes_[page_first + i] = XXH3_64bits(snapshot_.data() + (size_t(i) << page_shift), page_size);
     copy_valid_[page_first + i] = false;  // the unwatched pages' copy no longer holds what the mirror does (D110)
   }
+  HashSubPages(start, length, snapshot_.data());
   EnsureMirror(start, length);
   recorder_->UpdateBuffer(buffer_, start, length, snapshot_.data());
   uploaded_bytes_ += length;
@@ -725,8 +729,24 @@ void GuestMemory::Upload(uint32_t page_first, uint32_t page_count) {
   in_read_state_ = false;
 }
 
+void GuestMemory::HashSubPages(uint32_t start, uint32_t length, const uint8_t* data) {
+  if (sub_hashes_.empty()) return;
+  for (uint32_t off = 0; off < length; off += kSubPageSize)
+    sub_hashes_[(start + off) >> kSubPageShift] = XXH3_64bits(data + off, kSubPageSize) | 1;  // never 0 (unknown)
+}
+void GuestMemory::ClearSubPages(uint32_t start, uint32_t length) {
+  if (sub_hashes_.empty()) return;
+  std::fill(sub_hashes_.begin() + (start >> kSubPageShift), sub_hashes_.begin() + ((start + length) >> kSubPageShift), 0);
+}
+
 uint64_t GuestMemory::MirrorHash(uint32_t start, uint32_t length) const {
   if (!length || start >= kBufferSize || length > kBufferSize - start) return 0;
+  if (!sub_hashes_.empty()) {  // a host page over 4 KB: the range's own 4 KB pieces
+    const uint32_t first = start >> kSubPageShift, last = (start + (length - 1)) >> kSubPageShift;
+    for (uint32_t sub = first; sub <= last; ++sub)
+      if (!sub_hashes_[sub]) return 0;
+    return XXH3_64bits(sub_hashes_.data() + first, size_t(last - first + 1) * sizeof(uint64_t));
+  }
   const uint32_t page_shift = GetPageSizeLog2();
   const uint32_t first = start >> page_shift, last = (start + (length - 1)) >> page_shift;
   for (uint32_t page = first; page <= last; ++page)
