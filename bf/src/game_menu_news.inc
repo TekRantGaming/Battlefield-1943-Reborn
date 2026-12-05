@@ -387,6 +387,7 @@
   }
 
   bool OpenNews(const char* why) {
+    if (bf1943::EditorApp()) return false;  // the editor app shows no game news
     news_feed_ = NewsFeedNow();
     if (!news_feed_) {
       menu_error_ = news::Done() ? TR("No news right now: it could not be reached.")

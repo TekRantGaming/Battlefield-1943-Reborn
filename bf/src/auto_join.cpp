@@ -62,8 +62,17 @@ REXCVAR_DEFINE_BOOL(bf_join_open_squad, false, "BF1943",
                     "Entering a match joins an open squad (the game's Start in open squad at Loading complete)");
 
 namespace bf1943 {
+// Map editor tests (map_editor.cpp): start the match script's clock now (BF_MATCH_SCRIPT_WAIT=1 holds it until then).
+std::atomic<bool> g_match_script_start{false}, g_match_script_started{false};
+// When the pad hook last saw the soldier come into the world (on foot or seated; steady clock ticks, 0 while out of
+// it): the spawn retry's test, so a value left from the level before (the hook may not run while one loads) never
+// counts for the next.
+std::atomic<int64_t> g_local_in_world_since{0};
+}  // namespace bf1943
+namespace bf1943 {
 
 void ApplyControllerSettings(uint8_t* gamepad, bool menu_open, bool seated);  // input_settings.cpp
+bool EditorApp();  // game_menu.cpp: the map editor as an application of its own
 void LookPad(uint8_t* gamepad, bool seated);                     // look.cpp
 bool LocalOnFoot();                                              // look.cpp: the vehicle seeker
 bool LocalSeated(const uint8_t* base);                           // look.cpp: in a vehicle, any seat
@@ -144,6 +153,11 @@ struct Driver {
   uint32_t disconnect_reason = 0;  // the game client's disconnect reason: 0 ok, 4 kicked, ...
   bool ended = false, lost = false;  // the connection ended; and without BF leaving (the server went away)
   bool exit_chosen = false;          // the player chose Exit Game (no notice follows)
+  // The level loading now cannot be played (a custom map this game could not have: custom_maps.cpp loads a stand in
+  // so the load completes): Exit Game as soon as it is loaded, with no Loading complete press or spawn before it.
+  // At a map change in a match the old level's Loading complete is already seen: a Loading complete after the ask.
+  bool leave_when_loaded = false;
+  Clock::time_point leave_asked_at{};
   bool player_ok = false;            // the player's own A on BF's autosave notice (the sign in's A)
   int dialogs = 0;                    // the game's dialogs open now (its menu's numDialogs command)
   Clock::time_point dialog_at{};      // when the first of them opened
@@ -215,7 +229,17 @@ uint16_t Step() {
     const char* v = std::getenv("BF_PLAYER_SPAWN");
     return v && *v == '1';
   }();
-  if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && AutoTest() && !player_spawn &&
+  if (g.stage == Stage::kInGame && g.seen_ready && g.leave_when_loaded && g.ready_at > g.leave_asked_at) {
+    g.leave_when_loaded = false;
+    g.entered = g.spawning = true;  // nothing more for this level
+    g.script.clear();
+    g.exit_chosen = true;
+    g.flash_calls.push_back("cmd:doExitLevel|");
+    REXLOG_INFO("BF menu driver: the level loaded is a stand in for a map this game could not have: Exit Game");
+  }
+  // The map editor app spawns its soldier itself as each of its levels loads (after every build too): the editor comes
+  // on at once, with nothing for the person to press on the spawn screen.
+  if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && (AutoTest() || EditorApp()) && !player_spawn &&
       (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > 4.0)) {
     g.spawning = true;
     g.spawn_at = now;
@@ -230,14 +254,60 @@ uint16_t Step() {
       const std::string b = presses.substr(pos, comma - pos);
       // lsr, lsl: the left stick right or left (the spawn screen's kit choice), carried in the two button bits XInput
       // leaves unused and turned into the stick where the driver's press joins the pad (13 Nov 2026).
-      const uint16_t button = b == "b" ? 0x2000 : b == "up" ? 0x0001 : b == "down" ? 0x0002 : b == "left" ? 0x0004
-                              : b == "right" ? 0x0008 : b == "lsr" ? 0x0400 : b == "lsl" ? 0x0800 : kA;
+      // y: the deploy screen's Set to flag spawn.
+      const uint16_t button = b == "b" ? 0x2000 : b == "y" ? 0x8000 : b == "x" ? 0x4000 : b == "up" ? 0x0001
+                              : b == "down" ? 0x0002 : b == "left" ? 0x0004 : b == "right" ? 0x0008
+                              : b == "lsr" ? 0x0400 : b == "lsl" ? 0x0800 : kA;
       g.script.push_back({i ? 2.0 : 0.5, button});
       pos = comma + 1;
     }
     g.script_at = now;
     g_walking = true;
     REXLOG_INFO("BF menu driver: level loaded, spawning");
+  }
+  // Tests and the editor app: the spawn presses done but the deploy screen still up (a heavy level after a build: the
+  // presses came before it was ready, and the soldier never spawned, me424): A again every 4 s, ten times. Only until
+  // the soldier first leaves the deploy screen: after a death it is the person's (or the test's) own to spawn again.
+  // Never into a stand in level's Exit Game. A player's own game presses nothing.
+  {
+    static Clock::time_point retry_at{};
+    static int retries = 0;
+    static bool spawned = false;  // the soldier was in the world (on foot or seated) since this level's spawn presses
+    static Clock::time_point level_spawn_at{};  // whose: a new level's spawn presses start it all again
+    if (!g.spawning || g.spawn_at != level_spawn_at) retries = 0, spawned = false, retry_at = now, level_spawn_at = g.spawn_at;
+    // On foot, or seated (a plane's seat on Coral Sea too) with the deploy screen down, both for 2 s on end since the
+    // spawn presses (the pad hook's test alone read true on the deploy screen after a reload: me460, me461).
+    static Clock::time_point seated_from{};
+    const int64_t in_world_since = g_local_in_world_since.load();
+    const bool seated_now = in_world_since && in_world_since > g.spawn_at.time_since_epoch().count() && !SpawnMouseActive();
+    if (!seated_now) seated_from = now;
+    const bool seated_settled = seated_now && Since(seated_from) > 2.0;
+    if (g.spawning && !spawned && (LocalOnFoot() || seated_settled)) {
+      spawned = true;
+      REXLOG_INFO("BF menu driver: in the world ({}): no more deploy screen presses for this level",
+                  LocalOnFoot() ? "on foot" : "seated");
+    }
+    if ((AutoTest() || EditorApp()) && !player_spawn && g.spawning && !g.exit_chosen && !spawned && g.script.empty() &&
+        Since(g.spawn_at) > 8.0 && SpawnMouseActive() && retries < 10 && Since(retry_at) > 4.0) {
+      retry_at = now, ++retries;
+      g.script.push_back({0.2, kA});
+      g.script_at = now;
+      REXLOG_INFO("BF menu driver: still on the deploy screen: A again ({} of 10)", retries);
+    }
+#if defined(BF_DEV_TOOLS)
+    // BF_SUICIDE_AT=<s> (tests): the soldier dies that long after the first level's spawn presses, wherever he is (in a
+    // vehicle's seat too, where the editor's own steps do not run): the deploy screen is the test's own after it.
+    static const double suicide_at = [] {
+      const char* v = std::getenv("BF_SUICIDE_AT");
+      return v && *v ? std::atof(v) : 0.0;
+    }();
+    static bool suicided = false;
+    if (suicide_at > 0 && !suicided && g.spawning && Since(g.spawn_at) > suicide_at) {
+      suicided = true;
+      REXLOG_INFO("BF menu driver: test suicide ({})", spawned ? "in the world" : "not in the world");
+      g.flash_calls.push_back("cmd:suicide|");  // (as SuicideNow, whose lock this step already holds)
+    }
+#endif
   }
   // Loading complete for the player: the game's own Start (enterInGame), or Start in open squad, once the level is
   // ready after a join (TekRantGaming, 10 Nov 2026: a join loads straight into the server; docs/MENUS-PLAN.md). Test runs
@@ -420,7 +490,7 @@ void StartAutoJoin(const std::string& server) {
   std::lock_guard<std::mutex> lock(g.mutex);
   g.server = server;
   g.seen_query = g.seen_loading = g.seen_ready = g.spawning = g.entered = g.load_screen = false;
-  g.ended = g.lost = g.exit_chosen = false;
+  g.ended = g.lost = g.exit_chosen = g.leave_when_loaded = false;
   g.disconnect_reason = 0;
   // Our menu emptied BF's button list; reload BF's menu (as leaving a match does) so Quick Match is there again.
   g.flash_calls.push_back("_root.exitMainMenu");
@@ -436,7 +506,7 @@ void StartTutorial() {
   std::lock_guard<std::mutex> lock(g.mutex);
   g.server = "Tutorial";
   g.seen_query = g.seen_loading = g.seen_ready = g.spawning = g.entered = g.load_screen = false;
-  g.ended = g.lost = g.exit_chosen = false;
+  g.ended = g.lost = g.exit_chosen = g.leave_when_loaded = false;
   g.disconnect_reason = 0;
   g.flash_calls.push_back("cmd:startTutorial|");
   Enter(Stage::kQuickMatch);  // its load next (onStartLoading), as a join's
@@ -517,6 +587,12 @@ void LeaveMatch() {
   std::lock_guard<std::mutex> lock(g.mutex);
   g.exit_chosen = true;
   g.flash_calls.push_back("cmd:doExitLevel|");
+}
+// The level loading now is a stand in (custom_maps.cpp): leave as soon as it is loaded (Step).
+void LeaveWhenLoaded() {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  g.leave_when_loaded = true;
+  g.leave_asked_at = Clock::now();
 }
 void SuicideNow() {
   std::lock_guard<std::mutex> lock(g.mutex);
@@ -1139,6 +1215,9 @@ void TriggerRenderDocCapture();       // dev_renderdoc.cpp: the match script's "
 #endif
 }  // namespace bf1943
 #if defined(BF_DEV_TOOLS)
+namespace native_x_renderer {
+extern std::atomic<bool> g_frame_dump_now;  // device.cpp: NXR_FRAME_DUMP=<dir>,rain,<frames> starts when set
+}  // namespace native_x_renderer
 namespace {
 // The tests' keys (the scripts' "key=<name>" words): the keys held now against those held before.
 void ScriptKeys(std::set<std::string>& down, const std::set<std::string>& now) {
@@ -1251,8 +1330,13 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   if (static bool world_host_done = false; !world_host_done && (bf1943::LocalSeated(base) || bf1943::LocalOnFoot())) {  // the soldier is in
     world_host_done = true;
     if (const char* h = std::getenv("BF_DEV_WORLD_HOST"); h && *h) {
+      // The menu's join said whether it is a Reborn (official) server (world_sync.h JoinedReborn): kept. A join by the
+      // dev pad's own Quick Match never passed the menu: its server stands for an official one.
+      const bool menu_joined = !bf1943::world::JoinedHost().empty(), reborn = bf1943::world::JoinedReborn();
       bf1943::world::NoteJoined(h);
-      REXLOG_INFO("BF dev world host: the world asked of {}", h);
+      bf1943::comms::NoteJoined(h);  // and its voice and chat relay (Community Night 1's song comes on it)
+      bf1943::world::SetJoinedReborn(menu_joined ? reborn : true);
+      REXLOG_INFO("BF dev world host: the world asked of {}, its chat relay joined", h);
     }
   }
 #endif
@@ -1410,6 +1494,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     static std::chrono::steady_clock::time_point in_world_since{};
     static bool was_in_world = false;
     if (in_world && !was_in_world) in_world_since = std::chrono::steady_clock::now();
+    if (in_world != was_in_world)
+      bf1943::g_local_in_world_since.store(in_world ? int64_t(in_world_since.time_since_epoch().count()) : 0);
     was_in_world = in_world;
     const bool settled = std::chrono::steady_clock::now() - in_world_since > std::chrono::seconds(2);
     if (start && in_world && !settled && !passing && !menu_was_open)
@@ -2055,9 +2141,20 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       if (seated) bf1943::SeatZoomPad(p[6]);  // (a test's left trigger too: put in after the read above)
     }
   }
-  if (!match_script.empty() && bf1943::InMatch() && !menu && !bf1943::g_walking) {
+  // BF_MATCH_SCRIPT_WAIT=1 (map editor tests): the script's clock starts when the editor's test script says
+  // (map_editor.cpp "matchclock"), e.g. after a build's reload and the next spawn.
+  static const bool script_waits = [] {
+    const char* v = std::getenv("BF_MATCH_SCRIPT_WAIT");
+    return v && *v == '1';
+  }();
+  const bool restart_clock = bf1943::g_match_script_start.exchange(false);
+  if (!match_script.empty() && bf1943::InMatch() && !menu && !bf1943::g_walking &&
+      (!script_waits || bf1943::g_match_script_started.load())) {
     static std::chrono::steady_clock::time_point began{};
-    if (!began.time_since_epoch().count()) began = std::chrono::steady_clock::now();
+    if (!began.time_since_epoch().count() || restart_clock) {
+      began = std::chrono::steady_clock::now();
+      REXLOG_INFO("BF match script: its clock starts ({} inputs)", match_script.size());
+    }
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     uint16_t held = 0;
     // "key=<name>" (the SDK's key names, keybinds.cpp: key=W, key=LMB, key=Space): that key held on the keyboard, through
@@ -2100,6 +2197,11 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
           bf1943::WheelNotch(1);
           REXLOG_INFO("BF match script: wheel notch");
         }
+        continue;
+      }
+      // "dump" (ads-fire-0487): NXR_FRAME_DUMP=<dir>,rain,<frames>'s burst starts at that moment (frames of a shot).
+      if (w == "dump") {
+        if (!native_x_renderer::g_frame_dump_now.exchange(true)) REXLOG_INFO("BF match script: frame burst");
         continue;
       }
       if (w.size() == 3 && (w[0] == 'l' || w[0] == 'r') && w[1] == 's') {

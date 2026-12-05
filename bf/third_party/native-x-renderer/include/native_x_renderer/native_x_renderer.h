@@ -482,6 +482,38 @@ WorldState CurrentWorldState();
 // frames) is dried at once. Each such jump in that time dries them again.
 void SnapWorld(double seconds);
 
+// Community Night 1 (TekRantGaming, 3 Dec 2026; an event): the sky as a disco to the beat of the song the server streams
+// (the game's event_music.cpp): the clouds, the horizon, the distance and ground fog, the storm and the lightning in the
+// beat's colours, and a light in the clouds on each beat. amount 0: none (the sky as ever). Set by the game's sound
+// thread each 5 ms while the song plays.
+struct Disco {
+  float amount = 0.0f;                   // 0 to 1: how much of the disco (the song's fade in and out)
+  float color[3] = {};                   // the beat's colour, linear and saturated: the low sky, the fog, the light
+  float color2[3] = {};                  // a second colour: the sky's top
+  float pulse = 0.0f;                    // the beat's light now, 0 to 1 (1 on a bar's first beat, dying in 0.16 s)
+  float bass = 0.0f, high = 0.0f;        // the song's bass and highs now, 0 to 1
+  uint32_t beat = 0;                     // counts the beats: each one lights another part of the clouds
+  float bolt = 0.0f;                     // a bar's lightning bolt now, 0 to 1 (struck on the bar's first beat)
+  uint32_t bar = 0;                      // counts the bars: each one's bolt another shape, somewhere else ahead
+  // A map's own look for the night (the server's, Community Night 1's Iwo Jima): 0 none, 1 neon80s (the sky, the fog,
+  // the clouds, the light on the world and the lamps in neon purples, pinks and cyans), by theme_amount (0 to 1).
+  uint32_t theme = 0;
+  float theme_amount = 0.0f;
+  // Wake Island's show (TekRantGaming, 4 Dec 2026: "a light show using the skybox ... night club lasers lights shoot up
+  // into the sky on the horizon ... spinning dancing objects in the skybox ... it should all be white or yellow ... the
+  // skybox could look like a disco ball", then "full RGB lighting ... all the light sources on the map should suddenly
+  // beat to the music and the ground fog too", then the storm's): searchlights and laser fans round the level, a
+  // mirror ball over its middle, its spots on the sky and the world. show: 0 none, 1 the white and yellow light show,
+  // 2 the RGB club (the lamps and a club's smoke on the ground to the beat), 3 the storm's (all of 2 in the storm).
+  uint32_t show = 0;
+  float show_amount = 0.0f;  // 0 to 1 (the song's fade)
+  float song_time = 0.0f;    // seconds into the song by its frames (the server's clock: the same on every screen)
+  uint32_t song_beat = 0;    // the song's own beat number (the encoder's): the lasers' patterns change by its bars
+};
+void SetDisco(const Disco& disco);
+// The look set now (SetDisco), for the renderer's own light and lamps.
+Disco DiscoNow();
+
 // D163: lamps that move with a model (a jeep's headlights): a draw of the main view with this many indices (one of the
 // model's levels of detail) is that model; its lamps are in its own space (x right, y up, z forward), placed each frame
 // by its world matrix, three rigid rows (the position in their fourth floats) in its vertex shader's float constants

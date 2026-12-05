@@ -423,7 +423,7 @@ std::string CapturePointTitle(const std::string& name) {
   if (s == "AIRSUPERIORITY") return "Air Superiority";
   bool start = true;
   for (char& c : s) {
-    if (c == '_') {
+    if (c == '_' || c == ' ') {  // a name of the map's own may have spaces (map_file.h Flag::name)
       c = ' ', start = true;
       continue;
     }

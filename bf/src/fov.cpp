@@ -84,6 +84,12 @@ REXCVAR_DEFINE_DOUBLE(bf_ads_fov, 86.0, "BF1943",
                       "The first person weapon's field of view while aiming down sights: the camera width it is drawn at, at 16:9 in degrees (86 to 120)");
 
 namespace bf1943 {
+// The vertical field of view the main camera is drawn with this frame (radians, bf_fov's mapping included): the map
+// editor (map_editor.cpp) projects its markers and the pointer's ray with it.
+std::atomic<float> g_view_fov{0.0f};
+// The map editor's flat top view (map_editor.cpp, Shift T): the camera's vertical field of view in degrees while it is
+// on (a narrow one from high up, nearly orthographic); 0: off, the game's (and bf_fov's) as always.
+std::atomic<float> g_editor_fov_deg{0.0f};
 bool LocalSeatedNow();  // hud_glyphs.cpp: the local soldier sits in a vehicle (from the pad hook)
 // The game's own vertical field of view this frame (radians, before our mapping), zoom included: look.cpp scales the
 // mouse by how far a zoom narrows it.
@@ -175,6 +181,12 @@ double MappedAs(double radians, double chosen, double weight) {
   return 2.0 * std::atan(k * std::tan(radians * 0.5));
 }
 double Mapped(double radians, double weight = 1.0) { return MappedAs(radians, Chosen(), weight); }
+// The main and second camera's field of view: the map editor's flat top view's when it is on, else Mapped.
+double CameraFov(double radians) {
+  const float e = bf1943::g_editor_fov_deg.load(std::memory_order_relaxed);
+  if (e >= 1.0f && e <= 60.0f) return double(e) * kPi / 180.0;
+  return Mapped(radians, 1.0);
+}
 
 // The gun seats and the plane's cockpit (the user, 24 Nov 2026: "Let's have Vehicle FOV also affect first-person plane
 // view, first-person on turrets, and tank seat 2 turrets"): the game's own views there are narrower than on foot (a
@@ -312,7 +324,7 @@ REX_HOOK_RAW(sub_82583248) {
     const double before_map = ctx.f1.f64;
 #endif
     const double native = ctx.f1.f64;
-    ctx.f1.f64 = Mapped(ctx.f1.f64);
+    ctx.f1.f64 = CameraFov(ctx.f1.f64);
     {
       // The gun seats and the cockpit (GunSeatView): the slider's width, a gun seat's zoom to its own view.
       bf1943::SeatInfo seat;
@@ -393,6 +405,7 @@ REX_HOOK_RAW(sub_82583248) {
                     ctx.f1.f64 * 180.0 / kPi, Chosen(), bf1943::LocalSeatedNow());
     }
 #endif
+    bf1943::g_view_fov.store(float(ctx.f1.f64), std::memory_order_relaxed);  // as rendered: the map editor's picking
   }
   __imp__sub_82583248(ctx, base);
 }
@@ -422,7 +435,7 @@ REX_HOOK_RAW(sub_825832B8) {
 // aspect was set before the renderer knew the screen (still 16:9) is widened here as well.
 REX_EXTERN(__imp__sub_82623DB8);
 REX_HOOK_RAW(sub_82623DB8) {
-  if (uint32_t(ctx.lr) == kSecondViewCaller) ctx.f1.f64 = Mapped(ctx.f1.f64);
+  if (uint32_t(ctx.lr) == kSecondViewCaller) ctx.f1.f64 = CameraFov(ctx.f1.f64);
   ctx.f2.f64 = Widened(ctx.f2.f64);
   __imp__sub_82623DB8(ctx, base);
 }

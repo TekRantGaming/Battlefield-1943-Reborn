@@ -1606,6 +1606,7 @@ BOOL CALLBACK FindOwnWindow(HWND h, LPARAM p) {
 namespace {
 // The shot as a JPEG in <user dir>/screenshots: 1280 wide at most (a box filter), the 20 newest kept. `src` is 32-bit
 // pixels, `pitch` bytes a row, BGRA or RGBA.
+bool g_last_shot_black = false;  // the map editor's agent screenshots (LastScreenshotBlack)
 bool SaveShot(const fs::path& user_dir, const uint8_t* src, int w, int h, size_t pitch, bool bgra) {
   if (!src || w <= 0 || h <= 0) return false;
   const int step = std::max(1, (w + 1279) / 1280);
@@ -1623,6 +1624,7 @@ bool SaveShot(const fs::path& user_dir, const uint8_t* src, int w, int h, size_t
       uint8_t* o = &rgb[(size_t(y) * ow + x) * 3];
       for (int k = 0; k < 3; ++k) o[k] = uint8_t(sum[k] / uint32_t(step * step));
     }
+  g_last_shot_black = std::all_of(rgb.begin(), rgb.end(), [](uint8_t v) { return v < 4; });
   std::string jpg;
   stbi_write_jpg_to_func([](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size_t(size)); },
                          &jpg, ow, oh, 3, rgb.data(), 85);
@@ -1660,7 +1662,15 @@ void ShotTaken(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t 
 }  // namespace
 #endif
 
+#if defined(_WIN32) || defined(__APPLE__)
+bool LastScreenshotBlack() { return g_last_shot_black; }
+#else
+bool LastScreenshotBlack() { return false; }
+#endif
 bool TakeScreenshot(const fs::path& user_dir) {
+#if defined(_WIN32) || defined(__APPLE__)
+  g_last_shot_black = false;
+#endif
 #if defined(__APPLE__)
   // macOS: the renderer copies the frame it presents next (no screen recording permission needed). True once asked.
   g_shot_dir = user_dir;

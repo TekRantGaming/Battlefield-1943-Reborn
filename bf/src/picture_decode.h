@@ -9,4 +9,7 @@
 
 namespace bf1943 {
 std::vector<uint8_t> DecodePicture(const uint8_t* data, size_t size, int& width, int& height);
+// A PNG (or JPEG) as greyscale heights, 16 bits a pixel (an 8 bit one stretched to 16), rows top first: the map editor's
+// heightmap import. Empty when it is not one it can read or is more than 8192 pixels a side.
+std::vector<uint16_t> DecodeGrey16(const uint8_t* data, size_t size, int& width, int& height);
 }

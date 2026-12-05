@@ -16,6 +16,8 @@ Layers, outermost first (see docs/02-dedicated-server-join.md):
 """
 import asyncio
 import contextlib
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -1074,11 +1076,13 @@ class ServerSide(asyncio.DatagramProtocol):
 
 def event_times(text_):
     """Reborn Operations' times from a list ("night,dawn"; daybreak, night_ops and day said too), each once, in order;
-    both when none is known."""
+    both when none is known. "plain" (daytime, clear, classic said too; Community Night 1, TekRantGaming 3 Dec 2026:
+    the tanks map's round "Daytime, plain"): a round with no event, the original game's daytime world."""
     out = []
     for t in str(text_).replace(';', ',').split(','):
         t = t.strip().lower()
-        t = 'night' if t in ('night', 'night_ops', 'nightops') else 'dawn' if t in ('dawn', 'daybreak', 'day') else ''
+        t = ('night' if t in ('night', 'night_ops', 'nightops') else 'dawn' if t in ('dawn', 'daybreak', 'day') else
+             'plain' if t in ('plain', 'daytime', 'clear', 'classic') else '')
         if t and t not in out:
             out.append(t)
     return out or ['night', 'dawn']
@@ -1120,6 +1124,7 @@ class World:
 
     def __init__(self, host):
         self.host = host
+        self.key_tries = {}  # address: [tries, since] (admin key tries paced)
         self.day_night, self.hour, self.day_minutes = False, 16.0, 0.0
         self.cover, self.rate, self.weather = 0.35, 0.33, 0.0
         self.fog = self.ground_fog = 0.0
@@ -1130,6 +1135,7 @@ class World:
         # host's own world, listed as Reborn Operations. An event server is neither. configure() sets them.
         self.classic = self.custom = False
         self.refused_at = -100.0  # the last refused change said in the log (one line in ten seconds)
+        self.map_seen = None  # the map whose world was last looked for (custom_map_file, apply_map)
         self.seconds = self.evolve = 0.0
         self.at = time.monotonic()
         self.admins, self.key = set(), ''
@@ -1140,7 +1146,9 @@ class World:
         # rotation dealing each round's map and time (server_rotation.cpp, rotation_deck.h). night_ops and daybreak
         # are then the round now running, switched from --event-file (rotation_event.txt) as the next level loads.
         self.reborn_ops = False
-        self.times = []  # its times: 'night', 'dawn'
+        self.times = []  # its times: 'night', 'dawn', 'plain'
+        self.plain = False  # Reborn Operations: a plain round now (no event; the original game's daytime world)
+        self.base_weather_system = False  # the server's own Weather switch (an event round turns the system on)
         self.event_file, self.event_read = '', 0.0
         self.event_seq = None  # rotation_event.txt's number last taken (None: not read yet)
         self.round_map = self.next_time = self.next_map = ''  # the round's map, and the next round's time and map
@@ -1148,6 +1156,9 @@ class World:
         self.announce_at, self.announced = 0.0, None  # the round's chat line: when, and for which round
         self.base_wind = 0.3  # the server's own wind (Night Ops leaves it alone; Daybreak's build drives it)
         self.round, self.progress, self.stage = None, 0.0, -1  # Night Ops: the round's build (match)
+        # Community Night 1 (community_night.py, a map's show with hold_storm): the build held at most at storm_cap
+        # while the show plays, and at least at storm_floor after it (None: the tickets alone)
+        self.storm_cap = self.storm_floor = None
         self.held = set()  # Night Ops: what an admin set this round (NIGHT_OPS_HELD), which the build leaves alone
         self.tickets = 0  # each team's tickets at the round's start, from match.txt; 0: the level's own (read_match)
         self.ramp_from = time.monotonic()
@@ -1260,12 +1271,12 @@ class World:
 
     @property
     def event_name(self):
-        return 'Night Ops' if self.night_ops else 'Daybreak' if self.daybreak else ''
+        return 'Night Ops' if self.night_ops else 'Daybreak' if self.daybreak else 'Daytime' if self.plain else ''
 
     @property
     def round_time(self):
-        """The round now as Reborn Operations says it: 'night', 'dawn' or '' (Classic)."""
-        return 'night' if self.night_ops else 'dawn' if self.daybreak else ''
+        """The round now as Reborn Operations says it: 'night', 'dawn', 'plain' or '' (Classic)."""
+        return 'night' if self.night_ops else 'dawn' if self.daybreak else 'plain' if self.plain else ''
 
     def event_fog(self):
         """The surface fog's depth and sparseness for the event now running: Daybreak's calf deep patches, else the
@@ -1281,31 +1292,42 @@ class World:
         is asked for). Its time becomes the event: the hour, the stage table from its start, the surface fog, the wind;
         an admin's settings of the round before end. first: the file's first read (this host just started, perhaps
         mid-round): the event is taken, and the round's progress from match.txt as ever."""
-        night, dawn = time_ == 'night', time_ == 'dawn'
+        night, dawn, plain = time_ == 'night', time_ == 'dawn', time_ == 'plain'
         self.round_map, self.next_time, self.next_map = round_map, next_time, next_map
-        if not (night or dawn):
+        if not (night or dawn or plain):
             return
         was = self.event_name
-        self.night_ops, self.daybreak = night, dawn
+        self.night_ops, self.daybreak, self.plain = night, dawn, plain
+        self.weather_system = self.base_weather_system or self.scheduled
         self.event_fog()
         if not dawn:
             self.wind = self.base_wind  # Night Ops' wind is the server's own (Daybreak's storm drove it)
         self.held = set()
-        self.night_ops_clock()
+        if plain:
+            # A plain round: the original game's daytime world (CLASSIC_WORLD; its wind the server's own), no storm,
+            # no event clock. Not locked as a Classic server's is: the server stays Reborn Operations.
+            self.advance()
+            for key, value in CLASSIC_WORLD.items():
+                if key != 'wind':
+                    setattr(self, key, value)
+        else:
+            self.night_ops_clock()
         self.stage = -1
         if not first:
             # The next level is loading: match.txt shows the last round until the new one's ticket counters are made
             # (match_rules.cpp), and its storm must not come back. Its rows are passed over until the round changes.
             self.stale_round = self.round
             self.ramp_from = self.round_from = time.monotonic()
-            self.set_night_ops(0.0)
+            if not plain:
+                self.set_night_ops(0.0)
         self.host.note('world: Reborn Operations: %s on %s%s (%s); next %s' % (
             self.event_name, round_map or '?', ' as the level loads' if not first else '',
             'was %s' % was if was and was != self.event_name else 'the same time as before' if was else 'the first round',
             self.next_said() or 'not dealt yet'))
 
     def next_said(self):
-        name = 'Night Ops' if self.next_time == 'night' else 'Daybreak' if self.next_time == 'dawn' else ''
+        name = ('Night Ops' if self.next_time == 'night' else 'Daybreak' if self.next_time == 'dawn' else
+                'Daytime' if self.next_time == 'plain' else '')
         return '%s on %s' % (name, self.next_map) if name and self.next_map else ''
 
     def read_event(self):
@@ -1342,6 +1364,31 @@ class World:
     def event_held(self):
         return self.DAYBREAK_HELD if self.daybreak else self.NIGHT_OPS_HELD
 
+    def apply_map(self, path):
+        """A custom map's own world (the map editor's Environment tab: its file's [world] table, bf/src/map_file.h
+        World), taken when the server starts playing it. A Night Ops server keeps its night (its time and day and
+        night); the weather, fog, clouds and wind follow the map. Unreadable or no [world]: nothing changes."""
+        try:
+            import tomllib
+            with open(path, 'rb') as f:
+                w = tomllib.load(f).get('world')
+        except Exception:
+            return False
+        if not isinstance(w, dict):
+            return False
+        num = lambda k, d, lo, hi: max(lo, min(hi, float(w.get(k, d)))) if isinstance(w.get(k, d), (int, float)) else d
+        if not self.night_ops:
+            self.day_night = bool(w.get('day_night', False))
+            self.hour = num('hour', 16.0, 0.0, 24.0) % 24.0
+            self.day_minutes = num('day_minutes', 0.0, 0.0, 1440.0)
+        self.cover, self.rate = num('cloud_cover', 0.35, 0.0, 1.0), num('cloud_rate', 0.33, 0.0, 1.0)
+        self.weather, self.fog = num('weather', 0.0, 0.0, 1.0), num('fog', 0.0, 0.0, 1.0)
+        self.ground_fog, self.wind = num('ground_fog', 0.0, 0.0, 1.0), num('wind', 0.3, 0.0, 1.0)
+        self.cloud_height = num('cloud_height', 450.0, 200.0, 1500.0)
+        self.host.note('world: the map\'s own (%.1f h, clouds %.0f%%, weather %.0f%%, fog %.0f%%)' %
+                       (self.hour, self.cover * 100, self.weather * 100, self.fog * 100))
+        return True
+
     def configure(self, args):
         clamp = lambda v, lo, hi: max(lo, min(hi, float(v)))
         self.night_ops = bool(getattr(args, 'night', False))
@@ -1352,8 +1399,10 @@ class World:
         self.event_file = getattr(args, 'event_file', '') or '' if self.reborn_ops else ''
         self.event_seq, self.stale_round, self.announced, self.announce_at = None, None, None, 0.0
         self.round_map = self.next_time = self.next_map = ''
+        self.plain = False
         if self.reborn_ops:
             self.night_ops, self.daybreak = self.times[0] == 'night', self.times[0] == 'dawn'
+            self.plain = self.times[0] == 'plain'
         self.day_night = bool(args.day_night)
         self.hour = clamp(args.time, 0, 24) % 24
         self.day_minutes = clamp(args.day_minutes, 0, 1440)
@@ -1368,13 +1417,14 @@ class World:
         # D254 (the user, 28 Nov 2026): the weather system (the renderer's sky, volumetric clouds, rain and storm in
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
-        self.weather_system = bool(getattr(args, 'weather_system', False)) or self.scheduled
+        self.base_weather_system = bool(getattr(args, 'weather_system', False))
+        self.weather_system = self.base_weather_system or self.scheduled
         if not self.weather_system:
             self.weather = self.fog = self.ground_fog = 0.0
         # Classic or customised (CLASSIC_WORLD): a Classic server's world is the original game's whatever it was given.
         self.custom = not self.scheduled and custom_world(args)
-        self.classic = not self.scheduled and not self.custom
-        if self.classic:
+        self.classic = not self.scheduled and not self.custom and not self.reborn_ops
+        if self.classic or self.plain:
             for key, value in CLASSIC_WORLD.items():
                 setattr(self, key, value)
             self.base_wind = self.wind
@@ -1466,6 +1516,14 @@ class World:
         still has): the clouds, weather and fog of NIGHT_OPS_STAGES or DAYBREAK_STAGES. A new round starts clear, and
         on Daybreak at sunrise again (TekRantGaming, 26 Nov 2026: back at sunrise every round)."""
         if not self.scheduled:
+            if self.plain:  # Reborn Operations' plain round: no build, but its round kept (the next switch's stale row)
+                if self.stale_round is not None and round_number == self.stale_round:
+                    return
+                self.stale_round = None
+                if round_number != self.round:
+                    self.round = round_number
+                    self.ramp_from = self.round_from = time.monotonic()
+                    self.announce_at = time.monotonic() + 15.0
             return
         if self.stale_round is not None:  # Reborn Operations: the round before a switch, still in match.txt
             if round_number == self.stale_round:
@@ -1479,6 +1537,10 @@ class World:
                 progress = min(1.0, (time.monotonic() - self.ramp_from) / max(1.0, float(test)))
             except ValueError:
                 test = ''
+        if self.storm_cap is not None:
+            progress = min(progress, self.storm_cap)
+        if self.storm_floor is not None and round_number == self.round:
+            progress = max(progress, self.storm_floor)
         if round_number != self.round:
             if self.round is not None:
                 self.host.note('world: %s round %s starts %s%s' % (
@@ -1491,6 +1553,7 @@ class World:
                 self.held = set()
                 self.night_ops_clock()
             self.round, self.stage = round_number, -1
+            self.storm_floor = None  # (the round before's show's; the new round's show sets its own)
             self.ramp_from = self.round_from = time.monotonic()
             if self.reborn_ops:
                 self.announce_at = time.monotonic() + 15.0
@@ -1550,7 +1613,16 @@ class World:
         self.evolve += dt * self.rate
 
     def admin(self, name, key, addr):
-        if self.key and key == self.key:
+        if key:
+            tries = self.key_tries.setdefault(addr[0], [0, time.monotonic()])
+            if time.monotonic() - tries[1] > 60:
+                tries[0], tries[1] = 0, time.monotonic()
+            tries[0] += 1
+            if len(self.key_tries) > 1024:
+                self.key_tries.clear()
+            if tries[0] > 10:  # ten tries a minute from one address: the rest refused unread
+                return False
+        if self.key and hmac.compare_digest(str(key), str(self.key)):
             return True
         return any(p.state == 'joined' and p.player and p.player.name == name and p.addr[0] == addr[0] and
                    '%08X' % (p.player.xuid & 0xFFFFFFFF) in self.admins for p in self.host.peers.values())
@@ -1710,6 +1782,7 @@ class GameHost(asyncio.DatagramProtocol):
     """The host side of one listed game: listens where the backend's EGEG points joiners (I, P)."""
 
     def __init__(self, address, server, user_id, pid, name, log, public=None):
+        self.map_limit = MapLimit()
         self.address, self.server = address, server
         self.public = public or address  # where clients reach us (EGEG I and P, the host's XNADDR)
         self.user_id, self.pid, self.name = user_id, pid, name
@@ -1720,6 +1793,7 @@ class GameHost(asyncio.DatagramProtocol):
         self.peers = {}
         self.comms = Comms(self)
         self.world = World(self)
+        self.community = None  # Community Night 1 (server/community_night.py): serve() sets it
         self.transport = None
         self.tick_task = None
         self.error_noted = 0  # monotonic time of the last socket error written to the log
@@ -1747,6 +1821,8 @@ class GameHost(asyncio.DatagramProtocol):
             self.drop(addr)
         if self.tick_task:
             self.tick_task.cancel()
+        if self.community:
+            self.community.playing = False
         if self.transport:
             self.transport.close()
 
@@ -1762,6 +1838,7 @@ class GameHost(asyncio.DatagramProtocol):
         if self.notes_in_window > NOTE_BUDGET:
             self.notes_dropped += 1
             return
+        text_ = str(text_).replace('\r', ' ').replace('\n', ' ')[:400]  # one line each, never forged ones
         line = '%s GMHOST %s' % (time.strftime('%H:%M:%S'), text_)
         print(line, flush=True)
         if self.log:
@@ -1945,6 +2022,14 @@ class GameHost(asyncio.DatagramProtocol):
         if data[:8] == b'BF43WRLD' and len(data) > 12:
             self.world.receive(data[8:], addr)
             return
+        # A custom map's file (the map editor's maps), for a player's game that lacks it (bf/src/map_transfer.h).
+        if data[:8] == b'BF43MAPQ' and len(data) > 14:
+            if not self.map_limit.allow(addr):
+                return
+            reply = map_answer(data, MAPS_DIR)
+            if reply:
+                self.transport.sendto(reply, addr)
+            return
         # Voice and text chat: from a client's comms socket, never the game's tunnel address.
         if data[:8] == COMMS and addr not in self.peers and len(data) > 8:
             self.comms.receive(data[8:], addr)
@@ -2011,6 +2096,8 @@ class GameHost(asyncio.DatagramProtocol):
                                                             ' (it never linked; its first packet %s)' % (peer.first or b'').hex()))
                     self.drop(addr)
             self.comms.tick(now)
+            if self.community:
+                self.community.tick(now)
             # The players' traffic each minute (server sizes, docs/SERVER-SIZES.md: what a bigger server costs).
             if now - self.traffic_at >= 60:
                 players = self.player_count()
@@ -2363,6 +2450,15 @@ async def serve(args):
             host = await start(listen, parse_address(args.game_server), reply['uid'], reply['pid'], args.name, log,
                                public, sock)
             host.comms.broadcast_file = args.broadcast_file
+            # Community Night 1: community_night.json in the server's folder (next to broadcast.json), or the file given.
+            night_file = args.community_night or (os.path.join(os.path.dirname(args.broadcast_file),
+                                                               'community_night.json') if args.broadcast_file else '')
+            if night_file:
+                try:
+                    import community_night  # (the official servers' package only)
+                    host.community = community_night.CommunityNight(host, night_file, args.map_file, args.map)
+                except ImportError:
+                    pass
             if network is None:  # once: the ids it has seen stay through a new registration
                 network = NetworkCheck(trusted_broadcast_keys(official_key))
                 if not network.keys:
@@ -2455,6 +2551,14 @@ async def serve(args):
                 if current != reported[0]:
                     host.note('map now %s' % current)
                     reported[0] = current
+                # A custom map with a world of its own: taken once each time the map changes, the server's first map
+                # included (29 Nov 2026, run me603: it was taken only on a change, and only for "custom:<id>", which the
+                # server never writes: current_map.txt holds the map's title, server_rotation.cpp TitleOf).
+                if current != host.world.map_seen:
+                    host.world.map_seen = current
+                    path = custom_map_file(current, args.maps_dir)
+                    if path:
+                        host.world.apply_map(path)
                 rotation = [m for m in args.maps.split(',') if m]
                 upcoming = rotation[(rotation.index(current) + 1) % len(rotation)] if current in rotation else ''
                 bots = bots_playing(args)
@@ -2604,6 +2708,125 @@ def parse_address(text):
     return h, int(p)
 
 
+MAPS_DIR = ''  # --maps-dir: the server's custom maps
+MAP_CHUNK = 1024
+MAP_MAX = 4 * 1024 * 1024
+
+
+class MapLimit:
+    """How many map answers go out: MAP_PER_ADDRESS a second to one address (a download asks its chunks one after
+    another, well under it) and MAP_PER_SECOND in all, each a bucket refilled as time passes. Map answers are larger
+    than the asks, so without a limit a stream of asks could load the host or send its answers where they were not
+    asked for."""
+
+    def __init__(self, per_address=None, per_second=None):
+        self.per_address = per_address or MAP_PER_ADDRESS
+        self.per_second = per_second or MAP_PER_SECOND
+        self.buckets = {}
+        self.total = [float(self.per_second), time.monotonic()]
+
+    def _take(self, bucket, rate, now):
+        bucket[0] = min(float(rate), bucket[0] + max(0.0, now - bucket[1]) * rate)
+        bucket[1] = now
+        if bucket[0] < 1:
+            return False
+        bucket[0] -= 1
+        return True
+
+    def allow(self, addr, now=None):
+        now = time.monotonic() if now is None else now
+        if len(self.buckets) > 4096:  # forget the idle ones (spoofed sources must not grow this without end)
+            self.buckets = {a: b for a, b in self.buckets.items() if now - b[1] < 10}
+        b = self.buckets.setdefault(addr[0], [float(self.per_address), now])
+        if not self._take(b, self.per_address, now):
+            return False
+        return self._take(self.total, self.per_second, now)
+
+
+MAP_PER_ADDRESS = 200
+MAP_PER_SECOND = 2000
+_MAP_FILES = {}  # path: (modified time, size, bytes, SHA-256): a map read and hashed once, not at every ask
+
+
+def map_file(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return b'', b''
+    known = _MAP_FILES.get(path)
+    if known and known[0] == st.st_mtime_ns and known[1] == st.st_size:
+        return known[2], known[3]
+    try:
+        with open(path, 'rb') as f:
+            blob = f.read(MAP_MAX + 1)
+    except OSError:
+        return b'', b''
+    sha = hashlib.sha256(blob).hexdigest().encode('ascii') if 0 < len(blob) <= MAP_MAX else b''
+    if len(_MAP_FILES) > 256:
+        _MAP_FILES.clear()
+    _MAP_FILES[path] = (st.st_mtime_ns, st.st_size, blob, sha)
+    return blob, sha
+
+
+STOCK_MAP_TITLES = {'Wake Island', 'Guadalcanal', 'Iwo Jima', 'Coral Sea'}
+
+
+def custom_map_file(current, maps_dir):
+    """The custom map now playing, as its file in the maps folder, or None: "custom:<id>" (--map), or the title the
+    server's rotation writes (current_map.txt: a custom map's own name, server_rotation.cpp TitleOf). Only files named
+    as map ids, at most 4 MB, at most 500 looked at; read only when the map changes."""
+    if not maps_dir or not current or current in STOCK_MAP_TITLES:
+        return None
+    sound = lambda i: 0 < len(i) <= 40 and all(c.isdigit() or c == '_' or ('a' <= c <= 'z') for c in i)
+    if current.startswith('custom:'):
+        ident = current[len('custom:'):]
+        return os.path.join(maps_dir, ident + '.bfmap') if sound(ident) else None
+    try:
+        names = sorted(os.listdir(maps_dir))[:500]
+        import tomllib  # Python 3.11 and on: the Linux server package's 3.10 has none (no map world there, as apply_map)
+    except (OSError, ImportError):
+        return None
+    for n in names:
+        if not n.endswith('.bfmap') or not sound(n[:-len('.bfmap')]):
+            continue
+        path = os.path.join(maps_dir, n)
+        try:
+            if os.path.getsize(path) > (4 << 20):
+                continue
+            with open(path, 'rb') as f:
+                if tomllib.load(f).get('name') == current:
+                    return path
+        except Exception:
+            continue
+    return None
+
+
+def map_answer(data, maps_dir):
+    """The answer to BF43MAPQ (bf/src/map_transfer.h): version 1, the map's id (a length byte and text), the chunk wanted
+    (u32 big endian; 0xFFFFFFFF: only what is here). Answer BF43MAPR: version 1, found, the id, the file's SHA-256 (hex,
+    a length byte first), its size, the chunk, its length (u16) and bytes. The file: <maps_dir>/<id>.bfmap."""
+    if data[8] != 1:
+        return b''
+    n = data[9]
+    if len(data) < 10 + n + 4:
+        return b''
+    ident = data[10:10 + n].decode('latin-1')
+    chunk = struct.unpack('>I', data[10 + n:14 + n])[0]
+    out = b'BF43MAPR' + bytes([1])
+    blob = b''
+    sha = b''
+    if maps_dir and ident and all(c.isdigit() or c == '_' or ('a' <= c <= 'z') for c in ident) and len(ident) <= 40:
+        blob, sha = map_file(os.path.join(maps_dir, ident + '.bfmap'))
+    found = 0 < len(blob) <= MAP_MAX
+    out += bytes([1 if found else 0, len(ident)]) + ident.encode('latin-1')
+    if not found:
+        return out
+    part = b''
+    if chunk != 0xFFFFFFFF and chunk * MAP_CHUNK < len(blob):
+        part = blob[chunk * MAP_CHUNK:(chunk + 1) * MAP_CHUNK]
+    return out + bytes([len(sha)]) + sha + struct.pack('>IIH', len(blob), chunk, len(part)) + part
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser(description='GameManager host for one BF1943 dedicated server')
@@ -2655,6 +2878,9 @@ def main():
     ap.add_argument('--broadcast-file', default='',
                     help='a JSON file the server manager writes to send a message to every player on the server: '
                          '{"seq": a new number each time, "kind": "custom", "update" or "restart", "text", "seconds"}')
+    ap.add_argument('--community-night', default='',
+                    help="Community Night 1's switch (server/community_night.py), a JSON file read every 2 s; by "
+                         "default community_night.json next to --broadcast-file")
     ap.add_argument('--stats-file', default='',
                     help="each player's stats from the game (its --bf_stats_file): every new line goes to the backend")
     ap.add_argument('--balance-file', default='',
@@ -2697,8 +2923,13 @@ def main():
     ap.add_argument('--bans-file', default='', help="the server manager's ban list (bans.json): read again when it changes")
     ap.add_argument('--moderation-log', default='', help="the server manager's moderation log (moderation_log.jsonl)")
     ap.add_argument('--server-number', type=int, default=0, help="this server's number in the manager (1 and on)")
+    ap.add_argument('--maps-dir', default='',
+                    help="the server's custom maps (<id>.bfmap): players' games that lack one get it from here")
     ap.add_argument('--log', default='')
-    asyncio.run(serve(ap.parse_args()))
+    args = ap.parse_args()
+    global MAPS_DIR
+    MAPS_DIR = args.maps_dir
+    asyncio.run(serve(args))
 
 
 if __name__ == '__main__':

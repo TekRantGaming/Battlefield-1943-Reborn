@@ -30,6 +30,14 @@ void NoteJoined(const std::string& address);
 // or dawn, no volumetric clouds, no ground fog and no storms): its world is the original game's, whatever its host
 // answers (Status::classic). False for Reborn Operations, a Custom Match or LAN. NoteJoined("") clears it.
 void SetClassicWorld(bool classic);
+std::string JoinedHost();  // the joined match's host ("ip:port"), empty: none
+// The joined server is one of the Reborn servers (TekRantGaming, 4 Dec 2026: Community Night is "only going to be on one
+// of our official servers ... if they join other servers, that their normal experience isn't changed"): listed by the
+// main backend as official and not a promoted community host (ServerInfo::Reborn), never a Custom Match or LAN match.
+// Only then does the game take the event's music and look (comms.cpp, packet 13) or a custom map from the server's
+// host (custom_maps.cpp). game_menu.cpp JoinReserved sets it; NoteJoined clears it.
+void SetJoinedReborn(bool reborn);
+bool JoinedReborn();
 // The key of the private match this game started (private_match.cpp makes it): shown to the host, it makes this
 // game an admin there. "": none.
 void SetAdminKey(const std::string& key);

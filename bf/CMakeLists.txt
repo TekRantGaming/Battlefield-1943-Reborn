@@ -92,6 +92,7 @@ set(BF1943_SOURCES
     src/discord_presence.cpp
     src/game_music.cpp
     src/weather_audio.cpp
+    src/event_music.cpp
     src/plane_mouse.cpp
     src/vehicle_mouse.cpp
     src/native_input.cpp
@@ -150,6 +151,13 @@ set(BF1943_SOURCES
     src/linux_profiler.cpp
     src/effects.cpp
     src/night_lamps.cpp
+    src/level_variants.cpp
+    src/level_build.cpp
+    src/map_file.cpp
+    src/custom_maps.cpp
+    src/terrain_shape.cpp
+    src/ground_paint.cpp
+    src/map_transfer.cpp
     src/dev_types.cpp
     src/dev_team_scan.cpp
     src/dev_player_scan.cpp
@@ -295,6 +303,9 @@ set_source_files_properties(src/game_music.cpp PROPERTIES INCLUDE_DIRECTORIES
 # The weather's sounds (src/weather_audio.cpp): the same FFmpeg's MP3 decoder and parser.
 set_source_files_properties(src/weather_audio.cpp PROPERTIES INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
+# Community Night 1's song from the server (src/event_music.cpp): the same MP3 decoder.
+set_source_files_properties(src/event_music.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
 # The first start's narrator (src/voiceover_audio.cpp): the same MP3 decoder, for TekRantGaming's recorded lines.
 set_source_files_properties(src/voiceover_audio.cpp PROPERTIES INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
@@ -343,6 +354,8 @@ endif()
 # A developer's own build switches, kept out of the repository (bf/local.cmake, gitignored): for one, the SMG sight
 # alignment's tuning aids (BF_INTERNAL_TOOLS: its settings row, keys and pause menu sliders), never in a release's.
 include(${CMAKE_CURRENT_SOURCE_DIR}/local.cmake OPTIONAL)
+# Custom maps load and download (custom_maps.cpp, map_transfer.cpp); src/map_editor_stub.cpp answers the rest.
+target_sources(bf1943 PRIVATE src/map_editor_stub.cpp)
 # The picture in picture sniper scope (src/scope_pip.h): taken out of 0.4.1 at TekRantGaming's word (13 Nov 2026); ON
 # for the private test builds and development.
 option(BF_SCOPE_PIP "The picture in picture sniper scope in Settings > Enhancements" OFF)

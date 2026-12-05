@@ -23,18 +23,21 @@ namespace bf1943::rotation {
 
 struct Card {
   std::string level;  // the level's path (Levels/Wake_island_s)
-  std::string time;   // "night" or "dawn"
+  std::string time;   // "night", "dawn" or "plain"
   bool operator==(const Card& o) const { return level == o.level && time == o.time; }
   bool operator!=(const Card& o) const { return !(*this == o); }
 };
 
-// "night" for night, night_ops, nightops; "dawn" for dawn, daybreak, day; "" for anything else.
+// "night" for night, night_ops, nightops; "dawn" for dawn, daybreak, day; "plain" for plain, daytime, clear, classic
+// (Community Night 1, TekRantGaming 3 Dec 2026: the tanks map's round "Daytime, plain": no event, no storm, no song);
+// "" for anything else.
 inline std::string TimeOf(std::string t) {
   for (char& c : t) c = char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
   t.erase(0, t.find_first_not_of(" \t"));
   t.erase(t.find_last_not_of(" \t") + 1);
   if (t == "night" || t == "night_ops" || t == "nightops") return "night";
   if (t == "dawn" || t == "daybreak" || t == "day") return "dawn";
+  if (t == "plain" || t == "daytime" || t == "clear" || t == "classic") return "plain";
   return {};
 }
 

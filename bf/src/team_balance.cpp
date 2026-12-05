@@ -254,10 +254,17 @@ void TeamBalanceRoundOver() {
   g.round_over = true;
 }
 // A new level (server_rotation.cpp): balance again; the round's Change Team choices are forgotten.
+#if defined(BF_DEV_TOOLS)
+std::atomic<uint64_t> g_dev_level_changes{0};  // BF_DEV_HUMANS_TEAM: put again after each level change
+#endif
+
 void TeamBalanceLevelChange() {
   std::lock_guard lock(g.mutex);
   g.round_over = false, g.uneven_since = {}, g.warned = false;
   for (auto& [addr, s] : g.seen) s.chose = false;
+#if defined(BF_DEV_TOOLS)
+  ++g_dev_level_changes;
+#endif
 }
 
 // Once a second on the server's tick (server_rotation.cpp, after the game's own tick).
@@ -290,6 +297,10 @@ void TeamBalanceTick(PPCContext& ctx, uint8_t* base) {
   }();
   if (stack_on) {
     static std::map<uint32_t, bool> stacked;
+    // Again after each level change (the map editor's tests, me604: a rebuilt level put the player back on the other
+    // side, as the game does at a level change).
+    static uint64_t stacked_for = 0;
+    if (const uint64_t c = g_dev_level_changes.load(); c != stacked_for) stacked.clear(), stacked_for = c;
     for (const Player& p : players) {
       if (p.bot || stacked[p.addr] || (p.team != 1 && p.team != 2) || SoldierOf(ctx, base, p.addr) != 0) continue;
       stacked[p.addr] = true;

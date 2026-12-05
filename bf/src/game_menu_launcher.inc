@@ -90,7 +90,7 @@
     (void)over_game;
     MenuBackdrop(d, io.DisplaySize, st);
     kit::Brand(d, st.P(40, 28), st.u);  // the logo once the art is there
-    if (step > 0) kit::StepBar(d, st.P(1240, 34), st.u, step, kSetupSteps);
+    if (step > 0 && !bf1943::EditorApp()) kit::StepBar(d, st.P(1240, 34), st.u, step, kSetupSteps);  // the app: no setup
   }
   void StampCorner(ImDrawList* d, const Stage& st) {
     if (kit::WatermarkOn()) kit::Stamp(d, st.P(1240 - 128, 720 - 22 - 33), st.u, -6);
@@ -146,6 +146,11 @@
     }
     if (SkipLauncher()) {
       page_ = Page::kMain, row_ = 0;
+      return;
+    }
+    if (bf1943::EditorApp()) {
+      page_ = Page::kEditorHome;
+      REXLOG_INFO("BF map editor app: its home");
       return;
     }
     const bool named = settings_.Get("player_name_chosen", "") == "1";
@@ -2790,6 +2795,7 @@
     }
     pm_hosting_ = true, pm_joining_ = false, pm_started_at_ = ImGui::GetTime(), pm_read_at_ = -100;
     pm_status_ = {};
+    pm_editor_title_.clear();
     REXLOG_INFO("BF private match: hosting ({}, {}, {}, size {}, {} bots; tickets {}, time limit {} min, dynamic storm {}, "
                 "storm type {})",
                 PmHeadline(), kPmModeNames[pm_mode_], kPmTypeNames[pm_event_], pm_size_, o.bots,
@@ -2798,6 +2804,76 @@
   }
 
   bool lan_switch_ = false;  // the game is to sign in to the LAN match's backend once its server is up
+  // The map editor's own match (map_editor.cpp): Create Private Match's server, not listed, on the map chosen in the
+  // editor's start window (a base level for a new map, or "custom:<id>"), with the editor's folders: the server reads
+  // this game's maps folder and loads the level again after each build. The join is the private match's own.
+ public:
+  // The editor app starting again: the last match's backend (UseOwnBackend's BF_BACKEND_PORTS, BF_ONLINE_PORT_45410004,
+  // BF_ONLINE_HOST) is not passed on, so the next start signs in only once its own match has set them (review of the
+  // SDK v0.11 port, 29 Nov 2026: a start given the old match's ports could sign in, or cache the moved ports, before its
+  // match picked others).
+  static void ForgetOwnBackendEnv() {
+    for (const char* v : {"BF_BACKEND_PORTS", "BF_ONLINE_PORT_45410004", "BF_ONLINE_HOST"}) SetEnv(v, "");
+  }
+  bool HostEditorMatch(const std::string& map_key, const std::string& title, const fs::path& maps_dir,
+                       const fs::path& control, std::string* why) {
+    if (pm_hosting_) EndPrivateMatch();
+    bf1943::PrivateMatchOptions o;
+    o.maps = {map_key};
+    o.upnp = false, o.lan = false, o.listed = false;
+    // The editor app: a LAN match (its server answers the sign in, lan_backend.cpp), which the game must sign in to
+    // before it starts (as a LAN match from Home): its home is shown before the game runs.
+    if (bf1943::EditorApp()) {
+      if (!pre_game_) {
+        // The game already runs (a first start makes its shaders with it running): the editor starts again and opens
+        // the pick from its home, before the game (map_editor.cpp, BF_EDITOR_APP_PICK), as a LAN match from Home does.
+        // At most twice in a row: a start whose game runs again before the pick can be opened would otherwise start
+        // itself again for ever (run app602: 89 starts in two minutes).
+        const char* again = std::getenv("BF_EDITOR_APP_RESTARTS");
+        const int restarts = again ? std::atoi(again) : 0;
+        if (restarts >= 2) {
+          REXLOG_WARN("BF map editor app: {} picked with the game running after {} starts again: not again", title, restarts);
+          if (why) *why = "The editor could not open the map before its game started. Close the editor and start it again.";
+          return false;
+        }
+        REXLOG_INFO("BF map editor app: {} picked with the game running: starting again to open it", title);
+        SetEnv("BF_EDITOR_APP_RESTARTS", std::to_string(restarts + 1).c_str());
+        SetEnv("BF_EDITOR_APP_PICK", (map_key + "|" + title).c_str()), SetEnv("BF_RESTARTED", "1");
+        ForgetOwnBackendEnv();  // the next start signs in to the backend of the match it opens, not this one's
+        settings_.Save();
+        if (update::RestartSelf() && quit_) {
+          quit_();
+          return true;
+        }
+        if (why) *why = "The editor could not start again to open it: close the editor and start it again.";
+        return false;
+      }
+      o.lan = true, o.local = true;
+      // Its own backend's ports: the game's own when free, else others (a server package's backend on this PC holds
+      // 18241 on every address; the game would sign in to it instead).
+      o.lan_port = bf1943::FreeLocalBackendPort();
+      if (o.lan_port <= 0) {
+        if (why) *why = "Another backend on this PC holds every port the editor's match could use.";
+        return false;
+      }
+      UseOwnBackend("127.0.0.1", o.lan_port);
+    }
+    const std::string me = settings_.Get("player_name", "");
+    o.name = text_filter::Censor(me.empty() ? "Map editor" : me + "'s map editor");
+    o.tick = TickRate();
+    o.maps_dir = maps_dir.string(), o.editor_control = control.string();
+    if (!bf1943::StartPrivateMatch(o, why)) return false;
+    pm_tick_ = TickRate(), pm_pass_on_ = false, pm_lan_ = o.lan;
+    pm_editor_title_ = title;
+    SetEnv("BF_EDITOR_APP_RESTARTS", "0");  // opened: a later start again (out of the match, a new pick) counts afresh
+    pm_hosting_ = true, pm_joining_ = false, pm_started_at_ = ImGui::GetTime(), pm_read_at_ = -100;
+    pm_status_ = {};
+    REXLOG_INFO("BF map editor: its match starts on {} ({})", title, map_key);
+    return true;
+  }
+ private:
+  std::string pm_editor_title_;  // the editor's match: its map's title (empty: an ordinary private match)
+
   void EndPrivateMatch() {
     lan_switch_ = false;
     if (!pm_hosting_) return;
@@ -2835,7 +2911,15 @@
     }
     if (pm_joining_ && page_ == Page::kMain && MenuDriverStage() == 2) {
       REXLOG_INFO("BF private match: the player is back on the main menu: the match ends");
+      if (bf1943::EditorApp()) bf1943::MapEditorKeepWork();  // unsaved changes kept as the autosave first
       EndPrivateMatch();
+      if (bf1943::EditorApp()) {
+        REXLOG_INFO("BF map editor app: out of its match: starting again at its home");
+        settings_.Save();
+        SetEnv("BF_RESTARTED", "1");
+        ForgetOwnBackendEnv();
+        if (update::RestartSelf() && quit_) quit_();
+      }
       return;
     }
     if (pm_joining_ || pm_status_.state != "registered" || pm_status_.gid.empty()) return;
@@ -2847,16 +2931,18 @@
     // Signing in to the match's backend, then its lost connection notice taken away (auto_join.cpp).
     if (!bf1943::OnlineBackendReady() || bf1943::GameDialogsOpen()) return;
     // This PC's own public address, as the backend gives it to joiners, reached through 127.0.0.1 (private_match.h).
+    // A loopback one (a LAN match's, or a test run's on its backend's address: private_match.cpp) is reached as it is.
     const size_t colon = pm_status_.address.rfind(':');
     in_addr ip{};
-    if (colon != std::string::npos && inet_pton(AF_INET, pm_status_.address.substr(0, colon).c_str(), &ip) == 1)
+    if (colon != std::string::npos && inet_pton(AF_INET, pm_status_.address.substr(0, colon).c_str(), &ip) == 1 &&
+        (ntohl(ip.s_addr) >> 24) != 127)
       bf1943::SetSelfHostedAddress(ip.s_addr, htons(uint16_t(std::atoi(pm_status_.address.c_str() + colon + 1))));
     ServerInfo sv;
     sv.gid = pm_status_.gid;
     const std::string me = settings_.Get("player_name", "");
     sv.name = me.empty() ? "Custom match" : me + "'s match";
     sv.address = pm_status_.address;
-    sv.map = kPmMapTitles[PmMatchMaps().front()];
+    sv.map = !pm_editor_title_.empty() ? pm_editor_title_ : kPmMapTitles[PmMatchMaps().front()];
     sv.max_players = 24;
     // Its tick rate is the one it was started at. (Left unsaid, Join took it for a 30 Hz server and set this game to
     // 30 against a 60 Hz match: 13 Nov 2026, "I cannot walk at 60Hz anymore, and player partially falls through
@@ -4004,9 +4090,39 @@
   std::shared_ptr<std::atomic<int>> dev_direct_job_;
   std::shared_ptr<ServerInfo> dev_direct_found_;
   double dev_direct_at_ = -100;
+  // BF_DEV_SWITCH=<seconds>,<address> (Community Night's gate test, 4 Dec 2026: a player who leaves the event server for
+  // another): that many seconds after the first join the game leaves the match (Exit Game), and back at the main menu
+  // joins <address> by Direct connect, as a player who picks another server.
+  std::string dev_switch_to_;
+  int dev_switch_state_ = 0;  // 0 waiting for the first join's time, 1 left, 2 the second join asked
+  void DevSwitchTick() {
+    static const std::pair<double, std::string> plan = [] {
+      const char* v = std::getenv("BF_DEV_SWITCH");
+      const std::string s = v ? v : "";
+      const size_t comma = s.find(',');
+      if (comma == std::string::npos) return std::pair<double, std::string>{0, {}};
+      return std::pair<double, std::string>{std::atof(s.substr(0, comma).c_str()), s.substr(comma + 1)};
+    }();
+    if (plan.second.empty()) return;
+    if (dev_switch_state_ == 0 && !joined_gid_.empty() && MenuTime() - reserved_at_ > plan.first) {
+      dev_switch_state_ = 1;
+      REXLOG_INFO("BF dev switch: {:.0f} s on the first server: leaving it for {}", plan.first, plan.second);
+      if (InMatch() && page_ != Page::kLeaving) open_ = true, Leave();  // as the pause menu's Leave does
+    } else if (dev_switch_state_ == 1 && MenuDriverStage() == 2 && page_ == Page::kMain) {
+      dev_switch_state_ = 2;
+      dev_switch_to_ = plan.second, auto_joined_ = false, dev_direct_at_ = -100;
+      dev_direct_job_.reset();
+      REXLOG_INFO("BF dev switch: back at the main menu: Direct connect to {}", plan.second);
+    }
+  }
   bool DevAutoPrivate() {
     if (MenuDriverStage() != 2) return false;
-    const std::string direct = REXCVAR_GET(bf_dev_auto_direct);
+    const std::string direct = dev_switch_to_.empty() ? REXCVAR_GET(bf_dev_auto_direct) : dev_switch_to_;
+    if (const std::string editor = REXCVAR_GET(bf_dev_auto_editor); !editor.empty()) {
+      std::string why;
+      if (!bf1943::StartMapEditor(editor, editor, &why)) REXLOG_WARN("BF dev: the map editor's match did not start: {}", why);
+      return true;
+    }
     if (REXCVAR_GET(bf_dev_auto_host)) {
       LoadPrivateMatchChoices();  // the test profile's: LAN or online, tick rate, password
       pm_upnp_ = false;
@@ -4333,6 +4449,19 @@
     } else {
       page_ = Page::kStarting, starting_at_ = ImGui::GetTime();
     }
+  }
+
+  // The map editor app's home: our backdrop, its name, and the editor's start window over it (map_editor.cpp).
+  void EditorHomePage(ImDrawList* d, ImGuiIO& io, Input) {
+    NotePage("editor home");
+    const Stage st = StageOf(io);
+    Chrome(d, io, st, 0);
+    kit::Heading(d, st(40), st.P(64, 610), kit::kPaper, "MAP EDITOR", st(2));
+    const kit::Fonts& f = kit::GetFonts();
+    kit::Wrapped(d, f.ui, st(18), st.P(64, 660), kit::kPaperDim,
+                 "Battlefield 1943 Reborn's own maps, built from your game's files. For the team: not part of the game.",
+                 st(700));
+    bf1943::OpenMapEditorHome();
   }
 
   void StartingPage(ImDrawList* d, ImGuiIO& io, Input in) {
@@ -4916,6 +5045,10 @@
     if (!whats_new_pending_ || whats_new_open_ || update_popup_ || quit_popup_ || steam_ask_ || steam_job_ || notice_popup_ ||
         queue_popup_)
       return;
+    if (bf1943::EditorApp()) {  // the editor app shows no game notes
+      whats_new_pending_ = false;
+      return;
+    }
     std::string current = BfVersion();
 #if defined(BF_DEV_TOOLS)
     const char* dev = std::getenv("BF_DEV_WHATS_NEW");
@@ -5120,20 +5253,27 @@
   void ShowNotice(const ServerNotice& n, const std::string& asked) {
     notice_popup_ = true, notice_shown_ = n, popup_row_ = 0;
     if (notice_shown_.title.empty()) notice_shown_.title = n.kind == "full" ? TR("SERVER FULL") : TR("COULD NOT JOIN");
-    REXLOG_INFO("BF join: {} refused by the backend ({}): {}: {}", asked.empty() ? "the join" : asked,
-                n.kind.empty() ? "maintenance" : n.kind, notice_shown_.title, n.text);
+    // Kind "map": ours, not the backend's (game_menu.cpp MissingMapTick: a custom map this game could not have).
+    REXLOG_INFO("BF join: {} {} ({}): {}: {}", asked.empty() ? "the join" : asked,
+                n.kind == "map" ? "left" : "refused by the backend", n.kind.empty() ? "maintenance" : n.kind,
+                notice_shown_.title, n.text);
   }
   void NoticePopup(ImDrawList* d, ImGuiIO& io, Input in) {
     const Stage st = StageOf(io);
     const kit::Fonts& f = kit::GetFonts();
     d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(10, 12, 8, 190));
     // A refusal of this one join (a full server, one gone while its queue waited), moderation's (a ban or kick:
-    // "banned", docs/MODERATION.md) or maintenance mode's (any other kind).
-    const bool banned = notice_shown_.kind == "banned";
+    // "banned", docs/MODERATION.md), a custom map this game could not have ("map", ours: MissingMapTick) or
+    // maintenance mode's (any other kind).
+    const bool banned = notice_shown_.kind == "banned", map = notice_shown_.kind == "map";
     const bool full = notice_shown_.kind == "full" || notice_shown_.kind == "gone" || banned;
-    const std::string eyebrow = banned ? TR("MODERATION \xC2\xB7 COULD NOT JOIN")
-                                : full ? TR("THE SERVER LIST \xC2\xB7 COULD NOT JOIN") : TR("THE SERVER LIST \xC2\xB7 SERVERS CLOSED");
-    const std::string foot = full ? "" : TR("New joins are closed for now. Players already in a match play on.");
+    const std::string eyebrow = map      ? TR("CUSTOM MAP \xC2\xB7 COULD NOT LOAD")
+                                : banned ? TR("MODERATION \xC2\xB7 COULD NOT JOIN")
+                                : full   ? TR("THE SERVER LIST \xC2\xB7 COULD NOT JOIN")
+                                         : TR("THE SERVER LIST \xC2\xB7 SERVERS CLOSED");
+    const std::string foot = map    ? TR("Join another match, or try this one again later.")
+                             : full ? ""
+                                    : TR("New joins are closed for now. Players already in a match play on.");
     const float w = st(560);
     const float text_h = kit::WrappedHeight(f.ui, st(18), notice_shown_.text, w);
     const float foot_h = foot.empty() ? 0 : kit::WrappedHeight(f.ui, st(14), foot, w) + st(12);
@@ -5162,7 +5302,7 @@
     d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), IM_COL32(255, 255, 255, 255), ok_label);
     if (in.accept || in.back || (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
       notice_popup_ = false;
-      REXLOG_INFO("BF join: the backend's notice closed");
+      REXLOG_INFO("BF join: the {} notice closed", notice_shown_.kind == "map" ? "custom map's" : "backend's");
     }
   }
   // ---- A community server that has not updated to this game's version yet (server_list.h needs_update; TekRantGaming,

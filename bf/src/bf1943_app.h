@@ -51,11 +51,13 @@ void LogInputSettings();  // input_settings.cpp: Keyboard & mouse on or off, in 
 bool DevPadOn();                 // dev_pad.cpp: BF_DEV_PAD is set
 rex::IModule* DevPadModule();    // dev_pad.cpp: its input driver's module (null without BF_DEV_PAD)
 #endif
+bool EditorApp();        // game_menu.cpp: the map editor as an application of its own (bf_editor_app)
 void RaiseTimerResolution();  // frame_rate.cpp
 void SetPacingWindow(void* native_window);  // frame_rate.cpp: the frame limit while minimised
 void NoteWindowMinimized(bool minimized);   // frame_rate.cpp (not Windows: from the window's events)
 void ExtractGameArt(const std::filesystem::path& game, const std::filesystem::path& out_dir);  // shader_prep.cpp
 void SetLevelGameRoot(const std::filesystem::path& game);  // shader_prep.cpp: the level's water height for the grass
+void SetLevelVariantRoots(const std::filesystem::path& game, const std::filesystem::path& user);  // level_variants.cpp
 void HdExport(const std::filesystem::path& game);          // shader_prep.cpp: developer, the HD pack's source
 void HdExportUi(const std::filesystem::path& game);        // shader_prep.cpp: BF_HD_EXPORT_UI, the menus' and HUD's
 void PrepareShaders(const std::filesystem::path& data_dir, const std::filesystem::path& game,
@@ -79,6 +81,7 @@ void CreateWorldAdminPanel(rex::ui::ImGuiDrawer* drawer);               // world
 void CreateUiHider(rex::ui::ImGuiDrawer* drawer);  // free_cam.cpp: the hidden HUD and UI (made last: drawn last)
 void CreateSpawnMouseOverlay(rex::ui::ImGuiDrawer* drawer);             // flash_mouse.cpp
 void CreateGraphicsPanel(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window);  // f8_panel.cpp
+void CreateMapEditor(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window);      // map_editor.cpp
 void InstallHudGlyphs();                                                     // hud_glyphs.cpp
 void InstallSharpText(const std::filesystem::path& game_dir);                // sharp_text.cpp
 void InstallVehicleBinds();  // vehicle_binds.cpp: the keyboard's keys from the seat's binding set
@@ -101,6 +104,7 @@ void WatchGpuDeviceLoss(std::function<void(std::function<void()>)> in_ui, std::f
 #if defined(BF_DEV_TOOLS)
 void StartStackSampler();  // dev_stacks.cpp
 #endif
+void MapEditorKeepWork();  // map_editor.cpp (a stub without the editor): unsaved changes kept as the map's autosave
 }  // namespace bf1943
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp

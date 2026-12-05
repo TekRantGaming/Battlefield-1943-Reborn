@@ -191,6 +191,36 @@ def data_root(root):
 
 
 ROOT = program_root()
+
+
+def shipped_maps():
+    """The custom maps the package ships (bin/maps/<id>.bfmap, added with tools/add_map.py): each offered for a rotation
+    as custom:<id>. The game builds each from the player's own game files; players' games that lack one get it from
+    the server's host (gmhost.py --maps-dir)."""
+    folder = os.path.join(ROOT, 'bin', 'maps')
+    out = []
+    try:
+        import tomllib
+        names = sorted(os.listdir(folder))
+    except (ImportError, OSError):
+        return out
+    for name in names:
+        if not name.endswith('.bfmap'):
+            continue
+        try:
+            with open(os.path.join(folder, name), 'rb') as f:
+                m = tomllib.load(f)
+        except (OSError, ValueError):
+            continue
+        ident = str(m.get('id', ''))
+        if re.match(r'^[a-z0-9_]{1,40}$', ident) and name == ident + '.bfmap':
+            out.append(('custom:' + ident, str(m.get('name') or ident)[:60], 'Levels/Custom_' + ident))
+    return out
+
+
+MAPS += shipped_maps()
+MAP_TITLE.update({k: t for k, t, _ in MAPS})
+MAP_LEVEL.update({k: l for k, _, l in MAPS})
 DATA = data_root(ROOT)
 
 
@@ -539,7 +569,7 @@ def new_server(name, port):
             # Reborn Operations (1 Dec 2026): event 'reborn_ops' plays Night Ops and Daybreak rounds (times), dealt by
             # the server's rotation (deck, alternate or the maps' own order: list); '' is Classic. Coral Sea sits out its
             # rounds unless event_coral (bots sit Coral Sea out). night / daybreak: kept for a manager from before.
-            'event': '', 'times': ['night', 'dawn'], 'rotation': 'deck', 'event_coral': False,
+            'event': '', 'times': ['night', 'dawn'], 'rotation': 'deck', 'rounds': [], 'event_coral': False,
             'night': False, 'daybreak': False, 'port': port, 'max_players': DEFAULT_SIZE, 'bots': 0, 'bots_skill': 1, 'tickets': 'auto', 'autostart': True,
             'tick': 0, 'team_balance': True, 'balance_gap': 2, 'balance_min_players': 4, 'balance_delay': 20,
             'balance_block_stacking': True,
@@ -623,6 +653,12 @@ def clean_public_page(page):
             'own_site': page.get('own_site') is True}
 
 
+def round_key(r):
+    """A list rotation's round's map key: "wake:plain" -> wake, "custom:tanksonly:plain" -> custom:tanksonly."""
+    r = str(r).strip()
+    return r.rpartition(':')[0] if r.count(':') > (1 if r.startswith('custom:') else 0) else r
+
+
 def clean_config(raw):
     """server.json as this version keeps it (version 3), from any earlier one: every field present and in range.
     Version 1 was one server (name, maps); version 2 a list without ports (they followed the list: 18300 and on)."""
@@ -647,6 +683,10 @@ def clean_config(raw):
         # places free for joining players and has bots leave as players join).
         with contextlib.suppress(TypeError, ValueError):
             entry['bots'] = max(0, min(entry['max_players'], int(s.get('bots') or 0)))
+        # Players and bots together at most this many while bots play (bots.cpp bf_bots_total; Community Night 1's 64
+        # player server with 32 at most: 32 players, no bots; 16 players, 16 bots). 0, or none: the bots fill the size.
+        with contextlib.suppress(TypeError, ValueError):
+            entry['bots_total'] = max(0, min(entry['max_players'], int(s.get('bots_total') or 0)))
         # Their skill (0.4.8.6, bf_bots_difficulty: 0 recruit, 1 regular, 2 veteran, 3 elite; bots.cpp bot_brain.h): how
         # soon they notice, react, aim and decide. No level sees through walls or behind itself.
         with contextlib.suppress(TypeError, ValueError):
@@ -657,7 +697,8 @@ def clean_config(raw):
         # Reborn Operations (1 Dec 2026): Night Ops and Daybreak servers are one kind now. A server saved as Night Ops
         # or Daybreak (night / daybreak, 0.4.8 to 0.4.8.5) is a Reborn Operations server of that time only, so its
         # owner's choice carries over with no file rewritten.
-        times = [t for t in ('night', 'dawn') if isinstance(s.get('times'), list) and t in s['times']]
+        # 'plain' (Community Night 1, 3 Dec 2026): a round with no event, the original game's daytime world (gmhost.py).
+        times = [t for t in ('night', 'dawn', 'plain') if isinstance(s.get('times'), list) and t in s['times']]
         if s.get('event') == 'reborn_ops':
             entry['event'], entry['times'] = 'reborn_ops', times or ['night', 'dawn']
         elif s.get('night') is True:
@@ -665,6 +706,20 @@ def clean_config(raw):
         elif s.get('daybreak') is True:
             entry['event'], entry['times'] = 'reborn_ops', ['dawn']
         entry['rotation'] = s.get('rotation') if s.get('rotation') in ('deck', 'alternate', 'list') else 'deck'
+        # A list rotation's own rounds, each a map and its time, a map more than once if wanted (Community Night 1,
+        # TekRantGaming 4 Dec 2026: "Wake Island with our disco stuff ... Guadalcanal's custom version with the tanks
+        # ... Iwo Jima with the retro stuff. And then it's a classic Wake Island. And then it loops back"):
+        # ["wake:night", "custom:tanksonly:plain", "iwo:night", "wake:plain"]. Played (server_rotation.cpp's list
+        # style) in place of maps' order on a Reborn Operations server with the list rotation; maps stays the owner's
+        # set of maps for the menus and the server list.
+        rounds = []
+        for r in (s.get('rounds') if isinstance(s.get('rounds'), list) else [])[:32]:
+            r = str(r).strip()
+            key = round_key(r)
+            when = r[len(key) + 1:]
+            if key in MAP_TITLE and (not when or when in entry['times']):
+                rounds.append(key + (':' + when if when else ''))
+        entry['rounds'] = rounds if entry['event'] == 'reborn_ops' and entry['rotation'] == 'list' else []
         entry['event_coral'] = s.get('event_coral') is True
         entry['night'] = entry['event'] == 'reborn_ops' and entry['times'] == ['night']
         entry['daybreak'] = entry['event'] == 'reborn_ops' and entry['times'] == ['dawn']
@@ -1310,6 +1365,10 @@ class Manager:
     def commands(self, n):
         s = self.cfg['servers'][n - 1]
         maps = [m for m in s['maps'] if m in MAP_LEVEL] or ['wake']
+        # A list rotation's own rounds (clean_config): the game plays them in order; it starts on the first's map.
+        rounds = [r for r in s.get('rounds') or [] if round_key(r) in MAP_LEVEL]
+        if rounds:
+            maps = list(dict.fromkeys(round_key(r) for r in rounds))
         # Reborn Operations: its rounds' times, dealt with the maps by the server's rotation (server_rotation.cpp).
         # Coral Sea (Air Superiority; bots sit it out) is left out of its rounds unless the owner put it in, and the
         # server never starts on it then.
@@ -1322,7 +1381,7 @@ class Manager:
         game = [game_exe(), '--game_data_root=' + os.path.join(DATA, 'game'),
                 '--user_data_root=' + os.path.join(directory, 'user'),
                 '--log_file=' + os.path.join(directory, 'server.log'), '--fullscreen=false', '--window_start=hidden',
-                '--server', '--cl=-dedicated -level ' + MAP_LEVEL[maps[0]], '--bf_map_rotation=' + ','.join(maps),
+                '--server', '--cl=-dedicated -level ' + MAP_LEVEL[maps[0]], '--bf_map_rotation=' + ','.join(rounds or maps),
                 '--bf_round_end_delay=%d' % s['round_end_delay'],
                 # Its size: the game's own cap (Game.MaxPlayerCount) is raised to it past 64, and its bots fill to it.
                 '--bf_gm_max_players=%d' % s['max_players'],
@@ -1336,6 +1395,8 @@ class Manager:
         # Its bots, when it has any (none: the flag left out, so BF_SERVER_GAME_ARGS below may still give some).
         if s['bots']:
             game.append('--bf_bots=%d' % s['bots'])
+            if s.get('bots_total'):
+                game.append('--bf_bots_total=%d' % s['bots_total'])
             game.append('--bf_bots_difficulty=%d' % s.get('bots_skill', 1))
         # The shared bot data: an official server hands what its bots learn to the shared set (its host sends it to
         # the main backend, which sends the merged set back); any server may start from it or not (the owner's choice).
@@ -1371,6 +1432,7 @@ class Manager:
                 '--maps', ','.join(MAP_TITLE[m] for m in maps),
                 '--map-file', os.path.join(directory, 'user', 'current_map.txt'),
                 '--match-file', os.path.join(directory, 'user', 'match.txt'),
+                '--maps-dir', os.path.join(ROOT, 'bin', 'maps'),
                 '--status-file', os.path.join(directory, 'status.json'), '--log', os.path.join(directory, 'host.log'),
                 '--max-players', str(s['max_players']), '--tick', str(tick),
                 '--broadcast-file', os.path.join(directory, 'broadcast.json'),

@@ -332,6 +332,11 @@ void Bf1943App::WindowEvents::OnUIEvent(const rex::ui::UIEvent& event) {
     case rex::ui::UIEvent::Type::kClosing:
       NoteExit();  // the window is closing (the close button): the diagnostics' last scene and the run's summary
       break;
+    // The window's close button or Alt F4 (the editor app's own way out): the map editor's unsaved changes kept as the
+    // map's autosave first, offered back when the map is opened again (the window close quits at once).
+    case rex::ui::UIEvent::Type::kClose:
+      bf1943::MapEditorKeepWork();
+      break;
     default:
       break;
   }
@@ -412,6 +417,8 @@ rex::Result<void> Bf1943App::OnInit() {
   if (!server) bf1943::CreateWorldAdminPanel(drawer);         // F9, a match's admin (world_sync.cpp)
   if (!server) bf1943::CreateSpawnMouseOverlay(drawer);       // the deploy screen's pointer
   if (!server) bf1943::CreateGraphicsPanel(drawer, window);   // F8 (f8_panel.cpp)
+  if (!server) bf1943::CreateMapEditor(drawer, window);       // F10, the map editor (map_editor.cpp)
+  if (window && bf1943::EditorApp()) window->SetTitle("Battlefield 1943 Reborn Map Editor");
   if (!server) bf1943::CreateUiHider(drawer);                 // last of our overlays: it hides them (free_cam.cpp)
   if (!server) bf1943::InstallHudGlyphs();                    // the game's prompts in the chosen style
   if (!server) bf1943::InstallVehicleBinds();                 // each vehicle kind's keys (vehicle_binds.cpp)
@@ -451,6 +458,7 @@ bool Bf1943App::BeginPreGame() {
   const bool server = REXCVAR_GET(server);
   game_dir_ = GameDir();
   bf1943::NotePrivateMatchPaths(game_dir_, UserRoot());  // our private match's server
+  bf1943::SetLevelVariantRoots(game_dir_, UserRoot());   // level_variants.cpp
   const bool installed = bf1943::install::Installed(game_dir_) || server;
   const bool name = !server && bf1943::NameNeeded(UserRoot());
   // A player's start: the launcher before the game (TekRantGaming, 8 Nov evening), which starts it at Play.
@@ -462,6 +470,7 @@ bool Bf1943App::BeginPreGame() {
   auto then_name = [this, start, name, launcher, installed](std::filesystem::path game) {
     game_dir_ = std::move(game);
     if (!installed) ExtractArt(game_dir_);  // just installed by the first start's setup
+    bf1943::SetLevelVariantRoots(game_dir_, UserRoot());  // level_variants.cpp
     if (name && bf1943::NameNeeded(UserRoot())) bf1943::BeginNameSetup(start);
     else if (launcher) bf1943::BeginLauncher(start);
     else start();

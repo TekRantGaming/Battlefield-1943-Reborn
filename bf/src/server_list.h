@@ -58,6 +58,7 @@ REXCVAR_DECLARE(std::string, bf_backend_registry);
 REXCVAR_DECLARE(std::string, bf_online_host);
 
 namespace bf1943 {
+bool EditorApp();  // game_menu.cpp: the map editor app (bf_editor_app), which never asks the main backend
 
 const char* BfVersion();  // pipeline_upload.cpp
 uint32_t OnlinePlayerId();  // live_layers.cpp
@@ -274,6 +275,12 @@ inline std::string JsonField(const std::string& obj, const char* key) {
 // is empty (bf_backend_registry, else bf_online_host's port 18250).
 inline bool RegistryRequestDirect(const std::string& request, std::string& reply, std::string target, const char** failure) {
   if (target.empty()) target = REXCVAR_GET(bf_backend_registry);
+  // "off": no backend to ask (the map editor app until its own match's backend is up: never the main one, which on a
+  // server PC is the live backend).
+  if (target == "off") return false;
+  // The map editor app asks only its own match's backend (UseOwnBackend sets bf_backend_registry): from its first frame,
+  // before that, nothing goes to the main one (on a server PC the live backend: its clan tag and name lookups did, 25 Nov).
+  if (target.empty() && EditorApp()) return false;
   if (target.empty()) target = REXCVAR_GET(bf_online_host) + ":18250";
   const size_t colon = target.rfind(':');
   if (colon == std::string::npos) return false;
@@ -424,11 +431,12 @@ class ServerList {
   void WantPings() { want_pings_until_ = Now() + 3.0, Want(); }
   void RefreshNow() { Want(), refresh_now_ = true; }
   // This run now uses another backend (a server's own: game_menu.cpp UseOwnBackend, a LAN match). The last answer's
-  // version gate was the other backend's: forgotten, so a join until the new list answers asks the reservation only.
+  // version gate, notice and list were the other backend's: forgotten, so a join until the new list answers asks the
+  // reservation only.
   void BackendChanged() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      required_version_.clear();
+      required_version_.clear(), notice_ = {}, servers_.clear();
     }
     RefreshNow();
   }

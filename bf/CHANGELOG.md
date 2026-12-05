@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.8.8 (4 December 2026): an update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Fixed and improved**
+- **Rifles aimed down the sights:** each shot's kick plays as the game animates it again, instead of being smoothed
+  away (the steady gun now works only while the view turns).
+- **Server owners:** a new `bots_total` setting in server.json holds players and bots together at that many while bots
+  play. For example 32 on a 64 player server: 16 players get 16 bots, and 32 players or more get none.
+- General bug fixes.
+
 ## 0.4.8.7 (2 December 2026): an update
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your

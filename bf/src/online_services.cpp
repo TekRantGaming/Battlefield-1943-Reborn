@@ -192,11 +192,25 @@ std::atomic<int64_t> g_switched_at{0}, g_theater_at{0};  // steady clock ticks
 int64_t Now() { return std::chrono::steady_clock::now().time_since_epoch().count(); }
 }  // namespace
 
+namespace bf1943 {
+uint16_t MovedBackendPort(uint32_t ip, uint16_t port_be);  // socket_fixes.cpp
+}
+
 extern "C" REX_FUNC(__imp__NetDll_connect) {
   const uint32_t socket = ctx.r4.u32, name = ctx.r5.u32;
   const uint16_t port = name ? uint16_t(base[name + 2] << 8 | base[name + 3]) : 0;
   static PPCFunc* original = RuntimeExport("__imp__NetDll_connect");
+  // (The map editor's: a backend's ports moved when a test or the editor app has its own, BF_BACKEND_PORTS,
+  // socket_fixes.cpp MovedBackendPort; the guest's address put back after the call.)
+  uint16_t was = 0, moved = 0;
+  if (name) {
+    uint32_t ip = 0;
+    std::memcpy(&was, base + name + 2, 2), std::memcpy(&ip, base + name + 4, 4);
+    moved = bf1943::MovedBackendPort(ip, was);
+    if (moved != was) std::memcpy(base + name + 2, &moved, 2);
+  }
   if (original) original(ctx, base);
+  if (moved != was) std::memcpy(base + name + 2, &was, 2);
   if (port != kFeslPort && port != kTheaterPort) return;
   {
     std::lock_guard<std::mutex> lock(g_ea_mutex);

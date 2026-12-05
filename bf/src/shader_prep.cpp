@@ -1952,6 +1952,8 @@ void DevNoteOpenedHandle(const uint8_t* base, uint32_t handle_out, uint32_t attr
                          uint32_t sp);
 }
 #endif
+#include "level_variants.h"  // a level variant's files (RedirectLevelOpen)
+
 // Every file the game opens: the kernel's NtCreateFile and NtOpenFile (r5 their object attributes: root directory,
 // name (an ANSI string: length, size, buffer), attributes; big endian), then the runtime's own.
 namespace {
@@ -1988,12 +1990,15 @@ void NoteHandle(const uint8_t* base, uint32_t handle_out, uint32_t status, const
 
 extern "C" REX_FUNC(__imp__NtCreateFile) {
   static PPCFunc* original = RuntimeKernelExport("__imp__NtCreateFile");
+  bf1943::LevelOpenRedirect redirect;  // a level variant's file: the one it stands for (level_variants.cpp)
+  bf1943::RedirectLevelOpen(base, ctx.r5.u32, redirect);
   const std::string opened = NoteOpenedFile(base, ctx.r5.u32);
   const uint32_t opened_handle_out = ctx.r3.u32;
 #if defined(BF_DEV_TOOLS)
   const uint32_t handle_out = ctx.r3.u32, attributes = ctx.r5.u32, lr = uint32_t(ctx.lr), sp = ctx.r1.u32;
 #endif
   original(ctx, base);
+  bf1943::RestoreLevelOpen(base, redirect);
   NoteHandle(base, opened_handle_out, ctx.r3.u32, opened);
 #if defined(BF_DEV_TOOLS)
   bf1943::DevNoteOpenedHandle(base, handle_out, attributes, ctx.r3.u32, lr, sp);  // dev_io_stats.cpp (BF_DEV_IOSTATS)
@@ -2001,12 +2006,15 @@ extern "C" REX_FUNC(__imp__NtCreateFile) {
 }
 extern "C" REX_FUNC(__imp__NtOpenFile) {
   static PPCFunc* original = RuntimeKernelExport("__imp__NtOpenFile");
+  bf1943::LevelOpenRedirect redirect;  // a level variant's file: the one it stands for (level_variants.cpp)
+  bf1943::RedirectLevelOpen(base, ctx.r5.u32, redirect);
   const std::string opened = NoteOpenedFile(base, ctx.r5.u32);
   const uint32_t opened_handle_out = ctx.r3.u32;
 #if defined(BF_DEV_TOOLS)
   const uint32_t handle_out = ctx.r3.u32, attributes = ctx.r5.u32, lr = uint32_t(ctx.lr), sp = ctx.r1.u32;
 #endif
   original(ctx, base);
+  bf1943::RestoreLevelOpen(base, redirect);
   NoteHandle(base, opened_handle_out, ctx.r3.u32, opened);
 #if defined(BF_DEV_TOOLS)
   bf1943::DevNoteOpenedHandle(base, handle_out, attributes, ctx.r3.u32, lr, sp);  // dev_io_stats.cpp (BF_DEV_IOSTATS)

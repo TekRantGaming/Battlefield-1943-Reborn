@@ -73,6 +73,7 @@
 #include "voice_mute.h"  // the scoreboard's voice mute
 #include "scoreboard_ping.h"  // the scoreboards' ping (bars and ms), and the far server warning's limit
 #include "discord_presence.h"
+#include "custom_maps.h"
 #include "world_sync.h"
 #include "player_name.h"
 #include "text_filter.h"
@@ -479,6 +480,8 @@ std::string PadFamily() {
 
 std::filesystem::path ExecutableDir();  // shader_prep.cpp: the folder of bf1943.exe
 std::string LoadedLevelFolder();        // shader_prep.cpp: the level the game has loaded (wake_island_s...)
+bool LevelVariantLoaded();              // level_variants.cpp: that level is a variant (a custom map)
+std::string LastLevelFolder();          // level_variants.cpp: the folder of the level loaded last
 const char* MapIconsFileName();         // shader_prep.cpp: the pause menu map's icons in cache\extracted\minimap
 void PlayMenuMusic(const std::filesystem::path& wav, bool on);  // game_music.cpp
 void SetMusicGain(float gain);  // game_music.cpp: the menu music's and the startup cards' gain
@@ -489,9 +492,24 @@ void PlaySoundOnce(const std::filesystem::path& wav);
 void PlayMenuSound(const std::filesystem::path& dir, int which, float gain, const char* why);
 void SetMenuOwnsUiSound(bool ours);
 }  // namespace bf1943
+// The map editor as an application of its own (TekRantGaming, 19 Nov 2026: "this is meant to be a standalone
+// application"): its package's bf1943.toml sets this. Straight to the editor's home (its start window) after the game's
+// files and shaders: no setup pages, Home, news, music or update check; its match is a LAN match whose own server
+// answers the sign in (lan_backend.cpp), so it needs no backend; leaving the match starts it again at its home.
+namespace bf1943 {
+bool EditorApp() { return false; }
+void OpenMapEditorHome();  // map_editor.cpp (map_editor_stub.cpp): its start window, as the editor app's home
+void MapEditorKeepWork();  // map_editor.cpp (stub): unsaved changes kept as the map's autosave (leaving its match)
+}  // namespace bf1943
 #if defined(BF_DEV_TOOLS)
 REXCVAR_DEFINE_BOOL(bf_dev_auto_host, false, "BF1943",
                     "Tests (BF_AUTO_JOIN=1): host our Custom Match at the main menu");
+REXCVAR_DEFINE_STRING(bf_dev_auto_editor, "", "BF1943",
+                      "Tests (BF_AUTO_JOIN=1): open the map editor's own match on this map at the main menu (wake, "
+                      "guadalcanal, iwo, coral or custom:<id>)");
+namespace bf1943 {
+bool StartMapEditor(const std::string& map_key, const std::string& title, std::string* why);  // map_editor.cpp
+}
 REXCVAR_DEFINE_STRING(bf_dev_auto_direct, "", "BF1943",
                       "Tests (BF_AUTO_JOIN=1): join this address by Direct connect at the main menu");
 #endif
@@ -531,6 +549,7 @@ bool LevelReady();
 void PressStartForPlayer();  // auto_join.cpp
 void MarkExitChosen();
 void LeaveMatch();  // auto_join.cpp: Exit Game, the game's own command (doExitLevel)
+void LeaveWhenLoaded();  // auto_join.cpp: Exit Game as soon as the level loading now is loaded
 void SuicideNow();  // the game's own suicide command
 void ApplyLodDistance();  // frame_rate.cpp: the level of detail's distance written to the game's settings
 std::string SmgSightTuneText();                                 // fov.cpp: the SMG's sight tuning, for the screen
@@ -663,7 +682,8 @@ enum class Page {
   kSetupSettings, kPrompts, kVoice, kAllSet, kHome, kProjects, kReport, kStarting, kUpdate,
   kModes,  // the server type page before the server browser and Quick Play (ModesPage, game_menu_modes.inc)
   kLanguage,  // the first start's language page, before the game files (LanguagePage, game_menu_language.inc)
-  kBriefing   // "Two ways to play": the first start's step 8, and once before Quick Play and Server Browser (game_menu_briefing.inc)
+  kBriefing,  // "Two ways to play": the first start's step 8, and once before Quick Play and Server Browser (game_menu_briefing.inc)
+  kEditorHome  // the map editor app's home (EditorHomePage): our backdrop under the editor's start window
 };
 
 #if defined(_WIN32)
@@ -923,6 +943,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool ShowingLauncher() const { return open_ && LauncherPage(page_); }
   // The shader page is up: nothing else is drawn over it (achievement_toast.cpp waits).
   bool ShowingShaders() const { return open_ && page_ == Page::kShaders; }
+  void QuitNow() {  // the map editor app's Quit
+    REXLOG_INFO("BF map editor app: quit");
+    settings_.Save();
+    if (quit_) quit_();
+  }
   // No input on the launcher's pages for `seconds` (the frame limiter then draws them at bf_menu_idle_fps).
   static int64_t SteadyMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -1170,7 +1195,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       bf1943::SetMenuOwnsUiSound(open_);
       // Quiet while the news' video plays with its sound (game_menu_news.inc); back once it ends or pauses, or the
       // window closes (TekRantGaming, 16 Nov 2026).
-      const bool want = our_menus && (Cvar("bf_menu_music") != "false" || dev_music) &&
+      const bool want = our_menus && !bf1943::EditorApp() && (Cvar("bf_menu_music") != "false" || dev_music) &&
                         !(news_open_ && !news_muted_ && news::VideoPlaying()) && !(tutorial_open_ && news::VideoPlaying());
       // The briefing's voice-over stops when its page is left by any other way than its own buttons; the first
       // start's narrator follows the screen on show (game_menu_voiceover.inc). Under either voice the music is
@@ -1184,6 +1209,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     NotePresence();  // Discord Rich Presence, the menu open or not
     NoteRebornAchievements();  // Reborn's own achievements, once a joined match's level has the soldier
     TickServerLook();  // the joined match's look, as its host says (D254), or an event's that its listing did not say
+    MissingMapTick();  // a custom map this game could not have: out of the match, and why
     // Every frame, the menu open or not (Yes closes the pause: the check never ran, run v41team1).
     if (team_suicide_at_ > 0 && MenuTime() >= team_suicide_at_) {  // after Change Team (ChangeTeamNow)
       team_suicide_at_ = -1;
@@ -1208,6 +1234,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       removed_pending_ = false;
       ShowNotice(removed_notice_, "the match");
     }
+#if defined(BF_DEV_TOOLS)
+    DevSwitchTick();  // (in a match too: the menu is closed there)
+#endif
     if (!open_) {
       was_open_ = false;
       return;
@@ -1389,6 +1418,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const float popup_wheel = io.MouseWheel;
     const SoundLook sound_before = LookForSound(popup_in);  // the original menus' sounds (MenuSounds)
     if (over_popup) in = {}, io.MouseDown[0] = false, io.MouseDelta = ImVec2(0, 0), io.MouseWheel = 0;
+    if (bf1943::EditorApp() && page_ == Page::kHome) page_ = Page::kEditorHome;  // the editor app has no Home
     auto draw_page = [&](Input in) {
       switch (page_) {
         case Page::kIntro: IntroPage(d, io, in); break;
@@ -1423,6 +1453,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kJoining: JoiningPage(d, s, io, in); break;
         case Page::kPause: PauseA1Page(d, io, in); break;
         case Page::kLeaving: LeavingPage(d, s, io); break;
+        case Page::kEditorHome: EditorHomePage(d, io, in); break;
       }
     };
     draw_page(in);
@@ -1980,7 +2011,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // Just installed by the setup: no startup cards either, the shader page comes right after the game files
     // (TekRantGaming, 16 Nov 2026; AfterIntro).
     if (!just_installed_ && fs::exists(UserDir() / "cache" / "extracted" / "startup" / "card5.png") &&
-        settings_.Get("bf_startup_cards", "true") != "false" && !(restarted && *restarted == '1')) {
+        settings_.Get("bf_startup_cards", "true") != "false" && !(restarted && *restarted == '1') &&
+        !bf1943::EditorApp()) {
       page_ = Page::kIntro, intro_at_ = -1;
       return;
     }
@@ -1994,6 +2026,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // first on the first start (right after the game files, before the soldier name), after an update (its cache
   // deleted when the game starts behind the page, update.cpp), and at any start whose shaders were never finished.
   void AfterIntro() {
+    // The map editor app: no setup pages (no name, settings, prompts or voice): the shaders if needed, then its home.
+    if (bf1943::EditorApp()) {
+      if (PrepareShadersAtStart("at the editor's start")) return;  // AfterShaders then shows its home
+      page_ = Page::kEditorHome;
+      REXLOG_INFO("BF map editor app: its home");
+      return;
+    }
     const bool setup_done = settings_.Get("launcher_setup", "") == "done" && settings_.Get("player_name_chosen", "") == "1";
     const std::string prepared_for = settings_.Get("shaders_prepared_for", "");
     if (PrepareShadersAtStart(just_installed_                                   ? "right after the game files, before the onboarding"
@@ -2990,6 +3029,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     joined_gid_ = sv.gid;  // the pause's Scoreboard and the match score sent to the backend
     comms::NoteJoined(sv.address);  // voice and text chat go to this server's host (comms.cpp)
     world::NoteJoined(sv.address);  // and the match's clock and weather come from it (world_sync.cpp)
+    // Community Night's music and look, and custom maps from its host, only on a Reborn (official) server (world_sync.h).
+    world::SetJoinedReborn(sv.Reborn() && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
     // The server's look (TekRantGaming, 20 Nov 2026): a regular server plays as the released game, with the server's
     // look settings off; a Night Ops server turns them on (none is one in a build without Night Ops, night_ops.h), and
     // since 26 Nov 2026 a Daybreak server too (its sunrise, lamps, lens flare, rain and wet hands are the same look). A
@@ -3379,14 +3420,26 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (pre_game_) HostPrivateMatch();
     else pm_error_ = TR("The LAN match could not be started. Close the game, start it again and host it first.");
   }
-  void UseOwnBackend(const std::string& host) {
+  // fesl_port: that backend's sign in port when not the game's own 18241 (the map editor app's own backend on a PC where
+  // another backend holds 18241: lan_backend.cpp FreeLocalBackendPort); its registry is 9 above it.
+  void UseOwnBackend(const std::string& host, int fesl_port = 0) {
     if (main_host_.empty()) {
       main_host_ = rex::cvar::GetFlagByName("bf_online_host");
       main_registry_ = rex::cvar::GetFlagByName("bf_backend_registry");
     }
     own_backend_ = host;
     rex::cvar::SetFlagByName("bf_online_host", host);
-    rex::cvar::SetFlagByName("bf_backend_registry", host + ":18250");
+    rex::cvar::SetFlagByName("bf_backend_registry", host + ":" + std::to_string(fesl_port > 0 ? fesl_port + 9 : 18250));
+    if (fesl_port > 0) {
+      // online_services.cpp OnlinePort: the sign in service (45410004) at that port.
+#if defined(_WIN32)
+      _putenv_s("BF_ONLINE_PORT_45410004", std::to_string(fesl_port).c_str());
+      _putenv_s("BF_BACKEND_PORTS", std::to_string(fesl_port).c_str());  // socket_fixes.cpp: the game's own connects
+#else
+      setenv("BF_ONLINE_PORT_45410004", std::to_string(fesl_port).c_str(), 1);
+      setenv("BF_BACKEND_PORTS", std::to_string(fesl_port).c_str(), 1);
+#endif
+    }
 #if defined(_WIN32)
     _putenv_s("BF_ONLINE_HOST", host.c_str());  // online_services.cpp reads it when the game first asks
 #else
@@ -6548,6 +6601,48 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     open_ = true;
   }
 
+  // A custom map the joined server plays that this game could not have or build (custom_maps.cpp: no copy here and the
+  // server's host did not give it, or the map is refused here). A stand in level loads in its place, since a load
+  // without the level's archive crashes the game (run me152); the game leaves as soon as it is loaded (LeaveWhenLoaded:
+  // no Loading complete, no spawn), our Leaving page over it, and back at the menu a notice names the map and says why.
+  // At a join and at a map change in a match alike.
+  ServerNotice map_notice_;
+  bool map_leaving_ = false;
+  void MissingMapTick() {
+    if (const maps::MissingMapNote m = maps::TakeMissingMap(); !m.id.empty()) {
+      // The map's name as the server list has it (the joined server's map now, else the one joined for); one of the
+      // game's own maps there is the list's last answer from before a map change: then the map's id.
+      std::string title;
+      if (!joined_gid_.empty())
+        for (const ServerInfo& sv : list_.servers())
+          if (sv.gid == joined_gid_) title = sv.map;
+      if (title.empty()) title = joining_map_;
+      if (title.empty() || MapIndexOf(title) >= 0) title = m.id;
+      map_notice_.kind = "map";
+      map_notice_.title = TR("Map not available");
+      map_notice_.text = TRF("This match plays the custom map {}. {} Your game left the match.", title, m.reason);
+      map_leaving_ = true;
+      REXLOG_INFO("BF join: the custom map {} ({}) cannot be played here: leaving once its stand in is loaded", title, m.id);
+      LeaveWhenLoaded();
+    }
+    if (map_notice_.text.empty()) return;
+    const int stage = MenuDriverStage();
+    // Our Leaving page at once, over the stand in's loading screen: the server often ends the connection during that
+    // load (run cm4: reason 4, 1 s into it), and the game's own Kicked notice that follows is covered (the driver's A
+    // dismisses it) rather than shown to the player.
+    if (map_leaving_ && (stage == 4 || stage == 5 || stage == 7)) {
+      map_leaving_ = false;
+      open_ = true, page_ = Page::kLeaving, leaving_at_ = MenuTime(), lost_ = false;
+    }
+    // Back at the game's menu (Show put our main menu up): the notice over it. The server may end the connection
+    // during the stand in's load (run cm2: reason 4, before the level was loaded): back at the menu all the same.
+    if (stage == 2 && open_ && page_ == Page::kMain) {
+      const ServerNotice n = map_notice_;
+      map_notice_ = {}, map_leaving_ = false;
+      ShowNotice(n, joining_);
+    }
+  }
+
   void Leave() {
     page_ = Page::kLeaving;
     leaving_at_ = MenuTime();
@@ -6659,11 +6754,18 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   void LeavingPage(ImDrawList* d, float s, ImGuiIO& io) {
     (void)s;
     // Still in the match after 30 s (the walk takes about 17): BF's Exit Game did not go through; back to the match.
-    if (MenuDriverStage() == 5 && MenuTime() - leaving_at_ > 30) open_ = false, page_ = Page::kMain;
+    // A map that could not be had: the page opens as its stand in starts loading, so the load's time on top.
+    const double give_up = map_notice_.text.empty() ? 30 : 90;
+    if (MenuDriverStage() == 5 && MenuTime() - leaving_at_ > give_up) open_ = false, page_ = Page::kMain;
     const int map = MapIndexOf(joining_map_);
     if (lost_) {
       TransitPage(d, io, map, TR("The connection to the server was lost"), TR("Disconnected"), joining_,
                   {TR("Back to the main menu")}, 0, "");
+      return;
+    }
+    if (!map_notice_.text.empty()) {  // MissingMapTick: the map could not be had
+      TransitPage(d, io, map, TR("The map could not be loaded"), TR("Leaving the match"), joining_,
+                  {TR("Leaving the server"), TR("Back to the main menu")}, MenuDriverStage() == 5 ? 0 : 1, "");
       return;
     }
     if (tutorial_) {  // the game's tutorial: its training ground, no server
@@ -6771,7 +6873,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     switch (p) {
       case Page::kIntro: case Page::kLanguage: case Page::kSetup: case Page::kName: case Page::kShaders: case Page::kSetupSettings: case Page::kPrompts:
       case Page::kVoice: case Page::kAllSet: case Page::kHome: case Page::kProjects: case Page::kReport:
-      case Page::kStarting: case Page::kUpdate: return true;
+      case Page::kStarting: case Page::kUpdate: case Page::kEditorHome: return true;
       case Page::kSettings: return from_home_;
       case Page::kBriefing: return briefing_setup_;
       default: return false;
@@ -6805,11 +6907,18 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (!news.progress.empty()) TakeBackProgress(news.progress, "the name check");
     }
     ApplyAccountResult();
-    const bool named = settings_.Get("player_name_chosen", "") == "1";
+    // The map editor app asks no name (its match is this PC's own): the game signs in under the one it was given.
+    const bool named = settings_.Get("player_name_chosen", "") == "1" || bf1943::EditorApp();
     // With the launcher before the game, the game started from it (Play, or a server picked on Home) boots hidden
     // behind our pages and signs in by itself (TekRantGaming, 10 Nov 2026: our startup videos in place of the game's own
     // startup, a join straight into the server; it replaces the 7 Nov rule of the player pressing Start on its title).
-    LauncherWalks().store((!launcher_first_ || started_from_launcher_) && !SkipLauncher() && named && name_ready_at_ == 0,
+    // The map editor app signs in only to its own private match's backend (BF_BACKEND_PORTS, set when the match is
+    // started): its game started early to prepare shaders walked into signing in to 127.0.0.1's usual backend ports,
+    // which on a PC that runs a real backend (a server host) is that backend.
+    const char* own_ports = std::getenv("BF_BACKEND_PORTS");
+    const bool editor_backend = !bf1943::EditorApp() || (own_ports && *own_ports);
+    LauncherWalks().store((!launcher_first_ || started_from_launcher_) && !SkipLauncher() && named && name_ready_at_ == 0 &&
+                              editor_backend,
                           std::memory_order_relaxed);
     // The player's score events (auto_join.cpp TakeScoreEvents), kept as stat.<label> = events,points for Stats &
     // Awards; saved when there are new ones, at most every 10 s.
@@ -7009,9 +7118,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // shows the shader page, not even for that moment.
   bool ShadersPreparedForPlay() const {
     std::error_code ec;
+    // The runtime's own cache folder (as CheckShadersAfterUpdate and the renderer use it), not always the user
+    // folder's: a start given only --user_data_root keeps its cache beside the program, and this check then never
+    // found the pipelines (the map editor app started itself again 89 times, run app602, 29 Nov 2026).
+    const fs::path set = rex::cvar::GetFlagByName("cache_root");
+    const fs::path cache = set.empty() ? UserDir() / "cache" : set;
     return settings_.Get("shaders_prepared_for", "") == BfVersion() &&
-           fs::is_regular_file((REXCVAR_GET(cache_root).empty() ? UserDir() / "cache" : fs::path(REXCVAR_GET(cache_root))) /
-                                   "native_x_renderer" / "5841097E.pipelines", ec);
+           fs::is_regular_file(cache / "native_x_renderer" / "5841097E.pipelines", ec);
   }
   std::mutex pad_mutex_;
   Input pad_;
@@ -7134,7 +7247,24 @@ void CreateGameMenu(rex::ui::ImGuiDrawer* drawer, const fs::path& user_dir, std:
   // last update left are removed, then on a worker this version's first start check and the check for a newer one.
   update::SetProtectedFolders({user_dir, game});
   update::CleanUpAfterUpdate();
-  update::StartInBackground(user_dir / "update-check.txt");
+  // The editor app's match is this PC's alone: everything it and its server open listens on loopback only (no
+  // firewall question, nobody else reaches it). Its server inherits the setting (private_match.cpp LoopbackOnly).
+  if (bf1943::EditorApp() && !std::getenv("BF_LOOPBACK_ONLY")) {
+#if defined(_WIN32)
+    _putenv_s("BF_LOOPBACK_ONLY", "1");
+#else
+    setenv("BF_LOOPBACK_ONLY", "1", 1);
+#endif
+    REXLOG_INFO("BF map editor app: loopback only");
+  }
+  // Nor does it ask the main backend anything (on a server PC that is the live one): no list, no names, until its own
+  // match's backend is up (UseOwnBackend points the registry there).
+  if (bf1943::EditorApp()) {
+    rex::cvar::SetFlagByName("bf_backend_registry", "off");
+    REXLOG_INFO("BF map editor app: no main backend (the registry is off until its own match's)");
+  }
+  // The editor app is no release: the updater would put the game's own over it.
+  if (!bf1943::EditorApp()) update::StartInBackground(user_dir / "update-check.txt");
 }
 
 // The renderer chosen in Settings > Graphics > Graphics API: Vulkan (our rexgpu-bfnative) unless the player chose
@@ -7659,9 +7789,24 @@ void FinishNameCheck() {
 bool GraphicsPanelOpen();               // f8_panel.cpp
 void GraphicsPanelPad(uint16_t buttons);  // f8_panel.cpp
 // Our menus, the graphics panel (F8) or the match admin's panel (F9) have the controller and the mouse.
-bool GameMenuOpen() { return (g_menu && g_menu->open()) || GraphicsPanelOpen() || world::AdminPanelOpen(); }
+bool MapEditorActive();  // map_editor.cpp: the editor's flying camera has the mouse and keys
+// map_editor.cpp's start window: the editor's own match (game_menu_launcher.inc HostEditorMatch).
+bool HostMapEditorMatch(const std::string& map_key, const std::string& title, const fs::path& maps_dir,
+                        const fs::path& control, std::string* why) {
+  if (!g_menu) {
+    if (why) *why = "The menu is not ready yet.";
+    return false;
+  }
+  return g_menu->HostEditorMatch(map_key, title, maps_dir, control, why);
+}
+bool GameMenuOpen() {
+  return (g_menu && g_menu->open()) || GraphicsPanelOpen() || world::AdminPanelOpen() || MapEditorActive();
+}
 bool LauncherShowing() { return g_menu && g_menu->ShowingLauncher(); }
 bool ShaderScreenShowing() { return g_menu && g_menu->ShowingShaders(); }
+void QuitEditorApp() {  // map_editor.cpp: the editor app's Quit
+  if (g_menu) g_menu->QuitNow();
+}
 bool LauncherKeyboardLast() { return g_menu && g_menu->KeyboardLast(); }
 // look.cpp (the vehicle mouse's stick): the game's own Vertical look is Inverted (GstInput Scheme2FlipY).
 bool GameVerticalLookInverted() { return g_menu && g_menu->GameFlipY(); }

@@ -54,7 +54,17 @@ if ((Test-Path $hold) -and ((Get-Content $hold -Raw).Trim() -eq "user")) { throw
 # can take a few seconds to close (a RenderDoc run's most of all), so one still there gets up to 30 s first.
 function Get-OtherGames {
     Get-CimInstance Win32_Process -Filter "Name = 'bf1943.exe'" |
-        Where-Object { $_.ExecutablePath -notlike (Join-Path $runs "servers\bin\*") -and $_.CommandLine -notlike "*--server*" }
+        Where-Object { $_.ExecutablePath -notlike (Join-Path $runs "servers\bin\*") -and $_.CommandLine -notlike "*--server*" } |
+        # BF_TEST_OWN_SLOT=1 (TekRantGaming, 25 Nov 2026: "you can have your own game slot independent of anything else
+        # happening on this system"): other sessions' test games (run from a runs folder, or the decomp swarm's local
+        # folders) do not count; any other game does (his own copy: never a test beside it).
+        # TekRantGaming, 29 Nov 2026 (the map editor's "own independent game ... regardless of the other sessions"): a
+        # session's game run straight from its build folder (bf\out\build) does not count either.
+        Where-Object { $env:BF_TEST_OWN_SLOT -ne "1" -or ($_.ExecutablePath -notlike "*\runs\*" -and $_.ExecutablePath -notlike "F:\BF1943-decomp\local\*" -and $_.ExecutablePath -notlike "*\bf\out\build\*") } |
+        # A game whose path and command line this account cannot read runs under another account: on the Hetzner box
+        # (25 Nov 2026) the live official servers, started by their boot task. Never a person's own copy, which runs
+        # as the signed in user.
+        Where-Object { $_.ExecutablePath -or $_.CommandLine }
 }
 $others = Get-OtherGames
 for ($i = 0; $others -and $i -lt 30; $i++) { Start-Sleep 1; $others = Get-OtherGames }

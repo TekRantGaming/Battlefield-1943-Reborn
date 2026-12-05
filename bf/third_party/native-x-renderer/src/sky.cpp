@@ -280,6 +280,12 @@ layout(std140, set = 0, binding = 0) uniform SkyConstants {
   vec4 room_info;            // D222: x how many rooms; y 1 to tint them
   vec4 room_depth;           // D222: the world's farthest partition: stored depth = x / distance + y, from z down (z 0: none)
   vec4 rain_b;               // 0.4.8.6 (rain2): x the rain's lean turning now (radians a second), y the way it leans
+  vec4 disco;                // Community Night 1: rgb the beat's colour (the lightning's light takes it), w how much (0: none)
+  vec4 disco_b;              // x the beat's light now, y the bass, z the highs
+  vec4 show_a;               // Wake Island's show: x its look (0 none, 1 the white and yellow light show, 2 the RGB club, 3 the storm's), y how much, z the song's time (s), w the beat's light
+  vec4 show_b;               // xyz the level's middle (x, the sea's height, z), w its reach (m)
+  vec4 show_c;               // rgb the beat's colour (as bright as a white), w the bass
+  vec4 show_d;               // rgb the second colour, w the song's beat number
 };
 layout(set = 0, binding = 1) uniform sampler2D weatherTex;
 
@@ -893,7 +899,7 @@ void main() {
       vec3 light = key_col * ms * mix(1.0, powder, 0.45) * 0.8 * surface + amb + moon_light.rgb * (0.4 + 0.6 * h);
       // Thin wisps warm white, dense cores blue-grey.
       float dn = smoothstep(0.15, 1.0, d / max(drift.w, 1e-3));
-      light *= mix(vec3(1.0), mix(vec3(1.0, 0.97, 0.91), vec3(0.6, 0.66, 0.76), dn), 0.8);
+      light *= mix(vec3(1.0), mix(vec3(1.0, 0.97, 0.91), vec3(0.6, 0.66, 0.76), dn), 0.8 * (1.0 - disco.w));
       // D223: the storm's clouds dark, nearly black, blue-grey (the user, 19 Nov 2026: "Storm clouds should look dark,
       // almost black/blue/grey"): where the storm is strong (its strength there, 0.35 to 0.85), the denser the darker,
       // down to about a third of the light, the bases the darkest.
@@ -902,7 +908,9 @@ void main() {
       // (D234: dark under and inside, where the deck hides the sun; its sunlit top white, as a hurricane is from above:
       // darkened through its whole depth it was a grey disc sunk in the white cloud round it, run st_form1.)
       dark *= smoothstep(15.0, 150.0, od);
-      light *= mix(vec3(1.0), vec3(0.2, 0.235, 0.3), dark * 0.85);
+      // (Community Night 1: the storm's dark in the disco's colour, not its blue-grey: run cn1_t9's muddy skies.)
+      vec3 dark_col = mix(vec3(0.2, 0.235, 0.3), 0.3 + 0.25 * disco.rgb, disco.w);
+      light *= mix(vec3(1.0), dark_col, dark * 0.85);
       // The lightning: a light inside the layer, in the bolt's colour (D223: "Lightning should light up clouds with its
       // color, and illuminate them from inside"): a wide glow and a bright core round where it flashes, stronger in the
       // denser cloud, which it fills. After the storm's darkening, so the dark clouds light up.
@@ -913,7 +921,7 @@ void main() {
         // cut into a rounded box, run stypeb1. The cloud's own density now shapes it: its billows lit, its thin parts
         // less.)
         float glow = 14.0 / (1.0 + r2 / (900.0 * 900.0)) + 20.0 * exp(-r2 / (520.0 * 520.0));
-        light += vec3(0.64, 0.7, 1.0) * flash.w * glow * (0.25 + 1.1 * dn);
+        light += mix(vec3(0.64, 0.7, 1.0), disco.rgb, disco.w) * flash.w * glow * (0.25 + 1.1 * dn);
       }
       float a = exp(-d * extinction * ray_step);
       float w = trans * (1.0 - a);
@@ -1167,6 +1175,167 @@ float TerrainHeight(vec2 xz) {
   return mix(a, b, f.y) * terr_scale.y + terr_offset.y;
 }
 )";
+// Community Night 1, Wake Island's show (TekRantGaming, 4 Dec 2026; Disco::show): searchlights and laser fans from a
+// ring round the level, a mirror ball turning over its middle, and the ball's spots on the sky and on the world; the
+// first song white and yellow, the second and the storm's in every colour to the beat. Drawn by the fog pass over all
+// else (kFogPS's end): the beams as light in the air (each the glow round its line, nearest the ray, hidden by what is
+// nearer), the ball as a solid. Its values: show_a to show_d (Sky::Fill).
+constexpr const char* kShowGlsl = R"(
+float ShowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec3 ShowHue(float h) { return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }
+// A beam's light seen along the ray from E (rd, to L): from O along D (a unit), `len` long, r0 metres round its core at
+// O and wider by `cone` a metre along it; px the angle a pixel takes. Narrower than a pixel and a half: dimmer, not
+// wider. Seen along its length, brighter (more of it in the way).
+float ShowBeam(vec3 E, vec3 rd, float L, vec3 O, vec3 D, float len, float r0, float cone, float px) {
+  vec3 w0 = E - O;
+  float b = dot(rd, D), d = dot(rd, w0), e = dot(D, w0);
+  float den = max(1.0 - b * b, 1e-4);
+  float t = clamp((b * e - d) / den, 0.0, L);
+  float s = clamp(dot(E + rd * t - O, D), 0.0, len);
+  t = clamp(dot(O + D * s - E, rd), 0.0, L);
+  s = clamp(dot(E + rd * t - O, D), 0.0, len);
+  float dist = length(E + rd * t - O - D * s);
+  float r = r0 + cone * s;
+  float rp = max(r, max(t, 1.0) * px * 1.5);
+  float glow = exp(-dist * dist / (rp * rp)) + 0.12 * exp(-dist / (rp * 5.0));
+  float tip = 1.0 - smoothstep(len * 0.4, len, s);
+  return glow * (r / rp) * tip * min(inversesqrt(den), 3.0) * exp(-t / 7000.0);
+}
+// The show's light along the ray (rgb, added) and how much of what is behind the ball hides (a).
+vec4 ShowLights(vec3 E, vec3 rd, float L, bool nothing, vec3 P, vec3 facing, float px) {
+  float look = show_a.x, T = show_a.z, pulse = show_a.w;
+  vec3 C = show_b.xyz;
+  float reach = clamp(show_b.w, 300.0, 3000.0);
+  float beatn = show_d.w;
+  bool rgb = look > 1.5;
+  float storm = look > 2.5 ? 1.25 : 1.0;
+  const vec3 warm = vec3(1.0, 0.74, 0.3), white = vec3(1.0, 0.95, 0.86), gold = vec3(1.0, 0.86, 0.45);
+  vec3 add = vec3(0.0);
+  float hide = 0.0;
+  // The mirror ball, 340 m over the level's middle, turning (run show2: 34 m across a third of the level read as a dot).
+  const float R = 60.0;
+  vec3 B = C + vec3(0.0, 340.0, 0.0);
+  float spin = T * 0.45, cs = cos(spin), sn = sin(spin);
+  {
+    vec3 oc = E - B;
+    float tc = -dot(oc, rd);
+    float dc = sqrt(max(dot(oc, oc) - tc * tc, 0.0));
+    if (tc > 0.0 && tc - R < L) {
+      float cov = clamp((R - dc) / (max(tc, 1.0) * px) + 0.5, 0.0, 1.0);
+      float th = tc - sqrt(max(R * R - dc * dc, 0.0));
+      if (cov > 0.0 && th < L) {
+        vec3 n = normalize(E + rd * th - B);
+        vec3 nl = vec3(n.x * cs - n.z * sn, n.y, n.x * sn + n.z * cs);
+        const float rows = 22.0;
+        float fr = (asin(clamp(nl.y, -1.0, 1.0)) / 3.14159265 + 0.5) * rows;
+        float ri = min(floor(fr), rows - 1.0);
+        float latc = (ri + 0.5) / rows * 3.14159265 - 1.5707963;
+        float cols = max(4.0, floor(44.0 * cos(latc)));
+        float fc = (atan(nl.z, nl.x) / 6.2831853 + 0.5) * cols;
+        float ci = floor(fc);
+        float lonc = (ci + 0.5) / cols * 6.2831853 - 3.14159265;
+        vec3 fl = vec3(cos(latc) * cos(lonc), sin(latc), cos(latc) * sin(lonc));
+        vec3 fw = vec3(fl.x * cs + fl.z * sn, fl.y, -fl.x * sn + fl.z * cs);
+        vec3 refl = reflect(rd, fw);
+        float id = ShowHash(vec2(ri, ci));
+        vec2 gq = abs(fract(vec2(fr, fc)) - 0.5);
+        float grout = mix(0.12, 1.0, smoothstep(0.5, 0.36, max(gq.x, gq.y)));
+        vec3 tint = rgb ? ShowHue(id + beatn * 0.0625) : mix(white, gold, step(0.5, id));
+        // Its mirrors: the night in them (a little of the show's light), and the searchlights below flashing in each
+        // as it turns to them, and some twinkling to the beat.
+        vec3 col = mix(vec3(0.10, 0.11, 0.13), tint * 0.35, 0.4 + 0.6 * id) * (0.55 + 0.45 * max(refl.y, 0.0));
+        float spark = 0.0;
+        for (int i = 0; i < 6; ++i) {
+          float a = float(i) * 1.0471976 + 0.2;
+          vec3 Ld = normalize(C + vec3(cos(a) * reach * 1.25, 0.0, sin(a) * reach * 1.25) - B);
+          spark += pow(max(dot(refl, Ld), 0.0), 600.0);
+        }
+        spark += step(0.86 - 0.1 * pulse, ShowHash(vec2(id * 91.0, floor(T * 9.0))));
+        col += tint * spark * 5.0;
+        col *= grout * (1.0 + 0.8 * pulse);
+        add += col * cov;
+        hide = cov;
+        if (cov > 0.5) L = th;
+      }
+    }
+    // a glow round it
+    add += (rgb ? show_c.rgb : gold) * (0.10 + 0.12 * pulse) * exp(-max(dc - R, 0.0) / (R * 0.8)) * step(0.0, tc) * (1.0 - hide);
+  }
+  // Its rays: twelve, from the ball out and down through the air to its spots, turning with it.
+  for (int i = 0; i < 12; ++i) {
+    float fi = float(i);
+    float yaw = fi * 0.5235988 + spin + 0.3 * sin(fi * 1.7);
+    float el = -0.25 - 0.45 * ShowHash(vec2(fi, 4.0));
+    vec3 D = vec3(cos(yaw) * cos(el), sin(el), sin(yaw) * cos(el));
+    float g = ShowBeam(E, rd, L, B + D * R, D, 1400.0, 0.6, 0.004, px);
+    vec3 col = rgb ? ShowHue(fi / 12.0 + beatn * 0.125) : (mod(fi, 3.0) < 1.0 ? gold : white);
+    add += col * g * (0.35 + 0.5 * pulse);
+  }
+  // Searchlights: eight, at the sea round the level, sweeping slowly.
+  float Rs = reach * 1.25 + 250.0;
+  for (int i = 0; i < 8; ++i) {
+    float fi = float(i);
+    float a = fi * 0.7853982 + 0.2;
+    vec3 O = C + vec3(cos(a) * Rs, 2.0, sin(a) * Rs);
+    float tilt = 0.30 + 0.24 * sin(T * 0.37 + fi * 1.7);
+    float yaw = a + 3.14159265 + 1.2 * sin(T * 0.29 + fi * 2.3);
+    vec3 D = vec3(cos(yaw) * sin(tilt), cos(tilt), sin(yaw) * sin(tilt));
+    float g = ShowBeam(E, rd, L, O, D, 3200.0, 2.5, 0.028, px);
+    bool even = mod(fi, 2.0) < 0.5;
+    vec3 col = rgb ? (even ? show_c.rgb : show_d.rgb) : (even ? white : warm);
+    add += col * g * (rgb ? 0.45 + 0.9 * pulse : 0.42 + 0.3 * pulse) * storm;
+  }
+  // Laser fans: four, nearer in, six beams each, their figure (spread, sweep and rise) changing all the time. (A new
+  // figure each bar jumped every beam to it: TekRantGaming, 4 Dec 2026, "a continuous loop ... we don't get that
+  // snapping". Each fan's sweep, rise and spread now move at their own steady pace, so a figure flows into the next.)
+  float Rl = reach * 0.9 + 150.0;
+  for (int j = 0; j < 4; ++j) {
+    float fj = float(j);
+    float a = fj * 1.5707963 + 0.785;
+    vec3 O = C + vec3(cos(a) * Rl, 4.0, sin(a) * Rl);
+    float fig = 0.5 + 0.5 * sin(T * (0.21 + 0.05 * fj) + fj * 2.4);
+    float spread = 0.12 + 0.5 * fig;
+    float yaw0 = a + 3.14159265 + 0.9 * sin(T * (0.62 + 0.11 * fj) + fj * 1.3);
+    float el = 0.3 + 0.55 * (0.5 + 0.5 * sin(T * (0.97 + 0.13 * fj) + fj * 2.1));
+    // (the white show: the fans by turns on the beat; the club's all of them, harder on the beat)
+    float on = rgb ? 0.7 + 0.6 * pulse : (mod(beatn + fj, 2.0) < 1.0 ? 1.0 : 0.3);
+    for (int k = 0; k < 6; ++k) {
+      float fk = float(k) - 2.5;
+      float yaw = yaw0 + fk / 2.5 * spread;
+      vec3 D = vec3(cos(yaw) * cos(el), sin(el), sin(yaw) * cos(el));
+      float g = ShowBeam(E, rd, L, O, D, 4500.0, 0.3, 0.0006, px);
+      vec3 col = rgb ? ShowHue(fj * 0.25 + float(k) * 0.07 + beatn * 0.125) : (mod(fj + float(k), 2.0) < 1.0 ? gold : white);
+      add += col * g * on * 1.3 * storm;
+    }
+  }
+  // The ball's spots, turning with it: on the sky round it and on the world (lit where it faces the ball).
+  {
+    vec3 X = nothing ? E + rd * 2500.0 : P;
+    vec3 u = X - B;
+    float du = max(length(u), 1.0);
+    u /= du;
+    vec3 ul = vec3(u.x * cs - u.z * sn, u.y, u.x * sn + u.z * cs);
+    const float rows = 16.0;
+    float lat = asin(clamp(ul.y, -1.0, 1.0));
+    float fr = (lat / 3.14159265 + 0.5) * rows;
+    float ri = floor(fr);
+    float latc = (ri + 0.5) / rows * 3.14159265 - 1.5707963;
+    float cols = max(3.0, floor(32.0 * cos(latc)));
+    float fc = (atan(ul.z, ul.x) / 6.2831853 + 0.5) * cols;
+    float ci = floor(fc);
+    float h = ShowHash(vec2(ri + 17.0, ci + 3.0));
+    vec2 jit = vec2(ShowHash(vec2(ci, ri + 5.0)), ShowHash(vec2(ri, ci + 9.0))) * 0.5 + 0.25;
+    vec2 q = (fract(vec2(fr, fc)) - jit) * vec2(3.14159265 / rows, 6.2831853 / cols * cos(lat));
+    float spot = smoothstep(0.02, 0.014, length(q)) * step(0.4, h);
+    vec3 col = rgb ? ShowHue(h * 3.0 + beatn * 0.125) : mix(white, gold, step(0.7, h));
+    float beat_k = 0.6 + 0.6 * pulse;
+    if (nothing) add += col * spot * 0.4 * beat_k * smoothstep(-0.05, 0.1, rd.y);
+    else add += col * spot * max(dot(facing, -u), 0.0) * 0.45 * beat_k / (1.0 + du * du / 4.0e5);
+  }
+  return vec4(add * show_a.y, hide * show_a.y);
+}
+)";
+
 constexpr const char* kFogPS = R"(
 float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
 // The haze's optical depth: a density a at the sea thinning by exp(-h / H), from the height h0 along dy for L metres.
@@ -1523,7 +1692,7 @@ void main() {
   vec3 calm = haze;
   if (flash.w > 0.0) {
     vec3 fd = normalize(flash.xyz - vec3(eye.x, eye_h, eye.z));
-    vec3 lit = vec3(0.72, 0.8, 1.0) * flash.w * (0.05 + 0.4 * pow(max(dot(rd, fd), 0.0), 8.0));
+    vec3 lit = mix(vec3(0.72, 0.8, 1.0), disco.rgb, disco.w) * flash.w * (0.05 + 0.4 * pow(max(dot(rd, fd), 0.0), 8.0));
     // (Not the far rain shafts: dark faint curtains from the cloud base to the ground, lit they stood out all at
     // once as bright columns reaching up into the cloud, which may be what read as the rain "pulling-up when
     // lightning flashes", 14 Nov 2026: neither the rain's clock nor the antialiasing explains it.)
@@ -1834,7 +2003,7 @@ void main() {
       // the clouds' cover. (The palette alone is a clear sky's: under an overcast the sea shone blue as if the game's
       // own sky were in it, the user, 17 Nov 2026: "isn't taking into account our sky".)
       vec3 sky_way = mix(horizon_color.rgb, zenith_color.rgb, sqrt(clamp(R.y, 0.0, 1.0)));
-      sky_way = mix(sky_way, vec3(dot(sky_way, vec3(0.3, 0.55, 0.15))) * 0.9, smoothstep(0.2, 0.8, cloud.x)) * view.z;
+      sky_way = mix(sky_way, vec3(dot(sky_way, vec3(0.3, 0.55, 0.15))) * 0.9, smoothstep(0.2, 0.8, cloud.x) * (1.0 - disco.w)) * view.z;
       vec3 cd = to_clip * R;
       if (cd.z > 1e-4) {
         vec2 uv = (cd.xy / cd.z - to_ndc.zw) / to_ndc.xy;
@@ -1920,6 +2089,9 @@ void main() {
     vec3 own = (low + sun_color.rgb * sun_dir.w * (1.0 - night_amount) * 0.3) * surf_lit +
                sun_color.rgb * sun_dir.w * (1.0 - night_amount) * 0.06 * (1.0 - surf_through) *
                                     pow(max(sun_cos, 0.0), 6.0);
+    // (Wake Island's show, the club's songs: the smoke on the ground in the beat's colour, brighter on the beat.)
+    if (show_a.x > 1.5)
+      own = mix(own, show_c.rgb * surf_lit * (0.2 + 0.9 * show_a.w + 0.25 * show_c.w) / max(view.z, 1e-6), 0.85 * show_a.y);
     light += shows * own;
     shows *= surf_through;
   }
@@ -1949,8 +2121,10 @@ void main() {
     }
     if (core + glow > 0.0) {
       float tb = fog_a.x > 0.0 ? exp(-haze_depth(fog_a.x, fog_a.y, eye_h, rd.y, at_w * rl)) : 1.0;
-      vec3 tint = vec3(0.62, 0.68, 1.0);
-      bolt_light = (mix(tint, vec3(1.0), smoothstep(0.35, 0.9, core)) * core * 6.0 + tint * glow * 1.5) * bolt.y * tb * t_low;
+      vec3 tint = mix(vec3(0.62, 0.68, 1.0), disco.rgb, disco.w);
+      // (Community Night 1: the disco's bolt coloured to its core, its glow wider.)
+      vec3 hot = mix(vec3(1.0), tint * 1.6, disco.w * 0.75);
+      bolt_light = (mix(tint, hot, smoothstep(0.35, 0.9, core)) * core * 6.0 + tint * glow * (1.5 + 2.5 * disco.w)) * bolt.y * tb * t_low;
     }
   }
   // D204 (native_x_renderer_sky_debug): 7 the sky the sea mirrors, 8 its strength (red: the sky's palette, green: the
@@ -2016,6 +2190,19 @@ void main() {
   vec3 room_tint = room_info.y > 0.5 ? (vec3(0.0, 0.25, 0.0) * room_seen + vec3(0.3, 0.0, 0.0) * room_left) * view.z : vec3(0.0);
   out_color = vec4((light + rain_light + bolt_light) * view.z + sea_refl * sea_f * shows + cloud_back + room_tint,
                    keep * cloud_shade * room);
+  // Community Night 1: the far scene (the sea, the islands, the ships off) in the disco's colour, as bright as it was
+  // drawn and brighter on the beat, from 120 m out, whole by 800 m (run cn1_t9: the sea's own grey water stood under
+  // the coloured sky). What is near keeps its own colours.
+  if (disco.w > 0.0 && !nothing) {
+    float far_m = disco.w * 0.65 * smoothstep(120.0, 800.0, seen);
+    if (far_m > 0.001) {
+      vec3 sc = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+      float sl = dot(sc, vec3(0.2126, 0.7152, 0.0722));
+      vec3 dc = disco.rgb / sqrt(max(dot(disco.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.05));
+      out_color.rgb += dc * sl * out_color.a * far_m * (1.0 + disco_b.x);
+      out_color.a *= 1.0 - far_m;
+    }
+  }
   // D238: the horizon's haze, always (the user, 24 Nov 2026: "We really need to make our horizon blend neatly like the
   // SDK renderer does, but for all times of day"). With the fog setting at 0 nothing hazed the far sea, and the game's
   // pale far water met our sky in a hard line at the horizon. What is far takes the sky's own colour just over the
@@ -2082,6 +2269,11 @@ void main() {
       }
     }
     if (h > 0.001) out_color = vec4(out_color.rgb * (1.0 - h) + at_horizon * view.z * h, out_color.a * (1.0 - h));
+  }
+  // Community Night 1, Wake Island's show (kShowGlsl): its beams, its mirror ball and the ball's spots over all else.
+  if (show_a.x > 0.5 && show_a.y > 0.001) {
+    vec4 sh = ShowLights(eye_world.xyz, rd, L, nothing, P, facing, max(length(rd_dy), 1e-5));
+    out_color = vec4(out_color.rgb * (1.0 - sh.a) + sh.rgb, out_color.a * (1.0 - sh.a));
   }
   // D252 (NXR_PLANAR_DEBUG): the planar reflection itself over the whole view (magenta where nothing was drawn).
   if ((fog_off & 512) != 0) {
@@ -2614,6 +2806,8 @@ struct SkyConstantBlock {
   float room_info[4];             // D222: x how many rooms; y 1 to tint them (the developer's view)
   float room_depth[4];            // D222: the farthest partition's depth curve for the rooms (Sky::Inputs::room_depth)
   float rain_b[4];                // 0.4.8.6 (rain2): the lean's turn (rad/s), the way it leans
+  float disco[4], disco_b[4];     // Community Night 1 (SetSkyDisco)
+  float show_a[4], show_b[4], show_c[4], show_d[4];  // Wake Island's show (SetSkyDisco)
 };
 
 static_assert(kMaxRooms * kRoomRows == 192, "kCommon's rooms[] holds six vec4 a room");
@@ -2685,7 +2879,8 @@ bool Sky::SeaSkyColours(float zenith[3], float horizon[3]) const {
   SkyConstantBlock k;
   std::memcpy(&k, last_fill_.data(), sizeof(k));
   const float grey = std::clamp((k.cloud[0] - 0.2f) / 0.6f, 0.0f, 1.0f);
-  const float g = grey * grey * (3.0f - 2.0f * grey);
+  // (Community Night 1: the sea's far band in the disco's colours, not greyed under the storm's cover.)
+  const float g = grey * grey * (3.0f - 2.0f * grey) * (1.0f - std::clamp(k.disco[3], 0.0f, 1.0f));
   for (float* out : {zenith, horizon}) {
     const float* in = out == zenith ? k.zenith : k.horizon;
     const float lum = (0.3f * in[0] + 0.55f * in[1] + 0.15f * in[2]) * 0.9f;
@@ -2961,6 +3156,49 @@ namespace {
 std::atomic<bool> g_cloud_shadows{true};  // D214
 }  // namespace
 void SetCloudShadows(bool on) { g_cloud_shadows.store(on, std::memory_order_relaxed); }
+// Community Night 1 (native_x_renderer.h SetDisco): set by the game's sound thread, read by Fill.
+namespace {
+std::mutex g_disco_mutex;
+Disco g_disco;
+}  // namespace
+void SetSkyDisco(const Disco& disco) {
+  std::lock_guard lock(g_disco_mutex);
+  g_disco = disco;
+}
+static Disco SkyDisco() {
+  std::lock_guard lock(g_disco_mutex);
+  Disco d = g_disco;
+  // The player's own "no lightning" (the storm's flashes off): the colours stay, without the beats' light.
+  if (!g_lightning.load(std::memory_order_relaxed)) d.pulse = d.bolt = 0.0f;
+  // (Never a NaN into the sky's constants: one poisons the clouds' march and the exposure.)
+  for (float* v : {&d.amount, &d.theme_amount, &d.show_amount, &d.song_time, &d.pulse, &d.bass, &d.high, &d.bolt, d.color, d.color + 1, d.color + 2, d.color2,
+                   d.color2 + 1, d.color2 + 2})
+    if (!std::isfinite(*v)) *v = 0.0f;
+  return d;
+}
+Disco DiscoNow() { return SkyDisco(); }
+// NXR_DISCO_OFF=<bits> (tests): parts of the disco left out, to find one's cost: 1 the palette, 2 the beats' light in
+// the clouds, 4 the bars' bolts, 8 the lightning's colour in the shaders.
+static int DiscoOff() {
+  static const int off = [] {
+    const char* v = std::getenv("NXR_DISCO_OFF");
+    const int bits = v ? std::atoi(v) : 0;
+    if (bits) REXLOG_INFO("[native_x_renderer] sky: NXR_DISCO_OFF {}: the disco without those parts", bits);
+    return bits;
+  }();
+  return off;
+}
+// A bar's bolt (Disco::bolt): ahead of the eye, within about 35 degrees of the view's middle, 1.6 to 3 km off, each bar
+// somewhere else.
+static bool DiscoBolt(const Sky::Inputs& in, const Disco& d, float* x, float* z) {
+  if (d.amount <= 0.001f || d.bolt <= 0.0f) return false;
+  const float ax = in.inverse[0][2], az = in.inverse[2][2];  // the view's middle, flat (as NXR_BOLT's)
+  const float al = std::max(std::sqrt(ax * ax + az * az), 1e-4f);
+  const float yaw = std::atan2(ax / al, az / al) + (float((d.bar * 5u) % 7u) / 6.0f - 0.5f) * 1.2f;
+  const float far = 1600.0f + 1400.0f * float((d.bar * 3u) % 4u) / 3.0f;
+  *x = in.eye[0] + std::sin(yaw) * far, *z = in.eye[2] + std::cos(yaw) * far;
+  return true;
+}
 namespace {
 std::atomic<bool> g_storm_sway{true};
 }
@@ -3334,7 +3572,7 @@ int TestSkyShaders() {
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kResolvePS), "sky clouds resolve PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kSkyPS), "sky PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kOverPS), "sky clouds over PS").empty()) +
-         int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kFogShared + kFogClouds + storm::kGlsl + kCloudShared + kFogPS), "sky fog PS").empty()) +
+         int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kFogShared + kFogClouds + storm::kGlsl + kCloudShared + kShowGlsl + kFogPS), "sky fog PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kFogShared + kSeaPS), "sky sea PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kLensPS), "sky lens PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kWetPS), "sky wet PS").empty());
@@ -3352,7 +3590,7 @@ bool Sky::Load(IRenderDevice* device) {
   resolve_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kResolvePS, "NativeXRenderer sky clouds resolve PS");
   sky_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kSkyPS, "NativeXRenderer sky PS");
   over_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kOverPS, "NativeXRenderer sky clouds over PS");
-  fog_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kFogShared + kFogClouds + storm::kGlsl + kCloudShared + kFogPS,
+  fog_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kFogShared + kFogClouds + storm::kGlsl + kCloudShared + kShowGlsl + kFogPS,
                        "NativeXRenderer sky fog PS");
   sea_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kFogShared + kSeaPS, "NativeXRenderer sky sea PS");
   lens_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kLensPS, "NativeXRenderer sky lens PS");
@@ -3476,6 +3714,10 @@ void Sky::FillBolt(const Inputs& in, SkyConstantBlock& k, float weather, float s
     const float al = std::max(std::sqrt(ax * ax + az * az), 1e-4f);
     x = in.eye[0] + ax / al * held_crawler, z = in.eye[2] + az / al * held_crawler;
     light = 0.7f, seed = 0x1943c4a7ull, crawler = true;
+  } else if (const Disco disco = SkyDisco();
+             !(DiscoOff() & 4) && g_lightning.load(std::memory_order_relaxed) && DiscoBolt(in, disco, &x, &z)) {
+    // Community Night 1: the bar's bolt, in its colour (the bolt's tint takes the disco's)
+    light = disco.bolt * std::clamp(disco.amount, 0.0f, 1.0f), seed = 0xD15C0000ull + disco.bar;
   } else if (g_lightning.load(std::memory_order_relaxed)) {
     const float storm = Smooth(0.6f, 0.95f, weather);
     if (storm <= 0.0f || in.seconds < 0.0) return;
@@ -3677,6 +3919,56 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   StoreLinear(k.horizon, grey(Mix(Mix(kHorizon, kDuskHaze, warm * 0.55f * day), kNightHorizon, night)), 0.0f);
   StoreLinear(k.mid, grey(Mix(Mix(kMid, kDuskMid, warm * 0.3f * day), kNightMid, night)), 0.0f);
   StoreLinear(k.zenith, grey(Mix(Mix(kZenith, kDuskZenith, warm * 0.3f * day), kNightZenith, night)), 0.0f);
+  // Community Night 1: the sky's palette in the beat's colours (the low sky and the fog the beat's, the top the
+  // second), as bright as it was and brighter on the beat. The fog's colour is the distance fog's, the ground fog's
+  // (its light is the haze's), the storm's mist's and the clouds' light from below; the palette lights the clouds.
+  const Disco disco = SkyDisco();
+  const float disco_on = std::clamp(disco.amount, 0.0f, 1.0f);
+  // Community Night 1's Iwo Jima, the neon80s theme (TekRantGaming, 3 Dec 2026: "80s retro Far Cry Blood Dragon kind
+  // of mood with the neon colours, you know, the purple ... the fog colour, the ambient colours, like everything"):
+  // the night's palette in neon, glowing over a night's own darkness: a hot pink horizon, a purple haze and fog, the
+  // sky violet to a deep indigo top, and a pinker moon. The beats' disco (a storm song's) over it.
+  const float theme_on = disco.theme == 1 ? std::clamp(disco.theme_amount, 0.0f, 1.0f) : 0.0f;
+  if (theme_on > 0.001f) {
+    auto neon = [&](float* c, const float* col, float floor, float times) {
+      const float l = std::max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], floor) * times;
+      const float own = std::sqrt(std::max(0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2], 0.05f));
+      for (int i = 0; i < 3; ++i) c[i] = Lerp(c[i], col[i] / own * l, theme_on);
+    };
+    // (Softer and brighter so they do not grey: TekRantGaming on run cn1_t14, "a little too dark and too intense";
+    // the fog a quarter toward white, the sky's horizon, middle and top an eighth (run cn1_t16: a quarter made the
+    // clear sky a brownish maroon).)
+    static constexpr float kHorizon[3] = {1.0f, 0.19f, 0.6f}, kFogNeon[3] = {0.663f, 0.28f, 0.812f},
+                           kMidNeon[3] = {0.49f, 0.14f, 0.91f}, kTop[3] = {0.23f, 0.14f, 0.52f},
+                           kMoonNeon[3] = {1.0f, 0.65f, 1.0f};
+    neon(k.horizon, kHorizon, 0.014f, 2.9f);
+    neon(k.fog, kFogNeon, 0.013f, 2.8f);
+    neon(k.mid, kMidNeon, 0.010f, 2.4f);
+    neon(k.zenith, kTop, 0.005f, 1.9f);
+    for (int i = 0; i < 3; ++i) {
+      k.moon_color[i] = Lerp(k.moon_color[i], k.moon_color[i] * kMoonNeon[i], theme_on);
+      k.moon_light[i] = Lerp(k.moon_light[i], k.moon_light[i] * kMoonNeon[i], theme_on);  // (its light on the clouds)
+    }
+  }
+  if (disco_on > 0.001f && !(DiscoOff() & 1)) {
+    // Each colour as bright as the sky there was (a little more, more on the beat): a blue's or a magenta's own
+    // darkness made up for by half (by its square root), so they show as strongly as a yellow without a blue's
+    // fourteen times (run cn1_t8: the blues and purples a muddy wash).
+    // On the neon80s map the beats colour its neon sky, not replace it (run cn1_t13: a cyan beat made the whole sky
+    // cyan, a blue one a plain night's navy): the horizon keeps most of its hot pink, the top most of its indigo.
+    auto tint = [&](float* c, const float* col, float lift, float themed) {
+      const float l = std::max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 0.006f) * (1.8f + lift);
+      const float own = std::sqrt(std::max(0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2], 0.05f));
+      const float w = Lerp(0.95f, themed, theme_on) * disco_on;
+      for (int i = 0; i < 3; ++i) c[i] = Lerp(c[i], col[i] / own * l, w);
+    };
+    float both[3];
+    for (int i = 0; i < 3; ++i) both[i] = 0.5f * (disco.color[i] + disco.color2[i]);
+    tint(k.fog, disco.color, 3.0f * disco.pulse + 1.0f * disco.bass, 0.6f);
+    tint(k.horizon, disco.color, 3.5f * disco.pulse + 1.0f * disco.bass, 0.45f);
+    tint(k.mid, both, 2.5f * disco.pulse + 0.5f * disco.bass, 0.6f);
+    tint(k.zenith, disco.color2, 2.0f * disco.pulse + 0.5f * disco.high, 0.5f);
+  }
   // Fair weather: cumulus from 1500 m, 1800 m deep at the most; a light wind carries them.
   // The weather brings more cloud (toward a whole cover) and denser.
   // D208: the weather outside the hurricane; the clouds' shader adds the hurricane's own where it is.
@@ -3763,6 +4055,78 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   k.flash[1] = (k.cloud[2] + 0.45f * k.cloud[3]) * scale;
   k.flash[2] = std::round(in.eye[2] / 4000.0f) * 4000.0f + flash.z;
   k.flash[3] = flash.light;
+  // Community Night 1: a light in the clouds on each beat, in its colour, each beat in another part of the sky round
+  // the eye (the golden angle on, 1.2 to 2.1 km off), unless the storm's own lightning is brighter.
+  float disco_x, disco_z;
+  if (disco_on > 0.001f && !(DiscoOff() & 4) && DiscoBolt(in, disco, &disco_x, &disco_z) && 0.8f * disco.bolt * disco_on > k.flash[3]) {
+    k.flash[0] = disco_x, k.flash[2] = disco_z, k.flash[3] = 0.8f * disco.bolt * disco_on;  // the bar's bolt lights its cloud
+  }
+  if (disco_on > 0.001f) {
+    const float light = (DiscoOff() & 2) ? 0.0f : 0.6f * disco.pulse * disco_on;
+    if (light > k.flash[3]) {
+      const float angle = float(disco.beat % 1000u) * 2.39996f;
+      const float far = 1200.0f + 900.0f * float((disco.beat * 7u) % 5u) / 4.0f;
+      k.flash[0] = in.eye[0] + std::sin(angle) * far;
+      k.flash[2] = in.eye[2] + std::cos(angle) * far;
+      k.flash[3] = light;
+    }
+    // (On the neon80s map the storm's clouds, the sea and the far scene keep a third of its purple under the beat.)
+    static constexpr float kThemePurple[3] = {0.775f, 0.287f, 1.0f};
+    for (int i = 0; i < 3; ++i) k.disco[i] = Lerp(disco.color[i], kThemePurple[i], 0.35f * theme_on);
+    k.disco[3] = (DiscoOff() & 8) ? 0.0f : disco_on;
+    k.disco_b[0] = disco.pulse, k.disco_b[1] = disco.bass, k.disco_b[2] = disco.high;
+  }
+  // (The neon80s theme without the beats: its clouds' dark, the lightning, the sea and the far scene in its purple.)
+  if (theme_on > 0.001f && k.disco[3] < 0.8f * theme_on) {
+    static constexpr float kNeonPurple[3] = {0.775f, 0.287f, 1.0f};
+    for (int i = 0; i < 3; ++i) k.disco[i] = Lerp(kNeonPurple[i], k.disco[i], k.disco[3] / (0.8f * theme_on));
+    k.disco[3] = 0.8f * theme_on;
+  }
+  // Wake Island's show (Disco::show; kShowGlsl draws it): its look, the level's middle, the beat's colours (each as
+  // bright as a white: a blue's darkness made up for). The club's songs (2, 3): the ground in a club's smoke, deeper,
+  // everywhere and over higher ground than the ground fog's own, coloured by the shader to the beat.
+  {
+    const float amount = disco.show ? std::clamp(disco.show_amount, 0.0f, 1.0f) : 0.0f;
+    k.show_a[0] = amount > 0.001f ? float(std::min(disco.show, 3u)) : 0.0f;
+    // Its clock (TekRantGaming, 4 Dec 2026: the lights "play their animation, then snap back into their position and
+    // replay the animation ... better if the animation was a continuous loop"): the song's time moved the lights, so
+    // a song played again (the storm's loops) or the next one put every light back where it began. The show's own
+    // clock goes on by the song's steps forward and never back: a song from its start carries on from where the
+    // lights are.
+    static double show_clock = 0.0;
+    static float last_song_time = 0.0f;
+    if (const float st = std::isfinite(disco.song_time) ? disco.song_time : 0.0f; st != last_song_time) {
+      if (const float step = st - last_song_time; step > 0.0f && step < 0.5f) show_clock += step;
+      else if (step < -0.5f && amount > 0.001f)
+        REXLOG_INFO("[native_x_renderer] sky: Wake Island's show: the song went back from {:.1f} s to {:.1f} s; the "
+                    "lights carry on at {:.1f} s of the show's clock", last_song_time, st, show_clock);
+      last_song_time = st;
+    }
+    k.show_a[1] = amount, k.show_a[2] = float(show_clock), k.show_a[3] = disco.pulse;
+    k.show_b[0] = in.map_area[0], k.show_b[1] = sea, k.show_b[2] = in.map_area[1], k.show_b[3] = in.map_area[2];
+    auto bright = [](float* out, const float* c) {
+      const float l = std::sqrt(std::max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 0.04f));
+      for (int i = 0; i < 3; ++i) out[i] = std::min(c[i] / l, 3.0f);
+    };
+    bright(k.show_c, disco.color), bright(k.show_d, disco.color2);
+    k.show_c[3] = disco.bass, k.show_d[3] = float(disco.song_beat);
+    static uint32_t said_show = 0;
+    if (amount > 0.001f && disco.show != said_show) {
+      said_show = disco.show;
+      REXLOG_INFO("[native_x_renderer] sky: Wake Island's show, look {}: the level's middle {:.0f} {:.0f}, its reach {:.0f} m, "
+                  "the sea {:.1f}; the eye {:.0f} {:.0f} {:.0f}", disco.show, in.map_area[0], in.map_area[1],
+                  in.map_area[2], sea, in.eye[0], in.eye[1], in.eye[2]);
+    }
+    if (disco.show >= 2 && amount > 0.001f) {
+      // (run show2: 0.8 and 1.6 m deep hid the level under a white blanket)
+      const float g = std::max(ground, 0.5f * amount);
+      const float deep = std::max(std::clamp(in.ground_fog_height, 0.2f, 5.0f), Lerp(0.5f, 1.0f, amount));
+      const float sparse = k.surf[3] > 0.5f ? k.surf[2] : 0.72f;
+      k.surf[0] = 3.2f * g * g / deep, k.surf[1] = deep;
+      k.surf_b[0] = std::max(std::clamp(in.ground_fog_reach, 1.0f, 500.0f), 60.0f * amount);
+      k.surf[2] = Lerp(sparse, 0.42f, amount), k.surf[3] = 1.0f;
+    }
+  }
   FillBolt(in, k, std::max(in.match_weather, weather), sea, scale);  // D208
   last_fill_.assign(reinterpret_cast<const uint8_t*>(&k), reinterpret_cast<const uint8_t*>(&k) + sizeof(k));
   if (!said_) {

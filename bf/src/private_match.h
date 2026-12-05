@@ -17,6 +17,8 @@ struct PrivateMatchOptions {
   // 13 Nov 2026, Network type LAN: the match's server answers the sign-in and matchmaking itself (lan_backend.cpp),
   // for this network's players, with no internet: nothing is registered with the main backend, no router is asked.
   bool lan = false;
+  bool local = false;  // with lan: its backend answers this PC only (the map editor app's match, nobody else joins)
+  int lan_port = 0;    // with lan: its backend's FESL port (lan_backend.cpp bf_lan_backend_port); 0: 18241
   bool listed = false;  // Online: shown in everybody's server browser (Community), not only joined by its address
   uint16_t port = 0;    // the UDP port players reach it on; 0: the first free one from 18300
   int tick = 0;         // its tick rate (30, 60, 75, 100); 0: this game's own
@@ -40,6 +42,9 @@ struct PrivateMatchOptions {
   // servers; -1: the map's own; else the count) and a round's time limit in minutes (0: none; a round then ends only
   // when a team has no tickets left).
   int tickets = 0, time_limit = 0;
+  // The map editor's match (map_editor.cpp): the server reads this game's maps folder and takes the editor's reload
+  // requests from its control folder. Empty: an ordinary match.
+  std::string maps_dir, editor_control;
 };
 
 struct PrivateMatchStatus {
@@ -56,6 +61,9 @@ void NotePrivateMatchPaths(const std::filesystem::path& game, const std::filesys
 // Starts the server (an earlier one is stopped first); false with the reason when it cannot start.
 bool StartPrivateMatch(const PrivateMatchOptions& options, std::string* why);
 void StopPrivateMatch();
+// lan_backend.cpp: FESL ports for the map editor app's own backend that nothing on this PC holds (18241 when free;
+// Theater 5 above, the registry 9 above); 0: none free.
+int FreeLocalBackendPort();
 PrivateMatchStatus ReadPrivateMatchStatus();
 
 // This PC's address on its network (the one other PCs of the network reach it at), or empty when it has none.

@@ -35,6 +35,8 @@
 
 #include "server_list.h"  // JsonField, JsonString; winsock2.h
 #include "private_match.h"  // HostSendPort
+#include "map_transfer.h"   // custom maps asked for by players' games (BF43MAPQ)
+#include "custom_maps.h"    // a custom map's own world (map_file.h World)
 #include "server_stats.h"   // each player's counts, sent with the status
 
 #if defined(_WIN32)
@@ -135,6 +137,7 @@ struct MatchClock {  // match_rules.cpp: the match's rules and the round's clock
 MatchClock CurrentMatchClock();
 // bots.cpp: a player's chat line as this host relayed it (a bot may answer it).
 void BotsHeardChat(const std::string& name, int team, int squad, int channel, const std::string& text);
+std::string LastLevelFolder();              // level_variants.cpp: the level loaded last
 }  // namespace bf1943
 
 namespace {
@@ -474,7 +477,22 @@ class Host {
       if (SameAddress(p->addr, a)) return p.get();
     return nullptr;
   }
+  // At most kMaxPeers linked clients: past that the one not yet joined heard from longest ago gives way, or the new one
+  // is not taken (every source a peer for ever grew without limit, and every lookup scanned them all). No cap per
+  // address below that (it was 8: a household or a mobile network's shared address could be refused at its ninth
+  // player, unlike 0.4.8.7; TekRantGaming, 4 Dec 2026: Custom Match stays as it is).
+  static constexpr size_t kMaxPeers = 128, kMaxPerAddress = kMaxPeers;
   Peer* Add(const sockaddr_in& a) {
+    size_t same = 0;
+    for (const auto& q : peers) same += q->addr.sin_addr.s_addr == a.sin_addr.s_addr;
+    if (same >= kMaxPerAddress) return nullptr;
+    if (peers.size() >= kMaxPeers) {
+      Peer* oldest = nullptr;
+      for (const auto& q : peers)
+        if (q->state != Peer::State::kJoined && (!oldest || q->last_heard < oldest->last_heard)) oldest = q.get();
+      if (!oldest) return nullptr;  // every one a player in the match: none gives way
+      Drop(oldest->addr);
+    }
     auto p = std::make_unique<Peer>();
     p->host = this, p->addr = a;
     peers.push_back(std::move(p));
@@ -721,6 +739,29 @@ class Host {
                        clock.tickets > 0 ? std::to_string(clock.tickets) : std::string("the level's own"),
                        clock.time_limit > 0 ? fmt::format("{} min", clock.time_limit) : std::string("none")));
       if (world.event) Note(fmt::format("world: a {} match: its schedule drives the clock, clouds, weather and fog", EventName()));
+    }
+    // A custom map with a world of its own (the map editor's Environment tab, map_file.h World): taken when the
+    // server loads it, in place of the server's own settings; the next level of another map keeps it as it is.
+    {
+      static std::string seen;
+      const std::string folder = bf1943::LastLevelFolder();
+      if (folder != seen) {
+        seen = folder;
+        const std::string id = bf1943::maps::IdOfFolder(folder);
+        bf1943::maps::Map m;
+        if (!id.empty()) {
+          const auto file = bf1943::maps::FindMapFile(id);
+          if (!file.empty() && bf1943::maps::Load(file, m) && m.world.set) {
+            const bf1943::maps::World& w = m.world;
+            // A Night Ops or Daybreak match keeps its own clock (its schedule), as server/gmhost.py's apply_map does.
+            if (!world.event) world.day_night = w.day_night, world.hour = w.hour, world.day_minutes = w.day_minutes;
+            world.cover = w.cloud_cover, world.rate = w.cloud_rate, world.weather = w.weather, world.fog = w.fog;
+            world.ground_fog = w.ground_fog, world.wind = w.wind, world.cloud_height = w.cloud_height;
+            Note(fmt::format("world: the map {}'s own ({:.1f} h, clouds {:.0f}%, weather {:.0f}%, fog {:.0f}%)", id,
+                             world.hour, world.cover * 100, world.weather * 100, world.fog * 100));
+          }
+        }
+      }
     }
     const double dt = std::chrono::duration<double>(now - world.at).count();
     world.at = now;
@@ -1026,9 +1067,15 @@ class Host {
       CommsDatagram(data, from);
       return;
     }
+    if (data.compare(0, 8, "BF43MAPQ") == 0) {  // a custom map's file, for a player's game that lacks it
+      // Not from a player's own match: players' games take maps only from the official Reborn servers
+      // (world_sync.h JoinedReborn), so an answer here would only be traffic (TekRantGaming, 4 Dec 2026).
+      return;
+    }
     Peer* peer = Find(from);
     if (!peer) {
       peer = Add(from);
+      if (!peer) return;  // the peers are full (or this address has its share): not taken
       peer->Note("new client");
     }
     peer->Receive(data);
@@ -1038,6 +1085,7 @@ class Host {
       peer->Note("linking again with a new connection: its old session is dropped");
       Drop(from);
       peer = Add(from);
+      if (!peer) return;
       peer->Note("new client (rejoin)");
       peer->Receive(data);
     }
@@ -1278,8 +1326,8 @@ void Peer::SendSubs(std::vector<std::pair<int, Bytes>> subs) {
 }
 
 void Peer::Receive(const Bytes& data) {
+  if (data.size() < 4) return;  // (not heard: a datagram too short to be a link's keeps no peer alive)
   last_heard = Clock::now();
-  if (data.size() < 4) return;
   std::vector<std::pair<size_t, int>> heads;  // (length, port index)
   size_t at = 2, total = 0;
   while (at + 2 <= data.size()) {
@@ -1413,7 +1461,16 @@ void Peer::SendRoster() {
 }
 
 void Peer::ToServer(const Bytes& body) {
+  if (!player) return;  // no ticket shown yet (no hello taken): nothing of its goes to the server
   if (server == kNoSocket) {
+    // At most 64 sockets to the game server (a match holds up to 64 players): each peer opened one, and past
+    // FD_SETSIZE a socket was never read (Windows) or written past the fd_set (Linux).
+    size_t open = 0;
+    for (const auto& q : host->peers) open += q->server != kNoSocket;
+    if (open >= 64) {
+      Note("too many sockets to the game server: not taken");
+      return;
+    }
     sockaddr_in local = host->game_server;
     local.sin_port = 0;  // its own port on the game server's loopback address
     server = UdpSocket(local);
@@ -1421,6 +1478,14 @@ void Peer::ToServer(const Bytes& body) {
       Note("no socket to the game server");
       return;
     }
+#if !defined(_WIN32)
+    if (server >= FD_SETSIZE) {  // a descriptor select cannot watch: never handed to FD_SET
+      CloseSocket(server);
+      server = kNoSocket;
+      Note("no socket to the game server (descriptor past what select takes)");
+      return;
+    }
+#endif
   }
   const Bytes d = U16(uint32_t(body.size())) + body;  // its game socket takes VDP datagrams (u16 length first)
   sendto(server, d.data(), int(d.size()), 0, reinterpret_cast<const sockaddr*>(&host->game_server),
@@ -1830,7 +1895,12 @@ void GmHostStart() {
     if (const int parent = REXCVAR_GET(bf_gm_parent_pid); parent > 0) WatchParent(uint32_t(parent));
     REXLOG_INFO("BF GM host: starting (backend {}, players reach {}, {})", REXCVAR_GET(bf_gm_backend),
                 REXCVAR_GET(bf_gm_listen), REXCVAR_GET(bf_gm_listed) ? "listed" : "not listed");
-    StartLanBackend();
+    // A LAN match whose own backend could not start must not go on: it would register with, and its players sign in
+    // to, whatever else holds those ports on this PC (on the Hetzner box, the live official backend: 25 Nov 2026).
+    if (!StartLanBackend()) {
+      REXLOG_ERROR("BF GM host: not started: this LAN match's own backend could not start");
+      return;
+    }
     std::thread(Serve).detach();
   });
 }

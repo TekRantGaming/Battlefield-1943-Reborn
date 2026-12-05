@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -34,9 +35,15 @@
 
 #include "server_list.h"  // JsonField; winsock2.h
 
+REXCVAR_DEFINE_BOOL(bf_lan_backend_local, false, "BF1943",
+                    "With bf_lan_backend: answer only this PC (127.0.0.1), for the map editor app's own match");
 REXCVAR_DEFINE_BOOL(bf_lan_backend, false, "BF1943",
                     "A dedicated server (--server) answers the sign-in and matchmaking itself, for players of its own "
                     "network with no internet (a LAN match: FESL 18241, Theater 18246, the registry 18250)");
+REXCVAR_DEFINE_INT32(bf_lan_backend_port, 18241, "BF1943",
+                     "With bf_lan_backend: its FESL port; Theater is 5 above, the registry and discovery 9 above. "
+                     "18241 for players; the map editor app picks free ones when another backend on this PC holds "
+                     "those (a server package's)");
 
 #if !defined(_WIN32)
 #include <netinet/in.h>
@@ -48,6 +55,7 @@ REXCVAR_DEFINE_BOOL(bf_lan_backend, false, "BF1943",
 
 namespace bf1943 {
 namespace {
+int LanBackendPort();  // bf_lan_backend_port, held to a sound port
 
 // The sockets of both platforms (as gm_host.cpp's). Linux: a send to a player whose game went away must not raise
 // SIGPIPE (it ends the process: the whole match), and TCP ports are taken again at once after a restart.
@@ -265,7 +273,7 @@ void Fesl(Conn& c, const std::string& kind, uint32_t id, const Fields& f) {
     c.Send("fsys", kResponse, id,
            {{"domainPartition.domain", Get(f, "sku", "xenon")}, {"messengerIp", theater}, {"messengerPort", "0"},
             {"domainPartition.subDomain", sub}, {"TXN", "Hello"}, {"activityTimeoutSecs", "0"},
-            {"curTime", "Nov-13-2026 12:00:00 UTC"}, {"theaterIp", theater}, {"theaterPort", "18246"}});
+            {"curTime", "Nov-13-2026 12:00:00 UTC"}, {"theaterIp", theater}, {"theaterPort", std::to_string(LanBackendPort() + 5)}});
     c.Send("fsys", kRequest, 0, {{"TXN", "MemCheck"}, {"memcheck.[]", "0"}, {"type", "0"}, {"salt", "123456789"}});
   } else if (key == "fsys/MemCheck" || key == "fsys/Ping") {
   } else if (key == "fsys/Goodbye") {
@@ -562,13 +570,24 @@ done:
   CloseSocket(s);
 }
 
+// Where it listens: every address (a LAN match's players on the network), or only this PC's 127.0.0.1 for the map
+// editor app's match, which nobody else joins (bf_lan_backend_local: no firewall question). Not the server's own
+// BF_LOOPBACK_ONLY and BF_LOOPBACK_ADDR: every private match's server has those for its game socket (127.0.0.11,
+// private_match.cpp), and a LAN match's players must still reach its backend from the network.
+int LanBackendPort() {
+  const int p = REXCVAR_GET(bf_lan_backend_port);
+  return p > 1023 && p < 65526 ? p : 18241;
+}
+
+uint32_t BindAddress() { return REXCVAR_GET(bf_lan_backend_local) ? htonl(INADDR_LOOPBACK) : htonl(INADDR_ANY); }
+
 Socket Listen(uint16_t port) {
   Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (s == kNoSocket) return s;
   int yes = 1;
   setsockopt(s, SOL_SOCKET, kExclusivePort, reinterpret_cast<const char*>(&yes), sizeof(yes));
   sockaddr_in a{};
-  a.sin_family = AF_INET, a.sin_port = htons(port), a.sin_addr.s_addr = htonl(INADDR_ANY);
+  a.sin_family = AF_INET, a.sin_port = htons(port), a.sin_addr.s_addr = BindAddress();
   if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(s, 16) != 0) {
     CloseSocket(s);
     return kNoSocket;
@@ -605,7 +624,7 @@ void Discovery() {
   const Socket s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (s == kNoSocket) return;
   sockaddr_in a{};
-  a.sin_family = AF_INET, a.sin_port = htons(18250), a.sin_addr.s_addr = htonl(INADDR_ANY);
+  a.sin_family = AF_INET, a.sin_port = htons(uint16_t(LanBackendPort() + 9)), a.sin_addr.s_addr = BindAddress();
   if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
     CloseSocket(s);
     return;
@@ -644,9 +663,11 @@ bool StartLanBackend() {
   static bool started = false, ok = false;
   if (started) return ok;
   started = true;
-  const Socket fesl = Listen(18241), theater = Listen(18246), registry = Listen(18250);
+  const int base = LanBackendPort();
+  const Socket fesl = Listen(uint16_t(base)), theater = Listen(uint16_t(base + 5)), registry = Listen(uint16_t(base + 9));
   if (fesl == kNoSocket || theater == kNoSocket || registry == kNoSocket) {
-    REXLOG_ERROR("BF LAN backend: a port is taken (TCP 18241, 18246 or 18250): another backend or LAN match runs on this PC");
+    REXLOG_ERROR("BF LAN backend: a port is taken (TCP {}, {} or {}): another backend or LAN match runs on this PC",
+                 base, base + 5, base + 9);
     for (Socket s : {fesl, theater, registry})
       if (s != kNoSocket) CloseSocket(s);
     return false;
@@ -655,9 +676,36 @@ bool StartLanBackend() {
   Accept(theater, [](Socket s) { ServeConn(s, true); });
   Accept(registry, [](Socket s) { ServeRegistry(s); });
   std::thread(Discovery).detach();
-  REXLOG_INFO("BF LAN backend: answering sign-in (TCP 18241), matchmaking (18246), the server list (18250) and "
-              "discovery (UDP 18250) for this network");
+  REXLOG_INFO("BF LAN backend: answering sign-in (TCP {}), matchmaking ({}), the server list ({}) and discovery (UDP "
+              "{}) {}", base, base + 5, base + 9, base + 9,
+              REXCVAR_GET(bf_lan_backend_local) ? "for this PC only" : "for this network");
   return ok = true;
+}
+
+// The map editor app (game_menu_launcher.inc HostEditorMatch): ports for its own backend that nothing on this PC holds,
+// on 127.0.0.1: 18241 (and 5 and 9 above) when free, else 28241, 38241, 48241; 0: none free. Each is bound alone,
+// exclusively, and let go at once. A server package's backend on this PC holds 18241 on every address, so the first
+// set fails there; with those ports the game would sign in to that backend instead of its own.
+int FreeLocalBackendPort() {
+  for (int base : {18241, 28241, 38241, 48241}) {
+    bool free = true;
+    for (int k : {0, 5, 9})
+      for (int type : {SOCK_STREAM, SOCK_DGRAM}) {
+        if (type == SOCK_DGRAM && k != 9) continue;
+        Socket s = socket(AF_INET, type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
+        if (s == kNoSocket) return 0;
+        int yes = 1;
+        setsockopt(s, SOL_SOCKET, kExclusivePort, reinterpret_cast<const char*>(&yes), sizeof(yes));
+        sockaddr_in a{};
+        a.sin_family = AF_INET, a.sin_port = htons(uint16_t(base + k)), a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        free = free && bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+        CloseSocket(s);
+      }
+    if (free) return base;
+    REXLOG_INFO("BF LAN backend: ports {}, {} and {} are held on this PC (another backend): trying others", base,
+                base + 5, base + 9);
+  }
+  return 0;
 }
 
 }  // namespace bf1943

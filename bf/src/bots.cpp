@@ -112,6 +112,11 @@ std::filesystem::path ExecutableDir();                     // shader_prep.cpp: t
 REXCVAR_DECLARE(std::string, user_data_root);
 REXCVAR_DECLARE(int32_t, bf_gm_max_players);  // gm_host.cpp: the most players a match holds
 REXCVAR_DEFINE_INT32(bf_bots, 0, "BF1943/Server", "Bots: how many bots play on this server (0: none)");
+// Community Night 1 (TekRantGaming, 4 Dec 2026: a 64 player server, "I only want 32 bots ... if we end up with 32
+// players online, there's 0 bots. But if we end up with half of that, we still have half bots up to the 32 cap"):
+// players and bots together at most this many while bots play; past it the players alone, up to the server's size.
+REXCVAR_DEFINE_INT32(bf_bots_total, 0, "BF1943/Server",
+                     "Bots: players and bots together at most this many (0: the bots fill up to the server's size)");
 REXCVAR_DEFINE_BOOL(bf_bots_log_detail, false, "BF1943/Server",
                     "Bots: log each bot's moves, sights, flags, deaths and spawns (tests; off, the log keeps joins and "
                     "what they learn)");
@@ -7592,10 +7597,14 @@ REX_HOOK_RAW(sub_823F86F0) {
   __imp__sub_823F86F0(ctx, base);
 }
 
-// The idle kick's check (sub_8237F1F8(player, dt): a player whose input stays still too long is kicked): never a bot.
+REXCVAR_DECLARE(std::string, bf_editor_control);  // map_editor.cpp
+// The idle kick's check (sub_8237F1F8(player, dt): a player whose input stays still too long is kicked): never a bot,
+// and never anyone on the map editor's own server (bf_editor_control, map_editor.cpp): the editor has the input while
+// it flies, so its soldier stands still and was kicked (TekRantGaming, 25 Nov 2026).
 REX_EXTERN(__imp__sub_8237F1F8);
 REX_HOOK_RAW(sub_8237F1F8) {
   if (REXCVAR_GET(server) && IsBot(ctx.r3.u32)) return;
+  if (REXCVAR_GET(server) && !REXCVAR_GET(bf_editor_control).empty()) return;
   __imp__sub_8237F1F8(ctx, base);
 }
 
@@ -8249,7 +8258,8 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // Backfill (TekRantGaming, 20 Nov 2026: "when a player joins, they'll replace a bot that's in the game, and when
     // a player leaves, a bot will fill their slot"): the bots take the room the humans leave but kBackfillSpare slots,
     // so a joining player always gets in and gets a team; past that, bots leave (the side with more players first).
-    const int room = std::max(0, int(REXCVAR_GET(bf_gm_max_players)) - humans - kBackfillSpare);
+    int room = std::max(0, int(REXCVAR_GET(bf_gm_max_players)) - humans - kBackfillSpare);
+    if (const int total = REXCVAR_GET(bf_bots_total); total > 0) room = std::min(room, std::max(0, total - humans));
     const int target = g.sit_out ? 0 : std::min({wanted, room, BotsLoadCap(wanted)});
     {
       int staying = 0;

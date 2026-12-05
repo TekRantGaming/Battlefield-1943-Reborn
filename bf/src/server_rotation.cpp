@@ -60,11 +60,14 @@
 #include "dev_guest_memory.h"  // windows.h: VirtualQuery
 #endif
 
+#include "custom_maps.h"
+
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
+REXCVAR_DECLARE(std::string, bf_editor_control);  // map_editor.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
 REXCVAR_DEFINE_STRING(bf_map_rotation, "", "BF1943",
-                      "A dedicated server's maps in turn, separated by commas: wake, guadalcanal, iwo, coral (or level "
-                      "paths). Empty: the -level of the command line only");
+                      "A dedicated server's maps in turn, separated by commas: wake, guadalcanal, iwo, coral (or level paths) "
+                      "Empty: the -level of the command line only");
 REXCVAR_DEFINE_STRING(bf_rotation_times, "", "BF1943",
                       "Reborn Operations: the times its rounds are played at, separated by commas: night, dawn (Night Ops "
                       "and Daybreak). Empty: no times (Classic, or an event server of one kind the old way)");
@@ -95,7 +98,8 @@ struct Map {
 constexpr Map kMaps[] = {{"wake", "Levels/Wake_island_s", "Wake Island"},
                          {"guadalcanal", "Levels/Guadal_Canal", "Guadalcanal"},
                          {"iwo", "Levels/Iwo_Jima_s", "Iwo Jima"},
-                         {"coral", "Levels/Coral_sea", "Coral Sea"}};
+                         {"coral", "Levels/Coral_sea", "Coral Sea"},
+};
 
 struct State {
   std::mutex mutex;
@@ -123,7 +127,9 @@ State& g = *new State;
 std::string KeyOf(std::string key, std::string* time = nullptr) {
   key.erase(0, key.find_first_not_of(" \t"));
   key.erase(key.find_last_not_of(" \t") + 1);
-  if (const size_t colon = key.rfind(':'); colon != std::string::npos && colon > 1) {  // (not a drive's "C:")
+  // "custom:<id>" is a custom map's key, not "custom" at a time: only a colon after its id gives one ("custom:<id>:day").
+  const size_t from = key.rfind("custom:", 0) == 0 ? 7 : 2;
+  if (const size_t colon = key.rfind(':'); colon != std::string::npos && colon >= from) {  // (not a drive's "C:")
     if (time) *time = bf1943::rotation::TimeOf(key.substr(colon + 1));
     key.erase(colon);
   }
@@ -134,12 +140,21 @@ std::string LevelOf(std::string key) {
   for (const Map& m : kMaps) {
     if (key == m.key) return m.level;
   }
+  // A custom map (the map editor's, custom_maps.cpp): "custom:<id>".
+  if (key.rfind("custom:", 0) == 0) return bf1943::maps::LevelOf(key.substr(7));
   return key;
 }
-const char* TimeTitle(const std::string& time) { return time == "night" ? "Night Ops" : time == "dawn" ? "Daybreak" : "?"; }
+const char* TimeTitle(const std::string& time) {
+  return time == "night" ? "Night Ops" : time == "dawn" ? "Daybreak" : time == "plain" ? "Daytime" : "?";
+}
 std::string TitleOf(const std::string& level) {
   for (const Map& m : kMaps) {
     if (level == m.level) return m.title;
+  }
+  if (level.size() > 14 && (level.rfind("Levels/Custom_", 0) == 0 || level.rfind("levels/custom_", 0) == 0)) {
+    std::string folder = level.substr(7);
+    for (char& c : folder) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (const bf1943::LevelVariant* v = bf1943::maps::CustomMapVariant(folder)) return v->title;
   }
   return level;
 }
@@ -159,10 +174,26 @@ void Parse() {
   while (std::getline(in, item, ',')) {
     std::string time;
     KeyOf(item, &time);
-    if (const std::string level = LevelOf(item); !level.empty()) {
-      g.levels.push_back(level);
-      timed.push_back({level, time});
+    const std::string level = LevelOf(item);
+    if (level.empty()) continue;
+    // A custom map with no map file here would leave the server with a level it cannot load: left out, and said.
+    if (level.rfind("Levels/Custom_", 0) == 0) {
+      std::string id = level.substr(14);
+      for (char& c : id) c = char(std::tolower(static_cast<unsigned char>(c)));
+      const std::filesystem::path file = bf1943::maps::FindMapFile(id);
+      if (file.empty()) {
+        REXLOG_WARN("BF rotation: {} left out: no map file {}.bfmap in the maps folders", item, id);
+        continue;
+      }
+      bf1943::maps::Map m;
+      std::string why;
+      if (!bf1943::maps::Load(file, m, &why)) {
+        REXLOG_WARN("BF rotation: {} left out: {} cannot be played: {}", item, file.string(), why);
+        continue;
+      }
     }
+    g.levels.push_back(level);
+    timed.push_back({level, time});
   }
   // Reborn Operations: the times its rounds are played at.
   std::stringstream times_in(REXCVAR_GET(bf_rotation_times));
@@ -792,7 +823,7 @@ static void NoteServerTick(double work_ms, double ours_ms, const ThreadCost& bef
 
 #if defined(BF_DEV_TOOLS)
 namespace {
-// BF_DEV_MOVE_SPAWNS=<x,y,z>[;<x,y,z>...]><x,y,z> (tests, a dedicated server): every copy in memory of a position
+// BF_DEV_MOVE_SPAWNS=<x,y,z>[;<x,y,z>...]><x,y,z>[|<more>...] (tests, a dedicated server): every copy in memory of a position
 // given first (spawn points' positions, the level file's exact values: three floats together) becomes the last
 // position, so the test's soldier spawns there (Wake Island: the carrier's spawn points moved to the airfield's flag,
 // to take it and reach the air raid bunker). Looked for every 3 s in the server's first 5 minutes.
@@ -802,31 +833,42 @@ namespace {
 // on the same build and on 0.4.6.7, never crashed (runs killtest1 to 3, oldsrv1, drop1). Do not read a crash in a run
 // that used it as the game's.
 void DevMoveSpawns(uint8_t* base) {
-  struct Config {
+  // Groups separated by "|", each its own target (the test's two teams to two places).
+  struct Group {
     std::vector<std::array<uint32_t, 3>> from;
     std::array<uint32_t, 3> to{};
+  };
+  struct Config {
+    std::vector<Group> groups;
     bool on = false;
   };
   static const Config cfg = [] {
     Config c;
     const char* v = std::getenv("BF_DEV_MOVE_SPAWNS");
     if (!v || !*v) return c;
-    const std::string text = v;
-    const size_t arrow = text.find('>');
-    if (arrow == std::string::npos) return c;
     auto parse = [](const std::string& item, std::array<uint32_t, 3>& out) {
       float f[3] = {};
       if (std::sscanf(item.c_str(), "%f,%f,%f", &f[0], &f[1], &f[2]) != 3) return false;
       for (int i = 0; i < 3; ++i) std::memcpy(&out[i], &f[i], 4);
       return true;
     };
-    for (size_t pos = 0; pos < arrow;) {
-      const size_t semi = std::min(text.find(';', pos), arrow);
-      std::array<uint32_t, 3> a{};
-      if (parse(text.substr(pos, semi - pos), a)) c.from.push_back(a);
-      pos = semi + 1;
+    const std::string all = v;
+    for (size_t g0 = 0; g0 <= all.size();) {
+      const size_t g1 = std::min(all.find('|', g0), all.size());
+      const std::string text = all.substr(g0, g1 - g0);
+      g0 = g1 + 1;
+      const size_t arrow = text.find('>');
+      if (arrow == std::string::npos) continue;
+      Group g;
+      for (size_t pos = 0; pos < arrow;) {
+        const size_t semi = std::min(text.find(';', pos), arrow);
+        std::array<uint32_t, 3> a{};
+        if (parse(text.substr(pos, semi - pos), a)) g.from.push_back(a);
+        pos = semi + 1;
+      }
+      if (parse(text.substr(arrow + 1), g.to) && !g.from.empty()) c.groups.push_back(g);
     }
-    c.on = parse(text.substr(arrow + 1), c.to) && !c.from.empty();
+    c.on = !c.groups.empty();
     return c;
   }();
   if (!cfg.on) return;
@@ -864,7 +906,8 @@ void DevMoveSpawns(uint8_t* base) {
       for (uint64_t p = (std::max<uint64_t>(start, 0x00100000ull) + 3) & ~3ull; p + 12 <= end; p += 4) {
         uint8_t* m = base + p;
         const uint32_t x = be(m);
-        for (const auto& f : cfg.from) {
+        for (const Group& g : cfg.groups)
+        for (const auto& f : g.from) {
           if (x != f[0] || be(m + 4) != f[1] || be(m + 8) != f[2]) {
             // BF_DEV_MOVE_SPAWNS_NEAR=1: the scans also name every three floats within 15 m of a given position (and its height to 5 cm) (the copies
             // the game spawns from, when they are not the level file's exact values).
@@ -884,7 +927,7 @@ void DevMoveSpawns(uint8_t* base) {
             continue;
           }
           for (int i = 0; i < 3; ++i) {
-            const uint32_t w = cfg.to[i];
+            const uint32_t w = g.to[i];
             m[i * 4] = uint8_t(w >> 24), m[i * 4 + 1] = uint8_t(w >> 16), m[i * 4 + 2] = uint8_t(w >> 8),
                     m[i * 4 + 3] = uint8_t(w);
           }
@@ -1011,6 +1054,55 @@ void DevTickets(uint8_t* base) {
 }  // namespace
 #endif
 
+// The map editor's own server (map_editor.cpp; bf_editor_control is the folder it shares with the editor): after a
+// build the editor writes reload.txt there with the level to load (its custom map, Levels/Custom_<id>), and the server
+// loads it, the players kept, as a change of map in the rotation does. The rotation is then that level alone.
+void EditorReload(PPCContext& ctx, uint8_t* base) {
+  const std::string dir = REXCVAR_GET(bf_editor_control);
+  if (dir.empty()) return;
+  static Clock::time_point last{};
+  const auto now = Clock::now();
+  if (now - last < std::chrono::seconds(1)) return;
+  last = now;
+  const std::filesystem::path file = std::filesystem::path(dir) / "reload.txt";
+  std::error_code ec;
+  if (!std::filesystem::exists(file, ec)) return;
+  std::string level;
+  {
+    std::ifstream in(file);
+    std::getline(in, level);
+  }
+  std::filesystem::remove(file, ec);
+  while (!level.empty() && std::isspace(static_cast<unsigned char>(level.back()))) level.pop_back();
+  if (level.empty()) return;
+  // A custom map this server cannot build would leave it with no level: refused.
+  std::string folder = level.size() > 7 ? level.substr(7) : std::string();
+  for (char& c : folder) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (level.size() > 14 && (level.rfind("Levels/Custom_", 0) == 0 || level.rfind("levels/custom_", 0) == 0) &&
+      bf1943::maps::FindMapFile(bf1943::maps::IdOfFolder(folder)).empty()) {
+    REXLOG_WARN("BF map editor: the server has no map file for {}: not loaded", level);
+    return;
+  }
+  const uint32_t name = LevelNameString(base, level);
+  if (!name) return;
+  {
+    std::lock_guard lock(g.mutex);
+    g.levels = {level};
+    g.index = 0, g.pending = false, g.parsed = true;
+    g.changed_from = level, g.changed_at = now;
+  }
+  PPCContext call = ctx;
+  call.r3.u64 = name;
+  call.r4.u64 = 1;
+  __imp__sub_823F7168(call, base);
+  bf1943::NoteLevelChange();
+  bf1943::TeamBalanceLevelChange();
+  REXLOG_INFO("BF map editor: the server loads {} again (the editor's build)", level);
+  WriteCurrent(level);
+  static int count = 0;
+  std::ofstream(std::filesystem::path(dir) / "reloaded.txt", std::ios::trunc) << ++count << " " << level << '\n';
+}
+
 REX_HOOK_RAW(sub_824123F0) {
   const auto tick_start = Clock::now();
   const bool is_server = REXCVAR_GET(server);
@@ -1068,6 +1160,7 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: BF_BENCH_EXPLODE (tools/bench)
 #endif
   bf1943::MatchRulesTick(ctx, base);  // match_rules.cpp: a round's time limit
+  EditorReload(ctx, base);
   std::string next;
   {
     std::lock_guard lock(g.mutex);

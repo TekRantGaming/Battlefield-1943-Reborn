@@ -134,6 +134,9 @@ void RetryPending(const fs::path& user_dir);
 
 // F12 in a match: the game's window saved to user\screenshots\shot-<time>.jpg (1280 wide at most). Windows only.
 bool TakeScreenshot(const fs::path& user_dir);
+// The last TakeScreenshot's picture was all black (a desktop that does not compose the window, such as a remote
+// session on a server: PrintWindow gives nothing there). The file is still written.
+bool LastScreenshotBlack();
 fs::path NewestScreenshot(const fs::path& user_dir, int max_age_hours);
 
 // The last match joined (the server's name, official or not, the map, players then): written at each join, read by

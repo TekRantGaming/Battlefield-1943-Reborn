@@ -229,6 +229,23 @@ bool SenderAllowed(uint32_t ip, uint16_t port) {
   }
   return false;
 }
+
+// A backend of the game's own ports moved (BF_BACKEND_PORTS=<FESL port>: Theater 5 above, the registry 9 above): the
+// game's TCP connects to 127.x at 18241, 18246 or 18250 go to those instead (net_trace.cpp's connect). The game takes
+// its sign in port from within itself (the service lookup's port, online_services.cpp, is not used for it), so a test
+// backend or the map editor app's own backend beside a server package's backend could not be reached otherwise, and
+// the game signed in to that other backend (the Hetzner box's live one, run me242, 25 Nov 2026). Loopback only.
+uint16_t MovedBackendPort(uint32_t ip, uint16_t port_be) {
+  static const int base = [] {
+    const char* v = std::getenv("BF_BACKEND_PORTS");
+    const int b = v && *v ? std::atoi(v) : 0;
+    return b > 1023 && b < 65526 && b != 18241 ? b : 0;
+  }();
+  if (!base || reinterpret_cast<const uint8_t*>(&ip)[0] != 127) return port_be;
+  const uint16_t p = uint16_t(port_be >> 8 | port_be << 8);
+  const int moved = p == 18241 ? base : p == 18246 ? base + 5 : p == 18250 ? base + 9 : 0;
+  return moved ? uint16_t(uint16_t(moved) >> 8 | uint16_t(moved) << 8) : port_be;
+}
 }  // namespace bf1943
 
 namespace {

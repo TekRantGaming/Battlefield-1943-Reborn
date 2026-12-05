@@ -1501,6 +1501,9 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
 }  // namespace
 #endif
 
+namespace bf1943 {
+void MapEditorCamera(uint8_t* base, uint32_t out);  // map_editor.cpp
+}
 REX_HOOK_RAW(sub_82201188) {
   const uint32_t entity = ctx.r3.u32;
   const bool refresh = PrepareAim(ctx, base, entity, "camera");
@@ -1513,6 +1516,8 @@ REX_HOOK_RAW(sub_82201188) {
   }
   const uint32_t out = ctx.r4.u32;
   __imp__sub_82201188(ctx, base);
+  // The map editor's flying camera (map_editor.cpp), and the game's own kept for where it starts.
+  if (entity && out && entity == g.entity) bf1943::MapEditorCamera(base, out);
 #if defined(BF_DEV_TOOLS)
   // The local camera's position, for the developer memory scan (dev_matscan.cpp).
   if (entity && out && entity == g.entity) {
@@ -1667,6 +1672,17 @@ bool LocalSeated(const uint8_t* base) {
   std::lock_guard lock(g.mutex);
   return SeatedIn(base, g.entity);
 }
+
+#if defined(BF_DEV_TOOLS)
+// Map editor tests (map_editor.cpp "aim"): a turn of the soldier's view, as the mouse would give it (needs the developer
+// mouse on, BF_DEV_MOUSE=0,0). Radians at sensitivity 1; the caller corrects from what the view then does.
+void DevLookTurn(double yaw, double pitch) {
+  std::lock_guard lock(g.mutex);
+  const double d = Density(g);
+  g.raw_dx += yaw / kRadiansPerCount * d;
+  g.raw_dy += pitch / kRadiansPerCount * d;
+}
+#endif
 
 // The local soldier's entity (the yaw getter's self - 288), 0 before the first.
 uint32_t LocalSoldierEntity() {

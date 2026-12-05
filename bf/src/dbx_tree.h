@@ -20,6 +20,7 @@ struct Node {
   std::string text;             // a text value
   std::vector<uint8_t> bytes;   // a bytes value, or an array's data
   int array_size = 0;           // an array's element size (0: not an array)
+  uint8_t kind = 0;             // the value's kind as the file has it: 0 none, 2 text, 6 bytes, 7 array
   std::vector<Node> children;
 
   const std::string* Attr(const char* name) const {
@@ -98,6 +99,7 @@ class Parser {
     if (i_ >= n_) return ok_ = false;
     const uint8_t flags = d_[i_++];
     out.tag = String(tag);
+    out.kind = uint8_t((flags >> 4) & 7);
     for (int a = 0; a < (flags & 0x0F); ++a) {
       const std::string& k = String(Varint());
       const std::string& v = String(Varint());

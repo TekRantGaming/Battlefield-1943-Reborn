@@ -119,6 +119,7 @@ int g_request_sends = 0;
 int g_back_sends = 0;  // Night Ops' "Back to Night Ops": asked until an answer says nothing is held (at most 3)
 std::atomic<bool> g_started{false};
 std::atomic<bool> g_classic_world{false};  // SetClassicWorld: the joined server was listed as Classic
+std::atomic<bool> g_joined_reborn{false};  // SetJoinedReborn: the joined server is a Reborn (official) one
 
 // The pings (g_mutex): this game's own, and the host's list of every player's (names lower case, without a clan tag).
 std::atomic<int> g_own_ping{-1};
@@ -852,6 +853,7 @@ void NoteJoined(const std::string& address) {
     g_status.classic = false;
   }
   if (address.empty()) g_classic_world = false;
+  g_joined_reborn = false;  // (the join's SetJoinedReborn follows)
   if (!address.empty()) StartOnce();
 }
 
@@ -859,6 +861,19 @@ void SetClassicWorld(bool classic) {
   g_classic_world = classic;
   REXLOG_INFO("BF world: the joined server is {}", classic ? "Classic: the original game's world, locked"
                                                            : "not Classic: its world as its host says");
+}
+
+void SetJoinedReborn(bool reborn) {
+  g_joined_reborn = reborn;
+  REXLOG_INFO("BF world: the joined server is {}", reborn ? "a Reborn (official) server: its event and custom maps taken"
+                                                         : "not an official Reborn server: no event, no custom maps from it");
+}
+
+bool JoinedReborn() { return g_joined_reborn.load(); }
+
+std::string JoinedHost() {
+  std::lock_guard lock(g_mutex);
+  return g_joined;
 }
 
 void SetAdminKey(const std::string& key) {

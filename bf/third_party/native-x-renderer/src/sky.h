@@ -109,6 +109,7 @@ class Sky {
     float wake[kWakeSegments][8] = {};
     int wake_count = 0;
     float fog = 0.0f;           // the distance fog, 0 to 1
+    float map_area[3] = {0.0f, 0.0f, 1200.0f};  // the level's middle (x, z) and reach (renderer SetMapArea): Wake Island's show
     float ground_fog = 0.0f;    // the ground fog, 0 to 1
     float ground_fog_height = 0.5f;  // D231: the surface fog's depth, metres
     float ground_fog_sparse = 0.7f;  // D231: how sparse its patches are, 0 everywhere to 1 a few
@@ -368,6 +369,7 @@ void SetStrikeByMass(bool on);  // D232: the strikes where a storm's gathered cl
 // The player's own choice: no lightning at all (the storm's other weather stays).
 void SetSkyLightning(bool on);
 void SetCloudShadows(bool on);  // D214: the clouds' shadows on the ground
+void SetSkyDisco(const Disco& disco);  // Community Night 1 (native_x_renderer.h SetDisco)
 // D189: a strong storm's sway and blurred edges on the view (native_x_renderer_storm_sway).
 void SetStormSway(bool on);
 // D190: the sea's reflection of the renderer's own, in the fog pass (native_x_renderer_reflections).

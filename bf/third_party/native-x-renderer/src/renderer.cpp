@@ -1201,6 +1201,8 @@ void StormInputs(const WorldState& world, Sky::Inputs& in) {
   in.storm_b[0] = s.gain, in.storm_b[1] = s.spin, in.storm_b[2] = s.on ? 1.0f + float(s.type) : 0.0f;  // (D224: its type)
   // D229: the storm's clouds from the fluid.
   for (int k = 0; k < 4; ++k) in.storm_c[k] = g_storm_clouds.on ? g_storm_clouds.c[k] : 0.0f;
+  in.map_area[0] = g_map_x.load(std::memory_order_relaxed), in.map_area[1] = g_map_z.load(std::memory_order_relaxed);
+  in.map_area[2] = g_map_reach.load(std::memory_order_relaxed);
   const bool fluid = g_storm_clouds.on && g_storm_clouds.c[0] > 0.5f && g_storm_clouds.sim.Ready();
   in.storm_cloud = fluid ? g_storm_clouds.sim.Clouds() : nullptr;
   in.storm_conv = fluid ? g_storm_clouds.sim.Convection() : nullptr;
@@ -2217,6 +2219,39 @@ void ExecuteDraw(const Command& c) {
             light.painted[i] += flash * 0.5f * tint[i];
           }
         }
+        // Community Night 1's neon80s theme (TekRantGaming, 3 Dec 2026: "the ambient colours, like everything"): the
+        // light on the world in neon, as bright as it was and a little more: the moon's a pink violet, the sky's a
+        // purple, what the ground gives back a magenta.
+        if (const Disco d = DiscoNow(); d.theme == 1 && d.theme_amount > 0.001f) {
+          const float t = std::clamp(d.theme_amount, 0.0f, 1.0f);
+          auto neon = [t](float* c, const float* col, float times) {
+            const float l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+            const float own = std::sqrt(std::max(0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2], 0.05f));
+            for (int i = 0; i < 3; ++i) c[i] += (col[i] / own * l * times - c[i]) * t * 0.85f;
+          };
+          // (Softer and brighter, TekRantGaming on run cn1_t14: "a little too dark and too intense": each colour a
+          // quarter toward white, and about two thirds over a plain night's light where it was a fifth under.)
+          static constexpr float kKey[3] = {0.85f, 0.588f, 1.0f}, kSky[3] = {0.7f, 0.362f, 1.0f},
+                                 kGround[3] = {1.0f, 0.4f, 0.775f};
+          neon(light.key, kKey, 2.0f);
+          neon(light.sky, kSky, 2.3f);
+          neon(light.ground, kGround, 2.1f);
+          neon(light.painted, kSky, 2.0f);
+        }
+        // Wake Island's show, the club's songs: the light on the world in the beat's colour, flaring on the beat.
+        if (const Disco d = DiscoNow(); d.show >= 2 && d.show_amount > 0.001f) {
+          const float t = std::clamp(d.show_amount, 0.0f, 1.0f) * 0.55f;
+          const float beat = 1.2f + 2.2f * std::clamp(d.pulse, 0.0f, 1.0f);
+          const float cl = std::sqrt(std::max(0.2126f * d.color[0] + 0.7152f * d.color[1] + 0.0722f * d.color[2], 0.05f));
+          auto club = [&](float* c, float times) {
+            const float l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+            for (int i = 0; i < 3; ++i) c[i] += (d.color[i] / cl * l * times * beat - c[i]) * t;
+          };
+          club(light.key, 1.0f);
+          club(light.sky, 1.2f);
+          club(light.ground, 1.0f);
+          club(light.painted, 1.0f);
+        }
         // Where the light comes from: the sun, or once it is down the moon (opposite it), never under 5 degrees.
         if (REXCVAR_GET(native_x_renderer_sky_sun_moves)) {
           const bool moon = at.sun_elevation < -1.5f;
@@ -2928,6 +2963,37 @@ bool BuildNightCamera(NightFrame& f, float to_u, float to_v, const NightSettings
         const float x = l.direction[0], z = l.direction[2];
         l.direction[0] = x * ca - z * sa, l.direction[2] = x * sa + z * ca;
       }
+    }
+  }
+  // Community Night 1's neon80s theme (TekRantGaming, 3 Dec 2026: "We could change the lighthouse colour"): every lamp
+  // a neon (pink, cyan or violet by where it stands), as bright as it was; the lighthouse's turning beam an electric
+  // cyan across the purple fog.
+  if (const Disco d = DiscoNow(); d.theme == 1 && d.theme_amount > 0.001f) {
+    static constexpr float kNeon[3][3] = {{1.0f, 0.05f, 0.65f}, {0.0f, 0.85f, 1.0f}, {0.6f, 0.05f, 1.0f}};
+    static constexpr float kBeam[3] = {0.1f, 0.9f, 1.0f};
+    const float t = std::clamp(d.theme_amount, 0.0f, 1.0f);
+    for (NightLamp& l : lamps) {
+      const uint32_t pick = uint32_t(std::abs(l.position[0] * 0.37f + l.position[2] * 0.61f)) % 3u;
+      const float* col = l.spin != 0.0f ? kBeam : kNeon[pick];
+      const float lum = 0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2];
+      const float own = std::sqrt(std::max(0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2], 0.05f));
+      for (int c = 0; c < 3; ++c) l.color[c] += (col[c] / own * lum * 1.3f - l.color[c]) * t;
+    }
+  }
+  // Wake Island's show, the club's songs (TekRantGaming, 4 Dec 2026: "all the light sources on the map should suddenly
+  // beat to the music"): every lamp a full colour of the rainbow, each a step on from its neighbour's and all a step
+  // on at each beat, flaring on the beat and dimmer between.
+  if (const Disco d = DiscoNow(); d.show >= 2 && d.show_amount > 0.001f) {
+    static constexpr float kClub[6][3] = {{1.0f, 0.05f, 0.1f}, {1.0f, 0.75f, 0.0f}, {0.1f, 1.0f, 0.15f},
+                                          {0.0f, 0.85f, 1.0f}, {0.2f, 0.2f, 1.0f},  {1.0f, 0.1f, 0.9f}};
+    const float t = std::clamp(d.show_amount, 0.0f, 1.0f);
+    const float beat = 0.55f + 1.6f * std::clamp(d.pulse, 0.0f, 1.0f);
+    for (NightLamp& l : lamps) {
+      const uint32_t pick = (uint32_t(std::abs(l.position[0] * 0.37f + l.position[2] * 0.61f)) + d.song_beat) % 6u;
+      const float* col = kClub[pick];
+      const float lum = std::max(0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2], 0.05f);
+      const float own = std::sqrt(std::max(0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2], 0.05f));
+      for (int c = 0; c < 3; ++c) l.color[c] += (col[c] / own * lum * 1.3f * beat - l.color[c]) * t;
     }
   }
   const float planes[5][4] = {

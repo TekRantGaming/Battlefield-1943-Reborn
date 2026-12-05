@@ -35,6 +35,7 @@ double TickSeconds();  // tick_rate.cpp
 namespace {
 using Clock = std::chrono::steady_clock;
 std::atomic<int64_t> g_tick_us{0};  // the last firing tick (sub_822E3CE8), all firing objects tick together
+std::atomic<uint32_t> g_own_shots{0};  // the local player's shots seen by the camera (NoteOwnShot)
 
 int64_t NowUs() { return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count(); }
 
@@ -57,6 +58,7 @@ void NoteOwnShot(const uint8_t* base, uint32_t firing) {
   const bool shot = firing == last_firing && cooldown > last_cooldown + 1e-4f && cooldown < 10.0f;
   last_firing = firing, last_cooldown = cooldown;
   if (!shot) return;
+  g_own_shots.fetch_add(1, std::memory_order_relaxed);
   float eye[3], right[3], forward[3];
   double age = 0.0;
   if (!native_x_renderer::ListenerView(eye, right, forward, &age) || age > 0.5) return;
@@ -95,6 +97,10 @@ void Resample(PPCContext& ctx, const uint8_t* base, uint32_t firing) {
 #endif
 }
 }  // namespace
+
+namespace bf1943 {
+uint32_t OwnShots() { return g_own_shots.load(std::memory_order_relaxed); }  // tick_blend.cpp's dev logs
+}  // namespace bf1943
 
 REX_EXTERN(__imp__sub_822E3CE8);
 REX_HOOK_RAW(sub_822E3CE8) {

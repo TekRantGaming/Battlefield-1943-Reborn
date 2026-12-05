@@ -497,6 +497,23 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
     if (screen && screen != marker_screen)
       REXLOG_INFO("BF spawn direct: deployment UI marker positions: {} of {}",
                   markers.size(), points.size());
+    // bf_debug_spawn_mouse: the deploy screen's whole list of spawn choices whenever it changes (tests of what a map
+    // offers: the map editor's flags without spawning, 25 Nov 2026).
+    if (screen && REXCVAR_GET(bf_debug_spawn_mouse)) {
+      std::vector<spawn_selection::Entry> listed;
+      std::vector<std::string> listed_modes;
+      if (apt.Snapshot(listed, listed_modes)) {
+        std::string text;
+        for (const auto &entry : listed)
+          text += fmt::format("{}{} ({}{})", text.empty() ? "" : ", ", entry.name,
+                              entry.eligible ? "eligible" : "not eligible", entry.excluded ? ", excluded" : "");
+        static thread_local std::string last;
+        if (text != last) {
+          REXLOG_INFO("BF spawn direct: offered: {}", text);
+          last = text;
+        }
+      }
+    }
     marker_screen = screen;
     marker_time = now;
   }

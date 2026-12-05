@@ -14,6 +14,7 @@
 // left or right of the listener's camera.
 
 #include "comms.h"
+#include "world_sync.h"
 #include "audio_devices.h"
 #include "diagnostics.h"
 #include "text_filter.h"
@@ -73,6 +74,13 @@ namespace bf1943 {
 const std::string& PlayerName();  // live_layers.cpp: the name played under online
 bool InMatch();                   // auto_join.cpp
 void GameCommand(const std::string& name, const std::string& args);  // auto_join.cpp: the game's own menu command
+// Community Night 1 (event_music.cpp): the server's song.
+void EventMusicPacket(const uint8_t* body, size_t n, double now);
+void EventMusicPump(double now);
+void EventMusicReset();
+#if defined(BF_DEV_TOOLS)
+void EventMusicDevFeed(double now);
+#endif
 }  // namespace bf1943
 
 namespace bf1943::comms {
@@ -84,7 +92,8 @@ const Clock::time_point kStart = Clock::now();
 constexpr char kMagic[8] = {'B', 'F', '4', '3', 'C', 'O', 'M', 'M'};
 enum : uint8_t { kHello = 1, kWelcome, kState, kChatRelay, kChat, kRoster, kVoice, kVoiceRelay, kBye, kRefused,
                  kBroadcast,  // kBroadcast (11, v0.4.0): the host's message to every player on the server
-                 kKicked };   // kKicked (12, v0.4.8): this player taken off the server (moderation), with its title and words
+                 kKicked,     // kKicked (12, v0.4.8): this player taken off the server (moderation), with its title and words
+                 kMusic };    // kMusic (13, Community Night 1): the server's song for everyone (event_music.cpp)
 constexpr uint8_t kProtocol = 1;
 constexpr int kRate = 16000, kFrame = 320;  // 20 ms
 constexpr uint8_t kCodecAdpcm = 1;
@@ -517,6 +526,9 @@ class Engine {
     REXLOG_INFO("BF comms: ready (voice {}, text chat {})", REXCVAR_GET(bf_voice_mode), REXCVAR_GET(bf_text_chat) ? "on" : "off");
     while (!g_stop.load()) {
       Step();
+#if defined(BF_DEV_TOOLS)
+      EventMusicDevFeed(NowS());
+#endif
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     g_stopped.store(true);  // the program is exiting (StopAtExit): nothing of the globals is touched from here on
@@ -628,6 +640,7 @@ class Engine {
     }
     Outbox(now);
     Audio(now);
+    EventMusicPump(now);
   }
 
   void Leave(const char* why) {
@@ -636,6 +649,7 @@ class Engine {
       w.u16(my_id_);
       udp_.Send(w);
     }
+    EventMusicReset();
     REXLOG_INFO("BF comms: off {} ({})", udp_.target, why);
     udp_.Close();
     welcomed_ = false, g_connected = false, g_transmitting = false;
@@ -773,6 +787,15 @@ class Engine {
           REXLOG_INFO("BF comms: removed from the server: {}: {}", title, message);
           break;
         }
+        case kMusic:
+          // Community Night: only from a Reborn (official) server (world_sync.h JoinedReborn): any other server's
+          // stream is dropped unplayed, so no community host can push music or the sky's colours to players.
+          if (world::JoinedReborn()) {
+            EventMusicPacket(buf + 9, size_t(n - 9), now);
+          } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
+            REXLOG_INFO("BF comms: event music from a server that is not an official Reborn server: ignored");
+          }
+          break;
         case kVoiceRelay: {
           const uint16_t from = r.u16(), seq = r.u16();
           const float x = r.f32(), y = r.f32(), z = r.f32();

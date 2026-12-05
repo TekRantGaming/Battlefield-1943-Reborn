@@ -78,6 +78,11 @@ const char* LevelOf(const std::string& key) {
   if (key == "guadalcanal") return "Levels/Guadal_Canal";
   if (key == "iwo") return "Levels/Iwo_Jima_s";
   if (key == "coral") return "Levels/Coral_sea";
+  if (key.rfind("custom:", 0) == 0) {  // a custom map (custom_maps.cpp): Levels/Custom_<id>
+    static thread_local std::string level;
+    level = "Levels/Custom_" + key.substr(7);
+    return level.c_str();
+  }
   return "Levels/Wake_island_s";
 }
 
@@ -86,6 +91,18 @@ const char* LevelOf(const std::string& key) {
 bool LoopbackOnly() {
   const char* v = std::getenv("BF_LOOPBACK_ONLY");
   return v && *v == '1';
+}
+
+// The loopback address a test run's match listens on: the backend's own when it has one of its own (a test backend
+// on 127.0.0.120, say), else 127.0.0.1. The game takes a match registered at 127.0.0.1 for one on the backend's own
+// machine and sends to the backend's address instead (18 Nov 2026: every test join of a match hosted from the game
+// went to 127.0.0.120:18300, where nothing listened, and timed out); a match on the backend's address is reached as
+// registered. Players' matches listen on every address and register their own, so never meet this.
+std::string LoopbackListenAddress(const std::string& registry) {
+  const std::string host = registry.substr(0, registry.rfind(':'));
+  in_addr a{};
+  if (inet_pton(AF_INET, host.c_str(), &a) == 1 && (ntohl(a.s_addr) >> 24) == 127) return host;
+  return "127.0.0.1";
 }
 
 // A UDP port nothing on this PC holds (18300, else the next nine): a server package's servers may run here too.
@@ -123,6 +140,31 @@ struct Arg {
 };
 
 #if defined(_WIN32)
+// The loopback address the server's own game socket takes (UDP 1003): 127.0.0.11, as the server package's first server,
+// unless something on this PC holds that already (a server package's servers run on 127.0.0.11 and up: the Hetzner
+// box's live official servers, 25 Nov 2026), then the first free one from 127.0.0.51. Each is bound alone,
+// exclusively, and let go at once.
+std::string ServerLoopbackAddress() {
+  auto free = [](uint32_t host) {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return false;
+    BOOL exclusive = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+    sockaddr_in a{};
+    a.sin_family = AF_INET, a.sin_port = htons(1003), a.sin_addr.s_addr = htonl(host);
+    const bool ok = bind(s, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0;
+    closesocket(s);
+    return ok;
+  };
+  auto text = [](uint32_t h) { return fmt::format("{}.{}.{}.{}", h >> 24, (h >> 16) & 255, (h >> 8) & 255, h & 255); };
+  if (free(0x7F00000Bu)) return "127.0.0.11";
+  for (uint32_t h = 0x7F000033u; h < 0x7F000064u; ++h)
+    if (free(h)) {
+      REXLOG_INFO("BF private match: 127.0.0.11 is held on this PC (a server's): our server takes {}", text(h));
+      return text(h);
+    }
+  return "127.0.0.11";
+}
 
 std::wstring Wide(const std::string& s) {
   if (s.empty()) return {};
@@ -134,7 +176,7 @@ std::wstring Wide(const std::string& s) {
 
 // This process's environment for the server, without our test settings (BF_*: the developer pad, the join driver, a
 // test's own loopback address), plus the server's own loopback address and a window that never takes the focus.
-std::wstring ServerEnvironment() {
+std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0) {
   std::wstring block;
   if (wchar_t* env = GetEnvironmentStringsW()) {
     for (const wchar_t* at = env; *at; at += wcslen(at) + 1) {
@@ -158,8 +200,16 @@ std::wstring ServerEnvironment() {
     }
     FreeEnvironmentStringsW(env);
   }
-  for (const wchar_t* add : {L"BF_LOOPBACK_ONLY=1", L"BF_LOOPBACK_ADDR=127.0.0.11", L"SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"}) {
+  const std::wstring addr = L"BF_LOOPBACK_ADDR=" + Wide(loopback);
+  for (const wchar_t* add : {L"BF_LOOPBACK_ONLY=1", addr.c_str(), L"SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"}) {
     block += add;
+    block += L'\0';
+  }
+  // A match with its own backend: the server's connects to the usual backend ports moved to it too, as the game's
+  // are (socket_fixes.cpp BF_BACKEND_PORTS; stripped with the other BF_ settings above, they would reach whatever
+  // backend holds the usual ports on this PC: on a server host, the real one).
+  if (backend_port > 0) {
+    block += L"BF_BACKEND_PORTS=" + std::to_wstring(backend_port);
     block += L'\0';
   }
   block += L'\0';
@@ -200,7 +250,7 @@ std::string OwnExecutable() {
 }
 
 // As Windows' ServerEnvironment: ours without the test settings, plus the server's loopback address.
-std::vector<std::string> ServerEnvironment() {
+std::vector<std::string> ServerEnvironment(int backend_port = 0) {
   std::vector<std::string> env;
   for (char** at = environ; at && *at; ++at) {
     const std::string entry = *at;
@@ -209,6 +259,9 @@ std::vector<std::string> ServerEnvironment() {
   }
   for (const char* add : {"BF_LOOPBACK_ONLY=1", "BF_LOOPBACK_ADDR=127.0.0.11", "SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"})
     env.push_back(add);
+  // A match with its own backend (the map editor app's): the server's connects to the usual backend ports moved to it
+  // too, as on Windows (socket_fixes.cpp BF_BACKEND_PORTS; stripped with the other BF_ settings above).
+  if (backend_port > 0) env.push_back("BF_BACKEND_PORTS=" + std::to_string(backend_port));
   return env;
 }
 
@@ -283,7 +336,8 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
 #endif
   std::string registry = REXCVAR_GET(bf_backend_registry);
   if (registry.empty()) registry = REXCVAR_GET(bf_online_host) + ":18250";
-  if (o.lan) registry = "127.0.0.1:18250";  // the match's own backend, in its own process (lan_backend.cpp)
+  // The match's own backend, in its own process (lan_backend.cpp): its registry 9 above its FESL port.
+  if (o.lan) registry = "127.0.0.1:" + std::to_string(o.lan_port > 0 ? o.lan_port + 9 : 18250);
   std::string rotation;
   for (const auto& m : o.maps) rotation += (rotation.empty() ? "" : ",") + m;
   if (rotation.empty()) rotation = "wake";
@@ -315,7 +369,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
       {"--bf_bots", std::to_string(std::clamp(o.bots, 0, MatchSize(o.size)))},
       {"--bf_world_event", std::to_string(std::clamp(o.event, 0, 2))},
       {"--bf_gm_backend", registry},
-      {"--bf_gm_listen", (LoopbackOnly() ? "127.0.0.1:" : "0.0.0.0:") + std::to_string(g.port)},
+      {"--bf_gm_listen", (LoopbackOnly() ? LoopbackListenAddress(registry) : std::string("0.0.0.0")) + ":" + std::to_string(g.port)},
       {"--bf_gm_name", Clean(o.name.empty() ? std::string("Private match") : o.name), true},
       // Never in a test run: the router is the PC owner's (and a loopback host has nothing to forward).
       // Hosted from a player's game: said in the description's first words (server_list.h kPlayerHostTag).
@@ -326,6 +380,12 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
       {"--job_wait_floor_ms", "20"},
   };
   if (o.lan) args.push_back({"--bf_lan_backend", "true"});
+  // The map editor app's match: its backend answers this PC only, on ports of its own (lan_backend.cpp).
+  if (o.lan && o.local) args.push_back({"--bf_lan_backend_local", "true"});
+  if (o.lan && o.lan_port > 0) args.push_back({"--bf_lan_backend_port", std::to_string(o.lan_port)});
+  // The map editor's match (map_editor.cpp): this game's maps folder and the editor's reload requests.
+  if (!o.maps_dir.empty()) args.push_back({"--bf_maps_dir", o.maps_dir, true});
+  if (!o.editor_control.empty()) args.push_back({"--bf_editor_control", o.editor_control, true});
   if (!o.password.empty()) args.push_back({"--bf_gm_password", Clean(o.password), true});
   const auto number = [](float v) {  // as a stream writes it (the command line before Linux hosting)
     std::ostringstream out;
@@ -356,7 +416,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
     args.push_back(std::move(a));
 #if defined(_WIN32)
   std::wstring command = CommandLine(exe, args);
-  std::wstring environment = ServerEnvironment();
+  std::wstring environment = ServerEnvironment(ServerLoopbackAddress(), o.lan && o.lan_port > 0 ? o.lan_port : 0);
   const std::wstring work = fs::path(exe).parent_path().wstring();
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -376,7 +436,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
 #else
   std::vector<std::string> argv_text = {exe};
   for (const Arg& a : args) argv_text.push_back(a.value.empty() && !a.quoted ? a.flag : a.flag + "=" + a.value);
-  std::vector<std::string> env_text = ServerEnvironment();
+  std::vector<std::string> env_text = ServerEnvironment(o.lan && o.lan_port > 0 ? o.lan_port : 0);
   std::vector<char*> argv, envp;
   for (auto& t : argv_text) argv.push_back(t.data());
   for (auto& t : env_text) envp.push_back(t.data());

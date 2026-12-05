@@ -96,7 +96,8 @@ REXCVAR_DEFINE_BOOL(bf_smooth_bones, false, "BF1943",
 REXCVAR_DEFINE_BOOL(bf_steady_fp_gun, true, "BF1943",
                     "The first person arms and gun held steady against the view while frames hold different numbers of "
                     "game ticks (an uneven frame rate below or around the tick rate): their frame to frame back and "
-                    "forth is smoothed over 60 ms; their own sway stays");
+                    "forth while the view turns is smoothed over 60 ms; their own sway and animations (a shot's "
+                    "kick) stay");
 REXCVAR_DEFINE_DOUBLE(bf_steady_fp_gun_time, 0.06, "BF1943",
                       "bf_steady_fp_gun: the time constant (seconds) the arms and gun's angle against the view follows");
 // fastturn-gun-0487 (TekRantGaming, 2 Dec 2026: on fast view turns, most with a fast mouse, the gun moves in ways it
@@ -124,6 +125,7 @@ bool LocalOnFoot();             // look.cpp
 bool LocalSeated(const uint8_t* base);  // look.cpp
 double TickBlendPhase();        // below
 double FramePhase();            // below
+uint32_t OwnShots();            // recoil.cpp: the local player's shots so far
 void GunBlendPublish(uint8_t* base);  // tick_rate.cpp: the gun's lag and springs at this frame's phase
 void GunBlendRestore(uint8_t* base);  // tick_rate.cpp: and the tick's own back for the tick
 bool DevClientUpdate(PPCContext& ctx, uint8_t* base);  // dev_call_rate.cpp: true when it ran the update itself
@@ -2367,13 +2369,43 @@ namespace {
 // its bones near the eye against the aim (yaw about the vertical, pitch about the view's right), followed with the time
 // constant, and the whole skeleton turned about the eye by the follower's lead over this frame's value, while the
 // frames are uneven. Returns whether it turned it.
+//
+// ads-fire-0487 (TekRantGaming, 3 Dec 2026, on 0.4.8.7: firing a rifle aimed down the sights "at first just looks like
+// recoil but its 100% an issue with the animation"). The follower smoothed every movement of the arms and gun against
+// the view, the game's own animations too: with the view still and the frames uneven (at 45 FPS and above 60 FPS all
+// of them, frames of 1 or 2 ticks and of 0 or 1; at 60 FPS some), a shot's kick was taken out of its first frame (-0.53
+// degrees of the authored rise at 45 FPS), the gun was then turned back up by up to 0.6 degrees while the animation
+// brought it down, and it hung off its rest for half a second after every shot (up to 4.5 degrees turned in a shot at
+// 45 FPS, 2.2 at 120; runs a45_all against a45_nost, a45_off, a120_all). The back and forth it is for
+// comes only from the view turning (the arms posed from the tick's turn against a view turned on every frame), and
+// measured while turning in 0.4.8.7 (mouse flicks and swings, uneven 38 to 66 FPS, the stick held, the stick slammed
+// from side to side at 40 FPS) its lead never passed two thirds of the view's turn in a tick, held over the frames
+// before (0.63 at the stick's reversals, run bt40stk_base; under 0.01 with a mouse). So its lead over the gun's own
+// angle is now held within the view's turn in a tick (plus 0.01 degrees), that bound easing away over 0.1 s once the
+// view stops: while turning nothing changes, and with the view still the game's own animations (a shot, a reload, the
+// weapon raised) play as authored.
+// BF_DEV_STEADY_NOCAP=1 (dev builds): the follower without the bound, as in 0.4.8.7, for A/B.
 struct SteadyGun {
   std::mutex mutex;
   bool have = false;
   double yaw = 0, pitch = 0;  // the followed angles against the aim, radians
   Clock::time_point at{};
   uint64_t turned = 0, frames = 0;
+  bool have_view = false;
+  double view[3] = {};  // the view's direction at the last call (unit)
+  double cap = 0;       // the bound on the follower's lead, radians (ads-fire-0487)
 } g_steady;
+constexpr double kSteadyCapPerTick = 1.0;           // of the view's turn in a tick
+constexpr double kSteadyCapFloor = 0.01 * 3.14159265358979 / 180.0;  // radians
+constexpr double kSteadyCapEase = 0.1;              // seconds: the bound's fall once the view stops
+bool DevSteadyNoCap() {
+#if defined(BF_DEV_TOOLS)
+  static const bool on = std::getenv("BF_DEV_STEADY_NOCAP") != nullptr;
+  return on;
+#else
+  return false;
+#endif
+}
 // BF_DEV_FPROOT_WORLD=1 (dev builds, A/B): the first person skeleton known, and the steady gun measured and turned, in
 // the world's axes as in f0966a354, not the view's (fastturn-gun-0487 pitch). BF_DEV_GUNVIEW always uses the view's.
 bool DevWorldAxes() {
@@ -2453,6 +2485,17 @@ bool SteadyFirstPersonGun(const uint8_t* base, uint32_t entity, uint32_t bones, 
     std::lock_guard lock(g_steady.mutex);
     const double dt = g_steady.have ? std::chrono::duration<double>(now - g_steady.at).count() : 1.0;
     g_steady.at = now;
+    // ads-fire-0487: how far the view turned since the last call, as a bound on the follower's lead (above).
+    double view_turn = 0;  // radians
+    if (g_steady.have_view)
+      view_turn = std::acos(std::clamp(vf[0] * g_steady.view[0] + vf[1] * g_steady.view[1] + vf[2] * g_steady.view[2],
+                                       -1.0, 1.0));
+    for (int c = 0; c < 3; ++c) g_steady.view[c] = vf[c];
+    g_steady.have_view = true;
+    const double cap_now = dt > 1e-4 && dt <= 0.25
+                               ? kSteadyCapPerTick * view_turn / dt * bf1943::TickSeconds() + kSteadyCapFloor
+                               : kSteadyCapFloor;
+    g_steady.cap = std::max(cap_now, g_steady.cap * std::exp(-std::min(dt, 1.0) / kSteadyCapEase));
     // A new pose (a weapon change, a reload's big move, a respawn) or a pause: followed at once.
     if (!g_steady.have || dt > 0.25 || std::abs(yaw - g_steady.yaw) > 0.15 || std::abs(pitch - g_steady.pitch) > 0.15) {
       g_steady.have = true, g_steady.yaw = yaw, g_steady.pitch = pitch;
@@ -2462,6 +2505,14 @@ bool SteadyFirstPersonGun(const uint8_t* base, uint32_t entity, uint32_t bones, 
     const double k = 1.0 - std::exp(-dt / tau);
     g_steady.yaw += (yaw - g_steady.yaw) * k;
     g_steady.pitch += (pitch - g_steady.pitch) * k;
+    if (!DevSteadyNoCap()) {  // the lead held within the bound: the follower brought to it, never left behind
+      const double lead = std::hypot(g_steady.yaw - yaw, g_steady.pitch - pitch);
+      if (lead > g_steady.cap) {
+        const double keep = g_steady.cap / lead;
+        g_steady.yaw = yaw + (g_steady.yaw - yaw) * keep;
+        g_steady.pitch = pitch + (g_steady.pitch - pitch) * keep;
+      }
+    }
     ++g_steady.frames;
     const bool uneven = g_uneven_ticks.load(std::memory_order_relaxed);
     if (uneven) turn_yaw = g_steady.yaw - yaw, turn_pitch = g_steady.pitch - pitch, ++g_steady.turned;
@@ -2479,8 +2530,10 @@ bool SteadyFirstPersonGun(const uint8_t* base, uint32_t entity, uint32_t bones, 
     static int logged = 0;
     if (logged < log_lines) {
       ++logged;
-      REXLOG_INFO("BF steady gun: update {} tick {} raw {:.5f} {:.5f} turn {:.5f} {:.5f} uneven {} near {}",
-                  bf1943::ClientUpdates(), bf1943::ClientTicks(), yaw, pitch, turn_yaw, turn_pitch, uneven, nearby);
+      REXLOG_INFO("BF steady gun: update {} tick {} raw {:.5f} {:.5f} turn {:.5f} {:.5f} uneven {} near {} shots {} "
+                  "cap {:.5f} view {:.5f}",
+                  bf1943::ClientUpdates(), bf1943::ClientTicks(), yaw, pitch, turn_yaw, turn_pitch, uneven, nearby,
+                  bf1943::OwnShots(), g_steady.cap, view_turn);
     }
     if (test_deg != 0.0) turn_yaw += test_deg * 3.14159265358979 / 180.0;
 #endif
@@ -2542,11 +2595,11 @@ void DevGunView(const uint8_t* base, uint32_t entity, uint32_t bones, uint32_t c
                        std::asin(std::clamp(fwd[1] / std::sqrt(fh * fh + fwd[1] * fwd[1]), -1.0, 1.0));
   lines.fetch_add(1, std::memory_order_relaxed);
   REXLOG_INFO("BF gunview: t {} frame {} update {} tick {} f {:.3f} yaw {:.5f} pitch {:.5f} aim {:.5f} dir {:.6f} {:.6f} "
-              "{:.6f} eye {:.4f} {:.4f} {:.4f} near {}",
+              "{:.6f} eye {:.4f} {:.4f} {:.4f} near {} shots {} uneven {}",
               std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count(),
               g_frame.load(std::memory_order_relaxed), bf1943::ClientUpdates(), bf1943::ClientTicks(),
               bf1943::FramePhase(), yaw, pitch, std::atan2(fwd[0], fwd[2]), d[0], d[1], d[2], eye[0], eye[1], eye[2],
-              nearby);
+              nearby, bf1943::OwnShots(), g_uneven_ticks.load(std::memory_order_relaxed));
 }
 #endif
 

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -27,6 +28,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 #include "compat/sdk_module.h"
 
@@ -54,6 +56,7 @@ namespace bf1943 {
 std::atomic<bool> g_game_audio_muted{false};
 void SetGameAudioMuted(bool muted) { g_game_audio_muted.store(muted, std::memory_order_relaxed); }
 void WeatherAudioFrame(float* frame, int samples, float game_db);  // weather_audio.cpp
+void EventMusicFrame(float* frame, int samples);  // event_music.cpp: Community Night 1's song
 }  // namespace bf1943
 
 // XAudioSubmitRenderDriverFrame(driver, samples): each sample scaled by the master volume before the system has it,
@@ -91,6 +94,7 @@ extern "C" REX_FUNC(__imp__XAudioSubmitRenderDriverFrame) {
     }
     const float game_db = float(10.0 * std::log10(loud / (256.0 * 5.0) + 1e-12));
     bf1943::WeatherAudioFrame(frame, 256, game_db);
+    bf1943::EventMusicFrame(frame, 256);
     for (uint32_t i = 0; i < kFrameSamples; ++i, p += 4) {
       uint32_t bits;
       std::memcpy(&bits, &frame[i], 4);
@@ -98,6 +102,47 @@ extern "C" REX_FUNC(__imp__XAudioSubmitRenderDriverFrame) {
     }
   }
 #if defined(BF_DEV_TOOLS)
+  // BF_DEV_GAME_AUDIO_OUT=<file>: the whole mix as the player hears it (after the master volume, the weather and the
+  // event's song), down to stereo, raw 32-bit float little endian at 48 kHz (ffmpeg -f f32le -ar 48000 -ac 2), for
+  // clips of a test run with its sound; the log notes the first frame's time to line it up with the frame dumps.
+  // The file is <file>.<process id>.f32.
+  static FILE* mix_out = [] {
+    const char* v = std::getenv("BF_DEV_GAME_AUDIO_OUT");
+    if (!v || !*v) return static_cast<FILE*>(nullptr);
+#if defined(_WIN32)
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const unsigned long pid = (unsigned long)getpid();
+#endif
+    const std::string path = std::string(v) + "." + std::to_string(pid) + ".f32";  // (a local server runs too)
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (f) REXLOG_INFO("BF game audio out: {}", path);
+    return f;
+  }();
+  if (mix_out && ctx.r4.u32) {
+    static bool first = true;
+    if (first) {
+      first = false;
+      REXLOG_INFO("BF game audio out: the first frame");
+    }
+    const uint8_t* q = base + ctx.r4.u32;
+    float ch[6][256];
+    for (uint32_t i = 0; i < kFrameSamples; ++i, q += 4) {
+      const uint32_t bits = uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3];
+      std::memcpy(&ch[i / 256][i % 256], &bits, 4);
+    }
+    float st[512];
+    for (int i = 0; i < 256; ++i) {
+      st[2 * i] = ch[0][i] + 0.707f * (ch[2][i] + ch[4][i]);
+      st[2 * i + 1] = ch[1][i] + 0.707f * (ch[2][i] + ch[5][i]);
+    }
+    std::fwrite(st, sizeof(st), 1, mix_out);
+    static uint64_t n = 0;
+    if (++n % 64 == 0) std::fflush(mix_out);
+    // Every 16 frames (85 ms of sound) the count so far with the log's time: a frame dump slows the game, and its
+    // sound with it, so a clip lines its frames up by these (the sound's own time), not by the clock.
+    if (n % 16 == 0) REXLOG_INFO("BF game audio out: {} samples", n * 256);
+  }
   // BF_DEV_AUDIO_LEVEL=1: the frames' RMS level, logged every 5 s (tests of the volume rows without listening).
   static const bool level = std::getenv("BF_DEV_AUDIO_LEVEL") != nullptr;
   if (level && ctx.r4.u32) {

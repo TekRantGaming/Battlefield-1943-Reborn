@@ -6,7 +6,8 @@ Developer builds (bf-dev preset) only. Output in runs/gun/<name>; then gunaim.py
 KEY=VALUE: environment for the game, or cvar.<name>=<value> written to its settings file (the player's settings).
 rate:  uncapped | a number (the settings file's frame rate with V-Sync, as a player's) | 40 | 45 | 52 | 90 | uneven
        (40 to 90 and uneven: BF_DEV_SLOW_FRAMES, no limit)
-input: flick:<counts/s>:<on s>:<off s>  (developer mouse flicks: right, still, left, still)
+input: none                             (no turning: KEY=VALUE's BF_SPAWN_PRESSES / BF_MATCH_SCRIPT only)
+       flick:<counts/s>:<on s>:<off s>  (developer mouse flicks: right, still, left, still)
        flickxy:<x counts/s>:<y counts/s>:<on s>:<off s>  (diagonal flicks)
        mswing:<counts/s>:<period s>       (developer mouse swung by a sine)
        mhold:<counts/s>                   (developer mouse turning steadily)
@@ -77,6 +78,8 @@ def run(name, build, rate, inp, extra_env, extra_args, seconds=45.0):
             cenv.update(BF_DEV_MOUSE=f'{p[0]},0', BF_DEV_MOUSE_AT='25', BF_DEV_MOUSE_FOR='600')
         elif kind == 'stick':
             cenv.update(BF_BENCH_TURN=f'25,{p[0]},{p[1]}' + (f',{p[2]}' if len(p) > 2 else ''))
+        elif kind == 'none':  # no turning: the run's own BF_SPAWN_PRESSES / BF_MATCH_SCRIPT (ads-fire-0487: shots)
+            pass
         else:
             sys.exit(f'input? {inp}')
         rates = {'40': '25,25', '52': '19.231,19.231', '90': '11.111,11.111', '45': '22.222,22.222', 'uneven': '15,26', '30': '33.333,33.333'}
