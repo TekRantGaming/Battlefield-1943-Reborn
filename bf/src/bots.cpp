@@ -79,6 +79,7 @@
 
 #include "bot_brain.h"
 #include "bot_nav.h"
+#include "capture_points.h"
 #include "dev_guest_memory.h"
 #include "diagnostics.h"
 #include "guest_readable.h"
@@ -1215,6 +1216,17 @@ void ScanFlags(const uint8_t* base, std::vector<Flag>& flags) {
   });
   // The level's data is in memory more than once (run bots_s1a: three copies); the server's entities point at one.
   flags.erase(std::remove_if(flags.begin(), flags.end(), [](const Flag& f) { return !f.entity; }), flags.end());
+  // The last level's flag can outlive it, entity and all (capture_points.h, LevelTagOfMost): a takeable flag of
+  // another level than most is left out (the carriers' fixed bases stay).
+  std::vector<std::pair<std::string, bool>> names;
+  for (const Flag& f : flags) names.emplace_back(f.name, f.takeable);
+  if (const std::string level = bf1943::LevelTagOfMost(names); !level.empty())
+    flags.erase(std::remove_if(flags.begin(), flags.end(), [&](const Flag& f) {
+                  if (!f.takeable || bf1943::PointLevelTag(f.name).empty() || bf1943::PointLevelTag(f.name) == level) return false;
+                  REXLOG_INFO("BF bots: flag '{}' is another level's (this one's are {}_...): left out", f.name, level);
+                  return true;
+                }),
+                flags.end());
   for (const Flag& f : flags) {
     std::string w;
     for (uint32_t o = 0x60; o < 0xA0 && f.entity; o += 4) w += fmt::format(" {:08X}", Load32(base, f.entity + o));
