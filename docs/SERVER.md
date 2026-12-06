@@ -15,7 +15,9 @@ its name, its map, its players, its region and its tick rate.
 
 ## What you need
 
-- Windows 10, 11 or Windows Server, 64 bit. Nothing else to install: the download brings its own Python.
+- Windows 10, 11 or Windows Server, 64 bit. No to install python: the download brings its own Python.
+- Microsoft Visual C++ 2015-2022 x86 https://aka.ms/vc14/vc_redist.x86.exe
+- Microsoft Visual C++ 2015-2022 x64 https://aka.ms/vc14/vc_redist.x64.exe
 - Your own copy of Battlefield 1943 for Xbox 360: its package file (the single file in `5841097E\000D0000` on your
   console's storage). It is installed once.
 - Upload: a server sends each player about 11 kB/s (20 updates a second, from 0.4.8.6), so a full 64 player server
