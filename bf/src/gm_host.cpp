@@ -370,6 +370,7 @@ struct Peer {
   uint32_t unrel = 0;
   std::vector<Unacked> unacked;
   std::optional<Player> player;
+  std::string held_ticket;  // a hello before the backend's join notice for it (Hello again on that notice)
   State state = State::kLink;
   Socket server = kNoSocket;  // our socket to the dedicated server for this client
   Clock::time_point clock0 = Clock::now(), last_heard = Clock::now();
@@ -377,6 +378,7 @@ struct Peer {
   bool left = false;    // set by Message: the player left the game (dropped once its datagram is read)
 
   void Note(const std::string& text) const;
+  void Hello(const std::string& ticket);
   Bytes Datagram(const std::vector<std::pair<int, Bytes>>& subs) const;
   void SendSubs(std::vector<std::pair<int, Bytes>> subs);
   std::pair<int, Bytes> LinkPacket(uint32_t seq, const Bytes& body) const {
@@ -476,6 +478,8 @@ class Host {
     p.pid = player_pid, p.name = player_name, p.xuid = player_xuid, p.address = address, p.ticket = ticket;
     p.expected_at = Clock::now();
     players[ticket] = p;
+    for (auto& peer : peers)
+      if (!peer->player && peer->held_ticket == ticket) peer->Hello(ticket);
   }
 
   Peer* Find(const sockaddr_in& a) {
@@ -1643,16 +1647,7 @@ void Peer::Message(const Bytes& m) {
   if (t == 0) {  // hello: u16 version, the ticket as text
     if (m.size() < 7) return;
     const size_t n = size_t(Get32(m, 3) - 0x80000000u);
-    const std::string ticket = m.substr(7, std::min(n, m.size() - 7));
-    auto it = host->players.find(ticket);
-    if (it == host->players.end()) {
-      Note("hello with unknown ticket " + ticket);
-      return;
-    }
-    player = it->second;
-    host->players.erase(it);
-    Note(fmt::format("hello from {} (PID {})", player->name, player->pid));
-    SendRoster();
+    Hello(m.substr(7, std::min(n, m.size() - 7)));
   } else if (t == 4) {  // roster ack
     Note("roster ack");
     if (player) SendJoin();
@@ -1662,6 +1657,23 @@ void Peer::Message(const Bytes& m) {
   } else {
     Note(fmt::format("GameManager message {}: {}", t, Hex(m)));
   }
+}
+
+// The player's hello: its ticket is the backend's join notice for it. The game says hello once, and its hello can come
+// before the notice (3 Dec 2026, a backend answering in 2 to 8 s: "hello with unknown ticket", the notice 0.7 s
+// later, the player on the loading screen until dropped): held, and taken when the notice comes (Host::Expect).
+void Peer::Hello(const std::string& ticket) {
+  auto it = host->players.find(ticket);
+  if (it == host->players.end()) {
+    if (held_ticket != ticket) Note("hello with ticket " + ticket + " before the backend's join notice: held");
+    held_ticket = ticket;
+    return;
+  }
+  player = it->second;
+  host->players.erase(it);
+  held_ticket.clear();
+  Note(fmt::format("hello from {} (PID {})", player->name, player->pid));
+  SendRoster();
 }
 
 void Peer::SendRoster() {
