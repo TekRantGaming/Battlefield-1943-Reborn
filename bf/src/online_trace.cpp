@@ -55,10 +55,13 @@ void LogGuestStack(const char* what, const PPCContext& ctx, const uint8_t* base)
 
 }  // namespace
 
-REX_EXTERN(__imp__sub_824EBA48);
-REX_HOOK_RAW(sub_824EBA48) {
-  // Runs every frame; acts when the byte at +0x24 is set and the count at [+4]+0x124 is below 1. Log both when they
-  // change, and the stack when the failure branch is taken.
+// The sign in's connection check sub_824EBA48 (hooked in online_services.cpp, which calls this first): runs every frame;
+// acts when the byte at +0x24 is set and the count at [+4]+0x124 is below 1. Log both when they change, and the stack
+// when the failure branch is taken.
+namespace bf1943::dev {
+void TraceConnectCheck(const PPCContext& ctx, const uint8_t* base);
+}
+void bf1943::dev::TraceConnectCheck(const PPCContext& ctx, const uint8_t* base) {
   if (TraceOn()) {
     const uint32_t self = ctx.r3.u32;
     const uint32_t flag = base[self + 0x24];
@@ -74,7 +77,6 @@ REX_HOOK_RAW(sub_824EBA48) {
     }
     if (flag && count < 1) LogGuestStack("connect failure branch", ctx, base);
   }
-  __imp__sub_824EBA48(ctx, base);
 }
 
 REX_EXTERN(__imp__sub_8250F940);

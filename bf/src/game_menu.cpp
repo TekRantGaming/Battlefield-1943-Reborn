@@ -3464,10 +3464,39 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
   ServerInfo switch_join_;  // a join waiting for the game to sign in to another backend
   double switch_join_until_ = 0;
+  // A backend switch the game has not signed in after (4 Dec 2026: after the cut it can stay signed out; upstream
+  // 0.4.8.7 too). A sign in again takes ~3 s and settles 2 s more (OnlineBackendReady).
+  static constexpr double kSwitchStallSeconds = 12;
+  bool SwitchStalled(double since) const {
+    return !bf1943::OnlineBackendReady() && MenuTime() - since > kSwitchStallSeconds;
+  }
+  // The way before 1 Dec 2026: the game started again on the backend it is to be on (the caller set what it does then).
+  void RestartAfterStalledSwitch() {
+    SetEnv("BF_RESTARTED", "1");  // no startup cards again
+#if defined(BF_DEV_TOOLS)
+    for (const char* name : {"BF_TEST_HOST", "BF_MENU_STEPS", "BF_PAUSE_TEST", "BF_SPAWN_PRESSES"}) SetEnv(name, "");
+    // A test run (BF_AUTO_JOIN) skips Home, where the LAN match is hosted from (HostLanAtStartTick): shown, as a player's.
+    if (const char* lan = std::getenv("BF_HOST_LAN_AT_START"); lan && *lan == '1') SetEnv("BF_LAUNCHER_TEST", "1");
+#endif
+    if (update::RestartSelf() && quit_) quit_();
+    else menu_error_ = TR("The game could not start again. Close it and start it again."), menu_error_at_ = MenuTime();
+  }
   void OwnSwitchJoinTick() {
     if (switch_join_.address.empty()) return;
     // Signed in there, and the lost connection notice taken away (auto_join.cpp) before the join.
     if (!bf1943::OnlineBackendReady() || bf1943::GameDialogsOpen()) {
+      if (SwitchStalled(switch_join_until_ - 30)) {  // started again on that backend to join it, as before 1 Dec
+        const std::string& a = switch_join_.address;
+        const std::string port = a.find(':') == std::string::npos ? std::string() : a.substr(a.rfind(':') + 1);
+        REXLOG_WARN("BF browser: no sign in on the backend at {} after the switch: starting again there to join {}",
+                    own_backend_, switch_join_.name);
+        SetEnv("BF_OWN_BACKEND", own_backend_.c_str()), SetEnv("BF_OWN_BACKEND_JOIN", port.c_str());
+        SetEnv("BF_ONLINE_HOST", own_backend_.c_str());
+        SetEnv("BF_JOIN_TICK", std::to_string(switch_join_.Tick()).c_str());
+        switch_join_ = {};
+        RestartAfterStalledSwitch();
+        return;
+      }
       if (MenuTime() < switch_join_until_) return;
       switch_join_ = {};
       menu_error_ = TR("The game could not sign in to that server's backend. Try again in a moment.");

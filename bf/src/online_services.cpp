@@ -38,6 +38,7 @@
 #include <set>
 #include <string>
 
+#include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
@@ -182,12 +183,16 @@ extern "C" REX_FUNC(__imp__XMsgInProcessCall) {
 // When its connections to sign in (FESL, TCP 18241) and Theater (TCP 18246) end, it says the connection to EA was
 // lost, asks the service addresses again at once and signs in again (run of 1 Dec 2026: the new questions 15 ms after
 // the cut, Theater again 2.7 s later). So the switch is: the address changed, then those two connections shut down.
+// That run had played a match: right after the game starts it does not sign in again by itself (4 Dec 2026, every
+// platform, 0.4.8.7 too), so after the cut the sign in is asked for as the game's menu asks (sub_824EBA48 below).
 namespace {
 constexpr uint16_t kFeslPort = 18241, kTheaterPort = 18246;
 std::mutex g_ea_mutex;
 std::set<uint32_t> g_ea_sockets;  // guest handles of the connections to sign in and Theater (ponytail: never pruned:
                                   // the guest's handles go up, a cut clears them)
 std::atomic<bool> g_cut_pending{false};
+std::atomic<bool> g_cut_watch{false};  // our cut is done and the game has not signed in again yet
+std::atomic<int64_t> g_sign_in_ask_at{0};  // when the sign in is asked for again if the game has not started one
 std::atomic<int64_t> g_switched_at{0}, g_theater_at{0};  // steady clock ticks
 int64_t Now() { return std::chrono::steady_clock::now().time_since_epoch().count(); }
 }  // namespace
@@ -216,7 +221,13 @@ extern "C" REX_FUNC(__imp__NetDll_connect) {
     std::lock_guard<std::mutex> lock(g_ea_mutex);
     g_ea_sockets.insert(socket);
   }
-  if (port == kTheaterPort) g_theater_at = Now();
+  g_sign_in_ask_at = 0;  // a sign in under way
+  if (port != kTheaterPort) return;
+  const int64_t switched = g_switched_at.load(), theater_before = g_theater_at.exchange(Now());
+  g_cut_watch = false;
+  if (switched && theater_before < switched)  // the first Theater since the switch: signed in on the new backend
+    REXLOG_INFO("BF online: signed in again after the switch ({:.1f} s, Theater connected)",
+                std::chrono::duration<double>(std::chrono::steady_clock::duration(Now() - switched)).count());
 }
 
 namespace bf1943 {
@@ -253,8 +264,46 @@ void PollOnlineBackendSwitch(PPCContext& ctx, uint8_t* base) {
   }
   REXLOG_INFO("BF online: {} connection(s) to sign in and Theater ended for the switch", g_ea_sockets.size());
   g_ea_sockets.clear();
+  g_cut_watch = true;
 }
+void GameCommand(const std::string& name, const std::string& args);  // auto_join.cpp: as the game's menu sends it
 }  // namespace bf1943
+
+// The sign in's connection check, every frame: sub_824EBA48(check) takes its failure branch when the connection
+// dropped (byte +0x24) and the count at [+4]+0x124 is below 1: the online manager's state machine goes to 824EA3F0.
+// Right after the game starts nothing signs in again from there. After a match, the game's menu had asked to be
+// online (its presenceRequestOnline 1, on the way back to the menu), and the game signs in again 37 ms after the
+// failure (run cut-after-match4, 4 Dec 2026). So after our cut that request is made again, half a second after the
+// failure unless the game has started a sign in itself by then (a second request knocked that one over once, run
+// lan-fixB-leave): the sign in follows at once, Theater 2.5 s later (run lan-fixB; before, it waited forever).
+namespace bf1943::dev {
+void TraceConnectCheck(const PPCContext& ctx, const uint8_t* base);  // online_trace.cpp (BF_NET_TRACE)
+}
+REX_EXTERN(__imp__sub_824EBA48);
+REX_HOOK_RAW(sub_824EBA48) {
+#if defined(BF_DEV_TOOLS)
+  bf1943::dev::TraceConnectCheck(ctx, base);
+#endif
+  const uint32_t check = ctx.r3.u32, inner = g_cut_watch ? Load32(base, check + 4) : 0;
+  const bool failing = inner && base[check + 0x24] && static_cast<int32_t>(Load32(base, inner + 0x124)) < 1;
+  __imp__sub_824EBA48(ctx, base);
+  const int64_t half_second = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                  std::chrono::milliseconds(500)).count();
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_NO_SIGN_IN_ASK=1 (tests): not asked, so the switch stalls as before and the restart (game_menu.cpp
+  // SwitchStalled) takes over.
+  static const bool no_ask = [] {
+    const char* v = std::getenv("BF_DEV_NO_SIGN_IN_ASK");
+    return v && *v == '1';
+  }();
+  if (no_ask) return;
+#endif
+  if (failing && g_cut_watch.exchange(false)) g_sign_in_ask_at = Now() + half_second;
+  if (int64_t at = g_sign_in_ask_at.load(); at && Now() > at && g_sign_in_ask_at.compare_exchange_strong(at, 0)) {
+    REXLOG_INFO("BF online: no sign in again after the switch's cut: asked for, as the game's menu asks");
+    bf1943::GameCommand("presenceRequestOnline", "1");
+  }
+}
 
 extern "C" REX_FUNC(__imp__NetDll_XNetConnect) {
   const uint32_t address = ctx.r4.u32;
