@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
@@ -58,8 +59,14 @@ struct State {
   HANDLE process = nullptr;
 #else
   pid_t pid = 0;
+  int exit_code = -1;  // the server's exit code once Running() reaped it (-1: none yet, or taken)
 #endif
   uint16_t port = 0;
+  // The match's settings, to start it again after a fault (RestartAfterExitLocked), and the restarts so far.
+  PrivateMatchOptions options;
+  bool have_options = false;
+  int restarts = 0;
+  std::vector<std::chrono::steady_clock::time_point> restart_times;
 } g;
 
 std::atomic<uint64_t> g_self{0};  // ip << 16 | port, network order; 0: none
@@ -72,6 +79,14 @@ int MatchSize(int size) {
   for (const int s : kServerSizes)
     if (s <= size) pick = s;
   return pick;
+}
+
+// A rotation entry's map without its Reborn Operations time ("wake:night" is wake; "custom:id:plain" is custom:id).
+std::string MapOnly(const std::string& entry) {
+  const size_t colon = entry.rfind(':');
+  if (colon == std::string::npos) return entry;
+  if (entry.rfind("custom:", 0) == 0 && colon <= 6) return entry;
+  return entry.substr(0, colon);
 }
 
 const char* LevelOf(const std::string& key) {
@@ -189,6 +204,7 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_BOTS=", 8) == 0 ||
                               _wcsnicmp(entry.c_str(), L"BF_DEV_EVENT_RAMP=", 18) == 0 ||  // Night Ops' build, fast
                               _wcsnicmp(entry.c_str(), L"BF_DEV_MOVE_LOW_PORTS=", 22) == 0 ||  // under Wine (0.4.8.6)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_DEADOBJ_TEST=", 20) == 0 ||  // a fault: the restart test
                               _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0;
 #else
       const bool for_server = false;
@@ -274,6 +290,7 @@ bool Running() {
     REXLOG_INFO("BF private match: our server ended ({} {})", WIFSIGNALED(status) ? "signal" : "exit code",
                 WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
     g.pid = 0;
+    g.exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
   }
   return false;
 }
@@ -310,8 +327,44 @@ void NotePrivateMatchPaths(const fs::path& game, const fs::path& user) {
   g.game = game, g.user = user;
 }
 
+bool StartLocked(const PrivateMatchOptions& o, std::string* why);
+
 bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
   std::lock_guard lock(g.mutex);
+  StopLocked();
+  g.options = o, g.have_options = true, g.restarts = 0, g.restart_times.clear();
+  // A new match: Reborn Operations' deck and round from an earlier one are not this one's (a restart keeps the deck).
+  std::error_code ec;
+  if (!g.user.empty()) fs::remove(MatchDir() / "user" / "rotation_deck.txt", ec);
+  return StartLocked(o, why);
+}
+
+// The server ended. Exit code 3 is a server whose crash guards passed over damage ending at a round's end so that it
+// is started again (server_rotation.cpp, bf_server_restart_when_damaged): it is, with the same settings and port, so
+// the host's game and its friends join it again within seconds. At most three times in ten minutes: a fault that comes
+// back at once ends the match instead.
+void RestartAfterExitLocked(int code) {
+  REXLOG_INFO("BF private match: our server ended (exit code {})", code);
+  if (code != 3 || !g.have_options) return;
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(g.restart_times, [&](auto t) { return now - t > std::chrono::minutes(10); });
+  if (g.restart_times.size() >= 3) {
+    REXLOG_WARN("BF private match: the server ended for a fault again (three restarts in ten minutes): not started again");
+    return;
+  }
+  g.restart_times.push_back(now);
+  PrivateMatchOptions o = g.options;
+  o.port = g.port;
+  std::string why;
+  if (StartLocked(o, &why)) {
+    ++g.restarts;
+    REXLOG_INFO("BF private match: the server ended to clear a fault: started again on UDP {} (restart {})", g.port, g.restarts);
+  } else {
+    REXLOG_WARN("BF private match: the server ended to clear a fault and could not start again: {}", why);
+  }
+}
+
+bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   StopLocked();
   if (g.game.empty() || g.user.empty()) {
     if (why) *why = TR("The game's folders are not known yet.");
@@ -321,6 +374,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
   fs::create_directories(MatchDir() / "user", ec);
   fs::remove(MatchDir() / "status.json", ec);
   fs::remove(MatchDir() / "user" / "current_map.txt", ec);
+  fs::remove(MatchDir() / "user" / "rotation_event.txt", ec);  // the round pair the new run writes (gm_host.cpp reads it)
 #if defined(_WIN32)
   wchar_t exe_w[MAX_PATH * 2] = {};
   GetModuleFileNameW(nullptr, exe_w, DWORD(std::size(exe_w)));
@@ -342,7 +396,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
   for (const auto& m : o.maps) rotation += (rotation.empty() ? "" : ",") + m;
   if (rotation.empty()) rotation = "wake";
   g.port = o.port ? o.port : FreePort();
-  const std::string first = o.maps.empty() ? "wake" : o.maps.front();
+  const std::string first = o.maps.empty() ? "wake" : MapOnly(o.maps.front());
   const fs::path dir = MatchDir();
   // A key of this match's own: the server takes this game, which shows it, for an admin of its world.
   std::string admin_key;
@@ -367,7 +421,10 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
       // dedicated server's --bf_gm_max_players from the server manager.
       {"--bf_gm_max_players", std::to_string(MatchSize(o.size))},
       {"--bf_bots", std::to_string(std::clamp(o.bots, 0, MatchSize(o.size)))},
-      {"--bf_world_event", std::to_string(std::clamp(o.event, 0, 2))},
+      {"--bf_world_event", std::to_string(std::clamp(o.event, 0, 3))},
+      // Bots at once (0.4.8.9): the dedicated servers' 75 s wait after a start is for players coming back after a crash
+      // restart; a match hosted here is played the moment it starts, often by its host alone with bots.
+      {"--bf_bots_start_grace", "0"},
       {"--bf_gm_backend", registry},
       {"--bf_gm_listen", (LoopbackOnly() ? LoopbackListenAddress(registry) : std::string("0.0.0.0")) + ":" + std::to_string(g.port)},
       {"--bf_gm_name", Clean(o.name.empty() ? std::string("Private match") : o.name), true},
@@ -387,6 +444,12 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
   if (!o.maps_dir.empty()) args.push_back({"--bf_maps_dir", o.maps_dir, true});
   if (!o.editor_control.empty()) args.push_back({"--bf_editor_control", o.editor_control, true});
   if (!o.password.empty()) args.push_back({"--bf_gm_password", Clean(o.password), true});
+  // Reborn Operations (0.4.8.9): the server's rotation deals each round's map and time (server_rotation.cpp), as the
+  // server manager's --bf_rotation_times and --bf_rotation_style; gm_host.cpp switches the world from its pair file.
+  if (o.event == 3) {
+    args.push_back({"--bf_rotation_times", o.rotation_times.empty() ? std::string("night,dawn") : o.rotation_times});
+    args.push_back({"--bf_rotation_style", o.rotation_style.empty() ? std::string("deck") : o.rotation_style});
+  }
   const auto number = [](float v) {  // as a stream writes it (the command line before Linux hosting)
     std::ostringstream out;
     out << v;
@@ -461,7 +524,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
 #endif
   REXLOG_INFO("BF private match: our server started (PID {}, maps {}, UDP {}, size {}, {} bots, {}{})", server_pid,
               rotation, g.port, MatchSize(o.size), std::clamp(o.bots, 0, MatchSize(o.size)),
-              o.event == 1 ? "Night Ops" : o.event == 2 ? "Daybreak" : "Classic",
+              o.event == 1 ? "Night Ops" : o.event == 2 ? "Daybreak" : o.event == 3 ? "Reborn Operations" : "Classic",
               o.lan ? ", a LAN match with its own backend" : o.upnp && !LoopbackOnly() ? ", router port asked" : "");
   return true;
 }
@@ -469,6 +532,7 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
 void StopPrivateMatch() {
   SetSelfHostedAddress(0, 0);
   std::lock_guard lock(g.mutex);
+  g.have_options = false;  // ended by the player: never started again
   StopLocked();
 }
 
@@ -479,9 +543,24 @@ PrivateMatchStatus ReadPrivateMatchStatus() {
     std::lock_guard lock(g.mutex);
 #if defined(_WIN32)
     st.running = g.process && WaitForSingleObject(g.process, 0) == WAIT_TIMEOUT;
+    if (g.process && !st.running) {
+      DWORD code = 0;
+      GetExitCodeProcess(g.process, &code);
+      CloseHandle(g.process);
+      g.process = nullptr;
+      RestartAfterExitLocked(int(code));
+      st.running = g.process && WaitForSingleObject(g.process, 0) == WAIT_TIMEOUT;
+    }
 #else
     st.running = Running();
+    if (!st.running && g.exit_code >= 0) {
+      const int code = g.exit_code;
+      g.exit_code = -1;
+      RestartAfterExitLocked(code);
+      st.running = Running();
+    }
 #endif
+    st.restarts = g.restarts;
     st.port = g.port;
     file = MatchDir() / "status.json";
   }

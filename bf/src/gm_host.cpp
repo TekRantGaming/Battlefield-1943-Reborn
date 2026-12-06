@@ -50,6 +50,8 @@
 #endif
 
 REXCVAR_DECLARE(bool, server);          // server_mode.cpp
+REXCVAR_DECLARE(std::string, user_data_root);
+REXCVAR_DECLARE(std::string, bf_rotation_times);  // server_rotation.cpp: Reborn Operations' times
 REXCVAR_DEFINE_STRING(bf_gm_backend, "", "BF1943",
                       "A dedicated server's own GameManager host: the backend's server registry (host:port). Empty: "
                       "none (the server package runs server/gmhost.py)");
@@ -91,9 +93,13 @@ REXCVAR_DEFINE_INT32(bf_world_storm_type, 0, "BF1943/World",
 // Night Ops and Daybreak in a Custom Match (TekRantGaming, 27 Nov 2026: "custom match screen parity in settings ... a
 // toggle for daybreak and nightops presets like the servers have"): the match runs the event's schedule as the server
 // package's host does (server/gmhost.py World: NIGHT_OPS_STAGES, DAYBREAK_STAGES), and says so to every player's game.
+// 0.4.8.9 (TekRantGaming, 6 Dec 2026: "all of the benefits of the server also are included in the client"): 3, Reborn
+// Operations as the server package runs it, each round's map and time dealt by the server's rotation
+// (server_rotation.cpp, bf_rotation_times and bf_rotation_style) and switched here from its rotation_event.txt.
 REXCVAR_DEFINE_INT32(bf_world_event, 0, "BF1943/World",
                      "The match's event: 0 none (Classic), 1 Night Ops (18:30, a storm building with the tickets), 2 "
-                     "Daybreak (06:10, the same build); its schedule then drives the clock, clouds, weather and fog");
+                     "Daybreak (06:10, the same build), 3 Reborn Operations (Night Ops, Daybreak and Daytime (Classic) "
+                     "rounds as the rotation deals them); the schedule then drives the clock, clouds, weather and fog");
 // D254 (the user, 28 Nov 2026: "if Weather is off, then the default game sky should be used for day and night (graded
 // for proper night-time). Weather system and volumetric clouds only used if Weather is enabled in custom match/server
 // settings"): told to every player's game in the world answer (flags 32 and 64); an event (Night Ops, Daybreak) has it.
@@ -554,6 +560,23 @@ class Host {
     int stage = -1;
     uint32_t event_round = 0;
     Clock::time_point ramp_from;
+    // The weather system now (D254): the host's switch (bf_world_weather_system), or an event round's.
+    bool weather_system = false;
+    // Reborn Operations (bf_world_event 3; server/gmhost.py's World.reborn_ops): event is then the round now running (0
+    // a Daytime (Classic) round, plain), switched from the server's rotation_event.txt; the round's map and the next
+    // round's time and map; the round number the level before a switch still shows (has_stale); the round's chat line
+    // 15 s into it; and the host's own world that stays for every round (wind, cloud change rate, cloud height, the
+    // weather switch for the Daytime rounds).
+    bool reborn = false, plain = false;
+    std::vector<std::string> times;
+    long long event_seq = -1;
+    Clock::time_point event_read_at{};
+    std::string round_map, next_time, next_map;
+    bool has_stale = false;
+    uint32_t stale_round = 0, announce_round = 0, announced_round = 0;
+    Clock::time_point announce_at{};
+    double base_wind = 0.3, base_rate = 0.33, base_cloud_height = 450, base_fog_height = 0.5, base_fog_sparse = 0.7;
+    bool base_weather_system = false;
   } world;
 
   // ---- Night Ops and Daybreak: server/gmhost.py's World (NIGHT_OPS_STAGES, DAYBREAK_STAGES), for a Custom Match.
@@ -584,6 +607,96 @@ class Host {
   static constexpr double kNightOpsHour = 18.5, kDaybreakHour = 6.0 + 10.0 / 60.0;
   enum : int { kHeldClock = 1, kHeldClouds = 2, kHeldWeather = 4, kHeldFog = 8, kHeldGroundFog = 16, kHeldWind = 32 };
   const char* EventName() const { return world.event == 2 ? "Daybreak" : "Night Ops"; }
+  // Reborn Operations' times as players read them ('night', 'dawn', 'plain'), as gmhost.py's event_name.
+  static const char* TimeName(const std::string& t) {
+    return t == "night" ? "Night Ops" : t == "dawn" ? "Daybreak" : t == "plain" ? "Daytime (Classic)" : "";
+  }
+  std::string RoundTime() const {
+    if (!world.reborn) return "";
+    return world.event == 1 ? "night" : world.event == 2 ? "dawn" : "plain";
+  }
+  std::string NextSaid() const {
+    const char* name = TimeName(world.next_time);
+    return *name && !world.next_map.empty() ? fmt::format("{} on {}", name, world.next_map) : std::string();
+  }
+  // A Daytime (Classic) round: the original game's daytime world (gmhost.py CLASSIC_WORLD), no storm and no event
+  // clock; the wind, the cloud change rate and the cloud height stay the host's own. Not locked as Classic is: the
+  // match stays Reborn Operations and an admin's F9 still changes it.
+  void PlainWorld() {
+    world.day_night = false, world.hour = 16.0, world.day_minutes = 0;
+    world.cover = 0.35, world.weather = 0, world.fog = 0, world.ground_fog = 0;
+    world.storm = false;
+  }
+  // Reborn Operations: the server's rotation dealt the next round (rotation_event.txt, written as the next level is
+  // asked for), as gmhost.py's switch_event: its time becomes the event (the hour, the build from its start, the
+  // surface fog, the wind), an admin's settings of the round before end. first: the file's first read.
+  void RebornSwitch(const std::string& time, const std::string& map, const std::string& next_time,
+                    const std::string& next_map, bool first) {
+    world.round_map = map, world.next_time = next_time, world.next_map = next_map;
+    const int event = time == "night" ? 1 : time == "dawn" ? 2 : time == "plain" ? 0 : -1;
+    if (event < 0) return;
+    const std::string was = world.event_seq >= 0 || !first ? TimeName(RoundTime()) : "";
+    world.event = event, world.plain = event == 0;
+    world.weather_system = world.base_weather_system || event != 0;
+    world.ground_fog_height = event == 2 ? 1.2 : world.base_fog_height;
+    world.ground_fog_sparse = event == 2 ? 0.6 : world.base_fog_sparse;
+    if (event != 2) world.wind = world.base_wind;  // Daybreak's build drives its own
+    world.rate = world.base_rate, world.cloud_height = world.base_cloud_height;  // the host's, every round
+    world.held = 0, world.stage = -1, world.storm = false;
+    if (event == 0) PlainWorld();
+    else EventClock();
+    if (!first) {
+      // The next level is loading: the match's clock still shows the last round until the new one's ticket counters
+      // are made (match_rules.cpp), and its storm must not come back. Passed over until the round changes.
+      world.has_stale = true, world.stale_round = bf1943::CurrentMatchClock().round;
+      world.ramp_from = Clock::now();
+      if (event) EventSet(0.0);
+    }
+    const std::string now_name = TimeName(time), next = NextSaid();
+    Note(fmt::format("world: Reborn Operations: {} on {}{} ({}); next {}", now_name, map.empty() ? "?" : map,
+                     first ? "" : " as the level loads",
+                     was.empty() ? std::string("the first round") : was != now_name ? "was " + was : std::string("the same time as before"),
+                     next.empty() ? std::string("not dealt yet") : next));
+  }
+  // Each second: the server's rotation_event.txt ("<number> <time> <map> <next time> <next map>", tab separated); a
+  // new number is a new round dealt (gmhost.py read_event).
+  void RebornRead() {
+    if (!world.reborn) return;
+    const auto now = Clock::now();
+    if (now < world.event_read_at) return;
+    world.event_read_at = now + std::chrono::seconds(1);
+    const std::filesystem::path dir = REXCVAR_GET(user_data_root);
+    if (dir.empty()) return;
+    std::ifstream in(dir / "rotation_event.txt", std::ios::binary);
+    std::string line;
+    if (!in || !std::getline(in, line)) return;
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+      const size_t tab = line.find('\t', at);
+      parts.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+      if (tab == std::string::npos) break;
+      at = tab + 1;
+    }
+    if (parts.size() < 5 || parts[0].empty() || parts[0].find_first_not_of("0123456789") != std::string::npos) return;
+    const long long seq = std::atoll(parts[0].c_str());
+    if (seq == world.event_seq) return;
+    const bool first = world.event_seq < 0;
+    world.event_seq = seq;
+    RebornSwitch(parts[1], parts[2], parts[3], parts[4], first);
+  }
+  // A chat line 15 s into each round (the players' games are in the level by then): the round and the next, so nobody
+  // is surprised by the time of the next map (gmhost.py announce).
+  void RebornAnnounce() {
+    if (!world.reborn || world.announce_round == 0 || world.announced_round == world.announce_round ||
+        Clock::now() < world.announce_at)
+      return;
+    world.announced_round = world.announce_round;
+    std::string text = fmt::format("Reborn Operations: {} on {}.", TimeName(RoundTime()),
+                                   world.round_map.empty() ? std::string("this map") : world.round_map);
+    if (const std::string next = NextSaid(); !next.empty()) text += " Next round: " + next + ".";
+    ServerChat(text);
+  }
   std::string HeldList() const {
     std::string s;
     const std::pair<int, const char*> names[] = {{kHeldClock, "clock"}, {kHeldClouds, "clouds"}, {kHeldWeather, "weather"},
@@ -631,8 +744,17 @@ class Host {
   }
   // Each step: the round's progress from the match's rules (match_rules.cpp); a new round starts clear.
   void EventStep() {
-    if (!world.event) return;
     const bf1943::MatchClock clock = bf1943::CurrentMatchClock();
+    if (world.reborn) {
+      if (world.has_stale) {  // the round before a switch, still on the match's clock
+        if (clock.round == world.stale_round) return;
+        world.has_stale = false, world.event_round = 0;  // the new level's first round: a fresh start below
+      }
+      if (clock.round != 0 && clock.round != world.announce_round)
+        world.announce_round = clock.round, world.announce_at = Clock::now() + std::chrono::seconds(15);
+      if (!world.event) world.event_round = clock.round;
+    }
+    if (!world.event) return;
     double progress = std::clamp(1.0 - double(clock.left), 0.0, 1.0);
 #if defined(BF_DEV_TOOLS)
     // Tests: the whole build in this many seconds, not the tickets (gmhost.py's BF_DEV_EVENT_RAMP).
@@ -714,15 +836,43 @@ class Host {
       world.cloud_height = std::clamp(REXCVAR_GET(bf_world_cloud_height), 100.0, 1500.0);
       world.storm = REXCVAR_GET(bf_world_dynamic_storm);
       world.storm_type = std::clamp(REXCVAR_GET(bf_world_storm_type), 0, 1);
-      world.event = std::clamp(REXCVAR_GET(bf_world_event), 0, 2);
-      if (world.event) {
+      world.event = std::clamp(REXCVAR_GET(bf_world_event), 0, 3);
+      world.weather_system = world.base_weather_system = REXCVAR_GET(bf_world_weather_system);
+      world.base_wind = world.wind, world.base_rate = world.rate, world.base_cloud_height = world.cloud_height;
+      world.base_fog_height = world.ground_fog_height, world.base_fog_sparse = world.ground_fog_sparse;
+      if (world.event == 3) {
+        // Reborn Operations: its first time until the server's rotation says which round runs (RebornRead).
+        world.reborn = true;
+        std::string list = REXCVAR_GET(bf_rotation_times);
+        for (size_t at = 0; at <= list.size();) {
+          size_t end = list.find(',', at);
+          if (end == std::string::npos) end = list.size();
+          std::string t = list.substr(at, end - at);
+          t.erase(0, t.find_first_not_of(' '));
+          t.erase(t.find_last_not_of(' ') + 1);
+          if (t == "daybreak") t = "dawn";
+          if (t == "day" || t == "classic" || t == "daytime") t = "plain";
+          if ((t == "night" || t == "dawn" || t == "plain") && std::find(world.times.begin(), world.times.end(), t) == world.times.end())
+            world.times.push_back(t);
+          at = end + 1;
+        }
+        if (world.times.empty()) world.times = {"night", "dawn"};
+        world.event = 0;
+        RebornSwitch(world.times[0], "", "", "", true);
+        world.event_seq = -1;
+        world.ramp_from = now;
+        std::string listed;
+        for (const auto& t : world.times) listed += (listed.empty() ? "" : ", ") + t;
+        Note(fmt::format("world: a Reborn Operations match ({}): each round's time from the server's rotation", listed));
+        if (world.event) EventSet(0.0);
+      } else if (world.event) {
         // The event drives the world (no dynamic storm of its own): its clock, and Daybreak's calf deep mist in patches.
         world.storm = false;
         if (world.event == 2) world.ground_fog_height = 1.2, world.ground_fog_sparse = 0.6;
         EventClock();
         world.ramp_from = now;
         EventSet(0.0);
-      } else if (!REXCVAR_GET(bf_world_weather_system)) {
+      } else if (!world.weather_system) {
         // D254: Weather off: players' games draw the game's own sky, and the world has no rain, fog or storm.
         world.weather = world.fog = world.ground_fog = 0.0;
         world.storm = false;
@@ -735,10 +885,12 @@ class Host {
                        world.day_night ? "on" : "off", world.hour, world.day_minutes, world.cover * 100, world.rate * 100,
                        world.weather * 100, world.fog * 100, world.ground_fog * 100, world.wind * 100,
                        world.cloud_height, world.storm ? "on" : "off", world.storm_type == 1 ? "hurricane" : "storm",
-                       world.event != 0 || REXCVAR_GET(bf_world_weather_system) ? "on" : "off",
+                       world.event != 0 || world.weather_system ? "on" : "off",
                        clock.tickets > 0 ? std::to_string(clock.tickets) : std::string("the level's own"),
                        clock.time_limit > 0 ? fmt::format("{} min", clock.time_limit) : std::string("none")));
-      if (world.event) Note(fmt::format("world: a {} match: its schedule drives the clock, clouds, weather and fog", EventName()));
+      if (world.event && !world.reborn)
+        Note(fmt::format("world: a {} match: its schedule drives the clock, clouds, weather and fog", EventName()));
+      if (!world.reborn) world.weather_system = world.event != 0 || world.base_weather_system;
     }
     // A custom map with a world of its own (the map editor's Environment tab, map_file.h World): taken when the
     // server loads it, in place of the server's own settings; the next level of another map keeps it as it is.
@@ -772,6 +924,7 @@ class Host {
     const double storm_t = std::clamp((world.weather - 0.25) / 0.75, 0.0, 1.0);
     world.evolve += dt * world.rate * (1.0 + 2.0 * storm_t * storm_t * (3.0 - 2.0 * storm_t));
     StormStep(dt);
+    RebornRead();
     EventStep();
   }
   // A joined player from that address (the game's own socket has another port: the IP and the name) whose ID, the
@@ -922,7 +1075,7 @@ class Host {
         world.ground_fog = std::clamp(ground_fog, 0.0, 1.0);
         world.wind = std::clamp(wind_set, 0.0, 1.0);
         world.cloud_height = cloud_height;
-        if (!REXCVAR_GET(bf_world_weather_system)) world.weather = world.fog = world.ground_fog = 0.0, storm = false;  // D254
+        if (!world.weather_system) world.weather = world.fog = world.ground_fog = 0.0, storm = false;  // D254
         if (storm && !world.storm) StormBegin();
         world.storm = storm;
         world.storm_type = storm_type;
@@ -943,7 +1096,7 @@ class Host {
     // event match (Night Ops or Daybreak), an admin's settings hold some of its build this round, the event is Daybreak.
     // D254: 64, this host says whether the weather system is on; 32, it is (a game from before reads neither, and keeps
     // its own rule for the look).
-    const bool weather_system = world.event != 0 || REXCVAR_GET(bf_world_weather_system);
+    const bool weather_system = world.event != 0 || world.weather_system;
     reply += char((world.day_night ? 1 : 0) | (admin ? 2 : 0) | (world.event ? 4 : 0) | (world.event && world.held ? 8 : 0) |
                   (world.event == 2 ? 16 : 0) | (weather_system ? 32 : 0) | 64);
     for (double v : {world.hour, world.day_minutes, world.cover, world.rate, world.weather, world.fog, world.ground_fog,
@@ -1182,6 +1335,7 @@ class Host {
       Put16(w, client->id);
       w += char(kCommsProtocol);
       CommsSend(kCWelcome, w, from);
+      if (!broadcast_last.empty() && now < broadcast_until) CommsSend(kCBroadcast, broadcast_last, from);
       return;
     }
     if (!client) {
@@ -1248,7 +1402,67 @@ class Host {
       roster_at = {};
     }
   }
+  // ---- the server's own lines (gmhost.py Comms.server_chat and broadcast): a chat line from "Server" to everyone
+  // (every game since the chat's first version shows it), and the broadcast box (kind 11: id, kind, seconds, the text;
+  // sent three times 0.35 s apart, and again to a player who links while it is on screen).
+  static constexpr int kCBroadcast = 11;
+  uint16_t server_msg = 0, broadcast_id = 0;
+  std::vector<std::pair<Clock::time_point, Bytes>> broadcast_due;
+  Bytes broadcast_last;
+  Clock::time_point broadcast_until{};
+  void ServerChat(const std::string& text) {
+    server_msg = uint16_t(server_msg % 0xFFFF + 1);
+    Relay(0, server_msg, 0, 0, 0, "Server", text, nullptr);
+    Note(fmt::format("comms: server chat to all ({} players): {}", comms.size(), text));
+  }
+  void Broadcast(const std::string& text, int kind, int seconds) {
+    if (text.empty()) return;
+    broadcast_id = uint16_t(broadcast_id % 0xFFFF + 1);
+    seconds = std::clamp(seconds, 3, 30);
+    Bytes body;
+    Put16(body, broadcast_id);
+    body += char(kind), body += char(seconds), body += ShortText(text.substr(0, 200));
+    const auto now = Clock::now();
+    for (int k = 0; k < 3; ++k) broadcast_due.push_back({now + std::chrono::milliseconds(350 * k), body});
+    broadcast_last = body, broadcast_until = now + std::chrono::seconds(seconds);
+    Note(fmt::format("comms: broadcast {} to {} players: {}", broadcast_id, comms.size(), text));
+  }
+  // The game's own restart notice (0.4.8.9, server_rotation.cpp): restart_notice.txt in the server's user folder,
+  // written once when its crash guards passed over damage; the server then restarts at the round's end
+  // (bf_server_restart_when_damaged) and the game that started it starts it again (private_match.cpp). Players are told
+  // in the chat and the broadcast box, as gmhost.py's read_restart_notice.
+  bool notice_looked_once = false;
+  std::filesystem::file_time_type notice_seen{};
+  Clock::time_point notice_looked{};
+  void ReadRestartNotice(Clock::time_point now) {
+    if (now - notice_looked < std::chrono::seconds(2)) return;
+    notice_looked = now;
+    const std::filesystem::path dir = REXCVAR_GET(user_data_root);
+    if (dir.empty()) return;
+    std::error_code ec;
+    auto seen = std::filesystem::last_write_time(dir / "restart_notice.txt", ec);
+    if (ec) seen = {};
+    if (!notice_looked_once) {  // as the host starts: a notice already there was for the server's earlier run
+      notice_looked_once = true, notice_seen = seen;
+      return;
+    }
+    if (seen == notice_seen) return;
+    notice_seen = seen;
+    if (seen == std::filesystem::file_time_type{}) return;
+    const std::string text = "This server restarts at the end of the round to clear a fault. Join again in a few seconds.";
+    ServerChat(text);
+    Broadcast(text, 0, 15);
+  }
   void CommsTick(Clock::time_point now) {
+    ReadRestartNotice(now);
+    for (auto it = broadcast_due.begin(); it != broadcast_due.end();) {
+      if (now < it->first) {
+        ++it;
+        continue;
+      }
+      for (const CommsClient& c : comms) CommsSend(kCBroadcast, it->second, c.addr);
+      it = broadcast_due.erase(it);
+    }
     for (auto it = comms.begin(); it != comms.end();) {
       const bool silent = now - it->last_heard > std::chrono::seconds(10);
       if (silent || !JoinedHere(it->name, it->addr)) {
@@ -1285,6 +1499,7 @@ class Host {
   void Tick() {
     const auto now = Clock::now();
     CommsTick(now);
+    if (REXCVAR_GET(bf_world_event) == 3) WorldAdvance(), RebornAnnounce();
     std::vector<sockaddr_in> silent;
     for (auto& p : peers) {
       p->Resend();
@@ -1733,6 +1948,15 @@ void Serve() {
     // Night Ops or Daybreak (bf_world_event; plasma.py's Registry "night", "daybreak"): the browser's TYPE.
     if (const int event = REXCVAR_GET(bf_world_event); event == 1) reg += ", \"night\": true";
     else if (event == 2) reg += ", \"daybreak\": true";
+    // Reborn Operations (0.4.8.9, as gmhost.py registers it): one kind in the list; night and daybreak say the round
+    // now running (a game from before still sets the look from them).
+    else if (event == 3) {
+      host.WorldAdvance();
+      std::string times;
+      for (const auto& t : host.world.times) times += (times.empty() ? "" : ", ") + JsonQuote(t);
+      reg += fmt::format(", \"event\": \"reborn_ops\", \"times\": [{}], \"night\": {}, \"daybreak\": {}", times,
+                         host.world.event == 1 ? "true" : "false", host.world.event == 2 ? "true" : "false");
+    }
     // A customised world (1 Dec 2026, plasma.py world_is_custom): day and night or the weather system on, listed as
     // Reborn Operations, never as Classic. A status says so too once an admin's change has made it one.
     else if (host.CustomWorld()) reg += ", \"custom_world\": true";
@@ -1850,14 +2074,23 @@ void Serve() {
         st.map = current;
         titles = bf1943::RotationTitles();
         const auto it = std::find(titles.begin(), titles.end(), current);
-        const std::string upcoming = it == titles.end() ? "" : titles[size_t((it - titles.begin() + 1)) % titles.size()];
+        std::string upcoming = it == titles.end() ? "" : titles[size_t((it - titles.begin() + 1)) % titles.size()];
         std::string names;
         for (const auto& n : host.PlayerNames()) names += (names.empty() ? "" : ", ") + JsonQuote(n);
         st.players = host.PlayerCount();
+        // Reborn Operations: the round now running and the next, as the server's rotation dealt them.
+        std::string reborn;
+        if (host.world.reborn) {
+          host.WorldAdvance();
+          if (!host.world.next_map.empty()) upcoming = host.world.next_map;
+          reborn = fmt::format(", \"night\": {}, \"daybreak\": {}, \"round_time\": {}, \"next_time\": {}",
+                               host.world.event == 1 ? "true" : "false", host.world.event == 2 ? "true" : "false",
+                               JsonQuote(host.RoundTime()), JsonQuote(host.world.next_time));
+        }
         if (!link.Send(fmt::format("{{\"op\": \"status\", \"players\": {}, \"bots\": {}, \"map\": {}, \"next_map\": {}, "
-                                   "\"names\": [{}]{}}}",
+                                   "\"names\": [{}]{}{}}}",
                                    st.players, bf1943::BotsPlaying(), JsonQuote(current), JsonQuote(upcoming), names,
-                                   host.CustomWorld() ? ", \"custom_world\": true" : ""))) {
+                                   host.CustomWorld() ? ", \"custom_world\": true" : "", reborn))) {
           host.Note("backend link lost (status)");
           alive = false;
         }

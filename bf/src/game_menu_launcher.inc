@@ -2391,8 +2391,36 @@
                        // 27 Nov 2026 (TekRantGaming: "custom match screen parity in settings and bot counts ... a toggle
                        // for daybreak and nightops presets like the servers have"): the server type (Classic, Night
                        // Ops, Daybreak) and the server size (24, 32, 64), as the server manager offers them.
-                       kPmType = 37, kPmSize = 38, kPmRows = 39;
-  static constexpr const char* kPmTypeNames[] = {"CLASSIC", "NIGHT OPS", "DAYBREAK"};
+                       kPmType = 37, kPmSize = 38,
+                       // 0.4.8.9 (TekRantGaming, 6 Dec 2026: "all of the benefits of the server also are included in the
+                       // client"): Reborn Operations as the server manager runs it, its round times and how its rounds
+                       // are dealt (server_rotation.cpp).
+                       kPmRoundTimes = 39, kPmRoundOrder = 40, kPmRows = 41;
+  static constexpr const char* kPmTypeNames[] = {"CLASSIC", "NIGHT OPS", "DAYBREAK", "REBORN OPERATIONS"};
+  // Reborn Operations' times, a bit each (1 Night Ops, 2 Daybreak, 4 Daytime (Classic)), in the order the row steps
+  // through them; and how its rounds are dealt (bf_rotation_style: deck, alternate, list).
+  static constexpr int kPmTimeSets[] = {3, 7, 1, 2, 4, 5, 6};
+  static constexpr const char* kPmRoundOrders[] = {"deck", "alternate", "list"};
+  static constexpr const char* kPmTimeKeys[] = {"", "night", "dawn", "plain"};  // a round's own time (0: in turn)
+  static constexpr int kPmMostRounds = 8;  // In order's own rounds (the rotation column holds eight)
+  static const char* PmTimeName(int t) {
+    return t == 1 ? TR("NIGHT OPS") : t == 2 ? TR("DAYBREAK") : t == 3 ? TR("DAYTIME (CLASSIC)") : TR("TIMES IN TURN");
+  }
+  std::string PmTimesSaid() const {
+    std::string out;
+    for (int t = 1; t <= 3; ++t)
+      if (pm_times_ >> (t - 1) & 1) out += (out.empty() ? "" : " + ") + std::string(PmTimeName(t));
+    return pm_times_ == 7 ? std::string(TR("ALL THREE")) : out;
+  }
+  const char* PmRoundOrderSaid() const {
+    return pm_round_order_ == 1 ? TR("TIMES IN TURN") : pm_round_order_ == 2 ? TR("IN ORDER") : TR("SHUFFLED");
+  }
+  // Reborn Operations with the In order rotation: the rotation column is its own list of rounds, a map more than once
+  // if wanted, each with its time (pm_order_time_).
+  bool PmRoundList() const { return pm_event_ == 3 && pm_round_order_ == 2; }
+  // The Weather tab's full world: Classic only (an event's rounds set the time, clouds, weather and fog; their Weather
+  // tab keeps the cloud change rate, the cloud height and the wind, the host's for every round).
+  bool PmOwnWorld() const { return pm_weather_on_ && pm_event_ == 0; }
   // The game modes. Each map has one in the game's data (its level holds that mode's objects and no other's: Wake
   // Island, Guadalcanal and Iwo Jima Conquest, Coral Sea Air Superiority), so the mode chooses the maps that play it.
   static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES")};
@@ -2413,8 +2441,9 @@
     if (pm_size_ <= 24) return own;
     return std::clamp(int(std::lround(double(own) * pm_size_ / 24.0 / 5.0)) * 5, 1, 9999);
   }
-  // The Weather tab: Weather and time on, and the match no event (Night Ops' and Daybreak's schedules set the world).
-  bool PmWeatherTab() const { return pm_weather_on_ && pm_event_ == 0; }
+  // The Weather tab: Weather and time on. Classic's has every setting (PmOwnWorld); an event's (Night Ops, Daybreak,
+  // Reborn Operations) the three that stay the host's for every round, as on the server manager since 0.4.8.9.
+  bool PmWeatherTab() const { return pm_weather_on_; }
   static constexpr int kPmTimeSteps[] = {0, 5, 10, 15, 20, 25, 30, 40, 45, 60, 90, 120};
   int pm_mode_ = 0;            // kPmModeNames
   bool pm_rotation_ = false;   // the maps in turn (pm_rot_maps_) rather than the one map
@@ -2466,11 +2495,17 @@
   bool PmInOrder(int m) const { return std::find(pm_order_.begin(), pm_order_.end(), m) != pm_order_.end(); }
   // The rotation kept to the mode's maps, each once, never empty.
   void PmFitOrder() {
-    std::vector<int> out;
-    for (int m : pm_order_)
-      if (m >= 0 && m < 4 && PmMapInMode(pm_mode_, m) && std::find(out.begin(), out.end(), m) == out.end()) out.push_back(m);
-    if (out.empty()) out.push_back(PmMapOfMode(0, 1));
-    pm_order_ = out;
+    std::vector<int> out, times;
+    const bool list = PmRoundList();
+    pm_order_time_.resize(pm_order_.size(), 0);
+    for (size_t k = 0; k < pm_order_.size(); ++k) {
+      const int m = pm_order_[k];
+      if (m < 0 || m >= 4 || !PmMapInMode(pm_mode_, m)) continue;
+      if (list ? int(out.size()) >= kPmMostRounds : std::find(out.begin(), out.end(), m) != out.end()) continue;
+      out.push_back(m), times.push_back(std::clamp(pm_order_time_[k], 0, 3));
+    }
+    if (out.empty()) out.push_back(PmMapOfMode(0, 1)), times.push_back(0);
+    pm_order_ = out, pm_order_time_ = times;
   }
   // The world the match has with Weather and time off: today's starting values (the map's usual afternoon).
   bool PmWorldDefault() const {
@@ -2492,7 +2527,12 @@
   }
   int pm_bots_ = 0;  // bots in the match, each on the smaller side, within the room the players leave (0: none)
   int pm_size_ = 32;   // the match's size (kServerSizes; the servers' default, 32)
-  int pm_event_ = 0;   // kPmTypeNames: 0 Classic, 1 Night Ops, 2 Daybreak (gm_host.cpp bf_world_event)
+  int pm_event_ = 0;   // kPmTypeNames: 0 Classic, 1 Night Ops, 2 Daybreak, 3 Reborn Operations (gm_host.cpp bf_world_event)
+  int pm_times_ = 3;   // Reborn Operations: kPmTimeSets' bits
+  int pm_round_order_ = 0;  // Reborn Operations: kPmRoundOrders
+  std::vector<int> pm_order_time_;  // In order: each round's time (kPmTimeKeys; 0 in turn), beside pm_order_
+  int pm_restarts_seen_ = 0;  // the server's restarts after a fault seen (private_match.cpp): each one joined again
+  bool pm_rejoin_ = false;    // joining it again once the game is back on the main menu
   bool pm_world_view_ = false;  // the rail shows the world's rows
   bool pm_dn_ = false;          // day and night
   float pm_time_ = 16.0f;       // the hour the match starts at
@@ -2638,7 +2678,9 @@
     pm_size_ = std::atoi(settings_.Get("private_match_size", "32").c_str());
     if (std::find(std::begin(bf1943::kServerSizes), std::end(bf1943::kServerSizes), pm_size_) == std::end(bf1943::kServerSizes))
       pm_size_ = 32;
-    pm_event_ = kNightOps ? std::clamp(std::atoi(settings_.Get("private_match_event", "0").c_str()), 0, 2) : 0;
+    pm_event_ = kNightOps ? std::clamp(std::atoi(settings_.Get("private_match_event", "0").c_str()), 0, 3) : 0;
+    pm_times_ = std::clamp(std::atoi(settings_.Get("private_match_reborn_times", "3").c_str()), 1, 7);
+    pm_round_order_ = std::clamp(std::atoi(settings_.Get("private_match_reborn_order", "0").c_str()), 0, 2);
     pm_bots_ = std::clamp(std::atoi(settings_.Get("private_match_bots", "0").c_str()), 0, pm_size_);
     pm_mode_ = std::clamp(std::atoi(settings_.Get("private_match_mode", "0").c_str()), 0, 2);
     pm_rotation_ = settings_.Get("private_match_rotation", "0") == "1";
@@ -2671,6 +2713,9 @@
     for (const char c : order)
       if (c >= '0' && c <= '3') pm_order_.push_back(c - '0');
     if (order.empty()) pm_order_ = PmRotationOn() ? PmRotationMaps() : std::vector<int>{std::clamp(pm_map_, 0, 3)};
+    pm_order_time_.clear();
+    for (const char c : settings_.Get("private_match_rotation_times", ""))
+      if (c >= '0' && c <= '3') pm_order_time_.push_back(c - '0');
     PmFitOrder();
     // Weather and time (21 Nov 2026): before it the world's settings always applied, so a player who had changed them
     // finds it on.
@@ -2691,6 +2736,8 @@
     settings_.values["private_match_bots"] = std::to_string(pm_bots_);
     settings_.values["private_match_size"] = std::to_string(pm_size_);
     settings_.values["private_match_event"] = std::to_string(pm_event_);
+    settings_.values["private_match_reborn_times"] = std::to_string(pm_times_);
+    settings_.values["private_match_reborn_order"] = std::to_string(pm_round_order_);
     settings_.values["private_match_mode"] = std::to_string(pm_mode_);
     settings_.values["private_match_rotation"] = pm_rotation_ ? "1" : "0";
     settings_.values["private_match_rotation_maps"] = std::to_string(pm_rot_maps_);
@@ -2714,6 +2761,9 @@
     std::string order;
     for (int m : pm_order_) order += char('0' + m);
     settings_.values["private_match_rotation_order"] = order;
+    std::string times;
+    for (size_t k = 0; k < pm_order_.size(); ++k) times += char('0' + (k < pm_order_time_.size() ? pm_order_time_[k] : 0));
+    settings_.values["private_match_rotation_times"] = times;
     settings_.values["private_match_weather_custom"] = pm_weather_on_ ? "1" : "0";
     // The older rows' settings follow the order, for a build from before 21 Nov 2026.
     if (!pm_order_.empty()) settings_.values["private_match_map"] = std::to_string(pm_order_.front());
@@ -2727,11 +2777,25 @@
   void HostPrivateMatch() {
     bf1943::PrivateMatchOptions o;
     PmFitOrder();
-    for (int m : PmMatchMaps()) o.maps.push_back(kPmMapKeys[m]);
-    o.tickets = pm_tickets_, o.time_limit = pm_time_limit_, o.dynamic_storm = PmWeatherTab() && pm_storm_;
-    o.storm_type = PmWeatherTab() ? pm_storm_type_ : 0;
+    if (PmRoundList()) {  // Reborn Operations In order: its own rounds, each with its time (or the times in turn)
+      for (size_t k = 0; k < pm_order_.size(); ++k) {
+        const int t = k < pm_order_time_.size() ? pm_order_time_[k] : 0;
+        o.maps.push_back(std::string(kPmMapKeys[pm_order_[k]]) + (t ? std::string(":") + kPmTimeKeys[t] : std::string()));
+      }
+    } else {
+      for (int m : PmMatchMaps()) o.maps.push_back(kPmMapKeys[m]);
+    }
+    o.tickets = pm_tickets_, o.time_limit = pm_time_limit_, o.dynamic_storm = PmOwnWorld() && pm_storm_;
+    o.storm_type = PmOwnWorld() ? pm_storm_type_ : 0;
     o.size = pm_size_, o.event = pm_event_;
-    o.weather_system = PmWeatherTab() || pm_event_ != 0;  // D254: Weather and time on, or Night Ops or Daybreak
+    // D254: Weather and time on, or Night Ops or Daybreak. Reborn Operations: its Daytime (Classic) rounds have the
+    // weather system when Weather and time is on (its Night Ops and Daybreak rounds always do), as the server manager's.
+    o.weather_system = pm_event_ == 3 ? pm_weather_on_ : PmOwnWorld() || pm_event_ != 0;
+    if (pm_event_ == 3) {
+      for (int t = 1; t <= 3; ++t)
+        if (pm_times_ >> (t - 1) & 1) o.rotation_times += (o.rotation_times.empty() ? "" : ",") + std::string(kPmTimeKeys[t]);
+      o.rotation_style = kPmRoundOrders[pm_round_order_];
+    }
     o.upnp = pm_upnp_;
     // The test launcher (tools	est_progression.py: the test_progression setting, its own backend on this PC's
     // loopback) already answers sign-in, matchmaking and the server list on the ports a LAN match's own backend
@@ -2761,11 +2825,14 @@
     o.cloud_cover = pm_cloud_ / 100.0f, o.cloud_rate = pm_rate_ / 100.0f, o.weather = pm_weather_ / 100.0f;
     o.fog = pm_fog_ / 100.0f, o.ground_fog = pm_ground_fog_ / 100.0f, o.wind = pm_wind_ / 100.0f;
     o.cloud_height = float(pm_cloud_height_);
-    if (!PmWeatherTab()) {  // Weather and time off (or an event's): the map's usual afternoon (the page's starting values)
+    if (!PmOwnWorld()) {  // Weather and time off (or an event's): the map's usual afternoon (the page's starting values)
       o.time = 16.0f, o.day_minutes = 0, o.cloud_cover = 0.35f, o.cloud_rate = 0.33f, o.weather = 0, o.fog = 0, o.ground_fog = 0;
       o.wind = 0, o.cloud_height = 450.0f;  // the wind with the weather, as the page's starting values
       // Night Ops and Daybreak: the wind a server of the manager has by default (30%; Daybreak's build drives its own).
       if (pm_event_) o.wind = 0.3f;
+      // An event's Weather tab (0.4.8.9): the cloud change rate, the cloud height and the wind, the host's for every round.
+      if (pm_event_ && pm_weather_on_)
+        o.cloud_rate = pm_rate_ / 100.0f, o.cloud_height = float(pm_cloud_height_), o.wind = pm_wind_ / 100.0f;
     }
     // The host's own game runs at the match's rate, set before its timers are made. Once a match was played at
     // another, this run cannot change: the server would start, and the host's join would have to start the game again,
@@ -2796,6 +2863,13 @@
     pm_hosting_ = true, pm_joining_ = false, pm_started_at_ = ImGui::GetTime(), pm_read_at_ = -100;
     pm_status_ = {};
     pm_editor_title_.clear();
+    pm_restarts_seen_ = 0, pm_rejoin_ = false;
+    if (pm_event_ == 3) {
+      std::string rounds;
+      for (const auto& m : o.maps) rounds += (rounds.empty() ? "" : ", ") + m;
+      REXLOG_INFO("BF private match: Reborn Operations, times {}, rounds {} ({}), weather system on Daytime rounds {}",
+                  o.rotation_times, o.rotation_style, rounds, o.weather_system ? "on" : "off");
+    }
     REXLOG_INFO("BF private match: hosting ({}, {}, {}, size {}, {} bots; tickets {}, time limit {} min, dynamic storm {}, "
                 "storm type {})",
                 PmHeadline(), kPmModeNames[pm_mode_], kPmTypeNames[pm_event_], pm_size_, o.bots,
@@ -2909,6 +2983,17 @@
       HostPrivateMatch();
       return;
     }
+    // The server started again after a fault (private_match.cpp: it ended at a round's end with exit code 3): this
+    // game joins it again once it is back on the main menu (its link to the old one lost) and the new one registered.
+    if (pm_joining_ && page_ == Page::kMain && MenuDriverStage() == 2 && pm_status_.restarts == pm_restarts_seen_)
+      pm_status_ = bf1943::ReadPrivateMatchStatus(), pm_read_at_ = now;  // a server that ended for it restarts here
+    if (pm_status_.restarts != pm_restarts_seen_) {
+      pm_restarts_seen_ = pm_status_.restarts;
+      REXLOG_INFO("BF private match: our server started again after a fault (restart {}): joining it again once it is up",
+                  pm_restarts_seen_);
+      pm_joining_ = false, pm_rejoin_ = true;
+      return;
+    }
     if (pm_joining_ && page_ == Page::kMain && MenuDriverStage() == 2) {
       REXLOG_INFO("BF private match: the player is back on the main menu: the match ends");
       if (bf1943::EditorApp()) bf1943::MapEditorKeepWork();  // unsaved changes kept as the autosave first
@@ -2923,6 +3008,7 @@
       return;
     }
     if (pm_joining_ || pm_status_.state != "registered" || pm_status_.gid.empty()) return;
+    if (pm_rejoin_ && !(page_ == Page::kMain && MenuDriverStage() == 2)) return;  // still leaving the old one
     if (lan_switch_) {
       lan_switch_ = false;
       bf1943::SwitchOnlineBackend("127.0.0.1");
@@ -2952,7 +3038,8 @@
     if (pm_pass_on_ && !pm_pass_.empty()) KnockMatch(sv.address, me, pm_pass_);
     pm_joining_ = true;
     exp_accepted_address_ = sv.address;  // its rate chosen on the Custom Match page, with that page's warning
-    REXLOG_INFO("BF private match: registered as game {}; joining it", sv.gid);
+    REXLOG_INFO("BF private match: registered as game {}; joining it{}", sv.gid, pm_rejoin_ ? " again" : "");
+    pm_rejoin_ = false;
     Join(sv);
   }
 
@@ -2967,6 +3054,8 @@
       case kPmName: return TR("SERVER NAME");
       case kPmPassText: return TR("PASSWORD");
       case kPmType: return TR("SERVER TYPE");
+      case kPmRoundTimes: return TR("ROUND TIMES");
+      case kPmRoundOrder: return TR("ROUND ORDER");
       case kPmSize: return TR("SERVER SIZE");
       case kPmTickets: return TR("TICKETS");
       case kPmTimeLimit: return TR("MATCH TIME");
@@ -2991,7 +3080,7 @@
     }
     return "";
   }
-  static const char* PmAbout(int row) {
+  const char* PmAbout(int row) const {
     switch (row) {
       case kPmName:
         return TR("The match's name in the server browser. Type it with the keyboard, or A for the on screen keys; left empty it is "
@@ -3000,9 +3089,18 @@
         return TR("The password players type to join: up to 24 letters, digits or signs, no spaces. Empty, anybody who sees the "
                   "match can join; the browser shows a padlock by a match with one. Y (F2) shows it.");
       case kPmType:
-        return TR("The match's type, as on our servers. Classic: the time and weather you set. Night Ops: 18:30 under the stars, "
-                  "the clouds gather as the tickets fall and a storm rolls in for the end. Daybreak: sunrise at 06:10 and the same "
-                  "building storm. Every round starts clear again; F9 still changes the weather for the round.");
+        return TR("The match's type, as on our servers. Classic: the original game, or your own world with Weather and time on "
+                  "(the browser then lists it under Reborn Operations). Night Ops: 18:30 under the stars, the clouds gather as "
+                  "the tickets fall and a storm rolls in for the end. Daybreak: sunrise at 06:10 and the same building storm. "
+                  "Reborn Operations: Night Ops, Daybreak and Daytime (Classic) rounds, each map at its own time.");
+      case kPmRoundTimes:
+        return TR("The times Reborn Operations plays its rounds at: Night Ops (18:30, the storm building with the tickets), Daybreak "
+                  "(06:10, the same build) and Daytime (Classic), the original game's afternoon. Every player is told each round "
+                  "and the next in the chat.");
+      case kPmRoundOrder:
+        return TR("How the rounds are dealt. Shuffled: a map from the rotation and a time at random, never the same pair twice in "
+                  "a row. Times in turn: the times take turns, the maps shuffled. In order: your own list of rounds in the "
+                  "rotation, a map more than once if you like, each at the time you give it (Y).");
       case kPmSize:
         return TR("How many players the match holds: 24 as in the original game, 32 as our servers by default, or 64. The bots fill "
                   "up to it and Auto tickets grow with it. Each player's game needs this version or later for 32 or 64.");
@@ -3030,9 +3128,16 @@
         return TR("The UDP port players reach your match on, when UPnP is off or the match is a LAN one: 18300 unless you want another. "
                   "For an Online match, open it on your router for friends outside your home. Type it, or A for the on screen keys.");
       case kPmWeatherOn:
-        return TR("Off: the map's usual afternoon, 16:00 and fair, and no Weather tab. On: a Weather tab appears beside Match with the "
-                  "time of day, clouds, weather, wind and fog. F9 changes them while the match runs. Night Ops and Daybreak set "
-                  "them by their own schedule.");
+        return pm_event_ == 3
+                   ? TR("Each round sets its own time, clouds, weather and fog. On: a Weather tab with the cloud change rate, the "
+                        "cloud height and the wind, yours for every round, and the weather system's sky on the Daytime (Classic) "
+                        "rounds. Off: ours (33%, 450 m, 30%) and the original game's sky by day.")
+               : pm_event_ ? TR("Night Ops and Daybreak set the time, clouds, weather and fog by their schedule. On: a Weather tab with "
+                                "the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 450 m, "
+                                "30%).")
+                           : TR("Off: Classic, the original game's afternoon, 16:00 and fair. On: your own world, a Weather tab beside "
+                                "Match with the time of day, clouds, weather, wind and fog; the browser lists the match under Reborn "
+                                "Operations. F9 changes them while the match runs.");
       case kPmTime:
         return TR("The hour the match starts at: left and right move the sun, or the moon at night, a quarter hour; drag it with the "
                   "mouse, or type it (18:30).");
@@ -3112,13 +3217,13 @@
       if (pm_col_ == 2 && pm_rot_row_ < n) pic = pm_order_[size_t(pm_rot_row_)];
       d->PushClipRect(pa, pb, true);
       bool drawn = false;
-      if (pm_tab_ == 1)
+      if (pm_tab_ == 1 && PmOwnWorld())
         drawn = kit::DrawImageFile(d, UserDir() / "cache" / "extracted" / "maps" / (std::string(kPmMapKeys[pic]) + ".png"), pa, pb,
                                    false, false, 0, PmSkyTint());
       if (!drawn) MapPicture(d, st.u * 1.5f, pa, pb, kPmMapTitles[pic]);
       d->PopClipRect();
       d->AddRect(pa, pb, edge, 0, 0, 1.0f);
-      const std::string chip = pm_tab_ == 1 ? fmt::format("{} \xC2\xB7 {} \xC2\xB7 {}", PmSlideText(kPmTime), PmDayPart(), kPmMapNames[pic])
+      const std::string chip = pm_tab_ == 1 && PmOwnWorld() ? fmt::format("{} \xC2\xB7 {} \xC2\xB7 {}", PmSlideText(kPmTime), PmDayPart(), kPmMapNames[pic])
                                             : TRF("{} \xC2\xB7 {} \xC2\xB7 YOUR OWN SERVER", kPmMapNames[pic],
                                                   pic == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"));
       const float cw = kit::SpacedWidth(f.ui_bold, st(9), chip, st(1));
@@ -3158,11 +3263,13 @@
         if (PmWeatherTab()) cues.push_back({kit::Button::kLB, TR("MATCH / WEATHER")});
       } else if (pm_col_ == 1) {
         if (pm_lv_row_ >= 0 && PmMapInMode(pm_mode_, pm_lv_row_))
-          cues.push_back({kit::Button::kA, PmInOrder(pm_lv_row_) ? (n > 1 ? TR("TAKE OUT") : TR("THE ONLY MAP")) : TR("ADD TO ROTATION")});
+          cues.push_back({kit::Button::kA, PmRoundList() ? (n < kPmMostRounds ? TR("ADD A ROUND") : TR("EIGHT ROUNDS"))
+                                           : PmInOrder(pm_lv_row_) ? (n > 1 ? TR("TAKE OUT") : TR("THE ONLY MAP")) : TR("ADD TO ROTATION")});
         else if (pm_lv_row_ < 0) cues.push_back({kit::Button::kA, TR("CHANGE")});
       } else if (pm_rot_row_ < n) {
         cues.push_back({kit::Button::kA, pm_grab_ ? TR("PUT DOWN") : TR("MOVE")});
         if (n > 1 && !pm_grab_) cues.push_back({kit::Button::kX, TR("TAKE OUT")});
+        if (PmRoundList() && !pm_grab_) cues.push_back({kit::Button::kY, TR("ROUND TIME")});
       } else {
         cues.push_back({kit::Button::kA, pm_rot_row_ == n ? TR("HOST ONLINE") : TR("HOST ON LAN")});
       }
@@ -3198,9 +3305,12 @@
     if (pm_tab_ == 0) {
       order = {kPmName, kPmPassText};
       if (kNightOps) order.push_back(kPmType);  // night_ops.h: not in every build
+      if (kNightOps && pm_event_ == 3) order.push_back(kPmRoundTimes), order.push_back(kPmRoundOrder);
       for (const int r : {kPmSize, kPmTickets, kPmTimeLimit, kPmBots, kPmTick, kPmListed, kPmUpnp}) order.push_back(r);
       if (!pm_upnp_) order.push_back(kPmPort);
       order.push_back(kPmWeatherOn);
+    } else if (pm_event_) {
+      order = {kPmRate, kPmCloudHeight, kPmWind};  // an event's rounds set the rest
     } else {
       order = {kPmTime, kPmDayNight, kPmDayLen, kPmCloud, kPmRate, kPmCloudHeight, kPmWeather, kPmStormType, kPmStorm, kPmWind, kPmFog, kPmGroundFog};
     }
@@ -3300,8 +3410,24 @@
       }
       if (row == kPmBots) pm_bots_ = std::clamp(pm_bots_ + step, 0, pm_size_);
       if (row == kPmType && kNightOps) {
-        pm_event_ = (pm_event_ + 3 + step) % 3;
+        pm_event_ = (pm_event_ + 4 + step) % 4;
+        PmFitOrder();
+        n = int(pm_order_.size());
         REXLOG_INFO("BF private match: server type {}", kPmTypeNames[pm_event_]);
+      }
+      if (row == kPmRoundTimes) {
+        const int count = int(std::size(kPmTimeSets));
+        int at = 0;
+        for (int k = 0; k < count; ++k)
+          if (kPmTimeSets[k] == pm_times_) at = k;
+        pm_times_ = kPmTimeSets[(at + count + step) % count];
+        REXLOG_INFO("BF private match: Reborn Operations' times {}", PmTimesSaid());
+      }
+      if (row == kPmRoundOrder) {
+        pm_round_order_ = (pm_round_order_ + 3 + step) % 3;
+        PmFitOrder();
+        n = int(pm_order_.size());
+        REXLOG_INFO("BF private match: Reborn Operations' rounds {}", kPmRoundOrders[pm_round_order_]);
       }
       if (row == kPmSize) {
         const int count = int(std::size(bf1943::kServerSizes));
@@ -3320,7 +3446,7 @@
       }
       if (row == kPmListed) pm_listed_ = !pm_listed_;
       if (row == kPmUpnp) pm_upnp_ = !pm_upnp_;
-      if (row == kPmWeatherOn && pm_event_ == 0) {
+      if (row == kPmWeatherOn) {
         pm_weather_on_ = !pm_weather_on_;
         REXLOG_INFO("BF private match: Weather and time {}", pm_weather_on_ ? "on: the Weather tab" : "off: the map's usual afternoon");
       }
@@ -3355,6 +3481,15 @@
     };
     auto toggle_level = [&](int m) {
       if (!PmMapInMode(pm_mode_, m)) return;
+      if (PmRoundList()) {  // In order's rounds: another round of the map (taken out from the rotation's own X)
+        if (n >= kPmMostRounds) return;
+        pm_order_time_.resize(pm_order_.size(), 0);
+        pm_order_.push_back(m), pm_order_time_.push_back(0);
+        n = int(pm_order_.size());
+        REXLOG_INFO("BF private match: a round of {} added ({} rounds)", kPmMapTitles[m], n);
+        SavePrivateMatchChoices();
+        return;
+      }
       const auto it = std::find(pm_order_.begin(), pm_order_.end(), m);
       if (it != pm_order_.end()) {
         if (n <= 1) return;  // the rotation keeps one map
@@ -3366,10 +3501,23 @@
       REXLOG_INFO("BF private match: {} {} the rotation ({})", kPmMapTitles[m], PmInOrder(m) ? "added to" : "taken out of", PmHeadline());
       SavePrivateMatchChoices();
     };
+    // In order: a round's time steps through the times ticked, then Times in turn (0).
+    auto cycle_time = [&](int k) {
+      pm_order_time_.resize(pm_order_.size(), 0);
+      int& t = pm_order_time_[size_t(k)];
+      for (int i = 0; i < 4; ++i) {
+        t = (t + 1) % 4;
+        if (t == 0 || (pm_times_ >> (t - 1) & 1)) break;
+      }
+      REXLOG_INFO("BF private match: round {} ({}) at {}", k + 1, kPmMapTitles[pm_order_[size_t(k)]], PmTimeName(t));
+      SavePrivateMatchChoices();
+    };
     auto move_in_order = [&](int step) {
       const int to = pm_rot_row_ + step;
       if (pm_rot_row_ >= n || to < 0 || to >= n) return;
       std::swap(pm_order_[size_t(pm_rot_row_)], pm_order_[size_t(to)]);
+      pm_order_time_.resize(pm_order_.size(), 0);
+      std::swap(pm_order_time_[size_t(pm_rot_row_)], pm_order_time_[size_t(to)]);
       pm_rot_row_ = to;
       REXLOG_INFO("BF private match: {} moved to place {} of the rotation", kPmMapTitles[pm_order_[size_t(to)]], to + 1);
       SavePrivateMatchChoices();
@@ -3391,10 +3539,16 @@
       } else {
         if (in.up) pm_rot_row_ = (pm_rot_row_ + n + 1) % (n + 2);
         if (in.down) pm_rot_row_ = (pm_rot_row_ + 1) % (n + 2);
-        if (in.x && pm_rot_row_ < n && n > 1) {
-          toggle_level(pm_order_[size_t(pm_rot_row_)]);
+        if (in.x && pm_rot_row_ < n && n > 1) {  // this place's map (In order: this round) out of the rotation
+          pm_order_time_.resize(pm_order_.size(), 0);
+          REXLOG_INFO("BF private match: {} taken out of the rotation (place {})", kPmMapTitles[pm_order_[size_t(pm_rot_row_)]],
+                      pm_rot_row_ + 1);
+          pm_order_.erase(pm_order_.begin() + pm_rot_row_), pm_order_time_.erase(pm_order_time_.begin() + pm_rot_row_);
+          n = int(pm_order_.size());
           pm_rot_row_ = std::min(pm_rot_row_, n - 1);
+          SavePrivateMatchChoices();
         }
+        if (in.y && pm_rot_row_ < n && PmRoundList()) cycle_time(pm_rot_row_);
         if (in.accept) {
           in.accept = false;
           if (pm_rot_row_ < n) pm_grab_ = true;
@@ -3508,7 +3662,7 @@
         else if (i == kPmPort) fixed += 30;
         else ++plain;
       }
-      const float plain_h = std::clamp((lb.y - la.y - tab_h - st(fixed)) / float(std::max(plain, 1)), st(26), st(37));
+      const float plain_h = std::clamp((lb.y - la.y - tab_h - st(fixed)) / float(std::max(plain, 1)), st(23), st(37));
       for (const int i : order) {
         const float h = i == kPmName || i == kPmPassText ? st(57) : i == kPmWeatherOn ? st(44) : i == kPmPort ? st(30) : plain_h;
         const bool sel = row_frame(i, h);
@@ -3539,7 +3693,11 @@
                      hint ? IM_COL32(241, 234, 211, 110) : sel ? kit::kInk : kit::kKhaki, shown.c_str());
           d->PopClipRect();
         } else if (i == kPmType || i == kPmSize) {
-          std::string v = i == kPmType ? std::string(pm_event_ == 1 ? "NIGHT OPS \xC2\xB7 18:30" : pm_event_ == 2 ? "DAYBREAK \xC2\xB7 06:10" : "CLASSIC")
+          std::string v = i == kPmType ? std::string(pm_event_ == 1   ? "NIGHT OPS \xC2\xB7 18:30"
+                                                     : pm_event_ == 2 ? "DAYBREAK \xC2\xB7 06:10"
+                                                     : pm_event_ == 3 ? TR("REBORN OPERATIONS")
+                                                     : pm_weather_on_ ? TR("YOUR OWN WORLD")
+                                                                      : "CLASSIC")
                                        : pm_size_ == 24 ? TRF("{} \xC2\xB7 ORIGINAL", pm_size_)
                                        : pm_size_ == 32 ? TRF("{} \xC2\xB7 DEFAULT", pm_size_)
                                                         : std::to_string(pm_size_);
@@ -3547,6 +3705,11 @@
           const float vw = kit::SpacedWidth(f.typed, st(7.5f), v, st(1.5f));
           kit::Spaced(d, f.typed, st(7.5f), ImVec2(right - vw, mid - st(5)), sel ? kit::kInk : kit::kKhaki, v, st(1.5f));
           if (i == kPmSize) unit_text(TR("PLAYERS"), right - vw - st(12), mid, sel);
+        } else if (i == kPmRoundTimes || i == kPmRoundOrder) {
+          std::string v = i == kPmRoundTimes ? PmTimesSaid() : std::string(PmRoundOrderSaid());
+          if (sel) v = "<  " + v + "  >";
+          const float vw = kit::SpacedWidth(f.typed, st(7.5f), v, st(1.5f));
+          kit::Spaced(d, f.typed, st(7.5f), ImVec2(right - vw, mid - st(5)), sel ? kit::kInk : kit::kKhaki, v, st(1.5f));
         } else if (i == kPmTickets) {
           const int own = pm_mode_ == 1 ? 100 : 130;
           const float u0 = unit_text(pm_tickets_ > 0 ? TR("A TEAM") : pm_tickets_ == 0 ? (pm_mode_ == 2 ? TR("AUTO \xC2\xB7 EACH MAP") : TR("AUTO \xC2\xB7 A TEAM"))
@@ -3582,10 +3745,41 @@
           draw_switch(pm_upnp_, mid, sel, b0 - st(10));
         } else if (i == kPmWeatherOn) {
           kit::Spaced(d, f.typed, st(6.5f), ImVec2(la.x + st(38), mid + st(12)), sel ? kit::kInkSection : kit::kKhakiDim,
-                      pm_event_ ? (pm_event_ == 1 ? TR("SET BY NIGHT OPS' SCHEDULE") : TR("SET BY DAYBREAK'S SCHEDULE"))
-                      : pm_weather_on_ ? TR("THE WEATHER TAB IS OPEN") : TR("ON ADDS A WEATHER TAB"), st(1.5f));
+                      pm_event_ ? (pm_weather_on_ ? TR("WIND AND CLOUDS: THE WEATHER TAB")
+                                   : pm_event_ == 3 ? TR("EACH ROUND SETS ITS OWN")
+                                   : pm_event_ == 1 ? TR("SET BY NIGHT OPS' SCHEDULE") : TR("SET BY DAYBREAK'S SCHEDULE"))
+                      : pm_weather_on_ ? TR("YOUR OWN WORLD: LISTED AS REBORN OPERATIONS") : TR("ON ADDS A WEATHER TAB"), st(1.5f));
           draw_switch(PmWeatherTab(), y + h * 0.5f, sel, right);
         }
+        y += h;
+      }
+    } else if (pm_event_) {
+      // An event's Weather tab (0.4.8.9): the three that stay the host's for every round, under a line saying so.
+      kit::Wrapped(d, f.ui, st(10.5f), ImVec2(la.x + st(16), y + st(10)), kit::kKhakiDim,
+                   pm_event_ == 3 ? TR("Each round sets its own time, clouds, weather and fog. These stay yours for every round.")
+                                  : TR("The schedule sets the time, clouds, weather and fog. These stay yours for every round."),
+                   lb.x - la.x - st(32));
+      y += st(52);
+      number = 0;
+      for (const int i : order) {
+        const float h = st(37);
+        const bool sel = row_frame(i, h);
+        const float mid = y + h * 0.5f;
+        number_title(i, mid, sel, st(14));
+        const PmSlide s = PmSlideOf(i);
+        const bool typing = pm_slide_edit_ == i;
+        const float b0 = value_box(typing ? pm_slide_text_ + caret : PmSlideText(i), right, mid, sel, false, typing);
+        const float tx1 = b0 - st(12), tx0 = b0 - st(118);
+        if (i == kPmWind && pm_event_ == 2) unit_text(TR("DAYBREAK'S OWN"), tx0 - st(10), mid, sel);
+        const float share = (PmSlideGet(i) - s.lo) / (s.hi - s.lo);
+        const float v = track(i, share, tx0, tx1, mid, sel, false);
+        if (v >= 0) {
+          const float before = PmSlideGet(i);
+          PmSlideSet(i, s.lo + (s.hi - s.lo) * v, false);
+          if (PmSlideGet(i) != before) SavePrivateMatchChoices();
+        }
+        if (!editing && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(ImVec2(b0, mid - st(9)), ImVec2(right, mid + st(9))))
+          pm_row_ = i, pm_col_ = 0, pm_slide_edit_ = i, pm_slide_text_.clear(), clicked = -2;
         y += h;
       }
     } else {
@@ -3773,13 +3967,14 @@
                   m == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"), st(1.5f));
       std::string end;
       if (!fits) end = m == 3 ? TR("AIR SUP. ONLY") : TR("CONQUEST ONLY");
+      else if (PmRoundList()) end = in_rot ? TRF("{} ROUNDS", int(std::count(pm_order_.begin(), pm_order_.end(), m))) : sel ? TR("ADD") : "";
       else if (in_rot) end = TRF("IN THE ROTATION \xC2\xB7 {}", int(std::find(pm_order_.begin(), pm_order_.end(), m) - pm_order_.begin()) + 1);
       else if (sel) end = TR("ADD");
       const float ew = kit::SpacedWidth(f.typed, st(7), end, st(1.5f));
       const float mid = (r0.y + r1.y) * 0.5f;
       kit::Spaced(d, f.typed, st(7), ImVec2(r1.x - st(14) - ew, mid - st(4.5f)), !fits ? dim_ink : sel ? kit::kInkSection : kit::kKhaki, end,
                   st(1.5f));
-      if (sel && fits && !in_rot) kit::Glyph(d, PromptStyle(), kit::Button::kA, "Enter", ImVec2(r1.x - st(22) - ew - st(18), mid), st(16));
+      if (sel && fits && (!in_rot || PmRoundList())) kit::Glyph(d, PromptStyle(), kit::Button::kA, "Enter", ImVec2(r1.x - st(22) - ew - st(18), mid), st(16));
     }
 
     // ---- the right: the rotation in its order, Host online and Host on LAN
@@ -3787,15 +3982,21 @@
     d->AddRect(ra, rb, edge, 0, 0, 1.0f);
     kit::GameText(d, kit::GameFont::kHeadline, st(23), ImVec2(ra.x + st(16), ra.y + st(14)), kit::kCream, TR("ROTATION"));
     {
-      const std::string cap = TR("IN TURN, THEN AGAIN");
+      const std::string cap = pm_event_ != 3          ? TR("IN TURN, THEN AGAIN")
+                              : pm_round_order_ == 2 ? TR("YOUR ROUNDS, IN ORDER")
+                              : pm_round_order_ == 1 ? TR("TIMES IN TURN")
+                                                     : TR("SHUFFLED");
       const float cw = kit::SpacedWidth(f.typed, st(7.5f), cap, st(2));
       kit::Spaced(d, f.typed, st(7.5f), ImVec2(rb.x - st(16) - cw, ra.y + st(22)), kit::kKhakiDim, cap, st(2));
     }
     d->AddRectFilled(ImVec2(ra.x, ra.y + st(50)), ImVec2(rb.x, ra.y + st(51)), edge);
     const bool in_right = io.MousePos.x >= ra.x && io.MousePos.x < rb.x && io.MousePos.y >= ra.y && io.MousePos.y < rb.y;
+    // Up to eight rounds in the round list: the rows share the column's room.
+    const float rot_h = std::min(st(47), (rb.y - st(40) - (ra.y + st(51))) / float(std::max(n, 1)));
+    pm_order_time_.resize(pm_order_.size(), 0);
     for (int k = 0; k < n; ++k) {
       const int m = pm_order_[size_t(k)];
-      const float h = st(47);
+      const float h = rot_h;
       const ImVec2 r0(ra.x, ra.y + st(51) + h * k), r1(rb.x, r0.y + h);
       const bool sel = pm_col_ == 2 && pm_rot_row_ == k;
       // the mouse: ▲ and ▼ on the chosen row move its map; elsewhere a click chooses the row
@@ -3820,9 +4021,16 @@
       const std::string num = std::to_string(k + 1);
       d->AddText(f.ui_bold, st(10), ImVec2(t0.x - st(5) + (st(14) - kit::TextWidth(f.ui_bold, st(10), num)) * 0.5f, t0.y - st(5) + st(0.5f)),
                  IM_COL32(255, 255, 255, 255), num.c_str());
-      kit::GameText(d, kit::GameFont::kHeadlineMedium, st(15), ImVec2(t1.x + st(12), r0.y + st(9)), sel ? kit::kInk : kit::kCream, kPmMapNames[m]);
-      kit::Spaced(d, f.typed, st(6.5f), ImVec2(t1.x + st(12), r0.y + st(30)), sel ? kit::kInkSection : kit::kKhakiDim,
-                  m == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"), st(1.5f));
+      kit::GameText(d, kit::GameFont::kHeadlineMedium, st(15), ImVec2(t1.x + st(12), r0.y + h * 0.19f), sel ? kit::kInk : kit::kCream, kPmMapNames[m]);
+      // In order's rounds: the round's time (a click on it, or Y, steps it).
+      const std::string under = PmRoundList() ? std::string(PmTimeName(pm_order_time_[size_t(k)]))
+                                              : std::string(m == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"));
+      const ImVec2 u0(t1.x + st(12), r0.y + h * 0.64f);
+      kit::Spaced(d, f.typed, st(6.5f), u0, sel ? kit::kInkSection : PmRoundList() ? kit::kKhaki : kit::kKhakiDim, under, st(1.5f));
+      if (PmRoundList() && hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+          ImGui::IsMouseHoveringRect(ImVec2(u0.x - st(4), u0.y - st(4)),
+                                     ImVec2(u0.x + kit::SpacedWidth(f.typed, st(6.5f), under, st(1.5f)) + st(4), u0.y + st(12))))
+        cycle_time(k);
       if (sel) {  // ▲ ▼ for the mouse, and what A does
         for (int a = 0; a < 2; ++a) {
           const ImVec2 b0 = a ? dn0 : up0, b1 = a ? dn1 : up1;
@@ -3842,8 +4050,10 @@
       }
     }
     kit::Wrapped(d, f.ui, st(10.5f), ImVec2(ra.x + st(16), rb.y - st(36)), kit::kKhakiDim,
-                 n == 1 ? TR("One map: it plays round after round. Add more from the Levels to play them in turn.")
-                        : TR("The match plays these top to bottom, the next after each round, then again from the top."),
+                 pm_event_ == 3 && pm_round_order_ == 2 ? TR("These rounds play top to bottom, each at its time, then again from the top. Y or a click sets a round's time.")
+                 : pm_event_ == 3 ? TR("Each round is one of these maps at one of the round times, dealt as the round order says.")
+                 : n == 1 ? TR("One map: it plays round after round. Add more from the Levels to play them in turn.")
+                          : TR("The match plays these top to bottom, the next after each round, then again from the top."),
                  rb.x - ra.x - st(32));
     {  // Host online, Host on LAN
       const bool sel_o = pm_col_ == 2 && pm_rot_row_ == n, sel_l = pm_col_ == 2 && pm_rot_row_ == n + 1;
@@ -3888,7 +4098,9 @@
       } else if (pm_rot_row_ < n) {
         title = kPmMapNames[pm_order_[size_t(pm_rot_row_)]];
         text = pm_grab_ ? TR("Up and down move it in the order; A or B puts it down.")
-                        : TR("A picks it up to move it in the order (or the arrows with the mouse); X (F) takes it out.");
+               : PmRoundList() ? TR("A picks the round up to move it (or the arrows with the mouse); X (F) takes it out; Y (R) or a click "
+                                    "on its time steps through the round times, or the times in turn.")
+                               : TR("A picks it up to move it in the order (or the arrows with the mouse); X (F) takes it out.");
       } else if (pm_rot_row_ == n) {
         title = TR("HOST ONLINE");
         text = TR("Your PC runs the match's server while you play, and you join it. Friends join from the server browser, or with Direct "

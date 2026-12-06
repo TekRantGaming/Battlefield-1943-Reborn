@@ -479,6 +479,10 @@ void InstallStrayReadGuard() {
 }
 }  // namespace
 
+// Reads of the null page so far (server_rotation.cpp: a server past bf_server_damaged_null_reads restarts at the
+// round's end; a healthy one reads it a few dozen times in a run, one on damaged memory hundreds to thousands).
+uint64_t NullPageReads() { return g_null_reads.load(std::memory_order_relaxed); }
+
 // Whether a guest page is one the guard above gave (read only zeros) and the guest's heap has not taken since.
 bool StrayReadPage(uint32_t guest_page) {
   const uint64_t bit = uint64_t(1) << ((guest_page >> 12) & 63);
@@ -812,6 +816,8 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
 void NoteGuestFrame() { g_last_frame_ms = NowMs(); }
 // Linux: reserved guest memory already reads as zeros, so the Windows stray read guard gives no pages here.
 bool StrayReadPage(uint32_t) { return false; }
+// Linux: null page reads are not counted (the page is readable, no trap).
+uint64_t NullPageReads() { return 0; }
 
 // The guest's null page on Linux (15 Nov 2026): a dedicated server's abort of 14 Nov was a server tick
 // walking a plane's part tree (sub_822A8F80) into a part already freed (its method table pointer was a heap address;

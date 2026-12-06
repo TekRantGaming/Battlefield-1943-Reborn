@@ -10,11 +10,13 @@
 // code exactly (bf/generated/default, bf1943_recomp.144.cpp), with one change: an empty slot adds nothing and is
 // passed over, as a removed object would be.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 
 #include "bf1943_pch.h"
@@ -998,6 +1000,197 @@ REX_HOOK_RAW(sub_8224D790) {
                   self, other, uint32_t(ctx.lr), n);
   }
   ctx.r3.u64 = call.r3.u64;  // r3 out as the game's: the answer
+}
+
+// ---- Community Night 1 (4 Dec 2026) crash fixes: the crash report of 5 Dec 2026 ----
+
+// A player's stats record freed while the same account plays on (root cause B of the report). The stats store (the
+// game context's +72) keeps one record per online id (player+0x28) in a map: a joining player's scoring
+// (sub_8240DFE0 > sub_82402BD8) makes a new record and puts it in the id's slot, over whatever was there; the
+// scoring's "player left" (sub_82410950(scoring, player)) takes the player's own entry out (sub_823F0E18, by its +260
+// object) and frees "the record of that id" (sub_823F0F30: the map's record, found by the id). On the console a player
+// could not be in a match twice. On our servers they can: a player who leaves (gmhost.py drops them) stays in the
+// match until the silent timeout (bf_server_ingame_timeout, 30 s), and one who joins again inside it is a second
+// player with the same id, whose new record took the slot. The held copy's teardown then freed THAT record, the live
+// player's (its own leaked), and the live player played on writing into freed memory; at its own teardown the freed
+// record's id read as 0, so sub_823F0F30 cleared its hash and freed it a second time ("a hash table with its bucket
+// pointer at 00000000", then "a small heap block freed twice ... from 82624DBC 823F0F68 824109F4 823A9FDC", the
+// connection teardown sub_823A9EF0). On 4 Dec every one of the four such guard lines came 30 s after a player left
+// whose own join had come within 30 s of leaving before (official Classic 12:09:00, Community Night #1 12:20:48 and
+// 12:42:48, #2 13:02:40), and the 12:13:41 and 12:21:37 crashes followed two of them; the official servers crashed
+// this way 9 times from 13 to 24 Nov. Now, when another listed player has the same id, the teardown runs with the
+// stats store hidden (+72 read as 0: sub_82410950 then frees no record, as the game does with no stats store), so the
+// live player's record stays; the held copy's own record (72 bytes) is left allocated. Logged, the first 50 times.
+REXCVAR_DEFINE_BOOL(bf_server_keep_shared_stats, true, "BF1943",
+                    "Dedicated server: a leaving player's stats record is kept while the same account plays on (a "
+                    "rejoin inside the silent timeout)");
+namespace {
+constexpr uint32_t kFixGameContext = 0x82AF56F0;    // sub_82349D78's object: +40 player manager, +68 scoring, +72 stats
+constexpr uint32_t kFixServerPlayerVtable = 0x8201A990;
+std::atomic<uint32_t> g_kept_records{0};
+
+uint64_t AccountIdOf(uint8_t* base, uint32_t player) {
+  return uint64_t(REX_LOAD_U32(player + 0x28)) << 32 | REX_LOAD_U32(player + 0x2C);
+}
+
+// Another player in the player manager's list (+84 to +88) with the same nonzero online id, or 0.
+uint32_t SameAccountListed(uint8_t* base, uint32_t player) {
+  const uint64_t id = AccountIdOf(base, player);
+  if (!id) return 0;
+  const uint32_t manager = REX_LOAD_U32(kFixGameContext + 40);
+  if (manager < 0x10000 || !GuestLive(manager, 92)) return 0;
+  const uint32_t begin = REX_LOAD_U32(manager + 84), end = REX_LOAD_U32(manager + 88);
+  if (end <= begin || end - begin > 128 * 4 || ((end - begin) & 3) || !GuestLive(begin, end - begin)) return 0;
+  for (uint32_t at = begin; at < end; at += 4) {
+    const uint32_t other = REX_LOAD_U32(at);
+    if (other == player || other < 0x10000 || (other & 3) || !GuestLive(other, 0x30)) continue;
+    if (REX_LOAD_U32(other) != kFixServerPlayerVtable) continue;
+    if (AccountIdOf(base, other) == id) return other;
+  }
+  return 0;
+}
+}  // namespace
+
+namespace bf1943 {
+// Damage the guards passed over (game_fixes.cpp's own counts): the server plays on, but on memory that a stale pointer
+// may still reach. server_rotation.cpp restarts a damaged server at a round's end (bf_server_restart_when_damaged).
+uint32_t ServerDamageSeen(std::string* what);
+}  // namespace bf1943
+
+REX_EXTERN(__imp__sub_82410950);
+REX_HOOK_RAW(sub_82410950) {
+  const uint32_t player = ctx.r4.u32;
+  uint32_t other = 0;
+  if (REXCVAR_GET(server) && REXCVAR_GET(bf_server_keep_shared_stats) && player >= 0x10000 && !(player & 3) &&
+      GuestLive(player, 0x220) && REX_LOAD_U32(player) == kFixServerPlayerVtable && REX_LOAD_U8(player + 532) == 0)
+    other = SameAccountListed(base, player);
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_STATS_LOG=1 (tests): every teardown's player, its id and its record's owner count.
+  static const bool dev_log = std::getenv("BF_DEV_STATS_LOG") != nullptr;
+  if (dev_log && player >= 0x10000)
+    REXLOG_INFO("BF dev stats: player left {:08X} (id {:016X}, from {:08X}): another player with the id {:08X}", player,
+                GuestLive(player, 0x30) ? AccountIdOf(base, player) : 0, uint32_t(ctx.lr), other);
+#endif
+  if (!other) {
+    __imp__sub_82410950(ctx, base);
+    return;
+  }
+  const uint32_t stats = REX_LOAD_U32(kFixGameContext + 72);
+  REX_STORE_U32(kFixGameContext + 72, 0);
+  __imp__sub_82410950(ctx, base);
+  REX_STORE_U32(kFixGameContext + 72, stats);
+  const uint32_t n = ++g_kept_records;
+  if (n <= 50 || n % 1000 == 0)
+    REXLOG_INFO("BF game fix: a leaving player's stats record kept (player {:08X}, the same account is in the match "
+                "again as {:08X}: a rejoin inside the silent timeout; time {})",
+                player, other, n);
+}
+
+// The replication record's bit mask (the 12:21:37 crash on Community Night #1, and official servers on 13 Nov 17:21,
+// 14 Nov 08:53 and 13:11, 15 Nov 07:36): sub_82762020(manager, object) makes a 60 byte record for an object, its bit
+// mask sized from the object's last state entry (entry+8: its high half plus its low half), and sub_8275B400(object,
+// mask vector) sets bit 0 of the mask's first word and each state's bits. A live object never has 0 bits; a stale one
+// (its state list freed and reused) gave 0, the mask vector stayed empty (begin 0) and the write went to guest 0. A
+// mask with no storage is now left as it is (nothing written, the states not walked) and logged, with who freed the
+// object when the free is known: the object is gone, and the record stays with an empty mask.
+namespace {
+std::atomic<uint32_t> g_empty_masks{0};
+}  // namespace
+REX_EXTERN(__imp__sub_8275B400);
+REX_HOOK_RAW(sub_8275B400) {
+  const uint32_t object = ctx.r3.u32, vec = ctx.r4.u32;
+  const uint32_t mask = vec >= 0x10000 ? REX_LOAD_U32(vec) : 0;
+  if (mask < 0x10000 || !GuestLive(mask, 4)) [[unlikely]] {
+    const uint32_t n = ++g_empty_masks;
+    if (n <= 10 || n % 1000 == 0)
+      REXLOG_WARN("BF game fix: a replication record with no mask (object {:08X}, mask {:08X}, called from {:08X}{}): "
+                  "its bits left unset instead of a crash (time {})",
+                  object, mask, uint32_t(ctx.lr), FreedBy(object), n);
+    ctx.r3.u64 = 1;  // as the game's own return
+    return;
+  }
+  __imp__sub_8275B400(ctx, base);
+}
+
+// A spawn for a broken player (the 12:36:54 crash on Community Night #1, the tanks only map): a client's spawn request
+// reached ServerSoldierSpawnEntity's spawn (sub_8236B688(entity, player, ...)), whose weapons step sub_82348640(?,
+// player, soldier) walks the player's list at +536 to +540: its begin was 0 and its end was not (a player object
+// overwritten after a free), and the walk read up from guest 0 into a fault. A player that is not a live ServerPlayer is
+// now refused its spawn as the game refuses a spawn with no player (0 returned); a list at +536 that is not a list
+// (begin past end, begin in the null page, longer than 256 entries or not live) is taken as empty. Each logged.
+namespace {
+std::atomic<uint32_t> g_broken_spawns{0};
+bool PlayerListBroken(uint8_t* base, uint32_t player) {
+  const uint32_t begin = REX_LOAD_U32(player + 536), end = REX_LOAD_U32(player + 540);
+  if (begin == end) return false;
+  return end < begin || begin < 0x10000 || end - begin > 256 * 4 || !GuestLive(begin, end - begin);
+}
+}  // namespace
+REX_EXTERN(__imp__sub_8236B688);
+REX_HOOK_RAW(sub_8236B688) {
+  const uint32_t player = ctx.r4.u32;
+  if (player != 0 && REXCVAR_GET(server) &&
+      (player < 0x10000 || (player & 3) || !GuestLive(player, 640) || REX_LOAD_U32(player) != kFixServerPlayerVtable))
+      [[unlikely]] {
+    const uint32_t n = ++g_broken_spawns;
+    if (n <= 10 || n % 1000 == 0)
+      REXLOG_WARN("BF game fix: a spawn for a player that is gone (player {:08X}, called from {:08X}{}): refused instead "
+                  "of a crash (time {})",
+                  player, uint32_t(ctx.lr), FreedBy(player), n);
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_8236B688(ctx, base);
+}
+REX_EXTERN(__imp__sub_82348640);
+REX_HOOK_RAW(sub_82348640) {
+  const uint32_t player = ctx.r4.u32;
+  if (REXCVAR_GET(server) && (player < 0x10000 || !GuestLive(player, 544) || PlayerListBroken(base, player)))
+      [[unlikely]] {
+    const uint32_t n = ++g_broken_spawns;
+    if (n <= 10 || n % 1000 == 0)
+      REXLOG_WARN("BF game fix: a spawn's weapons for a player whose list is broken (player {:08X}, list {:08X} to "
+                  "{:08X}, called from {:08X}{}): passed over instead of a crash (time {})",
+                  player, player >= 0x10000 ? REX_LOAD_U32(player + 536) : 0,
+                  player >= 0x10000 ? REX_LOAD_U32(player + 540) : 0, uint32_t(ctx.lr), FreedBy(player), n);
+    return;
+  }
+  __imp__sub_82348640(ctx, base);
+}
+
+// Reads of the null page as damage too: a healthy server reads it a few dozen times in a run (16 on the official and
+// event servers of 4 Dec that stayed up), one on freed memory hundreds to thousands (512 and 16384 before two of the
+// night's crashes; 100000 within 12 s in the offline test of root cause B, its tick then stuck), with no other guard
+// line. Windows only (on Linux the page is readable and the reads are not counted). 0: not counted.
+REXCVAR_DEFINE_INT32(bf_server_damaged_null_reads, 256, "BF1943",
+                     "Dedicated server: reads of the null page past which the server counts as damaged (restarted at the "
+                     "round's end, bf_server_restart_when_damaged); 0: not counted");
+namespace bf1943 {
+uint64_t NullPageReads();  // crash_report.cpp
+}  // namespace bf1943
+
+uint32_t bf1943::ServerDamageSeen(std::string* what) {
+  const int32_t null_limit = REXCVAR_GET(bf_server_damaged_null_reads);
+  const uint64_t null_reads = bf1943::NullPageReads();
+  const uint32_t null_damage = null_limit > 0 && null_reads > uint64_t(null_limit) ? uint32_t(std::min<uint64_t>(null_reads, 0x7FFFFFFF)) : 0;
+  struct Count {
+    const char* name;
+    uint32_t n;
+  };
+  const Count counts[] = {
+      {"blocks freed twice", g_double_frees.load()},  {"broken free lists", g_bad_lists.load()},
+      {"gone hash tables", g_bad_tables.load()},       {"gone scene nodes", g_bad_nodes.load()},
+      {"gone part trees", g_bad_parts.load()},         {"gone tree nodes", g_bad_trees.load()},
+      {"released objects", g_dead_objects.load()},     {"empty replication masks", g_empty_masks.load()},
+      {"broken spawns", g_broken_spawns.load()},       {"null page reads", null_damage},
+  };
+  uint32_t total = 0;
+  for (const Count& c : counts) {
+    if (!c.n) continue;
+    total += c.n;
+    if (what) *what += fmt::format("{}{} {}", what->empty() ? "" : ", ", c.n, c.name);
+  }
+  return total;
 }
 
 namespace bf1943 {

@@ -67,12 +67,16 @@
   input:focus, select:focus, textarea:focus, .btn:focus-visible, nav button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
   .check { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; cursor: pointer; }
   fieldset.world { border: 0; margin: 0; padding: 0; min-width: 0; } fieldset.world:disabled { opacity: .45; } fieldset.world:disabled .check { cursor: default; }
+  /* Reborn Operations' rounds (6 Dec 2026): the settings its rounds set greyed one by one, the owner's three open. */
+  fieldset.world:not(:disabled) .check:has(input:disabled), fieldset.world:not(:disabled) label.field:has(input:disabled) { opacity: .45; cursor: default; }
   .world-note { border-left: 4px solid #8a8268; padding: 6px 10px; margin: 6px 0 10px; } .world-note.custom { border-left-color: var(--amber); background: rgba(209, 160, 58, .12); color: #5a4512; }
   /* A Trusted Community Server (1 Dec 2026): the presets-only rule beside the kind and the world, and its card's status. */
   .pill.gold { background: #c9a227; color: #201a08; }
   .paper .trust-note { border: 1px solid #c9a227; border-left-width: 5px; background: rgba(201, 162, 39, .14); color: #4a3a0a; padding: 8px 12px; margin: 4px 0 14px; }
   .paper .trust-note b { display: block; font: 600 12px var(--body); letter-spacing: .12em; text-transform: uppercase; margin-bottom: 3px; }
   .paper .trust-note.off { border-color: var(--red); background: rgba(180, 60, 40, .10); color: #5a1f14; }
+  /* A list rotation's own rounds (6 Dec 2026): a map and its time per row, a map more than once if wanted. */
+  .rounds div { gap: 8px; } .rounds select { width: auto; flex: 1; padding: 5px 8px; } .rounds .num { width: 2em; color: #6b6450; flex: none; }
   .warn.trust { color: #e7cf7a; }
   .check input { margin-top: 4px; width: 16px; height: 16px; flex: none; accent-color: var(--green); }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; }
@@ -386,25 +390,33 @@ header { background: url(logo) right center / contain no-repeat, #111; }
   <div class="field"><span style="display:block;font:600 11px var(--body);letter-spacing:.12em;text-transform:uppercase;color:#6b6450;margin-bottom:5px">Maps, in the order they are played</span><div class="maps" id="e-maps"></div></div>
   <label class="check"><input type="checkbox" id="e-listed"><span>Listed in the server browser<br><small>Off: players join only with Direct connect, by the address you give them.</small></span></label>
   <div class="hint trust-note" id="e-trust-note" style="display:none"></div>
-  <label class="field" id="e-night-box"><span>Kind of server</span><select id="e-event"><option value="">Classic: the original game as it was in 2009</option><option value="reborn_ops">Reborn Operations: Night Ops and Daybreak rounds, new graphics, weather and time of day</option></select></label>
+  <label class="field" id="e-night-box"><span>Kind of server</span><select id="e-event"><option value="">Classic: the original game as it was in 2009</option><option value="reborn_ops">Reborn Operations: new graphics, weather and time of day, with our Night Ops, Daybreak and Daytime (Classic) rounds or a world all your own</option></select></label>
   <div id="e-reborn-box">
-    <div class="grid2">
-      <label class="check"><input type="checkbox" id="e-time-night"><span>Night Ops rounds<br><small>18:30, a storm builds as the tickets fall.</small></span></label>
-      <label class="check"><input type="checkbox" id="e-time-dawn"><span>Daybreak rounds<br><small>06:10, just after sunrise, a storm builds as the tickets fall.</small></span></label>
+    <label class="field"><span>World</span><select id="e-reborn-world"><option value="rounds">Reborn Operations rounds: Night Ops, Daybreak and Daytime (Classic) rounds, each with its own time and weather</option><option value="own">Your own world: the time of day, day and night, weather, clouds, fog and wind as you set them below</option></select></label>
+    <div id="e-rounds-box">
+      <div class="grid2">
+        <label class="check"><input type="checkbox" id="e-time-night"><span>Night Ops rounds<br><small>18:30, a storm builds as the tickets fall.</small></span></label>
+        <label class="check"><input type="checkbox" id="e-time-dawn"><span>Daybreak rounds<br><small>06:10, just after sunrise, a storm builds as the tickets fall.</small></span></label>
+        <label class="check"><input type="checkbox" id="e-time-plain"><span>Daytime (Classic) rounds<br><small>The original game's daytime look and sky, as on a Classic server: no storm.</small></span></label>
+      </div>
+      <label class="field"><span>Rotation</span><select id="e-rotation"><option value="deck">Shuffled: every map at each of its times once before any repeats, never the same map twice in a row, at most 2 of one time in a row</option><option value="alternate">The times in turn, the maps shuffled</option><option value="list">In order: the rounds you list below</option></select></label>
+      <div class="field" id="e-roundlist-box"><span style="display:block;font:600 11px var(--body);letter-spacing:.12em;text-transform:uppercase;color:#6b6450;margin-bottom:5px">Rounds, in the order they are played</span>
+        <div class="maps rounds" id="e-roundlist"></div>
+        <p class="hint" id="e-roundlist-note"></p>
+        <button class="btn small" type="button" id="e-round-add">Add a round</button></div>
+      <label class="check"><input type="checkbox" id="e-event-coral"><span>Coral Sea in its rounds<br><small>Off by default: Coral Sea is air only, and bots sit it out.</small></span></label>
     </div>
-    <label class="field"><span>Rotation</span><select id="e-rotation"><option value="deck">Shuffled: every map at night and at dawn once before any repeats, never the same map twice in a row, at most 2 of one time in a row</option><option value="alternate">Night and dawn in turn, the maps shuffled</option><option value="list">The maps in the order below, night and dawn in turn</option></select></label>
-    <label class="check"><input type="checkbox" id="e-event-coral"><span>Coral Sea in its rounds<br><small>Off by default: Coral Sea is air only, and bots sit it out.</small></span></label>
   </div>
-  <p class="hint" id="e-event-note">Reborn Operations sets the time, clouds, weather, fog and wind itself, every round, and the browser lists it under Reborn Operations with the round now and the next. Cloud height, wind and cloud change rate stay as the preset has them (450 m, 30%, 33%). Admins can still change them with F9 for the rest of a round.</p>
+  <p class="hint" id="e-event-note"></p>
   <label class="check"><input type="checkbox" id="e-balance"><span>Team balance<br><small>When one team has 2 or more players more for 20 seconds, a player who has died on it moves to the other team, with no points lost. A Change Team that would make the teams uneven is refused.</small></span></label>
   <div id="e-classic-box">
-    <label class="check"><input type="checkbox" id="e-customworld"><span>Customise the world: time of day, day and night, weather, clouds, fog and wind<br><small>Changing any of them makes this a Reborn Operations server.</small></span></label>
+    <label class="check" id="e-customworld-box"><input type="checkbox" id="e-customworld"><span>Customise the world: time of day, day and night, weather, clouds, fog and wind<br><small>Changing any of them makes this a Reborn Operations server.</small></span></label>
     <p class="hint world-note" id="e-world-note"></p>
   </div>
   <fieldset class="world" id="e-world">
   <label class="check"><input type="checkbox" id="e-daynight"><span>Day and night: the light, the shadows and the sky follow the server's clock<br><small>Admins can change all of these while the server runs, with F9 in the game.</small></span></label>
-  <label class="check"><input type="checkbox" id="e-weathersystem"><span>Weather: the weather system and volumetric clouds, with the rain, fog and storms set below<br><small>Off: players see the game's own sky, by day and at night, and no rain or fog. Reborn Operations always has it.</small></span></label>
-  <div class="grid2">
+  <label class="check"><input type="checkbox" id="e-weathersystem"><span>Weather: the weather system and volumetric clouds, with the rain, fog and storms set below<br><small>Off: players see the game's own sky, by day and at night, and no rain or fog. Reborn Operations' rounds always have it.</small></span></label>
+  <div class="grid2" id="e-world-grid">
     <label class="field"><span>Time of day at the start (0 to 24)</span><input type="number" id="e-time" min="0" max="23.75" step="0.25"></label>
     <label class="field"><span>A day lasts, minutes (0: time stands still)</span><input type="number" id="e-dayminutes" min="0" max="1440" step="1"></label>
     <label class="field"><span>Cloud cover, %</span><input type="number" id="e-cloud" min="0" max="100" step="1"></label>
@@ -415,6 +427,7 @@ header { background: url(logo) right center / contain no-repeat, #111; }
     <label class="field"><span>Wind, % (how far the rain leans)</span><input type="number" id="e-wind" min="0" max="100" step="1"></label>
     <label class="field"><span>Cloud height, m over the sea (low: planes fly through the clouds)</span><input type="number" id="e-cloudheight" min="100" max="1500" step="50"></label>
   </div>
+  <button class="btn small" type="button" id="e-world-preset">Back to the Reborn Operations values</button>
   </fieldset>
   <div class="grid2">
     <label class="field"><span>Admin player IDs, separated by commas</span><input type="text" id="e-admins" maxlength="400" placeholder="A player sees their ID by pressing F9 in a match"></label>
@@ -592,11 +605,11 @@ function renderServers() {
     const body = h('div', {}, h('h3', {}, h('span', { class: 'dot ' + sv.state }), sv.name,
       h('span', { class: 'pill ' + (sv.state === 'running' ? 'green' : sv.state === 'refused' ? 'red' : sv.state === 'stopped' ? '' : 'amber'), text: STATE_WORDS[sv.state] || sv.state }),
       // A Trusted Community Server (1 Dec 2026): what the main backend says now (gmhost.py "trust").
-      sv.state === 'running' && sv.trust_approved ? h('span', { class: 'pill ' + (sv.trusted ? 'gold' : 'amber'), text: sv.trusted ? 'Trusted' : 'Trusted: paused while customised' }) : null), facts);
+      sv.state === 'running' && sv.trust_approved ? h('span', { class: 'pill ' + (sv.trusted ? 'gold' : 'amber'), text: sv.trusted ? 'Trusted' : 'Trusted: paused' }) : null), facts);
     if (sv.names && sv.names.length) body.append(h('div', { class: 'chips' }, sv.names.map(n => h('span', { class: 'chip', text: n }))));
     if (sv.why) body.append(h('div', { class: 'warn', text: sv.why }));
-    if (sv.state === 'running' && sv.trust_approved && sv.trusted) body.append(h('div', { class: 'warn ok', text: 'Listed as a Trusted Community Server while it runs the Classic or Reborn Operations preset.' }));
-    if (sv.state === 'running' && sv.trust_approved && !sv.trusted) body.append(h('div', { class: 'warn trust', text: 'Listed as a normal community server for now: ' + (sv.trust_why || 'it is not on a preset') + '. Switch it back to the Classic or Reborn Operations preset (Edit, then Save and restart it) and it is listed as trusted again.' }));
+    if (sv.state === 'running' && sv.trust_approved && sv.trusted) body.append(h('div', { class: 'warn ok', text: 'Listed as a Trusted Community Server.' }));
+    if (sv.state === 'running' && sv.trust_approved && !sv.trusted) body.append(h('div', { class: 'warn trust', text: 'Listed as a normal community server for now: ' + (sv.trust_why || 'the main server list could not tell what it runs') + '. Restart it with this package and it is listed as trusted again.' }));
     if (sv.state === 'running' && sv.reachable === false) body.append(h('div', { class: 'warn', text: 'Players outside your network cannot reach it yet: open UDP ' + sv.port + ' on your router.' }));
     if (sv.state === 'running' && sv.reachable === true) body.append(h('div', { class: 'warn ok', text: 'Players can reach it from the internet.' }));
     if (sv.state === 'running' && sv.hidden) body.append(h('div', { class: 'warn', text: 'Not in the server list (' + sv.hidden + '). Only the official server package is listed: update it (Update now) or download it again. Players can still join by Direct connect.' }));
@@ -774,19 +787,21 @@ function openEdit(n) {
     ...[[60, 'Recommended'], [30, 'Original'], [75, 'Experimental'], [100, 'Experimental']].map(([hz, word]) => h('option', { value: hz, text: hz + ' Hz - ' + word })));
   $('e-tick').value = String([30, 60, 75, 100].includes(sv.tick) ? sv.tick : 0);
   const reborn = sv.event === 'reborn_ops' || sv.night === true || sv.daybreak === true;
+  // A world of the owner's own (custom_world) is Reborn Operations' "Your own world" on this page (6 Dec 2026).
+  const own = !reborn && sv.custom_world === true;
   const times = Array.isArray(sv.times) && sv.times.length ? sv.times : sv.night ? ['night'] : sv.daybreak ? ['dawn'] : ['night', 'dawn'];
-  $('e-event').value = reborn ? 'reborn_ops' : ''; $('e-time-night').checked = times.includes('night'); $('e-time-dawn').checked = times.includes('dawn');
+  $('e-event').value = reborn || (own && state.night_ops) ? 'reborn_ops' : ''; $('e-reborn-world').value = own ? 'own' : 'rounds';
+  for (const t of TIMES) $('e-time-' + t).checked = times.includes(t);
   $('e-rotation').value = ['deck', 'alternate', 'list'].includes(sv.rotation) ? sv.rotation : 'deck'; $('e-event-coral').checked = sv.event_coral === true;
-  $('e-reborn-box').style.display = reborn ? '' : 'none';
+  drawRounds((Array.isArray(sv.rounds) ? sv.rounds : []).map(parseRound));
   $('e-listed').checked = sv.listed; $('e-autostart').checked = sv.autostart; $('e-balance').checked = sv.team_balance !== false;
   $('e-daynight').checked = sv.day_night === true; $('e-weathersystem').checked = sv.weather_system === true; $('e-time').value = sv.time ?? 16; $('e-dayminutes').value = sv.day_minutes ?? 0;
   $('e-cloud').value = sv.cloud_cover ?? 35; $('e-cloudrate').value = sv.cloud_rate ?? 33; $('e-weather').value = sv.weather ?? 0;
   $('e-fog').value = sv.fog ?? 0; $('e-groundfog').value = sv.ground_fog ?? 0; $('e-wind').value = sv.wind ?? 30;
   $('e-cloudheight').value = sv.cloud_height ?? 450;
-  $('e-customworld').checked = !reborn && sv.custom_world === true;
+  $('e-customworld').checked = own;
   $('e-admins').value = sv.admins ?? '';
-  $('e-night-box').style.display = $('e-event-note').style.display = state.night_ops ? '' : 'none';
-  if (!state.night_ops) $('e-reborn-box').style.display = 'none';
+  $('e-night-box').style.display = state.night_ops ? '' : 'none';
   worldLock();
   $('e-remove').style.display = fresh || state.config.servers.length < 2 ? 'none' : '';
   $('e-save-restart').style.display = fresh ? 'none' : '';
@@ -839,65 +854,121 @@ function drawMaps(rows) {
   });
 }
 function readMaps() { return [...$('e-maps').children].map(d => ({ key: d.dataset.key, on: d.querySelector('input').checked })); }
-// Reborn Operations (1 Dec 2026): the kind, its times (at least one), its rotation and Coral Sea.
+// Reborn Operations (1 Dec 2026): the kind, its times (at least one), its rotation, a list rotation's own rounds and
+// Coral Sea. Its "Your own world" (6 Dec 2026) is no event: a customised world (custom_world), listed as Reborn Operations.
+const TIMES = ['night', 'dawn', 'plain'], TIME_WORDS = { night: 'Night Ops', dawn: 'Daybreak', plain: 'Daytime (Classic)' };
+function rebornKind() { return state.night_ops && $('e-event').value === 'reborn_ops'; }
+function ownWorld() { return rebornKind() ? $('e-reborn-world').value === 'own' : !state.night_ops && $('e-customworld').checked; }
+function rebornRounds() { return rebornKind() && !ownWorld(); }
+function tickedTimes() { const t = TIMES.filter(x => $('e-time-' + x).checked); return t.length ? t : ['night', 'dawn']; }
 function eventFields() {
-  const reborn = $('e-event').value === 'reborn_ops';
-  const times = ['night', 'dawn'].filter(t => $('e-time-' + t).checked);
-  const t = times.length ? times : ['night', 'dawn'];
-  return { event: reborn ? 'reborn_ops' : '', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked,
+  const reborn = rebornRounds(), t = tickedTimes();
+  // The rounds and times are kept whatever is picked, so trying Your own world loses nothing (manager.py plays them
+  // only on a Reborn Operations server with the list rotation).
+  const rounds = readRounds().map(r => r.key + (r.time ? ':' + r.time : ''));
+  return { event: reborn ? 'reborn_ops' : '', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
            night: reborn && t.length === 1 && t[0] === 'night', daybreak: reborn && t.length === 1 && t[0] === 'dawn' };
 }
-$('e-event').addEventListener('change', () => { $('e-reborn-box').style.display = $('e-event').value === 'reborn_ops' ? '' : 'none'; worldLock(); });
+// A list rotation's own rounds (manager.py clean_config "rounds"; Community Night 1's "wake:night", "custom:tanksonly:plain"):
+// each a map and its time, a map more than once if wanted, played in order in place of the maps' own order.
+function parseRound(r) {
+  r = String(r).trim();
+  const cut = (r.match(/:/g) || []).length > (r.startsWith('custom:') ? 1 : 0) ? r.lastIndexOf(':') : -1;
+  return cut < 0 ? { key: r, time: '' } : { key: r.slice(0, cut), time: r.slice(cut + 1) };
+}
+function drawRounds(rows) {
+  const box = $('e-roundlist'); box.replaceChildren();
+  const times = tickedTimes();
+  rows.forEach((row, i) => {
+    const maps = state.maps.map(m => h('option', { value: m.key, text: m.title }));
+    if (!state.maps.some(m => m.key === row.key)) maps.push(h('option', { value: row.key, text: row.key + ' (not installed)' }));
+    const when = times.map(t => h('option', { value: t, text: TIME_WORDS[t] }));
+    if (row.time && !times.includes(row.time)) when.push(h('option', { value: row.time, text: (TIME_WORDS[row.time] || row.time) + ' (not ticked above)' }));
+    if (!row.time) when.unshift(h('option', { value: '', text: 'Its time in turn' }));
+    const map = h('select', { 'aria-label': 'Map of round ' + (i + 1) }, ...maps), time = h('select', { 'aria-label': 'Time of round ' + (i + 1) }, ...when);
+    map.value = row.key; time.value = row.time;
+    const move = (j) => { const r = readRounds(); [r[i], r[j]] = [r[j], r[i]]; drawRounds(r); };
+    box.append(h('div', { 'data-round': i }, h('span', { class: 'num', text: (i + 1) + '.' }), map, time,
+      h('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => move(i - 1) }, 'Up'),
+      h('button', { class: 'btn small', type: 'button', disabled: i === rows.length - 1, onclick: () => move(i + 1) }, 'Down'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => { const r = readRounds(); r.splice(i, 1); drawRounds(r); } }, 'Remove')));
+  });
+  $('e-roundlist').style.display = rows.length ? '' : 'none';
+  $('e-roundlist-note').textContent = rows.length ? 'The server plays these in order, then starts again from the first.'
+    : 'No rounds listed: the maps above are played in their order, the times ticked above in turn. Add rounds to pick each map and its time yourself, a map more than once if you like.';
+}
+function readRounds() { return [...$('e-roundlist').children].map(d => { const [map, time] = d.querySelectorAll('select'); return { key: map.value, time: time.value }; }); }
+$('e-round-add').onclick = () => {
+  const r = readRounds(), on = readMaps().filter(m => m.on).map(m => m.key);
+  r.push({ key: on[r.length % Math.max(1, on.length)] || (state.maps[0] || {}).key || 'wake', time: tickedTimes()[r.length % tickedTimes().length] });
+  drawRounds(r);
+};
+$('e-event').addEventListener('change', worldLock);
+$('e-reborn-world').addEventListener('change', worldLock);
+$('e-rotation').addEventListener('change', worldLock);
 // Classic locks the world (TekRantGaming, 1 Dec 2026: "if they select classic, it should have pretty much locked into
-// that preset. They can customize it. The second they customize it, it shouldn't be classed as classic anymore"): the
-// world's settings greyed at the original game's (manager.py CLASSIC_WORLD) until Customise the world is ticked, and
-// then the page says the server is listed as Reborn Operations. Reborn Operations sets its world itself every round.
+// that preset"): the world's settings greyed at the original game's (manager.py CLASSIC_WORLD). Reborn Operations is the
+// owner's to set up (TekRantGaming, 6 Dec 2026: "they can also use the presets that we've made there, but they can also
+// fully customize the entire thing to their liking"): its rounds set the time, clouds, weather and fog each round and
+// leave cloud height, wind and cloud change rate to the owner; Your own world opens every setting.
 const CLASSIC_WORLD = { 'e-daynight': false, 'e-weathersystem': false, 'e-time': 16, 'e-dayminutes': 0, 'e-cloud': 35, 'e-cloudrate': 33,
   'e-weather': 0, 'e-fog': 0, 'e-groundfog': 0, 'e-wind': 30, 'e-cloudheight': 450 };
-// Reborn Operations' world as shipped (manager.py REBORN_WORLD; TekRantGaming, 1 Dec 2026): its rounds set the rest, and
-// these three, which would stay for every round, are the preset's, so the world's settings are greyed on it too.
+// Reborn Operations' rounds as we set them up: the three that stay for every round.
 const REBORN_WORLD = { 'e-cloudrate': 33, 'e-wind': 30, 'e-cloudheight': 450 };
-function classicKind() { return !state.night_ops || $('e-event').value !== 'reborn_ops'; }
 function worldLock() {
-  const classic = classicKind(), custom = classic && $('e-customworld').checked, locked = classic && !custom;
-  $('e-classic-box').style.display = classic ? '' : 'none';
-  $('e-event-note').style.display = classic ? 'none' : '';  // Reborn Operations' own line, under its kind only
+  const reborn = rebornKind(), own = ownWorld(), rounds = reborn && !own, locked = !reborn && !own;
+  $('e-reborn-box').style.display = reborn ? '' : 'none';
+  $('e-rounds-box').style.display = rounds ? '' : 'none';
+  $('e-roundlist-box').style.display = rounds && $('e-rotation').value === 'list' ? '' : 'none';
+  $('e-classic-box').style.display = reborn ? 'none' : '';
+  $('e-customworld-box').style.display = state.night_ops ? 'none' : '';  // a package without Reborn Operations only
+  $('e-event-note').style.display = reborn ? '' : 'none';
+  $('e-event-note').textContent = rounds
+    ? 'Each round sets its own time, clouds, weather and fog, and the browser lists the server under Reborn Operations with the round now and the next. Cloud height, wind and cloud change rate below are yours and stay for every round. Admins can change the world with F9 for the rest of a round.'
+    : 'Your own world, every round: day and night, the weather system, storms, fog, clouds and wind as you set them below. Weather off gives the original game\'s sky. The browser lists the server under Reborn Operations. Admins can change the world with F9.';
   if (locked)
     for (const [id, v] of Object.entries(CLASSIC_WORLD)) { if (typeof v === 'boolean') $(id).checked = v; else $(id).value = v; }
-  if (!classic)
-    for (const [id, v] of Object.entries(REBORN_WORLD)) $(id).value = v;
-  $('e-world').disabled = locked || !classic;
-  $('e-world').title = locked ? 'Locked: Classic keeps the original game\'s world. Tick Customise the world to change it.'
-    : !classic ? 'Reborn Operations sets its own world every round.' : '';
-  $('e-world-note').classList.toggle('custom', custom);
-  $('e-world-note').textContent = locked
-    ? "Locked: Classic is the original game, so its time of day, sky and weather stay as they were in 2009, and admins can't change them with F9."
-    : 'This server will be listed as Reborn Operations, not Classic: its world is your own. Admins can change it with F9.';
-  trustNote(custom);
+  $('e-world').disabled = locked;
+  for (const el of $('e-world').querySelectorAll('input')) el.disabled = rounds && !(el.id in REBORN_WORLD);
+  $('e-world-preset').style.display = rounds ? '' : 'none';
+  $('e-world').title = locked ? 'Locked: Classic keeps the original game\'s world. Choose Reborn Operations to change it.' : '';
+  $('e-world-note').classList.toggle('custom', own);
+  $('e-world-note').textContent = own
+    ? 'This server will be listed as Reborn Operations, not Classic: its world is your own. Admins can change it with F9.'
+    : state.night_ops
+      ? "Locked: Classic is the original game, so its time of day, sky and weather stay as they were in 2009, and admins can't change them with F9. To set the world yourself, choose Reborn Operations as the kind of server."
+      : "Locked: Classic is the original game, so its time of day, sky and weather stay as they were in 2009, and admins can't change them with F9.";
+  trustNote();
 }
-// A Trusted Community Server (TekRantGaming, 1 Dec 2026: "trusted community servers need to run the presets only or they
-// lose the flag ... add a warning in the UI of the community server about this so server admins are aware of it"): the
-// main backend lists it as trusted only on Classic or Reborn Operations as shipped (plasma.py world_preset); customised,
-// as a normal community server, and on a preset again as trusted again. Shown only on a trusted host's manager.
-function trustNote(custom) {
+$('e-world-preset').onclick = () => { for (const [id, v] of Object.entries(REBORN_WORLD)) $(id).value = v; };
+// A Trusted Community Server (TekRantGaming, 1 Dec 2026, and 6 Dec 2026: "the presets are there to ensure that classic
+// remains classic"): Classic only as the original game, Reborn Operations however its owner sets it up (plasma.py
+// world_preset). Shown only on a trusted host's manager.
+function trustNote() {
   const box = $('e-trust-note');
   const sv = state.servers && state.servers[editing - 1] || {};
   box.style.display = state.trust_approved ? '' : 'none';
   if (!state.trust_approved) return;
-  box.classList.toggle('off', custom);
-  box.replaceChildren(h('b', { text: custom ? 'Trusted Community Server: not with these settings' : 'Trusted Community Server' }),
-    'This server is a Trusted Community Server. Trusted servers must run the Classic or Reborn Operations preset. If you customise the world, it will be listed as a normal community server until you switch back to a preset.',
-    custom ? ' With Customise the world ticked, it will be listed as a normal community server once it restarts.'
-      : sv.trust_approved && !sv.trusted && sv.state === 'running' ? ' It is listed as a normal community server now (' + (sv.trust_why || 'not on a preset') + '): save it on a preset and restart it to be listed as trusted again.' : '');
+  const paused = sv.trust_approved && !sv.trusted && sv.state === 'running';
+  box.classList.toggle('off', !!paused);
+  box.replaceChildren(h('b', { text: 'Trusted Community Server' }),
+    rebornKind() || ownWorld()
+      ? 'Reborn Operations keeps your trusted status however you set it up: our rounds, your own times and weather, or a world all of your own.'
+      : 'Classic keeps your trusted status as the original game, exactly as it was in 2009, so its world is locked: players pick a Classic server to play the original. To change the time, the sky or the weather and keep your trusted status, choose Reborn Operations.',
+    paused ? ' It is listed as a normal community server now (' + (sv.trust_why || 'the main server list could not tell what it runs') + '): restart it with this package to be listed as trusted again.' : '');
 }
 $('e-customworld').addEventListener('change', worldLock);
-for (const t of ['night', 'dawn'])  // one time at least: the other is ticked again when both would be off
-  $('e-time-' + t).addEventListener('change', () => { if (!$('e-time-night').checked && !$('e-time-dawn').checked) $('e-time-' + (t === 'night' ? 'dawn' : 'night')).checked = true; });
+for (const t of TIMES)  // one time at least: another is ticked again when all would be off
+  $('e-time-' + t).addEventListener('change', () => { if (!TIMES.some(x => $('e-time-' + x).checked)) $('e-time-' + (t === 'night' ? 'dawn' : 'night')).checked = true; drawRounds(readRounds()); });
 async function saveEdit(restart) {
   const maps = readMaps().filter(r => r.on).map(r => r.key);
   if (!maps.length) return toast('Pick at least one map.', true);
   const name = $('e-name').value.trim();
   if (!name) return toast('Give the server a name.', true);
+  if (rebornRounds() && $('e-rotation').value === 'list') {
+    const off = readRounds().findIndex(r => r.time && !tickedTimes().includes(r.time));
+    if (off >= 0) return toast('Round ' + (off + 1) + ' is a ' + (TIME_WORDS[readRounds()[off].time] || readRounds()[off].time) + ' round: tick ' + (TIME_WORDS[readRounds()[off].time] || 'that time') + ' rounds above, or change it.', true);
+  }
   const port = Number($('e-port').value);
   const servers = state.config.servers.map(x => Object.assign({}, x));
   if (servers.some((x, i) => i !== editing - 1 && x.port === port)) return toast('Another server has port ' + port + '.', true);
@@ -909,7 +980,7 @@ async function saveEdit(restart) {
     ...eventFields(), port: port, max_players: Number($('e-max').value), bots: Number($('e-bots').value) || 0, bots_skill: Number($('e-bots-skill').value),
     tickets: ['auto', 'map'].includes($('e-tickets').value) ? $('e-tickets').value : Number($('e-tickets').value), autostart: $('e-autostart').checked,
     tick: Number($('e-tick').value) || 0,
-    custom_world: classicKind() && $('e-customworld').checked,
+    custom_world: ownWorld(),
     day_night: $('e-daynight').checked, weather_system: $('e-weathersystem').checked, time: Number($('e-time').value) || 0, day_minutes: Number($('e-dayminutes').value) || 0,
     cloud_cover: Number($('e-cloud').value) || 0, cloud_rate: Number($('e-cloudrate').value) || 0, weather: Number($('e-weather').value) || 0,
     fog: Number($('e-fog').value) || 0, ground_fog: Number($('e-groundfog').value) || 0, wind: Number($('e-wind').value) || 0,

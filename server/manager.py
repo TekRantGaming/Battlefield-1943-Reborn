@@ -583,17 +583,19 @@ def new_server(name, port):
             # Customise the world (TekRantGaming, 1 Dec 2026: "if they select classic, it should have pretty much locked
             # into that preset. They can customize it. The second they customize it, it shouldn't be classed as classic
             # anymore"): off, a Classic server keeps the original game's world (CLASSIC_WORLD below; gmhost.py refuses
-            # an admin's F9 change); on, the world above is the host's and the server is listed as Reborn Operations.
+            # an admin's F9 change); on, the world above is the host's and the server is listed as Reborn Operations
+            # (the page's Reborn Operations "Your own world" since 6 Dec 2026; a trusted host keeps its mark on it).
             'custom_world': False}
 
 
 # A Classic server's world (gmhost.py CLASSIC_WORLD): the original game's, as new_server() has it.
 CLASSIC_WORLD = {'day_night': False, 'time': 16.0, 'day_minutes': 0, 'cloud_cover': 35, 'cloud_rate': 33, 'weather': 0,
                  'fog': 0, 'ground_fog': 0, 'wind': 30, 'cloud_height': 450, 'weather_system': False}
-# Reborn Operations' world as shipped (TekRantGaming, 1 Dec 2026, with the trusted servers' presets): its rounds set the
-# clock, clouds, weather and fog, and these three, which would stay for every round, are the preset's too (plasma.py
-# REBORN_WORLD: a trusted server with others is listed as a normal community server).
-REBORN_WORLD = {'cloud_rate': 33, 'wind': 30, 'cloud_height': 450}
+# Reborn Operations (TekRantGaming, 6 Dec 2026: "if a server operator is running reborn operations, they can also use
+# the presets that we've made there, but they can also fully customize the entire thing to their liking, whilst also
+# maintaining the trusted community server status"): its rounds set the clock, clouds, weather and fog, and cloud height,
+# wind and cloud change rate, which stay for every round, are the owner's (450 m, 30% and 33% as shipped; until 6 Dec
+# held there on every Reborn Operations server). A world all of the owner's own is Reborn Operations too (custom_world).
 
 
 def clean_text(value, limit):
@@ -699,8 +701,11 @@ def clean_config(raw):
         # owner's choice carries over with no file rewritten.
         # 'plain' (Community Night 1, 3 Dec 2026): a round with no event, the original game's daytime world (gmhost.py).
         times = [t for t in ('night', 'dawn', 'plain') if isinstance(s.get('times'), list) and t in s['times']]
+        # Kept on any server (6 Dec 2026), so an owner who tries Your own world or Classic and comes back finds their
+        # Reborn Operations rounds as they left them; only a Reborn Operations server plays them.
+        entry['times'] = times or ['night', 'dawn']
         if s.get('event') == 'reborn_ops':
-            entry['event'], entry['times'] = 'reborn_ops', times or ['night', 'dawn']
+            entry['event'] = 'reborn_ops'
         elif s.get('night') is True:
             entry['event'], entry['times'] = 'reborn_ops', ['night']
         elif s.get('daybreak') is True:
@@ -719,7 +724,7 @@ def clean_config(raw):
             when = r[len(key) + 1:]
             if key in MAP_TITLE and (not when or when in entry['times']):
                 rounds.append(key + (':' + when if when else ''))
-        entry['rounds'] = rounds if entry['event'] == 'reborn_ops' and entry['rotation'] == 'list' else []
+        entry['rounds'] = rounds  # played only on a Reborn Operations server with the list rotation (commands)
         entry['event_coral'] = s.get('event_coral') is True
         entry['night'] = entry['event'] == 'reborn_ops' and entry['times'] == ['night']
         entry['daybreak'] = entry['event'] == 'reborn_ops' and entry['times'] == ['dawn']
@@ -748,8 +753,6 @@ def clean_config(raw):
             entry['custom_world'] = entry['day_night'] or entry['weather_system']
         if entry['event'] != 'reborn_ops' and not entry['custom_world']:
             entry.update(CLASSIC_WORLD)
-        if entry['event'] == 'reborn_ops':
-            entry.update(REBORN_WORLD)
         entry['admins'] = ','.join(a for a in (''.join(c for c in part if c in '0123456789abcdefABCDEF').upper()[:8]
                                                for part in str(s.get('admins') or '').replace(';', ',').replace(' ', ',').split(','))
                                    if a)[:400]
@@ -1366,7 +1369,8 @@ class Manager:
         s = self.cfg['servers'][n - 1]
         maps = [m for m in s['maps'] if m in MAP_LEVEL] or ['wake']
         # A list rotation's own rounds (clean_config): the game plays them in order; it starts on the first's map.
-        rounds = [r for r in s.get('rounds') or [] if round_key(r) in MAP_LEVEL]
+        listed = s.get('event') == 'reborn_ops' and s.get('rotation') == 'list'
+        rounds = [r for r in s.get('rounds') or [] if round_key(r) in MAP_LEVEL] if listed else []
         if rounds:
             maps = list(dict.fromkeys(round_key(r) for r in rounds))
         # Reborn Operations: its rounds' times, dealt with the maps by the server's rotation (server_rotation.cpp).

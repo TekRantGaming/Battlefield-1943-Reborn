@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.8.9 (6 December 2026): an update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Servers**
+- **More stable servers:** fixes for the server crashes seen on full and busy servers during Community Night.
+- **Joining a full server with bots:** you take a bot's place straight away.
+- **Players get back in first after a restart:** bots join 75 seconds after a server starts.
+- **A server that has recovered from a problem restarts itself at the end of the round** (at once when nobody is on),
+  and tells its players first.
+- **Server browser:** the official servers without bots are always listed beside the ones with bots.
+
+**Server owners: the server manager**
+- **Trusted Community Servers:** Classic stays the original game exactly as it was, so its world stays locked.
+  Reborn Operations keeps the trusted mark however you set it up.
+- **Your own world is now part of Reborn Operations:** choose Reborn Operations, then **World: Your own world**, for
+  day and night, storms, light weather or none, fog, clouds, wind or the original game's sky. (It was Classic's
+  Customise the world.)
+- **Reborn Operations rounds:** set the cloud height, wind and cloud change rate yourself, or put ours back with one
+  button.
+- **Daytime (Classic) rounds:** the original game's daytime look, with no storm, beside Night Ops and Daybreak.
+- **Pick every round yourself:** the In order rotation takes your own list of rounds, each a map and its time, and a
+  map can come more than once.
+- **Saving a server on the manager page keeps the round list** set in server.json (it was lost before).
+
+**Custom Match**
+- **Everything the servers got is in Custom Match too:** bots join at once, and a match that has recovered from a
+  problem restarts itself at the end of the round, tells its players first, and your game joins it again.
+- **Reborn Operations in Custom Match:** Night Ops, Daybreak and Daytime (Classic) rounds, shuffled, in turn or in your
+  own order on every map of your rotation, Coral Sea included. Cloud height, wind and cloud change rate stay as you set
+  them on the Weather tab, and each round is announced in chat with the one after it.
+- General bug fixes.
+
 ## 0.4.8.8 (4 December 2026): an update
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your

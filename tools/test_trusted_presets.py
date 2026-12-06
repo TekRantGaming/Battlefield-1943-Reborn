@@ -1,25 +1,25 @@
-"""Trusted Community Servers run the presets only (TekRantGaming, 1 Dec 2026: "trusted community servers need to run the
-presets only or they lose the flag and go back to a normal community server. If an already approved server then switches
-back to a preset they automatically get listed again ... what I mean by presets is the classic and the reborn operations
-one"). His picks the same day: Reborn Operations' cloud height, wind and cloud change rate stay as shipped (the manager
-greys them); its night/dawn times, rotation and Coral Sea are its own options; an admin's F9 for the rest of a round is
-part of it; a host from before 0.4.8.6 (it says nothing of its world) is a normal community server until it updates.
-Without the game.
+"""Trusted Community Servers: Classic stays Classic, Reborn Operations is the owner's (TekRantGaming, 1 Dec 2026, then
+6 Dec 2026: "the presets are there to ensure that classic remains classic. But if a server operator is running reborn
+operations, they can also use the presets that we've made there, but they can also fully customize the entire thing to
+their liking, whilst also maintaining the trusted community server status"). A trusted host's server keeps its mark on
+Classic untouched or on Reborn Operations however it is set up (its rounds with any cloud height, wind and cloud change
+rate, or a world all its own); a host from before 0.4.8.6 (it says nothing of its world) is a normal community server
+until it updates. Without the game.
 
 Checks:
-- server/plasma.py world_preset: Classic, Reborn Operations (any times), customised (each switch), a changed Reborn
-  world (each of the three), an older host, an old Night Ops host.
-- server/manager.py: a Reborn Operations server gets the preset's three whatever was saved, and its host the same
-  values; a customised Classic server keeps its own; server_status passes the host's "trust" to the page and the
+- server/plasma.py world_preset: Classic; Reborn Operations (any times, any of the three changed); a world of the
+  host's own (each switch) is Reborn Operations; an older host is neither; an old Night Ops host is Reborn Operations.
+- server/manager.py: a Reborn Operations server keeps the owner's cloud rate, wind and cloud height, and its host gets
+  them; a customised server keeps its own; a server's rounds and times are kept whatever its kind, played only on a
+  Reborn Operations server with the list rotation; server_status passes the host's "trust" to the page and the
   approval is remembered (trusted_host.json) for the Edit page while the servers are stopped.
 - End to end on 127.0.0.5 (FESL 18641, Theater 18646, registry 18650; nothing else of another backend is touched): a
-  backend with a promoted list, real hosts (gmhost.py) with host keys:
-  trusted + Classic = trusted; trusted + Reborn Operations (both times, night only) = trusted; trusted + customised
-  (--custom-world, --day-night, --weather-system) = a normal community server; trusted + Reborn with a changed wind or
-  cloud height = normal; a host not in the list = community; one trusted server started Classic, then customised,
-  then Classic again: trusted, normal, trusted again with no change to the list; the backend's log lines; each host's
-  status file (what its manager shows); an older host's registration = normal; a Custom Match style status turning
-  customised = normal at once, its host told; the rows as an older game (0.4.8.5) and Direct connect get them.
+  backend with a promoted list, real hosts (gmhost.py) with host keys: trusted + Classic, trusted + Reborn Operations
+  (both times, night only, a changed wind, a changed cloud height), trusted + a world of its own (--custom-world,
+  --day-night, --weather-system) = all trusted, the customised ones listed as Reborn Operations; a host not in the
+  list = community; one trusted server started Classic, then customised, then Classic again: trusted all the way, its
+  kind following; an older host's registration = normal, told why; a Custom Match style status turning customised =
+  still trusted, now Reborn Operations; the rows as an older game (0.4.8.5) and Direct connect get them.
 
     python -I tools/test_trusted_presets.py [--keep]
 """
@@ -83,24 +83,20 @@ check('world_preset: Classic with day and night or the weather system off but va
       wp({'custom_world': False, 'day_night': False, 'weather_system': False})[0] == 'classic')
 for what, m in (('Customise the world', {'custom_world': True}), ('day and night', {'custom_world': False, 'day_night': True}),
                 ('the weather system', {'custom_world': False, 'weather_system': True})):
-    p, why = wp(m)
-    check('world_preset: %s is no preset ("customised")' % what, p == '' and 'customised' in why, (p, why))
+    check('world_preset: a world of its own (%s) is Reborn Operations' % what, wp(m) == ('reborn_ops', ''), wp(m))
 check('world_preset: Reborn Operations as shipped', wp(REBORN) == ('reborn_ops', ''))
-for times in (['night'], ['dawn']):
-    check('world_preset: Reborn Operations with %s only is still the preset' % times[0],
+for times in (['night'], ['dawn'], ['plain'], ['night', 'dawn', 'plain']):
+    check('world_preset: Reborn Operations with %s is Reborn Operations' % '+'.join(times),
           wp(dict(REBORN, times=times))[0] == 'reborn_ops')
 for key, value in (('wind', 0.8), ('cloud_rate', 0.9), ('cloud_height', 300.0)):
-    p, why = wp(dict(REBORN, world=dict(REBORN['world'], **{key: value})))
-    check('world_preset: Reborn Operations with its %s changed is no preset' % key.replace('_', ' '),
-          p == '' and key.replace('_', ' ') in why, (p, why))
-check('world_preset: Reborn Operations within a rounding of the preset is the preset',
-      wp(dict(REBORN, world={'cloud_rate': 0.3301, 'wind': 0.2999, 'cloud_height': 450.2}))[0] == 'reborn_ops')
-check('world_preset: Reborn Operations whose world is not said is no preset',
-      wp({k: v for k, v in REBORN.items() if k != 'world'})[0] == '')
-check('world_preset: a nonsense world value is no preset', wp(dict(REBORN, world={'cloud_rate': 'x', 'wind': None}))[0] == '')
+    check('world_preset: Reborn Operations with its %s changed is still Reborn Operations' % key.replace('_', ' '),
+          wp(dict(REBORN, world=dict(REBORN['world'], **{key: value}))) == ('reborn_ops', ''))
+check('world_preset: Reborn Operations whose world is not said is still Reborn Operations',
+      wp({k: v for k, v in REBORN.items() if k != 'world'})[0] == 'reborn_ops')
 p, why = wp({'name': 'old', 'night': False})
-check('world_preset: an older host (no custom_world) is no preset', p == '' and 'older' in why, (p, why))
-check('world_preset: an old Night Ops host is no preset', wp({'custom_world': False, 'night': True})[0] == '')
+check('world_preset: an older host (no custom_world) is neither', p == '' and 'older' in why, (p, why))
+check('world_preset: an old Night Ops host that says its world is Reborn Operations',
+      wp({'custom_world': False, 'night': True})[0] == 'reborn_ops')
 
 # ---------------------------------------------------------------------------------------------------- manager
 
@@ -117,16 +113,28 @@ def commands(entry):
 
 
 s = server(event='reborn_ops', wind=80, cloud_rate=90, cloud_height=300)
-check("manager: a Reborn Operations server gets the preset's cloud rate, wind and cloud height whatever was saved",
-      (s['cloud_rate'], s['wind'], s['cloud_height']) == (33, 30, 450), s)
+check("manager: a Reborn Operations server keeps the owner's cloud rate, wind and cloud height",
+      (s['cloud_rate'], s['wind'], s['cloud_height']) == (90, 80, 300), s)
 h = commands(s)
-check('manager: ... and its host the same values (--cloud-rate 0.33, --wind 0.3, --cloud-height 450)',
-      h[h.index('--cloud-rate') + 1] == '0.33' and h[h.index('--wind') + 1] == '0.3' and
-      h[h.index('--cloud-height') + 1] == '450', ' '.join(h))
+check('manager: ... and its host gets them (--cloud-rate 0.9, --wind 0.8, --cloud-height 300)',
+      h[h.index('--cloud-rate') + 1] == '0.9' and h[h.index('--wind') + 1] == '0.8' and
+      h[h.index('--cloud-height') + 1] == '300', ' '.join(h))
 s = server(night=True, wind=70)  # a Night Ops server.json of 0.4.8: Reborn Operations at night
-check('manager: a Night Ops server.json from before gets the preset too', s['event'] == 'reborn_ops' and s['wind'] == 30, s)
+check('manager: a Night Ops server.json from before is Reborn Operations and keeps its wind',
+      s['event'] == 'reborn_ops' and s['wind'] == 70, s)
 s = server(custom_world=True, wind=70, cloud_height=300)
-check('manager: a customised Classic server keeps its own wind and cloud height', s['wind'] == 70 and s['cloud_height'] == 300, s)
+check('manager: a server with its own world keeps its own wind and cloud height', s['wind'] == 70 and s['cloud_height'] == 300, s)
+ROUNDS = ['wake:night', 'iwo:plain', 'wake:plain']
+s = server(event='reborn_ops', rotation='list', times=['night', 'plain'], rounds=ROUNDS)
+h = commands(s)
+check('manager: a Reborn Operations list rotation keeps its rounds (Daytime (Classic) too) and its host has the times',
+      s['rounds'] == ROUNDS and h[h.index('--times') + 1] == 'night,plain', (s['rounds'], ' '.join(h)))
+s = server(custom_world=True, rotation='list', times=['night', 'plain'], rounds=ROUNDS)
+check("manager: Your own world keeps the rounds and times for later, and its host plays neither",
+      s['rounds'] == ROUNDS and s['times'] == ['night', 'plain'] and '--event' not in commands(s) and
+      '--custom-world' in commands(s), (s, commands(s)))
+s = server(event='reborn_ops', rotation='deck', times=['night'], rounds=ROUNDS)
+check('manager: a round whose time is not ticked is left out', s['rounds'] == ['wake:night'], s['rounds'])
 
 
 class Proc:
@@ -149,9 +157,9 @@ check('manager: a host the backend said nothing of: not trusted, nothing remembe
       out['trusted'] is False and out['trust_approved'] is False and not m.trust_known() and
       not os.path.exists(manager.TRUST_FILE), out)
 m, out = status_of({'state': 'registered', 'trust_approved': True, 'trusted': False,
-                    'trust_why': 'its world is customised'})
+                    'trust_why': 'an older server package'})
 check("manager: the host's trust passed to the page (paused, why)", out['trust_approved'] and not out['trusted'] and
-      out['trust_why'] == 'its world is customised', out)
+      out['trust_why'] == 'an older server package', out)
 m2 = manager.Manager.__new__(manager.Manager)
 check('manager: the approval remembered for the Edit page (trusted_host.json, a new manager reads it)',
       m2.trust_known() is True and json.loads(read(manager.TRUST_FILE)).get('approved') is True, read(manager.TRUST_FILE))
@@ -251,56 +259,46 @@ try:
     rows = listed()
     trusted = lambda r: r.get('promoted') is True and r.get('official') is True
     community = lambda r: r.get('promoted') is False and r.get('official') is False
-    for name in ('Trusted Classic', 'Trusted Reborn', 'Trusted Reborn night only', 'Trusted Switch'):
-        check('e2e: trusted + preset = trusted: "%s" on the Reborn tab, marked trusted' % name, trusted(rows[name]), rows[name])
+    for name in ('Trusted Classic', 'Trusted Reborn', 'Trusted Reborn night only', 'Trusted Switch',
+                 'Trusted Customised', 'Trusted Day and night', 'Trusted Weather', 'Trusted Reborn wind',
+                 'Trusted Reborn clouds'):
+        check('e2e: trusted host, "%s": on the Reborn tab, marked trusted' % name, trusted(rows[name]), rows[name])
         st = status(name)
         check('e2e: ... and its host is told so (its manager shows Trusted)', st.get('trust_approved') is True and
               st.get('trusted') is True and st.get('trust_why') == '', st)
-    for name, why in (('Trusted Customised', 'customised'), ('Trusted Day and night', 'customised'),
-                      ('Trusted Weather', 'customised'), ('Trusted Reborn wind', 'wind'),
-                      ('Trusted Reborn clouds', 'cloud height')):
-        check('e2e: trusted + not a preset = a normal community server: "%s"' % name, community(rows[name]), rows[name])
-        st = status(name)
-        check('e2e: ... its host told: approved, paused, why (%s)' % why, st.get('trust_approved') is True and
-              st.get('trusted') is False and why in st.get('trust_why', ''), st)
-    check('e2e: a customised trusted server is still listed as Reborn Operations (custom world)',
-          rows['Trusted Customised'].get('event') == 'reborn_ops' and rows['Trusted Customised'].get('custom_world'),
-          rows['Trusted Customised'])
+    for name in ('Trusted Customised', 'Trusted Day and night', 'Trusted Weather'):
+        check('e2e: "%s", a world of its own, is listed as Reborn Operations (custom world)' % name,
+              rows[name].get('event') == 'reborn_ops' and rows[name].get('custom_world'), rows[name])
+    check('e2e: Classic untouched is listed as Classic', not rows['Trusted Classic'].get('custom_world') and
+          not rows['Trusted Classic'].get('event'), rows['Trusted Classic'])
     check('e2e: a host not in the list: community, told not approved', community(rows['Untrusted Classic']) and
           status('Untrusted Classic').get('trust_approved') is False, (rows['Untrusted Classic'], status('Untrusted Classic')))
     log = read(backend_log)
-    check("e2e: the backend's log says each paused one (5) with why, and the approval stays",
-          log.count("is a trusted host's") == 5 and 'its world is customised: listed as a normal community server' in log
-          and "its Reborn Operations world is changed (wind)" in log and '(its approval stays)' in log, log[-1500:])
-    host_log = read(os.path.join(base, 'host_18663.log'))
-    check("e2e: the customised host's own log says it", 'listed as a normal community server until it runs' in host_log,
-          host_log[-600:])
+    check("e2e: the backend's log pauses none of them", "is a trusted host's" not in log, log[-1500:])
     # The rows as an older game gets them (0.4.8.5: it reads official and promoted only) and Direct connect.
     old = listed('0.4.8.5')
-    check('e2e: an older game (0.4.8.5) sees the paused one as community, the trusted one as trusted',
-          community(old['Trusted Customised']) and trusted(old['Trusted Classic']),
+    check('e2e: an older game (0.4.8.5) sees the customised and the Classic one as trusted',
+          trusted(old['Trusted Customised']) and trusted(old['Trusted Classic']),
           (old['Trusted Customised'], old['Trusted Classic']))
     found = ask({'op': 'find', 'address': HOST, 'port': 18663, 'version': '0.4.8.6'}).get('server') or {}
-    check('e2e: Direct connect (find) says not promoted for the paused one', found.get('promoted') is False and
-          found.get('official') is False, found)
+    check('e2e: Direct connect (find) says promoted for the customised one', found.get('promoted') is True and
+          found.get('official') is True, found)
 
     # One trusted server: Classic (trusted above), then customised, then Classic again, the list untouched.
     next(p for p in procs if 'Trusted Switch' in p.args).terminate()
     check('e2e: Trusted Switch stopped: off the list', wait_for(lambda: 'Trusted Switch' not in listed(), 20))
     host('Trusted Switch', 18669, ['--custom-world', '--day-night', '--time', '21'])
-    check('e2e: Trusted Switch customised: listed as a normal community server',
-          wait_for(lambda: community(listed()['Trusted Switch']) and status('Trusted Switch').get('trusted') is False
-                   and status('Trusted Switch').get('trust_approved') is True, 20), (listed().get('Trusted Switch'),
-                                                                                    status('Trusted Switch')))
+    check('e2e: Trusted Switch customised: still trusted, now Reborn Operations',
+          wait_for(lambda: trusted(listed()['Trusted Switch']) and listed()['Trusted Switch'].get('custom_world')
+                   and status('Trusted Switch').get('trusted') is True, 20),
+          (listed().get('Trusted Switch'), status('Trusted Switch')))
     procs[-1].terminate()
     check('e2e: Trusted Switch stopped again', wait_for(lambda: 'Trusted Switch' not in listed(), 20))
     host('Trusted Switch', 18669, [])
-    check('e2e: Trusted Switch back on Classic: trusted again with nothing done',
-          wait_for(lambda: trusted(listed()['Trusted Switch']) and status('Trusted Switch').get('trusted') is True, 20),
+    check('e2e: Trusted Switch back on Classic: trusted, listed as Classic',
+          wait_for(lambda: trusted(listed()['Trusted Switch']) and not listed()['Trusted Switch'].get('custom_world')
+                   and status('Trusted Switch').get('trusted') is True, 20),
           (listed().get('Trusted Switch'), status('Trusted Switch')))
-    log = read(backend_log)
-    check("e2e: the backend's log says it was trusted again, back on the Classic preset",
-          '"Trusted Switch" trusted again: back on the Classic preset' in log, log[-1500:])
     check('e2e: the promoted list was never changed', json.loads(read(promoted_file))['servers'][0]['key'] == TRUSTED_KEY)
 
     # An older host (no custom_world in its registration), with a valid host key: normal until it updates.
@@ -317,6 +315,10 @@ try:
               community(listed()['Trusted Old']), listed()['Trusted Old'])
         check('e2e: ... told why (an older server package)', told.get('op') == 'trust' and told.get('approved') is True and
               told.get('trusted') is False and 'older server package' in told.get('why', ''), told)
+        log = read(backend_log)
+        check("e2e: the backend's log says the older one is paused, its approval kept",
+              log.count("is a trusted host's") == 1 and 'older server package' in log and '(its approval stays)' in log,
+              log[-1500:])
     # A Custom Match style host whose status turns customised after it registered trusted.
     link = socket.create_connection((HOST, REG), timeout=10)
     lf = link.makefile()
@@ -330,10 +332,9 @@ try:
     check('e2e: a trusted Classic registration: trusted, told so', trusted(listed()['Trusted Match']) and
           told.get('trusted') is True, (listed()['Trusted Match'], told))
     link.sendall((json.dumps({'op': 'status', 'players': 1, 'map': 'Wake Island', 'custom_world': True}) + '\n').encode())
-    told = trust_line(lf)
-    check('e2e: its status turns customised: a normal community server at once, its host told',
-          community(listed()['Trusted Match']) and told.get('op') == 'trust' and told.get('trusted') is False and
-          told.get('approved') is True, (listed()['Trusted Match'], told))
+    check('e2e: its status turns customised: still trusted, listed as Reborn Operations now',
+          wait_for(lambda: trusted(listed()['Trusted Match']) and listed()['Trusted Match'].get('custom_world'), 10),
+          listed()['Trusted Match'])
 finally:
     if link:
         link.close()

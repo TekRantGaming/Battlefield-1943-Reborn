@@ -25,9 +25,14 @@ struct PrivateMatchOptions {
   int bots = 0;         // bots in the match (bots.cpp, --bf_bots); 0: none
   // 27 Nov 2026 (TekRantGaming: "custom match screen parity in settings and bot counts ... a toggle for daybreak and
   // nightops presets like the servers have"): the match's size (player_limits.h kServerSizes: 24, 32, 64; the bots fill
-  // to it) and its event (gm_host.cpp bf_world_event: 0 Classic, 1 Night Ops, 2 Daybreak).
+  // to it) and its event (gm_host.cpp bf_world_event: 0 Classic, 1 Night Ops, 2 Daybreak; 3 Reborn Operations since
+  // 0.4.8.9).
   int size = 24;
   int event = 0;
+  // Reborn Operations (event 3), as the server manager passes them (server_rotation.cpp): its times ("night", "dawn",
+  // "plain", separated by commas) and how its rounds are dealt ("deck" shuffled, "alternate" the times in turn, "list"
+  // the maps' own order, an entry "wake:night" with its time). Coral Sea plays its rounds when it is in maps.
+  std::string rotation_times, rotation_style;
   std::string password;  // only players who know it are let in; empty: none
   // The match's world (gm_host.cpp's bf_world_*; world_sync.cpp follows it).
   bool day_night = false;
@@ -54,6 +59,11 @@ struct PrivateMatchStatus {
   std::string reachable;  // "true", "false" or "null" (not known yet)
   int players = 0;
   uint16_t port = 0;  // the UDP port players reach it on
+  // How many times the server was started again after a fault (0.4.8.9: a server whose crash guards passed over damage
+  // ends at a round's end with exit code 3, server_rotation.cpp bf_server_restart_when_damaged, and is started again
+  // here with the same settings and port, as the server manager does for a dedicated server). A change: the host's game
+  // joins it again.
+  int restarts = 0;
 };
 
 // The game's folders as the app resolved them (bf1943_app.h): the server reads the same game, keeps its own user folder.

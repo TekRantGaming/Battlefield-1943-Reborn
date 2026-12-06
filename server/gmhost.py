@@ -522,6 +522,12 @@ class Comms:
         self.broadcast_id = 0
         self.broadcast_due = []     # (monotonic time, body)
         self.broadcast_looked = 0.0
+        # The game's own restart notice (0.4.8.9): restart_notice.txt in its user folder (next to --map-file), written
+        # once when its crash guards passed over damage; the server then restarts at the round's end
+        # (bf_server_restart_when_damaged). Players are told in the chat and the broadcast box.
+        self.notice_file = ''
+        self.notice_seen = None     # the file's modification time last seen (None: not looked at yet)
+        self.notice_looked = 0.0
         self.broadcast_last = (0.0, b'')  # (monotonic time it leaves the screens, body): a player who links before
                                           # then gets it too (handle, C_HELLO)
         # Team balance (bf/src/team_balance.cpp): the dedicated server writes its moves, refusals and warnings to
@@ -647,6 +653,26 @@ class Comms:
             seconds = 10
         self.broadcast(m.get('text', ''), str(m.get('kind', 'custom')), seconds)
 
+    def read_restart_notice(self, now):
+        if not self.notice_file or now - self.notice_looked < 2.0:
+            return
+        self.notice_looked = now
+        try:
+            seen = os.path.getmtime(self.notice_file)
+        except OSError:
+            seen = 0.0
+        if self.notice_seen is None:
+            self.notice_seen = seen  # as the host starts: a notice already there was for the game's earlier run
+            return
+        if seen == self.notice_seen:
+            return
+        self.notice_seen = seen
+        if not seen:
+            return
+        text_ = 'This server restarts at the end of the round to clear a fault. Join again in a few seconds.'
+        self.server_chat(text_)
+        self.broadcast(text_, 'custom', 15)
+
     def kicked(self, name, title, message):
         """A player being removed (GameHost.remove): C_KICKED for a v0.4.8 game (it leaves and shows the pop-up), and the
         message in the broadcast box for an older one."""
@@ -770,6 +796,12 @@ class Comms:
             if not getattr(self, 'broadcast_error', None):
                 self.broadcast_error = True
                 self.host.note('comms: the broadcast file could not be read (%s: %s)' % (type(e).__name__, e))
+        try:
+            self.read_restart_notice(now)
+        except Exception as e:  # never the host's own loop for a message
+            if not getattr(self, 'notice_error', None):
+                self.notice_error = True
+                self.host.note('comms: the restart notice could not be read (%s: %s)' % (type(e).__name__, e))
         if self.broadcast_due:
             for at, body in [d for d in self.broadcast_due if d[0] <= now]:
                 for c in self.clients.values():
@@ -1155,6 +1187,9 @@ class World:
         self.stale_round = None  # after a switch: the round number match.txt still shows from the round before
         self.announce_at, self.announced = 0.0, None  # the round's chat line: when, and for which round
         self.base_wind = 0.3  # the server's own wind (Night Ops leaves it alone; Daybreak's build drives it)
+        # Reborn Operations: the owner's cloud change rate and cloud height, the same for every round (0.4.8.9: a
+        # Daytime (Classic) round used to put the original game's 33% and 450 m in their place for the rest of the run)
+        self.base_rate, self.base_cloud_height = 0.33, 450.0
         self.round, self.progress, self.stage = None, 0.0, -1  # Night Ops: the round's build (match)
         # Community Night 1 (community_night.py, a map's show with hold_storm): the build held at most at storm_cap
         # while the show plays, and at least at storm_floor after it (None: the tickets alone)
@@ -1264,6 +1299,9 @@ class World:
         values, stage = cls.stage_values(cls.DAYBREAK_STAGES, cls.DAYBREAK_STAGE_NAMES, progress)
         return values + (stage,)
 
+    # Reborn Operations: what a Daytime (Classic) round leaves the owner's (the manager's "stay for every round").
+    OWNER_KEEPS = ('wind', 'rate', 'cloud_height')
+
     @property
     def scheduled(self):
         """An event server (Night Ops or Daybreak): its schedule drives the world, the tickets its storm."""
@@ -1271,7 +1309,7 @@ class World:
 
     @property
     def event_name(self):
-        return 'Night Ops' if self.night_ops else 'Daybreak' if self.daybreak else 'Daytime' if self.plain else ''
+        return 'Night Ops' if self.night_ops else 'Daybreak' if self.daybreak else 'Daytime (Classic)' if self.plain else ''
 
     @property
     def round_time(self):
@@ -1302,13 +1340,15 @@ class World:
         self.event_fog()
         if not dawn:
             self.wind = self.base_wind  # Night Ops' wind is the server's own (Daybreak's storm drove it)
+        self.rate, self.cloud_height = self.base_rate, self.base_cloud_height  # the owner's, every round
         self.held = set()
         if plain:
-            # A plain round: the original game's daytime world (CLASSIC_WORLD; its wind the server's own), no storm,
-            # no event clock. Not locked as a Classic server's is: the server stays Reborn Operations.
+            # A plain round: the original game's daytime world (CLASSIC_WORLD; its wind, cloud change rate and cloud
+            # height the server's own), no storm, no event clock. Not locked as a Classic server's is: the server stays
+            # Reborn Operations.
             self.advance()
             for key, value in CLASSIC_WORLD.items():
-                if key != 'wind':
+                if key not in self.OWNER_KEEPS:
                     setattr(self, key, value)
         else:
             self.night_ops_clock()
@@ -1327,7 +1367,7 @@ class World:
 
     def next_said(self):
         name = ('Night Ops' if self.next_time == 'night' else 'Daybreak' if self.next_time == 'dawn' else
-                'Daytime' if self.next_time == 'plain' else '')
+                'Daytime (Classic)' if self.next_time == 'plain' else '')
         return '%s on %s' % (name, self.next_map) if name and self.next_map else ''
 
     def read_event(self):
@@ -1414,6 +1454,7 @@ class World:
         self.fog, self.ground_fog = clamp(args.fog, 0, 1), clamp(args.ground_fog, 0, 1)
         self.wind = self.base_wind = clamp(args.wind, 0, 1)
         self.cloud_height = clamp(args.cloud_height, 100, 1500)
+        self.base_rate, self.base_cloud_height = self.rate, self.cloud_height
         # D254 (the user, 28 Nov 2026): the weather system (the renderer's sky, volumetric clouds, rain and storm in
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
@@ -1426,7 +1467,8 @@ class World:
         self.classic = not self.scheduled and not self.custom and not self.reborn_ops
         if self.classic or self.plain:
             for key, value in CLASSIC_WORLD.items():
-                setattr(self, key, value)
+                if not (self.plain and key in self.OWNER_KEEPS):  # a first Daytime round keeps the owner's three
+                    setattr(self, key, value)
             self.base_wind = self.wind
         self.round, self.progress, self.stage = None, 0.0, -1
         self.held = set()
@@ -2450,6 +2492,8 @@ async def serve(args):
             host = await start(listen, parse_address(args.game_server), reply['uid'], reply['pid'], args.name, log,
                                public, sock)
             host.comms.broadcast_file = args.broadcast_file
+            if args.map_file:
+                host.comms.notice_file = os.path.join(os.path.dirname(args.map_file), 'restart_notice.txt')
             # Community Night 1: community_night.json in the server's folder (next to broadcast.json), or the file given.
             night_file = args.community_night or (os.path.join(os.path.dirname(args.broadcast_file),
                                                                'community_night.json') if args.broadcast_file else '')

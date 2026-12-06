@@ -145,7 +145,7 @@ std::string LevelOf(std::string key) {
   return key;
 }
 const char* TimeTitle(const std::string& time) {
-  return time == "night" ? "Night Ops" : time == "dawn" ? "Daybreak" : time == "plain" ? "Daytime" : "?";
+  return time == "night" ? "Night Ops" : time == "dawn" ? "Daybreak" : time == "plain" ? "Daytime (Classic)" : "?";
 }
 std::string TitleOf(const std::string& level) {
   for (const Map& m : kMaps) {
@@ -472,6 +472,55 @@ REX_HOOK_RAW(sub_823F7168) {
   bf1943::BenchExplodeLevelChange();
 #endif
   WriteCurrent(next);
+}
+
+// A damaged server restarts between rounds (the Community Night 1 crash report, 4 Dec
+// 2026: each of that day's four crashes came 48 s to 4.7 minutes after a guard of game_fixes.cpp had passed over damage,
+// a block freed twice, a freed node still in a scene tree, a released object: the guard saves that moment, but the
+// server plays on with a stale pointer somewhere, and its crash then dropped every player mid-round). Once a guard has
+// passed over damage (bf1943::ServerDamageSeen) the server ends its process when the round is over, at the end of the
+// pause between rounds where the next level would load, and its manager starts it again within seconds (on the
+// rotation's first map); with no player on (the bots' count) it ends at once. Players are dropped either way, but
+// between rounds rather than in a crash in the middle of one. false: it plays on.
+REXCVAR_DEFINE_BOOL(bf_server_restart_when_damaged, true, "BF1943",
+                    "Dedicated server: once a crash guard has passed over damage, the server restarts at the round's end "
+                    "(at once when no player is on)");
+namespace bf1943 {
+uint32_t ServerDamageSeen(std::string* what);  // game_fixes.cpp: damage its guards passed over (0: none)
+}
+[[noreturn]] static void EndDamagedServer(const char* when) {
+  std::string what;
+  bf1943::ServerDamageSeen(&what);
+  REXLOG_ERROR("BF server: ending the process {} so its manager starts it again: its crash guards passed over damage "
+               "({}; bf_server_restart_when_damaged)",
+               when, what);
+  rex::log::Flush();
+  std::_Exit(3);
+}
+// Each tick: a damaged server with nobody on ends at once (checked once a second).
+static void EndDamagedServerIfEmpty() {
+  if (!REXCVAR_GET(bf_server_restart_when_damaged)) return;
+  static Clock::time_point next{};
+  const auto now = Clock::now();
+  if (now < next) return;
+  next = now + std::chrono::seconds(1);
+  if (!bf1943::ServerDamageSeen(nullptr)) return;
+  static Clock::time_point damaged_at{};
+  if (damaged_at == Clock::time_point{}) {
+    damaged_at = now;
+    std::string what;
+    bf1943::ServerDamageSeen(&what);
+    REXLOG_WARN("BF server: crash guards passed over damage ({}): the server restarts at the round's end, or at once "
+                "with nobody on (bf_server_restart_when_damaged)",
+                what);
+    // gmhost.py tells the players (the chat and the broadcast box) when this file's time changes.
+    std::error_code ec;
+    const std::filesystem::path dir = REXCVAR_GET(user_data_root);
+    if (!dir.empty() && std::filesystem::is_directory(dir, ec))
+      std::ofstream(dir / "restart_notice.txt", std::ios::trunc) << what << "\n";
+  }
+  // 10 s after it was first seen (a player's join that counted none yet), and only with the bots' count known as none.
+  if (now - damaged_at > std::chrono::seconds(10) && bf1943::BotsHumansNow() == 0) EndDamagedServer("now, with no player on");
 }
 
 // The server's tick: the next level when the round end's delay is over and the game did not restart the level.
@@ -1152,6 +1201,7 @@ REX_HOOK_RAW(sub_824123F0) {
     }
   } note{tick_start, ours_start, cost_before};
   bf1943::ModernModeTick(base);
+  EndDamagedServerIfEmpty();
   bf1943::GmHostStart();
   bf1943::ServerStatsTick();
   bf1943::TeamBalanceTick(ctx, base);  // team_balance.cpp: an uneven match evened, a player who has died at a time
@@ -1224,6 +1274,8 @@ REX_HOOK_RAW(sub_824123F0) {
     g.changed_from = g.levels[g.index % g.levels.size()], g.changed_at = Clock::now();
     AdvanceLocked();  // Reborn Operations: the new pair to rotation_event.txt as the load starts
   }
+  if (REXCVAR_GET(bf_server_restart_when_damaged) && bf1943::ServerDamageSeen(nullptr))
+    EndDamagedServer(fmt::format("at the round's end (instead of {})", TitleOf(next)).c_str());
   PPCContext call = ctx;
   call.r3.u64 = name;
   call.r4.u64 = 1;

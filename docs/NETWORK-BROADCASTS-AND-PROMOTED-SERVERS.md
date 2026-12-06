@@ -118,33 +118,41 @@ first", `plasma.py fill_first`; `BF_FILL_FIRST=0` lists every one).
 A promoted server must still pass the build check: one that is hidden (not an official package) or on the block list
 is never shown, promoted or not. Blocking a promoted host takes it off the list within a minute.
 
-### Presets only (0.4.8.6)
+### Classic stays Classic (0.4.8.6, opened up in 0.4.8.9)
 
 TekRantGaming, 1 Dec 2026: "trusted community servers need to run the presets only or they lose the flag and go back
 to a normal community server. If an already approved server then switches back to a preset they automatically get
-listed again." The presets are **Classic** and **Reborn Operations**, as shipped:
+listed again." Then 6 Dec 2026: "the presets are there to ensure that classic remains classic. But if a server
+operator is running reborn operations, they can also use the presets that we've made there, but they can also fully
+customize the entire thing to their liking, whilst also maintaining the trusted community server status." So a
+trusted host's server keeps the mark on:
 
-- **Classic**: the world not customised (no Customise the world, day and night or Weather switch).
-- **Reborn Operations**: its rounds set the clock, clouds, weather and fog; cloud height (450 m), wind (30%) and cloud
-  change rate (33%) stay as shipped (the manager greys them on a Reborn Operations server). Its own options (night,
-  dawn or both, the rotation, Coral Sea) and an admin's F9 change for the rest of a round are part of it.
-- Server size, tickets, bots, maps, tick rate and the rest are not part of a preset.
+- **Classic** as the original game: the world not customised (no day and night, no Weather switch, no own world).
+  The manager locks it, and its host puts the original world back whatever it is given.
+- **Reborn Operations**, however it is set up: our rounds (Night Ops, Daybreak, Daytime (Classic), any rotation, any cloud
+  height, wind and cloud change rate) or **Your own world** (the manager's Reborn Operations choice; a customised world,
+  `custom_world`, which the browser lists as Reborn Operations), and an admin's F9 changes.
+- Server size, tickets, bots, maps, tick rate and the rest never matter.
+
+There is no way for a trusted host to drop to a normal community server by its settings any more: a customised world
+is Reborn Operations, never a Classic server. The one case left is a server package from before 0.4.8.6, which does
+not say whether its world is customised, so it is listed as a normal community server until it updates (its host
+stays in `promoted_servers.json`, and the server is trusted again with nothing to do once it runs a newer package).
 
 The backend decides (`plasma.py world_preset`, `Registry.refresh_promoted`) from the server's registration, and its
-status if a Custom Match host customises the world later. A promoted host's server that runs neither is listed as a
-normal community server: the Community tab, no trusted mark, not in the trusted section or Quick Play's trusted line,
-in every game version (the listing's own `official` and `promoted` say so). Its host stays in `promoted_servers.json`;
-when the server is started again on a preset it is listed as trusted again, with nothing to do. A server package from
-before 0.4.8.6 does not say whether its world is customised, so it is listed as a normal community server until it
-updates. The backend's log says each change ("is a trusted host's ..., but its world is customised: listed as a
-normal community server ...", "trusted again: back on the Classic preset ..."); `manager.py community` and `promoted`
-show "paused" with the reason.
+status if a Custom Match host customises the world later (it then stays trusted and is listed as Reborn Operations).
+A paused server is listed as a normal community server: the Community tab, no trusted mark, not in the trusted
+section or Quick Play's trusted line, in every game version (the listing's own `official` and `promoted` say so). The
+backend's log says each change ("is a trusted host's ..., but an older server package ...: listed as a normal
+community server ...", "trusted again: runs Classic ..."); `manager.py community` and `promoted` show "paused" with
+the reason.
 
 The host is told (`{"op": "trust", "approved", "trusted", "preset", "why"}` over its registry link), and its manager
-shows it: the server's card says **Trusted** or **Trusted: paused while customised**, and the server's Edit page warns
-beside the kind and the world: "This server is a Trusted Community Server. Trusted servers must run the Classic or
-Reborn Operations preset. If you customise the world, it will be listed as a normal community server until you switch
-back to a preset."
+shows it: the server's card says **Trusted** or **Trusted: paused**, and the server's Edit page says what keeps the
+mark: on Classic, "Classic keeps your trusted status as the original game, exactly as it was in 2009, so its world is
+locked ... To change the time, the sky or the weather and keep your trusted status, choose Reborn Operations."; on
+Reborn Operations, "Reborn Operations keeps your trusted status however you set it up: our rounds, your own times and
+weather, or a world all of your own."
 
 ### Demote
 

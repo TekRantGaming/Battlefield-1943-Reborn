@@ -27,6 +27,24 @@ its name, its map, its players, its region and its tick rate.
   there is room again; the log says when (`BF bots: the tick's work ... bots at most now`). The game flag
   `--bf_bots_tick_budget=0` (BF_SERVER_GAME_ARGS) turns this off.
 
+## Busy servers: joins, rejoins and restarts (from 0.4.8.9)
+
+The game holds at most 64 players and bots together, whatever the server's size. These keep a busy server up:
+
+- **A player joining a full server takes a bot's place at once**, even a bot that is still alive (log:
+  `BF bots: ... leaves at once: a player joins a full player list`). With no bot left to give up its place, the
+  player is told the server is full instead of the server crashing (`BF server: a connection refused as full`).
+- **Bots wait 75 seconds after the server starts**, so players coming back after a restart get in first and the bots
+  fill what is left. `--bf_bots_start_grace=<seconds>` changes it (0: at once).
+- **A player who leaves and joins again within 30 seconds** keeps their stats record safely. Before, the server could
+  free that record twice and crash minutes later (`BF game fix: a leaving player's stats record kept`).
+- **A server whose crash guards had to step in restarts at the end of the round** (at once when nobody is on), so a
+  crash does not drop everyone in the middle of a round. The log says why (`BF server: ending the process ...`).
+  On Windows, a server that has read the null page over 256 times counts as damaged too
+  (`--bf_server_damaged_null_reads=<n>`, 0 to leave it out). `--bf_server_restart_when_damaged=false` turns it off.
+- **A bot that leaves while alive** gets out of its vehicle and gives up its soldier the way the game's own AI does,
+  before it goes.
+
 ## Set it up
 
 1. Unzip `BF1943-Reborn-Server-<version>-windows.zip` anywhere you can write to.
@@ -51,22 +69,34 @@ that `manager.py code` (Linux: `bf1943-server code`) prints on the server.
 
 Each server is one of two kinds, the **Kind of server** choice in its settings (0.4.8.6):
 
-- **Classic**: the original game as it was in 2009, with the time of day and weather below.
-- **Reborn Operations**: the Reborn experience, its rounds played as **Night Ops** (18:30, a storm building as the
-  tickets fall) and **Daybreak** (06:10, just after sunrise, the same storm). Each round's map and time are dealt by
+- **Classic**: the original game as it was in 2009. Its world is locked: no day and night, no weather system, the
+  original sky and afternoon, and admins can't change it with F9. That is what players pick a Classic server for.
+- **Reborn Operations**: the Reborn experience, yours to set up (since 0.4.8.9). Its **World** choice:
+  - **Reborn Operations rounds**: our rounds, below. You can still set the cloud height, wind and cloud change rate,
+    which stay for every round (450 m, 30% and 33% as we set them up; **Back to the Reborn Operations values** puts
+    them back).
+  - **Your own world**: every setting under [Time of day and weather](#time-of-day-and-weather) is yours: day and night
+    or a fixed hour, storms, light weather or none, the original game's sky (Weather off), fog, clouds and wind. The
+    browser lists it under Reborn Operations. (Before 0.4.8.9 this was Classic's **Customise the world**.)
+
+Reborn Operations rounds are played as **Night Ops** (18:30, a storm building as the tickets fall), **Daybreak**
+(06:10, just after sunrise, the same storm) and **Daytime (Classic)** (the original game's daytime look and sky, as on a Classic server, no storm). Each round's map and time are dealt by
   the server: a shuffled deck where every map is played at night and at dawn once before any repeats, never the same
   map twice in a row and never more than two nights or two dawns in a row. A round nobody played goes back into the
   deck. The time changes while the next map loads, so every player's game loads into the new round's light. Players
   are told the round and the next one in the chat 15 seconds into each round, and the browser shows them both.
-  - **Night Ops rounds** and **Daybreak rounds**: untick one for a server of the other only.
-  - **Rotation**: Shuffled (the deck above), Night and dawn in turn (the maps shuffled), or the maps in your own order
-    with night and dawn in turn.
+  - **Night Ops rounds**, **Daybreak rounds** and **Daytime (Classic) rounds** (off for a new server): tick the times you want,
+    one at least.
+  - **Rotation**: Shuffled (the deck above), the times in turn (the maps shuffled), or **In order**: the rounds you
+    list, each a map and its time, a map more than once if you like (say Wake Island at night, Iwo Jima in Daytime (Classic),
+    then Wake Island in Daytime (Classic)). With no rounds listed, the maps are played in their order with the times in turn.
   - **Coral Sea in its rounds**: off by default, as Coral Sea is air only and bots sit it out. A server never starts
     on it then.
 
 A server set up as Night Ops or Daybreak before 0.4.8.6 is a Reborn Operations server of that time only: nothing to
 change. In the browser, players choose **Classic** or **Reborn Operations** before the list; on the **Reborn** tab
-the Reborn team's own servers are listed first, then the trusted community servers under their own line.
+the Reborn team's own servers are listed first, then the trusted community servers under their own line. A trusted
+community server keeps its mark on Classic as the original game and on Reborn Operations however you set it up.
 
 The deck is kept in the server's `user\rotation_deck.txt`, so a restart carries on with it; each round's pair is in
 `user\rotation_event.txt` (server cvars `bf_rotation_times`, `bf_rotation_style`, `bf_rotation_skip`,
@@ -74,12 +104,14 @@ The deck is kept in the server's `user\rotation_deck.txt`, so a restart carries 
 
 ## Time of day and weather
 
-Each server keeps its own clock and weather, and every player on it sees the same. In a server's settings:
+Each server keeps its own clock and weather, and every player on it sees the same. All of these are yours on a
+Reborn Operations server with **Your own world**; with its rounds, the cloud change rate, wind and cloud height are
+(each round sets the rest); a Classic server keeps the original game's. In a server's settings:
 
 - **Day and night**: the light, the shadows and the sky follow the server's clock. Off, it is the game's own afternoon.
 - **Weather** (D254): the weather system and volumetric clouds, with the rain, fog and storms below. Off (a new
   server's default), players see the game's own sky, by day and at night (graded for the hour), and the world has no
-  rain or fog. Night Ops and Daybreak always have it. A server saved before this switch has it on if its weather or
+  rain or fog. Night Ops and Daybreak rounds always have it. A server saved before this switch has it on if its weather or
   fog was set over 0.
 - **Time of day at the start**, and **A day lasts** (minutes for a whole day and night; 0 keeps the time still).
 - **Cloud cover**, **Cloud change rate** (how fast clouds form and dissolve) and **Weather** (0 fair to 100 a storm:

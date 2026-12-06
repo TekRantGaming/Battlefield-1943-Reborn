@@ -77,12 +77,12 @@ def match(round_, left, tickets=175):
         f.write('%u %.3f %d\n' % (round_, left, tickets))
 
 
-def world(event='reborn_ops', times='night,dawn', night=False, wind=0.3):
+def world(event='reborn_ops', times='night,dawn', night=False, wind=0.3, rate=0.33, cloud_height=450):
     host = Host()
     w = gmhost.World(host)
     args = types.SimpleNamespace(night=night, daybreak=False, day_night=False, time=16.0, day_minutes=0,
-                                 cloud_cover=0.35, cloud_rate=0.33, weather=0.0, fog=0.0, ground_fog=0.0, wind=wind,
-                                 cloud_height=450, match_file=MATCH, admins='', admin_key=KEY, event=event, times=times,
+                                 cloud_cover=0.35, cloud_rate=rate, weather=0.0, fog=0.0, ground_fog=0.0, wind=wind,
+                                 cloud_height=cloud_height, match_file=MATCH, admins='', admin_key=KEY, event=event, times=times,
                                  event_file=EVENT)
     w.configure(args)
     return w, host
@@ -218,6 +218,32 @@ check('the dawn round starts at first light', w.round == 4 and w.daybreak and ne
 # --- one time only (an owner who ticked Night only): the first time is night
 w3, host3 = world(times='night')
 check('a night-only Reborn Operations server starts at night', w3.night_ops and w3.times == ['night'], w3.times)
+
+# --- the owner's wind, cloud change rate and cloud height stay for every round (0.4.8.9: a Daytime (Classic) round put
+# the original game's 30%, 33% and 450 m in their place for the rest of the run)
+for f in (EVENT, MATCH):
+    if os.path.exists(f):
+        os.remove(f)
+w5, host5 = world(times='plain,night', wind=0.6, rate=0.1, cloud_height=900)
+check("a first Daytime (Classic) round keeps the owner's three, the rest the original game's",
+      w5.plain and near(w5.wind, 0.6) and near(w5.rate, 0.1) and near(w5.cloud_height, 900) and near(w5.hour, 16.0)
+      and not w5.day_night, (w5.wind, w5.rate, w5.cloud_height, w5.hour))
+deal(1, 'plain', 'Wake Island', 'night', 'Iwo Jima')
+match(1, 1.0)
+step()
+answer(w5, host5)
+deal(2, 'night', 'Iwo Jima', 'plain', 'Guadalcanal')
+step()
+answer(w5, host5)
+check("the night after it: the owner's three still", w5.night_ops and near(w5.wind, 0.6) and near(w5.rate, 0.1) and
+      near(w5.cloud_height, 900), (w5.wind, w5.rate, w5.cloud_height))
+w5.rate, w5.cloud_height = 0.5, 300  # an admin's F9 for the round
+deal(3, 'plain', 'Guadalcanal', 'night', 'Wake Island')
+step()
+answer(w5, host5)
+check("the next Daytime round: the owner's three again (an admin's change was for its round)", w5.plain and
+      near(w5.rate, 0.1) and near(w5.cloud_height, 900) and near(w5.wind, 0.6) and near(w5.cover, 0.35),
+      (w5.rate, w5.cloud_height, w5.wind, w5.cover))
 
 # --- an old Night Ops server (no --event): as before, the pair file never read
 w4, host4 = world(event='', night=True)

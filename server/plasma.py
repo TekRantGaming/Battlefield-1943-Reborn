@@ -1592,8 +1592,9 @@ class Promoted:
     promoted server is listed with "official": true (every game puts it on the Reborn tab) and "promoted": true (a game
     since v0.4.7 marks it PROMOTED, never as run by TRG Studios); inside the backend it stays a community server: its
     players' stats do not count, and the official network broadcasts do not go to it. Since 1 Dec 2026 (0.4.8.6) a
-    promoted server is listed so only while it runs the Classic or Reborn Operations preset (world_preset,
-    Registry.refresh_promoted): customised, it is listed as a normal community server, its host still in the list."""
+    promoted server is listed so only while it runs Classic untouched or Reborn Operations (world_preset,
+    Registry.refresh_promoted; since 6 Dec 2026 Reborn Operations however it is set up): an older package that cannot
+    say its world is listed as a normal community server, its host still in the list."""
 
     def __init__(self, path, note):
         self.path, self.note = path, note
@@ -1921,9 +1922,9 @@ class Registry:
 
     def refresh_promoted(self):
         """Each listed community server's promotion, from the promoted list as it is now (said in the log when it
-        changes). A trusted host's server is listed as trusted only while it runs one of the two presets, Classic or
-        Reborn Operations (world_preset; TekRantGaming, 1 Dec 2026): customised, it is a normal community server with
-        its approval kept, and on a preset again (a new registration: its host restarts with the new settings) it is
+        changes). A trusted host's server is listed as trusted while it runs Classic untouched or Reborn Operations, any
+        way its owner sets it up (world_preset; TekRantGaming, 1 Dec 2026, Reborn Operations opened up 6 Dec): an older
+        package that cannot say its world is a normal community server with its approval kept, and once it can (a new registration: its host restarts with the new settings) it is
         trusted again with nothing for us to do. The host is told each change ("trust"), so its manager can show it."""
         if not self.promoted:
             return
@@ -1940,12 +1941,12 @@ class Registry:
                 g['promoted'] = now
                 if now and spot in self.trust_paused:
                     self.trust_paused.pop(spot, None)
-                    self.note('game %s "%s" trusted again: back on the %s preset, listed with the Reborn servers as a '
+                    self.note('game %s "%s" trusted again: runs %s, listed with the Reborn servers as a '
                               'Trusted Community Server (host %s)' % (gid, g.get('N', ''),
                                                                       PRESET_NAMES.get(g.get('preset'), '?'),
                                                                       g.get('host_key', '')[:16]))
                 elif now:
-                    self.note('game %s "%s" promoted: listed with the Reborn servers (host %s, %s preset)' % (
+                    self.note('game %s "%s" promoted: listed with the Reborn servers (host %s, runs %s)' % (
                         gid, g.get('N', ''), g.get('host_key', '')[:16], PRESET_NAMES.get(g.get('preset'), '?')))
                 else:
                     self.note('game %s "%s" no longer promoted: back with the community servers' % (gid, g.get('N', '')))
@@ -1954,9 +1955,8 @@ class Registry:
                 if paused:
                     self.trust_paused[spot] = time.time()
                     self.note("game %s \"%s\" is a trusted host's (host %s), but %s: listed as a normal community "
-                              'server until it runs the Classic or Reborn Operations preset again (its approval '
-                              'stays)' % (gid, g.get('N', ''), g.get('host_key', '')[:16],
-                                          g.get('preset_why') or 'it runs no preset'))
+                              'server until it can show it runs Classic or Reborn Operations (its approval stays)' % (gid, g.get('N', ''), g.get('host_key', '')[:16],
+                                          g.get('preset_why') or 'it runs neither Classic nor Reborn Operations'))
             said = (approved, now, g.get('preset_why', '') if paused else '')
             if said != g.get('trust_said', (False, False, '')):
                 g['trust_said'] = said
@@ -2359,6 +2359,8 @@ class Registry:
                         GAMES[gid]['bots'] = max(0, min(BIGGEST_SERVER, int(m.get('bots') or 0)))
                     except (TypeError, ValueError):
                         GAMES[gid]['bots'] = 0
+                    if GAMES[gid]['bots']:
+                        GAMES[gid]['has_bots'] = True  # kept: a server with bots stays one through a map load (fill_first)
                     GAMES[gid]['status_at'] = time.time()  # the players whose game got its address since are in it
                     STATS.status(gid, GAMES[gid]['AP'])  # the website's hours played (server/stats.py)
                     GAMES[gid]['map'] = m.get('map', GAMES[gid]['map'])
@@ -2375,7 +2377,8 @@ class Registry:
                     elif not GAMES[gid].get('custom_world') and not GAMES[gid].get('night') and \
                             not GAMES[gid].get('daybreak') and world_is_custom(m):
                         GAMES[gid]['custom_world'] = True
-                        GAMES[gid]['preset'], GAMES[gid]['preset_why'] = '', 'its world is customised'
+                        # (Reborn Operations keeps a trusted host's mark however it is set up: 6 Dec 2026.)
+                        GAMES[gid]['preset'], GAMES[gid]['preset_why'] = 'reborn_ops', ''
                         self.note('game %s: its world is customised now: listed as Reborn Operations' % gid)
                         self.refresh_promoted()
                     names = m.get('names', [])
@@ -3104,44 +3107,26 @@ def world_is_custom(m):
     return m.get('custom_world') is True or m.get('day_night') is True or m.get('weather_system') is True
 
 
-# The Reborn Operations preset's own world settings (TekRantGaming, 1 Dec 2026): its rounds set the clock, clouds,
-# weather and fog themselves, but cloud height, wind (on night rounds) and cloud change rate are the host's and stay for
-# every round, so a trusted server keeps them as shipped (gmhost.py CLASSIC_WORLD, manager.py REBORN_WORLD).
-REBORN_WORLD = {'cloud_rate': 0.33, 'wind': 0.3, 'cloud_height': 450.0}
-REBORN_WORLD_SLACK = {'cloud_rate': 0.005, 'wind': 0.005, 'cloud_height': 0.5}
 PRESET_NAMES = {'classic': 'Classic', 'reborn_ops': 'Reborn Operations'}
 
 
 def world_preset(m):
-    """Which of the two presets a server's registration says it runs (TekRantGaming, 1 Dec 2026: "trusted community
-    servers need to run the presets only or they lose the flag and go back to a normal community server ... what I
-    mean by presets is the classic and the reborn operations one"): ('classic' or 'reborn_ops', '') or ('', why not).
+    """Which of the two kinds a server's registration says it runs, for a trusted host's listing: ('classic' or
+    'reborn_ops', '') or ('', why not). TekRantGaming, 6 Dec 2026: "the presets are there to ensure that classic
+    remains classic. But if a server operator is running reborn operations, they can also use the presets that we've
+    made there, but they can also fully customize the entire thing to their liking, whilst also maintaining the trusted
+    community server status" (in place of 1 Dec's "presets only", which held Reborn Operations to its shipped world too).
     Classic: not customised (world_is_custom; its host puts the original game's world back whatever it was given).
-    Reborn Operations: its event, with cloud height, wind and cloud change rate as shipped (REBORN_WORLD; its times,
-    rotation and Coral Sea are its own options, and an admin's F9 holds only to the round's end, both part of it). A
-    host from before 0.4.8.6 says nothing of its world (no "custom_world"), so it cannot show it runs one: none, until
-    it updates. Server size, tickets and bots are not part of a preset."""
+    Reborn Operations: anything else a host of 0.4.8.6 or newer can run: its rounds (Night Ops, Daybreak, daytime) with
+    any cloud height, wind and cloud change rate, or a world of the host's own (Customise the world, day and night, the
+    Weather switch: listed as Reborn Operations by world_is_custom), and an old Night Ops or Daybreak server. A host from
+    before 0.4.8.6 says nothing of its world (no "custom_world"), so it cannot show Classic is untouched: none, until it
+    updates. Server size, tickets and bots are never part of it."""
     if 'custom_world' not in m:
         return '', 'an older server package, which does not say whether its world is customised'
-    if world_is_custom(m):
-        return '', 'its world is customised'
-    if m.get('event') == 'reborn_ops':
-        world = m.get('world') if isinstance(m.get('world'), dict) else None
-        if world is None:
-            return '', 'its Reborn Operations world settings are not said'
-        changed = []
-        for key, want in REBORN_WORLD.items():
-            try:
-                v = float(world.get(key))
-            except (TypeError, ValueError):
-                v = float('nan')
-            if not abs(v - want) <= REBORN_WORLD_SLACK[key]:  # (NaN never is)
-                changed.append(key.replace('_', ' '))
-        if changed:
-            return '', 'its Reborn Operations world is changed (%s)' % ', '.join(changed)
+    if (world_is_custom(m) or m.get('event') == 'reborn_ops' or m.get('night') is True
+            or m.get('daybreak') is True):
         return 'reborn_ops', ''
-    if m.get('night') is True or m.get('daybreak') is True:
-        return '', 'an old Night Ops or Daybreak server, not one of the presets'
     return 'classic', ''
 
 
@@ -3149,14 +3134,18 @@ def fill_first(rows):
     """Fill one server first (1 Dec 2026, with Reborn Operations: players are few and should meet on one server): of
     the official servers (ours, not trusted community ones) of one kind (Classic or Reborn Operations) and region, an
     empty one is listed only while none of them with players has room under FILL_FIRST_SHARE; of several empty ones,
-    one. Servers with players in them are always listed; bots are not players. BF_FILL_FIRST=0 lists every server."""
+    one. Servers with players in them are always listed; bots are not players. BF_FILL_FIRST=0 lists every server.
+    Servers with bots and servers without are apart (TekRantGaming, 4 Dec 2026: "one with bots and one without bots for
+    each of the two modes"): a server is one with bots once it has said it has any (has_bots, kept), so a no-bots
+    server is never hidden behind an empty one with bots, nor the other way round."""
     if os.environ.get('BF_FILL_FIRST', '1') == '0':
         return rows
     groups = {}
     for r in rows:
         if r.get('official') and not r.get('promoted') and 'gid' in r:
             kind = 'reborn' if r.get('event') or r.get('night') or r.get('daybreak') else 'classic'
-            groups.setdefault((kind, r.get('region', '')), []).append(r)
+            bots = bool(r.get('bots') or (GAMES.get(r['gid']) or {}).get('has_bots'))
+            groups.setdefault((kind, bots, r.get('region', '')), []).append(r)
     hide = set()
     for group in groups.values():
         busy = [r for r in group if r.get('players', 0) > 0]
@@ -3206,7 +3195,7 @@ def public(g):
             if k not in ('host', 'gmhost', 'XNKID', 'XNKEY', 'XNADDR', 'map', 'mode', 'night', 'daybreak', 'region', 'tick',
                          'event', 'times', 'next_time',
                          'server_version', 'local', 'hidden', 'from', 'host_key', 'build_digest', 'promoted',
-                         'status_at', 'bots', 'preset', 'preset_why', 'trust_paused', 'trust_said')}
+                         'status_at', 'bots', 'has_bots', 'preset', 'preset_why', 'trust_paused', 'trust_said')}
 
 
 async def http_client(reader, writer, log):

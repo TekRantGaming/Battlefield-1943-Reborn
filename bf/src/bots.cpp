@@ -52,6 +52,7 @@
 #include <sstream>
 #include <queue>
 #include <random>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -207,6 +208,14 @@ REX_EXTERN(sub_82387FA0);
 // (sub_823A9EF0) calls it just before sub_82387FA0; a bot left without it kept a record of a deleted player, and the
 // next round's scoring walk crashed the server (run levelchg3: sub_82402F00 > sub_82391098, a read past the heap).
 REX_EXTERN(sub_82410950);
+// The game's own release of a player's soldier (sub_8238EFC8, a jump to sub_8238BE18): the soldier told it is left
+// (its vtable +148 with 1: out of a vehicle seat), then taken off the player (sub_8238BB50(player, 0): the soldier's
+// player pointer, +512, cleared), and the player out of its squad and team lists (+220, +224). The soldier's own death
+// runs it for an AI player just before sub_82387FA0 (sub_8231B1E0). The player's destructor does none of this, so a
+// bot taken out alive left a soldier, and the vehicle it sat in, pointing at the deleted player: offline (5 Dec 2026,
+// tests b0 and b1) a bot removed while flying a Corsair gave thousands of calls through a null method table
+// (from 82303C94, 8236F1CC, 822E454C) within 15 ms, as the 12:13:52 removal on Community Night #1 did.
+REX_EXTERN(sub_8238EFC8);
 REX_EXTERN(sub_821D51C8);  // the game's string assign (string, C text)
 REX_EXTERN(sub_8238EFD8);  // the player manager's add (manager, player, eastl string* name)
 REX_EXTERN(sub_822C1478);  // EntryInput's constructor (360 bytes)
@@ -496,6 +505,7 @@ struct Bot {
   bool held_ok = false;  // its held weapon is the one it wants (switch_done set when it got there)
   int swap_tries = 0;     // presses for the switch it wants now (given up after 6: back to its gun)
   bool leaving = false;           // backfill: a player needs its slot; it leaves when dead (now, or when it next dies)
+  Clock::time_point made_at{};    // when MakeBot made it (never taken out at once in its first 2 s: the bal1 note)
   bool evening = false;           // leaving to even the teams (with leaving): a bot joins the other side in its place
   bool defending = false;  // its goal is a flag its side holds
   std::vector<std::array<float, 3>> path;  // the way to its goal (cell centres), the next first
@@ -3058,6 +3068,15 @@ bool MakeBot(PPCContext& outer, uint8_t* base, uint32_t manager, int index, int 
     static uint32_t next_id = 0;
     Store32(base, bot.player + 0x28, 0x00B07000u);
     Store32(base, bot.player + 0x2C, ++next_id);
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_SHARED_ID_TEST=1 (tests of the Community Night 1 fix, game_fixes.cpp bf_server_keep_shared_stats): the
+    // second bot gets the first one's id, as a player who joins again inside the silent timeout has their old player's,
+    // so the second's stats record takes the id's slot; the tick below then takes them out one after the other.
+    if (std::getenv("BF_DEV_SHARED_ID_TEST") && index == 1) {
+      Store32(base, bot.player + 0x2C, 1);
+      REXLOG_INFO("BF dev: {} gets the first bot's id (BF_DEV_SHARED_ID_TEST)", bot.name);
+    }
+#endif
   }
   // Its own input, as a connection gives its player one.
   bot.input = Alloc(360 + 16);
@@ -3085,6 +3104,7 @@ bool MakeBot(PPCContext& outer, uint8_t* base, uint32_t manager, int index, int 
   REXLOG_INFO("BF bots: {} joins: team {}, squad {}, kit {:08X}", bot.name, Load32(base, bot.player + 48),
               Load32(base, bot.player + 52), Load32(base, bot.player + 500));
   bot.died = Clock::now() - std::chrono::seconds(10);
+  bot.made_at = Clock::now();
   // Its thinking spread over the ticks: each bot a little after the one before.
   bot.next_think = Clock::now() + std::chrono::milliseconds((index * 37) % 250);
   bot.next_ride = Clock::now() + std::chrono::milliseconds((index * 53) % 500);
@@ -7890,6 +7910,7 @@ void BotsLevelChange() {
     Bot fresh;
     fresh.player = b.player, fresh.input = b.input, fresh.state = b.state;
     fresh.index = b.index, fresh.team = b.team, fresh.name = b.name, fresh.leaving = b.leaving;
+    fresh.made_at = b.made_at;
     std::memcpy(fresh.jitter, b.jitter, sizeof(fresh.jitter));
     fresh.died = Clock::now() - std::chrono::seconds(10);
     fresh.next_think = Clock::now() + std::chrono::milliseconds((b.index * 37) % 250);
@@ -8097,6 +8118,175 @@ int BotsLoadCap(int wanted) {
   return std::min(cap, wanted);
 }
 
+// A bot out now, through the game's own removal of a player who left: the scoring's "player left", then the player
+// manager's removal (its id and place freed, the player deleted). Its input is ours (Alloc): taken off the player
+// first and freed after. The next bot in the list back.
+#if defined(BF_DEV_TOOLS)
+// BF_DEV_GONE_SOLDIERS=1 (tests): a bot taken out alive, its soldier watched for 20 s (still an object of its class,
+// and where), to see what the game does with a living player's soldier when the player goes.
+struct GoneSoldier {
+  uint32_t soldier = 0, vtable = 0;
+  Clock::time_point at{};
+  int told = 0;
+};
+static std::vector<GoneSoldier> gone_soldiers;
+#endif
+static std::vector<Bot>::iterator RemoveBotNow(PPCContext& ctx, uint8_t* base, uint32_t manager,
+                                               std::vector<Bot>::iterator it) {
+  const uint32_t input = it->input, state = it->state;
+#if defined(BF_DEV_TOOLS)
+  if (static const bool watch = std::getenv("BF_DEV_GONE_SOLDIERS") != nullptr; watch)
+    if (const uint32_t so = Load32(base, it->player + 288); so && Readable(so, 4))
+      gone_soldiers.push_back({so, Load32(base, so), Clock::now(), 0});
+#endif
+  Store32(base, it->player + 280, 0);
+  if (Load32(base, it->player + 288)) {  // alive (or its soldier not yet released): the game's own release first
+    PPCContext release = ctx;
+    release.r3.u64 = it->player;
+    sub_8238EFC8(release, base);
+  }
+  if (const uint32_t scoring = Load32(base, kGameContext + 68); Readable(scoring, 16)) {
+    PPCContext left = ctx;
+    left.r3.u64 = scoring, left.r4.u64 = it->player;
+    sub_82410950(left, base);
+  }
+  PPCContext call = ctx;
+  call.r3.u64 = manager, call.r4.u64 = it->player;
+  sub_82387FA0(call, base);
+  if (input) REX_KERNEL_MEMORY()->SystemHeapFree(input);
+  if (state) REX_KERNEL_MEMORY()->SystemHeapFree(state);
+  g_bots_playing.store(std::max(0, g_bots_playing.load() - 1));
+  return g.bots.erase(it);
+}
+
+// A join to a full player list (root cause A of the Community Night 1 crash report:
+// Community Night #1 crashed at 12:23:10 on 4 Dec 2026, every player dropped). A connection's player is made by
+// sub_82392658: the player manager's factory sub_82387EF0(manager, flag), which gives 0 when its list (+84) holds its
+// capacity (+4, Game.MaxPlayerCount: 64, never raised, player ids being 6 bits), then the add sub_8238EFD8(manager,
+// player, name) with no check for 0, which wrote the name into a player at 0. Bots take places in that list but no
+// connection, and a backfill bot gave its place up only once dead: after a crash restart 32 bots joined at once, the
+// players came back one a second, 31 bots were still alive at their spawns when the 32nd human was in, and the 65th
+// entry got no player. Three guards:
+//  - the factory, asked for a connection's player (not a bot's: MakeBot handles 0) with the list full, first takes a
+//    bot out at once to make the place: one leaving already and dead first, then a dead one, then one leaving, then
+//    any (the side with more players), never one made in the last 2 s;
+//  - the game's own refusal of a connection (sub_823B59E0: "full", 3, past Network.MaxClientCount) also when the list
+//    has no place for it: the players listed, plus the connections still loading (each takes a place when its player
+//    is made), against the capacity, a bot counting as a place it can give up. A 64 server let 68 connections in
+//    (its size + 4), so 64 players and a leaver still held (bf_server_ingame_timeout) could pass 64 with no bot at all.
+//  - and, should the factory still give 0 (the backstop), the connection's join (sub_823AEF90) is not run: that player
+//    waits on the loading screen (logged) instead of the server crashing.
+REXCVAR_DEFINE_BOOL(bf_server_join_room_guard, true, "BF1943",
+                    "Dedicated server: a player joining a full player list takes a bot's place at once, and a connection "
+                    "with no place left is refused as full (false: the game's own, which crashed the server)");
+namespace {
+std::atomic<uint32_t> g_room_made{0}, g_refused_full{0}, g_join_skipped{0};
+// The list's players and its capacity (0, 0 when not readable).
+std::pair<uint32_t, uint32_t> ListAndCapacity(const uint8_t* base, uint32_t manager) {
+  if (manager < 0x10000 || !Readable(manager, 92)) return {0, 0};
+  const uint32_t begin = Load32(base, manager + 84), end = Load32(base, manager + 88), cap = Load32(base, manager + 4);
+  if (end < begin || end - begin > uint32_t(bf1943::kPlayerListLimit) * 4 || cap == 0 || cap > 256) return {0, 0};
+  return {(end - begin) / 4, cap};
+}
+}  // namespace
+
+// Takes a bot out so a joining player gets its place (the factory's guard above). True when one went.
+static bool MakeRoomForPlayer(PPCContext& ctx, uint8_t* base, uint32_t manager, uint32_t listed, uint32_t cap) {
+  if (manager != g.manager || g.bots.empty()) return false;
+  const auto now = Clock::now();
+  int side[3] = {0, 0, 0};
+  for (uint32_t p : ListedPlayers(base, manager)) {
+    const uint32_t t = Readable(p, 0x40) ? Load32(base, p + 48) : 0;
+    if (t == 1 || t == 2) ++side[t];
+  }
+  const int more = side[1] >= side[2] ? 1 : 2;
+  auto it_best = g.bots.end();
+  int best_rank = 99;
+  for (auto it = g.bots.begin(); it != g.bots.end(); ++it) {
+    if (!it->player || !Readable(it->player, 0x140) || now - it->made_at < std::chrono::seconds(2)) continue;
+    const bool dead = !Load32(base, it->player + 288);
+    int rank = it->leaving && dead ? 0 : dead ? 1 : it->leaving ? 2 : 3;
+    if (rank >= 2 && int(Load32(base, it->player + 48)) != more) rank += 2;  // a living one: the bigger side's first
+    if (rank < best_rank) best_rank = rank, it_best = it;
+  }
+  if (it_best == g.bots.end()) return false;
+  const bool alive = Load32(base, it_best->player + 288) != 0;
+  const uint32_t n = ++g_room_made;
+  if (n <= 50 || n % 1000 == 0)
+    REXLOG_INFO("BF bots: {} leaves at once{}: a player joins a full player list ({} of {} places; time {})",
+                it_best->name, alive ? " (alive)" : "", listed, cap, n);
+  RemoveBotNow(ctx, base, manager, it_best);
+  return true;
+}
+
+REX_EXTERN(__imp__sub_82387EF0);
+REX_HOOK_RAW(sub_82387EF0) {
+  const uint32_t manager = ctx.r3.u32;
+  if (REXCVAR_GET(server) && REXCVAR_GET(bf_server_join_room_guard) && !g.making) {
+    const auto [listed, cap] = ListAndCapacity(base, manager);
+    if (cap && listed >= cap) MakeRoomForPlayer(ctx, base, manager, listed, cap);
+  }
+  __imp__sub_82387EF0(ctx, base);
+}
+
+// The game's connection accept (sub_823B59E0(host, ...)): connections at host +520 to +524, the most at +828; each
+// connection's player at +1712 once its join made one.
+REX_EXTERN(__imp__sub_823B59E0);
+REX_HOOK_RAW(sub_823B59E0) {
+  if (REXCVAR_GET(server) && REXCVAR_GET(bf_server_join_room_guard)) {
+    const uint32_t host = ctx.r3.u32;
+    const auto [listed, cap] = ListAndCapacity(base, Load32(base, kGameContext + 40));
+    if (cap && host >= 0x10000 && Readable(host, 832)) {
+      const uint32_t begin = Load32(base, host + 520), end = Load32(base, host + 524);
+      uint32_t loading = 0;
+      if (end >= begin && end - begin <= 1024 && Readable(begin, end - begin))
+        for (uint32_t at = begin; at < end; at += 4)
+          if (const uint32_t c = Load32(base, at); Readable(c, 1716) && !Load32(base, c + 1712)) ++loading;
+      const int bots = g_bots_playing.load(std::memory_order_relaxed);
+      const int places = int(cap) - int(listed) - int(loading);  // left for this connection
+      if (places < 1 && places + bots < 1) {
+        const uint32_t n = ++g_refused_full;
+        if (n <= 50 || n % 1000 == 0)
+          REXLOG_WARN("BF server: a connection refused as full: the player list has no place for it ({} listed, {} "
+                      "loading, {} places, {} bots; time {})",
+                      listed, loading, cap, bots, n);
+        ctx.r3.u64 = 3;  // the game's own answer for a full server
+        return;
+      }
+    }
+  }
+  __imp__sub_823B59E0(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_823AEF90);
+REX_HOOK_RAW(sub_823AEF90) {
+  const uint32_t connection = ctx.r3.u32;
+  if (REXCVAR_GET(server) && REXCVAR_GET(bf_server_join_room_guard) && connection >= 0x10000 &&
+      Readable(connection, 1716) && !Load32(base, connection + 1712)) {
+    const uint32_t manager = Load32(base, kGameContext + 40);
+    auto [listed, cap] = ListAndCapacity(base, manager);
+    if (cap && listed >= cap && !g.making && MakeRoomForPlayer(ctx, base, manager, listed, cap))
+      std::tie(listed, cap) = ListAndCapacity(base, manager);
+    if (cap && listed >= cap) {
+      const uint32_t n = ++g_join_skipped;
+      if (n <= 50 || n % 1000 == 0)
+        REXLOG_WARN("BF server: a player's join held: the player list is full ({} of {} places, no bot to make room; "
+                    "connection {:08X}; time {})",
+                    listed, cap, connection, n);
+      return;
+    }
+  }
+  __imp__sub_823AEF90(ctx, base);
+}
+
+// Bots after a server start (TekRantGaming's Community Night 1, 4 Dec 2026: after each crash restart 32 bots took the
+// empty server at once while its players were still coming back, and the list filled before they could leave): no
+// bot is made in the first bf_bots_start_grace seconds of the server's run, so the players coming back take their
+// places first and the bots fill what is left. 0: at once, as before.
+REXCVAR_DEFINE_DOUBLE(bf_bots_start_grace, 75.0, "BF1943/Server",
+                      "Dedicated server: seconds after the server starts before any bot joins (players coming back after "
+                      "a restart first)");
+
 static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
   g.base = base;
   const int wanted = WantedBots();
@@ -8209,6 +8399,38 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       recent_deaths[0].clear(), recent_deaths[1].clear(), recent_fire[0].clear(), recent_fire[1].clear();
     }
   }
+#if defined(BF_DEV_TOOLS)
+  for (auto gs = gone_soldiers.begin(); gs != gone_soldiers.end();) {
+    const double age = std::chrono::duration<double>(now - gs->at).count();
+    const int step = age >= 20 ? 3 : age >= 5 ? 2 : age >= 1 ? 1 : 0;
+    if (step > gs->told) {
+      gs->told = step;
+      const bool there = Readable(gs->soldier, 4) && Load32(base, gs->soldier) == gs->vtable;
+      float at[3] = {};
+      const bool placed = there && Position(ctx, base, gs->soldier, at);
+      REXLOG_INFO("BF dev: the soldier {:08X} of a bot taken out alive, {:.0f} s after: {}{}", gs->soldier, age,
+                  there ? "still an object of its class" : "gone (its class's vtable no longer there)",
+                  placed ? fmt::format(", at {:.1f} {:.1f} {:.1f}", at[0], at[1], at[2]) : std::string());
+    }
+    gs = gs->told >= 3 ? gone_soldiers.erase(gs) : std::next(gs);
+  }
+  // BF_DEV_SHARED_ID_TEST=1 (above): 40 s into the level the first bot is taken out, 30 s later the second (each
+  // through the game's removal, alive or not), as a player's two players' teardowns.
+  if (static const bool shared_test = std::getenv("BF_DEV_SHARED_ID_TEST") != nullptr; shared_test) {
+    static int step = 0;
+    const auto since = now - g.level_at;
+    const int want_index = step == 0 && since > std::chrono::seconds(40) ? 0 : step == 1 && since > std::chrono::seconds(70) ? 1 : -1;
+    if (want_index >= 0)
+      for (auto it = g.bots.begin(); it != g.bots.end(); ++it)
+        if (it->index == want_index) {
+          REXLOG_INFO("BF dev: {} (index {}, id {:08X}{:08X}) taken out (BF_DEV_SHARED_ID_TEST step {})", it->name,
+                      it->index, Load32(base, it->player + 0x28), Load32(base, it->player + 0x2C), step + 1);
+          RemoveBotNow(ctx, base, manager, it);
+          ++step;
+          break;
+        }
+  }
+#endif
   // Bots still listed (a player the game dropped is no longer ours to drive).
   std::vector<uint32_t> listed = ListedPlayers(base, manager);
   bool removed = false;
@@ -8221,19 +8443,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       // behind. Its input is ours (Alloc): taken off the player first and freed after.
       REXLOG_INFO("BF bots: {} leaves ({})", it->name,
                   g.sit_out ? "the bots sit this level out" : it->evening ? "to even the teams" : "room for a player");
-      const uint32_t input = it->input, state = it->state;
-      Store32(base, it->player + 280, 0);
-      if (const uint32_t scoring = Load32(base, kGameContext + 68); Readable(scoring, 16)) {
-        PPCContext left = ctx;
-        left.r3.u64 = scoring, left.r4.u64 = it->player;
-        sub_82410950(left, base);
-      }
-      PPCContext call = ctx;
-      call.r3.u64 = manager, call.r4.u64 = it->player;
-      sub_82387FA0(call, base);
-      if (input) REX_KERNEL_MEMORY()->SystemHeapFree(input);
-      if (state) REX_KERNEL_MEMORY()->SystemHeapFree(state);
-      it = g.bots.erase(it);
+      it = RemoveBotNow(ctx, base, manager, it);
       removed = true;
     } else {
       ++it;
@@ -8324,7 +8534,21 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         }
       }
     }
-    while (int(g.bots.size()) < target) {  // (the leaving ones are counted: they are still in the list)
+    // The start's grace (bf_bots_start_grace, above): no bot made yet, from the server's first tick here.
+    static const Clock::time_point started = now;
+    const double grace = REXCVAR_GET(bf_bots_start_grace);
+    const bool in_grace = grace > 0 && now - started < std::chrono::milliseconds(int64_t(grace * 1000));
+    static bool grace_told = false;
+    if (in_grace && !grace_told && int(g.bots.size()) < target) {
+      grace_told = true;
+      REXLOG_INFO("BF bots: the first bots join {:.0f} s after the server's start (bf_bots_start_grace): players coming "
+                  "back after a restart take their places first", grace);
+    }
+    // No bot asked for while the player list holds its capacity (a player took a bot's place: the room guard above
+    // gave it one; offline, a 2 place test asked again every tick, "made no player ... (full?)" 60 times a second).
+    const auto [in_list, list_cap] = ListAndCapacity(base, manager);
+    const bool list_full = list_cap && in_list >= list_cap;
+    while (!in_grace && !list_full && int(g.bots.size()) < target) {  // (the leaving ones are counted: they are still in the list)
       int team = side[1] <= side[2] ? 1 : 2;
 #if defined(BF_DEV_TOOLS)
       if (const char* st = std::getenv("BF_BOT_SCENARIO_TEAM"); st && (*st == '1' || *st == '2')) team = *st - '0';

@@ -183,6 +183,29 @@ check('fill_first: a customised official server is of the Reborn kind',
       len(plasma.fill_first([dict(game(custom_world=True), official=True, region='eu'),
                              dict(game(GID='202', event='reborn_ops', times=['night']), official=True, region='eu')])) == 1)
 
+
+def official(gid, name, bots, players=0, **over):
+    return dict(game(GID=gid, N=name, AP=players, bots=bots, **over), official=True, region='eu')
+
+
+# One with bots and one without for each kind (TekRantGaming, 4 Dec 2026): the no-bots servers are their own group.
+four = [official('301', '1943 Reborn: Classic', 22), official('302', '1943 Reborn: Classic (No Bots)', 0),
+        official('303', '1943 Reborn: Reborn Operations', 19, 3, event='reborn_ops'),
+        official('304', '1943 Reborn: Reborn Operations (No Bots)', 0, event='reborn_ops')]
+check('fill_first: all empty or with room, the four (bots and no bots of each kind) all listed',
+      sorted(r['gid'] for r in plasma.fill_first(four)) == ['301', '302', '303', '304'])
+two = [official('301', 'A', 22), official('305', 'B', 20), official('302', 'C (No Bots)', 0),
+       official('306', 'D (No Bots)', 0)]
+check('fill_first: of two empty ones with bots one is listed, of two without bots one',
+      sorted(r['gid'] for r in plasma.fill_first(two)) == ['301', '302'])
+plasma.GAMES['307'] = {'has_bots': True}
+try:
+    loading = [official('307', '1943 Reborn: Classic', 0), official('302', '1943 Reborn: Classic (No Bots)', 0)]
+    check('fill_first: a server with bots that says 0 for a moment (a map load) stays with bots',
+          sorted(r['gid'] for r in plasma.fill_first(loading)) == ['302', '307'])
+finally:
+    plasma.GAMES.pop('307', None)
+
 # ---------------------------------------------------------------------------------------------------- manager
 
 
