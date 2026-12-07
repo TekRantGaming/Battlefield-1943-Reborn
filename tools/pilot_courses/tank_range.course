@@ -1,0 +1,50 @@
+# Tanks on the pilot's test map (custom:pilot_range; the spec's tank tests, at 30 Hz for the baselines: the user, 6 Dec
+# 2026), Japan's Chi Ha then the US Sherman: the drive (top speed, 0 to 8 m/s, the brake, the reverse), the turret
+# round both ways and the gun up and down with the right stick (the player's game logs the parts' limits and rates:
+# bf_debug_vehicle_mouse; the hull's yaw does not follow the turret), the main gun (slow shots on a reload timer, the
+# HUD's red circle: the user, 6 Dec 2026) tapped every 0.2 s for 15 s (BF_PILOT_TIMER_SCAN=13: its reload's fill), the
+# machine gun (RB held, alt_fire, concept 8: heat) filled, cooled, part filled and cooled and filled again
+# (BF_PILOT_HEAT_SCAN=14,15 on the Chi Ha's: its gauge then watched), the view (D-pad up) switched twice, and out. Steps
+# 1-21 the Chi Ha's, 22-42 the Sherman's.
+at tank_jp_spawn spawn
+at tank_jp
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=2
+step accelerate hold=throttle seconds=14 measure=top_speed,time_to_8
+step brake hold=brake seconds=6 measure=stop_time,stop_distance
+step reverse hold=brake seconds=8 measure=top_speed
+step stop hold=throttle seconds=2
+step turret_right look=1,0 seconds=12
+step turret_left look=-1,0 seconds=12
+step gun_up look=0,1 seconds=4
+step gun_down look=0,-1 seconds=4
+step fire_main press=fire/0.2 seconds=15
+step mg_fill hold=alt_fire seconds=20
+step mg_cool seconds=15
+step mg_part hold=alt_fire seconds=3
+step mg_part_cool seconds=10
+step mg_fill_2 hold=alt_fire seconds=20
+step mg_cool_2 seconds=15
+step view press=view/3 seconds=7
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time
+at tank_us_spawn spawn
+at tank_us
+step enter_us press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle_us seconds=2
+step accelerate_us hold=throttle seconds=14 measure=top_speed,time_to_8
+step brake_us hold=brake seconds=6 measure=stop_time,stop_distance
+step reverse_us hold=brake seconds=8 measure=top_speed
+step stop_us hold=throttle seconds=2
+step turret_right_us look=1,0 seconds=12
+step turret_left_us look=-1,0 seconds=12
+step gun_up_us look=0,1 seconds=4
+step gun_down_us look=0,-1 seconds=4
+step fire_main_us press=fire/0.2 seconds=15
+step mg_fill_us hold=alt_fire seconds=20
+step mg_cool_us seconds=15
+step mg_part_us hold=alt_fire seconds=3
+step mg_part_cool_us seconds=10
+step mg_fill_2_us hold=alt_fire seconds=20
+step mg_cool_2_us seconds=15
+step view_us press=view/3 seconds=7
+step exit_us press=melee/1 seconds=6 until=vehicle measure=seat_time

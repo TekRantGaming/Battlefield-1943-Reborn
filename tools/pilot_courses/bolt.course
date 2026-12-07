@@ -1,0 +1,7 @@
+# The bolt-action at the weapons course's taps (every 0.3 s, held 0.2 s) on a binary with the press fix (bot_pilot_course.cpp,
+# 1 ms allowance): weapons runs gave 3.0 s between shots, semi_rate's fastest taps 2.6 s and its 1 s holds every 3.2 s 3.2 s.
+kit 2
+at base_us
+step gun_taps press=fire/0.3 seconds=16
+step rest seconds=5
+step gun_taps_k press=fire/0.1 tap=0.05 seconds=16

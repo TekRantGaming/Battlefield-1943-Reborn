@@ -1,0 +1,12 @@
+# The magazine's count (dev_pad.cpp: the weapon state's +0x114, by its constructor's hook; BF_PILOT_AMMO_SCAN=<full>
+# finds it anew): fire the gun in hand dry, reload, fire part of a magazine, reload with rounds left. A rest before
+# each reload: an X on the tick fire lets go did nothing (run pilot-ammo-hook1: 23 and 12 kept; pilot-ammo-scan2 a
+# tick apart, refilled).
+at flat
+step fire_mag hold=fire seconds=8
+step rest seconds=1
+step reload_empty press=reload/10 seconds=5
+step fire_part hold=fire seconds=1
+step rest seconds=1
+step reload_part press=reload/10 seconds=5
+step fire_again hold=fire seconds=2

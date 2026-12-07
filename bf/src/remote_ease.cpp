@@ -107,6 +107,8 @@ std::array<double, 3> Place(Ease& s, const std::array<double, 3>& p, uint64_t ti
   const uint64_t n = s.have ? tick - s.tick : 0;
   std::array<double, 3> moved;
   for (int c = 0; c < 3; ++c) moved[c] = p[c] - s.raw[c];
+  // Tick-rate sensitive: "long unseen" is 6 ticks (0.2 s at 30, 0.1 s at 60, as played); left so 30 and 60 stay as
+  // they are; above 60 it is under 0.1 s (a reset, no harm): make it seconds before such a rate is offered.
   if (!s.have || n == 0 || n > 6 || Len(moved) > lim.respawn) {  // new, long unseen, a respawn or a teleport
     if (s.have) g_reset.fetch_add(1, std::memory_order_relaxed);
     s = Ease{};

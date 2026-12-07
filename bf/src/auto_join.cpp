@@ -90,6 +90,7 @@ void SeatZoomPad(uint8_t left_trigger);  // fov.cpp: a gun seat's zoom
 void SeatKeysPad(uint8_t* gamepad);      // vehicle_binds.cpp: the seat keys
 #if defined(BF_DEV_TOOLS)
 extern std::atomic<float> g_dev_camera[3];                       // look.cpp: the local camera's position
+extern std::atomic<float> g_dev_view_rot[9];  // dev_matscan.cpp: its rows (right, up, forward)
 extern std::atomic<float> g_dev_view_pos[3];                     // dev_matscan.cpp: the rendered camera's
 void DevTeamScan(const uint8_t* base, bool in_world);              // dev_team_scan.cpp: BF_DEV_TEAMSCAN
 void DevPlayerScan(const uint8_t* base, bool in_world);            // dev_player_scan.cpp: BF_DEV_PLAYERSCAN
@@ -106,6 +107,19 @@ void GameMenuPadRaw(const uint8_t* gamepad);  // game_menu.cpp: the controller's
 void ShowGameMenu();
 void ShowPauseMenu();
 void PressBf(const std::vector<uint16_t>& presses);
+bool DevPadOn();  // dev_pad.cpp: the developer pad drives the controller (the bot pilot, a pad script)
+// A bot pilot deploys its soldier itself (dev_pad.cpp): the menu driver presses nothing on the deploy screen.
+static bool PilotDeploys() {
+#if defined(BF_DEV_TOOLS)
+  static const bool on = [] {
+    const char* v = std::getenv("BF_BOT_PILOT");
+    return v && *v;
+  }();
+  return on;
+#else
+  return false;
+#endif
+}
 bool OnlineBackendSwitchedLately();  // online_services.cpp: a backend switch in the last 20 s
 bool OnlineBackendReady();           // online_services.cpp: signed in again since the last switch
 bool GameDialogsOpen();              // below: one of the game's dialogs is up (its numDialogs)
@@ -248,6 +262,9 @@ uint16_t Step() {
     std::string presses = "a,a,a";
 #if defined(BF_DEV_TOOLS)
     if (const char* v = std::getenv("BF_SPAWN_PRESSES"); v && *v) presses = v;
+    // A bot pilot (BF_BOT_PILOT) deploys itself with its course's class (dev_pad.cpp): only Loading complete's A. The
+    // spawn screen's two deployed whatever class it showed meanwhile (run pilot-charges2-wake: a Rifleman for a Scout).
+    else if (PilotDeploys()) presses = "a";
 #endif
     for (size_t pos = 0, i = 0; pos <= presses.size(); ++i) {
       const size_t comma = std::min(presses.find(',', pos), presses.size());
@@ -287,7 +304,7 @@ uint16_t Step() {
       REXLOG_INFO("BF menu driver: in the world ({}): no more deploy screen presses for this level",
                   LocalOnFoot() ? "on foot" : "seated");
     }
-    if ((AutoTest() || EditorApp()) && !player_spawn && g.spawning && !g.exit_chosen && !spawned && g.script.empty() &&
+    if ((AutoTest() || EditorApp()) && !player_spawn && !PilotDeploys() && g.spawning && !g.exit_chosen && !spawned && g.script.empty() &&
         Since(g.spawn_at) > 8.0 && SpawnMouseActive() && retries < 10 && Since(retry_at) > 4.0) {
       retry_at = now, ++retries;
       g.script.push_back({0.2, kA});
@@ -1365,6 +1382,18 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     REXLOG_INFO("BF menu driver: real pad {}", connected ? "connected" : "not connected");
   }
   uint8_t* p = base + state;
+#if defined(BF_DEV_TOOLS)
+  // BF_TEST_NO_HOST_INPUT=1 (test runs, tools/pilot_rounds.py): the machine's own controller, and its keyboard and
+  // mouse as a pad, read as nothing, so someone at a test machine cannot steer the run (4 Dec 2026: a mouse moved
+  // on the Mac Studio turned the walk test's soldier). The tests' own presses and sticks below still go in.
+  static const bool no_host_input = [] {
+    const char* v = std::getenv("BF_TEST_NO_HOST_INPUT");
+    return v && *v == '1';
+  }();
+  // Not with the developer pad (the bot pilot, BF_DEV_PAD): the game reads only it then (hid.drivers = devpad,
+  // bf1943_app.cpp), and its state is the test's input (4 Dec 2026: cleared here, the pilot never moved).
+  if (no_host_input && !bf1943::DevPadOn()) std::memset(p + 4, 0, 12);  // XINPUT_GAMEPAD: buttons, triggers, sticks
+#endif
   static uint16_t last_real = 0;
 #if defined(BF_DEV_TOOLS)
   // BF_REAL_PAD=<s>:<button>[/<hold s>],... (tests): buttons on the real pad's state, from the process start, as if
@@ -1482,7 +1511,11 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     // Start in a match: our pause opens (game_menu.cpp, PausePage), in place of the game's, which never opens (the
     // Start is taken from the game's pad). The keyboard's Esc too (game_menu.cpp sees it while our menu is closed).
     const bool esc = bf1943::TakeEscapePress();
-    const bool start = ((buttons & 0x0010) && !(last_real & 0x0010)) || esc;
+    // With LB and RB held, Start and Back are the graphics panel's (f8_panel.cpp: the four together), not the pause's
+    // nor the game's scoreboard.
+    const bool shoulders = (buttons & 0x0300) == 0x0300;
+    if (shoulders) p[5] &= ~0x30;
+    const bool start = (((buttons & 0x0010) && !(last_real & 0x0010)) && !shoulders) || esc;
     bf1943::NotePlayerButtons(uint16_t(buttons & ~last_real));
     last_real = buttons;
     // Only with the soldier in the world (on foot or seated): at BF's loading screen, Loading complete and the
@@ -1706,11 +1739,26 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         static float last[3] = {}, from[3] = {};
         static bool have = false;
         static double path = 0, worst_back = 0, worst_jump = 0;
+        // The view's turn (BF_WALK_STICK=rx: how fast the right stick turns it, at any frame and tick rate): the
+        // forward row's heading, its change each read summed.
+        static double turned = 0, heading = 1e9;
+        {
+          const double h = std::atan2(double(bf1943::g_dev_view_rot[6].load()), double(bf1943::g_dev_view_rot[8].load()));
+          if (heading < 1e8) {
+            double d = h - heading;
+            while (d > 3.14159265358979) d -= 2 * 3.14159265358979;
+            while (d < -3.14159265358979) d += 2 * 3.14159265358979;
+            turned += d;
+          }
+          heading = h;
+        }
         static int backs = 0, reads = 0;
         static std::chrono::steady_clock::time_point window{};
         const auto t = std::chrono::steady_clock::now();
         const float v[3] = {bf1943::g_dev_view_pos[0].load(), bf1943::g_dev_view_pos[1].load(),
                             bf1943::g_dev_view_pos[2].load()};
+        static float low = 1e9f, high = -1e9f;  // the view's height over the window: a jump's rise (BF_WALK_PRESS=a)
+        low = std::min(low, v[1]), high = std::max(high, v[1]);
         if (!have) {
           have = true, window = t;
           std::memcpy(last, v, sizeof(v)), std::memcpy(from, v, sizeof(v));
@@ -1732,10 +1780,11 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         if (seconds >= 5.0) {
           const double fx = last[0] - from[0], fz = last[2] - from[2];
           REXLOG_INFO("BF walk test: {:.1f} s: path {:.2f} m, {:.2f} m from the start ({:.2f} m/s), {} moves, {} steps back "
-                      "(largest {:.2f} m), largest step {:.2f} m",
+                      "(largest {:.2f} m), largest step {:.2f} m; turned {:.2f} rad ({:.3f} rad/s); height span {:.2f} m",
                       seconds, path, std::sqrt(fx * fx + fz * fz), std::sqrt(fx * fx + fz * fz) / seconds, reads, backs,
-                      worst_back, worst_jump);
-          window = t, path = worst_back = worst_jump = 0, backs = reads = 0;
+                      worst_back, worst_jump, turned, std::fabs(turned) / seconds, high - low);
+          window = t, path = worst_back = worst_jump = turned = 0, backs = reads = 0;
+          low = 1e9f, high = -1e9f;
           std::memcpy(from, last, sizeof(last));
         }
       }
@@ -1753,6 +1802,40 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       }();
       const int16_t push = int16_t((stick == "lxl" || stick == "lyb" ? -32768.0 : 32767.0) * amount);
       p[stick_offset] = uint8_t(uint16_t(push) >> 8), p[stick_offset + 1] = uint8_t(uint16_t(push));
+      // BF_WALK_HOLD=<buttons> held all along (ls: the left stick's click, sprint); BF_WALK_PRESS=<buttons>/<s>: pressed
+      // for 0.2 s every <s> seconds (a/1.5: a jump each 1.5 s; with BF_WALK_AMOUNT=0, standing on the carrier's deck, the
+      // height span is the jump's rise). Buttons: a b x y ls rs lb rb, joined by +. (ls held: a sprint is a toggle that
+      // runs out, not a hold.)
+      {
+        const auto bits = [](const std::string& names) {
+          static const std::pair<const char*, uint16_t> kButtons[] = {{"a", 0x1000}, {"b", 0x2000}, {"x", 0x4000},
+                                                                      {"y", 0x8000}, {"ls", 0x0040}, {"rs", 0x0080},
+                                                                      {"lb", 0x0100}, {"rb", 0x0200}};
+          uint16_t out = 0;
+          for (size_t at = 0; at < names.size();) {
+            const size_t end = std::min(names.find('+', at), names.size());
+            for (const auto& [name, bit] : kButtons)
+              if (names.compare(at, end - at, name) == 0) out |= bit;
+            at = end + 1;
+          }
+          return out;
+        };
+        static const uint16_t hold = [&] {
+          const char* v = std::getenv("BF_WALK_HOLD");
+          return v ? bits(v) : uint16_t(0);
+        }();
+        static const std::pair<uint16_t, double> press = [&] {
+          const char* v = std::getenv("BF_WALK_PRESS");
+          const char* slash = v ? std::strchr(v, '/') : nullptr;
+          return slash ? std::make_pair(bits(std::string(v, slash)), std::atof(slash + 1)) : std::make_pair(uint16_t(0), 0.0);
+        }();
+        uint16_t b = uint16_t(p[4] << 8 | p[5]) | hold;
+        if (press.first && press.second > 0) {
+          const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - joined).count() - walk_after;
+          if (std::fmod(since, press.second) < 0.2) b |= press.first;
+        }
+        p[4] = uint8_t(b >> 8), p[5] = uint8_t(b);
+      }
       ++packet;
     }
   }

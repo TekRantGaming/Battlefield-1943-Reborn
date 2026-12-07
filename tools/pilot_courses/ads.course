@@ -1,0 +1,69 @@
+# Aiming down sights, by class (the user, 5 Dec 2026: ADS changes movement and aiming speed differently for each of
+# the three kits). Each kit's plain movement and aim beside the same with ads held (the game's action: LT by
+# default). Pitch steps go up then down, so each starts at the other limit. At the flat spot: on Wake and Iwo Jima the
+# US, on Guadalcanal Japan.
+at flat
+survey
+kit 0
+at flat
+step walk_k0 move=0,1 seconds=5 measure=speed
+step ads_walk_k0 hold=ads move=0,1 seconds=5 measure=speed
+step strafe_k0 move=-1,0 seconds=5 measure=speed
+step ads_strafe_k0 hold=ads move=-1,0 seconds=5 measure=speed
+step back_k0 move=0,-1 seconds=5 measure=speed
+step ads_back_k0 hold=ads move=0,-1 seconds=5 measure=speed
+step crouch_walk_k0 crouch=1 move=0,1 seconds=5 measure=speed
+step ads_crouch_walk_k0 crouch=1 hold=ads move=0,1 seconds=5 measure=speed
+step ads_sprint_k0 hold=ads+sprint move=0,1 seconds=4 measure=speed
+step start_stop_k0 move=0,1 seconds=5 release_after=3 measure=time_to_speed,time_to_stop
+step ads_start_stop_k0 hold=ads move=0,1 seconds=5 release_after=3 measure=time_to_speed,time_to_stop
+step turn_k0 look=1,0 seconds=4 measure=yaw_rate
+step ads_turn_k0 hold=ads look=1,0 seconds=4 measure=yaw_rate
+step turn_half_k0 look=0.5,0 seconds=4 measure=yaw_rate
+step ads_turn_half_k0 hold=ads look=0.5,0 seconds=4 measure=yaw_rate
+step look_up_k0 look=0,1 seconds=3 measure=pitch_rate,pitch_max
+step look_down_k0 look=0,-1 seconds=3 measure=pitch_rate,pitch_min
+step ads_look_up_k0 hold=ads look=0,1 seconds=3 measure=pitch_rate,pitch_max
+step ads_look_down_k0 hold=ads look=0,-1 seconds=3 measure=pitch_rate,pitch_min
+kit 1
+at flat
+step walk_k1 move=0,1 seconds=5 measure=speed
+step ads_walk_k1 hold=ads move=0,1 seconds=5 measure=speed
+step strafe_k1 move=-1,0 seconds=5 measure=speed
+step ads_strafe_k1 hold=ads move=-1,0 seconds=5 measure=speed
+step back_k1 move=0,-1 seconds=5 measure=speed
+step ads_back_k1 hold=ads move=0,-1 seconds=5 measure=speed
+step crouch_walk_k1 crouch=1 move=0,1 seconds=5 measure=speed
+step ads_crouch_walk_k1 crouch=1 hold=ads move=0,1 seconds=5 measure=speed
+step ads_sprint_k1 hold=ads+sprint move=0,1 seconds=4 measure=speed
+step start_stop_k1 move=0,1 seconds=5 release_after=3 measure=time_to_speed,time_to_stop
+step ads_start_stop_k1 hold=ads move=0,1 seconds=5 release_after=3 measure=time_to_speed,time_to_stop
+step turn_k1 look=1,0 seconds=4 measure=yaw_rate
+step ads_turn_k1 hold=ads look=1,0 seconds=4 measure=yaw_rate
+step turn_half_k1 look=0.5,0 seconds=4 measure=yaw_rate
+step ads_turn_half_k1 hold=ads look=0.5,0 seconds=4 measure=yaw_rate
+step look_up_k1 look=0,1 seconds=3 measure=pitch_rate,pitch_max
+step look_down_k1 look=0,-1 seconds=3 measure=pitch_rate,pitch_min
+step ads_look_up_k1 hold=ads look=0,1 seconds=3 measure=pitch_rate,pitch_max
+step ads_look_down_k1 hold=ads look=0,-1 seconds=3 measure=pitch_rate,pitch_min
+kit 2
+at flat
+step walk_k2 move=0,1 seconds=5 measure=speed
+step ads_walk_k2 hold=ads move=0,1 seconds=5 measure=speed
+step strafe_k2 move=-1,0 seconds=5 measure=speed
+step ads_strafe_k2 hold=ads move=-1,0 seconds=5 measure=speed
+step back_k2 move=0,-1 seconds=5 measure=speed
+step ads_back_k2 hold=ads move=0,-1 seconds=5 measure=speed
+step crouch_walk_k2 crouch=1 move=0,1 seconds=5 measure=speed
+step ads_crouch_walk_k2 crouch=1 hold=ads move=0,1 seconds=5 measure=speed
+step ads_sprint_k2 hold=ads+sprint move=0,1 seconds=4 measure=speed
+step start_stop_k2 move=0,1 seconds=5 release_after=3 measure=time_to_speed,time_to_stop
+step ads_start_stop_k2 hold=ads move=0,1 seconds=5 release_after=3 measure=time_to_speed,time_to_stop
+step turn_k2 look=1,0 seconds=4 measure=yaw_rate
+step ads_turn_k2 hold=ads look=1,0 seconds=4 measure=yaw_rate
+step turn_half_k2 look=0.5,0 seconds=4 measure=yaw_rate
+step ads_turn_half_k2 hold=ads look=0.5,0 seconds=4 measure=yaw_rate
+step look_up_k2 look=0,1 seconds=3 measure=pitch_rate,pitch_max
+step look_down_k2 look=0,-1 seconds=3 measure=pitch_rate,pitch_min
+step ads_look_up_k2 hold=ads look=0,1 seconds=3 measure=pitch_rate,pitch_max
+step ads_look_down_k2 hold=ads look=0,-1 seconds=3 measure=pitch_rate,pitch_min

@@ -21,12 +21,14 @@ REXCVAR_DEFINE_BOOL(server, false, "BF1943", "Run as a dedicated game server ins
 REX_EXTERN(__imp__sub_82396C48);
 namespace bf1943 {
 void StartTickWatchdogEarly();  // server_rotation.cpp: the tick watchdog from the start (its first tick's own limit)
+void InstallServerClock();      // server_rotation.cpp: the game's time from the server's frames (sim_clock.h)
 }
 REX_HOOK_RAW(sub_82396C48) {
   if (REXCVAR_GET(server)) {
     REXLOG_INFO("BF SERVER starting as a dedicated server");
     ctx.r4.u64 = 1;
     bf1943::StartTickWatchdogEarly();
+    bf1943::InstallServerClock();
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_SERVER_HANG_BEFORE=1 (tests of the watchdog at the start): the server hangs before its first tick.
     if (const char* v = std::getenv("BF_DEV_SERVER_HANG_BEFORE"); v && *v == '1') {

@@ -78,6 +78,7 @@ void HideServerWindows();                                                // serv
 void CreatePerfOverlay(rex::ui::ImGuiDrawer* drawer);                    // perf_overlay.cpp
 void CreateCommsOverlay(rex::ui::ImGuiDrawer* drawer);                  // comms_ui.cpp
 void CreateWorldAdminPanel(rex::ui::ImGuiDrawer* drawer);               // world_sync.cpp: the match admin's panel (F9)
+namespace spectate { void CreateOverlay(rex::ui::ImGuiDrawer* drawer); }  // dev_spectate.cpp
 void CreateUiHider(rex::ui::ImGuiDrawer* drawer);  // free_cam.cpp: the hidden HUD and UI (made last: drawn last)
 void CreateSpawnMouseOverlay(rex::ui::ImGuiDrawer* drawer);             // flash_mouse.cpp
 void CreateGraphicsPanel(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window);  // f8_panel.cpp

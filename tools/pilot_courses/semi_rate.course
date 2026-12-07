@@ -1,0 +1,31 @@
+# How fast a semi-automatic fires as fast as it is tapped (the user, 5 Dec 2026): at 30 Hz the original cannot fire
+# more than once a tick, and a faster tick rate may let it fire faster than the Xbox did. A tap is a press and a
+# release, each a tick at least, so the fastest tapping is down one tick, up the next: every 2/30 s (tap=0.02 holds it
+# for the one tick). Held every tick it is gun_hold, one press (weapons.course). Then once a second, which no weapon's
+# own limit should slow. The bolt-action's gun_long_hold holds each press 1 s, every 3.2 s: its bolt cycles from the
+# shot (fires every 3.2 s) or from the release (about 2.53 s after it: every other press, 6.4 s; run pilot-semi1-wake). pilot_weapons.py's shot_interval is the step's median time between shots: the weapon's own
+# limit when it is longer than the tapping's. The rifleman's Garand (8), the scout's bolt-action (5) and pistol (7).
+# Automatics (the user, 5 Dec 2026): their rate is the trigger held; tapped as fast as it can be (an auto clicker) they
+# must not fire faster than held. The infantry's Thompson (30): held, then the fastest taps.
+kit 0
+at base_us
+step gun_hold hold=fire seconds=4
+step rest_a seconds=5
+step gun_fastest press=fire/0.06667 tap=0.02 seconds=4
+step rest_a2 seconds=5
+kit 1
+at base_us
+step gun_fastest press=fire/0.06667 tap=0.02 seconds=5
+step rest seconds=4
+step gun_slow press=fire/1 seconds=10
+kit 2
+at base_us
+step gun_fastest press=fire/0.06667 tap=0.02 seconds=8
+step rest seconds=4
+step gun_slow press=fire/1 seconds=8
+step rest_b seconds=5
+step gun_long_hold press=fire/3.2 tap=1.0 seconds=14
+step to_secondary press=next_weapon/10 seconds=2 measure=draw_time
+step secondary_fastest press=fire/0.06667 tap=0.02 seconds=5
+step rest2 seconds=4
+step secondary_slow press=fire/1 seconds=9

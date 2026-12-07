@@ -23,3 +23,11 @@ bool TakeMouse(float dx, float dy);
 void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool input);
 
 }  // namespace bf1943::freecam
+
+// The bot spectator (dev_spectate.cpp; developer builds, BF_BOT_SPECTATE): the free camera follows a bot.
+namespace bf1943::spectate {
+bool On();
+// At each pad read while the free camera is on: the buttons just pressed; true with the camera's place and the point
+// it looks at while it follows a bot that is alive.
+bool Follow(const uint8_t* base, uint16_t pressed, float eye[3], float at[3]);
+}  // namespace bf1943::spectate

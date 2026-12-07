@@ -1,0 +1,46 @@
+# A fixed gun (the spec's mounted gun tests; the user, 5 Dec 2026): Wake's carrier AA gun, entered with B (the game's
+# enter, the melee button on foot: bots.cpp). Expected: a full circle left and right, a lower limit, straight up at
+# the top. No ammunition: heat only, the gun stopping at full heat until it has cooled. This first run finds what can
+# be read: the pilot's yaw and pitch samples on the gun (each step's note), the heat by the timer scan (steady rise
+# while firing, steady fall after: BF_PILOT_TIMER_SCAN=10,11,12,13), and screenshots of each aim step. An automatic
+# (the user, 5 Dec 2026): its rate is the trigger held (fire_hold); tapped as fast as it can be (fire_fastest, every 2
+# ticks: an auto clicker) it must not fire faster; each from a gun cooled 20 s. Diagonals at the stick's corner (1,1)
+# read 0.174 on each axis on the gun (run pilot-aa5-wake: 1.0 straight); diagonal_round_* push a real stick's
+# diagonal (0.707 each) to tell a corner's reading from a real one's. mouse_*: the same aims with the mouse (aim=mouse,
+# 500 counts a second; the diagonals 354 each, the same speed): the mouse and the stick both tested (the user). The AA
+# gun has one view, third person, and an aim mode on the left trigger (the user, 5 Dec 2026): aim_mode_* hold it, the
+# camera's place (dev_pad.cpp "BF pilot view") and the turns with the stick and the mouse against the plain view's.
+at aa_us
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=2
+step turn_right look=1,0 seconds=10 measure=yaw_rate
+step turn_left look=-1,0 seconds=10 measure=yaw_rate
+step aim_up look=0,1 seconds=5 measure=pitch_rate,pitch_max
+step aim_down look=0,-1 seconds=5 measure=pitch_rate,pitch_min
+step diagonal_up look=1,1 seconds=4 measure=yaw_rate,pitch_rate
+step diagonal_down look=-1,-1 seconds=4 measure=yaw_rate,pitch_rate
+step heat_fill hold=fire seconds=20
+step cool_full seconds=15
+step heat_part hold=fire seconds=3
+step cool_part seconds=12
+step heat_fill_2 hold=fire seconds=20
+step cool_full_2 seconds=15
+step rest_cold seconds=20
+step diagonal_round_up look=0.707,0.707 seconds=4 measure=yaw_rate,pitch_rate
+step diagonal_round_down look=-0.707,-0.707 seconds=4 measure=yaw_rate,pitch_rate
+step mouse_right look=0.5,0 aim=mouse seconds=4
+step mouse_left look=-0.5,0 aim=mouse seconds=4
+step mouse_up look=0,0.5 aim=mouse seconds=3
+step mouse_down look=0,-0.5 aim=mouse seconds=3
+step mouse_diagonal_up look=0.354,0.354 aim=mouse seconds=3
+step mouse_diagonal_down look=-0.354,-0.354 aim=mouse seconds=3
+step aim_mode hold=ads seconds=3
+step aim_mode_right hold=ads look=1,0 seconds=4
+step aim_mode_left hold=ads look=-1,0 seconds=4
+step aim_mode_mouse_right hold=ads look=0.5,0 aim=mouse seconds=4
+step aim_mode_mouse_left hold=ads look=-0.5,0 aim=mouse seconds=4
+step fire_hold hold=fire seconds=3
+step rest_cold2 seconds=20
+step fire_fastest press=fire/0.06667 tap=0.02 seconds=3
+step rest_cold3 seconds=5
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time

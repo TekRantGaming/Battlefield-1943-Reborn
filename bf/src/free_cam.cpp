@@ -226,7 +226,10 @@ void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool input) {
 #endif
   const uint32_t client = g_client.load();
   const bool on = g_on.load();
-  const bool allowed = InMatch() && world::Current().admin && client;
+  // The bot spectator (dev_spectate.cpp, developer builds' test matches): the camera follows a bot, no admin needed.
+  const bool spectator = spectate::On();
+  const bool allowed = InMatch() && (world::Current().admin || spectator) && client;
+  if (spectator && allowed && !on && !g_want.load() && Load32(base, client + 0xA4)) Set(true);
   if (on && (!g_want.load() || !allowed || !Load32(base, client + 0xA4))) {
     // Off: the soldier's view again (asked, or the match, the admin's right or the client gone).
     if (InMatch() && client && Load32(base, client + 0xA4)) SwitchView(ctx, base, client, kPlayerView);
@@ -239,7 +242,9 @@ void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool input) {
   if (!on && g_want.load()) {
     const uint32_t camera = allowed ? Load32(base, client + 0xA4) : 0;
     float pos[3], right[3], back[3];
-    if (!camera || !comms::Camera(pos, right, back)) {
+    if (spectator && camera && !comms::Camera(pos, right, back))  // the spawn screen: no view of its own yet
+      pos[0] = pos[1] = pos[2] = 0, right[0] = 1, right[1] = right[2] = 0, back[0] = back[1] = 0, back[2] = 1;
+    else if (!camera || !comms::Camera(pos, right, back)) {
       g_want = false;
       REXLOG_INFO("BF free camera: not now ({})", !allowed ? "not an admin in a match" : "no view yet");
       return;
@@ -294,8 +299,27 @@ void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool input) {
       pad[8] = uint8_t(v >> 8), pad[9] = uint8_t(v & 0xFF);
     }
   }
-  const uint16_t pressed = buttons & ~g_f.last_buttons;
+  uint16_t pressed = buttons & ~g_f.last_buttons;
   g_f.last_buttons = buttons;
+  if (spectator) {  // following a bot (LB, RB and Back are the spectator's): eased behind it
+    float eye[3], at[3];
+    if (spectate::Follow(base, pressed, eye, at)) {
+      const V3 want{eye[0], eye[1], eye[2]};
+      const V3 d = want - g_f.place;
+      g_f.place = Dot(d, d) > 400.f ? want : g_f.place + d * (1.f - std::exp(-dt * 5.f));  // a new bot: cut to it
+      const V3 look = Norm(V3{at[0], at[1], at[2]} - g_f.place), back = look * -1.f;
+      g_f.yaw = std::atan2(look.x, look.z), g_f.pitch = std::asin(std::clamp(look.y, -1.f, 1.f));
+      g_f.velocity = {};
+      const V3 right = Norm(Cross(V3{0, 1, 0}, back) * g_f.handed), up = Norm(Cross(back, right) * g_f.handed);
+      if (!camera) return;
+      StoreRow(base, camera + 0x10, right, 0);
+      StoreRow(base, camera + 0x20, up, 0);
+      StoreRow(base, camera + 0x30, back, 0);
+      StoreRow(base, camera + 0x40, g_f.place, 1);
+      return;
+    }
+    pressed &= ~uint16_t(0x0320);  // flying free: LB, RB and Back stay the spectator's
+  }
   if (pressed & 0x0020) {  // Back: off
     g_want = false;
     return;  // the next read switches back

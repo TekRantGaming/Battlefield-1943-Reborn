@@ -117,6 +117,7 @@ REX_HOOK_RAW(sub_822ADE38) {
       }
     }
   }
+  // Tick-rate sensitive: a turret part's push is per call; scaled by rate / 30 below.
   // 60 Hz (tick_rate.cpp): the part's push is worked out per call from its data, not from the tick's time
   // (data+32 x input x data+60 / data+16, bf1943_recomp.10.cpp sub_822ADE38), and twice the calls a second turned guns
   // at about half the speed (13 Nov 00:08: 0.42 and 0.68 rad/s at full input, against 1.05 to 1.24 at 30 Hz). The

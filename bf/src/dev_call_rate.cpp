@@ -5,6 +5,7 @@
 #if defined(BF_DEV_TOOLS)
 
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +15,8 @@
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
+
+#include "sim_clock.h"
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -28,8 +31,15 @@ bool RateOn() {
   return on;
 }
 
+// Tick-rate sensitive (a probe, 2 Dec 2026): from index 10, the readers of the image's fixed 1/60 (0x82008AF4), to tell
+// which run once a tick (a fixed step taken per tick: twice the time a second at 60) from once a frame or once ever.
+// Found (runs cr-30, cr-60): 8233A4C0 and 82922200 run every tick; the first scales the 1/60 by its argument (5 x the
+// tick's dt), the second gets the dt as well and keeps 1/60 as a fixed inner physics step: both left. The rest run on
+// events or not at all in a round.
 constexpr uint32_t kFunctions[] = {0x822147A8, 0x82290960, 0x822E8A50, 0x823C78C8, 0x82512580, 0x82522430,
-                                   0x8253EDF8, 0x82739138, 0x827899A8, 0x828B57F0};
+                                   0x8253EDF8, 0x82739138, 0x827899A8, 0x828B57F0, 0x8222A368, 0x822FB878,
+                                   0x8233A4C0, 0x82476208, 0x82705828, 0x8270A5B0, 0x8270B538, 0x8291A988,
+                                   0x82922200, 0x829264C0};
 std::atomic<uint32_t> g_calls[std::size(kFunctions)];
 
 void Count(int i) {
@@ -64,6 +74,16 @@ BF_COUNTED(2, 822E8A50)
 #define BF_COUNTED_ARGS(index, addr)                                                                               REX_EXTERN(__imp__sub_##addr);                                                                                  REX_HOOK_RAW(sub_##addr) {                                                                                        Count(index);                                                                                                   if (RateOn()) {                                                                                                   static std::atomic<int64_t> last{0};                                                                            const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(                                                              std::chrono::steady_clock::now().time_since_epoch()).count();                           int64_t was = last.load();                                                                                      if (now - was >= 5000 && last.compare_exchange_strong(was, now))                                                  REXLOG_INFO("BF call args " #addr ": f1 {:.6f} f2 {:.6f} f3 {:.6f} r3 {:08X} r4 {:08X}", ctx.f1.f64,                          ctx.f2.f64, ctx.f3.f64, ctx.r3.u32, ctx.r4.u32);                                                }                                                                                                               __imp__sub_##addr(ctx, base);                                                                                 }
 BF_COUNTED_ARGS(3, 823C78C8)
 BF_COUNTED(4, 82512580)
+BF_COUNTED(10, 8222A368)
+BF_COUNTED(11, 822FB878)
+BF_COUNTED_ARGS(12, 8233A4C0)
+BF_COUNTED(13, 82476208)
+BF_COUNTED(14, 82705828)
+BF_COUNTED(15, 8270A5B0)
+BF_COUNTED(16, 8270B538)
+BF_COUNTED(17, 8291A988)
+BF_COUNTED_ARGS(18, 82922200)
+BF_COUNTED(19, 829264C0)
 BF_COUNTED(5, 82522430)
 // 8253EDF8 is hooked in frame_rate.cpp (bf_physics_tick_time): not counted here.
 // sub_82739138 (the particle manager's frame) is hooked in effects.cpp: not counted here.
@@ -104,15 +124,12 @@ void DevFrameTraceTick() {
 }  // namespace bf1943
 
 namespace bf1943 {
-void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller);  // server_rotation.cpp
 }
-REX_EXTERN(__imp__sub_822C7388);
-REX_HOOK_RAW(sub_822C7388) {
-  const uint32_t timer = ctx.r3.u32;
-  const uint32_t caller = uint32_t(ctx.lr);
-  const auto trace_in = std::chrono::steady_clock::now();
-  __imp__sub_822C7388(ctx, base);
-  bf1943::ServerFramePace(ctx, base, timer, caller);  // server_rotation.cpp: a dedicated server's frame waits its deadline
+// After each game timer step in developer builds (tick_rate.cpp's sub_822C7388 hook): the frame trace and the timers'
+// numbers (BF_CALL_RATE).
+namespace bf1943 {
+void DevTimerAfter(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller,
+                   std::chrono::steady_clock::time_point trace_in) {
   if (TraceLines() && g_trace_left.load() > 0 && g_trace_left.fetch_sub(1) > 0) {
     const auto out = std::chrono::steady_clock::now();
     const auto be32 = [&](uint32_t a) {
@@ -150,6 +167,7 @@ REX_HOOK_RAW(sub_822C7388) {
     since = now;
   }
 }
+}  // namespace bf1943
 
 // The client's update (sub_823961E8(client, frame time, ...)): with [client+192] == 0 it steps the client once a
 // frame with the frame time, otherwise once per 30 Hz tick. Logged every 5 s with BF_CALL_RATE=1; BF_VARSTEP=1 runs
@@ -277,4 +295,36 @@ REX_HOOK_RAW(sub_822A7F30) {
   __imp__sub_822A7F30(ctx, base);
 }
 
+
+// BF_DEV_RATE_PROBE (tick-rate and frame-rate checks, 3 Dec 2026; tools/rate_compare.py): each shot (sub_822DC330, which
+// sets the firing object's cooldown +0x68 to the shot interval, recoil.cpp), the game time since that weapon's last
+// shot when it fired again as soon as it could (a held trigger: a gap of 0.9 x its interval to the interval and a tick
+// and a half): "shot_gap <interval in ms> <seconds>". A shot comes at a tick, so the gap is the interval rounded up to
+// whole ticks (at 30 Hz the 100 ms of a 600 a minute gun is 3 ticks, at 100 Hz 10). Other gaps (a new burst, a shot of
+// another weapon on the same object: some were shorter than the interval) are not counted. Server and client alike.
+namespace bf1943 {
+double TickSeconds();  // tick_rate.cpp
+}
+REX_EXTERN(__imp__sub_822DC330);
+REX_HOOK_RAW(sub_822DC330) {
+  static const bool probe = std::getenv("BF_DEV_RATE_PROBE") != nullptr;
+  const uint32_t object = ctx.r3.u32;
+  __imp__sub_822DC330(ctx, base);
+  if (!probe || object < 0x10000) return;
+  const auto be32 = [&](uint32_t a) {
+    return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3];
+  };
+  const float interval = std::bit_cast<float>(be32(object + 0x68));
+  if (!(interval > 0.005f && interval < 5.0f)) return;
+  static std::mutex m;
+  static std::unordered_map<uint32_t, bf1943::sim::Clock::time_point> last;
+  const auto now = bf1943::sim::Clock::now();
+  std::lock_guard lock(m);
+  auto [it, fresh] = last.try_emplace(object, now);
+  if (!fresh) {
+    const double gap = std::chrono::duration<double>(now - it->second).count();
+    if (gap >= 0.9 * interval && gap <= interval + 1.5 * bf1943::TickSeconds()) REXLOG_INFO("BF rate probe: shot_gap {:.0f} {:.4f}", interval * 1000.0, gap);
+    it->second = now;
+  }
+}
 #endif  // BF_DEV_TOOLS

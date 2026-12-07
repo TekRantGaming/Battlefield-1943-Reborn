@@ -1,0 +1,12 @@
+# A jeep driven (the spec's jeep tests; the user, 5 Dec 2026): Wake's at 262.5 -147.8 (facing -x, 73 m of mapped ground
+# ahead: the longest straight run ahead of any jeep on the three maps), the throttle (concept 0, LT: run
+# pilot-drive1-wake) held 12 s, then the brake. Its flag taken for Japan with the spawn (a neutral flag's jeep is not
+# there: run pilot-jeep1-wake), then 20 s for the jeep to come. Speeds from the seat's place (the server's); screenshots on the way.
+at jeep_e_spawn spawn
+step wait_for_jeep seconds=20
+at jeep_e
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=2
+step accelerate hold=throttle seconds=12 measure=speed,time_to_speed
+step brake hold=brake seconds=5 measure=speed,time_to_stop
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time

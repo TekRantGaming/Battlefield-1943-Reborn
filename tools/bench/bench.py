@@ -171,11 +171,16 @@ def run_one(a, preset):
         lines = [l for l in (f.read_text().splitlines() if f.exists() else [])
                  if not l.startswith(('frame_rate = ', 'vsync = '))]
         f.write_text('\n'.join(lines + ['frame_rate = unlimited', 'vsync = off']) + '\n')
+    # Nobody at the machine steers the run (as tools/pilot_rounds.py): its keyboard and mouse no pad, the pointer never
+    # locked; the controller read as nothing (BF_TEST_NO_HOST_INPUT, below).
+    f = out / 'user' / 'bf1943-settings.txt'
+    lines = [l for l in (f.read_text().splitlines() if f.exists() else []) if not l.startswith(('cvar.mnk_mode', 'cvar.mnk_mouse'))]
+    f.write_text('\n'.join(lines + ['cvar.mnk_mode = false', 'cvar.mnk_mouse = false']) + '\n')
     game = Path(a.game) if a.game else (build / 'game' if (build / 'game').exists() else None)
     common = ['--fullscreen=false'] + ([f'--game_data_root={game}'] if game else [])
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
 
-    env = dict(os.environ, BF_BENCH_DIR=str(out), BF_LOOPBACK_ONLY='1')
+    env = dict(os.environ, BF_BENCH_DIR=str(out), BF_LOOPBACK_ONLY='1', BF_TEST_NO_HOST_INPUT='1')
     if a.explode:  # the server blows up what the game's free camera asks for (trigger.txt)
         env['BF_BENCH_EXPLODE'] = 'view'
         env['BF_BENCH_EXPLODE_VIEW'] = a.explode

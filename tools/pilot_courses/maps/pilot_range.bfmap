@@ -1,0 +1,220 @@
+# Battlefield 1943 Reborn custom map (made with the map editor). Only our own placements and settings: every
+# player's game builds the level from its own game files.
+format = 1
+id = "pilot_range"
+name = "Pilot range"
+description = "The bot pilot's vehicle tests: a 400 m strip on the sea, each side's vehicles at its south end."
+author = "bot pilot"
+base = "wake_island_s"
+mode = "conquest"
+tickets_us = 0
+tickets_japan = 0
+keep_base_objects = false
+keep_base_flags = false
+keep_base_trees = false
+keep_base_bushes = false
+keep_base_rocks = false
+area = [[-1000.0, 0.0, -1000.0], [1000.0, 0.0, -1000.0], [1000.0, 0.0, 1000.0], [-1000.0, 0.0, 1000.0]]
+removed = []
+camera = [-400.0, 265.0, -540.0]
+camera_angles = [0.0, 0.0]
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -500.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -475.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -450.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -425.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -400.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -375.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -350.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -325.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -300.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -275.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -250.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -225.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -200.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -175.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -150.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -125.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-400.0, 225.0, -100.0]
+radius = 20.0
+amount = 1.0
+hardness = 0.9
+square = true
+
+[[terrain]]
+shape = "level"
+pos = [-480.0, 225.0, -300.0]
+radius = 60.0
+amount = 1.0
+hardness = 0.95
+square = true
+
+[[vehicle]]
+type = "willys-mb"
+pos = [-412.0, 225.0, -480.0]
+rot = [0.0, 0.0, 0.0]
+team = "us"
+flag = ""
+respawn = 0.0
+
+[[vehicle]]
+type = "kurogane"
+pos = [-404.0, 225.0, -480.0]
+rot = [0.0, 0.0, 0.0]
+team = "japan"
+flag = ""
+respawn = 0.0
+
+[[vehicle]]
+type = "m4-sherman"
+pos = [-394.0, 225.0, -480.0]
+rot = [0.0, 0.0, 0.0]
+team = "us"
+flag = ""
+respawn = 0.0
+
+[[vehicle]]
+type = "type97-chiha"
+pos = [-384.0, 225.0, -480.0]
+rot = [0.0, 0.0, 0.0]
+team = "japan"
+flag = ""
+respawn = 0.0
+
+[[vehicle]]
+type = "kurogane"
+pos = [-480.0, 225.0, -330.0]
+rot = [0.0, 0.0, 0.0]
+team = "japan"
+flag = ""
+respawn = 0.0
+
+[[vehicle]]
+type = "willys-mb"
+pos = [-480.0, 225.0, -270.0]
+rot = [0.0, 0.0, 0.0]
+team = "us"
+flag = ""
+respawn = 0.0
+
+[[vehicle]]
+type = "lcvp-landingcraft"
+pos = [-445.0, 215.0, -480.0]
+rot = [0.0, 0.0, 0.0]
+team = "us"
+flag = ""
+respawn = 0.0

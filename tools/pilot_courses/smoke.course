@@ -1,0 +1,4 @@
+# The pilot's smoke course (phase 1, Task 3): to the flat spot, stand, walk.
+at flat
+step stand seconds=3 measure=drift
+step walk move=0,1 seconds=5 measure=speed

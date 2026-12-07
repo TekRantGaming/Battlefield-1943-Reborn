@@ -18,6 +18,7 @@
 // screen; the next round's pair is in it from the round's start, for the browser's "Next" and the round's chat line.
 
 #include <algorithm>
+#include <bit>
 #include <atomic>
 #include <array>
 #include <cctype>
@@ -35,11 +36,13 @@
 #include <string>
 #include <vector>
 
+#include <rex/chrono.h>
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 
+#include "sim_clock.h"
 #include "rotation_deck.h"
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -88,7 +91,10 @@ REXCVAR_DEFINE_DOUBLE(bf_server_hang_seconds, 120.0, "BF1943",
                       "it again (0: never)");
 
 namespace {
-using Clock = std::chrono::steady_clock;
+using Clock = std::chrono::steady_clock;  // the machine's: watchdogs, stalls, waits
+// The rotation's own times (a round's end, its pause, level changes): the game's (sim_clock.h; the machine's unless
+// BF_SIM_SPEED: 3 Dec 2026, the 5 s after a round's end at 4x were 20 s of the game and 2x and 4x parted there).
+using GameClock = bf1943::sim::Clock;
 
 struct Map {
   const char* key;
@@ -106,8 +112,8 @@ struct State {
   std::vector<std::string> levels;
   size_t index = 0;
   bool parsed = false, pending = false, started_logged = false;
-  Clock::time_point due{}, first_tick{};
-  Clock::time_point changed_at{};  // our last level change, and the level it left (a restart of it just after: dropped)
+  GameClock::time_point due{}, first_tick{};
+  GameClock::time_point changed_at{};  // our last level change, and the level it left (a restart of it just after: dropped)
   std::string changed_from;
   // Reborn Operations (bf_rotation_times): the round now and the next, as map and time pairs.
   bool events = false, list_style = false;
@@ -118,7 +124,7 @@ struct State {
   uint32_t seq = 0;                             // counts the pairs written to rotation_event.txt
   double round_seconds = 0, human_seconds = 0;  // this round: its seconds, and those with a player on the server
   bool round_over = false;
-  Clock::time_point sampled{};
+  GameClock::time_point sampled{};
 };
 // Never destroyed: the GM host's detached thread asks for the current map until the process ends (gm_host.cpp).
 State& g = *new State;
@@ -353,6 +359,7 @@ void TeamBalanceRoundOver();    // team_balance.cpp: nothing moves between a rou
 void TeamBalanceLevelChange();  // team_balance.cpp: a new level, a new round
 void TeamBalanceTick(PPCContext& ctx, uint8_t* base);  // team_balance.cpp: once a second
 void BotsLevelChange();                               // bots.cpp: the old level's spawn points and bots gone
+void SimLevelEnd();                                   // below: a simulation server's clock between levels
 void BotsTick(PPCContext& ctx, uint8_t* base);        // bots.cpp: every tick
 #if defined(BF_DEV_TOOLS)
 void BenchExplodeTick(PPCContext& ctx, uint8_t* base);  // bench_explode.cpp
@@ -399,7 +406,7 @@ REX_HOOK_RAW(sub_82413900) {
   g.pending = true;
   g.round_over = true;  // (the seconds after it are not the round's: unplayed rounds)
   const double pause = std::max(0.0, REXCVAR_GET(bf_round_end_delay));
-  g.due = Clock::now() + std::chrono::milliseconds(int64_t(pause * 1000));
+  g.due = GameClock::now() + std::chrono::milliseconds(int64_t(pause * 1000));
   REXLOG_INFO("BF rotation: the round is over; {} in {:.0f} s", NextSaid(), pause);
 }
 
@@ -425,7 +432,7 @@ REX_HOOK_RAW(sub_823F7168) {
   {
     std::lock_guard lock(g.mutex);
     Parse();
-    const auto now = Clock::now();
+    const auto now = GameClock::now();
     if (g.pending && !g.levels.empty()) {
       next = NextLevelLocked();
       if (now < g.due) {
@@ -434,7 +441,7 @@ REX_HOOK_RAW(sub_823F7168) {
                     std::chrono::duration<double>(g.due - now).count());
         return;
       }
-    } else if (g.changed_at != Clock::time_point{} && now - g.changed_at < std::chrono::seconds(30) &&
+    } else if (g.changed_at != GameClock::time_point{} && now - g.changed_at < std::chrono::seconds(30) &&
                (uint32_t(ctx.lr) == kRoundEndRestart || (!asked.empty() && SameLevel(asked, g.changed_from)))) {
       REXLOG_INFO("BF rotation: the game restarts {} just after our change to {} (lr {:08X}): dropped",
                   asked.empty() ? "its level" : TitleOf(asked), TitleOf(g.levels[g.index % g.levels.size()]),
@@ -448,6 +455,7 @@ REX_HOOK_RAW(sub_823F7168) {
                 uint32_t(ctx.lr));
     bf1943::TeamBalanceLevelChange();
     bf1943::BotsLevelChange();
+    bf1943::SimLevelEnd();
 #if defined(BF_DEV_TOOLS)
     bf1943::BenchExplodeLevelChange();
 #endif
@@ -456,7 +464,7 @@ REX_HOOK_RAW(sub_823F7168) {
   {
     std::lock_guard lock(g.mutex);
     g.pending = false;
-    g.changed_from = g.levels[g.index % g.levels.size()], g.changed_at = Clock::now();
+    g.changed_from = g.levels[g.index % g.levels.size()], g.changed_at = GameClock::now();
     AdvanceLocked();  // Reborn Operations: the new pair to rotation_event.txt as the load starts
   }
   REXLOG_INFO("BF rotation: the game restarts {} after the round's end (lr {:08X}): {} ({}) instead",
@@ -468,6 +476,7 @@ REX_HOOK_RAW(sub_823F7168) {
   bf1943::NoteLevelChange();  // the new level's data: the modern mode's values again (modern_mode.cpp)
   bf1943::TeamBalanceLevelChange();
   bf1943::BotsLevelChange();
+  bf1943::SimLevelEnd();
 #if defined(BF_DEV_TOOLS)
   bf1943::BenchExplodeLevelChange();
 #endif
@@ -818,6 +827,7 @@ static void NoteServerTick(double work_ms, double ours_ms, const ThreadCost& bef
   if (last_start != Clock::time_point{}) {
     const double between_starts = std::chrono::duration<double, std::milli>(start - last_start).count();
     ++gaps[std::min<size_t>(400, size_t(std::max(0.0, between_starts) * 4.0))];
+    // Tick-rate sensitive: a missed tick is a gap of 1.5 ticks at the rate in use.
     missed += between_starts >= 1500.0 / bf1943::TickRate();
   }
   last_start = start;
@@ -1138,7 +1148,7 @@ void EditorReload(PPCContext& ctx, uint8_t* base) {
     std::lock_guard lock(g.mutex);
     g.levels = {level};
     g.index = 0, g.pending = false, g.parsed = true;
-    g.changed_from = level, g.changed_at = now;
+    g.changed_from = level, g.changed_at = GameClock::now();
   }
   PPCContext call = ctx;
   call.r3.u64 = name;
@@ -1205,6 +1215,35 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::GmHostStart();
   bf1943::ServerStatsTick();
   bf1943::TeamBalanceTick(ctx, base);  // team_balance.cpp: an uneven match evened, a player who has died at a time
+  bf1943::sim::Tick(bf1943::TickRate());  // sim_clock.h: game time one step on (every server; BF_SIM_SPEED: its speed)
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_SERVER_STALL_AT=<s>:<ms> (tests, 3 Dec 2026): the server's tick held <ms> once, <s> seconds after its first;
+  // 10 s after it, its ticks against the machine's time since the stall: whether one tick of one step a frame catches up.
+  {
+    static const std::pair<double, int> stall = [] {
+      const char* v = std::getenv("BF_DEV_SERVER_STALL_AT");
+      if (!v || !*v) return std::pair<double, int>{-1.0, 0};
+      const char* c = std::strchr(v, ':');
+      return std::pair<double, int>{std::atof(v), c ? std::atoi(c + 1) : 2000};
+    }();
+    static const auto first = std::chrono::steady_clock::now();
+    static std::chrono::steady_clock::time_point stalled{};
+    static int64_t ticks_at = 0;
+    static int phase = 0;
+    const auto t = std::chrono::steady_clock::now();
+    if (stall.first >= 0 && phase == 0 && t - first > std::chrono::duration<double>(stall.first)) {
+      phase = 1, ticks_at = bf1943::sim::g_ticks.load(), stalled = t;
+      REXLOG_WARN("BF dev: the server's tick held {} ms (BF_DEV_SERVER_STALL_AT)", stall.second);
+      std::this_thread::sleep_for(std::chrono::milliseconds(stall.second));
+    } else if (phase == 1 && t - stalled > std::chrono::seconds(10)) {
+      phase = 2;
+      const double real = std::chrono::duration<double>(t - stalled).count();
+      const int64_t ran = bf1943::sim::g_ticks.load() - ticks_at;
+      REXLOG_INFO("BF dev: {:.2f} s since the stall: {} ticks run, {:.0f} due at {} a second ({:+.0f})", real, ran,
+                  real * bf1943::TickRate(), bf1943::TickRate(), ran - real * bf1943::TickRate());
+    }
+  }
+#endif
   bf1943::BotsTick(ctx, base);  // bots.cpp: the bots made, spawned and driven
 #if defined(BF_DEV_TOOLS)
   bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: BF_BENCH_EXPLODE (tools/bench)
@@ -1216,7 +1255,7 @@ REX_HOOK_RAW(sub_824123F0) {
     std::lock_guard lock(g.mutex);
     Parse();
     if (g.levels.empty()) return;
-    const auto now = Clock::now();
+    const auto now = GameClock::now();
     if (!g.started_logged) {
       g.started_logged = true, g.first_tick = now;
       WriteCurrent(g.levels[0]);
@@ -1225,7 +1264,7 @@ REX_HOOK_RAW(sub_824123F0) {
     // Reborn Operations: once a second, whether a player is on (bots.cpp counts them; a server without bots says not
     // known, and its rounds count as played), for the rounds nobody played.
     if (g.events && now - g.sampled >= std::chrono::seconds(1)) {
-      const double step = g.sampled == Clock::time_point{} ? 0.0 : std::min(5.0, std::chrono::duration<double>(now - g.sampled).count());
+      const double step = g.sampled == GameClock::time_point{} ? 0.0 : std::min(5.0, std::chrono::duration<double>(now - g.sampled).count());
       g.sampled = now;
       if (!g.round_over) {
         const int humans = bf1943::BotsHumansNow();
@@ -1271,7 +1310,7 @@ REX_HOOK_RAW(sub_824123F0) {
     std::lock_guard lock(g.mutex);
     if (!g.pending) return;
     g.pending = false;
-    g.changed_from = g.levels[g.index % g.levels.size()], g.changed_at = Clock::now();
+    g.changed_from = g.levels[g.index % g.levels.size()], g.changed_at = GameClock::now();
     AdvanceLocked();  // Reborn Operations: the new pair to rotation_event.txt as the load starts
   }
   if (REXCVAR_GET(bf_server_restart_when_damaged) && bf1943::ServerDamageSeen(nullptr))
@@ -1283,6 +1322,7 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::NoteLevelChange();  // the new level's data: the modern mode's values again (modern_mode.cpp)
   bf1943::TeamBalanceLevelChange();
   bf1943::BotsLevelChange();
+  bf1943::SimLevelEnd();
 #if defined(BF_DEV_TOOLS)
   bf1943::BenchExplodeLevelChange();
 #endif
@@ -1305,6 +1345,202 @@ REXCVAR_DEFINE_BOOL(bf_server_frame_pace, true, "BF1943",
 REX_EXTERN(sub_82651F68);
 REX_EXTERN(sub_82651FE8);
 namespace bf1943 {
+// A simulation server (BF_SIM_SPEED, sim_clock.h; the user, 2 Dec 2026: "runs with the same seed should perfectly
+// match, regardless of speed"): each step of the main loop's timers (sub_822C7388 at 0x82397278's calls: the frame
+// grid at +184 and the ticks' clock at +188) gives exactly one tick of exactly one step, whatever the machine's clock
+// measured. The game otherwise runs the ticks between +52 and +48 (+48: the time measured, times the rate), so a frame
+// that started early ran none and the one after two, and the frame time (+80, times the time scale +88 at +72) was
+// what was measured: two seeded runs parted within seconds, even both at 1x. The pace (how soon a frame starts) is
+// still the machine's; only what a frame does is fixed.
+// The game's clock on a simulation server, from its frames (the user, 2 Dec 2026: "time everything in ticks ... Game
+// clock could be tick derived"). Every read of the guest clock (rex::Clock's guest tick hook, from the process's
+// start: the time base, the performance counter, the system time) gives:
+// - in a level (from the tick the bots first see its spawn points, SimLevelLive): the level's start, the next whole
+//   hour of the game's time, plus one step a frame: the same however long the machine took, at any speed;
+// - from the main loop's first frame, loads included: one step a frame (a load at 4x on the machine's time gave the
+//   game other times than at 1x: the runs parted at a bot's choice 96 s into the round, every position the same);
+// - before that frame (the start): the machine's time (times BF_SIM_SPEED, the guest time scalar) from 10 s.
+// The game's reads of the clock are its own functions, hooked here (GameClockHooks below: the time base, the performance
+// counter, GetTickCount, the system time), not the SDK's clock: the SDK's own kernel (its waits, timers and threads)
+// keeps the machine's time, and an update of the SDK changes nothing here.
+// A level's start rebases it to the next whole hour, so a level begins at the same time however many frames its load
+// took.
+// Inside the main loop's timer step (sub_822C7388, below) the clock is the machine's, so the frame grid still paces the
+// server; a level's frame begins at the loop's first step (0x82397540). In a level with no frame for 5 s it runs on.
+// The game's date is fixed (1 Jan 2026) on a simulation server.
+namespace {
+thread_local int t_in_timer = 0;  // 1: the main loop's timer step (the machine's time, times BF_SIM_SPEED)
+std::atomic<bool> g_clock_on{false};  // the game's clock from the server's frames (InstallServerClock)
+struct SimGuestClock {
+  std::mutex m;  // ponytail: a lock per guest clock read; a seqlock if a server's threads ever contend on it
+  bool started = false, live = false, go_live = false, level_seen = false;  // level_seen: a level has gone live
+  uint64_t step = 0, seg_base = 0, seg_raw = 0, frame = 0, last = 0, raw_at = 0, logged = 0, ran_on = ~0ull, grid_last = 0;
+  uint64_t grid_raw0 = 0, grid_base = 0;  // the frame grid's own clock: grid_base + (raw - grid_raw0) x BF_SIM_SPEED
+  std::chrono::steady_clock::time_point at{};
+} g_sim_clock;
+
+uint64_t SimGuestTick(uint64_t raw) {
+  SimGuestClock& c = g_sim_clock;
+  std::lock_guard lock(c.m);
+  if (!c.started) {
+    c.started = true, c.seg_raw = raw;
+    c.step = rex::Clock::GetGuestTickFrequency() / uint64_t(std::max(1, TickRate()));
+    // A simulation server's hook is in from the process's start: its clock begins at 10 s. A server's otherwise (put
+    // in as the game is told it is one, InstallServerClock): from the clock as it stands, never back.
+    c.seg_base = sim::On() ? rex::Clock::GetGuestTickFrequency() * 10 : raw;
+  }
+  if (t_in_timer == 1) {
+    // The frame grid's own clock (only that step and the frame pace read it): the machine's time BF_SIM_SPEED times as
+    // fast, so it paces the frames at the speed with Game.MaxFps at the rate. Its own: one made of the frames (the
+    // game's clock at the frame's start plus the time since) moved on with the frames, so every frame found its
+    // deadline a fraction of a millisecond away (3 Dec 2026: 2x ran 12x to 50x real time on every machine). Never far
+    // behind the clock the rest of the game reads: one from its own origin alone was an hour behind a level's (2 Dec
+    // 2026: a timer the next level's load reset on the level's clock went an hour back; the load hung).
+    if (!c.grid_raw0) c.grid_raw0 = raw, c.grid_base = c.seg_base;
+    uint64_t v = c.grid_base + uint64_t(double(raw > c.grid_raw0 ? raw - c.grid_raw0 : 0) * sim::Speed());
+    const uint64_t game = std::max(c.last, c.live ? c.seg_base + c.frame * c.step : c.last);
+    // Over a second behind (a level's start: the game's clock went to the next whole hour): on to the game's clock at
+    // once. Only then: a clock held a step behind the game's on every read set the deadlines by it, and the frames, each
+    // a step of the game's clock, then met them at once (3 Dec 2026).
+    if (v + rex::Clock::GetGuestTickFrequency() < game) c.grid_base += game - v, v = game;
+    return c.grid_last = std::max(c.grid_last, v);
+  }
+  uint64_t v;
+  if (!c.live) {
+    v = c.seg_base + (raw > c.seg_raw ? raw - c.seg_raw : 0);
+  } else {
+    v = c.seg_base + c.frame * c.step;
+    if (c.level_seen && std::chrono::steady_clock::now() - c.at > std::chrono::seconds(5) && raw > c.raw_at) {
+      v += raw - c.raw_at;  // no frame for a while: the clock runs on
+      if (c.ran_on != c.frame && c.logged++ < 50)
+        REXLOG_INFO("BF sim clock: no frame for 5 s after the level's frame {}: the clock runs on", c.frame);
+      c.ran_on = c.frame;
+    }
+  }
+  return c.last = std::max(c.last, v);
+}
+
+// A simulation server's: installed before the game runs (a static object's constructor), so its first read is already
+// the game's own clock. Every other dedicated server's: InstallServerClock below.
+const bool g_sim_hook = [] {
+  if (sim::On()) g_clock_on.store(true);
+  return true;
+}();
+bool ServerClock() { return g_clock_on.load(std::memory_order_relaxed) && REXCVAR_GET(server); }
+
+uint64_t RawNow() { return rex::Clock::QueryGuestTickCount(); }
+
+// The game's clock now, in guest ticks, and how far it is from the machine's (0 on a client).
+uint64_t GameTicks(uint64_t raw) { return g_clock_on.load(std::memory_order_relaxed) ? SimGuestTick(raw) : raw; }
+int64_t GameOffset() {
+  if (!g_clock_on.load(std::memory_order_relaxed)) return 0;
+  const uint64_t raw = RawNow();
+  return int64_t(SimGuestTick(raw) - raw);
+}
+
+void SimFrameBeginLocked(uint64_t raw);
+void SimFrameBegin() {
+  const uint64_t raw = RawNow();
+  std::lock_guard lock(g_sim_clock.m);
+  SimFrameBeginLocked(raw);
+}
+void SimFrameBeginLocked(uint64_t raw) {
+  SimGuestClock& c = g_sim_clock;
+  if (!c.live && !c.go_live) {  // the main loop's first frame: one step a frame from here, loads too
+    c.live = true, c.frame = 0, c.seg_base = c.last;
+  } else if (c.go_live) {
+    const uint64_t hour = rex::Clock::GetGuestTickFrequency() * 3600;
+    c.go_live = false, c.live = true, c.frame = 0, c.level_seen = true;
+    // A simulation server's level begins on the next whole hour (the same time however long its load took: seeded
+    // runs repeat); a server in play goes on from where its clock stands (players are on it: no jump).
+    c.seg_base = sim::On() ? (c.last / hour + 1) * hour : c.last;
+    REXLOG_INFO("BF server clock: the level's clock from {} s, one step a frame", c.seg_base / (hour / 3600));
+  } else if (c.live) {
+    ++c.frame;
+    if (c.seg_base + c.frame * c.step < c.last) c.seg_base = c.last - c.frame * c.step;  // after a stretch it ran on
+  }
+  c.at = std::chrono::steady_clock::now(), c.raw_at = raw;
+}
+}  // namespace
+
+// Every dedicated server, as the game is told it is one (server_mode.cpp, before its main loop): the guest clock from
+// the server's frames, as on a simulation server (the user, 3 Dec 2026: the same logic in regular play and the sim).
+void InstallServerClock() {
+  if (g_clock_on.exchange(true)) return;
+  REXLOG_INFO("BF server clock: the game's time from the server's frames, one tick of one step each");
+}
+
+// The bots' first sight of a level's spawn points (bots.cpp): from the next frame, the level's clock.
+void SimLevelLive() {
+  if (!ServerClock()) return;
+  std::lock_guard lock(g_sim_clock.m);
+  g_sim_clock.go_live = true;
+}
+// A level change (the rotation's, below): the machine's time again until the next level is live.
+void SimLevelEnd() {
+  if (!ServerClock()) return;
+  std::lock_guard lock(g_sim_clock.m);
+  g_sim_clock.go_live = false;  // (a level's start rebases the clock again: SimLevelLive)
+}
+
+// The game's jobs on a simulation server (sub_82609000, frame_rate.cpp's hook): one job at a time, whichever thread
+// claims it (the scheduler hands out the oldest it can). Jobs otherwise ran side by side, so their order (physics among
+// them) hung on the threads' timing: with the clock from the frames, two seeded runs still parted by 0.1 m within a
+// minute or two. (Holding every job to the main thread hung the level's first frame: some jobs are the workers'.)
+// Opt in, BF_SIM_JOBS=serial: it made loads several times slower and the runs no more alike than the level's own
+// clock (SimLevelLive) did.
+namespace {
+std::atomic<bool> g_sim_main_known{false};
+}  // namespace
+std::recursive_mutex* SimJobLock() {
+  static std::recursive_mutex m;
+  if (!g_sim_main_known.load(std::memory_order_relaxed)) return nullptr;
+  static const bool serial = [] {
+    const char* v = std::getenv("BF_SIM_JOBS");
+    return v && std::string(v) == "serial";
+  }();
+  return serial ? &m : nullptr;
+}
+
+// Around each timer step (dev_call_rate.cpp's hook of sub_822C7388): on a simulation server's main loop, the step
+// sees the machine's clock, and the loop's first step begins a frame.
+bool SimTimerEnter(uint32_t caller) {
+  if (!ServerClock() || caller < 0x82397278 || caller >= 0x82397800) return false;
+  static const bool dated = [] {
+    // A simulation server's date: 1 Jan 2026 (a FILETIME), the same each run. A server in play keeps the real date.
+    if (sim::On()) rex::Clock::SetGuestSystemTimeBase(133801632000000000ull);
+    return true;
+  }();
+  (void)dated;
+  if (caller == 0x82397540) {
+    g_sim_main_known.store(true, std::memory_order_relaxed);
+    SimFrameBegin();
+  }
+  t_in_timer = 1;
+  return true;
+}
+void SimTimerLeave() { t_in_timer = 0; }
+
+void SimTimerStep(uint8_t* base, uint32_t timer, uint32_t caller) {
+  if (!ServerClock() || timer < 0x10000 || caller < 0x82397278 || caller >= 0x82397800) return;
+  const auto be32 = [&](uint32_t a) {
+    return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3];
+  };
+  const auto put32 = [&](uint32_t a, uint32_t v) {
+    base[a] = uint8_t(v >> 24), base[a + 1] = uint8_t(v >> 16), base[a + 2] = uint8_t(v >> 8), base[a + 3] = uint8_t(v);
+  };
+  const auto f64 = [&](uint32_t a) { return std::bit_cast<double>(uint64_t(be32(a)) << 32 | be32(a + 4)); };
+  const auto put64 = [&](uint32_t a, double d) {
+    const uint64_t v = std::bit_cast<uint64_t>(d);
+    put32(a, uint32_t(v >> 32)), put32(a + 4, uint32_t(v));
+  };
+  // One tick's step at the tick rate (not the timer's own +232: the frame grid's is 1 / Game.MaxFps, the rate times
+  // BF_SIM_SPEED, and at 4x the game's frame time became a quarter tick: 1x and 4x parted in a second).
+  const double step = 1.0 / std::max(1, TickRate());
+  put64(timer + 80, step), put64(timer + 72, step * f64(timer + 88));
+  put32(timer + 52, be32(timer + 48) - 1);
+}
+
 void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller) {
   if (caller != 0x82397540 || !REXCVAR_GET(server) || !REXCVAR_GET(bf_server_frame_pace) || timer < 0x10000) return;
   const auto be32 = [&](uint32_t a) {
@@ -1330,7 +1566,7 @@ void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t ca
   static const bool stats = std::getenv("BF_DEV_PACE_STATS") != nullptr;
   const double sleep_from = stats ? deadline - left : 0.0;
   if (left > 0.0002) {
-    const double sleep_s = left;
+    const double sleep_s = left / sim::Speed();  // (a simulation server's grid runs BF_SIM_SPEED times as fast)
 #if defined(_WIN32)
     static thread_local HANDLE wait = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                                              TIMER_ALL_ACCESS);
@@ -1361,3 +1597,36 @@ void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t ca
   }
 }
 }  // namespace bf1943
+
+// GameClockHooks: the game's own reads of the clock (every one found in its code, 3 Dec 2026), on a dedicated server the
+// game's clock above (GameTicks); a client's, as they were. The guest's time base is 50 MHz, its system time a FILETIME.
+// The other reads of the time base inside its own functions (the GPU driver's waits, a spin wait's timeout, the audio's
+// start) keep the machine's: waits, not the game's time.
+// sub_821805F0: the time base (mftb; blr).
+REX_HOOK_RAW(sub_821805F0) { ctx.r3.u64 = bf1943::GameTicks(rex::Clock::QueryGuestTickCount()); }
+// sub_827D7570: QueryPerformanceCounter(LARGE_INTEGER* out): the time base at out, 1 back (the main loop's timers read
+// their clock through it: sub_82651F68).
+REX_HOOK_RAW(sub_827D7570) {
+  const uint64_t v = bf1943::GameTicks(rex::Clock::QueryGuestTickCount());
+  for (int i = 0; i < 8; ++i) base[ctx.r3.u32 + i] = uint8_t(v >> (56 - 8 * i));
+  ctx.r3.u64 = 1;
+}
+// sub_827D8B98: GetTickCount (the kernel's timestamp bundle's milliseconds, which its own 1 ms timer keeps).
+REX_EXTERN(__imp__sub_827D8B98);
+REX_HOOK_RAW(sub_827D8B98) {
+  const int64_t off = bf1943::GameOffset();
+  __imp__sub_827D8B98(ctx, base);
+  if (off) ctx.r3.u64 = uint32_t(int64_t(ctx.r3.u32) + off * 1000 / int64_t(rex::Clock::GetGuestTickFrequency()));
+}
+// sub_827D9168: GetSystemTimeAsFileTime(FILETIME* out) (KeQuerySystemTime).
+REX_EXTERN(__imp__sub_827D9168);
+REX_HOOK_RAW(sub_827D9168) {
+  const uint32_t out = ctx.r3.u32;
+  const int64_t off = bf1943::GameOffset();
+  __imp__sub_827D9168(ctx, base);
+  if (!off || !out) return;
+  uint64_t t = 0;
+  for (int i = 0; i < 8; ++i) t = t << 8 | base[out + i];
+  t += uint64_t(off * 10000000 / int64_t(rex::Clock::GetGuestTickFrequency()));
+  for (int i = 0; i < 8; ++i) base[out + i] = uint8_t(t >> (56 - 8 * i));
+}

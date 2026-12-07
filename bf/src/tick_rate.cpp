@@ -8,6 +8,7 @@
 // chosen rate makes every tick that long. A dedicated server's main timer ticks once a frame instead, paced by
 // Game.MaxFps (frame_rate.cpp sets it to the rate on a server).
 //
+// Tick-rate sensitive: the timers (made at the rate), GameTime's dt, and the shared 1/30 below are all set from the rate.
 // One shared float 1/30 (guest 0x820071D4) is read by 12 functions: a clock delta's fallback, the physics' second step
 // bound, a projectile's one-tick advance, a physics object's default step, start-up settle loops and a frame-count
 // timer. It is set to 1 / rate once, at the first timer: the settle loops then settle in half the time at 60.
@@ -23,6 +24,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <vector>
+#include <functional>
+#include <thread>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -38,6 +41,9 @@
 #endif
 
 #include <rex/cvar.h>
+#include <rex/system/kernel_state.h>
+#include "guest_readable.h"
+#include "tick_math.h"
 #include <rex/hook.h>
 #include <rex/logging.h>
 #if defined(__APPLE__)
@@ -62,6 +68,21 @@ constexpr uint32_t kTimerCallers[] = {0x8239709C, 0x823970C8, 0x82370E78};
 constexpr uint32_t kOneThirtieth = 0x820071D4;  // the shared float 1/30
 std::atomic<int> g_rate{0};
 std::atomic<bool> g_timers_made{false};  // the game's timers exist: the rate is fixed for this run
+std::atomic<uint32_t> g_main_timers[2] = {};  // the main loop's two timers (kTimerCallers[0] and [1])
+uint8_t* g_base = nullptr;
+std::mutex g_times_mutex;
+std::vector<uint32_t> g_game_times;  // every GameTime seen stepping (sub_822BB9F8), a handful
+void StoreDouble(uint8_t* p, double d) {
+  const uint64_t u = std::bit_cast<uint64_t>(d);
+  for (int i = 0; i < 8; ++i) p[i] = uint8_t(u >> (56 - 8 * i));
+}
+double LoadDouble(const uint8_t* p) {
+  uint64_t u = 0;
+  for (int i = 0; i < 8; ++i) u = u << 8 | p[i];
+  return std::bit_cast<double>(u);
+}
+void Store32(uint8_t* p, uint32_t u) { p[0] = uint8_t(u >> 24), p[1] = uint8_t(u >> 16), p[2] = uint8_t(u >> 8), p[3] = uint8_t(u); }
+uint32_t Load32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 
 // Four bytes of the game's read-only data written (its page made writable for the write, then put back: a plain write
 // faulted, 13 Nov 00:00). True when written.
@@ -96,10 +117,15 @@ bool WriteReadOnly(uint8_t* host, uint32_t bits) {
 
 namespace bf1943 {
 // The rates there are: 30 (the Xbox 360's, the default), and 60, 75 and 100, experimental (the game's timers and time
-// step take any rate; only 30 and 60 have been played). Anything else is `otherwise`.
+// step take any rate; only 30 and 60 have been played). Developer builds take any whole rate 20 to 240, for testing the
+// game's tick-counted logic at rates players are not offered (tick_math.h). Anything else is `otherwise`.
 int ValidTickRate(long rate, int otherwise) {
+#if defined(BF_DEV_TOOLS)
+  if (tickmath::RateOk(rate)) return int(rate);
+#endif
   return rate == 30 || rate == 60 || rate == 75 || rate == 100 ? int(rate) : otherwise;
 }
+bool ChangeTickRate(int rate);
 // The rate in use, fixed once the game's timers are made.
 int TickRate() {
   int r = g_rate.load(std::memory_order_relaxed);
@@ -113,8 +139,68 @@ int TickRate() {
 // are made and the rate asked for is another: this run cannot change it.
 bool SetTickRate(int rate) {
   rate = ValidTickRate(rate, 30);
-  if (g_timers_made.load(std::memory_order_acquire)) return TickRate() == rate;
+  if (g_timers_made.load(std::memory_order_acquire)) return TickRate() == rate || ChangeTickRate(rate);
   if (TickRate() != rate) REXLOG_INFO("BF tick rate: {} ticks a second for this run (the server's)", rate);
+  g_rate.store(rate, std::memory_order_relaxed);
+  return true;
+}
+// Another rate while the game runs, between matches (the one tick constant, 1 Dec 2026). The game copies the rate it
+// starts at into these, each written here so all of them follow TickRate():
+// - the main loop's two timers (sub_822C7270(timer, rate, mode)): the rate at timer+44, its step 1/rate at +232 and in
+//   the ten frame steps +152 to +224 (+240: the step times +136's scale): how often the game ticks;
+// - every GameTime (sub_822BB9F8 gives a tick's step: the float at +20 while the flag at +40 is set, else 1 / the rate
+//   at +4): how long a tick is. The scan of every 1/rate in the title's memory at 30 and at 60 (BF_DEV_STEP_SCAN)
+//   found one such float in the heaps; the first live switch, which left it, ran 30 ticks a second of 1/60 s each;
+// - the shared 1/30 (kOneThirtieth).
+// From the menus only (game_menu.cpp's Join and hosting, before the join).
+// ponytail: written from the menu's thread while the game's reads them; a torn double lasts one frame at most.
+// Tick-rate sensitive: a frame runs at most +56 ticks (the constructor's 2) and drops the rest (sub_822C7388: the ticks
+// run from +52 = +48 - +56 on), so the game's time slowed wherever the frames came slower than the rate / 2 a second:
+// at 30 Hz under 15 FPS, at 100 under 50 (3 Dec 2026, the Steam Deck at 100 Hz: 42 to 58 FPS, 64 to 90 ticks a second,
+// the client's game at two thirds of real time). As a count of ticks it is kept as time: 2 at 30 (1/15 s a frame),
+// tickmath::Count(2, rate) at another (7 at 100). Frames under 15 a second still lose time at any rate, as at 30.
+void SetMaxTicksAFrame(uint8_t* base, uint32_t timer, int rate) {
+  if (!timer) return;
+  const uint32_t was = Load32(base + timer + 56);
+  if (was != 2 && was != tickmath::Count(2, TickRate())) return;  // not the constructor's (or ours): left
+  Store32(base + timer + 56, tickmath::Count(2, rate));
+}
+// Before each step of the main loop's timers (dev_call_rate.cpp's sub_822C7388 hook): the frame timer's +56 was back at
+// 2 by its first step after the constructor set it (3 Dec 2026, BF_CALL_RATE at 100 Hz: made with 7, stepped with 2;
+// something after the constructor writes the game's 2 again), so it is set again here, each step.
+// ponytail: rewritten every step (two stores a frame); find the later writer if it ever matters.
+void KeepMaxTicksAFrame(uint8_t* base, uint32_t timer) {
+  const int rate = TickRate();
+  if (rate != 30 && timer) SetMaxTicksAFrame(base, timer, rate);
+}
+bool ChangeTickRate(int rate) {
+  uint8_t* base = g_base;
+  if (!base || !g_main_timers[0].load() || !g_main_timers[1].load()) return false;
+  const double step = 1.0 / rate;
+  for (auto& t : g_main_timers) {
+    uint8_t* timer = base + t.load();
+    Store32(timer + 44, uint32_t(rate));
+    StoreDouble(timer + 232, step);
+    for (int o = 152; o <= 224; o += 8) StoreDouble(timer + o, step);
+    StoreDouble(timer + 240, step * LoadDouble(timer + 136));
+    SetMaxTicksAFrame(base, t.load(), rate);
+  }
+  size_t times = 0;
+  {
+    std::lock_guard lock(g_times_mutex);
+    auto* state = rex::system::kernel_state();
+    const uint32_t was = uint32_t(TickRate());
+    for (uint32_t t : g_game_times) {
+      // Still a GameTime at the old rate (a menu's could have been freed since: then it is left alone).
+      if (!state || !bf1943::GuestCommittedReadable(state->memory(), t, 44) || Load32(base + t + 4) != was) continue;
+      Store32(base + t + 4, uint32_t(rate));
+      Store32(base + t + 20, std::bit_cast<uint32_t>(float(step)));  // its own step, used while +40 is set
+      ++times;
+    }
+  }
+  const bool ok = WriteReadOnly(base + kOneThirtieth, std::bit_cast<uint32_t>(float(step)));
+  REXLOG_INFO("BF tick rate: {} to {} ticks a second without a restart (the main timers, {} GameTime(s){})", TickRate(),
+              rate, times, ok ? ", the shared step" : "; the shared step could not be written");
   g_rate.store(rate, std::memory_order_relaxed);
   return true;
 }
@@ -123,6 +209,46 @@ bool TickRateFixed() { return g_timers_made.load(std::memory_order_acquire); }
 double TickSeconds() { return 1.0 / TickRate(); }
 }  // namespace bf1943
 
+// The game timer's step, sub_822C7388(timer), twice a frame for the main loop's timers (callers 0x82397278 to
+// 0x82397800), the same in every build (the user, 3 Dec 2026: the same logic in regular play and the sim):
+// - Tick-rate sensitive: those run at most Count(2, rate) ticks a frame (KeepMaxTicksAFrame);
+// - a dedicated server (server_rotation.cpp): the step sees the machine's clock (SimTimerEnter: the frame grid's own,
+//   at the speed, 1 in play), its frame waits for its deadline (ServerFramePace), and each frame is one tick of one
+//   step (SimTimerStep).
+// Developer builds then log (dev_call_rate.cpp).
+namespace bf1943 {
+void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller);  // server_rotation.cpp
+void SimTimerStep(uint8_t* base, uint32_t timer, uint32_t caller);                     // server_rotation.cpp
+bool SimTimerEnter(uint32_t caller);                                                   // server_rotation.cpp
+void SimTimerLeave();                                                                  // server_rotation.cpp
+#if defined(BF_DEV_TOOLS)
+void DevTimerAfter(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller,
+                   std::chrono::steady_clock::time_point trace_in);  // dev_call_rate.cpp
+#endif
+}  // namespace bf1943
+REX_EXTERN(__imp__sub_822C7388);
+REX_HOOK_RAW(sub_822C7388) {
+  const uint32_t timer = ctx.r3.u32;
+  const uint32_t caller = uint32_t(ctx.lr);
+#if defined(BF_DEV_TOOLS)
+  const auto trace_in = std::chrono::steady_clock::now();
+#endif
+  if (caller >= 0x82397278 && caller < 0x82397800) bf1943::KeepMaxTicksAFrame(base, timer);
+  const bool server_clock = bf1943::SimTimerEnter(caller);
+  __imp__sub_822C7388(ctx, base);
+  bf1943::ServerFramePace(ctx, base, timer, caller);  // a dedicated server's frame waits its deadline
+  if (server_clock) bf1943::SimTimerLeave();  // (the pace above reads the frame grid's clock too)
+  bf1943::SimTimerStep(base, timer, caller);  // one tick of one step a frame
+#if defined(BF_DEV_TOOLS)
+  bf1943::DevTimerAfter(ctx, base, timer, caller, trace_in);
+#endif
+}
+
+#if defined(BF_DEV_TOOLS)
+namespace {
+void StepScan(uint8_t* base, int rate, double after);  // below
+}
+#endif
 // sub_822C7270(timer, rate, mode): a timer made at the chosen rate (the three game timers only).
 REX_EXTERN(__imp__sub_822C7270);
 REX_HOOK_RAW(sub_822C7270) {
@@ -131,6 +257,12 @@ REX_HOOK_RAW(sub_822C7270) {
   bool ours = false;
   for (uint32_t c : kTimerCallers) ours = ours || lr == c;
   if (ours) g_timers_made.store(true, std::memory_order_release);
+  if (lr == kTimerCallers[0] || lr == kTimerCallers[1])
+    g_main_timers[lr == kTimerCallers[1]] = ctx.r3.u32, g_base = base;
+#if defined(BF_DEV_TOOLS)
+  if (lr == kTimerCallers[1])
+    if (const char* v = std::getenv("BF_DEV_STEP_SCAN"); v && *v) std::thread(StepScan, base, rate, std::atof(v)).detach();
+#endif
   if (ours && rate != 30 && ctx.r4.u32 == 30) {
     ctx.r4.u64 = uint64_t(rate);
     // The shared 1/30, once.
@@ -145,9 +277,78 @@ REX_HOOK_RAW(sub_822C7270) {
     }
     REXLOG_INFO("BF tick rate: timer made at {} (caller {:08X}, mode {})", rate, lr, ctx.r5.u32);
   }
+  const uint32_t timer = ctx.r3.u32;
   __imp__sub_822C7270(ctx, base);
+  if (ours) bf1943::SetMaxTicksAFrame(base, timer, rate);
 }
 
+#if defined(BF_DEV_TOOLS)
+// BF_DEV_STEP_SCAN=<s> (developer builds): <s> seconds after the main timers are made, every place in the title's
+// memory (heaps and image) that holds this rate's step 1/rate (a float or a double) or the rate itself as a float or
+// double, logged: run at 30 and at 60, the addresses in both lists are the rate's copies (the one tick constant
+// research, 1 Dec 2026).
+namespace bf1943 {
+void DevScanGuestRanges(const uint8_t* base, const std::function<void(uint64_t, uint64_t)>& fn);  // bots.cpp
+}
+namespace {
+void StepScan(uint8_t* base, int rate, double after) {
+  std::this_thread::sleep_for(std::chrono::duration<double>(after));
+  const uint32_t f_step = std::bit_cast<uint32_t>(float(1.0 / rate));
+  const uint64_t d_step = std::bit_cast<uint64_t>(1.0 / rate);
+  size_t found = 0;
+  const auto scan = [&](uint64_t start, uint64_t end) {
+    for (uint64_t a = start; a + 8 <= end; a += 4) {
+      const uint8_t* p = base + a;
+      const uint32_t w = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+      const char* what = nullptr;
+      if (w == f_step) what = "float step";
+      else if ((a & 7) == 0) {
+        const uint64_t d = uint64_t(w) << 32 | (uint32_t(p[4]) << 24 | uint32_t(p[5]) << 16 | uint32_t(p[6]) << 8 | p[7]);
+        if (d == d_step) what = "double step";
+      }
+      if (what && ++found <= 5000) REXLOG_INFO("BF step scan: {:08X} {}", uint32_t(a), what);
+    }
+  };
+  bf1943::DevScanGuestRanges(base, scan);
+  // The image's data (its read only and writable sections: 0x82000000 up), page by page while readable.
+  for (uint64_t a = 0x82000000; a < 0x84000000; a += 0x10000) {
+    auto* state = rex::system::kernel_state();
+    if (!state || !bf1943::GuestCommittedReadable(state->memory(), uint32_t(a), 0x10000)) continue;
+    scan(a, a + 0x10000);
+  }
+  REXLOG_INFO("BF step scan: {} places at {} ticks a second", found, rate);
+}
+}  // namespace
+#endif
+
+// Each GameTime that steps a tick (sub_822BB9F8(time)), kept for ChangeTickRate: those at the game's rate, seen
+// outside a match only. A match's own are freed when it ends (written after that, the switch would write freed memory)
+// and are made from the timers at its join, at the rate of that moment.
+namespace bf1943 {
+bool InMatch();  // auto_join.cpp
+}
+REX_EXTERN(__imp__sub_822BB9F8);
+REX_HOOK_RAW(sub_822BB9F8) {
+  const uint32_t time = ctx.r3.u32;
+  __imp__sub_822BB9F8(ctx, base);
+  // Called several times a tick: the one seen last is the usual one, and is known without a lock.
+  static std::atomic<uint32_t> last{0};
+  if (!time || time == last.load(std::memory_order_relaxed) || time >= 0x80000000u ||
+      int(Load32(base + time + 4)) != bf1943::TickRate())
+    return;
+  last.store(time, std::memory_order_relaxed);
+  if (bf1943::InMatch()) return;
+  std::lock_guard lock(g_times_mutex);
+  if (std::find(g_game_times.begin(), g_game_times.end(), time) != g_game_times.end()) return;
+  if (g_game_times.size() < 16) {
+    g_game_times.push_back(time);
+    REXLOG_INFO("BF tick rate: GameTime {:08X} steps at {} (its own step {}: {:.6f})", time, Load32(base + time + 4),
+                base[time + 40] ? "on" : "off", std::bit_cast<float>(Load32(base + time + 20)));
+  }
+}
+
+// Tick-rate sensitive: the swimmer's lift out of deep water is per tick; compensated above 30 (below 30, a developer-only
+// rate, swimmers are lifted more and may leave steeper shores: left, since the test must never newly answer "deep").
 // Swimmers getting out of the sea above 30 ticks a second (18 Nov 2026, the user: "sometimes players can't exit the
 // water back to land when swimming"; runs swim_e1 to swim_st60a, Wake Island's east shore by the airfield, a seabed of
 // 20 to 25 degrees). The character physics' deep water test, sub_8252FB10(physics r3, position r4): deep when the
@@ -220,6 +421,7 @@ REX_HOOK_RAW(sub_8252FB10) {
 #endif
 }
 
+// Tick-rate sensitive: the move gain (a share a tick, tickmath::Gain) and the jump's two ticks (tickmath::Count).
 // The soldier's movement at more than 30 ticks a second (18 Nov 2026, after the swimmers: "check every event where this
 // could happen"). Two more places where the character physics counts in ticks, not seconds, so that at 60 Frostbite's
 // numbers for the Xbox's 30 came out twice as strong or half as long (levels-common
@@ -256,11 +458,8 @@ void StoreGuestU32(uint8_t* base, uint32_t a, uint32_t u) {
   base[a] = uint8_t(u >> 24), base[a + 1] = uint8_t(u >> 16), base[a + 2] = uint8_t(u >> 8), base[a + 3] = uint8_t(u);
 }
 // A per tick fraction at 30 ticks a second as the fraction at `rate` that takes the same share in the same time.
-float TickGain(float gain, int rate) {
-  if (!(gain > 0.0f && gain < 1.0f)) return gain;
-  return float(1.0 - std::pow(1.0 - double(gain), 30.0 / rate));
-}
-bool MoveScaled(int rate) { return rate > 30 && REXCVAR_GET(bf_move_tick_scale); }
+float TickGain(float gain, int rate) { return bf1943::tickmath::Gain(gain, rate); }
+bool MoveScaled(int rate) { return rate != 30 && REXCVAR_GET(bf_move_tick_scale); }
 }  // namespace
 
 REX_EXTERN(__imp__sub_8291A390);
@@ -311,7 +510,7 @@ REX_HOOK_RAW(sub_82513B60) {
   const int rate = bf1943::TickRate();
   const uint32_t phys = ctx.r4.u32;
   if (!phys || !MoveScaled(rate)) return __imp__sub_82513B60(ctx, base);
-  const uint32_t ticks = uint32_t(std::lround(2.0 * rate / 30.0));
+  const uint32_t ticks = bf1943::tickmath::Count(2, rate);
   const uint32_t so_far = GuestU32(base, phys + 68);  // this jump's ticks at this rate
   // The game adds one and ends the jump at 2: 1 for the last tick, 0 before it.
   StoreGuestU32(base, phys + 68, so_far + 1 >= ticks ? 1 : 0);
@@ -323,6 +522,7 @@ REX_HOOK_RAW(sub_82513B60) {
 #endif
 }
 
+// Tick-rate sensitive: the gun camera's lag and spring damping are shares a tick (tickmath::Gain); recoil below too.
 // The first person gun and hands at more than 30 ticks a second (19 Nov 2026, the user: "Player hand model and weapons
 // also banded around like the tickrate bug ... Both [turning and walking]. It's like a choppy bouncing around").
 //
@@ -450,7 +650,7 @@ REX_EXTERN(__imp__sub_821E68E8);
 REX_HOOK_RAW(sub_821E68E8) {
   const int rate = bf1943::TickRate();
   const uint32_t effect = ctx.r3.u32;
-  const bool scale = GuestData(effect) && rate > 30 && REXCVAR_GET(bf_gun_tick_scale);
+  const bool scale = GuestData(effect) && rate != 30 && REXCVAR_GET(bf_gun_tick_scale);
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_GUN_LOG=1: each call's lag and springs (the gun's offset and turn, the camera's), the first 6000 calls.
   static const bool log = std::getenv("BF_DEV_GUN_LOG") != nullptr;
@@ -516,7 +716,7 @@ REX_EXTERN(__imp__sub_822D5BB0);
 REX_HOOK_RAW(sub_822D5BB0) {
   const int rate = bf1943::TickRate();
   const uint32_t recoil = ctx.r3.u32;
-  const bool scale = GuestData(recoil) && rate > 30 && REXCVAR_GET(bf_gun_tick_scale);
+  const bool scale = GuestData(recoil) && rate != 30 && REXCVAR_GET(bf_gun_tick_scale);
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_GUN_LOG=1: each step's springs (pitch and yaw: position, target, velocity), the first 6000.
   static const bool log = std::getenv("BF_DEV_GUN_LOG") != nullptr;

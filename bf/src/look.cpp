@@ -228,6 +228,11 @@ struct DevMouse {
     return 0.0;
   }
 };
+// The pilot's mouse (dev_pad.cpp, a course step's aim=mouse: the user, 5 Dec 2026, mouse and stick aiming both tested):
+// counts a second across and down, moved each frame as the PC's mouse moves (OnMouseMove's three: the soldier's look,
+// the vehicle mouse and its stick); once it has moved, mouse look is on as with Keyboard & mouse.
+std::atomic<double> g_pilot_mouse_x{0.0}, g_pilot_mouse_y{0.0};
+std::atomic<bool> g_pilot_mouse_seen{false};
 const DevMouse& GetDevMouse() {
   static const DevMouse m = [] {
     DevMouse d;
@@ -252,7 +257,7 @@ const DevMouse& GetDevMouse() {
 // Mouse look: Keyboard & mouse with the mouse camera, the pointer locked to the game, our menu closed.
 bool MouseLook() {
 #if defined(BF_DEV_TOOLS)
-  if (GetDevMouse().on) return true;
+  if (GetDevMouse().on || g_pilot_mouse_seen.load(std::memory_order_relaxed)) return true;
 #endif
   return REXCVAR_GET(mnk_mode) && REXCVAR_GET(mnk_mouse) && rex::input::mnk::IsMouseLookActive();
 }
@@ -295,6 +300,7 @@ struct State {
   Clock::time_point last_aim{};   // last aim update
   Clock::time_point tick_at{};    // the frame time of the last aim update
   Clock::time_point frame_at{};   // this frame's time (latched at VdSwap)
+  double frame_gap = 0;           // the time from the frame before to this one (s)
   bool frame_valid = false;
   // Turn not yet handed to the game: the mouse part (radians) and the stick's speed (radians a second).
   double mouse_yaw = 0, mouse_pitch = 0;
@@ -425,6 +431,7 @@ void LookFrame() {
   const auto now = Clock::now();
   std::lock_guard lock(g.mutex);
   const double since = g.frame_valid ? std::chrono::duration<double>(now - g.frame_at).count() : 0.0;
+  g.frame_gap = since;
   g.frame_at = now;
   g.frame_valid = true;
   g.frame_id++;
@@ -448,6 +455,15 @@ void LookFrame() {
     const double d = Density(g) * GetDevMouse().Scale(dev_t - GetDevMouse().at);
     g.raw_dx += GetDevMouse().x * since * d;
     g.raw_dy += GetDevMouse().y * since * d;
+  }
+  if (const double px = g_pilot_mouse_x.load(std::memory_order_relaxed), py = g_pilot_mouse_y.load(std::memory_order_relaxed);
+      (px != 0 || py != 0) && since < kMaxStep && !menu) {
+    const double ddx = px * since * Density(g), ddy = py * since * Density(g);
+    if (std::fabs(ddx) + std::fabs(ddy) >= 2.0) bf1943::NoteMatchDevice(true);  // as OnMouseMove: the HUD's prompts
+    g.raw_dx += ddx, g.raw_dy += ddy;
+    g.vehicle_dx += ddx, g.vehicle_dy += ddy, g.vehicle_moved = now;
+    g.pad_moves.push_back({now, ddx, ddy});
+    if (g.pad_moves.size() > 4096) g.pad_moves.pop_front();
   }
   // The developer mouse in a vehicle too (BF_DEV_MOUSE_VEHICLE=1): it moves while the soldier's aim is not running.
   // BF_DEV_MOUSE_VEHICLE=<moving s>,<still s>: it moves and stops in turns (to see a turret settle).
@@ -830,6 +846,9 @@ REX_HOOK_RAW(sub_822B0B18) {
   // little ahead of the game or, after a frame of two ticks, a little behind it. The view itself is the same as before;
   // only the game's share per tick is even. The mouse's counts are handed as they come. A hitch (two ticks out) starts
   // again from the frame.
+  // Tick-rate sensitive: a frame holds rate / FPS ticks, all at its one time, so "out" is two ticks or two frames,
+  // whichever is longer. Two ticks alone (3 Dec 2026): at 100 Hz and 30 FPS a frame's 3.3 ticks ran past it, every
+  // frame started again from the frame, and the stick turned 13% fast (4.96 rad/s against 4.38 at any other pair).
   double el = std::min(std::chrono::duration<double>(g.frame_at - g.tick_at).count(), kMaxStep);
   Clock::time_point next_tick_at = g.frame_at;
   const bool tick_clock = REXCVAR_GET(bf_look_tick_clock) && !(fresh || moved) && g.frame_valid && dt > 1e-4 &&
@@ -837,7 +856,8 @@ REX_HOOK_RAW(sub_822B0B18) {
   if (tick_clock) {
     const auto at = g.tick_at + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(dt));
     const double ahead = std::chrono::duration<double>(at - g.frame_at).count();
-    if (ahead <= 2 * dt && ahead >= -2 * dt) next_tick_at = at, el = dt;
+    const double out = 2 * std::max(dt, std::min(g.frame_gap, kMaxStep));
+    if (ahead <= out && ahead >= -out) next_tick_at = at, el = dt;
   }
   const double give_yaw = g.mouse_yaw + g.rate_yaw * std::max(el, 0.0);
   const double give_pitch_want = pitch0 + g.mouse_pitch + g.rate_pitch * std::max(el, 0.0);
@@ -1720,3 +1740,13 @@ void LookDevLog(const uint8_t* base) {
 }
 #endif
 }  // namespace bf1943
+
+#if defined(BF_DEV_TOOLS)
+namespace bf1943 {
+// dev_pad.cpp: the pilot's mouse, counts a second across and down (0, 0: still).
+void DevPilotMouse(double x, double y) {
+  g_pilot_mouse_x.store(x, std::memory_order_relaxed), g_pilot_mouse_y.store(y, std::memory_order_relaxed);
+  if (x != 0 || y != 0) g_pilot_mouse_seen.store(true, std::memory_order_relaxed);
+}
+}  // namespace bf1943
+#endif

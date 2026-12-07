@@ -1,0 +1,39 @@
+# The pilot's test spots: <map> <name> <x> <y> <z> <heading> [<team>] (bots.cpp YawTo: forward = (-sin h, 0, cos h);
+# team: the side whose home spawn it is near, 1 the US, 2 Japan; the flags start neutral, so only the home bases spawn).
+# Found by tools/find_spots.py from bf/data/bots/navmesh/<map>.nav (25 x 10 m within 0.2 m), nearest the home spawn
+# (4 Dec 2026, run pilot-spawns-*: one home spawn a side, five neutral flags).
+Wake_Island flat -558.0 228.80 27.0 -1.5708 1    # the US carrier's deck, 7 m from its spawn (Japan's: -161 230.30 -539)
+Guadalcanal flat 185.0 190.07 375.0 0.0 2        # 9 m from Japan's spawn (the US base's, -306 181.82 -298 and -260 181.76 -252: the walk from its spawn snagged in run regress-course-g)
+Iwo_Jima flat -470.0 18.81 110.0 -1.5708 1       # by the US base, 27 m from its spawn (Japan's: 93 21.10 -467)
+# Each side's home spawn, for the weapon courses (standing only, no strip): the spawns the flat spots' notes name.
+Wake_Island base_us -558.0 228.80 27.0 -1.5708 1   # the flat spot's start, on the carrier
+Wake_Island base_jp -161.0 230.30 -539.0 0.0 2
+Guadalcanal base_us -306.0 181.82 -298.0 0.0 1
+Guadalcanal base_jp 185.0 190.07 375.0 0.0 2       # the flat spot's start
+Iwo_Jima base_us -470.0 18.81 110.0 -1.5708 1      # the flat spot's start
+Iwo_Jima base_jp 93.0 21.10 -467.0 0.0 2
+# Fixed guns (tools/level_objects.py --vehicles: each spawner's place and facing): the pilot stands 2.5 m behind the
+# gun, facing as it does, and presses enter (B).
+Wake_Island aa_us -514.9 228.80 11.5 3.1416 1      # the carrier's south AA gun (aa_bofors at -514.9 228.2 9.0, facing -z)
+Wake_Island mg_tripod -10.5 222.50 153.5 -1.5708 2 # a tripod machine gun on the ground by a flag (30cal_tripod at -8.0 222.5 153.5, facing +x; the one at 40 234.6 -140 stands 8 m up: run pilot-tripod1-wake never got there): Japan's walk
+Wake_Island jeep_jp -91.7 223.00 -279.6 1.5708 2      # Japan's Kurogane (kurogane at -93.7 223.0 -279.6, facing +z): 2 m to its side, facing it (facing along it, B never took the seat: run pilot-views3-wake)
+Wake_Island jeep_jp_spawn -86.7 223.00 -279.6 1.5708 2 # 7 m from Japan's Kurogane, clear of it (spawned 2 m off, the deploy never placed the soldier: run pilot-views5-60-wake); then the walk to jeep_jp
+# A drive (tools/find_spots.py's mesh: 73 m clear ahead of it, the longest straight run ahead of any jeep on the three maps)
+Wake_Island jeep_e_spawn 262.5 225.80 -140.8 3.1416 2 # 7 m from the jeep at 262.5 225.8 -147.8 (kurogane+willys, facing -x)
+Wake_Island jeep_e 262.5 225.80 -145.8 3.1416 2       # 2 m to its side, facing it
+# The pilot's test map (custom:pilot_range, tools/pilot_courses/maps; the server names it Pilot_range): a 400 m strip at
+# x -400 from z -500 to -100, 225 m up; each side's jeep and tank at z -480 facing up it (+z).
+Pilot_range range_start -400.0 225.30 -470.0 0.0 2  # its strip's south end, 10 m past the vehicles, facing up it
+Pilot_range jeep_jp_spawn -404.0 225.30 -489.0 0.0 2  # 9 m behind Japan's Kurogane (at -404 -480)
+Pilot_range jeep_jp -402.0 225.30 -480.0 1.5708 2     # 2 m to its east side, facing it
+Pilot_range jeep_us_spawn -412.0 225.30 -489.0 0.0 1  # 9 m behind the US Willys (at -412 -480)
+Pilot_range jeep_us -414.0 225.30 -480.0 -1.5708 1    # 2 m to its west side, facing it
+Pilot_range pad_jp_spawn -480.0 225.30 -339.0 0.0 2  # 9 m behind Japan's Kurogane on the turning pad (at -480 -330)
+Pilot_range pad_jp -478.0 225.30 -330.0 1.5708 2     # 2 m to its east side, facing it
+Pilot_range pad_us_spawn -480.0 225.30 -279.0 0.0 1  # 9 m behind the US Willys on the pad (at -480 -270)
+Pilot_range pad_us -482.0 225.30 -270.0 -1.5708 1    # 2 m to its west side, facing it
+Pilot_range tank_jp_spawn -384.0 225.30 -490.0 0.0 2  # 10 m behind Japan's Chi Ha (at -384 -480)
+Pilot_range tank_jp -380.5 225.30 -480.0 1.5708 2     # 3.5 m to its east side, facing it
+Pilot_range tank_us_spawn -394.0 225.30 -490.0 0.0 1  # 10 m behind the US Sherman (at -394 -480)
+Pilot_range tank_us -397.5 225.30 -480.0 -1.5708 1    # 3.5 m to its west side, facing it
+Pilot_range fall_edge -386.0 225.0 -300.0 -1.5708 1   # 6 m from the strip's east edge, facing the sea (10 m down): the fall test

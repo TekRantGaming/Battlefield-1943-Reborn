@@ -1235,6 +1235,35 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       ShowNotice(removed_notice_, "the match");
     }
 #if defined(BF_DEV_TOOLS)
+    // BF_TEST_LEAVE=<s> (tests): a hosted match left <s> seconds after the player is alive in it, once (runs while our
+    // menu is closed, as in a match).
+    if (const char* l = std::getenv("BF_TEST_LEAVE"); l && *l) {
+      static double left_at = -1;
+      if (left_at >= 0 || (pm_hosting_ && MenuDriverStage() == 5 && LevelLoaded())) {
+        if (left_at < 0) left_at = MenuTime() + std::atof(l);
+        else if (left_at > 0 && MenuTime() > left_at) {
+          left_at = 0;
+          REXLOG_INFO("BF test host: leaving the match");
+          Leave();
+        }
+      }
+    }
+#endif
+#if defined(BF_DEV_TOOLS)
+    // BF_TEST_LEAVE=<s> (tests): <s> seconds into the match (the level loaded), Exit Game as the player's, once: back
+    // at the menu, a LAN match's backend is left for the main servers (OwnBackendLeaveTick).
+    if (const char* v = std::getenv("BF_TEST_LEAVE"); v && *v) {
+      static double at = -1;
+      static bool left = false;
+      if (!left && MenuDriverStage() == 5) {
+        if (at < 0) at = MenuTime() + std::atof(v);
+        else if (MenuTime() > at) {
+          left = true;
+          REXLOG_INFO("BF test: leaving the match, {} s into it", v);
+          LeaveMatch();
+        }
+      }
+    }
     DevSwitchTick();  // (in a match too: the menu is closed there)
 #endif
     if (!open_) {
@@ -1266,6 +1295,59 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     OwnBackendLeaveTick();  // a LAN match is over: back on the main servers
     OwnSwitchJoinTick();    // a join on another backend, once the game signed in there
     OwnBackendIdleTick();   // on another backend with no match to play there: back on the main servers
+#if defined(BF_DEV_TOOLS)
+    // BF_TEST_HOST=<s>,<rate>,<bots> (tests): <s> seconds after BF's menu is first up, a LAN match hosted at that rate
+    // with that many bots and joined, as the player would from Custom Match.
+    if (const char* v = std::getenv("BF_TEST_HOST"); v && *v) {
+      static double at = -1;
+      static bool done = false;
+      if (!done && MenuDriverStage() == 2) {
+        if (at < 0) at = MenuTime() + std::atof(v);
+        else if (MenuTime() > at) {
+          done = true;
+          int s = 0, rate = 30, bots = 8;
+          std::sscanf(v, "%d,%d,%d", &s, &rate, &bots);
+          LoadPrivateMatchChoices();
+          pm_lan_ = std::getenv("BF_TEST_HOST_LAN") != nullptr, pm_listed_ = false, pm_tick_ = rate, pm_bots_ = bots;
+          ApplyTestMatchRules();
+          REXLOG_INFO("BF test host: a match at {} Hz, {} bots", rate, bots);
+          HostPrivateMatch();
+        }
+      }
+      // BF_TEST_AFTER_HOST=<s>,<address> (with it): <s> seconds after that match is over and BF's menu is back up,
+      // that server joined.
+      static double after = -1;
+      static bool joined = false;
+      const char* j = std::getenv("BF_TEST_AFTER_HOST");
+      const char* comma = j ? std::strchr(j, ',') : nullptr;
+      // BF_TEST_HOST2=<s>,<rate>,<bots>[,lan] (with it): instead of a join, a second match hosted after the first.
+      if (const char* h2 = std::getenv("BF_TEST_HOST2"); h2 && *h2 && done && !joined && !pm_hosting_ &&
+          MenuDriverStage() == 2) {
+        if (after < 0) after = MenuTime() + std::atof(h2);
+        else if (MenuTime() > after) {
+          joined = true;
+          int s2 = 0, rate = 30, bots = 8;
+          std::sscanf(h2, "%d,%d,%d", &s2, &rate, &bots);
+          LoadPrivateMatchChoices();
+          pm_lan_ = std::strstr(h2, "lan") != nullptr, pm_listed_ = false, pm_tick_ = rate, pm_bots_ = bots;
+          ApplyTestMatchRules();
+          REXLOG_INFO("BF test host: a second match at {} Hz, {} bots{}", rate, bots, pm_lan_ ? ", on LAN" : "");
+          HostPrivateMatch();
+        }
+      }
+      if (done && !joined && comma && !pm_hosting_ && MenuDriverStage() == 2) {
+        if (after < 0) after = MenuTime() + std::atof(j);
+        else if (MenuTime() > after)
+          for (const ServerInfo& sv : list_.servers())
+            if (sv.address == comma + 1) {
+              joined = true;
+              REXLOG_INFO("BF test host: then {} ({} Hz)", sv.name, sv.Tick());
+              Join(sv);
+              break;
+            }
+      }
+    }
+#endif
     HostLanAtStartTick();   // a LAN match asked for before a restart
     // The server list is wanted (server_list.h Want) by a match being played and the friends page here; the browser
     // and Quick Play ask for it themselves.
@@ -2979,11 +3061,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (!FarServerWarned(sv)) return;
     pw_passed_.clear();
     if (!own_backend_.empty()) own_match_joined_ = true;
-    if (sv.Tick() != TickRate() && !SetTickRate(sv.Tick())) {
-      tick_popup_ = true, tick_popup_server_ = sv, popup_row_ = 1;
-      REXLOG_INFO("BF join: {} runs at {} Hz and this run at {}: the game must start again to join it (asked)", sv.name,
-                  sv.Tick(), TickRate());
-      return;
+    if (sv.Tick() != TickRate()) {
+      // The game takes the server's rate here, between matches (tick_rate.cpp ChangeTickRate); the restart stays for
+      // a game whose timers were not found.
+      if (!SetTickRate(sv.Tick())) {
+        tick_popup_ = true, tick_popup_server_ = sv, popup_row_ = 1;
+        REXLOG_INFO("BF join: {} runs at {} Hz and this run at {}: the game must start again to join it (asked)", sv.name,
+                    sv.Tick(), TickRate());
+        return;
+      }
+      ApplyFrameRate();  // 30 FPS locks to the game's timing only at 30 ticks (frame_rate.cpp)
     }
     // The version gate (server_list.h): a game older than the version players need is not let in, and says so with
     // the update pop-up. Asked of the list's last answer first (no round trip), then of the reservation itself.
@@ -3464,6 +3551,25 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
   ServerInfo switch_join_;  // a join waiting for the game to sign in to another backend
   double switch_join_until_ = 0;
+#if defined(BF_DEV_TOOLS)
+  // A test match's rotation and round (BF_TEST_HOST): BF_TEST_MAPS=all or keys separated by commas (wake,
+  // guadalcanal, iwo, coral), in that order; BF_TEST_TIME_LIMIT=<minutes> a round; BF_TEST_TICKETS=<n> each team.
+  void ApplyTestMatchRules() {
+    if (const char* m = std::getenv("BF_TEST_MAPS"); m && *m) {
+      pm_order_.clear();
+      for (int k = 0; k < 4; ++k)
+        if (std::string(m) == "all" || std::strstr(m, kPmMapKeys[k])) pm_order_.push_back(k);
+      if (std::string(m) != "all") {  // the order as written
+        std::sort(pm_order_.begin(), pm_order_.end(),
+                  [&](int a, int b) { return std::strstr(m, kPmMapKeys[a]) < std::strstr(m, kPmMapKeys[b]); });
+      }
+      pm_mode_ = 2;  // all modes: Coral Sea is Air Superiority
+    }
+    if (const char* t = std::getenv("BF_TEST_TIME_LIMIT"); t && *t) pm_time_limit_ = std::atoi(t);
+    if (const char* k = std::getenv("BF_TEST_TICKETS"); k && *k) pm_tickets_ = std::atoi(k);
+    REXLOG_INFO("BF test host: {} map(s), {} min a round, tickets {}", pm_order_.size(), pm_time_limit_, pm_tickets_);
+  }
+#endif
   void OwnSwitchJoinTick() {
     if (switch_join_.address.empty()) return;
     // Signed in there, and the lost connection notice taken away (auto_join.cpp) before the join.
@@ -7913,7 +8019,7 @@ void GameMenuPadRaw(const uint8_t* gamepad) {
   g_menu->PadRaw(p);
 }
 void GameMenuPad(uint16_t buttons, int16_t lx, int16_t ly) {
-  GraphicsPanelPad(buttons);  // L3 with R3 toggles it; open, the controller is its own
+  GraphicsPanelPad(buttons);  // Start, Back, LB and RB toggle it; open, the controller is its own
   if (GraphicsPanelOpen()) return;
   if (g_menu) g_menu->Pad(buttons, lx, ly, true);  // closed: it only watches for the way back from BF's pause screens
 }

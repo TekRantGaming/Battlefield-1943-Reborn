@@ -1,0 +1,21 @@
+# The scout's charges only (weapons.course's kit 2 block on the US side): a quick check of placing and setting off.
+kit 2
+at base_us
+step to_charge press=previous_weapon/10 seconds=1.5 measure=draw_time
+step place_1 press=ads/10 seconds=2.5
+step place_2 press=ads/10 seconds=2.5
+step place_3 press=ads/10 seconds=2.5
+step turn_away look=1,0 seconds=0.72
+step walk_away move=0,1 seconds=3
+step turn_back look=1,0 seconds=0.72
+step detonate press=fire/10 seconds=3 death=expected
+step to_gun3 press=next_weapon/10 seconds=1.5 measure=draw_time
+step charge_wait press=previous_weapon/0.3 seconds=30 until=held measure=draw_time
+step place_4 press=ads/10 seconds=2.5
+step turn_away_2 look=1,0 seconds=0.72
+step walk_away_2 move=0,1 seconds=3
+step turn_back_2 look=1,0 seconds=0.72
+step detonate_2 press=fire/10 seconds=3 death=expected
+step to_tool press=quick_switch/10 seconds=2 measure=draw_time
+step tool_use press=fire/1 seconds=3
+step knife press=melee/1 seconds=3

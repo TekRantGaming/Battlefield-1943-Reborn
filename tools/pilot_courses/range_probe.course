@@ -1,0 +1,4 @@
+# The pilot's test map (tools/pilot_courses/maps/pilot_range.bfmap, custom:pilot_range): a look round its strip's start,
+# from Japan's side's spawn moved there (screenshots), before the vehicle courses use it.
+at range_start spawn
+step look look=0.5,0 seconds=12

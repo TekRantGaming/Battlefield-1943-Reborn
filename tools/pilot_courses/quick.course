@@ -1,0 +1,9 @@
+# The pilot's quick course (about 2 minutes): the core of movement.course, for regress.py's course cases.
+at flat
+step stand seconds=4 measure=drift
+step walk_forward move=0,1 seconds=5 measure=speed
+step walk_left move=-1,0 seconds=5 measure=speed
+step sprint hold=sprint move=0,1 seconds=4 measure=speed
+step turn_right look=1,0 seconds=4 measure=yaw_rate
+step jump_stand press=jump/1.5 seconds=6 measure=rise,air_time
+step crouch_walk_forward crouch=1 move=0,1 seconds=5 measure=speed

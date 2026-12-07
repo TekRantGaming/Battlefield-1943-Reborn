@@ -417,6 +417,7 @@ rex::Result<void> Bf1943App::OnInit() {
   if (!server) bf1943::CreateWorldAdminPanel(drawer);         // F9, a match's admin (world_sync.cpp)
   if (!server) bf1943::CreateSpawnMouseOverlay(drawer);       // the deploy screen's pointer
   if (!server) bf1943::CreateGraphicsPanel(drawer, window);   // F8 (f8_panel.cpp)
+  if (!server) bf1943::spectate::CreateOverlay(drawer);       // the bot spectator's thoughts (dev_spectate.cpp)
   if (!server) bf1943::CreateMapEditor(drawer, window);       // F10, the map editor (map_editor.cpp)
   if (window && bf1943::EditorApp()) window->SetTitle("Battlefield 1943 Reborn Map Editor");
   if (!server) bf1943::CreateUiHider(drawer);                 // last of our overlays: it hides them (free_cam.cpp)

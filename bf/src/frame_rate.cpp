@@ -35,12 +35,14 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <rex/chrono.h>
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/logging.h>
 #include <rex/system/interfaces/graphics.h>  // the command processor's signal wait (bf_d3d_throttle_wait 4)
 #include <rex/system/kernel_state.h>
+#include "sim_clock.h"
 #include "player_limits.h"
 
 #if defined(_WIN32)
@@ -222,8 +224,11 @@ namespace bf1943 {
 int64_t LastGuestPresentMs() { return g_last_present_ms.load(std::memory_order_relaxed); }
 void SetPacingWindow(void* native_window) { g_pacing_window.store(native_window, std::memory_order_relaxed); }
 void NoteWindowMinimized(bool minimized) { g_window_minimized.store(minimized, std::memory_order_relaxed); }
+// Frames presented so far (vehicle_camera.cpp's 30 s line: frames a second beside the ticks a second).
+std::atomic<uint64_t> g_presents{0};
 }  // namespace bf1943
 void LimitFrame() {
+  bf1943::g_presents.fetch_add(1, std::memory_order_relaxed);
   g_last_present_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now().time_since_epoch()).count(),
                           std::memory_order_relaxed);
@@ -604,16 +609,23 @@ REX_HOOK_RAW(sub_82608AF8) {
 namespace bf1943::jobwake_waiting {
 bool PollFindsNothing(uint32_t scheduler, uint32_t flags, const uint8_t* base);  // job_poll.cpp (cpuopt O22)
 }  // namespace bf1943::jobwake_waiting
+namespace bf1943 {
+std::recursive_mutex* SimJobLock();  // server_rotation.cpp: a simulation server's jobs one at a time
+}
 REX_EXTERN(__imp__sub_82609000);
 REX_HOOK_RAW(sub_82609000) {
   const uint32_t caller = uint32_t(ctx.lr);
   const bool frame_wait = caller == 0x823C24C8u;
   const bool wake = REXCVAR_GET(bf_job_wait_wake) && REXCVAR_GET(bf_job_wait_sleep);
   const uint32_t runs_before = wake && frame_wait ? jobwake::g_runs.load() : 0;
-  if (bf1943::jobwake_waiting::PollFindsNothing(ctx.r3.u32, ctx.r4.u32, base))
+  if (bf1943::jobwake_waiting::PollFindsNothing(ctx.r3.u32, ctx.r4.u32, base)) {
     ctx.r3.u64 = 0;  // no slot the game's poll could pick: its answer, without its scan
-  else
+  } else if (std::recursive_mutex* one = bf1943::SimJobLock()) {
+    std::lock_guard lock(*one);
     __imp__sub_82609000(ctx, base);
+  } else {
+    __imp__sub_82609000(ctx, base);
+  }
   const bool ran = ctx.r3.u32 & 0xFF;
   if (wake && ran) jobwake::Ran();
   // The game's quit (SDK v0.11): the SDK asks each guest thread to stop and waits for it, but a thread sees that only
@@ -1155,6 +1167,22 @@ REX_HOOK_RAW(sub_82616750) {
   }
 #endif
 #if defined(BF_DEV_TOOLS)
+  // BF_DEV_SETTINGS=<name>=<hex bytes>[,...] (tests, 2 Dec 2026): any setting's first bytes as given, as the game asks
+  // for it (e.g. Game.XenonJobThread1Enable=00: a bool is its first byte; Physics.NumberOfThreads=00000002).
+  if (ctx.r3.u32 && !name.empty()) {
+    static const std::string list = [] { const char* v = std::getenv("BF_DEV_SETTINGS"); return std::string(v ? v : ""); }();
+    for (size_t at = 0; at < list.size();) {
+      const size_t end = std::min(list.find(',', at), list.size()), eq = list.find('=', at);
+      if (eq < end && list.compare(at, eq - at, name) == 0) {
+        for (size_t i = eq + 1; i + 2 <= end; i += 2)
+          base[ctx.r3.u32 + (i - eq - 1) / 2] = uint8_t(std::stoul(list.substr(i, 2), nullptr, 16));
+        REXLOG_INFO("BF test: setting {} set to {}", name, list.substr(eq + 1, end - eq - 1));
+      }
+      at = end + 1;
+    }
+  }
+#endif
+#if defined(BF_DEV_TOOLS)
   // BF_DEV_MAX_PLAYERS=<n> (tests, 15 Nov 2026): a dedicated server's Game.MaxPlayerCount (64 by default; the official
   // servers' lists say 24) set to n, to see what the game does with a join over its cap.
   if (REXCVAR_GET(server) && ctx.r3.u32 && name == "Game.MaxPlayerCount") {
@@ -1186,13 +1214,23 @@ REX_HOOK_RAW(sub_82616750) {
   if (ctx.r3.u32 && name == "Game.MaxFps") g_max_fps = ctx.r3.u32;
   // A dedicated server's main timer ticks once a frame, paced by Game.MaxFps (60 Hz research, tick_rate.cpp): at
   // another rate than 30 it is paced at that rate, so its ticks a second match its players'.
+  // Tick-rate sensitive: a dedicated server ticks once a frame; paced at the rate here (any rate).
   if (REXCVAR_GET(server) && ctx.r3.u32 && name == "Game.MaxFps" && bf1943::TickRate() != 30) {
     uint32_t bits = uint32_t(base[ctx.r3.u32]) << 24 | base[ctx.r3.u32 + 1] << 16 | base[ctx.r3.u32 + 2] << 8 |
                     base[ctx.r3.u32 + 3];
     float was;
     std::memcpy(&was, &bits, 4);
-    StoreFloat(base, ctx.r3.u32, float(bf1943::TickRate()));
-    REXLOG_INFO("BF tick rate: the server's Game.MaxFps {} -> {}", was, bf1943::TickRate());
+    // BF_SIM_SPEED (developer builds, sim_clock.h) leaves Game.MaxFps at the rate: the frame grid's own clock runs that
+    // many times as fast instead (server_rotation.cpp, SimGuestTick), and what a frame does is one tick of one step
+    // whatever the machine's clock says (SimTimerStep, the game's clock from its frames). (Tried first: the SDK's guest
+    // time scalar, which also stretched every wait the game makes, a level loading 4x as long at 4x; then Game.MaxFps
+    // times the speed, which the game reads for more than the pace: 2x and 4x matched each other, not 1x.)
+    const float fps = float(bf1943::TickRate());
+    StoreFloat(base, ctx.r3.u32, fps);
+    REXLOG_INFO("BF tick rate: the server's Game.MaxFps {} -> {}{}", was, fps,
+                bf1943::sim::Speed() >= bf1943::sim::kMaxSpeed ? std::string(" (as fast as the machine can: BF_SIM_SPEED=max)")
+                : bf1943::sim::Speed() > 1.0 ? fmt::format(" (up to {}x real time: BF_SIM_SPEED)", bf1943::sim::Speed())
+                                             : std::string());
   }
   if (Unlocked() && ctx.r3.u32 && name == "Game.MaxFps") {
     // 0: the game's timer keeps its 30 ticks per second; the limit is LimitFrame's.
@@ -1286,6 +1324,7 @@ REX_HOOK_RAW(sub_822C49B0) {
   __imp__sub_822C49B0(ctx, base);
   if (std::isfinite(ctx.f1.f64) && ctx.f1.f64 >= 0.0) return;
   const double was = ctx.f1.f64;
+  // Tick-rate sensitive: the fallback step is one tick at the rate in use.
   ctx.f1.f64 = 1.0 / std::max(1, bf1943::TickRate());
   static std::atomic<uint32_t> told{0};
   if (const uint32_t n = ++told; n <= 5 || (n & (n - 1)) == 0)

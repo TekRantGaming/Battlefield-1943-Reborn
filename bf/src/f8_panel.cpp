@@ -1,6 +1,6 @@
 // The graphics panel (F8), King Kong's (kk/src/debug_overlay.cpp) with Battlefield's settings only (docs/LAUNCHER-PLAN.md
 // section 6.2; TekRantGaming, 8 Nov 2026): a translucent panel over the running game for trying settings while playing.
-//   F8          the panel on and off (L3 and R3 together on a controller)
+//   F8          the panel on and off (Start, Back, LB and RB together on a controller: the shoulders held first)
 //   F7 (held)   the saved settings while held, the trial ones again when let go: an A/B comparison (LB on a pad)
 //   F6          a capture: a PNG of the game's picture without the panel and a text file of the settings, in
 //               <user>\captures (RB on a pad)
@@ -140,9 +140,14 @@ class Panel final : public rex::ui::ImGuiDialog {
 
  protected:
   void OnDraw(ImGuiIO& io) override {
-    // F8 (and L3 with R3) toggles while the game's own picture is up (not on the launcher's pages).
+    // F8 (and Start, Back, LB and RB held together, the last of them just pressed) toggles while the game's own
+    // picture is up (not on the launcher's pages). Until 0.4.8.8 the controller's was L3 with R3: a sprint's click
+    // and a crouch's at once opened it mid-match (the user, 5 Dec 2026; run pilot-ads-crouch1). With LB and RB held,
+    // Start and Back are not the game's (auto_join.cpp), so the four do not also pause or show the scoreboard.
+    constexpr uint16_t kChord = 0x0010 | 0x0020 | 0x0100 | 0x0200;  // Start, Back, LB, RB
     const uint16_t presses = pad_presses.exchange(0);
-    const bool toggle = (ImGui::IsKeyPressed(ImGuiKey_F8, false) || (presses & 0x00C0) == 0x00C0) && !LauncherShowing();
+    const bool chord = (pad_held.load() & kChord) == kChord && (presses & kChord);
+    const bool toggle = (ImGui::IsKeyPressed(ImGuiKey_F8, false) || chord) && !LauncherShowing();
     if (toggle) {
       open = !open;
       REXLOG_INFO("BF graphics panel: {}", open ? "open" : "closed");

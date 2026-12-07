@@ -1,0 +1,9 @@
+# Which seat action switches the view (first and third person) and how far each view is from the vehicle (the spec's
+# camera test; the user, 5 Dec 2026: every seat with both views tested in both, the camera's distance measured): on
+# Wake's carrier AA gun, view (the d-pad's up, concept 21: the user) pressed every 3 s; the player's game logs "BF pilot
+# view: step N <m> m from the vehicle" at each change (tick_blend.cpp VehicleViewReach).
+at aa_us
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=3
+step view press=view/3 seconds=12
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time

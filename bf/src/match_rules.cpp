@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "sim_clock.h"
 #include "bf1943_pch.h"
 
 #include <rex/cvar.h>
@@ -56,7 +57,7 @@ REXCVAR_DEFINE_DOUBLE(bf_match_time_limit, 0.0, "BF1943/Server",
 REX_EXTERN(sub_82335388);  // the game's tickets of a counter (counter, f1 tickets): the network, the round's end at 0
 
 namespace {
-using Clock = std::chrono::steady_clock;
+using Clock = bf1943::sim::Clock;  // game time (sim_clock.h): the round's time limit
 
 constexpr uint32_t kCounterVtable = 0x820150A0;  // ServerTicketCounterEntity
 constexpr uint32_t kHudInitialTicketsReturn = 0x8240848C;  // sub_824083E8's call of sub_8222B120 (the HUD's bars)

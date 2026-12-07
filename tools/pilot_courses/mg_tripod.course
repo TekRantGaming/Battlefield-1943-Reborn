@@ -1,0 +1,26 @@
+# A tripod machine gun (30cal_tripod; the spec's mounted gun tests, the user's rules of 5 Dec 2026): Wake's on the
+# ground by -8 153, spawned there (at ... spawn: its side's spawn points moved to it; on foot it never got there, runs pilot-tripod1/2-wake). The AA gun's course (aa_gun.course) at it: enter (B), sweeps to
+# its extents, diagonals, heat fill and cool (BF_PILOT_HEAT_SCAN=10,11), held fire against the fastest taps, exit.
+at mg_tripod spawn
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=2
+step turn_right look=1,0 seconds=10 measure=yaw_rate
+step turn_left look=-1,0 seconds=10 measure=yaw_rate
+step aim_up look=0,1 seconds=5 measure=pitch_rate,pitch_max
+step aim_down look=0,-1 seconds=5 measure=pitch_rate,pitch_min
+step diagonal_up look=1,1 seconds=4 measure=yaw_rate,pitch_rate
+step diagonal_down look=-1,-1 seconds=4 measure=yaw_rate,pitch_rate
+step heat_fill hold=fire seconds=20
+step cool_full seconds=15
+step heat_part hold=fire seconds=3
+step cool_part seconds=12
+step heat_fill_2 hold=fire seconds=20
+step cool_full_2 seconds=15
+step rest_cold seconds=20
+step diagonal_round_up look=0.707,0.707 seconds=4 measure=yaw_rate,pitch_rate
+step diagonal_round_down look=-0.707,-0.707 seconds=4 measure=yaw_rate,pitch_rate
+step fire_hold hold=fire seconds=3
+step rest_cold2 seconds=20
+step fire_fastest press=fire/0.06667 tap=0.02 seconds=3
+step rest_cold3 seconds=5
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time

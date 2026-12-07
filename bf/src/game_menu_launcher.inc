@@ -2785,6 +2785,21 @@
     } else {
       for (int m : PmMatchMaps()) o.maps.push_back(kPmMapKeys[m]);
     }
+#if defined(BF_DEV_TOOLS)
+    // A test match on a custom map (BF_TEST_MAPS with custom:<id>, the bot pilot's test map: private_match.cpp LevelOf
+    // takes the key): the keys as written, in order.
+    if (const char* tm = std::getenv("BF_TEST_MAPS"); tm && std::strstr(tm, "custom:")) {
+      o.maps.clear();
+      std::string all = tm;
+      for (size_t at = 0; at <= all.size();) {
+        const size_t comma = std::min(all.find(',', at), all.size());
+        if (comma > at) o.maps.push_back(all.substr(at, comma - at));
+        at = comma + 1;
+      }
+      // Its server reads the same maps folder (run pilot-range1: without it the server had no copy and played the base)
+      if (o.maps_dir.empty()) o.maps_dir = rex::cvar::GetFlagByName("bf_maps_dir");
+    }
+#endif
     o.tickets = pm_tickets_, o.time_limit = pm_time_limit_, o.dynamic_storm = PmOwnWorld() && pm_storm_;
     o.storm_type = PmOwnWorld() ? pm_storm_type_ : 0;
     o.size = pm_size_, o.event = pm_event_;
@@ -2841,6 +2856,7 @@
       pm_error_ = TRF("This run plays at {} Hz. To host at {} Hz, start the game again first.", TickRate(), pm_tick_);
       return;
     }
+    ApplyFrameRate();  // the rate may have changed here (tick_rate.cpp ChangeTickRate)
     // In everybody's browser only when Show in browser is on (as before 0.4.1: a custom match is joined by its address
     // unless its host says otherwise; the review of pull request 16 found it always listed, the row never shown). A
     // LAN match is on its network's LAN tab.

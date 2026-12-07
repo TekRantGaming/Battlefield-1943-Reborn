@@ -1,3 +1,4 @@
+// Tick-rate sensitive: the blend goes by the game's time since its last tick, so it holds at any rate.
 // Moving objects drawn on every frame (bf_smooth_motion; TekRantGaming's list of 9 Nov 2026, item 1: vehicles above 30 FPS).
 //
 // Measured (run bones1, a Sherman driving on Guadalcanal, BF_DEV_BONES): every skinned object (vehicles, soldiers) is

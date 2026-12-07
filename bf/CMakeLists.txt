@@ -128,8 +128,11 @@ set(BF1943_SOURCES
     src/server_mode.cpp
     src/break_trace.cpp
     src/dev_pad.cpp
+    src/dev_spectate.cpp
     src/net_trace.cpp
     src/online_trace.cpp
+    src/bot_pilot.cpp
+    src/bot_pilot_course.cpp
     src/dev_stacks.cpp
     src/dev_ui_probe.cpp
     src/dev_mem_dump.cpp

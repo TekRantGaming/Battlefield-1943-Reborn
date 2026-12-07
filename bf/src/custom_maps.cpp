@@ -1182,7 +1182,8 @@ std::string StampOf(const fs::path& map_file) {
       const fs::path path = LevelsDir() / b.folder / f;
       const auto size = fs::file_size(path, ec);
       const auto when = ec ? 0 : fs::last_write_time(path, ec).time_since_epoch().count();
-      stamp += std::string(" ") + b.folder + "/" + f + " " + std::to_string(ec ? 0 : size) + "@" + std::to_string(when);
+      stamp += std::string(" ") + b.folder + "/" + f + " " + std::to_string(ec ? 0 : size) + "@" +
+               std::to_string(static_cast<long long>(when));  // (macOS: the count is __int128)
     }
   }
   stamp += " game " + std::string(bf1943::BfVersion());  // (the build code changes with the game)

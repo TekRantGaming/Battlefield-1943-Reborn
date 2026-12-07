@@ -204,8 +204,11 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_BOTS=", 8) == 0 ||
                               _wcsnicmp(entry.c_str(), L"BF_DEV_EVENT_RAMP=", 18) == 0 ||  // Night Ops' build, fast
                               _wcsnicmp(entry.c_str(), L"BF_DEV_MOVE_LOW_PORTS=", 22) == 0 ||  // under Wine (0.4.8.6)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_SERVER_", 14) == 0 ||  // the server's own (a stall)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_RATE_PROBE=", 18) == 0 ||  // the rate probes (3 Dec)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_DEADOBJ_TEST=", 20) == 0 ||  // a fault: the restart test
-                              _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0;
+                              _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0 ||
+                              _wcsnicmp(entry.c_str(), L"BF_PILOT_", 9) == 0;  // the pilot's test course (bot_pilot.cpp)
 #else
       const bool for_server = false;
 #endif
@@ -270,7 +273,16 @@ std::vector<std::string> ServerEnvironment(int backend_port = 0) {
   std::vector<std::string> env;
   for (char** at = environ; at && *at; ++at) {
     const std::string entry = *at;
-    if (entry.rfind("BF_", 0) == 0 || entry.rfind("SDL_WINDOW_ACTIVATE_WHEN_SHOWN=", 0) == 0) continue;
+#if defined(BF_DEV_TOOLS)
+    // As on Windows: a server's own test aids (the bots' tests, BF_BOT_PILOT among them) go to the server too.
+    const bool for_server = entry.rfind("BF_DEV_MOVE_SPAWNS", 0) == 0 || entry.rfind("BF_BOTS=", 0) == 0 ||
+                            entry.rfind("BF_DEV_EVENT_RAMP=", 0) == 0 || entry.rfind("BF_DEV_MOVE_LOW_PORTS=", 0) == 0 ||
+                            entry.rfind("BF_DEV_SERVER_", 0) == 0 || entry.rfind("BF_DEV_RATE_PROBE=", 0) == 0 ||
+                            entry.rfind("BF_BOT_", 0) == 0 || entry.rfind("BF_PILOT_", 0) == 0;
+#else
+    const bool for_server = false;
+#endif
+    if ((entry.rfind("BF_", 0) == 0 && !for_server) || entry.rfind("SDL_WINDOW_ACTIVATE_WHEN_SHOWN=", 0) == 0) continue;
     env.push_back(entry);
   }
   for (const char* add : {"BF_LOOPBACK_ONLY=1", "BF_LOOPBACK_ADDR=127.0.0.11", "SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"})

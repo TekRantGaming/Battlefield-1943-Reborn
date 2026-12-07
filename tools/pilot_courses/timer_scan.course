@@ -1,0 +1,23 @@
+# Where the put-away launcher's and grenades' timers live (BF_PILOT_TIMER_SCAN, dev_pad.cpp): the infantry's M18
+# emptied (it swaps back to the gun and its timer runs: the HUD's red circle) and its grenades thrown, each twice, the
+# scan taken at each wait's start and the deadline sweep at its end (steps 4, 7, 14 and 18 in this file:
+# BF_PILOT_TIMER_SCAN=4,7,14,18; settle_2: the second swap back reaches the server late, run pilot-timers3-wake). A place found at both of a weapon's waits is its timer.
+kit 0
+at base_us
+step to_secondary press=next_weapon/10 hold=fire seconds=2 measure=draw_time death=expected
+step secondary_taps press=fire/0.3 seconds=15 until=held death=expected
+step secondary_empty_wait press=next_weapon/0.3 seconds=30 until=held measure=draw_time
+step secondary_taps_2 press=fire/0.3 seconds=25 until=held death=expected
+step settle_2 seconds=1.5
+step secondary_empty_wait_2 press=next_weapon/0.3 seconds=30 until=held measure=draw_time
+step settle seconds=1.5
+step to_gun2 press=next_weapon/10 seconds=1.5 measure=draw_time
+step to_thrown_1 press=previous_weapon/10 seconds=1.5 measure=draw_time
+step throw_1 press=fire/10 seconds=3 death=expected
+step to_thrown_2 press=previous_weapon/10 seconds=1.5 measure=draw_time
+step throw_2 press=fire/10 seconds=3 death=expected
+step grenade_wait press=previous_weapon/0.3 seconds=30 until=held measure=draw_time
+step throw_3 press=fire/10 seconds=3 death=expected
+step to_thrown_4 press=previous_weapon/10 seconds=1.5 measure=draw_time
+step throw_4 press=fire/10 seconds=3 death=expected
+step grenade_wait_2 press=previous_weapon/0.3 seconds=30 until=held measure=draw_time

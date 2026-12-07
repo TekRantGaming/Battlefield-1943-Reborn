@@ -1,0 +1,40 @@
+# Jeeps driven on the pilot's test map (custom:pilot_range: a 400 m strip; the user, 6 Dec 2026), Japan's Kurogane then
+# the US Willys (the sides' jeeps compared): entered by B, the throttle (concept 0, LT: run pilot-drive1-wake) held
+# 12 s from a stop (top speed, 0 to 8 m/s), then the brake (time and distance to a stop), each a new life by
+# its jeep; then held brake from the stop, the reverse (its top speed).
+at jeep_jp_spawn spawn
+at jeep_jp
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=2
+step accelerate hold=throttle seconds=12 measure=top_speed,time_to_8
+step brake hold=brake seconds=6 measure=stop_time,stop_distance
+step reverse hold=brake seconds=10 measure=top_speed
+step stop_reverse hold=throttle seconds=2
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time
+at jeep_us_spawn spawn
+at jeep_us
+step enter_us press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle_us seconds=2
+step accelerate_us hold=throttle seconds=12 measure=top_speed,time_to_8
+step brake_us hold=brake seconds=6 measure=stop_time,stop_distance
+step reverse_us hold=brake seconds=10 measure=top_speed
+step stop_reverse_us hold=throttle seconds=2
+step exit_us press=melee/1 seconds=6 until=vehicle measure=seat_time
+# The turns, on the pad (each side's jeep there): full lock left with the throttle held (the turn rate, the vehicle's
+# heading: the seat's yaw), then right.
+at pad_jp_spawn spawn
+at pad_jp
+step enter_pad press=melee/1 seconds=8 until=vehicle measure=seat_time
+step turn_left hold=throttle move=-1,0 seconds=8 measure=yaw_rate,top_speed
+step stop_left hold=brake seconds=3
+step turn_right hold=throttle move=1,0 seconds=8 measure=yaw_rate,top_speed
+step stop_right hold=brake seconds=3
+step exit_pad press=melee/1 seconds=6 until=vehicle measure=seat_time
+at pad_us_spawn spawn
+at pad_us
+step enter_pad_us press=melee/1 seconds=8 until=vehicle measure=seat_time
+step turn_left_us hold=throttle move=-1,0 seconds=8 measure=yaw_rate,top_speed
+step stop_left_us hold=brake seconds=3
+step turn_right_us hold=throttle move=1,0 seconds=8 measure=yaw_rate,top_speed
+step stop_right_us hold=brake seconds=3
+step exit_pad_us press=melee/1 seconds=6 until=vehicle measure=seat_time

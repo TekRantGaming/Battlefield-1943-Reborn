@@ -26,6 +26,7 @@
 #include <mutex>
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -214,6 +215,11 @@ void LogState(const uint8_t* base, uint32_t state, const char* note) {
               digital.empty() ? " none" : digital, note);
   g_logged = now;
 }
+#if defined(BF_DEV_TOOLS)
+// The local player's mapper at its last mapping (developer builds: the pilot's controller presses what the game's
+// bindings say, dev_pad.cpp).
+std::atomic<uint32_t> g_dev_mapper{0};
+#endif
 }  // namespace
 
 // Guest memory that is there to read (as team_balance.cpp).
@@ -298,6 +304,9 @@ REX_HOOK_RAW(sub_822BDB90) {
                 Load32(base, 0x8200E4A0 + 12));
   }
   const uint32_t mapper = mapper_at_call;
+#if defined(BF_DEV_TOOLS)
+  g_dev_mapper.store(mapper, std::memory_order_relaxed);
+#endif
   // The seat (seat_info.h): the scheme number at controllable+256 (1 on foot, 2 land and sea, 3 planes), the vehicle and
   // the seat's index at player+304 and +308.
   {
@@ -399,3 +408,35 @@ REX_HOOK_RAW(sub_822BDB90) {
   }
   if (REXCVAR_GET(bf_debug_native_input)) LogState(base, state, note);
 }
+
+#if defined(BF_DEV_TOOLS)
+namespace bf1943 {
+// The input manager's numbers bound to concept c in the local player's current mapping (PadName's: 5 A, 7 B, 15 RB,
+// ...), empty before the first mapping (docs/input-concepts.md: mapper+12 the mapping, its +4 vector a 16-byte vector
+// per concept of 8-byte {name, id} entries).
+std::vector<uint32_t> DevConceptInputs(const uint8_t* base, int c) {
+  std::vector<uint32_t> out;
+  const uint32_t mapper = g_dev_mapper.load(std::memory_order_relaxed);
+  if (!Guest(mapper) || c < 0) return out;
+  const uint32_t mapping = Load32(base, mapper + 12);
+  if (!Guest(mapping)) return out;
+  const uint32_t begin = Load32(base, mapping + 4), end = Load32(base, mapping + 8);
+  if (!Guest(begin) || end < begin || end - begin > 64 * 16 || uint32_t(c) >= (end - begin) / 16) return out;
+  const uint32_t eb = Load32(base, begin + 16 * c), ee = Load32(base, begin + 16 * c + 4);
+  if (!Guest(eb) || ee <= eb || ee - eb > 64 * 8) return out;
+  for (uint32_t e = eb; e < ee; e += 8) out.push_back(Load32(base, e + 4));
+  return out;
+}
+// Every concept's bindings, as LogBindings writes them ("" before the first mapping).
+std::string DevBindingsText(const uint8_t* base) {
+  std::string text;
+  for (int c = 0; c < 64; ++c) {
+    const auto ids = DevConceptInputs(base, c);
+    if (ids.empty()) continue;
+    text += fmt::format(" c{}=", c);
+    for (size_t i = 0; i < ids.size(); ++i) text += fmt::format("{}{}:{}", i ? "/" : "", PadName(ids[i]), ids[i]);
+  }
+  return text;
+}
+}  // namespace bf1943
+#endif

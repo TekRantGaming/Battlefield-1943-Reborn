@@ -1,0 +1,28 @@
+# The pilot's reference runs (tools/pilot_reference.py): the original game's behavior at 30 ticks and 30 frames a
+# second. Each Reborn adjustment that changes timing, input, aim or movement, set back; most do nothing at 30/30 by
+# design and are listed anyway so the reference never depends on that. Written into the run's settings.
+cvar.bf_look = false                    # turning 30 times a second, as on the Xbox 360
+cvar.bf_look_tick_clock = false
+cvar.bf_look_motion = false             # the view steps 30 times a second
+cvar.bf_camera_modern = false           # Original camera response
+cvar.bf_camera_sensitivity = 100
+cvar.bf_deadzone = 0
+cvar.bf_fov = 0                         # the game's own field of view
+cvar.bf_aim_assist = true               # the game's own aim assist (a controller's)
+cvar.bf_smooth_recoil = false
+cvar.bf_smooth_remote = false
+cvar.bf_smooth_remote_vehicles = false
+cvar.bf_smooth_motion = false
+cvar.bf_smooth_bones = false
+cvar.bf_smooth_bones_aim = false
+cvar.bf_fp_frame_root = false
+cvar.bf_steady_fp_gun = false
+cvar.bf_vehicle_camera_tick = false
+cvar.bf_vehicle_free_look = false
+cvar.bf_native_input = false
+cvar.bf_net_input_scale = false
+cvar.bf_physics_tick_time = false
+cvar.bf_effects_tick = false
+cvar.bf_move_tick_scale = false
+cvar.bf_gun_tick_scale = false
+cvar.bf_swim_exit_tick_scale = false

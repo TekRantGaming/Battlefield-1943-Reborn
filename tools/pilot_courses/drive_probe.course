@@ -1,0 +1,16 @@
+# Which of a vehicle's controls drives it (the spec's jeep tests; the user, 5 Dec 2026): Japan's Kurogane, its driver's
+# seat, each tried 5 s with 4 s to coast after: RT (fire, concept 7), the throttle (concept 0: LT in its bindings), the
+# left stick forward, and the brake (concept 2: LB) at speed. Each step's speed (the seat's place, the server's).
+at jeep_jp_spawn spawn
+at jeep_jp
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=2
+step rt hold=fire seconds=5 measure=speed
+step coast_1 seconds=4 measure=speed
+step throttle hold=throttle seconds=5 measure=speed
+step coast_2 seconds=4 measure=speed
+step stick_forward move=0,1 seconds=5 measure=speed
+step coast_3 seconds=4 measure=speed
+step steer hold=fire move=1,0 seconds=5 measure=speed,yaw_rate
+step brake hold=brake seconds=4 measure=speed
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time

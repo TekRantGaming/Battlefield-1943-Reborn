@@ -1,0 +1,11 @@
+# The view switch where both views surely exist (the carrier AA gun's camera never moved at D-pad up: run
+# pilot-views2-wake, 1.88 m from the gun's base all along): Wake's Japanese jeep (Kurogane), the driver's seat by B,
+# view (D-pad up, concept 21: the user, 5 Dec 2026) pressed every 3 s; the player's game logs the camera's place at each
+# move (dev_pad.cpp "BF pilot view"), and the screenshots show the view. Spawned 7 m off (a spawn by the jeep never
+# placed the soldier), then the short walk to its side.
+at jeep_jp_spawn spawn
+at jeep_jp
+step enter press=melee/1 seconds=8 until=vehicle measure=seat_time
+step settle seconds=3
+step view press=view/3 seconds=12
+step exit press=melee/1 seconds=6 until=vehicle measure=seat_time

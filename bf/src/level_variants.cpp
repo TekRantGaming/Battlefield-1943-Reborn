@@ -87,7 +87,7 @@ std::string DeviceSignature() {
        it.increment(ec)) {
     if (!it->is_regular_file(ec)) continue;
     s += it->path().lexically_relative(ArchiveDir()).generic_string() + "|" + std::to_string(it->file_size(ec)) + "|" +
-         std::to_string(it->last_write_time(ec).time_since_epoch().count()) + "\n";
+         std::to_string(static_cast<long long>(it->last_write_time(ec).time_since_epoch().count())) + "\n";  // (macOS: __int128)
   }
   return s;
 }

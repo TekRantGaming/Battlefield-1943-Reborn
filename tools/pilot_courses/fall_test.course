@@ -1,0 +1,6 @@
+# The fall redeploy (the user, 6 Dec 2026), on the test map (custom:pilot_range): spawned 6 m from the strip's east
+# edge facing the sea, the pilot walks off it into the water 10 m below. Expected: walk_off interrupted ("fell off"), a
+# redeploy, walk_off again, a second fall fails it ("fell off twice"), then after runs at the spot.
+at fall_edge spawn
+step walk_off move=0,1 seconds=15
+step after seconds=3 measure=drift

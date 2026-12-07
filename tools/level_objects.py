@@ -4,7 +4,8 @@ instance's blueprint and transform, as bf/src/night_lamps.cpp reads them (the sa
     python -I tools/level_objects.py <game root> <level folder> [--csv out.csv] [--match text]
 
 Prints the blueprints with their counts; --csv writes every placed object (blueprint, position, the up and forward
-axes); --match keeps the blueprints containing that text.
+axes); --match keeps the blueprints containing that text; --vehicles lists the vehicle spawners (fixed guns too:
+aa_bofors, 30cal_tripod) with what each spawns and its place.
 """
 import argparse
 import collections
@@ -76,6 +77,9 @@ class Reader:
             self.i += c * size
         elif kind != 0:
             raise ValueError('value kind %d' % kind)
+        if self.in_instance and depth >= 2 and name == 'field' and attrs.get('name') == 'Vehicle' \
+                and attrs.get('ref') not in (None, '', 'null'):
+            self.placed.setdefault('vehicles', []).append(attrs['ref'])
         if depth == 2 and self.in_instance:
             if name == 'complex' and attrs.get('name') == 'Transform' and value and value[0] == 16 and value[1] == 4:
                 self.placed['m'] = struct.unpack('>16f', value[2])
@@ -84,12 +88,12 @@ class Reader:
                 self.placed['blueprint'] = attrs['ref']
         instance = depth == 1 and name == 'instance'
         if instance:
-            self.in_instance, self.has_transform, self.placed = True, False, {'blueprint': ''}
+            self.in_instance, self.has_transform, self.placed = True, False, {'blueprint': '', 'type': attrs.get('type', '')}
         if flags & 0x80:
             while self.node(depth + 1):
                 pass
         if instance:
-            if self.has_transform and self.placed['blueprint']:
+            if self.has_transform and (self.placed['blueprint'] or self.placed.get('vehicles')):
                 self.out.append(self.placed)
             self.in_instance = False
         return True
@@ -111,9 +115,17 @@ def main():
     ap.add_argument('folder')
     ap.add_argument('--csv')
     ap.add_argument('--match', default='')
+    ap.add_argument('--vehicles', action='store_true', help='list the vehicle spawners (fixed guns too) instead')
     a = ap.parse_args()
     name, objs = placed_objects(a.game_root, a.folder)
-    objs = [o for o in objs if a.match.lower() in o['blueprint'].lower()]
+    if a.vehicles:  # the vehicle spawners (VehicleSpawnEntityData): what each spawns, where
+        for o in objs:
+            if o.get('vehicles'):
+                m = o['m']
+                names = sorted({v.rstrip('/').rsplit('/', 2)[-2] if v.count('/') >= 2 else v for v in o['vehicles']})
+                print('%-40s %8.1f %7.1f %8.1f  fwd %5.2f %5.2f' % ('+'.join(names), m[12], m[13], m[14], m[8], m[10]))
+        return
+    objs = [o for o in objs if o['blueprint'] and a.match.lower() in o['blueprint'].lower()]
     print('%s: %d placed objects' % (name, len(objs)))
     counts = collections.Counter(o['blueprint'].rsplit('/', 1)[0] for o in objs)
     for bp, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):

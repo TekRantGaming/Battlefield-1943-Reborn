@@ -2,6 +2,7 @@
 // file feeds Recast columns of solid spans (rcAddSpan, no triangles: we have no level geometry, only what the game's
 // ray test finds) and keeps the level's mesh for the bots' routes.
 // Built with DT_POLYREF64 (more than 4,096 tiles on a large level) and DT_VIRTUAL_QUERYFILTER (the bots' own costs).
+#include "sim_clock.h"
 #include "bot_nav.h"
 
 #include <algorithm>
@@ -27,7 +28,7 @@
 namespace bf1943::botnav {
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using Clock = bf1943::sim::Clock;  // game time (sim_clock.h)
 constexpr uint32_t kMagic = 0x4D4E4642;  // "BFNM"
 constexpr uint32_t kVersion = 2;  // 2: Config gained max_slope_deg and steep_deg (2 Dec 2026); older meshes are refused, the grid serves
 constexpr int kMaxPolysPerTile = 1 << 15;

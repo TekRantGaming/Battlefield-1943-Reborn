@@ -396,6 +396,14 @@ bool SpawnMouseCommand(const char* name, const char* args) {
 void CreateSpawnMouseOverlay(rex::ui::ImGuiDrawer* drawer) {
   new SpawnMouseOverlay(drawer);  // lives for the rest of the session
 }
+#if defined(BF_DEV_TOOLS)
+// The kit the deploy screen last told the game (0 Infantry, 1 Rifleman, 2 Scout; -1 not yet): the pilot's deploy
+// (dev_pad.cpp) steps the screen's own choice to a course's class.
+int DevDeployScreenKit() {
+  std::lock_guard lock(g.mutex);
+  return g.kit;
+}
+#endif
 }  // namespace bf1943
 
 // sub_8241FA58(map, r4 a vector, r5 the item, r6 the picture's rectangle, ...): one icon drawn on a map of the game's
