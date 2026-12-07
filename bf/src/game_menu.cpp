@@ -1733,7 +1733,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       p.where = tutorial_ ? W::kTutorial : loading ? W::kJoining : W::kMatch;
       if (!tutorial_) {
         const std::string level = loading ? std::string() : MapOfLevel();
-        p.map = !level.empty() ? level : joining_map_;
+        // The server list's map is the join's first level only: after a level was seen, the next is not known until
+        // its points are (3 Dec 2026: the list's Wake Island said through the rotation to Guadalcanal and Iwo Jima).
+        if (!level.empty()) level_seen_ = true;
+        p.map = !level.empty() ? level : level_seen_ ? std::string() : joining_map_;
         p.server = presence_server_, p.private_match = presence_private_;
         if (p.where == W::kMatch) p.team = comms::Team(), p.players = MatchPlayerCount(), p.max_players = presence_max_;
       }
@@ -1765,8 +1768,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       }
       default: scene = S::kMenus; break;
     }
-    // While loading, the map is the server list's entry, which can be out of date (27 Nov 2026: Iwo Jima listed,
-    // Wake Island loaded): said as the list's.
+    // While the join's first level loads, the map is the server list's entry, which can be out of date (27 Nov 2026:
+    // Iwo Jima listed, Wake Island loaded): said as the list's. Later loads (a rotation) name none until it is in.
     std::string map = scene == S::kMenus || scene == S::kStarting ? std::string() : p.map;
     if (scene == S::kLoading && !map.empty()) map = "the server list said " + map;
     diagnostics::NoteScene(scene, map);
@@ -3011,7 +3014,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   void JoinReserved(const ServerInfo& sv) {
     reserved_at_ = MenuTime();
     joining_ = sv.name;
-    joining_map_ = sv.map;
+    joining_map_ = sv.map, level_seen_ = false;
     report::NoteLastMatch(UserDir(), sv.name, sv.Reborn(), sv.map, sv.players, sv.max_players, sv.ping_ms);  // a report's Last match
     // The log's banner (run_logs.h): the server by its name and kind, never its address.
     run_logs::NoteJoin(sv.name, sv.map,
@@ -3122,7 +3125,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     queue_from_page_ = page_ == Page::kJoining ? (pre_game_ ? Page::kHome : Page::kMain) : page_;
     queue_server_ = sv, queue_place_ = place;
     queue_popup_ = true, queue_since_ = MenuTime(), popup_row_ = 0;
-    joining_ = sv.name, joining_map_ = sv.map;
+    joining_ = sv.name, joining_map_ = sv.map, level_seen_ = false;
     joined_from_start_ = MenuDriverStage() < 2;
     failed_ = false, tutorial_ = false;
     page_ = Page::kJoining;
@@ -7056,6 +7059,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool failed_ = false, auto_joined_ = false, from_pause_ = false, lost_ = false;
   double leaving_at_ = 0;
   std::string joining_, joining_map_;
+  bool level_seen_ = false;  // a level of this join seen (NotePresence): joining_map_ no longer names the map
   std::string pending_;  // a join picked while the game was still starting
   bool servers_from_home_ = false;  // the server browser opened from Home (before the game): B goes back there
   std::string joined_gid_;          // the server joined last (Join)
