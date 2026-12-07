@@ -162,7 +162,8 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   void PrepareForRead();
 
   // A hash of what the mirror holds for [start, start + length): of the hashes of its pages' last copies, 0 if a
-  // page's is not known (never copied, or copied through the unwatched pages' copy). The texture cache tells by it
+  // page's is not known (never copied, or copied through the unwatched pages' copy). Where the host's page is over
+  // 4 KB, of the range's own 4 KB pieces instead (sub_hashes_: those copied through the unwatched pages' copy known). The texture cache tells by it
   // whether a texture's data changed: guest memory itself may already hold data the mirror has not received yet.
   uint64_t MirrorHash(uint32_t start, uint32_t length) const;
 
@@ -249,6 +250,15 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   uint32_t blocks_bound_ = 0, bound_logged_mb_ = 0;
   // Per page: the hash of the data last copied into the mirror, 0 if none.
   std::vector<uint64_t> page_hashes_;
+  // Per 4 KB (the Xbox 360's page, a texture's alignment): the same, for MirrorHash where the host's page is larger
+  // (16 KB on Apple silicon). 3 Dec 2026: a texture starting mid-page shares its first and last host pages with other
+  // data, and the game writing that data loaded the texture again, up to every frame: a patched one (the flags'
+  // icons, the pause menu's buttons) had its pictures drawn again each time (runs pr-30, fx-30 of 3 Dec 2026: 6407
+  // flag atlas patches after the rotation came back to Wake, then 3; texture loads 180208 -> 139981).
+  static constexpr uint32_t kSubPageShift = 12, kSubPageSize = UINT32_C(1) << kSubPageShift;
+  std::vector<uint64_t> sub_hashes_;
+  void HashSubPages(uint32_t start, uint32_t length, const uint8_t* data);
+  void ClearSubPages(uint32_t start, uint32_t length);
   std::vector<uint8_t> snapshot_;
   // D110: the unwatched pages' data as the mirror holds it, each at its own offset in an address range of the
   // mirror's size committed 64 KB at a time; per 64 KB whether committed, per page whether it holds the mirror's data.
