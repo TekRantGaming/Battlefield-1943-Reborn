@@ -38,6 +38,7 @@
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
 #include "compat/sdk_module.h"
+#include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere, MIT OR Apache-2.0)
 #include "clan_tags.h"
 #include "voice_mute.h"
 #include "comms.h"
@@ -1574,6 +1575,17 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   native_x_renderer::NightVehicleSeated(seated);  // D178: a vehicle's lamps are on while someone is in it
   native_x_renderer::SetEyeOnFoot(!seated && bf1943::LocalOnFoot());  // D193: the storm shakes the view only on foot
   native_x_renderer::SetEyeInWorld(seated || bf1943::LocalOnFoot());  // the sea splashes only on a living player's view
+  // D269, D286: rough air in cloud (WeatherSphere's port/buffet_input.cpp): seated in a vehicle inside a cloud
+  // (the renderer's CloudBuffet, 0 to 1: the cloud's density at the eye), the sticks are nudged as the bumps come. Not
+  // while a menu has the pad.
+  if (seated && !hidden) {
+    const float rough = native_x_renderer::CloudBuffet();
+    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto get = [&](int at) { return int16_t(p[at] << 8 | p[at + 1]); };
+    auto put = [&](int at, int16_t v) { p[at] = uint8_t(uint16_t(v) >> 8), p[at + 1] = uint8_t(uint16_t(v)); };
+    const weathersphere::Sticks s = weathersphere::BuffetSticks({get(8), get(10), get(12), get(14)}, t, rough);
+    put(8, s.lx), put(10, s.ly), put(12, s.rx), put(14, s.ry);
+  }
   bf1943::comms::NoteInWorld(seated || bf1943::LocalOnFoot());  // voice goes out only from the world
   bf1943::comms::ReadTeam(base, bf1943::LevelLoaded());  // team and squad chat (comms.cpp), the deploy screen too
   bf1943::CapturePointsTick(base, bf1943::LevelLoaded());  // the flags' letters and the pause menu's map

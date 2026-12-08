@@ -20,7 +20,8 @@
 // Night Ops' admin (24 Nov 2026): a change ends with a u16 of the settings the admin moved (world_sync.h Touched); an
 // ask with flag 8 is "Back to Night Ops"; the answer's flags add 4 (a Night Ops server) and 8 (an admin's settings hold
 // some of its schedule for the rest of the round). Hosts and games from before read none of them.
-// Big endian. An admin is the game that shows the host's key (the game that started a private match has it), or a
+// Big endian; the weather's fields are encoded by WeatherSphere's port/weather_state_codec.cpp. An admin is
+// the game that shows the host's key (the game that started a private match has it), or a
 // joined player whose ID is in the host's list (bf_world_admins; a dedicated server's --admins).
 //
 // The panel (F9, for an admin only): the same settings as sliders, sent as they are changed.
@@ -133,30 +134,11 @@ std::string BoardKey(const std::string& name) {
   return s;
 }
 
-void PutF32(std::string& b, float v) {
-  uint32_t bits;
-  std::memcpy(&bits, &v, 4);
-  for (int s = 24; s >= 0; s -= 8) b += char((bits >> s) & 0xFF);
-}
 void PutText(std::string& b, const std::string& s) {
   const size_t n = std::min<size_t>(s.size(), 64);
   b += char(n);
   b.append(s, 0, n);
 }
-float GetF32(const uint8_t* p) {
-  const uint32_t bits = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
-  float v;
-  std::memcpy(&v, &bits, 4);
-  return std::isfinite(v) ? v : 0.0f;
-}
-double GetF64(const uint8_t* p) {
-  uint64_t bits = 0;
-  for (int i = 0; i < 8; ++i) bits = bits << 8 | p[i];
-  double v;
-  std::memcpy(&v, &bits, 8);
-  return std::isfinite(v) ? v : 0.0;
-}
-
 void Run() {
 #if defined(_WIN32)
   WSADATA wsa;
@@ -271,15 +253,7 @@ void Run() {
       }
       if (have_request) {
         pings_out.clear();  // the wait below would add to their times
-        ask += char(request.day_night ? 1 : 0);
-        for (float v : {request.hour, request.day_minutes, request.cloud_cover, request.cloud_rate, request.weather,
-                        request.fog, request.ground_fog, request.wind})
-          PutF32(ask, v);
-        PutF32(ask, request.cloud_height);
-        ask += char(request.dynamic_storm ? 1 : 0);  // 19 Nov 2026, last: a host from before it reads none
-        ask += char(std::clamp(request.storm_type, 0, 1));  // D224, last
-        PutF32(ask, request.ground_fog_height);  // 21 Nov 2026, last: a host from before it reads none
-        PutF32(ask, request.ground_fog_sparse);
+        ::weathersphere::EncodeChange(ask, request);  // the weather's fields (WeatherSphere)
         // 24 Nov 2026, last: the settings the admin moved (u16; world_sync.h Touched). A Night Ops server takes only
         // those, so a value its schedule moved since this game's last answer is never set back; others read none.
         ask += char((touched >> 8) & 0xFF), ask += char(touched & 0xFF);
@@ -344,32 +318,17 @@ void Run() {
         g_board = std::move(board), g_board_at = got_at, g_board_complete = buf[8] == 2;
         continue;
       }
-      if (n < 8 + 2 + 32 + 16 || std::memcmp(buf, "BF43WRLR", 8) != 0 || buf[8] != 1) continue;
+      ::weathersphere::WorldAnswer a;  // the weather's fields (WeatherSphere)
+      if (!::weathersphere::DecodeWorldAnswer(buf, n, a)) continue;
       Status s;
       s.answered = true;
-      s.now.day_night = (buf[9] & 1) != 0;
+      s.now = a.now;
       s.admin = (buf[9] & 2) != 0;
       s.night_ops = (buf[9] & 4) != 0, s.held = (buf[9] & 8) != 0;  // 24 Nov 2026
       s.daybreak = s.night_ops && (buf[9] & 16) != 0;                // 26 Nov 2026: the event is Daybreak
-      s.weather_told = (buf[9] & 64) != 0;                           // D254: the weather system's switch
-      s.weather_system = s.weather_told ? (buf[9] & 32) != 0 : true;
+      s.weather_told = a.weather_told, s.weather_system = a.weather_system;  // D254: the weather system's switch
       s.classic = (buf[9] & 128) != 0 || g_classic_world.load();  // 1 Dec 2026: a Classic server, its world locked
-      s.now.hour = GetF32(buf + 10), s.now.day_minutes = GetF32(buf + 14), s.now.cloud_cover = GetF32(buf + 18);
-      s.now.cloud_rate = GetF32(buf + 22), s.now.weather = GetF32(buf + 26);
-      s.now.fog = GetF32(buf + 30), s.now.ground_fog = GetF32(buf + 34), s.now.wind = GetF32(buf + 38);
-      if (n >= 62) s.now.cloud_height = std::clamp(GetF32(buf + 58), 100.0f, 3000.0f);
-      // 19 Nov 2026, last: the dynamic storm, and the match's rules (tickets, time limit, the round's time left).
-      if (n >= 71) {
-        s.now.dynamic_storm = (buf[62] & 1) != 0;
-        s.tickets = int(buf[63]) << 8 | buf[64];
-        s.time_limit = int(buf[65]) << 8 | buf[66];
-        s.time_left = GetF32(buf + 67);
-      }
-      if (n >= 72) s.now.storm_type = std::clamp(int(buf[71]), 0, 1);  // D224
-      if (n >= 80) {  // 21 Nov 2026: the surface fog's depth and how sparse it is
-        s.now.ground_fog_height = std::clamp(GetF32(buf + 72), 0.2f, 5.0f);
-        s.now.ground_fog_sparse = std::clamp(GetF32(buf + 76), 0.0f, 1.0f);
-      }
+      s.tickets = a.tickets, s.time_limit = a.time_limit, s.time_left = a.time_left;  // the match's rules
       s.answered_at = now;
       // Classic (1 Dec 2026): the original game's world whatever the host sent (a host from before, or one that says
       // otherwise): no day and night, no weather system, no rain or fog, no event. The same values as a Classic
@@ -398,7 +357,7 @@ void Run() {
       w.cloud_cover = s.now.cloud_cover, w.cloud_rate = s.now.cloud_rate, w.weather = s.now.weather;
       w.fog = s.now.fog, w.ground_fog = s.now.ground_fog, w.wind = s.now.wind;
       w.ground_fog_height = s.now.ground_fog_height, w.ground_fog_sparse = s.now.ground_fog_sparse;
-      w.cloud_seconds = GetF64(buf + 42), w.cloud_evolve = GetF64(buf + 50);
+      w.cloud_seconds = a.cloud_seconds, w.cloud_evolve = a.cloud_evolve;
       w.storm_type = s.now.storm_type;
       native_x_renderer::SetWorldState(w);
       bool was_admin, was_held;

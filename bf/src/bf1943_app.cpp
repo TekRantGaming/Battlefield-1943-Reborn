@@ -408,6 +408,7 @@ rex::Result<void> Bf1943App::OnInit() {
       [] { rex::app::RequestShutdown(0); }, [] { return rex::ui::compat::GetWindow(); },
       [this] { return game_dir_; });
   if (!server) bf1943::LogInputSettings();  // input_settings.cpp: Keyboard & mouse on or off, in the player's log
+  bf1943::NoteWeatherSphere();  // weather_audio.cpp: WeatherSphere's Rust core linked and answering, in the log
   // A graphics driver reset (gpu_lost.cpp): the player told, and the game closed, instead of a frozen picture.
   if (!server)
     bf1943::WatchGpuDeviceLoss([this](std::function<void()> job) { GetUI().PostTask(std::move(job)); },

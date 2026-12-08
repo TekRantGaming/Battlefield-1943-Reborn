@@ -1979,6 +1979,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // The vertex shader's are also kept for the object motion (D48); D252: both stages' for the planar reflection.
   vertex_constants_.clear();
   vertex_registers_.clear();
+  draw_vertex_shader_ = vertex_shader ? vertex_shader->GetUcodeDataHash() : 0;  // D310
   pixel_constants_.clear();
   for (uint32_t stage = 0; stage < 2; ++stage) {
     const rg::SpirvShader* shader = stage_shaders[stage];
@@ -1989,7 +1990,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = (!stage && (object_motion_on_ || camera_vote_on_ || tick_interpolation_ || model_lamp_counts_ ||
                             (hud_classify_ && aspect_box_))) ||
-                planar_on_;
+                planar_on_ || blocker_keep_;  // (D304: the blocker map's as the planar's)
     std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
     uint8_t* const mapped_start = out;
     // A constant that holds the size of a resolved texture the shader samples, as the game wrote it for the guest
@@ -2625,8 +2626,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t matrix = 0;
     bool transposed = false;
     GtaoProjection p;
-    if (CameraVote::FindMatrix(vertex_constants_.data(), vertex_registers_.data(), uint32_t(vertex_registers_.size()),
-                               matrix, transposed) &&
+    if (CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data(), vertex_registers_.data(),
+                                     uint32_t(vertex_registers_.size()), matrix, transposed) &&
         GtaoProjection::FromMatrix(CameraVote::MatrixAt(vertex_constants_.data(), matrix, transposed), p)) {
       auto close = [](float a, float b) { return std::abs(a - b) <= 0.01f * std::max(std::abs(a), std::abs(b)); };
       bool found = false;
@@ -2643,8 +2644,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   if (waiting_for_scene_ && !jitter_on_ && output_sized && state.depth_write && !vertex_registers_.empty()) {
     uint32_t matrix = 0;
     bool transposed = false;
-    if (CameraVote::FindMatrix(vertex_constants_.data(), vertex_registers_.data(), uint32_t(vertex_registers_.size()),
-                               matrix, transposed)) {
+    if (CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data(), vertex_registers_.data(),
+                                     uint32_t(vertex_registers_.size()), matrix, transposed)) {
       jitter_on_ = jitter_scene_;
       waiting_for_scene_ = false;
       scene_started_ = true;
@@ -3032,7 +3033,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     bool transposed = false;
     const Mat4d* reprojection = nullptr;
     if (camera_vote_on_ && matched &&
-        CameraVote::FindMatrix(vertex_constants_.data(), vertex_registers_.data(), count, matrix, transposed)) {
+        CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data(), vertex_registers_.data(), count,
+                                     matrix, transposed)) {
       reprojection = camera_vote_.Offer(CameraVote::MatrixAt(vertex_constants_.data(), matrix, transposed),
                                         CameraVote::MatrixAt(matched, matrix, transposed));
       // The world's depth range (the motion blur's): of a draw far enough to be the world's (not the weapon's view).
@@ -3115,6 +3117,14 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
     KeepPlanarDraw(*vertex_shader, pixel_shader, state, viewport, scissor_rect, index_buffer, index_offset, index_type,
                    primitives.host_draw_vertex_count, blend_factors);
+  }
+  // D304: the rain's and the snow's blocker map's: the same draws, but the terrain's patches (the ground is not a roof).
+  if (blocker_keep_ && output_sized && state.depth_enable && state.depth_write && !weapon_draw_ && binding_sets &&
+      !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
+    if (terrain_patch_) ++blocker_terrain_;
+    else
+      KeepBlockerDraw(*vertex_shader, pixel_shader, state, scissor_rect, index_buffer, index_offset, index_type,
+                      primitives.host_draw_vertex_count, blend_factors);
   }
   // D191: the window glass (shaders_beach/glass/glass_t01's two shaders), for its reflection's mask.
   if (own_glass_reflection_ && pixel_shader &&
@@ -3270,8 +3280,8 @@ void DrawPath::KeepPlanarDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSha
   for (uint32_t start = 0, n = uint32_t(vertex_registers_.size()); start + 4 <= n && matrix_count < 4;) {
     uint32_t index = 0;
     bool t = false;
-    if (!CameraVote::FindMatrix(vertex_constants_.data() + size_t(start) * 16, vertex_registers_.data() + start, n - start,
-                                index, t)) {
+    if (!CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data() + size_t(start) * 16,
+                                      vertex_registers_.data() + start, n - start, index, t)) {
       break;
     }
     matrices[matrix_count] = start + index, transposed[matrix_count++] = t;
@@ -3537,6 +3547,304 @@ uint32_t DrawPath::DrawPlanar(ITextureView* color, ITextureView* depth, float se
   planar_draws_.clear();
   planar_data_.clear();
   planar_objects_.clear();
+  return drawn;
+}
+
+// D304: one of the main view's world draws, kept for the rain's and the snow's blocker map: the draw's own shaders (its
+// pixel shader cuts out what it cuts out: a palm's fronds, a fence's gaps) into the map's depth (larger is higher) and a
+// colour target of one channel no one reads; no culling (a roof seen from above shows its inside to a view from below);
+// its constants (the system's with no viewport transform: the map's matrix gives NDC itself) and its textures.
+void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvShader* pixel_shader,
+                               const PipelineState& state, const Rect& scissor, IBuffer* index_buffer,
+                               uint64_t index_offset, VALUE_TYPE index_type, uint32_t vertex_count, const float blend[4]) {
+  if (blocker_draws_.size() >= 8192 || vertex_registers_.empty()) return;
+  // (Not the game's depth pre-pass, its draws without a pixel shader: the same models' colour draws are kept.)
+  if (!pixel_shader) return;
+  // D306: only this frame's slice's (SetBlockerKeep). A model is its shaders, its vertex count and where its indices lie
+  // in the guest's memory (the same every frame; indices made on the host have no such place, and models alike share a
+  // slice); it keeps the slice it was given when first seen, the one with the fewest draws the frame before.
+  if (blocker_slices_ > 1) {
+    uint64_t key = vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+    key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
+          0xBF58476D1CE4E5B9ull;
+    key ^= key >> 31;
+    if (blocker_slice_of_.size() > 65536) blocker_slice_of_.clear();
+    auto [it, fresh] = blocker_slice_of_.try_emplace(key, uint8_t(0));
+    if (fresh) {
+      uint32_t lightest = 0;
+      for (uint32_t s = 1; s < blocker_slices_; ++s)
+        if (blocker_load_[1][s] + blocker_load_[0][s] < blocker_load_[1][lightest] + blocker_load_[0][lightest]) lightest = s;
+      it->second = uint8_t(lightest);
+    }
+    const uint32_t slice = it->second % blocker_slices_;
+    ++blocker_load_[0][slice];
+    if (slice != blocker_slice_) {
+      ++blocker_other_slices_;
+      return;
+    }
+  }
+  uint32_t matrices[4] = {}, matrix_count = 0;
+  bool transposed[4] = {};
+  for (uint32_t start = 0, n = uint32_t(vertex_registers_.size()); start + 4 <= n && matrix_count < 4;) {
+    uint32_t index = 0;
+    bool t = false;
+    if (!CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data() + size_t(start) * 16,
+                                      vertex_registers_.data() + start, n - start, index, t)) {
+      break;
+    }
+    matrices[matrix_count] = start + index, transposed[matrix_count++] = t;
+    start += index + 4;
+  }
+  if (!matrix_count) {
+    ++blocker_no_matrix_;
+    return;
+  }
+  PipelineState map = state;
+  std::fill(std::begin(map.rtv_formats), std::end(map.rtv_formats), uint16_t(0));
+  map.rtv_formats[0] = uint16_t(TEX_FORMAT_R8_UNORM);
+  map.render_target_count = 1;
+  map.dsv_format = uint16_t(TEX_FORMAT_D32_FLOAT);
+  map.samples = 1;
+  map.cull_mode = uint8_t(CULL_MODE_NONE);
+  map.wireframe = 0;
+  map.depth_clip = 1;  // (what is over the map's top or under its bottom is not in it: a plane far overhead)
+  map.depth_enable = 1;
+  map.depth_write = 1;
+  map.depth_func = uint8_t(COMPARISON_FUNC_GREATER_EQUAL);
+  map.depth_bias = 0;
+  map.slope_scaled_depth_bias = 0.0f;
+  map.stencil_enable = 0;
+  map.stencil_read_mask = map.stencil_write_mask = 0;
+  std::memset(map.stencil_front, 0, sizeof(map.stencil_front));
+  std::memset(map.stencil_back, 0, sizeof(map.stencil_back));
+  std::memset(map.targets, 0, sizeof(map.targets));
+  map.targets[0].src = map.targets[0].src_alpha = uint8_t(BLEND_FACTOR_ONE);
+  map.targets[0].dst = map.targets[0].dst_alpha = uint8_t(BLEND_FACTOR_ZERO);
+  map.targets[0].op = map.targets[0].op_alpha = uint8_t(BLEND_OPERATION_ADD);
+  map.targets[0].write_mask = uint8_t(COLOR_MASK_RED);
+  bool created = false;
+  Pipeline* pipeline = pipelines_->Get(map, vertex_shader, pixel_shader, &created);
+  if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
+  if (!pipeline || !pipelines_->Ready(*pipeline) || !pipeline->binding_sets_on) {
+    ++blocker_not_ready_;
+    return;
+  }
+  PlanarDraw draw{pipeline, blocker_data_.size(), uint32_t(vertex_constants_.size()), uint32_t(pixel_constants_.size()),
+                  {matrices[0], matrices[1], matrices[2], matrices[3]},
+                  {transposed[0], transposed[1], transposed[2], transposed[3]}, matrix_count,
+                  uint32_t(blocker_objects_.size()), uint32_t(binding_objects_.size()), Viewport{},
+                  scissor, index_buffer, index_offset, index_type, vertex_count, {blend[0], blend[1], blend[2], blend[3]}};
+  // The system constants with no viewport transform (the main view's scale, its jitter and half a pixel's offset would
+  // move the map's texels) and one sample.
+  Translator::SystemConstants sys = system_constants_;
+  for (int i = 0; i < 3; ++i) sys.ndc_scale[i] = 1.0f, sys.ndc_offset[i] = 0.0f;
+  sys.flags &= ~(((1u << xenos::kMSAASamplesBits) - 1u) << Translator::kSysFlagMSAASamplesShift);
+  const rg::RegisterFile& regs = *registers_;
+  const auto* system = reinterpret_cast<const uint8_t*>(&sys);
+  const auto* bool_loop = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]);
+  const auto* fetch = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]);
+  blocker_data_.insert(blocker_data_.end(), vertex_constants_.begin(), vertex_constants_.end());
+  blocker_data_.insert(blocker_data_.end(), pixel_constants_.begin(), pixel_constants_.end());
+  blocker_data_.insert(blocker_data_.end(), system, system + sizeof(sys));
+  blocker_data_.insert(blocker_data_.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
+  blocker_data_.insert(blocker_data_.end(), fetch, fetch + kFetchConstantsSize);
+  blocker_objects_.insert(blocker_objects_.end(), binding_objects_.begin(), binding_objects_.end());
+  blocker_draws_.push_back(draw);
+}
+
+uint32_t DrawPath::DrawBlockers(ITextureView* color, ITextureView* depth, const double to_map[16], uint32_t size,
+                                const TerrainFrame* terrain) {
+  uint32_t drawn = 0, no_partition = 0, culled = 0;
+  const size_t kept = blocker_draws_.size();
+  if (color && depth && to_map && size && !blocker_draws_.empty() && terrain && terrain->partition_count > 0) {
+    // A draw's world-view-projection A (= VP W) back to its world, W = VP^-1 A, with VP's x, y and w rows the terrain's
+    // (one camera for every depth partition) and its depth row the draw's own partition's (a w + b, read from A), as
+    // DrawPlanar works it out; then into the map: B = T VP^-1 A.
+    Mat4d vp_terrain{};
+    {
+      const auto& part = terrain->partitions[0];
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) vp_terrain[r * 4 + c] = part.wvp[r][c];
+    }
+    const double scene_py = std::sqrt(vp_terrain[4] * vp_terrain[4] + vp_terrain[5] * vp_terrain[5] + vp_terrain[6] * vp_terrain[6]) /
+                            std::max(1e-12, std::sqrt(vp_terrain[12] * vp_terrain[12] + vp_terrain[13] * vp_terrain[13] +
+                                                      vp_terrain[14] * vp_terrain[14]));
+    Mat4d to{};
+    for (int i = 0; i < 16; ++i) to[i] = to_map[i];
+    struct Cached {
+      double a = 0.0, b = 0.0;
+      Mat4d r{};
+      bool ok = false;
+    } cached[4];
+    auto map_for = [&](const Mat4d& a_matrix, Mat4d& r) {
+      const double w2 = a_matrix[12] * a_matrix[12] + a_matrix[13] * a_matrix[13] + a_matrix[14] * a_matrix[14];
+      if (!(w2 > 1e-20)) return false;
+      const double a = (a_matrix[8] * a_matrix[12] + a_matrix[9] * a_matrix[13] + a_matrix[10] * a_matrix[14]) / w2;
+      const double b = a_matrix[11] - a * a_matrix[15];
+      for (const Cached& c : cached)
+        if (c.ok && c.a == a && c.b == b) {
+          r = c.r;
+          return true;
+        }
+      Mat4d vp = vp_terrain;
+      for (int c = 0; c < 4; ++c) vp[8 + c] = a * vp_terrain[12 + c];
+      vp[11] += b;
+      Mat4d inverse;
+      if (!Mat4dInvert(vp, inverse)) return false;
+      r = Mat4dMultiply(to, inverse);
+      // (The partitions are few: a ring of four.)
+      static uint32_t next = 0;
+      Cached& slot = cached[next++ % 4];
+      slot.a = a, slot.b = b, slot.r = r, slot.ok = true;
+      return true;
+    };
+    Recorder& recorder = device_->recorder();
+    recorder.Do([color, depth](IDeviceContext* context) mutable {
+      context->SetRenderTargets(1, &color, depth, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    });
+    TargetsChanged();
+    uploaded_frame_ = UINT64_MAX;
+    memory_->PrepareForRead();
+    std::vector<uint8_t> vs;
+    const uint64_t frame = device_->frames_presented();
+    Viewport viewport;
+    viewport.TopLeftX = viewport.TopLeftY = 0.0f;
+    viewport.Width = viewport.Height = float(size);
+    viewport.MinDepth = 0.0f, viewport.MaxDepth = 1.0f;
+    const Rect scissor{0, 0, int32_t(size), int32_t(size)};
+    // NXR_BLOCKER_MAX=<n> (a measuring aid): only the first n kept draws drawn (0: the pass with none).
+    static const uint32_t blocker_max = [] {
+      const char* v = std::getenv("NXR_BLOCKER_MAX");
+      return v && *v ? uint32_t(std::atoi(v)) : ~0u;
+    }();
+    // In the order of their pipelines (the map's depth test keeps the highest whatever the order): fewer changes of
+    // pipeline (NXR_BLOCKER_UNSORTED=1: as kept, for a comparison).
+    static const bool unsorted = std::getenv("NXR_BLOCKER_UNSORTED") != nullptr;
+    std::vector<uint32_t> order(blocker_draws_.size());
+    std::iota(order.begin(), order.end(), 0u);
+    if (!unsorted)
+      std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
+        return std::less<const Pipeline*>()(blocker_draws_[x].pipeline, blocker_draws_[y].pipeline);
+      });
+    for (const uint32_t index : order) {
+      const PlanarDraw& draw = blocker_draws_[index];
+      if (drawn >= blocker_max) break;
+      Pipeline& pipeline = *draw.pipeline;
+      const uint8_t* data = blocker_data_.data() + draw.data;
+      vs.assign(data, data + draw.vs_size);
+      uint32_t matrix = UINT32_MAX;
+      bool transposed = false;
+      for (uint32_t i = 0; i < draw.matrix_count && matrix == UINT32_MAX; ++i) {
+        if (size_t(draw.matrices[i]) * 16 + 64 > vs.size()) continue;
+        const Mat4d m = CameraVote::MatrixAt(vs.data(), draw.matrices[i], draw.transposed[i]);
+        const double y = std::sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
+        const double w = std::sqrt(m[12] * m[12] + m[13] * m[13] + m[14] * m[14]);
+        if (w > 1e-12 && std::abs(y / w - scene_py) < 0.03 * scene_py) matrix = draw.matrices[i], transposed = draw.transposed[i];
+      }
+      if (matrix == UINT32_MAX) {
+        ++no_partition;
+        continue;
+      }
+      const Mat4d a = CameraVote::MatrixAt(vs.data(), matrix, transposed);
+      Mat4d to_world_map;
+      if (!map_for(a, to_world_map)) {
+        ++no_partition;
+        continue;
+      }
+      const Mat4d b = Mat4dMultiply(to_world_map, a);
+      // A small model (under 2,000 vertices, with a world matrix of its own) whose origin is well off the map is not
+      // drawn: more than a third of the map's width past its side, or 60% of its height range over or under it. (A mesh
+      // in the world's own coordinates has the world's origin for its own: always drawn, as the large ones.)
+      bool own_world = false;
+      for (int r : {0, 1, 3})
+        for (int c = 0; c < 4; ++c)
+          if (std::abs(a[r * 4 + c] - vp_terrain[r * 4 + c]) > 1e-3 * (1.0 + std::abs(vp_terrain[r * 4 + c])))
+            own_world = true;
+      // NXR_BLOCKER_LIST=1 (a measuring aid): one making's draws 70 s in: shaders, vertices, origin on the map.
+      static const bool blocker_list = std::getenv("NXR_BLOCKER_LIST") != nullptr;
+      static const auto list_from = std::chrono::steady_clock::now();
+      static uint64_t list_frame = 0;
+      if (blocker_list && (list_frame == 0 || list_frame == frame) &&
+          std::chrono::steady_clock::now() - list_from > std::chrono::seconds(70)) {
+        list_frame = frame;
+        REXLOG_INFO("[native_x_renderer] blocker list: VS {:016X} PS {:016X} {} vertices, {}, origin {:.3f} {:.3f} {:.3f}",
+                    pipeline.shaders[0] ? pipeline.shaders[0]->GetUcodeDataHash() : 0,
+                    pipeline.shaders[1] ? pipeline.shaders[1]->GetUcodeDataHash() : 0, draw.vertex_count,
+                    own_world ? "own world" : "the world's", b[3], b[7], b[11]);
+      }
+      if (own_world && draw.vertex_count < 2000) {
+        const double cx = b[3], cy = b[7], cz = b[11];
+        if (!(std::abs(cx) < 1.67 && std::abs(cy) < 1.67 && cz > -0.6 && cz < 1.6)) {
+          ++culled;
+          continue;
+        }
+      }
+      float v[16];
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) (transposed ? v[c * 4 + r] : v[r * 4 + c]) = float(b[r * 4 + c]);
+      std::memcpy(vs.data() + size_t(matrix) * 16, v, sizeof(v));
+      if (draw.vs_size && pipeline.float_constants[0]) {
+        MappedBuffer map(recorder, pipeline.float_constants[0]);
+        std::memcpy(map.data(), vs.data(), draw.vs_size);
+      }
+      data += draw.vs_size;
+      if (draw.ps_size && pipeline.float_constants[1]) {
+        MappedBuffer map(recorder, pipeline.float_constants[1]);
+        std::memcpy(map.data(), data, draw.ps_size);
+      }
+      data += draw.ps_size;
+      auto upload = [&](IBuffer* buffer, size_t bytes) {
+        MappedBuffer map(recorder, buffer);
+        std::memcpy(map.data(), data, bytes);
+        data += bytes;
+      };
+      upload(system_constants_buffer_, sizeof(system_constants_));
+      upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
+      upload(fetch_constants_buffer_, kFetchConstantsSize);
+      planar_set_objects_.assign(blocker_objects_.begin() + draw.objects,
+                                 blocker_objects_.begin() + draw.objects + draw.object_count);
+      bool created = false;
+      BindingSet* set = pipelines_->FindSet(pipeline, planar_set_objects_, frame, &created);
+      if (!set) continue;
+      recorder.Do([pso = pipeline.pso.RawPtr(), srb = set->srb.RawPtr(), draw, viewport, scissor](IDeviceContext* context) {
+        context->SetPipelineState(pso);
+        context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        context->SetViewports(1, &viewport, 0, 0);
+        context->SetScissorRects(1, &scissor, 0, 0);
+        context->SetBlendFactors(draw.blend);
+        if (draw.index_buffer) {
+          context->SetIndexBuffer(draw.index_buffer, draw.index_offset, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+          DrawIndexedAttribs attribs{draw.vertex_count, draw.index_type, DRAW_FLAG_NONE};
+          context->DrawIndexed(attribs);
+        } else {
+          DrawAttribs attribs{draw.vertex_count, DRAW_FLAG_NONE};
+          context->Draw(attribs);
+        }
+      });
+      ++drawn;
+    }
+    committed_ = nullptr;
+  }
+  blocker_culled_ += culled;
+  static uint64_t said_at = 0;
+  if (device_->frames_presented() >= said_at + 1800) {
+    said_at = device_->frames_presented();
+    std::string loads;  // (D306: the last frame's draws in each slice)
+    for (uint32_t s = 0; s < blocker_slices_; ++s) loads += fmt::format("{}{}", s ? " " : "", blocker_load_[0][s]);
+    REXLOG_INFO("[native_x_renderer] blocker map (D304): {} draws kept, {} drawn, {} with no projection to take back "
+                "(the terrain's partitions {}); since the last line: {} terrain patches left out, {} small models off the "
+                "map, {} without a world-view-projection, {} pipelines not ready; slice {} of {} (D306: draws a slice "
+                "this frame {}; {} models known, {} draws left for their slice's frame)",
+                kept, drawn, no_partition, terrain ? terrain->partition_count : 0, blocker_terrain_, blocker_culled_,
+                blocker_no_matrix_, blocker_not_ready_, blocker_slice_, blocker_slices_, loads, blocker_slice_of_.size(),
+                blocker_other_slices_);
+    blocker_terrain_ = blocker_culled_ = blocker_no_matrix_ = blocker_not_ready_ = blocker_other_slices_ = 0;
+  }
+  std::copy(std::begin(blocker_load_[0]), std::end(blocker_load_[0]), std::begin(blocker_load_[1]));
+  std::fill(std::begin(blocker_load_[0]), std::end(blocker_load_[0]), 0u);
+  blocker_draws_.clear();
+  blocker_data_.clear();
+  blocker_objects_.clear();
   return drawn;
 }
 
@@ -4891,7 +5199,9 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   float sea_by[3] = {1.0f, 1.0f, 1.0f};
   if (sea_game) {
     const float* k = outdoor_light_.key;
-    const float g = std::clamp(0.2126f * k[0] + 0.7152f * k[1] + 0.0722f * k[2], 0.0f, 1.0f);
+    // (D295: under the clouds as SkyLightUnderClouds has it: the sun's share and the sky's, not the key's alone.)
+    const float g = outdoor_light_.sea >= 0.0f ? std::min(outdoor_light_.sea, 1.0f)
+                                                : std::clamp(0.2126f * k[0] + 0.7152f * k[1] + 0.0722f * k[2], 0.0f, 1.0f);
     sea_by[0] = sea_by[1] = sea_by[2] = g;
   }
   scale(r->key, sea_game ? sea_by : outdoor_light_.key);
@@ -5029,7 +5339,7 @@ void DrawPath::ClassifyWeapon(const uint32_t* regs, uint32_t first, const uint64
   for (uint32_t k = 0; k < n; ++k) std::memcpy(values.data() + k * 16, &regs[first + (uint32_t(numbers[k]) << 2)], 16);
   uint32_t index = 0;
   bool transposed = false;
-  if (!CameraVote::FindMatrix(values.data(), numbers, n, index, transposed))
+  if (!CameraVote::FindCameraMatrix(draw_vertex_shader_, values.data(), numbers, n, index, transposed))
     return say_aim(nearest ? "nearest, no matrix" : "farther, no matrix", 0.0f);
   GtaoProjection p;
   // (A field of view between 19 and 147 degrees: other matrices are found too, run chk3. The weapon's own range down to
@@ -5084,7 +5394,7 @@ void DrawPath::MoveWeaponLayer(const uint32_t* regs, uint32_t first, const uint6
   for (uint32_t k = 0; k < n; ++k) std::memcpy(values.data() + k * 16, &regs[first + (uint32_t(numbers[k]) << 2)], 16);
   uint32_t index = 0;
   bool transposed = false;
-  if (!CameraVote::FindMatrix(values.data(), numbers, n, index, transposed)) {
+  if (!CameraVote::FindCameraMatrix(draw_vertex_shader_, values.data(), numbers, n, index, transposed)) {
     ++s_nomatrix;
     return;
   }
@@ -5169,7 +5479,13 @@ void DrawPath::MoveAttached(const uint32_t* regs, uint32_t first, const uint64_t
   auto at = [&](uint32_t k) { return reinterpret_cast<const uint8_t*>(&regs[first + (uint32_t(numbers[k]) << 2)]); };
   uint32_t index = 0, found = 0;
   bool transposed = false;
-  while (index + 4 <= n && !CameraVote::FindMatrix(at(index), numbers + index, 4, found, transposed)) ++index;
+  uint8_t named = 255, named_kind = 0;
+  if (CameraVote::NamedCameraRegister(draw_vertex_shader_, named, named_kind)) {  // D310: the shader names it
+    while (index + 4 <= n && numbers[index] != named) ++index;
+    if (index + 4 <= n && !CameraVote::FindMatrix(at(index), numbers + index, 4, found, transposed)) index = n;
+  } else {
+    while (index + 4 <= n && !CameraVote::FindMatrix(at(index), numbers + index, 4, found, transposed)) ++index;
+  }
   if (index + 4 > n) return;
   const Mat4d a = CameraVote::MatrixAt(at(index), 0, transposed);
   GtaoProjection projection;
@@ -5306,7 +5622,8 @@ uint32_t DrawPath::TickInterpolate(uint64_t key, const uint8_t* constants, const
   uint32_t index = 0;
   bool transposed = false;
   if (from >= count ||
-      !CameraVote::FindMatrix(constants + size_t(from) * 16, registers + from, count - from, index, transposed)) {
+      !CameraVote::FindCameraMatrix(draw_vertex_shader_, constants + size_t(from) * 16, registers + from, count - from,
+                                    index, transposed)) {
     ++tick_why_[7];
     // NXR_TICK_TRACE=3: the vertex shaders of the main view's draws with no perspective-looking block, once each.
     static const bool trace3 = [] {
@@ -5595,6 +5912,9 @@ void DrawPath::EndFrame() {
   planar_draws_.clear();  // D252
   planar_data_.clear();
   planar_objects_.clear();
+  blocker_draws_.clear();  // D304
+  blocker_data_.clear();
+  blocker_objects_.clear();
   sea_seen_ = false;
   sea_draws_.clear();
   sea_data_.clear();

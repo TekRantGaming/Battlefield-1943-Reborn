@@ -1402,7 +1402,9 @@ void TickBlendBeforeTick(uint8_t* base) {
 // The ground fog's movers (NativeXRenderer's D231: "ground fog that can be pushed around by any dynamic object ...
 // vehicles, characters", the user, 21 Nov 2026): what moved in this tick within 110 m of the camera, from what is kept
 // here anyway: the part trees' bases (vehicles, planes; 8 parts or more taken for a vehicle's body) and the skinned
-// roots (soldiers), each with its place and its motion over the tick. The 32 nearest. (g.mutex held.)
+// roots (soldiers), each with its place and its motion over the tick. The 32 nearest. (g.mutex held.) D267, third step
+// (the user, 30 Nov 2026: "I'd like vehicles ... to also be able to interact with it"): a vehicle is the box its parts'
+// places span in its own frame (a tank's hull and gun, a jeep, a plane's wings), not a circle.
 void PublishFogMoversLocked(uint64_t tick) {
   float eye[3], right[3], forward[3];
   double age = 0.0;
@@ -1413,7 +1415,7 @@ void PublishFogMoversLocked(uint64_t tick) {
   };
   std::vector<Found> found;
   const float per_second = float(1.0 / kTick());
-  auto add = [&](const Xf& prev, const Xf& cur, float radius) {
+  auto add = [&](const Xf& prev, const Xf& cur, float radius, const std::vector<Xf>* parts) {
     Found f;
     float speed2 = 0.0f;
     for (int c = 0; c < 3; ++c) {
@@ -1426,10 +1428,41 @@ void PublishFogMoversLocked(uint64_t tick) {
     const float most = float(kMaxStep) * per_second;
     if (!(f.away < 110.0f * 110.0f) || !(speed2 > 0.25f) || speed2 > most * most) return;
     f.mover.radius = radius;
+    float wide = radius;
+    // A vehicle: the box its parts' places span along its own x axis (on the ground) and across, its middle that
+    // box's, with a margin of 0.6 m (the parts' places are their pivots, inside the hull).
+    const float ax = cur.m[0][0], az = cur.m[0][2], al = std::hypot(ax, az);
+    if (parts && parts->size() >= 9 && al > 0.1f) {
+      const float ux = ax / al, uz = az / al;
+      // (The outermost tenth of the parts each way left out: a Sherman's whole set spanned 5 by 8.4 m, run gf6_tank,
+      // a few parts' places being well off its hull.)
+      std::vector<float> on[2];
+      for (const Xf& part : *parts) {
+        const float px = part.m[3][0] - cur.m[3][0], pz = part.m[3][2] - cur.m[3][2];
+        const float along = px * ux + pz * uz, across = -px * uz + pz * ux;
+        if (!(std::abs(along) < 20.0f && std::abs(across) < 20.0f)) continue;  // (not a part flung off)
+        on[0].push_back(along), on[1].push_back(across);
+      }
+      float lo[2] = {0.0f, 0.0f}, hi[2] = {0.0f, 0.0f};
+      for (int a = 0; a < 2 && on[a].size() >= 3; ++a) {
+        std::sort(on[a].begin(), on[a].end());
+        const size_t cut = std::max<size_t>(1, on[a].size() / 10);
+        lo[a] = std::min(0.0f, on[a][cut]), hi[a] = std::max(0.0f, on[a][on[a].size() - 1 - cut]);
+      }
+      const float mid_along = (lo[0] + hi[0]) * 0.5f, mid_across = (lo[1] + hi[1]) * 0.5f;
+      f.mover.position[0] += mid_along * ux - mid_across * uz;
+      f.mover.position[2] += mid_along * uz + mid_across * ux;
+      f.mover.axis[0] = ux, f.mover.axis[1] = uz;
+      f.mover.half[0] = std::clamp((hi[0] - lo[0]) * 0.5f + 0.6f, 0.8f, 8.0f);
+      f.mover.half[1] = std::clamp((hi[1] - lo[1]) * 0.5f + 0.6f, 0.8f, 8.0f);
+      f.mover.radius = 0.6f;
+      wide = std::max(f.mover.half[0], f.mover.half[1]);
+    }
     for (Found& other : found) {  // one for what is in one place (a vehicle's body and its riders): the widest
       const float ox = other.mover.position[0] - f.mover.position[0], oz = other.mover.position[2] - f.mover.position[2];
-      if (ox * ox + oz * oz < 2.25f) {
-        if (radius > other.mover.radius) other = f;
+      const float other_wide = std::max(other.mover.radius, std::max(other.mover.half[0], other.mover.half[1]));
+      if (ox * ox + oz * oz < 2.25f + wide * wide * 0.25f) {
+        if (wide > other_wide) other = f;
         return;
       }
     }
@@ -1437,9 +1470,9 @@ void PublishFogMoversLocked(uint64_t tick) {
   };
   for (const auto& [tree, t] : g_trees)
     if (t.have && t.step && t.seen_tick == tick && t.count >= 2 && !t.cur.empty() && t.prev.size() == t.cur.size())
-      add(t.prev[0], t.cur[0], t.count >= 9 ? 2.8f : 1.2f);
+      add(t.prev[0], t.cur[0], t.count >= 9 ? 2.8f : 1.2f, &t.cur);
   for (const auto& [key, t] : g.tracks)
-    if (t.have && t.step && !t.jump && tick - t.seen_tick <= 1) add(t.prev, t.cur, 0.7f);
+    if (t.have && t.step && !t.jump && tick - t.seen_tick <= 1) add(t.prev, t.cur, 0.7f, nullptr);
   std::sort(found.begin(), found.end(), [](const Found& l, const Found& r) { return l.away < r.away; });
   if (found.size() > 32) found.resize(32);
   std::vector<native_x_renderer::FogMover> movers;
@@ -1448,11 +1481,11 @@ void PublishFogMoversLocked(uint64_t tick) {
   static uint64_t said = 0;
   if (!movers.empty() && (said == 0 || tick - said > 1800)) {  // (now and then, for the log: a minute apart)
     said = tick;
-    REXLOG_INFO("BF fog movers: {} within 110 m; the nearest at {:.1f} {:.1f} {:.1f}, {:.1f} m/s, radius {:.1f}",
-                movers.size(), movers[0].position[0], movers[0].position[1], movers[0].position[2],
+    REXLOG_INFO("BF fog movers: {} within 110 m; the nearest at {:.1f} {:.1f} {:.1f}, {:.1f} m/s, radius {:.1f}, box {:.1f} "
+                "by {:.1f}", movers.size(), movers[0].position[0], movers[0].position[1], movers[0].position[2],
                 std::sqrt(movers[0].velocity[0] * movers[0].velocity[0] + movers[0].velocity[1] * movers[0].velocity[1] +
                           movers[0].velocity[2] * movers[0].velocity[2]),
-                movers[0].radius);
+                movers[0].radius, movers[0].half[0] * 2.0f, movers[0].half[1] * 2.0f);
   }
 }
 

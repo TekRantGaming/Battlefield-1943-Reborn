@@ -1,3 +1,6 @@
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
+// MIT OR Apache-2.0 (LICENSE-WeatherSphere.md); the parts by HollywoodExplorer and by TekRantGaming and contributors stay under LICENSE.
+//
 // NativeXRenderer - the sun's soft shadows (D197): the numbers the translated shaders' soft filter takes
 // (SpirvShaderTranslator::SetSoftShadowFetchConstant, SystemConstants::soft_shadow), from the game's cascades.
 
