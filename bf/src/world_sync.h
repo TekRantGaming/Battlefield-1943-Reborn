@@ -4,25 +4,12 @@
 
 #include <string>
 
+#include "port/weather_state_codec.h"  // the weather state and its wire encoding (WeatherSphere, MIT OR Apache-2.0)
+
 namespace bf1943::world {
 
-// What a match's host keeps, and what an admin sets.
-struct Settings {
-  bool day_night = false;      // the light, the shadows and the sky follow the clock
-  float hour = 16.0f;          // the time of day, 0 to 24
-  float day_minutes = 0.0f;    // minutes a whole day and night take; 0: the time stands still
-  float cloud_cover = 0.35f;   // 0 to 1
-  float cloud_rate = 0.33f;    // how fast the clouds form and change, 0 to 1
-  float weather = 0.0f;        // 0 fair to 1 a storm: overcast, mist, far rain shafts, lightning
-  float fog = 0.0f;            // the distance fog, 0 to 1
-  float ground_fog = 0.0f;     // the ground fog, 0 to 1
-  float ground_fog_height = 0.5f;   // the surface fog's depth, metres (21 Nov 2026)
-  float ground_fog_sparse = 0.7f;   // how sparse its patches are, 0 everywhere to 1 a few
-  float wind = 0.3f;           // 0 calm to 1 a gale: how far the rain leans
-  float cloud_height = 450.0f; // the cloud base over the sea, metres
-  bool dynamic_storm = false;  // the host builds a storm over the match and eases it (it sets the weather)
-  int storm_type = 0;          // D224: 0 a thunderstorm, 1 a hurricane (NativeXRenderer's storm.h StormType)
-};
+// What a match's host keeps, and what an admin sets (port/weather_state_codec.h WeatherSettings).
+using Settings = ::weathersphere::WeatherSettings;
 
 // The server joined ("ip:port", its host's port; "": none). From the menu's join.
 void NoteJoined(const std::string& address);

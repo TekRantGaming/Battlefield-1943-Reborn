@@ -85,6 +85,7 @@
 #include "guest_readable.h"
 #include "guest_resident.h"
 #include "player_limits.h"
+#include "squads.h"
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 
@@ -8876,6 +8877,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       int best_sq = -1, best_rank = -1;
       for (const auto& [key, m] : squads) {
         if (key.first != side || int(m.size()) >= kSquadSize) continue;
+        if (bf1943::squads::ServerPrivate(side, int(key.second))) continue;  // a players' own squad (squads.cpp S6)
         const bool with_human = has_human(m);
         const int rank = human ? (with_human ? -1 : int(m.size())) : (with_human ? 10 : 5) + int(m.size());
         if (rank > best_rank) best_rank = rank, best_sq = int(key.second);
@@ -9039,6 +9041,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         }
       }
       if (!human || human_leads || !bot_leads) continue;
+      if (bf1943::squads::ServerChosenLeader(key.first, int(key.second))) continue;  // the player chose it (squads.cpp S9)
       for (uint32_t q : m) {
         if (!IsBot(q) || !(base[q + 132] & 0x80)) continue;
         PPCContext call = ctx;

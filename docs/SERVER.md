@@ -137,8 +137,8 @@ A match hosted from the game (**Custom match**) also has:
   the mode). The match then plays them in turn, the next one after each round. Off, it plays the one map.
 - **Tickets**: each team's tickets at a round's start (the map's own is 130, Coral Sea 100).
 - **Match time**: how long a round lasts. When it is up, the team with fewer tickets loses; with both level, the next
-  ticket lost decides. Players see the time left over the ticket bars. Off, a round ends only when a team has no
-  tickets left.
+  ticket lost decides. Players see the time left above the ticket bars while the HUD is up. Off, a round ends only
+  when a team has no tickets left.
 - **Dynamic storm** (under Weather and time): the weather builds from its setting to a full storm over each round and
   eases again (over the match time, or half an hour without one); the wind goes with it unless set apart. The admin
   panel (**F9**) shows the weather as it moves and can switch the storm.

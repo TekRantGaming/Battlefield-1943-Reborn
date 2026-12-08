@@ -53,11 +53,15 @@
 #endif
 
 #include "comms.h"
+#include "flash_keys.h"
 #include "free_cam.h"
 
+#include "mnk_actions.h"
 REXCVAR_DEFINE_BOOL(bf_look, true, "BF1943/Controls",
                     "Camera turning: true every frame (our look system), false 30 times a second as on the Xbox 360");
 REXCVAR_DEFINE_DOUBLE(bf_mouse_sensitivity, 1.0, "BF1943/Controls", "Mouse sensitivity, 0.1 to 5 (times)");
+REXCVAR_DEFINE_DOUBLE(bf_mouse_vertical_scale, 100.0, "BF1943/Controls",
+                      "Mouse vertical speed against the horizontal, 50 to 200 (%): on foot, in vehicles and planes");
 REXCVAR_DEFINE_DOUBLE(bf_mouse_vehicle_sensitivity, 1.0, "BF1943/Controls",
                       "Mouse speed in vehicles and their guns, 0.1 to 5 (times): the mouse's own, apart from on foot");
 REXCVAR_DEFINE_DOUBLE(bf_mouse_zoom_sensitivity, 100.0, "BF1943/Controls",
@@ -118,6 +122,8 @@ int ActiveBindSet();                                      // vehicle_binds.cpp: 
 // 18 Nov 2026: the keys are the seat's binding set's (vehicle_binds.cpp). A vehicle's own set may put the wheel on the
 // right bumper (its copy of the infantry's leaves it off); a gunner's seat uses the infantry's, without it as before.
 void WheelNotch(int direction) {
+  if (flash_keys::Wheel(direction)) return;  // the game's own screens: up and down there (flash_keys.cpp)
+  if (mnk::WheelNotch(direction)) return;  // native keyboard and mouse: the rows that name the wheel (mnk_actions.cpp)
   static const std::pair<const char*, uint16_t> kBinds[] = {
       {"keybind_a", 0x1000},          {"keybind_b", 0x2000},           {"keybind_x", 0x4000},
       {"keybind_y", 0x8000},          {"keybind_left_shoulder", 0x0100}, {"keybind_right_shoulder", 0x0200},
@@ -361,11 +367,14 @@ class Listener : public rex::ui::WindowInputListener {
     // show keys (game_menu.cpp NoteMatchDevice).
     if (std::fabs(e.dx()) + std::fabs(e.dy()) >= 2.0f) bf1943::NoteMatchDevice(true);
     if (bf1943::freecam::TakeMouse(e.dx(), e.dy())) return;  // the admin's free camera looks (free_cam.cpp)
+    // The vertical speed against the horizontal (N5, docs/native-input.md; Bad Company 2's MouseSensitivityY beside
+    // its X): on foot, in vehicles and in planes alike.
+    const float dy = e.dy() * float(std::clamp(REXCVAR_GET(bf_mouse_vertical_scale), 50.0, 200.0) / 100.0);
     std::lock_guard lock(g.mutex);
     g.raw_dx += e.dx();
-    g.raw_dy += e.dy();
-    g.vehicle_dx += e.dx(), g.vehicle_dy += e.dy(), g.vehicle_moved = Clock::now();
-    g.pad_moves.push_back({Clock::now(), e.dx(), e.dy()});
+    g.raw_dy += dy;
+    g.vehicle_dx += e.dx(), g.vehicle_dy += dy, g.vehicle_moved = Clock::now();
+    g.pad_moves.push_back({Clock::now(), e.dx(), dy});
     if (g.pad_moves.size() > 4096) g.pad_moves.pop_front();  // no pad reads (a loading screen): keep it bounded
   }
   // Keyboard & mouse: the wheel toggles the weapon, a notch a press (WheelNotch).

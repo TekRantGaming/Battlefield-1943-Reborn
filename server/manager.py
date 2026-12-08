@@ -1414,6 +1414,9 @@ class Manager:
                  '--bf_balance_delay=%d' % s['balance_delay'],
                  '--bf_balance_block_stacking=%s' % ('true' if s['balance_block_stacking'] else 'false'),
                  '--bf_balance_events=' + os.path.join(directory, 'balance.txt'),
+                 # Squad management (docs/SQUADS.md): the players' requests in, the answers out, through the host.
+                 '--bf_squad_inbox=' + os.path.join(directory, 'squads'),
+                 '--bf_squad_events=' + os.path.join(directory, 'squads.txt'),
                  # Each player's stats (server_stats.cpp), for the host to send to the backend.
                  '--bf_stats_file=' + os.path.join(directory, 'stats.txt')]
         # The game simulates at the rate set here: the server's own, else the manager's.
@@ -1441,6 +1444,7 @@ class Manager:
                 '--max-players', str(s['max_players']), '--tick', str(tick),
                 '--broadcast-file', os.path.join(directory, 'broadcast.json'),
                 '--balance-file', os.path.join(directory, 'balance.txt'), '--host-key-file', self.host_key(),
+                '--squad-inbox', os.path.join(directory, 'squads'), '--squad-events', os.path.join(directory, 'squads.txt'),
                 '--stats-file', os.path.join(directory, 'stats.txt'),
                 # Moderation: the ban list and log this manager keeps for all its servers, and which one this is.
                 '--bans-file', BANS_FILE, '--moderation-log', MODERATION_LOG, '--server-number', str(n)]

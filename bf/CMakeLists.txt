@@ -96,11 +96,13 @@ set(BF1943_SOURCES
     src/plane_mouse.cpp
     src/vehicle_mouse.cpp
     src/native_input.cpp
+    src/mnk_actions.cpp
     src/vehicle_binds.cpp
     src/tick_rate.cpp
     src/net_rate.cpp
     src/flash_mouse.cpp
     src/flash_spawn.cpp
+    src/flash_keys.cpp
     src/lan_backend.cpp
     src/bf_font.cpp
     src/bf_list_shot.cpp
@@ -173,6 +175,7 @@ set(BF1943_SOURCES
     src/diagnostics_profiler.cpp
     src/game_options.cpp
     src/recoil.cpp
+    src/fog_events.cpp
     src/game_install.cpp
     src/server_rotation.cpp
     src/team_balance.cpp
@@ -182,6 +185,8 @@ set(BF1943_SOURCES
     src/squad_colors.cpp
     src/sharp_text.cpp
     src/server_tick_probe.cpp
+    src/squads.cpp
+    src/squads_ui.cpp
     src/gm_host.cpp
     src/private_match.cpp
     src/dev_watch.cpp
@@ -212,6 +217,19 @@ target_include_directories(bf_recast
 target_compile_definitions(bf_recast PRIVATE DT_POLYREF64 DT_VIRTUAL_QUERYFILTER)
 target_compile_features(bf_recast PRIVATE cxx_std_20)
 target_link_libraries(bf1943 PRIVATE bf_recast)
+# WeatherSphere (third_party/weathersphere, a git submodule: the user's weather, sky and lighting module, MIT OR
+# Apache-2.0, in its own repository; see its README): weathersphere::port, the port's C++ face over its core (included
+# as "port/<name>.h": the sound mix, the weather state's sync encoding, the buffeting's nudge, done by the Rust core),
+# compiled into the game with its own flags; and weathersphere::ffi, its Rust core through the C interface (weathersphere.h), a static library that
+# cargo builds (cargo build --release --locked; its target folder <build>/third_party/weathersphere/cargo). So the build
+# needs Rust (rustup's stable toolchain), on Linux too, where it builds the same way (libweathersphere_ffi.a).
+set(BF_WEATHERSPHERE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/weathersphere")
+if(NOT EXISTS "${BF_WEATHERSPHERE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "bf/third_party/weathersphere is empty: "
+                        "git -c protocol.file.allow=always submodule update --init bf/third_party/weathersphere")
+endif()
+add_subdirectory("${BF_WEATHERSPHERE_DIR}" third_party/weathersphere)
+target_link_libraries(bf1943 PRIVATE weathersphere::port weathersphere::ffi)
 
 # Players get our Vulkan renderer only (DECISIONS.md, 5 Nov 2026 evening). The SDK's Xenos plugin (D3D12) is in the
 # developer build only, to capture reference frames.

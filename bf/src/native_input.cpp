@@ -36,6 +36,7 @@
 #include <rex/system/xmemory.h>
 
 #include "diagnostics.h"
+#include "mnk_actions.h"
 #include "seat_info.h"
 
 REXCVAR_DEFINE_BOOL(bf_native_input, true, "BF1943/Controls",
@@ -397,5 +398,7 @@ REX_HOOK_RAW(sub_822BDB90) {
       }
     }
   }
+  // The keys and mouse buttons (mnk_actions.cpp): the active set's actions, after the controller's and the mouse's.
+  bf1943::mnk::Apply(base, state, mapper);
   if (REXCVAR_GET(bf_debug_native_input)) LogState(base, state, note);
 }

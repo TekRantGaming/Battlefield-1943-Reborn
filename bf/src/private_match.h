@@ -37,7 +37,7 @@ struct PrivateMatchOptions {
   // The match's world (gm_host.cpp's bf_world_*; world_sync.cpp follows it).
   bool day_night = false;
   float time = 16.0f, day_minutes = 0.0f, cloud_cover = 0.35f, cloud_rate = 0.33f, weather = 0.0f, fog = 0.0f, ground_fog = 0.0f, wind = 0.3f;
-  float cloud_height = 450.0f;  // metres
+  float cloud_height = 250.0f;  // metres (D293: 450 before)
   bool dynamic_storm = false;  // the weather builds to a storm over each round and eases again
   int storm_type = 0;          // D224: 0 a thunderstorm, 1 a hurricane
   // The weather system (D254; the user, 28 Nov 2026): on, the renderer's sky, volumetric clouds, rain and storm in

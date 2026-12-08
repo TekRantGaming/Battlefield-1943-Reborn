@@ -124,7 +124,7 @@ sets"). They left the graphics settings.
 | `bf_world_fog` | 0.0 | Distance fog, 0 to 1. |
 | `bf_world_ground_fog` | 0.0 | Ground fog, 0 to 1. |
 | `bf_world_wind` | 0.3 | Wind, 0 calm to 1 a gale. |
-| `bf_world_cloud_height` | 450 | The cloud base over the sea, metres (100 to 1500). |
+| `bf_world_cloud_height` | 250 | The cloud base over the sea, metres (100 to 1500; 450 before D293). |
 | `bf_world_dynamic_storm` | false | The storm builds and eases over each round. |
 | `bf_world_storm_type` | 0 | The storm's type: 0 a thunderstorm, 1 a hurricane (D224). |
 | `bf_world_weather_system` | false | Weather (D254): the weather system in players' games; off, the game's own sky, and no rain, fog or storm. An event always has it. |
@@ -162,8 +162,9 @@ The clouds are volumes, marched along each pixel's ray through tiling noise (sha
 and lit toward the sun or the moon, at half the view's size and blended over the last frames to smooth them.
 
 - **In the world, low enough to fly through** (15 Nov): the layer is a model of itself at the game's scale, its base at
-  the match's cloud height over the sea (`native_x_renderer_cloud_height`, 450 m; 100 m at the lowest since D180). A
-  plane in a cloud fades into it, and the ground under a cloud seen from above is hidden by it.
+  the match's cloud height over the sea (`native_x_renderer_cloud_height`, 250 m since D293, 450 before; 100 m at the
+  lowest since D180). A plane in a cloud fades into it, and the ground under a cloud seen from above is hidden by it.
+  Since D293 the clouds' size is apart from that height (`native_x_renderer_cloud_width`, `_depth`): big, low cumulus.
 - **Taller and fuller** (D180): the low layer is 2800 m deep in its own scale, of a taller kind.
 - **Layers at several heights** (D211): the low cumulus layer; an altocumulus layer about 5 km up (small rounded
   cells in patches, more of them as the weather outside the storm rises); and cirrus about 10 km up, thicker as the
@@ -225,7 +226,8 @@ What every type shares:
 Drawn by the fog pass (`sky.cpp` Fog) over the view by its depth, after the game's water.
 
 - **Distance fog** (`bf_world_fog`): a haze between the eye and what is far, thinner higher up.
-- **Ground fog** (`bf_world_ground_fog`): a low layer over the sea and the shore in drifting patches.
+- **Ground fog** (`bf_world_ground_fog`): a low layer over the sea and the shore in drifting patches; since D267 a fluid that
+  swirls with the wind and parts round soldiers and vehicles ([GRAPHICS-UPGRADES.md](GRAPHICS-UPGRADES.md#the-ground-fog-as-a-fluid)).
 - **The storm's mist** (D194): from 75% of the weather here the ground fog is thicker (a sight of about 60 m in it at a
   soldier's eye), lower (its top at 12 m), and all over the map, over the island's high ground too, its patches filled
   in and drifting four times as fast.

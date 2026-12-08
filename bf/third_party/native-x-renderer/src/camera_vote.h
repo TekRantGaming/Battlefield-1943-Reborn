@@ -33,6 +33,17 @@ class CameraVote {
   // its columns (position x M rows). False if none.
   static bool FindMatrix(const uint8_t* constants, const uint8_t* registers, uint32_t count, uint32_t& index,
                          bool& layout_transposed);
+  // D310: the camera matrix `vertex_shader` (its microcode's hash) names, as FindMatrix answers. Battlefield 1943's
+  // shaders name it in their constant tables (bf_matrices.inc, tools/matrix_constants.py: worldViewProjMatrix or
+  // viewProjMatrix, never both), so a shader the table lists is not guessed: false if it names none, if its four
+  // registers are not among `registers` in a row, or if they hold no perspective (a shadow map's orthographic view).
+  // A shader the table does not list is left to FindMatrix. NXR_MATRIX_TABLE=0: FindMatrix for every shader, as
+  // before; NXR_MATRIX_TABLE_CHECK=1: both, and every 10 s a log line of how often they agreed.
+  static bool FindCameraMatrix(uint64_t vertex_shader, const uint8_t* constants, const uint8_t* registers,
+                               uint32_t count, uint32_t& index, bool& layout_transposed);
+  // The table's row for `vertex_shader`: its camera matrix's first register (255: none) and 1 worldViewProjMatrix, 2
+  // viewProjMatrix, 0 none. False if it is not listed (or the table is off).
+  static bool NamedCameraRegister(uint64_t vertex_shader, uint8_t& reg, uint8_t& kind);
   // The matrix the four registers from `index` hold, in column form.
   static Mat4d MatrixAt(const uint8_t* constants, uint32_t index, bool layout_transposed);
 

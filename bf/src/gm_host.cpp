@@ -38,6 +38,8 @@
 #include "map_transfer.h"   // custom maps asked for by players' games (BF43MAPQ)
 #include "custom_maps.h"    // a custom map's own world (map_file.h World)
 #include "server_stats.h"   // each player's counts, sent with the status
+#include "squads.h"         // the players' squad requests (docs/SQUADS.md)
+#include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere, MIT OR Apache-2.0)
 
 #if defined(_WIN32)
 #include <natupnp.h>
@@ -52,6 +54,7 @@
 REXCVAR_DECLARE(bool, server);          // server_mode.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
 REXCVAR_DECLARE(std::string, bf_rotation_times);  // server_rotation.cpp: Reborn Operations' times
+REXCVAR_DECLARE(bool, bf_squads);       // squads.cpp
 REXCVAR_DEFINE_STRING(bf_gm_backend, "", "BF1943",
                       "A dedicated server's own GameManager host: the backend's server registry (host:port). Empty: "
                       "none (the server package runs server/gmhost.py)");
@@ -81,7 +84,7 @@ REXCVAR_DEFINE_DOUBLE(bf_world_ground_fog_height, 0.5, "BF1943/World",
 REXCVAR_DEFINE_DOUBLE(bf_world_ground_fog_sparse, 0.7, "BF1943/World",
                       "How sparse the match's ground fog is, 0 everywhere to 1 a few small patches");
 REXCVAR_DEFINE_DOUBLE(bf_world_wind, 0.3, "BF1943/World", "The match's wind, 0 calm to 1 a gale");
-REXCVAR_DEFINE_DOUBLE(bf_world_cloud_height, 450.0, "BF1943/World",
+REXCVAR_DEFINE_DOUBLE(bf_world_cloud_height, 250.0, "BF1943/World",
                       "The match's cloud base over the sea, metres (100 to 1500): low, the planes fly through the clouds");
 REXCVAR_DEFINE_BOOL(bf_world_dynamic_storm, false, "BF1943/World",
                     "The match's weather builds to a storm over each round and eases again (from bf_world_weather; "
@@ -324,7 +327,9 @@ class Host;
 // (twice each: UDP may lose one), at most 5 in 5 s; VOICE goes to those within 80 m; ROSTER every 5 s; a client silent
 // for 10 s or no longer in the game is dropped. Also the server's own lines: the bots' chat (GmHostChat, any thread).
 constexpr int kCommsProtocol = 1;
-enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster, kCVoice, kCVoiceRelay, kCBye, kCRefused };
+enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster, kCVoice, kCVoiceRelay, kCBye, kCRefused,
+                 // Squad management (docs/SQUADS.md): a game's request, the squads' state to all, a note to one.
+                 kCSquad = 14, kCSquads = 15, kCSquadNote = 16 };
 constexpr size_t kChatMax = 200, kVoiceMax = 400;
 constexpr float kVoiceRange = 80.0f;
 
@@ -537,6 +542,8 @@ class Host {
   //
   // D224 (20 Nov 2026), last in both: the storm's type, a byte (0 a thunderstorm, 1 a hurricane). A game or host from
   // before it sends and reads none: a thunderstorm.
+  //
+  // The weather's fields of both are read and written by WeatherSphere's port/weather_state_codec.cpp.
   // A customised world (1 Dec 2026, plasma.py world_is_custom): no event, and day and night or the weather system on
   // (the match's world before it starts: its settings).
   bool CustomWorld() const {
@@ -546,7 +553,7 @@ class Host {
   struct World {
     bool started = false, day_night = false;
     double hour = 16, day_minutes = 0, cover = 0.35, rate = 0.33, weather = 0, fog = 0, ground_fog = 0, wind = 0.3, seconds = 0,
-           evolve = 0, cloud_height = 450, ground_fog_height = 0.5, ground_fog_sparse = 0.7;
+           evolve = 0, cloud_height = 250, ground_fog_height = 0.5, ground_fog_sparse = 0.7;
     bool storm = false;
     int storm_type = 0;  // D224
     double storm_base = 0, storm_t = 0;
@@ -575,7 +582,7 @@ class Host {
     bool has_stale = false;
     uint32_t stale_round = 0, announce_round = 0, announced_round = 0;
     Clock::time_point announce_at{};
-    double base_wind = 0.3, base_rate = 0.33, base_cloud_height = 450, base_fog_height = 0.5, base_fog_sparse = 0.7;
+    double base_wind = 0.3, base_rate = 0.33, base_cloud_height = 250, base_fog_height = 0.5, base_fog_sparse = 0.7;
     bool base_weather_system = false;
   } world;
 
@@ -962,14 +969,6 @@ class Host {
       at += size_t(n);
       return s;
     };
-    auto f32 = [&]() -> double {
-      if (at == Bytes::npos || at + 4 > data.size()) return at = Bytes::npos, 0.0;
-      const uint32_t bits = Get32(data, at);
-      at += 4;
-      float v;
-      std::memcpy(&v, &bits, 4);
-      return std::isfinite(v) ? double(v) : 0.0;
-    };
     const int version = u8(), flags = u8();
     const std::string name = text(), key = text();
     if (at == Bytes::npos || version != 1) return;
@@ -992,23 +991,20 @@ class Host {
     }
     if ((flags & 8) && admin) EventBack(name);  // Night Ops / Daybreak: "Back to Night Ops" (24 Nov 2026)
     if ((flags & 1) && admin) {
-      const int day_night = u8();
-      const double hour = f32(), minutes = f32(), cover = f32(), rate = f32(), weather = f32(), fog = f32(),
-                   ground_fog = f32(), wind = f32();
-      double cloud_height = world.cloud_height;
-      if (at != Bytes::npos && at + 4 <= data.size()) cloud_height = std::clamp(f32(), 100.0, 1500.0);
-      // The dynamic storm's switch, from a game that sends it; while it stays on, it keeps the weather (the asker's is
-      // up to two seconds old), and the wind too while the asker's follows its weather.
-      bool storm = world.storm;
-      if (at != Bytes::npos && at < data.size()) storm = u8() != 0;
-      int storm_type = world.storm_type;  // D224: last, from a game that sends it
-      if (at != Bytes::npos && at < data.size()) storm_type = std::clamp(u8(), 0, 1);
-      double fog_height = world.ground_fog_height;  // 21 Nov 2026: last, from a game that sends it
-      double fog_sparse = world.ground_fog_sparse;
-      if (at != Bytes::npos && at + 8 <= data.size()) {
-        fog_height = std::clamp(f32(), 0.2, 5.0);
-        fog_sparse = std::clamp(f32(), 0.0, 1.0);
-      }
+      // The weather's fields (weather_state_codec.cpp DecodeChange): those an older game does not send stay as they are.
+      ::weathersphere::HostChange c;
+      c.cloud_height = world.cloud_height, c.storm = world.storm, c.storm_type = world.storm_type;
+      c.fog_height = world.ground_fog_height, c.fog_sparse = world.ground_fog_sparse;
+      at = ::weathersphere::DecodeChange(data, at, c);
+      const int day_night = c.day_night;
+      const double hour = c.hour, minutes = c.minutes, cover = c.cover, rate = c.rate, weather = c.weather, fog = c.fog,
+                   ground_fog = c.ground_fog, wind = c.wind;
+      double cloud_height = c.cloud_height;
+      // The dynamic storm's switch; while it stays on, it keeps the weather (the asker's is up to two seconds old), and
+      // the wind too while the asker's follows its weather.
+      bool storm = c.storm;
+      int storm_type = c.storm_type;  // D224
+      double fog_height = c.fog_height, fog_sparse = c.fog_sparse;
       // Last (24 Nov 2026, as gmhost.py reads it): which settings the admin moved, a u16; -1 from a game without it.
       int touched = -1;
       if (at != Bytes::npos && at + 2 <= data.size()) touched = int(Get16(data, at)), at += 2;
@@ -1099,40 +1095,16 @@ class Host {
     const bool weather_system = world.event != 0 || world.weather_system;
     reply += char((world.day_night ? 1 : 0) | (admin ? 2 : 0) | (world.event ? 4 : 0) | (world.event && world.held ? 8 : 0) |
                   (world.event == 2 ? 16 : 0) | (weather_system ? 32 : 0) | 64);
-    for (double v : {world.hour, world.day_minutes, world.cover, world.rate, world.weather, world.fog, world.ground_fog,
-                     world.wind}) {
-      const float f = float(v);
-      uint32_t bits;
-      std::memcpy(&bits, &f, 4);
-      Put32(reply, bits);
-    }
-    for (double v : {world.seconds, world.evolve}) {
-      uint64_t bits;
-      std::memcpy(&bits, &v, 8);
-      Put64(reply, bits);
-    }
-    {
-      const float f = float(world.cloud_height);
-      uint32_t bits;
-      std::memcpy(&bits, &f, 4);
-      Put32(reply, bits);
-    }
-    {
+    {  // the weather's fields (weather_state_codec.cpp EncodeAnswerBody), with the match's rules
       const bf1943::MatchClock clock = bf1943::CurrentMatchClock();
-      reply += char(world.storm ? 1 : 0);
-      Put16(reply, uint32_t(std::clamp(clock.tickets, 0, 65535)));
-      Put16(reply, uint32_t(std::clamp(clock.time_limit, 0, 65535)));
-      const float left = clock.seconds_left;
-      uint32_t bits;
-      std::memcpy(&bits, &left, 4);
-      Put32(reply, bits);
-      reply += char(world.storm_type);  // D224
-      const float fog_height = float(world.ground_fog_height);  // 21 Nov 2026, last
-      std::memcpy(&bits, &fog_height, 4);
-      Put32(reply, bits);
-      const float fog_sparse = float(world.ground_fog_sparse);
-      std::memcpy(&bits, &fog_sparse, 4);
-      Put32(reply, bits);
+      ::weathersphere::HostWorld w;
+      w.hour = world.hour, w.day_minutes = world.day_minutes, w.cover = world.cover, w.rate = world.rate;
+      w.weather = world.weather, w.fog = world.fog, w.ground_fog = world.ground_fog, w.wind = world.wind;
+      w.seconds = world.seconds, w.evolve = world.evolve, w.cloud_height = world.cloud_height;
+      w.ground_fog_height = world.ground_fog_height, w.ground_fog_sparse = world.ground_fog_sparse;
+      w.storm = world.storm, w.storm_type = world.storm_type;
+      w.tickets = clock.tickets, w.time_limit = clock.time_limit, w.seconds_left = clock.seconds_left;
+      ::weathersphere::EncodeAnswerBody(reply, w);
     }
     sendto(sock, reply.data(), int(reply.size()), 0, reinterpret_cast<const sockaddr*>(&from), sizeof(from));
     if (flags & 4) {
@@ -1394,6 +1366,9 @@ class Host {
         }
         CommsSend(kCVoiceRelay, relay, other.addr);
       }
+    } else if (kind == kCSquad && body.size() >= 3) {
+      const int n = u8(2);
+      bf1943::squads::Request(client->name, uint8_t(u8(0)), u8(1), body.substr(3, size_t(std::max(n, 0))));
     } else if (kind == kCBye) {
       Note(fmt::format("comms: {} out", client->name));
       const std::string name = client->name;
@@ -1453,6 +1428,39 @@ class Host {
     ServerChat(text);
     Broadcast(text, 0, 15);
   }
+  // Squad management (squads.cpp): each note to its player, three times (the game keeps the first by its id); the
+  // squads' state to everyone every 2 s and at once on a change (a game shows the squad tools only while it gets it).
+  uint16_t squad_note_id = 0;
+  uint32_t squads_sent = 0;
+  Clock::time_point squads_at{};
+  void SquadsTick(Clock::time_point now) {
+    if (!REXCVAR_GET(bf_squads)) return;
+    auto plain = [](const std::string& n) {
+      const size_t close = n.size() > 2 && n[0] == '[' ? n.find(']') : std::string::npos;
+      return close != std::string::npos && close + 1 < n.size() ? n.substr(close + 1) : n;
+    };
+    for (const bf1943::squads::Note& note : bf1943::squads::TakeNotes()) {
+      squad_note_id = uint16_t(squad_note_id % 0xFFFF + 1);
+      Bytes body;
+      Put16(body, squad_note_id);
+      body += char(note.kind), body += char(note.squad), body += ShortText(note.name.substr(0, 64));
+      for (const CommsClient& c : comms)
+        if (plain(c.name) == note.to)
+          for (int k = 0; k < 3; ++k) CommsSend(kCSquadNote, body, c.addr);
+    }
+    const bf1943::squads::ServerState state = bf1943::squads::State();
+    if (comms.empty() || (state.version == squads_sent && now - squads_at < std::chrono::seconds(2))) return;
+    squads_sent = state.version, squads_at = now;
+    Bytes body(1, char(1));
+    for (const uint32_t m : state.masks) body += char(m >> 16), body += char(m >> 8), body += char(m);
+    const size_t count = std::min<size_t>(state.leaders.size(), 48);
+    body += char(count);
+    for (size_t i = 0; i < count; ++i) {
+      const auto& [team, squad, name] = state.leaders[i];
+      body += char(team), body += char(squad), body += ShortText(name.substr(0, 64));
+    }
+    for (const CommsClient& c : comms) CommsSend(kCSquads, body, c.addr);
+  }
   void CommsTick(Clock::time_point now) {
     ReadRestartNotice(now);
     for (auto it = broadcast_due.begin(); it != broadcast_due.end();) {
@@ -1484,6 +1492,7 @@ class Host {
       Note(fmt::format("comms chat {} {} (bot): {}", l.channel == 0 ? "all" : l.channel == 1 ? "team" : "squad", l.name,
                        l.text.substr(0, 80)));
     }
+    SquadsTick(now);
     if (!comms.empty() && now - roster_at > std::chrono::seconds(5)) {
       roster_at = now;
       Bytes body(1, char(std::min<size_t>(comms.size(), 64)));
