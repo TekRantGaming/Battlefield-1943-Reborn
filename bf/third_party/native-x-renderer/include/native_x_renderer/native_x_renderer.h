@@ -372,6 +372,17 @@ bool ListenerView(float eye[3], float right[3], float forward[3], double* age);
 // first. Any thread.
 void NoteEyeCovered(bool covered);
 bool EyeCovered(double* age);
+// D298: how hard it rains where the camera is (0 none to 1 heavy, under the cloud that rains there: the sky's rain map,
+// read back a few times a second while the fog pass runs with it) and how wet the ground there is (0 to 1), and how many
+// seconds ago that was noted (1e9: never; NXR_SKY_DEFINES=OLD_RAIN_MAP never notes it). Any thread.
+void NoteRainHere(float rain, float wet);
+float RainHere(double* age, float* wet = nullptr);
+// D299: the wind where the camera is, as a share of the match's (1: as the match's wind on open level ground between
+// gusts; less in a rise's lee, more over a rise and in a gust: the sky's wind field), how stirred the air is there (0
+// to 1), and how many seconds ago that was noted (1e9: never; NXR_SKY_DEFINES=OLD_WIND_FIELD never notes it). Any
+// thread.
+void NoteWindHere(float share, float stirred);
+float WindHere(double* age, float* stirred = nullptr);
 // One of the game's own menu screens is up now (its UI says so about once a second): the 2D layer is a menu, kept
 // together in the middle, not anchored to the edges. Any thread.
 void NoteGameMenu();
@@ -562,13 +573,19 @@ void SetPlayerGroups(const float* xz, uint32_t count);
 struct FogMover {
   float position[3] = {};
   float velocity[3] = {};
-  float radius = 1.0f;  // metres
+  float radius = 1.0f;  // metres (a box: the margin round it)
+  // D267, third step: a box (a vehicle): its footprint's axis (x, z, unit) and its half sizes along it and across
+  // (metres; 0: a circle of `radius`), `position` its middle.
+  float axis[2] = {1.0f, 0.0f};
+  float half[2] = {};
 };
 void SetFogMovers(const FogMover* movers, uint32_t count);
 void FogBlast(const float position[3], float radius, float strength);
 void FogShot(const float from[3], const float to[3], float strength);
 // D193: the player is on foot, not in a vehicle: a strong storm shakes the view only then (and only in the open).
 void SetEyeOnFoot(bool on_foot);
+// D269: how strongly a plane in cloud is buffeted now (0 to 1; the pad hook nudges the stick by it).
+float CloudBuffet();
 // The view is the player's own, alive in the world (on foot or in a seat), not the camera of a death, the deploy
 // screen or a menu: only then can the sea splash on it (true until told otherwise).
 void SetEyeInWorld(bool in_world);

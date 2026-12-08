@@ -5307,6 +5307,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "sunlight does: sharp at a post's foot, blurred under a tree's top. Off keeps the game's "
                           "hard edges. Applies at once."),
                           "native_x_renderer_soft_shadows", {{TR("Off"), "off"}, {TR("Soft"), "soft"}, {TR("Softer"), "softer"}}));
+    // The sun's rays (NativeXRenderer D279; the user, 30 Nov 2026: "what existing features can we drastically improve so
+    // this game doesn't look like it's still being held back by those Xbox 360 limitations?", then sun rays first).
+    rows.push_back(Choice(N_("Lighting"), N_("Sun rays"),
+                          TR("Shafts of sunlight round whatever stands before the sun: palms, buildings, clouds, your "
+                          "weapon. Strongest with the sun low and in view; none under an overcast. At night the moon "
+                          "throws fainter ones. Off is the original game's look. Applies at once."),
+                          "native_x_renderer_sun_rays", {{TR("Off"), "0"}, {TR("On"), "1"}}));
     // Reflections (the user, 19 Nov 2026: "an option for planar reflections. This is be in the enhancements tab as
     // \"Reflections\" with Off / SSR / Planar"): moved here from Graphics > Sky's Sea reflections. D252: the world drawn
     // again mirrored in the water (native_x_renderer_reflection_mode). D253 (the user, 28 Nov 2026: "New planar

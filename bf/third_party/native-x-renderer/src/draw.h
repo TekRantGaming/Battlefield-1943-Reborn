@@ -225,6 +225,9 @@ class DrawPath {
     // 0 to 1: with the shadows turned, they fall from toward 80 degrees up: an overcast's, straight under things, and
     // the rain's cover (sky.h) is then what is under something from nearly straight above.
     float steep = 0.0f;
+    // D295: the sea's light as the game lights it (D245's one factor for all of it), 0 to 1; below 0 the key colour's
+    // luminance, as before (sky.h, SkyLightUnderClouds).
+    float sea = -1.0f;
   };
   // Once a frame, before its draws.
   void SetOutdoorLight(const OutdoorLight& light);
@@ -369,6 +372,23 @@ class DrawPath {
   // scaled by it). Returns how many were drawn; the list is emptied.
   uint32_t DrawPlanar(Diligent::ITextureView* color, Diligent::ITextureView* depth, float sea, int debug,
                       const TerrainFrame* terrain, float scale = 1.0f);
+  // D304: the rain's and the snow's blocker map (sky.h, Sky::BlockerTarget). While on (the frames it is made on), the
+  // main view's world draws the planar reflection would keep (those that write depth, but the first person weapon's and
+  // the sea's) are kept, the terrain's patches left out, to be drawn again from above.
+  // D306: spread over `slices` frames, the draws of slice `slice` kept this frame (each model's slice for good, given it
+  // when first seen: the lightest then), so the map's draws cost the same every frame.
+  void SetBlockerKeep(bool on, uint32_t slice = 0, uint32_t slices = 1) {
+    blocker_keep_ = on, blocker_slice_ = slice, blocker_slices_ = slices < 1 ? 1 : slices > 16 ? 16 : slices;
+  }
+  bool blocker_keeping() const { return blocker_keep_; }
+  uint32_t blocker_draw_count() const { return uint32_t(blocker_draws_.size()); }
+  // Draws the kept draws into `depth` (D32_FLOAT, `size` texels square, cleared to 0 by the caller: larger is higher) with
+  // `color` (R8, written and not read: their own pixel shaders cut out what they cut out, a palm's fronds), through
+  // `to_map` (rows, clip = to_map x (world, 1)): each draw's world-view-projection taken back to the world by its depth
+  // partition's view-projection from this frame's terrain (as DrawPlanar), then into the map. The system constants'
+  // viewport transform as none (clip = NDC). Returns how many were drawn; the list is emptied (null targets: only that).
+  uint32_t DrawBlockers(Diligent::ITextureView* color, Diligent::ITextureView* depth, const double to_map[16],
+                        uint32_t size, const TerrainFrame* terrain);
   uint32_t glass_draw_count() const { return uint32_t(glass_draws_.size()); }
   uint32_t sea_draw_count() const { return uint32_t(sea_draws_.size()); }  // D190: the sea's, the same way
   // D190: the picture as it was just after the sea's last draw this frame (null: not taken), before anything
@@ -628,6 +648,7 @@ class DrawPath {
   uint64_t tick_blended_last_ = 0;   // draws blended last frame: the view moves in the tick when many are
   uint64_t tick_corrected_ = 0;      // draws given the camera's blend since the last log
   uint32_t tick_trace_count_ = 0;
+  uint64_t draw_vertex_shader_ = 0;  // D310: the draw's vertex shader (its hash), for CameraVote::FindCameraMatrix
   uint64_t tick_trace_shader_ = 0;  // the draw's vertex shader, for NXR_TICK_TRACE=3  // draws not blended since the last log, by reason
   // The first perspective-looking block of four registers from `from`: blended (TickBlock); its index, or UINT32_MAX.
   uint32_t TickInterpolate(uint64_t key, const uint8_t* constants, const uint8_t* registers, uint32_t count,
@@ -693,6 +714,22 @@ class DrawPath {
   std::vector<uint8_t> pixel_constants_;  // this draw's pixel shader float constants, packed (while planar_on_)
   uint32_t planar_no_matrix_ = 0, planar_not_ready_ = 0, planar_under_ = 0, planar_culled_ = 0;
   bool planar_cull_ = true;  // native_x_renderer_planar_cull
+  // D304: the blocker map's kept draws, as the planar reflection's (their pipeline: the draw's shaders, depth only into
+  // the map's own depth, no culling).
+  bool blocker_keep_ = false;
+  std::vector<PlanarDraw> blocker_draws_;
+  std::vector<uint8_t> blocker_data_;
+  std::vector<Diligent::IDeviceObject*> blocker_objects_;
+  uint32_t blocker_no_matrix_ = 0, blocker_not_ready_ = 0, blocker_terrain_ = 0, blocker_culled_ = 0;
+  // D306: the slices (SetBlockerKeep): each model's (its shaders, its vertex count, its indices' place in the guest's
+  // memory), and how many draws each slice had this frame and the last (a new model goes to the lightest).
+  uint32_t blocker_slice_ = 0, blocker_slices_ = 1;
+  std::unordered_map<uint64_t, uint8_t> blocker_slice_of_;
+  uint32_t blocker_load_[2][16] = {};
+  uint32_t blocker_other_slices_ = 0;  // draws left for their own slice's frame, since the last line
+  void KeepBlockerDraw(rex::graphics::SpirvShader& vertex_shader, const rex::graphics::SpirvShader* pixel_shader,
+                       const PipelineState& state, const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer,
+                       uint64_t index_offset, Diligent::VALUE_TYPE index_type, uint32_t vertex_count, const float blend[4]);
  public:
   void SetPlanarCull(bool on) { planar_cull_ = on; }
  private:

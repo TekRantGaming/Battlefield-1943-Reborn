@@ -30,13 +30,13 @@
   "game_menu_launcher.inc:4175"
  ],
  "12 is noon, 18 sunset, 0 midnight. Click the value to type it (18:30 or 18:30:15).": [
-  "world_sync.cpp:610"
+  "world_sync.cpp:569"
  ],
  "16 buttons, each to any action": [
   "game_menu_controls.inc:1050"
  ],
  "1× (original)": [
-  "game_menu.cpp:5311"
+  "game_menu.cpp:5296"
  ],
  "2  WHAT GETS SENT": [
   "game_menu_report.inc:262"
@@ -100,7 +100,7 @@
   "game_menu_account.inc:440"
  ],
  "A day lasts": [
-  "world_sync.cpp:611"
+  "world_sync.cpp:570"
  ],
  "A fan project: your own copy of the Xbox 360 game on PC, with its servers, menus and renderer made new.": [
   "game_menu_launcher.inc:4587"
@@ -109,13 +109,13 @@
   "game_menu_launcher.inc:717"
  ],
  "A haze that hides what is far.": [
-  "world_sync.cpp:615"
+  "world_sync.cpp:574"
  ],
  "A haze that hides what is far: at 100% the sight is about a kilometre.": [
   "game_menu_launcher.inc:3165"
  ],
  "A letter inside every capture point's flag: in the row under the ticket bars, on the markers in the world, on the minimap, the deploy screen's map and the pause menu's map. The same point has the same letter in every match. Off: the game's own plain flags.": [
-  "game_menu.cpp:5231"
+  "game_menu.cpp:5216"
  ],
  "A low layer of fog over the sea and the shore, in patches that drift.": [
   "game_menu_launcher.inc:3166"
@@ -127,7 +127,7 @@
   "game_menu_launcher.inc:5154"
  ],
  "A note at the top right when you unlock an achievement, with a short chime unless Achievement sound is off.": [
-  "game_menu.cpp:4824"
+  "game_menu.cpp:4809"
  ],
  "A or a click opens it in your browser:": [
   "game_menu_tutorial.inc:151"
@@ -173,7 +173,7 @@
   "game_menu_setup.inc:401"
  ],
  "A storm's lightning: flashes in the clouds, on the fog and on the ground. Off, the storm keeps its rain, mist and wind without them. Applies at once.": [
-  "game_menu.cpp:4538"
+  "game_menu.cpp:4523"
  ],
  "A trusted community server, listed with ours by TRG Studios.": [
   "game_menu_browser.inc:846"
@@ -188,9 +188,9 @@
   "achievement_toast.cpp:644"
  ],
  "ACHIEVEMENTS": [
-  "game_menu.cpp:2339",
-  "game_menu.cpp:2352",
-  "game_menu.cpp:6328",
+  "game_menu.cpp:2324",
+  "game_menu.cpp:2337",
+  "game_menu.cpp:6320",
   "game_menu_home.inc:20",
   "game_menu_progress.inc:396",
   "game_menu_progress.inc:595",
@@ -227,13 +227,13 @@
   "game_menu_pause.inc:149"
  ],
  "ADS FOV": [
-  "game_menu.cpp:5273"
+  "game_menu.cpp:5258"
  ],
  "ADS depth of field": [
-  "game_menu.cpp:5597"
+  "game_menu.cpp:5589"
  ],
  "ADS depth of field strength": [
-  "game_menu.cpp:5602"
+  "game_menu.cpp:5594"
  ],
  "AIM": [
   "game_menu_controls.inc:1048"
@@ -287,16 +287,16 @@
   "game_menu_briefing.inc:466"
  ],
  "AMD FSR 1 and Apple MetalFX work on this Mac; MetalFX is Apple's own, made for its GPUs.": [
-  "game_menu.cpp:4626"
+  "game_menu.cpp:4611"
  ],
  "AMD FSR 1 and NVIDIA Image Scaling (NIS) work on any graphics card.": [
-  "game_menu.cpp:4628"
+  "game_menu.cpp:4613"
  ],
  "AMD FSR 1 works on any graphics card.": [
-  "game_menu.cpp:4629"
+  "game_menu.cpp:4614"
  ],
  "AN ADDRESS AND PORT, OR A NAME. THE PORT IS 18300 IF YOU LEAVE IT OUT.": [
-  "game_menu.cpp:3694",
+  "game_menu.cpp:3679",
   "game_menu_browser.inc:1023"
  ],
  "ANOTHER PLAYER'S": [
@@ -307,14 +307,14 @@
  ],
  "AO quality": [
   "f8_panel.cpp:88",
-  "game_menu.cpp:5351"
+  "game_menu.cpp:5343"
  ],
  "AO resolution": [
-  "game_menu.cpp:5358"
+  "game_menu.cpp:5350"
  ],
  "AO strength": [
   "f8_panel.cpp:86",
-  "game_menu.cpp:5349"
+  "game_menu.cpp:5341"
  ],
  "APPLY SETTINGS": [
   "game_menu_settings.inc:613"
@@ -340,7 +340,7 @@
   "game_menu_browser.inc:908"
  ],
  "AUDIO": [
-  "game_menu.cpp:3838",
+  "game_menu.cpp:3823",
   "game_menu_briefing.inc:495"
  ],
  "AUG": [
@@ -360,21 +360,21 @@
   "game_menu_launcher.inc:3715"
  ],
  "Achievement popups": [
-  "game_menu.cpp:4823"
+  "game_menu.cpp:4808"
  ],
  "Achievement sound": [
-  "game_menu.cpp:4828"
+  "game_menu.cpp:4813"
  ],
  "Achievement sound volume": [
-  "game_menu.cpp:4833"
+  "game_menu.cpp:4818"
  ],
  "Achievement: {}": [
   "game_menu_progress.inc:590"
  ],
  "Achievements": [
-  "game_menu.cpp:4823",
-  "game_menu.cpp:4828",
-  "game_menu.cpp:4833"
+  "game_menu.cpp:4808",
+  "game_menu.cpp:4813",
+  "game_menu.cpp:4818"
  ],
  "Add to Steam": [
   "game_menu_home.inc:407",
@@ -398,21 +398,21 @@
   "game_menu_launcher.inc:5018"
  ],
  "Admins only. Your player ID is {}: the server's owner can add it.": [
-  "world_sync.cpp:567"
+  "world_sync.cpp:526"
  ],
  "Aim": [
-  "game_menu.cpp:4932",
-  "game_menu.cpp:5041",
+  "game_menu.cpp:4917",
+  "game_menu.cpp:5026",
   "game_menu_controls.inc:493"
  ],
  "Aim assist": [
-  "game_menu.cpp:5046"
+  "game_menu.cpp:5031"
  ],
  "Aim assist strength": [
-  "game_menu.cpp:5050"
+  "game_menu.cpp:5035"
  ],
  "Aiming sensitivity": [
-  "game_menu.cpp:4906"
+  "game_menu.cpp:4891"
  ],
  "Air Superiority": [
   "game_menu_launcher.inc:4092",
@@ -424,7 +424,7 @@
  ],
  "Ambient occlusion": [
   "f8_panel.cpp:85",
-  "game_menu.cpp:5345",
+  "game_menu.cpp:5337",
   "game_menu_briefing.inc:63",
   "game_menu_briefing.inc:474"
  ],
@@ -435,10 +435,10 @@
   "game_menu_briefing.inc:38"
  ],
  "Animation smoothing": [
-  "game_menu.cpp:4697"
+  "game_menu.cpp:4682"
  ],
  "Anonymized": [
-  "game_menu.cpp:5504"
+  "game_menu.cpp:5496"
  ],
  "Another player is using that name online right now. Choose another one, or try again later.": [
   "game_menu_launcher.inc:1256"
@@ -447,19 +447,19 @@
   "game_menu_account.inc:298"
  ],
  "Antialiases, and in the modes below Native upscales, with what the last frames showed: the steadiest picture. Only the upscalers your graphics card runs are listed: AMD FSR 3.1 and Intel XeSS where AMD's and Intel's libraries run on your card, NVIDIA DLSS on a GeForce RTX. TAA is the game's own plain temporal antialiasing, at your display's resolution only, on any card. Replaces Antialiasing and the spatial upscaler. Applies at the next start.": [
-  "game_menu.cpp:4575"
+  "game_menu.cpp:4560"
  ],
  "Antialiasing": [
-  "game_menu.cpp:4515"
+  "game_menu.cpp:4500"
  ],
  "Any file": [
-  "game_menu.cpp:760"
+  "game_menu.cpp:749"
  ],
  "Any of the new weather": [
   "game_menu_briefing.inc:325"
  ],
  "Ask the match's host for it. Enter joins, Esc goes back.": [
-  "game_menu.cpp:2955"
+  "game_menu.cpp:2940"
  ],
  "Asking for the newest version.": [
   "game_menu_launcher.inc:5648"
@@ -468,29 +468,29 @@
   "game_menu_progress.inc:838"
  ],
  "Aspect ratio": [
-  "game_menu.cpp:4376"
+  "game_menu.cpp:4361"
  ],
  "At the next start": [
-  "game_menu.cpp:4757"
+  "game_menu.cpp:4742"
  ],
  "Audio logging": [
-  "game_menu.cpp:5457"
+  "game_menu.cpp:5449"
  ],
  "Auto": [
-  "game_menu.cpp:5362"
+  "game_menu.cpp:5354"
  ],
  "Auto detect": [
   "game_menu_launcher.inc:1666"
  ],
  "Automatic": [
-  "game_menu.cpp:4885",
-  "game_menu.cpp:5499",
+  "game_menu.cpp:4870",
+  "game_menu.cpp:5491",
   "game_menu_launcher.inc:1715",
   "game_menu_setup.inc:219"
  ],
  "BACK": [
-  "game_menu.cpp:6532",
-  "game_menu.cpp:6765",
+  "game_menu.cpp:6524",
+  "game_menu.cpp:6756",
   "game_menu_briefing.inc:607",
   "game_menu_browser.inc:410",
   "game_menu_browser.inc:416",
@@ -518,10 +518,10 @@
   "game_menu_setup.inc:362"
  ],
  "BACK TO DAYBREAK (N)": [
-  "world_sync.cpp:672"
+  "world_sync.cpp:631"
  ],
  "BACK TO NIGHT OPS (N)": [
-  "world_sync.cpp:673"
+  "world_sync.cpp:632"
  ],
  "BACK TO THE CHOICE": [
   "game_menu_setup.inc:171"
@@ -596,8 +596,8 @@
   "game_menu_progress.inc:546"
  ],
  "Back": [
-  "game_menu.cpp:3759",
-  "game_menu.cpp:5874",
+  "game_menu.cpp:3744",
+  "game_menu.cpp:5866",
   "game_menu_account.inc:668",
   "game_menu_account.inc:679",
   "game_menu_launcher.inc:690",
@@ -610,13 +610,13 @@
   "game_menu_report.inc:1178"
  ],
  "Back to the list": [
-  "game_menu.cpp:2772"
+  "game_menu.cpp:2757"
  ],
  "Back to the main menu": [
+  "game_menu.cpp:6770",
+  "game_menu.cpp:6775",
   "game_menu.cpp:6779",
-  "game_menu.cpp:6784",
-  "game_menu.cpp:6788",
-  "game_menu.cpp:6792"
+  "game_menu.cpp:6783"
  ],
  "Back to the menu": [
   "game_menu_report.inc:1178"
@@ -630,10 +630,10 @@
  "Balanced": [
   "f8_panel.cpp:82",
   "game_menu.cpp:196",
-  "game_menu.cpp:4587"
+  "game_menu.cpp:4572"
  ],
  "Battlefield 1943 Reborn HD texture pack (*.bfhd)": [
-  "game_menu.cpp:759"
+  "game_menu.cpp:748"
  ],
  "Battlefield 1943 Reborn closes. Your settings are saved.": [
   "game_menu_home.inc:418",
@@ -667,7 +667,7 @@
   "gpu_lost.cpp:33"
  ],
  "Battlefield 1943 package (any file)": [
-  "game_menu.cpp:723"
+  "game_menu.cpp:712"
  ],
  "Battlefield 1943, by DICE, published by Electronic Arts (2009)": [
   "game_menu_launcher.inc:4590"
@@ -679,9 +679,9 @@
   "game_menu_progress.inc:486"
  ],
  "Bindings": [
-  "game_menu.cpp:5155",
-  "game_menu.cpp:5163",
-  "game_menu.cpp:5168",
+  "game_menu.cpp:5140",
+  "game_menu.cpp:5148",
+  "game_menu.cpp:5153",
   "game_menu_controls.inc:524",
   "game_menu_controls.inc:529",
   "game_menu_controls.inc:531",
@@ -689,10 +689,10 @@
   "game_menu_controls.inc:563"
  ],
  "Black box": [
-  "game_menu.cpp:5481"
+  "game_menu.cpp:5473"
  ],
  "Blurs the picture along the camera's movement. Low, Medium and High are its quality (how many samples each pixel takes): higher is smoother and costs more. Applies at once.": [
-  "game_menu.cpp:5586"
+  "game_menu.cpp:5578"
  ],
  "Boat": [
   "game_menu_progress.inc:524",
@@ -702,13 +702,13 @@
   "vehicle_binds.cpp:167"
  ],
  "Borderless": [
-  "game_menu.cpp:4278"
+  "game_menu.cpp:4263"
  ],
  "Borderless shows the game at your desktop's size.": [
-  "game_menu.cpp:4348"
+  "game_menu.cpp:4333"
  ],
  "Both": [
-  "game_menu.cpp:5032"
+  "game_menu.cpp:5017"
  ],
  "Both of the mouse's axes fly {}.": [
   "game_menu_controls.inc:388"
@@ -725,11 +725,11 @@
   "game_menu_launcher.inc:1493"
  ],
  "Brightens or darkens the middle tones of the game's picture while black and white stay the same. Above 1.00 is brighter, below is darker. 1.00 is the game's own picture.": [
-  "game_menu.cpp:4413"
+  "game_menu.cpp:4398"
  ],
  "Brightness": [
   "f8_panel.cpp:97",
-  "game_menu.cpp:4404"
+  "game_menu.cpp:4389"
  ],
  "Bring it back": [
   "game_menu_account.inc:652",
@@ -739,12 +739,12 @@
   "report.cpp:77"
  ],
  "Button prompts": [
-  "game_menu.cpp:4881"
+  "game_menu.cpp:4866"
  ],
  "Button remapping": [
-  "game_menu.cpp:5083",
-  "game_menu.cpp:5109",
-  "game_menu.cpp:5112"
+  "game_menu.cpp:5068",
+  "game_menu.cpp:5094",
+  "game_menu.cpp:5097"
  ],
  "Buttons": [
   "game_menu_controls.inc:571",
@@ -771,7 +771,7 @@
   "game_menu_setup.inc:166"
  ],
  "CHANGE TEAM": [
-  "game_menu.cpp:6326",
+  "game_menu.cpp:6318",
   "game_menu_pause.inc:376"
  ],
  "CHANGE THE KEY": [
@@ -822,7 +822,7 @@
   "game_menu_setup.inc:29"
  ],
  "CLASSIC · WORLD LOCKED": [
-  "world_sync.cpp:664"
+  "world_sync.cpp:623"
  ],
  "CLEAR": [
   "game_menu_clan.inc:155"
@@ -847,7 +847,7 @@
   "game_menu_launcher.inc:3073"
  ],
  "CMAA 2 Ultra": [
-  "game_menu.cpp:4524"
+  "game_menu.cpp:4509"
  ],
  "COLUMNS": [
   "game_menu_launcher.inc:3276"
@@ -875,14 +875,14 @@
   "game_menu_briefing.inc:606"
  ],
  "CONNECT": [
-  "game_menu.cpp:3713",
-  "game_menu.cpp:3715",
+  "game_menu.cpp:3698",
+  "game_menu.cpp:3700",
   "game_menu_browser.inc:412",
   "game_menu_browser.inc:415",
   "game_menu_browser.inc:1019"
  ],
  "CONNECTING": [
-  "game_menu.cpp:2509",
+  "game_menu.cpp:2494",
   "game_menu_launcher.inc:1886"
  ],
  "CONNECTING TO THE SERVERS": [
@@ -918,8 +918,8 @@
   "game_menu_setup.inc:173"
  ],
  "CONTROLS": [
-  "game_menu.cpp:3838",
-  "game_menu.cpp:6327",
+  "game_menu.cpp:3823",
+  "game_menu.cpp:6319",
   "game_menu_briefing.inc:495",
   "game_menu_launcher.inc:1639",
   "game_menu_launcher.inc:4389",
@@ -929,10 +929,10 @@
   "game_menu_setup.inc:134"
  ],
  "CONTROLS  /  BUTTON REMAPPING": [
-  "game_menu.cpp:5916"
+  "game_menu.cpp:5908"
  ],
  "CONTROLS  /  KEYBOARD BINDINGS": [
-  "game_menu.cpp:5916"
+  "game_menu.cpp:5908"
  ],
  "CONTROLS · BUTTON REMAPPING": [
   "game_menu_settings.inc:83"
@@ -960,11 +960,11 @@
   "game_menu_report.inc:1089"
  ],
  "COULD NOT JOIN": [
-  "game_menu.cpp:3179",
+  "game_menu.cpp:3164",
   "game_menu_launcher.inc:5467"
  ],
  "COULD NOT JOIN: THE SERVER LIST DID NOT ANSWER": [
-  "game_menu.cpp:3020"
+  "game_menu.cpp:3005"
  ],
  "COULD NOT TAKE A SCREENSHOT": [
   "game_menu_report.inc:236"
@@ -977,7 +977,7 @@
   "game_menu_launcher.inc:5482"
  ],
  "CUSTOM MATCH": [
-  "game_menu.cpp:2337",
+  "game_menu.cpp:2322",
   "game_menu_home.inc:18",
   "game_menu_launcher.inc:3241"
  ],
@@ -988,43 +988,43 @@
   "reborn_achievements.cpp:44"
  ],
  "Camera": [
-  "game_menu.cpp:5579",
-  "game_menu.cpp:5585",
+  "game_menu.cpp:5571",
+  "game_menu.cpp:5577",
+  "game_menu.cpp:5581",
+  "game_menu.cpp:5584",
   "game_menu.cpp:5589",
-  "game_menu.cpp:5592",
-  "game_menu.cpp:5597",
+  "game_menu.cpp:5594",
+  "game_menu.cpp:5598",
   "game_menu.cpp:5602",
-  "game_menu.cpp:5606",
-  "game_menu.cpp:5610",
-  "game_menu.cpp:5613",
-  "game_menu.cpp:5615"
+  "game_menu.cpp:5605",
+  "game_menu.cpp:5607"
  ],
  "Camera (D-pad up)": [
   "vehicle_binds.cpp:264"
  ],
  "Camera horizontal": [
-  "game_menu.cpp:5014"
+  "game_menu.cpp:4999"
  ],
  "Camera response": [
-  "game_menu.cpp:5007"
+  "game_menu.cpp:4992"
  ],
  "Camera sensitivity": [
-  "game_menu.cpp:5000"
+  "game_menu.cpp:4985"
  ],
  "Camera shake": [
   "f8_panel.cpp:96",
-  "game_menu.cpp:5613"
+  "game_menu.cpp:5605"
  ],
  "Camera shake strength": [
-  "game_menu.cpp:5615"
+  "game_menu.cpp:5607"
  ],
  "Camera turning": [
-  "game_menu.cpp:4888"
+  "game_menu.cpp:4873"
  ],
  "Cancel": [
-  "game_menu.cpp:2871",
-  "game_menu.cpp:3524",
-  "game_menu.cpp:3600",
+  "game_menu.cpp:2856",
+  "game_menu.cpp:3509",
+  "game_menu.cpp:3585",
   "game_menu_home.inc:418",
   "game_menu_launcher.inc:1674",
   "game_menu_launcher.inc:1980",
@@ -1051,7 +1051,7 @@
   "f8_panel.cpp:471"
  ],
  "Centered": [
-  "game_menu.cpp:4393"
+  "game_menu.cpp:4378"
  ],
  "Change seat": [
   "game_menu_launcher.inc:4510",
@@ -1059,10 +1059,10 @@
   "vehicle_binds.cpp:276"
  ],
  "Chat input": [
-  "game_menu.cpp:4789"
+  "game_menu.cpp:4774"
  ],
  "Chat output": [
-  "game_menu.cpp:4785"
+  "game_menu.cpp:4770"
  ],
  "Chat to everyone": [
   "game_menu_controls.inc:95"
@@ -1095,17 +1095,17 @@
   "game_menu_progress.inc:921"
  ],
  "Choose an HD texture pack file (.bfhd) to copy into the game. It replaces one imported before.": [
-  "game_menu.cpp:4725",
-  "game_menu.cpp:5402"
+  "game_menu.cpp:4710",
+  "game_menu.cpp:5394"
  ],
  "Choose an upscaler first.": [
-  "game_menu.cpp:4595"
+  "game_menu.cpp:4580"
  ],
  "Choose game files": [
   "game_menu_launcher.inc:691"
  ],
  "Choose what each controller button does in the game.": [
-  "game_menu.cpp:5083"
+  "game_menu.cpp:5068"
  ],
  "Choose your game package or folder. Nothing is copied until the files check out.": [
   "game_menu_launcher.inc:780"
@@ -1131,20 +1131,20 @@
   "game_menu_briefing.inc:31"
  ],
  "Classic server: the original game's world. Time, sky and weather stay locked.": [
-  "world_sync.cpp:828"
+  "world_sync.cpp:787"
  ],
  "Classic, and Reborn Operations. Here's the difference, nice and simple.": [
   "game_menu_briefing.inc:30"
  ],
  "Close": [
-  "game_menu.cpp:2871",
-  "game_menu.cpp:3243",
-  "game_menu.cpp:3246",
+  "game_menu.cpp:2856",
+  "game_menu.cpp:3228",
+  "game_menu.cpp:3231",
   "game_menu_account.inc:642",
   "start_failure.cpp:233"
  ],
  "Close Battlefield 1943.": [
-  "game_menu.cpp:2490"
+  "game_menu.cpp:2475"
  ],
  "Close Steam and add": [
   "game_menu_launcher.inc:5026"
@@ -1153,19 +1153,19 @@
   "game_menu_launcher.inc:5039"
  ],
  "Cloud change rate": [
-  "world_sync.cpp:613"
+  "world_sync.cpp:572"
  ],
  "Cloud cover": [
-  "world_sync.cpp:612"
+  "world_sync.cpp:571"
  ],
  "Cloud height": [
-  "world_sync.cpp:621"
+  "world_sync.cpp:580"
  ],
  "Colonel": [
   "game_menu_launcher.inc:1493"
  ],
  "Coming in a later version: this needs more of the game's own code found first.": [
-  "game_menu.cpp:3840"
+  "game_menu.cpp:3825"
  ],
  "Command (press), score (hold)": [
   "game_menu_launcher.inc:4507",
@@ -1188,19 +1188,19 @@
   "game_menu_launcher.inc:3115"
  ],
  "Connect": [
-  "game_menu.cpp:2870",
-  "game_menu.cpp:3758",
-  "game_menu.cpp:3759"
+  "game_menu.cpp:2855",
+  "game_menu.cpp:3743",
+  "game_menu.cpp:3744"
  ],
  "Connect anyway": [
-  "game_menu.cpp:2870"
+  "game_menu.cpp:2855"
  ],
  "Connecting": [
-  "game_menu.cpp:6804",
-  "game_menu.cpp:6810"
+  "game_menu.cpp:6795",
+  "game_menu.cpp:6801"
  ],
  "Connection problems in the log: in a match, the packets from the server every 10 seconds, the gaps between them (lag, rubber banding) and your ping; online requests that fail or are slow (the server list, joining, updates).": [
-  "game_menu.cpp:5467"
+  "game_menu.cpp:5459"
  ],
  "Conquest": [
   "game_menu_launcher.inc:4092",
@@ -1214,27 +1214,27 @@
   "game_menu_account.inc:515"
  ],
  "Controller": [
-  "game_menu.cpp:5000",
-  "game_menu.cpp:5003",
-  "game_menu.cpp:5007",
-  "game_menu.cpp:5011",
-  "game_menu.cpp:5014",
-  "game_menu.cpp:5020",
-  "game_menu.cpp:5023",
-  "game_menu.cpp:5027",
-  "game_menu.cpp:5032",
-  "game_menu.cpp:5041",
-  "game_menu.cpp:5046",
-  "game_menu.cpp:5050",
-  "game_menu.cpp:5053",
-  "game_menu.cpp:5055",
+  "game_menu.cpp:4985",
+  "game_menu.cpp:4988",
+  "game_menu.cpp:4992",
+  "game_menu.cpp:4996",
+  "game_menu.cpp:4999",
+  "game_menu.cpp:5005",
+  "game_menu.cpp:5008",
+  "game_menu.cpp:5012",
+  "game_menu.cpp:5017",
+  "game_menu.cpp:5026",
+  "game_menu.cpp:5031",
+  "game_menu.cpp:5035",
+  "game_menu.cpp:5038",
+  "game_menu.cpp:5040",
   "game_menu_controls.inc:1140"
  ],
  "Controller rumble.": [
-  "game_menu.cpp:5053"
+  "game_menu.cpp:5038"
  ],
  "Controllers always work. With this on, a keyboard and mouse work too, at the same time: the mouse turns the camera and stays in the game window while you play (our menu frees it). The keys are under Keyboard bindings.": [
-  "game_menu.cpp:4877"
+  "game_menu.cpp:4862"
  ],
  "Controllers always work. With this on, a keyboard and mouse work too, at the same time: the mouse turns the camera and stays in the game window while you play (our menu frees it). Your keys are under Bindings on this page.": [
   "game_menu_controls.inc:502"
@@ -1259,8 +1259,8 @@
   "game_menu_account.inc:439"
  ],
  "Copying {}%": [
-  "game_menu.cpp:4733",
-  "game_menu.cpp:5410"
+  "game_menu.cpp:4718",
+  "game_menu.cpp:5402"
  ],
  "Corporal": [
   "game_menu_launcher.inc:1489"
@@ -1270,14 +1270,14 @@
   "update.cpp:57"
  ],
  "Could not copy it": [
-  "game_menu.cpp:2615",
-  "game_menu.cpp:2619"
+  "game_menu.cpp:2600",
+  "game_menu.cpp:2604"
  ],
  "Could not join that server: the server list did not answer. Try again in a moment.": [
-  "game_menu.cpp:3018"
+  "game_menu.cpp:3003"
  ],
  "Could not join the server. It may be full, or it stopped.": [
-  "game_menu.cpp:6823"
+  "game_menu.cpp:6814"
  ],
  "Could not replace the AppImage with the new version, so nothing was changed.": [
   "update.cpp:550"
@@ -1311,29 +1311,29 @@
   "game_menu_controls.inc:78"
  ],
  "Custom": [
-  "game_menu.cpp:4497",
+  "game_menu.cpp:4482",
   "game_menu_settings.inc:159"
  ],
  "Custom FOV": [
-  "game_menu.cpp:5249"
+  "game_menu.cpp:5234"
  ],
  "D-pad down": [
-  "game_menu.cpp:5104",
+  "game_menu.cpp:5089",
   "game_menu_controls.inc:83",
   "game_menu_controls.inc:112"
  ],
  "D-pad left": [
-  "game_menu.cpp:5104",
+  "game_menu.cpp:5089",
   "game_menu_controls.inc:84",
   "game_menu_controls.inc:113"
  ],
  "D-pad right": [
-  "game_menu.cpp:5104",
+  "game_menu.cpp:5089",
   "game_menu_controls.inc:85",
   "game_menu_controls.inc:113"
  ],
  "D-pad up": [
-  "game_menu.cpp:5104",
+  "game_menu.cpp:5089",
   "game_menu_controls.inc:112"
  ],
  "DAWN": [
@@ -1380,15 +1380,15 @@
   "game_menu_report.inc:379"
  ],
  "DIAGNOSTICS": [
-  "game_menu.cpp:3839",
+  "game_menu.cpp:3824",
   "game_menu_briefing.inc:495"
  ],
  "DIRECT CONNECT": [
-  "game_menu.cpp:3677",
+  "game_menu.cpp:3662",
   "game_menu_browser.inc:998"
  ],
  "DISPLAY": [
-  "game_menu.cpp:3838",
+  "game_menu.cpp:3823",
   "game_menu_briefing.inc:65",
   "game_menu_briefing.inc:66",
   "game_menu_briefing.inc:476",
@@ -1450,46 +1450,46 @@
  ],
  "Default": [
   "f8_panel.cpp:341",
-  "game_menu.cpp:4292",
-  "game_menu.cpp:4315",
-  "game_menu.cpp:5605"
+  "game_menu.cpp:4277",
+  "game_menu.cpp:4300",
+  "game_menu.cpp:5597"
  ],
  "Delete": [
-  "game_menu.cpp:3758",
+  "game_menu.cpp:3743",
   "game_menu_account.inc:648",
   "game_menu_report.inc:713"
  ],
  "Deletes the game's saved shaders and builds them all again the next time the game starts, behind the shader screen. Use it if you see black textures, black bars or other drawing faults. Applies at the next start.": [
-  "game_menu.cpp:4754"
+  "game_menu.cpp:4739"
  ],
  "Deleting the game folder deletes this file too: keep a copy somewhere else.": [
   "game_menu_account.inc:457"
  ],
  "Depth of field quality": [
-  "game_menu.cpp:5606"
+  "game_menu.cpp:5598"
  ],
  "Desktop": [
   "game_menu_launcher.inc:483"
  ],
  "Detail distance": [
-  "game_menu.cpp:5303"
+  "game_menu.cpp:5288"
  ],
  "Detailed": [
-  "game_menu.cpp:5494"
+  "game_menu.cpp:5486"
  ],
  "Devices": [
-  "game_menu.cpp:4780",
-  "game_menu.cpp:4785",
-  "game_menu.cpp:4789"
+  "game_menu.cpp:4765",
+  "game_menu.cpp:4770",
+  "game_menu.cpp:4774"
  ],
  "Direct connect": [
   "game_menu_browser.inc:365"
  ],
  "Disconnected": [
-  "game_menu.cpp:6778"
+  "game_menu.cpp:6769"
  ],
  "Discord status": [
-  "game_menu.cpp:5567"
+  "game_menu.cpp:5559"
  ],
  "Display": [
   "game_menu_settings.inc:588"
@@ -1498,25 +1498,25 @@
   "report.cpp:1036"
  ],
  "Display {}": [
-  "game_menu.cpp:4294"
+  "game_menu.cpp:4279"
  ],
  "Display {} (main)": [
-  "game_menu.cpp:4294"
+  "game_menu.cpp:4279"
  ],
  "Display, graphics, audio, controls (the game's own options with them) and gameplay.": [
-  "game_menu.cpp:2486"
+  "game_menu.cpp:2471"
  ],
  "Distance": [
-  "game_menu.cpp:5303"
+  "game_menu.cpp:5288"
  ],
  "Distance fog": [
-  "world_sync.cpp:615"
+  "world_sync.cpp:574"
  ],
  "Don't show this again for this server": [
-  "game_menu.cpp:2850"
+  "game_menu.cpp:2835"
  ],
  "Done typing": [
-  "game_menu.cpp:3758",
+  "game_menu.cpp:3743",
   "game_menu_report.inc:714"
  ],
  "Downloaded. Update installs it and starts the game again.": [
@@ -1538,20 +1538,20 @@
   "game_menu_launcher.inc:483"
  ],
  "Drag a slider, click a value to type it, or use the arrows · F9 or Esc: close": [
-  "world_sync.cpp:833"
+  "world_sync.cpp:792"
  ],
  "Draw knife": [
   "game_menu_controls.inc:74",
   "game_menu_launcher.inc:4506"
  ],
  "Draws the edges of everything in the world with 2 or 4 samples in each pixel, so thin distant things (masts, power lines, railings) stay whole instead of breaking into dots, and edges are smoother. Works together with Antialiasing above. Costs frame rate and video memory, 4x more than 2x; the first minutes after a change can stutter while the game's shaders are prepared again. Applies at once.": [
-  "game_menu.cpp:4556"
+  "game_menu.cpp:4541"
  ],
  "Draws {} for your {} screen.": [
-  "game_menu.cpp:4661"
+  "game_menu.cpp:4646"
  ],
  "Draws {} for your {} window.": [
-  "game_menu.cpp:4662"
+  "game_menu.cpp:4647"
  ],
  "Drives": [
   "game_menu_launcher.inc:489"
@@ -1562,7 +1562,7 @@
   "vehicle_binds.cpp:275"
  ],
  "Dynamic storm": [
-  "world_sync.cpp:624"
+  "world_sync.cpp:583"
  ],
  "EACH MAP'S": [
   "game_menu_launcher.inc:3716"
@@ -1584,7 +1584,7 @@
   "game_menu_home.inc:295"
  ],
  "ENHANCEMENTS": [
-  "game_menu.cpp:3839",
+  "game_menu.cpp:3824",
   "game_menu_briefing.inc:62",
   "game_menu_briefing.inc:63",
   "game_menu_briefing.inc:64",
@@ -1625,9 +1625,9 @@
   "game_menu_briefing.inc:528"
  ],
  "EXIT GAME": [
-  "game_menu.cpp:2352",
-  "game_menu.cpp:6329",
-  "game_menu.cpp:6492",
+  "game_menu.cpp:2337",
+  "game_menu.cpp:6321",
+  "game_menu.cpp:6484",
   "game_menu_pause.inc:389"
  ],
  "EXPERIMENTAL": [
@@ -1635,12 +1635,12 @@
   "f8_panel.cpp:106"
  ],
  "EXPERIMENTAL SERVER": [
-  "game_menu.cpp:2837"
+  "game_menu.cpp:2822"
  ],
  "Each round is one of these maps at one of the round times, dealt as the round order says.": [
   "game_menu_launcher.inc:4054"
  ],
- "Each round sets its own time, clouds, weather and fog. On: a Weather tab with the cloud change rate, the cloud height and the wind, yours for every round, and the weather system's sky on the Daytime (Classic) rounds. Off: ours (33%, 450 m, 30%) and the original game's sky by day.": [
+ "Each round sets its own time, clouds, weather and fog. On: a Weather tab with the cloud change rate, the cloud height and the wind, yours for every round, and the weather system's sky on the Daytime (Classic) rounds. Off: ours (33%, 250 m, 30%) and the original game's sky by day.": [
   "game_menu_launcher.inc:3132"
  ],
  "Each round sets its own time, clouds, weather and fog. These stay yours for every round.": [
@@ -1653,21 +1653,21 @@
   "game_menu_launcher.inc:3108"
  ],
  "Edges": [
-  "game_menu.cpp:4393"
+  "game_menu.cpp:4378"
  ],
  "Edit": [
   "game_menu_account.inc:670",
   "game_menu_launcher.inc:1902"
  ],
  "Effects volume": [
-  "game_menu.cpp:4797"
+  "game_menu.cpp:4782"
  ],
  "Enhanced": [
-  "game_menu.cpp:5337"
+  "game_menu.cpp:5329"
  ],
  "Enhancements": [
-  "game_menu.cpp:5230",
-  "game_menu.cpp:5238"
+  "game_menu.cpp:5215",
+  "game_menu.cpp:5223"
  ],
  "Enter send   Tab channel   Esc close": [
   "comms_ui.cpp:371"
@@ -1679,44 +1679,44 @@
   "game_menu_controls.inc:72"
  ],
  "Every Reborn and community server: maps, players and ping.": [
-  "game_menu.cpp:2480"
+  "game_menu.cpp:2465"
  ],
  "Every achievement is yours.": [
   "game_menu_progress.inc:620",
   "game_menu_progress.inc:1113"
  ],
  "Every button of this tab back to its own action.": [
-  "game_menu.cpp:5114"
+  "game_menu.cpp:5099"
  ],
  "Every controller button of this tab back to its own action. The other tabs keep theirs, and the keys theirs.": [
   "game_menu_controls.inc:603"
  ],
  "Every frame": [
-  "game_menu.cpp:4892"
+  "game_menu.cpp:4877"
  ],
  "Every frame turns the camera on each frame you see, with the stick and the mouse, so turning is as smooth as your frame rate. Original turns it 30 times a second, as on the Xbox 360.": [
-  "game_menu.cpp:4889"
+  "game_menu.cpp:4874"
  ],
  "Every key and mouse button of this tab back to its default. The other tabs keep theirs, and the controller's buttons theirs (they are on the controller's page).": [
   "game_menu_controls.inc:552"
  ],
  "Every key, mouse button and controller button of this tab back to its default (the other tabs keep theirs).": [
-  "game_menu.cpp:5210"
+  "game_menu.cpp:5195"
  ],
  "Every licence is in the folder 'licences' next to bf1943.exe.": [
   "game_menu_launcher.inc:4601"
  ],
  "Every logging area back on, the log's size Automatic.": [
-  "game_menu.cpp:5526"
+  "game_menu.cpp:5518"
  ],
  "Every player of the match sees a change within two seconds.": [
-  "world_sync.cpp:831"
+  "world_sync.cpp:790"
  ],
  "Every player sees a change within two seconds. Daybreak: it holds to the round's end.": [
-  "world_sync.cpp:829"
+  "world_sync.cpp:788"
  ],
  "Every player sees a change within two seconds. Night Ops: it holds to the round's end.": [
-  "world_sync.cpp:830"
+  "world_sync.cpp:789"
  ],
  "Every stick axis of this tab back to its own. The other tabs keep theirs.": [
   "game_menu_controls.inc:199"
@@ -1734,15 +1734,15 @@
   "vehicle_binds.cpp:277"
  ],
  "Exit game": [
-  "game_menu.cpp:6788",
-  "game_menu.cpp:6792"
+  "game_menu.cpp:6779",
+  "game_menu.cpp:6783"
  ],
  "Experimental. Soldiers, turrets and other animated parts are blended between the game's ticks, so their animations move on every frame you draw instead of in the game's steps. Your own weapon and hands in first person are not smoothed yet and can still step. Animated things are drawn one tick behind. Off is the game's own animation.": [
-  "game_menu.cpp:4698"
+  "game_menu.cpp:4683"
  ],
  "Extreme": [
   "f8_panel.cpp:108",
-  "game_menu.cpp:4747"
+  "game_menu.cpp:4732"
  ],
  "F CHANGES IT": [
   "game_menu_setup.inc:323"
@@ -1751,7 +1751,7 @@
   "game_menu_pause.inc:296"
  ],
  "F2 switches the performance metrics while you play.": [
-  "game_menu.cpp:5092"
+  "game_menu.cpp:5077"
  ],
  "F8 PANEL · HOLD F7 TO COMPARE": [
   "f8_panel.cpp:175"
@@ -1798,7 +1798,7 @@
   "game_menu_report.inc:260"
  ],
  "FIND AN OPEN SQUAD": [
-  "game_menu.cpp:6467",
+  "game_menu.cpp:6459",
   "game_menu_pause.inc:365"
  ],
  "FINISH AND RESTART": [
@@ -1845,7 +1845,7 @@
  ],
  "FPS only": [
   "f8_panel.cpp:104",
-  "game_menu.cpp:5662"
+  "game_menu.cpp:5654"
  ],
  "FRAME RATE": [
   "f8_panel.cpp:100"
@@ -1864,14 +1864,14 @@
   "game_menu_launcher.inc:927"
  ],
  "Fairly strong": [
-  "game_menu.cpp:5082"
+  "game_menu.cpp:5067"
  ],
  "Far": [
   "f8_panel.cpp:92",
-  "game_menu.cpp:5375"
+  "game_menu.cpp:5367"
  ],
  "Fast clouds": [
-  "game_menu.cpp:4549"
+  "game_menu.cpp:4534"
  ],
  "Favourite kit": [
   "game_menu_progress.inc:897"
@@ -1884,12 +1884,12 @@
  ],
  "Field of view": [
   "f8_panel.cpp:99",
-  "game_menu.cpp:5249",
-  "game_menu.cpp:5268",
-  "game_menu.cpp:5273",
-  "game_menu.cpp:5281",
-  "game_menu.cpp:5286",
-  "game_menu.cpp:5579"
+  "game_menu.cpp:5234",
+  "game_menu.cpp:5253",
+  "game_menu.cpp:5258",
+  "game_menu.cpp:5266",
+  "game_menu.cpp:5271",
+  "game_menu.cpp:5571"
  ],
  "Fighter": [
   "game_menu_progress.inc:521",
@@ -1899,10 +1899,10 @@
   "game_menu_report.inc:1135"
  ],
  "Fill screen": [
-  "game_menu.cpp:4379"
+  "game_menu.cpp:4364"
  ],
  "Fill screen: on an ultrawide or other non 16:9 screen you see more to the sides, nothing is stretched and the HUD stays 16:9 in the middle. Letterbox: the 16:9 picture with bars.": [
-  "game_menu.cpp:4377"
+  "game_menu.cpp:4362"
  ],
  "Finish and restart": [
   "game_menu_launcher.inc:1791"
@@ -1932,16 +1932,16 @@
   "game_menu_report.inc:1092"
  ],
  "For a better game, we recommend playing on a server in a region closer to where you are located.": [
-  "game_menu.cpp:2749"
+  "game_menu.cpp:2734"
  ],
  "For a server that is not listed, such as a friend's custom match or a LAN server. Ask its host for the address.": [
   "game_menu_browser.inc:1001"
  ],
  "For a server that is not listed, such as a friend's private one. Ask its host for the address.": [
-  "game_menu.cpp:3680"
+  "game_menu.cpp:3665"
  ],
  "For lining the SMG's sights up yourself. On, with SMG aiming at Iron Sight: aim with an SMG in a match and nudge the gun with the keyboard. Arrow keys move it left, right, up and down; Page Up and Page Down forward and back; number pad 4 and 6 turn it, 8 and 2 tilt it, 7 and 9 roll it, 0 resets. Shift makes steps larger, Ctrl smaller. The values show on screen and are saved for that gun. Switch it off when you are done.": [
-  "game_menu.cpp:5634"
+  "game_menu.cpp:5626"
  ],
  "For players with a GitHub account who want replies by e-mail. What does not fit in the link (the log) is copied: paste it into the Log box. The screenshot's folder opens to drag it in.": [
   "game_menu_report.inc:1100"
@@ -1956,22 +1956,22 @@
   "game_menu_controls.inc:254"
  ],
  "Frame rate": [
-  "game_menu.cpp:4425",
-  "game_menu.cpp:4443",
-  "game_menu.cpp:4443",
-  "game_menu.cpp:4452",
+  "game_menu.cpp:4410",
+  "game_menu.cpp:4428",
+  "game_menu.cpp:4428",
+  "game_menu.cpp:4437",
   "game_menu_briefing.inc:66",
   "game_menu_briefing.inc:477",
   "game_menu_briefing.inc:477"
  ],
  "Frame rate and stutter in the log: frame times every 5 seconds, each frame over 50 ms and what it waited for, and your graphics settings at the start.": [
-  "game_menu.cpp:5463"
+  "game_menu.cpp:5455"
  ],
  "Frame rate cap": [
   "f8_panel.cpp:100"
  ],
  "Free camera": [
-  "world_sync.cpp:629"
+  "world_sync.cpp:588"
  ],
  "Free for anyone to use in their own projects": [
   "game_menu_launcher.inc:4825"
@@ -2005,47 +2005,47 @@
   "game_menu_launcher.inc:4286"
  ],
  "From calm to a gale: how far the rain leans. Follows the weather until set apart.": [
-  "world_sync.cpp:620"
+  "world_sync.cpp:579"
  ],
  "From calm to a gale: the stronger the wind, the further the rain leans. Follows the weather until set apart.": [
   "game_menu_launcher.inc:3164"
  ],
  "From everywhere (0) to a few small drifting patches (100).": [
-  "world_sync.cpp:619"
+  "world_sync.cpp:578"
  ],
  "From fair to a storm: more and denser cloud, a greyer sky and less sun; from about half, mist and far rain shafts; a little higher, rain; from about two thirds, lightning in the clouds.": [
   "game_menu_launcher.inc:3155"
  ],
  "From fair to a storm: overcast, mist, rain, lightning.": [
-  "world_sync.cpp:614"
+  "world_sync.cpp:573"
  ],
  "From the server: {}": [
-  "game_menu.cpp:2810"
+  "game_menu.cpp:2795"
  ],
  "Full": [
   "f8_panel.cpp:92",
   "f8_panel.cpp:104",
-  "game_menu.cpp:5362",
-  "game_menu.cpp:5662"
+  "game_menu.cpp:5354",
+  "game_menu.cpp:5654"
  ],
  "Full (F8 panel)": [
-  "game_menu.cpp:5376"
+  "game_menu.cpp:5368"
  ],
  "Full map": [
   "f8_panel.cpp:108",
-  "game_menu.cpp:4747"
+  "game_menu.cpp:4732"
  ],
  "Full was chosen in the F8 panel. This page offers Near, Medium and Far.": [
-  "game_menu.cpp:5381"
+  "game_menu.cpp:5373"
  ],
  "Fullscreen": [
-  "game_menu.cpp:4278"
+  "game_menu.cpp:4263"
  ],
  "Fullscreen switches your screen to its highest refresh rate.": [
-  "game_menu.cpp:4361"
+  "game_menu.cpp:4346"
  ],
  "Future frame rendering": [
-  "game_menu.cpp:4452"
+  "game_menu.cpp:4437"
  ],
  "GAME FILES": [
   "game_menu_setup.inc:22"
@@ -2057,7 +2057,7 @@
   "comms_ui.cpp:253"
  ],
  "GAMEPLAY": [
-  "game_menu.cpp:3838",
+  "game_menu.cpp:3823",
   "game_menu_briefing.inc:495"
  ],
  "GAMERSCORE": [
@@ -2072,11 +2072,11 @@
  ],
  "GI distance": [
   "f8_panel.cpp:91",
-  "game_menu.cpp:5377"
+  "game_menu.cpp:5369"
  ],
  "GI quality": [
   "f8_panel.cpp:90",
-  "game_menu.cpp:5367"
+  "game_menu.cpp:5359"
  ],
  "GO": [
   "game_menu_briefing.inc:50",
@@ -2087,7 +2087,7 @@
   "game_menu_setup.inc:289"
  ],
  "GRAPHICS": [
-  "game_menu.cpp:3838",
+  "game_menu.cpp:3823",
   "game_menu_briefing.inc:61",
   "game_menu_briefing.inc:472",
   "game_menu_briefing.inc:495",
@@ -2106,7 +2106,7 @@
   "game_menu_briefing.inc:290"
  ],
  "Game": [
-  "game_menu.cpp:4705",
+  "game_menu.cpp:4690",
   "game_menu_report.inc:527",
   "report.cpp:994"
  ],
@@ -2114,21 +2114,21 @@
   "game_menu_report.inc:703"
  ],
  "Game audio": [
-  "game_menu.cpp:4793",
-  "game_menu.cpp:4795",
-  "game_menu.cpp:4797",
-  "game_menu.cpp:4799",
-  "game_menu.cpp:4802"
+  "game_menu.cpp:4778",
+  "game_menu.cpp:4780",
+  "game_menu.cpp:4782",
+  "game_menu.cpp:4784",
+  "game_menu.cpp:4787"
  ],
  "Game brightness": [
-  "game_menu.cpp:4420"
+  "game_menu.cpp:4405"
  ],
  "Game controls": [
-  "game_menu.cpp:5063",
-  "game_menu.cpp:5067",
-  "game_menu.cpp:5071",
-  "game_menu.cpp:5074",
-  "game_menu.cpp:5078"
+  "game_menu.cpp:5048",
+  "game_menu.cpp:5052",
+  "game_menu.cpp:5056",
+  "game_menu.cpp:5059",
+  "game_menu.cpp:5063"
  ],
  "Game free look (hold)": [
   "vehicle_binds.cpp:242"
@@ -2140,21 +2140,21 @@
   "game_menu_controls.inc:80"
  ],
  "Game sensitivity": [
-  "game_menu.cpp:5074"
+  "game_menu.cpp:5059"
  ],
  "Game sound": [
-  "game_menu.cpp:4836",
-  "game_menu.cpp:4840"
+  "game_menu.cpp:4821",
+  "game_menu.cpp:4825"
  ],
  "Game sound output": [
-  "game_menu.cpp:4780"
+  "game_menu.cpp:4765"
  ],
  "Game vibration": [
-  "game_menu.cpp:5078"
+  "game_menu.cpp:5063"
  ],
  "Gamma": [
   "f8_panel.cpp:98",
-  "game_menu.cpp:4412"
+  "game_menu.cpp:4397"
  ],
  "General": [
   "game_menu_launcher.inc:1494"
@@ -2182,7 +2182,7 @@
  ],
  "Global illumination": [
   "f8_panel.cpp:89",
-  "game_menu.cpp:5364",
+  "game_menu.cpp:5356",
   "game_menu_briefing.inc:64",
   "game_menu_briefing.inc:475"
  ],
@@ -2190,30 +2190,30 @@
   "game_menu_settings.inc:587"
  ],
  "Graphics preset": [
-  "game_menu.cpp:4490",
+  "game_menu.cpp:4475",
   "game_menu_settings.inc:89"
  ],
  "Grass": [
-  "game_menu.cpp:4742"
+  "game_menu.cpp:4727"
  ],
  "Grass and shrubs": [
   "f8_panel.cpp:105"
  ],
  "Grass distance": [
   "f8_panel.cpp:106",
-  "game_menu.cpp:4742"
+  "game_menu.cpp:4727"
  ],
  "Grenade, explosives": [
   "game_menu_controls.inc:75"
  ],
  "Ground fog": [
-  "world_sync.cpp:616"
+  "world_sync.cpp:575"
  ],
  "Ground fog height": [
-  "world_sync.cpp:622"
+  "world_sync.cpp:581"
  ],
  "Ground fog sparseness": [
-  "world_sync.cpp:618"
+  "world_sync.cpp:577"
  ],
  "Ground vehicles": [
   "vehicle_binds.cpp:165"
@@ -2225,32 +2225,32 @@
   "game_menu_browser.inc:439"
  ],
  "HD textures": [
-  "game_menu.cpp:4717",
-  "game_menu.cpp:5394"
+  "game_menu.cpp:4702",
+  "game_menu.cpp:5386"
  ],
  "HEADSHOTS": [
   "game_menu_progress.inc:494"
  ],
  "HELP": [
-  "game_menu.cpp:2340",
+  "game_menu.cpp:2325",
   "game_menu_home.inc:21",
   "game_menu_launcher.inc:4386"
  ],
  "HELP & OPTIONS": [
-  "game_menu.cpp:2351"
+  "game_menu.cpp:2336"
  ],
  "HIDE": [
   "game_menu_launcher.inc:3251",
   "game_menu_launcher.inc:3262"
  ],
  "HIGH PING": [
-  "game_menu.cpp:2754"
+  "game_menu.cpp:2739"
  ],
  "HOLD": [
   "game_menu_setup.inc:319"
  ],
  "HOME": [
-  "game_menu.cpp:2525"
+  "game_menu.cpp:2510"
  ],
  "HOST ON LAN": [
   "game_menu_launcher.inc:3274",
@@ -2293,25 +2293,25 @@
   "game_menu_tutorial.inc:95"
  ],
  "HUD": [
-  "game_menu.cpp:5622",
-  "game_menu.cpp:5628",
+  "game_menu.cpp:5614",
+  "game_menu.cpp:5620",
+  "game_menu.cpp:5625",
   "game_menu.cpp:5633",
-  "game_menu.cpp:5641",
-  "game_menu.cpp:5646",
-  "game_menu.cpp:5652"
+  "game_menu.cpp:5638",
+  "game_menu.cpp:5644"
  ],
  "HUD layout": [
-  "game_menu.cpp:4390"
+  "game_menu.cpp:4375"
  ],
  "HUD scale": [
-  "game_menu.cpp:5419",
-  "game_menu.cpp:5641"
+  "game_menu.cpp:5411",
+  "game_menu.cpp:5633"
  ],
  "HURRICANE": [
   "game_menu_launcher.inc:2455"
  ],
  "Half": [
-  "game_menu.cpp:5362"
+  "game_menu.cpp:5354"
  ],
  "Have a blast, soldier. See you on the islands.": [
   "game_menu_briefing.inc:47"
@@ -2323,13 +2323,13 @@
   "game_menu_briefing.inc:39"
  ],
  "Hi-fi": [
-  "game_menu.cpp:4839"
+  "game_menu.cpp:4824"
  ],
  "Hidden": [
-  "game_menu.cpp:5631"
+  "game_menu.cpp:5623"
  ],
  "Hide HUD and UI": [
-  "world_sync.cpp:631"
+  "world_sync.cpp:590"
  ],
  "High": [
   "f8_panel.cpp:75",
@@ -2338,27 +2338,27 @@
   "f8_panel.cpp:94",
   "f8_panel.cpp:107",
   "game_menu.cpp:259",
-  "game_menu.cpp:4592",
-  "game_menu.cpp:4681",
-  "game_menu.cpp:4746",
-  "game_menu.cpp:5354",
-  "game_menu.cpp:5368",
-  "game_menu.cpp:5588",
-  "game_menu.cpp:5609"
+  "game_menu.cpp:4577",
+  "game_menu.cpp:4666",
+  "game_menu.cpp:4731",
+  "game_menu.cpp:5346",
+  "game_menu.cpp:5360",
+  "game_menu.cpp:5580",
+  "game_menu.cpp:5601"
  ],
  "High (2x)": [
-  "game_menu.cpp:4675",
+  "game_menu.cpp:4660",
   "game_menu_briefing.inc:61"
  ],
  "High-Res": [
-  "game_menu.cpp:5423"
+  "game_menu.cpp:5415"
  ],
  "Hit and explosion blur": [
-  "game_menu.cpp:5610"
+  "game_menu.cpp:5602"
  ],
  "Hold": [
-  "game_menu.cpp:4935",
-  "game_menu.cpp:5044"
+  "game_menu.cpp:4920",
+  "game_menu.cpp:5029"
  ],
  "Hold a key while you talk, and your mic is off otherwise.": [
   "game_menu_setup.inc:312"
@@ -2370,124 +2370,124 @@
   "game_menu_controls.inc:1048"
  ],
  "Hold: keep the left trigger held to aim, as on the console. Toggle: press it once to aim and again to stop. Opening the menu stops aiming.": [
-  "game_menu.cpp:5042"
+  "game_menu.cpp:5027"
  ],
  "Hold: keep the right mouse button held to aim. Toggle: click once to aim and again to stop. The controller has its own choice.": [
-  "game_menu.cpp:4933"
+  "game_menu.cpp:4918"
  ],
  "Home": [
   "game_menu_launcher.inc:482"
  ],
  "Home cinema": [
-  "game_menu.cpp:4839"
+  "game_menu.cpp:4824"
  ],
  "Host a match on this PC for you and your friends: pick the map, then play. Friends join it by Direct connect.": [
-  "game_menu.cpp:2482"
+  "game_menu.cpp:2467"
  ],
  "Host offline": [
   "game_menu_launcher.inc:5438"
  ],
  "How dark the ambient occlusion is. Applies at once.": [
-  "game_menu.cpp:5349"
+  "game_menu.cpp:5341"
  ],
  "How deep the ground fog is, metres: 0.5 is shin high.": [
-  "world_sync.cpp:623"
+  "world_sync.cpp:582"
  ],
  "How far a plane's controls go as you move the mouse: at 1, about 50 counts is the stick all the way. The mouse's stick springs back to the centre when the mouse stops.": [
-  "game_menu.cpp:4982"
+  "game_menu.cpp:4967"
  ],
  "How far away buildings, vehicles, soldiers, trees, bushes and rocks keep their full models before they switch to simpler ones, and how far small things are drawn at all. 1x is the original game's. 2x keeps the far islands' buildings and trees at no measurable cost. 8x also draws distant forests as full trees instead of flat pictures, at a cost of about 2 to 3 ms a frame. Applies within a second.": [
-  "game_menu.cpp:5304"
+  "game_menu.cpp:5289"
  ],
  "How far away the bounce light is drawn. Applies at once.": [
-  "game_menu.cpp:5377"
+  "game_menu.cpp:5369"
  ],
  "How far from you the grass and shrubs are drawn. Every plant within it is drawn, as dense far away as near; the smallest far ones fade out. Applies at once.": [
-  "game_menu.cpp:4743"
+  "game_menu.cpp:4728"
  ],
  "How far the camera turns as you move the mouse. It turns the same however fast you move it, as in other first person games.": [
-  "game_menu.cpp:4897"
+  "game_menu.cpp:4882"
  ],
  "How fast the clouds form and dissolve.": [
-  "world_sync.cpp:613"
+  "world_sync.cpp:572"
  ],
  "How fast the clouds form and dissolve. Lower is calmer and closer to real weather.": [
   "game_menu_launcher.inc:3150"
  ],
  "How fast the mouse turns vehicles and their guns (planes have Plane mouse sensitivity). The mouse's own: the controller's camera sensitivity does not change it.": [
-  "game_menu.cpp:4914"
+  "game_menu.cpp:4899"
  ],
  "How fast the mouse turns while you aim down sights or through a scope. At 100% a mouse movement moves the view the same distance on screen as without zoom, for every sight and scope.": [
-  "game_menu.cpp:4907"
+  "game_menu.cpp:4892"
  ],
  "How fast the right stick turns the camera and moves your aim.": [
-  "game_menu.cpp:5001"
+  "game_menu.cpp:4986"
  ],
  "How fast the right stick turns the camera and the guns in a vehicle's or a boat's seats, apart from the sensitivity on foot. Planes keep the game's own. Applies at once.": [
-  "game_menu.cpp:5004"
+  "game_menu.cpp:4989"
  ],
  "How hard the camera shakes. 100% is the Xbox 360's; lower it if the shaking bothers you.": [
-  "game_menu.cpp:5616"
+  "game_menu.cpp:5608"
  ],
  "How high over the sea the clouds begin, for players who chose the volumetric sky. Low, the planes fly through them and can hide in them.": [
   "game_menu_launcher.inc:3152"
  ],
  "How large a run's log may grow before an older part is set aside. Automatic: 25 MB while any logging above is on, else 5 MB. Applies at the next start.": [
-  "game_menu.cpp:5496"
+  "game_menu.cpp:5488"
  ],
  "How leaves, fences and other see-through edges are drawn. Original dithers them in a fine dot pattern, as on the console: solid from afar, but it can sparkle as you move. Smooth blends them instead: no sparkle, a little softer, and thin leaves can look more see-through. Applies at the next start.": [
-  "game_menu.cpp:4690"
+  "game_menu.cpp:4675"
  ],
  "How long a round lasts: when it is up, the team with fewer tickets loses. Every player sees the time left over the ticket bars. Off, a round ends only when a team has no tickets left.": [
   "game_menu_launcher.inc:3112"
  ],
  "How long the blur's streaks are. It is the same at every frame rate. Applies at once.": [
-  "game_menu.cpp:5590"
+  "game_menu.cpp:5582"
  ],
  "How loud all game audio is. Applies during play.": [
-  "game_menu.cpp:4793"
+  "game_menu.cpp:4778"
  ],
  "How loud other players' voices are. Every voice plays at the same level, whatever its microphone; raise this to hear them over the battle.": [
-  "game_menu.cpp:4853"
+  "game_menu.cpp:4838"
  ],
  "How loud the achievement chime is. 0 is silent.": [
-  "game_menu.cpp:4833"
+  "game_menu.cpp:4818"
  ],
  "How loud the game's music is, in menus, loading and matches. Applies at once.": [
-  "game_menu.cpp:4795"
+  "game_menu.cpp:4780"
  ],
  "How loud the game's sound effects are: gunfire, explosions, vehicles and the rest. Applies at once.": [
-  "game_menu.cpp:4797"
+  "game_menu.cpp:4782"
  ],
  "How loud the menu sounds are (with the master volume). Applies at once.": [
-  "game_menu.cpp:4814"
- ],
- "How loud the menu's music is.": [
-  "game_menu.cpp:4808"
- ],
- "How loud the narrator is on the first start's pages and on Two ways to play (with the master volume). 0 turns it off. Applies at once.": [
-  "game_menu.cpp:4819"
- ],
- "How loud the rain, the wind and the thunder are in a match. Applies at once.": [
-  "game_menu.cpp:4803"
- ],
- "How loud the soldiers' voices and radio calls are. Applies at once.": [
   "game_menu.cpp:4799"
  ],
+ "How loud the menu's music is.": [
+  "game_menu.cpp:4793"
+ ],
+ "How loud the narrator is on the first start's pages and on Two ways to play (with the master volume). 0 turns it off. Applies at once.": [
+  "game_menu.cpp:4804"
+ ],
+ "How loud the rain, the wind and the thunder are in a match. Applies at once.": [
+  "game_menu.cpp:4788"
+ ],
+ "How loud the soldiers' voices and radio calls are. Applies at once.": [
+  "game_menu.cpp:4784"
+ ],
  "How many directions the bounce light is gathered from. Applies at once.": [
-  "game_menu.cpp:5367"
+  "game_menu.cpp:5359"
  ],
  "How many minutes a whole day and night take in the match while the time passes. Left and right, or type up to 1440.": [
   "game_menu_launcher.inc:3148"
  ],
  "How many pixels the game draws before the upscaler scales them to your screen. Applies at the next start.": [
-  "game_menu.cpp:4652"
+  "game_menu.cpp:4637"
  ],
  "How many players the match holds: 24 as in the original game, 32 as our servers by default, or 64. The bots fill up to it and Auto tickets grow with it. Each player's game needs this version or later for 32 or 64.": [
   "game_menu_launcher.inc:3105"
  ],
  "How many samples the ambient occlusion takes. Higher is smoother and costs more. Applies at once.": [
-  "game_menu.cpp:5352"
+  "game_menu.cpp:5344"
  ],
  "How many times a second the match is simulated. 60 is the default; 30 is the original game's and asks less of your PC and of every player's connection. A player's game takes the match's rate when it joins.": [
   "game_menu_launcher.inc:3119"
@@ -2496,49 +2496,49 @@
   "game_menu_launcher.inc:3149"
  ],
  "How much of the sky the volumetric clouds take.": [
-  "world_sync.cpp:612"
+  "world_sync.cpp:571"
  ],
  "How much the logging that is on writes. Normal: each problem as it happens, summaries of every scene and minute, the black box's slow frames and their causes. Detailed: more of each kind of line, and every part of a slow frame's time (the renderer's work by kind, our own work, the game's code by function, the audio threads). Verbose: everything, the 2 seconds around a black box trigger frame by frame (a much larger log, and a little more speed). Applies at once.": [
-  "game_menu.cpp:5487"
+  "game_menu.cpp:5479"
  ],
  "How smooth the out of focus blur is: higher takes more samples for each pixel and costs more. Applies at once.": [
-  "game_menu.cpp:5607"
+  "game_menu.cpp:5599"
  ],
  "How soft the gun goes while you aim: Low a little, Strong more. The sights stay sharp. Applies at once.": [
-  "game_menu.cpp:5603"
+  "game_menu.cpp:5595"
  ],
  "How strong the rumble is. Above 100% it is stronger than on the Xbox 360, up to the controller's full strength.": [
-  "game_menu.cpp:5056"
+  "game_menu.cpp:5041"
  ],
  "How strongly the aim assist pulls your aim. 100% is the console's.": [
-  "game_menu.cpp:5051"
+  "game_menu.cpp:5036"
  ],
  "How the game fills your screen and how fast it draws. Auto detect picks these for your PC; change any row with left and right.": [
   "game_menu_setup.inc:136"
  ],
  "How the game fills your screen: in a window, borderless or fullscreen.": [
-  "game_menu.cpp:4277"
+  "game_menu.cpp:4262"
  ],
  "How the gun and hands are drawn from the hip: as seen by a camera this wide. 86° is the game's own look; wider draws them smaller and further from the eye. Your Field of view is not changed. Applies at once.": [
-  "game_menu.cpp:5269"
+  "game_menu.cpp:5254"
  ],
  "How the gun is drawn while you aim down its sights, on the same scale as Weapon FOV. 86° is the game's own look. Scopes are not changed. Applies at once.": [
-  "game_menu.cpp:5274"
+  "game_menu.cpp:5259"
  ],
  "How the rounds are dealt. Shuffled: a map from the rotation and a time at random, never the same pair twice in a row. Times in turn: the times take turns, the maps shuffled. In order: your own list of rounds in the rotation, a map more than once if you like, each at the time you give it (Y).": [
   "game_menu_launcher.inc:3101"
  ],
  "How the sea reflects. Enhanced: what is around it from what is on the screen, the shore, ships and the sky as it is now, day or night. Original: the game's own water with the sky of the hour. Needs the volumetric sky. Applies at once.": [
-  "game_menu.cpp:5332"
+  "game_menu.cpp:5324"
  ],
  "How thick the fog lying on the ground and the water is. What moves through it pushes it about.": [
-  "world_sync.cpp:617"
+  "world_sync.cpp:576"
  ],
  "How wide the camera sees, across the screen at 16:9. The game's own is 86°. Aiming down sights still zooms in. Applies at once.": [
-  "game_menu.cpp:5580"
+  "game_menu.cpp:5572"
  ],
  "Hurricane": [
-  "world_sync.cpp:743"
+  "world_sync.cpp:702"
  ],
  "I HAVE A RECOVERY CODE": [
   "game_menu_account.inc:220"
@@ -2559,10 +2559,10 @@
   "game_menu_launcher.inc:2416"
  ],
  "IN QUEUE": [
-  "game_menu.cpp:3200"
+  "game_menu.cpp:3185"
  ],
  "IN THE FIELD": [
-  "game_menu.cpp:6406"
+  "game_menu.cpp:6398"
  ],
  "IN THE FIELD · {} · {} MIN": [
   "game_menu_pause.inc:254"
@@ -2596,33 +2596,33 @@
   "start_failure.cpp:157"
  ],
  "If you run into any problems, let the server's owner know, or tell us on Discord.": [
-  "game_menu.cpp:2814"
+  "game_menu.cpp:2799"
  ],
  "Ignores small stick movements. Raise it if the camera or cursor drifts.": [
-  "game_menu.cpp:5012"
+  "game_menu.cpp:4997"
  ],
  "Image": [
-  "game_menu.cpp:4515",
-  "game_menu.cpp:4555",
-  "game_menu.cpp:4671",
-  "game_menu.cpp:4679",
-  "game_menu.cpp:4689",
-  "game_menu.cpp:4697",
-  "game_menu.cpp:4703"
+  "game_menu.cpp:4500",
+  "game_menu.cpp:4540",
+  "game_menu.cpp:4656",
+  "game_menu.cpp:4664",
+  "game_menu.cpp:4674",
+  "game_menu.cpp:4682",
+  "game_menu.cpp:4688"
  ],
  "Import HD texture pack": [
-  "game_menu.cpp:4724",
-  "game_menu.cpp:5401"
+  "game_menu.cpp:4709",
+  "game_menu.cpp:5393"
  ],
  "Import an HD texture pack first": [
-  "game_menu.cpp:4722",
-  "game_menu.cpp:5399"
+  "game_menu.cpp:4707",
+  "game_menu.cpp:5391"
  ],
  "Imported: on at the next start": [
-  "game_menu.cpp:2631"
+  "game_menu.cpp:2616"
  ],
  "In a strong storm's wind the view shakes lightly and its edges blur, while you are on foot and outside (not in a vehicle or under a roof). Off, the view stays still. Applies at once.": [
-  "game_menu.cpp:4542"
+  "game_menu.cpp:4527"
  ],
  "In game menu": [
   "game_menu_launcher.inc:4507",
@@ -2645,14 +2645,14 @@
   "vehicle_binds.cpp:168"
  ],
  "Input": [
-  "game_menu.cpp:4876",
-  "game_menu.cpp:4881",
-  "game_menu.cpp:4888",
+  "game_menu.cpp:4861",
+  "game_menu.cpp:4866",
+  "game_menu.cpp:4873",
   "game_menu_controls.inc:491",
   "game_menu_controls.inc:492"
  ],
  "Input logging": [
-  "game_menu.cpp:5471"
+  "game_menu.cpp:5463"
  ],
  "Installing the new version. The game starts again by itself in a moment.": [
   "game_menu_launcher.inc:5654"
@@ -2662,72 +2662,72 @@
   "game_menu_controls.inc:492"
  ],
  "Invert Free-Look in planes": [
-  "game_menu.cpp:4990"
+  "game_menu.cpp:4975"
  ],
  "Invert X": [
-  "game_menu.cpp:5032"
+  "game_menu.cpp:5017"
  ],
  "Invert Y": [
-  "game_menu.cpp:5032"
+  "game_menu.cpp:5017"
  ],
  "Invert camera": [
-  "game_menu.cpp:4944",
-  "game_menu.cpp:5020"
+  "game_menu.cpp:4929",
+  "game_menu.cpp:5005"
  ],
  "Invert flight": [
-  "game_menu.cpp:4956",
-  "game_menu.cpp:5027"
+  "game_menu.cpp:4941",
+  "game_menu.cpp:5012"
  ],
  "Invert flight left and right": [
-  "game_menu.cpp:4977"
+  "game_menu.cpp:4962"
  ],
  "Invert the left stick's axes.": [
-  "game_menu.cpp:5032"
+  "game_menu.cpp:5017"
  ],
  "Invert vehicle": [
-  "game_menu.cpp:4949",
-  "game_menu.cpp:5023"
+  "game_menu.cpp:4934",
+  "game_menu.cpp:5008"
  ],
  "Inverted": [
-  "game_menu.cpp:4945",
-  "game_menu.cpp:4953",
-  "game_menu.cpp:4959",
-  "game_menu.cpp:4979",
-  "game_menu.cpp:4993",
-  "game_menu.cpp:5016",
-  "game_menu.cpp:5022",
-  "game_menu.cpp:5026",
-  "game_menu.cpp:5030"
+  "game_menu.cpp:4930",
+  "game_menu.cpp:4938",
+  "game_menu.cpp:4944",
+  "game_menu.cpp:4964",
+  "game_menu.cpp:4978",
+  "game_menu.cpp:5001",
+  "game_menu.cpp:5007",
+  "game_menu.cpp:5011",
+  "game_menu.cpp:5015"
  ],
  "Inverts the mouse's left and right in planes, for whatever it flies.": [
-  "game_menu.cpp:4978"
+  "game_menu.cpp:4963"
  ],
  "Inverts the mouse's up and down for a tank's gun, mounted machine guns, AA guns and looking around in a vehicle. Normal: up aims up, as on foot. Not planes: they have their own (Invert flight, Invert Free-Look in planes).": [
-  "game_menu.cpp:4950"
+  "game_menu.cpp:4935"
  ],
  "Inverts the mouse's up and down in planes. Normal: pulling the mouse back climbs, as a flight stick. Inverted: pushing it forward climbs.": [
-  "game_menu.cpp:4957"
+  "game_menu.cpp:4942"
  ],
  "Inverts the mouse's up and down on foot.": [
-  "game_menu.cpp:4945"
+  "game_menu.cpp:4930"
  ],
  "Inverts the mouse's up and down while Free-Look is held in a plane (the mouse turns the view). Normal: up looks up. Planes only: Invert vehicle never changes it.": [
-  "game_menu.cpp:4991"
+  "game_menu.cpp:4976"
  ],
  "Inverts the right stick's up and down on foot, and in gunner and passenger seats.": [
-  "game_menu.cpp:5021"
+  "game_menu.cpp:5006"
  ],
  "Inverts the right stick's up and down when you drive a tank, a jeep or a boat.": [
-  "game_menu.cpp:5024"
+  "game_menu.cpp:5009"
  ],
  "Iron Sight": [
-  "game_menu.cpp:5627"
+  "game_menu.cpp:5619"
  ],
  "Iron Sight crosshair": [
-  "game_menu.cpp:5628"
+  "game_menu.cpp:5620"
  ],
  "It is recommended you stick to the EU servers if you're looking to have a stable experience. However, we are actively collecting data from this US playtest.": [
-  "game_menu.cpp:2819"
+  "game_menu.cpp:2804"
  ],
  "JAN": [
   "game_menu_progress.inc:270",
@@ -2739,11 +2739,11 @@
   "game_menu_launcher.inc:2209"
  ],
  "JOIN A SERVER BY ITS ADDRESS": [
-  "game_menu.cpp:3675",
+  "game_menu.cpp:3660",
   "game_menu_browser.inc:996"
  ],
  "JOIN MATCH WITH FRIENDS": [
-  "game_menu.cpp:2336",
+  "game_menu.cpp:2321",
   "game_menu_launcher.inc:2166"
  ],
  "JOIN OUR DISCORD": [
@@ -2771,14 +2771,14 @@
   "game_menu_progress.inc:901"
  ],
  "Join an open squad to spawn on your squad mates, or leave the one you are in.": [
-  "game_menu.cpp:6461",
+  "game_menu.cpp:6453",
   "game_menu_pause.inc:364"
  ],
  "Join another match, or try this one again later.": [
   "game_menu_launcher.inc:5486"
  ],
  "Join anyway": [
-  "game_menu.cpp:2772"
+  "game_menu.cpp:2757"
  ],
  "Join our Discord": [
   "game_menu_home.inc:403",
@@ -2791,11 +2791,11 @@
   "game_menu_briefing.inc:268"
  ],
  "Joining": [
-  "game_menu.cpp:6821"
+  "game_menu.cpp:6812"
  ],
  "Joining the server": [
-  "game_menu.cpp:6804",
-  "game_menu.cpp:6811"
+  "game_menu.cpp:6795",
+  "game_menu.cpp:6802"
  ],
  "Jump": [
   "game_menu_launcher.inc:4505"
@@ -2831,27 +2831,27 @@
   "game_menu_progress.inc:878"
  ],
  "Keeps the ground and distant textures sharp at steep angles.": [
-  "game_menu.cpp:4703"
+  "game_menu.cpp:4688"
  ],
  "Keyboard & mouse": [
-  "game_menu.cpp:4876",
-  "game_menu.cpp:4896",
-  "game_menu.cpp:4906",
-  "game_menu.cpp:4913",
+  "game_menu.cpp:4861",
+  "game_menu.cpp:4881",
+  "game_menu.cpp:4891",
+  "game_menu.cpp:4898",
+  "game_menu.cpp:4909",
+  "game_menu.cpp:4917",
   "game_menu.cpp:4924",
-  "game_menu.cpp:4932",
-  "game_menu.cpp:4939",
-  "game_menu.cpp:4944",
-  "game_menu.cpp:4949",
-  "game_menu.cpp:4956",
-  "game_menu.cpp:4967",
-  "game_menu.cpp:4972",
-  "game_menu.cpp:4977",
-  "game_menu.cpp:4981",
-  "game_menu.cpp:4990"
+  "game_menu.cpp:4929",
+  "game_menu.cpp:4934",
+  "game_menu.cpp:4941",
+  "game_menu.cpp:4952",
+  "game_menu.cpp:4957",
+  "game_menu.cpp:4962",
+  "game_menu.cpp:4966",
+  "game_menu.cpp:4975"
  ],
  "Keyboard and mouse": [
-  "game_menu.cpp:4887",
+  "game_menu.cpp:4872",
   "game_menu_controls.inc:1139",
   "game_menu_launcher.inc:1716",
   "game_menu_setup.inc:220",
@@ -2861,13 +2861,13 @@
   "game_menu_launcher.inc:4555"
  ],
  "Keyboard bindings": [
-  "game_menu.cpp:5087"
+  "game_menu.cpp:5072"
  ],
  "Keys for": [
   "game_menu_controls.inc:37"
  ],
  "Keys while playing": [
-  "game_menu.cpp:5092"
+  "game_menu.cpp:5077"
  ],
  "Keys, mouse buttons or mouse axes the flight rows share with something else in a plane: the Air vehicles bindings, Free-Look, the game menu, chat and voice. Each clash is marked red in its row. A clash is allowed (both happen at once), only shown.": [
   "game_menu_controls.inc:420"
@@ -2882,7 +2882,7 @@
   "game_menu_progress.inc:489"
  ],
  "L stick": [
-  "game_menu.cpp:5180"
+  "game_menu.cpp:5165"
  ],
  "LAN": [
   "game_menu_browser.inc:364"
@@ -2899,19 +2899,19 @@
   "game_menu_news.inc:604"
  ],
  "LEADERBOARDS": [
-  "game_menu.cpp:2340",
-  "game_menu.cpp:2351",
-  "game_menu.cpp:6328",
+  "game_menu.cpp:2325",
+  "game_menu.cpp:2336",
+  "game_menu.cpp:6320",
   "game_menu_home.inc:19",
   "game_menu_progress.inc:396",
   "game_menu_progress.inc:716"
  ],
  "LEAVE SQUAD": [
-  "game_menu.cpp:6469",
+  "game_menu.cpp:6461",
   "game_menu_pause.inc:365"
  ],
  "LEAVE THIS MATCH?": [
-  "game_menu.cpp:6494",
+  "game_menu.cpp:6486",
   "game_menu_pause.inc:390"
  ],
  "LIGHTING": [
@@ -2943,7 +2943,7 @@
   "game_menu_controls.inc:1047"
  ],
  "LOOKING FOR THE SERVER...": [
-  "game_menu.cpp:3694",
+  "game_menu.cpp:3679",
   "game_menu_browser.inc:1021"
  ],
  "LOOKING FOR THE UPDATE": [
@@ -2956,43 +2956,43 @@
   "game_menu_launcher.inc:1489"
  ],
  "Land and boat controls": [
-  "game_menu.cpp:5067"
+  "game_menu.cpp:5052"
  ],
  "Language": [
-  "game_menu.cpp:5553"
+  "game_menu.cpp:5545"
  ],
  "Large": [
-  "game_menu.cpp:5648"
+  "game_menu.cpp:5640"
  ],
  "Large (200 MB)": [
-  "game_menu.cpp:5499"
+  "game_menu.cpp:5491"
  ],
  "Last match": [
   "report.cpp:1046"
  ],
  "Leaving the match": [
-  "game_menu.cpp:6783",
-  "game_menu.cpp:6792"
+  "game_menu.cpp:6774",
+  "game_menu.cpp:6783"
  ],
  "Leaving the server": [
-  "game_menu.cpp:6784",
-  "game_menu.cpp:6792"
+  "game_menu.cpp:6775",
+  "game_menu.cpp:6783"
  ],
  "Leaving the training ground": [
-  "game_menu.cpp:6788"
+  "game_menu.cpp:6779"
  ],
  "Leaving the tutorial": [
-  "game_menu.cpp:6788"
+  "game_menu.cpp:6779"
  ],
  "Left": [
   "game_menu_controls.inc:252"
  ],
  "Left bumper": [
-  "game_menu.cpp:5102",
+  "game_menu.cpp:5087",
   "game_menu_controls.inc:111"
  ],
  "Left stick": [
-  "game_menu.cpp:5032"
+  "game_menu.cpp:5017"
  ],
  "Left stick X": [
   "game_menu_controls.inc:155"
@@ -3007,7 +3007,7 @@
   "game_menu_controls.inc:156"
  ],
  "Left stick press": [
-  "game_menu.cpp:5103",
+  "game_menu.cpp:5088",
   "game_menu_controls.inc:112",
   "vehicle_binds.cpp:262",
   "vehicle_binds.cpp:280"
@@ -3027,22 +3027,22 @@
   "game_menu_launcher.inc:4513"
  ],
  "Left trigger": [
-  "game_menu.cpp:5102",
+  "game_menu.cpp:5087",
   "game_menu_controls.inc:111"
  ],
  "Lefty": [
-  "game_menu.cpp:5066",
-  "game_menu.cpp:5073"
+  "game_menu.cpp:5051",
+  "game_menu.cpp:5058"
  ],
  "Lefty southpaw": [
-  "game_menu.cpp:5066",
-  "game_menu.cpp:5073"
+  "game_menu.cpp:5051",
+  "game_menu.cpp:5058"
  ],
  "Letterbox 16:9": [
-  "game_menu.cpp:4379"
+  "game_menu.cpp:4364"
  ],
  "Lettered flags": [
-  "game_menu.cpp:5230"
+  "game_menu.cpp:5215"
  ],
  "Lieutenant Colonel": [
   "game_menu_launcher.inc:1493"
@@ -3052,22 +3052,23 @@
  ],
  "Light": [
   "f8_panel.cpp:87",
-  "game_menu.cpp:5350"
+  "game_menu.cpp:5342"
  ],
  "Lighting": [
-  "game_menu.cpp:5320",
-  "game_menu.cpp:5331",
-  "game_menu.cpp:5345",
-  "game_menu.cpp:5349",
-  "game_menu.cpp:5351",
-  "game_menu.cpp:5358",
-  "game_menu.cpp:5364",
-  "game_menu.cpp:5367",
-  "game_menu.cpp:5377",
+  "game_menu.cpp:5305",
+  "game_menu.cpp:5312",
+  "game_menu.cpp:5323",
+  "game_menu.cpp:5337",
+  "game_menu.cpp:5341",
+  "game_menu.cpp:5343",
+  "game_menu.cpp:5350",
+  "game_menu.cpp:5356",
+  "game_menu.cpp:5359",
+  "game_menu.cpp:5369",
   "game_menu_briefing.inc:474"
  ],
  "Lightning": [
-  "game_menu.cpp:4537"
+  "game_menu.cpp:4522"
  ],
  "Like {}. Spaces, dashes and small letters do not matter; O and 0, I and 1 count the same.": [
   "game_menu_account.inc:325"
@@ -3085,18 +3086,18 @@
   "reborn_achievements.cpp:37"
  ],
  "Loading the map": [
-  "game_menu.cpp:6805",
-  "game_menu.cpp:6812"
+  "game_menu.cpp:6796",
+  "game_menu.cpp:6803"
  ],
  "Loading the training ground": [
-  "game_menu.cpp:6817"
+  "game_menu.cpp:6808"
  ],
  "Loading {}": [
-  "game_menu.cpp:6805",
-  "game_menu.cpp:6812"
+  "game_menu.cpp:6796",
+  "game_menu.cpp:6803"
  ],
  "Localized": [
-  "game_menu.cpp:4843"
+  "game_menu.cpp:4828"
  ],
  "Locked. To unlock it: play one full Night Ops match, from its start to its end.": [
   "game_menu_launcher.inc:4874"
@@ -3105,27 +3106,27 @@
   "report.cpp:1111"
  ],
  "Log file": [
-  "game_menu.cpp:5495",
-  "game_menu.cpp:5500",
-  "game_menu.cpp:5507"
+  "game_menu.cpp:5487",
+  "game_menu.cpp:5492",
+  "game_menu.cpp:5499"
  ],
  "Log file size": [
-  "game_menu.cpp:5495"
+  "game_menu.cpp:5487"
  ],
  "Logging verbosity": [
-  "game_menu.cpp:5486"
+  "game_menu.cpp:5478"
  ],
  "Logs folder": [
   "game_menu_report.inc:1177"
  ],
  "Logs for reports": [
-  "game_menu.cpp:5457",
-  "game_menu.cpp:5462",
-  "game_menu.cpp:5466",
-  "game_menu.cpp:5471",
-  "game_menu.cpp:5475",
-  "game_menu.cpp:5481",
-  "game_menu.cpp:5486"
+  "game_menu.cpp:5449",
+  "game_menu.cpp:5454",
+  "game_menu.cpp:5458",
+  "game_menu.cpp:5463",
+  "game_menu.cpp:5467",
+  "game_menu.cpp:5473",
+  "game_menu.cpp:5478"
  ],
  "Look": [
   "game_menu_controls.inc:492"
@@ -3180,14 +3181,14 @@
   "f8_panel.cpp:90",
   "f8_panel.cpp:107",
   "game_menu.cpp:248",
-  "game_menu.cpp:4592",
-  "game_menu.cpp:4681",
-  "game_menu.cpp:4746",
-  "game_menu.cpp:5354",
-  "game_menu.cpp:5368",
-  "game_menu.cpp:5588",
-  "game_menu.cpp:5605",
-  "game_menu.cpp:5609"
+  "game_menu.cpp:4577",
+  "game_menu.cpp:4666",
+  "game_menu.cpp:4731",
+  "game_menu.cpp:5346",
+  "game_menu.cpp:5360",
+  "game_menu.cpp:5580",
+  "game_menu.cpp:5597",
+  "game_menu.cpp:5601"
  ],
  "MAINTENANCE": [
   "comms_ui.cpp:255",
@@ -3221,7 +3222,7 @@
   "game_menu_launcher.inc:3263"
  ],
  "MATCH ADMIN (F9)": [
-  "world_sync.cpp:658"
+  "world_sync.cpp:617"
  ],
  "MATCH RUNNING · {} MIN IN THE FIELD": [
   "game_menu_pause.inc:253"
@@ -3286,7 +3287,7 @@
   "game_menu_briefing.inc:407"
  ],
  "MULTIPLAYER": [
-  "game_menu.cpp:2453"
+  "game_menu.cpp:2438"
  ],
  "MUTE": [
   "game_menu_launcher.inc:2351",
@@ -3297,9 +3298,9 @@
   "game_menu_launcher.inc:2336"
  ],
  "MY SQUAD": [
-  "game_menu.cpp:2350",
-  "game_menu.cpp:6326",
-  "game_menu.cpp:6458",
+  "game_menu.cpp:2335",
+  "game_menu.cpp:6318",
+  "game_menu.cpp:6450",
   "game_menu_pause.inc:363"
  ],
  "Maintenance": [
@@ -3312,20 +3313,20 @@
   "game_menu_launcher.inc:1494"
  ],
  "Makes each frame wait for your screen's next refresh.": [
-  "game_menu.cpp:4425"
+  "game_menu.cpp:4410"
  ],
  "Makes fine detail crisper. Applies at the next start.": [
-  "game_menu.cpp:4679"
+  "game_menu.cpp:4664"
  ],
  "Makes the log larger and costs a little speed; off for the best frame rate. Applies at once.": [
-  "game_menu.cpp:5453"
+  "game_menu.cpp:5445"
  ],
  "Map not available": [
-  "game_menu.cpp:6637"
+  "game_menu.cpp:6629"
  ],
  "Mapping": [
-  "game_menu.cpp:5083",
-  "game_menu.cpp:5087"
+  "game_menu.cpp:5068",
+  "game_menu.cpp:5072"
  ],
  "Mark a problem for the log": [
   "game_menu_controls.inc:98"
@@ -3337,7 +3338,7 @@
   "game_menu_launcher.inc:1490"
  ],
  "Master volume": [
-  "game_menu.cpp:4793"
+  "game_menu.cpp:4778"
  ],
  "Medium": [
   "f8_panel.cpp:75",
@@ -3347,84 +3348,84 @@
   "f8_panel.cpp:92",
   "f8_panel.cpp:107",
   "game_menu.cpp:253",
-  "game_menu.cpp:4592",
-  "game_menu.cpp:4681",
-  "game_menu.cpp:4746",
-  "game_menu.cpp:5350",
-  "game_menu.cpp:5354",
-  "game_menu.cpp:5368",
-  "game_menu.cpp:5375",
-  "game_menu.cpp:5588",
-  "game_menu.cpp:5609",
-  "game_menu.cpp:5648"
+  "game_menu.cpp:4577",
+  "game_menu.cpp:4666",
+  "game_menu.cpp:4731",
+  "game_menu.cpp:5342",
+  "game_menu.cpp:5346",
+  "game_menu.cpp:5360",
+  "game_menu.cpp:5367",
+  "game_menu.cpp:5580",
+  "game_menu.cpp:5601",
+  "game_menu.cpp:5640"
  ],
  "Menu": [
-  "game_menu.cpp:4805",
-  "game_menu.cpp:4808",
-  "game_menu.cpp:4810",
-  "game_menu.cpp:4814",
-  "game_menu.cpp:4818"
+  "game_menu.cpp:4790",
+  "game_menu.cpp:4793",
+  "game_menu.cpp:4795",
+  "game_menu.cpp:4799",
+  "game_menu.cpp:4803"
  ],
  "Menu music": [
-  "game_menu.cpp:4805"
+  "game_menu.cpp:4790"
  ],
  "Menu music volume": [
-  "game_menu.cpp:4808"
+  "game_menu.cpp:4793"
  ],
  "Menu sound volume": [
-  "game_menu.cpp:4814"
+  "game_menu.cpp:4799"
  ],
  "Menu sounds": [
-  "game_menu.cpp:4810"
+  "game_menu.cpp:4795"
  ],
  "Messages top left in a match: T to everyone, Y to your team, U to your squad (Keyboard bindings). Off hides them and the chat box.": [
-  "game_menu.cpp:5573"
+  "game_menu.cpp:5565"
  ],
  "Microphone sensitivity": [
-  "game_menu.cpp:4856"
+  "game_menu.cpp:4841"
  ],
  "Minimap size": [
-  "game_menu.cpp:5646"
+  "game_menu.cpp:5638"
  ],
  "Minutes a whole day and night take (typed: up to 1440). 0: the time stands still.": [
-  "world_sync.cpp:611"
+  "world_sync.cpp:570"
  ],
  "Mode": [
   "f8_panel.cpp:72"
  ],
  "Modern": [
-  "game_menu.cpp:5010"
+  "game_menu.cpp:4995"
  ],
  "Modern turns the camera the same way in every direction, so circles and diagonals feel even. Original passes the stick to the game as the Xbox 360 did.": [
-  "game_menu.cpp:5008"
+  "game_menu.cpp:4993"
  ],
  "Monitor": [
-  "game_menu.cpp:4292"
+  "game_menu.cpp:4277"
  ],
  "More news soon.": [
   "game_menu_news.inc:763"
  ],
  "Motion blur": [
   "f8_panel.cpp:95",
-  "game_menu.cpp:5585"
+  "game_menu.cpp:5577"
  ],
  "Motion blur strength": [
-  "game_menu.cpp:5589"
+  "game_menu.cpp:5581"
  ],
  "Mouse": [
   "game_menu_controls.inc:491"
  ],
  "Mouse camera": [
-  "game_menu.cpp:4939"
+  "game_menu.cpp:4924"
  ],
  "Mouse forward and back in planes": [
-  "game_menu.cpp:4972"
+  "game_menu.cpp:4957"
  ],
  "Mouse left and right in planes": [
-  "game_menu.cpp:4967"
+  "game_menu.cpp:4952"
  ],
  "Mouse sensitivity": [
-  "game_menu.cpp:4896"
+  "game_menu.cpp:4881"
  ],
  "Mouse {}": [
   "game_menu_controls.inc:411"
@@ -3451,7 +3452,7 @@
   "game_menu_briefing.inc:468"
  ],
  "Music volume": [
-  "game_menu.cpp:4795"
+  "game_menu.cpp:4780"
  ],
  "Mute yourself any time there too.": [
   "game_menu_setup.inc:309"
@@ -3487,7 +3488,7 @@
   "game_menu_briefing.inc:410"
  ],
  "NEW: PLANES FLY WITH THE MOUSE": [
-  "game_menu.cpp:2403"
+  "game_menu.cpp:2388"
  ],
  "NEWS": [
   "game_menu_home.inc:21",
@@ -3500,8 +3501,8 @@
   "game_menu_setup.inc:212"
  ],
  "NEXT START": [
-  "game_menu.cpp:5973",
-  "game_menu.cpp:5975",
+  "game_menu.cpp:5965",
+  "game_menu.cpp:5967",
   "game_menu_launcher.inc:1581",
   "game_menu_settings.inc:343"
  ],
@@ -3536,7 +3537,7 @@
   "game_menu_modes.inc:29"
  ],
  "NO": [
-  "game_menu.cpp:6509",
+  "game_menu.cpp:6501",
   "game_menu_pause.inc:379",
   "game_menu_pause.inc:394"
  ],
@@ -3614,7 +3615,7 @@
   "news.cpp:349"
  ],
  "Name": [
-  "game_menu.cpp:5538"
+  "game_menu.cpp:5530"
  ],
  "Names are protected by the Reborn servers, not by a LAN server. Your name is saved: Save again goes on without protection.": [
   "game_menu_launcher.inc:1243"
@@ -3627,10 +3628,10 @@
   "game_menu.cpp:196"
  ],
  "Native AA": [
-  "game_menu.cpp:4587"
+  "game_menu.cpp:4572"
  ],
  "Native AA draws the game at your display's resolution and only antialiases. The others draw fewer pixels and upscale: faster, a little softer. Applies at the next start.": [
-  "game_menu.cpp:4583"
+  "game_menu.cpp:4568"
  ],
  "NativeXRenderer and King Kong Recompiled's renderer work": [
   "game_menu_launcher.inc:4596"
@@ -3640,13 +3641,13 @@
  ],
  "Near": [
   "f8_panel.cpp:92",
-  "game_menu.cpp:5375"
+  "game_menu.cpp:5367"
  ],
  "Needs a keyboard key: with a controller, Open mic is the way to talk.": [
   "game_menu_setup.inc:313"
  ],
  "Network logging": [
-  "game_menu.cpp:5466"
+  "game_menu.cpp:5458"
  ],
  "New joins are closed for now. Players already in a match play on.": [
   "game_menu_launcher.inc:5488"
@@ -3698,7 +3699,7 @@
   "game_menu_browser.inc:136",
   "game_menu_home.inc:191"
  ],
- "Night Ops and Daybreak set the time, clouds, weather and fog by their schedule. On: a Weather tab with the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 450 m, 30%).": [
+ "Night Ops and Daybreak set the time, clouds, weather and fog by their schedule. On: a Weather tab with the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 250 m, 30%).": [
   "game_menu_launcher.inc:3135"
  ],
  "No": [
@@ -3762,7 +3763,7 @@
   "game_menu_report.inc:684"
  ],
  "No server answers at that address through the main backend. Check the address and its port.": [
-  "game_menu.cpp:3667"
+  "game_menu.cpp:3652"
  ],
  "No server answers at that address, on the main backend or on a backend of its own. Check the address and its port.": [
   "game_menu_browser.inc:988"
@@ -3786,8 +3787,8 @@
   "game_menu_progress.inc:841"
  ],
  "None": [
-  "game_menu.cpp:4735",
-  "game_menu.cpp:5412",
+  "game_menu.cpp:4720",
+  "game_menu.cpp:5404",
   "game_menu_controls.inc:424",
   "game_menu_controls.inc:585"
  ],
@@ -3801,26 +3802,26 @@
   "game_menu_launcher.inc:3689"
  ],
  "Normal": [
-  "game_menu.cpp:4945",
-  "game_menu.cpp:4953",
-  "game_menu.cpp:4959",
-  "game_menu.cpp:4979",
-  "game_menu.cpp:4993",
-  "game_menu.cpp:5016",
-  "game_menu.cpp:5022",
-  "game_menu.cpp:5026",
-  "game_menu.cpp:5030",
-  "game_menu.cpp:5032",
-  "game_menu.cpp:5066",
-  "game_menu.cpp:5070",
-  "game_menu.cpp:5073",
-  "game_menu.cpp:5494"
+  "game_menu.cpp:4930",
+  "game_menu.cpp:4938",
+  "game_menu.cpp:4944",
+  "game_menu.cpp:4964",
+  "game_menu.cpp:4978",
+  "game_menu.cpp:5001",
+  "game_menu.cpp:5007",
+  "game_menu.cpp:5011",
+  "game_menu.cpp:5015",
+  "game_menu.cpp:5017",
+  "game_menu.cpp:5051",
+  "game_menu.cpp:5055",
+  "game_menu.cpp:5058",
+  "game_menu.cpp:5486"
  ],
  "Not an AppImage": [
   "update.cpp:375"
  ],
  "Not an HD texture pack": [
-  "game_menu.cpp:2596"
+  "game_menu.cpp:2581"
  ],
  "Not announced": [
   "game_menu_browser.inc:877"
@@ -3838,7 +3839,7 @@
   "game_menu_settings.inc:587"
  ],
  "Not on a Mac: Apple's shader compiler cannot build the game's shaders with MSAA.": [
-  "game_menu.cpp:4567"
+  "game_menu.cpp:4552"
  ],
  "Not on any Classic server, and no setting can add it.": [
   "game_menu_briefing.inc:34"
@@ -3852,8 +3853,8 @@
   "game_menu_browser.inc:871"
  ],
  "Nothing": [
-  "game_menu.cpp:4966",
-  "game_menu.cpp:5107",
+  "game_menu.cpp:4951",
+  "game_menu.cpp:5092",
   "game_menu_controls.inc:157"
  ],
  "Nothing matches \"{}\".": [
@@ -3864,7 +3865,7 @@
   "game_menu_setup.inc:245"
  ],
  "Now: {}.": [
-  "game_menu.cpp:4086"
+  "game_menu.cpp:4071"
  ],
  "OCT": [
   "game_menu_progress.inc:271",
@@ -3888,14 +3889,14 @@
   "game_menu_briefing.inc:314"
  ],
  "ON DAYBREAK'S SCHEDULE": [
-  "world_sync.cpp:672"
+  "world_sync.cpp:631"
  ],
  "ON FOOT": [
   "game_menu_launcher.inc:4516",
   "game_menu_settings.inc:261"
  ],
  "ON NIGHT OPS' SCHEDULE": [
-  "world_sync.cpp:673"
+  "world_sync.cpp:632"
  ],
  "ON SCREEN KEYBOARD": [
   "game_menu_launcher.inc:1441",
@@ -3905,7 +3906,7 @@
   "game_menu_browser.inc:1048"
  ],
  "ON SCREEN KEYS (A OPENS THEM ON A CONTROLLER)": [
-  "game_menu.cpp:3720"
+  "game_menu.cpp:3705"
  ],
  "ONE LINE, WHAT WENT WRONG": [
   "game_menu_report.inc:655"
@@ -3959,13 +3960,13 @@
   "game_menu_briefing.inc:289"
  ],
  "OVERTIME": [
-  "world_sync.cpp:554"
+  "world_sync.cpp:513"
  ],
  "OWN": [
   "game_menu_launcher.inc:3718"
  ],
  "Object motion blur": [
-  "game_menu.cpp:5592"
+  "game_menu.cpp:5584"
  ],
  "Of your kills": [
   "game_menu_progress.inc:495"
@@ -3980,39 +3981,40 @@
   "f8_panel.cpp:96",
   "f8_panel.cpp:104",
   "f8_panel.cpp:105",
-  "game_menu.cpp:4044",
-  "game_menu.cpp:4092",
-  "game_menu.cpp:4426",
-  "game_menu.cpp:4522",
-  "game_menu.cpp:4561",
-  "game_menu.cpp:4564",
-  "game_menu.cpp:4592",
-  "game_menu.cpp:4621",
-  "game_menu.cpp:4681",
-  "game_menu.cpp:4705",
-  "game_menu.cpp:4849",
-  "game_menu.cpp:4880",
-  "game_menu.cpp:5082",
-  "game_menu.cpp:5324",
-  "game_menu.cpp:5348",
-  "game_menu.cpp:5366",
-  "game_menu.cpp:5456",
-  "game_menu.cpp:5588",
+  "game_menu.cpp:4029",
+  "game_menu.cpp:4077",
+  "game_menu.cpp:4411",
+  "game_menu.cpp:4507",
+  "game_menu.cpp:4546",
+  "game_menu.cpp:4549",
+  "game_menu.cpp:4577",
+  "game_menu.cpp:4606",
+  "game_menu.cpp:4666",
+  "game_menu.cpp:4690",
+  "game_menu.cpp:4834",
+  "game_menu.cpp:4865",
+  "game_menu.cpp:5067",
+  "game_menu.cpp:5309",
+  "game_menu.cpp:5316",
+  "game_menu.cpp:5340",
+  "game_menu.cpp:5358",
+  "game_menu.cpp:5448",
+  "game_menu.cpp:5580",
+  "game_menu.cpp:5654",
   "game_menu.cpp:5662",
-  "game_menu.cpp:5670",
   "game_menu_briefing.inc:62",
   "game_menu_briefing.inc:63",
   "game_menu_briefing.inc:64",
-  "world_sync.cpp:745"
+  "world_sync.cpp:704"
  ],
  "Off draws the game at your display's resolution. Applies at the next start.": [
-  "game_menu.cpp:4635"
+  "game_menu.cpp:4620"
  ],
  "Off: Classic, the original game's afternoon, 16:00 and fair. On: your own world, a Weather tab beside Match with the time of day, clouds, weather, wind and fog; the browser lists the match under Reborn Operations. F9 changes them while the match runs.": [
   "game_menu_launcher.inc:3138"
  ],
  "Off: the gun and hands, and the vehicles' views, follow your Field of view (Gameplay > Camera). On: Weapon FOV, ADS FOV and Vehicle FOV below set them. Applies at once.": [
-  "game_menu.cpp:5250"
+  "game_menu.cpp:5235"
  ],
  "Official Reborn servers": [
   "game_menu_launcher.inc:5570"
@@ -4026,16 +4028,17 @@
   "f8_panel.cpp:95",
   "f8_panel.cpp:96",
   "f8_panel.cpp:105",
-  "game_menu.cpp:4092",
-  "game_menu.cpp:4426",
-  "game_menu.cpp:4880",
-  "game_menu.cpp:5348",
-  "game_menu.cpp:5366",
-  "game_menu.cpp:5456",
-  "game_menu.cpp:5670",
+  "game_menu.cpp:4077",
+  "game_menu.cpp:4411",
+  "game_menu.cpp:4865",
+  "game_menu.cpp:5316",
+  "game_menu.cpp:5340",
+  "game_menu.cpp:5358",
+  "game_menu.cpp:5448",
+  "game_menu.cpp:5662",
   "game_menu_briefing.inc:63",
   "game_menu_briefing.inc:64",
-  "world_sync.cpp:745"
+  "world_sync.cpp:704"
  ],
  "On a LAN or offline?": [
   "game_menu_account.inc:341"
@@ -4056,7 +4059,7 @@
   "game_menu_account.inc:319"
  ],
  "On, the match's clock runs. Off, the time stands still at the time of day.": [
-  "world_sync.cpp:608"
+  "world_sync.cpp:567"
  ],
  "On, the match's clock runs: the sun goes over, then the moon, through dusk and night. Off, the time stands still at the time of day above.": [
   "game_menu_launcher.inc:3145"
@@ -4065,16 +4068,16 @@
   "game_menu_launcher.inc:3158"
  ],
  "On, the weather builds to a storm over the match and eases again (shown live above). Weather moved: off.": [
-  "world_sync.cpp:625"
+  "world_sync.cpp:584"
  ],
  "On: the camera follows the mouse's own movement, without macOS's pointer acceleration, so a hand movement always turns it the same distance. Off: macOS's pointer speed and acceleration apply.": [
-  "game_menu.cpp:4925"
+  "game_menu.cpp:4910"
  ],
  "Once": [
   "report.h:30"
  ],
  "Once this test is concluded, you will see parity between the US servers and EU servers. Apologies for the inconvenience.": [
-  "game_menu.cpp:2821"
+  "game_menu.cpp:2806"
  ],
  "One map: it plays round after round. Add more from the Levels to play them in turn.": [
   "game_menu_launcher.inc:4055"
@@ -4086,7 +4089,7 @@
   "game_menu_launcher.inc:3122"
  ],
  "Only AMD FSR has a sharpening of its own here.": [
-  "game_menu.cpp:4601"
+  "game_menu.cpp:4586"
  ],
  "Only you can use it online, and your rank and stats are kept on the Reborn servers. Your recovery code brings them to another PC.": [
   "game_menu_account.inc:764"
@@ -4104,10 +4107,10 @@
   "game_menu_launcher.inc:562"
  ],
  "Open mic": [
-  "game_menu.cpp:4849"
+  "game_menu.cpp:4834"
  ],
  "Open mic: higher picks up quieter speech, and more of the room around you.": [
-  "game_menu.cpp:4857"
+  "game_menu.cpp:4842"
  ],
  "Open the folder": [
   "game_menu_account.inc:637"
@@ -4116,7 +4119,7 @@
   "game_menu_report.inc:1174"
  ],
  "Open the log folder": [
-  "game_menu.cpp:5507"
+  "game_menu.cpp:5499"
  ],
  "Opened in your browser. The log is on your clipboard: paste it into the Log box, then press Submit.": [
   "game_menu_report.inc:1214"
@@ -4125,30 +4128,30 @@
   "game_menu_report.inc:1213"
  ],
  "Opens the logs folder: your last {} runs' logs, each named by the date and time it started, this run's selected. Attach the ones with the problem to a report yourself.": [
-  "game_menu.cpp:5508"
+  "game_menu.cpp:5500"
  ],
  "Or host offline: a match on this computer and your network, without the servers.": [
   "game_menu_launcher.inc:5422"
  ],
  "Original": [
   "f8_panel.cpp:94",
-  "game_menu.cpp:4675",
-  "game_menu.cpp:4694",
-  "game_menu.cpp:4843",
-  "game_menu.cpp:4892",
-  "game_menu.cpp:5010",
-  "game_menu.cpp:5337",
-  "game_menu.cpp:5658",
+  "game_menu.cpp:4660",
+  "game_menu.cpp:4679",
+  "game_menu.cpp:4828",
+  "game_menu.cpp:4877",
+  "game_menu.cpp:4995",
+  "game_menu.cpp:5329",
+  "game_menu.cpp:5650",
   "game_menu_briefing.inc:61"
  ],
  "Original (Xbox 360)": [
-  "game_menu.cpp:5423"
+  "game_menu.cpp:5415"
  ],
  "Oswald font (SIL Open Font License), button prompts (CC0), vgmstream's EA block layout": [
   "game_menu_launcher.inc:4599"
  ],
  "Overlay": [
-  "game_menu.cpp:5660"
+  "game_menu.cpp:5652"
  ],
  "PACIFIC THEATRE": [
   "game_menu_browser.inc:356"
@@ -4167,8 +4170,8 @@
   "game_menu_modes.inc:97"
  ],
  "PACIFIC THEATRE, 1943": [
-  "game_menu.cpp:2452",
-  "game_menu.cpp:5869",
+  "game_menu.cpp:2437",
+  "game_menu.cpp:5861",
   "game_menu_launcher.inc:1916"
  ],
  "PAGE": [
@@ -4183,14 +4186,14 @@
   "game_menu_clan.inc:155"
  ],
  "PAUSED": [
-  "game_menu.cpp:6407"
+  "game_menu.cpp:6399"
  ],
  "PC": [
   "report.cpp:1018"
  ],
  "PC SETTINGS": [
-  "game_menu.cpp:2339",
-  "game_menu.cpp:2353"
+  "game_menu.cpp:2324",
+  "game_menu.cpp:2338"
  ],
  "PICTURE": [
   "f8_panel.cpp:97",
@@ -4214,11 +4217,11 @@
   "game_menu_modes.inc:210"
  ],
  "PLAYER": [
-  "game_menu.cpp:2513",
+  "game_menu.cpp:2498",
   "game_menu_modes.inc:206"
  ],
  "PLAYERS": [
-  "game_menu.cpp:2513",
+  "game_menu.cpp:2498",
   "game_menu_browser.inc:515",
   "game_menu_launcher.inc:3707",
   "game_menu_modes.inc:206"
@@ -4234,7 +4237,7 @@
   "game_menu_progress.inc:328"
  ],
  "PLAYTEST NOTICE": [
-  "game_menu.cpp:2402",
+  "game_menu.cpp:2387",
   "game_menu_home.inc:366"
  ],
  "PLAYTEST · STATS AND LEADERBOARDS": [
@@ -4267,14 +4270,14 @@
   "game_menu_settings.inc:11"
  ],
  "PRESS": [
-  "game_menu.cpp:5203",
+  "game_menu.cpp:5188",
   "game_menu_controls.inc:409"
  ],
  "PRESS A KEY (ESC KEEPS THE OLD ONE)": [
   "game_menu_setup.inc:319"
  ],
  "PRESS A TO CHANGE THE SETTINGS": [
-  "game_menu.cpp:6030"
+  "game_menu.cpp:6022"
  ],
  "PRESS...": [
   "game_menu_settings.inc:301"
@@ -4306,7 +4309,7 @@
   "game_menu_launcher.inc:786"
  ],
  "Palm green": [
-  "game_menu.cpp:5659"
+  "game_menu.cpp:5651"
  ],
  "Paste": [
   "game_menu_account.inc:650",
@@ -4318,13 +4321,13 @@
  "Performance": [
   "f8_panel.cpp:83",
   "game_menu.cpp:196",
-  "game_menu.cpp:4588",
+  "game_menu.cpp:4573",
   "report.cpp:77"
  ],
  "Performance metrics": [
   "f8_panel.cpp:103",
-  "game_menu.cpp:5092",
-  "game_menu.cpp:5660"
+  "game_menu.cpp:5077",
+  "game_menu.cpp:5652"
  ],
  "Peter Jackson's King Kong, version 2.0.0, out now": [
   "game_menu_launcher.inc:4785"
@@ -4336,18 +4339,18 @@
   "game_menu_setup.inc:141"
  ],
  "Picture": [
-  "game_menu.cpp:4404",
-  "game_menu.cpp:4412",
-  "game_menu.cpp:4420"
+  "game_menu.cpp:4389",
+  "game_menu.cpp:4397",
+  "game_menu.cpp:4405"
  ],
  "Picture in picture: through a sniper scope only its lens zooms in, and you still see the world around it, darkened. The world around the lens is the one you saw as the scope came up, turned with your aim. Off: the game's own scope, which fills the screen.": [
-  "game_menu.cpp:5239"
+  "game_menu.cpp:5224"
  ],
  "Ping": [
   "voice_mute.cpp:405"
  ],
  "Pitch": [
-  "game_menu.cpp:4966",
+  "game_menu.cpp:4951",
   "vehicle_binds.cpp:301"
  ],
  "Pitch down (dive)": [
@@ -4372,19 +4375,19 @@
   "game_menu_launcher.inc:689"
  ],
  "Plane controls": [
-  "game_menu.cpp:5071"
+  "game_menu.cpp:5056"
  ],
  "Plane mouse sensitivity": [
-  "game_menu.cpp:4981"
+  "game_menu.cpp:4966"
  ],
  "Play it from your Steam library, with its artwork.": [
   "game_menu_launcher.inc:1834"
  ],
  "Player": [
-  "game_menu.cpp:5538",
-  "game_menu.cpp:5553",
-  "game_menu.cpp:5567",
-  "game_menu.cpp:5572"
+  "game_menu.cpp:5530",
+  "game_menu.cpp:5545",
+  "game_menu.cpp:5559",
+  "game_menu.cpp:5564"
  ],
  "Playtest news, servers and bug reports: discord.gg/8eakYSvBZS": [
   "game_menu_home.inc:404"
@@ -4393,7 +4396,7 @@
   "game_menu_launcher.inc:5062"
  ],
  "Position {} of {}": [
-  "game_menu.cpp:3207"
+  "game_menu.cpp:3192"
  ],
  "Potato": [
   "game_menu.cpp:243"
@@ -4405,7 +4408,7 @@
   "game_menu_report.inc:686"
  ],
  "Privacy": [
-  "game_menu.cpp:5500"
+  "game_menu.cpp:5492"
  ],
  "Private": [
   "game_menu_launcher.inc:1489"
@@ -4434,16 +4437,16 @@
   "report.cpp:1211"
  ],
  "Push to talk": [
-  "game_menu.cpp:4849"
+  "game_menu.cpp:4834"
  ],
  "Push to talk (voice chat)": [
   "game_menu_controls.inc:94"
  ],
  "Put these settings back to their defaults.": [
-  "game_menu.cpp:4859"
+  "game_menu.cpp:4844"
  ],
  "QUICK MATCH": [
-  "game_menu.cpp:2335"
+  "game_menu.cpp:2320"
  ],
  "QUICK PLAY": [
   "game_menu_briefing.inc:614",
@@ -4462,8 +4465,8 @@
   "game_menu_launcher.inc:1974"
  ],
  "QUIT GAME": [
-  "game_menu.cpp:2473",
-  "game_menu.cpp:2498"
+  "game_menu.cpp:2458",
+  "game_menu.cpp:2483"
  ],
  "QUIT THE GAME?": [
   "game_menu_home.inc:418",
@@ -4472,8 +4475,8 @@
  "Quality": [
   "f8_panel.cpp:82",
   "game_menu.cpp:196",
-  "game_menu.cpp:4490",
-  "game_menu.cpp:4587"
+  "game_menu.cpp:4475",
+  "game_menu.cpp:4572"
  ],
  "Quick Play joins the busiest server with room.": [
   "game_menu_home.inc:349"
@@ -4484,7 +4487,7 @@
   "game_menu_launcher.inc:1981"
  ],
  "R stick": [
-  "game_menu.cpp:5180"
+  "game_menu.cpp:5165"
  ],
  "RAIN AND STORMS": [
   "game_menu_briefing.inc:408"
@@ -4542,7 +4545,7 @@
   "game_menu_news.inc:678"
  ],
  "RECENT": [
-  "game_menu.cpp:3700",
+  "game_menu.cpp:3685",
   "game_menu_browser.inc:1029"
  ],
  "RECOMMENDED": [
@@ -4556,12 +4559,12 @@
   "game_menu_account.inc:826"
  ],
  "REDEPLOY": [
-  "game_menu.cpp:6329",
-  "game_menu.cpp:6492",
+  "game_menu.cpp:6321",
+  "game_menu.cpp:6484",
   "game_menu_pause.inc:389"
  ],
  "REDEPLOY NOW?": [
-  "game_menu.cpp:6494",
+  "game_menu.cpp:6486",
   "game_menu_pause.inc:390"
  ],
  "REFRESH": [
@@ -4589,7 +4592,7 @@
   "game_menu_briefing.inc:602"
  ],
  "REPORT AN ISSUE": [
-  "game_menu.cpp:6328",
+  "game_menu.cpp:6320",
   "game_menu_home.inc:22",
   "game_menu_launcher.inc:1863",
   "game_menu_report.inc:256"
@@ -4607,19 +4610,19 @@
   "game_menu_settings.inc:503"
  ],
  "RESTART TO JOIN": [
-  "game_menu.cpp:3520",
-  "game_menu.cpp:3597"
+  "game_menu.cpp:3505",
+  "game_menu.cpp:3582"
  ],
  "RESTORE DEFAULTS": [
   "game_menu_settings.inc:614"
  ],
  "RESUME": [
-  "game_menu.cpp:6326",
-  "game_menu.cpp:6532",
+  "game_menu.cpp:6318",
+  "game_menu.cpp:6524",
   "game_menu_pause.inc:259"
  ],
  "RETURN TO GAME LIBRARY": [
-  "game_menu.cpp:2341"
+  "game_menu.cpp:2326"
  ],
  "REWARDS · LATEST": [
   "game_menu_progress.inc:568"
@@ -4649,13 +4652,13 @@
   "game_menu_progress.inc:1093"
  ],
  "Radar green": [
-  "game_menu.cpp:5658"
+  "game_menu.cpp:5650"
  ],
  "Rain": [
   "game_menu_briefing.inc:323"
  ],
  "Raises or lowers the darkest parts of the game's picture. Higher shows more in dark places, lower gives deeper blacks. White stays the same. The menus do not change. 0 is the game's own picture.": [
-  "game_menu.cpp:4405"
+  "game_menu.cpp:4390"
  ],
  "Random name": [
   "game_menu_account.inc:659",
@@ -4674,13 +4677,13 @@
   "game_menu_progress.inc:435"
  ],
  "Raw mouse input": [
-  "game_menu.cpp:4924"
+  "game_menu.cpp:4909"
  ],
  "ReXGlue SDK (the recompiler and its runtime) and the parts it is built on": [
   "game_menu_launcher.inc:4595"
  ],
  "Readings in the top left corner while you play. F2 switches between them.": [
-  "game_menu.cpp:5661"
+  "game_menu.cpp:5653"
  ],
  "Reborn": [
   "game_menu_browser.inc:364"
@@ -4711,10 +4714,10 @@
   "game_menu_browser.inc:664"
  ],
  "Rebuild": [
-  "game_menu.cpp:4757"
+  "game_menu.cpp:4742"
  ],
  "Rebuild shaders": [
-  "game_menu.cpp:4753"
+  "game_menu.cpp:4738"
  ],
  "Recent runs": [
   "report.cpp:1156"
@@ -4727,10 +4730,10 @@
   "game_menu_account.inc:677"
  ],
  "Reflections": [
-  "game_menu.cpp:5331"
+  "game_menu.cpp:5323"
  ],
  "Refresh rate": [
-  "game_menu.cpp:4358"
+  "game_menu.cpp:4343"
  ],
  "Region": [
   "game_menu_browser.inc:861"
@@ -4743,21 +4746,21 @@
   "game_menu_report.inc:928"
  ],
  "Rendering logging": [
-  "game_menu.cpp:5462"
+  "game_menu.cpp:5454"
  ],
  "Renders a frame ahead for a higher frame rate, but adds input lag. Off gives the lowest input lag. Applies at once.": [
-  "game_menu.cpp:4453"
+  "game_menu.cpp:4438"
  ],
  "Report an issue, on the main menu or in the pause menu, sends us your report with the log of your game, or opens our Discord: tell us what you did, what you saw and what you expected.": [
   "game_menu_setup.inc:377"
  ],
  "Reset": [
   "f8_panel.cpp:287",
-  "game_menu.cpp:4859",
-  "game_menu.cpp:5114",
-  "game_menu.cpp:5209",
-  "game_menu.cpp:5221",
-  "game_menu.cpp:5526"
+  "game_menu.cpp:4844",
+  "game_menu.cpp:5099",
+  "game_menu.cpp:5194",
+  "game_menu.cpp:5206",
+  "game_menu.cpp:5518"
  ],
  "Reset infantry bindings": [
   "game_menu_controls.inc:56"
@@ -4769,14 +4772,14 @@
   "game_menu_controls.inc:197"
  ],
  "Reset page": [
-  "game_menu.cpp:4859",
-  "game_menu.cpp:5526"
+  "game_menu.cpp:4844",
+  "game_menu.cpp:5518"
  ],
  "Reset plane flight": [
   "game_menu_controls.inc:436"
  ],
  "Reset remapping": [
-  "game_menu.cpp:5114"
+  "game_menu.cpp:5099"
  ],
  "Reset {} bindings": [
   "game_menu_controls.inc:57"
@@ -4788,15 +4791,15 @@
   "game_menu_controls.inc:198"
  ],
  "Resolution": [
-  "game_menu.cpp:4326",
-  "game_menu.cpp:4348",
+  "game_menu.cpp:4311",
+  "game_menu.cpp:4333",
   "game_menu_briefing.inc:65",
   "game_menu_briefing.inc:476",
   "game_menu_briefing.inc:476"
  ],
  "Restart and join": [
-  "game_menu.cpp:3524",
-  "game_menu.cpp:3600"
+  "game_menu.cpp:3509",
+  "game_menu.cpp:3585"
  ],
  "Rifleman": [
   "game_menu_progress.inc:519",
@@ -4806,7 +4809,7 @@
   "game_menu_controls.inc:252"
  ],
  "Right bumper": [
-  "game_menu.cpp:5102",
+  "game_menu.cpp:5087",
   "game_menu_controls.inc:111"
  ],
  "Right now that means night battles and dawn battles, with a storm that builds as the tickets run down.": [
@@ -4825,7 +4828,7 @@
   "game_menu_controls.inc:157"
  ],
  "Right stick press": [
-  "game_menu.cpp:5103",
+  "game_menu.cpp:5088",
   "game_menu_controls.inc:112",
   "vehicle_binds.cpp:263",
   "vehicle_binds.cpp:281"
@@ -4840,14 +4843,14 @@
   "game_menu_launcher.inc:4513"
  ],
  "Right trigger": [
-  "game_menu.cpp:5102",
+  "game_menu.cpp:5087",
   "game_menu_controls.inc:111"
  ],
  "Road Warrior": [
   "reborn_achievements.cpp:41"
  ],
  "Roll": [
-  "game_menu.cpp:4966",
+  "game_menu.cpp:4951",
   "vehicle_binds.cpp:301"
  ],
  "Roll left": [
@@ -4904,8 +4907,8 @@
   "game_menu_progress.inc:879"
  ],
  "SCOREBOARD": [
-  "game_menu.cpp:2350",
-  "game_menu.cpp:6327",
+  "game_menu.cpp:2335",
+  "game_menu.cpp:6319",
   "game_menu_launcher.inc:2263"
  ],
  "SCREENSHOT": [
@@ -4925,8 +4928,8 @@
   "game_menu_briefing.inc:552"
  ],
  "SELECT": [
-  "game_menu.cpp:2522",
-  "game_menu.cpp:6529",
+  "game_menu.cpp:2507",
+  "game_menu.cpp:6521",
   "game_menu_home.inc:412",
   "game_menu_launcher.inc:1974",
   "game_menu_launcher.inc:4387",
@@ -4955,11 +4958,11 @@
   "news.cpp:349"
  ],
  "SERVER": [
-  "game_menu.cpp:2512",
+  "game_menu.cpp:2497",
   "game_menu_browser.inc:514"
  ],
  "SERVER BROWSER": [
-  "game_menu.cpp:2335",
+  "game_menu.cpp:2320",
   "game_menu_briefing.inc:614",
   "game_menu_browser.inc:361",
   "game_menu_home.inc:17",
@@ -4989,16 +4992,16 @@
   "game_menu_launcher.inc:3056"
  ],
  "SERVERS": [
-  "game_menu.cpp:2512"
+  "game_menu.cpp:2497"
  ],
  "SERVERS CLOSED · {}": [
-  "game_menu.cpp:2510",
+  "game_menu.cpp:2495",
   "game_menu_browser.inc:784",
   "game_menu_home.inc:117",
   "game_menu_launcher.inc:1882"
  ],
  "SERVERS NOT REACHABLE": [
-  "game_menu.cpp:2511",
+  "game_menu.cpp:2496",
   "game_menu_home.inc:119",
   "game_menu_launcher.inc:1887"
  ],
@@ -5013,10 +5016,10 @@
   "game_menu_launcher.inc:3750"
  ],
  "SETTINGS": [
-  "game_menu.cpp:2472",
-  "game_menu.cpp:2497",
-  "game_menu.cpp:5870",
-  "game_menu.cpp:6327",
+  "game_menu.cpp:2457",
+  "game_menu.cpp:2482",
+  "game_menu.cpp:5862",
+  "game_menu.cpp:6319",
   "game_menu_briefing.inc:50",
   "game_menu_home.inc:20",
   "game_menu_launcher.inc:1862",
@@ -5025,7 +5028,7 @@
   "game_menu_settings.inc:477"
  ],
  "SETTINGS MARKED NEXT START TAKE EFFECT WHEN THE GAME STARTS AGAIN": [
-  "game_menu.cpp:5876",
+  "game_menu.cpp:5868",
   "game_menu_settings.inc:471"
  ],
  "SETTINGS · CONTROLS · BACK GOES TO THE CHOICE": [
@@ -5085,22 +5088,22 @@
   "game_menu_launcher.inc:1673"
  ],
  "SMAA High": [
-  "game_menu.cpp:4523"
+  "game_menu.cpp:4508"
  ],
  "SMAA Low": [
-  "game_menu.cpp:4522"
+  "game_menu.cpp:4507"
  ],
  "SMAA Medium": [
-  "game_menu.cpp:4522"
+  "game_menu.cpp:4507"
  ],
  "SMAA Ultra": [
-  "game_menu.cpp:4523"
+  "game_menu.cpp:4508"
  ],
  "SMALL": [
   "game_menu_settings.inc:263"
  ],
  "SMG aiming": [
-  "game_menu.cpp:5622"
+  "game_menu.cpp:5614"
  ],
  "SOLDIER": [
   "game_menu_progress.inc:757",
@@ -5135,7 +5138,7 @@
   "game_menu_pause.inc:100"
  ],
  "SQUAD UP": [
-  "game_menu.cpp:6459",
+  "game_menu.cpp:6451",
   "game_menu_pause.inc:363"
  ],
  "SQUAD {}": [
@@ -5154,7 +5157,7 @@
   "game_menu_progress.inc:665"
  ],
  "STATS & AWARDS": [
-  "game_menu.cpp:2338",
+  "game_menu.cpp:2323",
   "game_menu_home.inc:19"
  ],
  "STATS & REWARDS · COUNTED BY THE REBORN SERVERS": [
@@ -5204,7 +5207,7 @@
   "game_menu_tutorial.inc:180"
  ],
  "SUICIDE": [
-  "game_menu.cpp:2353"
+  "game_menu.cpp:2338"
  ],
  "SUN": [
   "news.cpp:362"
@@ -5213,7 +5216,7 @@
   "game_menu_pause.inc:376"
  ],
  "Same as {} here.": [
-  "game_menu.cpp:4667"
+  "game_menu.cpp:4652"
  ],
  "Same maps, same weapons, same vehicles, same daytime sky.": [
   "game_menu_briefing.inc:32"
@@ -5228,7 +5231,7 @@
   "game_menu_account.inc:678"
  ],
  "Saved: other players see it from your next start.": [
-  "game_menu.cpp:5539"
+  "game_menu.cpp:5531"
  ],
  "Say what happened in at least {} characters.": [
   "report.cpp:1318"
@@ -5237,7 +5240,7 @@
   "report.cpp:1317"
  ],
  "Scales the picture up to your screen and sharpens it, for a clearer image when the game draws fewer pixels than your screen has.": [
-  "game_menu.cpp:4632"
+  "game_menu.cpp:4617"
  ],
  "Score": [
   "game_menu_progress.inc:657"
@@ -5247,14 +5250,14 @@
   "game_menu_progress.inc:898"
  ],
  "Screen": [
+  "game_menu.cpp:4262",
   "game_menu.cpp:4277",
   "game_menu.cpp:4292",
-  "game_menu.cpp:4307",
-  "game_menu.cpp:4326",
-  "game_menu.cpp:4348",
-  "game_menu.cpp:4358",
-  "game_menu.cpp:4376",
-  "game_menu.cpp:4390"
+  "game_menu.cpp:4311",
+  "game_menu.cpp:4333",
+  "game_menu.cpp:4343",
+  "game_menu.cpp:4361",
+  "game_menu.cpp:4375"
  ],
  "Screenshot": [
   "report.cpp:1222"
@@ -5303,19 +5306,19 @@
   "vehicle_binds.cpp:275"
  ],
  "Section": [
-  "game_menu.cpp:5874"
+  "game_menu.cpp:5866"
  ],
  "Select": [
   "game_menu_account.inc:670"
  ],
  "Select the HD texture pack": [
-  "game_menu.cpp:761"
+  "game_menu.cpp:750"
  ],
  "Select the folder that holds your Battlefield 1943": [
-  "game_menu.cpp:740"
+  "game_menu.cpp:729"
  ],
  "Select your Battlefield 1943 package (in 5841097E\\000D0000)": [
-  "game_menu.cpp:725"
+  "game_menu.cpp:714"
  ],
  "Send now": [
   "game_menu_report.inc:1174"
@@ -5339,7 +5342,7 @@
   "report.cpp:77"
  ],
  "Sets every setting on this page at once. Potato is for integrated graphics and the oldest cards, Medium for a GTX 1060 or RX 580 at 1080p, Ultra for the fastest cards. Custom means a setting below was changed since. Some of them apply at the next start.": [
-  "game_menu.cpp:4491"
+  "game_menu.cpp:4476"
  ],
  "Settings marked NEXT START take effect when the game starts again.": [
   "game_menu_launcher.inc:4910"
@@ -5348,30 +5351,33 @@
   "f8_panel.cpp:472"
  ],
  "Shaders": [
-  "game_menu.cpp:4753"
+  "game_menu.cpp:4738"
  ],
  "Shadow quality": [
   "f8_panel.cpp:93",
-  "game_menu.cpp:4671",
+  "game_menu.cpp:4656",
   "game_menu_briefing.inc:61",
   "game_menu_briefing.inc:472"
  ],
  "Shadows": [
   "game_menu_briefing.inc:472"
  ],
+ "Shafts of sunlight round whatever stands before the sun: palms, buildings, clouds, your weapon. Strongest with the sun low and in view; none under an overcast. At night the moon throws fainter ones. Off is the original game's look. Applies at once.": [
+  "game_menu.cpp:5313"
+ ],
  "Shallow water": [
-  "game_menu.cpp:5658"
+  "game_menu.cpp:5650"
  ],
  "Share graphics data": [
-  "game_menu.cpp:5663"
+  "game_menu.cpp:5655"
  ],
  "Sharing": [
-  "game_menu.cpp:5663",
-  "game_menu.cpp:5667"
+  "game_menu.cpp:5655",
+  "game_menu.cpp:5659"
  ],
  "Sharpness": [
   "f8_panel.cpp:74",
-  "game_menu.cpp:4679"
+  "game_menu.cpp:4664"
  ],
  "Shortcut, art, controller": [
   "game_menu_launcher.inc:1971"
@@ -5387,7 +5393,7 @@
   "f8_panel.cpp:214"
  ],
  "Shown": [
-  "game_menu.cpp:5631"
+  "game_menu.cpp:5623"
  ],
  "Shown on the scoreboard and in the server list, from your next start.": [
   "game_menu_account.inc:718"
@@ -5396,10 +5402,10 @@
   "game_menu_account.inc:719"
  ],
  "Shows bf1943.log in its folder, to attach it to a report yourself.": [
-  "game_menu.cpp:5512"
+  "game_menu.cpp:5504"
  ],
  "Sight alignment": [
-  "game_menu.cpp:5633"
+  "game_menu.cpp:5625"
  ],
  "Signing in to the servers.": [
   "game_menu_launcher.inc:4698"
@@ -5409,43 +5415,43 @@
   "game_menu_launcher.inc:1675"
  ],
  "Small": [
-  "game_menu.cpp:5648"
+  "game_menu.cpp:5640"
  ],
  "Small (5 MB)": [
-  "game_menu.cpp:5499"
+  "game_menu.cpp:5491"
  ],
  "Smooth": [
-  "game_menu.cpp:4694"
+  "game_menu.cpp:4679"
  ],
  "Smooths jagged edges. FXAA is the lightest and softens the whole picture a little. SMAA finds the edges and smooths only those, so textures and text stay sharp: Low and Medium are faster, High and Ultra search further along each edge. CMAA 2 (Intel's) smooths edges and long slanted lines while leaving everything else untouched, the sharpest of the three; Ultra catches fainter edges.": [
-  "game_menu.cpp:4516"
+  "game_menu.cpp:4501"
  ],
  "Sniper scope (experimental)": [
-  "game_menu.cpp:5238"
+  "game_menu.cpp:5223"
  ],
  "So remember: want the original? Pick Classic. Want the new stuff? Pick Reborn Operations.": [
   "game_menu_briefing.inc:46"
  ],
  "Soft": [
-  "game_menu.cpp:5324",
+  "game_menu.cpp:5309",
   "game_menu_briefing.inc:62"
  ],
  "Soft shadows": [
-  "game_menu.cpp:5320",
+  "game_menu.cpp:5305",
   "game_menu_briefing.inc:62",
   "game_menu_briefing.inc:473"
  ],
  "Soft shadows where objects meet the ground and each other, under vehicles and in corners. Applies at once.": [
-  "game_menu.cpp:5346"
+  "game_menu.cpp:5338"
  ],
  "Softer": [
-  "game_menu.cpp:5324"
+  "game_menu.cpp:5309"
  ],
  "Soldier": [
   "game_menu_progress.inc:423"
  ],
  "Soldier controls": [
-  "game_menu.cpp:5063"
+  "game_menu.cpp:5048"
  ],
  "Some of your graphics settings take effect when the game starts, so it starts again when you finish (a few seconds).": [
   "game_menu_launcher.inc:1817",
@@ -5455,33 +5461,33 @@
   "report.h:30"
  ],
  "Sound problems in the log: the output running dry (crackles, gaps), voices cut short or starved of data, the game's mixer late. A line every 5 seconds when one happened, and one a minute either way.": [
-  "game_menu.cpp:5458"
+  "game_menu.cpp:5450"
  ],
  "Sound system": [
-  "game_menu.cpp:4836"
+  "game_menu.cpp:4821"
  ],
  "Southpaw": [
-  "game_menu.cpp:5066",
-  "game_menu.cpp:5070",
-  "game_menu.cpp:5073"
+  "game_menu.cpp:5051",
+  "game_menu.cpp:5055",
+  "game_menu.cpp:5058"
  ],
  "Southpaw stickdrive": [
-  "game_menu.cpp:5070"
+  "game_menu.cpp:5055"
  ],
  "Space": [
   "game_menu_report.inc:713"
  ],
  "Spatial upscaler": [
-  "game_menu.cpp:4631"
+  "game_menu.cpp:4616"
  ],
  "Spatial upscaler mode": [
-  "game_menu.cpp:4669"
+  "game_menu.cpp:4654"
  ],
  "Sprint": [
   "game_menu_controls.inc:77"
  ],
  "Squad colour": [
-  "game_menu.cpp:5652"
+  "game_menu.cpp:5644"
  ],
  "Squad {}": [
   "game_menu_pause.inc:83"
@@ -5490,10 +5496,10 @@
   "game_menu_launcher.inc:1490"
  ],
  "Stands still": [
-  "world_sync.cpp:752"
+  "world_sync.cpp:711"
  ],
  "Starting the game": [
-  "game_menu.cpp:6809"
+  "game_menu.cpp:6800"
  ],
  "Stats are not counted correctly during the playtest. All stats, leaderboards and achievements will be reset when the playtest ends.": [
   "game_menu_progress.inc:331",
@@ -5521,62 +5527,65 @@
   "reborn_achievements.cpp:40"
  ],
  "Stick deadzone": [
-  "game_menu.cpp:5011"
+  "game_menu.cpp:4996"
  ],
  "Stickdrive": [
-  "game_menu.cpp:5070"
+  "game_menu.cpp:5055"
  ],
  "Sticks": [
-  "game_menu.cpp:5119",
+  "game_menu.cpp:5104",
   "game_menu_controls.inc:610"
  ],
  "Sticks fly and look, A up, B down, LT faster, RT slower, L3 fast, LB/RB speed, Y HUD, Back off. Only yours.": [
-  "world_sync.cpp:630"
+  "world_sync.cpp:589"
  ],
  "Storm": [
-  "world_sync.cpp:743"
+  "world_sync.cpp:702"
  ],
  "Storm shake": [
-  "game_menu.cpp:4541"
+  "game_menu.cpp:4526"
  ],
  "Storm type": [
-  "world_sync.cpp:626"
+  "world_sync.cpp:585"
  ],
  "Storms": [
   "game_menu_briefing.inc:324"
  ],
  "Straight into the busiest server with room.": [
-  "game_menu.cpp:2479"
+  "game_menu.cpp:2464"
  ],
  "Strong": [
   "f8_panel.cpp:87",
-  "game_menu.cpp:5082",
-  "game_menu.cpp:5350",
-  "game_menu.cpp:5605"
+  "game_menu.cpp:5067",
+  "game_menu.cpp:5342",
+  "game_menu.cpp:5597"
  ],
  "Suggestion": [
   "report.cpp:78"
  ],
+ "Sun rays": [
+  "game_menu.cpp:5312"
+ ],
  "Sun shadows with soft edges that widen with the distance to what casts them, as real sunlight does: sharp at a post's foot, blurred under a tree's top. Off keeps the game's hard edges. Applies at once.": [
-  "game_menu.cpp:5321"
+  "game_menu.cpp:5306"
  ],
  "Sunlight bouncing off the ground and walls onto what is next to them. Applies at once.": [
-  "game_menu.cpp:5365"
+  "game_menu.cpp:5357"
  ],
  "Switch Custom FOV on to set it. Off, it follows your Field of view.": [
-  "game_menu.cpp:5292"
+  "game_menu.cpp:5277"
  ],
  "System default": [
-  "game_menu.cpp:4079"
+  "game_menu.cpp:4064"
  ],
  "System logging": [
-  "game_menu.cpp:5475"
+  "game_menu.cpp:5467"
  ],
  "TAA uses the Sharpness row below.": [
-  "game_menu.cpp:4599"
+  "game_menu.cpp:4584"
  ],
  "TAA works at your display's resolution.": [
-  "game_menu.cpp:4598"
+  "game_menu.cpp:4583"
  ],
  "TABS": [
   "game_menu_browser.inc:410",
@@ -5664,7 +5673,7 @@
   "game_menu_launcher.inc:5484"
  ],
  "THE SERVER LIST · SERVER FULL": [
-  "game_menu.cpp:3198"
+  "game_menu.cpp:3183"
  ],
  "THE SERVER LIST · SERVERS CLOSED": [
   "game_menu_launcher.inc:5485"
@@ -5695,7 +5704,7 @@
   "game_menu_briefing.inc:547"
  ],
  "THIS MATCH HAS A PASSWORD": [
-  "game_menu.cpp:2936"
+  "game_menu.cpp:2921"
  ],
  "THIS MONTH": [
   "game_menu_progress.inc:659"
@@ -5768,7 +5777,7 @@
   "game_menu_news.inc:702"
  ],
  "TRUSTED COMMUNITY SERVER": [
-  "game_menu.cpp:2837",
+  "game_menu.cpp:2822",
   "game_menu_browser.inc:255",
   "game_menu_home.inc:342"
  ],
@@ -5788,7 +5797,7 @@
   "game_menu_home.inc:301"
  ],
  "TV": [
-  "game_menu.cpp:4839"
+  "game_menu.cpp:4824"
  ],
  "TWO WAYS": [
   "game_menu_briefing.inc:49"
@@ -5817,34 +5826,34 @@
   "game_menu_browser.inc:437"
  ],
  "Tabs": [
-  "game_menu.cpp:3759"
+  "game_menu.cpp:3744"
  ],
  "Tag / name": [
   "game_menu_account.inc:654",
   "game_menu_account.inc:671"
  ],
  "Talk to the players near you through your microphone: both teams hear a voice close by, fading with distance. Push to talk sends while its key is held (Keyboard bindings), Open mic whenever you speak.": [
-  "game_menu.cpp:4846"
+  "game_menu.cpp:4831"
  ],
  "Tank": [
   "game_menu_progress.inc:522",
   "game_menu_progress.inc:901"
  ],
  "Telemetry": [
-  "game_menu.cpp:5667"
+  "game_menu.cpp:5659"
  ],
  "Text chat": [
-  "game_menu.cpp:5572"
+  "game_menu.cpp:5564"
  ],
  "Texture filtering": [
-  "game_menu.cpp:4703"
+  "game_menu.cpp:4688"
  ],
  "Textures": [
-  "game_menu.cpp:4717",
-  "game_menu.cpp:4724",
-  "game_menu.cpp:5394",
-  "game_menu.cpp:5401",
-  "game_menu.cpp:5419"
+  "game_menu.cpp:4702",
+  "game_menu.cpp:4709",
+  "game_menu.cpp:5386",
+  "game_menu.cpp:5393",
+  "game_menu.cpp:5411"
  ],
  "Thank you for playing. Everything you chose is in Settings, any time.": [
   "game_menu_setup.inc:405"
@@ -5865,7 +5874,7 @@
   "game_install.cpp:179"
  ],
  "That is not the password.": [
-  "game_menu.cpp:2972"
+  "game_menu.cpp:2957"
  ],
  "That name is kept for the Battlefield 1943 Reborn team. Choose another one.": [
   "game_menu_launcher.inc:1254"
@@ -5878,10 +5887,10 @@
   "game_menu_launcher.inc:1253"
  ],
  "That server is not on its backend's list any more. Open the server browser to see what is.": [
-  "game_menu.cpp:3634"
+  "game_menu.cpp:3619"
  ],
  "That server is not on the list any more. Open the server browser to see what is.": [
-  "game_menu.cpp:3590"
+  "game_menu.cpp:3575"
  ],
  "That tag is kept for the game's developers and bots. Choose another one.": [
   "text_filter.h:336"
@@ -5890,10 +5899,10 @@
   "game_menu_launcher.inc:4988"
  ],
  "The HUD and every on-screen element hidden while this panel is closed (Y in the free camera). Only yours.": [
-  "world_sync.cpp:632"
+  "world_sync.cpp:591"
  ],
  "The LAN match could not be started. Close the game, start it again and host it first.": [
-  "game_menu.cpp:3436"
+  "game_menu.cpp:3421"
  ],
  "The LAN match could not start its own services: another program on this PC already uses TCP 18241, 18246 or 18250 (another match, or a test backend: the test launcher runs one). Close it and host again.": [
   "game_menu_launcher.inc:4220"
@@ -5911,34 +5920,34 @@
   "game_menu_setup.inc:215"
  ],
  "The camera shaking from explosions and gunfire. Applies at once.": [
-  "game_menu.cpp:5613"
+  "game_menu.cpp:5605"
  ],
  "The camera's width in a vehicle's first person views: a plane's cockpit, a gun or turret seat, a tank's periscope. In a gun seat hold the left trigger or the right mouse button to zoom in. 86° is the game's own. Applies at once.": [
-  "game_menu.cpp:5282"
+  "game_menu.cpp:5267"
  ],
  "The camera's width in a vehicle's outside views: behind the tank, jeep, boat or plane. 86° is the game's own. Applies at once.": [
-  "game_menu.cpp:5287"
+  "game_menu.cpp:5272"
  ],
  "The chime that plays with an achievement's popup. Off: the popup alone, silent. Your own sounds\\achievement.wav in the game's user folder plays in place of the chime. Applies at once.": [
-  "game_menu.cpp:4829"
+  "game_menu.cpp:4814"
  ],
  "The cloud base over the sea. Low, the planes fly through the clouds.": [
-  "world_sync.cpp:621"
+  "world_sync.cpp:580"
  ],
  "The colour of your squad and your own icon on the HUD, the minimap and the maps, and of the squad list and squad chat. Radar green is the default. Original is the Xbox 360 game's own light blue. Shallow water is a soft green blue and Palm green a darker moss green. Applies at once.": [
-  "game_menu.cpp:5653"
+  "game_menu.cpp:5645"
  ],
  "The community servers have not updated to the new version yet. Play on the official Reborn servers instead.": [
   "game_menu_home.inc:187"
  ],
  "The connection to the server was lost": [
-  "game_menu.cpp:6778"
+  "game_menu.cpp:6769"
  ],
  "The controller's button for this action. Click the box (or A on it), then press the button: the action that had it takes this one's, so every action keeps one. Left and right go through the buttons. Esc keeps what it has; hold Esc for no button.": [
   "game_menu_controls.inc:579"
  ],
  "The controller's button, two keys and two mouse buttons for each action: any of them does it. Controller: click the slot (or A on it) for the next button; the two actions swap buttons. Keyboard and mouse: click a slot (or A on it), then press the key or the mouse button; the mouse columns also take the side buttons and, for the button actions, a wheel notch. Esc keeps what it has; hold Esc to clear the slot.": [
-  "game_menu.cpp:5169"
+  "game_menu.cpp:5154"
  ],
  "The controller's stick axis for this ({} as it starts). Click the box (or A on it), then push the stick the way that should be right or up: pushed left or down, the axis is inverted. Left and right go through the axes. Esc keeps what it has; hold Esc for none. The names are the game's Normal layouts; its own Southpaw and the other layouts move them again. In a plane yaw, roll and pitch can each be on any stick.": [
   "game_menu_controls.inc:171"
@@ -5968,7 +5977,7 @@
   "private_match.cpp:386"
  ],
  "The game could not sign in to that server's backend. Try again in a moment.": [
-  "game_menu.cpp:3488"
+  "game_menu.cpp:3473"
  ],
  "The game could not start.\n\nBattlefield 1943's program file did not load. Your game files may be incomplete or damaged.": [
   "start_failure.cpp:135"
@@ -5980,7 +5989,7 @@
   "game_menu_launcher.inc:4698"
  ],
  "The game uses the refresh rate Windows has set for your screen.": [
-  "game_menu.cpp:4368"
+  "game_menu.cpp:4353"
  ],
  "The game's achievements load with the game.": [
   "game_menu_progress.inc:621"
@@ -5989,88 +5998,88 @@
   "game_menu_progress.inc:1110"
  ],
  "The game's achievements, and Reborn's own.": [
-  "game_menu.cpp:2487"
+  "game_menu.cpp:2472"
  ],
  "The game's controls, its own settings and how to play.": [
-  "game_menu.cpp:2485"
+  "game_menu.cpp:2470"
  ],
  "The game's folders are not known yet.": [
   "private_match.cpp:370"
  ],
  "The game's main menu music in the launcher, made from your game files. Applies at once.": [
-  "game_menu.cpp:4806"
+  "game_menu.cpp:4791"
  ],
  "The game's own 12 are listed here once the game has started: join a match once, and they stay here from then on.": [
   "game_menu_progress.inc:1105"
  ],
  "The game's own brightness from its Image settings, 50% as it starts. Brightness and Gamma above change the picture on top of it.": [
-  "game_menu.cpp:4421"
+  "game_menu.cpp:4406"
  ],
  "The game's own button layouts for driving tanks, jeeps and boats.": [
-  "game_menu.cpp:5068"
+  "game_menu.cpp:5053"
  ],
  "The game's own button layouts for flying planes.": [
-  "game_menu.cpp:5071"
+  "game_menu.cpp:5056"
  ],
  "The game's own button layouts for playing on foot, from its Controls page.": [
-  "game_menu.cpp:5064"
+  "game_menu.cpp:5049"
  ],
  "The game's own controller sensitivity, 50% as it starts. Camera sensitivity above works on top of it.": [
-  "game_menu.cpp:5075"
+  "game_menu.cpp:5060"
  ],
  "The game's own friends list and invitations.": [
-  "game_menu.cpp:2481"
+  "game_menu.cpp:2466"
  ],
  "The game's own help with aiming at enemies while you aim with a controller. Off, the aim moves only as you move it.": [
-  "game_menu.cpp:5047"
+  "game_menu.cpp:5032"
  ],
  "The game's own play reports, from its Sound / Image page. They went to EA's servers, which are gone, so this changes nothing you can see.": [
-  "game_menu.cpp:5668"
+  "game_menu.cpp:5660"
  ],
  "The game's own tutorial: its training ground on Wake Island, played offline at your own pace. Before the game runs it starts the game first, then the tutorial.": [
   "game_menu_launcher.inc:4393"
  ],
  "The game's own vibration strength. Vibration and Vibration strength above work on top of it.": [
-  "game_menu.cpp:5079"
+  "game_menu.cpp:5064"
  ],
  "The game's screen blur from nearby explosions, bullets and low health. Applies at once.": [
-  "game_menu.cpp:5611"
+  "game_menu.cpp:5603"
  ],
  "The game's text, crosshairs, minimap compass and HUD icons. Original: as the game draws them, made for 720p. High-Res: sharp copies your game builds from its own files, at your screen's resolution. Applies at once.": [
-  "game_menu.cpp:5420"
+  "game_menu.cpp:5412"
  ],
  "The game's textures at twice their size, from an HD texture pack you have imported. Uses more graphics memory. Applies at the next start.": [
-  "game_menu.cpp:4718",
-  "game_menu.cpp:5395"
+  "game_menu.cpp:4703",
+  "game_menu.cpp:5387"
  ],
  "The game's tutorial": [
-  "game_menu.cpp:6816",
+  "game_menu.cpp:6807",
   "game_menu_launcher.inc:4464",
   "game_menu_launcher.inc:4480"
  ],
  "The game's tutorial on Wake Island, its controls on foot, in vehicles and in planes, and the credits.": [
-  "game_menu.cpp:2489"
+  "game_menu.cpp:2474"
  ],
  "The hour the match starts at: left and right move the sun, or the moon at night, a quarter hour; drag it with the mouse, or type it (18:30).": [
   "game_menu_launcher.inc:3142"
  ],
  "The join did not go through": [
-  "game_menu.cpp:6821"
+  "game_menu.cpp:6812"
  ],
  "The key can be changed here and in Settings, Controls.": [
   "game_menu_setup.inc:314"
  ],
  "The keys and mouse buttons for each of the game's actions, when Keyboard & mouse is on.": [
-  "game_menu.cpp:5088"
+  "game_menu.cpp:5073"
  ],
  "The kind of match. Each map has its own in the game: Conquest on Wake Island, Guadalcanal and Iwo Jima (take and hold the flags), Air Superiority on Coral Sea (fighters only). All modes: any of the four in one rotation.": [
   "game_menu_launcher.inc:4086"
  ],
  "The language of these menus and of the game's own text (its menus, HUD and loading screens). These menus change at once; the game's own text at the next start.": [
-  "game_menu.cpp:5554"
+  "game_menu.cpp:5546"
  ],
  "The last 30 seconds of every frame kept in memory and written to the log when something goes wrong: a frame over 100 ms while playing, a hang, a crash, or your mark key (F10). Applies at once.": [
-  "game_menu.cpp:5482"
+  "game_menu.cpp:5474"
  ],
  "The last {} lines of {} (the run before this one, which played {}: this run has no match)": [
   "report.cpp:1143"
@@ -6097,7 +6106,7 @@
   "game_menu_launcher.inc:4225"
  ],
  "The map could not be loaded": [
-  "game_menu.cpp:6783"
+  "game_menu.cpp:6774"
  ],
  "The map file your game has under this name is for another map ({}).": [
   "custom_maps.cpp:1556"
@@ -6106,7 +6115,7 @@
   "game_menu_launcher.inc:4056"
  ],
  "The match's host does not answer. Try again in a moment.": [
-  "game_menu.cpp:2973"
+  "game_menu.cpp:2958"
  ],
  "The match's name in the server browser. Type it with the keyboard, or A for the on screen keys; left empty it is your name's match. On a controller, right moves over to the Levels.": [
   "game_menu_launcher.inc:3086"
@@ -6115,19 +6124,19 @@
   "game_menu_launcher.inc:3092"
  ],
  "The microphone the voice chat records you from. System default follows your system's default microphone. Applies at once.": [
-  "game_menu.cpp:4790"
+  "game_menu.cpp:4775"
  ],
  "The minimap's size, apart from the HUD scale. Applies at once.": [
-  "game_menu.cpp:5646"
+  "game_menu.cpp:5638"
  ],
  "The most frames the game draws a second. The game updates its world 30 times a second, so these rates keep motion even. The Xbox 360 ran it at 30. Applies at once.": [
-  "game_menu.cpp:4441"
+  "game_menu.cpp:4426"
  ],
  "The mouse moves the stick: left and right roll, back and forward pitch. A and D are the rudder. Tell us how it feels.": [
-  "game_menu.cpp:2404"
+  "game_menu.cpp:2389"
  ],
  "The name other players see in the game.": [
-  "game_menu.cpp:5538"
+  "game_menu.cpp:5530"
  ],
  "The new world": [
   "game_menu_briefing.inc:467"
@@ -6155,7 +6164,7 @@
   "game_menu_briefing.inc:315"
  ],
  "The original menus' own sounds as you move and press in our menus and the pause, made from your game files. Applies at once.": [
-  "game_menu.cpp:4811"
+  "game_menu.cpp:4796"
  ],
  "The original vehicles": [
   "game_menu_briefing.inc:317"
@@ -6200,7 +6209,7 @@
   "report.cpp:1478"
  ],
  "The resolution the ambient occlusion works at. Half costs about half as much and looks nearly the same; worth it on handhelds and integrated graphics. Auto: full on smaller pictures, half from 1080p up. Applies at once.": [
-  "game_menu.cpp:5359"
+  "game_menu.cpp:5351"
  ],
  "The schedule sets the time, clouds, weather and fog. These stay yours for every round.": [
   "game_menu_launcher.inc:3760"
@@ -6215,7 +6224,7 @@
   "game_menu_browser.inc:765"
  ],
  "The server list stopped answering while you waited for a place. Try again in a moment.": [
-  "game_menu.cpp:3180"
+  "game_menu.cpp:3165"
  ],
  "The server picks the world: the sky, the weather and the time of day.": [
   "game_menu_briefing.inc:40"
@@ -6227,8 +6236,8 @@
   "game_menu_launcher.inc:4697"
  ],
  "The servers do not answer. Check your internet connection.": [
-  "game_menu.cpp:1292",
-  "game_menu.cpp:1301"
+  "game_menu.cpp:1281",
+  "game_menu.cpp:1290"
  ],
  "The servers play a newer version than this game's, {}. Update now: it takes a moment, and the game starts again by itself.": [
   "game_menu_launcher.inc:5425"
@@ -6243,31 +6252,31 @@
   "f8_panel.cpp:426"
  ],
  "The shadow maps' detail. Original draws them at the render resolution. Applies at the next start.": [
-  "game_menu.cpp:4672"
+  "game_menu.cpp:4657"
  ],
  "The single file in 5841097E\\000D0000, from your console's drive or a backup you made": [
   "game_menu_launcher.inc:716"
  ],
  "The size of the HUD and the crosshair on foot and in vehicles. 100% is the game's own; the three crosshairs over the slider show the size you pick. The minimap has its own size below. Applies at once.": [
-  "game_menu.cpp:5642"
+  "game_menu.cpp:5634"
  ],
  "The size of the game's window. Applies at the next start.": [
-  "game_menu.cpp:4307"
+  "game_menu.cpp:4292"
  ],
  "The size your screen switches to while the game runs.": [
-  "game_menu.cpp:4326"
+  "game_menu.cpp:4311"
  ],
  "The soldiers' voices: Localized in your game's language, Original as they were recorded.": [
-  "game_menu.cpp:4841"
+  "game_menu.cpp:4826"
  ],
  "The times Reborn Operations plays its rounds at: Night Ops (18:30, the storm building with the tickets), Daybreak (06:10, the same build) and Daytime (Classic), the original game's afternoon. Every player is told each round and the next in the chat.": [
   "game_menu_launcher.inc:3097"
  ],
  "The training level did not load.": [
-  "game_menu.cpp:6817"
+  "game_menu.cpp:6808"
  ],
  "The tutorial did not start": [
-  "game_menu.cpp:6816"
+  "game_menu.cpp:6807"
  ],
  "The update did not contain the game's program.": [
   "update.cpp:65"
@@ -6276,16 +6285,16 @@
   "update.cpp:68"
  ],
  "The upscaler above does this.": [
-  "game_menu.cpp:4643"
+  "game_menu.cpp:4628"
  ],
  "The upscaler below antialiases the picture itself.": [
-  "game_menu.cpp:4525"
+  "game_menu.cpp:4510"
  ],
  "The upscaler sharpens the picture itself.": [
-  "game_menu.cpp:4683"
+  "game_menu.cpp:4668"
  ],
  "The upscaler's own sharpening of its result (AMD FSR). Applies at once.": [
-  "game_menu.cpp:4590"
+  "game_menu.cpp:4575"
  ],
  "The whole report as text on your clipboard.": [
   "game_menu_report.inc:1102"
@@ -6322,10 +6331,10 @@
   "game_menu_account.inc:397"
  ],
  "This match has no world settings to change.": [
-  "world_sync.cpp:566"
+  "world_sync.cpp:525"
  ],
  "This match plays the custom map {}. {} Your game left the match.": [
-  "game_menu.cpp:6638"
+  "game_menu.cpp:6630"
  ],
  "This name is kept for the Battlefield 1943 Reborn team: nobody else can play under it or a name like it. Choose a name of your own.": [
   "game_menu_account.inc:295"
@@ -6347,22 +6356,22 @@
   "game_menu_pause.inc:61"
  ],
  "This server is available for testing and feedback purposes only. It is not representative of the stable gameplay experience and is not recommended for normal gameplay.": [
-  "game_menu.cpp:2829"
+  "game_menu.cpp:2814"
  ],
  "This server is far away from you. You may experience rubber-banding or overall poorer network performance.": [
-  "game_menu.cpp:2748"
+  "game_menu.cpp:2733"
  ],
  "This server is known to have potential game breaking issues. Increasing the server tick rate introduces changes to the physics engine, which is currently being decoupled from its original timing. This may cause unexpected behaviour, physics inconsistencies, broken mechanics or other gameplay issues.": [
-  "game_menu.cpp:2826"
+  "game_menu.cpp:2811"
  ],
  "This server is not on the main server list: it runs on its own backend, as LAN servers do. The game starts again to join it. The start after that is back on the main servers.": [
-  "game_menu.cpp:3598"
+  "game_menu.cpp:3583"
  ],
  "This server is run by a member of our community. It's in good standing, so we've listed it with ours on the Reborn tab as a Trusted Community Server.": [
-  "game_menu.cpp:2812"
+  "game_menu.cpp:2797"
  ],
  "This server runs the game at {} Hz and your game is running at {} Hz. The game starts again at the server's rate and joins it.": [
-  "game_menu.cpp:3521"
+  "game_menu.cpp:3506"
  ],
  "This video was made by Leotseil Gaming, a player in the community. Leotseil Gaming is not associated with the development of Battlefield 1943 Reborn.": [
   "game_menu_tutorial.inc:121"
@@ -6394,14 +6403,14 @@
  ],
  "Time of day": [
   "game_menu_briefing.inc:468",
-  "world_sync.cpp:609"
+  "world_sync.cpp:568"
  ],
  "Time passes": [
-  "world_sync.cpp:608"
+  "world_sync.cpp:567"
  ],
  "Toggle": [
-  "game_menu.cpp:4935",
-  "game_menu.cpp:5044"
+  "game_menu.cpp:4920",
+  "game_menu.cpp:5029"
  ],
  "Toggle camera": [
   "game_menu_launcher.inc:4511",
@@ -6426,10 +6435,10 @@
   "game_menu_setup.inc:308"
  ],
  "Training": [
-  "game_menu.cpp:6816"
+  "game_menu.cpp:6807"
  ],
  "Transparent edges": [
-  "game_menu.cpp:4689"
+  "game_menu.cpp:4674"
  ],
  "Try again": [
   "game_menu_launcher.inc:5622",
@@ -6446,7 +6455,7 @@
   "vehicle_binds.cpp:248"
  ],
  "Turn the camera with the mouse. Off, it turns with the keys bound to the right stick.": [
-  "game_menu.cpp:4940"
+  "game_menu.cpp:4925"
  ],
  "Twenty letters and numbers": [
   "game_menu_account.inc:324"
@@ -6458,14 +6467,14 @@
   "game_menu_controls.inc:532"
  ],
  "Type": [
-  "game_menu.cpp:3758",
-  "game_menu.cpp:3759",
+  "game_menu.cpp:3743",
+  "game_menu.cpp:3744",
   "game_menu_account.inc:648",
   "game_menu_report.inc:713",
   "game_menu_report.inc:716"
  ],
  "Type an address, like 203.0.113.24:18300, or a name.": [
-  "game_menu.cpp:3356"
+  "game_menu.cpp:3341"
  ],
  "Type or paste the code you got when you protected your name: your name, rank and awards come to this PC. Spaces, dashes and small letters are fine.": [
   "game_menu_account.inc:821"
@@ -6529,10 +6538,10 @@
   "game_menu_launcher.inc:5636"
  ],
  "US CENTRAL PLAYTEST": [
-  "game_menu.cpp:2837"
+  "game_menu.cpp:2822"
  ],
  "US Central servers are currently playtesting a new server build. You may experience issues on this version.": [
-  "game_menu.cpp:2817"
+  "game_menu.cpp:2802"
  ],
  "USE THIS PRESET": [
   "game_menu_settings.inc:493",
@@ -6543,20 +6552,20 @@
   "game_menu.cpp:265"
  ],
  "Ultra (4x)": [
-  "game_menu.cpp:4675"
+  "game_menu.cpp:4660"
  ],
  "Ultra Performance": [
-  "game_menu.cpp:4588"
+  "game_menu.cpp:4573"
  ],
  "Unlimited": [
   "f8_panel.cpp:102",
-  "game_menu.cpp:4438"
+  "game_menu.cpp:4423"
  ],
  "Unlocked. Only your own game draws it: other players do not see it yet.": [
   "game_menu_launcher.inc:4873"
  ],
  "Unpacked game (default.xex)": [
-  "game_menu.cpp:724"
+  "game_menu.cpp:713"
  ],
  "Untick": [
   "game_menu_account.inc:639"
@@ -6589,34 +6598,34 @@
   "game_menu_setup.inc:396"
  ],
  "Uploads graphics pipeline state, shader hashes, a random install ID, the game version, the renderer API and levels played. Requires a configured upload endpoint.": [
-  "game_menu.cpp:5664"
+  "game_menu.cpp:5656"
  ],
  "Upscaler": [
   "f8_panel.cpp:79",
-  "game_menu.cpp:4574"
+  "game_menu.cpp:4559"
  ],
  "Upscaler mode": [
   "f8_panel.cpp:81",
-  "game_menu.cpp:4582"
+  "game_menu.cpp:4567"
  ],
  "Upscaler sharpness": [
-  "game_menu.cpp:4589"
+  "game_menu.cpp:4574"
  ],
  "Upscaler's": [
   "f8_panel.cpp:76"
  ],
  "Upscaling": [
+  "game_menu.cpp:4559",
+  "game_menu.cpp:4567",
   "game_menu.cpp:4574",
-  "game_menu.cpp:4582",
-  "game_menu.cpp:4589",
-  "game_menu.cpp:4631",
-  "game_menu.cpp:4669"
+  "game_menu.cpp:4616",
+  "game_menu.cpp:4654"
  ],
  "Use this folder": [
   "game_menu_launcher.inc:688"
  ],
  "Used when Keyboard & mouse is on.": [
-  "game_menu.cpp:4894"
+  "game_menu.cpp:4879"
  ],
  "Uses every CPU core. Faster, but some PCs crash. From the next start.": [
   "game_menu_launcher.inc:993"
@@ -6658,22 +6667,22 @@
   "game_menu_settings.inc:12"
  ],
  "Vehicle FOV (1st person)": [
-  "game_menu.cpp:5281"
+  "game_menu.cpp:5266"
  ],
  "Vehicle FOV (3rd person)": [
-  "game_menu.cpp:5286"
+  "game_menu.cpp:5271"
  ],
  "Vehicle camera (D-pad up)": [
   "game_menu_controls.inc:81"
  ],
  "Vehicle camera sensitivity": [
-  "game_menu.cpp:5003"
+  "game_menu.cpp:4988"
  ],
  "Vehicle sensitivity": [
-  "game_menu.cpp:4913"
+  "game_menu.cpp:4898"
  ],
  "Verbose": [
-  "game_menu.cpp:5494"
+  "game_menu.cpp:5486"
  ],
  "Version": [
   "game_menu_browser.inc:870"
@@ -6685,11 +6694,11 @@
   "game_menu_launcher.inc:5641"
  ],
  "Vibration": [
-  "game_menu.cpp:5053",
+  "game_menu.cpp:5038",
   "game_menu_controls.inc:493"
  ],
  "Vibration strength": [
-  "game_menu.cpp:5055"
+  "game_menu.cpp:5040"
  ],
  "Vibration, the game's own layouts": [
   "game_menu_controls.inc:1049"
@@ -6701,25 +6710,25 @@
   "game_menu_launcher.inc:694"
  ],
  "Voice chat": [
-  "game_menu.cpp:4845",
-  "game_menu.cpp:4845",
-  "game_menu.cpp:4852",
-  "game_menu.cpp:4856"
+  "game_menu.cpp:4830",
+  "game_menu.cpp:4830",
+  "game_menu.cpp:4837",
+  "game_menu.cpp:4841"
  ],
  "Voice chat is on in every match, and it is how a squad wins. Players near you hear you: both teams, within about {} metres, from where you stand, fading with distance. Pick how your mic works.": [
   "game_menu_setup.inc:295"
  ],
  "Voice volume": [
-  "game_menu.cpp:4852"
+  "game_menu.cpp:4837"
  ],
  "Voice-over volume": [
-  "game_menu.cpp:4818"
+  "game_menu.cpp:4803"
  ],
  "Voiceover language": [
-  "game_menu.cpp:4840"
+  "game_menu.cpp:4825"
  ],
  "Voices volume": [
-  "game_menu.cpp:4799"
+  "game_menu.cpp:4784"
  ],
  "WANT THE NEW STUFF?": [
   "game_menu_briefing.inc:565"
@@ -6781,8 +6790,8 @@
   "game_menu_setup.inc:24"
  ],
  "Waiting for a place": [
-  "game_menu.cpp:6803",
-  "game_menu.cpp:6804"
+  "game_menu.cpp:6794",
+  "game_menu.cpp:6795"
  ],
  "Warrant Officer": [
   "game_menu_launcher.inc:1491"
@@ -6791,19 +6800,19 @@
   "game_menu_launcher.inc:691"
  ],
  "Weak": [
-  "game_menu.cpp:5082"
+  "game_menu.cpp:5067"
  ],
  "Weapon FOV": [
-  "game_menu.cpp:5268"
+  "game_menu.cpp:5253"
  ],
  "Weather": [
-  "game_menu.cpp:4537",
-  "game_menu.cpp:4541",
-  "game_menu.cpp:4549",
-  "world_sync.cpp:614"
+  "game_menu.cpp:4522",
+  "game_menu.cpp:4526",
+  "game_menu.cpp:4534",
+  "world_sync.cpp:573"
  ],
  "Weather volume": [
-  "game_menu.cpp:4802"
+  "game_menu.cpp:4787"
  ],
  "Welcome back, {}. Your name and your progress are back on this PC (the name from your next start).": [
   "game_menu_launcher.inc:1318"
@@ -6812,7 +6821,7 @@
   "game_menu_launcher.inc:1321"
  ],
  "What aiming does with a submachine gun. Zoom In is the game's own: the gun is pulled in and you aim with the crosshair. Iron Sight brings the gun's own sights to your eye, as the rifles and pistols do. Only your view changes: where the shots go is the same. Applies at once.": [
-  "game_menu.cpp:5623"
+  "game_menu.cpp:5615"
  ],
  "What every button does, as the game sets it out: on foot, in vehicles and boats, and in planes, in your own button style.": [
   "game_menu_launcher.inc:4395"
@@ -6821,52 +6830,52 @@
   "game_menu_controls.inc:362"
  ],
  "What moving the mouse forward and back flies in a plane. Pitch as it starts (Invert flight says which way). What the mouse does not fly stays on the keys (Bindings, Air vehicles).": [
-  "game_menu.cpp:4973"
+  "game_menu.cpp:4958"
  ],
  "What moving the mouse left and right flies in a plane. Roll as it starts. What the mouse does not fly stays on the keys (Bindings, Air vehicles), and an axis both fly takes the stronger.": [
-  "game_menu.cpp:4968"
+  "game_menu.cpp:4953"
  ],
  "What the weather builds where it is strong: a thunderstorm (towering clouds, heavy rain and lightning over one stretch of the map), or a hurricane (a calm eye, its wall and spiral rain bands). Both come in from the sea as the weather rises and cover the map at 100%.": [
   "game_menu_launcher.inc:3161"
  ],
  "What the weather builds: a thunderstorm, or a hurricane with its eye and spiral rain bands.": [
-  "world_sync.cpp:627"
+  "world_sync.cpp:586"
  ],
  "What you listen on, as the game's own setting: it mixes its sound for that.": [
-  "game_menu.cpp:4837"
+  "game_menu.cpp:4822"
  ],
  "What {} does in the game.": [
-  "game_menu.cpp:5112"
+  "game_menu.cpp:5097"
  ],
  "Where do I find them?": [
   "game_menu_launcher.inc:693"
  ],
  "Where other players' voices play, for example a headset while the game plays on speakers. System default follows your system's default device. Applies at once.": [
-  "game_menu.cpp:4786"
+  "game_menu.cpp:4771"
  ],
  "Where the game's sound plays: the battle, the music, the menus' sounds and the achievement chime. System default follows your system's default device. Applies at once.": [
-  "game_menu.cpp:4781"
+  "game_menu.cpp:4766"
  ],
  "Where you kept it": [
   "game_menu_account.inc:322"
  ],
  "Where you stand among every player.": [
-  "game_menu.cpp:2488"
+  "game_menu.cpp:2473"
  ],
  "Which buttons our menus show in their hints. Automatic follows what you used last: the Xbox 360's buttons for a controller, the keys for the keyboard and mouse.": [
-  "game_menu.cpp:4882"
+  "game_menu.cpp:4867"
  ],
  "Which display the game opens on. Applies at the next start.": [
-  "game_menu.cpp:4292"
+  "game_menu.cpp:4277"
  ],
  "Which way a plane pitches. Normal: pushing the stick up climbs. Inverted: pushing it up dives, as in a real plane.": [
-  "game_menu.cpp:5028"
+  "game_menu.cpp:5013"
  ],
  "Which way the camera turns when you push the right stick left or right.": [
-  "game_menu.cpp:5015"
+  "game_menu.cpp:5000"
  ],
  "While you aim down the sights, the back of the gun near your eye goes softly out of focus, less toward its front; the sights and what you aim at stay sharp. Off: everything stays sharp. Applies at once.": [
-  "game_menu.cpp:5598"
+  "game_menu.cpp:5590"
  ],
  "Who made Battlefield 1943 Reborn, the original game's makers, and the parts it is built with.": [
   "game_menu_launcher.inc:4397"
@@ -6881,29 +6890,29 @@
   "game_menu_controls.inc:42"
  ],
  "Wind": [
-  "world_sync.cpp:620"
+  "world_sync.cpp:579"
  ],
  "Window mode": [
-  "game_menu.cpp:4277",
+  "game_menu.cpp:4262",
   "game_menu_briefing.inc:476"
  ],
  "Window size": [
-  "game_menu.cpp:4307"
+  "game_menu.cpp:4292"
  ],
  "Windowed": [
-  "game_menu.cpp:4278"
+  "game_menu.cpp:4263"
  ],
  "Windows runs your screen at {}, but it can run at {}. Your screen shows at most {} pictures a second until then.": [
-  "game_menu.cpp:4365"
+  "game_menu.cpp:4350"
  ],
  "With Fill screen on an ultrawide screen: Edges puts the minimap and ammo at the screen's sides; Centered keeps the whole HUD in 16:9 in the middle.": [
-  "game_menu.cpp:4391"
+  "game_menu.cpp:4376"
  ],
  "With Motion blur on: soldiers, vehicles and other moving things blur by their own movement too, not only the camera's. Applies at once.": [
-  "game_menu.cpp:5593"
+  "game_menu.cpp:5585"
  ],
  "With SMG aiming at Iron Sight: whether the crosshair shows while you aim down the sights. Hidden is how the rifles and pistols aim. Applies at once.": [
-  "game_menu.cpp:5629"
+  "game_menu.cpp:5621"
  ],
  "With a controller: A opens them and types, X deletes, Start connects. A keyboard types straight in.": [
   "game_menu_browser.inc:1050"
@@ -6912,7 +6921,7 @@
   "game_menu_launcher.inc:4184"
  ],
  "Works out half of the clouds' pixels each frame and fills in the rest from their neighbours and the last frames, and takes half the steps through a storm's rain shafts: the sky looks the same standing still and a little softer while turning fast, for a noticeably higher frame rate on handhelds and integrated graphics. Applies at once.": [
-  "game_menu.cpp:4550"
+  "game_menu.cpp:4535"
  ],
  "Write it down, or take a photo of it with your phone.": [
   "game_menu_account.inc:438"
@@ -6932,7 +6941,7 @@
   "vehicle_binds.cpp:279"
  ],
  "YES": [
-  "game_menu.cpp:6506",
+  "game_menu.cpp:6498",
   "game_menu_pause.inc:379",
   "game_menu_pause.inc:394"
  ],
@@ -6982,7 +6991,7 @@
   "game_menu_language.inc:204"
  ],
  "Yaw (rudder)": [
-  "game_menu.cpp:4966",
+  "game_menu.cpp:4951",
   "vehicle_binds.cpp:301"
  ],
  "Yaw left (rudder)": [
@@ -6997,7 +7006,7 @@
   "game_menu_browser.inc:716"
  ],
  "You are connecting to an experimental server currently testing a {}Hz server tick rate.": [
-  "game_menu.cpp:2806"
+  "game_menu.cpp:2791"
  ],
  "You are in an early playtest of Battlefield 1943 Reborn. The menus you see are a placeholder; the game behind them is what we are testing. What helps us most right now: how stable the servers and the game are for you, and every bug you find. New content comes once that is solid.": [
   "game_menu_setup.inc:365"
@@ -7006,15 +7015,15 @@
   "game_menu_launcher.inc:1766"
  ],
  "You go back to the main menu, and your custom match ends for everyone in it.": [
-  "game_menu.cpp:6496",
+  "game_menu.cpp:6488",
   "game_menu_pause.inc:391"
  ],
  "You go back to the main menu. Your score in this round stays with the server.": [
-  "game_menu.cpp:6497",
+  "game_menu.cpp:6489",
   "game_menu_pause.inc:392"
  ],
  "You join by yourself when a place opens. Waiting {}:{:02d}.": [
-  "game_menu.cpp:3235"
+  "game_menu.cpp:3220"
  ],
  "You join the other team. Your soldier dies and you spawn at your new team's base; it counts as a death. A server may refuse it to keep the teams even.": [
   "game_menu_pause.inc:377"
@@ -7029,10 +7038,10 @@
   "game_menu_briefing.inc:45"
  ],
  "Your Discord profile shows what you are doing: the menus, or the map, your team, the server's name and how many play, with the time in the match. Never an address or another player's name. Needs the Discord app running on this PC. Applies at once.": [
-  "game_menu.cpp:5568"
+  "game_menu.cpp:5560"
  ],
  "Your PC and the game's health in the log: the system at the start; every minute the memory in use (the game's and the PC's), the CPU, the game's file reads, power and the CPU's clock; as they happen, a change to battery, the CPU slowed by heat or power saving, memory running out, the window losing focus.": [
-  "game_menu.cpp:5476"
+  "game_menu.cpp:5468"
  ],
  "Your PC is starting the match's server. You join it as soon as it is up.": [
   "game_menu_launcher.inc:4258"
@@ -7050,7 +7059,7 @@
   "game_menu_report.inc:1091"
  ],
  "Your controls' settings and bindings in the log at the start, beside the controllers connected and removed.": [
-  "game_menu.cpp:5472"
+  "game_menu.cpp:5464"
  ],
  "Your game could not build the map from its game files.": [
   "custom_maps.cpp:1563"
@@ -7077,7 +7086,7 @@
   "game_menu_report.inc:1092"
  ],
  "Your log is anonymized as it is written: your soldier name, other players' names, your PC and user names, addresses, keys and codes are replaced, and chat text is left out. Report an issue sends it only when you choose to.": [
-  "game_menu.cpp:5501"
+  "game_menu.cpp:5493"
  ],
  "Your logs folder is open (this run's log selected).": [
   "game_menu_report.inc:1047"
@@ -7122,17 +7131,17 @@
   "game_menu_launcher.inc:4218"
  ],
  "Your service record: rank, awards and best rounds.": [
-  "game_menu.cpp:2484"
+  "game_menu.cpp:2469"
  ],
  "Your soldier leaves the field and you pick a new spawn point. It counts as a death.": [
-  "game_menu.cpp:6498",
+  "game_menu.cpp:6490",
   "game_menu_pause.inc:393"
  ],
  "Your soldier name is not allowed. Choose a new one.": [
   "game_menu_launcher.inc:1021"
  ],
  "Your team is not known yet. Try again once you have spawned.": [
-  "game_menu.cpp:6339"
+  "game_menu.cpp:6331"
  ],
  "Your voice goes out as you talk; a short pause closes it.": [
   "game_menu_setup.inc:307"
@@ -7144,7 +7153,7 @@
   "game_menu_controls.inc:70"
  ],
  "Zoom In": [
-  "game_menu.cpp:5627"
+  "game_menu.cpp:5619"
  ],
  "[Squad]": [
   "game_menu_pause.inc:125"
@@ -7272,10 +7281,10 @@
   "game_menu_progress.inc:493"
  ],
  "{} (not connected)": [
-  "game_menu.cpp:4082"
+  "game_menu.cpp:4067"
  ],
  "{} (not on this display)": [
-  "game_menu.cpp:4337"
+  "game_menu.cpp:4322"
  ],
  "{} (not timed yet)": [
   "game_menu_settings.inc:577"
@@ -7313,8 +7322,8 @@
   "game_menu_launcher.inc:2518"
  ],
  "{} MB imported": [
-  "game_menu.cpp:4735",
-  "game_menu.cpp:5412"
+  "game_menu.cpp:4720",
+  "game_menu.cpp:5404"
  ],
  "{} MIN": [
   "game_menu_launcher.inc:2656",
@@ -7390,7 +7399,7 @@
   "game_menu_controls.inc:383"
  ],
  "{} and {}": [
-  "game_menu.cpp:4666"
+  "game_menu.cpp:4651"
  ],
  "{} are hooked into the game. If the game crashes at its first frame, close it or turn its overlay off for bf1943.exe, and say so in your report.": [
   "game_menu_report.inc:784"
@@ -7448,7 +7457,7 @@
  ],
  "{} min": [
   "game_menu_progress.inc:161",
-  "world_sync.cpp:752"
+  "world_sync.cpp:711"
  ],
  "{} min ago": [
   "report.cpp:506"

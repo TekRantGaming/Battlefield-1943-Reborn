@@ -1,3 +1,6 @@
 [submodule "bf/third_party/native-x-renderer/thirdparty/diligent-core"]
 	path = bf/third_party/native-x-renderer/thirdparty/diligent-core
 	url = https://github.com/DiligentGraphics/DiligentCore.git
+[submodule "bf/third_party/weathersphere"]
+	path = bf/third_party/weathersphere
+	url = https://github.com/ThatZaliaSGuy/WeatherSphere.git

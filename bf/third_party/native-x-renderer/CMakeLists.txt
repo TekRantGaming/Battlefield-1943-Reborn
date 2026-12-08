@@ -108,6 +108,7 @@ add_library(native_x_renderer STATIC
     src/aa.cpp
     src/grass.cpp
     src/gtao.cpp
+    src/christmas.cpp
     src/ssgi.cpp
     src/scaling.cpp
     src/upscaler.cpp
@@ -117,9 +118,8 @@ add_library(native_x_renderer STATIC
     src/dof.cpp
     src/shadows.cpp
     src/fluid.cpp
-    src/ground_fog.cpp
-    src/cloud_mass.cpp
     src/sky.cpp
+    src/weathersphere_host.cpp  # WeatherSphere's host (ws::Host) over Diligent and the game (layout plan step 7)
     src/weapon_export.cpp
     src/weapon_skin.cpp
     src/motion_blur.cpp
@@ -149,6 +149,49 @@ target_include_directories(native_x_renderer PRIVATE "${REXSDK_DIR}/src/gpu/xeno
 # The SDK's ImGui headers (overlay.cpp draws its dialogs, D75): rexruntime does not pass them on when the SDK is
 # built from source; the symbols come from its DLL.
 target_include_directories(native_x_renderer PRIVATE "${REXSDK_DIR}/thirdparty/imgui")
+# WeatherSphere's GLSL (the sky, clouds, fog, rain, wind, lens, wetness, sun rays, storm and ground fog fluids, cloud
+# mass): its shaders/ folder (bf/third_party/weathersphere, the submodule), embedded at build time as raw strings in
+# weathersphere_glsl.h (WeatherSphere's cmake/WeatherSphereGlsl.cmake, from bf/CMakeLists.txt's add_subdirectory).
+# shaders/weathersphere_ext.glsl holds this renderer's own lines inside those shaders (not WeatherSphere's), put at
+# their extension points (with none, WeatherSphere's own lines are there); the community extensions' pieces are in
+# their own files (below); shaders/manifest.txt the renderer's own GLSL beside them (the Community Night show), in
+# community_show_glsl.h. The shaders the game compiles are the same, byte for byte, as when they were strings here.
+if(NOT COMMAND weathersphere_embed_glsl)
+  message(FATAL_ERROR "NativeXRenderer needs WeatherSphere (bf/third_party/weathersphere) added before it")
+endif()
+# The community extensions (layout plan step 7): TekRantGaming and contributors' Community Night show
+# (src/community_show.cpp, shaders/community_show_ext.glsl and community_show.glsl) and night rooms
+# (src/night_rooms.cpp, shaders/night_rooms_ext.glsl), drawn inside WeatherSphere's sky through its extension hooks
+# (ws::Extension). OFF: built without them (no show, no lit rooms; the sky block's slots 2 and 3 WeatherSphere's
+# padding, the shaders' points WeatherSphere's own defaults there).
+option(NXR_COMMUNITY_EXTENSIONS "Build the Community Night show and the night rooms (WeatherSphere extensions)" ON)
+set(_nxr_glsl_inserts "${CMAKE_CURRENT_SOURCE_DIR}/shaders/weathersphere_ext.glsl")
+if(NXR_COMMUNITY_EXTENSIONS)
+  target_sources(native_x_renderer PRIVATE src/community_show.cpp src/night_rooms.cpp)
+  target_compile_definitions(native_x_renderer PRIVATE NXR_COMMUNITY_EXTENSIONS=1)
+  list(APPEND _nxr_glsl_inserts "${CMAKE_CURRENT_SOURCE_DIR}/shaders/community_show_ext.glsl"
+       "${CMAKE_CURRENT_SOURCE_DIR}/shaders/night_rooms_ext.glsl")
+  weathersphere_embed_glsl(native_x_renderer HEADER community_show_glsl.h NAMESPACE nxr_glsl
+                           MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/shaders/manifest.txt")
+else()
+  target_compile_definitions(native_x_renderer PRIVATE NXR_COMMUNITY_EXTENSIONS=0)
+endif()
+weathersphere_embed_glsl(native_x_renderer INSERTS ${_nxr_glsl_inserts})
+# WeatherSphere's Diligent backend (its backends/diligent, layout plan step 8): the sun rays, the ground fog's fluid and
+# the cloud mass, compiled into this library with its flags. They include this renderer's glsl.h (CompileGlsl) by name:
+# src/ is on their include path only. The backend's folder is on this library's, so renderer.cpp includes their headers
+# (sun_rays.h, ground_fog.h, cloud_mass.h) by name as before.
+weathersphere_diligent_backend(native_x_renderer HOST_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# WeatherSphere's constant blocks as C structs (weathersphere/blocks/<name>.h, generated from its spec/blocks): the
+# sky's (SkyConstantBlock, with this renderer's fields in its extension slots: sky.cpp), the sun rays' and the cloud
+# mass's.
+target_link_libraries(native_x_renderer PRIVATE weathersphere::blocks)
+# WeatherSphere's host and extensions (weathersphere/host.h, extension.h): src/weathersphere_host.cpp is this
+# renderer's host; the community extensions above are ws::Extension's.
+target_link_libraries(native_x_renderer PRIVATE weathersphere::host)
+# WeatherSphere's Rust core through its C interface (weathersphere.h): the sky's CPU maths, the noise, the storm and
+# the lightning (layout plan step 6; sky.cpp, storm.h).
+target_link_libraries(native_x_renderer PRIVATE weathersphere::ffi)
 # SMAA (thirdparty/smaa, MIT): its lookup textures are headers, and its shader source is compiled at startup
 # (src/aa.cpp), so it is embedded as a string, regenerated when the file changes.
 set(_nxr_smaa_hlsl "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/smaa/SMAA.hlsl")

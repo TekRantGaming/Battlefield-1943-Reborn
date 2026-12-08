@@ -2510,7 +2510,7 @@
   // The world the match has with Weather and time off: today's starting values (the map's usual afternoon).
   bool PmWorldDefault() const {
     return !pm_dn_ && std::fabs(pm_time_ - 16.0f) < 0.01f && pm_cloud_ == 35 && pm_rate_ == 33 && pm_weather_ == 0 && pm_fog_ == 0 &&
-           pm_ground_fog_ == 0 && !pm_wind_manual_ && pm_cloud_height_ == 450 && !pm_storm_;  // the wind follows the weather
+           pm_ground_fog_ == 0 && !pm_wind_manual_ && pm_cloud_height_ == 250 && !pm_storm_;  // the wind follows the weather
   }
   std::string PmHeadline() const {
     const std::vector<int> maps = PmMatchMaps();
@@ -2538,7 +2538,7 @@
   float pm_time_ = 16.0f;       // the hour the match starts at
   int pm_daylen_ = 0;
   int pm_cloud_ = 35, pm_rate_ = 33, pm_weather_ = 0, pm_fog_ = 0, pm_ground_fog_ = 0, pm_wind_ = 30;  // per cent
-  int pm_cloud_height_ = 450;  // the cloud base over the sea, metres
+  int pm_cloud_height_ = 250;  // the cloud base over the sea, metres (D293: 450 before)
   // The wind follows the weather (19 Nov 2026, the user: "Weather percentage should also affect wind %, unless it's
   // manually adjusted, so 100% weather should result in 100% wind") until the wind's own row is set apart from it;
   // set back to the weather's value, it follows again.
@@ -2706,7 +2706,7 @@
     pm_wind_ = std::clamp(std::atoi(settings_.Get("private_match_wind", "30").c_str()), 0, 100);
     pm_wind_manual_ = settings_.Get("private_match_wind_manual", "0") == "1";
     PmWeatherChanged();
-    pm_cloud_height_ = std::clamp(std::atoi(settings_.Get("private_match_cloud_height", "450").c_str()), 100, 1500);
+    pm_cloud_height_ = std::clamp(std::atoi(settings_.Get("private_match_cloud_height", "250").c_str()), 100, 1500);
     // The rotation's order (21 Nov 2026); before it, the map, or the rotation's maps in the game's order.
     pm_order_.clear();
     const std::string order = settings_.Get("private_match_rotation_order", "");
@@ -2827,7 +2827,7 @@
     o.cloud_height = float(pm_cloud_height_);
     if (!PmOwnWorld()) {  // Weather and time off (or an event's): the map's usual afternoon (the page's starting values)
       o.time = 16.0f, o.day_minutes = 0, o.cloud_cover = 0.35f, o.cloud_rate = 0.33f, o.weather = 0, o.fog = 0, o.ground_fog = 0;
-      o.wind = 0, o.cloud_height = 450.0f;  // the wind with the weather, as the page's starting values
+      o.wind = 0, o.cloud_height = 250.0f;  // the wind with the weather, as the page's starting values
       // Night Ops and Daybreak: the wind a server of the manager has by default (30%; Daybreak's build drives its own).
       if (pm_event_) o.wind = 0.3f;
       // An event's Weather tab (0.4.8.9): the cloud change rate, the cloud height and the wind, the host's for every round.
@@ -3131,9 +3131,9 @@
         return pm_event_ == 3
                    ? TR("Each round sets its own time, clouds, weather and fog. On: a Weather tab with the cloud change rate, the "
                         "cloud height and the wind, yours for every round, and the weather system's sky on the Daytime (Classic) "
-                        "rounds. Off: ours (33%, 450 m, 30%) and the original game's sky by day.")
+                        "rounds. Off: ours (33%, 250 m, 30%) and the original game's sky by day.")
                : pm_event_ ? TR("Night Ops and Daybreak set the time, clouds, weather and fog by their schedule. On: a Weather tab with "
-                                "the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 450 m, "
+                                "the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 250 m, "
                                 "30%).")
                            : TR("Off: Classic, the original game's afternoon, 16:00 and fair. On: your own world, a Weather tab beside "
                                 "Match with the time of day, clouds, weather, wind and fog; the browser lists the match under Reborn "
