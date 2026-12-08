@@ -10149,6 +10149,79 @@ thread's time (the lookup replaces a scan of every four registers; perf-04861 ha
 6.8 % of it on foot), the planar reflection with soldiers in it, the other maps, vehicles and aircraft views, a
 before/after picture comparison.
 
+## D311 — The boats' wake trails drawn: E20CB2628975A77D no longer passed over as the painted clouds' sprites (2026-12-06, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 6 Dec 2026: "I just discovered a rendering bug with our SSR and planar water; the wakes are hidden."
+then "it's not showing with SSR or Planar off either." Found by the map editor's session in hosted matches on Wake
+Island (no editor involved): the foam ribbon behind a moving landing craft draws with pixel shader E20CB2628975A77D,
+vertex shader 74C2EE64938F7712 and the map's sky sheet (format 59, 2048 x 1024), into the output sized target, 25 to 38
+draws after the dome, its vertex count growing 6 a step (210, 216 ... 564) while the boat moves. D249's rule passed over
+every such draw as the painted clouds' sprites, and D201's catch-all then took their vertex counts as sky shapes.
+
+**What:** draw.cpp: E20CB2628975A77D is no longer passed over by default. D249 had found the painted clouds' sprites,
+drawn, change nothing seen on the four maps by day and by night. NXR_SKY_SPRITES_NEAR=<n> (the diagnosis aid) still
+passes over those within n draws after the dome; 0 or unset passes over none, so they no longer enter D201's sky shapes.
+
+**Tested** (by the map editor's session, the same behaviour by NXR_SKY_SPRITES_NEAR=0 on the build before this change:
+Wake Island, day, clear, a landing craft driven): the trail drawn; the sky looked the same (pictures in
+tools/editor_launcher/shots: wake_crop_skipped_vs_drawn.png, wake_pair_skipped_vs_drawn.png, wake_sky_unchanged.png).
+Reflections (SSR, planar, off) and the sea pass were ruled out as the cause. This build compiles; NOT run. NOT checked:
+storms, night, the other maps; wakes round ships or wading soldiers.
+
+## D312 — The beach's wash drawn on every map: EE301688055DFECB and 3206097F1E8CC042 are the wash, not sky (2026-12-06, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 6 Dec 2026, the wash's animated foam on the sand (the level's wake_1 and wake_2 objects) missing with
+Reflections SSR, Planar and off alike. Found by the map editor's session in hosted matches (Wake Island by day at two
+beaches, Guadalcanal): the wash is drawn by pixel shader EE301688055DFECB with vertex shader 63302D0C99305DF8, batches
+of 396 and 576 vertices, a 512 x 512 format 20 sheet (the same on both maps), and the rule for the other maps' sky tint
+and painted clouds (D188, D201) passed it over (the rule skip log, D249, names that rule for it). D188 had taken it for
+Guadalcanal's tint, tested only skipped together with 1CE8C9384750D860 and the haze. On Iwo Jima and Coral Sea the
+same signature (vertex shader 63302D0C99305DF8, 396 and 576 vertices, 1 to 5 draws after the dome) is 3206097F1E8CC042,
+which D188 had taken for those maps' painted clouds.
+
+**What:** draw.cpp: neither shader is in that rule any more (it keeps the tints 1106AB346E573399, 1CE8C9384750D860 and
+062964B870D68445). With them gone, D201's sky shapes no longer take the wash's vertex shader and counts either (they
+were kept for the whole run, so after Iwo Jima or Coral Sea the wash on the other two maps could have been caught
+again). NXR_SKY_KEEP_PS=<hash>,<hash>... (a diagnosis aid): those pixel shaders drawn whatever the own sky's rules say.
+The NXR_FOAM aid's comment no longer names 617653D17C0D6DD5 as the wash (drawn opaque with no depth or stencil test it
+changes nothing seen; its blend is a multiply).
+
+**Tested:** EE301688055DFECB by the map editor's session (a temporary build that left only it unskipped): the foam line
+back at both of Wake's beaches as the SDK's renderer draws it; Wake's day sky unchanged; Guadalcanal at 21 h the same
+with it skipped or drawn. 3206097F1E8CC042 here, hosted matches with the test camera over three wash objects each
+(BF_DEV_CAMERA_POINTS from the levels' wake_1 and wake_2 positions), --bf_map_play to choose the map: at 12 h on Iwo
+Jima (runs d312_iwo_skip2 against d312_iwo_keep, NXR_SKY_KEEP_PS) and Coral Sea (d312_coral_skip against
+d312_coral_keep) the foam line along the waterline drawn, missing before; above the horizon the pictures differ by a
+mean of 2.9 to 3.6 levels, as much as two runs of the same build do (3.0 to 3.1, d312_iwo_skip against d312_iwo_skip2),
+with no sign. Iwo Jima at 21 h on the final build (d312_iwo_night against d312_iwo_night_skip, NXR_SKIP_PS): the wash
+drawn along the beach, the night sky the same (2.3 levels, no sign; no painted clouds or sunset).
+
+**Not checked:** storms, dawn; Coral Sea and Guadalcanal at night on this build; whether the wash's colour at night
+matches the renderer's night lighting (at 21 h it shows as a grey band, lighter than the dark sand beside it).
+## D313 — The beach's wash graded by the hour: the sea's light on its colour (2026-12-07, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 7 Dec 2026, through the map editor's session: "For the shoreline wakes, can we have those graded for
+all times of day like we did the foam? ... Currently, the wakes are too bright at night." The wash drawn again (D312)
+takes no outdoor light: its two shaders (EE301688055DFECB, 3206097F1E8CC042; their constant tables in the levels'
+Shaders/Single.res: colorScale at c0, time at c1, three samplers, nothing else) draw its foam sheets times colorScale as
+made for the day, so at 21 h it was a near-white line, two to three times as bright as the moonlit sand beside it.
+
+**What:** draw.cpp, where the game's shaders' constants are uploaded: those two shaders' colorScale.rgb times the sea's
+light (D245, D295: one factor, 1 by day, the hour's and the clouds' below), the light the sea's own foam out on the water
+gets; with native_x_renderer_sea_game_light off, the effects' mix (D195: 0.35 of the key light and 0.65 of the sky's).
+Its alpha is left. By day nothing changes (the factor is 1 under a clear sky at noon).
+
+**Tested** (hosted matches on Iwo Jima, the test camera over three wash objects as in D312, BF_LOOPBACK_ONLY=1 with the
+map editor's LAN backend change: no firewall rule added, 6 before and after): at 21 h (run d313_iwo_night against
+D312's d312_iwo_night at the same spot) the wash is a faint pale band at the waterline, its brightest about the sand's
+(sampled across it: 25 to 50 of 255 against 45 to 60 of sand; before 84 and 146); at 06:30 (d313_iwo_dawn) the foam line
+drawn, soft, under the sunrise's light. The sky unchanged.
+
+**Not checked:** noon on this build (the factor is 1 there by construction); Wake Island, Guadalcanal and Coral Sea;
+storms and overcast (the factor drops with the clouds, as the sea's does). The boats' wake trails (D311,
+E20CB2628975A77D) were already graded: by D195's effects' mix when blended (not added), by the painted sky's light
+while the game's own sky is drawn.
+
 ## D315 — Wet ground and wet vehicles darkened by OpenPBR's coat darkening, by their own colour (2026-12-07, Claude for Battlefield 1943 Reborn)
 
 **Why:** the user, 7 Dec 2026, on the OpenPBR Surface specification (Academy Software Foundation,

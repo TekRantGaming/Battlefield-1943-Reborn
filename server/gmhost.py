@@ -482,6 +482,11 @@ C_BROADCAST = 11
 # the message (each a length byte and text). A game from v0.4.8 leaves the match and shows them in its notice pop-up;
 # an older one ignores it and gets the same text in the broadcast box (Comms.tell) just before its link is dropped.
 C_KICKED = 12
+# Squad management (bf/src/squads.cpp, docs/SQUADS.md): a game's request (op, squad, a name), the squads' state to
+# everyone (version 1, the US's and Japan's private squads as 3 bytes each, then each squad's leader: team, squad, name)
+# and a note to one player (id, kind, squad, name; three times). The dedicated server decides: the requests go to its
+# --bf_squad_inbox folder, its answers come back in its --bf_squad_events file.
+C_SQUAD, C_SQUADS, C_SQUAD_NOTE = 14, 15, 16
 BROADCAST_KINDS = {'custom': 0, 'update': 1, 'restart': 2, 'maintenance': 3}
 COMMS_PROTOCOL = 1
 CHAT_ALL, CHAT_TEAM, CHAT_SQUAD = 0, 1, 2
@@ -538,6 +543,16 @@ class Comms:
         self.balance_seq = 0
         self.balance_looked = 0.0
         self.server_msg = 0         # the number of the host's own chat lines (each client keeps the first of each)
+        # Squad management: --squad-inbox (the server reads and deletes each file) and --squad-events (as the balance's).
+        self.squad_inbox = ''
+        self.squad_events = ''
+        self.squad_pos = None
+        self.squad_seq = 0
+        self.squad_looked = 0.0
+        self.squad_state = None     # the body of the last SQUADS (None: the server has said nothing yet)
+        self.squad_sent = 0.0
+        self.squad_note_id = 0
+        self.squad_file_n = 0
 
     def send(self, kind, body, addr):
         self.host.transport.sendto(COMMS + bytes([kind]) + body, addr)
@@ -778,12 +793,82 @@ class Comms:
                     if d2 > VOICE_RANGE * VOICE_RANGE:
                         continue
                 self.send(C_VOICE_RELAY, relay, other.addr)
+        elif kind == C_SQUAD:
+            op, squad, n = struct.unpack_from('>BBB', body)
+            target = body[3:3 + n].decode('utf-8', 'replace')
+            if self.squad_inbox and 1 <= op <= 10:
+                line = '\t'.join(clean_field(v) for v in (client.name, str(op), str(squad), target)) + '\n'
+                os.makedirs(self.squad_inbox, exist_ok=True)
+                self.squad_file_n += 1
+                name = '%d-%06d' % (int(time.time() * 1000), self.squad_file_n)
+                path = os.path.join(self.squad_inbox, name + '.tmp')
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(line)
+                os.replace(path, os.path.join(self.squad_inbox, name + '.txt'))  # whole, or not there
         elif kind == C_BYE:
             self.host.note('comms: %s out' % client.name)
             del self.clients[addr]
             self.roster_at = 0
 
+    def read_squad_events(self, now):
+        if not self.squad_events or now - self.squad_looked < 0.25:
+            return
+        self.squad_looked = now
+        try:
+            size = os.path.getsize(self.squad_events)
+        except OSError:
+            return
+        if self.squad_pos is None or size < self.squad_pos:
+            self.squad_pos, self.squad_seq = 0, 0  # the server writes a new file each run: all of it is this run's
+        if size == self.squad_pos:
+            return
+        with open(self.squad_events, 'rb') as f:
+            f.seek(self.squad_pos)
+            data = f.read(size - self.squad_pos)
+        end = data.rfind(b'\n') + 1
+        self.squad_pos += end
+        for line in data[:end].splitlines():
+            try:
+                m = json.loads(line)
+                seq = int(m.get('seq', 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if seq and seq <= self.squad_seq:
+                continue
+            self.squad_seq = seq or self.squad_seq
+            self.squad_event(m)
+
+    def squad_event(self, m):
+        if m.get('kind') == 'state':
+            body = bytes([1])
+            for mask in (int(m.get('us') or 0), int(m.get('japan') or 0)):
+                body += struct.pack('>I', mask & 0xFFFFFF)[1:]
+            leaders = [l for l in m.get('leaders') or [] if isinstance(l, list) and len(l) == 3][:48]
+            body += bytes([len(leaders)])
+            for team, squad, name in leaders:
+                body += bytes([int(team) & 0xFF, int(squad) & 0xFF]) + short_text(str(name)[:64])
+            self.squad_state, self.squad_sent = body, 0.0  # sent at the next tick
+        elif m.get('kind') == 'note':
+            to = str(m.get('to', ''))
+            self.squad_note_id = self.squad_note_id % 0xFFFF + 1
+            body = struct.pack('>HBB', self.squad_note_id, int(m.get('note') or 0) & 0xFF, int(m.get('squad') or 0) & 0xFF) + \
+                short_text(str(m.get('name', ''))[:64])
+            for c in self.clients.values():
+                if plain_name(c.name) == to:
+                    for _ in range(3):
+                        self.send(C_SQUAD_NOTE, body, c.addr)
+
     def tick(self, now):
+        try:
+            self.read_squad_events(now)
+        except Exception as e:  # never the host's own loop for a message
+            if not getattr(self, 'squad_error', None):
+                self.squad_error = True
+                self.host.note('comms: the squad events could not be read (%s: %s)' % (type(e).__name__, e))
+        if self.squad_state is not None and self.clients and now - self.squad_sent > 2:
+            self.squad_sent = now
+            for c in self.clients.values():
+                self.send(C_SQUADS, self.squad_state, c.addr)
         try:
             self.read_balance_file(now)
         except Exception as e:  # never the host's own loop for a message
@@ -822,6 +907,20 @@ class Comms:
             body = bytes([min(len(self.clients), 64)]) + entries
             for c in self.clients.values():
                 self.send(C_ROSTER, body, c.addr)
+
+
+def clean_field(s):
+    """A field of a squad request line: no tabs or line ends."""
+    return ''.join(' ' if c in '\t\r\n' else c for c in str(s))[:64]
+
+
+def plain_name(name):
+    """A player's name without its clan tag ("[TAG]Name" is "Name"), as bf/src/squads.cpp compares names."""
+    if len(name) > 2 and name[0] == '[':
+        close = name.find(']')
+        if close != -1 and close + 1 < len(name):
+            return name[close + 1:]
+    return name
 
 
 def short_text(s):
@@ -2508,6 +2607,7 @@ async def serve(args):
                 if not network.keys:
                     host.note('network broadcasts: no official broadcast key known, none will be shown')
             host.comms.balance_file = args.balance_file
+            host.comms.squad_inbox, host.comms.squad_events = args.squad_inbox, args.squad_events
             host.world.configure(args)
             host.server_number = args.server_number
             if args.bans_file:
@@ -2927,6 +3027,10 @@ def main():
                          "default community_night.json next to --broadcast-file")
     ap.add_argument('--stats-file', default='',
                     help="each player's stats from the game (its --bf_stats_file): every new line goes to the backend")
+    ap.add_argument('--squad-inbox', default='',
+                    help="the dedicated server's squad request folder (its --bf_squad_inbox; docs/SQUADS.md)")
+    ap.add_argument('--squad-events', default='',
+                    help="the dedicated server's squad answers and state (its --bf_squad_events)")
     ap.add_argument('--balance-file', default='',
                     help="the dedicated server's team balance events (its --bf_balance_events): players are told of "
                          'moves and refused team changes')

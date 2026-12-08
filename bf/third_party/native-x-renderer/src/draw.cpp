@@ -1356,7 +1356,21 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   } else if (draws_since_dome != ~0u) {
     ++draws_since_dome;
   }
-  if (skip_game_sky_ && pixel_shader) {
+  // NXR_SKY_KEEP_PS=<hash>,<hash>... (a diagnosis aid, D312): these pixel shaders are drawn whatever the own sky's
+  // rules below say, to tell a sky draw from something else drawn with a sky shader's look (the beach's wash).
+  static const std::set<uint64_t> sky_keep_ps = [] {
+    std::set<uint64_t> keep;
+    if (const char* v = std::getenv("NXR_SKY_KEEP_PS"))
+      for (const char* c = v; *c;) {
+        char* end = nullptr;
+        const uint64_t h = std::strtoull(c, &end, 16);
+        if (end == c) break;
+        keep.insert(h);
+        c = *end ? end + 1 : end;
+      }
+    return keep;
+  }();
+  if (skip_game_sky_ && pixel_shader && !sky_keep_ps.count(pixel_shader->GetUcodeDataHash())) {
     const uint64_t ps = pixel_shader->GetUcodeDataHash();
     const uint64_t vs = vertex_shader->GetUcodeDataHash();
     const uint32_t vertices = primitives.host_draw_vertex_count;
@@ -1392,11 +1406,14 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     // D249: E20CB2628975A77D, the painted clouds' sprites, is also the effects' particle shader (D195), so it was checked:
     // at the output's size its draws come from 2 to 64 draws after the dome, all with one texture, each map's sky sheet
     // (format 59, 2048 x 1024; runs skipe_m0 to m3, NXR_E20C_LOG), and drawn they change nothing seen (the effects draw
-    // into the half size effects layer, which this leaves). Passed over wherever they come; NXR_SKY_SPRITES_NEAR=<n> (a
-    // diagnosis aid) passes over only those within n draws after the dome.
+    // into the half size effects layer, which this leaves).
+    // D311: no longer passed over by default: the boats' wake trails draw with the same shader and the same sky sheet at
+    // the output's size, 25 to 38 draws after the dome (a ribbon growing 6 vertices a step while the boat moves), and
+    // were missing on Wake Island. NXR_SKY_SPRITES_NEAR=<n> (a diagnosis aid) passes over those within n draws after
+    // the dome, as before.
     static const uint32_t sprites_near = [] {
       const char* v = std::getenv("NXR_SKY_SPRITES_NEAR");
-      return v && *v ? uint32_t(std::atoi(v)) : ~0u;
+      return v && *v ? uint32_t(std::atoi(v)) : 0u;
     }();
     // NXR_E20C_LOG=1 (a diagnosis aid, D249): each distinct first texture E20CB2628975A77D draws with at the output's
     // size, with how many draws after the dome: the clouds' sprites and the effects' textures told apart.
@@ -1416,7 +1433,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       }
     }
     if ((ps == 0x471C5A0705715DB7ull || ps == 0x10FA030CD9308DE2ull ||
-         (ps == 0xE20CB2628975A77Dull && draws_since_dome <= sprites_near)) &&
+         (ps == 0xE20CB2628975A77Dull && sprites_near && draws_since_dome <= sprites_near)) &&
         full_size) {
       return sky_shape("Wake Island's sky tint and painted clouds (D179, D201)");
     }
@@ -1428,10 +1445,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     // 062964B870D68445: Guadalcanal's tint in frames with an effect, as 10FA030CD9308DE2 is Wake's (run gfire1: the
     // game's daylit blue sky and painted clouds round the renderer's night sky while firing at 21 h; the user, 19 Nov
     // 2026: "The bug with gunshots and explosions that I thought we fixed is happening on Guadalcanal").
-    if ((ps == 0x1106AB346E573399ull || ps == 0xEE301688055DFECBull || ps == 0x1CE8C9384750D860ull ||
-         ps == 0x062964B870D68445ull ||
-         (ps == 0x3206097F1E8CC042ull && vs == 0x63302D0C99305DF8ull)) &&
-        full_size) {
+    // D312: not EE301688055DFECB nor 3206097F1E8CC042: with vertex shader 63302D0C99305DF8 (batches of 396 and 576
+    // vertices) they are the beach's wash (the level's wake_1 and wake_2 objects), the first on Wake Island and
+    // Guadalcanal, the second on Iwo Jima and Coral Sea, not sky draws; skipped, the wash was missing on every map.
+    if ((ps == 0x1106AB346E573399ull || ps == 0x1CE8C9384750D860ull || ps == 0x062964B870D68445ull) && full_size) {
       return sky_shape("the other maps' sky tint and painted clouds (D179, D201)");
     }
     // D201: any other pixel shader drawing a sky shape (a known tint's or painted clouds' vertex shader and vertex
@@ -1724,9 +1741,9 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     target.src = uint8_t(BlendFactor(blend.color_srcblend, false));
     target.dst = uint8_t(BlendFactor(blend.color_destblend, false));
     target.op = uint8_t(BlendOp(blend.color_comb_fcn));
-    // NXR_FOAM=1|2 (a diagnosis aid, the beach's wash): the draws that write the stencil and the wash's own draw
-    // (PS 617653D17C0D6DD5, stencil tested equal), each kind once, with the stencil's state and the depth target's
-    // format; 2: the wash drawn with no stencil test.
+    // NXR_FOAM=1|2 (a diagnosis aid): the draws that write the stencil and PS 617653D17C0D6DD5's (stencil tested
+    // equal; once taken for the beach's wash, which is EE301688055DFECB, D312), each kind once, with the stencil's
+    // state and the depth target's format; 2: 617653D17C0D6DD5 drawn with no stencil test.
     {
       static const int foam = [] {
         const char* v = std::getenv("NXR_FOAM");
@@ -5064,6 +5081,29 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
         v[c] *= std::clamp(0.35f * outdoor_light_.key[c] + 0.65f * outdoor_light_.sky[c], 0.0f, 1.5f);
       std::memcpy(at(0), v, sizeof(v));
     }
+    return;
+  }
+  // D313: the beach's wash (D312: EE301688055DFECB on Wake Island and Guadalcanal, 3206097F1E8CC042 on Iwo Jima and
+  // Coral Sea) takes no outdoor light either: its colour is colorScale (c0) times its foam sheets, made for the day,
+  // so at night it was a bright line on the dark sand (the user, 7 Dec 2026: "the wakes are too bright at night").
+  // It is the sea's foam washed up the sand, so it takes the sea's light (D245, D295: one factor, 1 by day, the hour's
+  // and the clouds' below), the foam out on the water's; with the sea's own light off, the effects' mix above.
+  if (stage && outdoor_light_.on && used(0) &&
+      (shader_hash == 0xEE301688055DFECBull || shader_hash == 0x3206097F1E8CC042ull)) {
+    float by[3];
+    if (REXCVAR_GET(native_x_renderer_sea_game_light)) {
+      const float* k = outdoor_light_.key;
+      by[0] = by[1] = by[2] = outdoor_light_.sea >= 0.0f
+                                  ? std::min(outdoor_light_.sea, 1.0f)
+                                  : std::clamp(0.2126f * k[0] + 0.7152f * k[1] + 0.0722f * k[2], 0.0f, 1.0f);
+    } else {
+      for (int c = 0; c < 3; ++c)
+        by[c] = std::clamp(0.35f * outdoor_light_.key[c] + 0.65f * outdoor_light_.sky[c], 0.0f, 1.5f);
+    }
+    float v[4];
+    std::memcpy(v, &regs[first], sizeof(v));
+    v[0] *= by[0], v[1] *= by[1], v[2] *= by[2];
+    std::memcpy(at(0), v, sizeof(v));
     return;
   }
   const LightRegisters* end = std::end(kLightRegisters);

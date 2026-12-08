@@ -43,7 +43,11 @@
 #include "voice_mute.h"
 #include "comms.h"
 #include "flash_spawn.h"
+#include "flash_keys.h"
+#include "squads.h"
 #include "free_cam.h"
+#include "seat_info.h"
+#include "mnk_actions.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1572,6 +1576,21 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }();
   bf1943::diagnostics::OursTimer ours_timer(bf1943::diagnostics::Ours::kPadHook);  // the black box's account
   const bool seated = bf1943::LocalSeated(base);
+  // The game's own screens (flash_keys.cpp): out of the world, or the game's own page from our pause, with our menu,
+  // the chat and the free camera away, the keys are the UI's own buttons.
+  {
+    uint32_t ui;
+    { std::lock_guard lock(bf1943::g.mutex); ui = bf1943::g.ui; }
+    // In the world as the log's scene has it (game_menu.cpp): on foot or in a vehicle's seat. After a death the seat
+    // test above stays true for some seconds under the deploy screen (run mnk_fk_deploy: its keys did nothing for 5 s).
+    bf1943::SeatInfo seat_info;
+    const bool in_world = bf1943::LocalOnFoot() || (bf1943::LocalSeat(seat_info) && seat_info.vehicle);
+    bf1943::flash_keys::Tick(ctx, base, ui,
+                             !hidden && !bf1943::freecam::Active() &&
+                                 (!in_world || bf1943::GameMenuPassing()));
+  }
+  // Native keyboard and mouse (mnk_actions.cpp): in the world the keys stop pressing the pad, from the next read.
+  bf1943::mnk::PadRead(hidden, seated || bf1943::LocalOnFoot());
   native_x_renderer::NightVehicleSeated(seated);  // D178: a vehicle's lamps are on while someone is in it
   native_x_renderer::SetEyeOnFoot(!seated && bf1943::LocalOnFoot());  // D193: the storm shakes the view only on foot
   native_x_renderer::SetEyeInWorld(seated || bf1943::LocalOnFoot());  // the sea splashes only on a living player's view
@@ -1588,6 +1607,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }
   bf1943::comms::NoteInWorld(seated || bf1943::LocalOnFoot());  // voice goes out only from the world
   bf1943::comms::ReadTeam(base, bf1943::LevelLoaded());  // team and squad chat (comms.cpp), the deploy screen too
+  bf1943::squads::ReadPlayers(base);  // the Squads page and the deploy screen's squads (squads.cpp)
   bf1943::CapturePointsTick(base, bf1943::LevelLoaded());  // the flags' letters and the pause menu's map
   bf1943::MapPlayersTick(base, bf1943::LevelLoaded());  // the pause menu's map: team mates and seen enemies
   bf1943::clan::GameNamesTick(&ctx, base, bf1943::LevelLoaded());  // clan tags: "[TAG]Name" in the game's player list
@@ -1628,7 +1648,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   // Capture native navigation before the mouse helper adds any kit/button pulses.
   const auto nav_axis = [&](int at) { return std::abs(int(int16_t(p[at] << 8 | p[at + 1]))) > 4915; };
   const bool spawn_navigation = (uint16_t(p[4] << 8 | p[5]) & 0xB01F) != 0 ||
-                                nav_axis(8) || nav_axis(10) || nav_axis(12) || nav_axis(14);
+                                nav_axis(8) || nav_axis(10) || nav_axis(12) || nav_axis(14) ||
+                                bf1943::flash_keys::TakeNavigation();  // the keys, which are not on the pad there
   // The deploy screen's pointer (flash_mouse.cpp): a level is loaded and the player is in no seat and not on foot.
   bf1943::SpawnMousePad(p + 4, bf1943::LevelLoaded() && !menu && !hidden && !bf1943::g_walking,
                         !seated && !bf1943::LocalOnFoot());

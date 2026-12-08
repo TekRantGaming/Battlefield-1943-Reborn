@@ -504,18 +504,22 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     const float u = io.DisplaySize.y / 720.0f;
     const kit::Fonts& f = kit::GetFonts();
     ImDrawList* d = ImGui::GetForegroundDrawList();
-    // A match with a time limit (match_rules.cpp): the round's time left, for every player, over the ticket bars; at
-    // 0 with both teams level, overtime until the next ticket lost.
-    if (status.answered && status.time_left >= 0 && InMatch() && !LauncherShowing()) {
+    // A match with a time limit (match_rules.cpp): the round's time left, for every player, centred above the ticket
+    // bars in the HUD's manner (white stencil figures with a dark edge, no box), only while the HUD is up (the scene
+    // "playing": not on the loading, deploy, pause or end of round screens); at 0 with both teams level, overtime until
+    // the next ticket lost. One colour throughout (the user, 6 Dec 2026: "it doesn't need to change color").
+    if (status.answered && status.time_left >= 0 && InMatch() && !LauncherShowing() &&
+        std::strcmp(diagnostics::SceneName(), "playing") == 0) {
       const long left = long(std::ceil(std::max(0.0, double(status.time_left) - (Now() - status.answered_at))));
-      char clock[32];
-      if (left > 0) std::snprintf(clock, sizeof(clock), "%ld:%02ld", left / 60, left % 60);
-      else std::snprintf(clock, sizeof(clock), "%s", TR("OVERTIME"));
-      const float size = 17 * u, w = kit::TextWidth(f.ui_bold, size, clock) + 20 * u;
-      const ImVec2 a(io.DisplaySize.x * 0.5f - w * 0.5f, 34 * u), b(a.x + w, a.y + 23 * u);
-      d->AddRectFilled(a, b, IM_COL32(18, 22, 14, 190));
-      d->AddText(f.ui_bold, size, ImVec2(a.x + 10 * u, a.y + 2.5f * u),
-                 left > 0 && left <= 60 ? IM_COL32(236, 92, 76, 255) : kit::kCream, clock);
+      const std::string clock =
+          left > 0 ? fmt::format("{}:{:02d}", left / 60, left % 60) : std::string(TR("OVERTIME"));
+      const float size = 21 * u, track = 1.0f * u;
+      const float w = kit::SpacedWidth(f.stencil, size, clock, track);
+      const ImVec2 at(std::round(io.DisplaySize.x * 0.5f - w * 0.5f), std::round(36 * u));
+      const float e = std::max(1.0f, std::round(1.2f * u));
+      for (const ImVec2 o : {ImVec2(-e, 0), ImVec2(e, 0), ImVec2(0, -e), ImVec2(0, e), ImVec2(e, e)})
+        kit::Spaced(d, f.stencil, size, ImVec2(at.x + o.x, at.y + o.y), IM_COL32(12, 14, 10, 220), clock, track);
+      kit::Spaced(d, f.stencil, size, at, IM_COL32(240, 238, 228, 255), clock, track);
     }
     if (!open) {
       // F9 without the right: said for four seconds, with the ID a server's owner would add.

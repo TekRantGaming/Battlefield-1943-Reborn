@@ -96,11 +96,13 @@ set(BF1943_SOURCES
     src/plane_mouse.cpp
     src/vehicle_mouse.cpp
     src/native_input.cpp
+    src/mnk_actions.cpp
     src/vehicle_binds.cpp
     src/tick_rate.cpp
     src/net_rate.cpp
     src/flash_mouse.cpp
     src/flash_spawn.cpp
+    src/flash_keys.cpp
     src/lan_backend.cpp
     src/bf_font.cpp
     src/bf_list_shot.cpp
@@ -183,6 +185,8 @@ set(BF1943_SOURCES
     src/squad_colors.cpp
     src/sharp_text.cpp
     src/server_tick_probe.cpp
+    src/squads.cpp
+    src/squads_ui.cpp
     src/gm_host.cpp
     src/private_match.cpp
     src/dev_watch.cpp

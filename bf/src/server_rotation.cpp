@@ -352,6 +352,9 @@ void NoteLevelChange();  // modern_mode.cpp: the new level's data gets the serve
 void TeamBalanceRoundOver();    // team_balance.cpp: nothing moves between a round's end and the next level
 void TeamBalanceLevelChange();  // team_balance.cpp: a new level, a new round
 void TeamBalanceTick(PPCContext& ctx, uint8_t* base);  // team_balance.cpp: once a second
+namespace squads {
+void ServerTick(PPCContext& ctx, uint8_t* base);  // squads.cpp: the players' squad requests
+}
 void BotsLevelChange();                               // bots.cpp: the old level's spawn points and bots gone
 void BotsTick(PPCContext& ctx, uint8_t* base);        // bots.cpp: every tick
 #if defined(BF_DEV_TOOLS)
@@ -1206,6 +1209,7 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::ServerStatsTick();
   bf1943::TeamBalanceTick(ctx, base);  // team_balance.cpp: an uneven match evened, a player who has died at a time
   bf1943::BotsTick(ctx, base);  // bots.cpp: the bots made, spawned and driven
+  bf1943::squads::ServerTick(ctx, base);  // squads.cpp: the players' squad requests (docs/SQUADS.md)
 #if defined(BF_DEV_TOOLS)
   bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: BF_BENCH_EXPLODE (tools/bench)
 #endif

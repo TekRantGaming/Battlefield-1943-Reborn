@@ -42,7 +42,7 @@ std::atomic<bool> g_tank_free{false};  // free look is held in a tank's outside 
 // Free look held: the Free-Look keys, in a plane (its cockpit and chase views) or at a tank's wheel (a driver's seat
 // with a turret, not a boat's) in an outside view, with the vehicle's view going through our view hook.
 bool FreeLookHeld(bool turret_seat) {
-  if (!REXCVAR_GET(bf_vehicle_free_look_hold) || !(rex::input::mnk::LastKeyButtons() & kGuide)) {
+  if (!REXCVAR_GET(bf_vehicle_free_look_hold) || !(rex::input::mnk::HeldBindButtons() & kGuide)) {
     g_tank_free.store(false, std::memory_order_relaxed);
     return false;
   }
@@ -74,7 +74,7 @@ bool TankFreeLook() { return g_tank_free.load(std::memory_order_relaxed); }
 
 // The keys' Guide button (Free-Look's keys) kept from the game in a vehicle (look.cpp's pad hook).
 void TakeFreeLookPress(uint8_t* gamepad) {
-  if (!(rex::input::mnk::LastKeyButtons() & kGuide)) return;
+  if (!(rex::input::mnk::HeldBindButtons() & kGuide)) return;
   uint16_t buttons = uint16_t(gamepad[0] << 8 | gamepad[1]);
   buttons &= ~kGuide;
   gamepad[0] = uint8_t(buttons >> 8), gamepad[1] = uint8_t(buttons);

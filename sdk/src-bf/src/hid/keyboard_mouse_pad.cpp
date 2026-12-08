@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <ranges>
 #include <utility>
 
@@ -40,6 +41,13 @@ std::mutex g_test_keys_mutex;
 bool g_test_keys[256] = {};
 std::atomic<int> g_test_keys_held{0};
 std::atomic<rex::hid::bf::BindSource> g_bind_source{nullptr};
+// Native keyboard and mouse (bf_mnk.h SetPadFeed, KeysHeld): the feed switch, the keys held at the last read, the
+// buttons their binds press, and the binding texts parsed so far.
+std::atomic<bool> g_pad_feed{true};
+std::atomic<u32> g_held_bind_buttons{0};
+std::mutex g_held_mutex;
+bool g_held[256] = {};
+std::unordered_map<std::string, std::vector<KeyChord>> g_held_chords;
 
 u32 PackPair(i32 low, i32 high) {
   return u32(u16(i16(low))) | (u32(u16(i16(high))) << 16);
@@ -341,6 +349,11 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
   const bool tests = g_test_keys_held.load(std::memory_order_relaxed) > 0;
   if (!focused && !tests) {
     ClearLastKeys();  // (Battlefield 1943 Reborn patch: nothing of the keys' in this read, so none reported either)
+    {
+      std::lock_guard held_lock(g_held_mutex);  // (and none held for KeysHeld)
+      std::memset(g_held, 0, sizeof(g_held));
+    }
+    g_held_bind_buttons.store(0, std::memory_order_relaxed);
     return rex::hid::PadState{};
   }
 
@@ -411,6 +424,17 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
   state.thumb_ly = clamp16(ly);
   state.thumb_rx = clamp16(rx);
   state.thumb_ry = clamp16(ry);
+  // Battlefield 1943 Reborn patch (bf_mnk.h): the keys held now for KeysHeld, and the buttons their binds press; with
+  // the feed off the pad gets nothing of the keys' or the mouse's (the title writes them as its own actions).
+  {
+    std::lock_guard held_lock(g_held_mutex);
+    std::memcpy(g_held, held_, sizeof(g_held));
+  }
+  g_held_bind_buttons.store(buttons, std::memory_order_relaxed);
+  if (!g_pad_feed.load(std::memory_order_relaxed)) {
+    ClearLastKeys();
+    return rex::hid::PadState{};
+  }
   // Battlefield 1943 Reborn patch (bf_mnk.h): what the keys gave, for the title's own menus.
   g_last_key_buttons.store(buttons, std::memory_order_relaxed);
   g_last_key_axes.store(key_axes, std::memory_order_relaxed);
@@ -654,5 +678,38 @@ void SetTestKey(uint16_t virtual_key, bool down) {
   detail::g_test_keys_held.fetch_add(down ? 1 : -1, std::memory_order_relaxed);
 }
 void SetBindSource(BindSource source) { detail::g_bind_source.store(source, std::memory_order_relaxed); }
+
+void SetPadFeed(bool feed) { detail::g_pad_feed.store(feed, std::memory_order_relaxed); }
+bool PadFeed() { return detail::g_pad_feed.load(std::memory_order_relaxed); }
+uint16_t HeldBindButtons() { return uint16_t(detail::g_held_bind_buttons.load(std::memory_order_relaxed)); }
+bool KeysHeld(std::string_view keys) {
+  if (keys.empty()) {
+    return false;
+  }
+  std::lock_guard lock(detail::g_held_mutex);
+  auto found = detail::g_held_chords.find(std::string(keys));
+  if (found == detail::g_held_chords.end()) {
+    if (detail::g_held_chords.size() > 4096) {
+      detail::g_held_chords.clear();  // texts typed one key at a time in a menu: keep it bounded
+    }
+    std::vector<KeyChord> chords;
+    std::string_view rest = keys;
+    while (!rest.empty()) {
+      const size_t comma = rest.find(',');
+      std::string_view item = rest.substr(0, comma);
+      rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+      while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
+      while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
+      if (item.empty()) {
+        continue;
+      }
+      if (auto source = rex::ParseInputSource(item); source && source->type == InputSourceType::kKey) {
+        chords.push_back({static_cast<VirtualKey>(source->code), source->modifiers});
+      }
+    }
+    found = detail::g_held_chords.emplace(std::string(keys), std::move(chords)).first;
+  }
+  return detail::IsBindPressed(detail::g_held, found->second);
+}
 
 }  // namespace rex::hid::bf

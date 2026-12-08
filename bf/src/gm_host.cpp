@@ -38,6 +38,7 @@
 #include "map_transfer.h"   // custom maps asked for by players' games (BF43MAPQ)
 #include "custom_maps.h"    // a custom map's own world (map_file.h World)
 #include "server_stats.h"   // each player's counts, sent with the status
+#include "squads.h"         // the players' squad requests (docs/SQUADS.md)
 #include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere, MIT OR Apache-2.0)
 
 #if defined(_WIN32)
@@ -53,6 +54,7 @@
 REXCVAR_DECLARE(bool, server);          // server_mode.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
 REXCVAR_DECLARE(std::string, bf_rotation_times);  // server_rotation.cpp: Reborn Operations' times
+REXCVAR_DECLARE(bool, bf_squads);       // squads.cpp
 REXCVAR_DEFINE_STRING(bf_gm_backend, "", "BF1943",
                       "A dedicated server's own GameManager host: the backend's server registry (host:port). Empty: "
                       "none (the server package runs server/gmhost.py)");
@@ -325,7 +327,9 @@ class Host;
 // (twice each: UDP may lose one), at most 5 in 5 s; VOICE goes to those within 80 m; ROSTER every 5 s; a client silent
 // for 10 s or no longer in the game is dropped. Also the server's own lines: the bots' chat (GmHostChat, any thread).
 constexpr int kCommsProtocol = 1;
-enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster, kCVoice, kCVoiceRelay, kCBye, kCRefused };
+enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster, kCVoice, kCVoiceRelay, kCBye, kCRefused,
+                 // Squad management (docs/SQUADS.md): a game's request, the squads' state to all, a note to one.
+                 kCSquad = 14, kCSquads = 15, kCSquadNote = 16 };
 constexpr size_t kChatMax = 200, kVoiceMax = 400;
 constexpr float kVoiceRange = 80.0f;
 
@@ -1362,6 +1366,9 @@ class Host {
         }
         CommsSend(kCVoiceRelay, relay, other.addr);
       }
+    } else if (kind == kCSquad && body.size() >= 3) {
+      const int n = u8(2);
+      bf1943::squads::Request(client->name, uint8_t(u8(0)), u8(1), body.substr(3, size_t(std::max(n, 0))));
     } else if (kind == kCBye) {
       Note(fmt::format("comms: {} out", client->name));
       const std::string name = client->name;
@@ -1421,6 +1428,39 @@ class Host {
     ServerChat(text);
     Broadcast(text, 0, 15);
   }
+  // Squad management (squads.cpp): each note to its player, three times (the game keeps the first by its id); the
+  // squads' state to everyone every 2 s and at once on a change (a game shows the squad tools only while it gets it).
+  uint16_t squad_note_id = 0;
+  uint32_t squads_sent = 0;
+  Clock::time_point squads_at{};
+  void SquadsTick(Clock::time_point now) {
+    if (!REXCVAR_GET(bf_squads)) return;
+    auto plain = [](const std::string& n) {
+      const size_t close = n.size() > 2 && n[0] == '[' ? n.find(']') : std::string::npos;
+      return close != std::string::npos && close + 1 < n.size() ? n.substr(close + 1) : n;
+    };
+    for (const bf1943::squads::Note& note : bf1943::squads::TakeNotes()) {
+      squad_note_id = uint16_t(squad_note_id % 0xFFFF + 1);
+      Bytes body;
+      Put16(body, squad_note_id);
+      body += char(note.kind), body += char(note.squad), body += ShortText(note.name.substr(0, 64));
+      for (const CommsClient& c : comms)
+        if (plain(c.name) == note.to)
+          for (int k = 0; k < 3; ++k) CommsSend(kCSquadNote, body, c.addr);
+    }
+    const bf1943::squads::ServerState state = bf1943::squads::State();
+    if (comms.empty() || (state.version == squads_sent && now - squads_at < std::chrono::seconds(2))) return;
+    squads_sent = state.version, squads_at = now;
+    Bytes body(1, char(1));
+    for (const uint32_t m : state.masks) body += char(m >> 16), body += char(m >> 8), body += char(m);
+    const size_t count = std::min<size_t>(state.leaders.size(), 48);
+    body += char(count);
+    for (size_t i = 0; i < count; ++i) {
+      const auto& [team, squad, name] = state.leaders[i];
+      body += char(team), body += char(squad), body += ShortText(name.substr(0, 64));
+    }
+    for (const CommsClient& c : comms) CommsSend(kCSquads, body, c.addr);
+  }
   void CommsTick(Clock::time_point now) {
     ReadRestartNotice(now);
     for (auto it = broadcast_due.begin(); it != broadcast_due.end();) {
@@ -1452,6 +1492,7 @@ class Host {
       Note(fmt::format("comms chat {} {} (bot): {}", l.channel == 0 ? "all" : l.channel == 1 ? "team" : "squad", l.name,
                        l.text.substr(0, 80)));
     }
+    SquadsTick(now);
     if (!comms.empty() && now - roster_at > std::chrono::seconds(5)) {
       roster_at = now;
       Bytes body(1, char(std::min<size_t>(comms.size(), 64)));

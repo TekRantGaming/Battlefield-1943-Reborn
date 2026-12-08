@@ -3,8 +3,9 @@
 //
 // The game's menus are Flash movies with no pointer input at all (the research of 13 Nov: the runtime never raises a
 // mouse event, and no movie has mouse code). So this is our own layer over the screen: the pointer is freed as for our
-// own menu, and a click is turned into what the screen already understands, the controller's buttons and sticks, put
-// into the pad the game reads (auto_join.cpp's pad hook):
+// own menu, and a click is turned into what the screen already understands, its buttons, given to the game's UI as
+// its own presses (flash_keys.cpp, 6 Dec 2026; before that put into the pad the game reads, auto_join.cpp's pad hook,
+// which is still the way with bf_flash_keys off):
 //   - a kit card: d-pad left or right until that card is the chosen one (the screen's onKitLeft adds one to its kit
 //     index, onKitRight takes one off, round the three; the cards stand Rifleman 1, Infantry 0, Scout 2);
 //   - Set to flag spawn, Enter battle, Back: Y, A, B;
@@ -46,6 +47,8 @@
 #include <rex/ui/imgui_drawer.h>
 
 #include "capture_points.h"
+#include "flash_keys.h"
+#include "squads_ui.h"
 #include "flash_spawn.h"
 
 REXCVAR_DECLARE(bool, bf_spawn_mouse_direct);
@@ -58,6 +61,7 @@ REXCVAR_DEFINE_BOOL(bf_debug_spawn_mouse, false, "BF1943/Controls",
 
 namespace bf1943 {
 void FlashCall(const std::string& path);  // auto_join.cpp ("probe:<path>" logs whether a script path resolves)
+bool GameMenuOpen();  // game_menu.cpp: our menu or a panel of ours is up
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -141,6 +145,12 @@ constexpr float kPointReach = 30.0f;  // a click this near a point (stage units)
 int SpawnNumber(const CapturePoint& p, size_t count) { return int(count) - 1 - p.order; }
 
 void Queue(const Action& a) {
+  // The screen's own buttons (flash_keys.cpp, N10): the UI's press and release, no pad press. Else (bf_flash_keys
+  // off) the pad as before.
+  using flash_keys::Button;
+  const int button = a.buttons == kDpadLeft ? Button::kLeft : a.buttons == kDpadRight ? Button::kRight
+                   : a.buttons == kA ? Button::kA : a.buttons == kB ? Button::kB : a.buttons == kY ? Button::kY : -1;
+  if (button >= 0 && a.rx == 0 && a.ry == 0 && flash_keys::Click(Button(button))) return;
   if (g.actions.size() < 8) g.actions.push_back(a);
 }
 
@@ -151,6 +161,9 @@ class SpawnMouseOverlay final : public rex::ui::ImGuiDialog {
  protected:
   void OnDraw(ImGuiIO& io) override {
     SpawnSelectionFocus(!io.AppFocusLost);
+    // Squad management (squads_ui.cpp): the answer box and the notice in a match, the squads panel beside the deploy
+    // screen.
+    squads::DrawOverlay(io, g_active.load(std::memory_order_relaxed) && !io.AppFocusLost, GameMenuOpen());
     if (!g_active.load(std::memory_order_relaxed)) return;
     if (io.AppFocusLost) return;
     if (io.DisplaySize.x < 16 || io.DisplaySize.y < 16) return;

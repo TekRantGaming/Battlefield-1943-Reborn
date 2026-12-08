@@ -38,6 +38,9 @@ class Host:
     def note(self, text):
         self.notes.append(text)
 
+    def muted(self, client):
+        return None  # no ban list here: nobody is muted (GameHost.muted)
+
 
 def text8(s):
     b = s.encode('utf-8')
@@ -330,6 +333,50 @@ class CommsTest(unittest.TestCase):
         self.comms.tick(now + 5)
         self.assertEqual(chat_lines()[0][4], 'Alpha was moved to US to even the teams')
 
+
+    def test_squads_requests_out_and_answers_in(self):
+        """Squad management (docs/SQUADS.md): a game's SQUAD is a line in a file of the server's inbox; the server's
+        notes go to their player three times, its state to everyone every 2 s."""
+        import json
+        import tempfile
+        import time
+        cid = self.join('Alpha', CA, 1, 1)
+        self.join('Bravo', CB, 1, 0)
+        for c in self.comms.clients.values():
+            if c.name == 'Bravo':
+                c.name = '[TAG]Bravo'  # its clan tag shown (a note names the plain name)
+        self.sent()
+        d = tempfile.mkdtemp(prefix='bfsquad_')
+        self.comms.squad_inbox = os.path.join(d, 'squads')
+        self.comms.squad_events = os.path.join(d, 'squads.txt')
+        self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([1, 3]) + text8(''), CA)  # Alpha: join squad 3
+        self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([8, 0]) + text8('Bra\tvo'), CA)  # invite, a tab in it
+        files = sorted(os.listdir(self.comms.squad_inbox))
+        self.assertEqual(len(files), 2)
+        self.assertTrue(all(f.endswith('.txt') for f in files))
+        with open(os.path.join(self.comms.squad_inbox, files[0]), encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'Alpha\t1\t3\t\n')
+        with open(os.path.join(self.comms.squad_inbox, files[1]), encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'Alpha\t8\t0\tBra vo\n')
+        with open(self.comms.squad_events, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'seq': 1, 'kind': 'note', 'to': 'Bravo', 'note': 2, 'squad': 3, 'name': 'Alpha'}) + '\n')
+            f.write(json.dumps({'seq': 2, 'kind': 'state', 'us': 8, 'japan': 0, 'leaders': [[1, 3, 'Alpha']]}) + '\n')
+        now = time.monotonic()
+        self.comms.tick(now)
+        packets = self.host.transport.packets[:]  # (sent() takes them all)
+        notes = self.sent(gmhost.C_SQUAD_NOTE)
+        self.assertEqual([a for a, _ in notes], [CB] * 3)  # "[TAG]Bravo" is Bravo
+        nid, kind, squad = struct.unpack_from('>HBB', notes[0][1])
+        self.assertEqual((kind, squad, notes[0][1][5:].decode()), (2, 3, 'Alpha'))
+        self.host.transport.packets[:] = packets
+        state = self.sent(gmhost.C_SQUADS)
+        self.assertEqual(sorted(a for a, _ in state), sorted([CA, CB]))
+        self.assertEqual(state[0][1], bytes([1, 0, 0, 8, 0, 0, 0, 1, 1, 3]) + text8('Alpha'))
+        self.comms.tick(now + 1)
+        self.assertEqual(self.sent(gmhost.C_SQUADS), [])  # not again before 2 s
+        self.comms.tick(now + 2.5)
+        self.assertEqual([a for a, _ in self.sent(gmhost.C_SQUADS)], [CA])  # (the stand-in host drops "[TAG]Bravo")
+        self.assertTrue(cid)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

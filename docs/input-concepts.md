@@ -56,28 +56,42 @@ invert `sub_822BA5F0(state, c)`.
 `buttonData+12` the pad input). EntryInputActionEnum to concept: `sub_821C8760` (identity but 17->29, 18..29->17..28,
 40->128 none).
 
-## Concepts (inferred)
+## Concepts (named, 6 Dec 2026)
 
-| c | Meaning | Read by |
-|---|---|---|
-| 0 | throttle / move forward-back | soldier `sub_8220C100`, aim input +4; vehicle vfunc84 |
-| 1 | strafe / steer | soldier aim input +8; vehicle vfunc112 |
-| 2 | brake | vehicle vfunc92 |
-| 3 | (handbrake?) | no reader found |
-| 4 | yaw | soldier look x; plane rudder (vfunc104, negated) |
-| 5 | pitch | soldier look y; vehicle vfunc108; turret y; FlipY |
-| 6 | roll | vehicle vfunc116 (negated); turret x |
-| 7 | fire (analog trigger) | weapons `sub_821F57B0` and others; cancels sprint |
-| 8, 9 | fire related (alt fire, zoom?) | cleared with 7 when the weapon can't fire |
-| 11 | jump? | `sub_822001A0` |
-| 12, 15, 29 | soldier actions (pose, interact) | `sub_82201DC8`, `sub_82308268` |
-| 16 | scoreboard / map? | `sub_82398E08`, HUD `sub_824534F0` |
-| 17 / 18 / 19 | next / previous weapon / quick switch | `sub_822DD670` |
-| 20 | weapon pressed (reload?) | weapons |
-| 21, 35 | vehicle actions (35 not sent) | `sub_821D9108`, `sub_822E84E0` |
-| 22 | sprint (likely); vehicle boost? | flag +71 |
-| 13, 14 | cleared at send | `sub_823A1F80` |
-| 10, 24, 25, 28 | unknown | `sub_822D8CE0`, `sub_82231CB8`, `sub_822D7D80`, `sub_821FE890` |
+The guesses that stood here were replaced by the game's own names: its image holds `EntryInputActionEnum` (41 values,
+records at image offset `0xD3D398`), and through `sub_821C8760` above each concept is one named action
+(`docs/bc2-reference.md` section 2). The 12 Nov guesses for 11 (jump), 12 (pose) and 16 (scoreboard) were wrong: they
+are Zoom, Jump and Interact. The console layout on foot (logged with `bf_debug_native_input`) is in brackets.
+
+| c | Action | Kind | c | Action | Kind |
+|---|---|---|---|---|---|
+| 0 | Throttle (LY) | analog, two-sided | 20 | Reload (X) | digital |
+| 1 | Strafe (LX) | analog, two-sided | 21 | ToggleCamera (d-pad up, in seats) | digital |
+| 2 | Brake | analog, one-sided | 22 | Sprint (LS) | digital |
+| 3 | HandBrake | analog, one-sided | 23 | IngameMenu (Start) | digital |
+| 4 | Yaw (RX) | analog, two-sided | 24 | ScoreboardMenu | digital |
+| 5 | Pitch (RY; FlipY after the map) | analog, two-sided | 25 | CarHorn | digital |
+| 6 | Roll (RX in gun seats) | analog, two-sided | 26 | GearUp | digital |
+| 7 | Fire (RT) | analog, one-sided | 27 | GearDown | digital |
+| 8 | FireCountermeasure | digital | 28 | GiveOrder (Back) | digital |
+| 9 | AltFire (Y) | digital | 29 | ToggleParachute (A) | digital |
+| 10 | CycleRadioChannel | digital | 30-33 | SelectWeapon1-4 | digital |
+| 11 | Zoom (LT) | digital | 34 | MapZoom | digital, never sent |
+| 12 | Jump (A) | digital | 35 | SnapView (d-pad down, in seats) | digital, never sent |
+| 13 | ChangeVehicle (B) | digital, cleared at send | 36 | SelectAll | digital, never sent |
+| 14 | ChangeEntry (A, in seats) | digital, cleared at send | 37-39 | Select1-3 | digital, never sent |
+| 15 | ChangePose (RS) | digital | 128 | Undefined (action 40) | none |
+| 16 | Interact (B) | digital | | | |
+| 17 | CyclePrimaryInventory (RB) | digital | | | |
+| 18 | CycleSecondaryInventory (LB) | digital | | | |
+| 19 | SelectMeleeWeapon (Y) | digital | | | |
+
+Readers found on 12 Nov (still true): soldier `sub_8220C100` (0), vehicle virtuals 84/92/104/108/112/116 (0, 2, 4, 5,
+1, 6), weapons `sub_821F57B0` (7), `sub_822001A0` (11), `sub_82201DC8` / `sub_82308268` (12, 15, 29), `sub_82398E08`
+and the HUD `sub_824534F0` (16), `sub_822DD670` (17..19), `sub_821D9108` / `sub_822E84E0` (21, 35), `sub_823A1F80`
+(13, 14 cleared at send).
+
+Native mouse and keyboard write these concepts directly in the mapper hook: `docs/native-input.md`.
 
 To confirm at run time: the u32 at 0x8200E4A0+12 is 0x822BDB90; log the state after the map call per seat while
 pressing each control.
