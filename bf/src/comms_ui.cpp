@@ -17,11 +17,14 @@
 #include <imgui.h>
 #include <imgui_internal.h>  // ImGuiContext: PlatformImeData, as the launcher's name page
 #include <rex/cvar.h>
+#include <rex/logging.h>
 #include <rex/ui/imgui_dialog.h>
 
 #include "clan_tags.h"
 #include "comms.h"
 #include "diagnostics.h"
+#include "report.h"
+#include <native_x_renderer/native_x_renderer.h>
 #include "lang.h"
 #include "voice_mute.h"
 #include "paste_keys.h"
@@ -45,9 +48,25 @@ bool InMatch();               // auto_join.cpp
 void SeatKeysFrame();         // vehicle_binds.cpp: the seat keys (issue 80), read here with the chat's keys
 ImFont* MenuFont(int which);  // game_menu.cpp: 0 bold, 1 semibold
 float PerfOverlayBottom();    // perf_overlay.cpp
+std::filesystem::path MenuUserDir();  // game_menu.cpp: the user folder (screenshots)
 bool SquadColourChosen(uint8_t (&rgb)[3]);  // squad_colors.cpp: the Squad colour chosen (false: Radar green)
 
 namespace {
+
+// Rendering plan stage 1b item 8 (5 Dec 2026): a mark (F10) also saves a screenshot (the report form offers the
+// newest of the last hour) and writes the renderer's counters at that moment, so a mark made when objects vanished
+// shows what was on screen and which cause was counting.
+void MarkExtras() {
+  const std::filesystem::path user = MenuUserDir();
+  const bool shot = !user.empty() && report::TakeScreenshot(user);
+  const auto r = native_x_renderer::GetDiagnosticsTotals();
+  REXLOG_INFO("BF mark: screenshot {}; renderer so far: {} pipelines ({} compiled here, {} failed); draws skipped {} "
+              "translating, {} compiling, {} failed; in play {} pipelines built, {} / {} / {} skipped, {} waited; bad "
+              "positions {}",
+              shot ? "saved" : "not saved", r.pipelines, r.pipelines_slow, r.pipelines_failed, r.skipped_translating,
+              r.skipped_compiling, r.skipped_failed, r.play_pipelines, r.play_skipped_translating,
+              r.play_skipped_compiling, r.play_skipped_failed, r.play_waited, r.bad_constant_draws);
+}
 
 using comms::Channel;
 
@@ -171,7 +190,11 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
  protected:
   void OnDraw(ImGuiIO& io) override {
     // The mark key works everywhere (menus, loading, play); not while typing a chat line.
-    if (!comms::Typing() && BindPressed(REXCVAR_GET(keybind_mark_problem))) bf1943::diagnostics::MarkProblem();
+    if (!comms::Typing() && BindPressed(REXCVAR_GET(keybind_mark_problem))) {
+      const int before = bf1943::diagnostics::Marks();
+      bf1943::diagnostics::MarkProblem();
+      if (bf1943::diagnostics::Marks() != before) MarkExtras();
+    }
     DrawMarkNotice(io);
     DrawBroadcast(io);  // over everything, our menus too: a restart's warning is for a player in the pause as well
     if (!InMatch() || GameMenuOpen()) {

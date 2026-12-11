@@ -482,6 +482,21 @@ C_BROADCAST = 11
 # the message (each a length byte and text). A game from v0.4.8 leaves the match and shows them in its notice pop-up;
 # an older one ignores it and gets the same text in the broadcast box (Comms.tell) just before its link is dropped.
 C_KICKED = 12
+# Squad management (bf/src/squads.cpp, docs/SQUADS.md): a game's request (op, squad, a name), the squads' state to
+# everyone (version 1, the US's and Japan's private squads as 3 bytes each, then each squad's leader: team, squad, name)
+# and a note to one player (id, kind, squad, name; three times). The dedicated server decides: the requests go to its
+# --bf_squad_inbox folder, its answers come back in its --bf_squad_events file.
+C_SQUAD, C_SQUADS, C_SQUAD_NOTE = 14, 15, 16
+SQUAD_ASK, SQUAD_INVITE = 7, 8
+SQUAD_REQUESTS_PER, SQUAD_REQUESTS_OVER = 5, 5.0  # as chat's 5 in 5 s (squads.cpp holds the same limit)
+SQUAD_INBOX_MAX = 512  # requests waiting for the server: past this (no server reading them) new ones are dropped
+# The server's events (0.4.8.10): every 2 s to every player, version 1 and the flags (bit 0 the Christmas event), from
+# --events-file (events.json next to broadcast.json: {"christmas": true}), read again when it changes. The event server
+# alone switches an event on (TekRantGaming, 9 Dec 2026); a game takes it only from an official server, as the
+# Community Night show. A game older than 0.4.8.10 ignores it.
+C_EVENTS = 17
+EVENTS_VERSION = 1
+EVENT_CHRISTMAS = 1
 BROADCAST_KINDS = {'custom': 0, 'update': 1, 'restart': 2, 'maintenance': 3}
 COMMS_PROTOCOL = 1
 CHAT_ALL, CHAT_TEAM, CHAT_SQUAD = 0, 1, 2
@@ -501,6 +516,7 @@ class CommsClient:
         self.chat_times = []
         self.chat_seen = []  # the last message numbers: each message comes twice (UDP may lose one)
         self.voice_second, self.voice_count = 0, 0
+        self.squad_times = []  # its last squad requests: at most SQUAD_REQUESTS_PER in SQUAD_REQUESTS_OVER seconds
         self.mute = (None, None)  # (the ban list's stamp, the mute entry then): GameHost.muted
         self.mute_told = 0.0
 
@@ -538,6 +554,22 @@ class Comms:
         self.balance_seq = 0
         self.balance_looked = 0.0
         self.server_msg = 0         # the number of the host's own chat lines (each client keeps the first of each)
+        # Squad management: --squad-inbox (the server reads and deletes each file) and --squad-events (as the balance's).
+        self.squad_inbox = ''
+        self.squad_events = ''
+        self.squad_pos = None
+        self.squad_seq = 0
+        self.squad_looked = 0.0
+        self.squad_state = None     # the body of the last SQUADS (None: the server has said nothing yet)
+        self.squad_sent = 0.0
+        self.squad_note_id = 0
+        self.squad_file_n = 0
+        # The server's events: --events-file (C_EVENTS).
+        self.events_file = ''
+        self.events_flags = 0
+        self.events_stamp = None   # the file's (mtime, size) last read
+        self.events_looked = 0.0
+        self.events_sent = 0.0
 
     def send(self, kind, body, addr):
         self.host.transport.sendto(COMMS + bytes([kind]) + body, addr)
@@ -652,6 +684,53 @@ class Comms:
         except (TypeError, ValueError):
             seconds = 10
         self.broadcast(m.get('text', ''), str(m.get('kind', 'custom')), seconds)
+
+    def read_events_file(self, now):
+        """The event server's switches (events.json): {"christmas": true}. No file, or a bad one, is no event."""
+        if not self.events_file or now - self.events_looked < 2:
+            return
+        self.events_looked = now
+        try:
+            st = os.stat(self.events_file)
+            stamp = (st.st_mtime, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self.events_stamp:
+            return
+        self.events_stamp = stamp
+        flags = 0
+        if stamp is not None:
+            try:
+                # utf-8-sig: Notepad and Windows PowerShell's Set-Content write a byte order mark first.
+                with open(self.events_file, encoding='utf-8-sig') as f:
+                    m = json.load(f)
+                if m.get('christmas') is True:
+                    flags |= EVENT_CHRISTMAS
+                # The Christmas boss mode (server/xmas_boss.py): its own switch, and the Christmas look with it.
+                if self.host.xmas:
+                    self.host.xmas.set_config(m.get('boss'), self.events_file)
+                    if self.host.xmas.on():
+                        flags |= EVENT_CHRISTMAS
+                # Santa's Air Raid (server/xmas_coral.py): its own switch, and the Christmas look with it.
+                if self.host.coral:
+                    self.host.coral.set_config(m.get('coral'), self.events_file)
+                    if self.host.coral.on():
+                        flags |= EVENT_CHRISTMAS
+            except (OSError, ValueError, TypeError, AttributeError) as e:
+                self.host.note('comms: the events file could not be read (%s: %s): no event' % (type(e).__name__, e))
+        if flags != self.events_flags:
+            self.host.note('comms: the Christmas event is %s (%s)' % ('on' if flags & EVENT_CHRISTMAS else 'off',
+                                                                     self.events_file))
+            self.events_sent = 0.0  # told at once
+        self.events_flags = flags
+
+    def send_events(self, now):
+        if not self.events_file or not self.clients or now - self.events_sent < 2:
+            return
+        self.events_sent = now
+        body = struct.pack('>BB', EVENTS_VERSION, self.events_flags)
+        for c in self.clients.values():
+            self.send(C_EVENTS, body, c.addr)
 
     def read_restart_notice(self, now):
         if not self.notice_file or now - self.notice_looked < 2.0:
@@ -778,18 +857,111 @@ class Comms:
                     if d2 > VOICE_RANGE * VOICE_RANGE:
                         continue
                 self.send(C_VOICE_RELAY, relay, other.addr)
+        elif kind == C_SQUAD:
+            op, squad, n = struct.unpack_from('>BBB', body)
+            target = body[3:3 + n].decode('utf-8', 'replace')
+            client.squad_times = [t for t in client.squad_times if now - t < SQUAD_REQUESTS_OVER]
+            if len(client.squad_times) >= SQUAD_REQUESTS_PER:
+                return  # more than 5 in 5 s from this player
+            client.squad_times.append(now)
+            if op in (SQUAD_ASK, SQUAD_INVITE) and self.host.muted(client):
+                return  # a muted player puts no box on another player's screen
+            if self.squad_inbox and 1 <= op <= 10:
+                try:
+                    waiting = sum(1 for e in os.scandir(self.squad_inbox) if e.name.endswith('.txt'))
+                except OSError:
+                    waiting = 0
+                if waiting >= SQUAD_INBOX_MAX:
+                    return  # the server is not reading them: no pile of files on its disk
+                line = '\t'.join(clean_field(v) for v in (client.name, str(op), str(squad), target)) + '\n'
+                os.makedirs(self.squad_inbox, exist_ok=True)
+                self.squad_file_n += 1
+                name = '%d-%06d' % (int(time.time() * 1000), self.squad_file_n)
+                path = os.path.join(self.squad_inbox, name + '.tmp')
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(line)
+                os.replace(path, os.path.join(self.squad_inbox, name + '.txt'))  # whole, or not there
         elif kind == C_BYE:
             self.host.note('comms: %s out' % client.name)
             del self.clients[addr]
             self.roster_at = 0
 
+    def read_squad_events(self, now):
+        if not self.squad_events or now - self.squad_looked < 0.25:
+            return
+        self.squad_looked = now
+        try:
+            size = os.path.getsize(self.squad_events)
+        except OSError:
+            return
+        if self.squad_pos is None or size < self.squad_pos:
+            self.squad_pos, self.squad_seq = 0, 0  # the server writes a new file each run: all of it is this run's
+        if size == self.squad_pos:
+            return
+        with open(self.squad_events, 'rb') as f:
+            f.seek(self.squad_pos)
+            data = f.read(size - self.squad_pos)
+        end = data.rfind(b'\n') + 1
+        self.squad_pos += end
+        for line in data[:end].splitlines():
+            try:
+                m = json.loads(line)
+                seq = int(m.get('seq', 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if seq and seq <= self.squad_seq:
+                continue
+            self.squad_seq = seq or self.squad_seq
+            try:
+                self.squad_event(m)
+            except (ValueError, TypeError, AttributeError) as e:  # one bad line: the others still apply
+                self.host.note('comms: a squad event skipped (%s: %s)' % (type(e).__name__, e))
+
+    def squad_event(self, m):
+        if m.get('kind') == 'state':
+            body = bytes([1])
+            for mask in (int(m.get('us') or 0), int(m.get('japan') or 0)):
+                body += struct.pack('>I', mask & 0xFFFFFF)[1:]
+            leaders = [l for l in m.get('leaders') or [] if isinstance(l, list) and len(l) == 3][:48]
+            body += bytes([len(leaders)])
+            for team, squad, name in leaders:
+                body += bytes([int(team) & 0xFF, int(squad) & 0xFF]) + short_text(str(name)[:64])
+            # Sent at the next tick, but at most every half second (a squad made private and public again and again).
+            self.squad_state, self.squad_sent = body, min(self.squad_sent, time.monotonic() - 1.5)
+        elif m.get('kind') == 'note':
+            to = str(m.get('to', ''))
+            self.squad_note_id = self.squad_note_id % 0xFFFF + 1
+            body = struct.pack('>HBB', self.squad_note_id, int(m.get('note') or 0) & 0xFF, int(m.get('squad') or 0) & 0xFF) + \
+                short_text(str(m.get('name', ''))[:64])
+            for c in self.clients.values():
+                if plain_name(c.name) == to:
+                    for _ in range(3):
+                        self.send(C_SQUAD_NOTE, body, c.addr)
+
     def tick(self, now):
+        try:
+            self.read_squad_events(now)
+        except Exception as e:  # never the host's own loop for a message
+            if not getattr(self, 'squad_error', None):
+                self.squad_error = True
+                self.host.note('comms: the squad events could not be read (%s: %s)' % (type(e).__name__, e))
+        if self.squad_state is not None and self.clients and now - self.squad_sent > 2:
+            self.squad_sent = now
+            for c in self.clients.values():
+                self.send(C_SQUADS, self.squad_state, c.addr)
         try:
             self.read_balance_file(now)
         except Exception as e:  # never the host's own loop for a message
             if not getattr(self, 'balance_error', None):
                 self.balance_error = True
                 self.host.note('comms: the balance file could not be read (%s: %s)' % (type(e).__name__, e))
+        try:
+            self.read_events_file(now)
+            self.send_events(now)
+        except Exception as e:  # never the host's own loop for a message
+            if not getattr(self, 'events_error', None):
+                self.events_error = True
+                self.host.note('comms: the events could not be sent (%s: %s)' % (type(e).__name__, e))
         try:
             self.read_broadcast_file(now)
         except Exception as e:  # never the host's own loop for a message (run bcast1: an error here stopped it)
@@ -822,6 +994,20 @@ class Comms:
             body = bytes([min(len(self.clients), 64)]) + entries
             for c in self.clients.values():
                 self.send(C_ROSTER, body, c.addr)
+
+
+def clean_field(s):
+    """A field of a squad request line: no tabs or line ends."""
+    return ''.join(' ' if c in '\t\r\n' else c for c in str(s))[:64]
+
+
+def plain_name(name):
+    """A player's name without its clan tag ("[TAG]Name" is "Name"), as bf/src/squads.cpp compares names."""
+    if len(name) > 2 and name[0] == '[':
+        close = name.find(']')
+        if close != -1 and close + 1 < len(name):
+            return name[close + 1:]
+    return name
 
 
 def short_text(s):
@@ -1196,6 +1382,9 @@ class World:
         self.storm_cap = self.storm_floor = None
         self.held = set()  # Night Ops: what an admin set this round (NIGHT_OPS_HELD), which the build leaves alone
         self.tickets = 0  # each team's tickets at the round's start, from match.txt; 0: the level's own (read_match)
+        # The round's time (match.txt's fourth and fifth values, 9 Dec 2026): the limit in minutes (0 none) and the
+        # seconds left (-1 none) as of `time_at` (time.monotonic()), for the players' time above the ticket bars.
+        self.time_limit, self.time_left, self.time_at = 0, -1.0, 0.0
         self.ramp_from = time.monotonic()
         self.round_from = time.monotonic()  # Daybreak: when this round's sunrise was (Back to Daybreak's clock)
         self.paused = False  # Daybreak: its clock waits while nobody is on the server (advance)
@@ -1628,11 +1817,28 @@ class World:
                 if tickets != self.tickets:
                     self.host.note('world: each team starts the round with %d tickets' % tickets)
                     self.tickets = tickets
+            if len(parts) >= 5:
+                # the file's age: the server writes it each second while a limit runs (match_rules.cpp)
+                age = max(0.0, time.time() - os.stat(self.match_file).st_mtime)
+                self.time_limit = max(0, min(0xFFFF, int(parts[3])))
+                self.time_left, self.time_at = float(parts[4]), now - age
             if len(parts) >= 2:
                 self.match(int(parts[0]), float(parts[1]))
         except (OSError, ValueError):
             pass
         self.announce()
+
+    def round_clock(self):
+        """(Not round_time: that name is the Reborn Operations round's time, a property above; a method of the same
+        name replaced it and the heartbeat died on its first beat, 10 Dec 2026.)
+        The time limit (minutes) and the round's seconds left for a world answer; (0, -1.0) for none, and when
+        match.txt has not been written for 5 s (no round running: between levels, or the server stopped)."""
+        if self.time_limit <= 0 or self.time_left < 0:
+            return 0, -1.0
+        since = time.monotonic() - self.time_at
+        if since > 5.0 and self.time_left - since > 0:
+            return 0, -1.0
+        return self.time_limit, max(0.0, self.time_left - since)
 
     def advance(self):
         now = time.monotonic()
@@ -1808,7 +2014,8 @@ class World:
             # dynamic storm (off: this host has none), and the match's rules: each team's tickets at the round's start
             # (0 the level's own; the HUD's ticket bars, 24 Nov 2026), the time limit in minutes (0: not told) and the
             # round's seconds left (-1: none shown).
-            reply += struct.pack('>BHHf', 0, self.tickets, 0, -1.0)
+            # (9 Dec 2026: the time limit and the seconds left from match.txt; before, always 0 and -1.)
+            reply += struct.pack('>BHHf', 0, self.tickets, *self.round_clock())
             # Then (26 Nov 2026, as gm_host.cpp sends them since D224 and 21 Nov; a game from before reads none): the
             # storm's type (0 a thunderstorm: what every game drew from this host before, which sent none), and the
             # surface fog's depth and sparseness (the games' own defaults, 0.5 m and 0.7, but on Daybreak).
@@ -1836,6 +2043,8 @@ class GameHost(asyncio.DatagramProtocol):
         self.comms = Comms(self)
         self.world = World(self)
         self.community = None  # Community Night 1 (server/community_night.py): serve() sets it
+        self.xmas = None  # the Christmas boss mode (server/xmas_boss.py): serve() sets it
+        self.coral = None  # Santa's Air Raid (server/xmas_coral.py): serve() sets it
         self.transport = None
         self.tick_task = None
         self.error_noted = 0  # monotonic time of the last socket error written to the log
@@ -2140,6 +2349,10 @@ class GameHost(asyncio.DatagramProtocol):
             self.comms.tick(now)
             if self.community:
                 self.community.tick(now)
+            if self.xmas:
+                self.xmas.tick(now)
+            if self.coral:
+                self.coral.tick(now)
             # The players' traffic each minute (server sizes, docs/SERVER-SIZES.md: what a bigger server costs).
             if now - self.traffic_at >= 60:
                 players = self.player_count()
@@ -2492,6 +2705,9 @@ async def serve(args):
             host = await start(listen, parse_address(args.game_server), reply['uid'], reply['pid'], args.name, log,
                                public, sock)
             host.comms.broadcast_file = args.broadcast_file
+            # The server's events (the Christmas event): events.json next to broadcast.json, or the file given.
+            host.comms.events_file = args.events_file or (os.path.join(os.path.dirname(args.broadcast_file),
+                                                                       'events.json') if args.broadcast_file else '')
             if args.map_file:
                 host.comms.notice_file = os.path.join(os.path.dirname(args.map_file), 'restart_notice.txt')
             # Community Night 1: community_night.json in the server's folder (next to broadcast.json), or the file given.
@@ -2503,11 +2719,31 @@ async def serve(args):
                     host.community = community_night.CommunityNight(host, night_file, args.map_file, args.map)
                 except ImportError:
                     pass
+            # The Christmas boss mode (server/xmas_boss.py): its switch and state files in the server's user data folder
+            # (match.txt's), its music next to the events file.
+            try:
+                import xmas_boss  # (the official servers' package only)
+                host.xmas = xmas_boss.XmasBoss(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.xmas.mode_file = os.path.join(data_dir, 'event_mode.txt') if data_dir else ''
+                host.xmas.state_file = os.path.join(data_dir, 'boss_state.bin') if data_dir else ''
+            except ImportError:
+                pass
+            # Santa's Air Raid (server/xmas_coral.py): its switch and state files in the same folder.
+            try:
+                import xmas_coral  # (the official servers' package only)
+                host.coral = xmas_coral.XmasCoral(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.coral.mode_file = os.path.join(data_dir, 'coral_mode.txt') if data_dir else ''
+                host.coral.state_file = os.path.join(data_dir, 'coral_state.bin') if data_dir else ''
+            except ImportError:
+                pass
             if network is None:  # once: the ids it has seen stay through a new registration
                 network = NetworkCheck(trusted_broadcast_keys(official_key))
                 if not network.keys:
                     host.note('network broadcasts: no official broadcast key known, none will be shown')
             host.comms.balance_file = args.balance_file
+            host.comms.squad_inbox, host.comms.squad_events = args.squad_inbox, args.squad_events
             host.world.configure(args)
             host.server_number = args.server_number
             if args.bans_file:
@@ -2925,8 +3161,16 @@ def main():
     ap.add_argument('--community-night', default='',
                     help="Community Night 1's switch (server/community_night.py), a JSON file read every 2 s; by "
                          "default community_night.json next to --broadcast-file")
+    ap.add_argument('--events-file', default='',
+                    help='the event server switches, a JSON file read every 2 s when it changes: {"christmas": true} '
+                         'turns the Christmas event on for every player here (official servers only); by default '
+                         'events.json next to --broadcast-file')
     ap.add_argument('--stats-file', default='',
                     help="each player's stats from the game (its --bf_stats_file): every new line goes to the backend")
+    ap.add_argument('--squad-inbox', default='',
+                    help="the dedicated server's squad request folder (its --bf_squad_inbox; docs/SQUADS.md)")
+    ap.add_argument('--squad-events', default='',
+                    help="the dedicated server's squad answers and state (its --bf_squad_events)")
     ap.add_argument('--balance-file', default='',
                     help="the dedicated server's team balance events (its --bf_balance_events): players are told of "
                          'moves and refused team changes')

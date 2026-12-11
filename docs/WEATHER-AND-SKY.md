@@ -13,6 +13,11 @@ host that keeps the world).
 The sky and clouds started from the user's own Beachhead project (its sky, cloud and lightning shaders and its cloud
 noise), brought over and rebuilt for this game.
 
+**Since pull request 153 (ZALIAS, merged into 0.4.8.10 on 9 Dec 2026)** much of this lives in WeatherSphere, ZALIAS's
+own weather module, a submodule at `bf/third_party/weathersphere`. The renderer files above still hold the passes'
+glue, but the shaders, the CPU maths, the sound mix and the sync encoding are WeatherSphere's. See
+[WeatherSphere](#weathersphere) below for where each part is now, and for what that pull request added.
+
 ## Contents
 
 - [Quick reference: the settings](#quick-reference-the-settings)
@@ -26,6 +31,7 @@ noise), brought over and rebuilt for this game.
 - [The weather's sound](#the-weathers-sound)
 - [The storm's shake and blurred edges](#the-storms-shake-and-blurred-edges)
 - [Wetness: weapons, hands, vehicles and the lens](#wetness-weapons-hands-vehicles-and-the-lens)
+- [WeatherSphere](#weathersphere) (pull request 153: snow, rain cells, wind, the physical sky, the Christmas event)
 - [Developer switches](#developer-switches)
 - [Known gaps](#known-gaps)
 - [In progress (not yet built or tested)](#in-progress-not-yet-built-or-tested)
@@ -52,6 +58,13 @@ manager's Weather switch; an event always has it. A host from before keeps the r
 | Graphics > Weather > Storm shake | `native_x_renderer_storm_sway` | the player (on) | A strong storm shakes the view lightly and blurs its edges. |
 | Audio > Weather volume | `bf_weather_volume` | the player (100) | The rain, wind and thunder, 0 to 100%. |
 | (no row) | `native_x_renderer_cloud_shadows` | on | The clouds' shadows on the ground by day (D214). |
+| Lighting > Sun rays | `native_x_renderer_sun_rays` | the player (off) | Shafts of sun or moon light round what stands before it (D279). |
+| (no row) | `native_x_renderer_sun_flare` | on | The sun's lens flare (D282). |
+| (no row) | `native_x_renderer_physical_sky` | on | The sky's colours from the air's own scattering (D277); off, the painted sky. |
+| (no row) | `native_x_renderer_cloud_buffet` | on | In a plane inside a cloud, the view is buffeted and the stick nudged (D269, D286). |
+| (no row) | (none) | off | The Christmas event: on only while the official server's host turns it on (`events.json`, [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md)). |
+
+The other new settings of pull request 153 are in the [WeatherSphere](#weathersphere) section.
 
 Most of the weather shows only with the Volumetric clouds sky.
 
@@ -124,7 +137,7 @@ sets"). They left the graphics settings.
 | `bf_world_fog` | 0.0 | Distance fog, 0 to 1. |
 | `bf_world_ground_fog` | 0.0 | Ground fog, 0 to 1. |
 | `bf_world_wind` | 0.3 | Wind, 0 calm to 1 a gale. |
-| `bf_world_cloud_height` | 450 | The cloud base over the sea, metres (100 to 1500). |
+| `bf_world_cloud_height` | 250 | The cloud base over the sea, metres (100 to 1500; 450 before D293). |
 | `bf_world_dynamic_storm` | false | The storm builds and eases over each round. |
 | `bf_world_storm_type` | 0 | The storm's type: 0 a thunderstorm, 1 a hurricane (D224). |
 | `bf_world_weather_system` | false | Weather (D254): the weather system in players' games; off, the game's own sky, and no rain, fog or storm. An event always has it. |
@@ -162,8 +175,9 @@ The clouds are volumes, marched along each pixel's ray through tiling noise (sha
 and lit toward the sun or the moon, at half the view's size and blended over the last frames to smooth them.
 
 - **In the world, low enough to fly through** (15 Nov): the layer is a model of itself at the game's scale, its base at
-  the match's cloud height over the sea (`native_x_renderer_cloud_height`, 450 m; 100 m at the lowest since D180). A
-  plane in a cloud fades into it, and the ground under a cloud seen from above is hidden by it.
+  the match's cloud height over the sea (`native_x_renderer_cloud_height`, 250 m since D293, 450 before; 100 m at the
+  lowest since D180). A plane in a cloud fades into it, and the ground under a cloud seen from above is hidden by it.
+  Since D293 the clouds' size is apart from that height (`native_x_renderer_cloud_width`, `_depth`): big, low cumulus.
 - **Taller and fuller** (D180): the low layer is 2800 m deep in its own scale, of a taller kind.
 - **Layers at several heights** (D211): the low cumulus layer; an altocumulus layer about 5 km up (small rounded
   cells in patches, more of them as the weather outside the storm rises); and cirrus about 10 km up, thicker as the
@@ -225,7 +239,8 @@ What every type shares:
 Drawn by the fog pass (`sky.cpp` Fog) over the view by its depth, after the game's water.
 
 - **Distance fog** (`bf_world_fog`): a haze between the eye and what is far, thinner higher up.
-- **Ground fog** (`bf_world_ground_fog`): a low layer over the sea and the shore in drifting patches.
+- **Ground fog** (`bf_world_ground_fog`): a low layer over the sea and the shore in drifting patches; since D267 a fluid that
+  swirls with the wind and parts round soldiers and vehicles ([GRAPHICS-UPGRADES.md](GRAPHICS-UPGRADES.md#the-ground-fog-as-a-fluid)).
 - **The storm's mist** (D194): from 75% of the weather here the ground fog is thicker (a sight of about 60 m in it at a
   soldier's eye), lower (its top at 12 m), and all over the map, over the island's high ground too, its patches filled
   in and drifting four times as fast.
@@ -308,6 +323,113 @@ From about 60% of the weather (strongest by 95%), only under the storm (D184, D1
 - **Water from the sea:** running through shallow water splashes the lens (dries in about 3 s); going under soaks it
   (about 5 s).
 
+## WeatherSphere
+
+Pull request 153 by ZALIAS ("Weather and sky on WeatherSphere, and the Christmas event", decisions D267 to D307, D310
+and D315 to D318) moved the weather work into WeatherSphere and added the systems below. It was merged into the local
+0.4.8.10 line on 9 Dec 2026 (ccf56ce9f). Security checked first: nothing harmful found (reports in
+`F:\1943 Reborn\Recomp\review\pr153`).
+
+### Where the code is now
+
+| Part | Where |
+|---|---|
+| The core in Rust: weather state and presets, the storm, wind, rain and snow maths, sky tables, lightning, noise, the sync's wire encoding, the weather's sound mix, the stick nudge in cloud | `bf/third_party/weathersphere/crates/weathersphere-core`, through its C interface (`crates/weathersphere-ffi`, `include/weathersphere.h`) |
+| The game's C++ face over it (sound mix, sync encoding, stick nudge) | `bf/third_party/weathersphere/cpp/port`, used by `bf/src/weather_audio.cpp`, `world_sync.cpp`, `gm_host.cpp` and `auto_join.cpp` |
+| The shaders | `bf/third_party/weathersphere/shaders` (GLSL), built into the game as strings at build time; `native-x-renderer/shaders/weathersphere_ext.glsl` holds our own lines inside them |
+| The sun rays, the ground fog's fluid and the cloud mass | `bf/third_party/weathersphere/backends/diligent` (were `native-x-renderer/src/ground_fog.cpp` and `cloud_mass.cpp`) |
+| The renderer's side (the passes' glue, settings, the host WeatherSphere asks for clocks, camera, textures) | `native-x-renderer/src/sky.cpp`, `sky.h`, `storm.h`, `fluid.cpp`, `weathersphere_host.cpp` |
+| The Community Night show and the night rooms | `native-x-renderer/src/community_show.cpp` and `night_rooms.cpp`, drawn inside WeatherSphere's sky through its extension points. Build switch `NXR_COMMUNITY_EXTENSIONS` (on). These stay under this project's licence |
+| Explosions and bullet strikes pushing the fog and clearing snow | `bf/src/fog_events.cpp` (new) |
+| The Christmas event | `native-x-renderer/src/christmas.cpp`, `christmas.h`; the plan in [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md) |
+
+Building now needs Rust (see [BUILDING.md](../BUILDING.md)). WeatherSphere is licensed MIT or Apache 2.0, apart from
+this project's GPL 3; `bf/third_party/native-x-renderer/LICENSE-WeatherSphere.md` lists which parts of which files it
+covers. The submodule's URL is ZALIAS's own repository (`github.com/ThatZaliaSGuy/WeatherSphere`): every change of its
+pinned commit is new code to check like a pull request.
+
+### What it adds
+
+- **A physical sky** (D276, D277, D288): the sky's colours worked out from how the air scatters sunlight, with the
+  clouds', fog's and sea's light taken from it, and a longer golden hour. On by default.
+- **Heaped cumulus and cloud types** (D272, D287, D293, D297): fuller clouds with finer detail, big low cumulus (the
+  base 250 m over the sea instead of 450 m, the size set apart from the height), a broken deck above, rain cells
+  with dark feet, and tops that lean with the wind.
+- **The clouds' light and shadows** (D273 to D275, D278, D289, D292): self shadow, one cloud's shade on another, a
+  soft shadow on the ground, and a light cache that spreads the work over frames.
+- **The sun** (D279, D280, D282, D284): sun rays round what stands before it (off by default, Lighting > Sun rays), a
+  sun hidden by the cloud before it, and a lens flare (on).
+- **The air** (D281, D290, D296, D301): the air's own light laid over what is far, by colour, and the glow of lights
+  and bright sky in fog, mist and heavy rain.
+- **The world's light follows the sky** (D295): less sun under heavy cover, a grey sky's light, the sea in cloud
+  shade. A sky light cube (D291) lets the sea reflect the sky as drawn, clouds included.
+- **Rain where the rain cloud is** (D298, D303, D305): rain falls under the rain cells and the storm, not everywhere,
+  and the ground gets wet from the rain that fell there and dries again.
+- **Wind** (D299, D300): one wind for the whole sky, shaped by the ground and in gusts round the player, so rain,
+  clouds and the ground fog all drift the same way. The wind's sound follows it.
+- **Snow** (D302, D304, D306): a temperature for the weather. Under about 2 C what falls is snow, which lies on the
+  ground and melts over 0 C. A blocker map seen from above stops rain and snow under roofs and cover.
+- **The ground fog as a fluid** (D267): see [GRAPHICS-UPGRADES.md](GRAPHICS-UPGRADES.md#the-ground-fog-as-a-fluid).
+  Every explosion and bullet strike now pushes it (`bf/src/fog_events.cpp`).
+- **Rough air in cloud** (D269, D285, D286): in a plane inside a cloud the view is buffeted and the stick nudged, on
+  the elevator and ailerons. On by default, with no menu switch yet.
+- **Wet ground and vehicles darkened** by their own colour (D315, OpenPBR's coat darkening).
+- **The camera matrix** read from the game's constant tables (D310, `tools/matrix_constants.py`), not guessed by
+  value. TAA, ambient occlusion, motion blur, tick blending and the weapon use it.
+- **The Christmas event** (D316 to D318): snowmen, decorated trees in the buildings, tinsel on the telegraph poles'
+  lines, a snowy dusk preset and snow that blasts clear. Its plan, rules and the assets chosen for what is left are in
+  [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md).
+
+### Its settings
+
+Most are for testing a look: below 0 means "worked out from the weather", the default.
+
+| Cvar | Default | What it does |
+|---|---|---|
+| `native_x_renderer_cloud_height`, `bf_world_cloud_height` | 250 | The cloud base over the sea, metres (450 before D293). |
+| `native_x_renderer_cloud_width`, `_cloud_depth` | 1500, 1500 | How wide the clouds are, and how deep the layer is, metres (D293). |
+| `native_x_renderer_cloud_rain` | -1 | The rain clouds' dark feet, 0 none to 1 heavy (D293). |
+| `native_x_renderer_cloud_deck`, `_cloud_deck_height`, `_cloud_deck_depth` | -1 | The broken deck's cover, base and depth (D297). |
+| `native_x_renderer_cloud_shear` | -1 | How far the clouds' tops lean downwind (D297). |
+| `native_x_renderer_rain_here` | -1 | Rain everywhere, 0 none to 1 heavy (D298). |
+| `native_x_renderer_ground_wet` | -1 | How wet the ground is everywhere (D298). |
+| `native_x_renderer_wind_local` | -1 | How much the wind changes from place to place and in gusts (D299). |
+| `native_x_renderer_fog_glow` | -1 | How strongly lights glow in fog (D301). |
+| `native_x_renderer_temperature` | 15 | The air's temperature, degrees C; snow under about 2 (D302). |
+| `native_x_renderer_snow_cover` | -1 | Snow on the ground everywhere, 0 none to 1 deep (D302). |
+| `native_x_renderer_overcast_light` | -1 | How overcast the world's light is (D295). |
+| `native_x_renderer_air_haze` | -1 | How hazy the air is (D296). |
+| `native_x_renderer_physical_sky` | on | The physical sky (D277). |
+| `native_x_renderer_cloud_buffet` | on | Rough air in cloud (D269). |
+| `native_x_renderer_sun_rays` | 0 | Sun rays, Lighting > Sun rays (D279). |
+| `native_x_renderer_sun_flare` | on | The sun's lens flare (D282). |
+
+The cloud types, rain map, wind field and snow cover are each player's own: the match does not sync them yet. The
+match's world packet is unchanged, so 0.4.8.9 players and servers still talk to 0.4.8.10 ones.
+
+### What changes for every player
+
+- The clouds sit at 250 m, not 450 m, and are bigger.
+- The physical sky, the lens flare, the air's light, the fog's glow and the sky light cube are on.
+- Rough air in cloud is on: the stick is nudged in a plane in cloud.
+- The wind's direction is turned round from before (`sky.cpp`'s wind field).
+- The Christmas event, when an official server's host turns it on (`events.json`). Its snowy dusk then wins over
+  the match's own world, a Night Ops round's too, and every player in the match sees the same.
+- 0.4.8.6's roof check for destroyed rooms is gone from the night rooms.
+
+### Known gaps (found in the 9 Dec check)
+
+- The cloud base is 250 m in the game, but `server/gmhost.py`, `server/manager.py` and `bf/src/map_file.cpp` still
+  say 450. A Classic server is now shown at 250 m whatever gmhost.py says.
+- Once it has snowed in a session (Christmas included), the fog pass and the blocker map keep running every frame
+  until the game restarts (`sky.cpp`'s `g_snow_ever`).
+- `bf/src/fog_events.cpp` follows two of the game's pointers without the readable checks other hooks use.
+- Many new GPU passes run each frame while the sky is on. Not yet measured on the Ally or other low end hardware.
+- Not yet played in a match on 0.4.8.10 (the pull request says the same of its own branch).
+- Fixed in our `bf/CMakeLists.txt` at the merge: the Windows link needs `synchronization` for Rust's standard library
+  (Rust 1.100; WeatherSphere's own list leaves it out), and the hint for an empty submodule no longer turns off git's
+  `protocol.file` protection. WeatherSphere's own list should gain `synchronization` too.
+
 ## Developer switches
 
 Environment variables read by the code (most in developer builds or for test runs):
@@ -356,4 +478,4 @@ They have no decision entries written yet.
   core. While a flash lasts the clouds' frame blend takes most of the new frame, so the flash shows in them. Not built.
 
 Also still to do: thunder for every flash and bolt seen (the sound and the sky already use the same strikes; to be
-compared in a storm run), and sun rays around objects, clouds and the first person view.
+compared in a storm run). Sun rays came with pull request 153 (D279).

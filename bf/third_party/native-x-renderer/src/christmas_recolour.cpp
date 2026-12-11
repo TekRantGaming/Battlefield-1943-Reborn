@@ -1,0 +1,360 @@
+// NativeXRenderer - the Christmas event's recoloured copies of the game's textures (D420, docs/CHRISTMAS-EVENT.md
+// pieces 5, 6, 8 and 10): the Infantry's bazookas as candy canes, the soldiers' uniforms as Santa's red and the elves'
+// green, the beach houses as gingerbread, the Scout's charge as a wrapped present.
+//
+// A texture the event knows (christmas_look.h, by its content key) is drawn, while the event is on, with a copy made
+// once from it: the game's own picture (its wear, its light and shade, its shapes) kept as the copy's brightness, its
+// colour the event's. Made between draws (renderer.cpp), at most two a frame, half size above 1024 texels; dropped
+// when not drawn with for 1800 frames. Nothing is drawn more: the game's draws take the copy in the texture's place.
+
+#include "christmas_look.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <fmt/format.h>
+#include <rex/logging.h>
+
+#include "Buffer.h"
+#include "DeviceContext.h"
+#include "PipelineState.h"
+#include "RefCntAutoPtr.hpp"
+#include "RenderDevice.h"
+#include "Texture.h"
+#include "TextureView.h"
+#include "glsl.h"
+
+using namespace Diligent;
+
+namespace native_x_renderer {
+
+namespace {
+
+constexpr const char* kVS = R"(#version 450
+void main() {
+  vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+// The recolours. Values as the game's textures hold them (gamma encoded). `k`: the copy's size, the kind.
+constexpr const char* kPS = R"(#version 450
+layout(set = 0, binding = 0) uniform RecolourConstants {
+  vec4 k;
+};
+layout(set = 0, binding = 1) uniform sampler2D srcTex;
+layout(location = 0) out vec4 out_color;
+
+float Lum(vec3 c) { return dot(c, vec3(0.30, 0.59, 0.11)); }
+
+// Skin, by its hue: red over green over blue, warm but not yellow (khaki and the Japanese tan are nearly as green as
+// red), not grey, not too saturated.
+float Skin(vec3 c) {
+  float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
+  float sat = (hi - lo) / max(hi, 1e-3);
+  float order = step(c.b, c.g) * step(c.g, c.r);
+  float red = (c.r - c.g) / max(c.r - c.b, 1e-3);  // 0 yellow .. 1 red
+  return order * smoothstep(0.14, 0.24, sat) * (1.0 - smoothstep(0.82, 0.94, sat)) * smoothstep(0.26, 0.40, red) *
+         smoothstep(0.05, 0.12, hi);
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / k.xy;
+  vec4 c = textureLod(srcTex, uv, 0.0);  // (half size: the four texels under the copy's one, averaged)
+  int kind = int(k.z + 0.5);
+  float l = Lum(c.rgb);
+  vec3 r = c.rgb;
+  if (kind == KIND_BAZOOKA_US || kind == KIND_BAZOOKA_JP) {
+    // A candy cane: red and white bands wound round the tube (diagonal across its texture), the paint glossy and
+    // even, the metal's wear and shade kept; the darkest parts (the bore, the sights' holes) as they were.
+    float t = (uv.x + uv.y * 0.5) * 16.0;
+    float w = max(fwidth(t), 1e-4);
+    float band = smoothstep(0.25 - w, 0.25 + w, abs(fract(t) - 0.5));
+    vec3 paint = mix(vec3(0.70, 0.05, 0.06), vec3(0.92, 0.93, 0.96), band);
+    vec3 painted = paint * clamp(l / 0.30, 0.45, 1.25);
+    r = mix(c.rgb, painted, smoothstep(0.04, 0.10, l));
+  } else if (kind == KIND_UNIFORM_JP) {
+    // An elf (run xl60: the Japanese tan passes as skin by its hue, so the first version left it tan with green
+    // blotches): the cloth green, its folds kept (contrast halved); the leather (belts, straps, pouches, boots: the
+    // saturated, redder browns) an elf's red; the puttees (their rectangle in Jap_Body_Color) red and white rings; the
+    // darkest parts black; skin only in the hands' corner of the texture.
+    float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
+    float sat = (hi - lo) / max(hi, 1e-3);
+    float red = (c.r - c.g) / max(c.r - c.b, 1e-3);
+    vec3 green = vec3(0.09, 0.36, 0.13) * clamp(mix(0.30, l, 0.5) / 0.30, 0.45, 1.4);
+    float leather = smoothstep(0.40, 0.52, sat) * smoothstep(0.45, 0.60, red) * (1.0 - smoothstep(0.40, 0.55, l)) *
+                    step(c.b, c.g) * step(c.g, c.r);
+    r = mix(green, vec3(0.55, 0.06, 0.06) * clamp(l / 0.22, 0.5, 1.4), leather);
+    float puttees = step(0.28, uv.x) * step(uv.x, 0.72) * step(0.715, uv.y) * step(uv.y, 0.875) * (1.0 - leather);
+    float ring = smoothstep(0.22, 0.28, abs(fract(uv.y * 40.0) - 0.5));
+    vec3 stripe = mix(vec3(0.70, 0.06, 0.07), vec3(0.92, 0.92, 0.90), ring) * clamp(l / 0.6, 0.55, 1.2);
+    r = mix(r, stripe, puttees);
+    r = mix(vec3(0.05, 0.045, 0.04) * clamp(l / 0.05, 0.5, 1.5), r, smoothstep(0.03, 0.06, l));
+    r = mix(r, c.rgb, Skin(c.rgb) * step(0.70, uv.x) * step(0.71, uv.y));
+  } else if (kind == KIND_UNIFORM_US || kind == KIND_UNIFORM_1P_US) {
+    // Santa's red (the Americans): the cloth dyed, its folds kept but the camouflage's
+    // blotches mostly gone (the shade's contrast halved, so it reads as one cloth); the darkest leather (belts, boots)
+    // black as Santa's; skin, even in its creases and nails, as it is.
+    vec3 cloth = vec3(0.62, 0.06, 0.05);
+    float shade = mix(0.30, l, 0.5);
+    vec3 dyed = cloth * clamp(shade / 0.30, 0.45, 1.4);
+    dyed = mix(vec3(0.05, 0.045, 0.04) * clamp(l / 0.05, 0.5, 1.5), dyed, smoothstep(0.03, 0.06, l));
+    r = mix(dyed, c.rgb, Skin(c.rgb));
+  } else if (kind == KIND_TNT) {
+    // A present: red paper with small white spots, a gold ribbon both ways round it; the sticks' shade kept.
+    vec3 paper = vec3(0.60, 0.07, 0.08);
+    vec2 cell = fract(uv * vec2(48.0, 24.0)) - 0.5;
+    float spot = 1.0 - smoothstep(0.16, 0.22, length(cell));
+    paper = mix(paper, vec3(0.92, 0.90, 0.86), spot * 0.85);
+    float ribbon = max(1.0 - smoothstep(0.035, 0.05, abs(fract(uv.x * 2.0) - 0.5)),
+                       1.0 - smoothstep(0.035, 0.05, abs(fract(uv.y * 2.0) - 0.5)));
+    r = mix(paper, vec3(0.86, 0.67, 0.22), ribbon) * clamp(l / 0.35, 0.5, 1.3);
+  } else if (kind == KIND_GINGERBREAD || kind == KIND_HUT_WALL) {
+    // Gingerbread: baked brown, the grain and shade kept (contrast eased); the brightest parts (painted trims,
+    // frames) white icing.
+    vec3 dough = vec3(0.45, 0.26, 0.12) * clamp(mix(0.40, l, 0.6) / 0.40, 0.45, 1.3);
+    r = mix(dough, vec3(0.95, 0.93, 0.89), smoothstep(0.60, 0.76, l));
+  } else if (kind == KIND_HUT_TRIM) {
+    // Icing: the frames' grey (the boards at the edges and round the windows and doors) white; the wood's own grain
+    // (its detail texture) shades it.
+    r = vec3(0.98, 0.97, 0.94);
+  } else if (kind == KIND_HUT_WOOD) {
+    // The frames' wood grain under the icing: light and even, a trace of the grain left.
+    r = vec3(clamp(0.86 + 0.25 * (l - 0.35), 0.78, 0.95));
+  } else if (kind == KIND_HUT_ROOF) {
+    // The roof: the grey under its tiles dark gingerbread, sweets on it (round drops, red, green and white, shiny);
+    // the tiles' own shade (their detail texture) on top.
+    vec3 dough = vec3(0.40, 0.20, 0.08) * clamp(l / 0.5, 0.6, 1.3);
+    vec2 cell = uv * 2.0;
+    vec2 id = floor(cell);
+    float h = fract(sin(dot(id, vec2(12.9898, 78.233))) * 43758.5453);
+    vec2 at = vec2(0.3, 0.3) + 0.4 * vec2(fract(h * 7.1), fract(h * 13.7));
+    float d = length(fract(cell) - at);
+    float sweet = (1.0 - smoothstep(0.12, 0.16, d)) * step(0.25, h);
+    vec3 candy = h < 0.57 ? vec3(0.80, 0.06, 0.07) : h < 0.79 ? vec3(0.08, 0.55, 0.16) : vec3(0.95, 0.94, 0.92);
+    candy *= 0.85 + 0.6 * (1.0 - smoothstep(0.0, 0.07, length(fract(cell) - at + vec2(0.03))));
+    r = mix(dough, candy, sweet);
+  }
+  out_color = vec4(r, c.a);
+}
+)";
+
+RefCntAutoPtr<IShader> Compile(IRenderDevice* device, SHADER_TYPE type, const std::string& source, const char* name) {
+  RefCntAutoPtr<IShader> shader;
+  std::vector<uint32_t> spirv = CompileGlsl(type == SHADER_TYPE_VERTEX ? GlslStage::kVertex : GlslStage::kPixel, source, name);
+  if (spirv.empty()) return shader;
+  ShaderCreateInfo info;
+  info.Desc.Name = name;
+  info.Desc.ShaderType = type;
+  info.Desc.UseCombinedTextureSamplers = true;
+  info.ByteCode = spirv.data();
+  info.ByteCodeSize = spirv.size() * sizeof(uint32_t);
+  device->CreateShader(info, &shader);
+  return shader;
+}
+
+struct Copy {
+  RefCntAutoPtr<ITextureView> original;
+  RefCntAutoPtr<ITexture> copy;
+  uint8_t kind = 0;
+  bool made = false, failed = false;
+  uint64_t used = 0;
+};
+
+struct State {
+  std::mutex mutex;
+  // (By the texture and the kind: D422's shared grey is made into two, the frames' icing and the roof.)
+  std::unordered_map<uint64_t, Copy> copies;
+  std::atomic<uint32_t> waiting{0};  // copies asked for, not made yet
+  RefCntAutoPtr<IPipelineState> pso[2];  // into RGBA8, into RGBA8 sRGB
+  RefCntAutoPtr<IShaderResourceBinding> srb[2];
+  RefCntAutoPtr<IBuffer> constants;
+  bool tried = false, failed = false;
+  uint32_t made = 0;
+};
+State& S() {
+  static State s;
+  return s;
+}
+
+bool Setup(IRenderDevice* device) {
+  State& s = S();
+  if (s.tried) return !s.failed;
+  s.tried = true;
+  s.failed = true;
+  const std::string ps_source = fmt::format(
+      "#version 450\n#define KIND_BAZOOKA_US {}\n#define KIND_BAZOOKA_JP {}\n#define KIND_UNIFORM_US {}\n"
+      "#define KIND_UNIFORM_JP {}\n#define KIND_UNIFORM_1P_US {}\n#define KIND_TNT {}\n#define KIND_GINGERBREAD {}\n"
+      "#define KIND_HUT_WALL {}\n#define KIND_HUT_TRIM {}\n#define KIND_HUT_ROOF {}\n#define KIND_HUT_WOOD {}\n{}",
+      int(kXmasBazookaUS), int(kXmasBazookaJP), int(kXmasUniformUS), int(kXmasUniformJP), int(kXmasUniform1pUS),
+      int(kXmasTnt), int(kXmasGingerbread), int(kXmasHutWall), int(kXmasHutTrim), int(kXmasHutRoof), int(kXmasHutWoodDf), std::string(kPS).substr(std::strlen("#version 450\n")));
+  RefCntAutoPtr<IShader> vs = Compile(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer Christmas recolour VS");
+  RefCntAutoPtr<IShader> ps = Compile(device, SHADER_TYPE_PIXEL, ps_source, "NativeXRenderer Christmas recolour PS");
+  if (!vs || !ps) {
+    REXLOG_ERROR("[native_x_renderer] Christmas recolours (D420): the shaders did not compile; the game's own colours");
+    return false;
+  }
+  BufferDesc b;
+  b.Name = "NativeXRenderer Christmas recolour constants";
+  b.Size = 16;
+  b.Usage = USAGE_DYNAMIC;
+  b.BindFlags = BIND_UNIFORM_BUFFER;
+  b.CPUAccessFlags = CPU_ACCESS_WRITE;
+  device->CreateBuffer(b, nullptr, &s.constants);
+  SamplerDesc linear;
+  linear.MinFilter = linear.MagFilter = linear.MipFilter = FILTER_TYPE_LINEAR;
+  linear.AddressU = linear.AddressV = linear.AddressW = TEXTURE_ADDRESS_WRAP;
+  ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "srcTex", linear}};
+  for (int i = 0; i < 2; ++i) {
+    GraphicsPipelineStateCreateInfo info;
+    info.PSODesc.Name = "NativeXRenderer Christmas recolour";
+    info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+    info.GraphicsPipeline.NumRenderTargets = 1;
+    info.GraphicsPipeline.RTVFormats[0] = i ? TEX_FORMAT_RGBA8_UNORM_SRGB : TEX_FORMAT_RGBA8_UNORM;
+    info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
+    info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+    info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
+    info.pVS = vs;
+    info.pPS = ps;
+    info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
+    info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+    device->CreateGraphicsPipelineState(info, &s.pso[i]);
+    if (s.pso[i]) s.pso[i]->CreateShaderResourceBinding(&s.srb[i], true);
+    if (!s.srb[i]) {
+      REXLOG_ERROR("[native_x_renderer] Christmas recolours (D420): the pipeline could not be made; the game's own colours");
+      return false;
+    }
+  }
+  if (!s.constants) return false;
+  s.failed = false;
+  return true;
+}
+
+bool Srgb(TEXTURE_FORMAT f) {
+  return f == TEX_FORMAT_BC1_UNORM_SRGB || f == TEX_FORMAT_BC2_UNORM_SRGB || f == TEX_FORMAT_BC3_UNORM_SRGB ||
+         f == TEX_FORMAT_RGBA8_UNORM_SRGB || f == TEX_FORMAT_BGRA8_UNORM_SRGB;
+}
+
+bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
+  State& s = S();
+  ITexture* from_texture = c.original->GetTexture();
+  const TextureDesc& od = from_texture->GetDesc();
+  TextureDesc d = od;
+  d.Name = "NativeXRenderer Christmas recolour";
+  while (d.Width > 1024 || d.Height > 1024) d.Width = std::max(1u, d.Width / 2), d.Height = std::max(1u, d.Height / 2);
+  const bool srgb = Srgb(od.Format);
+  d.Format = srgb ? TEX_FORMAT_RGBA8_UNORM_SRGB : TEX_FORMAT_RGBA8_UNORM;
+  d.MipLevels = 0;  // all of them
+  d.Usage = USAGE_DEFAULT;
+  d.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
+  d.MiscFlags = MISC_TEXTURE_FLAG_GENERATE_MIPS;
+  d.CPUAccessFlags = CPU_ACCESS_NONE;
+  if (d.Type == RESOURCE_DIM_TEX_2D_ARRAY) d.ArraySize = 1;
+  if (d.Type != RESOURCE_DIM_TEX_2D && d.Type != RESOURCE_DIM_TEX_2D_ARRAY) return false;
+  device->CreateTexture(d, nullptr, &c.copy);
+  if (!c.copy) return false;
+  TextureViewDesc plain;
+  plain.ViewType = TEXTURE_VIEW_SHADER_RESOURCE;
+  plain.TextureDim = RESOURCE_DIM_TEX_2D;  // (the game's are arrays of one layer)
+  RefCntAutoPtr<ITextureView> from;
+  from_texture->CreateView(plain, &from);
+  TextureViewDesc first;
+  first.ViewType = TEXTURE_VIEW_RENDER_TARGET;
+  first.TextureDim = d.Type;
+  first.MostDetailedMip = 0, first.NumMipLevels = 1;
+  first.FirstArraySlice = 0, first.NumArraySlices = 1;
+  RefCntAutoPtr<ITextureView> target;
+  c.copy->CreateView(first, &target);
+  if (!from || !target) return false;
+  {
+    const float k[4] = {float(d.Width), float(d.Height), float(c.kind), 0.0f};
+    void* data = nullptr;
+    context->MapBuffer(s.constants, MAP_WRITE, MAP_FLAG_DISCARD, data);
+    std::memcpy(data, k, sizeof(k));
+    context->UnmapBuffer(s.constants, MAP_WRITE);
+  }
+  const int i = srgb ? 1 : 0;
+  if (auto* v = s.srb[i]->GetVariableByName(SHADER_TYPE_PIXEL, "RecolourConstants")) v->Set(s.constants);
+  if (auto* v = s.srb[i]->GetVariableByName(SHADER_TYPE_PIXEL, "srcTex")) v->Set(from);
+  ITextureView* rtv = target;
+  context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = float(d.Width);
+  viewport.Height = float(d.Height);
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  Rect scissor{0, 0, int(d.Width), int(d.Height)};
+  context->SetScissorRects(1, &scissor, 0, 0);
+  context->SetPipelineState(s.pso[i]);
+  context->CommitShaderResources(s.srb[i], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  DrawAttribs attribs;
+  attribs.NumVertices = 3;
+  context->Draw(attribs);
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  context->GenerateMips(c.copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  REXLOG_INFO("[native_x_renderer] Christmas recolours (D420): the game's {} texture ({}x{} format {}) made into a "
+              "{}x{} copy", ChristmasTextureName(c.kind), od.Width, od.Height, int(od.Format), d.Width, d.Height);
+  return true;
+}
+
+}  // namespace
+
+IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t frame) {
+  if (!view || !ChristmasRecolourKind(kind)) return view;
+  State& s = S();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  auto* original = static_cast<ITextureView*>(view);
+  Copy& c = s.copies[uint64_t(reinterpret_cast<uintptr_t>(original)) ^ (uint64_t(kind) << 56)];
+  if (!c.original) {
+    c.original = original;
+    c.kind = kind;
+    s.waiting.fetch_add(1, std::memory_order_relaxed);
+  }
+  c.used = frame;
+  if (c.made) return c.copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+  return view;
+}
+
+bool ChristmasRecolourWaiting() { return S().waiting.load(std::memory_order_relaxed) != 0; }
+
+bool ChristmasRecolourMake(IRenderDevice* device, IDeviceContext* context, uint64_t frame) {
+  State& s = S();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  if (frame % 600 == 0) {  // the copies not drawn with for 1800 frames let go of
+    for (auto it = s.copies.begin(); it != s.copies.end();) {
+      if (frame - it->second.used > 1800) {
+        if (!it->second.made && !it->second.failed) s.waiting.fetch_sub(1, std::memory_order_relaxed);
+        it = s.copies.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  if (!s.waiting.load(std::memory_order_relaxed)) return false;
+  if (!Setup(device)) {
+    for (auto& [view, c] : s.copies) c.failed = !c.made;
+    s.waiting.store(0, std::memory_order_relaxed);
+    return false;
+  }
+  bool drew = false;
+  int now = 0;
+  for (auto& [view, c] : s.copies) {
+    if (c.made || c.failed) continue;
+    if (now++ >= 2) break;  // at most two a frame
+    c.made = Make(device, context, c);
+    c.failed = !c.made;
+    if (c.failed) c.copy.Release();
+    s.waiting.fetch_sub(1, std::memory_order_relaxed);
+    drew = true;
+  }
+  return drew;
+}
+
+}  // namespace native_x_renderer

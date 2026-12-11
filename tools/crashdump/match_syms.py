@@ -1,8 +1,8 @@
 """Name 0.3.0 bf1943.exe RVAs with the 0.3.1-test2 PDB by matching the function's code bytes.
 Usage: python -I match_syms.py rva [rva...]"""
 import pefile, re, subprocess, struct, bisect, sys
-old = pefile.PE(r"F:\BF-1942-MP-Decomp\runs\release\0.3.0\BF1943-Reborn-0.3.0-windows-x64\bf1943.exe", fast_load=True)
-new = pefile.PE(r"F:\BF-1942-MP-Decomp\bf\out\build\bf-relwithdebinfo\bf1943.exe", fast_load=True)
+old = pefile.PE(r"F:\1943 Reborn\Recomp\BF-1942-MP-Decomp\runs\release\0.3.0\BF1943-Reborn-0.3.0-windows-x64\bf1943.exe", fast_load=True)
+new = pefile.PE(r"F:\1943 Reborn\Recomp\BF-1942-MP-Decomp\bf\out\build\bf-relwithdebinfo\bf1943.exe", fast_load=True)
 od = old.get_memory_mapped_image(); nd = new.get_memory_mapped_image()
 nbase = new.OPTIONAL_HEADER.ImageBase
 sym = "llvm-symbolizer"  # LLVM's symbolizer, on the PATH
@@ -19,8 +19,8 @@ def func_of(rva):
     i = bisect.bisect_right(starts, rva) - 1
     return funcs[i] if i >= 0 and funcs[i][0] <= rva < funcs[i][1] else None
 def symbolize(rvas):
-    args = [sym, "--obj=" + r"F:\BF-1942-MP-Decomp\bf\out\build\bf-relwithdebinfo\bf1943.exe", "--inlines", "--demangle", "--no-demangle"] 
-    args = [sym, "--obj=" + r"F:\BF-1942-MP-Decomp\bf\out\build\bf-relwithdebinfo\bf1943.exe", "--inlines"] + ["0x%x" % (nbase + r) for r in rvas]
+    args = [sym, "--obj=" + r"F:\1943 Reborn\Recomp\BF-1942-MP-Decomp\bf\out\build\bf-relwithdebinfo\bf1943.exe", "--inlines", "--demangle", "--no-demangle"] 
+    args = [sym, "--obj=" + r"F:\1943 Reborn\Recomp\BF-1942-MP-Decomp\bf\out\build\bf-relwithdebinfo\bf1943.exe", "--inlines"] + ["0x%x" % (nbase + r) for r in rvas]
     out = subprocess.run(args, capture_output=True, text=True).stdout
     return ' | '.join(l.strip() for l in out.splitlines() if l.strip() and 'Microsoft Visual Studio' not in l)[:400]
 def clean(w):

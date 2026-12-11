@@ -85,6 +85,9 @@
 #include "guest_readable.h"
 #include "guest_resident.h"
 #include "player_limits.h"
+#include "squads.h"
+#include "xmas_boss.h"
+#include "xmas_coral.h"
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 
@@ -284,6 +287,13 @@ struct VehicleHit {
 };
 std::mutex vehicle_hits_mutex;
 std::unordered_map<uint32_t, VehicleHit> vehicle_hits;
+// Santa's Air Raid: the last hit by the other side on each vehicle's driver (by the driver's player), and who gave it:
+// a plane that then crashes is that shooter's kill (LastEnemyHitOn).
+struct DriverHit {
+  Clock::time_point at{};
+  uint32_t shooter = 0;
+};
+std::unordered_map<uint32_t, DriverHit> driver_hits;  // (under vehicle_hits_mutex)
 bool BailHoldOn() {
   static const bool ab_off = [] {
     const char* v = std::getenv("BF_AB_BAIL_HOLD");
@@ -449,6 +459,9 @@ struct Bot {
   Clock::time_point plane_last_at{};
   float plane_speed = 0;
   bool plane_flying = false;
+  // Santa's Air Raid: flying straight on, away from a target too near to turn onto (a turn is ~250 m across), until
+  // then; it comes round once far enough out.
+  Clock::time_point plane_extend_until{};
   // Issue 82: whether land is near its boat (ShoreNear), looked at once a second while it would get off.
   bool shore_near = true;
   Clock::time_point shore_at{};
@@ -723,6 +736,8 @@ bool SitsOut(const std::string& title, const std::vector<Flag>& flags) {
     if (f.name == "CQ_MP_AIRSUPERIORITY") return true;
   return false;
 }
+// Santa's Air Raid (xmas_coral.cpp, the event server's switch): bots play Coral Sea in planes, at its targets.
+bool SitOutNow() { return g.sit_out && !bf1943::xmas_coral::BotsFly(); }
 
 int WantedBots() {
   static const int env = [] {
@@ -5721,7 +5736,29 @@ void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_
     const float d = Dist2D(at, a->pos);
     if (d < best) best = d, enemy = true, std::copy(a->pos, a->pos + 3, target);
   }
+  // Santa's Air Raid (xmas_coral.cpp): its targets (gifts, crackers, Santa, golden gifts, depots) instead. Kills score
+  // there too, so its pilots also fight the other team's planes they have spotted: always one within 400 m, and one
+  // within 900 m for a third of them (by the bot's own player); aimed where it will be when the bullets get there.
+  bool dogfight = false;
+  if (bf1943::xmas_coral::BotsFly() && bot.plane_flying) {
+    const bool hunter = (bot.player >> 4) % 3 == 0;
+    float reach = hunter ? 900.0f : 400.0f;
+    for (const Bot::Contact& c : bot.contacts) {
+      if (!c.spotted || !c.visible || now < c.react_at) continue;
+      const Actor* a = ActorOf(c.player);
+      if (!a || a->kind != brain::Kind::kPlane || a->team == team) continue;
+      const float dx = a->pos[0] - at[0], dy = a->pos[1] - at[1], dz = a->pos[2] - at[2];
+      const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (d >= reach) continue;
+      reach = d, dogfight = true;
+      const float lead = std::min(d / 300.0f, 1.5f);
+      for (int i = 0; i < 3; ++i) target[i] = a->pos[i] + a->vel[i] * lead;
+    }
+  }
+  const bool raid = bf1943::xmas_coral::BotsFly() && (dogfight || bf1943::xmas_coral::PlaneTarget(bot.player, team, at, target));
+  if (raid) enemy = true;
   float analog[8] = {};
+  bool extending = false;
   analog[0] = 1.0f;
   float want = YawTo(at, target), nose_want = 0.0f;
   const float cruise = (top > -1e8f ? top : at[1]) + 100.0f;
@@ -5732,6 +5769,18 @@ void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_
     want = hdg;
     nose_want = bot.plane_speed > 25.0f ? 0.25f : nose;
     if (height > 30.0f && bot.plane_speed > 25.0f) bot.plane_flying = true;
+  } else if (raid && (now < bot.plane_extend_until ||
+                      (flat < 230.0f && std::fabs(WrapAngle(want - hdg)) > 0.7f))) {
+    // Too near to turn onto (it would only circle it): straight on, level with it, 5 s out, then round again.
+    if (now >= bot.plane_extend_until) bot.plane_extend_until = now + std::chrono::milliseconds(5000);
+    extending = true;
+    want = hdg;
+    nose_want = std::clamp((target[1] - at[1]) / 150.0f, -0.25f, 0.3f);
+  } else if (raid && flat < 700.0f) {
+    // Straight at it, up or down (most of them hang in the air); a depot's dive is ended by the ground's rule below.
+    nose_want = std::clamp(tdy / std::max(dist, 1.0f), -0.6f, 0.55f);
+  } else if (raid) {
+    nose_want = std::clamp((target[1] - at[1]) / 150.0f, -0.3f, 0.35f);
   } else if (enemy && flat < 350.0f && flat > 90.0f && height > 75.0f) {
     nose_want = std::clamp(tdy / std::max(dist, 1.0f), -0.7f, 0.2f);  // the dive
   } else {
@@ -5743,15 +5792,16 @@ void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_
   analog[6] = std::clamp((bank_want - bank) * 2.0f, -1.0f, 1.0f);
   analog[5] = std::clamp(-(nose_want - nose) * 3.0f - std::fabs(bank) * 0.3f, -1.0f, 1.0f);
   analog[4] = bot.plane_flying ? std::clamp(err * 0.5f, -0.5f, 0.5f) : std::clamp(err * 1.0f, -1.0f, 1.0f);
-  if (enemy && bot.plane_flying && dist < 350.0f && std::fabs(err) < 0.15f &&
+  if (enemy && bot.plane_flying && dist < (raid ? 450.0f : 350.0f) && std::fabs(err) < 0.15f &&
       std::fabs(nose - tdy / std::max(dist, 1.0f)) < 0.15f)
     analog[7] = 1.0f;
   if (now >= bot.next_log) {
     bot.next_log = now + std::chrono::seconds(2);
     REXLOG_INFO("BF bots: {} flies at {:.0f} {:.0f} {:.0f} ({:.0f} m up, {:.0f} m/s), heading {:.2f} nose {:.2f} bank {:.2f}, "
-                "{} {:.0f} m{}",
-                bot.name, at[0], at[1], at[2], height, bot.plane_speed, hdg, nose, bank, enemy ? "enemy" : "flag", flat,
-                analog[7] > 0 ? ", firing" : "");
+                "{} {:.0f} m{}{}",
+                bot.name, at[0], at[1], at[2], height, bot.plane_speed, hdg, nose, bank,
+                dogfight ? "enemy plane" : raid ? "target" : enemy ? "enemy" : "flag",
+                flat, analog[7] > 0 ? ", firing" : "", extending ? ", extending" : "");
   }
   // The aim follows the nose (the guns are fixed).
   bot.yaw = hdg, bot.pitch = std::asin(std::clamp(nose, -1.0f, 1.0f));
@@ -7430,7 +7480,15 @@ std::string DmgShooter(const uint8_t* base, uint32_t giver) {
 // The team of whoever gave a hit (1 the US, 2 Japan, 0 not known): the giver's first word points at a word that points
 // 220 bytes into the shooting entity (DmgShooter), matched to a listed player's own entry, soldier (+288) or what it
 // controls (+312: the vehicle a driver or gunner fires from).
+uint32_t ShooterPlayer(const uint8_t* base, uint32_t giver);
 int ShooterTeam(const uint8_t* base, uint32_t giver) {
+  const uint32_t p = ShooterPlayer(base, giver);
+  if (!p) return 0;
+  const uint32_t t = Load32(base, p + 48);
+  return t == 1 || t == 2 ? int(t) : 0;
+}
+// The listed player who gave a hit (0 not known).
+uint32_t ShooterPlayer(const uint8_t* base, uint32_t giver) {
   if (!Readable(giver, 4)) return 0;
   const uint32_t g0 = Load32(base, giver);
   if (!g0 || !Readable(g0, 4)) return 0;
@@ -7441,10 +7499,7 @@ int ShooterTeam(const uint8_t* base, uint32_t giver) {
   const auto same = [ent](uint32_t a) { return a && (a & 0x1FFFFFFF) == ent; };
   for (const uint32_t p : ListedPlayers(base, manager)) {
     if (!Readable(p, 0x140)) continue;
-    if (same(p) || same(Load32(base, p + 288)) || same(Load32(base, p + 312))) {
-      const uint32_t t = Load32(base, p + 48);
-      return t == 1 || t == 2 ? int(t) : 0;
-    }
+    if (same(p) || same(Load32(base, p + 288)) || same(Load32(base, p + 312))) return p;
   }
   return 0;
 }
@@ -7454,17 +7509,18 @@ int ShooterTeam(const uint8_t* base, uint32_t giver) {
 // with the amount and the health the bots read before and after (whether a bot's rocket or pack reaches a tank at all).
 REX_EXTERN(__imp__sub_82316018);
 REX_HOOK_RAW(sub_82316018) {
-  if (!REXCVAR_GET(server) || g.bots.empty()) {
+  if (!REXCVAR_GET(server) || (g.bots.empty() && !bf1943::xmas_coral::BotsFly())) {
     __imp__sub_82316018(ctx, base);
     return;
   }
   const uint32_t vehicle = ctx.r3.u32, giver = ctx.r5.u32;
-  const int team = ShooterTeam(base, giver);
+  const uint32_t shooter = ShooterPlayer(base, giver);
+  const int team = shooter && (Load32(base, shooter + 48) == 1 || Load32(base, shooter + 48) == 2) ? int(Load32(base, shooter + 48)) : 0;
   const float before = VehicleHealth(base, vehicle);
 #if defined(BF_DEV_TOOLS)
   static const bool on = std::getenv("BF_BOT_DAMAGE_LOG") != nullptr;
   const uint32_t hit = ctx.r4.u32;
-  const std::string shooter = on ? DmgShooter(base, giver) : std::string();
+  const std::string shooter_name = on ? DmgShooter(base, giver) : std::string();
   const bool hit_ok = Readable(hit, 68);
   const float amount = hit_ok ? LoadF(base, hit + 56) : -1.0f, other = hit_ok ? LoadF(base, hit + 64) : -1.0f;
 #endif
@@ -7485,6 +7541,11 @@ REX_HOOK_RAW(sub_82316018) {
       });
     VehicleHit& vh = vehicle_hits[vehicle];
     vh.at[team] = now;
+    if (driver && team && side && team != side) {
+      if (driver_hits.size() > 256)
+        std::erase_if(driver_hits, [now](const auto& kv) { return now - kv.second.at > std::chrono::seconds(60); });
+      driver_hits[driver] = {now, shooter};
+    }
     // Gone up, empty, after a bot bailed out of it: whether the other side had it (this hit or one in the last 15 s).
     if (after <= 0.0f)
       for (auto it = left_vehicles.begin(); it != left_vehicles.end(); ++it) {
@@ -7504,7 +7565,7 @@ REX_HOOK_RAW(sub_82316018) {
   static int logged = 0;
   if (on && ++logged <= 400)
     REXLOG_INFO("BF bots dmg: vehicle {:08X} '{}' amount {:.1f} (+64 {:.1f}) health {:.3f} -> {:.3f}, by {} (team {})",
-                vehicle, VehicleName(base, vehicle), amount, other, before, after, shooter, team);
+                vehicle, VehicleName(base, vehicle), amount, other, before, after, shooter_name, team);
 #endif
 }
 #if defined(BF_DEV_TOOLS)
@@ -7625,6 +7686,14 @@ REX_EXTERN(__imp__sub_8237F1F8);
 REX_HOOK_RAW(sub_8237F1F8) {
   if (REXCVAR_GET(server) && IsBot(ctx.r3.u32)) return;
   if (REXCVAR_GET(server) && !REXCVAR_GET(bf_editor_control).empty()) return;
+#if defined(BF_DEV_TOOLS)
+  // Tests (BF_DEV_NO_IDLE_KICK=1): a scripted test player watching through a test camera stays in the match.
+  static const bool no_idle_kick = [] {
+    const char* v = std::getenv("BF_DEV_NO_IDLE_KICK");
+    return v && *v == '1';
+  }();
+  if (no_idle_kick && REXCVAR_GET(server)) return;
+#endif
   __imp__sub_8237F1F8(ctx, base);
 }
 
@@ -7871,6 +7940,18 @@ void BotsNoteKill(PPCContext& ctx, uint8_t* base, uint32_t killer, uint32_t vict
 
 // One of our bots (server_stats.cpp keeps them out of the players' stats). The server thread's.
 bool BotIsPlayer(uint32_t player) { return player && IsBot(player); }
+
+// server_stats.cpp, a player killed by the world or by themself (Santa's Air Raid: a crash): the other side's player
+// who last hit the vehicle they drove, within `within` seconds.
+bool LastEnemyHitOn(uint32_t victim, double within, uint32_t* shooter) {
+  std::lock_guard lock(vehicle_hits_mutex);
+  const auto it = driver_hits.find(victim);
+  if (it == driver_hits.end() || !it->second.shooter) return false;
+  if (std::chrono::duration<double>(Clock::now() - it->second.at).count() > within) return false;
+  *shooter = it->second.shooter;
+  driver_hits.erase(it);
+  return true;
+}
 
 // The bots' load cap (BotsLoadCap): until when its windows say nothing. After a level change the bots spawn again and
 // the work is low for a while (US Central, 1 Dec 2026: the cap went up 2 at each window after one, down again later).
@@ -8381,7 +8462,9 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // What earlier matches learned here: by the map's title (the rotation's), else its first flag's name.
     std::string map = CurrentMapTitle();
     g.sit_out = SitsOut(map, g.flags);
-    if (g.sit_out)
+    if (g.sit_out && bf1943::xmas_coral::BotsFly())
+      REXLOG_INFO("BF bots: Air Superiority ({}): Santa's Air Raid is on, the bots fly", map.empty() ? "by its flag" : map);
+    else if (g.sit_out)
       REXLOG_INFO("BF bots: Air Superiority ({}): the bots sit this level out, they cannot fly",
                   map.empty() ? "no rotation, by its flag" : map);
     if (map.empty() && !g.flags.empty()) map = g.flags.front().name;
@@ -8442,7 +8525,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       // Backfill: out through the game's own removal, as a player who left; dead, so no soldier of its own is left
       // behind. Its input is ours (Alloc): taken off the player first and freed after.
       REXLOG_INFO("BF bots: {} leaves ({})", it->name,
-                  g.sit_out ? "the bots sit this level out" : it->evening ? "to even the teams" : "room for a player");
+                  SitOutNow() ? "the bots sit this level out" : it->evening ? "to even the teams" : "room for a player");
       it = RemoveBotNow(ctx, base, manager, it);
       removed = true;
     } else {
@@ -8470,7 +8553,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // so a joining player always gets in and gets a team; past that, bots leave (the side with more players first).
     int room = std::max(0, int(REXCVAR_GET(bf_gm_max_players)) - humans - kBackfillSpare);
     if (const int total = REXCVAR_GET(bf_bots_total); total > 0) room = std::min(room, std::max(0, total - humans));
-    const int target = g.sit_out ? 0 : std::min({wanted, room, BotsLoadCap(wanted)});
+    const int target = SitOutNow() ? 0 : std::min({wanted, room, BotsLoadCap(wanted)});
     {
       int staying = 0;
       for (const Bot& b : g.bots) staying += b.leaving ? 0 : 1;
@@ -8493,7 +8576,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         pick->leaving = true;
         --side[int(Load32(base, pick->player + 48)) == 2 ? 2 : 1];
         --staying;
-        if (!g.sit_out)
+        if (!SitOutNow())
           REXLOG_INFO("BF bots: {} will leave for a player ({} humans, {} bots wanted, room for {})", pick->name, humans,
                       wanted, target);
       }
@@ -8505,7 +8588,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         }
     }
     static int told = -1;
-    if (!g.sit_out && target < wanted && told != target) {
+    if (!SitOutNow() && target < wanted && told != target) {
       told = target;
       REXLOG_INFO("BF bots: {} wanted, room for {} beside {} human player(s) ({} at most)", wanted, target, humans,
                   REXCVAR_GET(bf_gm_max_players));
@@ -8517,7 +8600,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // death), and the fill below puts a new bot on the other side once it has left. One at a time.
     // Only with real players on (the bots wait otherwise), at most one every 10 s, and never a bot that has not
     // spawned yet (test bal1: one taken out in the tick it was made crashed the server in the game's removal).
-    if (!g.sit_out && humans > 0 && now - g.evened_at >= std::chrono::seconds(10)) {
+    if (!SitOutNow() && humans > 0 && now - g.evened_at >= std::chrono::seconds(10)) {
       bool pending = false;
       for (const Bot& b : g.bots) pending = pending || (b.leaving && b.evening);
       if (!pending && std::abs(side[1] - side[2]) >= 2) {
@@ -8876,6 +8959,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       int best_sq = -1, best_rank = -1;
       for (const auto& [key, m] : squads) {
         if (key.first != side || int(m.size()) >= kSquadSize) continue;
+        if (bf1943::squads::ServerPrivate(side, int(key.second))) continue;  // a players' own squad (squads.cpp S6)
         const bool with_human = has_human(m);
         const int rank = human ? (with_human ? -1 : int(m.size())) : (with_human ? 10 : 5) + int(m.size());
         if (rank > best_rank) best_rank = rank, best_sq = int(key.second);
@@ -9039,6 +9123,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         }
       }
       if (!human || human_leads || !bot_leads) continue;
+      if (bf1943::squads::ServerChosenLeader(key.first, int(key.second))) continue;  // the player chose it (squads.cpp S9)
       for (uint32_t q : m) {
         if (!IsBot(q) || !(base[q + 132] & 0x80)) continue;
         PPCContext call = ctx;
@@ -9340,7 +9425,9 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     if (ScenarioOn()) bot.next_ride = now + std::chrono::hours(1), bot.boated = true;
 #endif
     if (NavBuildActive()) bot.next_ride = now + std::chrono::hours(1);  // (making a mesh: no vehicles)
-    if (now >= bot.next_ride && Rand01() < 0.25f) {
+    // Santa's Air Raid (xmas_coral.cpp): every bot flies, a plane on its own carrier's deck taken at once.
+    const bool air_raid = g.sit_out && bf1943::xmas_coral::BotsFly();
+    if (now >= bot.next_ride && (air_raid || Rand01() < 0.25f)) {
       int driving = 0, flying = 0;
       for (const Bot& o : g.bots) {
         const uint32_t oc = Load32(base, o.player + 312), os = Load32(base, o.player + 288);
@@ -9349,7 +9436,8 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       }
       float me[3] = {};
       const int tank_cap = Aggression(int(Load32(base, bot.player + 48))) >= 0.5f ? 3 : 2;
-      if ((driving < tank_cap || flying < 1) && Position(ctx, base, soldier, me)) {
+      const int plane_cap = air_raid ? 64 : 1;
+      if ((driving < tank_cap || flying < plane_cap) && Position(ctx, base, soldier, me)) {
         std::vector<uint32_t> vs;
         {
           std::lock_guard lock(g.mutex);
@@ -9359,10 +9447,12 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
           float vp[3];
           const std::string kind = VehicleName(base, v);
           const bool tank = IsTank(kind), plane = IsPlane(kind);
-          if ((!tank || driving >= tank_cap) && (!plane || flying >= 1)) continue;
+          if ((!tank || driving >= tank_cap) && (!plane || flying >= plane_cap)) continue;
           if (v == bot.off_vehicle && now < bot.off_until) continue;  // just got out of it
           if (const float hp = VehicleHealth(base, v); hp >= 0.0f && hp < 0.4f) continue;  // burning, or nearly
-          if (SeatPlayer(base, v, 0) || !Position(ctx, base, v, vp) || Dist2D(vp, me) > (plane ? 40.0f : 20.0f)) continue;
+          if (SeatPlayer(base, v, 0) || !Position(ctx, base, v, vp) ||
+              Dist2D(vp, me) > (plane ? (air_raid ? 160.0f : 40.0f) : 20.0f))
+            continue;
           if (EnemyAboard(base, v, Load32(base, bot.player + 48))) {  // an enemy in a gun seat
             if (REXCVAR_GET(bf_bots_log_detail))
               REXLOG_INFO("BF bots: {} leaves the {} alone: an enemy is aboard", bot.name, VehicleName(base, v));
@@ -9716,10 +9806,22 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       continue;
     }
 #endif
-    if (now >= bot.next_think) {
+    // (Not in the Christmas boss fight: its brain would walk it to the boats and planes, and off the deck, run xb2.)
+    if (now >= bot.next_think && !xmas_boss::FightOn()) {
       bot.next_think = now + std::chrono::milliseconds(250);
       CostTimer t(&cost.think);
       Think(ctx, base, bot, soldier, pos, listed, now);
+    }
+    // The Christmas boss fight (xmas_boss.cpp): the bot stands on its carrier and shoots the presents thrown at it, else
+    // the tree.
+    if (xmas_boss::FightOn()) {
+      const float eye[3] = {pos[0], pos[1] + 1.6f, pos[2]};
+      float yaw = 0, pitch = 0;
+      bool fire = false;
+      if (xmas_boss::BotAim(bot.team, eye, &yaw, &pitch, &fire)) {
+        bot.want_yaw = yaw, bot.want_pitch = pitch, bot.fire = fire, bot.fire_tol = 0.06f;
+        bot.forward = 0, bot.strafe = 0, bot.sprint = false, bot.boat = 0;
+      }
     }
     {
       CostTimer t(&cost.drive);
@@ -9736,3 +9838,165 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
 }
 
 }  // namespace bf1943
+
+// The Christmas boss mode's view of the world (xmas_boss.h): the players, spawn points, vehicles and flags as the bots
+// read them.
+namespace bf1943::xmas_boss {
+
+std::vector<WorldPlayer> WorldPlayers(PPCContext& ctx, uint8_t* base) {
+  std::vector<WorldPlayer> out;
+  const uint32_t manager = Manager(base);
+  if (!manager) return out;
+  std::unordered_map<uint32_t, const Bot*> bots;
+  for (const Bot& b : g.bots) bots[b.player] = &b;
+  const auto now = Clock::now();
+  for (uint32_t p : ListedPlayers(base, manager)) {
+    if (!Readable(p, 0x220)) continue;
+    WorldPlayer w;
+    w.player = p, w.team = int(Load32(base, p + 48));
+    if (w.team != 1 && w.team != 2) continue;
+    w.name = PlayerName(base, p);
+    const auto bit = bots.find(p);
+    w.bot = bit != bots.end() || base[p + 532] != 0;
+    const uint32_t so = Load32(base, p + 288);
+    if (so && Readable(so, 0x140)) {
+      w.soldier = so;
+      const uint32_t ctl = Load32(base, p + 312);
+      if (ctl && ctl != so && Readable(ctl, 0x20)) w.controlled = ctl, w.vehicle = VehicleName(base, ctl);
+      if (!Position(ctx, base, w.controlled ? w.controlled : so, w.pos)) w.soldier = 0;
+      // A plane's pilot (Santa's Air Raid, xmas_coral.cpp): its nose, the transform's third row (as PlaneTick's).
+      if (w.soldier && w.controlled && Load32(base, p + 292) == 0 && IsPlane(w.vehicle)) {
+        PPCContext mc = ctx;
+        mc.r3.u64 = w.controlled;
+        sub_822A7BB0(mc, base);
+        const uint32_t mt = mc.r3.u32;
+        if (Readable(mt, 64)) {
+          const float f[3] = {LoadF(base, mt + 32), LoadF(base, mt + 36), LoadF(base, mt + 40)};
+          const float l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+          if (l > 0.5f && std::isfinite(l)) {
+            w.pilot = true;
+            for (int i = 0; i < 3; ++i) w.fwd[i] = f[i] / l;
+          }
+        }
+      }
+    }
+    if (bit != bots.end()) {
+      const Bot& b = *bit->second;
+      w.firing = now - b.fired_at < std::chrono::milliseconds(150);
+      w.yaw = b.yaw, w.pitch = b.pitch, w.aim = true;
+    } else {
+      const uint32_t in = Load32(base, p + 280), st = in && Readable(in, 360) ? Load32(base, in + 352) : 0;
+      if (st && Readable(st, 176)) {
+        w.firing = LoadF(base, st + 8 + 4 * 7) > 0.5f;
+        w.bomb = w.pilot && LoadF(base, st + 8 + 4 * 8) > 0.5f;  // (a pilot's right bumper: mnk_actions.cpp's c8)
+        w.yaw = LoadF(base, st + 136), w.pitch = LoadF(base, st + 140);
+        w.aim = std::isfinite(w.yaw) && std::isfinite(w.pitch);
+      }
+    }
+    if (w.pilot) {  // (a pilot's aim is its plane's nose, a bot's or a player's)
+      w.yaw = std::atan2(-w.fwd[0], w.fwd[2]), w.pitch = std::asin(std::clamp(w.fwd[1], -1.0f, 1.0f));
+      w.aim = true;
+    }
+    out.push_back(std::move(w));
+  }
+  return out;
+}
+
+std::vector<WorldSpawn> WorldSpawns(PPCContext& ctx, uint8_t* base) {
+  std::vector<WorldSpawn> out;
+  std::vector<uint32_t> spawns;
+  std::set<uint32_t> vehicle_spawns;
+  {
+    std::lock_guard lock(g.mutex);
+    spawns.assign(g.spawns.begin(), g.spawns.end());
+    vehicle_spawns = g.vehicle_spawns;
+  }
+  for (uint32_t e : spawns) {
+    if (!Readable(e, 0x100) || Load32(base, e) != kSoldierSpawnVtable || !Readable(Load32(base, e + 20), 0x110)) continue;
+    WorldSpawn w;
+    w.entity = e, w.team = int(Load32(base, e + 52)), w.vehicle = vehicle_spawns.count(e) != 0;
+    if (!Position(ctx, base, e, w.pos)) continue;
+    out.push_back(w);
+  }
+  return out;
+}
+
+bool LockedVehicle(const uint8_t* base, uint32_t vehicle, std::string* name) {
+  const VehicleKind& k = KindOf(base, vehicle);
+  if (name) *name = k.name;
+  return k.boat || IsPlane(k.name);
+}
+
+std::vector<WorldVehicle> WorldVehicles(PPCContext& ctx, uint8_t* base) {
+  std::vector<WorldVehicle> out;
+  std::vector<uint32_t> vs;
+  {
+    std::lock_guard lock(g.mutex);
+    vs.assign(g.vehicles.begin(), g.vehicles.end());
+  }
+  for (uint32_t v : vs) {
+    if (!Readable(v, 0x200)) continue;
+    WorldVehicle w;
+    w.vehicle = v;
+    const VehicleKind& k = KindOf(base, v);
+    w.name = k.name, w.boat = k.boat, w.plane = IsPlane(k.name);
+    const uint32_t seats = SeatCount(ctx, base, v);
+    for (uint32_t i = 0; i < seats && !w.occupied; ++i) w.occupied = SeatPlayer(base, v, i) != 0;
+    if (!Position(ctx, base, v, w.pos)) continue;
+    out.push_back(w);
+  }
+  return out;
+}
+
+std::vector<uint32_t> FindGuestWords(const uint8_t* base, const uint32_t* words, size_t count, size_t max) {
+  std::vector<uint32_t> found;
+  if (!base || !words || !count) return found;
+  ForEachGuestRange(base, [&](uint64_t start, uint64_t end) {
+    if (found.size() >= max) return;
+    for (uint64_t a64 = (start + 3) & ~3ull; a64 + 4 * count <= end && found.size() < max; a64 += 4) {
+      const uint32_t a = uint32_t(a64);
+      if (Load32(base, a) != words[0]) continue;
+      size_t k = 1;
+      while (k < count && Load32(base, a + uint32_t(4 * k)) == words[k]) ++k;
+      if (k == count) found.push_back(a);
+    }
+  });
+  return found;
+}
+
+bool WorldFlags(uint8_t* base, std::vector<WorldFlag>& out) {
+  out.clear();
+  // The bots' own scan when they run; else the mode's own, once a level (on a thread: it reads all guest memory).
+  static std::vector<Flag> own;
+  static uint32_t own_manager = 0;
+  static std::shared_ptr<std::pair<std::vector<Flag>, std::atomic<bool>>> scan;
+  const std::vector<Flag>* flags = &g.flags;
+  if (g.flags.empty()) {
+    const uint32_t manager = Manager(base);
+    if (!manager) return false;
+    if (own_manager != manager) {
+      if (!scan) {
+        scan = std::make_shared<std::pair<std::vector<Flag>, std::atomic<bool>>>();
+        scan->second = false;
+        std::thread([base, s = scan] {
+          ScanFlags(base, s->first);
+          s->second = true;
+        }).detach();
+      }
+      if (!scan->second) return false;
+      own = scan->first, own_manager = manager;
+      scan.reset();
+    }
+    flags = &own;
+  }
+  if (flags->empty()) return false;
+  for (const Flag& f : *flags) {
+    WorldFlag w;
+    w.entity = f.entity, w.name = f.name, w.takeable = f.takeable, w.owner = FlagOwner(base, f);
+    std::copy(f.pos, f.pos + 3, w.pos);
+    out.push_back(std::move(w));
+  }
+  return true;
+}
+
+}  // namespace bf1943::xmas_boss

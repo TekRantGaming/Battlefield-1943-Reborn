@@ -186,6 +186,16 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
         } else {
             Write-Warning "no storm patterns in the build ($storms): the package has none"
         }
+        # The Christmas event's models (NativeXRenderer D417, tools\xmas_models.py: our own, CC0): the player's only. Only
+        # drawn while the event server has Christmas on; without them the event has no presents, hats, sleigh or gifts.
+        $xmas = Join-Path $build "data\christmas"
+        if (Test-Path $xmas) {
+            $to = Join-Path $bin "data\christmas"
+            New-Item -ItemType Directory -Force $to | Out-Null
+            Get-ChildItem $xmas -File -Filter *.glb | ForEach-Object { Copy-Item $_.FullName $to }
+        } else {
+            Write-Warning "no Christmas models in the build ($xmas): the package has none"
+        }
         # The news window's YouTube player (bf\src\news_video.cpp, docs\NEWS.md): Microsoft's WebView2 loader, signed by
         # Microsoft (no submission of ours needed). The player's only.
         Copy-Item (Join-Path $root "bf\third_party\webview2\x64\WebView2Loader.dll") $bin
@@ -278,7 +288,11 @@ function New-ServerPackage([string]$sname, [bool]$official) {
     New-Item -ItemType Directory -Force (Join-Path $sv "manager_ui") | Out-Null
     Copy-Item (Join-Path $root "server\plasma.py"), (Join-Path $root "server\ed25519.py"), (Join-Path $root "server\stats.py"), (Join-Path $root "server\player_stats.py"), (Join-Path $root "server\text_filter.py"), (Join-Path $root "server\gmhost.py"), (Join-Path $root "server\manager.py"), (Join-Path $root "server\bans.py"), (Join-Path $root "server\dashboard.py"), (Join-Path $root "server\botdata.py") $sv
     # Community Night 1 (server\community_night.py, an event): the official servers only; a host without it runs none.
-    if ($official) { Copy-Item (Join-Path $root "server\community_night.py") $sv }
+    # The Christmas event's two modes (server\xmas_boss.py, the Wake Island boss; server\xmas_coral.py, Santa's Air Raid):
+    # the same, official servers only (gmhost.py runs neither without them; 10 Dec 2026: the first test package lacked them).
+    if ($official) {
+        Copy-Item (Join-Path $root "server\community_night.py"), (Join-Path $root "server\xmas_boss.py"), (Join-Path $root "server\xmas_coral.py") $sv
+    }
     Copy-Item (Join-Path $root "server\manager_ui\index.html"), (Join-Path $root "server\manager_ui\dash.js"), (Join-Path $root "server\manager_ui\public.html") (Join-Path $sv "manager_ui")
     Copy-Item (Join-Path $root "tools\server_package\open_firewall.ps1") $s
     # The package's own Python (tools\server_package\make_python_runtime.py): a host installs nothing. python.org's

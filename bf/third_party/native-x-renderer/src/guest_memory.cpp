@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -264,6 +265,12 @@ bool GuestMemory::Initialize() {
     else if (!features.NativeFence) why = "no timeline semaphores";
     else if (!queue_binds) why = "its queue binds no sparse memory";
     else if (sparse.StandardBlockSize == 0 || block % sparse.StandardBlockSize) why = "its sparse block size";
+    // D409 (rendering plan stage 3 C2): a read where no memory is bound gives zeros only on a device that says so
+    // (residencyNonResidentStrict); elsewhere it is undefined (old data, another resource's), so the mirror is whole.
+    // NXR_SPARSE_ANY=1 (an A/B aid): sparse even so.
+    else if (!(sparse.CapFlags & SPARSE_RESOURCE_CAP_FLAG_NON_RESIDENT_STRICT) &&
+             !(std::getenv("NXR_SPARSE_ANY") && *std::getenv("NXR_SPARSE_ANY") == '1'))
+      why = "its reads of memory never bound are not promised to be zeros (residencyNonResidentStrict), D409";
     if (!why) {
       BufferDesc sparse_desc = desc;
       sparse_desc.Usage = USAGE_SPARSE;
@@ -464,6 +471,7 @@ bool GuestMemory::UploadUnwatched(uint32_t page_first, uint32_t page_count) {
     // No hash of what the mirror holds now: once watched again, the page is copied at its first request.
     page_hashes_[page] = 0;
   }
+  ForgetRefused(start, length);  // D403
   uploaded_bytes_ += length;
   ++copies_;
   ++total_copies_;
@@ -579,6 +587,55 @@ void GuestMemory::EndFrame() {
   watch_again_after_ = uint32_t(std::lround(kWatchAgainAfter * scale));
   compare_unwatched_ = copy_ && REXCVAR_GET(native_x_renderer_compare_unwatched);
   CheckMirror();
+  RetryRefused();
+}
+
+// D403 (rendering plan stage 3 C1): what was copied into a block with no memory was lost, so those pages are not
+// recorded as sent: no hash (a request compares nothing and copies them again), and the unwatched copy not valid.
+void GuestMemory::ForgetRefused(uint32_t start, uint32_t length) {
+  if (refused_blocks_.empty() || !length || start >= kBufferSize) return;
+  length = std::min(length, kBufferSize - start);
+  const uint32_t page_shift = GetPageSizeLog2();
+  for (uint32_t block = start >> kBlockLog2; block <= (start + length - 1) >> kBlockLog2; ++block) {
+    if (block_bound_[block]) continue;
+    const uint32_t first = std::max(start, block << kBlockLog2) >> page_shift;
+    const uint32_t last = std::min(start + (length - 1), ((block + 1) << kBlockLog2) - 1) >> page_shift;
+    if (page_lost_.empty()) page_lost_.resize(size_t(kBufferSize) >> page_shift);
+    for (uint32_t page = first; page <= last; ++page) {
+      page_hashes_[page] = 0;
+      copy_valid_[page] = false;
+      page_lost_[page] = 1;
+    }
+  }
+}
+
+// D403: the refused blocks tried again every 30 frames; one bound now gets the pages copied into it while it had no
+// memory again, from guest memory (the game may hold them valid, so no request would copy them). Only those: the
+// block's other pages may be memory the game never allocated.
+void GuestMemory::RetryRefused() {
+  if (refused_blocks_.empty() || frame_ - refused_retried_frame_ < 30) return;
+  refused_retried_frame_ = frame_;
+  const uint32_t page_shift = GetPageSizeLog2();
+  std::erase_if(refused_blocks_, [&](uint32_t block) {
+    if (!block_bound_[block]) EnsureMirror(block << kBlockLog2, 1u << kBlockLog2);
+    if (!block_bound_[block]) return false;
+    const uint32_t first = (block << kBlockLog2) >> page_shift, end = ((block + 1) << kBlockLog2) >> page_shift;
+    uint32_t run_first = 0, run_count = 0;
+    for (uint32_t page = first; page <= end; ++page) {
+      if (page < end && !page_lost_.empty() && page_lost_[page]) {
+        page_lost_[page] = 0;
+        if (!run_count) run_first = page;
+        ++run_count;
+        continue;
+      }
+      if (run_count) Upload(run_first, run_count);
+      run_count = 0;
+    }
+    if (++refused_recovered_ <= 8 || (refused_recovered_ & (refused_recovered_ - 1)) == 0)
+      REXLOG_INFO("[native_x_renderer] guest memory mirror: the block at {:#x} has memory now and was filled from "
+                  "guest memory ({} so far, D403)", block << kBlockLog2, refused_recovered_);
+    return true;
+  });
 }
 
 // NXR_MIRROR_CHECK=<pages a frame> (a diagnosis aid, 0.4.8.6 horizon-0486): at each frame's end that many watched pages
@@ -626,6 +683,7 @@ bool GuestMemory::WriteIfChanged(uint32_t address, const uint8_t* data, uint32_t
   if (!std::memcmp(memory().TranslatePhysical(address), data, size)) return false;
   EnsureMirror(address, size);
   recorder_->UpdateBuffer(buffer_, address, size, data);
+  ForgetRefused(address, size);  // D403
   uploaded_bytes_ += size;
   ++copies_;
   ++total_copies_;
@@ -645,6 +703,19 @@ bool GuestMemory::WriteIfChanged(uint32_t address, const uint8_t* data, uint32_t
   return true;
 }
 
+void GuestMemory::GuestDataChanged(uint32_t address, uint32_t size) {
+  if (!size || address >= kBufferSize) return;
+  size = std::min(size, kBufferSize - address);
+  const uint32_t page_shift = GetPageSizeLog2();
+  for (uint32_t page = address >> page_shift; page <= (address + size - 1) >> page_shift; ++page) {
+    page_hashes_[page] = 0;
+    copy_valid_[page] = false;
+    checked_window_[page] = 0;
+  }
+  auto watch_lock = AcquireLock();  // (SDK v0.11+: OnPhysicalWrite runs under the watch lock)
+  OnPhysicalWrite({address, size}, true);
+}
+
 void GuestMemory::EnsureMirror(uint32_t start, uint32_t length) {
   if (!sparse_ || !length || start >= kBufferSize) return;
   length = std::min(length, kBufferSize - start);
@@ -655,12 +726,15 @@ void GuestMemory::EnsureMirror(uint32_t start, uint32_t length) {
     const uint64_t memory_offset = uint64_t(blocks_bound_) << kBlockLog2;
     const uint64_t needed = memory_offset + (uint64_t(1) << kBlockLog2);
     if (sparse_memory_->GetCapacity() < needed && !sparse_memory_->Resize(needed)) {
-      static bool logged = false;
-      if (!logged) {
-        logged = true;
+      // Rendering plan stage 1b item 5 (5 Dec 2026): every refusal counted, the first eight and then each power of two
+      // logged (it was once a run); the block is tried again at its next use.
+      static uint64_t refused = 0;
+      if (std::find(refused_blocks_.begin(), refused_blocks_.end(), block) == refused_blocks_.end())
+        refused_blocks_.push_back(block);  // D403
+      if (++refused <= 8 || (refused & (refused - 1)) == 0) {
         REXLOG_ERROR("[native_x_renderer] guest memory mirror: no graphics memory for another 1 MB at {:#x} (D174); "
-                     "that block reads as zeros",
-                     block << kBlockLog2);
+                     "that block reads as zeros until it can be bound ({} refusals so far, {} MB bound)",
+                     block << kBlockLog2, refused, mirror_bound_mb());
       }
       continue;
     }
@@ -691,6 +765,18 @@ void GuestMemory::EnsureMirror(uint32_t start, uint32_t length) {
     attribs.NumSignalFences = 1;
     context->BindSparseResourceMemory(attribs);
     context->DeviceWaitForFence(fence, value);
+    // Rendering plan stage 2 (5 Dec 2026), a poison test: NXR_POISON=1 fills each newly bound block with all bits set
+    // (a NaN as a float, -1 as an integer) before the uploads that follow it, so a read of a page never uploaded shows
+    // on every card instead of the zeros or old data a driver happens to give.
+    static const bool poison = [] {
+      const char* v = std::getenv("NXR_POISON");
+      return v && *v == '1';
+    }();
+    if (poison) {
+      static const std::vector<uint8_t> loud(size_t(1) << kBlockLog2, 0xFF);
+      for (const SparseBufferMemoryBindRange& r : ranges)
+        context->UpdateBuffer(buffer, r.BufferOffset, r.MemorySize, loud.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    }
   });
   const uint32_t mb = mirror_bound_mb();
   if (mb >= bound_logged_mb_ + 32) {
@@ -719,6 +805,7 @@ void GuestMemory::Upload(uint32_t page_first, uint32_t page_count) {
   }
   EnsureMirror(start, length);
   recorder_->UpdateBuffer(buffer_, start, length, snapshot_.data());
+  ForgetRefused(start, length);  // D403
   uploaded_bytes_ += length;
   ++copies_;
   ++total_copies_;

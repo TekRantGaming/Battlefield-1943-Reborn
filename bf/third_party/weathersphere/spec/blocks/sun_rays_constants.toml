@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+#
+# The sun rays' constant block (BF1943 NativeXRenderer: sun_rays.cpp's Constants, kConstants).
+# The format: tools/ws_spec.py. Fields in the block's order (std140: each field one or more vec4, at the next 16
+# bytes). Describe, never reorder: the shaders, the C struct and the Rust struct are generated from this file and must
+# keep this layout.
+
+[block]
+glsl = "SunRaysConstants"
+c = "WsSunRaysConstants"
+rust = "SunRaysConstants"
+set = 0
+binding = 0
+size = 128
+doc = "The screen-space sun rays' constants (mask, smear and composite passes)."
+glsl_comments = true
+comment_column = 18
+
+[[field]]
+name = "view"
+doc = "the view in the colour: width, height; the half size textures: width, height"
+
+[[field]]
+name = "color_uv"
+doc = "the view's share of the colour texture (xy); 1 with the world's depth (z); what is shown (w)"
+
+[[field]]
+name = "depth_uv"
+doc = "the view's share of the view's depth texture (xy) and of the world's (zw)"
+
+[[field]]
+name = "sun"
+doc = "the sun in the view, 0 to 1 (xy); the strength (z); the view's width over its height (w)"
+
+[[field]]
+name = "mask"
+doc = "a texel's light at most this many times its blue part (x); the light's own disc's radius, a share\nof the height, over which little is added (y; 0 none); the sun's glow's radius likewise (z)"
+
+[[field]]
+name = "smear"
+doc = "this pass's share of the way to the sun (x), its fade per tap (y), the longest ray, a share of\nthe height (z), the whole smear's share of the way (w)"
+
+[[field]]
+name = "tint"
+doc = "the rays' colour (rgb); how much of them shows over what is at the eye (w)"
+
+[[field]]
+name = "flare"
+doc = "D282: the lens's flare: its strength (x; 0 none); D284: the sun's disc's brightness (y; 0 not known)"

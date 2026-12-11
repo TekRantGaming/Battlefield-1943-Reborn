@@ -135,6 +135,9 @@ bool PowerLimitedApu(IEngineFactoryVk* factory, int32_t vulkan_device) {
 std::mutex g_compile_threads_mutex;
 std::vector<uint64_t> g_compile_threads;  // HANDLE on Windows, the thread id on Linux
 bool g_compile_threads_low = false;
+// D266: a draw waits for its pipeline in play: the threads at normal priority for that frame, low again after it.
+bool g_compile_threads_boost = false;
+bool CompileThreadsLowNow() { return g_compile_threads_low && !g_compile_threads_boost; }
 
 void ApplyCompilePriority(uint64_t thread, bool low) {
 #ifdef _WIN32
@@ -207,7 +210,7 @@ void RegisterCompileThread() {
 #endif
   std::lock_guard<std::mutex> lock(g_compile_threads_mutex);
   g_compile_threads.push_back(thread);
-  ApplyCompilePriority(thread, g_compile_threads_low);
+  ApplyCompilePriority(thread, CompileThreadsLowNow());
 }
 
 namespace {
@@ -279,9 +282,18 @@ uint32_t CancelQueuedCompiles() {
 
 void SetCompileThreadsLow(bool low) {
   std::lock_guard<std::mutex> lock(g_compile_threads_mutex);
-  if (g_compile_threads_low == low) return;
+  const bool before = CompileThreadsLowNow();
   g_compile_threads_low = low;
-  for (uint64_t thread : g_compile_threads) ApplyCompilePriority(thread, low);
+  if (CompileThreadsLowNow() == before) return;
+  for (uint64_t thread : g_compile_threads) ApplyCompilePriority(thread, CompileThreadsLowNow());
+}
+
+void SetCompileThreadsBoost(bool boost) {
+  std::lock_guard<std::mutex> lock(g_compile_threads_mutex);
+  const bool before = CompileThreadsLowNow();
+  g_compile_threads_boost = boost;
+  if (CompileThreadsLowNow() == before) return;
+  for (uint64_t thread : g_compile_threads) ApplyCompilePriority(thread, CompileThreadsLowNow());
 }
 }  // namespace native_x_renderer
 
@@ -612,7 +624,68 @@ bool Device::Create(void* native_window, bool half_precision) {
   const auto& desc = swap_chain_->GetDesc();
   REXLOG_INFO("[native_x_renderer] Vulkan device on {}; swap chain {}x{}", adapter.Description, desc.Width,
               desc.Height);
+  LogIdentity();
   return true;
+}
+
+// Rendering plan stage 1b item 1 (5 Dec 2026): one line that says which card, driver and answers a report came from,
+// on every platform, read from Vulkan (DiligentCore's line prints NVIDIA 591.44 as "109.160.0"). Worded for the
+// report scrubber: no key=/code= words, no four-part dotted numbers, no long letter runs.
+void Device::LogIdentity() {
+  RefCntAutoPtr<IRenderDeviceVk> device_vk(device_, IID_RenderDeviceVk);
+  if (!device_vk) return;
+  const VkPhysicalDevice physical = device_vk->GetVkPhysicalDevice();
+  VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+  VkPhysicalDeviceFloatControlsProperties floats{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+  driver.pNext = &floats;
+  // D401: the translator's uniform layout needs scalar block layout (diligent_patches/0015 enables it where offered).
+  VkPhysicalDeviceScalarBlockLayoutFeatures scalar{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES};
+  VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  features2.pNext = &scalar;
+  if (vkGetPhysicalDeviceFeatures2) vkGetPhysicalDeviceFeatures2(physical, &features2);
+  VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  props.pNext = &driver;
+  const bool have2 = vkGetPhysicalDeviceProperties2 != nullptr;
+  if (have2) vkGetPhysicalDeviceProperties2(physical, &props);
+  else vkGetPhysicalDeviceProperties(physical, &props.properties);
+  const VkPhysicalDeviceProperties& p = props.properties;
+  // The driver's own numbering: NVIDIA 10.8.8.6 bits, Intel on Windows 18.14 bits, the rest Vulkan's.
+  const uint32_t v = p.driverVersion;
+  std::string version;
+  if (p.vendorID == 0x10DE) {
+    version = fmt::format("{}.{:02}", (v >> 22) & 0x3FF, (v >> 14) & 0xFF);
+  } else if (p.vendorID == 0x8086) {
+#ifdef _WIN32
+    version = fmt::format("{}.{}", v >> 14, v & 0x3FFF);
+#else
+    version = fmt::format("{}.{}.{}", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+#endif
+  } else {
+    version = fmt::format("{}.{}.{}", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+  }
+  VkPhysicalDeviceFeatures features{};
+  vkGetPhysicalDeviceFeatures(physical, &features);
+  VkFormatProperties d24{};
+  vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24);
+  const bool depth24 = (d24.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+  const char* vendor = p.vendorID == 0x10DE ? "NVIDIA" : p.vendorID == 0x1002 ? "AMD" : p.vendorID == 0x8086 ? "Intel"
+                       : p.vendorID == 0x106B ? "Apple" : p.vendorID == 0x5143 ? "Qualcomm" : "other";
+  const char* kind = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete"
+                     : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
+                     : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? "software" : "other";
+  const auto& sparse = p.sparseProperties;
+  REXLOG_INFO("[native_x_renderer] identity: card {} {:04X}:{:04X} {} ({}); driver {} '{}' '{}' (id {}); Vulkan {}.{}.{}; "
+              "clip distance {}, depth D24S8 {}, sparse binding {} residency {} strict {}, scalar block layout {}; "
+              "float controls: preserve NaN/Inf/signed zero 32-bit {}, denormals 32-bit {}",
+              vendor, p.vendorID, p.deviceID, p.deviceName, kind, version, have2 ? driver.driverName : "",
+              have2 ? driver.driverInfo : "", have2 ? int(driver.driverID) : 0, VK_API_VERSION_MAJOR(p.apiVersion),
+              VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion),
+              features.shaderClipDistance ? "yes" : "no", depth24 ? "yes" : "no",
+              features.sparseBinding ? "yes" : "no", features.sparseResidencyBuffer ? "yes" : "no",
+              sparse.residencyNonResidentStrict ? "yes" : "no",
+              scalar.scalarBlockLayout ? "yes" : "NO (shaders' uniform layout not promised: D401)",
+              have2 && floats.shaderSignedZeroInfNanPreserveFloat32 ? "yes" : "no",
+              have2 && floats.shaderDenormPreserveFloat32 ? "preserved" : have2 && floats.shaderDenormFlushToZeroFloat32 ? "flushed" : "unknown");
 }
 
 static std::vector<VkPresentModeKHR> PresentModesFor(const std::string& mode, bool vsync_mailbox);
@@ -1717,6 +1790,31 @@ uint32_t MaxStorageBufferRange(IRenderDevice* device) {
   return properties.limits.maxStorageBufferRange;
 }
 
+// Rendering plan stage 1b/4: the verdict on a saved Vulkan pipeline cache for this device (its header).
+const char* PipelineCacheVerdict(IRenderDevice* device, const std::vector<uint8_t>& blob) {
+  RefCntAutoPtr<IRenderDeviceVk> device_vk(device, IID_RenderDeviceVk);
+  if (!device_vk) return "this card and driver";
+  if (blob.size() < 32) return "damaged (shorter than its header): not used";
+  uint32_t header[4];
+  std::memcpy(header, blob.data(), sizeof(header));
+  VkPhysicalDeviceProperties p{};
+  vkGetPhysicalDeviceProperties(device_vk->GetVkPhysicalDevice(), &p);
+  if (header[0] < 32 || header[1] != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) return "damaged (an unknown header): not used";
+  if (header[2] != p.vendorID || header[3] != p.deviceID) return "another card's: not used";
+  if (std::memcmp(blob.data() + 16, p.pipelineCacheUUID, VK_UUID_SIZE) != 0) return "another driver's (the driver changed): not used";
+  return "this card and driver";
+}
+
+std::string DriverKey(IRenderDevice* device) {
+  RefCntAutoPtr<IRenderDeviceVk> device_vk(device, IID_RenderDeviceVk);
+  if (!device_vk) return "no Vulkan device";
+  VkPhysicalDeviceProperties p{};
+  vkGetPhysicalDeviceProperties(device_vk->GetVkPhysicalDevice(), &p);
+  std::string key = fmt::format("driver {:04X}:{:04X} {:08X} ", p.vendorID, p.deviceID, p.driverVersion);
+  for (uint8_t b : p.pipelineCacheUUID) key += fmt::format("{:02X}", b);
+  return key;
+}
+
 // The device's shaderClipDistance (DiligentCore enables it where supported: diligent_patches/0013).
 bool ClipDistanceSupported(IRenderDevice* device) {
   RefCntAutoPtr<IRenderDeviceVk> device_vk(device, IID_RenderDeviceVk);
@@ -1724,6 +1822,16 @@ bool ClipDistanceSupported(IRenderDevice* device) {
   VkPhysicalDeviceFeatures features{};
   vkGetPhysicalDeviceFeatures(device_vk->GetVkPhysicalDevice(), &features);
   return features.shaderClipDistance == VK_TRUE;
+}
+
+bool FloatPreserveSupported(IRenderDevice* device) {
+  RefCntAutoPtr<IRenderDeviceVk> device_vk(device, IID_RenderDeviceVk);
+  if (!device_vk || !vkGetPhysicalDeviceProperties2) return false;
+  VkPhysicalDeviceFloatControlsProperties floats{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+  VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  props.pNext = &floats;
+  vkGetPhysicalDeviceProperties2(device_vk->GetVkPhysicalDevice(), &props);
+  return props.properties.apiVersion >= VK_API_VERSION_1_2 && floats.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE;
 }
 
 void Device::StartMarkers() {

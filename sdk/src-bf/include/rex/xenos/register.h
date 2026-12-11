@@ -787,6 +787,12 @@ class RegisterFile {
   /** Number of dword registers, 1 past the highest register index. */
   static constexpr size_t kRegisterCount = 0x5003;
   u32 values[kRegisterCount]{};
+  /**
+   * Battlefield 1943 Reborn (rendering plan 3B1, 5 Dec 2026): where each float constant (0-255 vertex, 256-511
+   * pixel) was last written from: 0 the command ring (SET_CONSTANT), else the guest physical address its four dwords
+   * were loaded from (LOAD_ALU_CONSTANT) with bit 0 set. Read only by the bad position log.
+   */
+  u32 alu_constant_source[512]{};
 
   /** Returns a register value by dword register index or by register. @{ */
   const u32& operator[](u32 reg) const { return values[reg]; }

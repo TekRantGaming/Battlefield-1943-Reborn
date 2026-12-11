@@ -51,6 +51,7 @@
 #include "account_key.h"
 #include "compat/cvar_bridge.h"
 #include "audio_devices.h"
+#include "mnk_actions.h"  // native keyboard and mouse: the action map's rows and their seeding
 #include "briefing_audio.h"  // the "Two ways to play" page's voice-over (game_menu_briefing.inc)
 #include "voiceover_audio.h"  // the first start's narrator (game_menu_voiceover.inc)
 #include "capture_points.h"
@@ -70,6 +71,7 @@
 #include "projects_art.h"
 #include "steam_shortcut.h"
 #include "comms.h"
+#include "squads_ui.h"
 #include "voice_mute.h"  // the scoreboard's voice mute
 #include "scoreboard_ping.h"  // the scoreboards' ping (bars and ms), and the far server warning's limit
 #include "discord_presence.h"
@@ -1002,6 +1004,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     std::lock_guard<std::mutex> lock(pad_mutex_);
     return passing_ >= 0;
   }
+  // The keys on BF's own page (flash_keys.cpp): they reach it as the UI's own buttons, not through the pad, so the
+  // way back is followed from them here (as Pad does for the controller's).
+  void PassingKey(uint16_t xinput) {
+    std::lock_guard<std::mutex> lock(pad_mutex_);
+    if (!open_) Passing(xinput);
+  }
 
   // Player 1's pad, from the game's own pad reads: edges become our input.
   // The controller's whole state, without what the keyboard and mouse gave it (triggers 0 to 255, sticks lx ly rx ry,
@@ -1057,6 +1065,34 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // F12: a screenshot for a report (game_menu_report.inc); not on the shader page, which nothing is drawn over.
     if (!(open_ && page_ == Page::kShaders)) ReportShotTick(ImGui::GetForegroundDrawList(), io);
     UpdateWalk(io);
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_CVAR_AT=<seconds>:<cvar>=<value> (rendering plan stage 3 A2's test): a setting changed that many seconds
+    // after the menu came up, as a player's change in play (the MSAA setting's stored pipelines, D406).
+    {
+      struct At {
+        double seconds = 0;
+        std::string name, value;
+      };
+      static const At at = [] {
+        At a;
+        const char* v = std::getenv("BF_DEV_CVAR_AT");
+        const std::string s = v ? v : "";
+        const size_t colon = s.find(':'), eq = s.find('=');
+        if (colon != std::string::npos && eq != std::string::npos && eq > colon) {
+          a.seconds = std::atof(s.substr(0, colon).c_str());
+          a.name = s.substr(colon + 1, eq - colon - 1);
+          a.value = s.substr(eq + 1);
+        }
+        return a;
+      }();
+      static bool at_done = false;
+      if (!at_done && at.seconds > 0 && ImGui::GetTime() >= at.seconds) {
+        at_done = true;
+        SetCvar(at.name, at.value);
+        REXLOG_INFO("BF dev: {} = {} at {:.0f} s (BF_DEV_CVAR_AT)", at.name, at.value, ImGui::GetTime());
+      }
+    }
+#endif
     if (hd_import_->turn_on.exchange(false)) SetCvar("native_x_renderer_hd_textures", "true");
     // D150: the GPU's speed, timed once (the log keeps it) after the stored pipelines are made and 3 s of steady
     // frames (none over 50 ms). Timed while they compiled (a first start, or the first after an update), an RTX 4070
@@ -1146,7 +1182,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     QueueTick();  // a place in a full server's queue: its answers, its turn
     if (page_ == Page::kJoining && !queue_popup_) {
       const int stage = MenuDriverStage();
-      if (!pending_.empty() && stage == 2) {  // the game is at its menu now, signed in
+      if (!pending_.empty() && stage == 2 && !StoredSetHoldsJoin()) {  // the game is at its menu now, signed in
         if (ReserveSignedIn()) StartAutoJoin(pending_);
         pending_.clear();
       }
@@ -3234,6 +3270,27 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (in.accept && waited > 0.6) return LeaveQueue("A on Close");  // not the A of the join itself
   }
 
+  // Rendering plan stage 0 step 5 (TekRantGaming's decision 3, 5 Dec 2026): the join goes to the server only once the
+  // renderer has made its stored pipelines (behind this Joining page, from the driver's cache: about 1.5 s on a
+  // 4070 Ti), so the level's first minute draws every object; at most 30 s (a cold driver cache on a slow PC), then
+  // the join goes on and the rest are made in play. Never a shader page here (ruled 13 Nov).
+  bool StoredSetHoldsJoin() {
+    if (!shader_progress_) return false;
+    uint32_t queued = 0, done = 0, loading = 0, finished = 0;
+    shader_progress_(&queued, &done, &loading, &finished);
+    if (finished || stored_hold_over_) {
+      if (stored_hold_at_ >= 0) {
+        REXLOG_INFO("BF shaders: the join held {:.1f} s for the stored pipelines ({} of {} made{})",
+                    MenuTime() - stored_hold_at_, done, queued, finished ? "" : "; the time limit");
+        stored_hold_at_ = -1;
+      }
+      return false;
+    }
+    if (stored_hold_at_ < 0) stored_hold_at_ = MenuTime();
+    if (MenuTime() - stored_hold_at_ > 30.0) stored_hold_over_ = true;
+    return !stored_hold_over_;
+  }
+
   // The game started from Home's Joining page (a server picked, or Help's tutorial): its films, title and sign in
   // hidden behind that page. King Kong's rule: shaders not prepared for this version (just updated, or never) get the
   // shader page first, then the Joining page again (AfterShaders); prepared ones are made behind it.
@@ -4738,7 +4795,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       SettingRow rebuild{N_("Shaders"), N_("Rebuild shaders"),
                          TR("Deletes the game's saved shaders and builds them all again the next time the game starts, "
                          "behind the shader screen. Use it if you see black textures, black bars or other drawing "
-                         "faults. Applies at the next start.")};
+                         "faults. Applies at the next start. Your graphics driver's own cache is not cleared by this; the "
+                         "game builds them again by itself when the driver changes.")};
       rebuild.value = waiting ? TR("At the next start") : TR("Rebuild");
       rebuild.activate = [this, cache] {
         if (update::RequestShaderRebuild(cache)) {
@@ -4895,6 +4953,19 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                                "bf_mouse_zoom_sensitivity", 25, 200, 5, Percent);
       if (!mnk) zoom.disabled = true, zoom.note = mnk_note;
       rows.push_back(zoom);
+      SettingRow vert = Slider(N_("Keyboard & mouse"), N_("Vertical sensitivity"),
+                               TR("How fast the mouse turns up and down against left and right, on foot, in vehicles "
+                               "and in planes. 100% is the same speed both ways."),
+                               "bf_mouse_vertical_scale", 50, 200, 5, Percent);
+      if (!mnk) vert.disabled = true, vert.note = mnk_note;
+      rows.push_back(vert);
+      SettingRow native = Toggle(N_("Keyboard & mouse"), N_("Native keys"),
+                                 TR("On: in a match your keys and mouse buttons go straight to the game's own actions "
+                                 "(each action has its own keys, under Bindings), and the controller stays the "
+                                 "controller's alone. Off: the keys press a pretend controller's buttons, as before."),
+                                 "bf_mnk_native", TR("Off"), TR("On"));
+      if (!mnk) native.disabled = true, native.note = mnk_note;
+      rows.push_back(native);
       SettingRow veh = Slider(N_("Keyboard & mouse"), N_("Vehicle sensitivity"),
                               TR("How fast the mouse turns vehicles and their guns (planes have Plane mouse "
                               "sensitivity). The mouse's own: the controller's camera sensitivity does not change it."),
@@ -5117,6 +5188,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // keyboard keys and its first two mouse buttons, each a slot of its own. The wheel's notches are mouse buttons
     // for the bindings that are a button (look.cpp WheelNotch); the first visit puts the wheel where it was, on Toggle
     // Weapon.
+    if (NativeKeys()) {  // native keyboard and mouse: the action map's rows (game_menu_controls.inc)
+      std::vector<SettingRow> rows;
+      NativeBindRows(rows, N_("Bindings"), true);
+      return rows;
+    }
     EnsureWheelBindable();
     // 0.4.2 ("combine the Keybinds and Remap Gamepad tabs into a single tab called Remap, and add a single column
     // for controller inputs to the left of the Keyboard columns"): the first slot is the controller's button for the
@@ -5307,6 +5383,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "sunlight does: sharp at a post's foot, blurred under a tree's top. Off keeps the game's "
                           "hard edges. Applies at once."),
                           "native_x_renderer_soft_shadows", {{TR("Off"), "off"}, {TR("Soft"), "soft"}, {TR("Softer"), "softer"}}));
+    // The sun's rays (NativeXRenderer D279; the user, 30 Nov 2026: "what existing features can we drastically improve so
+    // this game doesn't look like it's still being held back by those Xbox 360 limitations?", then sun rays first).
+    rows.push_back(Choice(N_("Lighting"), N_("Sun rays"),
+                          TR("Shafts of sunlight round whatever stands before the sun: palms, buildings, clouds, your "
+                          "weapon. Strongest with the sun low and in view; none under an overcast. At night the moon "
+                          "throws fainter ones. Off is the original game's look. Applies at once."),
+                          "native_x_renderer_sun_rays", {{TR("Off"), "0"}, {TR("On"), "1"}}));
     // Reflections (the user, 19 Nov 2026: "an option for planar reflections. This is be in the enhancements tab as
     // \"Reflections\" with Off / SSR / Planar"): moved here from Graphics > Sky's Sea reflections. D252: the world drawn
     // again mirrored in the water (native_x_renderer_reflection_mode). D253 (the user, 28 Nov 2026: "New planar
@@ -6672,6 +6755,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 
   bool joined_from_start_ = false;  // the join began before the game had signed in (a server picked on Home)
   double joining_load_at_ = -1;     // when the joined level's load began (our page waits for its loading screen)
+  double stored_hold_at_ = -1;      // when a join began to wait for the stored pipelines (StoredSetHoldsJoin)
+  bool stored_hold_over_ = false;   // that wait reached its limit once: never again this run
 
   // The map a join or a match is on, by its title, as MainBackdrop's index (-1: not one of the four).
   static int MapIndexOf(const std::string& title) {
@@ -7111,6 +7196,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool shaders_prepared_hint_ = false;  // decided at Play (ShadersPreparedForPlay), before the game has loaded
   bool join_after_shaders_ = false;     // a server picked on Home: its join once the shader page is done
   bool shaders_update_ = false;         // the shader page is an update's (PrepareShadersAtStart: another version's marker)
+  double shaders_decide_from_ = -1;     // stage 4: waiting for the renderer's storage (a new driver?), at most 15 s
   double shaders_wait_from_ = -1;       // the game was started for the shader page: until its renderer is up (or 60 s)
 
   // King Kong's rule decided at Play: the start's own check (CheckShadersAfterUpdate) runs once the game has loaded,
@@ -7520,6 +7606,8 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   if (!REXCVAR_GET(server)) rex::cvar::SetFlagByName("native_grass", "true");
   // 18 Nov 2026: each vehicle kind's keys (vehicle_binds.cpp) start as the infantry's are now, once.
   if (!REXCVAR_GET(server) && bf1943::SeedVehicleBinds(settings.values)) settings.Save();
+  // 6 Dec 2026: native keyboard and mouse (mnk_actions.cpp): each action's keys start as the keys pressed it, once.
+  if (!REXCVAR_GET(server) && bf1943::mnk::SeedKeys(settings.values)) settings.Save();
   // Antialiasing is Off or FXAA (TekRantGaming, 9 Nov 2026): FXAA by default and in place of a mode no longer offered
   // (SMAA, DLAA, DLSS, FSR 3.1); no frame generation (it needed those).
   if (!REXCVAR_GET(server)) {
@@ -7918,6 +8006,9 @@ void GameMenuPad(uint16_t buttons, int16_t lx, int16_t ly) {
   if (g_menu) g_menu->Pad(buttons, lx, ly, true);  // closed: it only watches for the way back from BF's pause screens
 }
 bool GameMenuPassing() { return g_menu && g_menu->passing(); }
+void GameMenuPassingKey(uint16_t xinput) {
+  if (g_menu) g_menu->PassingKey(xinput);
+}
 void NoteGameMenuSignal() {
   const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
   const int64_t last = g_game_menu_signal_at.exchange(now, std::memory_order_relaxed);

@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+# WeatherSphere's shader programs as Battlefield 1943 Reborn's NativeXRenderer composes them from the constants of
+# manifest.txt (sky.cpp, sun_rays.cpp, fluid.cpp, ground_fog.cpp, cloud_mass.cpp), for tools/ws_glsl.py's standalone
+# check: <stage> <name> <part>... (a part <namespace>.<constant>, or version450 for "#version 450\n").
+vert sky_vs sky.kVS
+frag sky_clouds_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest storm.kGlsl sky.kCloudBindings sky.kCloudShared sky.kCloudPS
+frag sky_clouds_resolve_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kResolvePS
+frag sky_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kSkyPS
+frag sky_clouds_over_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kOverPS
+frag sky_fog_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kFogShared sky.kFogClouds sky.kCloudShadowRead sky.kFogTerrain sky.kTerrainRead sky.kWindRead storm.kGlsl sky.kCloudShared sky.kFogPS
+comp sky_froxel_cs sky.kCommonBlock sky.kCloudShadowRead sky.kFroxelCS
+comp sky_cloud_light_cs sky.kCommonBlock sky.kCommonNoise storm.kGlsl sky.kCloudLightBindings sky.kCloudShared sky.kCloudLightCS
+comp sky_rain_map_cs sky.kCommonBlock sky.kCommonNoise storm.kGlsl sky.kRainMapBindings sky.kCloudShared sky.kRainMapCS
+comp sky_wind_map_cs sky.kCommonBlock sky.kWindMapBindings sky.kTerrainRead sky.kWindMapCS
+frag sky_sea_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kFogShared sky.kSeaPS
+frag sky_lens_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kLensPS
+frag sky_wet_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kWetPS
+frag sky_shadow_blur_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kShadowBlurPS
+frag sky_glow_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kGlowPS
+vert sun_rays_vs sun_rays.kVS
+frag sun_rays_mask_ps sun_rays.kConstants sun_rays.kMaskPS
+frag sun_rays_smear_ps sun_rays.kConstants sun_rays.kSmearPS
+frag sun_rays_composite_ps sun_rays.kConstants sun_rays.kCompositePS
+comp fluid_predict_cs version450 fluid.kCommon fluid.kPredictCS
+comp fluid_clear_cs version450 fluid.kCommon fluid.kClearCS
+comp fluid_hash_cs version450 fluid.kCommon fluid.kHashCS
+comp fluid_scan_cs version450 fluid.kCommon fluid.kScanCS
+comp fluid_scatter_cs version450 fluid.kCommon fluid.kScatterCS
+comp fluid_neighbours_cs version450 fluid.kCommon fluid.kNeighboursCS
+comp fluid_lambda_cs version450 fluid.kCommon fluid.kLambdaCS
+comp fluid_delta_cs version450 fluid.kCommon fluid.kDeltaCS
+comp fluid_apply_cs version450 fluid.kCommon fluid.kApplyCS
+comp fluid_advect_cs version450 fluid.kCommon fluid.kAdvectCS
+comp fluid_curl_cs version450 fluid.kCommon fluid.kCurlCS
+comp fluid_gradient_cs version450 fluid.kCommon fluid.kGradientCS
+comp fluid_vapply_cs version450 fluid.kCommon fluid.kVApplyCS
+comp fluid_tracers_cs version450 fluid.kCommon fluid.kPatternGLSL fluid.kTracersBody
+comp fluid_splat_cs version450 fluid.kCommon fluid.kSplatCS
+comp fluid_resolve_cs version450 fluid.kCommon fluid.kResolveCS
+comp fluid_grid_splat_cs version450 fluid.kCommon fluid.kGridSplatCS
+comp fluid_grid_resolve_cs version450 fluid.kCommon fluid.kGridResolveCS
+comp fluid_clouds_cs version450 fluid.kCommon fluid.kPatternGLSL fluid.kCloudBody
+comp ground_fog_predict_cs ground_fog.kHead ground_fog.kNoise ground_fog.kPredictCS
+comp ground_fog_correct_cs ground_fog.kHead ground_fog.kNoise ground_fog.kCorrectCS
+comp ground_fog_divergence_cs ground_fog.kHead ground_fog.kDivergenceCS
+comp ground_fog_jacobi_cs ground_fog.kHead ground_fog.kJacobiCS
+comp ground_fog_project_cs ground_fog.kHead ground_fog.kProjectCS
+comp ground_fog_carry_cs ground_fog.kHead ground_fog.kCarryCS
+comp ground_fog_mark_cs ground_fog.kMarkCS
+comp cloud_mass_clear_cs cloud_mass.kCommon cloud_mass.kClearCS
+comp cloud_mass_move_cs cloud_mass.kCommon cloud_mass.kMoveCS
+comp cloud_mass_resolve_cs cloud_mass.kCommon cloud_mass.kResolveCS

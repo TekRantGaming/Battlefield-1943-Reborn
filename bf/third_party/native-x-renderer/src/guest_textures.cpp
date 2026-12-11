@@ -2,6 +2,7 @@
 
 #include "guest_textures.h"
 
+#include "christmas_look.h"
 #include "diag.h"
 #include "guest_memory.h"
 #include "spirv_patch.h"
@@ -459,6 +460,9 @@ class GuestTextures::HostTexture final : public rg::TextureCache::Texture {
   bool hd_deferred = false;
   // win-0486: the upscaler's worker results seen when it was last tried (GetView tries again after more arrived).
   uint32_t hd_retry_gen = 0;
+  // D416: which of the game's textures the Christmas look knows this is (christmas_look.h), found at its load.
+  uint8_t xmas_kind = 0;
+  uint64_t xmas_key = 0;  // NXR_XMAS_HUT_LOG: its content key (D422 tests)
 
  private:
   RefCntAutoPtr<ITexture> texture_;
@@ -734,6 +738,21 @@ ITextureView* GuestTextures::GetView(uint32_t fetch_constant, xenos::FetchOpDime
       (texture->hd_own ? g_upscaled_on.load(std::memory_order_relaxed) : REXCVAR_GET(native_x_renderer_hd_textures)))
     return texture->hd_view;
   return texture->view();
+}
+
+uint64_t GuestTextures::ChristmasKey(uint32_t fetch_constant, uint32_t* format, uint32_t* width, uint32_t* height) {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant);
+  if (!binding || !binding->texture) return 0;
+  const auto* t = static_cast<HostTexture*>(binding->texture);
+  const TextureKey k = t->GetKey();
+  *format = uint32_t(k.format), *width = k.GetWidth(), *height = k.GetHeight();
+  return t->xmas_key;
+}
+
+uint8_t GuestTextures::ChristmasKind(uint32_t fetch_constant) {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant);
+  if (!binding || !binding->texture) return 0;
+  return static_cast<HostTexture*>(binding->texture)->xmas_kind;
 }
 
 // D149: the HD pack's texture for this game texture's data as it is now, made the first time (kept for the session,
@@ -1127,6 +1146,19 @@ bool GuestTextures::LoadHostTextureDataFromResidentMemory(Texture& texture, bool
   if (!LoadFromMemory(host_texture, load_base, load_mips)) return false;
   if (load_base) host_texture.base_hash = base_hash;
   if (load_base && !host_texture.hd_patched) host_texture.hd_view = HdView(host_texture);
+  if (load_base) {
+    // D416: the Christmas look finds the game's textures it knows by their content (as the HD pack does).
+    if (key.dimension == xenos::DataDimension::k2DOrStacked && key.GetDepthOrArraySize() == 1)
+      host_texture.xmas_kind = ChristmasTextureKind(
+          uint32_t(key.format), key.GetWidth(), key.GetHeight(),
+          memory_.memory().TranslatePhysical<const uint8_t*>(key.base_page << 12), host_texture.GetGuestBaseSize());
+    else
+      host_texture.xmas_kind = 0;
+    if (ChristmasHutLog() && key.dimension == xenos::DataDimension::k2DOrStacked)
+      host_texture.xmas_key = ChristmasTextureKey(
+          uint32_t(key.format), key.GetWidth(), key.GetHeight(),
+          memory_.memory().TranslatePhysical<const uint8_t*>(key.base_page << 12), host_texture.GetGuestBaseSize());
+  }
   if (load_mips) host_texture.mips_hash = mips_hash;
   return true;
 }

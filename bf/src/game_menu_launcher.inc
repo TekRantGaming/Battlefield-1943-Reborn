@@ -886,7 +886,19 @@
 #endif
     // King Kong's rule (CheckShadersAfterUpdate): this version's shaders were prepared at an earlier start, so no
     // shader page; the renderer goes on making its stored pipelines behind the menus (OnDraw logs when they are done).
-    const bool behind = !p.finished && !forced && (ShadersPreparedAtStart() || shaders_prepared_hint_);
+    // Rendering plan stage 4 (5 Dec 2026): a new card or driver (the saved driver results were not its own) shows the
+    // page too: the stored pipelines compile from nothing, which behind the menus meant stutter and missing objects in
+    // the first match. Only the driver's results were dropped; the game's list of pipelines stays.
+    // Known once the renderer read its storage (p.loading): until then, at most 15 s, nothing is decided (a start whose
+    // shaders were prepared would otherwise go behind the menus before the renderer saw the new driver).
+    if (!p.loading && !p.finished && !forced && REXCVAR_GET(native_x_renderer) &&
+        (ShadersPreparedAtStart() || shaders_prepared_hint_)) {
+      if (shaders_decide_from_ < 0) shaders_decide_from_ = ImGui::GetTime();
+      if (ImGui::GetTime() - shaders_decide_from_ < 15) return;
+    }
+    const bool driver_changed = native_x_renderer::DriverChanged();
+    const bool behind =
+        !p.finished && !forced && !driver_changed && (ShadersPreparedAtStart() || shaders_prepared_hint_);
     if (p.finished || behind) {
       if (shaders_shown_) REXLOG_INFO("BF shader screen: {} pipelines made", p.done);
       if (behind) {
@@ -913,6 +925,7 @@
     if (!shaders_shown_)
       REXLOG_INFO("BF shader screen: shown ({}); nothing else is drawn over it until it is done",
                   shaders_update_ || ShadersAfterUpdate() ? "after an update, over a fresh cache"
+                  : driver_changed                        ? "a new graphics card or driver (stage 4)"
                                                           : "the first start, right after the game files");
     shaders_shown_ = true;
     const Stage st = StageOf(io);
@@ -922,6 +935,9 @@
     // toast or video over it.
     static const char* const kAbout = N_("Your graphics card is building every shader the game uses, once, so nothing stutters or pops "
                                          "in while you play. This happens after you install and after each update.");
+    static const char* const kAboutDriver = N_("Your graphics card or its driver changed since the last start, so it builds every shader "
+                                               "the game uses again, once. Nothing else is deleted.");
+    const bool after_update = shaders_update_ || ShadersAfterUpdate();
     const bool full = std::atoi(Cvar("native_x_renderer_compile_threads").c_str()) != 0;  // -1, or a count saved before
     Chrome(d, io, st, 0);
     Prompts(d, st, st.P(40, 720 - 26 - 40), {{kit::Button::kA, full ? TR("FULL CPU: ON") : TR("FULL CPU: OFF")}}, in, 16);
@@ -938,12 +954,15 @@
       kit::Paper(d, a, b, st.u, false);
       // An update known from the menu's marker (PrepareShadersAtStart) before the game's own check has run.
       kit::Spaced(d, f.typed, st(15), ImVec2(x, y), kit::kInkFaint,
-                  shaders_update_ || ShadersAfterUpdate() ? TRF("UPDATED TO VERSION {}", BfVersion()) : TR("BEFORE YOU PLAY"),
+                  after_update     ? TRF("UPDATED TO VERSION {}", BfVersion())
+                  : driver_changed ? TR("NEW GRAPHICS DRIVER")
+                                   : TR("BEFORE YOU PLAY"),
                   st(2));
       y += st(24);
       kit::Heading(d, st(56), ImVec2(x, y), kit::kInk, TR("PREPARING THE SHADERS"), st(2), w);
       y += st(68);
-      y += kit::Wrapped(d, f.ui, st(19), ImVec2(x, y), kit::kInkSoft, TR(kAbout), w) + st(20);
+      y += kit::Wrapped(d, f.ui, st(19), ImVec2(x, y), kit::kInkSoft,
+                        TR(driver_changed && !after_update ? kAboutDriver : kAbout), w) + st(20);
       std::string count = TR("Checking"), left;
       if (fraction >= 0) {
         count = TRF("{} of {} pipelines", p.done, p.queued);
@@ -975,7 +994,12 @@
       }
       d->AddRect(b0, b1, kit::kInk, 0, 0, st(2));
       y += st(36);
-      d->AddText(f.typed, st(15), ImVec2(x, y), kit::kInkFaint, TR("Your PC may be slower until this finishes."));
+      // D402: the pipelines this driver failed to compile, said in place of the slower PC line.
+      if (const uint32_t failed = native_x_renderer::FailedPipelines())
+        d->AddText(f.typed, st(15), ImVec2(x, y), kit::kInk,
+                   TRF("{} pipelines could not be built by this driver and are left out.", failed).c_str());
+      else
+        d->AddText(f.typed, st(15), ImVec2(x, y), kit::kInkFaint, TR("Your PC may be slower until this finishes."));
       y += st(34);
       // "Damn it, I paid for the full CPU" (King Kong's box): every core compiles, from the next start (the
       // compile threads are made with the device).
@@ -2510,7 +2534,7 @@
   // The world the match has with Weather and time off: today's starting values (the map's usual afternoon).
   bool PmWorldDefault() const {
     return !pm_dn_ && std::fabs(pm_time_ - 16.0f) < 0.01f && pm_cloud_ == 35 && pm_rate_ == 33 && pm_weather_ == 0 && pm_fog_ == 0 &&
-           pm_ground_fog_ == 0 && !pm_wind_manual_ && pm_cloud_height_ == 450 && !pm_storm_;  // the wind follows the weather
+           pm_ground_fog_ == 0 && !pm_wind_manual_ && pm_cloud_height_ == 250 && !pm_storm_;  // the wind follows the weather
   }
   std::string PmHeadline() const {
     const std::vector<int> maps = PmMatchMaps();
@@ -2538,7 +2562,7 @@
   float pm_time_ = 16.0f;       // the hour the match starts at
   int pm_daylen_ = 0;
   int pm_cloud_ = 35, pm_rate_ = 33, pm_weather_ = 0, pm_fog_ = 0, pm_ground_fog_ = 0, pm_wind_ = 30;  // per cent
-  int pm_cloud_height_ = 450;  // the cloud base over the sea, metres
+  int pm_cloud_height_ = 250;  // the cloud base over the sea, metres (D293: 450 before)
   // The wind follows the weather (19 Nov 2026, the user: "Weather percentage should also affect wind %, unless it's
   // manually adjusted, so 100% weather should result in 100% wind") until the wind's own row is set apart from it;
   // set back to the weather's value, it follows again.
@@ -2706,7 +2730,7 @@
     pm_wind_ = std::clamp(std::atoi(settings_.Get("private_match_wind", "30").c_str()), 0, 100);
     pm_wind_manual_ = settings_.Get("private_match_wind_manual", "0") == "1";
     PmWeatherChanged();
-    pm_cloud_height_ = std::clamp(std::atoi(settings_.Get("private_match_cloud_height", "450").c_str()), 100, 1500);
+    pm_cloud_height_ = std::clamp(std::atoi(settings_.Get("private_match_cloud_height", "250").c_str()), 100, 1500);
     // The rotation's order (21 Nov 2026); before it, the map, or the rotation's maps in the game's order.
     pm_order_.clear();
     const std::string order = settings_.Get("private_match_rotation_order", "");
@@ -2827,7 +2851,7 @@
     o.cloud_height = float(pm_cloud_height_);
     if (!PmOwnWorld()) {  // Weather and time off (or an event's): the map's usual afternoon (the page's starting values)
       o.time = 16.0f, o.day_minutes = 0, o.cloud_cover = 0.35f, o.cloud_rate = 0.33f, o.weather = 0, o.fog = 0, o.ground_fog = 0;
-      o.wind = 0, o.cloud_height = 450.0f;  // the wind with the weather, as the page's starting values
+      o.wind = 0, o.cloud_height = 250.0f;  // the wind with the weather, as the page's starting values
       // Night Ops and Daybreak: the wind a server of the manager has by default (30%; Daybreak's build drives its own).
       if (pm_event_) o.wind = 0.3f;
       // An event's Weather tab (0.4.8.9): the cloud change rate, the cloud height and the wind, the host's for every round.
@@ -3131,9 +3155,9 @@
         return pm_event_ == 3
                    ? TR("Each round sets its own time, clouds, weather and fog. On: a Weather tab with the cloud change rate, the "
                         "cloud height and the wind, yours for every round, and the weather system's sky on the Daytime (Classic) "
-                        "rounds. Off: ours (33%, 450 m, 30%) and the original game's sky by day.")
+                        "rounds. Off: ours (33%, 250 m, 30%) and the original game's sky by day.")
                : pm_event_ ? TR("Night Ops and Daybreak set the time, clouds, weather and fog by their schedule. On: a Weather tab with "
-                                "the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 450 m, "
+                                "the cloud change rate, the cloud height and the wind, yours for every round. Off: ours (33%, 250 m, "
                                 "30%).")
                            : TR("Off: Classic, the original game's afternoon, 16:00 and fair. On: your own world, a Weather tab beside "
                                 "Match with the time of day, clouds, weather, wind and fog; the browser lists the match under Reborn "

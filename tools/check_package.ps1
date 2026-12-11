@@ -8,7 +8,8 @@
 #    old ones took any containing it);
 #    SHA256SUMS.txt has a matching line for each of them.
 # 3. Required files: the program, its runtime and renderer, the backend setting, the shader list, the fonts and
-#    glyphs, bf-retired.txt, recomplauncher.json (RecompLauncher's file: the player zip's only, never a server package's).
+#    glyphs, bf-retired.txt, recomplauncher.json (RecompLauncher's file: the player zip's only, never a server package's),
+#    the shipped pipeline set data/shaders/5841097E.nxr, checked by tools/nxr_lint.py (3b).
 # 4. No stale files (*.pdb, *.map, *.old, *.new, the Xenos plugin); bf-retired.txt names no file the release ships.
 param([Parameter(Mandatory)][string]$Release, [Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'
@@ -41,7 +42,7 @@ $zips = @(Get-ChildItem $Release -File -Filter '*-windows-x64.zip')
 if ($zips.Count -ne 1) { Bad "expected one player zip (*-windows-x64.zip) in $Release, found $($zips.Count)" }
 $zipItem = $zips | Select-Object -First 1
 $tree = [ordered]@{}
-$listText = $null; $retiredText = $null
+$listText = $null; $retiredText = $null; $nxrBytes = $null
 if ($zipItem) {
     $z = [IO.Compression.ZipFile]::OpenRead($zipItem.FullName)
     try {
@@ -55,6 +56,7 @@ if ($zipItem) {
             $tree[$rel] = @{ Sha = (Hex $sha.ComputeHash($m)); Size = $e.Length }
             if ($rel -eq 'bf-files.txt') { $listText = [Text.Encoding]::UTF8.GetString($m.ToArray()) }
             if ($rel -eq 'bf-retired.txt') { $retiredText = [Text.Encoding]::UTF8.GetString($m.ToArray()) }
+            if ($rel -eq 'data/shaders/5841097E.nxr') { $nxrBytes = $m.ToArray() }
         }
     } finally { $z.Dispose() }
 }
@@ -137,7 +139,7 @@ if (Test-Path $sums) {
 }
 
 # 3. required
-foreach ($r in 'bf1943.exe', 'bf1943.toml', 'data/shaders/bf1943-shaders.list',
+foreach ($r in 'bf1943.exe', 'bf1943.toml', 'data/shaders/bf1943-shaders.list', 'data/shaders/5841097E.nxr',
                'data/startup/trg_studios.png', 'data/achievements/101.png', 'data/achievements/102.png',
                'data/achievements/103.png', 'data/modes/all.jpg', 'data/modes/classic.jpg', 'data/modes/night_ops.jpg',
                'data/modes/daybreak.jpg', 'data/modes/reborn_night.jpg', 'bf-retired.txt', 'README.txt', 'WebView2Loader.dll',
@@ -150,6 +152,20 @@ foreach ($m in 'rexkernel', 'rexapp', 'rexxam', 'rexgpu-xenos-bfnative', 'SDL3')
 }
 foreach ($prefix in 'fonts/', 'glyphs/', 'licences/') {
     if (!($tree.Keys | Where-Object { $_.StartsWith($prefix) })) { Bad "no files under $prefix" }
+}
+
+# 3b. The shipped pipeline set (rendering plan stage 0 step 7, 5 Dec 2026): it parses, no retired formats, no records
+# that the game would prepare twice, every pipeline's vertex shader translated, at least 2000 pipelines; counts by
+# MSAA setting printed. 0.4.8.6 to 0.4.8.9 shipped a set no draw used (the vertex clip bit, D265).
+if ($nxrBytes) {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("bf-nxr-" + [Guid]::NewGuid().ToString('n') + '.nxr')
+    [IO.File]::WriteAllBytes($tmp, $nxrBytes)
+    try {
+        $out = & python -I (Join-Path $PSScriptRoot 'nxr_lint.py') $tmp 2>&1
+        $code = $LASTEXITCODE
+        $out | ForEach-Object { "nxr: $_" }
+        if ($code -ne 0) { Bad 'the shipped pipeline set data/shaders/5841097E.nxr fails tools/nxr_lint.py' }
+    } finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
 }
 
 # 4. stale

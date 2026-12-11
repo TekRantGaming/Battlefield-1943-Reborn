@@ -72,6 +72,10 @@ class ShaderCache {
   // D48), made on a worker thread the same way. Its motion outputs are at these locations.
   static constexpr uint32_t kMotionPreviousLocation = 30, kMotionCurrentLocation = 31;
   Diligent::IShader* GetMotionShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
+  // D419 (the Christmas event): the snow pixel shader of a translation whose host shader is ready
+  // (spirv::MakeSnowPixelShader: the particles' colour made a cold white of their own light), made on a worker thread
+  // the same way.
+  Diligent::IShader* GetSnowShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
 
   // An analyzed shader already in the cache, nullptr if not (or if its analysis failed).
   rex::graphics::SpirvShader* Find(rex::graphics::xenos::ShaderType type, uint64_t hash) const;
@@ -98,12 +102,14 @@ class ShaderCache {
     rex::graphics::Shader::Translation* translation;
     HostShader* host;
     bool motion;  // the motion vertex shader of a translation already made
+    bool snow = false;  // D419: the snow pixel shader of a translation already made
   };
 
   void Worker();
   uint32_t soft_shadow_fetch_constant_ = UINT32_MAX;
   void Translate(rex::graphics::SpirvShaderTranslator& translator, const Job& job);
   void MakeMotionShader(const Job& job);
+  void MakeSnowShader(const Job& job);
 
   Diligent::IRenderDevice* device_ = nullptr;
   rex::graphics::SpirvShaderTranslator::Features features_;
@@ -117,6 +123,7 @@ class ShaderCache {
   // By translation. Render thread only; a worker writes the HostShader of its job.
   std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> host_shaders_;
   std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> motion_shaders_;
+  std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> snow_shaders_;
 
   // The workers. The destructor takes no lock (at process exit a worker may have been terminated holding
   // one): workers wake up on their own to see `shutdown_`.

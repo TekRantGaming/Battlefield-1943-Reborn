@@ -16,8 +16,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace native_x_renderer {
 
@@ -275,7 +277,31 @@ HostTarget* RenderTargets::Get(const GuestSurface& s, Kind kind) {
   // is what splits a scene into EDRAM tiles; NativeXRenderer antialiases with its own techniques.
   desc.SampleCount = 1;
   desc.BindFlags = BIND_SHADER_RESOURCE | (s.depth ? BIND_DEPTH_STENCIL : BIND_RENDER_TARGET);
-  device_->CreateTexture(desc, nullptr, &target.texture);
+  // Rendering plan stage 2 (5 Dec 2026), a poison test: NXR_POISON=1 starts every new colour target loud (magenta in
+  // 8-bit and half float formats, all bits set in the rest), so a read of a target before anything was drawn into it
+  // shows on every card instead of the zeros a driver happens to give.
+  static const bool poison = [] {
+    const char* v = std::getenv("NXR_POISON");
+    return v && *v == '1';
+  }();
+  std::vector<uint8_t> poison_pixels;
+  TextureSubResData poison_level;
+  TextureData poison_data;
+  if (poison && !s.depth) {
+    const TextureFormatAttribs& attribs = GetTextureFormatAttribs(format);
+    const uint32_t bpp = attribs.GetElementSize();
+    std::vector<uint8_t> pixel(bpp, 0xFF);
+    if (attribs.ComponentType == COMPONENT_TYPE_UNORM && attribs.ComponentSize == 1 && bpp == 4) pixel = {0xFF, 0x00, 0xFF, 0xFF};
+    if (attribs.ComponentType == COMPONENT_TYPE_FLOAT && attribs.ComponentSize == 2 && bpp == 8)
+      pixel = {0x00, 0x3C, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x3C};
+    poison_pixels.resize(size_t(desc.Width) * desc.Height * bpp);
+    for (size_t i = 0; i < poison_pixels.size(); i += bpp) std::memcpy(&poison_pixels[i], pixel.data(), bpp);
+    poison_level.pData = poison_pixels.data();
+    poison_level.Stride = uint64_t(desc.Width) * bpp;
+    poison_data.pSubResources = &poison_level;
+    poison_data.NumSubresources = 1;
+  }
+  device_->CreateTexture(desc, poison_pixels.empty() ? nullptr : &poison_data, &target.texture);
   if (!target.texture) {
     REXLOG_ERROR("[native_x_renderer] could not create the render target {}", name);
     return nullptr;
@@ -482,6 +508,11 @@ void ResolvedTextures::RecheckKept() {
     auto* kernel_memory = REX_KERNEL_STATE() ? REX_KERNEL_MEMORY() : nullptr;  // (SDK v0.11+: the address space's heaps)
     if (!kernel_memory || !AllocatedForWrites(*kernel_memory, first, last) || HashGuest(texture) != texture.guest_hash) {
       Invalidate(texture, false, first, last);
+      // D412 (rendering plan stage 3 C4): the report of this change came two frames ago, while the resolve still
+      // stood, so a texture at this address asked for since then was taken as the resolve's and not loaded (D70),
+      // and the data the game put there after its report was never uploaded: it showed the old picture, then
+      // nothing (black). Its pages are taken from guest memory again and its watches fired, so it loads now.
+      if (memory_) memory_->GuestDataChanged(first, texture.guest_bytes);
       continue;
     }
     // As on the console, the memory still holds the resolve. Watched again, so that the CPU's next write is

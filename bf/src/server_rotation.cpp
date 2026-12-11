@@ -40,6 +40,8 @@
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 
+#include "xmas_boss.h"
+#include "xmas_coral.h"
 #include "rotation_deck.h"
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -352,6 +354,9 @@ void NoteLevelChange();  // modern_mode.cpp: the new level's data gets the serve
 void TeamBalanceRoundOver();    // team_balance.cpp: nothing moves between a round's end and the next level
 void TeamBalanceLevelChange();  // team_balance.cpp: a new level, a new round
 void TeamBalanceTick(PPCContext& ctx, uint8_t* base);  // team_balance.cpp: once a second
+namespace squads {
+void ServerTick(PPCContext& ctx, uint8_t* base);  // squads.cpp: the players' squad requests
+}
 void BotsLevelChange();                               // bots.cpp: the old level's spawn points and bots gone
 void BotsTick(PPCContext& ctx, uint8_t* base);        // bots.cpp: every tick
 #if defined(BF_DEV_TOOLS)
@@ -392,6 +397,8 @@ REX_HOOK_RAW(sub_82413900) {
   if (!REXCVAR_GET(server)) return;
   bf1943::TeamBalanceRoundOver();
   bf1943::MatchRulesRoundOver();
+  bf1943::xmas_boss::RoundOver();
+  bf1943::xmas_coral::RoundOver();
   std::lock_guard lock(g.mutex);
   Parse();
   // One map: the same one again (else the server stayed on the end of round screen).
@@ -1206,10 +1213,13 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::ServerStatsTick();
   bf1943::TeamBalanceTick(ctx, base);  // team_balance.cpp: an uneven match evened, a player who has died at a time
   bf1943::BotsTick(ctx, base);  // bots.cpp: the bots made, spawned and driven
+  bf1943::squads::ServerTick(ctx, base);  // squads.cpp: the players' squad requests (docs/SQUADS.md)
 #if defined(BF_DEV_TOOLS)
   bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: BF_BENCH_EXPLODE (tools/bench)
 #endif
   bf1943::MatchRulesTick(ctx, base);  // match_rules.cpp: a round's time limit
+  bf1943::xmas_boss::ServerTick(ctx, base);  // xmas_boss.cpp: the Christmas boss mode (the event server's)
+  bf1943::xmas_coral::ServerTick(ctx, base);  // xmas_coral.cpp: Santa's Air Raid (the event server's)
   EditorReload(ctx, base);
   std::string next;
   {

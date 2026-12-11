@@ -270,6 +270,12 @@ bool DeviceLost();
 // whether the storage was read (at the first draw), and whether all are done (also when there is nothing to make or
 // NativeXRenderer does not draw). For a setup screen over the game's first frames; callable from any thread.
 void StorageProgress(uint32_t* queued, uint32_t* done, uint32_t* loading, uint32_t* finished);
+// Rendering plan stage 4 (5 Dec 2026): whether the saved driver results were another card's or driver's (or damaged),
+// so the stored pipelines compile from nothing at this start: the game shows its shader page for it. Known once the
+// storage was opened (before the first frame StorageProgress counts); callable from any thread.
+bool DriverChanged();
+// D402: the pipelines this card and driver failed to compile (listed by earlier runs, and this one's), left out.
+uint32_t FailedPipelines();
 
 // D142: a game's own pictures over a guest texture's (Battlefield 1943's controller button prompts in its UI atlases,
 // in the player's chosen style). After each load of the base level of a guest k_8_8_8_8 2D texture with a single mip,
@@ -372,6 +378,17 @@ bool ListenerView(float eye[3], float right[3], float forward[3], double* age);
 // first. Any thread.
 void NoteEyeCovered(bool covered);
 bool EyeCovered(double* age);
+// D298: how hard it rains where the camera is (0 none to 1 heavy, under the cloud that rains there: the sky's rain map,
+// read back a few times a second while the fog pass runs with it) and how wet the ground there is (0 to 1), and how many
+// seconds ago that was noted (1e9: never; NXR_SKY_DEFINES=OLD_RAIN_MAP never notes it). Any thread.
+void NoteRainHere(float rain, float wet);
+float RainHere(double* age, float* wet = nullptr);
+// D299: the wind where the camera is, as a share of the match's (1: as the match's wind on open level ground between
+// gusts; less in a rise's lee, more over a rise and in a gust: the sky's wind field), how stirred the air is there (0
+// to 1), and how many seconds ago that was noted (1e9: never; NXR_SKY_DEFINES=OLD_WIND_FIELD never notes it). Any
+// thread.
+void NoteWindHere(float share, float stirred);
+float WindHere(double* age, float* stirred = nullptr);
 // One of the game's own menu screens is up now (its UI says so about once a second): the 2D layer is a menu, kept
 // together in the middle, not anchored to the edges. Any thread.
 void NoteGameMenu();
@@ -511,6 +528,91 @@ struct Disco {
   uint32_t song_beat = 0;    // the song's own beat number (the encoder's): the lasers' patterns change by its bars
 };
 void SetDisco(const Disco& disco);
+// The Christmas event (D316, docs/CHRISTMAS-EVENT.md): on only while the joined official server's host says so (the
+// game's comms, kEvents from events.json on the event server). Off at the start.
+void SetChristmas(bool on);
+// D418: for the event's sounds (the game's christmas_audio.cpp): the event on now (SetChristmas's word), and the seconds
+// since the air raid's bombers were last drawn while it was on (huge: not seen).
+bool ChristmasOn();
+double ChristmasBombersSeconds();
+// Santa's Air Raid (docs/CHRISTMAS-CORAL.md): while set (each frame; a second without one ends it) the Christmas
+// event's weather keeps the host's own world (Daybreak's dawn) instead of its dusk preset, and its snow falls by
+// `fall` (0 none to 1 a steady snowfall, clouds gathering with it) on a lying cover of `cover` (0 to 0.75).
+void SetEventSnow(float fall, float cover);
+// 1943 Reborn's Christmas boss mode (docs/CHRISTMAS-BOSS.md; the game's bf/src/xmas_boss_client.cpp): what to draw of
+// it now, in the world's space (xmas_boss.h). Set every frame while the mode runs; `on` false, or no set for a second,
+// draws nothing.
+struct BossScene {
+  bool on = false;
+  float at[3] = {};     // the tree's foot: its trunk at the sea, lower while it rises or sinks
+  float yaw = 0.0f;     // radians: its face toward (sin yaw, cos yaw) in x, z
+  float lean[2] = {};   // its top's offset in metres (x, z): its sway, a throw, a stagger, its fall
+  float squash = 1.0f;  // its height's scale
+  float arms[2] = {};   // its left and right arms raised, radians
+  float mouth = 0.0f;   // 0 shut to 1 wide (a roar, a laugh)
+  float eyes = 1.0f;    // its eyes' glow, 0 to 2
+  float roots = 0.0f;   // its roots' glow (a wave's charge), 0 to 1
+  float hurt = 0.0f;    // a hit's flash, 0 to 1
+  bool rage = false;    // red eyes and star
+  // Santa's Air Raid (docs/CHRISTMAS-CORAL.md; bf/src/xmas_coral_client.cpp) draws only things: no tree.
+  bool tree = true;
+  enum Kind : uint8_t {
+    kPresent = 0, kBauble = 1, kSparks = 2, kBlast = 3, kSplash = 4,
+    // Santa's Air Raid's: a gift under its balloons (amount: 1 full, 0 a far one's few parts), a cracker along `fwd`
+    // (turn its spin), Santa's sleigh and reindeer flying along `fwd` (turn the clock: their gallop), a coal depot on
+    // the ground (amount its health, 0 to 1), a beam of light up from `pos` (size its height; colour 0 red, 1 gold;
+    // amount its strength), a burst of confetti (turn its age, 0 to 1), a paper crown (turn its spin), a parachute
+    // with its load under it (colour 0 Santa, 1 a golden gift; size the canopy's radius), coal flung out (a burst).
+    kGift = 5, kCracker = 6, kSleigh = 7, kDepot = 8, kBeam = 9, kConfetti = 10, kCrown = 11, kChute = 12, kCoal = 13,
+  };
+  struct Thing {
+    float pos[3] = {};
+    float size = 1.0f;   // metres: a present's side, a bauble's radius, a burst's reach
+    float turn = 0.0f;   // radians: its spin; a burst's age, 0 to 1
+    uint8_t kind = kPresent;
+    uint8_t colour = 0;  // 0 to 3 (a gift's 0 to 4: 4 gold)
+    float fwd[3] = {0.0f, 0.0f, 1.0f};  // the way it faces or flies (a cracker, the sleigh), unit
+    float amount = 1.0f;
+  };
+  std::vector<Thing> things;
+  struct Wall {  // a wave's front: a wall of sea `width` wide across `dir`, `height` high, rolling along dir
+    float at[3] = {}, dir[2] = {0.0f, 1.0f};
+    float width = 100.0f, height = 10.0f;
+  };
+  std::vector<Wall> walls;
+  struct Strip {  // a glowing strip (a carrier's warning, a landing mark)
+    float from[3] = {}, to[3] = {};
+    float width = 0.5f, glow = 1.0f;
+    uint8_t colour = 0;  // 0 red, 1 gold, 2 ice
+  };
+  std::vector<Strip> strips;
+  // The three stage fight (D426, 10 Dec 2026). The tree drawn `scale` times its mesh's 92 m; `wet` (0 to 1) the sea
+  // streaming off it (a sheen, rivulets, drips and the sheets of water off its tiers); `stage` its look (2 rimed with
+  // ice, 3 charged by its storm); `shift` a stage's change now (0 to 1: its hardened shell's glow).
+  float scale = 1.0f, wet = 0.0f, shift = 0.0f;
+  uint8_t stage = 1;
+  // The rise's (or sinking's) wake: seconds since the sea broke over it (-1 none), and how far it has risen (0 to 1).
+  float wake = -1.0f, wake_rise = 0.0f;
+  // The hurricane over its head: its strength (0 to 1; its cloud grows from its middle), place and radius.
+  float storm = 0.0f, storm_at[3] = {}, storm_radius = 100.0f;
+  float flash = 0.0f;  // a lightning flash's light now (0 to 1): the storm's cloud and the tree lit by it
+  enum Kind2 : uint8_t {
+    // The three stage fight's things (after Santa's Air Raid's): an ice shard from the storm (along fwd); a column of
+    // spray (size its height, turn its age 0 to 1); a ring of foam and swell spreading on the sea (size its last
+    // radius, turn its age); a glow (size, turn its age); the minions (fwd their heading, turn their clock, amount:
+    // a gingerbread man's fuse 0 to 1; colour a variety); a strike's mark (turn its warning, 0 to 1).
+    kShardIce = 14, kPlume = 15, kRing = 16, kGlow = 17, kBat = 18, kGinger = 19, kAngel = 20, kBoltMark = 21,
+  };
+  struct Bolt {  // a lightning strike from the storm's cloud to `to` (age 0 to 1 over its flicker)
+    float from[3] = {}, to[3] = {};
+    float age = 0.0f;
+    uint32_t seed = 0;
+  };
+  std::vector<Bolt> bolts;
+};
+void SetBoss(const BossScene& scene);
+// A shake of the view (the tree's roar, a wave's hit, a bauble bomb close by): `strength` 0 to 1 for `seconds`.
+void BossQuake(float strength, float seconds);
 // The look set now (SetDisco), for the renderer's own light and lamps.
 Disco DiscoNow();
 
@@ -562,13 +664,19 @@ void SetPlayerGroups(const float* xz, uint32_t count);
 struct FogMover {
   float position[3] = {};
   float velocity[3] = {};
-  float radius = 1.0f;  // metres
+  float radius = 1.0f;  // metres (a box: the margin round it)
+  // D267, third step: a box (a vehicle): its footprint's axis (x, z, unit) and its half sizes along it and across
+  // (metres; 0: a circle of `radius`), `position` its middle.
+  float axis[2] = {1.0f, 0.0f};
+  float half[2] = {};
 };
 void SetFogMovers(const FogMover* movers, uint32_t count);
 void FogBlast(const float position[3], float radius, float strength);
 void FogShot(const float from[3], const float to[3], float strength);
 // D193: the player is on foot, not in a vehicle: a strong storm shakes the view only then (and only in the open).
 void SetEyeOnFoot(bool on_foot);
+// D269: how strongly a plane in cloud is buffeted now (0 to 1; the pad hook nudges the stick by it).
+float CloudBuffet();
 // The view is the player's own, alive in the world (on foot or in a seat), not the camera of a death, the deploy
 // screen or a menu: only then can the sea splash on it (true until told otherwise).
 void SetEyeInWorld(bool in_world);
@@ -703,6 +811,14 @@ struct DiagnosticsTotals {
   // written, and whether a write failed.
   uint64_t stored_shaders = 0, stored_translations = 0, stored_pipelines = 0, stored_bytes = 0;
   bool storage_failed = false;
+  // Rendering plan stage 1b item 2: draws skipped by cause and waits over the run; the same since the stored
+  // pipelines were made ("in play"), with the pipelines created since then.
+  uint64_t skipped_translating = 0, skipped_compiling = 0, skipped_failed = 0, waited = 0;
+  double waited_ms = 0;
+  uint64_t play_skipped_translating = 0, play_skipped_compiling = 0, play_skipped_failed = 0, play_pipelines = 0;
+  uint64_t play_waited = 0;
+  double play_waited_ms = 0;
+  uint64_t bad_constant_draws = 0;  // stage 1b item 6: skinned draws with bone constants not numbers or infinite
 };
 inline constexpr double kQuickPipelineMs = 20.0;
 DiagnosticsTotals GetDiagnosticsTotals();

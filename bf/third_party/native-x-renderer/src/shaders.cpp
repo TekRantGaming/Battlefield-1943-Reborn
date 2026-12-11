@@ -9,6 +9,8 @@
 #include "spirv_patch.h"
 #include "storage.h"
 
+#include <fstream>
+#include <filesystem>
 #include <rex/logging.h>
 #include <rex/system/interfaces/graphics.h>
 
@@ -90,11 +92,36 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale) {
   // Clip distances, for the vertex shaders' bad positions (Modification::vertex::nan_clip, DrawPath; 0.4.8.6):
   // diligent_patches/0013 enables the feature where the device has it.
   features_.clip_distance = ClipDistanceSupported(device);
+  // D404 (rendering plan stage 3 B2): the driver asked to keep NaN and infinity intact, so the bad position test and
+  // the game's own NaN handling see them as the shader computed them (SPIR-V 1.5 here: float controls are core).
+  // NXR_FLOAT_PRESERVE=0 leaves it off (an A/B aid).
+  {
+    const char* v = std::getenv("NXR_FLOAT_PRESERVE");
+    features_.signed_zero_inf_nan_preserve_float32 =
+        features_.spirv_version >= spv::Spv_1_5 && FloatPreserveSupported(device) && !(v && *v == '0');
+  }
   translator_ = std::make_unique<rg::SpirvShaderTranslator>(features_, true, true, false);
   translator_->SetFractionalResolutionScale(scale_.x, scale_.y);
   translator_->SetSoftShadowFetchConstant(soft_shadow_fetch_constant_);
   // NXR_NAN_CLIP_LARGEST=<value> (a diagnosis aid, D256): the largest coordinate a good vertex position may have.
   if (const char* v = std::getenv("NXR_NAN_CLIP_LARGEST"); v && *v) translator_->SetNanClipLargest(float(std::atof(v)));
+  // NXR_INDEX_CLAMP=0 (an A/B aid, D405): relative constant and register indices as the game gives them.
+  // NXR_ADDR_MASK=0 (an A/B aid, D410): shared memory addresses unmasked in the one-binding case. Each A/B switch that
+  // is on is said in the log, so a run's switches can be checked from its log alone.
+  {
+    const char* clamp = std::getenv("NXR_INDEX_CLAMP");
+    const char* mask = std::getenv("NXR_ADDR_MASK");
+    const char* preserve = std::getenv("NXR_FLOAT_PRESERVE");
+    const bool clamp_off = clamp && *clamp == '0', mask_off = mask && *mask == '0',
+               preserve_off = preserve && *preserve == '0';
+    if (clamp_off) translator_->SetRelativeIndexClamp(false);
+    if (mask_off) translator_->SetSharedMemoryAddressMask(false);
+    if (clamp_off || mask_off || preserve_off)
+      REXLOG_WARN("[native_x_renderer] A/B switches: {}{}{}(a diagnosis run, not for play)",
+                  clamp_off ? "relative index clamp off (D405), " : "",
+                  mask_off ? "shared memory address mask off (D410), " : "",
+                  preserve_off ? "float preserve off (D404), " : "");
+  }
 #if defined(__APPLE__)
   // MoltenVK's MSL makes each NoContraction operation an un-inlined call, which Apple GPUs spill registers around
   // (the M1 Air at 720p: 19.5 FPS with, 90 without); positions stay invariant (SetNoContraction).
@@ -197,6 +224,28 @@ IShader* ShaderCache::GetMotionShader(rg::SpirvShader& shader, uint64_t modifica
   return state == kReady ? it->second->shader.RawPtr() : nullptr;
 }
 
+IShader* ShaderCache::GetSnowShader(rg::SpirvShader& shader, uint64_t modification, bool& pending) {
+  pending = false;
+  rg::Shader::Translation* translation = shader.GetOrCreateTranslation(modification);
+  auto host = host_shaders_.find(translation);
+  if (host == host_shaders_.end() || host->second->state.load(std::memory_order_acquire) != kReady) return nullptr;
+  auto& map = snow_shaders_;
+  auto it = map.find(translation);
+  if (it == map.end()) {
+    it = map.emplace(translation, std::make_unique<HostShader>()).first;
+    {
+      std::lock_guard<std::mutex> lock(jobs_mutex_);
+      Job job{translation, it->second.get(), false};
+      job.snow = true;
+      jobs_.push_back(job);
+    }
+    jobs_cv_.notify_one();
+  }
+  uint32_t state = it->second->state.load(std::memory_order_acquire);
+  pending = state == kPending;
+  return state == kReady ? it->second->shader.RawPtr() : nullptr;
+}
+
 void ShaderCache::Worker() {
   rg::SpirvShaderTranslator translator(features_, true, true, false);
   // The scale the shaders revert where they read pixel positions and resolved textures (the SDK's recomp change 30).
@@ -219,7 +268,9 @@ void ShaderCache::Worker() {
       jobs_.pop_front();
     }
     auto start = std::chrono::steady_clock::now();
-    if (job.motion) {
+    if (job.snow) {
+      MakeSnowShader(job);
+    } else if (job.motion) {
       MakeMotionShader(job);
     } else {
       Translate(translator, job);
@@ -256,6 +307,21 @@ void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& jo
   const std::vector<uint8_t>& binary = translation->GetTranslatedBinary();
   std::vector<uint32_t> spirv =
       spirv::PrepareForDiligent(reinterpret_cast<const uint32_t*>(binary.data()), binary.size() / 4);
+  // Rendering plan stage 2 (5 Dec 2026): NXR_DUMP_SPIRV=<folder> writes each translated shader as it goes to the
+  // driver (<vs|ps>_<hash>_<modification>.spv), for the Khronos SPIR-V validator (tools/spirv_check.py): a shader
+  // that only one driver forgives shows there on any PC.
+  static const std::string dump_dir = [] {
+    const char* v = std::getenv("NXR_DUMP_SPIRV");
+    return std::string(v ? v : "");
+  }();
+  if (!dump_dir.empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(dump_dir, ec);
+    const std::string file = fmt::format("{}/{}_{:016X}_{:016X}.spv", dump_dir, vertex ? "vs" : "ps",
+                                         shader.GetUcodeDataHash(), modification);
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(spirv.data()), std::streamsize(spirv.size() * 4));
+  }
 
   std::string name = std::string(vertex ? "VS " : "PS ") + std::to_string(shader.GetUcodeDataHash()) + " mod " +
                      std::to_string(modification);
@@ -294,6 +360,36 @@ void ShaderCache::MakeMotionShader(const Job& job) {
   ShaderCreateInfo create_info;
   create_info.Desc.Name = name.c_str();
   create_info.Desc.ShaderType = SHADER_TYPE_VERTEX;
+  create_info.Desc.UseCombinedTextureSamplers = false;
+  create_info.EntryPoint = "main";
+  create_info.ByteCode = spirv.data();
+  create_info.ByteCodeSize = spirv.size() * 4;
+  device_->CreateShader(create_info, &job.host->shader);
+  if (!job.host->shader) {
+    REXLOG_ERROR("[native_x_renderer] {}: DiligentCore did not accept the SPIR-V ({} bytes)", name, spirv.size() * 4);
+    return finish(kFailed);
+  }
+  finish(kReady);
+}
+
+void ShaderCache::MakeSnowShader(const Job& job) {
+  const rg::Shader::Translation* translation = job.translation;
+  auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
+  const std::vector<uint8_t>& binary = translation->GetTranslatedBinary();
+  // The particles' brightness as their luminance; a flame's light covers at 0.6 of it, at most 0.9 (a snow puff); the
+  // shade from 0.45 to white by the brightness over the cover to the power 0.3 (even a black smoke is snow, shaded).
+  static constexpr float kLuminance[3] = {0.30f, 0.59f, 0.11f};
+  std::vector<uint32_t> snow = spirv::MakeSnowPixelShader(reinterpret_cast<const uint32_t*>(binary.data()),
+                                                          binary.size() / 4, kLuminance, 0.6f, 0.9f, 0.3f, 0.45f);
+  if (snow.empty()) {
+    REXLOG_INFO("[native_x_renderer] Christmas (D419): PS {:016X} cannot be made snow", translation->GetShader().GetUcodeDataHash());
+    return finish(kFailed);
+  }
+  std::vector<uint32_t> spirv = spirv::PrepareForDiligent(snow.data(), snow.size());
+  std::string name = "Snow PS " + std::to_string(translation->GetShader().GetUcodeDataHash());
+  ShaderCreateInfo create_info;
+  create_info.Desc.Name = name.c_str();
+  create_info.Desc.ShaderType = SHADER_TYPE_PIXEL;
   create_info.Desc.UseCombinedTextureSamplers = false;
   create_info.EntryPoint = "main";
   create_info.ByteCode = spirv.data();

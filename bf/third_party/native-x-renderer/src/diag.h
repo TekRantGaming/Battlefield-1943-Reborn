@@ -32,8 +32,20 @@ struct Totals {
   std::atomic<uint64_t> texture_loads{0}, texture_load_bytes{0}, texture_load_us{0};
   std::atomic<uint64_t> hd_made{0}, hd_remade{0};
   std::atomic<uint64_t> swap_chain_resizes{0}, swap_chain_rebuilds{0};
+  // Rendering plan stage 1b item 2: draws skipped by cause and waits, over the run and since the stored pipelines
+  // were made (in play, roughly), and the pipelines created since then.
+  std::atomic<uint64_t> skipped_translating{0}, skipped_compiling{0}, skipped_failed{0}, waited{0}, waited_us{0};
+  std::atomic<uint64_t> play_skipped_translating{0}, play_skipped_compiling{0}, play_skipped_failed{0};
+  std::atomic<uint64_t> play_pipelines{0}, play_waited{0}, play_waited_us{0};
+  std::atomic<uint64_t> bad_constant_draws{0};  // stage 1b item 6
 };
 Totals& totals();
+// Stage 1b items 2 and 3: a frame's draw counts; the stored pipelines made (from then on: in play).
+void NoteDrawFrame(uint32_t translating, uint32_t compiling, uint32_t failed, uint32_t waited, double waited_ms,
+                   uint32_t pipelines_created);
+void NoteStoredFinished();
+// Stage 1b item 6: a draw whose indexed vertex constants (bones) held a value that is not a number or infinite.
+void NoteBadConstants();
 
 // This frame's texture work (the renderer's thread only; taken with the frame's record).
 struct FrameTextures {

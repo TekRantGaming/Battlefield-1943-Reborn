@@ -16,6 +16,7 @@
 // A player the game marks at +532 (it gets no score record) is left out. The best kill streak is counted here.
 
 #include "server_stats.h"
+#include "xmas_coral.h"
 
 #include <algorithm>
 #include <cctype>
@@ -48,6 +49,7 @@ namespace bf1943 {
 std::string CurrentMapTitle();  // server_rotation.cpp
 bool BotIsPlayer(uint32_t player);  // bots.cpp: one of the server's bots
 void BotsNoteKill(PPCContext& ctx, uint8_t* base, uint32_t killer, uint32_t victim);  // bots.cpp: what bots learn
+bool LastEnemyHitOn(uint32_t victim, double within, uint32_t* shooter);               // bots.cpp: a crash's kill
 }  // namespace bf1943
 
 namespace {
@@ -151,6 +153,11 @@ std::string Eastl(const uint8_t* base, uint32_t obj, uint32_t max = 96) {
 // A real player (not one the game marks at +532, not one of our bots: bots.cpp) and its name.
 std::string PlayerName(const uint8_t* base, uint32_t player) {
   if (!Plausible(player) || !Readable(player, 0x220) || base[player + 532] || bf1943::BotIsPlayer(player)) return {};
+  return Eastl(base, player + 0x18, 64);
+}
+// Any player's name, a bot's too (Santa's Air Raid's kills: a bot's kill scores for its team as a player's does).
+std::string AnyPlayerName(const uint8_t* base, uint32_t player) {
+  if (!Plausible(player) || !Readable(player, 0x220)) return {};
   return Eastl(base, player + 0x18, 64);
 }
 // "CQ_StringForFlagCapture" -> "flagcapture", "melee kill" -> "meleekill"
@@ -316,6 +323,28 @@ REX_HOOK_RAW(sub_82409708) {
       ++logged;
       REXLOG_INFO("BF server stats: {} killed {}{}", kname.empty() ? "(the world)" : kname, vname.empty() ? "?" : vname,
                   headshot ? " (headshot)" : "");
+    }
+  }
+  // Santa's Air Raid (xmas_coral.cpp): an enemy killed scores points for the killer's team, bots' kills too (outside
+  // this file's lock: the mode takes its own).
+  // A pilot or driver killed by the world or by themself (a crash) within 10 s of a hit by the other side on their
+  // vehicle is the kill of the one who hit it.
+  if (REXCVAR_GET(server) && ctx.r5.u32) {
+    uint32_t killer = ctx.r4.u32;
+    const uint32_t victim = ctx.r5.u32;
+    if (!killer || killer == victim) {
+      uint32_t by = 0;
+      if (bf1943::LastEnemyHitOn(victim, 10.0, &by)) {
+        killer = by;
+        if (::bf1943::xmas_coral::BotsFly())
+          REXLOG_INFO("BF xmas coral: {} went down after a hit by {}: their kill", AnyPlayerName(base, victim),
+                      AnyPlayerName(base, by));
+      }
+    }
+    if (killer && killer != victim) {
+      const std::string kname = AnyPlayerName(base, killer);
+      if (!kname.empty())
+        ::bf1943::xmas_coral::NoteKill(int(L32(base, killer + 48)), kname, int(L32(base, victim + 48)), nullptr);
     }
   }
   bf1943::BotsNoteKill(ctx, base, ctx.r4.u32, ctx.r5.u32);  // where it happened: what the bots learn

@@ -26,6 +26,7 @@
 #include "scope.h"
 #include "ssgi.h"
 #include "dof.h"
+#include "sun_rays.h"
 #include "fluid.h"
 #include "ground_fog.h"
 #include "cloud_mass.h"
@@ -39,6 +40,10 @@
 #include "framegen.h"
 #include "overlay_motion.h"
 #include "blit.h"
+#include "christmas.h"
+#include "christmas_look.h"
+#include "christmas_models.h"
+#include "xmas_boss.h"
 #include "commands.h"
 #include "device.h"
 #include "draw.h"
@@ -141,9 +146,59 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_fog, 0.0, "NativeXRenderer",
 // "Rain should also tilt/angle when wind is higher % (which should also be part of the weather sliders)" (14 Nov 2026).
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_wind, 0.3, "NativeXRenderer",
                       "The wind, 0 calm to 1 a gale: how far the rain and the far rain shafts lean");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_height, 450.0, "NativeXRenderer",
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_height, 250.0, "NativeXRenderer",
                       "The clouds' base over the sea, metres (100 to 3000): low enough, the planes fly through them "
                       "(with native_x_renderer_world_own; a match's server sets its own)");
+// D293: big, low cumulus (the user, 3 Dec 2026: "I'd like to have the clouds big and low"): the clouds' size apart from
+// their base's height (before, the whole layer was scaled by it).
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_width, native_x_renderer::kCloudWidthDefault, "NativeXRenderer",
+                      "How wide the clouds are: their shape's width across, metres (300 to 9000; D293)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_depth, native_x_renderer::kCloudDepthDefault, "NativeXRenderer",
+                      "How deep the cloud layer is from its base to its tallest tops, metres (D293)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_rain, -1.0, "NativeXRenderer",
+                      "The rain clouds' state for their dark feet, 0 none to 1 heavy rain; below 0, from the weather (D293)");
+// D297: the cloud types (the upgrade list's sixth step): a broken deck of its own over and among the cumulus, and the
+// wind's shear. Not synced to the match (each player's own until the weather's state carries them).
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_deck, -1.0, "NativeXRenderer",
+                      "The broken deck's cover (stratocumulus), 0 none to 1 closed; below 0, from the cloud cover "
+                      "(none to 55%, closed at 95%) (D297)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_deck_height, -1.0, "NativeXRenderer",
+                      "The broken deck's base over the sea, metres; 0 or below, half way up the clouds' layer (D297)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_deck_depth, -1.0, "NativeXRenderer",
+                      "The broken deck's depth, metres; 0 or below, 300 (D297)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_shear, -1.0, "NativeXRenderer",
+                      "How far the clouds' tops lean downwind, metres a metre up; below 0, from the wind (none to 30%, "
+                      "0.45 at a gale) (D297)");
+// D298: the rain where the rain cloud is and the ground's wetness from it (the sky's rain map). Not synced to the match.
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_rain_here, -1.0, "NativeXRenderer",
+                      "The rain falling everywhere, 0 none to 1 heavy; below 0, where the rain clouds and the storm are (D298)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_ground_wet, -1.0, "NativeXRenderer",
+                      "How wet the ground is everywhere, 0 dry to 1 soaked; below 0, from the rain that fell there and "
+                      "its drying (D298)");
+// D299: the wind from place to place round the eye (the sky's wind field: the ground's shelter, rises and slopes, and
+// its gusts). Not synced to the match (nothing in the game's play reads it).
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_wind_local, -1.0, "NativeXRenderer",
+                      "How much the wind changes from place to place and in gusts: 0 the match's wind alike everywhere, 1 as "
+                      "the ground and the gusts make it, up to 4 more; below 0, 1 (D299)");
+// D301: the fog's glow (lights and bright sky blooming into fog, mist, heavy rain and the ground fog), as much as the
+// fog in the view makes it. Not synced (each player's own picture).
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_fog_glow, -1.0, "NativeXRenderer",
+                      "How strongly lights and bright sky glow in fog: 0 none, 1 all the light the fog scatters forward; "
+                      "below 0, as derived (D301)");
+// D302: snow. The temperature, a state of the weather of its own (what falls is snow in the cold; snow lying melts in
+// the warm), and the snow cover everywhere. NEITHER synced to the match yet (each player's own picture: the presets
+// and the server's sync are another session's).
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_temperature, 15.0, "NativeXRenderer",
+                      "The air's temperature, degrees C: under about 2 what falls is snow (all of it under -1), and snow "
+                      "lying melts over 0 and in the sun near it (D302)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_snow_cover, -1.0, "NativeXRenderer",
+                      "The snow on the ground everywhere, 0 none to 1 deep; below 0, from the snow that fell and its "
+                      "melting (D302)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_overcast_light, -1.0, "NativeXRenderer",
+                      "How overcast the world's light is, 0 clear to 1 a whole overcast; below 0, from the sky as drawn (D295)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_air_haze, -1.0, "NativeXRenderer",
+                      "How hazy the air in the world is, in the sky's own measure (1 a clear day's, 6 the fog at its "
+                      "most); below 0, from the fog setting and the weather as the sky has it (D296)");
 REXCVAR_DEFINE_INT32(native_x_renderer_storm_type, 0, "NativeXRenderer",
                      "Developer: the storm's type with native_x_renderer_world_own (D224): 0 a thunderstorm, 1 a "
                      "hurricane (a match's server sets its own)");
@@ -178,6 +233,11 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_glass_reflections, false, "NativeXRenderer
                     "day sky cube map; with native_x_renderer_reflections");
 REXCVAR_DEFINE_BOOL(native_x_renderer_storm_sway, true, "NativeXRenderer",
                     "A strong storm's shake: on foot in the open the view shakes lightly in the gusts, its edges blurred (D189, D193)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_physical_sky, true, "NativeXRenderer",
+                    "The sky's colours from the air's own scattering of the sun's light, and the clouds', fog's and "
+                    "sea's from it (D277); off: the painted sky");
+REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_buffet, true, "NativeXRenderer",
+                    "Rough air in cloud: in a plane inside a cloud the view is buffeted and the stick nudged (D269)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_rain_lens, true, "NativeXRenderer",
                     "Rain on the lens: while you stand in the rain, drops gather on the view and run down it");
 REXCVAR_DEFINE_BOOL(native_x_renderer_wetness, true, "NativeXRenderer",
@@ -249,8 +309,14 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_glow, 1.0, "NativeXRenderer",
                       "explosions; 0 none)");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_lamps, 1.0, "NativeXRenderer",
                       "Night's lights (D163): how strongly the level's lamps light their surroundings and glow (0 none)");
+REXCVAR_DEFINE_INT32(native_x_renderer_sun_rays, 0, "NativeXRenderer",
+                     "The sun's rays, and at night the moon's, round what stands before it, trees, buildings, clouds, the "
+                     "weapon (D279): 0 off, 1 on; taken at once");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lamp_bloom, true, "NativeXRenderer",
                     "Night's lights (D183): a soft bloom round a lit lamp's glass");
+REXCVAR_DEFINE_BOOL(native_x_renderer_sun_flare, true, "NativeXRenderer",
+                    "The sun's lens flare (D282): a faint veil, ring and ghosts across the view while the sun's disc "
+                    "shows; none behind a cloud, a palm or the weapon");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lens_flare, true, "NativeXRenderer",
                     "Night's lights (D183): a subtle lens flare, halo and haze from the brightest lamps in view");
 REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_checkerboard, false, "NativeXRenderer",
@@ -282,6 +348,9 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_param_gen_texel_centre, true, "NativeXRend
                     "With the game's profile asking for it (D164): pixel shaders that read their pixel position get the "
                     "host pixel's centre less one guest pixel (read at startup); false: the SDK's floor(position) / "
                     "scale");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_scene_pipeline_wait_ms, 4.0, "NativeXRenderer",
+                      "D266: a draw into the game's view whose pipeline is not ready waits for it, at most this many "
+                      "ms a frame in all (with D128's), then is skipped as before; 0: skipped at once (before D266)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_wait_offscreen_pipelines, true, "NativeXRenderer",
                     "A draw into a target not of the game's output size (post-processing, masks, shadows) waits for "
                     "its shaders and pipeline instead of being skipped (D101); false: skipped, as the scene's draws");
@@ -468,6 +537,10 @@ struct NightCamera {
   float view_width = 0, view_height = 0;
   uint64_t frame = ~0ull;
 } g_night_camera;
+// D279: the camera of the view whose opaque draws ended last (NoteViewCamera), for the sun's rays: the night's is the
+// frame's first terrain view's, which is not always the one the scene's end belongs to. `notes`: how many this frame.
+NightCamera g_view_camera;
+uint32_t g_view_camera_notes = 0;
 // D163: the level's lamps the game gave (NightLamps), and the frame's choice of them.
 std::mutex g_night_lamps_mutex;
 std::vector<NightLamp> g_night_lamps;
@@ -485,6 +558,7 @@ std::vector<NightRoom> g_night_rooms_frame;
 std::vector<NightRoom> g_night_rooms_render;
 uint64_t g_night_rooms_render_version = 0;
 std::vector<uint32_t> g_room_intact_counts;
+std::vector<float> g_xmas_hut_places;  // D422: the buildings with rooms' places (x y z each, each building once)
 std::vector<uint64_t> g_room_seen;
 std::vector<float> g_room_weight;  // D222: each room's light coming in or going (0 to 1; in an eighth a frame, out a thirtieth)
 // D222: the frames each room's standing part has been missing while its place was in view (kRoomMissing or more: not
@@ -586,6 +660,10 @@ std::atomic<float> g_cycle_dark{0.0f};
 float NightLightsAmount() { return g_cycle_dark.load(std::memory_order_relaxed); }
 // The night pass runs (its depths, the effects' layer, the lamps' camera): while the cycle is dark enough for them.
 bool NightPassOn() { return NightLightsAmount() > 0.01f; }
+// D279: the sun's rays are asked for (they need the camera and the world's depth, as the night does).
+// (D282: the sun's lens flare is drawn by the same pass, and needs what the rays need.)
+bool SunRaysOn() { return REXCVAR_GET(native_x_renderer_sun_rays) > 0 || REXCVAR_GET(native_x_renderer_sun_flare); }
+
 // NXR_AB_OFF=<part>[,<part>...] with NXR_AB_PERIOD=<frames> (default 60; a diagnosis aid, 0.4.8.6 horizon-0486): the
 // parts named (ao, gi, over, fog, night, grass) left out in every other period of that many presented frames, so one run
 // compares a frame with the part and without it (a frame dump's present number tells which: (present / period) odd is
@@ -609,6 +687,8 @@ bool g_gtao_done = false;  // the opaque effects ran in this frame's view
 Ssgi g_ssgi;           // global illumination at the same moment, after the AO (D133)
 bool g_ssgi_on = false;
 Grass g_grass;  // the grass prototype (grass.h), at the same moment, before the AO
+XmasBossDraw g_xmas_boss;  // the Christmas boss mode's tree monster and its things (xmas_boss.h)
+ChristmasDecorations g_christmas;  // D316: the Christmas event's snowmen and trees (christmas.h), after the grass
 bool g_grass_allowed = false;  // the AO's moment exists (the main view found from the draws)
 bool g_grass_tried = false, g_grass_ready = false;
 // native_grass on, the prototype set up the first time it is (nothing is created while it stays off).
@@ -628,6 +708,8 @@ Upscaler g_upscaler;   // NVIDIA DLSS (Phase 5, D46)
 // Motion blur (motion_blur.h, 0.4.2): made at its first use; the view's camera vote kept for it (the ambient
 // occlusion or the upscaler takes it first), and the time of its last frame.
 DepthOfField g_dof;
+SunRays g_sun_rays;  // D279
+int g_sun_rays_state = 0;  // 0 not made, 1 made, -1 could not be
 int g_dof_state = 0;  // 0 not made, 1 made, -1 could not be
 // The sky of its own (sky.h): made at its first use; the moment its time began to run.
 Sky g_own_sky;
@@ -726,6 +808,7 @@ bool CloudSkipNow() {
 bool g_fog_wanted = false;
 Sky::Inputs g_fog_in;
 bool g_fog_ready = false, g_fog_dome = false;
+uint64_t g_fog_ready_frame = ~0ull;  // the frame the fog was made ready in (FogBeforeDepthClear)
 bool g_lens_due = false;
 // A view that shows no terrain (the camera looks up: "Sky box does this when the camera looks up to the sky ... it
 // glitches out", 14 Nov 2026: the game's own sky is not drawn with the renderer's on, and without the terrain's
@@ -931,6 +1014,7 @@ WorldState World() {
     w.cloud_seconds = std::chrono::duration<double>(now - start).count();
     w.cloud_evolve = own_evolve;
   }
+  ChristmasWorld(w);  // D317: the Christmas event's preset (christmas.h), while it is on
   if (!w.day_night) w.hour = SkyGameHour();
   w.hour = std::fmod(std::fmod(w.hour, 24.0) + 24.0, 24.0);
   // D211: the weather eased to what is set (the user, 19 Nov 2026: "The cloud weather change should happen smoothly,
@@ -1412,7 +1496,8 @@ class FrameTimer {
 class SectionTimers {
  public:
   enum Id { kSky, kCloudsOver, kFog, kLens, kWet, kGrass, kGtao, kSsgi, kAa, kUpscale, kMotionBlur, kDof,
-            kSkyMarch, kSkyResolve, kSkyDraw, kGiDepth, kAoDepth, kGiGather, kGiBlur, kAoMain, kGiCopy, kGiComposite, kAoRest, kSkin, kSkinBloom, kMainView, kWholeFrame, kCount };
+            kSkyMarch, kSkyResolve, kSkyDraw, kGiDepth, kAoDepth, kGiGather, kGiBlur, kAoMain, kGiCopy, kGiComposite, kAoRest, kSkin, kSkinBloom, kMainView, kWholeFrame,
+            kSkyCube, kCloudLight, kBlocker, kChristmas, kXmasPalms, kXmasModels, kXmasRecolour, kXmasBoss, kXmasBossFx, kCount };
   static constexpr const char* kNames[kCount] = {"sky",  "clouds over", "fog and rain", "lens", "wet copies", "grass",
                                                  "GTAO", "SSGI",        "AA",           "upscaler", "motion blur",
                                                  "DOF",  "(sky: the clouds' march", "the clouds' blend", "the sky drawn)",
@@ -1424,7 +1509,16 @@ class SectionTimers {
                                                  // 27 Nov 2026: the game's own 3D view (its draws, from its view's
                                                  // start to its geometry's end) and the whole frame (the frame end to
                                                  // the next present): what the game's own drawing costs the GPU.
-                                                 "the game's 3D view", "the whole frame"};
+                                                 "the game's 3D view", "the whole frame",
+                                                 "(sky: the sky-light cube)",  // D291 (SkySectionBegin's 11)
+                                                 "(sky: the clouds' light cache)",  // D292 (SkySectionBegin's 12)
+                                                 "(rain: the blocker map)",  // D304
+                                                 "Christmas decorations",  // D316
+                                                 "Christmas palm lights",  // D416
+                                                 "Christmas models",  // D417
+                                                 "Christmas recolours",  // D420
+                                                 "Christmas boss",  // D426 (the tree, its things, its storm)
+                                                 "Christmas boss effects"};  // D426 (its see-through ones, after the sea)
   void Begin(IRenderDevice* device, IDeviceContext* context, Id id) {
     if (FaultLabels() && context && !labelled_[id]) {
       context->BeginDebugGroup(kNames[id]);
@@ -1527,12 +1621,15 @@ bool AoDiscardOldNow() {
   }();
   return ab && g_device && AbPhase() == 1;
 }
+// (D291: 11 the sky-light cube; D292: 12 the clouds' light cache.)
+static SectionTimers::Id SkySection(int part) {
+  return part == 11 ? SectionTimers::kSkyCube : part == 12 ? SectionTimers::kCloudLight : SectionTimers::Id(SectionTimers::kSkyMarch + part);
+}
 void SkySectionBegin(int part) {
-  if (g_device && part >= 0 && part < 11)
-    g_sections.Begin(g_device->device(), g_device->context(), SectionTimers::Id(SectionTimers::kSkyMarch + part));
+  if (g_device && part >= 0 && part < 13) g_sections.Begin(g_device->device(), g_device->context(), SkySection(part));
 }
 void SkySectionEnd(int part) {
-  if (g_device && part >= 0 && part < 11) g_sections.End(g_device->context(), SectionTimers::Id(SectionTimers::kSkyMarch + part));
+  if (g_device && part >= 0 && part < 13) g_sections.End(g_device->context(), SkySection(part));
 }
 namespace {
 // A GPU section around `work` (a call returning what it returns).
@@ -2082,14 +2179,40 @@ void ExecuteDraw(const Command& c) {
     });
     if (drew) g_draw->TargetsChanged();
   }
+  // D420: the Christmas event's recoloured copies of the game's textures, made between draws as the skin's are.
+  static uint64_t xmas_recolour_frame = ~0ull;
+  if (xmas_recolour_frame != g_device->frames_presented() && ChristmasRecolourWaiting()) {
+    xmas_recolour_frame = g_device->frames_presented();
+    bool drew = false;
+    Timed(SectionTimers::kXmasRecolour, [&] {
+      drew = ChristmasRecolourMake(g_device->device(), g_device->context(), g_device->frames_presented());
+      return drew;
+    });
+    if (drew) g_draw->TargetsChanged();
+  }
   // The fog, before the first draw that follows the game's sky dome's (Battlefield 1943: 8ABF56776060E64C, six draws
   // after the water's; with a sky of the renderer's own they are not drawn, but they still come by here).
+  // D267 (the user, 30 Nov 2026: "The runway tire tracks are drawing overtop the fog still"): the world's own draws
+  // that come after the dome on its targets with the depth test on (decals that multiply the ground's colour, the
+  // tracks; lamps' glows; run gf4_draws) are drawn under the fog now: it waits for the first draw that is not one (the
+  // effects' layer, the screen's passes). NXR_FOG_EARLY=1: before the first draw after the dome, as before.
   if ((g_fog_ready || g_sky_late) && c.programs[1]) {
+    static uint32_t dome_color = 0, dome_depth = 0;
+    static const bool fog_early = [] {
+      const char* v = std::getenv("NXR_FOG_EARLY");
+      return v && *v == '1';
+    }();
+    const uint32_t* regs = g_registers->values;
     if (g_draw->PixelShaderHash(*c.programs[1]) == 0x8ABF56776060E64Cull) {
       g_fog_dome = true;
+      dome_color = regs[0x2001], dome_depth = regs[0x2002];  // RB_COLOR_INFO, RB_DEPTH_INFO
     } else if (g_fog_dome) {
+      const uint32_t initiator = regs[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR];
+      const bool screen_quad = (initiator >> 16) == 6 && ((initiator >> 6) & 3) == 2;  // six auto-indexed vertices
+      const bool world = regs[0x2001] == dome_color && regs[0x2002] == dome_depth && (regs[0x2200] & 2) != 0 &&
+                         !screen_quad;  // RB_DEPTHCONTROL's Z_ENABLE
       if (g_sky_late) ApplyLateSky();
-      else ApplyFog();
+      else if (fog_early || !world) ApplyFog();
     }
   }
   std::array<HostTarget*, 5> targets;
@@ -2111,8 +2234,21 @@ void ExecuteDraw(const Command& c) {
                            (first_target->guest_width != g_profile->output_width ||
                             first_target->guest_height != g_profile->output_height);
     const bool new_target = first_target && g_targets.frame() - first_target->created_frame <= 2;
-    g_draw->SetWaitForPipelines(offscreen,
-                                new_target ? 0.0 : std::max(0.0, REXCVAR_GET(native_x_renderer_pipeline_wait_budget_ms)));
+    // D266: a draw into the game's view waits too, within its own budget a frame (a short hitch in place of an
+    // object missing for frames: players' vanishing objects while pipelines were built in play, 0.4.8.6 to 0.4.8.9).
+    const double scene_ms = REXCVAR_GET(native_x_renderer_scene_pipeline_wait_ms);
+    if (offscreen) {
+      g_draw->SetWaitForPipelines(true, new_target ? 0.0
+                                                   : std::max(0.0, REXCVAR_GET(native_x_renderer_pipeline_wait_budget_ms)));
+    } else {
+      // D406 (rendering plan stage 3 A2): into a target in its first frames (made at a level's load, or again for a
+      // new MSAA setting or size) without the budget: a settings change's pipelines are made in one short hitch, the
+      // "preparing" step, instead of their draws missing for the frames they compile in.
+      // Measured: the stored set takes about 400 ms to make, longer than a target's first frames, so the wait without
+      // the budget lasts until the background preparation is done.
+      const bool unbudgeted = new_target || g_draw->MsaaPreparing();
+      g_draw->SetWaitForPipelines(first_target && scene_ms > 0.0, unbudgeted ? 0.0 : std::min(scene_ms, 50.0));
+    }
   }
   // Profile::box_2d_after_composite: the HUD's draws (and a frame without a 3D view) into the aspect box.
   bool box = g_aspect_box;
@@ -2161,6 +2297,23 @@ void ExecuteDraw(const Command& c) {
       SetSkyLightning(REXCVAR_GET(native_x_renderer_lightning));
       SetCloudShadows(REXCVAR_GET(native_x_renderer_cloud_shadows));  // D214
       SetStormSway(REXCVAR_GET(native_x_renderer_storm_sway));
+      SetCloudBuffet(REXCVAR_GET(native_x_renderer_cloud_buffet));  // D269
+      SetPhysicalSky(REXCVAR_GET(native_x_renderer_physical_sky));  // D277
+      SetCloudSize(float(REXCVAR_GET(native_x_renderer_cloud_width)), float(REXCVAR_GET(native_x_renderer_cloud_depth)),
+                   float(REXCVAR_GET(native_x_renderer_cloud_rain)));  // D293
+      SetCloudKinds(float(REXCVAR_GET(native_x_renderer_cloud_deck)), float(REXCVAR_GET(native_x_renderer_cloud_deck_height)),
+                    float(REXCVAR_GET(native_x_renderer_cloud_deck_depth)), float(REXCVAR_GET(native_x_renderer_cloud_shear)));  // D297
+      SetOvercastLight(float(REXCVAR_GET(native_x_renderer_overcast_light)));  // D295
+      // D317: the Christmas event's preset sets the snow's state quantities while it is on (christmas.h).
+      float temperature = float(REXCVAR_GET(native_x_renderer_temperature));
+      float snow_cover = float(REXCVAR_GET(native_x_renderer_snow_cover));
+      float rain_here = float(REXCVAR_GET(native_x_renderer_rain_here));
+      ChristmasWeather(&temperature, &snow_cover, &rain_here);
+      SetRainMap(rain_here, float(REXCVAR_GET(native_x_renderer_ground_wet)));  // D298
+      SetWindLocal(float(REXCVAR_GET(native_x_renderer_wind_local)));  // D299
+      SetFogGlow(float(REXCVAR_GET(native_x_renderer_fog_glow)));  // D301
+      SetSnow(temperature, snow_cover);  // D302
+      SetAirHaze(float(REXCVAR_GET(native_x_renderer_air_haze)));  // D296
       // D252: Off / SSR / Planar (native_x_renderer_reflection_mode; -1, from before it, as the old switch says).
       // D253: planar in place of SSR too (the user, 28 Nov 2026: "New planar reflections replace regular SSR as
       // well"): any reflection setting on (1, saved before as SSR, or the old switch) is planar.
@@ -2182,6 +2335,10 @@ void ExecuteDraw(const Command& c) {
       const uint64_t planar_every = uint64_t(std::clamp(REXCVAR_GET(native_x_renderer_planar_every), 1, 4));
       g_draw->SetPlanarReflection(g_planar_mode && g_device->frames_presented() % planar_every == 0);
       g_draw->SetPlanarCull(REXCVAR_GET(native_x_renderer_planar_cull));
+      // D304: the rain's and the snow's blocker map: the world's draws kept on the frames it is made on (sky.h).
+      // (D306: a slice of them each frame.)
+      g_draw->SetBlockerKeep(SkyOn() && g_own_sky.BlockerDue(g_device->frames_presented()), g_own_sky.BlockerSlice(),
+                             g_own_sky.BlockerSlices());
       SetHorizonHaze(REXCVAR_GET(native_x_renderer_horizon_haze) && SkyOn());  // D238
       g_draw->SetOwnSeaReflection(SeaReflection());
       // D240: the sea's cube maps as the hour's sky with the renderer's sky on, with or without its reflection.
@@ -2205,10 +2362,16 @@ void ExecuteDraw(const Command& c) {
         g_cycle_dark.store(dark, std::memory_order_relaxed);
       }
       if (world.day_night && REXCVAR_GET(native_x_renderer_sky_light)) {
-        const SkyLight at = SkyLightAt(world.hour, world.weather);
+        // (D295: under the clouds as they are drawn; as SkyLightAt where none are known, at night, and before.)
+        const SkyLight at = SkyLightUnderClouds(world.hour, world.weather);
         light.on = true;
+        light.sea = at.sea;
         light.game_sky = !SkyOn();  // the game's own sky is drawn: tinted by the hour
         for (int i = 0; i < 3; ++i) light.key[i] = at.key[i], light.sky[i] = at.sky[i], light.ground[i] = at.ground[i];
+        // D302: snow lying round the eye throws light up (the ground's light, from below: undersides, the shade's side
+        // of a soldier or a vehicle), half as much again over a whole cover. None without snow.
+        if (const float snow = g_own_sky.SnowHere(); snow > 0.0f)
+          for (int i = 0; i < 3; ++i) light.ground[i] *= 1.0f + 0.5f * snow;
         for (int i = 0; i < 3; ++i) light.painted[i] = at.painted[i];
         // The storm's lightning: for its moment the sky's light on everything, and the painted sky, flash blue-white.
         if (const float flash = SkyFlashAt(world.cloud_seconds, world.storm).light; flash > 0.0f) {  // (D208: the match's)
@@ -2261,6 +2424,9 @@ void ExecuteDraw(const Command& c) {
           light.elevation = std::max(moon ? -at.sun_elevation : at.sun_elevation, 5.0f) * rad;
           // While it rains (sky.cpp's rain: from 55% of the weather) the shadows go steep.
           light.steep = std::clamp((world.weather - 0.55f) / 0.4f, 0.0f, 1.0f);
+          // D302: and while snow falls here (its sky an overcast): the snow's cover then keeps off what is under
+          // something from nearly straight above, not what a low building shades from a low sun.
+          light.steep = std::max(light.steep, std::clamp((g_own_sky.SnowFallingHere() - 0.1f) / 0.4f, 0.0f, 1.0f));
         }
       }
       // NXR_LIGHT_TEST=<nine numbers> (a developer's check of the mapping): the multipliers themselves, the sun's
@@ -2292,6 +2458,8 @@ void ExecuteDraw(const Command& c) {
   g_draw->SetProjectionVote((g_gtao_on || g_ssgi_on) && g_scene_view && !g_gtao_done);
   // The terrain's draws: the grass's, and the night's lights' camera (D163).
   g_draw->SetTerrainCapture(g_scene_view && !g_gtao_done && (GrassOn() || NightLightsWanted() || SkyOn() || FogOn()) ? &g_terrain : nullptr);
+  // D427: the main view's camera in every depth partition, for the Christmas pieces (ChristmasView).
+  g_draw->SetXmasViewCapture(g_scene_view && !g_gtao_done && ChristmasOn());
   // D217: the same models' bodies wet in the rain, by day or night.
   g_draw->SetWetModels(g_scene_view && !g_night_model_counts.empty() ? &g_night_model_counts : nullptr);
   // D163: the models with lamps (a jeep's headlights), at night.
@@ -2302,7 +2470,10 @@ void ExecuteDraw(const Command& c) {
                         &ReportNightModelDraw);
   // D222: the buildings' standing parts, while the rooms may be lit.
   g_draw->SetIntactAll(RoomsPartsDiag());
-  g_draw->SetIntactParts(g_scene_view && !g_room_intact_counts.empty() && g_cycle_dark.load(std::memory_order_relaxed) > 0.0f
+  g_draw->SetXmasHutPlaces(ChristmasOn() ? &g_xmas_hut_places : nullptr);  // D422
+  // (D422: and while the Christmas event is on, by day too: the sweets stand only on the roofs drawn.)
+  g_draw->SetIntactParts(g_scene_view && !g_room_intact_counts.empty() &&
+                                 (g_cycle_dark.load(std::memory_order_relaxed) > 0.0f || ChristmasOn())
                              ? &g_room_intact_counts
                              : nullptr,
                          &NoteIntactPart);
@@ -2647,6 +2818,16 @@ void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, floa
   if (g_draw) g_draw->TargetsChanged();
 }
 
+// D267, fifth step: the fog before the view's depth is cleared, if it is still waiting in this frame. The second step
+// has it wait after the sky dome for the first draw that is not the world's; when none comes before the first person
+// weapon's draws, which clear the depth first, it waited for the frame's end, and the sea's reflection (its mask drawn
+// against the view's depth) was lost from about 14 s after a spawn on the carrier, when the spawn's effects were over
+// (the clouds' session's report, 30 Nov 2026: NXR_FOG_EARLY=1 kept it). Indoors, where no dome is drawn, the same.
+void FogBeforeDepthClear(const HostTarget* target) {
+  if (g_fog_ready && target && target == g_scene_depth && g_device && g_fog_ready_frame == g_device->frames_presented())
+    ApplyFog();
+}
+
 // NXR_CLEAR_LOG=1 (a diagnosis aid, 0.4.8.6 horizon-0486: the black band is a rectangle filled before the sky): on
 // every frame whose number is a multiple of 6 (the dumped ones), each clear and each resolve's clear: the rectangle,
 // the guest surface (EDRAM base, pitch, format, size), the host target picked (its guest size; the scene's or not),
@@ -2699,6 +2880,7 @@ void ExecuteClear(const Command& c) {
       const bool whole = ClipToTarget(*target, r);
       LogClear("clear", c.surfaces[4], target, rect(target), whole, nullptr, c.f1, flags);
     }
+    if (target && (flags & 0x10)) FogBeforeDepthClear(target);  // D267, fifth step
     if (target) {
       ClearDepthStencilRect(target, rect(target), (flags & 0x10) != 0, float(c.f1), (flags & 0x20) != 0,
                             uint8_t(stencil));
@@ -2739,6 +2921,7 @@ void ResolveClears(const Command& c, HostTarget* source, const Blitter::Rect& co
         Blitter::Rect r = copied;
         LogClear("resolve", c.surfaces[4], depth, copied, ClipToTarget(*depth, r), nullptr, c.f1, flags);
       }
+      FogBeforeDepthClear(depth);  // D267, fifth step
       ClearDepthStencilRect(depth, copied, true, float(c.f1), true, uint8_t(c.clear_stencil));
     }
   }
@@ -2771,6 +2954,19 @@ void NoteNightCamera() {
   g_night_camera.view_height = g_scene_depth ? float(g_scene_depth->scale.HostHeight(g_profile->output_height))
                                              : g_terrain.viewport.Height;
   g_night_camera.frame = g_device->frames_presented();
+}
+
+// D279: this view's camera from its terrain, kept for the sun's rays (before the terrain's frame is reset).
+void NoteViewCamera() {
+  if (!g_device || !g_terrain.valid || !SunRaysOn()) return;
+  NightCamera& cam = g_view_camera;
+  g_view_camera_notes = cam.frame == g_device->frames_presented() ? g_view_camera_notes + 1 : 1;
+  std::memcpy(cam.wvp, g_terrain.wvp, sizeof(cam.wvp));
+  cam.viewport = g_terrain.viewport;
+  for (int i = 0; i < 3; ++i) cam.ndc_scale[i] = g_terrain.ndc_scale[i], cam.ndc_offset[i] = g_terrain.ndc_offset[i];
+  cam.view_width = g_scene_depth ? float(g_scene_depth->scale.HostWidth(g_profile->output_width)) : g_terrain.viewport.Width;
+  cam.view_height = g_scene_depth ? float(g_scene_depth->scale.HostHeight(g_profile->output_height)) : g_terrain.viewport.Height;
+  cam.frame = g_device->frames_presented();
 }
 
 // The world (a direction, or a place less the eye) from clip x, y and w: the inverse of rows 0, 1 and 3's 3x3 part of
@@ -3211,6 +3407,133 @@ static void RoomDepth(Sky::Inputs& in) {
   in.room_depth[0] = float(A), in.room_depth[1] = float(B), in.room_depth[2] = from;
 }
 
+// D427: the camera the Christmas boss's tree, Santa's Air Raid's targets and the Christmas models are drawn with. They
+// had the terrain's depth partitions alone (g_terrain): where no terrain is drawn (looking up from a carrier) or only
+// in some partitions, they were not drawn, or only in those (TekRantGaming's playtest of 10 Dec 2026: "the tree
+// disappears when looking up", "balloons ... disappear at certain angles"). Now every partition the main view has
+// had: the terrain's as they are, and the rest from one camera (the terrain's, else the world's listed draws',
+// DrawPath::XmasViewNow) with each partition's own depth (its z row, a w + (0, 0, 0, b), and depth range, kept from
+// when it was seen). Null if there is no camera at all.
+namespace {
+struct XmasBand {
+  bool known = false;
+  float min_depth = 0.0f, max_depth = 0.0f, a = 0.0f, b = 0.0f;
+  float ndc_scale[3] = {}, ndc_offset[3] = {};
+};
+std::array<XmasBand, 4> g_xmas_bands;  // (a partition's depth range to 3e-4: the terrain's and a model's far one differ a little)
+uint8_t g_xmas_depth_func = 0;  // the terrain's depth test, once seen
+
+bool XmasSameCamera(const TerrainFrame::Partition& p, const TerrainFrame::Partition& q) {
+  for (int r : {0, 1, 3}) {
+    const float* x = p.wvp[r];
+    const float* y = q.wvp[r];
+    const float scale = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]) + 1e-6f;
+    for (int j = 0; j < 3; ++j)
+      if (std::abs(x[j] - y[j]) > 2e-3f * scale) return false;
+    if (std::abs(x[3] - y[3]) > 2e-3f * std::max(std::abs(y[3]), scale) + 1e-3f * scale) return false;
+  }
+  return true;
+}
+
+void XmasLearnBand(const TerrainFrame::Partition& p) {
+  const float* w = p.wvp[3];
+  const float* z = p.wvp[2];
+  const double ww = double(w[0]) * w[0] + double(w[1]) * w[1] + double(w[2]) * w[2];
+  if (!(ww > 1e-10)) return;
+  const double a = (double(z[0]) * w[0] + double(z[1]) * w[1] + double(z[2]) * w[2]) / ww;
+  double residual = 0.0;
+  for (int j = 0; j < 3; ++j) residual += (z[j] - a * w[j]) * (z[j] - a * w[j]);
+  if (!std::isfinite(a) || residual > 1e-4 * ww * std::max(1.0, a * a)) return;  // (not a perspective's z)
+  XmasBand* slot = nullptr;
+  for (XmasBand& band : g_xmas_bands)
+    if (band.known && std::abs(band.min_depth - p.viewport.MinDepth) < 3e-4f &&
+        std::abs(band.max_depth - p.viewport.MaxDepth) < 3e-4f)
+      slot = &band;
+  if (!slot)
+    for (XmasBand& band : g_xmas_bands)
+      if (!band.known) {
+        slot = &band;
+        break;
+      }
+  if (!slot) return;
+  const bool fresh = !slot->known;
+  slot->known = true;
+  slot->min_depth = p.viewport.MinDepth, slot->max_depth = p.viewport.MaxDepth;
+  slot->a = float(a), slot->b = float(z[3] - a * w[3]);
+  for (int i = 0; i < 3; ++i) slot->ndc_scale[i] = p.ndc_scale[i], slot->ndc_offset[i] = p.ndc_offset[i];
+  if (fresh)
+    REXLOG_INFO("[native_x_renderer] Christmas view (D427): a depth partition {:.4f} to {:.4f}, z = {:.6f} w {:+.6f}",
+                slot->min_depth, slot->max_depth, slot->a, slot->b);
+}
+
+const TerrainFrame* ChristmasView(uint64_t frame) {
+  static TerrainFrame view, captured;
+  const bool terrain = g_terrain.valid && g_terrain.partition_count;
+  static const bool old_way = std::getenv("NXR_XMAS_VIEW_OLD") != nullptr;  // (tests: the terrain's alone, as before)
+  if (old_way) return terrain ? &g_terrain : nullptr;
+  const bool listed = g_draw->XmasViewNow(&captured, frame);
+  const TerrainFrame::Partition* ref = nullptr;
+  if (terrain) {
+    for (uint32_t p = 0; p < g_terrain.partition_count; ++p)
+      if (!ref || g_terrain.partitions[p].draws > ref->draws) ref = &g_terrain.partitions[p];
+    g_xmas_depth_func = g_terrain.depth_func;
+  } else if (listed) {
+    for (uint32_t p = 0; p < captured.partition_count; ++p)
+      if (!ref || captured.partitions[p].draws > ref->draws) ref = &captured.partitions[p];
+  }
+  if (!ref) return nullptr;
+  if (terrain)
+    for (uint32_t p = 0; p < g_terrain.partition_count; ++p)
+      if (XmasSameCamera(g_terrain.partitions[p], *ref)) XmasLearnBand(g_terrain.partitions[p]);
+  if (listed)
+    for (uint32_t p = 0; p < captured.partition_count; ++p)
+      if (XmasSameCamera(captured.partitions[p], *ref)) XmasLearnBand(captured.partitions[p]);
+  view.partition_count = 0;
+  view.depth_func = terrain ? g_terrain.depth_func
+                            : (g_xmas_depth_func ? g_xmas_depth_func
+                                                 : (captured.depth_func ? captured.depth_func
+                                                                        : uint8_t(Diligent::COMPARISON_FUNC_GREATER_EQUAL)));
+  view.depth_clip = terrain ? g_terrain.depth_clip : true;
+  if (terrain)
+    for (uint32_t p = 0; p < g_terrain.partition_count && view.partition_count < view.partitions.size(); ++p) {
+      view.partitions[view.partition_count] = g_terrain.partitions[p];
+      view.partitions[view.partition_count++].only_model = -1;
+    }
+  uint32_t made = 0;
+  for (const XmasBand& band : g_xmas_bands) {
+    if (!band.known || view.partition_count >= view.partitions.size()) continue;
+    bool have = false;
+    for (uint32_t p = 0; p < view.partition_count; ++p)
+      have |= std::abs(view.partitions[p].viewport.MinDepth - band.min_depth) < 3e-4f &&
+              std::abs(view.partitions[p].viewport.MaxDepth - band.max_depth) < 3e-4f;
+    if (have) continue;
+    TerrainFrame::Partition& q = view.partitions[view.partition_count++];
+    q = TerrainFrame::Partition{};
+    for (int r : {0, 1, 3}) std::memcpy(q.wvp[r], ref->wvp[r], sizeof(q.wvp[r]));
+    for (int j = 0; j < 4; ++j) q.wvp[2][j] = band.a * ref->wvp[3][j];
+    q.wvp[2][3] += band.b;
+    q.viewport = ref->viewport;
+    q.viewport.MinDepth = band.min_depth, q.viewport.MaxDepth = band.max_depth;
+    q.scissor = ref->scissor;
+    for (int i = 0; i < 3; ++i) q.ndc_scale[i] = band.ndc_scale[i], q.ndc_offset[i] = band.ndc_offset[i];
+    q.only_model = -1;
+    ++made;
+  }
+  view.valid = view.partition_count > 0;
+  static const bool tell = std::getenv("NXR_XMAS_VIEW_LOG") != nullptr;
+  static uint64_t told = 0;
+  static int said = 0;
+  if ((tell && frame >= told + 120) || (said < 4 && made && !terrain)) {
+    ++said, told = frame;
+    REXLOG_INFO("[native_x_renderer] Christmas view (D427): frame {}: {} terrain partitions, {} from the listed draws, {} "
+                "made from the camera ({} partitions in all)",
+                frame, terrain ? g_terrain.partition_count : 0, listed ? captured.partition_count : 0, made,
+                view.partition_count);
+  }
+  return view.valid ? &view : nullptr;
+}
+}  // namespace
+
 // D132, D133: at the end of the main view's opaque draws, the ambient occlusion (GTAO) multiplied into the scene's
 // colour, then the global illumination (SSGI) added to it, both King Kong Recompiled's, with one camera.
 void ApplyOpaqueEffects() {
@@ -3240,6 +3563,113 @@ void ApplyOpaqueEffects() {
       if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
       g_draw->TargetsChanged();
     }
+  }
+  // D316: the Christmas event's snowmen and trees (christmas.h), into the scene as the grass is; only while it is on.
+  if (g_grass_allowed && ChristmasOn() && g_scene_depth->view) {
+    RendererTime time(&g_phase.effects);
+    const bool twins = g_scene_color->msaa_view && g_scene_depth->msaa_view &&
+                       g_scene_color->msaa_samples == g_scene_depth->msaa_samples;
+    MsaaRead(g_scene_color);
+    MsaaRead(g_scene_depth);
+    if (twins) {
+      MsaaUp(g_scene_color);
+      MsaaUp(g_scene_depth);
+    } else {
+      MsaaWrite(g_scene_color);
+      MsaaWrite(g_scene_depth);
+    }
+    const WorldState world = World();
+    if (Timed(SectionTimers::kChristmas, [&] {
+          static std::vector<NightLamp> lamps;  // D317: the poles for the tinsel
+          {
+            std::lock_guard lock(g_night_lamps_mutex);
+            lamps = g_night_lamps;
+          }
+          const bool decorations =
+              g_christmas.Draw(g_device->device(), g_device->context(), g_terrain, g_night_rooms_render,
+                               g_night_rooms_render_version, lamps, world.hour, world.weather, SkyNoonAzimuth(),
+                               twins ? g_scene_color->msaa_view : g_scene_color->view,
+                               twins ? g_scene_depth->msaa_view : g_scene_depth->view);
+          return decorations;
+        }) |
+        Timed(SectionTimers::kXmasBoss, [&] {
+          // The boss mode's tree and its things (xmas_boss.h): only while the game sets one (D426: its own section).
+          // D427: with every depth partition's camera (ChristmasView), not the terrain's alone.
+          const TerrainFrame* view = ChristmasView(g_device->frames_presented());
+          if (!view) return false;
+          return g_xmas_boss.Draw(g_device->device(), g_device->context(), *view, world.hour, world.weather,
+                                  SkyNoonAzimuth(), twins ? g_scene_color->msaa_view : g_scene_color->view,
+                                  twins ? g_scene_depth->msaa_view : g_scene_depth->view, g_device->frames_presented());
+        })) {
+      if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
+      g_draw->TargetsChanged();
+    }
+  }
+  // D417: the Christmas models (christmas_models.h): what the event's pieces added this frame (the presents under the
+  // trees), into the scene as the decorations are; only while the event is on.
+  if (g_grass_allowed && ChristmasOn() && g_scene_depth->view) {
+    g_christmas.AddPresents(XmasModels());
+    g_christmas.AddSweets(XmasModels(), g_night_rooms_render, g_room_seen, g_room_frame);  // D422
+    ChristmasHatsAdd(g_device->frames_presented());  // D421
+    ChristmasSleighsAdd(XmasModels(), g_device->frames_presented());  // D423
+    if (XmasModels().Count()) {
+      RendererTime time(&g_phase.effects);
+      const bool twins = g_scene_color->msaa_view && g_scene_depth->msaa_view &&
+                         g_scene_color->msaa_samples == g_scene_depth->msaa_samples;
+      MsaaRead(g_scene_color);
+      MsaaRead(g_scene_depth);
+      if (twins) {
+        MsaaUp(g_scene_color);
+        MsaaUp(g_scene_depth);
+      } else {
+        MsaaWrite(g_scene_color);
+        MsaaWrite(g_scene_depth);
+      }
+      const WorldState world = World();
+      if (Timed(SectionTimers::kXmasModels, [&] {
+            // D427: every depth partition's camera (ChristmasView); D423: where there is none at all (the air raid's
+            // camera over the sea), the bombers' camera.
+            static TerrainFrame raid;
+            const TerrainFrame* every = ChristmasView(g_device->frames_presented());
+            const bool raid_camera = !every && ChristmasRaidCameraNow(&raid, g_device->frames_presented());
+            // D421: and the depth partitions the soldiers' heads were drawn in that the terrain's lack (their hats).
+            static TerrainFrame view;
+            const TerrainFrame& base = every ? *every : raid_camera ? raid : g_terrain;
+            view.valid = base.valid, view.depth_func = base.depth_func, view.depth_clip = base.depth_clip;
+            view.partitions = base.partitions, view.partition_count = base.partition_count;
+            ChristmasHatCameras(&view, g_device->frames_presented());
+            return XmasModels().Draw(g_device->device(), g_device->context(), view, world.hour, world.weather,
+                                     SkyNoonAzimuth(), twins ? g_scene_color->msaa_view : g_scene_color->view,
+                                     twins ? g_scene_depth->msaa_view : g_scene_depth->view);
+          })) {
+        if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
+      }
+      g_draw->TargetsChanged();
+    }
+  }
+  XmasModels().Clear();  // (what was not drawn this frame)
+  // D416: the Christmas look's lights in the palms (christmas_look.h): the palms' draws of this frame drawn again with
+  // them, into the scene (its twins with MSAA, where the game drew them); only while the event is on.
+  if (ChristmasOn() && g_draw->HasXmasPalms() && g_scene_depth->view) {
+    RendererTime time(&g_phase.effects);
+    const bool twins = g_scene_color->msaa_view && g_scene_depth->msaa_view &&
+                       g_scene_color->msaa_samples == g_scene_depth->msaa_samples;
+    MsaaRead(g_scene_color);
+    MsaaRead(g_scene_depth);
+    if (twins) {
+      MsaaUp(g_scene_color);
+      MsaaUp(g_scene_depth);
+    } else {
+      MsaaWrite(g_scene_color);
+      MsaaWrite(g_scene_depth);
+    }
+    if (Timed(SectionTimers::kXmasPalms, [&] {
+          return g_draw->DrawXmasPalms(twins ? g_scene_color->msaa_view : g_scene_color->view,
+                                       twins ? g_scene_depth->msaa_view : g_scene_depth->view) > 0;
+        })) {
+      if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
+    }
+    g_draw->TargetsChanged();
   }
   // The sky of its own (sky.h), where the view's depth holds nothing: before the game's water, effects and the first
   // person weapon are drawn over it. Its camera from the terrain's draws, as the night's (BuildNightCamera).
@@ -3330,6 +3760,7 @@ void ApplyOpaqueEffects() {
         g_fog_in = in;
         g_fog_ready = true;
         g_fog_dome = false;
+        g_fog_ready_frame = g_device->frames_presented();
       }
     }
   } else if ((SkyOn() || FogOn()) && !g_terrain.valid && g_last_sky_valid) {
@@ -3337,6 +3768,7 @@ void ApplyOpaqueEffects() {
     g_fog_dome = false;
   }
   NoteNightCamera();  // D163
+  NoteViewCamera();   // D279
   if (g_terrain.valid && g_terrain.height && g_terrain.height_size) g_fog_terrain = g_terrain;  // D231
   if (g_terrain.partition_count > 0) g_planar_terrain = g_terrain;  // D252 (the fog's pass comes after this)
   g_terrain.Reset();
@@ -3618,7 +4050,10 @@ void WakeInputs(Sky::Inputs& in) {
   float sea = 0.0f;
   if (!g_own_sky.SeaLevel(&sea)) sea = in.eye[1] - 30.0f;
   const float base = sea + std::clamp(in.cloud_height, 100.0f, 3000.0f);
-  const float lo = base - 150.0f, hi = sea + (base - sea) * (1.0f + 3200.0f / 1500.0f) + 150.0f;
+  // (D293: the layer's top as the sky last drew it: its size is no longer its base's height times 3,200 / 1,500.)
+  float top = (base - sea) * (1.0f + 3200.0f / 1500.0f);
+  g_own_sky.CloudTop(&top);
+  const float lo = base - 150.0f, hi = sea + top + 150.0f;
   auto in_band = [&](const float* p) { return p[1] > lo && p[1] < hi; };
   auto close = [&](WakeSource& s) {
     const float d = std::hypot(s.at[0] - s.from[0], s.at[1] - s.from[1], s.at[2] - s.from[2]);
@@ -3729,7 +4164,7 @@ void WakeInputs(Sky::Inputs& in) {
 }
 GroundFog g_ground_fog;
 void StepGroundFog(IDeviceContext* context) {
-  g_fog_in.ground = nullptr, g_fog_in.ground_size = 0.0f;
+  g_fog_in.ground = nullptr, g_fog_in.ground_amount = nullptr, g_fog_in.ground_size = 0.0f;
   g_fog_in.terrain = nullptr, g_fog_in.terrain_size = 0.0f;
   float terrain_decode = 0.0f;
   if (g_fog_terrain.valid && g_fog_terrain.height) {
@@ -3772,9 +4207,50 @@ void StepGroundFog(IDeviceContext* context) {
     const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
   };
+  // D267, third step: the level's rooms (D222's boxes, by day too) nearest the eye, on the ground: they stand in the fog,
+  // and no fog lies inside them. (A destroyed house's room is still one: what is left of its walls stands.)
+  std::vector<GroundFog::Room> rooms;
+  {
+    struct Near {
+      float d2;
+      GroundFog::Room room;
+    };
+    std::vector<Near> close_by;
+    for (const NightRoom& r : g_night_rooms_render) {
+      const float dx = r.centre[0] - g_fog_in.eye[0], dz = r.centre[2] - g_fog_in.eye[2];
+      const float reach = GroundFog::kSize * 0.75f + std::max(r.half[0], r.half[2]);
+      if (dx * dx + dz * dz > reach * reach) continue;
+      // Its x axis in the world is its to_local's first row (a turn about the vertical).
+      const float ax = r.to_local[0][0], az = r.to_local[0][2], al = std::hypot(ax, az);
+      if (al < 1e-3f) continue;
+      Near e;
+      e.d2 = dx * dx + dz * dz;
+      e.room.centre[0] = r.centre[0], e.room.centre[1] = r.centre[2];
+      e.room.axis[0] = ax / al, e.room.axis[1] = az / al;
+      e.room.half[0] = r.half[0], e.room.half[1] = r.half[2];
+      close_by.push_back(e);
+    }
+    std::sort(close_by.begin(), close_by.end(), [](const Near& a, const Near& b) { return a.d2 < b.d2; });
+    for (const Near& e : close_by)
+      if (rooms.size() < size_t(GroundFog::kMaxRooms)) rooms.push_back(e.room);
+    static auto said = std::chrono::steady_clock::time_point{};
+    if (now - said > std::chrono::seconds(60)) {  // (for the log: the rooms near, and how far the eye is inside the nearest)
+      said = now;
+      float inside = -1e9f;
+      for (const GroundFog::Room& r : rooms) {
+        const float dx = g_fog_in.eye[0] - r.centre[0], dz = g_fog_in.eye[2] - r.centre[1];
+        const float a = dx * r.axis[0] + dz * r.axis[1], c = -dx * r.axis[1] + dz * r.axis[0];
+        inside = std::max(inside, -std::max(std::abs(a) - r.half[0], std::abs(c) - r.half[1]));
+      }
+      REXLOG_INFO("[native_x_renderer] ground fog (D267): {} of the level's {} rooms near; the eye at {:.1f} {:.1f} {:.1f}, "
+                  "{:.1f} m inside the nearest's footprint (under 0: outside)", rooms.size(), g_night_rooms_render.size(),
+                  g_fog_in.eye[0], g_fog_in.eye[1], g_fog_in.eye[2], rooms.empty() ? 0.0f : inside);
+    }
+  }
   for (int steps = 0; owed >= kStep && steps < 3; ++steps) {
     owed -= kStep, clock += kStep;
     GroundFog::Step step;
+    step.rooms = rooms.data(), step.room_count = int(rooms.size());
     std::memcpy(step.eye, g_fog_in.eye, sizeof(step.eye));
     // (The gusts and the rain's dimples by the match's clock, every player's the same.)
     step.dt = float(kStep), step.seconds = g_fog_in.seconds;
@@ -3792,9 +4268,10 @@ void StepGroundFog(IDeviceContext* context) {
       if (g_own_sky.SeaLevel(&sea)) step.sea_floor = sea;
     }
     const float mist = smooth(0.45f, 1.0f, g_fog_in.weather), gale = smooth(0.75f, 1.0f, g_fog_in.weather);
-    // The wind: the way the fog's patches drift (sky.cpp: its drift is 6 and 3 m a second of the clouds' clock,
-    // 0.15 of it for the patches and 0.6 in a gale; they are read that far on, so they move the other way).
-    const float carried = 0.15f + 0.45f * gale;
+    // The wind: the way the surface fog's billows drifted before they were carried by the air (sky.cpp: the clouds'
+    // clock drifts 6 and 3 m a second, 0.05 of it for the surface fog, read that far on, so it moves the other way),
+    // four times that in a gale (D267, third step: the wind is now in the air's motion, and carries the billows).
+    const float carried = 0.05f + 0.15f * gale;
     step.wind[0] = -6.0f * carried, step.wind[1] = -3.0f * carried;
     step.gust = 0.2f + 1.2f * std::clamp(g_fog_in.wind, 0.0f, 1.0f);
     step.rain = mist;
@@ -3851,12 +4328,28 @@ void StepGroundFog(IDeviceContext* context) {
   if (owed > kStep) owed = 0.0;  // (a slow frame: not made up for)
   if (g_ground_fog.View()) {
     g_fog_in.ground = g_ground_fog.View();
+    g_fog_in.ground_amount = g_ground_fog.AmountView();
+    const GroundFog::Flow& f = g_ground_fog.flow();
+    const float flow[9] = {f.age[0], f.age[1], f.weight0, f.shift[0][0], f.shift[0][1], f.shift[1][0], f.shift[1][1], f.wind[0], f.wind[1]};
+    std::memcpy(g_fog_in.ground_flow, flow, sizeof(flow));
+    // NXR_GROUND_FOG_FLOWMAP=0 (a developer's): the billows read once each, drifting, as before the carried layers;
+    // BF_GROUND_FOG_FLOW_AB=1 (tests): with them and without by turns, 600 frames each.
+    static const bool flow_off = [] {
+      const char* v = std::getenv("NXR_GROUND_FOG_FLOWMAP");
+      return v && *v == '0';
+    }();
+    static const bool flow_ab = [] {
+      const char* v = std::getenv("BF_GROUND_FOG_FLOW_AB");
+      return v && *v == '1';
+    }();
+    g_fog_in.ground_flow[9] = flow_off || (flow_ab && AbPhase() == 1) ? 0.0f : 1.0f;
     g_fog_in.ground_origin[0] = g_ground_fog.origin()[0], g_fog_in.ground_origin[1] = g_ground_fog.origin()[1];
     g_fog_in.ground_size = GroundFog::kSize;
   }
 }
 void ApplyFog() {
   if (!g_fog_ready) return;
+  const bool dome = g_fog_dome;  // (D426: the fog at the sky dome's moment, the world's depth in the view)
   g_fog_ready = g_fog_dome = false;
   g_lens_due = true;
   if (!g_scene_color || !g_scene_depth || !g_draw || !g_scene_color->texture || !g_scene_depth->srv) return;
@@ -3865,10 +4358,30 @@ void ApplyFog() {
   MsaaWrite(g_scene_color);
   g_fog_in.color = g_scene_color->texture;
   g_fog_in.depth_srv = g_scene_depth->srv;
+  // D267, fourth step (the user, 30 Nov 2026, of the storeroom at Wake Island's airfield: the fog filled it): the world's
+  // depth as the game's depth copy for its ambient occlusion had it, before the first person weapon's draws clear the
+  // depth (D162's copy). Where the sky dome is not drawn (indoors) the fog waits for the frame's end, and the view's
+  // depth then held only the weapon: the fog was marched through the walls (run gf10_depth). The fog pass takes the
+  // nearer of the two at each pixel: the weapon where it is, the world elsewhere.
+  g_fog_in.world_depth = nullptr;
+  if (g_night_world && g_night_world_frame == g_device->frames_presented() && g_scene_depth->texture &&
+      g_night_world->GetDesc().Width == g_scene_depth->texture->GetDesc().Width &&
+      g_night_world->GetDesc().Height == g_scene_depth->texture->GetDesc().Height)
+    g_fog_in.world_depth = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
   // The rain's cover: this frame's shadow map, if the game drew with one.
   const DrawPath::ShadowMap& shadows = g_draw->shadow_map();
   g_fog_in.cover = shadows.view && shadows.frame == g_device->frames_presented() ? shadows.view.RawPtr() : nullptr;
   std::memcpy(g_fog_in.cover_m, shadows.cascades, sizeof(g_fog_in.cover_m));
+  {  // D427 (the snow's tests): how many frames had this frame's shadow map for the snow's cover and light.
+    static uint64_t frames = 0, with = 0, said_at = 0;
+    ++frames, with += g_fog_in.cover ? 1 : 0;
+    if (ChristmasOn() && g_device->frames_presented() >= said_at + 1800) {
+      said_at = g_device->frames_presented();
+      REXLOG_INFO("[native_x_renderer] snow cover (D427): {} of the last {} fog passes had this frame's shadow map", with,
+                  frames);
+      frames = with = 0;
+    }
+  }
   // D190: the picture after the sea, if the sea was the last drawn (before the clouds go over it).
   if (g_draw->sea_after_due()) g_draw->TakeSeaAfter();
   // The clouds over what the view holds (planes in them, the ground under them), then the fog over all.
@@ -3934,6 +4447,34 @@ void ApplyFog() {
     g_own_sky.planar_depth = g_planar_depth->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
     g_own_sky.sea_mask_uv[0] = float(g_fog_in.width) / float(cd.Width);
     g_own_sky.sea_mask_uv[1] = float(g_fog_in.height) / float(cd.Height);
+  }
+  // D304: the rain's and the snow's blocker map: this frame's kept world draws drawn again from above along the rain's
+  // lean round the eye (Sky::BlockerTarget places it), before the fog's pass reads it.
+  // (D306: on every frame its draws are kept, a slice of them, even of none: the map is read once all its slices are in.)
+  if (g_draw->blocker_keeping()) {
+    ITextureView* rtv = nullptr;
+    ITextureView* dsv = nullptr;
+    double to_map[16];
+    uint32_t size = 0;
+    bool fresh = false;
+    if (g_planar_terrain.partition_count > 0 && g_own_sky.BlockerTarget(g_fog_in, &rtv, &dsv, to_map, &size, &fresh)) {
+      uint32_t drawn = 0;
+      Timed(SectionTimers::kBlocker, [&] {
+        const float zero[4] = {};
+        g_device->context()->SetRenderTargets(1, &rtv, dsv, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        g_device->context()->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        if (fresh) g_device->context()->ClearDepthStencil(dsv, CLEAR_DEPTH_FLAG, 0.0f, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        drawn = g_draw->DrawBlockers(rtv, dsv, to_map, size, &g_planar_terrain);
+        if (ChristmasOn() && g_fog_terrain.valid)  // D318: the blasts' cleared patches in the snow
+          g_christmas.DrawCraters(g_device->device(), g_device->context(), g_fog_terrain, rtv, dsv, to_map, size);
+        g_draw->TargetsChanged();
+        g_device->context();  // (what was recorded is done before the fog reads it, and inside the section)
+        return true;
+      });
+      g_own_sky.BlockerDrawn(drawn);
+    } else {
+      g_draw->DrawBlockers(nullptr, nullptr, nullptr, 0, nullptr);  // (the kept draws let go)
+    }
   }
   // D190: where the sea is drawn, from its draws drawn again (flat ground at its height is not it).
   g_own_sky.sea_mask = nullptr;
@@ -4017,6 +4558,13 @@ void ApplyFog() {
     }();
     if (sparse >= 0.0f) g_fog_in.ground_fog_sparse = sparse;
   }
+  {  // NXR_GROUND_FOG_REACH=<metres> (a developer's, D267): how high over the sea it lies (14 m); Wake's airfield: 18.5
+    static const float reach = [] {
+      const char* v = std::getenv("NXR_GROUND_FOG_REACH");
+      return v && *v ? float(std::atof(v)) : 0.0f;
+    }();
+    if (reach > 0.0f) g_fog_in.ground_fog_reach = reach;
+  }
   StepGroundFog(g_device->context());  // D231
   {
     // D222: the buildings' rooms, as bright as the cycle is dark (none by day) and as the player's setting says.
@@ -4081,51 +4629,13 @@ void ApplyFog() {
         }
         return false;
       };
-      // 0.4.8.6 (rain2): the roofs' probe (Sky::RoomRoofs, from the game's shadow map, whatever way the camera looks):
-      // a room whose places under its roof were open (3 or more of the 5 known, at most 1 covered) in two readings in a
-      // row, about half a second apart, has no roof over it: destroyed, though its roof's place was never in view (his
-      // case: beside a broken house, looking at its floor). Covered again (2 or more), or its roof drawn, and it stands.
-      static std::vector<uint8_t> open;
-      static uint64_t open_version = 0;
-      if (open.size() != g_night_rooms_render.size() || open_version != g_night_rooms_render_version)
-        open.assign(g_night_rooms_render.size(), 0), open_version = g_night_rooms_render_version;
-      {
-        static uint64_t done = 0;
-        uint64_t seq = 0;
-        const auto& roofs = g_own_sky.RoomRoofs(&seq);
-        if (seq != done) {
-          done = seq;
-          for (const auto& roof : roofs)
-            for (size_t i = 0; i < g_night_rooms_render.size(); ++i) {
-              const NightRoom& r = g_night_rooms_render[i];
-              if (std::abs(r.centre[0] - roof.centre[0]) + std::abs(r.centre[1] - roof.centre[1]) +
-                      std::abs(r.centre[2] - roof.centre[2]) > 0.05f)
-                continue;
-              if (roof.known >= 3 && roof.covered <= 1) open[i] = uint8_t(std::min(open[i] + 1, 100));
-              else if (roof.covered >= 2) open[i] = 0;
-              static const bool rooms_log = [] {
-                const char* v = std::getenv("NXR_ROOMS_LOG");
-                return v && *v == '1';
-              }();
-              static uint32_t said = 0;
-              if (rooms_log && said < 400 && (open[i] == 2 || (open[i] == 0 && roof.known >= 3 && said < 60))) {
-                ++said;
-                REXLOG_INFO("[native_x_renderer] night rooms (rain2): room {} at {:.1f} {:.1f} {:.1f}: under its roof {} of "
-                            "{} places covered (of 5){}", i, r.building[0], r.building[1], r.building[2], roof.covered,
-                            roof.known, open[i] >= 2 ? ": no roof over it" : "");
-              }
-            }
-        }
-      }
       for (size_t i = 0; i < g_night_rooms_render.size(); ++i) {
         const NightRoom& r = g_night_rooms_render[i];
         bool live = !r.intact[0] && !r.intact[1];
         if (!live) {
           uint32_t& missing = g_room_missing[i];
           if (i < g_room_seen.size() && g_room_seen[i] && g_room_frame - g_room_seen[i] <= 1)
-            missing = 0, open[i] = 0;
-          else if (!rule_old && open[i] >= 2)
-            missing = kRoomMissing;
+            missing = 0;
           else if (missing < kRoomMissing && top_in_view(r))
             ++missing;
           live = missing < kRoomMissing;
@@ -4180,6 +4690,15 @@ void ApplyFog() {
     g_fog_in.room_count = uint32_t(g_night_rooms_frame.size());
   }
   const bool drawn = !AbOff("fog") && Timed(SectionTimers::kFog, [&] { return g_own_sky.Fog(g_device->context(), g_fog_in); });
+  // D426: the Christmas boss's see-through effects (spray, foam, the storm's wisps, lightning's glow), over the sea and
+  // its fog (the sea, drawn after the boss's solid parts, would cover them before). Only at the sky dome's moment: at
+  // the frame's end the view's depth may hold only the weapon.
+  if (dome && g_grass_allowed && ChristmasOn() && g_scene_color->view && g_scene_depth->view &&
+      Timed(SectionTimers::kXmasBossFx, [&] {
+        return g_xmas_boss.DrawFx(g_device->device(), g_device->context(), g_device->frames_presented(),
+                                  g_scene_color->view, g_scene_depth->view);
+      }))
+    g_draw->TargetsChanged();
   g_device->DumpStage("postfog", g_fog_in.color);  // NXR_STAGE_DUMP (horizon-0486)
   {  // NXR_GROUND_FOG_DEBUG=1 (a developer's, D231): what stands in the fog, seen from above, over the top left corner
     static const bool fog_debug = [] {
@@ -4413,7 +4932,9 @@ void ExecuteResolve(const Command& c) {
   // D162: the world's depth for the night's haze, at the same depth copy (once a frame): the first person weapon's
   // draws clear the depth after it, so on foot the view's depth at its end held only the weapon and the night took
   // everything else for the far sky (run nightzip1). Copied into a float texture's red channel.
-  if ((NightPassOn() || SeaReflection()) && c.caller == g_profile->ao_resolve_caller && surface.depth && source &&
+  // D267, fourth step: the fog too (the fog pass's depth is the nearer of this and the view's: see ApplyFog).
+  if ((NightPassOn() || SeaReflection() || FogOn() || SunRaysOn()) && c.caller == g_profile->ao_resolve_caller && surface.depth &&
+      source &&
       source->srv && source->texture && surface.width == g_profile->output_width &&
       surface.height == g_profile->output_height && g_night_world_frame != g_device->frames_presented()) {
     const TextureDesc& d = source->texture->GetDesc();
@@ -4836,6 +5357,133 @@ void ExecuteBeginView(const Command& c) {
 }
 
 // The main 3D view's end: DLSS or FSR 3.1 on its color and depth, before the game's post-processing reads them.
+// D279: the sun's rays over the finished view (sun_rays.h), before the game's bloom and composite. Where the sun is in
+// the view comes from the view's camera (NoteViewCamera, its terrain's) and the light's direction: the hour's sun,
+// or at night its moon, with the day and night on, else the game's own. `soft`: the view's colour, as the depth of
+// field's.
+bool ApplySunRays(HostTarget* soft) {
+  const int mode = REXCVAR_GET(native_x_renderer_sun_rays);
+  static const bool log = [] {
+    const char* v = std::getenv("NXR_SUN_RAYS_LOG");
+    return v && *v == '1';
+  }();
+  static uint64_t said_at = 0;
+  const bool say = log && (g_device->frames_presented() >= said_at + 600 || g_device->frames_presented() == said_at);
+  if (say) said_at = g_device->frames_presented();
+  const bool flare_on = REXCVAR_GET(native_x_renderer_sun_flare);
+  if ((mode <= 0 && !flare_on) || !soft || !soft->texture || !g_scene_depth || !g_scene_depth->srv || !g_scene_depth->texture ||
+      g_sun_rays_state < 0 || g_view_camera.frame != g_device->frames_presented()) {
+    if (say)
+      REXLOG_INFO("[native_x_renderer] sun rays: not drawn (mode {}, colour {}, depth {}, state {}, this frame's camera {})", mode,
+                  soft && soft->texture ? "there" : "none", g_scene_depth && g_scene_depth->srv ? "there" : "none",
+                  g_sun_rays_state, g_view_camera.frame == g_device->frames_presented() ? "taken" : "none");
+    return false;
+  }
+  const WorldState world = World();
+  float to_sun[3] = {0.0f, 1.0f, 0.0f}, tint[3] = {1.0f, 0.96f, 0.88f};
+  // Of the sky's own light near the sun (the user, 30 Nov 2026: "Drop the strong option, just have off and on (0.95)
+  // for sun, but the moon rays and moon's brightness should be softer at maybe 0.65").
+  float strength = mode > 0 ? 0.95f : 0.0f;
+  float flare = flare_on ? 1.0f : 0.0f;
+  bool moon = false;
+  if (world.day_night) {
+    const SkyLight at = SkyLightAt(world.hour, world.weather);
+    const float rad = 3.14159265f / 180.0f;
+    const float el = at.sun_elevation * rad, az = (SkyNoonAzimuth() - at.sun_turn) * rad;
+    to_sun[0] = std::cos(el) * std::sin(az), to_sun[1] = std::sin(el), to_sun[2] = std::cos(el) * std::cos(az);
+    if (at.sun_elevation > -3.0f) {
+      // None once the sun is down; the low sun's warmth from the hour's light (its largest part made 1).
+      strength *= std::clamp((at.sun_elevation + 2.0f) / 6.0f, 0.0f, 1.0f);
+      flare *= std::clamp((at.sun_elevation + 1.0f) / 4.0f, 0.0f, 1.0f);
+      const float most = std::max({at.key[0], at.key[1], at.key[2], 1e-3f});
+      for (int i = 0; i < 3; ++i) tint[i] = 0.35f + 0.65f * at.key[i] / most;
+    } else {
+      // The moon's (the user, 30 Nov 2026: "I'd also like to have rays for the moon light too"): it stands opposite
+      // the sun (sky.cpp's moon_dir), its rays there from 4 degrees up, whole from 12, in its own pale blue. They are
+      // of the night sky's own light, so as faint beside the day's as the night is.
+      moon = true;
+      flare = 0.0f;  // (the sun's only)
+      for (int i = 0; i < 3; ++i) to_sun[i] = -to_sun[i];
+      // 0.65, and little of it over the moon itself (SunRays::Inputs::disc): at 0.95 the glow hid its face (run
+      // moonrays2).
+      strength = 0.65f * std::clamp((-at.sun_elevation - 4.0f) / 8.0f, 0.0f, 1.0f);
+      tint[0] = 0.72f, tint[1] = 0.84f, tint[2] = 1.0f;
+    }
+  } else {
+    float dir[3];
+    if (!g_draw || !g_draw->GameLightDir(dir)) return false;
+    const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if (!(len > 1e-3f)) return false;
+    for (int i = 0; i < 3; ++i) to_sun[i] = dir[i] / len;
+  }
+  // Under an overcast there is no sun to throw them.
+  const float cover = std::clamp((world.weather - 0.4f) / 0.45f, 0.0f, 1.0f);
+  strength *= 1.0f - cover * cover * (3.0f - 2.0f * cover);
+  flare *= 1.0f - cover * cover * (3.0f - 2.0f * cover);
+  // The sun in the view: its direction through the camera (clip x, y and w), then to the view's 0 to 1.
+  const NightCamera& cam = g_view_camera;
+  float clip[3] = {};
+  for (int i = 0; i < 3; ++i) {
+    clip[0] += cam.wvp[0][i] * to_sun[i], clip[1] += cam.wvp[1][i] * to_sun[i], clip[2] += cam.wvp[3][i] * to_sun[i];
+  }
+  if (say)
+    REXLOG_INFO("[native_x_renderer] sun rays: the {} toward {:.3f} {:.3f} {:.3f}, clip {:.3f} {:.3f} w {:.3f}{}", moon ? "moon" : "sun",
+                to_sun[0], to_sun[1], to_sun[2], clip[0], clip[1], clip[2], clip[2] > 1e-4f ? "" : " (behind the camera)");
+  if (say)
+    REXLOG_INFO("[native_x_renderer] sun rays: camera rows x {:.3f} {:.3f} {:.3f} {:.1f}, y {:.3f} {:.3f} {:.3f} {:.1f}, w {:.3f} {:.3f} "
+                "{:.3f} {:.1f}; view {:.0f}x{:.0f}, colour {}x{}, {} views' cameras this frame",
+                cam.wvp[0][0], cam.wvp[0][1], cam.wvp[0][2], cam.wvp[0][3], cam.wvp[1][0], cam.wvp[1][1], cam.wvp[1][2],
+                cam.wvp[1][3], cam.wvp[3][0], cam.wvp[3][1], cam.wvp[3][2], cam.wvp[3][3], cam.view_width, cam.view_height,
+                soft->texture->GetDesc().Width, soft->texture->GetDesc().Height, g_view_camera_notes);
+  float to_ndc[4];
+  if (!(clip[2] > 1e-4f) ||
+      !NightToNdc(to_ndc, 1.0f, 1.0f, cam.view_width, cam.view_height, cam.viewport, cam.ndc_scale, cam.ndc_offset) ||
+      to_ndc[0] == 0.0f || to_ndc[1] == 0.0f)
+    return false;  // (behind the camera)
+  SunRays::Inputs in;
+  in.sun[0] = (clip[0] / clip[2] - to_ndc[2]) / to_ndc[0];
+  in.sun[1] = (clip[1] / clip[2] - to_ndc[3]) / to_ndc[1];
+  // Off the screen the rays fade: none from half a view away.
+  const float off = std::max({std::abs(in.sun[0] - 0.5f) - 0.5f, std::abs(in.sun[1] - 0.5f) - 0.5f, 0.0f});
+  const float away = std::clamp(off / 0.5f, 0.0f, 1.0f);
+  strength *= 1.0f - away * away * (3.0f - 2.0f * away);
+  static const int show = [] {
+    const char* v = std::getenv("NXR_SUN_RAYS_SHOW");
+    return v && *v ? std::atoi(v) : 0;
+  }();
+  if (say)
+    REXLOG_INFO("[native_x_renderer] sun rays: the sun at {:.3f} {:.3f} in the view, strength {:.2f}, the world's depth {}", in.sun[0],
+                in.sun[1], strength, g_night_world && g_night_world_frame == g_device->frames_presented() ? "taken" : "none");
+  if (strength <= 0.003f && flare <= 0.003f) return false;
+  if (g_sun_rays_state == 0) g_sun_rays_state = g_sun_rays.Load(g_device->device()) ? 1 : -1;
+  if (g_sun_rays_state != 1) return false;
+  MsaaWrite(soft);
+  MsaaRead(g_scene_depth);
+  const TextureDesc& depth = g_scene_depth->texture->GetDesc();
+  in.color = soft->texture;
+  in.width = soft->scale.HostWidth(g_profile->output_width);
+  in.height = soft->scale.HostHeight(g_profile->output_height);
+  in.depth = g_scene_depth->srv;
+  in.depth_uv[0] = float(g_scene_depth->scale.HostWidth(g_profile->output_width)) / float(depth.Width);
+  in.depth_uv[1] = float(g_scene_depth->scale.HostHeight(g_profile->output_height)) / float(depth.Height);
+  if (g_night_world && g_night_world_frame == g_device->frames_presented()) {
+    in.world = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    in.world_uv[0] = g_night_world_uv[0], in.world_uv[1] = g_night_world_uv[1];
+  }
+  in.strength = strength;
+  in.flare = flare > 0.003f ? flare : 0.0f;
+  in.disc = moon ? 0.03f : 0.0f;  // (the moon is 3 degrees across in a view some 75 high: 0.02 of its height in radius)
+  for (int i = 0; i < 3; ++i) in.tint[i] = tint[i];
+  in.show = show;
+  // D284 (NXR_SUN_RAYS_OLD=1: all the sky's light alike, as before).
+  static const bool old_rays = [] {
+    const char* v = std::getenv("NXR_SUN_RAYS_OLD");
+    return v && *v == '1';
+  }();
+  in.bright = !moon && world.day_night && SkyOn() && !old_rays ? g_own_sky.SunDiscLight() : 0.0f;
+  return g_sun_rays.Apply(g_device->context(), in);
+}
+
 void UpscaleScene() {
   if (!g_scene_view) return;
   g_scene_view = false;
@@ -4978,6 +5626,12 @@ void UpscaleScene() {
       if (Timed(SectionTimers::kDof, [&] { return g_dof.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
     }
   }
+  // D279: the sun's rays, after the depth of field (sharp shafts over a soft gun read better than shafts blurred
+  // with it).
+  if (SunRaysOn() && g_scene_color && g_scene_depth && g_draw && !(g_queries_on && g_queries.open())) {
+    HostTarget* soft = upscaled && g_scene_color->reduced ? g_targets.Get(g_scene_color_surface) : g_scene_color;
+    if (ApplySunRays(soft)) g_draw->TargetsChanged();
+  }
   // A developer's weapon export (weapon_export.h): its textures read back here, where the context is used directly.
   if (WeaponExportOn()) WeaponExportFlush(g_device->device(), g_device->context());
   // The player's weapon skin's subtle blue bloom round its arcs (weapon_skin.h), after the depth of field.
@@ -5081,7 +5735,32 @@ void PresentFrontBuffer(const Command& c, ITextureView* back_buffer) {
   uint32_t fetch1 = 0;
   if (c.has_texture) {
     fetch1 = c.fetch[1];
-    front = g_resolved.FindNewest(GpuAddress(fetch1 & 0xFFFFF000u));
+    const uint32_t address = GpuAddress(fetch1 & 0xFFFFF000u);
+    front = g_resolved.FindNewest(address);
+    // Rendering plan stage 3 G (5 Dec 2026, issue 122: a black screen with the game running after a respawn, the
+    // scaling step run 0 times in 1,800 frames): nothing resolved at the address the game presents gives black. Counted
+    // and logged; after 30 frames in a row (a fade's short black stays), the newest picture at the last front buffer
+    // address that had one is shown instead, until the game's own has one again.
+    static uint32_t last_address = 0, missing_in_a_row = 0;
+    static uint64_t missing = 0, fell_back = 0;
+    if (front) {
+      last_address = address;
+      if (missing_in_a_row >= 30)
+        REXLOG_INFO("[native_x_renderer] present: the front buffer {:08X} has a picture again after {} frames",
+                    address, missing_in_a_row);
+      missing_in_a_row = 0;
+    } else {
+      ++missing_in_a_row;
+      if (++missing <= 8 || (missing & (missing - 1)) == 0)
+        REXLOG_WARN("[native_x_renderer] present: nothing resolved at the front buffer {:08X} ({} frames so far, {} in "
+                    "a row; stage 3 G)", address, missing, missing_in_a_row);
+      if (missing_in_a_row >= 30 && last_address && last_address != address) {
+        front = g_resolved.FindNewest(last_address);
+        if (front && (++fell_back <= 8 || (fell_back & (fell_back - 1)) == 0))
+          REXLOG_WARN("[native_x_renderer] present: the last front buffer {:08X} shown in place of {:08X} ({} frames "
+                      "so far; stage 3 G)", last_address, address, fell_back);
+      }
+    }
     if (front) g_resolved.MarkUsed(front);
   }
   if (g_scope_research_present) {  // D168 research: the picture this present shows
@@ -5536,6 +6215,14 @@ void ExecutePresent(const Command& c) {
           if (c) g_room_intact_counts.push_back(c);
       std::sort(g_room_intact_counts.begin(), g_room_intact_counts.end());
       g_room_intact_counts.erase(std::unique(g_room_intact_counts.begin(), g_room_intact_counts.end()), g_room_intact_counts.end());
+      g_xmas_hut_places.clear();
+      for (const NightRoom& r : g_night_rooms_render) {
+        bool known = false;
+        for (size_t i = 0; i + 2 < g_xmas_hut_places.size() && !known; i += 3)
+          known = g_xmas_hut_places[i] == r.building[0] && g_xmas_hut_places[i + 1] == r.building[1] &&
+                  g_xmas_hut_places[i + 2] == r.building[2];
+        if (!known) g_xmas_hut_places.insert(g_xmas_hut_places.end(), r.building, r.building + 3);
+      }
     }
   }
   g_room_frame = g_device->frames_presented() + 1;  // (the next frame's draws come with this number)
@@ -6609,6 +7296,10 @@ void SetFogMovers(const FogMover* movers, uint32_t count) {  // D231
     std::memcpy(p.position, movers[i].position, sizeof(p.position));
     std::memcpy(p.velocity, movers[i].velocity, sizeof(p.velocity));
     p.radius = movers[i].radius;
+    if (movers[i].half[0] > 0.0f && movers[i].half[1] > 0.0f) {  // D267, third step: a box (a vehicle's parts' footprint)
+      std::memcpy(p.axis, movers[i].axis, sizeof(p.axis));
+      std::memcpy(p.half, movers[i].half, sizeof(p.half));
+    }
     g_fog_push.movers.push_back(p);
   }
   g_fog_push.movers_at = std::chrono::steady_clock::now();
@@ -6617,6 +7308,7 @@ void FogBlast(const float position[3], float radius, float strength) {
   GroundFog::Pusher p;
   p.kind = 1, p.radius = radius, p.strength = strength;
   std::memcpy(p.position, position, sizeof(p.position));
+  ChristmasBlast(position, radius);  // D318: the snow it clears, while the Christmas event is on
   std::lock_guard lock(g_fog_push.mutex);
   if (g_fog_push.once.size() < 16) g_fog_push.once.push_back(p);
 }
@@ -6780,6 +7472,8 @@ void ExecuteFrameEnd(const Command& c) {
   }
   std::optional<diag::ScopedSlice> stats_slice(std::in_place, kSliceFrameEndStats);
   DrawPath::Stats draws = g_draw ? g_draw->TakeStats() : DrawPath::Stats{};
+  diag::NoteDrawFrame(draws.translating, draws.compiling, draws.failed, draws.waited, draws.waited_ms,
+                      draws.pipelines.count - std::min(draws.pipelines.count, draws.stored_prepared));  // stage 1b, D406
   {
     // NXR_DRAW_DROPS=1 (a bring-up aid): a frame with under 80% of the last frame's draws is logged with the recorded
     // command buffer runs since the last frame (objects flickering out).
@@ -6916,6 +7610,19 @@ void ExecuteFrameEnd(const Command& c) {
   g_motion.longest_key = std::max<uint64_t>(g_motion.longest_key, draws.motion_longest_key);
   stats_slice.reset();
   std::optional<diag::ScopedSlice> logs_slice(std::in_place, kSliceFrameEndLogs);
+  {  // Tests (NXR_GPU_SECTIONS_TEST=<frames>, D425): the GPU sections every that many frames, in place of every 600
+    static const uint64_t test_every = [] {
+      const char* v = std::getenv("NXR_GPU_SECTIONS_TEST");
+      return v ? uint64_t(std::clamp(std::atoi(v), 0, 600)) : 0u;
+    }();
+    static uint64_t test_from = 0;
+    if (test_every && (g_frames_presented % test_every == 0 || g_frames_presented % 600 == 0)) {
+      if (const std::string sections = g_sections.Take(g_frames_presented - test_from); !sections.empty())
+        REXLOG_INFO("[native_x_renderer] renderer: frame {}: GPU ms a frame by pass (test, {} frames): {}", frame,
+                    g_frames_presented - test_from, sections);
+      test_from = g_frames_presented;
+    }
+  }
   if (g_frames_presented == 1 || g_frames_presented % 600 == 0) {
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} clears, {} resolves ({} skipped, {} also written to the guest "
                 "memory mirror for vertex reads, D140); {} render targets, {} "
@@ -7084,7 +7791,7 @@ void ExecuteFrameEnd(const Command& c) {
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: created on the render thread: {} shader analyses ({:.1f} ms, "
                 "max {:.1f}), {} pipelines ({:.1f} ms, max {:.1f}); on worker threads: {} translations ({:.1f} ms, "
                 "max {:.1f}); draws skipped: {} while a shader was translated, {} while their pipeline compiled; "
-                "offscreen draws that waited for theirs (D101): {} ({:.1f} ms, max {:.1f})",
+                "draws that waited for theirs (D101, D266): {} ({:.1f} ms, max {:.1f})",
                 frame, g_creation.analyses.count, g_creation.analyses.ms, g_creation.analyses.max_ms,
                 g_creation.pipelines.count, g_creation.pipelines.ms, g_creation.pipelines.max_ms,
                 g_creation.translations.count, g_creation.translations.ms, g_creation.translations.max_ms,

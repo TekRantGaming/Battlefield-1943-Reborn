@@ -50,6 +50,8 @@
 namespace bf1943 {
 bool LocalOnFoot();      // look.cpp
 const char* BfVersion();  // pipeline_upload.cpp
+uint64_t NullPageReads();                          // crash_report.cpp
+std::string NullPageReadsByFunction(int top);       // crash_report.cpp: stage 1b item 7
 }  // namespace bf1943
 
 #ifndef BF_GIT_COMMIT
@@ -583,6 +585,21 @@ void LogRunSummary() {
               r.hd_same_again, r.hd_same_again_ms, r.hd_reused, r.hd_reused_ms, r.stored_pipelines, r.stored_shaders,
               r.stored_bytes / 1048576.0,
               r.storage_failed ? ", a WRITE FAILED: the next start compiles them again" : "");
+  // Rendering plan stage 1b item 2 (5 Dec 2026): why draws were not drawn, over the run and in play (after the stored
+  // pipelines were made): a report of objects missing says which cause it was.
+  REXLOG_INFO("BF summary: renderer draws skipped: {} while a shader was translated, {} while a pipeline compiled, {} "
+              "for a failed one; {} waited ({:.0f} ms); in play: {} pipelines built, {} / {} / {} skipped, {} waited "
+              "({:.0f} ms); bad positions: {} skinned draws with bone values not numbers",
+              r.skipped_translating, r.skipped_compiling, r.skipped_failed, r.waited, r.waited_ms, r.play_pipelines,
+              r.play_skipped_translating, r.play_skipped_compiling, r.play_skipped_failed, r.play_waited,
+              r.play_waited_ms, r.bad_constant_draws);
+  if (const uint32_t failed = native_x_renderer::FailedPipelines())
+    REXLOG_INFO("BF summary: {} pipelines failed to compile with this card and driver and are left out (D402){}", failed,
+                native_x_renderer::DriverChanged() ? "; the driver changed at this start" : "");
+  if (const uint64_t null_reads = bf1943::NullPageReads()) {
+    REXLOG_INFO("BF summary: the null page guard gave zeros {} times; by the game function that read: {}", null_reads,
+                bf1943::NullPageReadsByFunction(8));
+  }
   std::map<std::string, int64_t> warns;
   {
     std::lock_guard wlock(g_warn_mutex);

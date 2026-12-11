@@ -321,8 +321,31 @@ fs::path LogPath(const fs::path& user_dir) {
 void GpuFromLog(const fs::path& log, System& s) {
   std::ifstream f(log);
   std::string line;
-  for (int n = 0; n < 2000 && std::getline(f, line); ++n) {
+  for (int n = 0; n < 4000 && std::getline(f, line); ++n) {
     size_t at;
+    // Rendering plan stage 1b item 9 (5 Dec 2026): the renderer's identity line names the card and the driver's own
+    // version on every platform ("identity: card NVIDIA 10DE:2782 NVIDIA GeForce RTX 4070 Ti (discrete); driver
+    // 591.44 ..."); reports said "unknown GPU" when the SDK's lines were missing.
+    if ((at = line.find("identity: card ")) != std::string::npos) {
+      std::string rest = line.substr(at + 15);
+      const size_t ids = rest.find(':');                     // the vendor name, then XXXX:YYYY
+      const size_t name_at = ids == std::string::npos ? std::string::npos : rest.find(' ', ids);
+      const size_t kind = rest.find(" (", name_at == std::string::npos ? 0 : name_at);
+      if (name_at != std::string::npos && kind != std::string::npos) {
+        s.gpu = rest.substr(name_at + 1, kind - name_at - 1);
+        s.api = "Vulkan";
+      }
+      const size_t d = rest.find("; driver ");
+      if (d != std::string::npos) {
+        const std::string dv = rest.substr(d + 9);
+        s.driver = dv.substr(0, dv.find(' '));
+      }
+      continue;
+    }
+    if (s.gpu.empty() && (at = line.find("Vulkan device on ")) != std::string::npos) {
+      const size_t end = line.find(';', at + 17);
+      if (end != std::string::npos) s.gpu = line.substr(at + 17, end - at - 17), s.api = "Vulkan";
+    }
     if (s.gpu.empty() && (at = line.find("Vulkan device '")) != std::string::npos) {
       const size_t end = line.find('\'', at + 15);
       if (end != std::string::npos) s.gpu = line.substr(at + 15, end - at - 15), s.api = "Vulkan";
@@ -492,7 +515,14 @@ std::string Tail(const fs::path& p, int lines, size_t bytes) {
   std::string line;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    cut += (line.size() > 240 ? line.substr(0, 240) + " ..." : line) + "\n";
+    // Rendering plan stage 1b item 9: the evidence lines whole (the run's summary, the identity, marks, the renderer's
+    // counters), up to 1200 characters.
+    const bool whole = line.find("BF summary:") != std::string::npos || line.find("identity:") != std::string::npos ||
+                       line.find("BF mark") != std::string::npos || line.find("renderer: frame") != std::string::npos ||
+                       line.find("slow pipeline in play") != std::string::npos ||
+                       line.find("bad positions:") != std::string::npos;
+    const size_t limit = whole ? 1200 : 240;
+    cut += (line.size() > limit ? line.substr(0, limit) + " ..." : line) + "\n";
   }
   return cut;
 }

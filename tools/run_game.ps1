@@ -48,7 +48,10 @@ $lock = Join-Path $runs "game.lock"
 $build = $(if ($BuildDir) { (Resolve-Path $BuildDir).Path } else { Join-Path $root "bf\out\build\$Preset" })
 New-Item -ItemType Directory -Force $runs | Out-Null
 
-$hold = "F:\KK-native-renderer\runs\game.lock"
+# TekRantGaming's own hold ("user" in it: he is playing). Since 7 Dec 2026 every Battlefield 1943 Reborn folder lives in
+# F:\1943 Reborn\Recomp and nothing is kept outside it, so the hold is there, beside the worktrees (it was in King
+# Kong's runs folder before).
+$hold = Join-Path (Split-Path -Parent $root) "game.lock"
 if ((Test-Path $hold) -and ((Get-Content $hold -Raw).Trim() -eq "user")) { throw "TekRantGaming holds the game slot (user): not launching" }
 # Local servers started by tools\run_local_servers.ps1 (runs\servers\bin) do not count. A game the last test stopped
 # can take a few seconds to close (a RenderDoc run's most of all), so one still there gets up to 30 s first.
@@ -60,7 +63,7 @@ function Get-OtherGames {
         # folders) do not count; any other game does (his own copy: never a test beside it).
         # TekRantGaming, 29 Nov 2026 (the map editor's "own independent game ... regardless of the other sessions"): a
         # session's game run straight from its build folder (bf\out\build) does not count either.
-        Where-Object { $env:BF_TEST_OWN_SLOT -ne "1" -or ($_.ExecutablePath -notlike "*\runs\*" -and $_.ExecutablePath -notlike "F:\BF1943-decomp\local\*" -and $_.ExecutablePath -notlike "*\bf\out\build\*") } |
+        Where-Object { $env:BF_TEST_OWN_SLOT -ne "1" -or ($_.ExecutablePath -notlike "*\runs\*" -and $_.ExecutablePath -notlike "F:\BF1943-decomp\local\*" -and $_.ExecutablePath -notlike "F:\1943 Reborn\Decomp\*" -and $_.ExecutablePath -notlike "*\bf\out\build\*") } |
         # A game whose path and command line this account cannot read runs under another account: on the Hetzner box
         # (25 Nov 2026) the live official servers, started by their boot task. Never a person's own copy, which runs
         # as the signed in user.

@@ -1,0 +1,1874 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// vulkan/sky/fog_ps.glsl: BF1943 NativeXRenderer sky.cpp's kFogPS (with vulkan/sky/fog_ps.head.glsl, lib/sky/fog.glsl):
+// the Vulkan entry's part: its bindings, inputs and outputs, or its main.
+// Lines "//@ext <name>" are extension points: the program's own pieces go there when it embeds the file
+// (cmake/embed_glsl.cmake). With none given, a lone line is left out and a "//@ext <name> begin" ... "//@ext end"
+// block keeps its lines, WeatherSphere's own (a piece for the point takes the whole block's place).
+
+// D290: the air's volume (kFroxelCS) along this pixel up to the view depth w (m): r, g how much of the haze's and the
+// horizon's haze's light reaching the eye from there was scattered in cloud shade (0 to 1; 0 without the volume).
+vec2 FroxelShade(float w) {
+  if (frox.x < 0.5) return vec2(0.0);
+  float s = sqrt(clamp(w / max(frox.y, 1.0), 0.0, 1.0)) * frox.z;  // (the slices before w)
+  float z = clamp((s - 0.5) / frox.z, 0.5 / frox.z, 1.0 - 0.5 / frox.z);  // (each slice holds the sums to its far end)
+  vec2 v = textureLod(froxelTex, vec3(gl_FragCoord.xy / view.xy, z), 0.0).rg;
+  if (any(isnan(v)) || any(isinf(v))) return vec2(0.0);
+  return clamp(v, 0.0, 1.0) * clamp(s, 0.0, 1.0);
+}
+// D290: the sun the clouds let through at the view depth w along this pixel (1 without the volume).
+float FroxelSun(float w) {
+  if (frox.x < 0.5) return 1.0;
+  float z = clamp(sqrt(clamp(w / max(frox.y, 1.0), 0.0, 1.0)), 0.5 / frox.z, 1.0 - 0.5 / frox.z);
+  float v = textureLod(froxelTex, vec3(gl_FragCoord.xy / view.xy, z), 0.0).b;
+  return isnan(v) || isinf(v) ? 1.0 : clamp(v, 0.0, 1.0);
+}
+// D296: the air's light (rgb, before the exposure) between the eye and the view depth w along this pixel, and what
+// shows through it (a), from the air's volume (to its reach: w past it reads its last slice). Each slice holds the sums
+// to its far end; in front of the first slice's far end, from none.
+vec4 AirAt(float w) {
+  float s = sqrt(clamp(w / max(frox.y, 1.0), 0.0, 1.0)) * frox.z;
+  float z = clamp((s - 0.5) / frox.z, 0.5 / frox.z, 1.0 - 0.5 / frox.z);
+  vec4 v = textureLod(airTex, vec3(gl_FragCoord.xy / view.xy, z), 0.0);
+  if (any(isnan(v)) || any(isinf(v))) return vec4(0.0, 0.0, 0.0, 1.0);
+  float f = clamp(s, 0.0, 1.0);
+  return vec4(max(v.rgb, vec3(0.0)) * f, mix(1.0, clamp(v.a, 0.0, 1.0), f));
+}
+// D296: the air's optical depth (each colour) along rd from `from` to `to` metres, the eye at eye_h over the sea: the
+// molecules' and the haze's, as the volume has them (past its reach).
+vec3 AirDepth(float eye_h, float dy, float from, float to) {
+  if (to <= from) return vec3(0.0);
+  float h0 = eye_h + dy * from;
+  return vec3(5.802e-6, 13.558e-6, 33.1e-6) * haze_depth(1.0, 8000.0, h0, dy, to - from) +
+         vec3(haze_depth(max(air_a.y, 0.0), max(air_a.z, 1.0), h0, dy, to - from));
+}
+// D290: how much of a haze's light (`base` its colour, `glow` the sun's glow added to it toward the sun) is the sun's
+// own, and so is not there where the air is in a cloud's shadow: FROX_SIDE of its brightness (in the sun's colour)
+// across the sun, more toward it (a forward phase: 0.7 across, 1.7 straight at it), and the glow. The rest is
+// the sky's light, which the shade leaves. At most 85% of the haze's light.
+#ifndef FROX_SIDE
+#define FROX_SIDE 0.5
+#endif
+vec3 SunInHaze(vec3 base, vec3 glow, float cos_t) {
+  const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+  vec3 sun_c = sun_color.rgb / max(dot(sun_color.rgb, kLum), 0.05);
+  float phase = 0.7 + 1.0 * pow(max(cos_t, 0.0), 3.0);
+  vec3 own = FROX_SIDE * dot(base, kLum) * sun_c * phase * clamp(sun_dir.w, 0.0, 1.0) * (1.0 - sun_color.w) + glow;
+  return min(own, (base + glow) * 0.85);
+}
+// The drop that lands in the 32 cm square of the ground around xz now: xy where (metres), z how far through its
+// second or so it is (0 to 1), w whether there is one (the more rain, the more squares have one).
+//@ext sky.fog_ps.1
+vec4 Drop(vec2 xz, float amount, float tsec) {
+  vec2 id = floor(xz / 0.32);
+#ifndef OLD_RAIN_HASH
+  // D303: hashed by the cell round 512 (164 m: rings show within 45 m, so no two alike are seen) and by the drop's turn
+  // round 256: the turn grew with the rain's clock to 6,800, and 2 km from the world's middle the cell to 6,000, and
+  // h21 of either times 456 keeps a quarter or less of a fraction: the rings' places and which cells splash fell into
+  // a few values. (OLD_RAIN_HASH: as before.)
+  vec2 hid = mod(id, 512.0);
+#else
+  vec2 hid = id;
+#endif
+  float h = h21(hid), hh = h21(hid + 19.7);
+  float rate = 1.1 + 0.8 * hh;
+#ifndef OLD_PRECIP_FALL
+  // D305: each cell's pace in steps of 256 drops an hour, so that when the rain's clock wraps at the hour the turn goes
+  // back by whole 256s (hashed round 256: the same drop) and its ring goes on where it was; it jumped once an hour.
+  rate = floor(rate * 14.0625 + 0.5) / 14.0625;
+#endif
+  float clock = tsec * rate + h * 7.0;
+  float turn = floor(clock);
+#ifndef OLD_RAIN_HASH
+  float hturn = mod(turn, 256.0);
+#else
+  float hturn = turn;
+#endif
+  vec2 centre = id + 0.3 + 0.4 * vec2(h21(hid + hturn), h21(hid - hturn));
+  return vec4(centre * 0.32, fract(clock), step(1.0 - amount * 0.6, h21(hid + hturn * 3.1)));
+}
+// D302: the snow. The light a white, rough surface facing N sends to the eye (before the exposure: times view.z here):
+// the sky's from the sky-light cube's blurriest level that way (D291; the palette without it), the sun's by its angle
+// as much as it reaches the place (sunlit, the game's shadow map) and the clouds leave it (D295), and the moon's. Snow
+// reflects most of what falls on it (SNOW_ALBEDO): in the shade it is the sky's blue, in the sun its colour.
+#ifndef SNOW_ALBEDO
+#define SNOW_ALBEDO 0.85
+#endif
+#ifndef SNOW_SUN
+#define SNOW_SUN 1.0
+#endif
+#ifndef SNOW_SKY
+#define SNOW_SKY 1.0
+#endif
+#ifndef SNOW_SCENE
+#define SNOW_SCENE 2.6
+#endif
+#ifndef SNOW_TINT
+#define SNOW_TINT 0.1
+#endif
+// (The sky's light half greyed: snow's many scatterings whiten what it sends back, and the sky's blue alone with the
+// sun's warmth made it lavender, run d295_b_deck.)
+vec3 SnowSky(vec3 N) {
+  vec3 c = mix(horizon_color.rgb, zenith_color.rgb, sqrt(clamp(N.y, 0.0, 1.0))) * view.z;
+  if (sky_cube.z > 0.5) {
+    vec3 q = textureLod(skyCubeTex, N, 3.0).rgb;
+    if (!any(isnan(q)) && !any(isinf(q))) c = max(q, vec3(0.0));
+  }
+  return mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), 0.5);
+}
+vec3 SnowLight(vec3 N, float sunlit) {
+  vec3 ls = normalize(sun_dir.xyz), lm = normalize(moon_dir.xyz);
+  float direct = clamp(world_light.x, 0.0, 1.0);
+  vec3 sun = sun_color.rgb * sun_dir.w * (1.0 - sun_color.w) * max(dot(N, ls), 0.0) * sunlit * direct * SNOW_SUN;
+  vec3 moon = moon_light.rgb * 3.0 * max(dot(N, lm), 0.0) * sunlit;
+  return SNOW_ALBEDO * (SnowSky(N) * SNOW_SKY + (sun + moon) * view.z);
+}
+// D302: the snow cover the rain map holds at a place (its a), 0 outside it.
+float SnowMapAt(vec2 xz) {
+  vec2 n = vec2(textureSize(rainMapTex, 0));
+  vec2 uv = (xz / max(rain_map.z, 1.0) - rain_map.xy) / max(n, vec2(1.0));
+  vec2 e = min(uv, 1.0 - uv);
+  float inside = smoothstep(0.0, 0.1, min(e.x, e.y));
+  return inside > 0.0 ? clamp(textureLod(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).a, 0.0, 1.0) * inside : 0.0;
+}
+// D302: the world's point a pixel of the view holds (the view's depth there).
+vec3 SnowPoint(vec2 px) {  // (px a pixel's middle, as gl_FragCoord)
+  vec2 q = clamp(px, vec2(0.5), view.xy - 0.5);
+  return eye_world.xyz + ViewRay(q) * (fog_b.x / max(texelFetch(depthTex, ivec2(q), 0).r, 1e-7));
+}
+// D302: how high over p the nearest thing between it and the light is, along the game's shadow map's light (its
+// first cascade that holds p), in metres; 1e9 where nothing is (or no map). Covered()'s look up, kept as a height.
+// (D304: the sun's shadow alone; CoverHeight below is the rain's and the snow's cover.)
+float ShadowCoverHeight(vec3 p) {
+  if (rain.y < 0.5) return 1e9;
+  for (int i = 0; i < 3; ++i) {
+    vec4 rx = cover_m[i * 3], ry = cover_m[i * 3 + 1], rz = cover_m[i * 3 + 2];
+    vec2 at = vec2(dot(rx.xyz, p) + rx.w, dot(ry.xyz, p) + ry.w);
+    if (abs(at.x) < 0.48 && abs(at.y) < 0.48) {
+      float stored = textureLod(coverTex, vec3(at + 0.5, float(i)), 0.0).r;
+      float len = max(length(rz.xyz), 1e-6);
+      float d = dot(rz.xyz, p) + rz.w;
+      if (d <= stored + 0.4 * len) return 1e9;
+      return (d - stored) / len * abs(rz.y) / len;
+    }
+  }
+  return 1e9;
+}
+// D304: how high over p the top of what covers it from the rain and the snow is (the blocker map's, where it reaches
+// p: what stands over it along their way, 40 cm higher at the least), in metres; past the map the sun's shadow's as
+// before; 1e9 where nothing is.
+float CoverHeight(vec3 p) {
+  float top;
+  if (BlockTop(p, top)) return top > p.y + 0.4 ? top - p.y : 1e9;
+  return ShadowCoverHeight(p);
+}
+void main() {
+  float depth = texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r;
+  // D267, fourth step: the nearer of the view's depth and the world's before the first person weapon cleared it (the
+  // stored depth grows nearer the eye): indoors, where the fog comes at the frame's end, the view's held only the weapon.
+  depth = max(depth, texelFetch(worldDepthTex, ivec2(gl_FragCoord.xy), 0).r);
+  vec3 r = ViewRay(gl_FragCoord.xy);
+  vec3 r_down = dFdy(r);
+  float rl = length(r);
+  vec3 rd = r / rl;
+//@ext sky.fog_ps.3
+  bool nothing = depth <= 1e-6;  // the sky
+  float L = nothing ? 60000.0 : fog_b.x / depth * rl;
+  // What is seen there, and which way it faces (from its neighbours in the picture).
+  vec3 P = eye_world.xyz + r * (fog_b.x / max(depth, 1e-7));
+  vec3 facing = normalize(cross(dFdx(P), dFdy(P)));
+  if (dot(facing, r) > 0.0) facing = -facing;  // toward the eye
+#ifdef WIND_VIEW
+  // D299 (NXR_SKY_DEFINES=WIND_VIEW, a developer's): the wind field on what is seen, over a third of the scene: red how
+  // fast (half: the match's), green how much of it goes the match's way, blue how stirred.
+//@ext sky.fog_ps.25 begin
+  if (!nothing) {
+//@ext end
+    vec3 wl = WindLocal(P);
+    float sp = length(wl.xy);
+    out_color = vec4(0.5 * sp, sp > 1e-3 ? clamp(dot(wl.xy / sp, wind_b.xy), 0.0, 1.0) : 0.0, wl.z, 0.35);
+    return;
+  }
+#endif
+//@ext sky.fog_ps.4
+  float seen = L;
+  float sea = eye_world.w;
+  float eye_h = eye_world.y - sea;
+  int debug = int(view.w + 0.5);
+  // D232: the rain is the clouds' (the user, 21 Nov 2026: "Could we do this for the rain, lightning and the wetness
+  // shaders too? I want weather to feel as real as possible"): with the clouds' mass, it rains here as much as the
+  // mass is gathered over the eye (none under the sky at rest, all of the match's rain under a storm's cloud), and the
+  // far shafts hang under the gathered mass; without it, as the weather here says.
+  float rain_now = fog_b.w, shafts_now = fog_b.y;
+  // D298: the rain where the rain cloud is (the upgrade list's seventh step; the user's weather model: "where rain falls
+  // from where the rain cloud is; wetness and puddles from rain accumulated and drying"): the rain map round the eye
+  // (Sky::DrawRainMap, from the clouds' own density: the rain cells and the storm's raining columns, and the storm's
+  // rain shield) says how hard it rains at the eye, under which cloud the far shafts hang and how wet the ground is.
+  // NXR_SKY_DEFINES=OLD_RAIN_MAP: as before (the weather at the eye).
+  bool rain_map_on = false;
+#ifndef OLD_RAIN_MAP
+  rain_map_on = mod(rain_map.w, 2.0) > 0.5 && mass_w.w < 0.5;
+#endif
+  if (mass_w.w > 0.5) {
+    rain_now = mass_b.x * smoothstep(0.74, 0.96, MassAt(eye_world.xz));
+    shafts_now = mass_b.x;
+  } else if (rain_map_on) {
+    float inside;
+    rain_now = RainMapAt(eye_world.xz, inside).r;
+    // (The storm's own at the eye itself, as before: the map's texels of 200 m blended took 4 to 7% off it in a storm's
+    // and a hurricane's core, runs d291_d_storm_in and d291_d_hurricane.)
+    if (rain_map_b.y < 0.0) rain_now = max(rain_now, RainOfStorm(eye_world.xz));
+    rain_now *= rain_map_b.w;
+    shafts_now = rain_map_d.w;
+  }
+  // D302: snow (the user, 30 Nov 2026: "Snow, blizzards, and snow building up on the ground"; the weather model's
+  // "precipitation rate with temperature, rain or snow"): of what falls here, the temperature's share is snow (snow.x,
+  // Sky::PrepareRainMap), the rest rain as before. snow.z 0 (NXR_SKY_DEFINES=OLD_SNOW, the A/B's off turns): none.
+  float snow_share = 0.0;
+#ifndef OLD_SNOW
+  if (snow.z > 0.5) snow_share = clamp(snow.x, 0.0, 1.0);
+#endif
+  float snow_now = rain_now * snow_share;
+  rain_now -= snow_now;
+  if (debug == 4) {  // the distance: red every 10 m, green every 100 m, blue every 1000 m
+    out_color = vec4(nothing ? vec3(0.0) : vec3(fract(L / 10.0), fract(L / 100.0), fract(L / 1000.0)) * view.z, 0.0);
+    return;
+  }
+  if (debug == 5) {  // the height over the sea: red every 1 m, green every 10 m; blue under it
+    float h = eye_h + rd.y * L;
+    out_color = vec4(nothing ? vec3(0.0) : vec3(fract(h), fract(h / 10.0), h < -0.5 ? 1.0 : 0.0) * view.z, 0.0);
+    return;
+  }
+  if (debug == 6) {  // the rain's cover: red where what is seen is under something, green where it is open
+    float under = Covered(P + vec3(0.0, 0.3, 0.0));
+    out_color = vec4(nothing ? vec3(0.0) : vec3(under, 1.0 - under, 0.0) * 0.3 * view.z, nothing ? 1.0 : 0.5);
+    return;
+  }
+  // Not under the sea (a ray that finds nothing below the horizon ends at it).
+  if (rd.y < -1e-5 && eye_h > 0.0) L = min(L, eye_h / -rd.y);
+  float night_amount = sun_color.w;
+  float dither = ign(gl_FragCoord.xy);
+
+  // The distance fog.
+  float tau = fog_a.x > 0.0 ? haze_depth(fog_a.x, fog_a.y, eye_h, rd.y, L) : 0.0;
+
+  // The ground fog: a layer from the sea up to its top, in patches that drift; marched for 2.5 km, its mean beyond.
+  // D194: in a full storm (gale.x) the mist the storm kicks up: the patches filled in, drifting faster, and the layer
+  // from the ground under what is seen, not the sea (2 m under it: so over the island too, not only the shore).
+  float tau_low = 0.0;
+  float top = fog_a.w;
+//@ext sky.fog_ps.5 begin
+  int fog_off = int(bolt.w + 0.5);  // the fog pass's flags (bolt.w, the program's): 16 no shafts, 32 no rain or snow, 128 no horizon haze (D238), 256 a planar reflection (D252), 512 its view; 8192 the shafts' march halved (16384 not)
+  if (fog_a.z > 0.0 && fog_b.z > 0.5) {
+//@ext end
+    float floor_h = nothing ? 0.0 : max(eye_h + rd.y * L - 2.0, 0.0) * gale.x;
+    float eh = eye_h - floor_h;  // the eye over the layer's floor
+    float ta = 0.0, tb = L;
+    if (abs(rd.y) > 1e-5) {
+      float t0 = -eh / rd.y, t1 = (top - eh) / rd.y;
+      ta = max(min(t0, t1), 0.0);
+      tb = min(max(t0, t1), L);
+    } else if (eh < 0.0 || eh > top) {
+      tb = -1.0;
+    }
+    const float reach = 2500.0;
+    const int n = 16;
+    float tm = min(tb, reach);
+    if (tm > ta) {
+      float dt = (tm - ta) / float(n);
+      float t = ta + dt * dither;
+      vec2 wind = drift.xy * (0.15 + 0.45 * gale.x);
+      for (int i = 0; i < n; ++i) {
+        float h = eh + rd.y * t;
+        vec2 xz = eye.xz + rd.xz * t + wind;
+        float patches = smoothstep(0.32, 0.68, texture(weatherTex, xz / 900.0).r);
+        patches = mix(patches, 0.55 + 0.45 * patches, gale.x);
+        float up = exp(-max(h, 0.0) / (top * 0.3)) * (1.0 - smoothstep(top * 0.6, top, h));
+        // Thinner right at the eye, so that what is held in the hand stays clear.
+        tau_low += fog_a.z * patches * up * dt * smoothstep(0.0, 6.0, t);
+        t += dt;
+      }
+    }
+    if (tb > reach && tb > ta) {
+      float from = max(ta, reach);
+      float h_mid = clamp(eh + rd.y * 0.5 * (from + tb), 0.0, top);
+      tau_low += fog_a.z * 0.5 * exp(-h_mid / (top * 0.3)) * (tb - from);
+    }
+  }
+
+  // D231: the surface fog (the user, 21 Nov 2026: "surface fog ... thick and shin-high, like a bog or swamp. much like
+  // it does on islands in real life. Sparsely covering and moving slowly over terrain and water surface"; "more wispy
+  // like in The Division"; "should also be elevation based"; pushed about by what moves through it, ground_fog.h).
+  // A low layer of billows on the ground or the water: over the terrain's height (its heightmap, "use the heightmap of
+  // the terrain"), or the sea's where the ground is under it, as deep as twice its set depth. Made of the clouds' own
+  // noise volumes at a few metres' scale (the shape's billows, worn by the detail's wisps), thick at the ground and
+  // breaking up toward the layer's top, drifting a third of a metre a second and slowly turning over. In patches (surf.z
+  // how sparse), low ground only (thinning from 40% of surf_b.x metres over the sea, none above it), times how much of
+  // it the fluid holds there (D267). Its light: the haze's, darker in its depths than at its tops.
+  // D267 (the user, 30 Nov 2026: "should render in-world the way clouds do"): marched along the whole view ray, from the
+  // eye to what is seen (150 m at the most; the sky too), not only back from what is seen: what stands in the layer (a
+  // plane, a fence, a wheel) is hidden by the fog in front of it and has none painted on it. Only the part of the ray
+  // low enough to be in the layer is marched (under the reach over the sea and the layer's depth), in 16 steps that
+  // lengthen with the distance.
+  float surf_through = 1.0, surf_lit = 0.0;  // what shows through it, and its own light (of the haze's)
+  if (surf.w > 0.5 && terr.z > 0.5) {
+    const float far_end = 150.0;
+    float deep = surf.y * 2.0;
+    vec3 eye_p = eye_world.xyz;
+    // The slab the layer can lie in: up to the reach over the sea and the layer's depth (the sea's height not known: up
+    // to 30 m over the ground under the eye).
+    float top_y = fog_b.z > 0.5 ? sea + surf_b.x + deep : TerrainHeight(eye_p.xz) + deep + 30.0;
+    float t0 = 0.3, t1 = min(nothing ? far_end : seen, far_end);
+    if (abs(rd.y) > 1e-5) {
+      float tc = (top_y - eye_p.y) / rd.y;
+      if (rd.y > 0.0) t1 = eye_p.y < top_y ? min(t1, tc) : -1.0;
+      else if (eye_p.y > top_y) t0 = max(t0, tc);
+    } else if (eye_p.y > top_y) {
+      t1 = -1.0;
+    }
+    if (t1 > t0) {
+      // Wisps, not a blanket (the user's picture of The Division's ground fog, 21 Nov 2026): thin enough that its
+      // billows show, clumps of a few metres standing higher than the mist between, each sample lit by how high in its
+      // clump it is (bright tops, dim depths), summed from the eye outward so the near billows hide the far ones. Far
+      // off the noise is read coarser (no shimmer).
+      vec2 slow = drift.xy * 0.05;
+      float turn = eye.w * 0.03;
+      // D267, third step: the billows and wisps are carried by the air alone (round what stands, held where it is
+      // still), read through the fluid's two carried layers (a flow map, each started again in turn, weighed so its
+      // start is never seen); the patches and clumps, metres across tens, drift with the wind as before.
+      float fw0 = clamp(ground_f0.z, 0.0, 1.0), fw1 = 1.0 - fw0;
+      float fnorm = inversesqrt(max(fw0 * fw0 + fw1 * fw1, 0.25));  // (their mix as contrasty as either alone)
+      // (Without the fluid, both drift with the wind as before.)
+      vec4 rest_off = ground_w.w > 0.5 ? vec4(-ground_f2.xy * ground_f0.x, -ground_f2.xy * ground_f0.y) : vec4(slow, slow);
+      const int ns = 16;
+      float span = t1 - t0;
+      float through = 1.0, lit = 0.0;
+      for (int i = 0; i < ns; ++i) {
+        float u = (float(i) + dither) / float(ns);
+        float t = t0 + span * pow(u, 1.7);
+        float ds = span * 1.7 * pow(max(u, 0.5 / float(ns)), 0.7) / float(ns);
+        vec3 X = eye_p + rd * t;
+        if (X.y > top_y) continue;
+        float ground_y = TerrainHeightGather(X.xz);
+        if (fog_b.z > 0.5) ground_y = max(ground_y, sea);
+        float over = X.y - ground_y;
+        if (over > deep || over < -0.5) continue;  // (over the layer; under the ground: past a crest)
+        over = max(over, 0.0);
+        float low_ground = fog_b.z > 0.5 ? 1.0 - smoothstep(surf_b.x * 0.4, surf_b.x, ground_y - sea) : 1.0;
+        if (low_ground <= 0.0) continue;
+        // D267: the fluid here (ground_fog.h): how much fog it holds, where it carried this fog from (its billows read
+        // from there, so they swirl, part and close in with the air) and how stirred it is (worn thinner).
+        vec2 guv = (X.xz - ground_w.xy) * ground_w.z;
+        vec2 gedge = min(guv, 1.0 - guv);
+        float gin = ground_w.w > 0.5 ? smoothstep(0.0, 0.08, min(gedge.x, gedge.y)) : 0.0;
+        vec4 ga = gin > 0.0 ? textureLod(groundAmountTex, guv, 0.0) : vec4(1.0, 0.0, 0.0, 0.0);
+        vec4 go = gin > 0.0 && t < 45.0 && ground_f0.w > 0.5 ? textureLod(groundTex, guv, 0.0) : rest_off;
+        if (any(isnan(ga)) || any(isinf(ga))) ga = vec4(1.0, 0.0, 0.0, 0.0);
+        if (any(isnan(go)) || any(isinf(go))) go = rest_off;
+        go = mix(rest_off, clamp(go, vec4(-24.0), vec4(24.0)), gin);
+        float pushed = mix(1.0, clamp(ga.r, 0.0, 2.0), gin) * (1.0 - clamp(ga.b, 0.0, 1.0) * gin);  // (none in a room)
+        float stirred = clamp(ga.g, 0.0, 1.0) * gin;
+        vec2 at = X.xz + slow;
+        float lumps = textureLod(weatherTex, at / 260.0, 0.0).r * 0.7 + textureLod(weatherTex, at / 41.0 + 0.37, 0.0).g * 0.3;
+        float sparse = smoothstep(surf.z, surf.z + 0.22, lumps);
+        // (Thin in the first metres, so the eye is not wrapped in it; gone toward the march's end.)
+        float amount = sparse * low_ground * pushed * smoothstep(0.3, 2.5, t) * (1.0 - smoothstep(110.0, far_end, t));
+        if (amount < 0.002) continue;
+        float hn = over / deep;  // 0 at the ground, 1 at the layer's top
+        vec3 q = vec3(at.x, hn * deep * 2.2 + turn, at.y);
+        // (The three noises' lattices turned from each other, 37 and 69 degrees: their repeats never line up.)
+        float coarse = max(0.5, 2.5 * smoothstep(40.0, 140.0, t));
+        float clump = textureLod(shapeTex, vec3(q.x, turn * 0.6, q.z) / 34.0, coarse).r;
+        const mat2 kTurnB = mat2(0.8, 0.6, -0.6, 0.8), kTurnW = mat2(0.36, -0.933, 0.933, 0.36);
+        // Within 45 m the two carried layers; beyond, a few pixels a billow, one read drifting with the wind (blended
+        // over 35 to 45 m). The wisps only within 45 m: further off they are under a pixel; their mean there.
+        // (ground_f0.w 0: a developer's comparison, NXR_GROUND_FOG_FLOWMAP=0: one read each, drifting, as before.)
+        float near_w = ground_f0.w > 0.5 ? 1.0 - smoothstep(35.0, 45.0, t) : 0.0;
+        float billow = 0.45, wisp = 0.5;
+        if (near_w > 0.0) {
+          vec2 p0 = X.xz + go.xy + ground_f1.xy, p1 = X.xz + go.zw + ground_f1.zw;
+          vec2 qb0 = kTurnB * p0, qb1 = kTurnB * p1, qw0 = kTurnW * p0, qw1 = kTurnW * p1;
+          billow = 0.45 + ((textureLod(shapeTex, vec3(qb0.x, q.y, qb0.y) / 8.0, coarse).r - 0.45) * fw0 +
+                           (textureLod(shapeTex, vec3(qb1.x, q.y, qb1.y) / 8.0, coarse).r - 0.45) * fw1) * fnorm;
+          wisp = 0.5 + ((textureLod(detailTex, vec3(qw0.x, q.y, qw0.y) / 1.9 + vec3(0.0, turn, 0.0), coarse).r - 0.5) * fw0 +
+                        (textureLod(detailTex, vec3(qw1.x, q.y, qw1.y) / 1.9 + vec3(0.0, turn, 0.0), coarse).r - 0.5) * fw1) * fnorm;
+          wisp = mix(0.5, wisp, near_w);
+        }
+        if (near_w < 1.0) {
+          vec2 qb = kTurnB * q.xz;
+          billow = mix(textureLod(shapeTex, vec3(qb.x, q.y, qb.y) / 8.0, coarse).r, billow, near_w);
+          if (ground_f0.w < 0.5 && t < 70.0) {
+            vec2 qw = kTurnW * q.xz;
+            wisp = textureLod(detailTex, vec3(qw.x, q.y, qw.y) / 1.9 + vec3(0.0, turn, 0.0), coarse).r;
+          }
+        }
+        billow = clamp(billow, 0.0, 1.0), wisp = clamp(wisp, 0.0, 1.0);
+        float stands = mix(0.3, 1.0, smoothstep(0.38, 0.72, clump));  // how high the fog stands here, of the layer
+        float hl = hn / stands;
+        float d = (billow * 0.75 + clump * 0.55) * 1.9 - 0.88 - hl * 0.75;
+        d -= (1.0 - wisp) * 0.38 * (0.25 + hl) * (1.0 + 1.2 * stirred);
+        d = smoothstep(0.0, 0.4, d);
+        float part = 1.0 - exp(-surf.x * d * amount * ds);
+        lit += through * part * mix(0.38, 1.2, clamp(hl, 0.0, 1.0)) * (1.0 - 0.2 * d);
+        through *= 1.0 - part;
+        if (through < 0.01) break;
+      }
+      surf_through = through;
+      surf_lit = lit;
+    }
+  }
+  // D231 (native_x_renderer_sky_debug 13): the ground fog alone: red how much it hides (1 - exp(-tau)), green its
+  // density's setting times 10, blue 1 where the sea's height is not known.
+  if (debug == 13) {
+    out_color = vec4(vec3(1.0 - surf_through, surf.x * 0.1, fog_b.z > 0.5 ? 0.0 : 1.0) * view.z, 0.0);
+    return;
+  }
+  // D267, third step (NXR_GROUND_FOG_PROBE=1, a developer's): the field as the fog pass reads it at the eye, in the top
+  // left corner: red inside a room, green 1 with the field, blue how much fog; beside it its 0 to 1 place there.
+  if (ground_f2.z > 2.5) {  // (NXR_GROUND_FOG_PROBE=3: the stored depth in bands: red over 0.02, green over 0.004, blue over 1e-5)
+    out_color = vec4(depth > 0.02 ? 1.0 : 0.0, depth > 0.004 ? 1.0 : 0.0, depth > 1e-5 ? 1.0 : 0.0, 0.0) * view.z;
+    return;
+  }
+  if (ground_f2.z > 1.5) {  // (NXR_GROUND_FOG_PROBE=2: the whole view: red the room 3 m along each ray, blue our fog)
+    vec3 X3 = eye_world.xyz + rd * min(seen, 3.0);
+    vec4 ga3 = textureLod(groundAmountTex, (X3.xz - ground_w.xy) * ground_w.z, 0.0);
+    out_color = vec4(clamp(ga3.b, 0.0, 1.0), clamp(seen / 20.0, 0.0, 1.0), 1.0 - surf_through, 0.0);
+    out_color.rgb *= view.z;
+    return;
+  }
+  if (ground_f2.z > 0.5 && gl_FragCoord.y < 160.0 && gl_FragCoord.x < 320.0) {
+    vec2 guv_e = (eye_world.xz - ground_w.xy) * ground_w.z;
+    vec4 ga_e = textureLod(groundAmountTex, guv_e, 0.0);
+    out_color = gl_FragCoord.x < 160.0 ? vec4(clamp(ga_e.b, 0.0, 1.0), ground_w.w, clamp(ga_e.r, 0.0, 1.0), 0.0)
+                                        : vec4(fract(guv_e), 0.0, 0.0);
+    out_color.rgb *= view.z;
+    return;
+  }
+  // The rain shafts: under the thicker cloud (the clouds' own map), from the cloud base down, slanted by the wind.
+  float tau_rain = 0.0, tau_cells = 0.0;  // (D298: tau_cells, the rain cells' part of it)
+#ifndef CELL_SHAFTS
+#define CELL_SHAFTS 0.5
+#endif
+  if (shafts_now > 0.0 && (fog_off & 16) == 0) {
+    // (D293: the base in the world's metres, as the eye's height is: it was the layer's units, 1,500, the shafts' tops
+    // three times as high as the base at the old scale. NXR_SKY_DEFINES=OLD_CLOUD_SCALE: as before.)
+#ifndef OLD_CLOUD_SCALE
+    float base = cloud.z * max(misc.z, 1e-3);
+#else
+    float base = cloud.z;
+#endif
+    float t_end = min(L, 16000.0);
+    if (rd.y > 1e-4) t_end = min(t_end, (base + 200.0 - eye_h) / rd.y);
+    const float t_start = 500.0;
+    // With the clouds' mass the shafts hang under the storm alone, a kilometre or two across: twenty steps through
+    // 16 km (800 m each) put it down as a few dark blocks (runs cstorm4_in, cstorm4_out). Marched only where the ray
+    // is inside the storm's rain shield and a little round it (a cylinder round its centre); a ray that misses it
+    // has no shaft.
+    float t_from = t_start;
+    if (mass_w.w > 0.5 && storm_b.z > 0.5) {
+      vec2 off = eye_world.xz - storm_a.xy;
+      float reach = storm_a.w * 1.15;
+      float aa = dot(rd.xz, rd.xz), bb = dot(off, rd.xz), cc = dot(off, off) - reach * reach;
+      float disc = bb * bb - aa * cc;
+      if (aa > 1e-8 && disc > 0.0) {
+        float root = sqrt(disc);
+        t_from = max(t_from, (-bb - root) / aa);
+        t_end = min(t_end, (-bb + root) / aa);
+      } else {
+        t_end = t_from;
+      }
+    }
+    if (t_end > t_from && eye_h < base) {
+//@ext sky.fog_ps.6
+      int n = (fog_off & 8192) != 0 && (fog_off & 16384) == 0 ? 10 : 20;
+      // (D298: under rain cells alone, no storm, 12: their curtains are fainter and dithered over the frames; the march
+      // cost 0.1 ms more than the fair sky's fog pass at 20, run d291_d_cost_new.)
+      if (rain_map_on && storm_b.z < 0.5) n = min(n, 12);
+      float dt = (t_end - t_from) / float(n);
+      float t = t_from + dt * dither;
+      float edge = mix(0.74, 0.44, shafts_now);
+      vec2 along = wind_b.xy;  // (D300: the match's wind's way, as the clouds drift; +(6, 3) before, OLD_WIND_WAY)
+      for (int i = 0; i < n; ++i) {
+        float a = eye_h + rd.y * t;
+        vec2 wp = eye.xz + rd.xz * t + drift.xy - along * (base - a) * (0.1 + rain.x);
+        float cell = smoothstep(edge, edge + 0.1, texture(weatherTex, wp / 40000.0).r), cell_part = 0.0;
+        // D232: with the clouds' mass, the shafts hang under where it is gathered (the rain is the clouds').
+        if (mass_w.w > 0.5) cell = smoothstep(0.74, 0.96, MassAt(eye_world.xz + rd.xz * t));
+        // D298: under the cloud that rains there (the rain map; past it the storm's own rain), the cloud it falls from
+        // upwind by the rain's lean as the streaks have it: in the storm's rain as before (its strength there in place of
+        // the eye's, the weather map's patches kept), under a rain cell all of it, as hard as the cell rains.
+        else if (rain_map_on) {
+          float inside;
+          vec2 from = eye_world.xz + rd.xz * t - along * (base - a) * (0.1 + rain.x);
+          float r_storm = RainOfStorm(from);
+          float r_all = rain_map.w > 3.5 ? mix(r_storm, RainMapAt(from, inside).r, inside) : r_storm;
+          float e2 = mix(0.74, 0.44, r_storm);
+          float patchy = r_storm * smoothstep(e2, e2 + 0.1, texture(weatherTex, wp / 40000.0).r);
+          // (A rain cell's curtains at half the storm's density and lit greyer (rain_far below): at its full one a
+          // kilometre or two of a cell's rain round the eye made a dark flat band of the horizon, run d291_a_glide55.)
+          cell_part = r_all > r_storm + 0.02 ? r_all * CELL_SHAFTS : 0.0;
+          cell = max(patchy, cell_part);
+          cell_part = cell_part > patchy ? cell_part : 0.0;
+        }
+        float streak = 0.5 + 0.5 * texture(weatherTex, wp / 1700.0).r;
+        if (snow_share > 0.0) streak = mix(streak, 0.75, snow_share);  // (D302: snow's curtains a soft veil, not streaked)
+#ifndef OLD_CLOUD_SCALE
+        float under = 1.0 - smoothstep(base * 0.77, base * 1.1, a);  // (D293: as 350 m under to 150 over a 1,500 base)
+#else
+        float under = 1.0 - smoothstep(base - 350.0, base + 150.0, a);
+#endif
+//@ext sky.fog_ps.7
+        float d_tau = 0.0007 * shafts_now * cell * streak * under * dt * smoothstep(t_start, t_start + 700.0, t);
+        tau_rain += d_tau;
+        if (cell_part > 0.0) tau_cells += d_tau;
+        t += dt;
+      }
+    }
+  }
+
+  // The fog's own light: the horizon's haze, the sun's glow through it, and the lightning's.
+  float sun_cos = dot(rd, normalize(sun_dir.xyz));
+  // D280: with the eye in a cloud's shadow (the clouds' shadow map, D275, read where the eye is) the haze toward the
+  // sun glows less: down to a third of it under a thick cloud.
+  float sun_at_eye = 1.0;
+#ifndef OLD_SUN_THROUGH
+  // (D290: not with the air's volume, which shades the glow's air place by place.)
+  // (D296: and with the air in the world, for the sky itself, which stays as it was.)
+  if (shadow_map.w > 0.5 && night_amount < 0.5 && (frox.x < 0.5 || (air_a.x > 0.5 && nothing))) {
+    vec3 sl0 = normalize(sun_dir.xyz);
+    vec3 l2 = normalize(vec3(sl0.x, max(sl0.y, 0.12), sl0.z));
+    vec3 q = eye.xyz / max(misc.z, 1e-3);
+    float eye_in_map;  // (D289: through CloudShadowThrough, the soft map; the eye is at the map's middle)
+    if (q.y < cloud.z) sun_at_eye = mix(1.0, CloudShadowThrough(q, l2, eye_in_map), 0.67);
+  }
+#endif
+  vec3 haze_glow = sun_color.rgb * sun_dir.w * (1.0 - night_amount) * 0.3 * pow(max(sun_cos, 0.0), 8.0) * sun_at_eye;
+  vec3 haze = fog_color.rgb + haze_glow + moon_light.rgb * 2.0;
+  // D290: the light shafts (the user, 30 Nov 2026: "Fix the light shafts, either with the screen-space sun rays, or
+  // doing it volumetric"): the air's volume along this pixel to what is seen, how much of the haze's light came from
+  // air in cloud shade (r: this haze; g: the horizon's haze, D238), and what of the sun's own light that takes off.
+  // The beams are the lit air between the shaded: from any side, the sun in view or not. Beyond the volume's reach
+  // the air is lit, as before. OFF by default (Sky::PrepareFroxels): only with NXR_SKY_DEFINES=FROXEL_ON; without
+  // the volume all here is as before (D280's eye in shade included).
+  vec2 frox_shade = night_amount < 0.5 ? FroxelShade(L / rl) : vec2(0.0);
+  vec3 haze_shade = frox_shade.x > 0.0 && !(air_a.x > 0.5 && nothing) ? SunInHaze(fog_color.rgb, haze_glow, sun_cos) * frox_shade.x : vec3(0.0);
+#ifdef FROXEL_VIEW
+  // (A developer's: the volume's sums in place of the scene, red this haze's, green the horizon's (times 4), blue the
+  // sun let through at what is seen.)
+  out_color = vec4(vec3(frox_shade * 4.0, FroxelSun(L / rl)) * view.z, 0.0);
+  return;
+#endif
+  vec3 low = mix(haze, vec3(dot(haze, vec3(0.333))) * 1.08, 0.5);
+  // (D298: a rain cell's curtains lit as a grey veil, the more of the rain theirs, 0.3 to 0.6 of the haze's colour.)
+  vec3 rain_far = fog_color.rgb * mix(0.3, 0.6, tau_cells / max(tau_rain, 1e-6));  // (named rain until 17 Nov 2026, it hid the constants' rain below: the streaks leant by a tenth or so of the fog's colour, whatever the wind)
+  // (D302: falling snow far off is a pale veil, not rain's grey curtains: the flakes scatter nearly all the light.)
+  if (snow_share > 0.0)
+    rain_far = mix(rain_far, mix(fog_color.rgb, vec3(dot(fog_color.rgb, vec3(0.2126, 0.7152, 0.0722))), 0.5) * 1.05, snow_share);
+  // (The rain's streaks take the haze's light as it is without the lightning: lit by a flash's quick strokes the
+  // falling rain was seen in jumps, as under a strobe, "Rainfall still resets/pulls-up when lightning flashes",
+  // 14 Nov 2026.)
+  vec3 calm = haze;
+  if (flash.w > 0.0) {
+    vec3 fd = normalize(flash.xyz - vec3(eye.x, eye_h, eye.z));
+//@ext sky.fog_ps.8 begin
+    vec3 lit = vec3(0.72, 0.8, 1.0) * flash.w * (0.05 + 0.4 * pow(max(dot(rd, fd), 0.0), 8.0));
+//@ext end
+    // (Not the far rain shafts: dark faint curtains from the cloud base to the ground, lit they stood out all at
+    // once as bright columns reaching up into the cloud, which may be what read as the rain "pulling-up when
+    // lightning flashes", 14 Nov 2026: neither the rain's clock nor the antialiasing explains it.)
+    haze += lit, low += lit;
+  }
+  // The rain here ("Then rain", 14 Nov 2026). Streaks on five upright cylinders around the eye, 3 m to 31 m out,
+  // each hidden where the view's depth is nearer: columns around the cylinder, in each a drop every metre or two
+  // falling at 8 to 11 m/s, leaning by the wind's setting. (At first from 1.6 m, with drops 45 cm long every few
+  // metres: few, long, bright lines that crossed each other, "The rain streaks ... look bad".) None under cover. What is rained on is a little darker (wet). Where a drop lands on what lies
+  // flat (the ground, a deck, the sea; not the sides of things: "they look a bit weird on the sides of objects",
+  // 14 Nov 2026), within 45 m a ring spreads, and within 18 m the drop kicks up a small splash ("we should also had
+  // rain kick up"): a few centimetres high for the first third of the drop's second, found from the pixels under this
+  // one in the picture (the ground there, and whether a drop has just landed on it).
+  vec3 rain_light = vec3(0.0);
+  float wet = 1.0, streaks = 0.0;
+  vec3 wet_tint = vec3(0.0);  // (D315: what each colour channel of the wet look is off its brightness's: below)
+  float wet_e = -1.0;  // (D315: the ground's reflectance as found, for WET_ALBEDO_VIEW)
+  float open_here = -1.0;  // (D298: whether what is seen is in the open, once looked up: -1 not yet)
+  // D305: the streaks' and the flakes' fall from the clocks Sky::PrecipClocks sums (and the wind at the eye it follows);
+  // false: as before (NXR_SKY_DEFINES=OLD_PRECIP_FALL, NXR_PRECIP_FALL_AB's off turns).
+#ifndef OLD_PRECIP_FALL
+  bool fall_new = mod(precip_c.z, 2.0) > 0.5;
+#else
+  bool fall_new = false;
+#endif
+  if (rain_now > 0.0 && (fog_off & 32) == 0) {
+//@ext sky.fog_ps.9 begin
+    // The rain's clock: the precipitation's own (precip_a.x, D305's Sky::PrecipClocks: only ever counting on, at most
+    // 0.025 s a pass, wrapped at 3600 s), not the world's (eye.w): the world's is eased toward the server's and set
+    // anew when it is off, which jerks every drop, and it grows with the match, so a drop's place (the clock times its
+    // speed) keeps less and less of a fraction and the rain stutters, then stands still. This one stays under an hour,
+    // where a float still resolves half a millisecond. Its wrap is seamless where the pattern repeats on the hour: the
+    // rings and splashes (Drop: each cell's pace in whole 256 turns an hour, hashed round 256) and the new fall's
+    // streaks (whole 256 rows an hour); the old fall's streaks (OLD_PRECIP_FALL, the A/B's off turns) step once then.
+    float amount = rain_now, tsec = precip_a.x;
+//@ext end
+    // (With most of the lightning's light again, now that a flash is one smooth swell: unlit, the streaks went dark
+    // against the lit scene for the flash's half second and came back after it, as if the rain stopped and began
+    // again: runs fl0 and fl1.)
+    vec3 streak = mix(calm, haze, 0.7) * 0.6 + vec3(0.015);
+    // The cylinders' axis is the way the rain falls (straight down, leant by the wind), so every streak runs along
+    // it: they lean together and draw toward one point, as rain does. (Upright cylinders with a lean on each made
+    // streaks that crossed: run cov2.)
+    // (D300: the way the match's wind blows, wind_b.xy, the clouds' drift's: toward -(6, 3); +(6, 3) before, against
+    // the clouds, NXR_SKY_DEFINES=OLD_WIND_WAY.)
+    vec2 wind_way = wind_b.xy * rain.x;
+#ifndef OLD_WIND_FIELD
+    // D299: by the wind where the eye is (WindLocal: the ground's shelter, rises and slopes, and the gusts), the
+    // setting's lean on open level ground between gusts; at most 69 degrees. (wind_b.w 0: as before.)
+    if (wind_b.w > 0.0) {
+      // (D305: the wind at the eye as Sky::PrecipClocks follows it, over a moment: a gust leaned the whole cylinder of
+      // streaks round the eye at once, and its far side swung up and down with it.)
+      wind_way = (fall_new ? precip_a.zw : WindLocal(eye_world.xyz).xy) * rain.x;
+      float lean = length(wind_way);
+      if (lean > 2.6) wind_way *= 2.6 / lean;
+    }
+#endif
+    vec3 axis = normalize(vec3(-wind_way.x, 1.0, -wind_way.y));
+    vec3 e1 = normalize(cross(axis, vec3(0.0, 0.0, 1.0)));
+    vec3 e2 = cross(axis, e1);
+    float along_ray = dot(rd, axis);
+    vec3 off = rd - along_ray * axis;
+    float flat_len = length(off);
+    float ang = atan(dot(off, e1), dot(off, e2));
+//@ext sky.fog_ps.10 begin
+    // (The old fall's, fall_new false: where along the rain's way the eye is, for the drops' places. Not the eye's
+    // place in the world, which is large away from the origin and moves the drops along their way as the eye walks or
+    // drives with the wind: the level D305 counts the drops' heights from (precip_a.y: the eye's height, followed up at
+    // once and down no faster than half the slowest fall), along the way. The eye's going across moves no drop.)
+    float eye_along = precip_a.y * axis.y;
+//@ext end
+    float sum = 0.0;
+    // A downpour (the user, 17 Nov 2026: "make the rain itself more visible/dense at 100% weather"): from 75% of the
+    // weather up, more drops in each column, longer and brighter, and a sixth cylinder further out.
+    float heavy = smoothstep(0.75, 1.0, amount);
+    // D305: the new fall (fall_new). The drops are placed in a SHEARED frame, not a turned one: a drop's place is its
+    // column's place on the level plus the lean times its height (the way a drop blown by the wind falls), so a change
+    // of the lean moves the drops sideways only, never up. (Turned with the lean, as before, the whole field swung round
+    // the eye with every gust: the drops far up the lean, looking up into the rain, went up and down with it.) The ray
+    // in that frame: per metre of it, sh across the level (where the columns stand) and rd.y up.
+    vec2 sh = rd.xz + wind_way * rd.y;
+    float sh_len = length(sh);
+    float sh_ang = atan(sh.x, -sh.y);  // (round the up axis, from the same side as `ang` at no lean)
+    // (A column's slant crosses the level at a slant: across it, a metre round the level is this much less. The
+    // streaks kept as thin as before by it.)
+    vec2 sh_t = vec2(-sh.y, sh.x) / max(sh_len, 1e-4);  // (the way round, on the level)
+    float sh_across = fall_new ? sqrt(max(1.0 - pow(dot(sh_t, wind_way), 2.0) / (1.0 + dot(wind_way, wind_way)), 0.05)) : 1.0;
+    // The drops' heights from the world's level, not the eye's (precip_a.y, Sky::PrecipClocks: the eye's height,
+    // followed up at once and down no faster than half the slowest fall): the eye's own rise does not lift them.
+    float eye_h = fall_new ? precip_a.y : 0.0;
+    // (And as many in each way the eye looks: a cylinder's places a ray passes in a unit of the view go as its radius
+    // squared over the cube of the ray's share across the cylinder's axis: flat_len turned, sh_len sheared.)
+    float sh_seen = pow(clamp(sh_len / max(flat_len, 1e-3), 0.0, 8.0), 3.0);
+    for (int i = 0; i < 6; ++i) {
+      float fi = float(i);
+      if (i == 5 && heavy < 0.01) break;
+      float R = 3.0 * pow(1.8, fi);
+      float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
+      float y = fall_new ? rd.y * t : eye_along + along_ray * t;
+      // (D305: the new fall's columns as close as a downpour's, always: a downpour drew more columns and closer drops,
+      // and each change of how hard it rained moved every column round its cylinder and every drop along its column.
+      // Fewer of them shown instead, below, as many in all.)
+      float per_m = 14.0 / (1.0 + 0.7 * fi) * (fall_new ? 1.8 : 1.0 + 0.8 * heavy);  // (more columns in a downpour)
+      float u = (fall_new ? sh_ang : ang) * R * per_m + fi * 17.3;
+      float wpx = max(fwidth(u), 1e-4);
+      if (t > seen || flat_len < 0.05) continue;
+      float col = floor(u);
+//@ext sky.fog_ps.11 begin
+      float h1 = h21(vec2(col, fi * 7.0 + 1.0)), h2 = h21(vec2(col, fi * 7.0 + 2.0)), h3 = h21(vec2(col, fi * 7.0 + 3.0));
+//@ext end
+      float half_w = 0.002 * per_m;  // half as thick as at first ("make the world rain itself about 50% thinner")
+      float across = 1.0 - smoothstep(0.0, max(half_w, wpx), abs(fract(u) - 0.5 - (h1 - 0.5) * 0.6) * sh_across);
+      across *= clamp(half_w / wpx, 0.15, 1.0);
+//@ext sky.fog_ps.12
+      float period = (1.2 + 1.3 * h2) * (1.0 - 0.35 * heavy);
+      float v, row;
+      if (fall_new) {
+        // D305: each column's drops a fixed height apart (a downpour's spacing) and falling at a fixed speed straight
+        // down the sheared frame (8 to 11 m/s down, the wind's way across with the lean), on the precipitation's own
+        // clock (precip_a.x, Sky::PrecipClocks: only ever counting on, a step a pass of at most 0.025 s, so a drop moves
+        // at most a third of the closest spacing a pass). Before, the clock (up to an hour) went times the speed over
+        // the spacing as it was NOW: the spacing closed in a downpour (from 75% of the rain here), so each change of how
+        // hard it rained counted the clock's whole hour of rows again at the new spacing and the streaks slid up the
+        // columns, and down again (the user, 4 Dec 2026: "Rain and Snow play in both directions, and should only flow
+        // downward, never upward"). Each column's speed in steps that fall a whole 256 rows in the clock's hour, so its
+        // wrap at the hour moves the rows by whole 256s (hashed round 256: the same drop): no jump then either.
+        period = (1.2 + 1.3 * h2) * 0.65;
+        float speed = 8.0 + 3.0 * h1;
+        float pace = floor(speed * 3600.0 / (256.0 * period) + 0.5) * (256.0 / 3600.0);  // (rows a second of the clock)
+        v = (y + eye_h) / period + mod(precip_a.x * pace + h3 * 10.0, 256.0);
+        row = mod(floor(v), 256.0);
+      } else {
+#ifndef OLD_RAIN_HASH
+      // D303: the drops' rows counted round 256 and the clock's part wrapped with them. The rain's clock runs to an hour
+      // (rain.z), so the row grew to 50,000 and the hash's input (col + row x 13) x 456 past 2^24, where a float keeps no
+      // fraction: after about ten minutes of rain every row of a column hashed alike and its drops all showed or none
+      // did. Wrapping the clock's part by 256 rows moves v by whole rows only, and the row is hashed round 256, so the
+      // streaks go on without a jump; their hash's input stays as small as at the clock's start. (OLD_RAIN_HASH: before.)
+      v = y / period + mod(tsec * (8.0 + 3.0 * h1) / period + h3 * 10.0, 256.0);
+      row = mod(floor(v), 256.0);
+#else
+      v = (y + tsec * (8.0 + 3.0 * h1)) / period + h3 * 10.0;
+      row = floor(v);
+#endif
+      }
+      float show_p = amount * 0.85 + 0.13 * heavy;
+      // (D305: as many drops as before over the cylinder: the share of the closer places shown times the share of them
+      // the old spacing and columns had, 1 in a full downpour.)
+      if (fall_new) show_p *= (1.0 + 0.8 * heavy) / 1.8 * 0.65 / (1.0 - 0.35 * heavy) * sh_seen;
+      float on = step(1.0 - show_p, h21(vec2(col + row * 13.0, fi + 40.0)));
+      if (i == 5) on *= heavy;
+      float f = fract(v);
+      float len = 0.3 / period * (1.0 + 0.15 * fi) * (1.0 + 0.45 * heavy);
+      float along = smoothstep(0.0, len * 0.2, f) * (1.0 - smoothstep(len * 0.6, len, f));
+//@ext sky.fog_ps.13 begin
+      if (Covered(eye_world.xyz + rd * t) > 0.5) continue;
+      sum += on * along * across * 0.55 / (1.0 + 0.3 * fi);
+//@ext end
+    }
+    // A streak brightens what is behind it by a share (the pass's alpha, over 1) more than it adds a light of its
+    // own, so it shows as well against a bright sky as against a dark one. (Only adding, the streaks were lost
+    // against the lightning's glow, which is strongest high up: as a flash faded they came back from the bottom of
+    // the view upward, "Rainfall still looks like it's being pulled-up when lightning flashes", 14 Nov 2026.)
+    // (Shown nearly up to where the eye looks along the rain: looking up, the streaks fan out from that point as
+    // rain coming at the eye does. Hidden from further off, a look up into a storm showed no rain at all.)
+    // D195: thinner still within about 30 degrees of that point (the user, 18 Nov 2026: looking "toward the direction
+    // rain is coming from ... looks like the player is in a circular tunnel": the cylinders' streaks lined up in rings).
+    streaks = min(sum, 1.0) * smoothstep(0.05, 0.16, flat_len) * mix(0.25, 1.0, smoothstep(0.16, 0.5, flat_len));
+    rain_light = streak * streaks * (0.45 + 0.45 * heavy);
+    // (Not what faces down, a roof's or a porch's underside: 30 cm over a thin roof's underside is out in the rain
+    // above it, and rings, splashes and the wet showed on the inside of the roofs: the user, 17 Nov 2026.)
+//@ext sky.fog_ps.15 begin
+    float open = facing.y < -0.5 ? 0.0 : 1.0 - Covered(P + vec3(0.0, 0.3, 0.0));
+//@ext end
+    if (!nothing && seen > 1.2) {
+//@ext sky.fog_ps.16
+      open_here = open;
+      if (!rain_map_on) wet = 1.0 - 0.12 * amount * open;  // (D298: with the rain map, by the ground's wetness: below)
+      if (seen < 45.0 && facing.y > 0.96 && open > 0.5 && P.y < eye_world.y - 0.05) {
+        vec4 drop = Drop(P.xz, amount, tsec);
+        float rr = length(P.xz - drop.xy);
+        float ring = (1.0 - smoothstep(0.0, 0.012, abs(rr - drop.z * 0.13))) * (1.0 - drop.z) * (1.0 - drop.z);
+        rain_light += streak * ring * drop.w * 0.6 * (1.0 - smoothstep(25.0, 45.0, seen));
+      }
+    }
+    // The kick-up. Toward the ground in the picture: the way the rays go down.
+    if (seen > 1.2) {
+      float dir = r_down.y < 0.0 ? 1.0 : -1.0;
+      float ray_px = length(r_down);
+      // How far off the ground under this pixel is (8 pixels down, of a 1440 pixel view), for the splash's size here.
+      float scale = view.y / 1440.0;
+      float d0 = texelFetch(depthTex, ivec2(gl_FragCoord.xy + vec2(0.0, dir * 8.0 * scale)), 0).r;
+      float w0 = fog_b.x / max(d0, 1e-7);
+      if (d0 > 1e-6 && w0 < 18.0) {
+        float step_px = clamp(0.08 / (ray_px * w0) / 8.0, 1.0, 10.0);
+        float kick = 0.0;
+        vec3 before = vec3(0.0);
+        for (int k = 1; k <= 9; ++k) {
+          vec2 q = gl_FragCoord.xy + vec2(0.0, dir * float(k) * step_px);
+          if (q.y < 0.0 || q.y >= view.y) break;
+          float dq = texelFetch(depthTex, ivec2(q), 0).r;
+          if (dq <= 1e-6) continue;
+          float wq = fog_b.x / dq;
+          vec3 rq = ViewRay(q);
+          vec3 G = eye_world.xyz + rq * wq;
+          vec3 was = before;
+          before = G;
+          if (k == 1) continue;
+          float away = wq * length(rq);
+          // Flat ground only (it hardly rises from one place to the next), not behind what this pixel shows, and
+          // under the eye: what lies flat and is seen from beneath (a ceiling, a roof's underside) faces down.
+          if (away > 18.0 || away > seen + 0.05 || abs(G.y - was.y) > 0.5 * length(G.xz - was.xz) + 0.003 ||
+              G.y > eye_world.y - 0.05)
+            continue;
+          vec4 drop = Drop(G.xz, amount, tsec);
+          if (drop.w < 0.5 || drop.z > 0.3 || Covered(G + vec3(0.0, 0.3, 0.0)) > 0.5) continue;
+          float off = length(G.xz - drop.xy);
+          float high = float(k) * step_px * ray_px * wq;
+          float top = 0.075 * sin(3.14159 * drop.z / 0.3);
+          if (off < 0.03 && high < top) kick = max(kick, (1.0 - off / 0.03) * (1.0 - 0.6 * high / max(top, 1e-4)));
+        }
+        rain_light += streak * kick * 0.8;
+      }
+    }
+  }
+  // D302: the falling snow here: flakes, not streaks. On six cylinders round the eye (1.6 m to 26 m out), each hidden
+  // where the view's depth is nearer and under cover as the rain's streaks are, the cylinders' axis the way the flakes
+  // go: they fall at 1.4 m/s and the wind (D299's here, its gusts in it) carries them, so in a gale they are driven
+  // near level (a lean of 4 at the most, 76 degrees). On each, cells of a fifth of a metre and more (wider further out),
+  // in each column of cells a flake every cell or so at the snowfall's share, each tumbling a little side to side as it
+  // falls. A flake is a soft disc of 4 to 12 mm (bigger in heavy snow, as flakes clump), stretched along its way by
+  // what it travels in a 60th of a second; never under about a pixel and a half across, fainter for it (its light kept),
+  // so far off the flakes are a fine haze. Lit as snow is (SnowLight: the sky and the sun or the moon, a little forward
+  // glow toward the sun), over the scene by how much each covers. Rain's streaks for the share that is rain.
+  float flakes = 0.0;
+  vec3 flake_light = vec3(0.0);
+#ifndef OLD_SNOW
+  if (snow_now > 0.0 && (fog_off & 32) == 0) {
+    float tsec = rain.z;
+    vec2 wv = wind_b.xy * max(wind_b.z, 0.0);  // (m/s, the way it blows)
+#ifndef OLD_WIND_FIELD
+    if (wind_b.w > 0.0) wv = (fall_new ? precip_a.zw : WindLocal(eye_world.xyz).xy) * max(wind_b.z, 0.0);  // (D305: followed)
+#endif
+    // (The lean: the wind at the flakes' height, a few metres up, is weaker than the match's; and a flake's own
+    // fall is slowed and tumbled in it. As the wind's speed over 6 m/s: 48 degrees at 6.7 m/s (the match's 30%), 73 at
+    // 20 m/s, at most 76.)
+    const float kFall = 1.4;
+    vec2 lean = wv / 6.0;
+    float ll = length(lean);
+    if (ll > 4.0) lean *= 4.0 / ll;
+    vec3 axis = normalize(vec3(-lean.x, 1.0, -lean.y));
+    vec3 e1 = normalize(cross(axis, vec3(0.0, 0.0, 1.0)));
+    vec3 e2 = cross(axis, e1);
+    float along_ray = dot(rd, axis);
+    vec3 off = rd - along_ray * axis;
+    float flat_len = length(off);
+    float ang = atan(dot(off, e1), dot(off, e2));
+    float speed = kFall * sqrt(1.0 + dot(lean, lean));  // (along the axis, m/s)
+    float blur = speed / 60.0;
+    float heavy = smoothstep(0.5, 1.0, snow_now);
+    // D305: the new fall (fall_new), as the rain's streaks: in a sheared frame (a flake's place its column's on the
+    // level plus the lean times its height), so a gust moves the flakes sideways, never up; each column's flakes a
+    // fixed height apart, falling 1.4 m/s straight down the frame (along the lean in the world) on the precipitation's
+    // clock, their heights from the world's level (precip_b.x: the eye's height, followed down no faster than half the
+    // slowest flake). Before, the clock (up to an hour) went times the speed and the spacing as they were NOW, both from
+    // the wind at the eye with its gusts: each gust counted the clock's whole hour of fall again at the new speed, and
+    // the flakes rushed up and down by many metres a second (run d298_c_rainedge's trace: -80 to +65 m/s at clock 600).
+    vec2 sh = rd.xz + lean * rd.y;
+    float sh_len = length(sh);
+    float sh_ang = atan(sh.x, -sh.y);
+    float slant = sqrt(1.0 + dot(lean, lean));  // (a metre up the frame is this many along the flake's way)
+    float sh_tl = dot(vec2(-sh.y, sh.x) / max(sh_len, 1e-4), -lean);  // (the way round against the lean, on the level)
+    float sh_seen = pow(clamp(sh_len / max(flat_len, 1e-3), 0.0, 8.0), 3.0);  // (as many in each way: as the streaks')
+    // (Its light: the sky all round, half the sun's as from a side, more toward the sun: ice scatters forward.)
+    vec3 ls = normalize(sun_dir.xyz);
+    float fwd = 0.9 + 1.2 * pow(max(dot(rd, ls), 0.0), 6.0);
+    vec3 lit = SNOW_ALBEDO * (0.5 * (SnowSky(vec3(0.0, 1.0, 0.0)) + SnowSky(normalize(vec3(-rd.x, 0.15, -rd.z)))) +
+                              (sun_color.rgb * sun_dir.w * (1.0 - sun_color.w) * clamp(world_light.x, 0.0, 1.0) * SNOW_SUN * fwd +
+                               moon_light.rgb * 1.5) * view.z);
+    // (And no darker than the snow's own veil a little brightened: against a bright snowy sky flakes lit as above
+    // were grey dashes that read as rain, run d295_b_blizzard.)
+    vec3 veil = mix(fog_color.rgb, vec3(dot(fog_color.rgb, vec3(0.2126, 0.7152, 0.0722))), 0.6) * 1.35 * view.z;
+    lit = max(lit, veil * (1.0 - 0.7 * sun_color.w));
+    float clear = 1.0;  // (what shows through all the flakes in front)
+    for (int i = 0; i < 6; ++i) {
+      float fi = float(i);
+      float R = 1.6 * pow(1.75, fi);
+      float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
+      if (t > seen || flat_len < 0.05) continue;
+      float y = fall_new ? rd.y * t + precip_b.x : along_ray * t;
+      float cell = 0.2 * (1.0 + 0.4 * fi);
+      // (Before, the rows were drawn further apart in a strong wind, so at 60 frames a second a flake never moved more
+      // than a third of the way to the next: the spacing followed the gusts too. In the sheared frame a flake falls
+      // 1.4 m/s against the rows' fixed 0.2 m and more however hard it blows; as few flakes as before are shown there.)
+      float cell_v = fall_new ? cell : max(cell, blur * 3.2);
+      float u = (fall_new ? sh_ang : ang) * R / cell;
+      float px_m = max(fwidth(u), 1e-4) * cell;  // (metres a pixel at this cylinder)
+      float col = floor(u);
+      float h1 = h21(vec2(col, fi * 7.0 + 61.0)), h3 = h21(vec2(col, fi * 7.0 + 63.0));
+      float v, row;
+      vec2 id;
+      if (fall_new) {
+        // (Each column's pace in steps that fall a whole 256 rows in the clock's hour: no jump at its wrap.)
+        float pace = floor((0.8 + 0.4 * h1) * kFall * 3600.0 / (256.0 * cell) + 0.5) * (256.0 / 3600.0);  // (rows a second)
+        v = y / cell_v + mod(precip_a.x * pace + h3 * 10.0, 256.0);
+        row = mod(floor(v), 256.0);
+        id = vec2(col, row + fi * 101.0);
+      } else {
+        v = (y + tsec * speed * (0.8 + 0.4 * h1)) / cell_v + h3 * 10.0;
+        row = floor(v);
+        id = vec2(col, mod(row, 4096.0) + fi * 101.0);  // (kept small for the hash: the clock runs to an hour)
+      }
+      float show_p = snow_now * (0.55 + 0.35 * heavy);
+      if (fall_new) show_p *= cell / max(cell, blur * 3.2) * sh_seen;  // (D305: as many as before, as the streaks)
+      float present = step(1.0 - show_p, h21(id + 0.37));
+      if (present <= 0.0) continue;
+      float ha = h21(id + 5.1), hb = h21(id + 9.7), hc = h21(id + 13.3);
+      float tumble = 1.3 + 1.5 * hc;
+#ifndef OLD_PRECIP_FALL
+      tumble = floor(tumble * 572.958 + 0.5) / 572.958;  // (D305: whole turns in the clock's hour: no jump at its wrap)
+#endif
+      float fx = 0.5 + 0.3 * (ha - 0.5) + 0.14 * sin(tsec * tumble + hc * 6.2832);
+      float fy = 0.5 + 0.3 * (hb - 0.5);
+      vec2 d = vec2((fract(u) - fx) * cell, (fract(v) - fy) * cell_v);
+      if (fall_new) {
+        // (In the world's metres: a step round the level and a step up the frame (along the lean) are not at right
+        // angles: d.y along the flake's way, d.x across it.)
+        float along = d.x * sh_tl / slant + d.y * slant;
+        float all2 = d.x * d.x + 2.0 * d.x * d.y * sh_tl + d.y * d.y * slant * slant;
+        d = vec2(sqrt(max(all2 - along * along, 0.0)), along);
+      }
+      d.y = max(abs(d.y) - blur * 0.5, 0.0);
+      float rad = (0.002 + 0.004 * hc) * (1.0 + heavy);
+      float drawn = max(rad, 0.75 * px_m);
+      float a = (1.0 - smoothstep(drawn * 0.3, drawn, length(d))) * min((rad * rad) / (drawn * drawn), 1.0);
+      a *= 0.9;
+      if (a <= 0.002) continue;
+      if (Covered(eye_world.xyz + rd * t) > 0.5) continue;
+      flakes += clear * a;
+      clear *= 1.0 - a;
+    }
+    flakes *= smoothstep(0.02, 0.1, flat_len);  // (looking straight along their way: they come at the eye)
+    flake_light = lit;
+  }
+#endif
+  // D298: what was rained on is darker for as long as it is wet (the rain map's wetness: it rises while it rains there
+  // and dries over minutes after, Sky::PrepareRainMap), in the open only (the rain's cover, as the rain's own). The sea
+  // only while it rains on it. native_x_renderer_ground_wet sets it everywhere (wet under a clear sky too). Soaked
+  // ground 18% darker (WET_DARK; the sea 12% while it rains, as all was before): a film of water darkens a bright
+  // surface such as sand by a quarter, a dark one by more (Lekner and Dorf 1988), and the light here is what is drawn,
+  // not the surface's own colour, so the one number stays on the light side of that.
+#ifndef WET_DARK
+#define WET_DARK 0.18
+#endif
+#ifndef WET_LIGHT
+#define WET_LIGHT 2.0
+#endif
+  if (rain_map_on && !nothing && seen > 1.2) {
+    float inside;
+    vec2 rm = RainMapAt(P.xz, inside);
+    // (The sea where its draws are (the mask, as the sea's reflection takes it) and what is seen there is them; the
+    // plane's height alone took the beach's flat sand within half a metre of it for the sea, run d291_d_wetclear.)
+    bool water;
+    if (mod(ssr.z, 10.0) > 0.5) {
+      float sea_d = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
+      water = sea_d > 0.0 && abs(sea_d - depth) <= 0.002 * depth;
+    } else {
+      water = fog_b.z > 0.5 && facing.y > 0.96 && P.y < sea + 0.1;
+    }
+    float soaked = water ? rm.r : (rain_map_b.z >= 0.0 ? clamp(rain_map_b.z, 0.0, 1.0) : rm.g);
+    if (soaked > 0.002) {
+      if (open_here < 0.0) open_here = facing.y < -0.5 ? 0.0 : 1.0 - Covered(P + vec3(0.0, 0.3, 0.0));
+#ifdef OLD_WET_DARK
+      wet = 1.0 - (water ? 0.12 : WET_DARK) * soaked * open_here;
+#else
+      // D315: the ground by OpenPBR's coat darkening, the film of water a coat on it (lib/sky/wet_darkening.glsl): by
+      // its own reflectance, per colour channel, in place of WET_DARK's one number. Its reflectance is the scene's
+      // colour over the light that falls here, the sky's and the sun's as the snow is lit (SnowLight: one look at the
+      // game's shadow map) times WET_LIGHT, held to 0.03 to 0.85 where that light is not the game's (dusk, a lamp).
+      // WET_LIGHT: the game lights its world brighter than our sky's own measure (as SNOW_SCENE found for the snow):
+      // without it Wake Island's sunlit sand came out at 0.6 to over 1 (NXR_SKY_DEFINES=WET_ALBEDO_VIEW, run
+      // d315_view), with 2 at 0.3 to 0.5, about what such sand is. Soaked sand (about 0.4) keeps some 65% of its
+      // light, dark earth 55%, and the weaker channels go first, so it deepens in colour. The sea as before.
+      if (water) {
+        wet = 1.0 - 0.12 * soaked * open_here;
+      } else {
+        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+        float hc = ShadowCoverHeight(P + facing * 0.3);
+        vec3 white = SnowLight(facing, hc > 0.9 && hc < 1e8 ? 0.0 : 1.0) / SNOW_ALBEDO * WET_LIGHT;
+        const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+        vec3 e = clamp(here / max(dot(white, kL), 1e-4), vec3(0.03), vec3(0.85));
+        wet_e = dot(here, kL) / max(dot(white, kL), 1e-4);
+        vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), soaked * open_here);
+        wet = dot(wet_rgb, kL);
+        wet_tint = wet_rgb - wet;
+      }
+#endif
+    }
+  }
+  // D302: the snow lying on what the view holds (the weather model's "snow cover from snowfall and melting"): the rain
+  // map's cover where each pixel is (it grows with the snow that falls there and melts, Sky::PrepareRainMap; or as set
+  // everywhere), laid over the scene in its place as white snow lit as snow is (SnowLight) - a layer in this pass, not
+  // the game's own textures:
+  //  - on what faces up only (the facing from the view's depth four places round, 1 to 4 pixels off by the distance,
+  //    each side the nearer of the two so an edge does not bend it): whole to 37 degrees of slope, none past 63; none
+  //    on walls and undersides;
+  //  - not under cover: what has something within SNOW_ROOF m over it along the game's shadow map's light (a roof, a
+  //    deck's overhang, a vehicle, a tree); a taller thing's shadow is the open sky's shade and keeps its snow;
+  //  - not on the sea (its mask, as the wetness), the sky, or what is within 1.2 m of the eye (what is held);
+  //  - deeper in hollows (the terrain's height against its mean 6 m round) and in the wind's lee (D299's map: where the
+  //    wind is slowed), thinner on exposed rises; laid in patches (the weather map's noise at 23 and 4 m) that join up
+  //    as it deepens, so a thin cover is patchy and a deep one whole;
+  //  - a soft sparkle in the sun within 12 m; the wet look gone under it (wet).
+  // At night, where a lamp lights the ground brighter than the snow would be lit, the lamp's light (the scene's own) is kept.
+#ifndef SNOW_ROOF
+#define SNOW_ROOF 6.0
+#endif
+#ifndef SNOW_BURY
+#define SNOW_BURY 1.5
+#endif
+  float snow_c = 0.0;
+  vec3 snow_rgb = vec3(0.0);
+#ifndef OLD_SNOW
+  if (snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2) {
+    float lie = snow.y >= 0.0 ? clamp(snow.y, 0.0, 1.0) : SnowMapAt(P.xz);
+    bool on_sea = false;
+    if (mod(ssr.z, 10.0) > 0.5) {
+      float sea_d = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
+      on_sea = sea_d > 0.0 && abs(sea_d - depth) <= 0.002 * depth;
+    } else {
+      on_sea = fog_b.z > 0.5 && facing.y > 0.96 && P.y < sea + 0.1;
+    }
+    if (lie > 0.002 && !on_sea) {
+      vec2 px = gl_FragCoord.xy;
+      // (Further apart further off: one pixel's steps of the stored depth on far slopes made terraces whose edges
+      // stood up as bright dashes along the contours, run d295_d_iwo.)
+      float np = floor(clamp(seen / 30.0, 1.0, 4.0));
+      vec3 pl = SnowPoint(px - vec2(np, 0.0)), pr = SnowPoint(px + vec2(np, 0.0));
+      vec3 pd = SnowPoint(px - vec2(0.0, np)), pu = SnowPoint(px + vec2(0.0, np));
+      vec3 dx = length(pr - P) < length(P - pl) ? pr - P : P - pl;
+      vec3 dy = length(pu - P) < length(P - pd) ? pu - P : P - pd;
+      vec3 N = cross(dx, dy);
+      N = dot(N, N) > 1e-12 ? normalize(N) : facing;
+      if (dot(N, rd) > 0.0) N = -N;
+      float up = smoothstep(0.45, 0.8, N.y);
+      if (up > 0.0) {
+        float amount = lie * up;
+        // (Hollows and rises: on the terrain only, within half a metre of its heightmap.)
+        if (terr.z > 0.5) {
+          float g0 = TerrainHeightGather(P.xz);
+          float on_ground = 1.0 - smoothstep(0.3, 0.9, abs(P.y - g0));  // (faded: an airfield's pad over it showed its edge)
+          if (on_ground > 0.0) {
+            float ring = 0.25 * (TerrainHeightGather(P.xz + vec2(6.0, 0.0)) + TerrainHeightGather(P.xz - vec2(6.0, 0.0)) +
+                                 TerrainHeightGather(P.xz + vec2(0.0, 6.0)) + TerrainHeightGather(P.xz - vec2(0.0, 6.0)));
+            amount *= 1.0 + 0.3 * on_ground * clamp((ring - g0) / 1.2, -1.0, 1.0);
+          }
+        }
+        // (The lee: D299's map, its wind's speed there against the open ground's; only with a wind to drift it.)
+        if (mod(wind_map.w, 2.0) > 0.5 && wind_b.z > 2.0) {
+          vec2 wn = vec2(textureSize(windMapTex, 0));
+          vec2 wuv = (P.xz / max(wind_map.z, 1.0) - wind_map.xy) / max(wn, vec2(1.0));
+          vec2 we = min(wuv, 1.0 - wuv);
+          if (min(we.x, we.y) > 0.0) {
+            vec4 wt = textureLod(windMapTex, clamp(wuv, vec2(0.0), vec2(1.0)), 0.0);
+            float sp = length(wt.xy);
+            if (!(isnan(sp) || isinf(sp))) {
+              float drift_by = smoothstep(2.0, 8.0, wind_b.z);
+              amount *= 1.0 + drift_by * (0.4 * clamp(1.0 - sp, 0.0, 1.0) - 0.15 * clamp(sp - 1.1, 0.0, 1.0));
+            }
+          }
+        }
+        // (Not what is under 0.9 m of the point: grass casts into the shadow map, and snow buries it.)
+        // D304: where the blocker map reaches, whatever stands over the point along the snow's way keeps it off, however
+        // high (a hangar's roof); past it, as before, only what is within SNOW_ROOF along the sun (a taller thing's
+        // shadow is the open sky's shade).
+        // (9 Dec 2026, the Christmas test pass: the blocker map looked up once, a 0.5 m texel, left square bare patches
+        // beside every clump of tall grass and scrub on Wake Island's snow (run xmas5, shot 112). Now four looks a third
+        // of a metre round, each a quarter; and on the blocker map only what stands SNOW_BURY over the point holds the
+        // snow off: lower, the snow buries it.)
+        float held = 0.0;
+        for (int k = 0; k < 4; ++k) {
+          vec3 q = P + N * 0.3 + vec3(k == 0 || k == 3 ? 0.33 : -0.33, 0.0, k < 2 ? 0.33 : -0.33);
+          float q_top;
+          if (BlockTop(q, q_top)) {
+            held += q_top - q.y > SNOW_BURY ? 0.25 : 0.0;
+          } else {
+            float h = ShadowCoverHeight(q);
+            held += h > 0.9 && h < SNOW_ROOF ? 0.25 : 0.0;
+          }
+        }
+        amount *= 1.0 - held;
+        float n1 = textureLod(weatherTex, P.xz / 23.0, 0.0).r, n2 = textureLod(weatherTex, P.xz / 4.1 + 0.37, 0.0).g;
+        float n = clamp(n1 * 0.65 + n2 * 0.35, 0.0, 1.0);
+        snow_c = max(smoothstep(n - 0.15, n + 0.15, amount * 2.0), 0.5 * amount) * smoothstep(0.0, 0.05, amount);
+        if (snow_c > 0.0) {
+          // (In the game's own shadow the sun's light is off: four looks round the point, half a metre apart, so the
+          // shadow map's own steps on a slope in shade do not stand out as lit dashes, run d295_e_iwo.)
+          // (D304: the sun's shadow map's, whatever covers the snow.)
+          float sunlit = 0.0;
+          for (int k = 0; k < 4; ++k) {
+            float a = 2.0944 * float(k);
+            float h = ShadowCoverHeight(P + N * 0.3 + (k == 0 ? vec3(0.0) : 0.5 * vec3(cos(a), 0.0, sin(a))));
+            sunlit += h > 0.9 && h < 1e8 ? 0.0 : 0.25;
+          }
+          snow_rgb = SnowLight(N, sunlit);
+          // How bright: the light worked out here (the sky's and the sun's in our sky's own measure) knows nothing of
+          // how the game lights its world (its own key and ambient by the hour, its shadows, D295's dimming), and at
+          // dusk and under an overcast it left the snow no brighter than the sand under it (runs d295_b_air_light_dusk,
+          // d295_b_blizzard). So the brighter of it and SNOW_SCENE times the scene's own light round the pixel (five
+          // places 6 pixels apart, the ground's texture evened out): a ground of about a third of snow's reflectance
+          // lit as the game lights it, at most 0.95. Its colour: the light worked out, with SNOW_TINT of the scene's (the game's dusk warmth).
+          vec3 under = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+          const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+          float o = 6.0 * view.y / 720.0;
+          vec2 lim = view.xy - 1.0;
+          vec3 round_it = under + texelFetch(sceneTex, ivec2(clamp(px + vec2(o, 0.0), vec2(0.0), lim)), 0).rgb +
+                          texelFetch(sceneTex, ivec2(clamp(px - vec2(o, 0.0), vec2(0.0), lim)), 0).rgb +
+                          texelFetch(sceneTex, ivec2(clamp(px + vec2(0.0, o), vec2(0.0), lim)), 0).rgb +
+                          texelFetch(sceneTex, ivec2(clamp(px - vec2(0.0, o), vec2(0.0), lim)), 0).rgb;
+          round_it *= 0.2;
+          if (any(isnan(round_it)) || any(isinf(round_it))) round_it = vec3(0.0);
+          if (any(isnan(under)) || any(isinf(under))) under = vec3(0.0);
+          float la = max(dot(snow_rgb, kL), 1e-4), ls = dot(round_it, kL);
+          vec3 tint = mix(snow_rgb / la, ls > 1e-4 ? round_it / ls : snow_rgb / la, SNOW_TINT);
+          // (Six tenths of the scene's excess, tried against a dark pad's outline at dusk, left the snow there a muddy
+          // brown, run d295_e_light_dusk: all of it, and the outline stays.)
+          float lum = max(la, min(SNOW_SCENE * ls, 0.95));
+          snow_rgb = tint * lum * (0.95 + 0.07 * n2) * mix(1.0, clamp(dot(under, kL) / max(ls, 1e-4), 0.8, 1.15), 0.4);
+          // A soft sparkle: a few grains in a hundred catch the sun toward the eye, changing as the eye moves.
+          if (sunlit > 0.5 && seen < 12.0 && sun_dir.w > 0.0) {
+            vec3 hv = normalize(normalize(sun_dir.xyz) - rd);
+            // (The grain's cell kept small before the hash: h21 of a world place times 70 runs out of the float's
+            // digits and drew regular dashes along the ground, run d295_f_iwo.)
+            float g = h21(mod(floor(P.xz * 70.0), 1024.0) + floor(hv.xz * 40.0) * 17.0);
+            snow_rgb += sun_color.rgb * sun_dir.w * view.z * clamp(world_light.x, 0.0, 1.0) * 2.5 * step(0.993, g) *
+                        max(dot(N, normalize(sun_dir.xyz)), 0.0) * (1.0 - smoothstep(5.0, 12.0, seen));
+          }
+          if (!any(isnan(under)) && !any(isinf(under))) snow_rgb = max(snow_rgb, under * 1.25 * clamp(sun_color.w, 0.0, 1.0));
+          wet = mix(wet, 1.0, snow_c);
+          wet_tint *= 1.0 - snow_c;
+        }
+      }
+    }
+  }
+#ifdef SNOW_VIEW
+  // (A developer's: red the snow laid, green how much faces up, blue where it is held off by cover.)
+  if (!nothing) {
+    out_color = vec4(vec3(snow_c, smoothstep(0.5, 0.85, facing.y), CoverHeight(P + vec3(0.0, 0.3, 0.0)) < SNOW_ROOF ? 1.0 : 0.0) * 0.5 * view.z, 0.0);
+    return;
+  }
+#endif
+#endif
+  // D190: the sea's reflection of the renderer's own (the user, 17 Nov 2026: "turn those reflections off and use our own
+  // SSR on them and the water"; the game's own is a day sky's cube map, which the draw path leaves out of the sea's
+  // shaders while this is on). The sea is the plane at its height (Sky::ReadSea): a pixel whose ray meets it before
+  // what the depth holds (or at it) shows the sea. Its facing: up, rippled by a few small waves (more with the wind,
+  // calmer far off). The reflected ray is marched through the view's depth (40 steps growing from about half a metre);
+  // where it passes behind what is drawn, that is what the sea shows. Where it leaves the view or meets only the sky:
+  // the sky drawn in its direction if that is in the view, else the sky's own palette that way. As much as Fresnel
+  // gives (2% straight down to all of it at a grazing look), taken from the game's own colour of the water.
+  vec3 sea_refl = vec3(0.0);
+  float sea_f = 0.0;
+  vec3 dbg_sky = vec3(0.0), dbg_own = vec3(0.0);  // D204 debug 7 to 9: the sky mirrored, where from, the water's own
+  float dbg_src = 0.0;
+  vec3 dbg_add = vec3(0.0);
+  float dbg_self = 0.0, dbg_f0 = 0.0, dbg_got = 0.0;
+//@ext sky.fog_ps.17 begin
+  if (ssr.x > 0.0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05) {
+//@ext end
+    float ts = eye_h / -rd.y;
+    // (Where the sea's draws are, when they could be drawn again (ssr.z); flat ground at the sea's height is not it.
+    // With them, the sea is wherever they are, its waves too: by the plane alone the crests near the eye, above it,
+    // were left out (the user, 17 Nov 2026: "isn't being used at near-field").)
+    bool masked = mod(ssr.z, 10.0) > 0.5;
+    bool sea_here = masked ? !nothing && textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r > 0.0
+                           : nothing || ts <= L + 0.2 + 0.002 * L;
+    if (sea_here) {
+      if (masked) ts = fog_b.x / depth * rl;  // the surface drawn, its waves
+      vec3 S = eye_world.xyz + rd * ts;
+      float tsec = eye.w;
+      // (D299: not by the wind field's wind on that water: its lee and gusts changed the ripples' fine detail in the
+      // picture by 1 to 2%, unseen beside the game's own waves, run d292_i_wake_sea_lee.)
+      float amp = (0.05 + 0.14 * ssr.y) / (1.0 + ts / 150.0);
+      // (Waves alone, five of them, lay in even bands across the middle distance: run ssr_g1. Their phases are now
+      // shifted by a drifting noise, and two octaves of the noise's own slope are added.)
+      vec2 g = vec2(0.0);
+      vec2 warp = vec2(vnoise(S.xz * 0.045 + tsec * 0.02), vnoise(S.xz * 0.045 + 7.3 - tsec * 0.017)) * 6.0;
+      for (int k = 0; k < 5; ++k) {
+        float fk = float(k);
+        float a = fk * 2.399 + 0.6;
+        vec2 dir = vec2(cos(a), sin(a));
+        float freq = 0.55 * pow(1.7, fk);
+        float ph = dot(dir, S.xz) * freq - tsec * sqrt(9.81 * freq) * 0.6 + fk * 1.7 + warp.x * (0.5 + 0.3 * fk) + warp.y;
+        g += dir * (cos(ph) / (1.0 + fk * 0.6));
+      }
+      for (int k = 0; k < 2; ++k) {
+        float sc = k == 0 ? 0.35 : 1.1;
+        vec2 q = S.xz * sc + vec2(tsec * 0.13, -tsec * 0.09) * (1.0 + float(k));
+        const float e = 0.15;
+        float n0 = vnoise(q);
+        g += vec2(vnoise(q + vec2(e, 0.0)) - n0, vnoise(q + vec2(0.0, e)) - n0) / e * (k == 0 ? 0.9 : 0.5);
+      }
+      // (Ripples tilted the reflection so far that near the eye it broke up into bright smears of the beach and the
+      // hills, run sea_fix_a: their slope is held to 0.08 near, more freedom far off where a pixel covers more water.)
+      vec2 slope = g * amp;
+      float most = 0.08 + 0.1 * smoothstep(20.0, 200.0, ts);
+      slope *= min(1.0, most / max(length(slope), 1e-5));
+      vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+      vec3 R = reflect(rd, N);
+      R.y = max(R.y, 0.01);
+      R = normalize(R);
+      float cosv = clamp(dot(-rd, N), 0.0, 1.0);
+      // D204: far off, how much is reflected from the sea's mean surface, flat (a pixel there covers many ripples;
+      // they still turn the reflected ray above). Taken from the rippled facing alone, it stayed about half at a
+      // grazing look to the horizon, and the other half was the game's own water, which with our sky's small cube in
+      // it is a clipped pale cyan there (the user, 19 Nov 2026: "with SSR on the water, the horizon looks awful and
+      // blindingly bright blue at the horizon line"; run sea_dbg7: the sky mirrored 166 167 182, the strength 0.47,
+      // the game's own water 201 254 254).
+      cosv = mix(cosv, clamp(-rd.y, 0.0, 1.0), smoothstep(120.0, 600.0, ts));
+      sea_f = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
+      dbg_f0 = sea_f;
+      // The view's forward: from the world's offset from the eye to clip x, y and w (the inverse of inv0 to inv2).
+      mat3 to_clip = inverse(transpose(mat3(inv0.xyz, inv1.xyz, inv2.xyz)));
+      vec3 found = vec3(0.0);
+      float got = 0.0;
+      vec3 X = S + R * 0.05;
+      float step_len = 0.4 + ts * 0.004;
+      // D252: the planar reflection, in place of the march. A point along the rippled reflected ray, D from the water,
+      // seen in the mirror is the eye's look through the water to its mirror image: S plus that ray with its height
+      // turned down. Flat (R the plain reflection), that is the pixel itself; the ripples move it by their tilt.
+      // (D: a nominal distance to what is reflected, longer far out where a pixel covers more water.)
+      if ((fog_off & 256) != 0) {
+        float D = 20.0 + 0.2 * ts;
+        vec3 cm = to_clip * (S + vec3(R.x, -R.y, R.z) * D - eye_world.xyz);
+        if (cm.z > 0.05) {
+          vec2 uv = clamp((cm.xy / cm.z - to_ndc.zw) / to_ndc.xy, vec2(0.0), vec2(1.0));
+          if (textureLod(planarDepthTex, uv * ssr.w, 0.0).r > 0.0) {
+            found = textureLod(planarTex, uv * ssr.w, 0.0).rgb;
+            got = 1.0;
+          }
+        }
+      }
+      for (int i = 0; i < 40 && (fog_off & 256) == 0; ++i) {
+        X += R * step_len;
+        vec3 c = to_clip * (X - eye_world.xyz);
+        if (c.z <= 0.05) break;
+        vec2 uv = (c.xy / c.z - to_ndc.zw) / to_ndc.xy;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+        float dq = texelFetch(depthTex, ivec2(uv * view.xy), 0).r;
+        float wq = dq > 1e-6 ? fog_b.x / dq : 1e9;
+        if (c.z > wq && c.z - wq < max(1.0, step_len * 1.5) && wq > c.z * 0.85) {  // (not far nearer: the tower's near legs mirrored in the far sea, run glass_dbg)
+          // Where between the last step and this one it went behind (halved five times): the place itself, not up to
+          // a step past it (a step's error far out drew the shore as streaks).
+          vec3 lo = X - R * step_len, hi = X;
+          for (int b = 0; b < 5; ++b) {
+            vec3 m = 0.5 * (lo + hi);
+            vec3 cm = to_clip * (m - eye_world.xyz);
+            vec2 um = (cm.xy / cm.z - to_ndc.zw) / to_ndc.xy;
+            float dm = texelFetch(depthTex, ivec2(clamp(um, vec2(0.0), vec2(1.0)) * (view.xy - 1.0)), 0).r;
+            if (dm > 1e-6 && cm.z > fog_b.x / dm) hi = m; else lo = m;
+          }
+          vec3 ch = to_clip * (hi - eye_world.xyz);
+          uv = clamp((ch.xy / ch.z - to_ndc.zw) / to_ndc.xy, vec2(0.0), vec2(1.0));
+          // D204: not the sea itself. At a grazing look the ray climbs a centimetre a metre and went behind the game's
+          // own waves further out: the far water mirrored its own pale cyan at the horizon (run sea_dbg8: what was
+          // added there 208 254 254, the crests a quarter of it). What it meets within a metre of the sea, or on the
+          // sea's own draws, is passed and the march goes on.
+          if (hi.y - sea < 1.0 || (masked && textureLod(seaMaskTex, uv * ssr.w, 0.0).r > 0.0)) {
+            dbg_self = 1.0;
+            step_len *= 1.13;
+            continue;
+          }
+          vec2 edge = min(uv, 1.0 - uv);
+          got = smoothstep(0.0, 0.08, min(edge.x, edge.y));
+          found = textureLod(sceneTex, uv, 0.0).rgb;
+          break;
+        }
+        step_len *= 1.13;
+      }
+      // The sky that way: as drawn in the view, that way or the nearest sky above it in the picture (the sky the
+      // renderer draws, its clouds and its overcast); only where the view holds no sky there, its palette, greyed by
+      // the clouds' cover. (The palette alone is a clear sky's: under an overcast the sea shone blue as if the game's
+      // own sky were in it, the user, 17 Nov 2026: "isn't taking into account our sky".)
+      vec3 sky_way = mix(horizon_color.rgb, zenith_color.rgb, sqrt(clamp(R.y, 0.0, 1.0)));
+//@ext sky.fog_ps.18 begin
+      sky_way = mix(sky_way, vec3(dot(sky_way, vec3(0.3, 0.55, 0.15))) * 0.9, smoothstep(0.2, 0.8, max(cloud.x, cloud_deck.x))) * view.z;  // (D297: the deck's)
+//@ext end
+      // D291: the sky that way from the sky-light cube (the sky as drawn, its clouds in it: an overcast's grey, a
+      // storm's dark deck, the bright and blue patches of a broken sky), in place of the palette greyed by the cover;
+      // and where the reflected way itself is out of the view, the cube's and not the picture's sky nearest it (the
+      // view's top edge, seen looking down at the sea, is the sky at the horizon whatever way the sea reflects).
+      // NXR_SKY_DEFINES=OLD_SKY_CUBE: as before.
+#ifndef SKY_CUBE_LOD
+#define SKY_CUBE_LOD 1.0
+#endif
+      bool cube_way = false;
+#ifndef OLD_SKY_CUBE
+      if (sky_cube.z > 0.5) {
+        cube_way = true;
+        sky_way = textureLod(skyCubeTex, R, SKY_CUBE_LOD).rgb;
+      }
+#endif
+      vec3 cd = to_clip * R;
+      if (cd.z > 1e-4 && (!cube_way || all(lessThanEqual(abs((cd.xy / cd.z - to_ndc.zw) / to_ndc.xy - 0.5), vec2(0.5))))) {
+        vec2 uv = (cd.xy / cd.z - to_ndc.zw) / to_ndc.xy;
+        vec3 cu = to_clip * normalize(R + vec3(0.0, 0.25, 0.0));
+        vec2 up = cu.z > 1e-4 ? (cu.xy / cu.z - to_ndc.zw) / to_ndc.xy - uv : vec2(0.0, -1.0);
+        up = length(up) > 1e-5 ? normalize(up) : vec2(0.0, -1.0);
+        vec2 q = clamp(uv, vec2(0.0), vec2(1.0));
+        for (int k = 0; k < 24; ++k) {
+          // (Above the horizon only: the far sea past the game's draw distance holds no depth either, and taken for
+          // the sky it mirrored its own pale far water at the horizon, the user, 18 Nov 2026: "Water near the horizon
+          // is really pale blue during the day".)
+          if (texelFetch(depthTex, ivec2(q * (view.xy - 1.0)), 0).r <= 1e-6 && normalize(ViewRay(q * view.xy)).y > 0.002) {
+            sky_way = textureLod(sceneTex, q, 0.0).rgb;
+            dbg_src = 1.0;
+            break;
+          }
+          q += up * 0.025;
+          if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) break;
+        }
+      }
+      sea_refl = mix(sky_way, found, got);
+      dbg_sky = sky_way;
+      dbg_got = got;
+      dbg_own = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+      sea_f *= ssr.x;
+      // Not over the foam the sea's own shader draws where it washes up on the shore (the user, 17 Nov 2026: "New
+      // water reflections are now hiding the shoreline wash animations"): in the shallows (under 0.6 m of water, from
+      // the world's depth without the sea), and where the water's colour is near white.
+      {
+        float fz = texelFetch(seaFloorTex, ivec2(gl_FragCoord.xy), 0).r;
+        if (fz > 1e-6) {
+          float under = (fog_b.x / fz * rl - ts) * -rd.y;  // the water's depth straight down
+          sea_f *= smoothstep(0.1, 0.6, under);  // (to 1.2 m a sandbar out at sea showed as a dark ring: run shore_on5)
+        } else if (terr.z > 0.5) {
+          // D252: without the world's depth under the sea (it is copied for the night's pass only), the terrain's
+          // heightmap gives the water's depth there (the user, 25 Nov 2026: "Make sure we're rendering the shoreline
+          // wash effects from the game": by day the reflection lay over the wash round the beach's obstacles).
+          sea_f *= smoothstep(0.1, 0.6, S.y - TerrainHeight(S.xz));
+        }
+        vec3 own = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        float most = max(max(own.r, own.g), own.b), least = min(min(own.r, own.g), own.b);
+        float foam = smoothstep(0.7, 0.88, least / max(most, 1e-4)) * smoothstep(0.25, 0.45, most);
+        // D204: near only (the far water's pale cyan was taken for foam and halved the reflection at the horizon; far
+        // shores are left to the shallows above).
+        foam *= 1.0 - smoothstep(120.0, 600.0, ts);
+        sea_f *= 1.0 - 0.9 * foam;
+        // The foam and the crests the game draws on its waves out at sea kept through the reflection (the user, 18
+        // Nov 2026: "the SSR hides the seafoam animation that's on the original water waves"): what of the water is
+        // brighter than the water round it (four places 6 pixels off, of a 1440 view) is added back over it.
+        float o = 6.0 * view.y / 1440.0;
+        vec2 at0 = gl_FragCoord.xy, last_px = view.xy - 1.0;
+        // D204: a place above the horizon is sky, not water round it (its darker sky made the horizon's row of water
+        // "brighter than round it"): the pixel's own colour stands in for it.
+        vec3 round_it = vec3(0.0);
+        for (int k = 0; k < 4; ++k) {
+          vec2 d = k == 0 ? vec2(o, 0.0) : k == 1 ? vec2(-o, 0.0) : k == 2 ? vec2(0.0, o) : vec2(0.0, -o);
+          vec2 p = clamp(at0 + d, vec2(0.0), last_px);
+          round_it += normalize(ViewRay(p)).y < -1e-4 ? texelFetch(sceneTex, ivec2(p), 0).rgb : own;
+        }
+        round_it *= 0.25;
+        sea_refl += max(own - round_it, vec3(0.0)) * 1.3;
+        dbg_add = max(own - round_it, vec3(0.0)) * 1.3;
+      }
+      // Not over what see-through was drawn over the sea after it (a flag, smoke, spray: the user, 17 Nov 2026: "Flags
+      // also now have a water shader on them"): where the picture is no longer what the sea left.
+      if (mod(ssr.z, 10.0) > 1.5) {
+        vec3 now = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        vec3 then = texelFetch(seaAfterTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        float differs = length(now - then) / (0.03 + max(max(then.r, then.g), then.b));
+        float kept = 1.0 - smoothstep(0.03, 0.12, differs);
+        // NXR_SEA_DEBUG=1: where it is left out (something drawn over the sea after it) in red.
+        if (ssr.z > 9.5 && kept < 0.5) { sea_refl = vec3(1.0, 0.0, 0.0) / max(view.z, 1e-3); sea_f = 1.0; kept = 1.0; }
+        sea_f *= kept;
+      }
+    }
+  }
+  float t_fog = exp(-tau), t_low = exp(-tau_low), t_rain = exp(-tau_rain);
+  // The low layer nearest, the haze behind it, the far rain behind both.
+  vec3 light = low * (1.0 - t_low) + t_low * (max(haze * (1.0 - t_fog) - haze_shade, vec3(0.0)) + t_fog * rain_far * (1.0 - t_rain));
+  float shows = t_low * t_fog * t_rain;
+  // D302: the snow in the air, nearest of all but the ground fog: the snowfall's own veil (flakes too small or far to be
+  // drawn, the eye's snowfall all along the ray up to the cloud base, at most 4 km: a sight of about 3 / SNOW_FALL_EXT
+  // m in the heaviest snow), and in a strong wind the blowing snow (a blizzard: the user's "blizzards"), lifted off the
+  // ground where snow lies or falls: from a wind of 9 m/s, thick by 17 (gusts in it, D299's at the eye), a layer some
+  // SNOW_BLOW_H m deep over the ground under the eye, in streamers of tens of metres carried along by the wind (D299's
+  // gusts' noise) and thickening and thinning with the gusts. Its light: the haze's, paler (snow scatters all colours
+  // alike) and brighter, with a forward glow toward the sun.
+#ifndef SNOW_FALL_EXT
+#define SNOW_FALL_EXT 0.0025
+#endif
+#ifndef SNOW_BLOW_EXT
+#define SNOW_BLOW_EXT 0.03
+#endif
+#ifndef SNOW_BLOW_H
+#define SNOW_BLOW_H 8.0
+#endif
+#ifndef OLD_SNOW
+  if (snow.z > 0.5 && (fog_off & 32) == 0 && (snow_now > 0.0 || snow_b.z > 0.5)) {
+    float tau_s = 0.0;
+    if (snow_now > 0.0) {
+      float base_s = cloud.z * max(misc.z, 1e-3);
+      float reach = min(L, 4000.0);
+      if (rd.y > 1e-4) reach = min(reach, max(base_s - eye_h, 0.0) / rd.y);
+      tau_s += SNOW_FALL_EXT * snow_now * max(reach - 2.0, 0.0);
+    }
+    float lying = snow.y >= 0.0 ? clamp(snow.y, 0.0, 1.0) : (rain_map_on ? SnowMapAt(eye_world.xz) : 0.0);
+    float gust_ms = max(wind_b.z, 0.0);
+#ifndef OLD_WIND_FIELD
+    if (wind_b.w > 0.0) gust_ms *= length(WindLocal(eye_world.xyz).xy);
+#endif
+    float blow = smoothstep(9.0, 17.0, gust_ms) * max(lying, snow_now);
+    if (blow > 0.001) {
+      // (Over the ground under each of six places along the first 150 m (the sea's where it is higher); past them
+      // over the sea's level. With the ground under the eye for all of it, from a ridge the whole sea below was in
+      // the layer's thickest part, run d295_b_iwo.)
+      float sea_y = fog_b.z > 0.5 ? sea : eye_world.y - 2.0;
+      float near_end = min(L, 150.0);
+      vec2 way = wind_b.xy;
+      for (int k = 0; k < 6; ++k) {
+        float t0 = near_end * float(k) / 6.0, t1 = near_end * float(k + 1) / 6.0;
+        float tm = mix(t0, t1, dither);
+        vec3 X = eye_world.xyz + rd * tm;
+        float floor_y = terr.z > 0.5 ? max(sea_y, TerrainHeightGather(X.xz)) : sea_y;
+        vec2 q = vec2(dot(X.xz, way), dot(X.xz, vec2(-way.y, way.x)));
+        float streamer = 0.35 + 1.3 * WindNoise(vec2(q.x / 45.0 - wind_c.y, q.y / 14.0 + 29.0));
+        tau_s += SNOW_BLOW_EXT * blow * streamer * exp(-max(X.y - floor_y, 0.0) / SNOW_BLOW_H) * (t1 - t0);
+      }
+      if (L > near_end)
+        tau_s += SNOW_BLOW_EXT * blow * haze_depth(1.0, SNOW_BLOW_H, eye_world.y - sea_y + rd.y * near_end, rd.y, L - near_end);
+    }
+    if (tau_s > 0.0) {
+      float t_s = exp(-tau_s);
+      vec3 snow_air = mix(haze, vec3(dot(haze, vec3(0.2126, 0.7152, 0.0722))), 0.6) * vec3(0.99, 1.02, 1.07) +
+                      sun_color.rgb * sun_dir.w * (1.0 - night_amount) * clamp(world_light.x, 0.0, 1.0) * 0.35 *
+                          pow(max(sun_cos, 0.0), 4.0);
+      light = snow_air * (1.0 - t_s) + t_s * light;
+      shows *= t_s;
+    }
+  }
+#endif
+  {  // D231: the surface fog; D267: in front of the rest (it lies within 150 m of the eye, the haze and rain beyond it)
+    // (Its light: the haze's, a little of the sun's own toward the sun by day.)
+    // (D290: the sun's part as much as the clouds let through where it lies, from the air's volume: 60 m along the
+    // view at the most, the fog's middle distance. 1 without the volume.)
+    float fog_sun = surf_through < 1.0 && night_amount < 0.5 ? FroxelSun(min(L / rl, 60.0)) : 1.0;
+    vec3 own = (low + sun_color.rgb * sun_dir.w * (1.0 - night_amount) * 0.3 * fog_sun) * surf_lit +
+               sun_color.rgb * sun_dir.w * (1.0 - night_amount) * 0.06 * fog_sun * (1.0 - surf_through) *
+                                    pow(max(sun_cos, 0.0), 6.0);
+//@ext sky.fog_ps.19
+    light = own + surf_through * light;
+    shows *= surf_through;
+  }
+  // D192: the bolt (Sky::FillBolt lays its pieces out in the view's pixels): a white-hot core in a blue glow (Beachhead's
+  // bolt shader), hidden where the view's depth is nearer, seen through the haze between.
+  vec3 bolt_light = vec3(0.0);
+  if (bolt.x > 0.5 && all(greaterThanEqual(gl_FragCoord.xy, bolt_box.xy)) && all(lessThanEqual(gl_FragCoord.xy, bolt_box.zw))) {
+    float scene_w = nothing ? 1e9 : fog_b.x / depth;
+    float core = 0.0, glow = 0.0, at_w = 0.0;
+    int bn = int(bolt.x + 0.5);
+    for (int i = 0; i < bn; ++i) {
+      vec4 bs = bolt_seg[2 * i], bm = bolt_seg[2 * i + 1];
+      vec2 ab = bs.zw - bs.xy, ap = gl_FragCoord.xy - bs.xy;
+      float bt = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
+      float bw = mix(bm.x, bm.y, bt);
+      if (bw > scene_w) continue;
+      float bd = length(ap - ab * bt);
+      float hw = bm.z * bolt.z / bw;
+      // At least about a pixel and a half wide, dimmer for it (far off a bolt is thinner than a pixel).
+      float hc = max(hw, 0.75);
+      float c = (1.0 - smoothstep(hc * 0.35, hc, bd)) * bm.w * max(hw / hc, 0.4);
+      float hg = max(hw * 2.6, 2.0);
+      float g = exp(-bd * bd / (hg * hg)) * 0.3 * bm.w;
+      if (c + g > core + glow) at_w = bw;
+      core = max(core, c);
+      glow = max(glow, g);
+    }
+    if (core + glow > 0.0) {
+      float tb = fog_a.x > 0.0 ? exp(-haze_depth(fog_a.x, fog_a.y, eye_h, rd.y, at_w * rl)) : 1.0;
+//@ext sky.fog_ps.20 begin
+      vec3 tint = vec3(0.62, 0.68, 1.0);
+      bolt_light = (mix(tint, vec3(1.0), smoothstep(0.35, 0.9, core)) * core * 6.0 + tint * glow * 1.5) * bolt.y * tb * t_low;
+//@ext end
+    }
+  }
+  // D204 (native_x_renderer_sky_debug): 7 the sky the sea mirrors, 8 its strength (red: the sky's palette, green: the
+  // picture's sky; blue: what the march found), 9 the water's own colour under the reflection, 10 the reflection as
+  // added (sea_refl * sea_f * shows), 11 the crests added back, 12 the strength: red by Fresnel alone, green as
+  // drawn (after the foam and what was drawn over the sea), blue where the march passed the sea itself.
+  if (debug >= 7 && debug <= 12) {
+    vec3 c = debug == 7 ? dbg_sky : debug == 8 ? vec3(sea_f * (1.0 - dbg_src), sea_f * dbg_src, dbg_got)
+           : debug == 9 ? dbg_own : debug == 10 ? sea_refl * sea_f * shows : debug == 11 ? dbg_add
+           : vec3(dbg_f0, sea_f, dbg_self);
+    out_color = vec4(c, 0.0);
+    if (sky_cube.w > 0.5 && gl_FragCoord.x < 16.0 && gl_FragCoord.y < 16.0)  // (D291's A/B mark, as at the end)
+      out_color = vec4(sky_cube.z > 0.5 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), 0.0);
+    return;
+  }
+  // D214: the clouds' shadows on the ground (the user, 19 Nov 2026: "Can we get clouds to cast shadows onto the map
+  // from the direction of the sun?"): from the point seen toward the sun, the clouds' own density (their shared code,
+  // the cheap kind) at a quarter and three quarters of the layer's depth; what light gets through takes the direct
+  // sun's share off what shows of the scene (three quarters at the most: the sky's light stays). By day, the sun over
+  // 3 degrees; nothing for the sky.
+  float cloud_shade = 1.0;
+  if (!nothing && layers.z > 0.5 && sun_dir.w > 0.0 && sun_color.w < 0.5) {
+    vec3 ls = normalize(sun_dir.xyz);
+    if (ls.y > 0.05) {
+      float ws = max(misc.z, 1e-3);
+      vec3 q = (eye.xyz + rd * L) / ws;
+      // D278: from the clouds' shadow map (D275) where it reaches (16 km of the layer round the eye: 4.8 km of the
+      // world at the usual scale): all the cloud along the light's way over this place, as the clouds themselves are
+      // shaded by it, in one read; beyond it, the two samples as before. NXR_SKY_DEFINES=OLD_GROUND_SHADE: those only.
+      float in_map = 0.0, through_map = 1.0;
+#ifndef OLD_GROUND_SHADE
+      if (shadow_map.w > 0.5) {
+        vec3 l2 = normalize(vec3(ls.x, max(ls.y, 0.12), ls.z));
+        float thr = CloudShadowThrough(q, l2, in_map);  // (D289: soft at its edges)
+        if (in_map > 0.0) through_map = thr;
+      }
+#endif
+      float od = 0.0;
+      if (in_map < 1.0) {
+        for (int k = 0; k < 2; k++) {
+          float h = cloud.z + cloud.w * (k == 0 ? 0.25 : 0.75);
+          float t = (h - q.y) / ls.y;
+          if (t > 0.0) od += cloud_density(q + ls * t, q + ls * t, true);
+        }
+#ifndef OLD_CLOUD_TYPES
+        if (cloud_deck.x > 0.0) {  // (D297: and the deck's middle, which those two pass over)
+          float t = (cloud_deck.y + 0.5 * cloud_deck.z - q.y) / ls.y;
+          if (t > 0.0) od += cloud_density(q + ls * t, q + ls * t, true);
+        }
+#endif
+      }
+      // (D215: darker, the user: "Let's make cloud shadow darker than that please", "Darker still", then "That's a
+      // little too dark": 6.0 and 0.91, between 4.5 and 0.88 (the ground 21% darker) and 7.5 and 0.93 (34%);
+      // D214's 2.2 and 0.75 (9%). Then "A bit darker": 6.75 and 0.92, about 31%. D221: "cloud shadows are still
+      // too dark", 19 Nov 2026, seen from over the clouds: 5.0 and 0.89, about 24%. D235: "Cloud shadows are also far
+      // too dark, and should be about 50% light than they currently are", 24 Nov 2026: the share taken halved, 0.445,
+      // about 12%, the shadows' shapes and edges the same.)
+      float through = mix(exp(-od * 5.0), through_map, in_map);
+      // Under the weather's overcast there is little direct sun left to take (the sun's light 75% down at full
+      // weather, Fill): the shadows' most falls to 15% of it as the weather here closes in (D217: under a 100% storm
+      // the tank and the ground were left nearly black, runs vwet1 and vwet2).
+      float direct = 1.0 - 0.85 * smoothstep(0.3, 0.9, layers.w);
+      // D295: and as the clouds round the eye leave the world's direct sun (world_light.x, Sky::ProbeWorldLight: the
+      // game's own sun is that much weaker under a heavy cover): the less of it, the less a shadow takes. The darker of
+      // the two, never both. Broken cloud leaves it whole: the user's strength (D235).
+      direct = min(direct, world_light.x);
+      cloud_shade = mix(1.0, through, 0.445 * direct * smoothstep(0.05, 0.12, ls.y));
+#ifdef SHADE_VIEW
+      // D289 (NXR_SKY_DEFINES=SHADE_VIEW, a developer's, for comparing shadow edges): what the clouds let through
+      // of the direct sun, in grey, in place of the scene.
+      out_color = vec4(vec3(through), 0.0);
+      return;
+#endif
+    }
+  }
+  // D278: the shafts (the user, 30 Nov 2026: "Let's do the shafts and ground shadows next"; three-geospatial has them
+  // from its shadow length): how much of the air along the view ray, under the clouds and within 6 km, stands in the
+  // sun: twelve places along it, each looked up in the clouds' shadow map, weighed by the air's thickness there (a
+  // scale height of 900 m). The sky already holds that air's light as if all of it were lit; the share in shade is
+  // taken off (more toward the sun, where the air is brightest; none for a short ray): the lit gaps stand as beams
+  // between darker air. OFF unless NXR_SKY_DEFINES=CLOUD_SHAFTS: as it stands it draws no beams, only an even
+  // dimming of the sky toward the sun under broken cloud (a fifth at most; runs cl_u_new, cl_w_new): the shade
+  // averaged along 6 km of a ray has no stripes left in it except along the sun's own rays. Kept for whoever takes it
+  // further (fewer, nearer samples; or the sun rays' screen-space smear, D279, fed with this map).
+  float shaft = 1.0;
+#ifdef CLOUD_SHAFTS
+  if (layers.z > 0.5 && sun_dir.w > 0.0 && sun_color.w < 0.5 && shadow_map.w > 0.5) {
+    vec3 sl = normalize(sun_dir.xyz);
+    if (sl.y > 0.05) {
+      float ws = max(misc.z, 1e-3);
+      vec3 l2 = normalize(vec3(sl.x, max(sl.y, 0.12), sl.z));
+      float top_h = cloud.z + cloud.w + 400.0;
+      float far = min(nothing ? 6000.0 : L, 6000.0);
+      if (rd.y > 1e-3) far = min(far, max(cloud.z * ws - eye.y, 0.0) / rd.y);  // (to the clouds' foot, no further)
+      if (far > 30.0) {
+        float lit = 0.0, all = 0.0, jit = ign(gl_FragCoord.xy);
+        for (int i = 0; i < 12; ++i) {
+          vec3 q = (eye.xyz + rd * (far * (float(i) + jit) / 12.0)) / ws;
+          float wgt = exp(-max(q.y * ws, 0.0) / 900.0);
+          float inm;
+          float thr = CloudShadowThrough(q, l2, inm);  // (D289)
+          thr = inm > 0.0 ? mix(1.0, thr, inm) : 1.0;
+          lit += thr * wgt, all += wgt;
+        }
+        float in_sun = lit / max(all, 1e-4);
+        float toward = 0.35 + 0.65 * pow(max(dot(rd, sl), 0.0), 3.0);
+        shaft = 1.0 - (1.0 - in_sun) * smoothstep(0.0, 1500.0, far) * toward * 0.55 * smoothstep(0.05, 0.12, sl.y) *
+                          (1.0 - 0.85 * smoothstep(0.3, 0.9, layers.w));
+      }
+    }
+  }
+#endif
+  float keep = shows * wet * (1.0 + (0.45 + 0.35 * smoothstep(0.75, 1.0, rain_now)) * streaks) * (1.0 - sea_f);
+  // D221: the clouds laid over the ground before this pass (CloudsOver) are not in their own shadow (from over the
+  // clouds the shadows showed on the clouds' tops, the user's picture of 19 Nov 2026): what they added (as that pass
+  // works it out) is given back the share the shadow took, so only the ground through them is darkened.
+  vec3 cloud_back = vec3(0.0);
+  if (layers.z > 1.5 && cloud_shade < 1.0) {
+    vec2 uv = gl_FragCoord.xy / view.xy;
+    vec4 oc = textureLod(overCloudTex, uv, 0.0), ow = textureLod(overWhereTex, uv, 0.0);
+    if (1.0 - oc.a >= 0.004 && ow.z >= 1e-3) {
+      float km = seen * 1e-3;
+      float mean = ow.x / ow.z, half_km = ow.y / ow.z, first = ow.w / ow.z;
+      float before = km <= first ? 0.0 : smoothstep(max(mean - half_km, first), mean + half_km, km);
+      cloud_back = oc.rgb * before * view.z * keep * (1.0 - cloud_shade);
+    }
+  }
+  // (D222, upstream's: the buildings' rooms lifted at night, with this pass.)
+//@ext sky.fog_ps.21
+  // D295: the sea in the clouds' shadow (world_light.y). The shade was taken off what shows of the scene, and the sea's
+  // own colour is only 1 - sea_f of it (keep): the sky it mirrors (sea_f, most of the sea seen from any height: half
+  // and more 500 m out from 85 m up) was added after, unshaded, so a cloud's shadow on the sea was a few hundredths of
+  // its brightness and could not be seen. The mirrored sky takes SEA_SHADE of the shade too: under a cloud the sea is
+  // lit by less of the sky's light round the sun, and its glints and the sky's glare on its ripples go with the sun.
+#ifndef SEA_SHADE
+#define SEA_SHADE 0.6
+#endif
+  float sea_shade = world_light.y > 0.5 ? mix(1.0, cloud_shade, SEA_SHADE) : 1.0;
+//@ext sky.fog_ps.24 begin
+  out_color = vec4((light + rain_light + bolt_light) * view.z + sea_refl * sea_f * shows * sea_shade + cloud_back,
+                   keep * cloud_shade);
+//@ext end
+  // D302: the lying snow in place of the scene there, by how much of it is covered (behind the same fog, rain and
+  // cloud shade as the scene).
+  if (snow_c > 0.0) {
+    out_color.rgb += snow_rgb * snow_c * out_color.a;
+    out_color.a *= 1.0 - snow_c;
+  }
+  // D315: the wet look per colour channel. What is drawn keeps out_color.a of the scene, one number for all three
+  // channels, wet (the brightness's darkening) among its factors; each channel's own darkening is wet + wet_tint, so
+  // the difference is added here: the scene times what was kept over wet, times wet_tint.
+#ifdef WET_ALBEDO_VIEW
+  // (A developer's: the reflectance found for wet ground in bands: blue under 0.1, cyan to 0.2, green to 0.35, yellow
+  // to 0.6, red to 1, magenta over; the rest as it is.)
+  if (wet_e >= 0.0) {
+    vec3 band = wet_e < 0.1 ? vec3(0, 0, 1) : wet_e < 0.2 ? vec3(0, 1, 1) : wet_e < 0.35 ? vec3(0, 1, 0)
+              : wet_e < 0.6 ? vec3(1, 1, 0) : wet_e < 1.0 ? vec3(1, 0, 0) : vec3(1, 0, 1);
+    out_color = vec4(band * 0.5, 0.0);
+    return;
+  }
+#endif
+  if (any(notEqual(wet_tint, vec3(0.0)))) {
+    vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+    if (!any(isnan(here)) && !any(isinf(here))) out_color.rgb += here * wet_tint * (out_color.a / max(wet, 1e-3));
+  }
+  // D301: the fog's glow (the upgrade list's ninth step, "fog glow"; the user's weather model: derived from the fog in
+  // the view, with an override). Of the light the fog takes off what lies behind it (1 - shows: the distance fog, the
+  // storm's mist, the far rain and the ground fog, as this pass has just summed them), the share glow.x scattered
+  // forward comes back spread round where it came from: the scene before the fog in the pyramid of blurs (Sky::DrawGlow),
+  // read at a level that widens with the optical depth (a thin mist a tight halo, a thick fog a wide one: the
+  // atmospheric point spread function of Narasimhan and Nayar 2003 widens so). Only what of it is brighter than the
+  // fog's own light here (light: what the fog laid from the sky and the sun, which is already that scattered light
+  // from all round) is added, in its own colour: a lamp's halo, the sun's or the moon's wide glow through mist, a
+  // bright sky's light over a dark ridge's edge; a fog over an even scene stays as it was. (Taking the spread light in
+  // place of a share of the fog's own, first tried, pulled the whole fogged view toward the scene before the fog:
+  // 17:10 with fog 40 went darker and bluer by 5 to 10 of 255, run d293_c_sun_fog40.) Clear air (no fog, mist or
+  // rain: shows 1, and the passes not drawn, glow.x 0) is untouched. NXR_SKY_DEFINES=OLD_FOG_GLOW: none.
+#ifndef GLOW_SPREAD
+#define GLOW_SPREAD 1.6
+#endif
+#ifndef OLD_FOG_GLOW
+  if (glow.x > 0.0 && shows < 0.9999) {
+    float tau_g = -log(max(shows, 1e-4));
+    float lod = clamp(GLOW_SPREAD * log2(1.0 + tau_g), 0.0, glow.w);
+    vec3 spread = textureLod(glowTex, clamp(gl_FragCoord.xy / view.xy, vec2(0.0), vec2(1.0)), lod).rgb;
+    if (any(isnan(spread)) || any(isinf(spread))) spread = vec3(0.0);
+    vec3 came = (1.0 - shows) * max(spread, vec3(0.0));
+    float came_l = dot(came, vec3(0.2126, 0.7152, 0.0722)), fog_l = dot(light * view.z, vec3(0.2126, 0.7152, 0.0722));
+    vec3 add = min(glow.x, 1.0) * came * max(1.0 - fog_l / max(came_l, 1e-6), 0.0);
+    out_color.rgb += add;
+#ifdef GLOW_VIEW
+    // (A developer's: the glow alone, x4, in place of the picture.)
+    out_color = vec4(4.0 * add, 0.0);
+    return;
+#endif
+  }
+#endif
+//@ext sky.fog_ps.22
+  // D238: the horizon's haze, always (the user, 24 Nov 2026: "We really need to make our horizon blend neatly like the
+  // SDK renderer does, but for all times of day"). With the fog setting at 0 nothing hazed the far sea, and the game's
+  // pale far water met our sky in a hard line at the horizon. What is far takes the sky's own colour just over the
+  // horizon in its direction (its haze and the sun's or the moon's glow, as the sky pass draws it there, without the sun's disc), at
+  // any hour and weather; below the horizon where nothing was drawn (past the sea's own draws) it is the sea's plane
+  // distance, so the drawn sea and what is past it end in the same colour.
+  // Past the sea's draws (they end a few kilometres out) the sea goes on: in that band under the horizon, the colour
+  // of the farthest sea drawn below it on the screen (found by steps toward where the view looks lower), so the sea
+  // runs on to the horizon as the original skybox's painted sea did, not the sky's haze standing up from its edge.
+  // The haze is on the world too, not on the sky alone (the user, 24 Nov 2026: "the distant fog only fills the
+  // skybox, it does not actually fill the level's world"): all that is drawn, by its distance (from 400 m: a tenth by
+  // 1 km, a quarter by 2, half by 5, most by 15) and thinner up high (a scale height of 1200 m: peaks and what is seen
+  // from a plane up there keep more of their colour).
+  vec2 lower = -vec2(dFdx(rd.y), dFdy(rd.y));
+  // D296: the air in the world (the user, 3 Dec 2026, from a height over the carrier: "it doesn't look like any of the
+  // fog volume or haze is actually in the world? It looks like it's beyond the horizon (sky box), not in the map
+  // world"; of the shafts: "They're in the skybox, not in the world"). In place of the haze above, the air's own light
+  // laid over the world by each pixel's distance from the air's volume (kFroxelCS, air_a.x): from the eye out, the
+  // molecules' blue and the haze's pale, the air's colour the sky's own at the horizon that way, its sun's part gone
+  // where a cloud shades the air; past the volume's reach the same air in closed form (its colour as the clouds overhead
+  // leave the sun, air_b), so nothing marks the reach. The sea's last two degrees still fade into the sky's colour
+  // (D242). NXR_SKY_DEFINES=OLD_AIR_WORLD (or OLD_FROXEL): the haze above, as before.
+  bool air_world = air_a.x > 0.5 && frox.x > 0.5;
+#ifndef AIR_BAND
+#define AIR_BAND 0.9
+#endif
+  vec4 air = vec4(0.0, 0.0, 0.0, 1.0);
+  vec3 air_far = vec3(0.0);
+  if (eye_h > 0.0 && (!nothing || rd.y < -1e-5) && (fog_off & 128) == 0) {
+    float h = air_world ? 0.0 : 1.0 - exp(-haze_depth(1.0 / 6000.0, 1200.0, eye_h, rd.y, max(L - 400.0, 0.0)));
+    if (air_world) {
+      vec4 col = textureLod(airColTex, gl_FragCoord.xy / view.xy, 0.0);
+      air_far = any(isnan(col.rgb)) || any(isinf(col.rgb)) ? fog_color.rgb : max(col.rgb, vec3(0.0));
+      float w = L / rl;
+      air = AirAt(min(w, frox.y));
+      if (w > frox.y) {
+        vec3 tf = exp(-AirDepth(eye_h, rd.y, frox.y * rl, L));
+        air.rgb += air.a * air_far * (1.0 - tf);
+        air.a *= dot(tf, vec3(0.2126, 0.7152, 0.0722));
+      }
+    }
+    // (The sky as the sky pass draws it just over the horizon that way: its haze, the sun's glow and the moon's.)
+    vec3 flat_rd = normalize(vec3(rd.x, 0.0, rd.z) + vec3(1e-5, 0.0, 0.0));
+    float sc = max(dot(flat_rd, normalize(sun_dir.xyz)), 0.0), mc = max(dot(flat_rd, normalize(moon_dir.xyz)), 0.0);
+    vec3 at_horizon = low_haze() + sun_color.rgb * sun_dir.w * 0.18 * pow(sc, 8.0) +
+                      moon_color.rgb * (0.10 * pow(mc, 400.0) + 0.035 * pow(mc, 24.0)) * sun_color.w;
+    // D290: what of it the clouds' shade along the way takes off (the air's volume's green, as a share of what this
+    // haze gathers; none without it).
+    vec3 horizon_sun = frox_shade.y > 0.0 ? SunInHaze(low_haze(), sun_color.rgb * sun_dir.w * 0.18 * pow(sc, 8.0), sun_cos) * view.z
+                                          : vec3(0.0);
+    // The sea's last degree under the horizon fades into that sky, however far it is (as a skybox's painted haze:
+    // from the deck the sea's own drawn edge a kilometre or two out met the sky in a line, run hz3_on_1050). Only the
+    // sea (what lies on its plane, or nothing past its draws): islands and ships there keep their own colours.
+    // D242: the sea by its height, within 1 m of the level's water (its waves; 3 m faded a carrier's waterline, run
+    // hzi_sun), over its last two degrees (one was a few pixels of a fade): by the distance to the sea's plane (97%
+    // of it), a low eye's sea failed and stayed a bright band under a duller sky (the user, 24 Nov 2026: "get rid of the grey band on the sky box at the horizon, so the
+    // water and the sky blend better at that point"; run rel2_false, Iwo Jima's beach).
+    // D246: only the far sea (from 300 m, whole by 700 m): near the water's level at eye height that band reaches tens
+    // of metres out, and the rocks, beaches and obstacles at the waterline took the sky's colour over them (the user,
+    // 24 Nov 2026, with screenshots: "water just now has this weird translucent layer over objects and terrain at
+    // eye-level").
+    float force = 0.0;  // (D296: the same fade, after the air)
+    if (nothing || (rd.y < -1e-5 && abs(eye_h + rd.y * L) < 1.0))
+      force = (1.0 - smoothstep(0.0, 0.035, -rd.y)) * (nothing ? 1.0 : smoothstep(300.0, 700.0, L));
+    if (!air_world) h = max(h, force);
+    // D296: the sky as drawn just over the horizon in this column of the view (the scene before this pass, its clouds
+    // and all), found by steps up the view to the first pixel of sky over the horizon: what the sea's last degrees fade
+    // into. (Into the air's own colour there, the clear sky's at the horizon, the sea's far edge stood as a bright
+    // band under a cloud-covered horizon toward a low sun, run d289_e_scat40_1710.) Without one in reach (an island or
+    // the view's edge in the way), the air's colour.
+    vec3 sky_at = air_far * view.z;
+    if (air_world && force > 0.0 && dot(lower, lower) > 1e-14) {
+      vec2 up = -normalize(lower), last_px = view.xy - 1.0;
+      for (int i = 0; i < 8; ++i) {
+        vec2 p = gl_FragCoord.xy + up * exp2(float(i));
+        if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, last_px))) break;
+        if (texelFetch(depthTex, ivec2(p), 0).r <= 1e-6 && ViewRay(p).y >= 0.0) {
+          vec3 c = texelFetch(sceneTex, ivec2(clamp(p + up * 2.0, vec2(0.0), last_px)), 0).rgb;
+          if (!any(isnan(c)) && !any(isinf(c))) sky_at = max(c, vec3(0.0));
+          break;
+        }
+      }
+    }
+    if (nothing && dot(lower, lower) > 1e-14) {
+      vec2 dir = normalize(lower), last_px = view.xy - 1.0;
+      float lo = 0.0, hi = -1.0;
+      for (int i = 0; i < 12; ++i) {
+        float s = exp2(float(i));
+        vec2 p = gl_FragCoord.xy + dir * s;
+        if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, last_px))) break;
+        if (texelFetch(depthTex, ivec2(p), 0).r > 1e-6) { hi = s; break; }
+        lo = s;
+      }
+      if (hi > 0.0) {
+        for (int i = 0; i < 6; ++i) {
+          float m = (lo + hi) * 0.5;
+          if (texelFetch(depthTex, ivec2(gl_FragCoord.xy + dir * m), 0).r > 1e-6) hi = m; else lo = m;
+        }
+        vec2 e = clamp(gl_FragCoord.xy + dir * (hi + 2.0), vec2(0.0), last_px);
+        float ed = texelFetch(depthTex, ivec2(e), 0).r;
+        vec3 er = ViewRay(e);
+        float erl = length(er);
+        // (Only the sea: what is drawn there lies on the sea's plane, not an island or a ship at the sea's edge.)
+        // (D242: by its height, within 1 m of the level's water, as above.)
+        float e_l = ed > 1e-6 ? fog_b.x / ed * erl : 0.0;
+        if (ed > 1e-6 && er.y < 0.0 && abs(eye_h + er.y / erl * e_l) < 1.0) {
+          // (The scene before this pass: the sea there as drawn, not yet hazed; this band is hazed by its own distance.)
+          vec3 edge = texelFetch(sceneTex, ivec2(e), 0).rgb;
+          // (What this pass lays there (the weather's mist and rain) over it as over the sea.)
+          if (air_world) {
+            // (D296: the sea out there as the mirror of the sky at the horizon that it is at so grazing a look, not the
+            // drawn sea's own colour before its reflection, which is all the scene holds at its edge: that left a dark
+            // blue strip under the horizon, the user's picture of 3 Dec 2026.)
+            edge = sky_at * AIR_BAND;
+#ifndef OLD_FAR_SEA
+            // (D307: from 2 degrees down, whole by 5.7, the far sea the sky pass drew here (kSkyPS), its clouds before
+            // it: from a plane that band is wide, and the horizon's colour over it stood as a white field past a hard
+            // rim. From the ground it lies within the last 2 degrees, as before.)
+            vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+            if (!any(isnan(here)) && !any(isinf(here))) edge = mix(edge, max(here, vec3(0.0)), smoothstep(0.035, 0.1, -rd.y));
+#endif
+            out_color = vec4(((edge * out_color.a + out_color.rgb) * air.a + air.rgb * view.z) * (1.0 - force) +
+                             (out_color.rgb + sky_at * out_color.a) * force, 0.0);
+            force = 0.0, air = vec4(0.0, 0.0, 0.0, 1.0);
+          } else {
+            out_color = vec4((edge * out_color.a + out_color.rgb) * (1.0 - h) + at_horizon * view.z * AirLight(h), 0.0);
+            out_color.rgb = max(out_color.rgb - horizon_sun * AirLight(h) * clamp(frox_shade.y / max(h, 1e-4), 0.0, 1.0), vec3(0.0));  // (D290)
+          }
+          h = 0.0;
+        }
+      }
+    }
+    if (h > 0.001) out_color = vec4(out_color.rgb * (1.0 - h) + at_horizon * view.z * AirLight(h), out_color.a * (1.0 - h));
+    if (h > 0.001 && frox_shade.y > 0.0 && !air_world)  // (D290)
+      out_color.rgb = max(out_color.rgb - horizon_sun * AirLight(h) * clamp(frox_shade.y / max(h, 1e-4), 0.0, 1.0), vec3(0.0));
+#ifdef AIR_VIEW
+    // (D296, a developer's: the air's light alone, times 4, in place of all else where it is laid.)
+    if (air_world) { out_color = vec4(air.rgb * view.z * 4.0, 0.0); return; }
+#endif
+    if (air_world)  // (D296: the forced part as the sky there would be behind this pass's own fog)
+      out_color = vec4((out_color.rgb * air.a + air.rgb * view.z) * (1.0 - force) + (out_color.rgb + sky_at * out_color.a) * force,
+                       out_color.a * air.a * (1.0 - force));
+  }
+  // D290: the sky over the horizon holds the light of the air under the clouds too (the sky pass draws all of it as
+  // lit): FROX_SKY of the share the horizon's haze sums for that air in shade is taken off it, so the shafts go on
+  // up into the sky between the clouds (at most a fifth or so where the low air is all in shade).
+#ifndef FROX_SKY
+#define FROX_SKY 0.6
+#endif
+  if (nothing && rd.y >= -1e-5 && frox_shade.y > 0.0 && !air_world) out_color.a *= 1.0 - clamp(FROX_SKY * frox_shade.y, 0.0, 0.5);
+  // D296 (NXR_SKY_DEFINES=AIR_SKY_SHADE, off: the sky stays as drawn): likewise with the air in the world, the share of
+  // the sky's light at the horizon that the air in the volume would have sent from its cells in cloud shade (the
+  // volume's green: that light's share of the whole; the column's alpha: the sun's share of the air's light, none under
+  // an overcast), taken off the sky. Off: under a storm's broken deck it laid a dark band along the sky over the
+  // horizon (run d289_f_storm80_1700), where the sky drawn is the clouds' far fade and not the clear air it assumes.
+#ifdef AIR_SKY_SHADE
+  if (nothing && rd.y >= -1e-5 && air_world && frox_shade.y > 0.0) {
+    float sun_share = clamp(textureLod(airColTex, gl_FragCoord.xy / view.xy, 0.0).a, 0.0, 1.0);
+    out_color.a *= 1.0 - clamp(sun_share * frox_shade.y, 0.0, 0.5);
+  }
+#endif
+  // D278: the shafts: off the light this pass lays over the view (the haze's), and off the sky itself where the
+  // view ends in it.
+  if (shaft < 1.0) {
+    out_color.rgb *= shaft;
+    if (nothing) out_color.a *= shaft;
+  }
+//@ext sky.fog_ps.23
+  // D302: the falling flakes over all (they are nearer than any haze), by how much of the pixel they cover.
+  if (flakes > 0.0) {
+    float f = clamp(flakes, 0.0, 1.0);
+    out_color = vec4(out_color.rgb * (1.0 - f) + flake_light * f, out_color.a * (1.0 - f));
+  }
+  // D252 (NXR_PLANAR_DEBUG): the planar reflection itself over the whole view (magenta where nothing was drawn).
+  if ((fog_off & 512) != 0) {
+    vec2 uv = gl_FragCoord.xy / view.xy * ssr.w;
+    out_color = vec4(textureLod(planarDepthTex, uv, 0.0).r > 0.0 ? textureLod(planarTex, uv, 0.0).rgb
+                                                                 : vec3(0.5, 0.0, 0.5) * view.z, 0.0);
+  }
+  // D291 (NXR_SKY_CUBE_AB, a developer's): which way the sea's sky is drawn now, in the top left corner: green the
+  // cube's, red the palette's.
+  if (sky_cube.w > 0.5 && gl_FragCoord.x < 16.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(sky_cube.z > 0.5 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), 0.0);
+  // D295 (NXR_WORLD_LIGHT_AB, a developer's): which light the world has now, 48 to 64 pixels in at the top: magenta the
+  // clouds', cyan as before.
+  if (world_light.z > 0.5 && gl_FragCoord.x >= 48.0 && gl_FragCoord.x < 64.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(world_light.z > 1.5 ? vec3(1.0, 0.0, 1.0) : vec3(0.0, 1.0, 1.0), 0.0);
+  // D296 (NXR_AIR_AB, a developer's): which air the world has now, 80 to 96 pixels in at the top: orange the volume's
+  // (D296), blue as before.
+  if (air_a.w > 0.5 && gl_FragCoord.x >= 80.0 && gl_FragCoord.x < 96.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(air_a.w > 1.5 ? vec3(1.0, 0.5, 0.0) : vec3(0.0, 0.0, 1.0), 0.0);
+  // D298 (NXR_RAIN_MAP_AB, a developer's): which rain the view has now, 144 to 160 pixels in at the top: green the rain
+  // map's, red as before.
+  if (mod(floor(rain_map.w * 0.5), 2.0) > 0.5 && gl_FragCoord.x >= 144.0 && gl_FragCoord.x < 160.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(rain_map_on ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), 0.0);
+  // D299 (NXR_WIND_FIELD_AB, a developer's): which wind the view has now, 176 to 192 pixels in at the top: yellow the
+  // wind field's, purple the match's alike everywhere.
+  if (mod(floor(wind_map.w * 0.5), 2.0) > 0.5 && gl_FragCoord.x >= 176.0 && gl_FragCoord.x < 192.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(wind_b.w > 0.0 ? vec3(1.0, 1.0, 0.0) : vec3(0.5, 0.0, 1.0), 0.0);
+  // D301 (NXR_FOG_GLOW_AB, a developer's): whether the fog glows now, 208 to 224 pixels in at the top: green the glow,
+  // red none.
+  if (glow.y > 0.5 && gl_FragCoord.x >= 208.0 && gl_FragCoord.x < 224.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(glow.y > 1.5 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), 0.0);
+  // D302 (NXR_SNOW_AB, a developer's): whether the snow is drawn now, 240 to 256 pixels in at the top: white the snow,
+  // black none.
+  if (snow_b.w > 0.5 && gl_FragCoord.x >= 240.0 && gl_FragCoord.x < 256.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(snow_b.w > 1.5 ? vec3(1.0) : vec3(0.0), 0.0);
+  // D304 (NXR_BLOCKER_AB, a developer's): which cover the rain and the snow have now, 272 to 288 pixels in at the top:
+  // green the blocker map's, red the sun's shadow map's.
+  if (block_a.w > 1.5 && gl_FragCoord.x >= 272.0 && gl_FragCoord.x < 288.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(mod(block_a.w, 2.0) > 0.5 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), 0.0);
+  // D305 (NXR_PRECIP_FALL_AB, a developer's): which fall the rain and the snow have now, 304 to 320 pixels in at the
+  // top: cyan the summed clocks', orange as before.
+  if (precip_c.z > 1.5 && gl_FragCoord.x >= 304.0 && gl_FragCoord.x < 320.0 && gl_FragCoord.y < 16.0)
+    out_color = vec4(mod(precip_c.z, 2.0) > 0.5 ? vec3(0.0, 1.0, 1.0) : vec3(1.0, 0.5, 0.0), 0.0);
+}

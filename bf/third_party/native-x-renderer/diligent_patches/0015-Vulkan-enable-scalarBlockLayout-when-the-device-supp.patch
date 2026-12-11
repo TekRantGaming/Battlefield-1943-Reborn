@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 14:00:00 +0000
+Subject: [PATCH] Vulkan: enable scalarBlockLayout when the device supports it
+
+The ReXGlue translator lays out its system constants with a vec4 array at offset 28, legal Vulkan only with
+scalar block layout (Vulkan 1.2 core, VK_EXT_scalar_block_layout before). The Khronos SPIR-V validator failed
+every one of the 1,125 translated shaders of a Battlefield 1943 Reborn run on that rule and passed all of them
+with it. Without the feature enabled a driver may read those constants wrong. Queried with the other features
+and enabled where the device has it (NVIDIA, AMD, Intel and MoltenVK all do).
+---
+diff --git a/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/PhysicalDevice.hpp b/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/PhysicalDevice.hpp
+--- a/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/PhysicalDevice.hpp
++++ b/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/PhysicalDevice.hpp
+@@ -71,6 +71,7 @@
+         VkPhysicalDeviceHostImageCopyFeaturesEXT             HostImageCopy             = {};
+         VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR FragmentShaderBarycentric = {};
+         VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR  ComputeShaderDerivatives  = {};
++        VkPhysicalDeviceScalarBlockLayoutFeatures            ScalarBlockLayout         = {}; // NativeXRenderer
+ 
+ 
+         bool Spirv14              = false; // Ray tracing requires Vulkan 1.2 or SPIRV 1.4 extension
+diff --git a/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/PhysicalDevice.cpp b/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/PhysicalDevice.cpp
+--- a/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/PhysicalDevice.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/PhysicalDevice.cpp
+@@ -359,6 +359,16 @@
+             m_ExtFeatures.ComputeShaderDerivatives.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR;
+         }
+ 
++        // NativeXRenderer: scalar block layout (Vulkan 1.2 core, VK_EXT_scalar_block_layout before it). The ReXGlue
++        // translator's system constants put a vec4 array at offset 28, legal only with this layout.
++        if (m_vkVersion >= VK_API_VERSION_1_2 || IsExtensionSupported(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME))
++        {
++            *NextFeat = &m_ExtFeatures.ScalarBlockLayout;
++            NextFeat  = &m_ExtFeatures.ScalarBlockLayout.pNext;
++
++            m_ExtFeatures.ScalarBlockLayout.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES;
++        }
++
+         const bool HostImageCopySupported = IsExtensionSupported(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME);
+         if (HostImageCopySupported)
+         {
+diff --git a/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp b/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp
+--- a/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp
+@@ -967,6 +967,21 @@
+                 NextExt  = &EnabledExtFeats.ShaderFloat16Int8.pNext;
+             }
+ 
++            // NativeXRenderer: scalar block layout where the device has it. The ReXGlue translator's shaders lay out
++            // their system constants with it (a vec4 array at offset 28); without the feature enabled that layout is
++            // not valid Vulkan, and a driver may read those constants wrong (spirv-val: every shader failed).
++            if (DeviceExtFeatures.ScalarBlockLayout.scalarBlockLayout != VK_FALSE)
++            {
++                if (PhysicalDevice->GetVkVersion() < VK_API_VERSION_1_2)
++                    DeviceExtensions.push_back(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
++                EnabledExtFeats.ScalarBlockLayout                   = DeviceExtFeatures.ScalarBlockLayout;
++                EnabledExtFeats.ScalarBlockLayout.pNext             = nullptr;
++                EnabledExtFeats.ScalarBlockLayout.scalarBlockLayout = VK_TRUE;
++
++                *NextExt = &EnabledExtFeats.ScalarBlockLayout;
++                NextExt  = &EnabledExtFeats.ScalarBlockLayout.pNext;
++            }
++
+             bool StorageBufferStorageClassExtensionRequired = false;
+ 
+             // clang-format off
+-- 
+2.45.0

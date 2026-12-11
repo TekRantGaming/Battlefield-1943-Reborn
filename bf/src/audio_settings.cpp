@@ -57,6 +57,7 @@ std::atomic<bool> g_game_audio_muted{false};
 void SetGameAudioMuted(bool muted) { g_game_audio_muted.store(muted, std::memory_order_relaxed); }
 void WeatherAudioFrame(float* frame, int samples, float game_db);  // weather_audio.cpp
 void EventMusicFrame(float* frame, int samples);  // event_music.cpp: Community Night 1's song
+void ChristmasAudioFrame(float* frame, int samples, float game_db);  // christmas_audio.cpp: the event's sounds (D418)
 }  // namespace bf1943
 
 // XAudioSubmitRenderDriverFrame(driver, samples): each sample scaled by the master volume before the system has it,
@@ -95,6 +96,7 @@ extern "C" REX_FUNC(__imp__XAudioSubmitRenderDriverFrame) {
     const float game_db = float(10.0 * std::log10(loud / (256.0 * 5.0) + 1e-12));
     bf1943::WeatherAudioFrame(frame, 256, game_db);
     bf1943::EventMusicFrame(frame, 256);
+    bf1943::ChristmasAudioFrame(frame, 256, game_db);
     for (uint32_t i = 0; i < kFrameSamples; ++i, p += 4) {
       uint32_t bits;
       std::memcpy(&bits, &frame[i], 4);

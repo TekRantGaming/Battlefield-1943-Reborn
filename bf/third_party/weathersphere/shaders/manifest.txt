@@ -1,0 +1,78 @@
+# WeatherSphere's GLSL as BF1943's NativeXRenderer composes it (layout plan, step 3).
+# <namespace> <constant> <files...>: a constant is its files one after another (cmake/embed_glsl.cmake).
+# The namespaces are the C++ files the constants were raw strings in before (sky.cpp, storm.h, ...).
+# vulkan/blocks/ is generated from spec/blocks/ (tools/ws_spec.py): the constant blocks.
+sky kVS vulkan/sky/vs.glsl
+sky kCommonBlock vulkan/version.glsl vulkan/blocks/sky_constants.glsl vulkan/sky/common_block.glsl
+sky kCommonNoise lib/sky/common_noise.glsl
+sky kCommonRest lib/sky/common_rest.glsl
+sky kCloudBindings vulkan/sky/cloud_bindings.glsl
+sky kCloudShared lib/sky/cloud_shared.glsl
+sky kCloudPS lib/sky/cloud.glsl vulkan/sky/cloud_ps.glsl
+sky kShadowBlurPS vulkan/sky/shadow_blur_ps.glsl
+sky kGlowPS vulkan/sky/glow_ps.head.glsl lib/sky/glow.glsl vulkan/sky/glow_ps.glsl
+sky kResolvePS vulkan/sky/resolve_ps.glsl
+sky kSkyPS vulkan/sky/sky_ps.head.glsl lib/sky/sky.glsl vulkan/sky/sky_ps.glsl
+sky kOverPS vulkan/sky/over_ps.glsl
+sky kFogShared vulkan/sky/fog_shared.glsl lib/sky/fog_shared.glsl
+sky kFogClouds vulkan/sky/fog_clouds.glsl
+sky kCloudShadowRead vulkan/sky/cloud_shadow_read.glsl lib/sky/cloud_shadow_read.glsl
+sky kFogTerrain lib/sky/fog_terrain.glsl
+sky kTerrainRead lib/sky/terrain_read.glsl
+sky kWindRead vulkan/sky/wind_read.glsl lib/sky/wind_read.glsl
+sky kFogPS vulkan/sky/fog_ps.head.glsl lib/sky/fog.glsl lib/sky/wet_darkening.glsl vulkan/sky/fog_ps.glsl
+sky kFroxelCS vulkan/sky/froxel_cs.head.glsl lib/sky/froxel.glsl vulkan/sky/froxel_cs.glsl
+sky kCloudLightBindings vulkan/sky/cloud_light_bindings.glsl
+sky kCloudLightCS vulkan/sky/cloud_light_cs.glsl
+sky kRainMapBindings vulkan/sky/rain_map_bindings.glsl
+sky kRainMapCS vulkan/sky/rain_map_cs.glsl
+sky kWindMapBindings vulkan/sky/wind_map_bindings.glsl
+sky kWindMapCS vulkan/sky/wind_map_cs.glsl
+sky kSeaPS vulkan/sky/sea_ps.glsl
+sky kLensPS vulkan/sky/lens_ps.head.glsl lib/sky/lens.glsl vulkan/sky/lens_ps.glsl
+sky kWetPS vulkan/sky/wet_ps.head.glsl lib/sky/wet.glsl lib/sky/wet_darkening.glsl vulkan/sky/wet_ps.glsl
+storm kGlsl lib/sky/storm.glsl
+sun_rays kVS vulkan/sun_rays/vs.glsl
+sun_rays kConstants vulkan/version.glsl vulkan/blocks/sun_rays_constants.glsl vulkan/sun_rays/constants.glsl
+sun_rays kMaskPS vulkan/sun_rays/mask_ps.glsl
+sun_rays kSmearPS vulkan/sun_rays/smear_ps.glsl
+sun_rays kCompositePS vulkan/sun_rays/composite_ps.glsl
+fluid kCommon vulkan/fluid/common.glsl
+fluid kPredictCS vulkan/fluid/predict_cs.glsl
+fluid kClearCS vulkan/fluid/clear_cs.glsl
+fluid kHashCS vulkan/fluid/hash_cs.glsl
+fluid kScanCS vulkan/fluid/scan_cs.glsl
+fluid kScatterCS vulkan/fluid/scatter_cs.glsl
+fluid kNeighboursCS vulkan/fluid/neighbours_cs.glsl
+fluid kLambdaCS vulkan/fluid/lambda_cs.glsl
+fluid kDeltaCS vulkan/fluid/delta_cs.glsl
+fluid kApplyCS vulkan/fluid/apply_cs.glsl
+fluid kAdvectCS vulkan/fluid/advect_cs.glsl
+fluid kCurlCS vulkan/fluid/curl_cs.glsl
+fluid kGradientCS vulkan/fluid/gradient_cs.glsl
+fluid kVApplyCS vulkan/fluid/v_apply_cs.glsl
+fluid kPatternGLSL vulkan/fluid/pattern.glsl lib/fluid/pattern.glsl
+fluid kTracersBody vulkan/fluid/tracers_body.glsl
+fluid kSplatCS vulkan/fluid/splat_cs.glsl
+fluid kResolveCS vulkan/fluid/resolve_cs.glsl
+fluid kGridSplatCS vulkan/fluid/grid_splat_cs.glsl
+fluid kGridResolveCS vulkan/fluid/grid_resolve_cs.glsl
+fluid kCloudBody vulkan/fluid/cloud_body.head.glsl lib/fluid/cloud.glsl vulkan/fluid/cloud_body.glsl
+fluid kDebugVS vulkan/fluid/debug_vs.glsl
+fluid kDebugPS3D vulkan/fluid/debug_ps_3d.glsl
+fluid kDebugPS2D vulkan/fluid/debug_ps_2d.glsl
+fluid kDebugPSFlow vulkan/fluid/debug_ps_flow.glsl
+fluid kDebugPSArray vulkan/fluid/debug_ps_array.glsl
+ground_fog kHead vulkan/ground_fog/head.glsl
+ground_fog kNoise lib/ground_fog/noise.glsl
+ground_fog kPredictCS vulkan/ground_fog/predict_cs.head.glsl lib/ground_fog/predict.glsl vulkan/ground_fog/predict_cs.glsl
+ground_fog kCorrectCS vulkan/ground_fog/correct_cs.head.glsl lib/ground_fog/correct.glsl vulkan/ground_fog/correct_cs.glsl
+ground_fog kDivergenceCS vulkan/ground_fog/divergence_cs.glsl
+ground_fog kJacobiCS vulkan/ground_fog/jacobi_cs.glsl
+ground_fog kProjectCS vulkan/ground_fog/project_cs.head.glsl lib/ground_fog/project.glsl vulkan/ground_fog/project_cs.glsl
+ground_fog kCarryCS vulkan/ground_fog/carry_cs.glsl
+ground_fog kMarkCS vulkan/ground_fog/mark_cs.glsl
+cloud_mass kCommon vulkan/version.glsl vulkan/blocks/cloud_mass_constants.glsl vulkan/cloud_mass/common.glsl
+cloud_mass kClearCS vulkan/cloud_mass/clear_cs.glsl
+cloud_mass kMoveCS vulkan/cloud_mass/move_cs.head.glsl lib/cloud_mass/move.glsl vulkan/cloud_mass/move_cs.glsl
+cloud_mass kResolveCS vulkan/cloud_mass/resolve_cs.glsl

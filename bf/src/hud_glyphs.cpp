@@ -39,6 +39,7 @@
 #include <rex/logging.h>
 #include <rex/ui/image_decode.h>
 
+#include "mnk_actions.h"
 #include "capture_points.h"
 #include "vehicle_binds.h"
 
@@ -175,6 +176,15 @@ std::string PlaneStickKey(const std::string& button) {
   const unsigned mouse = PlaneMouseFlies();
   const unsigned want = button == "rs_lr" ? 1u : button == "rs_ud" ? 2u : button == "ls_lr" ? 4u : 3u;
   if (mouse & want) return "Mouse_Simple";
+  // Native keyboard and mouse (mnk_actions.cpp): the action map's keys of what the stick's axis does in this seat.
+  for (const char* axis : button == "ls_lr" ? std::vector<const char*>{"ls_lr"}
+                          : button == "rs_lr" ? std::vector<const char*>{"rs_lr"}
+                          : button == "rs_ud" ? std::vector<const char*>{"rs_ud"}
+                                              : std::vector<const char*>{"rs_ud", "rs_lr"}) {
+    std::string keys;
+    if (!mnk::KeysForPadButton(axis, keys)) continue;
+    if (std::string key = PicturedKey(keys); !key.empty()) return key;
+  }
   if (!rs) {
     const std::string left = ActiveBind("keybind_lstick_left"), right = ActiveBind("keybind_lstick_right");
     if (left == "A" && right == "D") return "WASD";
@@ -200,6 +210,9 @@ std::string KeyFor(const std::string& button, bool seated) {
   if (button.rfind("dpad_", 0) == 0) game = button.substr(5);
   if (button == "ls_click") game = "ls";
   if (button == "rs_click") game = "rs";
+  // Native keyboard and mouse (mnk_actions.cpp): the keys of the actions the game's layout has on this button here.
+  if (std::string keys; mnk::KeysForPadButton(game, keys))
+    if (std::string key = PicturedKey(keys); !key.empty()) return key;
   for (const std::string& pad : ButtonsPressing(game))
     for (const char* bind : KeybindsPressing(pad, seated))
       if (std::string key = PicturedKey(ActiveBind(bind)); !key.empty())  // the seat's binding set's (vehicle_binds.cpp)

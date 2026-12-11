@@ -2,9 +2,19 @@
 
 #include "camera_vote.h"
 
+#include <rex/logging.h>
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <mutex>
+#include <set>
+#include <string>
+#include <tuple>
 #include <utility>
 
 namespace native_x_renderer {
@@ -48,7 +58,158 @@ bool Close(const Mat4d& a, const Mat4d& b) {
   return true;
 }
 
+// D310: where each of Battlefield 1943's vertex shaders keeps its camera matrix (tools/matrix_constants.py).
+struct MatrixRegisters {
+  uint64_t hash;
+  uint8_t camera;  // the first of its four registers; 255 none
+  uint8_t kind;    // 1 worldViewProjMatrix, 2 viewProjMatrix, 0 none
+  uint8_t world;   // worldMatrix's first register (three), 255 none
+  uint8_t bones;   // boneMatrices' first register, 255 none
+};
+constexpr MatrixRegisters kMatrixRegisters[] = {
+#include "bf_matrices.inc"
+};
+
+// 0 the table off (NXR_MATRIX_TABLE=0), 1 on, 2 on and checked against the guess (NXR_MATRIX_TABLE_CHECK=1).
+int MatrixTableMode() {
+  static const int mode = [] {
+    const char* off = std::getenv("NXR_MATRIX_TABLE");
+    if (off && off[0] == '0') return 0;
+    const char* check = std::getenv("NXR_MATRIX_TABLE_CHECK");
+    return check && check[0] && check[0] != '0' ? 2 : 1;
+  }();
+  return mode;
+}
+
+const MatrixRegisters* MatrixRow(uint64_t hash) {
+  const MatrixRegisters* end = std::end(kMatrixRegisters);
+  const MatrixRegisters* r = std::lower_bound(std::begin(kMatrixRegisters), end, hash,
+                                              [](const MatrixRegisters& a, uint64_t h) { return a.hash < h; });
+  return r != end && r->hash == hash ? r : nullptr;
+}
+
+// The named matrix among `registers`: its four registers in a row, holding a perspective one way or the other.
+bool NamedMatrixAt(const MatrixRegisters& row, const uint8_t* constants, const uint8_t* registers, uint32_t count,
+                   uint32_t& index, bool& layout_transposed) {
+  if (row.camera == 255) return false;
+  for (uint32_t i = 0; i + 4 <= count; ++i) {
+    if (registers[i] != row.camera) continue;
+    if (registers[i + 3] != row.camera + 3) return false;
+    for (bool transposed : {false, true}) {
+      if (LooksLikePerspective(constants + size_t(i) * 16, transposed)) {
+        index = i;
+        layout_transposed = transposed;
+        return true;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+// NXR_MATRIX_TABLE_CHECK: how the table's answers compared with the guess's, logged every 10 s, and the first 32
+// shaders on which they differed.
+struct MatrixCheck {
+  std::atomic<uint64_t> same{0}, differ{0}, table_only{0}, guess_only{0}, neither{0}, unlisted{0};
+  std::atomic<int64_t> said_ns{0};
+  std::mutex mutex;
+  std::set<std::tuple<uint64_t, int, int>> differed;
+};
+MatrixCheck g_matrix_check;
+
+void CheckMatrix(uint64_t vertex_shader, const MatrixRegisters* row, bool named, uint32_t named_index,
+                 const uint8_t* constants, const uint8_t* registers, uint32_t count) {
+  MatrixCheck& c = g_matrix_check;
+  uint32_t guess_index = 0;
+  bool guess_transposed = false;
+  const bool guessed = CameraVote::FindMatrix(constants, registers, count, guess_index, guess_transposed);
+  if (!row) {
+    ++c.unlisted;
+  } else if (named && guessed) {
+    if (named_index == guess_index) {
+      ++c.same;
+    } else {
+      ++c.differ;
+      std::lock_guard<std::mutex> lock(c.mutex);
+      if (c.differed.size() < 32 &&
+          c.differed.insert({vertex_shader, registers[named_index], registers[guess_index]}).second) {
+        REXLOG_INFO("[native_x_renderer] matrix table (D310): vertex shader {:016X} names c{} ({}), the guess took c{}",
+                    vertex_shader, registers[named_index], row->kind == 1 ? "worldViewProjMatrix" : "viewProjMatrix",
+                    registers[guess_index]);
+      }
+    }
+  } else if (named) {
+    ++c.table_only;
+  } else if (guessed) {
+    ++c.guess_only;
+    std::lock_guard<std::mutex> lock(c.mutex);
+    if (c.differed.size() < 48 && c.differed.insert({vertex_shader, row->camera, registers[guess_index]}).second) {
+      // The four registers from `at` (an index into `registers`), as stored.
+      auto block = [&](uint32_t at) {
+        std::string s;
+        for (uint32_t k = at; k < at + 4 && k < count; ++k) {
+          float f[4];
+          std::memcpy(f, constants + size_t(k) * 16, sizeof(f));
+          s += fmt::format(" c{}=({:.3f} {:.3f} {:.3f} {:.3f})", registers[k], f[0], f[1], f[2], f[3]);
+        }
+        return s;
+      };
+      uint32_t named_at = count;
+      for (uint32_t k = 0; k < count; ++k)
+        if (registers[k] == row->camera) named_at = k;
+      REXLOG_INFO("[native_x_renderer] matrix table (D310): vertex shader {:016X} names {}, the guess took c{} ({} "
+                  "registers from c{});{} | guess:{}",
+                  vertex_shader, row->camera == 255 ? std::string("none") : fmt::format("c{} (not a perspective here)", row->camera),
+                  registers[guess_index], count, count ? registers[0] : 0, named_at < count ? block(named_at) : std::string(" (absent)"),
+                  block(guess_index));
+    }
+  } else {
+    ++c.neither;
+  }
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  int64_t said = c.said_ns.load(std::memory_order_relaxed);
+  if (now - said >= 10'000'000'000 && c.said_ns.compare_exchange_strong(said, now)) {
+    REXLOG_INFO("[native_x_renderer] matrix table (D310): since the last line, listed shaders: {} the same register as "
+                "the guess, {} another, {} only the table found one, {} only the guess, {} neither; {} looks at "
+                "shaders the table does not list (left to the guess)",
+                c.same.exchange(0), c.differ.exchange(0), c.table_only.exchange(0), c.guess_only.exchange(0),
+                c.neither.exchange(0), c.unlisted.exchange(0));
+  }
+}
+
 }  // namespace
+
+bool CameraVote::NamedCameraRegister(uint64_t vertex_shader, uint8_t& reg, uint8_t& kind) {
+  if (!MatrixTableMode()) return false;
+  const MatrixRegisters* row = MatrixRow(vertex_shader);
+  if (!row) return false;
+  reg = row->camera;
+  kind = row->kind;
+  return true;
+}
+
+bool CameraVote::ListedMatrices(uint64_t vertex_shader, uint8_t& camera, uint8_t& kind, uint8_t& world,
+                                uint8_t& bones) {
+  const MatrixRegisters* row = MatrixRow(vertex_shader);
+  if (!row) return false;
+  camera = row->camera, kind = row->kind, world = row->world, bones = row->bones;
+  return true;
+}
+
+bool CameraVote::FindCameraMatrix(uint64_t vertex_shader, const uint8_t* constants, const uint8_t* registers,
+                                  uint32_t count, uint32_t& index, bool& layout_transposed) {
+  const int mode = MatrixTableMode();
+  if (!mode) return FindMatrix(constants, registers, count, index, layout_transposed);
+  const MatrixRegisters* row = MatrixRow(vertex_shader);
+  if (!row) {
+    if (mode == 2) CheckMatrix(vertex_shader, nullptr, false, 0, constants, registers, count);
+    return FindMatrix(constants, registers, count, index, layout_transposed);
+  }
+  const bool named = NamedMatrixAt(*row, constants, registers, count, index, layout_transposed);
+  if (mode == 2) CheckMatrix(vertex_shader, row, named, index, constants, registers, count);
+  return named;
+}
 
 Mat4d Mat4dMultiply(const Mat4d& a, const Mat4d& b) {
   Mat4d out{};

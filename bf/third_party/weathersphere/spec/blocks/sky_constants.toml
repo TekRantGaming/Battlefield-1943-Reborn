@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+#
+# The sky's constant block (BF1943 NativeXRenderer: sky.cpp's SkyConstantBlock, kCommonBlock).
+# The format: tools/ws_spec.py. Fields in the block's order (std140: each field one or more vec4, at the next 16
+# bytes). Describe, never reorder: the shaders, the C struct and the Rust struct are generated from this file and must
+# keep this layout.
+
+[block]
+glsl = "SkyConstants"
+c = "WsSkyConstants"
+rust = "SkyConstants"
+set = 0
+binding = 0
+size = 7792
+doc = "The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky."
+glsl_comments = true
+comment_column = 29
+
+[[field]]
+name = "inv"
+count = 3
+glsl = ["inv0", "inv1", "inv2"]
+comment_column = 26
+doc = "the world from clip x, y and w, rows"
+
+[[field]]
+name = "eye"
+comment_column = 26
+doc = "xyz the camera; w the world's time, seconds"
+
+[[field]]
+name = "to_ndc"
+comment_column = 26
+doc = "the view's 0 to 1 coordinate to NDC (uv * xy + zw)"
+
+[[field]]
+name = "view"
+comment_column = 26
+doc = "xy the view's size in pixels; z the exposure; w the debug mode"
+
+[[field]]
+name = "sun_dir"
+comment_column = 26
+doc = "xyz toward the sun; w its energy"
+
+[[field]]
+name = "sun_color"
+comment_column = 26
+doc = "rgb; w the night, 0 to 1"
+
+[[field]]
+name = "moon_dir"
+comment_column = 26
+doc = "xyz toward the moon; w the cirrus's cover"
+
+[[field]]
+name = "moon_color"
+comment_column = 26
+doc = "rgb"
+
+[[field]]
+name = "moon_light"
+comment_column = 26
+doc = "rgb: the moon's light on the clouds"
+
+[[field]]
+name = "fog"
+glsl = "fog_color"
+doc = "the sky's palette, horizon to zenith"
+
+[[field]]
+name = "zenith"
+glsl = "zenith_color"
+same_line = true
+
+[[field]]
+name = "horizon"
+glsl = "horizon_color"
+same_line = true
+
+[[field]]
+name = "mid"
+glsl = "mid_color"
+same_line = true
+
+[[field]]
+name = "cloud"
+comment_column = 26
+doc = "x the cover, y the type, z the base's altitude, w the layer's thickness"
+
+[[field]]
+name = "drift"
+comment_column = 26
+doc = "xy the clouds' drift, m; z their slow change; w their density"
+
+[[field]]
+name = "last"
+count = 3
+glsl = ["last0", "last1", "last2"]
+doc = "the last frame's clip x, y and w from a world direction, rows"
+
+[[field]]
+name = "last_to_ndc"
+doc = "and its view coordinate to NDC"
+
+[[field]]
+name = "misc"
+doc = "x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes"
+
+[[field]]
+name = "eye_world"
+doc = "xyz the camera in the world; w the sea's height there"
+
+[[field]]
+name = "fog_a"
+doc = "x the haze's density at the sea, 1/m; y its scale height; z the ground fog's density; w its top over the sea"
+
+[[field]]
+name = "fog_b"
+doc = "x the stored depth's numerator; y the rain shafts, 0 to 1; z 1 with the sea's height known; w the rain here, 0 to 1"
+
+[[field]]
+name = "flash"
+doc = "xyz the lightning's place (x, the height over the sea, z); w its light now"
+
+[[field]]
+name = "cover_m"
+count = 9
+doc = "the rain's cover: three cascades' transforms from the world, three rows each"
+
+[[field]]
+name = "rain"
+doc = "x how far the rain leans (the tangent); y 1 with a cover map; the lens: z how many of the rain's drops, w of a splash's (view.z and view.w: how strongly each shows)"
+
+[[field]]
+name = "ssr"
+doc = "D190: x the sea's reflection of the renderer's own (0 off, 1 on); y the wind, 0 to 1"
+
+# An extension slot (1 vec4): its place in the block is kept for a program's own fields, which are not
+# WeatherSphere's (Battlefield 1943 Reborn fills it from its own tree; see tools/ws_spec.py). Without them, WeatherSphere's
+# own field: the bolt (D192). Its w carries the passes' flags, the program's (the fog pass's fog_off, the clouds' 8 and 16).
+[[field]]
+name = "ext_1"
+ext = "sky.common_block.1"
+default = "bolt"
+doc = "D192: x how many of the bolt's pieces (0: none); y its light now; z pixels a metre makes at 1 m"
+
+[[field]]
+name = "bolt_box"
+doc = "the view's pixels it may show in (x0, y0, x1, y1)"
+
+[[field]]
+name = "bolt_seg"
+count = 144
+doc = "each piece: its ends in the view's pixels (ax, ay, bx, by); their distances along the view, its half width (m), how bright"
+
+[[field]]
+name = "gale"
+doc = "D194: x the storm's mist, 0 to 1 (the ground fog filled in, low on the ground under what is seen)"
+
+[[field]]
+name = "storm_a"
+doc = "D208: the hurricane (storm.h): its centre (x, z), its eye's radius and its rain shield's"
+
+[[field]]
+name = "storm_b"
+doc = "its strength, its bands' turn, 1 while there is one, its volutus (D211)"
+
+[[field]]
+name = "layers"
+doc = "D211: x the altocumulus's cover, y its brightness; z the clouds' shadows on (D214)"
+
+[[field]]
+name = "storm_c"
+doc = "D229: the storm's clouds from the fluid: x on, y the density's gain, z the volume's width in rain shields, w the eye's opening"
+
+[[field]]
+name = "ground_w"
+doc = "D231: the ground fog pushed about: xy its field's corner in the world (x, z), z 1 / its size, w 1 with one"
+
+[[field]]
+name = "surf"
+doc = "D231: the surface fog: x its density (1/m), y its depth (m), z how sparse (the noise's level its patches begin at), w 1 with it"
+
+[[field]]
+name = "surf_b"
+doc = "x how high over the sea it reaches (m): low ground only"
+
+[[field]]
+name = "terr_scale"
+doc = "D231: the terrain: world = (grid.x, height, grid.y) * scale + offset; uv = grid * uv.xy + uv.zw"
+
+[[field]]
+name = "terr_offset"
+same_line = true
+
+[[field]]
+name = "terr_uv"
+same_line = true
+
+[[field]]
+name = "terr"
+doc = "x its heightmap's size, y how its texels are read, z 1 with one"
+
+[[field]]
+name = "mass_w"
+doc = "D232: the clouds' mass as particles: xy its grid's corner in the world (x, z), z 1 / its size, w 1 with one"
+
+[[field]]
+name = "mass_b"
+doc = "x the rain under its gathered mass at its most (the match's weather's)"
+
+[[field]]
+name = "wake_seg"
+count = 48
+doc = "D234: the planes' wakes: each piece's ends in the world (xyz) and how long ago (w), a then b"
+
+[[field]]
+name = "wake_n"
+doc = "x how many pieces"
+
+# An extension slot (194 vec4): its place in the block is kept for a program's own fields, which are not
+# WeatherSphere's (Battlefield 1943 Reborn fills it from its own tree; see tools/ws_spec.py).
+[[field]]
+name = "ext_2"
+count = 194
+ext = "sky.common_block.2"
+
+[[field]]
+name = "ground_f0"
+doc = "D267, third step: the ground fog's billows' two carried layers: their ages (s), layer 0's weight, 1 with them"
+
+[[field]]
+name = "ground_f1"
+doc = "each layer's shift in the noise (m): layer 0 xy, layer 1 zw"
+
+[[field]]
+name = "ground_f2"
+doc = "xy the wind (m/s; beyond the field the layers are carried by it alone)"
+
+[[field]]
+name = "shadow_map"
+doc = "D275: the clouds' shadow map: xy its middle (the layer's x, z), z how far across, w 1 with one"
+
+[[field]]
+name = "phys"
+doc = "D277: x 1: the physical sky (2: and its table is drawn); y how much haze (1: a clear day's); z 1: this draw fills the sky's table; w the air's depth toward a low sun (1: as it is)"
+
+[[field]]
+name = "frox"
+doc = "D290: the air's volume: x 1 with it this frame; y its reach (the view's depth, m); z its slices; w its columns across"
+
+[[field]]
+name = "frox_eye"
+doc = "the last frame's eye in the world (xyz); w 1 with a last volume to blend"
+
+[[field]]
+name = "frox_m"
+count = 3
+glsl = ["frox_m0", "frox_m1", "frox_m2"]
+doc = "the last frame's clip x, y and w from a world offset from its eye, rows"
+
+[[field]]
+name = "frox_ndc"
+doc = "the last frame's view coordinate to NDC (uv * xy + zw)"
+
+[[field]]
+name = "frox_jit"
+doc = "this frame's place in a cell: xy across, z along (0 to 1); w the share of this frame in the blend"
+
+[[field]]
+name = "sky_cube"
+doc = "D291: the sky-light cube: x 1 while this draw makes it (the clouds' march or the sky's pass into its six faces side by side); y a face's size in texels; z 1: the fog pass reads it; w 1: the A/B test's mark (NXR_SKY_CUBE_AB)"
+
+[[field]]
+name = "cloud_light"
+doc = "D292: the clouds' light cache: x 1: the march reads it (+2: the A/B's mark); y the near volume's columns across; z its column's width (the layer's m); w over how many m the far one gives way to the march's own steps"
+
+[[field]]
+name = "cloud_light_b"
+doc = "x the volumes' lowest height (the layer's m), y their depth; zw the near one's middle column (whole columns, x and z)"
+
+[[field]]
+name = "cloud_light_c"
+doc = "x this frame's first row to make again, y every how many rows; z how far from its middle the near one is read whole (m, the larger of x and z), w over how many more m it gives way to the far one"
+
+[[field]]
+name = "cloud_light_d"
+doc = "the far volume: x its column's width, y how far from its middle it is read whole; zw its middle column"
+
+[[field]]
+name = "rain_cloud"
+doc = "D293: the rain cloud's dark foot: x the rain's state (0 none to 1 heavy), y how dark its foot at the most (0 to 1), z the A/B's mark (NXR_RAIN_BASE_AB: 2 on, 1 off)"
+
+[[field]]
+name = "world_light"
+doc = "D295: the world's light under the clouds: x the direct sun they leave it (1 clear), y 1: the sea's mirrored sky in their shade too, z the A/B's mark (NXR_WORLD_LIGHT_AB: 2 new, 1 old), w 1 while the clouds' shader draws the light's probe (Sky::ProbeWorldLight)"
+
+[[field]]
+name = "air_a"
+doc = "D296: the air in the world: x 1 with it this frame (the volume's light laid over the world); y the haze's density at the sea (1/m); z its scale height (m); w the A/B's mark (NXR_AIR_AB: 2 new, 1 old)"
+
+[[field]]
+name = "air_b"
+doc = "x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); w 1: the sky's and the air's tables are bound for the volume"
+
+[[field]]
+name = "cloud_deck"
+doc = "D297: the broken deck (stratocumulus): x its cover (0: none), y its base, z its depth (the layer's units), w the weather map's r its sheet begins at"
+
+[[field]]
+name = "cloud_kinds"
+doc = "D297: x how far the clouds lean downwind a unit up (0: upright); y the weather map's g the rain cells begin at (2: none); z the A/B's mark (NXR_CLOUD_TYPES_AB: 2 new, 1 old); w 1: the rain's dark foot by the columns' depth, as D293 had it"
+
+[[field]]
+name = "rain_map"
+doc = "D298: the rain map round the eye (Sky::DrawRainMap): xy its first texel's corner (whole texels, the world's x and z over z), z a texel's width (m), w 1: the fog pass reads it (+2: the A/B's mark, NXR_RAIN_MAP_AB; +4: rain cells or the rain set, read along the far shafts)"
+
+[[field]]
+name = "rain_map_b"
+doc = "x the weather outside a storm; y the rain everywhere (below 0: where the rain clouds are; native_x_renderer_rain_here); z the ground's wetness everywhere (below 0: as the rain left it; native_x_renderer_ground_wet); w the rain's fade over the cloud base (1 under it)"
+
+[[field]]
+name = "rain_map_c"
+doc = "the wetness's step (kRainMapCS): x seconds since the last; y how fast the rain wets (1/s at full rain); z how fast it dries (1/s with no rain); w 1: none kept (start again)"
+
+[[field]]
+name = "rain_map_d"
+doc = "xy the last map's first texel's corner (whole texels); z 1 with a last map to carry the wetness from; w 1 while any rain may fall (the far shafts are marched)"
+
+[[field]]
+name = "wind_map"
+doc = "D299: the wind map round the eye (Sky::DrawWindMap): xy its first texel's corner (whole texels, the world's x and z over z), z a texel's width (m), w 1: made, read (+2: the A/B's mark, NXR_WIND_FIELD_AB)"
+
+[[field]]
+name = "wind_b"
+doc = "xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local)"
+
+[[field]]
+name = "wind_c"
+doc = "the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256)"
+
+[[field]]
+name = "glow"
+doc = "D301: the fog's glow (Sky::DrawGlow): x how much of the light the fog scatters comes back spread (0: none, the pass as before); y the A/B's mark (NXR_FOG_GLOW_AB: 2 on, 1 off); w the pyramid's last level"
+
+[[field]]
+name = "glow_b"
+doc = "D301, the pyramid's passes (kGlowPS): x 0 the first downsample, 1 a downsample, 2 an upsample; y the upsample's share of this level; zw the source's share of its texture (the view's)"
+
+[[field]]
+name = "glow_c"
+doc = "D301, likewise: xy the level drawn (texels); zw a texel of the source (0 to 1)"
+
+[[field]]
+name = "snow"
+doc = "D302: the snow: x the snow's share of what falls (0 all rain, 1 all snow: from the temperature), y the snow cover set everywhere (below 0: as it fell and melted; native_x_renderer_snow_cover), z 1: the fog pass draws the snow (falling and lying), w the temperature (degrees C)"
+
+[[field]]
+name = "snow_b"
+doc = "x how fast the cover grows (1/s at the heaviest snowfall), y how fast it melts (1/s), z 1 while any snow may lie in the rain map (its a), w the A/B's mark (NXR_SNOW_AB: 2 on, 1 off)"
+
+[[field]]
+name = "block_a"
+doc = "D304: the blocker map (Sky::BlockerTarget): xy the lean it is seen along (x, z a metre of fall), z the height the lean is from, w 1: read (+2: the A/B's mark, NXR_BLOCKER_AB)"
+
+[[field]]
+name = "block_b"
+doc = "xy its middle (the leaned world x and z), z a texel's width (m), w its size (texels)"
+
+[[field]]
+name = "block_c"
+doc = "x its lowest height, y its height range (m)"
+
+# An extension slot (6 vec4): its place in the block is kept for a program's own fields, which are not
+# WeatherSphere's (Battlefield 1943 Reborn fills it from its own tree; see tools/ws_spec.py).
+[[field]]
+name = "ext_3"
+count = 6
+ext = "sky.common_block.3"
+
+[[field]]
+name = "precip_a"
+doc = "D305: the precipitation's fall (Sky::PrecipClocks): x its clock (s: only counting on, at most 0.025 a pass, wrapped at 3600), y the height the streaks are counted from (the eye's, followed), zw the wind at the eye for the lean (world x, z; the match's of 1), followed over a moment"
+
+[[field]]
+name = "precip_b"
+doc = "x the height the snow's flakes are counted from (the eye's, followed); yzw unused"
+
+[[field]]
+name = "precip_c"
+doc = "xy unused; z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)"

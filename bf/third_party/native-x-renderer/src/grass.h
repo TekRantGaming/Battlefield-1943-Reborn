@@ -63,6 +63,7 @@ struct TerrainFrame {
     Diligent::Rect scissor;
     float ndc_scale[3] = {}, ndc_offset[3] = {};
     uint32_t draws = 0;
+    int only_model = -1;  // (the Christmas models' draw: that model alone here, D421's hats in a head's partition)
   };
   std::array<Partition, 4> partitions;
   uint32_t partition_count = 0;

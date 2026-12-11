@@ -22,6 +22,8 @@ namespace native_x_renderer {
 // stored pipelines are made, so the game's threads come first in play.
 void RegisterCompileThread();
 void SetCompileThreadsLow(bool low);
+// D266: while a draw waits for its pipeline in play, the threads run at normal priority (until the frame ends).
+void SetCompileThreadsBoost(bool boost);
 // SDK v0.11 quit: the pipelines still waiting in the compilation pool taken off it (they never start; those running
 // finish). The renderer's static objects are destroyed after the game window closed, and each pipeline waited for its
 // own compilation first: a quit while the stored pipelines compiled (a first start, every start after an update)
@@ -34,6 +36,15 @@ uint32_t CancelQueuedCompiles();
 uint32_t MaxStorageBufferRange(Diligent::IRenderDevice* device);
 // Whether the device has shaderClipDistance (enabled by DiligentCore where supported: diligent_patches/0013).
 bool ClipDistanceSupported(Diligent::IRenderDevice* device);
+// D404: whether the device keeps NaN, infinity and signed zero intact in 32-bit float shaders when asked
+// (shaderSignedZeroInfNanPreserveFloat32), so the translated shaders ask for it.
+bool FloatPreserveSupported(Diligent::IRenderDevice* device);
+// Rendering plan stage 1b/4: a saved Vulkan pipeline cache's verdict for this device, from its header: "this card and
+// driver", or why it is not used (another card's, another driver's, damaged).
+const char* PipelineCacheVerdict(Diligent::IRenderDevice* device, const std::vector<uint8_t>& blob);
+// Rendering plan stage 3 D2 (D402): this card and driver as one line (vendor:device, driver version, the driver's
+// pipeline cache UUID), the failed pipeline list's header: a new driver tries those pipelines again.
+std::string DriverKey(Diligent::IRenderDevice* device);
 
 #if !defined(_WIN32)
 // The game window on Linux (renderer.cpp fills it from the SDK's SDL window): Wayland's display and surface, or X11's
@@ -146,6 +157,7 @@ class Device {
   bool force_vsync_ = false;
   // Issue 26 (14 Nov 2026): the swap chain on the window, made at Create and again by RebuildSwapChain.
   bool CreateSwapChain();
+  void LogIdentity();  // rendering plan stage 1b: the card, driver and answers in one line
   // A swap chain call threw (DiligentCore throws when Vulkan cannot make the swap chain again, for a present mode
   // change or the window's new size): the GPU waited for, the swap chain released and a new one made from nothing, as
   // at the start, and V-Sync from then on (a present mode change is such a remake). False when none could be made.

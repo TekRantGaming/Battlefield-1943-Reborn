@@ -18,6 +18,11 @@
 #include "audio_devices.h"
 #include "diagnostics.h"
 #include "text_filter.h"
+#include "squads.h"
+#include "xmas_boss_client.h"
+#include "xmas_coral_client.h"
+
+#include <native_x_renderer/native_x_renderer.h>  // SetChristmas
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -93,7 +98,18 @@ constexpr char kMagic[8] = {'B', 'F', '4', '3', 'C', 'O', 'M', 'M'};
 enum : uint8_t { kHello = 1, kWelcome, kState, kChatRelay, kChat, kRoster, kVoice, kVoiceRelay, kBye, kRefused,
                  kBroadcast,  // kBroadcast (11, v0.4.0): the host's message to every player on the server
                  kKicked,     // kKicked (12, v0.4.8): this player taken off the server (moderation), with its title and words
-                 kMusic };    // kMusic (13, Community Night 1): the server's song for everyone (event_music.cpp)
+                 kMusic,      // kMusic (13, Community Night 1): the server's song for everyone (event_music.cpp)
+                 // Squad management (docs/SQUADS.md): our request (14), the squads' state (15), a note to us (16).
+                 kSquadAsk, kSquadState, kSquadNote,
+                 // kEvents (17, 0.4.8.10): the server's events now, every 2 s: version 1, flags (bit 0 Christmas). The
+                 // event server's events.json decides (gmhost.py); only an official server's is taken (JoinedReborn).
+                 kEvents,
+                 // kBoss (18, the Christmas boss mode): its state, ten times a second while it runs (xmas_boss_shared.h;
+                 // server/xmas_boss.py). Only an official server's is taken (JoinedReborn), as kEvents.
+                 kBoss,
+                 // kCoral (19, Santa's Air Raid): its state, ten times a second while it runs (xmas_coral_shared.h;
+                 // server/xmas_coral.py). Only an official server's is taken (JoinedReborn), as kEvents.
+                 kCoral };
 constexpr uint8_t kProtocol = 1;
 constexpr int kRate = 16000, kFrame = 320;  // 20 ms
 constexpr uint8_t kCodecAdpcm = 1;
@@ -555,6 +571,10 @@ class Engine {
   double open_until_ = 0;  // open mic: held this long after the last loud frame
   double next_mix_ = 0;
   float mix_gain_ = 1.0f;  // the mix's limiter (MixFrame): this frame's gain, 1 or less
+  std::vector<uint16_t> squad_notes_;  // the host's squad notes kept (each comes three times)
+  double events_at_ = -100;  // the last kEvents from an official server's host, and its flags
+  uint8_t event_flags_ = 0;
+  bool christmas_ = false;   // what the renderer was last told (native_x_renderer::SetChristmas)
   uint16_t broadcast_id_ = 0;  // the last broadcast shown, and when (the host sends each three times)
   double broadcast_at_ = -1000;
   int chime_seen_ = 0, chime_pos_ = -1;  // g_chime as last taken; the chime's sample being mixed (-1: none)
@@ -641,6 +661,14 @@ class Engine {
     Outbox(now);
     Audio(now);
     EventMusicPump(now);
+    // The Christmas event: on only while an official server's host says so (kEvents every 2 s; 10 s without one, or
+    // leaving the server, is off).
+    const bool christmas = welcomed_ && world::JoinedReborn() && now - events_at_ < 10.0 && (event_flags_ & 1);
+    if (christmas != christmas_) {
+      christmas_ = christmas;
+      native_x_renderer::SetChristmas(christmas);
+      REXLOG_INFO("BF comms: the server's Christmas event {}", christmas ? "on" : "off");
+    }
   }
 
   void Leave(const char* why) {
@@ -650,6 +678,9 @@ class Engine {
       udp_.Send(w);
     }
     EventMusicReset();
+    xmas_boss::ClientLeft();  // the boss mode's state with it (xmas_boss_client.cpp)
+    xmas_coral::ClientLeft();  // and Santa's Air Raid's (xmas_coral_client.cpp)
+    events_at_ = -100, event_flags_ = 0;
     REXLOG_INFO("BF comms: off {} ({})", udp_.target, why);
     udp_.Close();
     welcomed_ = false, g_connected = false, g_transmitting = false;
@@ -680,6 +711,7 @@ class Engine {
           if (!welcomed_) {
             REXLOG_INFO("BF comms: in, id {}", id);
             welcomed_at_ = now;
+            squad_notes_.clear();  // each host counts its notes from 1: another server's ids are not this one's
           }
           welcomed_ = true, my_id_ = id, g_connected = true;
           break;
@@ -787,6 +819,55 @@ class Engine {
           REXLOG_INFO("BF comms: removed from the server: {}: {}", title, message);
           break;
         }
+        case kSquadState: {
+          // The host manages squads (docs/SQUADS.md): the private squads and each squad's leader.
+          if (r.u8() != 1) break;
+          uint32_t masks[2] = {};
+          for (uint32_t& m : masks) m = uint32_t(r.u8()) << 16 | uint32_t(r.u8()) << 8 | r.u8();
+          const int count = r.u8();
+          std::vector<std::tuple<int, int, std::string>> leaders;
+          for (int i = 0; i < count && r.ok; ++i) {
+            const int team = r.u8(), squad = r.u8();
+            std::string name = r.text8();
+            if (r.ok) leaders.emplace_back(team, squad, std::move(name));
+          }
+          if (r.ok) squads::NoteState(masks[0], masks[1], std::move(leaders));
+          break;
+        }
+        case kSquadNote: {
+          const uint16_t id = r.u16();
+          const uint8_t kind = r.u8(), squad = r.u8();
+          const std::string name = r.text8();
+          if (!r.ok || std::find(squad_notes_.begin(), squad_notes_.end(), id) != squad_notes_.end()) break;
+          squad_notes_.push_back(id);
+          if (squad_notes_.size() > 32) squad_notes_.erase(squad_notes_.begin());
+          squads::NoteFromHost(kind, squad, name);
+          break;
+        }
+        case kEvents: {
+          const uint8_t version = r.u8(), flags = r.u8();
+          if (!r.ok || version != 1) break;
+          if (world::JoinedReborn()) {
+            events_at_ = now, event_flags_ = flags;
+          } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
+            REXLOG_INFO("BF comms: an event from a server that is not an official Reborn server: ignored");
+          }
+          break;
+        }
+        case kBoss:
+          if (world::JoinedReborn()) {
+            xmas_boss::ClientPacket(buf + 9, size_t(n - 9));
+          } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
+            REXLOG_INFO("BF comms: a boss mode state from a server that is not an official Reborn server: ignored");
+          }
+          break;
+        case kCoral:
+          if (world::JoinedReborn()) {
+            xmas_coral::ClientPacket(buf + 9, size_t(n - 9));
+          } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
+            REXLOG_INFO("BF comms: a Santa's Air Raid state from a server that is not an official Reborn server: ignored");
+          }
+          break;
         case kMusic:
           // Community Night: only from a Reborn (official) server (world_sync.h JoinedReborn): any other server's
           // stream is dropped unplayed, so no community host can push music or the sky's colours to players.
@@ -873,6 +954,44 @@ class Engine {
       w.u16(my_id_), w.u16(chat_seq_++), w.u8(channel);
       w.text8(text, 200);
       udp_.Send(w), udp_.Send(w);  // twice: the relay keeps both, the receivers the first
+    }
+    // Squad requests (squads.cpp Ask): once each (a lost one is asked again by the player).
+    std::vector<squads::Asked> asks = squads::TakeAsks();
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_SQUAD=<s after the welcome>:<op>:<squad>[:<name>][;...] (tests): requests as the menus make them.
+    if (welcomed_ && Env("BF_DEV_SQUAD")) {
+      static std::vector<std::tuple<double, squads::Asked>> dev;
+      static bool parsed = false;
+      if (!parsed) {
+        parsed = true;
+        std::string list = Env("BF_DEV_SQUAD");
+        for (size_t at = 0; at < list.size();) {
+          const size_t end = std::min(list.find(';', at), list.size());
+          std::vector<std::string> f;
+          const std::string item = list.substr(at, end - at);
+          for (size_t a = 0, c; a <= item.size(); a = c + 1) {
+            c = std::min(item.find(':', a), item.size());
+            f.push_back(item.substr(a, c - a));
+          }
+          if (f.size() >= 3)
+            dev.emplace_back(welcomed_at_ + std::atof(f[0].c_str()),
+                             squads::Asked{uint8_t(std::atoi(f[1].c_str())), std::atoi(f[2].c_str()), f.size() > 3 ? f[3] : ""});
+          at = end + 1;
+        }
+      }
+      for (auto& [at, a] : dev)
+        if (a.op && now >= at) {
+          REXLOG_INFO("BF squads: test request op {} (squad {}, {})", int(a.op), a.squad, a.target);
+          asks.push_back(a), a.op = 0;
+        }
+    }
+#endif
+    for (const squads::Asked& a : asks) {
+      if (!welcomed_) continue;
+      Writer w(kSquadAsk);
+      w.u8(a.op), w.u8(uint8_t(std::clamp(a.squad, 0, 255)));
+      w.text8(a.target, 64);
+      udp_.Send(w);
     }
   }
 

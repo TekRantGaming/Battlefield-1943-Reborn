@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/weathersphere-core",
+    "crates/weathersphere-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+authors = ["Bryan J. Amrein (ZALIAS)"]
+
+[workspace.dependencies]
+weathersphere-core = { path = "crates/weathersphere-core" }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+# The FFI library is linked into C++ programs: unwinding across the C boundary is caught there (catch_unwind), so the
+# default unwind strategy stays.
+debug = "line-tables-only"

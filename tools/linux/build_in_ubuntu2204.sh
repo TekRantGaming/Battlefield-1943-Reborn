@@ -6,7 +6,8 @@
 #
 #   sudo bash build_in_ubuntu2204.sh setup                  the root at /srv/jammy (debootstrap) and its tools: Clang 20
 #                                                           (apt.llvm.org), GCC 13's C++ library (ubuntu-toolchain-r),
-#                                                           CMake 3.28 (Kitware's release), the SDK's -dev packages
+#                                                           CMake 3.28 (Kitware's release), the SDK's -dev packages,
+#                                                           Rust (rustup's stable, minimal profile)
 #   sudo bash build_in_ubuntu2204.sh build <version> [all|game|sdk]   build_linux.sh inside the root
 #   sudo bash build_in_ubuntu2204.sh appimage <version> [out]         build_appimage.sh on the host from the root's
 #                                                           build, with the root's GCC 13 C++ runtime (glibc 2.35)
@@ -26,9 +27,12 @@ mounts() {
     mountpoint -q "$J$d" || { mkdir -p "$J$d"; mount --bind "$d" "$J$d"; }
   done
 }
+# Rust (rustup's stable toolchain in /root/.cargo) builds WeatherSphere's core from 0.4.8.10 (pull request 153). The root
+# has no `cc`, which cargo links its build scripts with, so it links with Clang 20 (9 Dec 2026: "linker `cc` not found").
 inside() {
-  chroot "$J" /usr/bin/env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin DEBIAN_FRONTEND=noninteractive \
-    LANG=C.UTF-8 "$@"
+  chroot "$J" /usr/bin/env -i HOME=/root PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+    DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang-20 CC=clang-20 \
+    CXX=clang++-20 "$@"
 }
 needs() {
   for f in "$@"; do
@@ -76,7 +80,9 @@ case "$WHAT" in
       libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxkbcommon-dev libxkbcommon-x11-dev \
       libxrandr-dev libxrender-dev libxss-dev libxtst-dev libgtk-3-dev zlib1g-dev libzstd-dev liblzma-dev libbz2-dev \
       uuid-dev libicu-dev libxml2-dev libzip-dev libsnappy-dev > /dev/null"
-    inside bash -c 'echo "root: $(ldd --version | head -1); $(clang-20 --version | head -1); $(cmake --version | head -1)"'
+    inside bash -c "[ -x /root/.cargo/bin/cargo ] || { apt-get install -y -qq curl > /dev/null &&
+      curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain stable > /dev/null; }"
+    inside bash -c 'echo "root: $(ldd --version | head -1); $(clang-20 --version | head -1); $(cmake --version | head -1); $(cargo --version)"'
     ;;
   build)
     V="${2:?version}"

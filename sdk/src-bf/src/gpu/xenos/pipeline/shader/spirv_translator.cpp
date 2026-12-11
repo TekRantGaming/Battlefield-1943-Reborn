@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -2338,17 +2339,29 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
       position_xyzw = composite_construct_op->getResultId();
       builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
     }
-    spv::Id largest = builder_->makeFloatConstant(nan_clip_largest_);
+    // Rendering plan stage 3 B2 (D404, 5 Dec 2026): tested by bit pattern, not by a float compare a driver may fold
+    // away when it assumes no NaN: the magnitude's bits (sign cleared) above the largest good coordinate's bits (a
+    // positive float's bits order as its value: NaN and infinity are above any finite value). A position whose four
+    // components are all zero (a vertex read from memory never written, or skinned with zero bones) is bad too.
+    u32 largest_bits;
+    std::memcpy(&largest_bits, &nan_clip_largest_, sizeof(largest_bits));
     id_vector_temp_.clear();
-    for (u32 i = 0; i < 4; ++i) id_vector_temp_.push_back(largest);
-    spv::Id largest4 = builder_->makeCompositeConstant(type_float4, id_vector_temp_);
-    // (A NaN compares false: not "within" either.)
-    spv::Id within = builder_->createBinOp(
-        spv::OpFOrdLessThanEqual, type_bool_vectors[3],
-        builder_->CreateUnaryBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FAbs, position_xyzw),
-        largest4);
-    nan_clip_bad = builder_->createUnaryOp(spv::OpLogicalNot, type_bool,
-                                           builder_->createUnaryOp(spv::OpAll, type_bool, within));
+    for (u32 i = 0; i < 4; ++i) id_vector_temp_.push_back(builder_->makeUintConstant(largest_bits));
+    spv::Id largest4 = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
+    id_vector_temp_.clear();
+    for (u32 i = 0; i < 4; ++i) id_vector_temp_.push_back(builder_->makeUintConstant(0x7FFFFFFFu));
+    spv::Id magnitude_mask4 = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
+    id_vector_temp_.clear();
+    for (u32 i = 0; i < 4; ++i) id_vector_temp_.push_back(const_uint_0_);
+    spv::Id zero4 = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
+    spv::Id magnitude = builder_->createBinOp(
+        spv::OpBitwiseAnd, type_uint4, builder_->createUnaryOp(spv::OpBitcast, type_uint4, position_xyzw),
+        magnitude_mask4);
+    spv::Id beyond = builder_->createUnaryOp(
+        spv::OpAny, type_bool, builder_->createBinOp(spv::OpUGreaterThan, type_bool_vectors[3], magnitude, largest4));
+    spv::Id all_zero = builder_->createUnaryOp(
+        spv::OpAll, type_bool, builder_->createBinOp(spv::OpIEqual, type_bool_vectors[3], magnitude, zero4));
+    nan_clip_bad = builder_->createBinOp(spv::OpLogicalOr, type_bool, beyond, all_zero);
     position_xyz = builder_->createTriOp(spv::OpSelect, type_float3,
                                          builder_->smearScalar(spv::NoPrecision, nan_clip_bad, type_bool_vectors[2]),
                                          const_float_vectors_0[2], position_xyz);
@@ -3286,6 +3299,14 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
     index = builder_->createBinOp(spv::OpIAdd, type_int, index,
                                   builder_->makeIntConstant(static_cast<int>(storage_index)));
   }
+  // Rendering plan stage 3 B3 (D405, 5 Dec 2026): a relative index held inside its array (the float constants a
+  // skinned shader reads its bones from, or the registers), so a bad address register reads the nearest element
+  // instead of past the array (undefined: another uniform's data, zeros, or a fault on some drivers).
+  const u32 bound = is_float_constant ? constant_register_map.float_count : GetRegisterCount();
+  if (bound && relative_index_clamp_) {
+    index = builder_->CreateTriBuiltinCall(type_int, ext_inst_glsl_std_450_, GLSLstd450SClamp, index, const_int_0_,
+                                           builder_->makeIntConstant(static_cast<int>(bound - 1)));
+  }
   return index;
 }
 
@@ -3938,6 +3959,12 @@ spv::Id SPIRVShaderTranslator::LoadUint32FromSharedMemory(spv::Id address_dwords
   u32 binding_count_log2 = GetSharedMemoryStorageBufferCountLog2();
 
   if (!binding_count_log2) {
+    // Rendering plan stage 3 B3 (D410): held inside the 512 MB mirror as the console's 29-bit physical addresses wrap
+    // (the split bindings below do it by their switch, an index past them reading 0): a vertex index or fetch
+    // address from memory that holds garbage never reads or writes past the storage buffer.
+    if (shared_memory_address_mask_)
+      address_dwords_int = builder_->createBinOp(spv::OpBitwiseAnd, type_int, address_dwords_int,
+                                                 builder_->makeIntConstant(int((1u << (29 - 2)) - 1)));
     id_vector_temp_.clear();
     id_vector_temp_.push_back(const_int_0_);
     id_vector_temp_.push_back(address_dwords_int);
@@ -4015,6 +4042,12 @@ void SPIRVShaderTranslator::StoreUint32ToSharedMemory(spv::Id value, spv::Id add
   u32 binding_count_log2 = GetSharedMemoryStorageBufferCountLog2();
 
   if (!binding_count_log2) {
+    // Rendering plan stage 3 B3 (D410): held inside the 512 MB mirror as the console's 29-bit physical addresses wrap
+    // (the split bindings below do it by their switch, an index past them reading 0): a vertex index or fetch
+    // address from memory that holds garbage never reads or writes past the storage buffer.
+    if (shared_memory_address_mask_)
+      address_dwords_int = builder_->createBinOp(spv::OpBitwiseAnd, type_int, address_dwords_int,
+                                                 builder_->makeIntConstant(int((1u << (29 - 2)) - 1)));
     id_vector_temp_.clear();
     id_vector_temp_.push_back(const_int_0_);
     id_vector_temp_.push_back(address_dwords_int);

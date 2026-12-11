@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+#
+# The cloud mass' constant block (BF1943 NativeXRenderer: cloud_mass.cpp's Constants, kCommon).
+# The format: tools/ws_spec.py. Fields in the block's order (std140: each field one or more vec4, at the next 16
+# bytes). Describe, never reorder: the shaders, the C struct and the Rust struct are generated from this file and must
+# keep this layout.
+
+[block]
+glsl = "CloudMassConstants"
+c = "WsCloudMassConstants"
+rust = "CloudMassConstants"
+set = 0
+binding = 0
+size = 112
+doc = "The clouds' mass as particles: the grid's step constants."
+glsl_comments = false
+
+[[field]]
+name = "now"
+glsl = "c_now"
+doc = "the grid's place: its first cell's corner (x, z), its size (m), the step's dt"
+
+[[field]]
+name = "last"
+glsl = "c_last"
+same_line = true
+doc = "its place at the last step (x, z), the step's number, how much of this step's count the mass takes"
+
+[[field]]
+name = "wind"
+glsl = "c_wind"
+same_line = true
+doc = "the clouds' wind (x, z; m/s), how many tracers, the count a cell holds on average (times 256)"
+
+[[field]]
+name = "map"
+glsl = "c_map"
+same_line = true
+doc = "the weather map: its drift (x, y; the clouds' units), cloud units a metre, 1 / its size"
+
+[[field]]
+name = "storm"
+glsl = "c_storm"
+same_line = true
+doc = "a storm: its centre (x, z), its rain shield's radius, its strength"
+
+[[field]]
+name = "grid"
+glsl = "c_grid"
+same_line = true
+doc = "the cells each way, the match's clock (s), a square's size (m), squares each way"
+
+[[field]]
+name = "eye"
+glsl = "c_eye"
+same_line = true
+doc = "the storm's eye's radius"

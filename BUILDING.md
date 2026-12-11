@@ -12,6 +12,7 @@ share game files, and never commit anything made from them (`bf/assets`, `bf/gen
 | `bf/src` | The port: our menus and launcher, online services, the server mode, fixes and hooks into the recompiled code |
 | `bf/native-renderer` | `rexgpu-bfnative`, the Vulkan GPU plugin, built inside the SDK |
 | `bf/third_party/native-x-renderer` | NativeXRenderer (MIT, Gustavo Garcia) with this project's changes; DiligentCore is a submodule |
+| `bf/third_party/weathersphere` | WeatherSphere (MIT or Apache 2.0, ZALIAS), a submodule: the weather, sky and clouds' core in Rust, its shaders and its GPU passes ([docs/WEATHER-AND-SKY.md](docs/WEATHER-AND-SKY.md#weathersphere)) |
 | `bf/data`, `bf/fonts`, `bf/glyphs` | Our shader list (where each shader is in your game files, and pipeline descriptions; no shader code), the Oswald font, the CC0 button prompts |
 | `bf/*.toml` | The code generator's manifest, and the functions it cannot find by itself |
 | `sdk/src-bf` | Our copy of the ReXGlue SDK (BSD 3 Clause, derived from Xenia) with its third party libraries, among them the FFmpeg and libmspack sources (LGPL 2.1) |
@@ -29,11 +30,14 @@ You need:
   **C++ CMake tools for Windows** (CMake and Ninja). The build scripts load Visual Studio's environment and put its
   clang first on the path; another clang on the path breaks the build.
 - Git and Python 3.12.
+- Rust's stable toolchain from [rustup](https://rustup.rs) (Rust 1.85 or newer, with `cargo` on the path). The build
+  runs `cargo build --release --locked` for WeatherSphere's core. The first build downloads its seven crates from
+  crates.io (serde and what it needs), so it needs the internet once.
 - Your own Battlefield 1943 package.
 
 From a command prompt:
 
-1. Get the code with its submodules (DiligentCore and its own). Some of the SDK's third party files have long names
+1. Get the code with its submodules (DiligentCore and its own, and WeatherSphere). Some of the SDK's third party files have long names
    (167 characters inside the repository), so either clone into a short folder such as `C:\src`, or let git use long
    paths first, as below:
 
@@ -88,11 +92,13 @@ Release packages: `powershell -File tools\make_packages.ps1 -Version <version> -
 The Linux build runs in WSL from the Windows checkout, after Windows steps 1 to 5: they unpack the game, generate
 the code and patch DiligentCore, and the Linux build uses all three.
 
-You need WSL with Ubuntu 24.04 (`wsl -d Ubuntu-24.04`), clang 20, lld 20, CMake, Ninja, rsync, git, g++ and the ReXGlue
-SDK's Linux prerequisites (its [wiki](https://github.com/rexglue/rexglue-sdk/wiki)).
+You need WSL with Ubuntu 24.04 (`wsl -d Ubuntu-24.04`), clang 20, lld 20, CMake, Ninja, rsync, git, g++, Rust's
+stable toolchain (rustup, Rust 1.85 or newer, `cargo` on the path, for WeatherSphere) and the ReXGlue SDK's Linux
+prerequisites (its [wiki](https://github.com/rexglue/rexglue-sdk/wiki)). Release builds made in the Ubuntu 22.04 root
+(`tools/linux/build_in_ubuntu2204.sh`) need Rust installed inside that root too.
 
 ```bash
-export BF_LINUX_MAIN=/mnt/f/BF-1942-MP-Decomp   # your checkout as WSL sees it (this one is the default)
+export BF_LINUX_MAIN="/mnt/f/1943 Reborn/Recomp/BF-1942-MP-Decomp"   # your checkout as WSL sees it (this one is the default)
 bash tools/linux/build_linux.sh all Release
 ```
 
@@ -117,6 +123,7 @@ You need a Mac with Apple silicon (M1 or newer) and macOS 14.4 or newer, and:
 
 - Xcode or its command line tools (`xcode-select --install`), CMake and Ninja (`brew install cmake ninja`), Git and
   Python 3.12. Built with Xcode 27.2.
+- Rust's stable toolchain (rustup, Rust 1.85 or newer) for WeatherSphere's core.
 - The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#mac) 1.4.328 or newer: its loader and MoltenVK draw the game
   through Metal, and the build puts both beside the program. Install it system wide, or source its `setup-env.sh`
   in the shell you build from.

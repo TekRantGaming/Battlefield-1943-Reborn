@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// lib/sky/common_rest.glsl: BF1943 NativeXRenderer sky.cpp's kCommonRest:
+// functions only (no bindings, no main); they read the constant block's fields and the textures the
+// entry binds by name.
+// Lines "//@ext <name>" are extension points: the program's own pieces go there when it embeds the file
+// (cmake/embed_glsl.cmake). With none given, a lone line is left out and a "//@ext <name> begin" ... "//@ext end"
+// block keeps its lines, WeatherSphere's own (a piece for the point takes the whole block's place).
+
+
+vec3 stars(vec3 rd) {
+  vec3 q = rd * 95.0;
+  vec3 id = floor(q);
+  vec3 f = fract(q) - 0.5;
+  float h = hash13(id);
+  if (h < 0.975) return vec3(0.0);
+  vec3 off = vec3(hash13(id + 7.1), hash13(id + 13.7), hash13(id + 29.3)) - 0.5;
+  float d = length(f - off * 0.5);
+  float mag = 0.35 + 0.65 * hash13(id + 3.3);
+  float twinkle = 1.0 + 0.25 * sin(eye.w * (2.0 + 3.0 * h) + h * 400.0);
+  vec3 tint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.9, 0.75), hash13(id + 91.7));
+  return tint * smoothstep(0.2, 0.02, d) * mag * mag * twinkle * 2.2;
+}
+// The moon's face without a picture of it: a lit sphere with a few dark seas of noise.
+vec3 lunar_surface(vec2 uv) {
+  float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
+  float seas = smoothstep(0.45, 0.7, vnoise(uv * 2.3 + 4.0) * 0.6 + vnoise(uv * 5.1 + 9.0) * 0.4);
+  float sphere_light = 0.40 + 0.60 * max(dot(vec3(uv, z), normalize(vec3(-0.25, 0.15, 1.0))), 0.0);
+  return vec3(0.82, 0.83, 0.80) * mix(1.0, 0.62, seas) * sphere_light * 1.1;
+}
+// D238: the sky's colour at the horizon and under it. The haze's grey (fog_color) only as much as there is haze in the
+// air (the fog's setting, the weather's mist); on a clear day the horizon's own colour a little lighter, so no grey
+// wall stands at the horizon (the user, 24 Nov 2026: "get rid of the grey wall at the horizon, so we can make it look
+// like infinite sea against the color of the sky like the original skybox does with haze").
+vec3 low_haze() {
+  return mix(horizon_color.rgb * 1.06, fog_color.rgb, 1.0 - exp(-fog_a.x * 1500.0));
+}
+// D276, D277: the sky from the air itself (the user, 30 Nov 2026: "the atmosphere swap
+// is worth a look", "then sky next"): the sun's light scattered once by the air's molecules (Rayleigh: 8 km scale
+// height), its haze (Mie: 1.2 km, forward, g 0.8) and thinned by the ozone, marched along the view ray (16 steps,
+// short near the eye) with 6 steps toward the sun at each; a small even term stands for the light scattered more than
+// once. The constants are the usual ones of the literature (Bruneton and Neyret 2008; Hillaire 2020, whose way with
+// look up tables is how this would be made cheap: three-geospatial's atmosphere, Takram, MIT, is the former's). Its
+// brightness is set so that a clear noon's zenith is about the painted sky's. Day only: the night is the painted one.
+// D277: the sky by default (phys.x; native_x_renderer_physical_sky): its haze by the fog's setting and the weather
+// (phys.y), the palette taken from the same sums on the CPU (Sky::Fill, PhysSky), and the sky's pass reads it from a
+// small table drawn each frame (kSkyPS, Sky::DrawSkyTable) instead of marching every pixel.
+const float PS_RG = 6360000.0, PS_RT = 6460000.0;
+vec2 ps_sphere(vec3 o, vec3 d, float r) {
+  float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c;
+  if (h < 0.0) return vec2(-1.0);
+  h = sqrt(h);
+  return vec2(-b - h, -b + h);
+}
+vec3 ps_air(float h) {  // how much of each there is at a height: molecules, haze, ozone
+  return vec3(exp(-h / 8000.0), exp(-h / 1200.0), max(0.0, 1.0 - abs(h - 25000.0) / 15000.0));
+}
+vec3 ps_extinction(vec3 a) {
+  return vec3(5.802e-6, 13.558e-6, 33.1e-6) * a.x + vec3(8.396e-6) * (a.y * phys.y) + vec3(0.650e-6, 1.881e-6, 0.085e-6) * a.z;
+}
+vec3 ps_to_sun(vec3 p, vec3 s) {
+  vec2 g = ps_sphere(p, s, PS_RG);
+  if (g.x > 0.0) return vec3(0.0);  // the planet's own shadow
+  float len = ps_sphere(p, s, PS_RT).y, dt = len / 6.0;
+  vec3 od = vec3(0.0);
+  for (int i = 0; i < 6; ++i) od += ps_extinction(ps_air(length(p + s * ((float(i) + 0.5) * dt)) - PS_RG)) * dt;
+  return exp(-od * phys.w);
+}
+vec3 phys_sky(vec3 rd, vec3 s) {
+  vec3 o = vec3(0.0, PS_RG + max(eye.y, 2.0) + 20.0, 0.0);
+  float len = ps_sphere(o, rd, PS_RT).y;
+  float mu = dot(rd, s);
+  float ph_r = 0.0596831 * (1.0 + mu * mu);
+  float g = 0.8, g2 = g * g;
+  float ph_m = 0.1193662 * (1.0 - g2) * (1.0 + mu * mu) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * g * mu, 1.5));
+  vec3 light = vec3(0.0), through = vec3(1.0);
+  float t0 = 0.0;
+  for (int i = 0; i < 16; ++i) {
+    float f = float(i + 1) / 16.0, t1 = len * f * f, dt = t1 - t0;
+    vec3 p = o + rd * (0.5 * (t0 + t1));
+    vec3 a = ps_air(length(p) - PS_RG);
+    vec3 sr = vec3(5.802e-6, 13.558e-6, 33.1e-6) * a.x, sm = vec3(3.996e-6) * (a.y * phys.y);
+    vec3 sun = ps_to_sun(p, s);
+    vec3 step_t = exp(-ps_extinction(a) * dt);
+    vec3 in_s = (sr * ph_r + sm * ph_m) * sun + (sr + sm) * 0.02 * (0.25 + 0.75 * dot(sun, vec3(0.333)));
+    light += through * in_s * dt;
+    through *= step_t;
+    t0 = t1;
+  }
+  // (Its range is far wider than the painted sky's: the horizon some eight times the zenith. At 48 with no shoulder
+  // everything from 20 degrees down was white, at every hour, run cl_p_new12. A shoulder brings the horizon to about 1
+  // and keeps its colour.)
+  vec3 x = light * 26.0;
+  return x / (1.0 + 0.7 * x) * 1.15;
+}
+// (The sky's pass puts the table's colour here before it asks for the sky: under 0, none, and the march is made.)
+vec3 g_phys_day = vec3(-1.0);
+// D280: how much of the sun's disc and of the tight glow round it shows (the sky's pass: what the clouds before it
+// let through; 1 elsewhere).
+float g_sun_keep = 1.0;
+// D291: how much of the stars shows (the sky-light cube: none; a star is smaller than its texels and would sparkle).
+float g_star_keep = 1.0;
+// D291: the direction of a texel of the sky-light cube, its six faces laid side by side in a cube map's order (+x, -x,
+// +y, -y, +z, -z; each face's rows downward, as Vulkan's cube maps are addressed), each `n` texels square; `px` the
+// texel's place in them (gl_FragCoord).
+vec3 CubeRay(vec2 px, float n) {
+  float face = clamp(floor(px.x / n), 0.0, 5.0);
+  vec2 st = vec2(px.x - face * n, px.y) / n * 2.0 - 1.0;
+  vec3 d = face < 0.5 ? vec3(1.0, -st.y, -st.x) : face < 1.5 ? vec3(-1.0, -st.y, st.x)
+         : face < 2.5 ? vec3(st.x, 1.0, st.y) : face < 3.5 ? vec3(st.x, -1.0, -st.y)
+         : face < 4.5 ? vec3(st.x, -st.y, 1.0) : vec3(-st.x, -st.y, -1.0);
+  return normalize(d);
+}
+vec3 sky_color(vec3 rd) {
+  float up = clamp(rd.y, 0.0, 1.0);
+  vec3 sky = mix(low_haze(), horizon_color.rgb, smoothstep(0.0, 0.1, up));
+  sky = mix(sky, mid_color.rgb, smoothstep(0.1, 0.5, up));
+  sky = mix(sky, zenith_color.rgb, smoothstep(0.5, 1.0, up));
+  float night_amount = sun_color.w;
+  float sun_cos = dot(rd, normalize(sun_dir.xyz));
+  if (phys.x > 0.5) {
+    vec3 day_sky = g_phys_day.x >= 0.0 ? g_phys_day : phys_sky(normalize(vec3(rd.x, max(rd.y, 0.0), rd.z)), normalize(sun_dir.xyz));
+//@ext sky.common_rest.1 begin
+    // (Under the weather it greys as the palette does: toward the painted sky, which the palette's grey has made.)
+    sky = mix(mix(day_sky, sky, layers.w * 0.75), sky, night_amount);
+//@ext end
+    sky += sun_color.rgb * sun_dir.w * 0.3 * pow(max(sun_cos, 0.0), 400.0) * g_sun_keep;
+  } else {
+    sky += sun_color.rgb * sun_dir.w * (0.18 * pow(max(sun_cos, 0.0), 8.0) + 0.6 * pow(max(sun_cos, 0.0), 400.0) * g_sun_keep);
+  }
+  float sun_edge = max(fwidth(sun_cos), 0.000006);
+  float sun_disc = smoothstep(cos(radians(2.0)) - sun_edge, cos(radians(2.0)) + sun_edge, sun_cos);
+  sky += sun_color.rgb * sun_disc * 6.0 * sun_dir.w * g_sun_keep;
+  if (night_amount > 0.0) {
+    float vis = smoothstep(0.02, 0.3, rd.y) * night_amount * night_amount;
+    sky += stars(rd) * vis * g_star_keep;
+    vec3 md = normalize(moon_dir.xyz);
+    float moon_cos = dot(rd, md);
+    float edge = max(fwidth(moon_cos), 0.000004);
+    float disc = smoothstep(cos(radians(1.5)) - edge, cos(radians(1.5)) + edge, moon_cos);
+    vec3 moon_tex = vec3(0.0);
+    if (disc > 0.0) {
+      vec3 right = normalize(cross(abs(md.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0), md));
+      vec3 top = cross(md, right);
+      vec2 muv = vec2(dot(rd, right), dot(rd, top)) / sin(radians(1.5));
+      moon_tex = lunar_surface(muv);
+    }
+    sky = mix(sky, moon_tex * 1.35, disc * night_amount);
+    sky += moon_color.rgb * (0.10 * pow(max(moon_cos, 0.0), 400.0) + 0.035 * pow(max(moon_cos, 0.0), 24.0)) * night_amount;
+  }
+  // D211: altocumulus, a mid-level layer 5 km up (the user, 19 Nov 2026: "Clouds should be able to form on multiple
+  // altitude layers, including cirrus high above"): small rounded cells in patches (two of the weather map's scales),
+  // drifting slower than the low clouds, their tops lit toward the sun, grey beneath.
+  if (rd.y > 0.01 && layers.x > 0.0) {
+    vec2 hit = rd.xz / rd.y * 5000.0 + drift.xy * 0.35;
+    float clump = smoothstep(0.35, 0.75, texture(weatherTex, hit / 26000.0 + 0.13).g);
+    float cells = texture(weatherTex, hit / 2400.0).r * 0.55 + texture(weatherTex, hit / 700.0 + 0.41).g * 0.45;
+    float c = smoothstep(1.0 - layers.x, 1.0 - layers.x + 0.18, cells) * clump;
+    vec2 to_sun = normalize(sun_dir.xz + vec2(1e-4));
+    float lit = texture(weatherTex, (hit - to_sun * 60.0) / 700.0 + 0.41).g;
+    float shade = clamp(0.55 + (cells - lit) * 3.0, 0.25, 1.0);
+    c *= smoothstep(0.01, 0.12, rd.y);
+    vec3 grey = mix(fog_color.rgb, mid_color.rgb, 0.5) * 0.9;
+    vec3 top = vec3(1.0) * (0.75 + 0.35 * sun_dir.w) * (1.0 - 0.92 * night_amount);
+    sky = mix(sky, mix(grey, top, shade) * layers.y, c * 0.85);
+  }
+  // D212: the hurricane's wall seen from outside it: the low layer's own clouds fade into the horizon's haze a few
+  // degrees up, so a storm a few kilometres off did not show. Toward the storm, over the angle its dense part takes,
+  // its towers at the eyewall (3 km tall as it forms, 10 km at full strength; the anvil's flat top): dark blue-grey
+  // in the sky's own colours, the top lit, the foot in the haze. Only while the eye is outside the dense part.
+  // A thunderstorm's only since D234: a hurricane's deck is drawn by the clouds themselves now, low and wide, and this
+  // dome painted behind it showed under the deck's middle as dark blocks of streaks (runs st_final_storm, rp_a; with
+  // the far rain shafts off, run rp_b, the same; gone without it, run d234v).
+  if (storm_b.z > 0.5 && storm_b.z < 1.5 && rd.y > -0.02) {
+    vec2 to = storm_a.xy - eye.xz;
+    float dist = length(to);
+    float dense = storm_a.w * 0.75;
+    if (dist > dense * 0.9) {
+      float edge = max(dist - 1.1 * storm_a.z, 400.0);  // to the eyewall, where the towers stand (D226: 1.8 eyes before)
+      vec2 dir = normalize(rd.xz + vec2(1e-5));
+      float off = acos(clamp(dot(dir, to / dist), -1.0, 1.0));
+      float span = asin(clamp(dense / dist, 0.0, 1.0));
+      float across = off / max(span, 1e-3);
+      if (across < 1.0) {
+        float az = atan(dir.y, dir.x);
+        // Its towers 0.6 km tall as the storm forms, 2 km at full strength (D213: 3 and 10 km before, too large for the
+        // game's levels); an anvil's broad flat top.
+        float tall = 600.0 + 1400.0 * smoothstep(0.25, 1.0, storm_b.x * smoothstep(0.0, 1.0, 1.0 - dist / (4.0 * storm_a.w)));
+        float top = atan(tall / edge) * sqrt(max(1.0 - pow(across, 4.0), 0.0));
+        top *= 0.75 + 0.25 * texture(weatherTex, vec2(az * 3.0, 0.37)).r + 0.15 * texture(weatherTex, vec2(az * 17.0, 0.71)).g;
+        float el = asin(clamp(rd.y, -1.0, 1.0));
+        if (el < top) {
+          float h = clamp(el / max(top, 1e-3), 0.0, 1.0);
+          // Billows: the weather map at two scales, alike across and up (stretched up it streaked like a curtain).
+          float body = texture(weatherTex, vec2(az, el) * 5.0 + 0.1).r * 0.6 + texture(weatherTex, vec2(az, el) * 15.0 + 0.37).g * 0.4;
+          // In the sky's own colours: a dark blue-grey body, its top lit near the horizon's brightness.
+          vec3 base = mix(fog_color.rgb, horizon_color.rgb, 0.5);
+          vec3 dark = base * mix(0.32, 0.5, body) * vec3(0.85, 0.92, 1.05);
+          vec3 lit = horizon_color.rgb * 1.05;
+          vec3 wall = mix(dark, lit, smoothstep(0.75, 1.0, h) * (0.4 + 0.6 * body));
+          // (D225: its foot a curtain of rain, not a flat slab: falling streaks, lighter and hazier toward the horizon,
+          // so under a near deck, where only its lowest degrees show, it reads as rain beyond, run stypec1.)
+          float shafts = texture(weatherTex, vec2(az * 24.0, el * 1.5 + 0.13)).r;
+          float foot = 1.0 - smoothstep(0.0, 0.08, el);
+          wall = mix(wall, mix(fog_color.rgb, base * 0.6, 0.35 + 0.4 * shafts), foot * 0.75);
+          wall *= 1.0 - 0.9 * night_amount;
+          // (D225: its sides fade over 40% of its width, 15% before; and it shows only out from under the storm, from
+          // its rain shield's edge: under the shield's deck only a strip of it showed at the horizon, a flat dark slab
+          // with hard ends, run stypeb0.)
+          float amount = storm_b.x * smoothstep(1.0, 0.6, across) * smoothstep(top, top * 0.93, el);
+          // (D226: none from near the cloud base up: drawn as from the ground, it stood from a plane over the clouds
+          // as a dark slab out of the deck, run hurrup_a; up there the clouds below show the storm themselves.)
+          float base_h = cloud.z * max(misc.z, 1e-3);
+          amount *= 1.0 - smoothstep(base_h * 0.7, base_h * 1.05, eye_world.y - eye_world.w);
+          float haze = 1.0 - exp(-edge / 30000.0);
+          sky = mix(sky, mix(wall, fog_color.rgb, haze * 0.8), amount * smoothstep(storm_a.w * 0.95, storm_a.w * 1.35, dist));
+        }
+      }
+    }
+  }
+  // Cirrus: the ray to a plane 10 km up, the weather map stretched along the upper wind into streaks.
+  float cirrus = moon_dir.w;
+  if (rd.y > 0.01 && cirrus > 0.0) {
+    vec2 hit = rd.xz / rd.y * 10000.0 + drift.xy * 0.6;
+    vec2 along = normalize(vec2(-0.97, -0.24));
+    vec2 cuv = vec2(dot(hit, along) / 60000.0, dot(hit, vec2(-along.y, along.x)) / 9000.0);
+    float n = texture(weatherTex, cuv).r * 0.65 + texture(weatherTex, cuv * 3.7 + 0.31).r * 0.35;
+    float c = smoothstep(1.0 - cirrus, 1.0 - cirrus + 0.35, n);
+    c *= smoothstep(0.01, 0.15, rd.y);
+    sky = mix(sky, vec3(1.0) * (0.8 + 0.3 * sun_dir.w) * (1.0 - 0.93 * night_amount), c * 0.55);
+  }
+  return sky;
+}

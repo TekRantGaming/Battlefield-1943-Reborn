@@ -16,6 +16,7 @@ reasons, measurements and test runs behind each step are in the decision log,
 - [Light and shadows](#light-and-shadows)
 - [Night](#night)
 - [Reflections](#reflections)
+- [The ground fog as a fluid](#the-ground-fog-as-a-fluid)
 - [Textures and detail](#textures-and-detail)
 - [The first person view](#the-first-person-view)
 - [Smooth at 60 ticks and at any frame rate](#smooth-at-60-ticks-and-at-any-frame-rate)
@@ -38,6 +39,7 @@ each join (off on a regular server, on for Night Ops, on in a Custom Match or on
 | Upscaling > Spatial upscaler, its mode | `native_x_renderer_scaling`, `bf_upscaler_mode` | AMD FSR 1 at Quality for new installs (NVIDIA NIS on NVIDIA cards) | bilinear, FSR 1, NIS |
 | Image > Shadow quality | `native_x_renderer_shadow_scale` | Original | Original, High (2x), Ultra (4x) |
 | Lighting > Soft shadows | `native_x_renderer_soft_shadows` | off | off, soft, softer |
+| Lighting > Sun rays | `native_x_renderer_sun_rays` | 0 (off) | Off, On |
 | Lighting > Reflections | `native_x_renderer_reflections` | off | off, SSR |
 | (the server's) Lamp glow | `native_x_renderer_lamp_bloom` | set on joining | |
 | (the server's) Lens flare | `native_x_renderer_lens_flare` | set on joining | |
@@ -101,6 +103,11 @@ From pull request 16 (13 Nov, D167):
 - **Soft sun shadows** (D197, Lighting > Soft shadows): the game filters its shadow map itself, one texel wide whatever
   casts the shadow. Now its shadow compare gets a penumbra that widens with the distance to what casts it: sharp at a
   post's foot, soft under a treetop. Softer widens it more.
+- **Sun rays** (D279, Lighting > Sun rays): shafts of sunlight round whatever stands before the sun, palms,
+  buildings, clouds, the weapon. The sky's own light near the sun is smeared away from it where nothing hides it,
+  before the game's bloom. Strongest with the sun low and in view; none with the sun behind you or under an
+  overcast. At night the moon throws softer, pale blue ones, its face kept clear. Off by default. Seen so far on Wake
+  Island at dusk and at night only.
 - **Shadow quality** (Image): the shadow maps drawn at 2x or 4x the game's size (D92). At 3440 x 1440 the render scale
   (2.69) is already above 2x, so High does nothing there; Ultra gives 4096 x 4096.
 - **Shadows turned with the sky's sun** (D181, D205, D218): with day and night on, the game's shadows are turned to the
@@ -145,6 +152,47 @@ the lights stay and follow the cycle: they come on from 17:47 and are full at 18
   mirroring its own pale water (D204).
 - **Window glass** (D191, `native_x_renderer_glass_reflections`): started and experimental, off: not yet seen working.
   The panes keep D182's dimmed cube map.
+
+## The ground fog as a fluid
+
+The ground fog (Weather: Ground fog, `bf_world_ground_fog`; the low layer of billows of D231) moves as air does
+(D267, 29 Nov 2026), in `ground_fog.cpp` (WeatherSphere's `backends/diligent`, `bf/third_party/weathersphere`, since
+the layout plan's step 8; NativeXRenderer's `src/` before):
+
+- **A fluid round the player:** a 2D grid of 256 x 256 cells over 128 m (half a metre a cell), stepped 60 times a
+  second on the GPU by the stable-fluids method (Stam 1999; Harris, GPU Gems ch. 38): the air and the fog carried along
+  the air's own motion and the wind by MacCormack advection (Selle et al. 2008), then a pressure solve (16 Jacobi
+  iterations, started from the last step's) that keeps the air from piling up or thinning out. Vorticity confinement
+  (Fedkiw, Stam and Jensen 2001) keeps the eddies the grid would smear out.
+- **What moves through it:** every soldier and vehicle within 110 m (the game's own animation data, as D231; a
+  vehicle is a box the size of its parts, a Sherman about 3 by 6 m), every explosion (grenades, rockets, satchels,
+  shells, a vehicle's death) and every bullet's strike, anyone's, not only the player's (30 Nov: hooked in the game's
+  own explosion and bullet code, `bf/src/fog_events.cpp`). The air where a body is moves with it; the pressure
+  solve then makes the air ahead give way and close in behind, so the fog parts round a walking soldier or a driving
+  tank, is thrown up where the body is, and curls back in behind it in a wake. A blast is an expansion of the air
+  (the fog blown out from its middle); a bullet parts the fog along its last metres and holes it where it strikes.
+- **It collides** (30 Nov): the wind is part of the air's own motion, so it goes round walls, hulls and sandbags
+  (found from the view, as D231) and round the level's buildings, which stand in the fog wherever they are, seen or
+  not (their rooms, as measured for the night's lighting, D222). No fog lies inside those rooms.
+- **Drift with no repeats:** curl noise (Bridson et al. 2007) gives slow eddies that drift with the wind and change
+  over time, going along walls rather than through them. The noise is never looped: its time and drift wrap only after
+  256 of its cells (hours), and then without a jump.
+- **In the world, not painted on:** the fog pass marches each pixel's whole view ray through the layer, from the eye
+  to what is seen (150 m at the most), so whatever stands in the fog is hidden by the fog in front of it. The game's
+  decals drawn after the sky (tire tracks) are drawn under the fog.
+- **The billows move with the air, and only with it:** the fog pass reads its billows where the fluid carried that
+  fog from (two carried layers that start again in turn every 8 s, weighed so the restart never shows: a flow map),
+  so they stop at a wall, go round it and swirl behind it, and part round what moves, instead of drifting through
+  everything with the wind. Within 45 m; further off they drift with the wind. Stirred fog is worn thinner. The
+  billows' noise layers are turned against each other so their repeats never line up (no tiling).
+- **Cost (RX 7900 XTX, 1280 x 720):** the fluid about 0.07 ms a step, 60 steps a second (0.02 ms a frame at 240 FPS);
+  the fog pass 0.18 ms at the default depth and sparseness (0.176 ms without the carried layers), 0.51 to 0.59 ms with
+  the layer forced thick round the player (0.35 to 0.37 ms without them). It was 0.13 ms before D267, marching only the
+  last metres before each surface. About 5 times that at 3440 x 1440: a half-size march is the next saving.
+- **Indoors:** the fog reads the world's depth as it was before the first person weapon was drawn (30 Nov), so
+  indoors, where the game draws no sky, its walls stop the fog too (it filled the airfield's storeroom before).
+- **Not yet:** walls not in a room turn the air only where the view has seen them; bullets in flight part the fog only where they strike (and
+  along the player's own line of fire).
 
 ## Textures and detail
 
@@ -217,6 +265,14 @@ And at any frame rate:
 | `NXR_DUMP_PS=<hashes>` | Disassembles those pixel shaders. |
 | `BF_DEV_CAMERA_TOUR`, `BF_DEV_CAMERA_POINTS`, `BF_DEV_CAMERA_AT`, `BF_DEV_CAMERA_GLIDE` | Test cameras: random spots, fixed views, a camera held behind a place, a glide. |
 | `BF_DEV_BONELOG_AFTER`, `BF_DUMP_VIRT`, `BF_WATCH_VIRT` | The bones log, and dumping or watching game memory (the gun's springs). |
+| `NXR_GROUND_FOG_DEBUG=1` | The ground fog's solid map (what stands in the fog) over a corner of the picture. |
+| `NXR_GROUND_FOG_PICTURE=1` | With the above: the fluid instead, how much fog over a 2 m checkerboard carried as the fog was (D267); rooms black. |
+| `NXR_GROUND_FOG_TEST=1` | Something unseen circling the player 12 m away, a blast every 5 s and a shot every 2 s, pushing the fog. |
+| `NXR_GROUND_FOG_ITER`, `NXR_GROUND_FOG_VORT` | The fluid's Jacobi iterations a step (16) and its vorticity confinement (0.6). |
+| `NXR_GROUND_FOG_FLOWMAP=0` | The ground fog's billows read once each, drifting with the wind, instead of carried by the air (to compare). |
+| `NXR_GROUND_FOG_PROBE=1`, `2`, `3` | The ground fog as its pass reads it: the fluid at the eye (a corner); rooms and distances over the view; the depth in bands. |
+| `BF_GROUND_FOG_FLOW_AB=1` | The above on and off by turns, 600 frames each (with `native_x_renderer_gpu_sections` for the cost). |
+| `NXR_GROUND_FOG_HEIGHT`, `NXR_GROUND_FOG_SPARSE`, `NXR_GROUND_FOG_REACH` | The ground fog's depth, sparseness and how high over the sea it lies (14 m), whatever the match says. |
 
 ## Known gaps and work in progress
 
@@ -225,8 +281,9 @@ As of 20 Nov 2026:
 - **The loading screen's fade on wider screens:** the fade to black over the loading screen (and into the deploy
   screen) covers only the 16:9 middle while the loading picture fills the screen. Confirmed in frames captured at
   3440 x 1440; `NXR_BOX_LOG` was added to find that draw. Not fixed yet.
-- **The shoreline wash under the sea's reflection:** the player reports the wash not showing over the reflection on all
-  maps. Fixed-view runs with the reflection on and off were taken on Wake Island; not compared yet.
-- **Sun rays** around objects, clouds and the first person view: asked for, not started.
+- **The shoreline wash:** fixed in pull request 154 (D312, D313). It was missing with every Reflections setting because
+  the own sky's rules passed its two shaders over as sky (D188, D201); it is now drawn on every map and graded by the
+  hour, so it is no longer near-white at night. The boats' wake trails were hidden the same way and are drawn again
+  (D311). Not yet checked in storms or at dawn on every map.
 - Not seen in a real flight: shadows from high up (D218).
 - Window glass reflections (D191) stay off until they work.

@@ -277,4 +277,53 @@ REX_HOOK_RAW(sub_822A7F30) {
   __imp__sub_822A7F30(ctx, base);
 }
 
+// BF_CULL_RATE=1 (rendering plan stage 3 E5): does the game decide what is visible once a frame or once a tick? The
+// main view's horizontal field of view getter (sub_82583598, +0x10 of a view, read by its LOD and culling users) and
+// the main view's builder (sub_823CD748), counted by caller every 5 s: calls, the client updates (frames) and the
+// ticks they were called in. A caller seen in about every frame while frames outnumber ticks runs once a frame.
+namespace {
+struct CullCaller {
+  uint64_t calls = 0, frames = 0, ticks = 0, last_frame = ~0ull, last_tick = ~0ull;
+};
+void CullCount(uint32_t fn, uint32_t lr) {
+  static const bool on = [] {
+    const char* v = std::getenv("BF_CULL_RATE");
+    return v && *v == '1';
+  }();
+  if (!on) return;
+  static std::mutex mu;
+  static std::unordered_map<uint64_t, CullCaller> callers;
+  static uint64_t frame0 = bf1943::ClientUpdates(), tick0 = bf1943::ClientTicks();
+  static auto since = std::chrono::steady_clock::now();
+  const uint64_t frame = bf1943::ClientUpdates(), tick = bf1943::ClientTicks();
+  std::lock_guard lock(mu);
+  CullCaller& c = callers[uint64_t(fn) << 32 | lr];
+  ++c.calls;
+  if (c.last_frame != frame) ++c.frames, c.last_frame = frame;
+  if (c.last_tick != tick) ++c.ticks, c.last_tick = tick;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - since < std::chrono::seconds(5)) return;
+  std::string text;
+  int shown = 0;
+  for (auto& [key, k] : callers) {
+    if (shown++ < 24)
+      text += fmt::format(" {:08X}<-{:08X}: {} calls in {} frames, {} ticks;", uint32_t(key >> 32), uint32_t(key),
+                          k.calls, k.frames, k.ticks);
+    k.calls = k.frames = k.ticks = 0;
+  }
+  REXLOG_INFO("BF cull rate (5 s): {} frames, {} ticks;{}", frame - frame0, tick - tick0, text);
+  frame0 = frame, tick0 = tick, since = now;
+}
+}  // namespace
+REX_EXTERN(__imp__sub_82583598);
+REX_HOOK_RAW(sub_82583598) {
+  CullCount(0x82583598, uint32_t(ctx.lr));
+  __imp__sub_82583598(ctx, base);
+}
+REX_EXTERN(__imp__sub_823CD748);
+REX_HOOK_RAW(sub_823CD748) {
+  CullCount(0x823CD748, uint32_t(ctx.lr));
+  __imp__sub_823CD748(ctx, base);
+}
+
 #endif  // BF_DEV_TOOLS

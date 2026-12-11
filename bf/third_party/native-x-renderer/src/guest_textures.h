@@ -71,6 +71,11 @@ class GuestTextures final : public rex::graphics::TextureCache {
   Diligent::ITextureView* GetView(uint32_t fetch_constant, rex::graphics::xenos::FetchOpDimension dimension,
                                   bool is_signed, bool& other_dimension);
 
+  // D416: which of the game's textures the Christmas look knows a fetch constant's binding is (christmas_look.h's
+  // XmasTexture), 0 for any other.
+  uint8_t ChristmasKind(uint32_t fetch_constant);
+  uint64_t ChristmasKey(uint32_t fetch_constant, uint32_t* format, uint32_t* width, uint32_t* height);  // (D422 tests)
+
   // Once per frame: `frame` is the frame starting, `completed_frame` the last one the GPU finished (the
   // SDK's LRU destroys textures only after their last use completed).
   void BeginFrame(uint64_t frame, uint64_t completed_frame);

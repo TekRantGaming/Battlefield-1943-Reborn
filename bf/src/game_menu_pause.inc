@@ -80,7 +80,8 @@
     // The squad (comms.h: the game's own squad number, read with the pad).
     rule(TR("YOUR SQUAD"));
     const int squad = comms::Squad();
-    d->AddText(f.ui_bold, st(13.75f), ImVec2(x, y), kit::kInk, squad > 0 ? TRF("Squad {}", squad).c_str() : TR("Not in a squad"));
+    d->AddText(f.ui_bold, st(13.75f), ImVec2(x, y), kit::kInk,
+               squad > 0 ? TRF("{} squad", squads::Shown(comms::Team(), squad - 1)).c_str() : TR("Not in a squad"));
     d->AddText(f.ui, st(12), ImVec2(x, y + st(17)), kit::kInkFaint,
                squad > 0 ? TR("My Squad leaves it; your squad mates are spawn points.")
                          : TR("My Squad finds an open one: spawn on your squad mates."));
@@ -223,6 +224,83 @@
     return true;
   }
 
+  // The Squads card (docs/SQUADS.md), My Squad's on a server that manages squads: the side's squads, the player's own
+  // with the leader's tools, the players to invite, an ask or invitation to answer, and Start a new squad. Up and down
+  // choose a row, A (or a click) does its first action, X its second (remove, decline, private), B closes it.
+  int squads_row_ = 0;
+  void SquadsCard(ImDrawList* d, ImGuiIO& io, const Stage& st, const Input& in, bool opened_now) {
+    const kit::Fonts& f = kit::GetFonts();
+    d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(6, 7, 5, 120));
+    const squads::View v = squads::Current();
+    const std::vector<squads::Entry> rows = squads::Entries(v);
+    const ImVec2 a = st.P(440, 84), b = st.P(1180, 650);
+    kit::PaperArt(d, a, b);
+    d->AddRectFilled(a, ImVec2(a.x + st(5), b.y), kit::kStamp);
+    kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(28), a.y + st(20)), kit::kInkSection,
+                v.team == 2 ? TR("JAPANESE SQUADS") : TR("US SQUADS"), st(2));
+    kit::GameText(d, kit::GameFont::kHeadline, st(26), ImVec2(a.x + st(28), a.y + st(36)), kit::kInk,
+                  v.squad >= 0 ? TRF("YOUR SQUAD: {}", squads::Shown(v.team, v.squad)) : TR("NOT IN A SQUAD"));
+    const int n = int(rows.size());
+    if (n > 0) {
+      if (in.up) squads_row_ = (squads_row_ + n - 1) % n;
+      if (in.down) squads_row_ = (squads_row_ + 1) % n;
+    }
+    squads_row_ = std::clamp(squads_row_, 0, std::max(0, n - 1));
+    const float row_h = st(44), top = a.y + st(80), bottom = b.y - st(56);
+    const int visible = std::max(1, int((bottom - top) / row_h));
+    const int first = std::clamp(squads_row_ - visible + 1, 0, std::max(0, n - visible));
+    int act = -1;
+    bool second = false;
+    float y = top;
+    for (int i = first; i < n && i < first + visible; ++i, y += row_h) {
+      const squads::Entry& e = rows[size_t(i)];
+      const ImVec2 r0(a.x + st(20), y), r1(b.x - st(20), y + row_h - st(3));
+      const bool sel = i == squads_row_, hover = ImGui::IsMouseHoveringRect(r0, r1);
+      if (hover && io.MouseDelta.x + io.MouseDelta.y != 0) squads_row_ = i;
+      d->AddRectFilled(r0, r1, sel ? kit::kPaperLight : (e.own || e.prompt) ? kit::kPaperCard : kit::kPaperDim);
+      if (sel) d->AddRectFilled(r0, ImVec2(r0.x + st(4), r1.y), kit::kStamp);
+      const std::string title = e.title + (e.locked ? std::string("  ·  ") + TR("PRIVATE") : std::string());
+      d->AddText(f.ui_bold, st(15), ImVec2(r0.x + st(16), r0.y + st(4)), kit::kInk, title.c_str());
+      d->PushClipRect(r0, ImVec2(r1.x - st(260), r1.y), true);
+      d->AddText(f.ui, st(11.5f), ImVec2(r0.x + st(16), r0.y + st(23)), kit::kInkFaint, e.detail.c_str());
+      d->PopClipRect();
+      // The actions at the right, with their buttons on the chosen row; each is a click too.
+      float x = r1.x - st(14);
+      const float my = (r0.y + r1.y) * 0.5f;
+      const struct {
+        uint8_t op;
+        const std::string& label;
+        kit::Button button;
+        bool is_x;
+      } acts[] = {{e.a_op, e.a_label, kit::Button::kA, false}, {e.x_op, e.x_label, kit::Button::kX, true}};
+      for (const auto& ac : acts) {
+        if (!ac.op) continue;
+        const float lw = kit::TextWidth(f.ui_bold, st(12.5f), ac.label);
+        const float gw = sel ? kit::Glyph(d, PromptStyle(), ac.button, KeyFor(ac.button), ImVec2(0, 0), st(18), false) + st(6) : 0;
+        x -= lw + gw;
+        const ImVec2 t0(x, my - st(9)), t1(x + lw + gw, my + st(9));
+        const bool over = ImGui::IsMouseHoveringRect(t0, t1);
+        if (sel) kit::Glyph(d, PromptStyle(), ac.button, KeyFor(ac.button), ImVec2(x, my), st(18));
+        d->AddText(f.ui_bold, st(12.5f), ImVec2(x + gw, my - st(8)), over ? kit::kGreen : sel ? kit::kInk : kit::kInkSection,
+                   ac.label.c_str());
+        if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) act = i, second = ac.is_x;
+        x -= st(22);
+      }
+      if (act < 0 && hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && e.a_op) act = i, second = false;
+    }
+    if (n == 0)
+      d->AddText(f.ui, st(13), ImVec2(a.x + st(28), top), kit::kInkFaint, TR("Your team is not known yet."));
+    if (std::string notice; squads::LastNotice(&notice)) {
+      const float w = kit::TextWidth(f.ui_bold, st(12.5f), notice) + st(24);
+      const ImVec2 n0(a.x + st(20), b.y - st(48)), n1(n0.x + w, n0.y + st(24));
+      d->AddRectFilled(n0, n1, kit::kStrip);
+      d->AddText(f.ui_bold, st(12.5f), ImVec2(n0.x + st(12), n0.y + st(4)), kit::kStripText, notice.c_str());
+    }
+    if (n > 0 && in.accept && !opened_now) act = squads_row_, second = false;
+    if (n > 0 && in.x) act = squads_row_, second = true;
+    if (act >= 0 && act < n) squads::Act(rows[size_t(act)], second);
+  }
+
   void PauseA1Page(ImDrawList* d, ImGuiIO& io, const Input& in_raw) {
     NotePage("pause");
     Input in = in_raw;
@@ -291,7 +369,8 @@
                     sel ? (danger ? kit::kRed : kit::kInk) : danger ? kit::kStamp : kit::kKhaki, TR(kPauseRows[i]));
       std::string note;
       if (i == kPauseSuicide) note = TR("RESPAWN AT A FLAG");
-      else if (i == kPauseSquad) note = comms::Squad() > 0 ? TRF("SQUAD {}", comms::Squad()) : TR("NO SQUAD");
+      else if (i == kPauseSquad)
+        note = comms::Squad() > 0 ? TRF("{} SQUAD", squads::Shown(comms::Team(), comms::Squad() - 1)) : TR("NO SQUAD");
       else if (i == kPauseTeam) note = TR("TO THE OTHER SIDE");
       else if (i == kPauseReport) note = TR("F12 FIRST: A SCREENSHOT");
       if (sel) {
@@ -359,7 +438,10 @@
     if (clicked >= 0) pause_row_ = clicked, PauseAct(clicked);
     if (rows_have_input && (edit || in.view) && pause_confirm_ < 0 && page_ == Page::kPause) return BeginAccount(false);
     // ---- the cards: My Squad, and the questions of Exit Game and Suicide
-    if (pause_confirm_ == kPauseSquad) {
+    if (pause_confirm_ == kPauseSquad && squads::Managed()) {
+      SquadsCard(d, io, st, in, clicked >= 0);
+      if (in.back) pause_confirm_ = -1;
+    } else if (pause_confirm_ == kPauseSquad) {
       const int r = PauseCard(d, io, st, in, clicked >= 0, TR("MY SQUAD"), TR("SQUAD UP"),
                               TR("Join an open squad to spawn on your squad mates, or leave the one you are in."),
                               TR("FIND AN OPEN SQUAD"), kit::Button::kA, TR("LEAVE SQUAD"), kit::Button::kX);

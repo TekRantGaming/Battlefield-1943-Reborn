@@ -38,11 +38,16 @@
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
 #include "compat/sdk_module.h"
+#include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere, MIT OR Apache-2.0)
 #include "clan_tags.h"
 #include "voice_mute.h"
 #include "comms.h"
 #include "flash_spawn.h"
+#include "flash_keys.h"
+#include "squads.h"
 #include "free_cam.h"
+#include "seat_info.h"
+#include "mnk_actions.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -295,6 +300,20 @@ uint16_t Step() {
       REXLOG_INFO("BF menu driver: still on the deploy screen: A again ({} of 10)", retries);
     }
 #if defined(BF_DEV_TOOLS)
+    // BF_DEV_RESPAWN=1 (tests): after a death too, A every 4 s while the deploy screen is up (the Christmas boss mode's
+    // tests: its switch to the fight kills every soldier, and the player then spawns on their carrier).
+    static const bool respawn = [] {
+      const char* v = std::getenv("BF_DEV_RESPAWN");
+      return v && *v == '1';
+    }();
+    static Clock::time_point respawn_at{};
+    if (respawn && AutoTest() && g.spawning && spawned && g.script.empty() && SpawnMouseActive() &&
+        Since(respawn_at) > 4.0) {
+      respawn_at = now;
+      g.script.push_back({0.2, kA});
+      g.script_at = now;
+      REXLOG_INFO("BF menu driver: the deploy screen after a death: A (BF_DEV_RESPAWN)");
+    }
     // BF_SUICIDE_AT=<s> (tests): the soldier dies that long after the first level's spawn presses, wherever he is (in a
     // vehicle's seat too, where the editor's own steps do not run): the deploy screen is the test's own after it.
     static const double suicide_at = [] {
@@ -1571,11 +1590,38 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }();
   bf1943::diagnostics::OursTimer ours_timer(bf1943::diagnostics::Ours::kPadHook);  // the black box's account
   const bool seated = bf1943::LocalSeated(base);
+  // The game's own screens (flash_keys.cpp): out of the world, or the game's own page from our pause, with our menu,
+  // the chat and the free camera away, the keys are the UI's own buttons.
+  {
+    uint32_t ui;
+    { std::lock_guard lock(bf1943::g.mutex); ui = bf1943::g.ui; }
+    // In the world as the log's scene has it (game_menu.cpp): on foot or in a vehicle's seat. After a death the seat
+    // test above stays true for some seconds under the deploy screen (run mnk_fk_deploy: its keys did nothing for 5 s).
+    bf1943::SeatInfo seat_info;
+    const bool in_world = bf1943::LocalOnFoot() || (bf1943::LocalSeat(seat_info) && seat_info.vehicle);
+    bf1943::flash_keys::Tick(ctx, base, ui,
+                             !hidden && !bf1943::freecam::Active() &&
+                                 (!in_world || bf1943::GameMenuPassing()));
+  }
+  // Native keyboard and mouse (mnk_actions.cpp): in the world the keys stop pressing the pad, from the next read.
+  bf1943::mnk::PadRead(hidden, seated || bf1943::LocalOnFoot());
   native_x_renderer::NightVehicleSeated(seated);  // D178: a vehicle's lamps are on while someone is in it
   native_x_renderer::SetEyeOnFoot(!seated && bf1943::LocalOnFoot());  // D193: the storm shakes the view only on foot
   native_x_renderer::SetEyeInWorld(seated || bf1943::LocalOnFoot());  // the sea splashes only on a living player's view
+  // D269, D286: rough air in cloud (WeatherSphere's port/buffet_input.cpp): seated in a vehicle inside a cloud
+  // (the renderer's CloudBuffet, 0 to 1: the cloud's density at the eye), the sticks are nudged as the bumps come. Not
+  // while a menu has the pad.
+  if (seated && !hidden) {
+    const float rough = native_x_renderer::CloudBuffet();
+    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto get = [&](int at) { return int16_t(p[at] << 8 | p[at + 1]); };
+    auto put = [&](int at, int16_t v) { p[at] = uint8_t(uint16_t(v) >> 8), p[at + 1] = uint8_t(uint16_t(v)); };
+    const weathersphere::Sticks s = weathersphere::BuffetSticks({get(8), get(10), get(12), get(14)}, t, rough);
+    put(8, s.lx), put(10, s.ly), put(12, s.rx), put(14, s.ry);
+  }
   bf1943::comms::NoteInWorld(seated || bf1943::LocalOnFoot());  // voice goes out only from the world
   bf1943::comms::ReadTeam(base, bf1943::LevelLoaded());  // team and squad chat (comms.cpp), the deploy screen too
+  bf1943::squads::ReadPlayers(base);  // the Squads page and the deploy screen's squads (squads.cpp)
   bf1943::CapturePointsTick(base, bf1943::LevelLoaded());  // the flags' letters and the pause menu's map
   bf1943::MapPlayersTick(base, bf1943::LevelLoaded());  // the pause menu's map: team mates and seen enemies
   bf1943::clan::GameNamesTick(&ctx, base, bf1943::LevelLoaded());  // clan tags: "[TAG]Name" in the game's player list
@@ -1616,7 +1662,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   // Capture native navigation before the mouse helper adds any kit/button pulses.
   const auto nav_axis = [&](int at) { return std::abs(int(int16_t(p[at] << 8 | p[at + 1]))) > 4915; };
   const bool spawn_navigation = (uint16_t(p[4] << 8 | p[5]) & 0xB01F) != 0 ||
-                                nav_axis(8) || nav_axis(10) || nav_axis(12) || nav_axis(14);
+                                nav_axis(8) || nav_axis(10) || nav_axis(12) || nav_axis(14) ||
+                                bf1943::flash_keys::TakeNavigation();  // the keys, which are not on the pad there
   // The deploy screen's pointer (flash_mouse.cpp): a level is loaded and the player is in no seat and not on foot.
   bf1943::SpawnMousePad(p + 4, bf1943::LevelLoaded() && !menu && !hidden && !bf1943::g_walking,
                         !seated && !bf1943::LocalOnFoot());

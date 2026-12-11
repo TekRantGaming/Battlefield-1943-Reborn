@@ -19,6 +19,11 @@ inline bool LastKeyAxes() { return ::rex::hid::bf::LastKeyAxes(); }
 inline uint8_t LastKeyTrigger(bool right) { return ::rex::hid::bf::LastKeyTrigger(right); }
 inline int16_t LastKeyLeftStick(bool y) { return ::rex::hid::bf::LastKeyLeftStick(y); }
 inline int16_t LastKeyRightStick(bool y) { return ::rex::hid::bf::LastKeyRightStick(y); }
+// Native keyboard and mouse (mnk_actions.cpp, docs/native-input.md).
+inline void SetPadFeed(bool feed) { ::rex::hid::bf::SetPadFeed(feed); }
+inline bool PadFeed() { return ::rex::hid::bf::PadFeed(); }
+inline uint16_t HeldBindButtons() { return ::rex::hid::bf::HeldBindButtons(); }
+inline bool KeysHeld(std::string_view keys) { return ::rex::hid::bf::KeysHeld(keys); }
 inline void SetTestKey(uint16_t virtual_key, bool down) { ::rex::hid::bf::SetTestKey(virtual_key, down); }
 
 // v0.10's form: given a keybind_* setting's name and its own value, the keys to use.

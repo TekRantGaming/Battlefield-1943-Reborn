@@ -423,6 +423,10 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
 - Squad mates show in the brighter squad green, and the game's own name tag over a soldier shows a bot's name.
 - Bots do not follow a squad leader's orders yet: each picks its own flag. They acknowledge an order in the chat
   ("Roger that") without acting on it.
+- With squad management (pull request 154, [SQUADS.md](SQUADS.md), `bf_squads` on by default), players choose their
+  squads, and the bots keep out of the way: a bot never joins a private squad and leaves one made private; a private
+  squad led by a bot turns public again; a lead a player hands to a bot holds while that bot leads (the bots' rule
+  that a player in a bot-led squad takes the lead is for the game's own joins only, S9).
 
 ### Vehicles
 
@@ -750,7 +754,9 @@ follow it. The rail's plain rows share its height (26 to 37 units) so both new r
 
 How long a round lasts. When the time is up, the team with fewer tickets loses all the rest, through the game's own
 loss of tickets, so its own end of round, winner and next map follow. With both teams level, the next ticket lost
-decides. Every player sees the time left above the ticket bars, red in the last minute and "OVERTIME" when level at 0.
+decides. Every player sees the time left above the ticket bars (one colour throughout: TekRantGaming, 6 Dec 2026) and
+"OVERTIME" when level at 0. On a dedicated server the host (`gmhost.py`) passes it on from the server's `match.txt`
+(from 0.4.8.10; before, only a hosted match's players saw it).
 
 Off ("OFF - TICKETS ONLY"), a round ends only when a team has no tickets left, as in the original game: no level has a
 time limit of its own.

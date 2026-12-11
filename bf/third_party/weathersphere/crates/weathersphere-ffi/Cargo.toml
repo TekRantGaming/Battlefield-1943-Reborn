@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+
+[package]
+name = "weathersphere-ffi"
+description = "A C interface over weathersphere-core, built as a static library (header: include/weathersphere.h)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "weathersphere_ffi"
+crate-type = ["staticlib"]
+
+[dependencies]
+weathersphere-core.workspace = true

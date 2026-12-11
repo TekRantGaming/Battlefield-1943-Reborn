@@ -268,6 +268,42 @@ bool EyeCovered(double* age) {
               : 1e9;
   return at && g_eye_covered.load(std::memory_order_relaxed);
 }
+namespace {  // D298
+std::atomic<int64_t> g_rain_here_at{0};
+std::atomic<float> g_rain_here{0.0f}, g_wet_here{0.0f};
+}  // namespace
+void NoteRainHere(float rain, float wet) {
+  g_rain_here.store(std::isfinite(rain) ? std::clamp(rain, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+  g_wet_here.store(std::isfinite(wet) ? std::clamp(wet, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+  g_rain_here_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+}
+float RainHere(double* age, float* wet) {
+  const int64_t at = g_rain_here_at.load(std::memory_order_relaxed);
+  if (age)
+    *age = at ? std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
+                                              std::chrono::steady_clock::duration(at)).count()
+              : 1e9;
+  if (wet) *wet = at ? g_wet_here.load(std::memory_order_relaxed) : 0.0f;
+  return at ? g_rain_here.load(std::memory_order_relaxed) : 0.0f;
+}
+namespace {  // D299
+std::atomic<int64_t> g_wind_here_at{0};
+std::atomic<float> g_wind_here{1.0f}, g_wind_stirred{0.0f};
+}  // namespace
+void NoteWindHere(float share, float stirred) {
+  g_wind_here.store(std::isfinite(share) ? std::clamp(share, 0.0f, 4.0f) : 1.0f, std::memory_order_relaxed);
+  g_wind_stirred.store(std::isfinite(stirred) ? std::clamp(stirred, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+  g_wind_here_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+}
+float WindHere(double* age, float* stirred) {
+  const int64_t at = g_wind_here_at.load(std::memory_order_relaxed);
+  if (age)
+    *age = at ? std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
+                                              std::chrono::steady_clock::duration(at)).count()
+              : 1e9;
+  if (stirred) *stirred = at ? g_wind_stirred.load(std::memory_order_relaxed) : 0.0f;
+  return at ? g_wind_here.load(std::memory_order_relaxed) : 1.0f;
+}
 
 std::atomic<int64_t> g_game_menu_at{0};
 void NoteGameMenu() {

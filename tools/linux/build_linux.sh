@@ -10,7 +10,7 @@
 set -euo pipefail
 WHAT="${1:-all}"
 CONFIG="${2:-Release}"
-MAIN="${BF_LINUX_MAIN:-/mnt/f/BF-1942-MP-Decomp}"  # the Windows checkout, seen from WSL
+MAIN="${BF_LINUX_MAIN:-/mnt/f/1943 Reborn/Recomp/BF-1942-MP-Decomp}"  # the Windows checkout, seen from WSL
 WT="${BF_LINUX_SOURCE:-$MAIN}"  # the main tree (from v0.2.0 the Linux work is merged)
 BASE="${BF_LINUX_ROOT:-$HOME/bf-linux}"
 JOBS="${BF_JOBS:-$(( $(nproc) > 2 ? $(nproc) - 2 : 1 ))}"
@@ -52,9 +52,11 @@ sync_sources() {
   local D="$BASE/src/bf/third_party/native-x-renderer/thirdparty/diligent-core"
   # The stamp is in DiligentCore's git folder: inside the renderer's when the renderer is a submodule, inside the main
   # repository's when the renderer is plain files (the public repository).
-  local STAMP=""
-  for s in "$MAIN/.git/modules/bf/third_party/native-x-renderer/modules/thirdparty/diligent-core" \
-           "$MAIN/.git/modules/bf/third_party/native-x-renderer/thirdparty/diligent-core"; do
+  # A git worktree's .git is a file naming its git folder (a Windows path, F:/...: /mnt/f/... from WSL).
+  local STAMP="" G="$MAIN/.git"
+  [ -f "$G" ] && G="$(sed -n 's#^gitdir: \([A-Za-z]\):#/mnt/\L\1#p' "$G")"
+  for s in "$G/modules/bf/third_party/native-x-renderer/modules/thirdparty/diligent-core" \
+           "$G/modules/bf/third_party/native-x-renderer/thirdparty/diligent-core"; do
     [ -f "$s/native-x-renderer-patches.stamp" ] && { STAMP="$s/native-x-renderer-patches.stamp"; break; }
   done
   [ -n "$STAMP" ] || { echo "DiligentCore is not patched yet: configure the Windows build first" >&2; exit 1; }

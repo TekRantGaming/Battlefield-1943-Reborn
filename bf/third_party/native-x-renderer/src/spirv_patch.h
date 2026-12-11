@@ -38,4 +38,13 @@ std::vector<uint32_t> PrepareForDiligent(const uint32_t* words, size_t word_coun
 std::vector<uint32_t> MakeMotionVertexShader(const uint32_t* words, size_t word_count, uint32_t previous_location,
                                              uint32_t current_location);
 
+// D419 (the Christmas event's snowball explosions): the particles' pixel shader (premultiplied alpha) with its first
+// colour output turned to snow: before each return of its entry point, with brightness b = dot(rgb, weights),
+// cover = max(alpha, min(b x cover_gain, cover_most)) and colour = a cold white x cover x mix(shade_least, 1,
+// min((b / cover) ^ shade_power, 1)): a flame's added light becomes a covering white puff, a smoke a shaded white of
+// its own light and shade; the alpha written is the cover. Empty for a module this cannot patch (no colour output at location 0, no
+// GLSL.std.450 import, no fragment entry point).
+std::vector<uint32_t> MakeSnowPixelShader(const uint32_t* words, size_t word_count, const float weights[3],
+                                          float cover_gain, float cover_most, float shade_power, float shade_least);
+
 }  // namespace native_x_renderer::spirv

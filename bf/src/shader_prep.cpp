@@ -309,7 +309,15 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
   {
     std::ifstream f(marker);
     std::string have;
-    if (std::getline(f, have) && have == version_text && fs::exists(xsh_path) && fs::exists(nxr_path)) {
+    // D407 (rendering plan stage 3 A4): NativeXRenderer found its storage damaged at an earlier start (it kept the
+    // records before the damage and left this marker): prepared again, so the shipped set refills it.
+    fs::path damaged = nxr_path;
+    damaged += ".damaged";
+    if (fs::exists(damaged, ec)) {
+      REXLOG_INFO("BF shaders: NativeXRenderer's storage was damaged at an earlier start: prepared again from the "
+                  "shipped set (D407)");
+      fs::remove(damaged, ec);
+    } else if (std::getline(f, have) && have == version_text && fs::exists(xsh_path) && fs::exists(nxr_path)) {
       REXLOG_INFO("BF shaders: prepared already (list {})", version_text);
       return;
     }
