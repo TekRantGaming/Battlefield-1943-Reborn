@@ -31,6 +31,9 @@ extern "C" {
 // play", times the master volume. 0 is off.
 REXCVAR_DEFINE_DOUBLE(bf_voiceover_volume, 100.0, "BF1943/Audio",
                       "How loud the narrator of the first start and of Two ways to play is, 0 (off) to 100 (%)");
+// The narrator on or off (the user, 12 Dec 2026: "Have a way to disable the dumb voice over"): Settings > Audio >
+// Voice-over, and the VOICE-OVER chip at the top right of every page that speaks (game_menu_voiceover.inc).
+REXCVAR_DEFINE_BOOL(bf_voiceover, true, "BF1943/Audio", "The narrator of the first start and of Two ways to play, on or off");
 
 namespace bf1943::voiceover {
 namespace {
