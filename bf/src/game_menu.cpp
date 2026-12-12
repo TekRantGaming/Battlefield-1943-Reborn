@@ -1476,7 +1476,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kCredits: CreditsPage(d, io, in); break;
         case Page::kLanguage: LanguagePage(d, io, in); break;
         case Page::kSetup: FilesPage(d, io, in); break;
-        case Page::kName: AccountPage(d, io, in); break;
+        case Page::kName:
+          if (setup_skip_ask_) SetupSkipPage(d, io, in);  // the name saved: the rest of the setup, or the menu
+          else AccountPage(d, io, in);
+          break;
         case Page::kShaders: ShadersPage(d, io, in); break;
         case Page::kSetupSettings: SetupSettingsA1Page(d, io, in); break;
         case Page::kPrompts: PromptsA1Page(d, io, in); break;
@@ -1502,7 +1505,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // The shader page done in this frame (it draws nothing then, AfterShaders): the page after it is drawn in the
     // same frame, so no frame shows the game's own picture between the two (its LOADING screen, run shC_t3).
     if (shader_page && page_ != Page::kShaders && LauncherPage(page_)) draw_page(Input{});
+    const bool chip_click = !over_popup && VoiceOverChipClick(io);  // the VOICE-OVER chip's click, before the page
     if (over_popup) {
+    if (chip_click) io.MouseDown[0] = true;
+    if (!over_popup) VoiceOverChip(d, io);
       io.MouseDown[0] = popup_down, io.MouseDelta = popup_delta, io.MouseWheel = popup_wheel;
       if (update_popup_) UpdatePopup(d, io, popup_in);
       else if (notice_popup_) NoticePopup(d, io, popup_in);
@@ -4866,7 +4872,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     rows.push_back(Slider(N_("Menu"), N_("Menu sound volume"), TR("How loud the menu sounds are (with the master volume). Applies at once."),
                           "bf_menu_sounds_volume", 0, 100, 5, Percent, 100));
     // The first start's narrator and the "Two ways to play" narration (game_menu_voiceover.inc; TekRantGaming's recorded
-    // lines, 1 Dec 2026). 0 is off: nothing plays and the music is not lowered.
+    // lines, 1 Dec 2026). Off (or a volume of 0): nothing plays and the music is not lowered. The on/off row is the
+    // user's (12 Dec 2026), the same switch as the VOICE-OVER chip on the pages that speak.
+    rows.push_back(Toggle(N_("Menu"), N_("Voice-over"),
+                          TR("The narrator on the first start's pages and on Two ways to play. Off: none of it "
+                          "plays. Applies at once."),
+                          "bf_voiceover"));
     rows.push_back(Slider(N_("Menu"), N_("Voice-over volume"),
                           TR("How loud the narrator is on the first start's pages and on Two ways to play (with the "
                           "master volume). 0 turns it off. Applies at once."),
@@ -7094,6 +7105,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   std::atomic<bool> send_game_settings_{false};  // Show: the game's own options to send (SendGameSettings)
   int setup_tab_ = 0, prompts_row_ = 0, popup_row_ = 0, home_row_ = 0, project_ = 0, files_card_ = 0, allset_row_ = 0;
   double settle_until_ = 0, next_page_at_ = 0, starting_at_ = 0, shader_started_ = -1, name_ready_at_ = 0;
+  bool setup_skip_ask_ = false;  // the setup's name saved: the rest of the setup, or straight to the menu (SetupSkipPage)
   uint32_t shader_started_done_ = 0;
   double update_checked_at_ = 0;  // the start's check is CreateGameMenu's
   double menu_shown_at_ = -100;   // the main menu's last frame: a gap is an arrival (UpdateOnMenu)
