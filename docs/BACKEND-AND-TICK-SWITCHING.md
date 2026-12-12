@@ -23,7 +23,7 @@ and hosting wait for the same moment (`OnlineBackendReady`, no game dialog open)
 Used for: leaving a LAN or own-backend match (was a restart since 0.4.2), joining a server on its own backend (was
 "Restart to join"), hosting a LAN match while the game runs (was a restart).
 
-## Tick rate: not done, findings
+## Tick rate: written, off until tested (below), and findings
 
 A server of another tick rate still starts the program again (`TickPopup`). Two ways were tried.
 
@@ -44,6 +44,15 @@ of the rate, tied to one value (`TickRate()`), as our own fixes already are (mov
 
 Note: that second test ran on a build whose `Join` had lost its reservation by mistake (fixed before this pull
 request), so it is worth running again.
+
+### 12 Dec 2026: written, off until tested (D320)
+
+Upstream pull request 149 found the set that works: the timers, the GameTimes and the 1/30, but **not** the client
+update's `f1` (rewriting it was the rubber banding above). `tick_rate.cpp` now does that our own way behind
+`bf_tick_switch_live` (off by default): `SetTickRate` outside a match takes the new rate, and each timer (before its
+step) and each GameTime (as its step is read) is made again on its own thread when next used. Not yet tested from start
+to end: try `--bf_tick_switch_live=true`, start at 60 and join a 30 Hz server; the log should say "switched between
+matches", walking 4.5 m/s and a standing jump 1.26 m as at 30.
 
 ### Starting only the Xbox 360 game again inside the program
 

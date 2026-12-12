@@ -304,6 +304,7 @@ struct State {
   Clock::time_point tick_at{};    // the frame time of the last aim update
   Clock::time_point frame_at{};   // this frame's time (latched at VdSwap)
   bool frame_valid = false;
+  double frame_gap = 0;           // the time from the frame before to this one (s)
   // Turn not yet handed to the game: the mouse part (radians) and the stick's speed (radians a second).
   double mouse_yaw = 0, mouse_pitch = 0;
   double rate_yaw = 0, rate_pitch = 0;
@@ -437,6 +438,7 @@ void LookFrame() {
   std::lock_guard lock(g.mutex);
   const double since = g.frame_valid ? std::chrono::duration<double>(now - g.frame_at).count() : 0.0;
   g.frame_at = now;
+  g.frame_gap = since;
   g.frame_valid = true;
   g.frame_id++;
   // Our menu takes the mouse back from the game (the pointer is free to pick rows), and gives it back on closing.
@@ -848,7 +850,11 @@ REX_HOOK_RAW(sub_822B0B18) {
   if (tick_clock) {
     const auto at = g.tick_at + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(dt));
     const double ahead = std::chrono::duration<double>(at - g.frame_at).count();
-    if (ahead <= 2 * dt && ahead >= -2 * dt) next_tick_at = at, el = dt;
+    // Out means two ticks or two frames, whichever is longer (12 Dec 2026, a finding of upstream pull request 149): a
+    // frame holds rate / FPS ticks, all handed at its one time, so with more than two ticks a frame (100 ticks at 30
+    // FPS) every update ran past the two ticks, started again from the frame, and the stick turned 13% fast.
+    const double out = 2.0 * std::max(dt, std::min(g.frame_gap, kMaxStep));
+    if (ahead <= out && ahead >= -out) next_tick_at = at, el = dt;
   }
   const double give_yaw = g.mouse_yaw + g.rate_yaw * std::max(el, 0.0);
   const double give_pitch_want = pitch0 + g.mouse_pitch + g.rate_pitch * std::max(el, 0.0);

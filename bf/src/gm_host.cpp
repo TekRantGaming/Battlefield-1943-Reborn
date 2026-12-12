@@ -414,6 +414,10 @@ struct Peer {
   uint32_t unrel = 0;
   std::vector<Unacked> unacked;
   std::optional<Player> player;
+  // A hello whose ticket the backend had not yet announced (its join notice comes on another connection and can be
+  // later): kept, and taken when Expect hears of the ticket (12 Dec 2026, a finding of upstream pull request 141).
+  // Dropped before, the player waited on the loading screen until the join timed out.
+  std::string held_ticket;
   State state = State::kLink;
   Socket server = kNoSocket;  // our socket to the dedicated server for this client
   Clock::time_point clock0 = Clock::now(), last_heard = Clock::now();
@@ -462,6 +466,7 @@ struct Peer {
   void Link(const Bytes& sub);
   void Payload(const Bytes& p);
   void Message(const Bytes& m);
+  void Welcome(Player p);  // the player of a hello: the roster sent
   void SendRoster();
   Bytes JoinerBlob(uint64_t stamp) const {
     return PlayerBlob(player->pid, 1, player->name, player->xuid, player->address, 1000, stamp);
@@ -519,6 +524,13 @@ class Host {
     Player p;
     p.pid = player_pid, p.name = player_name, p.xuid = player_xuid, p.address = address, p.ticket = ticket;
     p.expected_at = Clock::now();
+    for (auto& q : peers)
+      if (!q->player && q->held_ticket == ticket) {  // its hello came first
+        q->held_ticket.clear();
+        Note("the held hello's ticket " + ticket + " announced");
+        q->Welcome(p);
+        return;
+      }
     players[ticket] = p;
   }
 
@@ -1790,6 +1802,12 @@ void Peer::Payload(const Bytes& p) {
   else Note(fmt::format("game link kind {} flag {}: {}", kind, flag, Hex(body)));
 }
 
+void Peer::Welcome(Player p) {
+  player = std::move(p);
+  Note(fmt::format("hello from {} (PID {})", player->name, player->pid));
+  SendRoster();
+}
+
 void Peer::Message(const Bytes& m) {
   if (m.empty()) return;
   const int t = int(uint8_t(m[0])) - 0x80;
@@ -1799,13 +1817,13 @@ void Peer::Message(const Bytes& m) {
     const std::string ticket = m.substr(7, std::min(n, m.size() - 7));
     auto it = host->players.find(ticket);
     if (it == host->players.end()) {
-      Note("hello with unknown ticket " + ticket);
+      Note("hello with a ticket not yet announced, held: " + ticket);
+      held_ticket = ticket;
       return;
     }
-    player = it->second;
+    Player p = it->second;
     host->players.erase(it);
-    Note(fmt::format("hello from {} (PID {})", player->name, player->pid));
-    SendRoster();
+    Welcome(p);
   } else if (t == 4) {  // roster ack
     Note("roster ack");
     if (player) SendJoin();
