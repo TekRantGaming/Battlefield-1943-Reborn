@@ -103,16 +103,11 @@ void DevFrameTraceTick() {
 }
 }  // namespace bf1943
 
+// The timer step itself is hooked in tick_rate.cpp (all builds: a dedicated server's frame pace and the most ticks a
+// frame); it calls this after the game's step, with the time it was entered.
 namespace bf1943 {
-void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller);  // server_rotation.cpp
-}
-REX_EXTERN(__imp__sub_822C7388);
-REX_HOOK_RAW(sub_822C7388) {
-  const uint32_t timer = ctx.r3.u32;
-  const uint32_t caller = uint32_t(ctx.lr);
-  const auto trace_in = std::chrono::steady_clock::now();
-  __imp__sub_822C7388(ctx, base);
-  bf1943::ServerFramePace(ctx, base, timer, caller);  // server_rotation.cpp: a dedicated server's frame waits its deadline
+void DevTimerStep(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller,
+                  std::chrono::steady_clock::time_point trace_in) {
   if (TraceLines() && g_trace_left.load() > 0 && g_trace_left.fetch_sub(1) > 0) {
     const auto out = std::chrono::steady_clock::now();
     const auto be32 = [&](uint32_t a) {
@@ -150,6 +145,7 @@ REX_HOOK_RAW(sub_822C7388) {
     since = now;
   }
 }
+}  // namespace bf1943
 
 // The client's update (sub_823961E8(client, frame time, ...)): with [client+192] == 0 it steps the client once a
 // frame with the frame time, otherwise once per 30 Hz tick. Logged every 5 s with BF_CALL_RATE=1; BF_VARSTEP=1 runs

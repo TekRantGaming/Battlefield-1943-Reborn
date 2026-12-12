@@ -52,6 +52,20 @@
 // a restart; 30 is the Xbox 360's, 75 and 100 experimental (the player is warned before joining one).
 // 0.4.6.1 made 30 the default once more; 0.4.6.2 (TekRantGaming, 14 Nov 2026: "update all clients to default back to
 // 60 Hz") 60 again. A server of another rate is still joined by starting the game again at it.
+// The rate switched without starting the game again (12 Dec 2026; the idea and the fields to rewrite are findings of
+// upstream pull request 149, done here our own way). What the game makes from the rate: each main timer's rate (+44),
+// its tick time 1/rate (+232), its ten frame times kept for the average (+152 to +224, each the tick time at first),
+// +240 (the tick time times the factor at +136), and its most ticks a frame (+56, KeepMaxTicks); every GameTime's
+// rate (+4) and 1/rate (+20, the dt each tick reads, sub_822BB9F8); and the shared 1/30 (0x820071D4). Nothing else
+// in the game's memory differed between a run at 30 and one at 60 (the pull request's scan). The client's update
+// keeps its own frame time and is left alone (rewritten, the soldier was pulled back). Each is rewritten on the thread
+// that uses it, when it is next used: the timers before their step, the GameTimes as their dt is read, so no value is
+// half written while read and no list of addresses is kept.
+// Off until it is tested from start to end (12 Dec 2026: only the start-up path, the rate taken before the timers, ran
+// in tests; tools/tick_check.py could not yet bring a running game to its menu to host or join again).
+REXCVAR_DEFINE_BOOL(bf_tick_switch_live, false, "BF1943",
+                    "Experimental: a server of another tick rate is joined (or a match hosted at it) without starting "
+                    "the game again, the rate switched between matches; off, the game starts again at the new rate");
 REXCVAR_DEFINE_DOUBLE(bf_tick_rate, 60.0, "BF1943",
                       "The game's simulation rate, ticks a second: 60 (the default), 30 (the Xbox 360's), or 75 or 100 "
                       "(experimental). A server runs at it; a player's game starts at it and takes the rate of the "
@@ -61,7 +75,8 @@ namespace {
 constexpr uint32_t kTimerCallers[] = {0x8239709C, 0x823970C8, 0x82370E78};
 constexpr uint32_t kOneThirtieth = 0x820071D4;  // the shared float 1/30
 std::atomic<int> g_rate{0};
-std::atomic<bool> g_timers_made{false};  // the game's timers exist: the rate is fixed for this run
+std::atomic<bool> g_timers_made{false};  // the game's timers exist: the rate is changed only by a switch (below)
+std::atomic<int> g_switches{0};          // rate switches made after the timers (SetTickRate)
 
 // Four bytes of the game's read-only data written (its page made writable for the write, then put back: a plain write
 // faulted, 13 Nov 00:00). True when written.
@@ -109,24 +124,123 @@ int TickRate() {
   g_rate.store(r, std::memory_order_relaxed);
   return r;
 }
-// The rate for this run, chosen before the game's timers are made (the server about to be joined). False once they
-// are made and the rate asked for is another: this run cannot change it.
+bool InMatch();  // auto_join.cpp
+// The rate for this run (the server about to be joined, or the match about to be hosted). Before the game's timers
+// are made it is simply taken. After, outside a match, it is switched (bf_tick_switch_live): the game's clocks take
+// it as each is next used (the timers at their step, the GameTimes at their read, below). False in a match, or with
+// the switch off: the game must start again at that rate.
 bool SetTickRate(int rate) {
   rate = ValidTickRate(rate, 30);
-  if (g_timers_made.load(std::memory_order_acquire)) return TickRate() == rate;
-  if (TickRate() != rate) REXLOG_INFO("BF tick rate: {} ticks a second for this run (the server's)", rate);
-  g_rate.store(rate, std::memory_order_relaxed);
+  if (TickRate() == rate) return true;
+  if (g_timers_made.load(std::memory_order_acquire)) {
+    if (!REXCVAR_GET(bf_tick_switch_live) || InMatch()) return false;
+    REXLOG_INFO("BF tick rate: {} -> {} ticks a second, switched between matches", TickRate(), rate);
+    g_switches.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    REXLOG_INFO("BF tick rate: {} ticks a second for this run (the server's)", rate);
+  }
+  g_rate.store(rate, std::memory_order_release);
   return true;
 }
-bool TickRateFixed() { return g_timers_made.load(std::memory_order_acquire); }
+bool TickRateFixed() { return g_timers_made.load(std::memory_order_acquire) && !REXCVAR_GET(bf_tick_switch_live); }
 // One tick's time in seconds.
 double TickSeconds() { return 1.0 / TickRate(); }
+// A count of ticks the game makes for 30 a second, as many at this rate for the same time (at least 1).
+int TicksAt(int ticks_at_30) { return std::max(1, int(std::lround(double(ticks_at_30) * TickRate() / 30.0))); }
 }  // namespace bf1943
 
 // sub_822C7270(timer, rate, mode): a timer made at the chosen rate (the three game timers only).
+// The most ticks a frame (12 Dec 2026; a finding of upstream pull request 149, done here our own way):
+// the timer's step sub_822C7388 runs the ticks due (+52 up to +48), but at most timer+56 of them in a frame, 2 as
+// made: further behind, it drops the rest (+52 = +48 - +56), and the game's time falls behind the clock. At 30 ticks
+// that is a frame of 67 ms; at 100 it is 20 ms, so under 50 FPS a 100 tick game ran slow (a Steam Deck at 42 to 58
+// FPS: 64 to 90 ticks a second). Here the limit is the same time at any rate, round(2 * rate / 30): 4 at 60, 5 at 75,
+// 7 at 100. Written after the timer is made and again before each step (something of the game's puts 2 back after
+// it is made), only while it holds the game's 2 or ours. bf_tick_catch_up off: the game's 2.
+REXCVAR_DEFINE_BOOL(bf_tick_catch_up, true, "BF1943",
+                    "The most ticks the game runs in a late frame kept the same time at any tick rate (the game's 2 "
+                    "ticks at 30: 4 at 60, 7 at 100); off, 2 at any rate and a slow frame slows the game");
+namespace {
+std::atomic<uint32_t> g_main_timers[3]{};  // the game timers made by kTimerCallers
+std::atomic<uint32_t> g_catch_up_written{0};
+uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+void KeepMaxTicks(uint8_t* base, uint32_t timer) {
+  if (timer < 0x10000) return;
+  uint8_t* p = base + timer + 56;
+  const uint32_t now = Be32(p);
+  const uint32_t ours = g_catch_up_written.load(std::memory_order_relaxed);
+  const uint32_t want = REXCVAR_GET(bf_tick_catch_up)
+                            ? uint32_t(bf1943::TicksAt(2)) : 2u;
+  if (now == want || (now != 2 && now != ours)) return;  // as wanted, or not a value of the game's or ours
+  p[0] = uint8_t(want >> 24), p[1] = uint8_t(want >> 16), p[2] = uint8_t(want >> 8), p[3] = uint8_t(want);
+  g_catch_up_written.store(want, std::memory_order_relaxed);
+  static std::atomic<int> logged{0};
+  if (logged.fetch_add(1) < 4)
+    REXLOG_INFO("BF tick rate: timer {:08X} runs at most {} ticks a frame (was {})", timer, want, now);
+}
+bool MainTimer(uint32_t timer) {
+  for (const auto& t : g_main_timers)
+    if (t.load(std::memory_order_relaxed) == timer) return true;
+  return false;
+}
+void Put32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v); }
+double GetDouble(const uint8_t* p) { return std::bit_cast<double>(uint64_t(Be32(p)) << 32 | Be32(p + 4)); }
+void PutDouble(uint8_t* p, double d) {
+  const uint64_t u = std::bit_cast<uint64_t>(d);
+  Put32(p, uint32_t(u >> 32)), Put32(p + 4, uint32_t(u));
+}
+// A main timer made at another rate than now (a switch since): the fields it made from the rate, made again.
+void KeepTimerRate(uint8_t* base, uint32_t timer) {
+  if (timer < 0x10000 || !g_switches.load(std::memory_order_relaxed)) return;
+  uint8_t* t = base + timer;
+  const int rate = bf1943::TickRate();
+  const uint32_t was = Be32(t + 44);
+  if (int(was) == rate || bf1943::ValidTickRate(long(was), 0) == 0) return;
+  const double step = 1.0 / rate;
+  Put32(t + 44, uint32_t(rate));
+  PutDouble(t + 232, step);
+  for (int i = 0; i < 10; ++i) PutDouble(t + 152 + 8 * i, step);
+  PutDouble(t + 240, step * GetDouble(t + 136));
+  REXLOG_INFO("BF tick rate: timer {:08X} switched from {} to {} ticks a second", timer, was, rate);
+}
+// The shared 1/30 as 1 / the rate (again after a switch).
+void KeepSharedStep(uint8_t* base) {
+  static std::atomic<int> seen{-1};
+  const int n = g_switches.load(std::memory_order_relaxed);
+  if (!n || seen.load(std::memory_order_relaxed) == n) return;
+  seen.store(n, std::memory_order_relaxed);
+  const float want = float(1.0 / bf1943::TickRate());
+  uint8_t* p = base + kOneThirtieth;
+  if (std::bit_cast<float>(Be32(p)) == want) return;
+  const bool ok = WriteReadOnly(p, std::bit_cast<uint32_t>(want));
+  REXLOG_INFO("BF tick rate: the shared step at {:08X} -> {:.6f}{}", kOneThirtieth, want, ok ? "" : " (could not be written)");
+}
+}  // namespace
+
+// A GameTime's dt (sub_822BB9F8(game time): its 1/rate at +20 when +40 is set, else 1 / its rate at +4): after a
+// switch, a GameTime still at an earlier rate (and its +20, when kept, that rate's 1/rate) takes the new one before
+// it is read.
+REX_EXTERN(__imp__sub_822BB9F8);
+REX_HOOK_RAW(sub_822BB9F8) {
+  if (g_switches.load(std::memory_order_relaxed) && ctx.r3.u32 >= 0x10000) {
+    uint8_t* g = base + ctx.r3.u32;
+    const int rate = bf1943::TickRate();
+    const uint32_t was = Be32(g + 4);
+    const bool cached = g[40] != 0;  // its 1/rate kept at +20 (then it must be the old rate's)
+    if (int(was) != rate && bf1943::ValidTickRate(long(was), 0) != 0 &&
+        (!cached || std::fabs(std::bit_cast<float>(Be32(g + 20)) - 1.0f / float(was)) < 1e-6f)) {
+      Put32(g + 4, uint32_t(rate));
+      if (cached) Put32(g + 20, std::bit_cast<uint32_t>(float(1.0 / rate)));
+      REXLOG_INFO("BF tick rate: game time {:08X} switched from {} to {} ticks a second", ctx.r3.u32, was, rate);
+    }
+  }
+  __imp__sub_822BB9F8(ctx, base);
+}
+
 REX_EXTERN(__imp__sub_822C7270);
 REX_HOOK_RAW(sub_822C7270) {
   const uint32_t lr = uint32_t(ctx.lr);
+  const uint32_t made = ctx.r3.u32;
   const int rate = bf1943::TickRate();
   bool ours = false;
   for (uint32_t c : kTimerCallers) ours = ours || lr == c;
@@ -146,6 +260,37 @@ REX_HOOK_RAW(sub_822C7270) {
     REXLOG_INFO("BF tick rate: timer made at {} (caller {:08X}, mode {})", rate, lr, ctx.r5.u32);
   }
   __imp__sub_822C7270(ctx, base);
+  if (ours) {
+    for (size_t i = 0; i < std::size(kTimerCallers); ++i)
+      if (lr == kTimerCallers[i]) g_main_timers[i].store(made, std::memory_order_relaxed);
+    KeepMaxTicks(base, made);
+  }
+}
+
+// The game timer's step, once or twice a frame (sub_822C7388(timer)): the most ticks a frame kept (above), and after
+// it a dedicated server's frame waits its deadline (server_rotation.cpp, bf_server_frame_pace). In all builds: the
+// pace was hooked only in a developer build's file (dev_call_rate.cpp) before 12 Dec 2026, so release servers never
+// had it (found in upstream pull request 149).
+namespace bf1943 {
+void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller);  // server_rotation.cpp
+#if defined(BF_DEV_TOOLS)
+void DevTimerStep(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t caller,
+                  std::chrono::steady_clock::time_point trace_in);  // dev_call_rate.cpp
+#endif
+}  // namespace bf1943
+REX_EXTERN(__imp__sub_822C7388);
+REX_HOOK_RAW(sub_822C7388) {
+  const uint32_t timer = ctx.r3.u32;
+  const uint32_t caller = uint32_t(ctx.lr);
+#if defined(BF_DEV_TOOLS)
+  const auto trace_in = std::chrono::steady_clock::now();
+#endif
+  if (MainTimer(timer)) KeepTimerRate(base, timer), KeepSharedStep(base), KeepMaxTicks(base, timer);
+  __imp__sub_822C7388(ctx, base);
+  bf1943::ServerFramePace(ctx, base, timer, caller);
+#if defined(BF_DEV_TOOLS)
+  bf1943::DevTimerStep(ctx, base, timer, caller, trace_in);
+#endif
 }
 
 // Swimmers getting out of the sea above 30 ticks a second (18 Nov 2026, the user: "sometimes players can't exit the

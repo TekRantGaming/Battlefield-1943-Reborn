@@ -13822,3 +13822,83 @@ edge-on (the depth changes fastest across a pixel there). Pixels it missed had n
 through the game's lime tint. It is a still rim, not ghosting: the run had no temporal antialiasing (FXAA, FSR 1). The
 sea's mask met the same (equal alone missed scattered pixels far off, run shore_on2) and the bias of 8 is its value.
 The coloured specks on the palms' trunks are D416's lights.
+
+## D319 — Tick-rate fixes: late frames, a release server's pace, the inputs a packet repeats, the stick's turn (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026, on upstream pull request 149 (a tick-rate review by an outside contributor): "This
+sounds promising, but we want this done our way and we don't want the individual added as a contributor to our
+project". Its findings were read; the code here is our own, and none of its commits are taken. Bad Company 2's exe
+(the same timer code: docs/bc2-reference.md section 4) and Battlefield 1's plain-text setting names
+(docs/bf1-reference.md) were read for how Frostbite handles the same questions.
+
+**What:**
+- Late frames (tick_rate.cpp, bf_tick_catch_up, on): the game's timer runs at most timer+56 ticks a frame, 2 as made
+  and put back to 2 by the game (BC2 sets it every frame), and drops the rest, so a frame longer than two ticks slowed
+  the game: at 100 ticks any frame over 20 ms. Now the same time at any rate, round(2 x rate / 30) ticks: 4 at 60, 5 at
+  75, 7 at 100 (BC2's cap is 8, BF1 ships 3 at its rates). Written before every step, only over the game's 2 or our
+  own last value (a pause's 1 left alone).
+- A release server's frame pace (tick_rate.cpp): ServerFramePace (server_rotation.cpp, bf_server_frame_pace) was called
+  only from the developer build's timer hook (dev_call_rate.cpp), so release servers never paced their frames. The
+  step's hook is now in all builds, the developer trace a function it calls.
+- The inputs a packet repeats and the server's input queue (net_rate.cpp, bf_net_input_scale, on): a player's game
+  repeats each input in 4 packets (connection+1712+56) and the server's queue keeps counts of 3, 6, 6 and 3 (queue+24,
+  +32, +40, +44), all in ticks; scaled by rate / 30 so they cover the same time (8 and 6/12/12/6 at 60). BC2's player
+  sends at a literal 30 a second whatever its settings, and BF1 keeps its queue in milliseconds.
+- The stick's turn per tick (look.cpp): an update's tick time was used only while the tick clock stayed within two
+  ticks of the frame; with more ticks a frame than that (100 ticks at 30 FPS) every update started again from the frame
+  and the stick turned 13% fast. Now within two ticks or two frames, whichever is longer.
+- Bots (bots.cpp): a squad leader's player is read only while its memory is there (a leader who left to even the teams
+  was freed, and the read took a server down).
+
+**Tested** (tools/tick_check.py, our own driver: a hosted LAN match on Wake Island with BF_LOOPBACK_ONLY=1, the US
+carrier's spawn moved to flat ground, three standing jumps then four 4 s walks; runs tk30, tk60, tk100, tk100slow,
+tk100slow_off, tksw): walking 4.49 m/s at 30, 60 and 100 ticks and 240 FPS; at 100 ticks with frames of 33 to 50 ms
+(24 FPS) 4.40 m/s with the late-frame limit and 1.53 m/s without it. The standing jump 1.260 m and 0.713 s in the air
+at 30 (the pull request's reference: 1.258 m, 0.717 s), 1.309 m at 60, 1.349 m at 100.
+
+**Found, not fixed:** the jump's extra height above 30 ticks is the game's own step: each tick it takes gravity off the
+speed before moving by it, which loses about half a tick's travel from the top. A take-off speed of 7.2 m/s and
+gravity of 18.7 m/s^2 give 1.258, 1.315 and 1.339 m at 30, 60 and 100 (within 8 mm of the runs). A take-off speed
+chosen per rate to reach 30's top would make them alike; where the game sets it is not yet found.
+
+**Not checked:** the stick's turn at 100 ticks and 30 FPS on screen (the fix is the pull request's finding, reasoned
+here, not measured); the network counts against a real ping; a release server's pace on the Hetzner servers.
+
+## D320 — A server of another tick rate joined, or a match hosted at it, without starting the game again (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026, chose "Rate switch, no restart" from upstream pull request 149's findings, done our own
+way. Joining a 30 Hz server from a game at 60 (or hosting at another rate) started the game again.
+
+**What** (tick_rate.cpp, bf_tick_switch_live, **off** until tested from start to end): SetTickRate, outside a match, takes the new rate even after the
+game's timers are made. What the game made from the rate is made again where it is used, on its own thread, the next
+time it is used: each main timer's rate (+44), tick time (+232), ten frame times (+152 to +224) and +240 (the tick time
+times +136), before its step; its most ticks a frame (D319); every GameTime's rate (+4) and kept 1/rate (+20) as its
+dt is read (sub_822BB9F8); the shared 1/30 (0x820071D4). The client update's own frame time is left alone (the pull
+request found the soldier pulled back when it was rewritten). Our frame limit already follows the rate (frame_rate.cpp).
+In a match, or with the switch off, the game starts again as before.
+
+**Tested:** built, and the start-up path (the rate taken before the timers are made) in every run of D319. Not the
+switch itself: tools/tick_check.py could not bring a running game to its menu to host again (a start without the
+launcher stopped at the shader page; a scripted Play on the launcher's Home did not start the game), so the switch is
+off by default.
+
+**To check:** with --bf_tick_switch_live=true, start at 60, join a 30 Hz server (or host a 30 Hz Custom Match) without a
+restart; the log says "switched between matches" and each timer and game time "switched from 60 to 30"; walking 4.5 m/s
+and a jump of 1.26 m as at 30. Then vehicles, and Linux.
+
+## D321 — The graphics panel no longer opens from the controller; two more upstream findings done our own way (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026, from pull request 149: "Remove the graphics panel shortcut for controller"; and, after
+reviewing that contributor's other pull requests, "we'll treat it the same way" (macOS work left out: Windows and
+Linux are what we support).
+
+**What:**
+- F8's graphics panel (f8_panel.cpp): L3 with R3 no longer opens it. It opened in the middle of a match when a player
+  sprinted and crouched together. F8 only, as before on the keyboard.
+- A GameManager host keeps a hello that comes before the backend announces its player (gm_host.cpp, from pull request
+  141): the join notice comes on another connection and can be later; the hello was dropped and the player waited on
+  the loading screen until the join timed out. Now held, and taken when the notice comes.
+- The news window's Mute (game_menu_news.inc, from pull request 101): also silences the storm's rain, wind and
+  thunder, and is shown even when no video plays in the window.
+
+**Not checked:** the early hello (it needs the backend's notice delayed); the news window's Mute on screen.

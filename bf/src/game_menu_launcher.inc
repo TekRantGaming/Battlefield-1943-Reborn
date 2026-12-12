@@ -2809,7 +2809,14 @@
       else
         ::weathersphere::PresetFromId(id, pm_line_, pm_level_);
     }
-    if (std::find(std::begin(kPmTicks), std::end(kPmTicks), pm_tick_) == std::end(kPmTicks)) pm_tick_ = 60;
+    // (A developer build keeps the experimental 75 and 100 from the settings file, for tools/tick_check.py's runs; the
+    // menu still offers 30 and 60 only.)
+#if defined(BF_DEV_TOOLS)
+    const bool dev_rate = pm_tick_ == 75 || pm_tick_ == 100;
+#else
+    constexpr bool dev_rate = false;
+#endif
+    if (!dev_rate && std::find(std::begin(kPmTicks), std::end(kPmTicks), pm_tick_) == std::end(kPmTicks)) pm_tick_ = 60;
     pm_edit_ = -1;  // the on screen keys never left open from an earlier visit
     pm_dn_ = settings_.Get("private_match_day_night", "0") == "1";
     pm_time_ = std::clamp(float(std::atof(settings_.Get("private_match_time", "16").c_str())), 0.0f, 23.5f);

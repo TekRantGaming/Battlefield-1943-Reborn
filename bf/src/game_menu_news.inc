@@ -354,7 +354,9 @@
 #endif
     }
     if (!news_open_) news::VideoHide();
-    news::StormSound(news_open_);
+    // (Mute silences the storm and its thunder too, not only the video: 12 Dec 2026, a finding of upstream pull
+    // request 101.)
+    news::StormSound(news_open_ && !news_muted_);
     const bool came_back = news_menu_last_ >= 0 && now - news_menu_last_ > 0.5;  // another page was up meanwhile
     news_menu_last_ = now;
     if (news_auto_done_ || news_open_) return;
@@ -495,7 +497,7 @@
     news::VideoSetMuted(news_muted_);
     settings_.values["news_muted"] = news_muted_ ? "1" : "0";
     settings_.Save();
-    REXLOG_INFO("BF news: video {}", news_muted_ ? "muted" : "sound on");
+    REXLOG_INFO("BF news: the video and the storm {}", news_muted_ ? "muted" : "with sound");
   }
   void NewsShow(int k) {  // card k into the lead (they swap places)
     if (k <= 0 || k >= int(news_order_.size())) return;
@@ -524,7 +526,7 @@
       for (NewsStrike& s : news_strikes_)
         if (!s.heard && t >= s.at) {
           s.heard = true;
-          if (t - s.at < 0.5) news::StormThunder(s.kind);
+          if (t - s.at < 0.5 && !news_muted_) news::StormThunder(s.kind);
         }
     }
     float storm_flash = 0;
@@ -639,7 +641,7 @@
         d->AddText(f.ui, st(15.5f), ImVec2(rx, ty), kit::kInkFaint, l.c_str());
         ty += st(21);
       }
-      // The buttons: the link or Watch on YouTube; Mute while the video plays here.
+      // The buttons: the link or Watch on YouTube; Mute (the video and the storm's sounds).
       const bool has_primary = !lead->link.empty() || video;
       if (has_primary) {
         const std::string label = !lead->button.empty() ? Upper(lead->button) : !lead->link.empty() ? TR("OPEN") : TR("WATCH ON YOUTUBE");
@@ -647,7 +649,7 @@
         const ImVec2 b0(rx, P(0, 246).y), b1(rx + st(12) + st(20) + st(10) + lw + st(16), P(0, 280).y);
         if (StormButton(d, st, b0, b1, kit::Button::kA, label)) NewsPrimary(*lead);
         if (news_focus_ == 0) d->AddRect(ImVec2(b0.x - st(3), b0.y - st(3)), ImVec2(b1.x + st(3), b1.y + st(6)), kit::kInk, 0, 0, st(2));
-        if (embedded) {
+        {
           const std::string m = news_muted_ ? TR("SOUND ON") : TR("MUTE");
           const float mw = kit::GameTextWidth(kit::GameFont::kText, st(14), m, st(1));
           const ImVec2 m0(b1.x + st(12), b0.y), m1(m0.x + st(12) + st(20) + st(10) + mw + st(14), b1.y);
@@ -781,7 +783,7 @@
     d->AddRectFilled(P(0, 556), P(1066, 557), kit::kRule);
     Input foot;
     std::vector<Cue> cues = {{kit::Button::kA, news_focus_ == 0 ? TR("OPEN") : TR("SHOW")}};
-    if (embedded) cues.push_back({kit::Button::kY, news_muted_ ? TR("SOUND ON") : TR("MUTE")});
+    cues.push_back({kit::Button::kY, news_muted_ ? TR("SOUND ON") : TR("MUTE")});
     if (cards > 0) cues.push_back({kit::Button::kLB, TR("ITEMS")});
     cues.push_back({kit::Button::kB, close_label});
     const float pw = Prompts(d, st, P(27, 563), cues, foot, 13);
@@ -795,7 +797,7 @@
     if (news::VideoTakeEscape()) in.back = true;
     if (io.MouseWheel != 0 && cards > slots) news_first_card_ -= io.MouseWheel > 0 ? 1 : -1;
     if (in.back || close) return CloseNews(in.back ? "B or Esc" : "the mouse");
-    if (in.y && embedded) NewsToggleMute();
+    if (in.y) NewsToggleMute();
     if (cards > 0) {
       if (in.down && news_focus_ == 0) news_focus_ = news_first_card_;
       else if (in.up && news_focus_ > 0) news_focus_ = 0;
