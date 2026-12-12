@@ -13840,6 +13840,10 @@ project". Its findings were read; the code here is our own, and none of its comm
 - A release server's frame pace (tick_rate.cpp): ServerFramePace (server_rotation.cpp, bf_server_frame_pace) was called
   only from the developer build's timer hook (dev_call_rate.cpp), so release servers never paced their frames. The
   step's hook is now in all builds, the developer trace a function it calls.
+  Merged with 0.4.8.10 (14 Dec 2026): TekRantGaming's release moved the same hook to server_rotation.cpp on its own
+  (in every build since 14 Dec, the pace after the step), without this note's code. The hook stays his, the one hook
+  on the step; tick_rate.cpp's work before the step (the most ticks a frame, a switched rate) is TimerBeforeStep,
+  which his hook calls first.
 - The inputs a packet repeats and the server's input queue (net_rate.cpp, bf_net_input_scale, on): a player's game
   repeats each input in 4 packets (connection+1712+56) and the server's queue keeps counts of 3, 6, 6 and 3 (queue+24,
   +32, +40, +44), all in ticks; scaled by rate / 30 so they cover the same time (8 and 6/12/12/6 at 60). BC2's player

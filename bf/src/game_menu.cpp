@@ -8102,7 +8102,7 @@ void GameMenuPadRaw(const uint8_t* gamepad) {
   g_menu->PadRaw(p);
 }
 void GameMenuPad(uint16_t buttons, int16_t lx, int16_t ly) {
-  GraphicsPanelPad(buttons);  // L3 with R3 toggles it; open, the controller is its own
+  GraphicsPanelPad(buttons);  // open (F8 only), the controller is its own
   if (GraphicsPanelOpen()) return;
   if (g_menu) g_menu->Pad(buttons, lx, ly, true);  // closed: it only watches for the way back from BF's pause screens
 }
