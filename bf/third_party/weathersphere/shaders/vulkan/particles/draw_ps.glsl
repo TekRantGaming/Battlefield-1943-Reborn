@@ -242,6 +242,11 @@ void main() {
       // D540: and no darker than the measured shader's lit part (base colour 1 x the sky's light): a solid flake over
       // dark ground is white snow under the sky, not the ground's grey made 4 times brighter.
       if (snow_dense) col = max(col, vec3(dot(p_ambient.rgb, kLum)));
+      // D546 (p_snow_fog.w +16; the owner: "The snowfall is a little too bright still", then "use the measured value
+      // then"): the solid core the measured per-flake peak, 1.33 times the luminance behind it (the reference data's
+      // x1.33 over the scene), no floor: D540's 1.5 to 4 times and the sky's light under it came to a median +58%
+      // against the measured +14%.
+      if (snow_dense && mod(floor(p_snow_fog.w * 0.0625), 2.0) > 0.5) col = vec3(min(1.33 * dot(behind_c, kLum), 16.0));
     }
     // D496: a flake stuck where it landed (a landing's, spawn shape 3): the measured grey 0.8 to 1.0, by its own number.
     if (e_spawn[e].x > 2.5) col *= 0.8 + 0.2 * fract(v_look.z * 7.31 + 0.37);

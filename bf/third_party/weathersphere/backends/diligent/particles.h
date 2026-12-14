@@ -74,6 +74,7 @@ class WeatherParticles {
     bool under_weapon = false;                // D506: none over the first person weapon (the view's depth nearer than world_depth's)
     bool snow_count = false;                  // D511: with snow_look, the flakes thinned to the measured counts by distance, stretched 0.02 s
     bool snow_dense = false;                  // D540: with snow_one_look, each flake's core opaque (and the counts: snow_count)
+    bool snow_flake_measured = false;         // D546: with snow_dense, that core the measured x1.33 over what is behind
     bool snow_one_look = false;               // D538: with snow_look, each flake the measured times what is behind it, stretched 0.02 s
     bool sprite_cells = false;                // D478: each sprite only its own cell (inset, its mip held); a darkening not fogged grey
     Diligent::ITextureView* surface_mask = nullptr;  // D475: the host's surface weather mask (the view's size), or none

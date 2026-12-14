@@ -14330,3 +14330,20 @@ to the lying snow, the ground fog stays at the server's 0, and the game uses the
 preset. Run xmas_storm2 (the same wide view, a 20 to 30 s test timer): Light, Medium, Light, Medium, Light, with no
 level above Medium. At Light (clouds 89 %, weather 82.9 %, fog 72 %) the frame's mean luminance was 103.7 to 106.8 and
 its bottom third 88.4 to 93.9; at Medium (clouds 92 %, weather 83.0 %, fog 78 %) 102.2 to 104.5 and 90.4 to 92.9.
+
+## D546: each flake's core the measured brightness
+
+**What:** `native_x_renderer_snow_flake_measured` (on; p_snow_fog.w +16): D540's solid flake core is now the measured
+per-flake peak, 1.33 times the luminance behind it, with no floor. Before, it was D538's 1.5 to 4 times, and at least
+the sky's light (D540). The core stays opaque. Off: D540.
+
+**Why:** the owner: "The snowfall is a little too bright still", then "use the measured value then". D540's flakes
+brightened what was behind them by a median of +58 to +60 %, against the reference data's +14 % (per-flake peak x1.33).
+
+**Run:** xmas_snowbright (the Christmas event, Wake at dusk, the radar hill, the event's storm at Light; on, then off).
+`NXR_SNOW_COMPARE`, the whole frame, the pixels over 3 % brighter:
+- on: 8 to 24 % of pixels, median +19 to +24 % (p90 +33 %), the frame +1.4 to +5.7 %;
+- off: 11 to 24 %, median +60 to +76 % (p90 +222 to +237 %), the frame +10 to +25 %.
+The measured target is 7.9 %, a median of +14 % and the frame +1.5 %. The median sits above +14 % because a solid core
+is all peak, where the measured flakes fall off from theirs. The share of pixels is higher here because the storm's
+Light snows heavily (D545's update).

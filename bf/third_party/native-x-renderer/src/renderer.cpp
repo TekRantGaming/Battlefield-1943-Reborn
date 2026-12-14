@@ -673,6 +673,10 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_one_look, true, "NativeXRenderer",
                     "the measured 1.5 to 4 times the luminance of what is behind it, white, its width plus 0.020 s of its "
                     "speed long, and the fog pass's own flakes left out beside the particles. Off: D502 and D510's terms "
                     "(bright against the sky, faint over the ground), D492's stretch, the fog pass's far flakes");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_flake_measured, true, "NativeXRenderer",
+                    "D546: each flake's solid core (D540) the measured 1.33 times the luminance behind it, no floor (the "
+                    "owner: \"The snowfall is a little too bright still\", \"use the measured value then\"). Off: "
+                    "D540's 1.5 to 4 times, at least the sky's light");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_dense, true, "NativeXRenderer",
                     "D540: with D538, the falling snow as dense as the reference data counts it (D511's counts by "
                     "distance, times native_x_renderer_snow_count_scale) and each flake solid (the owner: \"Yes, match "
@@ -5790,6 +5794,7 @@ bool ApplyWeatherParticles() {
   in.snow_count = REXCVAR_GET(native_x_renderer_snow_count_measured) && in.snow_measured && in.snow_look;  // D511
   in.snow_one_look = REXCVAR_GET(native_x_renderer_snow_one_look) && in.snow_measured && in.snow_look;  // D538
   in.snow_dense = REXCVAR_GET(native_x_renderer_snow_dense) && in.snow_one_look;  // D540
+  in.snow_flake_measured = REXCVAR_GET(native_x_renderer_snow_flake_measured);  // D546
   if (in.snow_dense) in.snow_count = true;
   in.under_weapon = REXCVAR_GET(native_x_renderer_particles_under_weapon) && in.world_depth;  // D506
   std::copy(sky_world.snow_fog, sky_world.snow_fog + 3, in.snow_fog);
