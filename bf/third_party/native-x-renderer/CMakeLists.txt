@@ -121,6 +121,7 @@ add_library(native_x_renderer STATIC
     src/christmas_models.cpp
     src/glb.cpp
     src/xmas_boss.cpp
+    src/ground_rings.cpp  # D322: rings painted on the ground (CTF return zones)
     src/ssgi.cpp
     src/scaling.cpp
     src/upscaler.cpp

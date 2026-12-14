@@ -695,6 +695,21 @@ struct FogMover {
 void SetFogMovers(const FogMover* movers, uint32_t count);
 void FogBlast(const float position[3], float radius, float strength);
 void FogShot(const float from[3], const float to[3], float strength);
+// D322: rings painted on the ground (Capture the Flag's return zones), drawn under what stands on them (ground_rings.h).
+// The game hands in the rings now each frame, at most kMaxGroundRings (a list not renewed for half a second is
+// dropped). From any thread.
+constexpr uint32_t kMaxGroundRings = 4;
+struct GroundRing {
+  float centre[3] = {};  // world metres; the ring lies on the terrain there, or flat at this height off it
+  float radius = 1.0f;   // metres to the stroke's middle
+  float width = 0.22f;   // metres across the stroke
+  float turn = 0.0f;     // radians the dashes are turned by (about +y, from +x toward +z)
+  float colour[4] = {1.0f, 1.0f, 1.0f, 0.65f};  // the paint's, 0 to 1, alpha its strength
+};
+void SetGroundRings(const GroundRing* rings, uint32_t count);
+// The renderer drew the ground rings in the last quarter second (false: the game should draw them itself, e.g. over
+// the picture: the moment they are drawn at exists only with the AO or the GI on).
+bool GroundRingsDrawn();
 // D193: the player is on foot, not in a vehicle: a strong storm shakes the view only then (and only in the open).
 void SetEyeOnFoot(bool on_foot);
 // D269: how strongly a plane in cloud is buffeted now (0 to 1; the pad hook nudges the stick by it).

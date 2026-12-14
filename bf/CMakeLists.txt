@@ -192,6 +192,9 @@ set(BF1943_SOURCES
     src/server_tick_probe.cpp
     src/squads.cpp
     src/squads_ui.cpp
+    src/ctf.cpp
+    src/ctf_ui.cpp
+    src/ctf_world.cpp
     src/gm_host.cpp
     src/private_match.cpp
     src/dev_watch.cpp

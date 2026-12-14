@@ -55,6 +55,7 @@
 #include "briefing_audio.h"  // the "Two ways to play" page's voice-over (game_menu_briefing.inc)
 #include "voiceover_audio.h"  // the first start's narrator (game_menu_voiceover.inc)
 #include "capture_points.h"
+#include "ctf.h"
 #include "clan_tags.h"
 #include "display_modes.h"
 #include "player_limits.h"

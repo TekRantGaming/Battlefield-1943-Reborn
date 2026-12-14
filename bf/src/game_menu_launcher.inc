@@ -2450,8 +2450,17 @@
   bool PmOwnWorld() const { return pm_weather_on_ && pm_event_ == 0; }
   // The game modes. Each map has one in the game's data (its level holds that mode's objects and no other's: Wake
   // Island, Guadalcanal and Iwo Jima Conquest, Coral Sea Air Superiority), so the mode chooses the maps that play it.
-  static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES")};
-  static bool PmMapInMode(int mode, int map) { return mode == 2 || (mode == 0 ? map < 3 : map == 3); }
+  // 3: Capture the Flag (ctf.cpp, D322), on Guadalcanal only for now (the two airfields' flags).
+  static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES"), N_("CAPTURE THE FLAG")};
+  static constexpr int kPmModes = 4;
+  static bool PmMapInMode(int mode, int map) {
+    return mode == 2 || (mode == 3 ? map == 1 : mode == 0 ? map < 3 : map == 3);
+  }
+  // The mode under a map's name: Capture the Flag where it plays it, else the level's own.
+  const char* PmModeOf(int map) const {
+    return pm_mode_ == 3 && map == 1 ? TR("CAPTURE THE FLAG") : map == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST");
+  }
+  static constexpr int kPmCaptureSteps[] = {1, 2, 3, 5, 7, 10};  // Capture the Flag's captures that win
   // 27 Nov 2026, as the server manager's "Tickets, each team": Auto first (0: the map's own scaled to the match's size,
   // match_rules.cpp AutoTickets: 130 at 24, 175 at 32, 345 at 64), then the map's own (-1: 130, Coral Sea 100, whatever
   // the size), then the counts. (Before, 0 was the map's own: the same as Auto at 24 players, the only size then.)
@@ -2476,6 +2485,7 @@
   bool pm_rotation_ = false;   // the maps in turn (pm_rot_maps_) rather than the one map
   int pm_rot_maps_ = 0xF;      // the rotation's maps, a bit each (kPmMapKeys' order)
   int pm_tickets_ = 0;         // each team's tickets; 0: the map's own
+  int pm_captures_ = 3;        // Capture the Flag: the captures that win a round (the TICKETS row in that mode)
   int pm_time_limit_ = 0;      // minutes; 0: none, the round ends on tickets only
   bool pm_storm_ = false;      // the dynamic storm
   int pm_storm_type_ = 0;      // D224: kPmStormTypeNames
@@ -2775,7 +2785,8 @@
     pm_times_ = std::clamp(std::atoi(settings_.Get("private_match_reborn_times", "3").c_str()), 1, 7);
     pm_round_order_ = std::clamp(std::atoi(settings_.Get("private_match_reborn_order", "0").c_str()), 0, 2);
     pm_bots_ = std::clamp(std::atoi(settings_.Get("private_match_bots", "0").c_str()), 0, pm_size_);
-    pm_mode_ = std::clamp(std::atoi(settings_.Get("private_match_mode", "0").c_str()), 0, 2);
+    pm_mode_ = std::clamp(std::atoi(settings_.Get("private_match_mode", "0").c_str()), 0, kPmModes - 1);
+    pm_captures_ = std::clamp(std::atoi(settings_.Get("private_match_captures", "3").c_str()), 1, 99);
     pm_rotation_ = settings_.Get("private_match_rotation", "0") == "1";
     pm_rot_maps_ = std::clamp(std::atoi(settings_.Get("private_match_rotation_maps", "15").c_str()), 0, 15);
     if (pm_map_ == 4) pm_map_ = 0, pm_rotation_ = true, pm_rot_maps_ = 0xF, pm_mode_ = 2;  // before 19 Nov: all four in turn
@@ -2847,6 +2858,7 @@
     settings_.values["private_match_rotation"] = pm_rotation_ ? "1" : "0";
     settings_.values["private_match_rotation_maps"] = std::to_string(pm_rot_maps_);
     settings_.values["private_match_tickets"] = std::to_string(pm_tickets_);
+    settings_.values["private_match_captures"] = std::to_string(pm_captures_);
     settings_.values["private_match_time_limit"] = std::to_string(pm_time_limit_);
     settings_.values["private_match_dynamic_storm"] = pm_storm_ ? "1" : "0";
     settings_.values["private_match_storm_type"] = std::to_string(pm_storm_type_);
@@ -2892,6 +2904,7 @@
       for (int m : PmMatchMaps()) o.maps.push_back(kPmMapKeys[m]);
     }
     o.tickets = pm_tickets_, o.time_limit = pm_time_limit_, o.dynamic_storm = PmOwnWorld() && pm_storm_;
+    if (pm_mode_ == 3) o.mode = "ctf", o.captures = pm_captures_;  // D322
     o.storm_type = PmOwnWorld() ? pm_storm_type_ : 0;
     o.size = pm_size_, o.event = pm_event_;
     // D254: Weather and time on, or Night Ops or Daybreak. Reborn Operations: its Daytime (Classic) rounds have the
@@ -3161,7 +3174,7 @@
   // with the game mode and the Levels in the middle, the Rotation at the right in the order it plays with Host online
   // and Host on LAN under it; the chosen row's help along the foot. View (Tab) goes from column to column, LB and RB
   // (Q and E) from tab to tab, Start (P) hosts online. Sizes are the Stage's (720 lines).
-  static const char* PmTitle(int row) {
+  const char* PmTitle(int row) const {
     switch (row) {
       case kPmName: return TR("SERVER NAME");
       case kPmPassText: return TR("PASSWORD");
@@ -3169,7 +3182,7 @@
       case kPmRoundTimes: return TR("ROUND TIMES");
       case kPmRoundOrder: return TR("ROUND ORDER");
       case kPmSize: return TR("SERVER SIZE");
-      case kPmTickets: return TR("TICKETS");
+      case kPmTickets: return pm_mode_ == 3 ? TR("CAPTURES TO WIN") : TR("TICKETS");
       case kPmTimeLimit: return TR("MATCH TIME");
       case kPmBots: return TR("BOTS");
       case kPmTick: return TR("TICK RATE");
@@ -3220,6 +3233,10 @@
         return TR("How many players the match holds: 24 as in the original game, 32 as our servers by default, or 64. The bots fill "
                   "up to it and Auto tickets grow with it. Each player's game needs this version or later for 32 or 64.");
       case kPmTickets:
+        if (pm_mode_ == 3)
+          return TR("Capture the Flag: the captures a team needs to win a round. Take the other team's flag from its airfield "
+                    "and bring it to your own, while your flag is at home. With a match time, the team with more captures "
+                    "wins when it is up.");
         return TR("Each team's tickets at a round's start: a team loses one for each of its soldiers who dies, and more while the "
                   "other team holds most flags. Auto, as on our servers: the map's own (130, Coral Sea 100) grown with the "
                   "match's size, 175 at 32 and 345 at 64. The map's own keeps 130 whatever the size.");
@@ -3330,6 +3347,7 @@
     int n = int(pm_order_.size());
     pm_rot_row_ = std::clamp(pm_rot_row_, 0, n + 1);
     pm_lv_row_ = std::clamp(pm_lv_row_, -1, 3);
+    if (pm_lv_row_ >= 0 && !PmMapInMode(pm_mode_, pm_lv_row_)) pm_lv_row_ = -1;  // a hidden map is never the row
     if (pm_rot_row_ >= n) pm_grab_ = false;
     const bool editing = pm_edit_ >= 0;
 
@@ -3349,7 +3367,7 @@
       d->AddRect(pa, pb, edge, 0, 0, 1.0f);
       const std::string chip = pm_tab_ == 1 && PmOwnWorld() ? fmt::format("{} \xC2\xB7 {} \xC2\xB7 {}", PmSlideText(kPmTime), PmDayPart(), kPmMapNames[pic])
                                             : TRF("{} \xC2\xB7 {} \xC2\xB7 YOUR OWN SERVER", kPmMapNames[pic],
-                                                  pic == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"));
+                                                  PmModeOf(pic));
       const float cw = kit::SpacedWidth(f.ui_bold, st(9), chip, st(1));
       const ImVec2 c0(pa.x + st(14), pa.y + st(14)), c1(c0.x + cw + st(22), c0.y + st(22));
       d->AddRectFilled(c0, c1, kit::kStrip);
@@ -3462,6 +3480,7 @@
       if (c == 1) {
         if (pm_col_ == 2 && pm_rot_row_ < n) pm_lv_row_ = pm_order_[size_t(pm_rot_row_)];
         pm_lv_row_ = std::max(pm_lv_row_, 0);
+        for (int m = 0; m < 4 && !PmMapInMode(pm_mode_, pm_lv_row_); ++m) pm_lv_row_ = m;  // a listed map
       }
       if (c == 2 && pm_col_ == 1 && pm_lv_row_ >= 0) {
         const auto it = std::find(pm_order_.begin(), pm_order_.end(), pm_lv_row_);
@@ -3530,7 +3549,14 @@
     // `wrap` (a click or A, which only step forward; issue 99: MATCH TIME stuck at 120 MIN with the mouse, TICKETS at
     // 1000): past the last choice back to the first, as the other rows' clicks go round. Left and right stop at the ends.
     auto change = [&](int row, int step, bool wrap = false) {
-      if (row == kPmTickets) {
+      if (row == kPmTickets && pm_mode_ == 3) {
+        const int n = int(std::size(kPmCaptureSteps));
+        int at = 0;
+        for (int k = 0; k < n; ++k)
+          if (kPmCaptureSteps[k] <= pm_captures_) at = k;
+        at += step;
+        pm_captures_ = kPmCaptureSteps[wrap ? (at % n + n) % n : std::clamp(at, 0, n - 1)];
+      } else if (row == kPmTickets) {
         const int n = int(std::size(kPmTicketSteps)), at = PmTicketAt(pm_tickets_) + step;
         pm_tickets_ = kPmTicketSteps[wrap ? (at % n + n) % n : std::clamp(at, 0, n - 1)];
       }
@@ -3608,6 +3634,7 @@
     auto set_mode = [&](int mode) {
       if (mode == pm_mode_) return;
       pm_mode_ = mode;
+      if (pm_lv_row_ >= 0 && !PmMapInMode(pm_mode_, pm_lv_row_)) pm_lv_row_ = -1;  // its map is no longer listed
       PmFitOrder();
       n = int(pm_order_.size());
       REXLOG_INFO("BF private match: game mode {}; rotation {}", kPmModeNames[pm_mode_], PmHeadline());
@@ -3657,12 +3684,19 @@
       SavePrivateMatchChoices();
     };
     if (pm_col_ == 1) {
-      if (in.up) pm_lv_row_ = pm_lv_row_ <= -1 ? 3 : pm_lv_row_ - 1;
-      if (in.down) pm_lv_row_ = pm_lv_row_ >= 3 ? -1 : pm_lv_row_ + 1;
-      if (pm_lv_row_ < 0 && (in.left || in.right)) set_mode((pm_mode_ + (in.right ? 1 : 2)) % 3);
+      // Up and down go through the game mode (-1) and the maps listed for it (the others are hidden).
+      if (in.up || in.down) {
+        std::vector<int> rows{-1};
+        for (int m = 0; m < 4; ++m)
+          if (PmMapInMode(pm_mode_, m)) rows.push_back(m);
+        const auto at = std::find(rows.begin(), rows.end(), pm_lv_row_);
+        const int k = at == rows.end() ? 0 : int(at - rows.begin()), count = int(rows.size());
+        pm_lv_row_ = rows[size_t((k + (in.up ? count - 1 : 1)) % count)];
+      }
+      if (pm_lv_row_ < 0 && (in.left || in.right)) set_mode((pm_mode_ + (in.right ? 1 : kPmModes - 1)) % kPmModes);
       if (in.accept) {
         if (pm_lv_row_ >= 0) toggle_level(pm_lv_row_);
-        else set_mode((pm_mode_ + 1) % 3);
+        else set_mode((pm_mode_ + 1) % kPmModes);
         in.accept = false;
       }
     } else if (pm_col_ == 2) {
@@ -3844,6 +3878,18 @@
           if (sel) v = "<  " + v + "  >";
           const float vw = kit::SpacedWidth(f.typed, st(7.5f), v, st(1.5f));
           kit::Spaced(d, f.typed, st(7.5f), ImVec2(right - vw, mid - st(5)), sel ? kit::kInk : kit::kKhaki, v, st(1.5f));
+        } else if (i == kPmTickets && pm_mode_ == 3) {
+          const float u0 = unit_text(TR("A ROUND"), right, mid, sel);
+          const float b0 = value_box(std::to_string(pm_captures_), u0 - st(8), mid, sel, false, false);
+          const int n = int(std::size(kPmCaptureSteps));
+          int at = 0;
+          for (int k = 0; k < n; ++k)
+            if (kPmCaptureSteps[k] <= pm_captures_) at = k;
+          const float s = track(i, float(at) / float(n - 1), b0 - st(118), b0 - st(12), mid, sel, false);
+          if (s >= 0) {
+            const int pick = kPmCaptureSteps[int(std::lround(s * float(n - 1)))];
+            if (pick != pm_captures_) pm_captures_ = pick, SavePrivateMatchChoices();
+          }
         } else if (i == kPmTickets) {
           const int own = pm_mode_ == 1 ? 100 : 130;
           const float u0 = unit_text(pm_tickets_ > 0 ? TR("A TEAM") : pm_tickets_ == 0 ? (pm_mode_ == 2 ? TR("AUTO \xC2\xB7 EACH MAP") : TR("AUTO \xC2\xB7 A TEAM"))
@@ -4069,8 +4115,8 @@
     const bool in_mid = io.MousePos.x >= va.x && io.MousePos.x < vb.x && io.MousePos.y >= va.y && io.MousePos.y < vb.y;
     {
       const float sx0 = va.x + st(10), sx1 = vb.x - st(10), sy0 = va.y + st(9), sy1 = va.y + st(38);
-      const float sw = (sx1 - sx0) / 3.0f;
-      for (int k = 0; k < 3; ++k) {
+      const float sw = (sx1 - sx0) / float(kPmModes);
+      for (int k = 0; k < kPmModes; ++k) {
         const ImVec2 s0(sx0 + sw * k, sy0), s1(sx0 + sw * (k + 1), sy1);
         const bool on = pm_mode_ == k;
         if (on) {
@@ -4079,18 +4125,23 @@
         }
         d->AddRect(s0, s1, IM_COL32(241, 234, 211, on ? 0 : 50), 0, 0, 1.0f);
         const std::string name = TR(kPmModeNames[k]);
-        const float nw = kit::GameTextWidth(kit::GameFont::kText, st(10.5f), name, st(0.5f));
-        kit::GameText(d, kit::GameFont::kText, st(10.5f), ImVec2((s0.x + s1.x - nw) * 0.5f, s0.y + st(9)), on ? kit::kCream : kit::kKhaki, name,
-                      st(0.5f));
+        float size = st(10.5f), nw = kit::GameTextWidth(kit::GameFont::kText, size, name, st(0.5f));
+        if (nw > sw - st(8)) size *= (sw - st(8)) / nw, nw = kit::GameTextWidth(kit::GameFont::kText, size, name, st(0.5f));  // four fit
+        kit::GameText(d, kit::GameFont::kText, size, ImVec2((s0.x + s1.x - nw) * 0.5f, s0.y + st(9) + (st(10.5f) - size) * 0.5f),
+                      on ? kit::kCream : kit::kKhaki, name, st(0.5f));
         const bool hover = !editing && ImGui::IsMouseHoveringRect(s0, s1);
         if (hover && io.MouseDelta.x + io.MouseDelta.y != 0) pm_col_ = 1, pm_lv_row_ = -1;
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pm_col_ = 1, pm_lv_row_ = -1, set_mode(k);
       }
       if (pm_col_ == 1 && pm_lv_row_ < 0) d->AddRect(ImVec2(sx0 - st(3), sy0 - st(3)), ImVec2(sx1 + st(3), sy1 + st(3)), kit::kCream, 0, 0, st(1.5f));
     }
+    // Only the maps that play the chosen mode are listed (the user, 13 Dec 2026, of the game mode tabs: "Hide other
+    // maps"; before, the others were greyed with the mode they play).
+    int slot = 0;
     for (int m = 0; m < 4; ++m) {
+      if (!PmMapInMode(pm_mode_, m)) continue;
       const float h = st(50);
-      const ImVec2 r0(va.x, va.y + st(47) + h * m), r1(vb.x, r0.y + h);
+      const ImVec2 r0(va.x, va.y + st(47) + h * slot++), r1(vb.x, r0.y + h);
       const bool hover = !editing && in_mid && ImGui::IsMouseHoveringRect(r0, r1);
       if (hover && io.MouseDelta.x + io.MouseDelta.y != 0) pm_col_ = 1, pm_lv_row_ = m;
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pm_col_ = 1, pm_lv_row_ = m, toggle_level(m);
@@ -4107,9 +4158,9 @@
       const ImU32 ink = !fits ? dim_ink : sel ? kit::kInk : kit::kCream;
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(16), ImVec2(t1.x + st(12), r0.y + st(10)), ink, kPmMapNames[m]);
       kit::Spaced(d, f.typed, st(6.5f), ImVec2(t1.x + st(12), r0.y + st(33)), !fits ? dim_ink : sel ? kit::kInkSection : kit::kKhakiDim,
-                  m == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"), st(1.5f));
+                  PmModeOf(m), st(1.5f));
       std::string end;
-      if (!fits) end = m == 3 ? TR("AIR SUP. ONLY") : TR("CONQUEST ONLY");
+      if (!fits) end = pm_mode_ == 3 ? TR("NO CTF YET") : m == 3 ? TR("AIR SUP. ONLY") : TR("CONQUEST ONLY");
       else if (PmRoundList()) end = in_rot ? TRF("{} ROUNDS", int(std::count(pm_order_.begin(), pm_order_.end(), m))) : sel ? TR("ADD") : "";
       else if (in_rot) end = TRF("IN THE ROTATION \xC2\xB7 {}", int(std::find(pm_order_.begin(), pm_order_.end(), m) - pm_order_.begin()) + 1);
       else if (sel) end = TR("ADD");
@@ -4166,8 +4217,7 @@
                  IM_COL32(255, 255, 255, 255), num.c_str());
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(15), ImVec2(t1.x + st(12), r0.y + h * 0.19f), sel ? kit::kInk : kit::kCream, kPmMapNames[m]);
       // In order's rounds: the round's time (a click on it, or Y, steps it).
-      const std::string under = PmRoundList() ? std::string(PmTimeName(pm_order_time_[size_t(k)]))
-                                              : std::string(m == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST"));
+      const std::string under = PmRoundList() ? std::string(PmTimeName(pm_order_time_[size_t(k)])) : std::string(PmModeOf(m));
       const ImVec2 u0(t1.x + st(12), r0.y + h * 0.64f);
       kit::Spaced(d, f.typed, st(6.5f), u0, sel ? kit::kInkSection : PmRoundList() ? kit::kKhaki : kit::kKhakiDim, under, st(1.5f));
       if (PmRoundList() && hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
@@ -4231,7 +4281,10 @@
         } else {
           const int m = pm_lv_row_;
           title = kPmMapNames[m];
-          text = !PmMapInMode(pm_mode_, m) ? TRF("{}'s level holds {} only: choose that game mode, or All modes, to play it.",
+          text = !PmMapInMode(pm_mode_, m) && pm_mode_ == 3
+                     ? TRF("Capture the Flag plays on Guadalcanal only for now (its two airfields). {} plays in another game mode.",
+                           kPmMapTitles[m])
+                 : !PmMapInMode(pm_mode_, m) ? TRF("{}'s level holds {} only: choose that game mode, or All modes, to play it.",
                                                  kPmMapTitles[m], m == 3 ? TR("Air Superiority") : TR("Conquest"))
                  : PmInOrder(m) ? TRF("{} plays {} in the rotation. A takes it out (the rotation keeps one map at least).",
                                       kPmMapTitles[m], int(std::find(pm_order_.begin(), pm_order_.end(), m) - pm_order_.begin()) + 1)

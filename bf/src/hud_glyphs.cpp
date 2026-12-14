@@ -41,6 +41,7 @@
 
 #include "mnk_actions.h"
 #include "capture_points.h"
+#include "ctf.h"
 #include "vehicle_binds.h"
 
 namespace bf1943 {
@@ -424,6 +425,7 @@ bool Patch(uint32_t width, uint32_t height, const uint8_t* guest, std::vector<ui
     start(*atlas);
     const int drawn = DrawFlagLetters(rgba, width * s, height * s, s);
     if (!drawn) return false;
+    ctf::DrawNationalFlags(rgba, width * s, height * s, s);  // ctf_ui.cpp: Capture the Flag's flags on the maps (D322)
     if (!hd) FlagLettersReady();
     for (size_t i = 0; i < rgba.size(); i += 4) std::swap(rgba[i], rgba[i + 2]);  // as below
     if (!again && !hd) REXLOG_INFO("BF flags: {} lettered flags drawn into the game's icon atlas", drawn);

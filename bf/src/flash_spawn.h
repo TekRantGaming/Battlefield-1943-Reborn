@@ -19,4 +19,10 @@ bool QueueSpawnSelection(const std::string &point_name,
 void CancelSpawnSelection();
 void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
                            bool allowed, bool navigation);
+// A number member (such as _visible) set on movie clips of the game's Flash player, each found by its whole path
+// ("_root.fCap.home"), through the interpreter's own SetMember: the clips set (-1 with no player yet). Capture the
+// Flag hides Conquest's ticket bars with it (ctf_ui.cpp, D322).
+int SetClipMembers(PPCContext &ctx, uint8_t *base, uint32_t ui,
+                   const std::vector<std::string> &clips, const char *member,
+                   int value);
 } // namespace bf1943

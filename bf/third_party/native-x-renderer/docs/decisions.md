@@ -10725,6 +10725,211 @@ What:
 The Sketchfab models were not downloaded: their site needs a signed-in account, which a session cannot use. The
 loader reads them as they are, should TekRantGaming download them (credits then in THIRD_PARTY_NOTICES.md).
 
+## D322 — Capture the Flag, first slice: the rules and the HUD, on Guadalcanal (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026: "BF1942 had a native CTF game mode. Could we add that to 1943? I would test it on
+Guadalcanal, with the CTF points being the USMC and JP airfields on each side of the island", with both flags always
+on every player's HUD and a taken flag flashing. The rules are BF1942's as its manual and community pages describe
+them (behaviour only: nothing of BF1942's code, data or art).
+
+**What:**
+- The rules (ctf_rules.h, checked without the game by tools/ctf_rules_test.cpp): a player takes the other team's
+  flag by running over it (3 m across, 4 m up or down); he scores by bringing it to his own team's flag while that is
+  at home. A carrier who dies, leaves or changes team drops it where he was last seen alive (a jump of over 40 m in a
+  tenth of a second is read as a respawn: dropped too). His team mates take it up again by running over it. The
+  flag's own team sends it home by staying within 3 m of it for 10 s on end (bf_ctf_return_hold_seconds; the zone
+  left empty, it starts over; an enemy reaching it takes it), and left alone it goes home after 60 s
+  (bf_ctf_return_seconds), as the user chose ("the flag returns automatically in 1min instead of 30sec, and the team
+  that owns that flag has to be present within a 3m zone for 10sec to successfully return it to their base"; BF1942
+  sent it home at a touch, after 30 s). One flag a player. Carriers may use vehicles in this slice.
+- The server (ctf.cpp, from the server's tick; --bf_match_mode=ctf): the flags are each team's base, the capture
+  point the level fixes to a team (Guadalcanal: CQ_MP_BASE_CANAL_ALLIED_BASE and _AXIS_BASE, 790 m apart). The
+  Conquest points stay as the level starts them (UnableToChangeTeam set, as the editor's Sandbox does) and the flags'
+  ticket bleed is off. A team's tickets are its captures still to concede: each counter starts at the captures that
+  win (bf_ctf_captures, 3), every other change of a counter is held (the ticket hook, in xmas_boss.cpp here; on the map editor's line in editor_rules.cpp), and a
+  capture takes one off the flag's team through the game's own sub_82335388, so the game's own round end, winner
+  and rotation follow at 0. The time limit still ends a round (match_rules.cpp; its call is let through): more
+  captures win, a tie goes on to the next capture. Every event is logged ("BF ctf: ...").
+- The players' games: our GameManager host sends the state twice a second and at once on a change (comms kind 20:
+  each flag's state, place, carrier, return countdown and how far its team has returned it; the captures; the last
+  event). The HUD (ctf_ui.cpp) is the
+  game's own, as the user asked ("Maybe we use the ticket bars, but section it up per the number of captures needed
+  to win. Every capture fills a segment. This way we're sticking to the game's own theme by reusing it's own
+  assets!"): the ticket bars stay; each team's bar is its tickets, the captures it can still concede, out of the
+  captures that win: full at the start, a segment lost each time the other team captures its flag (the user, 14 Dec
+  2026: "start full like normal, and reduce in their segments based on captures"; until then each bar filled up with
+  its own team's captures). A hook on the HUD's per-team table sets it (sub_824083E8, which the bars' u() reads: fraction at +0, blink at +4); each bar is marked into one
+  segment for each capture (drawn over the bars' fill channel, measured at 461 and 667, 151 wide, 62 to 72 of the
+  1280 x 720 stage); the national flag in a team's bar (_root.fCap.home.flag, .away.flag) blinks four times a second
+  while that team's flag is taken (its _visible through the Flash player's own SetMember, flash_spawn.cpp
+  SetClipMembers); under each bar its flag's state, AT BASE, TAKEN - <carrier>, DROPPED m:ss, or RETURNING with a
+  bar of how far, in 15-unit text. While the player is in the world, a marker with the distance over each flag
+  (none over the flag he carries; a lying one's return bar under it); a line for each event for 4 s. All of it only on a live player's HUD (the user: "only draw on a live player's HUD
+  (not over menu elements or deploy screen)"): not under a menu, on the deploy screen or while the bars are gone
+  (dead). Conquest's flag pictures (the world markers, the maps) are hidden in CTF (capture_points.cpp). Earlier
+  tries, set aside by the user: our own row over the bars; the bars hidden and the captures as numbers beside the
+  national flags.
+- The flags on the maps, as the user asked ("The flag icons should also show on the Map, Deploy screen, Minimap, and
+  3D HUD; so that if taken, every player can see where that flag is moving"): each team's national flag where the
+  flag is (its base, its carrier, blinking, or where it lies), for every player. The icon atlas the game's maps draw
+  from (menu/minimap/icons0, 512 x 256) gets the two flags, 22 x 14 texels from the HUD's own (cache\extracted\menu
+  flag_us.png, flag_jp.png), in the lettered flags' H row (no level has eight lettered points): at runtime through
+  hud_glyphs.cpp's patcher, and in the pause menu map's copy (shader_prep.cpp, now icons-2.png). The game's minimap
+  and deploy screen map (sub_824354B0) draw them through the game's own sprite call (sub_8241FA58: the map, a colour,
+  a 4 x 4 matrix, the picture's rectangle, a word and a byte): a map's items (288 bytes: the picture's number at +0,
+  the world place at -0x30, the colour at -0x20, the matrix at -0xA0 with the sprite's place at elements 12, 13, the
+  screen's -1 to 1 across and up) give where the world is on that map: a turn, a scale and a shift (a mirror on
+  Guadalcanal) fitted from every icon it drew that frame, two at a time, kept by the most icons within 1.5 pixels and
+  refined over those (run ctf8: the capture points alone all sit at the minimap's rim, which holds an icon beyond
+  its reach on the way from the player to it; fitted on them, both flags sat at the rim). A flag beyond the rim is
+  held at it the same way (its radius: the icons the fit leaves out, nearer the middle than it puts them). The pause
+  menu's map (ours, game_menu_map.inc) draws them from the same atlas, kept at its edge, Conquest's lettered flags
+  hidden.
+- The poles (ctf_world.cpp; the user, 13 Dec 2026: "place a flag pole for each teams flag, and remove the other poles
+  in the map for this game mode"): a capture point's pole and flags are built as its entity is made (sub_82240728,
+  r3 the entity): its data's CapturePoint (+0xC8) is the pole's blueprint (objects/objects/mp_flagpole), its
+  FlagTemplates (+0xE0, an array object of 20 bytes) the neutral, US and Japanese flags, and IsVisible (+0x12D) puts
+  its team's flag up. Guadalcanal's bases have neither (the level file: no pole stands at the airfields). In a CTF
+  match each base is lent, for that call only, a Conquest point's pole and flag list and made visible, and each
+  Conquest point is lent a base's empty list and no pole: the game builds its own pole with the team's flag at each
+  base and nothing at the five points. Each game decides for itself: the server by its mode, a player's game by the
+  host's word (kind 20), which came 5 s before its level was made in the runs (a point made before it keeps
+  Conquest's pole). While a team's flag is away, its pole stands bare: the per-frame code (sub_8222FFD8) raises the
+  flag of the point's team to the pole's foot plus that team's height (entity +0xCC + team * 4), set 100 m down until
+  the flag is home. A level-file way (a CTF variant built by level_variants.cpp, or a layout from the map editor) was
+  not taken for this slice: it needs every level-name lookup taught the variant.
+- The flag away from its base (ctf_world.cpp; the user, 13 Dec 2026, chose "Dropped flag in world" next and asked
+  "Shouldn't we have the flag holding animations and pole too?"): each team has a loose pole, the pole of one of the
+  first two Conquest points made, lent back to it as it is made (no flags). It and the team's flag object (the base's,
+  sunk at the base) are moved each frame through the objects' own set-transform call (vtable +68, the same function
+  for a pole and a flag, 822AFCD0; r4 a 4 x 4 matrix of rows right, up, forward, place), the pole shrunk to 0.3 and
+  the flag at its top (the base flag's height times 0.3). While the base's flag object is shown so, its point's
+  IsVisible is cleared around the game's own per-frame call, so the cloth is set once a frame. Lying: the pole stands
+  upright where the flag lies. Carried: at the carrier's right side, 0.9 m above his feet, turned as he faces; his
+  soldier is the carrying team's nearest where the host last had the flag (the game's player list, as
+  map_players.cpp reads it; kept while within 30 m). At home the loose pole is 100 m under its own point. The holding
+  animations come later.
+- The carrier (the user, 12 Dec 2026: "the capturer can't use a weapon while holding the flag"; 13 Dec, "Carrier
+  rules next", then "Instead of making the carrier slower, just make it so they can't sprint"): on his own game
+  (ctf.cpp CarrierInput, from native_input.cpp's mapper hook after the game's and the keys' mapping, so a
+  controller's and the keyboard's alike) his fire (concept 7) and alternative fire (9) are cleared, and on foot his
+  aim (11), weapon switch (17), grenades (18), knife (19), reload (20), sprint (22) and weapons 1 to 4 (30 to 33). On
+  foot the weapon switch (RB on a controller) is the drop key: his game sends comms kind 21 (twice) and at its next
+  tick the host tosses his flag 0.75 m in front of him (the user, 13 Dec 2026: "about 0.5-1m in front of the
+  carrier, which is roughly how Halo does it"; the way he faces is his soldier's transform's third row). A vehicle's first seat (the driver's, the pilot's, a lone gun's: the seat list's first
+  entry holds him, ServerVehicleEntity +144, entry +284) drops the flag where he got in; a player there takes no flag;
+  the other seats are his (their guns' fire cleared). Whoever let a flag go so may not take it again for 3 s (he
+  stands on it); his team mates may at once. A line on his HUD says so while he carries it. Not slower: his walk is
+  the game's own (the user's choice). The weapon stays drawn in his hands until the holding animations.
+- The return (the user, 13 Dec 2026: "The return timer should be part of the 3D HUD icon marker for the flag, and we
+  can draw a 0.5m radius around the flag for a zone the team returning the flag has to stand in to return it faster.
+  1 player in zone = normal time, with an increase of % return time speedup per additional team mate in circle with
+  them, up to a max of 5 players"; then, 0.5 m holding only one or two, "Widen to 2 m"): the zone is 2 m around a
+  lying flag (bf_ctf_return_radius); one of its team
+  there returns it in 10 s; each more adds 25 % to the rate (bf_ctf_return_speedup_percent), the players counted up
+  to 5 (bf_ctf_return_most): five return it in 5 s. The return is now a progress kept by the rules (each tick adds
+  its time over the hold, times the rate; an empty zone starts it over). The host's body (kind 20) is version 3: the
+  zone's radius and each flag's players in it. On the HUD a lying flag's marker carries its countdown to going home
+  by itself and, while its team is in the zone, the return's bar and their number past one (x2..); the user, 13 Dec
+  2026: "Let's make the timer and return bar larger, and if a return is happening, replace the timer with a flashing
+  "Returning!"": the countdown is 16 px at the HUD's scale, the bar 60 by 6, and while a return runs a green
+  "Returning!" (translated) shows 0.5 s of every 0.8 s in the countdown's place; the zone is a
+  ring on the ground around it within 60 m, yellow, green while its team stands in it. The test aid
+  BF_DEV_CTF_OWN_DROPPED=<m> lays the tester's own flag that far in front of him.
+- The marker and zone restyled, and the zone held (the user, 14 Dec 2026: "draw that solid zone circle as broken up
+  and slowly rotation clockwise ... a bit thicker, and draw it onto the terrain with some translucency. Maybe style
+  it like a white stamp or paint streak"; the bar, text and circle "match the color for the team ... (Red if it's the
+  enemy team's flag, Blue if it's the your team's flag)" and "flash when it's actively being returned"; "If just
+  dropped and not in a returning state, texted should just be "Dropped!" below the flags icon in white with the
+  circle"; "If any team member of their own flag's circle ... an opposing team's player cannot pick it up"). The ring
+  is 14 dashes of a dry brush (four bristle bands across a 0.22 m stroke, ragged tapered ends, a faint dark bed),
+  laid flat at the flag's foot, translucent, turning clockwise seen from above once in 24 s; white while the flag
+  lies, its side's colour (blue the player's own flag, red the enemy's) while its team returns it. A lying flag's
+  marker reads "Dropped!" in white (its countdown to going home by itself stays under the bars at the top only);
+  while it is returned, "Returning!", the bar and the ring flash together (0.5 s of every 0.8; the bar and ring
+  dimmed in the off part), all in its side's colour, as are the x2.. count and the RETURNING line under the top bars.
+  The ring is drawn on the HUD's layer, so it shows over what stands in it (no depth-tested world drawing in the
+  renderer yet), and flat at the flag's height (no ground height on the client). The rules: while one of a lying
+  flag's team is alive in its zone, the other team cannot take it (a flag at home is not held so).
+- Later on 14 Dec 2026 (the user):
+  - The ring on the ground, not over objects ("the ring should draw over objects. Just the terrain it's on", read as
+    should not): the renderer paints it into the scene (ground_rings.h/.cpp, native_x_renderer::SetGroundRings) at
+    the end of the main view's opaque draws, where the grass and the Christmas decorations are drawn, once per depth
+    partition of the terrain's draws; each ring 128 quads on the terrain's heightmap (flat at the flag's height where
+    the terrain is over 1.5 m off: a floor, a roof), the same dry brush made in its pixel shader, lit as the ground
+    facing up (never under a quarter of its colour). Its depth test is the pixel shader's, against the scene's depth
+    read as 0.1 / distance (as the grass): what stands over 0.35 m in front covers it. A plain depth test hid nearly
+    all of it on the airfield (run ctf26: the sand is a mesh laid a little over the terrain). That moment exists only
+    with the AO or the GI on; without, GroundRingsDrawn() is false and the HUD draws its own ring over the picture.
+  - "make the HUD flag icons, distance, timer, returning bar and text larger": the marker half again as large (the
+    flag icon 36 by 22.5, the distance 14 px, the text 22, the bar 90 by 8, the count 18), and the bars' state line
+    under the top bars up to 18 px with its bar 100 by 6 (the countdown is there now). A lying flag's marker drawn
+    last, so the other flag's does not cover its text (run ctf26).
+  - The return: "make the player return time be 10sec, with an increase with up to 3 players instead", then "1 player
+    = 1sec at a time, 2 player = 2sec at a time, 3 player = 3sec at a time": each player counts whole
+    (bf_ctf_return_speedup_percent 100), up to 3 (bf_ctf_return_most): 10, 5 and 3.3 s. "reduce the auto-return
+    timer back down to 30sec": bf_ctf_return_seconds 30.
+  - Seats: "players with the flag can get in passenger or gunner seats, but cannot drive. When in a gunner seat, the
+    flag is placed on the player models back, like in Halo". The host drops the flag only in a vehicle's first seat
+    when its class is not Stationary_* (a stationary gun's one seat is a gunner's; the class read as bots.cpp reads
+    it, and logged when a carrier sits down, since the AA guns' class is not yet seen); in any seat he keeps his gun
+    (nothing cleared) and his flag is shown on his back, its pole's foot 0.45 m up and 0.22 m behind, leaning back 20
+    degrees. The host's body (kind 20) is version 4: each flag's carrier seated or not. The carrier's HUD line only
+    on foot. Built only, not yet seen in a run.
+- Custom Match: a fourth game mode, CAPTURE THE FLAG (Guadalcanal only for now); in it the TICKETS row is CAPTURES TO
+  WIN (1, 2, 3, 5, 7, 10). The map list under the game mode tabs shows only the maps that play the chosen mode (the
+  user, 13 Dec 2026, asked for "a list to filter by game mode" and chose "Hide other maps"; before, the others were
+  greyed with the mode they play); the pad's up and down skip the hidden ones.
+- Tests: BF_DEV_CTF_NEAR=<m> (dev builds; passed to a hosted match's server) puts the first human player's team flag
+  at his feet and the other that far ahead of him, so a scripted walk takes, carries and captures.
+
+**Checked:** the rules' test (tools/ctf_rules_test.cpp: the return zone's 10 s, starting over when left, the zone held
+from the enemy, home by itself at 30 s, the drop key, the seats). Hosted matches on Guadalcanal from Custom Match,
+no bots, one scripted player (runs ctf1 to ctf6, 12 Dec, BF_DEV_CTF_NEAR putting the flags beside him): the bases
+found (the US at CQ_MP_BASE_CANAL_ALLIED_BASE, Japan at CQ_MP_BASE_CANAL_AXIS_BASE), the points locked and the bleed
+off; he took Japan's flag, captured it (the US 1 - 0, the first of three segments of the US bar filled, as the bars then counted up), took it
+again, died with it (the death's ticket held), it dropped where he fell and went home after 60 s (run ctf7); each
+event on his HUD from the host. The bar's national flag blinks while taken; nothing of ours on the deploy screen or while dead.
+The minimap (run ctf9, the flags at their bases): the US flag at the player's base in its middle, Japan's held at
+its rim toward Japan's base (29 of 37 icons fitted, 6 held at the rim). The poles (runs ctf11 to ctf13, 13 Dec, both
+rounds of a match): the five Conquest points made without pole or flags, both bases with a pole built from a Conquest
+point's; seen from the camera at each, the US flag on its pole at the Allied base, the Japanese at the Axis base, no
+pole at the Outpost or the Ridge; Japan's flag taken (a scripted walk), its pole stood bare. The flag away (run
+ctf18): both loose poles moved by the flag's call; Japan's flag on its short pole went with its carrier (his own
+soldier is not drawn under the dev camera) and stood where he died, beside his kit, in the death camera. The carrier
+(runs ctf20, ctf21): holding fire 2 s while carrying left the Thompson's magazine full; RB dropped the flag in front
+of him and his weapon stayed as it was (ctf20 switched to the bazooka: the press, still held when the drop came back,
+reached the game; now kept from it until released); fire worked again after; he took it again on walking back. The
+driver's seat rule is checked by the rules test only. The return (run ctf23): the US flag laid 0.3 m before the
+tester, he stood in its ring (drawn green around its foot, then 0.5 m) and it went home in 10 s; its marker counted down 0:58 to
+0:52 with the bar filling. The larger marker and the 2 m zone (run ctf24): the flag laid 1.2 m before him, inside
+the green ring; "Returning!" over the larger bar, gone in some shots and back in others (the flash), and the flag home
+in 10 s; the larger countdown not seen there (he never left the zone). The restyle (run ctf25, 14 Dec): the flag laid
+3 m before him read "Dropped!" in white over a white dashed ring (faint on the airfield's pale sand); walking in
+turned it to a blue "Returning!" over a blue bar with the ring blue, text, bar and ring flashing together, and home in
+10 s; the ring's far side moved right between shots 1 s apart (clockwise from above). Red (the enemy's flag) and
+the held flag need a second player: the rules test checks the hold (an enemy at a flag being returned does not take
+it; he does once its team has left; a flag at home is taken with its team beside it). The ring in the scene (run
+ctf26): the renderer drew it (its log line: one ring, 3 depth partitions), the flag went home in 10 s; with the plain
+depth test only specks of it showed, so the test moved into the pixel shader, built and not yet seen. The players
+counted whole up to 3, 30 s alone, and a seated carrier keeping the flag: the rules test only. The speedup by team mates is checked by the rules test only (one tester). The Custom Match list
+built, not yet seen on screen (no scripted way to open the page). No firewall rule added. Not checked: more than one
+player in a zone, the pause menu's map (no scripted way to open it), other resolutions than 16:9.
+
+**Later slices (agreed with the user):** the flag stands placed or moved in the map editor (its gameplay objects are read-only so far); the flags'
+cloth drawn solid (the user, 13 Dec: it looks see-through; the cloth is a particle-like draw, VS 74C2EE64938F7712 and
+PS E20CB2628975A77D, under way); the carrier holding it, with no weapon (a one-hit melee with
+it, a drop key, a passenger only in vehicles, slower), and new first- and third-person animations of our own (Halo
+Reach's official editing kit used as a reference only); bots playing CTF; other maps; the Python relay
+(server/gmhost.py) sending kind 20.
+
+**On Krampus (0.4.8.10):** the comms kinds are 20 (the flags' state) and 21 (the drop key), since Krampus uses 17
+to 19 for the official server's events, the boss and Santa's Air Raid (they were 17 and 18 on the SDK v0.12 line).
+The ticket hold is in xmas_boss.cpp's hook of sub_82335388 (Krampus has no editor_rules.cpp), and the ring pass runs
+at g_opaque_moment (the grass prototype's moment, renamed).
+
+## D480 — A level lamp on a lamppost goes out once its pole is broken (2026-12-13, Claude for Battlefield 1943 Reborn)
+
 Tested: run xl4, Wake Island, `{"christmas": true}`, a camera at the tree in the village's house: "gift_box.glb read
 in 13 ms: 2 parts, 836 triangles, 4 textures"; a green present with its gold ribbon at the tree's foot, in the room's
 own dim light, behind the tree's lowest branches as it should be (runs\evidence\presents_wake_xl4.png). "Christmas
@@ -13313,6 +13518,30 @@ NOTICE present."
 
 **Cost:** none to speak of: one pointer store where a part starts, one log line, a comment line in each shader (the
 pipeline cache builds those shaders once more).
+
+## D483 — A switch to draw the flags' cloth solid (2026-12-14, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026, while testing Capture the Flag (D322): "I noticed the flags have a transparency to
+them. Can we make that solid/opaque?" The cloth on the poles is see-through: trees show through it, and its back
+through its front.
+
+**What the cloth is:** a particle-style draw, a quad list with vertex shader 74C2EE64938F7712 and pixel shader
+E20CB2628975A77D. Run ctf15 (13 Dec) left that vertex shader out and the US flag was gone from its pole, which stood
+bare. It blends premultiplied and writes no depth. Its alpha is a dissolve of a mask times a fade against the
+scene's depth, so the game draws it see-through itself; the renderer's "Smooth" transparent edges (D69) do not.
+
+**Decision:** native_x_renderer_flag_cloth picks how that one shader pair is drawn:
+- game: as the game draws it (the default, unchanged).
+- depth: depth written where its alpha is at least 0.5 (the cut of D69's alpha-to-coverage draws), so its front hides
+  its back.
+- solid: as depth, and not blended, as the game's opaque meshes.
+Each mode it is first drawn in is logged once ("flag cloth (D483): drawn ..."). The draws logged by NXR_DRAWS_AFTER_S now
+also logs each draw's blend and colour control registers.
+
+**Checked:** it builds; with the default nothing changes. **Not checked:** depth and solid were never seen in a run
+(ctf17 was queued and stopped while the slot was busy). A solid cloth may show the hard edge of its mask where the
+game dissolves it; its fade against the scene's depth is lost with the blending. The default stays game until a run
+shows which mode looks right.
 
 ## D520 — The weather chosen by type, storm and intensity, from the original's measured weather (2026-12-13, Claude for Battlefield 1943 Reborn)
 

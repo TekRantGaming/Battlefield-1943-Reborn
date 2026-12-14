@@ -23,6 +23,7 @@
 #include "xmas_coral_client.h"
 
 #include <native_x_renderer/native_x_renderer.h>  // SetChristmas
+#include "ctf.h"  // Capture the Flag's state from the host (kind 20, D322)
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -109,7 +110,9 @@ enum : uint8_t { kHello = 1, kWelcome, kState, kChatRelay, kChat, kRoster, kVoic
                  kBoss,
                  // kCoral (19, Santa's Air Raid): its state, ten times a second while it runs (xmas_coral_shared.h;
                  // server/xmas_coral.py). Only an official server's is taken (JoinedReborn), as kEvents.
-                 kCoral };
+                 kCoral,
+                 kCtfState,  // kCtfState (20): Capture the Flag's flags and last event (ctf.cpp, D322)
+                 kCtfDrop };  // kCtfDrop (21): the carrier's drop key, to the host (ctf.cpp CarrierInput)
 constexpr uint8_t kProtocol = 1;
 constexpr int kRate = 16000, kFrame = 320;  // 20 ms
 constexpr uint8_t kCodecAdpcm = 1;
@@ -834,6 +837,9 @@ class Engine {
           if (r.ok) squads::NoteState(masks[0], masks[1], std::move(leaders));
           break;
         }
+        case kCtfState:
+          ctf::NoteFromHost(buf + 9, size_t(n - 9));
+          break;
         case kSquadNote: {
           const uint16_t id = r.u16();
           const uint8_t kind = r.u8(), squad = r.u8();
@@ -954,6 +960,11 @@ class Engine {
       w.u16(my_id_), w.u16(chat_seq_++), w.u8(channel);
       w.text8(text, 200);
       udp_.Send(w), udp_.Send(w);  // twice: the relay keeps both, the receivers the first
+    }
+    // Capture the Flag's drop key: twice (UDP may lose one; the host takes one in 2 s).
+    if (welcomed_ && ctf::TakeDropAsk()) {
+      Writer w(kCtfDrop);
+      udp_.Send(w), udp_.Send(w);
     }
     // Squad requests (squads.cpp Ask): once each (a lost one is asked again by the player).
     std::vector<squads::Asked> asks = squads::TakeAsks();

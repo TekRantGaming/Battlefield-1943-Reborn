@@ -47,6 +47,7 @@
 #include "christmas_look.h"
 #include "christmas_models.h"
 #include "xmas_boss.h"
+#include "ground_rings.h"  // D322: the return zones painted on the ground
 #include "commands.h"
 #include "device.h"
 #include "draw.h"
@@ -1037,6 +1038,7 @@ Ssgi g_ssgi;           // global illumination at the same moment, after the AO (
 bool g_ssgi_on = false;
 XmasBossDraw g_xmas_boss;  // the Christmas boss mode's tree monster and its things (xmas_boss.h)
 ChristmasDecorations g_christmas;  // D316: the Christmas event's snowmen and trees (christmas.h)
+GroundRings g_ground_rings;  // D322: the rings painted on the ground (ground_rings.h), after the Christmas pieces
 bool g_opaque_moment = false;  // the AO's moment exists (the main view found from the draws)
 // The ground's height asked at a point (terrain.h: the camera tour's, the turned shadows' pivot, D205), at the AO's
 // moment; made at its first use.
@@ -4093,6 +4095,24 @@ void ApplyOpaqueEffects() {
       if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
     }
     g_draw->TargetsChanged();
+  }
+  // D322: the rings painted on the ground (Capture the Flag's return zones; ground_rings.h), into the scene's colour,
+  // tested against its depth (read, one sample) so what stands on them covers them; only while the game hands any in.
+  if (g_opaque_moment && g_scene_depth->srv && GroundRings::Any()) {
+    RendererTime time(&g_phase.effects);
+    const bool twins = g_scene_color->msaa_view != nullptr;
+    MsaaRead(g_scene_color);
+    MsaaRead(g_scene_depth);
+    if (twins)
+      MsaaUp(g_scene_color);
+    else
+      MsaaWrite(g_scene_color);
+    const WorldState world = World();
+    if (g_ground_rings.Draw(g_device->device(), g_device->context(), g_terrain, world.hour, world.weather,
+                            twins ? g_scene_color->msaa_view : g_scene_color->view, g_scene_depth->srv)) {
+      if (twins) g_scene_color->single_stale = true;
+      g_draw->TargetsChanged();
+    }
   }
   // The sky of its own (sky.h), where the view's depth holds nothing: before the game's water, effects and the first
   // person weapon are drawn over it. Its camera from the terrain's draws, as the night's (BuildNightCamera).

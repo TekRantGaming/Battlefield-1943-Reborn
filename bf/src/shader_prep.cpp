@@ -55,6 +55,7 @@
 #include "../third_party/miniz/miniz.h"
 #include "compat/sdk_module.h"
 #include "capture_points.h"
+#include "ctf.h"
 #include "dbx_tree.h"
 #include "theme_chime.h"
 
@@ -861,7 +862,8 @@ void BfFontPrepare(const fs::path& game_dir, const fs::path& user_dir);  // bf_f
 namespace {
 
 constexpr int kMenuArtVersion = 3;  // 2: the Xbox bumpers and triggers (12 Nov 2026); 3: the crosshairs, the minimap's ring
-constexpr const char* kMapIconsFile = "icons-1.png";  // the pause menu map's icons; its number follows the letters' look
+constexpr const char* kMapIconsFile = "icons-2.png";  // the pause menu map's icons; its number follows the letters' look
+                                                     // (2: Capture the Flag's national flags, ctf_ui.cpp)
 
 struct Picture {
   std::vector<uint8_t> rgba;
@@ -1251,6 +1253,7 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
       Picture p;
       if (LoadArchive(game / "dist" / "xenon" / "menu" / "hud" / "hud_multiplayer_cq-00.fbrb", a) &&
           DecodeEntry(a, "menu/minimap/icons0.res", p) && DrawFlagLetters(p.rgba, uint32_t(p.w), uint32_t(p.h)) > 0 &&
+          (ctf::DrawNationalFlags(p.rgba, uint32_t(p.w), uint32_t(p.h)), true) &&
           WritePicture(p, out_dir / "minimap" / kMapIconsFile, false))
         REXLOG_INFO("BF game art: the map's icons ({}x{}, the flags lettered)", p.w, p.h);
       else

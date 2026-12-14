@@ -46,6 +46,8 @@
 #include "flash_keys.h"
 #include "squads.h"
 #include "free_cam.h"
+#include "ctf.h"  // Capture the Flag: the ticket bars hidden (D322)
+
 #include "seat_info.h"
 #include "mnk_actions.h"
 
@@ -1672,6 +1674,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::ProcessSpawnSelection(ctx, base, spawn_ui,
                                 bf1943::LevelLoaded() && !menu && !hidden && !bf1943::g_walking && bf1943::SpawnMouseActive(),
                                 spawn_navigation);
+  bf1943::ctf::HudTick(ctx, base, spawn_ui, bf1943::LevelLoaded());  // ctf_ui.cpp: Capture the Flag blinks a taken flag in the ticket bars
   if (press & 0x0C00) {  // the driver's left stick (BF_SPAWN_PRESSES lsr, lsl)
     const int v = press & 0x0400 ? 32767 : -32768;
     p[8] = uint8_t(uint16_t(v) >> 8), p[9] = uint8_t(v);
