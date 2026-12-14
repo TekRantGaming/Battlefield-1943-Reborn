@@ -40,7 +40,7 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 <td width="33%" valign="top"><img src="docs/images/readme/icons/moon.png" width="40" alt=""><br><b>Night Ops and Daybreak</b><br>Night battles under a building storm, and rounds that start at sunrise in the mist. New in 0.4.8.</td>
 </tr>
 <tr>
-<td valign="top"><img src="docs/images/readme/icons/screen.png" width="40" alt=""><br><b>A modern PC release</b><br>Your resolution and refresh rate, ultrawide, any frame rate, ambient occlusion, global illumination and grass to the horizon.</td>
+<td valign="top"><img src="docs/images/readme/icons/screen.png" width="40" alt=""><br><b>A modern PC release</b><br>Your resolution and refresh rate, ultrawide, any frame rate, ambient occlusion, global illumination and the original grass and foliage.</td>
 <td valign="top"><img src="docs/images/readme/icons/keyboard.png" width="40" alt=""><br><b>Keyboard, mouse or controller</b><br>The mouse in every seat and on the stick of every plane, any controller, with Xbox, PlayStation or Steam Deck prompts.</td>
 <td valign="top"><img src="docs/images/readme/icons/star.png" width="40" alt=""><br><b>Your progress</b><br>Stats, leaderboards, all 12 achievements plus 8 of our own, clan tags, and a name you can protect.</td>
 </tr>
@@ -292,7 +292,7 @@ mouse.
 - **Antialiasing**: FXAA, SMAA and Intel CMAA 2
 - **Ambient occlusion** (Intel's XeGTAO) and **global illumination**
 - **Shadows** up to four times the original, with **soft shadows** and **SSR reflections** on High and Ultra
-- **Grass and shrubs**, placed from each level's own data, drawn as far as the whole map
+- **The original grass and foliage**: the game's own undergrowth, placed as on the Xbox 360
 - **Weather**: Lightning and Storm shake; **motion blur** and animation smoothing
 - In detail: [docs/GRAPHICS-UPGRADES.md](docs/GRAPHICS-UPGRADES.md) and [docs/WEATHER-AND-SKY.md](docs/WEATHER-AND-SKY.md)
 
@@ -499,7 +499,7 @@ The whole policy: [Privacy](https://bf1943.tekrantgaming.com/privacy) and [Terms
   `librexruntime.so`), which stands in for the console's system services. The game's own code runs natively; it is
   not emulated.
 - **NativeXRenderer.** The game's Xbox 360 graphics work is drawn with Vulkan by NativeXRenderer
-  (`rexgpu-bfnative.dll`), with this project's additions: ambient occlusion, global illumination, grass, sharper and
+  (`rexgpu-bfnative.dll`), with this project's additions: ambient occlusion, global illumination, sharper and
   soft shadows, the sky, clouds and weather, the lights at night, and motion between the game's updates.
 - **Online.** The game talked to EA's servers and Xbox LIVE. Reborn answers it with its own backend
   (`server\plasma.py`: login, server list, stats), and each dedicated server has a host (`server\gmhost.py`) that links

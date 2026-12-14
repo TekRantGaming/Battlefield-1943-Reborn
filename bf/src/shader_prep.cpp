@@ -55,8 +55,10 @@
 #include "../third_party/miniz/miniz.h"
 #include "compat/sdk_module.h"
 #include "capture_points.h"
+#include "ctf.h"
 #include "dbx_tree.h"
 #include "theme_chime.h"
+#include "level_variants.h"  // a built-in variant's base level files (NoteGameFile)
 
 #include <map>
 
@@ -75,7 +77,7 @@
 #endif
 #endif
 
-REXCVAR_DECLARE(bool, server);  // server_mode.cpp: a dedicated server draws nothing (no grass map)
+REXCVAR_DECLARE(bool, server);  // server_mode.cpp: a dedicated server draws nothing (no lamps)
 
 namespace bf1943 {
 namespace {
@@ -309,7 +311,15 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
   {
     std::ifstream f(marker);
     std::string have;
-    if (std::getline(f, have) && have == version_text && fs::exists(xsh_path) && fs::exists(nxr_path)) {
+    // D407 (rendering plan stage 3 A4): NativeXRenderer found its storage damaged at an earlier start (it kept the
+    // records before the damage and left this marker): prepared again, so the shipped set refills it.
+    fs::path damaged = nxr_path;
+    damaged += ".damaged";
+    if (fs::exists(damaged, ec)) {
+      REXLOG_INFO("BF shaders: NativeXRenderer's storage was damaged at an earlier start: prepared again from the "
+                  "shipped set (D407)");
+      fs::remove(damaged, ec);
+    } else if (std::getline(f, have) && have == version_text && fs::exists(xsh_path) && fs::exists(nxr_path)) {
       REXLOG_INFO("BF shaders: prepared already (list {})", version_text);
       return;
     }
@@ -667,169 +677,6 @@ bool MakeAchievementChime(const fs::path& extracted);  // achievement_toast.cpp:
 bool EaAudioToWav(const std::vector<uint8_t>& wave_res, const std::vector<uint8_t>* stream, const fs::path& wav,
                   float scale);  // game_music.cpp
 
-// The grass's plants (TekRantGaming, 9 Nov: textured, and more than one kind; NativeXRenderer grass.cpp reads the file): the
-// game's own vegetation textures, from the player's game files, each plant cropped to where its picture is (its alpha)
-// and stored 512 x 512, with its average colour and its width over its height. Never shipped: made in the user's cache.
-// File (vegetation-2.bin: 12 kinds; vegetation-1.bin had 7): "BFVG", version 1, kinds, size; per kind its average r, g, b and aspect (floats); then each kind's RGBA.
-namespace {
-constexpr int kVegSize = 512;
-struct VegKind {
-  std::vector<uint8_t> rgba;  // kVegSize x kVegSize
-  float avg[3] = {}, aspect = 1;
-};
-
-// The part of `rgba` (w x h) in [x0, x1) and [y0, y1) (all its rows: y1 0) cropped to its alpha's bounds, scaled to
-// kVegSize square (bilinear).
-bool CropPlant(const std::vector<uint8_t>& rgba, int w, int h, int x0, int x1, VegKind& out, int y0 = 0, int y1 = 0) {
-  if (y1 <= 0) y1 = h;
-  int bx0 = x1, bx1 = x0, by0 = y1, by1 = y0;
-  for (int y = y0; y < y1; ++y)
-    for (int x = x0; x < x1; ++x)
-      if (rgba[(size_t(y) * w + x) * 4 + 3] > 64) bx0 = std::min(bx0, x), bx1 = std::max(bx1, x + 1), by0 = std::min(by0, y),
-                                                 by1 = std::max(by1, y + 1);
-  if (bx1 - bx0 < 8 || by1 - by0 < 8) return false;
-  const int cw = bx1 - bx0, ch = by1 - by0;
-  out.aspect = float(cw) / float(ch);
-  out.rgba.assign(size_t(kVegSize) * kVegSize * 4, 0);
-  double sum[3] = {}, weight = 0;
-  for (int y = 0; y < kVegSize; ++y)
-    for (int x = 0; x < kVegSize; ++x) {
-      const float fx = bx0 + (x + 0.5f) * cw / kVegSize - 0.5f, fy = by0 + (y + 0.5f) * ch / kVegSize - 0.5f;
-      const int ix = std::clamp(int(std::floor(fx)), bx0, bx1 - 1), iy = std::clamp(int(std::floor(fy)), by0, by1 - 1);
-      const int jx = std::min(ix + 1, bx1 - 1), jy = std::min(iy + 1, by1 - 1);
-      const float ax = std::clamp(fx - ix, 0.0f, 1.0f), ay = std::clamp(fy - iy, 0.0f, 1.0f);
-      uint8_t* o = &out.rgba[(size_t(y) * kVegSize + x) * 4];
-      for (int c = 0; c < 4; ++c) {
-        auto at = [&](int xx, int yy) { return float(rgba[(size_t(yy) * w + xx) * 4 + c]); };
-        const float v = (at(ix, iy) * (1 - ax) + at(jx, iy) * ax) * (1 - ay) + (at(ix, jy) * (1 - ax) + at(jx, jy) * ax) * ay;
-        o[c] = uint8_t(std::clamp(v + 0.5f, 0.0f, 255.0f));
-      }
-      if (o[3] > 128) {
-        for (int c = 0; c < 3; ++c) sum[c] += o[c];
-        weight += 1;
-      }
-    }
-  for (int c = 0; c < 3; ++c) out.avg[c] = weight > 0 ? float(sum[c] / weight / 255.0) : 0.4f;
-  return true;
-}
-
-// `rgba` (w x h) turned a quarter to the left: its left edge at the bottom (a palm frond, its stem at its left, stood
-// up on its stem).
-std::vector<uint8_t> TurnLeft(const std::vector<uint8_t>& rgba, int& w, int& h) {
-  std::vector<uint8_t> out(rgba.size());
-  const int nw = h, nh = w;
-  for (int y = 0; y < nh; ++y)
-    for (int x = 0; x < nw; ++x) std::memcpy(&out[(size_t(y) * nw + x) * 4], &rgba[(size_t(x) * w + (w - 1 - y)) * 4], 4);
-  w = nw, h = nh;
-  return out;
-}
-
-// The columns of `rgba` holding a picture, as runs (separate plants side by side in one texture), widest first.
-std::vector<std::pair<int, int>> PlantColumns(const std::vector<uint8_t>& rgba, int w, int h) {
-  std::vector<std::pair<int, int>> runs;
-  int start = -1;
-  for (int x = 0; x <= w; ++x) {
-    bool any = false;
-    for (int y = 0; x < w && y < h && !any; ++y) any = rgba[(size_t(y) * w + x) * 4 + 3] > 64;
-    if (any && start < 0) start = x;
-    if (!any && start >= 0) {
-      if (x - start >= 8) runs.push_back({start, x});
-      start = -1;
-    }
-  }
-  return runs;
-}
-
-bool MakeVegetation(const fs::path& game, const fs::path& file) {
-  const fs::path levels = game / "dist" / "xenon" / "levels";
-  std::map<std::string, std::vector<uint8_t>> res;
-  auto take = [&](const fs::path& archive, std::initializer_list<const char*> names) {
-    Archive a;
-    if (!LoadArchive(archive, a)) {
-      REXLOG_WARN("BF game art: {} could not be read", archive.string());
-      return;
-    }
-    for (const char* n : names) {
-      auto it = a.entries.find(n);
-      if (it != a.entries.end() && size_t(it->second.first) + it->second.second <= a.data.size())
-        res[n].assign(a.data.begin() + it->second.first, a.data.begin() + it->second.first + it->second.second);
-    }
-  };
-  take(levels / "levels-common-00.fbrb", {"Objects/Beach_Objects/Vegetation/Textures/Beach_Grass_01_C.res",
-                                          "Textures/Undergrowth/UG_Set_01.res", "Textures/Undergrowth/jungleleaf_2.res",
-                                          "Textures/Trees/MEBushLeaves_01.res", "Textures/Trees/AcaciaLeaves_01.res",
-                                          "Textures/Trees/BeechLeaves_02.res", "Textures/Trees/PalmTreeFrond_01.res"});
-  take(levels / "guadal_canal" / "reduced-level-00.fbrb", {"Objects/Beach_Objects/Vegetation/Textures/leave_branch.res"});
-  auto decode = [&](const char* n, std::vector<uint8_t>& rgba, int& w, int& h) {
-    auto it = res.find(n);
-    return it != res.end() && DecodeXenonTexture(it->second, rgba, w, h);
-  };
-  // The kinds, in the order grass.cpp places them: two halves of the grass strip, the undergrowth set's three plants
-  // (a long leaf, a fern, a leafy weed: its pictures side by side, left to right), the jungle leaf, the leafy branch,
-  // then (TekRantGaming, 9 Nov: more kinds) a tall leafy weed, two small leafy bushes (the acacia's and the beech's leaves),
-  // and a young palm's frond, green and dried (the frond texture's two halves, each stood up on its stem).
-  std::vector<VegKind> kinds;
-  std::vector<uint8_t> rgba;
-  int w = 0, h = 0;
-  REXLOG_INFO("BF game art: {} vegetation textures found", res.size());
-  if (!decode("Objects/Beach_Objects/Vegetation/Textures/Beach_Grass_01_C.res", rgba, w, h)) {
-    REXLOG_WARN("BF game art: the grass texture could not be decoded");
-    return false;
-  }
-  for (int half = 0; half < 2; ++half) {
-    VegKind k;
-    if (!CropPlant(rgba, w, h, half * w / 2, (half + 1) * w / 2, k)) {
-      REXLOG_WARN("BF game art: the grass texture ({}x{}) has no picture in its half {}", w, h, half);
-      return false;
-    }
-    kinds.push_back(std::move(k));
-  }
-  if (decode("Textures/Undergrowth/UG_Set_01.res", rgba, w, h)) {
-    std::vector<std::pair<int, int>> runs = PlantColumns(rgba, w, h);
-    for (const auto& [x0, x1] : runs) {
-      VegKind k;
-      if (CropPlant(rgba, w, h, x0, x1, k)) kinds.push_back(std::move(k));
-      if (kinds.size() == 5) break;
-    }
-  }
-  while (kinds.size() < 5) kinds.push_back(kinds[0]);  // no undergrowth set: grass in its places
-  for (const char* n : {"Textures/Undergrowth/jungleleaf_2.res", "Objects/Beach_Objects/Vegetation/Textures/leave_branch.res"}) {
-    VegKind k;
-    if (decode(n, rgba, w, h) && CropPlant(rgba, w, h, 0, w, k)) kinds.push_back(std::move(k));
-    else kinds.push_back(kinds[0]);
-  }
-  for (const char* n : {"Textures/Trees/MEBushLeaves_01.res", "Textures/Trees/AcaciaLeaves_01.res", "Textures/Trees/BeechLeaves_02.res"}) {
-    VegKind k;
-    if (decode(n, rgba, w, h) && CropPlant(rgba, w, h, 0, w, k)) kinds.push_back(std::move(k));
-    else kinds.push_back(kinds[0]);
-  }
-  if (decode("Textures/Trees/PalmTreeFrond_01.res", rgba, w, h)) {
-    const int half = h / 2;
-    for (int part = 0; part < 2; ++part) {
-      std::vector<uint8_t> strip(rgba.begin() + size_t(part) * half * w * 4, rgba.begin() + size_t(part + 1) * half * w * 4);
-      int sw = w, sh = half;
-      std::vector<uint8_t> up = TurnLeft(strip, sw, sh);
-      VegKind k;
-      if (CropPlant(up, sw, sh, 0, sw, k)) kinds.push_back(std::move(k));
-      else kinds.push_back(kinds[0]);
-    }
-  }
-  while (kinds.size() < 12) kinds.push_back(kinds[0]);
-  std::vector<uint8_t> out;
-  auto put32 = [&](uint32_t v) { out.insert(out.end(), reinterpret_cast<uint8_t*>(&v), reinterpret_cast<uint8_t*>(&v) + 4); };
-  auto putf = [&](float v) {
-    uint32_t u;
-    std::memcpy(&u, &v, 4);
-    put32(u);
-  };
-  out.insert(out.end(), {'B', 'F', 'V', 'G'});
-  put32(1), put32(uint32_t(kinds.size())), put32(kVegSize);
-  for (const VegKind& k : kinds) putf(k.avg[0]), putf(k.avg[1]), putf(k.avg[2]), putf(k.aspect);
-  for (const VegKind& k : kinds) out.insert(out.end(), k.rgba.begin(), k.rgba.end());
-  return WriteFileAtomic(file, out);
-}
-}  // namespace
-
 namespace {
 // Three passes of a box blur of radius r (close to a Gaussian of that width) over one plane, in place, the edges
 // repeated.
@@ -1015,8 +862,10 @@ void BfFontPrepare(const fs::path& game_dir, const fs::path& user_dir);  // bf_f
 
 namespace {
 
-constexpr int kMenuArtVersion = 3;  // 2: the Xbox bumpers and triggers (12 Nov 2026); 3: the crosshairs, the minimap's ring
-constexpr const char* kMapIconsFile = "icons-1.png";  // the pause menu map's icons; its number follows the letters' look
+constexpr int kMenuArtVersion = 4;  // 2: the Xbox bumpers and triggers (12 Nov 2026); 3: the crosshairs, the minimap's ring;
+                                    // 4: the HUD's pieces for the Christmas event (13 Dec 2026, xmas_hud.cpp)
+constexpr const char* kMapIconsFile = "icons-2.png";  // the pause menu map's icons; its number follows the letters' look
+                                                     // (2: Capture the Flag's national flags, ctf_ui.cpp)
 
 struct Picture {
   std::vector<uint8_t> rgba;
@@ -1192,6 +1041,76 @@ bool MakePaper(const fs::path& out_dir) {
   return WritePicture(p, out_dir / "menu" / "paper.png", true);
 }
 
+// The HUD's own pieces for the Christmas event's HUD (TekRantGaming, 13 Dec 2026: fit the event's UI into the game's
+// own; xmas_hud.cpp draws them), from the conquest HUD archive:
+//   - from the HUD movie's atlas (hud_root_cq, by sprite number): the repair tool's icon (the wrench in its ring), the
+//     ticket bars' frames (the home one with its flag's place on the right, the away one on the left), their blue and
+//     red fills and the small flags, and a white copy of the fill (its shading kept) for bars in other colours;
+//   - from the world and minimap icons (menu/minimap/icons0, by the icon's name in icons_data.dbx): the conquest flags
+//     (white, blue, red, and the small ones), the objective diamond, the tagged vehicle's corners, the player's arrow,
+//     the name tag's health bar and its frame, the repair call's wrench.
+int CutHudPieces(const Archive& a, const fs::path& dir) {
+  static const char* kRoot = "menu/hud_root_cq_textures_xenon/atlas0.res";
+  static const char* kRootMeta = "menu/hud_root_cq_textures_xenon/atlas_meta.dbx";
+  int made = CutAll(a, dir, {{kRoot, kRootMeta, "283", "hud_wrench"},   {kRoot, kRootMeta, "371", "hud_bar_home"},
+                             {kRoot, kRootMeta, "393", "hud_bar_away"}, {kRoot, kRootMeta, "380", "hud_fill_blue"},
+                             {kRoot, kRootMeta, "382", "hud_fill_red"}, {kRoot, kRootMeta, "373", "hud_flag_us"},
+                             {kRoot, kRootMeta, "375", "hud_flag_jp"}});
+  {
+    Picture atlas, fill;
+    const auto rects = AtlasRects(a, kRootMeta);
+    auto it = rects.find("382");
+    if (it != rects.end() && DecodeEntry(a, kRoot, atlas) && CutSprite(atlas, it->second, fill, false)) {
+      // Its shading as grey, brightest white: tinted by ImGui into any colour with the game's own top to bottom fall.
+      int top = 1;
+      for (size_t i = 0; i < size_t(fill.w) * fill.h; ++i)
+        top = std::max(top, int(fill.rgba[i * 4]) + fill.rgba[i * 4 + 1] + fill.rgba[i * 4 + 2]);
+      for (size_t i = 0; i < size_t(fill.w) * fill.h; ++i) {
+        const int v = std::min(255, (int(fill.rgba[i * 4]) + fill.rgba[i * 4 + 1] + fill.rgba[i * 4 + 2]) * 255 / top);
+        fill.rgba[i * 4] = fill.rgba[i * 4 + 1] = fill.rgba[i * 4 + 2] = uint8_t(v);
+      }
+      if (WritePicture(fill, dir / "hud_fill_white.png", false)) ++made;
+    }
+  }
+  Picture icons;
+  size_t size = 0;
+  const uint8_t* meta = FindEntry(a, "menu/minimap/icons_data.dbx", size);
+  std::vector<dbx::Node> roots;
+  if (!meta || !DecodeEntry(a, "menu/minimap/icons0.res", icons) ||
+      !dbx::Parse(std::vector<uint8_t>(meta, meta + size), roots)) {
+    REXLOG_WARN("BF menu art: the HUD's world icons could not be read");
+    return made;
+  }
+  static const std::pair<const char*, const char*> kIcons[] = {
+      {"CQFlagNeutral", "world_flag_white"},   {"CQFlagFriendly", "world_flag_blue"},
+      {"CQFlagEnemy", "world_flag_red"},       {"CQFlagFriendlySmall", "world_flag_blue_small"},
+      {"CQFlagEnemySmall", "world_flag_red_small"}, {"CQFlagNeutralSmall", "world_flag_white_small"},
+      {"laserTarget", "world_diamond"},        {"taggedVehicle2", "world_corners"},
+      {"playerSmall", "world_arrow"},          {"nametageframe_01", "world_tag_frame"},
+      {"nametaghealth_01", "world_tag_fill"},  {"UIMT_NeedRepair", "world_repair"}};
+  std::map<std::string, SpriteRect> by_name;
+  for (const dbx::Node* inst : dbx::Instances(roots, "UI.UIAnimatedTextureDataInfo")) {
+    const dbx::Node* name = inst->Field("Name");
+    const dbx::Node *u0 = inst->Field("MinU"), *u1 = inst->Field("MaxU"), *v0 = inst->Field("MinV"), *v1 = inst->Field("MaxV");
+    SpriteRect r;
+    if (!name || !u0 || !u1 || !v0 || !v1 || !u0->Float(r.u0) || !u1->Float(r.u1) || !v0->Float(r.v0) || !v1->Float(r.v1))
+      continue;
+    by_name.emplace(name->text, r);
+  }
+  for (const auto& [icon, out] : kIcons) {
+    auto it = by_name.find(icon);
+    Picture p;
+    // (the bars whole, as the game lays its health into its frame; the others to their alpha)
+    const bool whole = std::strncmp(out, "world_tag", 9) == 0;
+    if (it == by_name.end() || !CutSprite(icons, it->second, p, !whole)) {
+      REXLOG_WARN("BF menu art: the HUD icon {} ({}) is not in icons_data", icon, out);
+      continue;
+    }
+    if (WritePicture(p, dir / (std::string(out) + ".png"), false)) ++made;
+  }
+  return made;
+}
+
 void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
   const auto t0 = std::chrono::steady_clock::now();
   const fs::path dir = out_dir / "menu";
@@ -1264,6 +1183,7 @@ void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
         }
         if (CutWhole(a, dir, "textures/ui/minimap/minimapoverlaycircle.res", "minimap_ring", true)) ++made;
       }
+      made += CutHudPieces(a, dir);
     }
   }
   if (MakePaper(out_dir)) ++made;
@@ -1288,7 +1208,6 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
     if (!fs::exists(out_dir / "maps" / (std::string(key) + ".png"))) todo.push_back({key, folder});
   // The launcher's menu music (game_music.cpp): the game's main menu track, at 60% (King Kong's launcher plays at half).
   const bool music = !fs::exists(out_dir / "music" / "menu.wav");
-  const bool plants = !fs::exists(out_dir / "vegetation-2.bin");
   // The startup cards and their music (TekRantGaming, 10 Nov 2026: the startup videos played by us, the game not started for
   // them): the game's own six pictures and its logo music, from build_overlay-00.fbrb (game_menu.cpp IntroPage).
   // Since 0.1.30 also the TRG Studios card on the player's paper and the music with its extra bar (MakeTrgCard,
@@ -1315,10 +1234,10 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
   // The achievement popup's chime (TekRantGaming, 18 Nov 2026; theme_chime.h): the Battlefield theme's hook, made
   // from the menu music once that is there, into cache\extracted\sounds.
   const bool chime = !fs::exists(out_dir / theme_chime::kMade);
-  if (todo.empty() && !music && !plants && !startup && !menu && !fonts && minimaps.empty() && !map_icons && !ui_sounds &&
+  if (todo.empty() && !music && !startup && !menu && !fonts && minimaps.empty() && !map_icons && !ui_sounds &&
       !chime)
     return;
-  std::thread([game, out_dir, todo, music, plants, startup, trg_logo, menu, fonts, minimaps, map_icons, ui_sounds, chime] {
+  std::thread([game, out_dir, todo, music, startup, trg_logo, menu, fonts, minimaps, map_icons, ui_sounds, chime] {
     if (ui_sounds) {  // first: small, and the menus want them from their first page
       const auto t0 = std::chrono::steady_clock::now();
       Archive a;
@@ -1343,16 +1262,6 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
       else
         REXLOG_WARN("BF game art: {} of the menus' four sounds made (the menus are silent without them)", made);
-    }
-    if (plants) {
-      std::error_code made;
-      fs::create_directories(out_dir, made);
-      const auto t0 = std::chrono::steady_clock::now();
-      if (MakeVegetation(game, out_dir / "vegetation-2.bin"))
-        REXLOG_INFO("BF game art: the grass's plants in {} ms",
-                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
-      else
-        REXLOG_WARN("BF game art: no grass plants made (the game's vegetation textures were not found)");
     }
     std::error_code ec;
     fs::create_directories(out_dir / "maps", ec);
@@ -1417,6 +1326,7 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
       Picture p;
       if (LoadArchive(game / "dist" / "xenon" / "menu" / "hud" / "hud_multiplayer_cq-00.fbrb", a) &&
           DecodeEntry(a, "menu/minimap/icons0.res", p) && DrawFlagLetters(p.rgba, uint32_t(p.w), uint32_t(p.h)) > 0 &&
+          (ctf::DrawNationalFlags(p.rgba, uint32_t(p.w), uint32_t(p.h)), true) &&
           WritePicture(p, out_dir / "minimap" / kMapIconsFile, false))
         REXLOG_INFO("BF game art: the map's icons ({}x{}, the flags lettered)", p.w, p.h);
       else
@@ -1505,9 +1415,9 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
 }
 
 
-// The level's water height (TekRantGaming, 9 Nov: grass grew under the shallows and the deep sea). When the game opens a
-// level's terrain archive (GAME:\dist\xenon\levels\<level>\terrain-00.fbrb), its water mesh's height is read from the
-// player's files and given to the grass (native_grass_water_level), which grows nothing below it. Every level has one
+// The level's water height. When the game opens a level's terrain archive
+// (GAME:\dist\xenon\levels\<level>\terrain-00.fbrb), its water mesh's height is read from the player's files and given
+// to the renderer (native_x_renderer_water_level: the sea's height its sky takes, D242). Every level has one
 // flat water mesh (its vertices' y: Guadalcanal 173, Wake Island 215, Iwo Jima 5.3, Coral Sea 61.5).
 std::atomic<float> g_sea_level{std::numeric_limits<float>::quiet_NaN()};
 
@@ -1532,186 +1442,18 @@ bool ReadWaterLevel(const Archive& a, float& out) {
   return false;
 }
 
-// The level's grass map (TekRantGaming, 9 Nov 2026: the grass flickered at the edges of the ground's grass, bits of it moved
-// about, and it faded in as he turned: it was decided from the screen; NativeXRenderer D151 places it from this). The
-// level's ground material map (its TerrainMaterialMap in terrain-00.fbrb; our reading): u32 BE side (4096), u16 BE
-// chunks (128), then each chunk: u32 BE byte count, those bytes, 256 u16 BE row byte counts; a row is 256 bytes, two
-// cells a byte (the low four bits first), as a byte and, when the next byte repeats it, a third byte: the run's length
-// less one. The chunks are tiles of 512 cells by 256 rows, side / 512 across; columns along world x, rows along z, from
-// the corner of the level's heightfield (its .Heightfield-000.res: min x, y, z and max x, y, z, big endian floats).
-// Then the material names (u32 BE size, zero ended): the cells named "Grass" are the grass (Guadalcanal, Wake Island,
-// Iwo Jima; Coral Sea has none). Checked against camera tour spots on all four maps (coast spots on water, inland
-// ones on land). Given to the renderer as each grass cell's distance to other ground (m x 16), over the box round the
-// grass and a margin.
-bool ReadGrassMap(const Archive& a, const std::string& folder) {
-  const auto start = std::chrono::steady_clock::now();
-  const uint8_t* p = nullptr;
-  size_t size = 0;
-  float box[6] = {};
-  bool have_box = false;
-  for (const auto& [name, at] : a.entries) {
-    if (size_t(at.first) + at.second > a.data.size()) continue;
-    const bool res = name.size() > 4 && name.compare(name.size() - 4, 4, ".res") == 0;
-    if (res && name.find("MaterialMap") != std::string::npos) {
-      p = &a.data[at.first], size = at.second;
-    } else if (name.size() >= 20 && name.compare(name.size() - 20, 20, ".Heightfield-000.res") == 0 && at.second >= 24) {
-      for (int i = 0; i < 6; ++i) {
-        const uint32_t bits = Be32(&a.data[at.first + 4 * i]);
-        std::memcpy(&box[i], &bits, 4);
-      }
-      have_box = true;
-    }
-  }
-  if (!p || size < 6 || !have_box) return false;
-  const uint32_t side = Be32(p), chunks = Be16(p + 4);
-  if (side == 0 || side % 512 != 0 || side > 8192 || chunks == 0 || chunks % (side / 512) != 0 ||
-      chunks / (side / 512) * 256 != side) {
-    return false;
-  }
-  const uint32_t across = side / 512;
-  std::vector<uint8_t> cells(size_t(side) * side);
-  size_t at = 6;
-  for (uint32_t k = 0; k < chunks; ++k) {
-    if (at + 4 > size) return false;
-    const uint32_t n = Be32(p + at);
-    at += 4;
-    if (at + size_t(n) + 512 > size) return false;
-    const uint8_t* data = p + at;
-    const uint8_t* lengths = p + at + n;
-    at += size_t(n) + 512;
-    size_t o = 0;
-    for (uint32_t r = 0; r < 256; ++r) {
-      const uint32_t length = Be16(lengths + 2 * r);
-      if (o + length > n) return false;
-      const uint8_t* b = data + o;
-      uint8_t row[256];
-      uint32_t w = 0;
-      for (uint32_t i = 0; i < length && w < 256;) {
-        const uint8_t v = b[i++];
-        row[w++] = v;
-        if (i < length && b[i] == v) {
-          ++i;
-          if (w < 256) row[w++] = v;
-          if (i < length) {
-            const uint32_t total = uint32_t(b[i++]) + 1;  // the run's length, its first two bytes included
-            for (uint32_t e = 2; e < total && w < 256; ++e) row[w++] = v;
-          }
-        }
-      }
-      if (w != 256) return false;
-      o += length;
-      uint8_t* line = &cells[(size_t(k / across) * 256 + r) * side + size_t(k % across) * 512];
-      for (uint32_t x = 0; x < 256; ++x) line[2 * x] = row[x] & 15, line[2 * x + 1] = row[x] >> 4;
-    }
-  }
-  if (at + 4 > size) return false;
-  const uint32_t names_size = Be32(p + at);
-  at += 4;
-  if (at + names_size > size) return false;
-  int grass = -1;
-  std::string names;
-  {
-    int index = 0;
-    std::string name;
-    for (uint32_t i = 0; i < names_size; ++i) {
-      const char c = char(p[at + i]);
-      if (c) {
-        name += c;
-        continue;
-      }
-      std::string lower = name;
-      for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-      if (lower == "grass") grass = index;
-      names += (names.empty() ? "" : ", ") + name;
-      name.clear();
-      ++index;
-    }
-  }
-  const float cell = (box[3] - box[0]) / float(side);
-  if (!(cell > 0.0f) || std::abs((box[5] - box[2]) / float(side) - cell) > 1e-3f) return false;
-  // The box round the grass, with a margin of other ground (so every row and column of it ends in other ground).
-  uint32_t x0 = side, x1 = 0, z0 = side, z1 = 0;
-  size_t count = 0;
-  for (uint32_t z = 0; z < side && grass >= 0; ++z) {
-    const uint8_t* line = &cells[size_t(z) * side];
-    for (uint32_t x = 0; x < side; ++x) {
-      if (line[x] != uint32_t(grass)) continue;
-      ++count;
-      x0 = std::min(x0, x), x1 = std::max(x1, x), z0 = std::min(z0, z), z1 = std::max(z1, z);
-    }
-  }
-  if (count == 0) {
-    const uint8_t none = 0;  // a map with no grass: nothing grows anywhere
-    native_x_renderer::GrassMap(&none, 1, 1, box[0], box[2], cell * float(side));
-    REXLOG_INFO("BF level {}: its ground map has no grass (materials: {}): no grass grows", folder, names);
-    return true;
-  }
-  constexpr uint32_t kMargin = 4;
-  const int64_t bx = int64_t(x0) - kMargin, bz = int64_t(z0) - kMargin;
-  const uint32_t w = x1 - x0 + 1 + 2 * kMargin, h = z1 - z0 + 1 + 2 * kMargin;
-  // Each grass cell's squared distance (cells) to the nearest cell of other ground, exactly (Felzenszwalb and
-  // Huttenlocher's transform: columns, then rows).
-  constexpr double kFar = 1e20;
-  std::vector<double> d2(size_t(w) * h);
-  for (uint32_t z = 0; z < h; ++z) {
-    for (uint32_t x = 0; x < w; ++x) {
-      const int64_t sx = bx + x, sz = bz + z;
-      const bool g = sx >= 0 && sz >= 0 && sx < int64_t(side) && sz < int64_t(side) &&
-                     cells[size_t(sz) * side + size_t(sx)] == uint32_t(grass);
-      d2[size_t(z) * w + x] = g ? kFar : 0.0;
-    }
-  }
-  const uint32_t longest = std::max(w, h);
-  std::vector<double> f(longest), out(longest), zs(size_t(longest) + 1);
-  std::vector<int> v(longest);
-  auto transform = [&](uint32_t n) {
-    int k = 0;
-    v[0] = 0, zs[0] = -kFar, zs[1] = kFar;
-    for (int q = 1; q < int(n); ++q) {
-      double s = ((f[q] + double(q) * q) - (f[v[k]] + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
-      while (s <= zs[k]) {
-        --k;
-        s = ((f[q] + double(q) * q) - (f[v[k]] + double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k]);
-      }
-      ++k;
-      v[k] = q, zs[k] = s, zs[k + 1] = kFar;
-    }
-    k = 0;
-    for (int q = 0; q < int(n); ++q) {
-      while (zs[k + 1] < q) ++k;
-      out[q] = double(q - v[k]) * (q - v[k]) + f[v[k]];
-    }
-  };
-  for (uint32_t x = 0; x < w; ++x) {
-    for (uint32_t z = 0; z < h; ++z) f[z] = d2[size_t(z) * w + x];
-    transform(h);
-    for (uint32_t z = 0; z < h; ++z) d2[size_t(z) * w + x] = out[z];
-  }
-  std::vector<uint8_t> distance(size_t(w) * h);
-  for (uint32_t z = 0; z < h; ++z) {
-    for (uint32_t x = 0; x < w; ++x) f[x] = d2[size_t(z) * w + x];
-    transform(w);
-    for (uint32_t x = 0; x < w; ++x) {
-      if (out[x] <= 0.0) continue;  // other ground
-      // From the cell's centre to the edge of the other ground (half a cell nearer than its centre), m x 16.
-      const double m = std::sqrt(out[x]) * cell - 0.5 * cell;
-      distance[size_t(z) * w + x] = uint8_t(std::clamp<long>(std::lround(m * 16.0), 1L, 255L));
-    }
-  }
-  native_x_renderer::GrassMap(distance.data(), w, h, box[0] + float(bx) * cell, box[2] + float(bz) * cell, cell);
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-  REXLOG_INFO("BF level {}: its grass map, {} x {} cells of {:.2f} m ({:.0f} m2 of grass, material {} of: {}) in {} ms",
-              folder, w, h, cell, double(count) * cell * cell, grass, names, ms.count());
-  return true;
-}
-
 // A file the game opens (its path as the game names it).
 void NoteGameFile(const char* path) {
   std::string s(path);
   for (char& c : s) c = c == '/' ? '\\' : char(std::tolower(static_cast<unsigned char>(c)));
-  const size_t at = s.find("\\levels\\");
-  if (at == std::string::npos || s.find("\\terrain-00.fbrb") == std::string::npos) return;
-  const size_t start = at + 8, end = s.find('\\', start);
+  if (s.find("\\terrain-00.fbrb") == std::string::npos) return;
+  // A built-in variant's terrain is opened through its own device (level_variants.cpp: BFLEVELS:\<folder>\...,
+  // redirected before this sees it): without this Wake Island Frozen had no water height, grass map, lamps or tinsel.
+  size_t start = std::string::npos;
+  if (const size_t at = s.find("\\levels\\"); at != std::string::npos) start = at + 8;
+  else if (const size_t colon = s.find(":\\"); s.rfind("bflevels", 0) == 0 && colon != std::string::npos) start = colon + 2;
+  if (start == std::string::npos) return;
+  const size_t end = s.find('\\', start);
   if (end == std::string::npos) return;
   const std::string folder = s.substr(start, end - start);
   fs::path root;
@@ -1721,20 +1463,20 @@ void NoteGameFile(const char* path) {
     g_level_folder = folder;
     root = g_level_game_root;
   }
-  // D151: no grass until the level's grass map is read (not on a server: it draws nothing).
-  const bool grass = !REXCVAR_GET(server);
-  if (grass) native_x_renderer::GrassMap(nullptr, 0, 0, 0, 0, 0.0f);
-  // D163: no lamps until the level's own are read (nor on a server).
-  if (grass) native_x_renderer::NightLamps(nullptr, 0);
-  std::thread([root, folder, grass] {
+  // D163: no lamps until the level's own are read (not on a server: it draws nothing).
+  const bool client = !REXCVAR_GET(server);
+  if (client) native_x_renderer::NightLamps(nullptr, 0);
+  std::thread([root, folder, client] {
+    // A built-in variant's lamps and water are its base level's (Wake Island Frozen: Wake Island's).
+    const std::string files = LevelFilesFolder(folder);
     // D163: the level's lamps for the night, from its main partition (levels/<map>.dbx in reduced-level-00.fbrb). In
     // every build since 16 Nov 2026: they light the day and night cycle's nights (NativeXRenderer D175).
-    if (grass) {
-      const fs::path level_archive = root / "dist" / "xenon" / "levels" / folder / "reduced-level-00.fbrb";
+    if (client) {
+      const fs::path level_archive = root / "dist" / "xenon" / "levels" / files / "reduced-level-00.fbrb";
       Archive l;
       bool found = false;
       if (LoadArchive(level_archive, l)) {
-        const std::string want = "levels/" + folder + ".dbx";
+        const std::string want = "levels/" + files + ".dbx";
         for (const auto& [name, where] : l.entries) {
           std::string lower = name;
           for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -1748,20 +1490,16 @@ void NoteGameFile(const char* path) {
                               level_archive.string());
     }
     float level = 0;
-    const fs::path archive = root / "dist" / "xenon" / "levels" / folder / "terrain-00.fbrb";
+    const fs::path archive = root / "dist" / "xenon" / "levels" / files / "terrain-00.fbrb";
     Archive a;
     const bool loaded = LoadArchive(archive, a);
-    if (grass && !(loaded && ReadGrassMap(a, folder))) {
-      native_x_renderer::GrassMap(nullptr, 0, 0, 0, 0, -1.0f);  // none known: the grass decides from the screen
-      REXLOG_WARN("BF level {}: no grass map read from {}", folder, archive.string());
-    }
     if (loaded && ReadWaterLevel(a, level)) {
       g_sea_level.store(level);
-      rex::cvar::SetFlagByName("native_grass_water_level", std::to_string(level));
-      REXLOG_INFO("BF level {}: its water at {:.2f} m (its water mesh): no grass below it", folder, level);
+      rex::cvar::SetFlagByName("native_x_renderer_water_level", std::to_string(level));
+      REXLOG_INFO("BF level {}: its water at {:.2f} m (its water mesh)", folder, level);
     } else {
       g_sea_level.store(std::numeric_limits<float>::quiet_NaN());
-      rex::cvar::SetFlagByName("native_grass_water_level", "-100000");
+      rex::cvar::SetFlagByName("native_x_renderer_water_level", "-100000");
       REXLOG_WARN("BF level {}: no water height read from {}", folder, archive.string());
     }
   }).detach();

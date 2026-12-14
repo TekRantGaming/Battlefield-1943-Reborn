@@ -423,6 +423,10 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
 - Squad mates show in the brighter squad green, and the game's own name tag over a soldier shows a bot's name.
 - Bots do not follow a squad leader's orders yet: each picks its own flag. They acknowledge an order in the chat
   ("Roger that") without acting on it.
+- With squad management (pull request 154, [SQUADS.md](SQUADS.md), `bf_squads` on by default), players choose their
+  squads, and the bots keep out of the way: a bot never joins a private squad and leaves one made private; a private
+  squad led by a bot turns public again; a lead a player hands to a bot holds while that bot leads (the bots' rule
+  that a player in a bot-led squad takes the lead is for the game's own joins only, S9).
 
 ### Vehicles
 
@@ -682,16 +686,19 @@ time; the game mode and the rotation are in the page's middle and right columns.
 
 | Row | Choices | Default |
 |---|---|---|
-| Game mode | Conquest, Air Superiority, All modes | Conquest |
+| Game mode | Conquest, Air Superiority, All modes, Capture the Flag (14 Dec 2026) | Conquest |
 | Map | the maps of the game mode | as last chosen |
 | Map rotation | opens its own list: Rotation, Rotate all maps, one row a map | off (all maps ticked) |
 | Server type (27 Nov 2026) | Classic, Night Ops (18:30), Daybreak (06:10) | Classic |
 | Server size (27 Nov 2026) | 24 (original), 32 (default), 64 | 32 |
-| Tickets | Auto, the map's own (130, Coral Sea 100), 25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000 | Auto |
+| Tickets (CAPTURES TO WIN in Capture the Flag: 1, 2, 3, 5, 7, 10; default 3) | Auto, the map's own (130, Coral Sea 100), 25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000 | Auto |
 | Match time | off (tickets only), 5, 10, 15, 20, 25, 30, 40, 45, 60, 90, 120 minutes | off |
 | Bots | 0 to the server size, in steps of 1, shown as "8 - 4 A SIDE" | none |
 | Dynamic storm (in Weather and time) | on or off | off |
 | Storm type (in Weather and time, D224) | Storm (a thunderstorm), Hurricane | Storm |
+| Weather type (in Weather and time, D520; in place of Storm type) | Fair, Rain, Snow, Dust (Custom: rows set by hand) | from the weather set before |
+| Storm type (D520) | Soft (no storm: wet and dripping, a rare few flakes, settled dust; D523); Rain: Thunderstorm, Hurricane; Snow: Blizzard; Dust: Sandstorm | Soft |
+| Intensity (D520; a storm's only) | Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full; Custom once the clouds, weather, wind or fog are moved | Storm - Full |
 
 ### Game mode
 
@@ -701,6 +708,8 @@ switch in the game. So the mode chooses the maps:
 - **Conquest:** Wake Island, Guadalcanal, Iwo Jima.
 - **Air Superiority:** Coral Sea.
 - **All modes:** any of the four.
+- **Capture the Flag** (ThatZaliaSGuy, pull requests 160 and 162): Guadalcanal, the two airfields' flags; the other maps
+  show "NO CTF YET". The rules, HUD and settings: [CAPTURE-THE-FLAG.md](CAPTURE-THE-FLAG.md).
 
 Changing the mode moves the Map row to a map of that mode.
 
@@ -750,7 +759,9 @@ follow it. The rail's plain rows share its height (26 to 37 units) so both new r
 
 How long a round lasts. When the time is up, the team with fewer tickets loses all the rest, through the game's own
 loss of tickets, so its own end of round, winner and next map follow. With both teams level, the next ticket lost
-decides. Every player sees the time left above the ticket bars, red in the last minute and "OVERTIME" when level at 0.
+decides. Every player sees the time left above the ticket bars (one colour throughout: TekRantGaming, 6 Dec 2026) and
+"OVERTIME" when level at 0. On a dedicated server the host (`gmhost.py`) passes it on from the server's `match.txt`
+(from 0.4.8.10; before, only a hosted match's players saw it).
 
 Off ("OFF - TICKETS ONLY"), a round ends only when a team has no tickets left, as in the original game: no level has a
 time limit of its own.

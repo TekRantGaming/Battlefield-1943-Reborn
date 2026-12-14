@@ -1,0 +1,8 @@
+Wake Island Frozen's ice textures: made from ambientCG's texture sets (https://ambientcg.com, by
+Lennart Demes), released under CC0 1.0 Universal (no rights reserved; no credit required).
+Packed by tools/xmas_frozen/textures.py (resized to 1024 x 1024, maps combined, the ice made
+colourless for the renderer to tint).
+
+ice_a: Ice004 (https://ambientcg.com/view?id=Ice004; download https://ambientcg.com/get?file=Ice004_1K-JPG.zip): the ice's plates, cracks and scratches (near)
+ice_b: Ice001 (https://ambientcg.com/view?id=Ice001; download https://ambientcg.com/get?file=Ice001_1K-JPG.zip): smaller plates, mixed in for variety (far)
+drift: Snow009A (https://ambientcg.com/view?id=Snow009A; download https://ambientcg.com/get?file=Snow009A_1K-JPG.zip): the wind's snow drifts along the shores

@@ -20,6 +20,7 @@
 // drawn again before the next draw.
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -39,7 +40,9 @@
 #include <rex/logging.h>
 #include <rex/ui/image_decode.h>
 
+#include "mnk_actions.h"
 #include "capture_points.h"
+#include "ctf.h"
 #include "vehicle_binds.h"
 
 namespace bf1943 {
@@ -175,6 +178,15 @@ std::string PlaneStickKey(const std::string& button) {
   const unsigned mouse = PlaneMouseFlies();
   const unsigned want = button == "rs_lr" ? 1u : button == "rs_ud" ? 2u : button == "ls_lr" ? 4u : 3u;
   if (mouse & want) return "Mouse_Simple";
+  // Native keyboard and mouse (mnk_actions.cpp): the action map's keys of what the stick's axis does in this seat.
+  for (const char* axis : button == "ls_lr" ? std::vector<const char*>{"ls_lr"}
+                          : button == "rs_lr" ? std::vector<const char*>{"rs_lr"}
+                          : button == "rs_ud" ? std::vector<const char*>{"rs_ud"}
+                                              : std::vector<const char*>{"rs_ud", "rs_lr"}) {
+    std::string keys;
+    if (!mnk::KeysForPadButton(axis, keys)) continue;
+    if (std::string key = PicturedKey(keys); !key.empty()) return key;
+  }
   if (!rs) {
     const std::string left = ActiveBind("keybind_lstick_left"), right = ActiveBind("keybind_lstick_right");
     if (left == "A" && right == "D") return "WASD";
@@ -200,6 +212,9 @@ std::string KeyFor(const std::string& button, bool seated) {
   if (button.rfind("dpad_", 0) == 0) game = button.substr(5);
   if (button == "ls_click") game = "ls";
   if (button == "rs_click") game = "rs";
+  // Native keyboard and mouse (mnk_actions.cpp): the keys of the actions the game's layout has on this button here.
+  if (std::string keys; mnk::KeysForPadButton(game, keys))
+    if (std::string key = PicturedKey(keys); !key.empty()) return key;
   for (const std::string& pad : ButtonsPressing(game))
     for (const char* bind : KeybindsPressing(pad, seated))
       if (std::string key = PicturedKey(ActiveBind(bind)); !key.empty())  // the seat's binding set's (vehicle_binds.cpp)
@@ -411,6 +426,7 @@ bool Patch(uint32_t width, uint32_t height, const uint8_t* guest, std::vector<ui
     start(*atlas);
     const int drawn = DrawFlagLetters(rgba, width * s, height * s, s);
     if (!drawn) return false;
+    ctf::DrawNationalFlags(rgba, width * s, height * s, s);  // ctf_ui.cpp: Capture the Flag's flags on the maps (D322)
     if (!hd) FlagLettersReady();
     for (size_t i = 0; i < rgba.size(); i += 4) std::swap(rgba[i], rgba[i + 2]);  // as below
     if (!again && !hd) REXLOG_INFO("BF flags: {} lettered flags drawn into the game's icon atlas", drawn);
@@ -461,6 +477,36 @@ bool Patch(uint32_t width, uint32_t height, const uint8_t* guest, std::vector<ui
 }
 
 }  // namespace
+
+std::string PromptKeyName(const char* row, const char* button) {
+  auto upper = [](std::string t) {
+    for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    return t;
+  };
+  const std::string set = StyleSet();
+  if (set == "keyboard") {
+    // The infantry's row (native keyboard and mouse), else the keys the game's layout puts on the button.
+    std::string keys = mnk::Enabled() ? rex::cvar::GetFlagByName(std::string("bf_keys_infantry_") + row) : std::string();
+    if (keys.empty()) mnk::KeysForPadButton(button, keys);
+    for (size_t at = 0; at < keys.size();) {
+      size_t comma = keys.find(',', at);
+      if (comma == std::string::npos) comma = keys.size();
+      std::string key = keys.substr(at, comma - at);
+      at = comma + 1;
+      while (!key.empty() && key.front() == ' ') key.erase(key.begin());
+      while (!key.empty() && key.back() == ' ') key.pop_back();
+      if (!key.empty() && key.find('+') == std::string::npos) return upper(key);  // a combination's name is too long
+    }
+  }
+  if (set == "ps5" || set == "ps2") {  // the shapes' names
+    const std::string_view b = button;
+    if (b == "a") return "CROSS";
+    if (b == "b") return "CIRCLE";
+    if (b == "x") return "SQUARE";
+    if (b == "y") return "TRIANGLE";
+  }
+  return upper(button);
+}
 
 bool LocalSeatedNow() { return g_seated.load(std::memory_order_relaxed); }  // fov.cpp: the vehicle's own field of view
 

@@ -200,6 +200,10 @@ constexpr auto kAnswerWindow = std::chrono::minutes(10);
 }  // namespace
 
 void NoteSent(uint32_t ip, uint16_t port) {
+  // A dedicated server takes every sender (SenderAllowed): nothing reads this there, so its lock and map insert on
+  // every datagram are skipped (opt-server, 14 Dec 2026).
+  static const bool server = REXCVAR_GET(server);
+  if (server) return;
   SentTo& s = sent_to();
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(s.mutex);

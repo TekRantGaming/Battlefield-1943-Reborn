@@ -409,6 +409,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetSoftShadowFetchConstant(u32 fetch_constant) { soft_shadow_fetch_constant_ = fetch_constant; }
   // Modification::vertex::nan_clip: the largest coordinate a good position may have (kNanClipLargest by default).
   void SetNanClipLargest(float largest) { nan_clip_largest_ = largest; }
+  // D405's clamp of relative indices; off only for an A/B (NXR_INDEX_CLAMP=0).
+  void SetRelativeIndexClamp(bool on) { relative_index_clamp_ = on; }
+  // D410's mask of shared memory addresses in the one-binding case; off only for an A/B (NXR_ADDR_MASK=0).
+  void SetSharedMemoryAddressMask(bool on) { shared_memory_address_mask_ = on; }
   // Pixel shaders: predication as the console does it, a mask, not a branch per pixel. A predicated exec or
   // instruction runs for a whole 2x2 quad if any of its pixels takes it, each pixel's results (registers, the
   // predicate, the previous scalar, the address register, kills, exports) kept only where it does; a predicated jump
@@ -1044,6 +1048,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   // offset (u, v, layer) are in var_main_soft_shadow_coordinates_.
   u32 soft_shadow_fetch_constant_ = UINT32_MAX;
   float nan_clip_largest_ = kNanClipLargest;
+  bool relative_index_clamp_ = true;
+  bool shared_memory_address_mask_ = true;
   bool quad_predication_ = false;     // SetQuadPredication
   // While a predicated exec's or instruction's block is open (SetQuadPredication): this pixel's own condition.
   spv::Id exec_lane_mask_ = 0, instruction_lane_mask_ = 0;

@@ -92,6 +92,13 @@ function Copy-Licences([string]$dest) {
     Copy-Item (Join-Path $root "LICENSE-MIT-EARLIER.md") (Join-Path $l "Battlefield 1943 Reborn (MIT, before 25 Nov 2026).md")
     Copy-Item (Join-Path $nxr "LICENSE") (Join-Path $l "NativeXRenderer.txt")
     Copy-Item (Join-Path $nxr "THIRD_PARTY_NOTICES.md") (Join-Path $l "NativeXRenderer third party notices.md")
+    # WeatherSphere (bf\third_party\weathersphere; D509, D524): all rights reserved, used with its author's permission,
+    # on the condition that its NOTICE goes, unchanged, with every copy.
+    $ws = Join-Path $root "bf\third_party\weathersphere"
+    Copy-Item (Join-Path $ws "NOTICE") (Join-Path $l "WeatherSphere NOTICE.txt")
+    Copy-Item (Join-Path $ws "LICENSE") (Join-Path $l "WeatherSphere.txt")
+    Copy-Item (Join-Path $ws "LICENSE-EARLIER.md") (Join-Path $l "WeatherSphere (MIT or Apache 2.0, before 13 Dec 2026).md")
+    Copy-Item (Join-Path $nxr "LICENSE-WeatherSphere.md") (Join-Path $l "WeatherSphere in NativeXRenderer.md")
     foreach ($p in @(@("diligent-core\License.txt", "DiligentCore.txt"), @("diligent-core\ThirdParty\SPIRV-Cross\LICENSE", "SPIRV-Cross.txt"),
                      @("diligent-core\ThirdParty\volk\LICENSE.md", "volk.txt"), @("fsr1\LICENSE.txt", "AMD FSR 1.txt"),
                      @("cas\LICENSE.txt", "AMD CAS.txt"), @("ffx_api\LICENSE.txt", "AMD FidelityFX SDK.txt"),
@@ -166,13 +173,17 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
     if ($Shaders) {
         # The launcher's button glyphs (Kenney's CC0 Input Prompts, glyphs\LICENSE.txt): the player's only.
         Copy-Item (Join-Path $build "glyphs") (Join-Path $bin "glyphs") -Recurse
-        # The weather's sounds (bf\src\weather_audio.cpp: rain, wind, thunder; the project's own recordings, 17 Nov
-        # 2026): the player's only. A build without them plays no weather sounds.
+        # The weather's sounds (bf\src\weather_audio.cpp, D512: the measured CC0 set's Ogg Vorbis recordings in their
+        # folders, and their NOTICE.md): the player's only. A build without them plays no weather sounds.
         $weather = Join-Path $build "data\sounds\weather"
         if (Test-Path $weather) {
             $to = Join-Path $bin "data\sounds\weather"
             New-Item -ItemType Directory -Force $to | Out-Null
-            Get-ChildItem $weather -File -Filter *.mp3 | ForEach-Object { Copy-Item $_.FullName $to }
+            foreach ($sub in 'rain', 'wind', 'distant_thunder', 'close_thunder') {
+                New-Item -ItemType Directory -Force (Join-Path $to $sub) | Out-Null
+                Get-ChildItem (Join-Path $weather $sub) -File -Filter *.ogg | ForEach-Object { Copy-Item $_.FullName (Join-Path $to $sub) }
+            }
+            Copy-Item (Join-Path $weather "NOTICE.md") $to
         } else {
             Write-Warning "no weather sounds in the build ($weather): the package has none"
         }
@@ -185,6 +196,57 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
             Get-ChildItem $storms -File -Filter *.bin | ForEach-Object { Copy-Item $_.FullName $to }
         } else {
             Write-Warning "no storm patterns in the build ($storms): the package has none"
+        }
+        # The Christmas event's models (NativeXRenderer D417, tools\xmas_models.py: our own, CC0): the player's only. Only
+        # drawn while the event server has Christmas on; without them the event has no presents, hats, sleigh or gifts.
+        $xmas = Join-Path $build "data\christmas"
+        if (Test-Path $xmas) {
+            $to = Join-Path $bin "data\christmas"
+            New-Item -ItemType Directory -Force $to | Out-Null
+            Get-ChildItem $xmas -File -Filter *.glb | ForEach-Object { Copy-Item $_.FullName $to }
+            # D601: the photo textures (tools\xmas_textures.py: ambientCG's CC0 sets) and their licence note.
+            $photos = Join-Path $xmas "textures"
+            if (Test-Path $photos) {
+                $pto = Join-Path $to "textures"
+                New-Item -ItemType Directory -Force $pto | Out-Null
+                Get-ChildItem $photos -File | Where-Object { $_.Extension -in ".jpg", ".txt" } |
+                    ForEach-Object { Copy-Item $_.FullName $pto }
+            } else {
+                Write-Warning "no Christmas photo textures in the build ($photos): the event keeps its own patterns"
+            }
+            # The modes' sound recordings (bf\src\xmas_sfx.cpp, tools\xmas_sounds.py: CC0 recordings) and their notice.
+            $sounds = Join-Path $xmas "sounds"
+            if (Test-Path $sounds) {
+                $sto = Join-Path $to "sounds"
+                New-Item -ItemType Directory -Force $sto | Out-Null
+                Get-ChildItem $sounds -File | Where-Object { $_.Extension -in ".mp3", ".md" } |
+                    ForEach-Object { Copy-Item $_.FullName $sto }
+            } else {
+                Write-Warning "no Christmas sound recordings in the build ($sounds): the modes keep their made sounds"
+            }
+            # The Christmas menus' music (ZALIAS's Holiday Mayhem and its notice, bf\src\game_music.cpp MenuMusicFile;
+            # played while bf\src\launcher_kit.h kChristmasMenus is on). Without it the menus play the game's own music.
+            $music = Join-Path $xmas "music"
+            if (Test-Path $music) {
+                $mto = Join-Path $to "music"
+                New-Item -ItemType Directory -Force $mto | Out-Null
+                Get-ChildItem $music -File | Where-Object { $_.Extension -in ".mp3", ".md" } |
+                    ForEach-Object { Copy-Item $_.FullName $mto }
+            } else {
+                Write-Warning "no Christmas menu music in the build ($music): the menus play the game's own music"
+            }
+            # D602: Wake Island Frozen's ice textures (tools\xmas_frozen\textures.py: ambientCG's CC0 sets) and their note.
+            $ice = Join-Path $xmas "ice"
+            if (Test-Path $ice) {
+                $ito = Join-Path $to "ice"
+                New-Item -ItemType Directory -Force $ito | Out-Null
+                Get-ChildItem $ice -File | Where-Object { $_.Extension -in ".jpg", ".txt" } |
+                    ForEach-Object { Copy-Item $_.FullName $ito }
+            } else {
+                Write-Warning "no ice textures in the build ($ice): Wake Island Frozen's ice is drawn plain"
+            }
+        } else {
+            Write-Warning "no Christmas models in the build ($xmas): the package has none"
         }
         # The news window's YouTube player (bf\src\news_video.cpp, docs\NEWS.md): Microsoft's WebView2 loader, signed by
         # Microsoft (no submission of ours needed). The player's only.
@@ -278,7 +340,12 @@ function New-ServerPackage([string]$sname, [bool]$official) {
     New-Item -ItemType Directory -Force (Join-Path $sv "manager_ui") | Out-Null
     Copy-Item (Join-Path $root "server\plasma.py"), (Join-Path $root "server\ed25519.py"), (Join-Path $root "server\stats.py"), (Join-Path $root "server\player_stats.py"), (Join-Path $root "server\text_filter.py"), (Join-Path $root "server\gmhost.py"), (Join-Path $root "server\manager.py"), (Join-Path $root "server\bans.py"), (Join-Path $root "server\dashboard.py"), (Join-Path $root "server\botdata.py") $sv
     # Community Night 1 (server\community_night.py, an event): the official servers only; a host without it runs none.
-    if ($official) { Copy-Item (Join-Path $root "server\community_night.py") $sv }
+    # The Christmas event's modes (server\xmas_boss.py, the Wake Island boss; server\xmas_coral.py, Santa's Air Raid;
+    # server\xmas_presents.py, Present Run on Iwo Jima; server\xmas_frozen.py, Wake Island Frozen's switch):
+    # the same, official servers only (gmhost.py runs neither without them; 10 Dec 2026: the first test package lacked them).
+    if ($official) {
+        Copy-Item (Join-Path $root "server\community_night.py"), (Join-Path $root "server\xmas_boss.py"), (Join-Path $root "server\xmas_coral.py"), (Join-Path $root "server\xmas_presents.py"), (Join-Path $root "server\xmas_frozen.py"), (Join-Path $root "server\xmas_ctf.py") $sv
+    }
     Copy-Item (Join-Path $root "server\manager_ui\index.html"), (Join-Path $root "server\manager_ui\dash.js"), (Join-Path $root "server\manager_ui\public.html") (Join-Path $sv "manager_ui")
     Copy-Item (Join-Path $root "tools\server_package\open_firewall.ps1") $s
     # The package's own Python (tools\server_package\make_python_runtime.py): a host installs nothing. python.org's

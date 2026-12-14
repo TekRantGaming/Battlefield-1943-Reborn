@@ -70,6 +70,11 @@ bool PipelineStorage::Open(const std::filesystem::path& path, std::vector<Shader
     header_ok = header.magic == kMagic && header.version == kVersion && header.state_size == sizeof(PipelineState);
   }
   size_t valid_end = sizeof(Header);
+  // D407 (rendering plan stage 3 A4): a record whose content is wrong (a shader whose code does not match its hash, a
+  // pipeline state no run writes, an unknown tag) is damage, not a write cut short by a closed game: the records
+  // before it are kept, and a marker beside the file asks the game's shader preparation to refill it from the shipped
+  // set at the next start.
+  bool damaged = false;
   if (header_ok) {
     size_t pos = sizeof(Header);
     while (pos < data.size()) {
@@ -79,6 +84,10 @@ bool PipelineStorage::Open(const std::filesystem::path& path, std::vector<Shader
         uint32_t dwords = 0;
         if (!Get(data, pos, shader.type) || !Get(data, pos, dwords) || !Get(data, pos, shader.hash)) break;
         if (data.size() - pos < size_t(dwords) * 4) break;
+        if (shader.type > 1 || !dwords || XXH3_64bits(data.data() + pos, size_t(dwords) * 4) != shader.hash) {
+          damaged = true;  // D407: the hash is the code's (ShaderCache::Get)
+          break;
+        }
         shader.ucode.resize(dwords);
         std::memcpy(shader.ucode.data(), data.data() + pos, size_t(dwords) * 4);
         pos += size_t(dwords) * 4;
@@ -90,16 +99,27 @@ bool PipelineStorage::Open(const std::filesystem::path& path, std::vector<Shader
             !Get(data, pos, translation.modification)) {
           break;
         }
+        if (translation.type > 1) {
+          damaged = true;  // D407
+          break;
+        }
         translation_keys_.insert(TranslationKey(translation.type, translation.hash, translation.modification));
         translations.push_back(translation);
       } else if (tag == kPipelineTag) {
         PipelineRecord record;
         if (!Get(data, pos, record)) break;
+        const uint8_t samples = record.state.samples;
+        if ((samples != 1 && samples != 2 && samples != 4 && samples != 8) || record.state.render_target_count > 4 ||
+            !record.vertex_hash) {
+          damaged = true;  // D407
+          break;
+        }
         record.state.vertex_shader = nullptr;
         record.state.pixel_shader = nullptr;
         pipeline_keys_.insert(XXH3_64bits(&record, sizeof(record)));
         pipelines.push_back(record);
       } else {
+        damaged = true;  // D407: no record starts with this
         break;
       }
       valid_end = pos;
@@ -109,7 +129,15 @@ bool PipelineStorage::Open(const std::filesystem::path& path, std::vector<Shader
   if (!header_ok || valid_end != data.size()) {
     if (!data.empty()) {
       REXLOG_INFO("[native_x_renderer] pipeline storage {}: {}", path.string(),
-                  header_ok ? "a record cut short at the end, dropped" : "another version, started again");
+                  !header_ok ? "another version, started again"
+                  : damaged  ? "DAMAGED at a record: the records before it kept, the rest dropped; the shipped set "
+                               "refills it at the next start (D407)"
+                             : "a record cut short at the end, dropped");
+    }
+    if (damaged) {
+      std::filesystem::path marker = path;
+      marker += ".damaged";
+      std::ofstream(marker, std::ios::trunc) << "damaged at byte " << valid_end << " of " << data.size() << "\n";
     }
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     header = {kMagic, kVersion, uint32_t(sizeof(PipelineState)), 0};

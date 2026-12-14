@@ -40,6 +40,8 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+
+#include "xmas_frozen.h"  // Wake Island Frozen: the soldiers' slip
 #if defined(__APPLE__)
 #include <rex/memory/virtual_memory.h>  // GetPageSize, Protect
 #endif
@@ -194,6 +196,7 @@ REX_EXTERN(__imp__sub_8252FB10);
 REX_HOOK_RAW(sub_8252FB10) {
   const int rate = bf1943::TickRate();
   const uint32_t phys = ctx.r3.u32, pos = ctx.r4.u32;
+  bf1943::frozen::NoteSoldier(base, phys, pos);  // Wake Island Frozen: whether this soldier is on the ice
 #if defined(BF_DEV_TOOLS)
   if (phys && pos && std::getenv("BF_DEV_WATER_TEST") && (rate <= 30 || !REXCVAR_GET(bf_swim_exit_tick_scale))) {
     const float x = GuestFloat(base, pos), y = GuestFloat(base, pos + 4), z = GuestFloat(base, pos + 8);
@@ -272,9 +275,12 @@ REX_HOOK_RAW(sub_8291A390) {
 #else
   constexpr bool log = false;
 #endif
-  if (!req || (!MoveScaled(rate) && !log)) return __imp__sub_8291A390(ctx, base);
+  // Wake Island Frozen (xmas_frozen.cpp): on the ice a ground state's share is smaller, before it is scaled to the rate.
+  const bool ice = bf1943::frozen::SlipNow();
+  if (!req || (!MoveScaled(rate) && !log && !ice)) return __imp__sub_8291A390(ctx, base);
   const float gain = GuestFloat(base, req);
-  const float scaled = MoveScaled(rate) ? TickGain(gain, rate) : gain;
+  const float wanted = bf1943::frozen::SlipShare(gain);
+  const float scaled = MoveScaled(rate) ? TickGain(wanted, rate) : wanted;
   StoreGuestFloat(base, req, scaled);
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_MOVE_LOG=1 (developer builds): each gain seen for the first time, and what it became.

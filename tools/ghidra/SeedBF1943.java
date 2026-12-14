@@ -1,7 +1,7 @@
 // Seed the Battlefield 1943 program loaded from default.xex by XEXLoaderWV: create every function the recompiler
 // translated, with its end when .pdata or the manifest gives one, then apply names. Run as a headless preScript
 // (before auto analysis) with the seeds folder as the only argument:
-//   -preScript SeedBF1943.java F:\BF-1942-MP-Decompuild\seeds
+//   -preScript SeedBF1943.java "F:\1943 Reborn\Recomp\BF-1942-MP-Decomp\build\seeds"
 // Seeds come from tools/make_seeds.py. Adapted from the King Kong decomp's SeedKingKong.java (same author): the
 // function and name steps unchanged, the King Kong script globals and comments steps left out.
 //@category BF1943
@@ -29,7 +29,7 @@ public class SeedBF1943 extends GhidraScript {
 	@Override
 	protected void run() throws Exception {
 		String[] args = getScriptArgs();
-		File dir = new File(args.length > 0 ? args[0] : "F:\\BF-1942-MP-Decomp\\build\\seeds");
+		File dir = new File(args.length > 0 ? args[0] : "F:\\1943 Reborn\\Recomp\\BF-1942-MP-Decomp\\build\\seeds");
 
 		// XEXLoaderWV maps the sections at their real addresses (its image base field may differ; do not rebase).
 		var textBlock = currentProgram.getMemory().getBlock(".text");

@@ -53,11 +53,18 @@
 #endif
 
 #include "comms.h"
+#include "xmas_boss_client.h"  // DevCamera (BF_DEV_BOSS_CAM)
+#include "xmas_coral_client.h"  // DevCamera (BF_DEV_CORAL_CAM)
+#include "xmas_presents_client.h"  // DevCamera (BF_DEV_PRESENTS_CAM)
+#include "flash_keys.h"
 #include "free_cam.h"
 
+#include "mnk_actions.h"
 REXCVAR_DEFINE_BOOL(bf_look, true, "BF1943/Controls",
                     "Camera turning: true every frame (our look system), false 30 times a second as on the Xbox 360");
 REXCVAR_DEFINE_DOUBLE(bf_mouse_sensitivity, 1.0, "BF1943/Controls", "Mouse sensitivity, 0.1 to 5 (times)");
+REXCVAR_DEFINE_DOUBLE(bf_mouse_vertical_scale, 100.0, "BF1943/Controls",
+                      "Mouse vertical speed against the horizontal, 50 to 200 (%): on foot, in vehicles and planes");
 REXCVAR_DEFINE_DOUBLE(bf_mouse_vehicle_sensitivity, 1.0, "BF1943/Controls",
                       "Mouse speed in vehicles and their guns, 0.1 to 5 (times): the mouse's own, apart from on foot");
 REXCVAR_DEFINE_DOUBLE(bf_mouse_zoom_sensitivity, 100.0, "BF1943/Controls",
@@ -118,6 +125,8 @@ int ActiveBindSet();                                      // vehicle_binds.cpp: 
 // 18 Nov 2026: the keys are the seat's binding set's (vehicle_binds.cpp). A vehicle's own set may put the wheel on the
 // right bumper (its copy of the infantry's leaves it off); a gunner's seat uses the infantry's, without it as before.
 void WheelNotch(int direction) {
+  if (flash_keys::Wheel(direction)) return;  // the game's own screens: up and down there (flash_keys.cpp)
+  if (mnk::WheelNotch(direction)) return;  // native keyboard and mouse: the rows that name the wheel (mnk_actions.cpp)
   static const std::pair<const char*, uint16_t> kBinds[] = {
       {"keybind_a", 0x1000},          {"keybind_b", 0x2000},           {"keybind_x", 0x4000},
       {"keybind_y", 0x8000},          {"keybind_left_shoulder", 0x0100}, {"keybind_right_shoulder", 0x0200},
@@ -361,11 +370,14 @@ class Listener : public rex::ui::WindowInputListener {
     // show keys (game_menu.cpp NoteMatchDevice).
     if (std::fabs(e.dx()) + std::fabs(e.dy()) >= 2.0f) bf1943::NoteMatchDevice(true);
     if (bf1943::freecam::TakeMouse(e.dx(), e.dy())) return;  // the admin's free camera looks (free_cam.cpp)
+    // The vertical speed against the horizontal (N5, docs/native-input.md; Bad Company 2's MouseSensitivityY beside
+    // its X): on foot, in vehicles and in planes alike.
+    const float dy = e.dy() * float(std::clamp(REXCVAR_GET(bf_mouse_vertical_scale), 50.0, 200.0) / 100.0);
     std::lock_guard lock(g.mutex);
     g.raw_dx += e.dx();
-    g.raw_dy += e.dy();
-    g.vehicle_dx += e.dx(), g.vehicle_dy += e.dy(), g.vehicle_moved = Clock::now();
-    g.pad_moves.push_back({Clock::now(), e.dx(), e.dy()});
+    g.raw_dy += dy;
+    g.vehicle_dx += e.dx(), g.vehicle_dy += dy, g.vehicle_moved = Clock::now();
+    g.pad_moves.push_back({Clock::now(), e.dx(), dy});
     if (g.pad_moves.size() > 4096) g.pad_moves.pop_front();  // no pad reads (a loading screen): keep it bounded
   }
   // Keyboard & mouse: the wheel toggles the weapon, a notch a press (WheelNotch).
@@ -983,6 +995,40 @@ namespace bf1943 {
 void RemoteEasePlacing(uint32_t entity);  // remote_ease.cpp: other players' network corrections eased
 void RemoteEasePlaced(uint8_t* base, uint32_t entity);
 }  // namespace bf1943
+#if defined(BF_DEV_TOOLS)
+namespace {
+void DevAimNan(const uint8_t* base, uint32_t entity, uint32_t out, const char* reader, const char* when);  // below
+}  // namespace
+#endif
+namespace {
+// Rendering plan 3B1 (5 Dec 2026): the aim matrix's fourth words. sub_822047F8 builds the matrix's rows from floats it
+// stores on its stack and loads back 16 bytes at a time (lvx128 at r1+80 and r1+96 after three stfs each): the fourth
+// word of each row is stack it never wrote. Called by the game at its usual depth that word is mostly harmless; called
+// from our once a frame rebuild (PrepareAim, inside the camera's and the first person model's calls, at another
+// depth) it held NaN patterns (FFFFFFFF, FFFFFFFE, FFC00000) in every frame of a turn (runs ab_aimnan2 against
+// ab_aimnan_nolook: none with bf_look off but one word in a whole match). The first person arms are posed from this
+// matrix, so their bone rows reached the vertex shaders with a NaN fourth word (the bad position check, 120 to 830
+// draws in 2 minutes of turning, VS E419D92E7C0A38E8 and others: the horizon band's candidates), and a skinned vertex's
+// w with them: the black band AMD draws (horizon-0486), hidden since 0.4.8.6 by the guard. Any fourth word that is not
+// a finite number is set as an affine matrix has it (0, 0, 0, 1), after the game's builds and ours alike.
+void SanitizeAimPads(uint8_t* base, uint32_t entity) {
+  if (!entity) return;
+  bool fixed = false;
+  for (int r = 0; r < 4; ++r) {
+    const uint32_t at = entity + 688 + uint32_t(r) * 16 + 12;
+    if ((LoadBits(base, at) & 0x7F800000u) == 0x7F800000u) {
+      StoreF(base, at, r == 3 ? 1.0f : 0.0f);
+      fixed = true;
+    }
+  }
+  if (!fixed) return;
+  static std::atomic<uint64_t> count{0};
+  const uint64_t n = ++count;
+  if (n <= 4 || (n & (n - 1)) == 0)
+    REXLOG_INFO("BF look: an aim matrix's fourth words were not numbers (stack its builder never wrote) and were set "
+                "to 0 0 0 1 ({} times so far)", n);
+}
+}  // namespace
 REX_EXTERN(__imp__sub_822047F8);
 REX_HOOK_RAW(sub_822047F8) {
 #if defined(BF_DEV_TOOLS)
@@ -991,8 +1037,17 @@ REX_HOOK_RAW(sub_822047F8) {
   const uint32_t entity = ctx.r3.u32;
   bf1943::RemoteEasePlacing(entity);
   __imp__sub_822047F8(ctx, base);
+  SanitizeAimPads(base, entity);
   bf1943::RemoteEasePlacing(0);
   bf1943::RemoteEasePlaced(base, entity);
+#if defined(BF_DEV_TOOLS)
+  bool mine;
+  {
+    std::lock_guard lock(g.mutex);
+    mine = entity && entity == g.entity;
+  }
+  if (mine) DevAimNan(base, entity, 0, "game", "after the game's own build");
+#endif
 }
 
 namespace {
@@ -1094,6 +1149,39 @@ namespace {
 // The camera controller sub_8228C6F0's call of the transform: every frame on foot, never in a vehicle (runs jump1 and
 // ms_boat2: 6,797 calls on foot, none in 9,239 boat frames, where only the call from 0x8220C820 runs).
 constexpr uint32_t kFootCameraCaller = 0x8228C770;
+#if defined(BF_DEV_TOOLS)
+// BF_DEV_AIM_NAN=1 (rendering plan 3B1, 5 Dec 2026: the first person arms' bone rows reached the shaders with an x86
+// NaN in their fourth word while the view turned, only with bf_look on): the aim matrix (entity+688, 16 words), its
+// vector at +736 (4 words) and, given, a camera matrix (16 words) checked for words that are not numbers or infinite;
+// each case logged once with where it was seen.
+void DevAimNan(const uint8_t* base, uint32_t entity, uint32_t out, const char* reader, const char* when) {
+  static const bool on = std::getenv("BF_DEV_AIM_NAN") != nullptr;
+  if (!on || !entity) return;
+  // Each case (what, word, value, reader, when) logged the first time, and all counted every 10 s.
+  static std::mutex m;
+  static std::map<std::string, uint64_t> seen;
+  static auto said = Clock::now();
+  std::lock_guard lock(m);
+  auto scan = [&](uint32_t at, int words, const char* what) {
+    for (int i = 0; i < words; ++i) {
+      const uint32_t v = LoadBits(base, at + uint32_t(i) * 4);
+      if ((v & 0x7F800000u) != 0x7F800000u) continue;
+      const std::string key = fmt::format("{} word {} = {:08X} ({} reader, {})", what, i, v, reader, when);
+      if (seen[key]++ == 0)
+        REXLOG_WARN("BF aim NaN: {}; first at update {} tick {}", key, bf1943::ClientUpdates(), bf1943::ClientTicks());
+    }
+  };
+  scan(entity + 688, 16, "aim matrix +688");
+  scan(entity + 736, 4, "aim vector +736");
+  if (out) scan(out, 16, "camera matrix");
+  if (Clock::now() - said > std::chrono::seconds(10) && !seen.empty()) {
+    said = Clock::now();
+    std::string all;
+    for (const auto& [k, n] : seen) all += fmt::format("\n  {}x {}", n, k);
+    REXLOG_INFO("BF aim NaN counts:{}", all);
+  }
+}
+#endif
 // This frame's aim matrix for the local soldier, before the first reader of the frame: the camera (sub_82201188) or
 // the first person model (sub_821F99B0, which reads it too). Rebuilt once a frame with this frame's turn, then carried
 // along the walk. Done only in the camera before, the gun read the matrix a frame behind, or the game's own tick
@@ -1161,12 +1249,19 @@ bool PrepareAim(PPCContext& ctx, uint8_t* base, uint32_t entity, const char* rea
     }
 #endif
   }
+#if defined(BF_DEV_TOOLS)
+  if (refresh) DevAimNan(base, entity, 0, reader, "before the rebuild");
+#endif
   if (refresh) {
     const PPCContext saved = ctx;
     ctx.r3.u64 = entity;
     __imp__sub_822047F8(ctx, base);
     ctx = saved;
+    SanitizeAimPads(base, entity);
   }
+#if defined(BF_DEV_TOOLS)
+  if (refresh) DevAimNan(base, entity, 0, reader, "after the rebuild");
+#endif
   {
     // Walking on every frame, on foot only (while the aim update runs).
     const auto now = Clock::now();
@@ -1331,8 +1426,8 @@ namespace {
 // BF_DEV_CAMERA_TOUR=<spots>[:<seconds at each>[:<seed>]] (tests; TekRantGaming, 9 Nov: test all over each map, not only at
 // the spawn): the local camera (only: the soldier stays where it is, nothing reaches the server) moved to random spots
 // of the level by turns, two inland (ground 2 m or more above the water) for each at the coast (ground from 4 m below
-// the water to 1.5 m above it), at eye height over the ground or 2.5 m over the water. The ground from the grass's
-// height probe (NativeXRenderer GrassProbe), so grass must be on. It starts 8 s after the first camera in the level;
+// the water to 1.5 m above it), at eye height over the ground or 2.5 m over the water. The ground from the renderer's
+// height probe (NativeXRenderer GroundProbe, terrain.h). It starts 8 s after the first camera in the level;
 // each spot is logged ("BF dev camera: spot") for the run's screenshots to be matched by time. Turning is the match
 // script's (BF_MATCH_SCRIPT, e.g. rsr held).
 struct Tour {
@@ -1446,7 +1541,7 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
       if (!t.watch && t.points.empty() && (!t.at_spot || t.asked)) {
         uint32_t id = 0;
         float ground = 0;
-        if (t.asked && native_x_renderer::GrassProbeResult(&id, &ground) && id == t.probe) {
+        if (t.asked && native_x_renderer::GroundProbeResult(&id, &ground) && id == t.probe) {
           t.asked = false;
           ++t.tries;
           const bool coast_wanted = t.index % 3 == 2 && t.tries < 400;
@@ -1462,7 +1557,7 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
         if (!t.at_spot && !t.asked) {
           t.probe_x = -900.0f + 1800.0f * TourRand();
           t.probe_z = -900.0f + 1800.0f * TourRand();
-          native_x_renderer::GrassProbe(t.probe_x, t.probe_z, ++t.probe);
+          native_x_renderer::GroundProbe(t.probe_x, t.probe_z, ++t.probe);
           t.asked = true;
         }
       }
@@ -1494,6 +1589,17 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
         const float d = std::hypot(t.look_at[0] - t.x, t.look_at[2] - t.z);
         StoreF(base, out + 48, t.look_at[0] + fx * d);  // row 2 is the view's back (run nlight2)
         StoreF(base, out + 56, t.look_at[2] + fz * d);
+        // BF_DEV_CAMERA_PITCH=1 (tests, 14 Dec 2026: a look up into the falling snow): the view also tilted to the
+        // point's height (the soldier's aim keeps it level): the back and up rows turned about the right row.
+        static const bool pitch = [] {
+          const char* v = std::getenv("BF_DEV_CAMERA_PITCH");
+          return v && *v == '1';
+        }();
+        if (pitch && d > 1e-3f) {
+          const float a = std::atan2(t.look_at[1] - t.y, d), c = std::cos(a), s = std::sin(a);
+          StoreF(base, out + 16, fx * s), StoreF(base, out + 20, c), StoreF(base, out + 24, fz * s);
+          StoreF(base, out + 32, fx * c), StoreF(base, out + 36, -s), StoreF(base, out + 40, fz * c);
+        }
       }
     }
   }
@@ -1516,6 +1622,9 @@ REX_HOOK_RAW(sub_82201188) {
   }
   const uint32_t out = ctx.r4.u32;
   __imp__sub_82201188(ctx, base);
+#if defined(BF_DEV_TOOLS)
+  DevAimNan(base, entity, out, "camera", "after the camera's transform");
+#endif
   // The map editor's flying camera (map_editor.cpp), and the game's own kept for where it starts.
   if (entity && out && entity == g.entity) bf1943::MapEditorCamera(base, out);
 #if defined(BF_DEV_TOOLS)
@@ -1614,8 +1723,41 @@ REX_HOOK_RAW(sub_82201188) {
       StoreF(base, out + 52, at[1] + up);
       StoreF(base, out + 56, at[2] + fz * back);
     }
+    // BF_DEV_BOSS_CAM=1 (the Christmas boss mode's tests): while the boss is up, the camera at one of the mode's views of
+    // it (xmas_boss_client.cpp DevCamera), looking at it; the rows built in the game's own handedness. BF_DEV_CORAL_CAM=1
+    // the same for Santa's Air Raid (xmas_coral_client.cpp DevCamera).
+    float from[3], to[3];
+    if (::bf1943::xmas_boss::DevCamera(from, to) || ::bf1943::xmas_coral::DevCamera(from, to) ||
+        ::bf1943::xmas_presents::DevCamera(from, to)) {
+      float r[3] = {LoadF(base, out + 0), LoadF(base, out + 4), LoadF(base, out + 8)};
+      float u[3] = {LoadF(base, out + 16), LoadF(base, out + 20), LoadF(base, out + 24)};
+      const float b0[3] = {LoadF(base, out + 32), LoadF(base, out + 36), LoadF(base, out + 40)};
+      const float hand = (r[1] * u[2] - r[2] * u[1]) * b0[0] + (r[2] * u[0] - r[0] * u[2]) * b0[1] +
+                         (r[0] * u[1] - r[1] * u[0]) * b0[2];
+      float bk[3] = {from[0] - to[0], from[1] - to[1], from[2] - to[2]};
+      const float bn = std::sqrt(bk[0] * bk[0] + bk[1] * bk[1] + bk[2] * bk[2]);
+      for (float& v : bk) v /= std::max(bn, 1e-3f);
+      // right = Y x back, up = back x right: cross(right, up) = back; flipped when the game's is the other hand.
+      r[0] = bk[2], r[1] = 0.0f, r[2] = -bk[0];
+      const float rn = std::sqrt(r[0] * r[0] + r[2] * r[2]);
+      r[0] /= std::max(rn, 1e-3f), r[2] /= std::max(rn, 1e-3f);
+      u[0] = bk[1] * r[2] - bk[2] * r[1], u[1] = bk[2] * r[0] - bk[0] * r[2], u[2] = bk[0] * r[1] - bk[1] * r[0];
+      if (hand < 0.0f) r[0] = -r[0], r[2] = -r[2];
+      for (int i = 0; i < 3; ++i) {
+        StoreF(base, out + 0 + 4 * i, r[i]);
+        StoreF(base, out + 16 + 4 * i, u[i]);
+        StoreF(base, out + 32 + 4 * i, bk[i]);
+        StoreF(base, out + 48 + 4 * i, from[i]);
+      }
+    }
   }
 #endif
+  // NativeXRenderer D605: the local soldier's camera where the game puts it (the world's space, on a carrier too), for
+  // the Christmas pieces' camera in a picture without terrain.
+  if (entity && out && entity == g.entity) {
+    const float eye[3] = {LoadF(base, out + 48), LoadF(base, out + 52), LoadF(base, out + 56)};
+    native_x_renderer::SetMainCameraEye(eye);
+  }
 }
 
 // The soldier's yaw getter, read each frame by the camera, the gun and the body.

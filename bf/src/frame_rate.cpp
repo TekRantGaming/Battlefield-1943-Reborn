@@ -191,6 +191,12 @@ namespace bf1943 {
 // time less this is what the frames took, so a capped run still shows how much room there was.
 std::atomic<uint64_t> g_limit_waited_us{0};
 uint64_t TakeLimitWaitedUs() { return g_limit_waited_us.exchange(0); }
+// opt-linux (14 Dec 2026, tests): the time the game's D3D throttle (sub_821659B0's loop, the hook below) waited since
+// the last call, for BF_FRAME_PARTS (frame_stats.cpp): which part of a frame swings when frames come in pairs.
+std::atomic<uint64_t> g_throttle_waited_us{0};
+uint64_t TakeThrottleWaitedUs() { return g_throttle_waited_us.exchange(0); }
+// All the throttle's waits since the start (never reset): bf_gpu_pacing's test of whether the card is the limit.
+std::atomic<uint64_t> g_throttle_total_us{0};
 }
 
 // Our frame limit, before each present: wait until 1/bf_max_fps after the last frame (a high resolution timer, then
@@ -223,6 +229,98 @@ int64_t LastGuestPresentMs() { return g_last_present_ms.load(std::memory_order_r
 void SetPacingWindow(void* native_window) { g_pacing_window.store(native_window, std::memory_order_relaxed); }
 void NoteWindowMinimized(bool minimized) { g_window_minimized.store(minimized, std::memory_order_relaxed); }
 }  // namespace bf1943
+// bf_gpu_pacing (opt-linux and opt-win, 14 Dec 2026). When the graphics card is the limit, the game's frames came in
+// short/long pairs: the game's thread finds its D3D fence already passed, runs a frame straight through, then waits a
+// whole frame in the throttle (sub_821659B0). The presents stay even, so each shown frame carried uneven game time:
+// judder in motion at the same frame rate. ROG Ally in a storm (median 28.5 ms): short frames 7.1 ms with the throttle
+// 0.07 ms, long 51.4 ms with 24.3 ms; RTX 4070 Ti (110 FPS): 1.9 ms with 0, 16.4 ms with 6.3 (docs/OPTIM-LINUX-1214.md
+// R4). While the throttle has waited in most recent frames (the card the limit), each frame starts no sooner than
+// bf_gpu_pacing_ratio of the frames' average interval after the last: the card's rate, without the pairs. With the
+// card not the limit the throttle does not wait, so a game held by the processor (uneven frames of its own) is never
+// held. opt-win's prototype on the 4070 Ti (the storm, uncapped, 0.9): pairs 13.9% -> 0.1%, p99 17.1 -> 12.8 ms, 1% low
+// 56 -> 74 FPS, the same 110 FPS; a median floor at 0.8 without the test moved the tail far less (p99 17.2 -> 16.7).
+// On by default (14 Dec, measured on both): ROG Ally in the storm at Low, p99 56 -> 44 ms, frames over 50 ms about 290 ->
+// 1 to 7 a run, the same FPS; the 4070 Ti's storm 1% low 58 -> 77 FPS, p99 17 -> 12.5 ms. Where the limit or V-Sync sets
+// the rate, or the processor is the limit, it holds no frame and nothing changed (90 and 60 caps, the Ally at its 120
+// cap, the Ally with V-Sync off at 138 FPS); --bf_gpu_pacing=false turns it off.
+REXCVAR_DEFINE_BOOL(bf_gpu_pacing, true, "BF1943",
+                    "Even out frames when the graphics card is the limit (each frame held to a part of the average)");
+REXCVAR_DEFINE_DOUBLE(bf_gpu_pacing_ratio, 0.9, "BF1943",
+                      "bf_gpu_pacing: each frame at least this part of the frames' average interval (0.5 to 0.95)");
+// A wait until a moment: a high resolution timer to 0.5 ms before it, then yields (as our limit below).
+static void WaitUntil(std::chrono::steady_clock::time_point until) {
+  using Clock = std::chrono::steady_clock;
+  const auto sleep = until - Clock::now() - std::chrono::microseconds(500);
+  if (sleep > std::chrono::microseconds(200)) {
+#if defined(_WIN32)
+    static thread_local HANDLE timer =
+        CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -std::max<long long>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(sleep).count() / 100);
+    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+      WaitForSingleObject(timer, INFINITE);
+    } else {
+      std::this_thread::sleep_for(sleep);
+    }
+#else
+    std::this_thread::sleep_for(sleep);
+#endif
+  }
+  while (Clock::now() < until) std::this_thread::yield();
+}
+static void GpuPacing() {
+  using Clock = std::chrono::steady_clock;
+  static Clock::time_point last_release{};
+  static double average_ms = 0, bound = 0;
+  static uint64_t throttle_seen = 0, held = 0, frames = 0;
+  // After a stall (a frame of 100 ms or more: a level load, a resume, a hitch) the state starts again, so an average
+  // or a "the card the limit" from before it never holds frames after it; the frames held in the 120 after it are
+  // logged (main session's check, 14 Dec).
+  static uint64_t after_stall = 0, held_after_stall = 0;
+  static double stall_ms = 0;
+  if (!REXCVAR_GET(bf_gpu_pacing)) {
+    last_release = {}, average_ms = 0, bound = 0, after_stall = 0;
+    return;
+  }
+  const auto now = Clock::now();
+  const uint64_t throttle_now = bf1943::g_throttle_total_us.load(std::memory_order_relaxed);
+  const uint64_t waited_us = throttle_now - throttle_seen;
+  throttle_seen = throttle_now;
+  if (last_release.time_since_epoch().count()) {
+    const double ms = std::chrono::duration<double, std::milli>(now - last_release).count();
+    if (ms >= 100) {
+      average_ms = 0, bound = 0, stall_ms = ms, after_stall = 120, held_after_stall = 0;
+      last_release = Clock::now();
+      return;
+    }
+    bound += ((waited_us > 300 ? 1.0 : 0.0) - bound) * 0.05;
+    average_ms += (std::min(ms, average_ms > 0 ? average_ms * 2 : ms) - average_ms) * (average_ms > 0 ? 0.05 : 1.0);
+    if (bound > 0.5 && average_ms > 0) {
+      const double ratio = std::clamp(REXCVAR_GET(bf_gpu_pacing_ratio), 0.5, 0.95);
+      const auto until = last_release + std::chrono::duration_cast<Clock::duration>(
+                                            std::chrono::duration<double, std::milli>(average_ms * ratio));
+      if (now < until) {
+        WaitUntil(until);
+        bf1943::g_limit_waited_us +=
+            uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - now).count());
+        ++held;
+        if (after_stall) ++held_after_stall;
+      }
+    }
+    if (after_stall && --after_stall == 0)
+      REXLOG_INFO("BF frame pacing: after a {:.0f} ms stall, {} of the next 120 frames held (the average now {:.2f} ms, "
+                  "the card the limit {:.2f})",
+                  stall_ms, held_after_stall, average_ms, bound);
+    if (++frames % 1200 == 0) {
+      REXLOG_INFO("BF frame pacing: {} of the last 1200 frames held (at {:.2f} of the average {:.2f} ms); the card "
+                  "the limit {:.2f}",
+                  held, std::clamp(REXCVAR_GET(bf_gpu_pacing_ratio), 0.5, 0.95), average_ms, bound);
+      held = 0;
+    }
+  }
+  last_release = Clock::now();
+}
+
 void LimitFrame() {
   g_last_present_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now().time_since_epoch()).count(),
@@ -298,6 +396,7 @@ void LimitFrame() {
     return;
   }
 #endif
+  GpuPacing();
   const auto now = Clock::now();
   if (fps <= 0) {
     next = now;
@@ -736,6 +835,11 @@ REX_HOOK_RAW(sub_8216B640) {
     thread_local Clock::duration recent[8]{};  // the last waits' lengths (mode 3)
     thread_local uint32_t waits = 0;
     const auto now = Clock::now();
+    if (now - last <= std::chrono::milliseconds(2)) {  // the same wait: its time so far (BF_FRAME_PARTS, bf_gpu_pacing)
+      const uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+      bf1943::g_throttle_waited_us += us;
+      bf1943::g_throttle_total_us += us;
+    }
     if (now - last > std::chrono::milliseconds(2)) {  // a new wait
       if (polls) recent[waits++ % 8] = last - start;
       polls = 0, start = now;

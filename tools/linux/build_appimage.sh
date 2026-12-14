@@ -11,8 +11,8 @@ VERSION="${1:?usage: bf_appimage.sh <version, e.g. 0.1.33-preview> [config] [out
 CONFIG="${2:-Release}"
 BASE="${BF_LINUX_ROOT:-$HOME/bf-linux}"
 OUT_DIR="${3:-$BASE/dist}"
-WT="${BF_LINUX_SOURCE:-${BF_LINUX_MAIN:-/mnt/f/BF-1942-MP-Decomp}}"  # the main tree (from v0.2.0 the Linux work is merged)
-LICENCES="${BF_LICENCES:-/mnt/f/BF-1942-MP-Decomp/runs/release/0.1.33-preview/BF1943-Reborn-0.1.33-preview-windows-x64/licences}"
+WT="${BF_LINUX_SOURCE:-${BF_LINUX_MAIN:-/mnt/f/1943 Reborn/Recomp/BF-1942-MP-Decomp}}"  # the main tree (from v0.2.0 the Linux work is merged)
+LICENCES="${BF_LICENCES:-/mnt/f/1943 Reborn/Recomp/BF-1942-MP-Decomp/runs/release/0.1.33-preview/BF1943-Reborn-0.1.33-preview-windows-x64/licences}"
 ONLINE_HOST="${BF_ONLINE_HOST:?set BF_ONLINE_HOST to the main backend address (the official one, or 127.0.0.1 for a local test)}"
 P=linux-amd64-release
 [ "$CONFIG" = RelWithDebInfo ] && P=linux-amd64-relwithdebinfo

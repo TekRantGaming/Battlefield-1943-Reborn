@@ -157,6 +157,12 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   // reading them takes guest memory again. Returns whether it wrote.
   bool WriteIfChanged(uint32_t address, const uint8_t* data, uint32_t size);
 
+  // D412 (rendering plan stage 3 C4): guest memory in [address, address + size) holds new data that no write report
+  // announced in time (a resolve found changed when it was checked again, ResolvedTextures::RecheckKept): its pages
+  // are taken from guest memory again, and the watches there fire, so a texture loaded while the resolve stood (a
+  // load skipped, D70) is loaded again.
+  void GuestDataChanged(uint32_t address, uint32_t size);
+
   // Before GPU work reads the mirror (draws, texture loads): after uploads, puts the buffer in one state
   // for every way it is read (storage buffer and index buffer), so binding it needs no further barrier.
   void PrepareForRead();
@@ -165,6 +171,9 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   // page's is not known (never copied, or copied through the unwatched pages' copy). The texture cache tells by it
   // whether a texture's data changed: guest memory itself may already hold data the mirror has not received yet.
   uint64_t MirrorHash(uint32_t start, uint32_t length) const;
+  // D604 (a diagnosis line): how many of the pages of [start, start + length) the mirror last copied differently from
+  // what guest memory holds now (a page never copied counts too), of `pages`.
+  uint32_t MirrorPagesBehind(uint32_t start, uint32_t length, uint32_t* pages) const;
 
   // NXR_TRACE_ADDR=<hex physical address> (a bring-up aid): the page holding it is traced, its invalidations, uploads
   // and the texture loads from it; 0 if not set.
@@ -247,6 +256,16 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   uint64_t sparse_fence_value_ = 0;
   std::vector<uint8_t> block_bound_;
   uint32_t blocks_bound_ = 0, bound_logged_mb_ = 0;
+  // Rendering plan stage 3 C1 (D403): the blocks the card refused memory for. Their pages are not recorded as sent (no
+  // hash: the next request copies them again), and at the frame's end every 30 frames each is tried again; once it is
+  // bound, its pages are uploaded whole from guest memory, as a page the game marked valid meanwhile is not requested
+  // again.
+  std::vector<uint32_t> refused_blocks_;
+  uint64_t refused_retried_frame_ = 0;
+  uint32_t refused_recovered_ = 0;
+  std::vector<uint8_t> page_lost_;  // per page: copied while its block had no memory (made on the first refusal)
+  void ForgetRefused(uint32_t start, uint32_t length);
+  void RetryRefused();
   // Per page: the hash of the data last copied into the mirror, 0 if none.
   std::vector<uint64_t> page_hashes_;
   std::vector<uint8_t> snapshot_;

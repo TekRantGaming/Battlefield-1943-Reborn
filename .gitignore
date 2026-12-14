@@ -24,6 +24,10 @@
 !/bf/data/achievements/*.png
 # The server type page's card pictures: stills from TekRantGaming's own 0.4.8 trailer footage (27 Nov 2026).
 !/bf/data/modes/*.jpg
+# The Christmas event's photo textures: ambientCG's CC0 sets packed by tools/xmas_textures.py (D601, 12 Dec 2026).
+!/bf/data/christmas/textures/*.jpg
+# Wake Island Frozen's ice textures: ambientCG's CC0 sets packed by tools/xmas_frozen/textures.py (D602, 13 Dec 2026).
+!/bf/data/christmas/ice/*.jpg
 
 # Builds, test runs and tool output
 /bf/out/

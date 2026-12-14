@@ -512,6 +512,7 @@
     const ImVec2 ra = st.P(48, 167), rb = st.P(267, 640);
     d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
     d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     {
       float y = ra.y;
       // 0.4.2: a category under the mouse is lit, as the menus' rows are; its caption wraps inside the rail.

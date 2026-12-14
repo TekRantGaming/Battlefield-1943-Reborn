@@ -205,7 +205,7 @@ void EventMusicPacket(const uint8_t* b, size_t n, double now) {
   if (n < 9 || (b[0] != 1 && b[0] != 2) || (b[0] == 2 && n < 11)) return;
   const uint8_t theme = b[0] == 2 ? b[9] : 0;
   const bool disco = b[0] == 2 ? (b[10] & 1) != 0 : true;
-  const uint8_t show = b[0] == 2 ? uint8_t((b[10] >> 1) & 3) : 0;
+  const uint8_t show = b[0] == 2 ? uint8_t((b[10] >> 1) & 7) : 0;  // (bits 1 to 3: 4 the Christmas show, D611)
   const bool playing = b[1] == 1;
   const uint16_t play = U16(b + 2);
   float gain;
@@ -309,6 +309,11 @@ void EventMusicReset() {
 // The game's sound thread, each frame it hands the system (audio_settings.cpp, after the weather's): `frame` its 256
 // samples of each of the 6 channels one after the other. The song in the front speakers and, softer, the back ones,
 // at the server's gain and the master volume, faded in over half a second and out over two.
+// D612: the server's song is heard now (playing, or fading out): the Christmas event's own carols and jingles keep
+// quiet meanwhile (christmas_audio.cpp). Set by EventMusicFrame on the sound thread.
+std::atomic<bool> g_event_music_heard{false};
+bool EventMusicHeard() { return g_event_music_heard.load(std::memory_order_relaxed); }
+
 void EventMusicFrame(float* frame, int samples) {
   samples = std::min(samples, 256);
 #if defined(BF_DEV_TOOLS)
@@ -325,6 +330,7 @@ void EventMusicFrame(float* frame, int samples) {
     std::lock_guard lock(g.mutex);
     if (p.flush != g.flush) p.flush = g.flush, p.started = false, p.at = 0;
     const bool want = g.playing && InMatch();
+    g_event_music_heard.store(want || p.fade > 0.0f, std::memory_order_relaxed);  // D612
     // The map's theme (neon80s): its own fade, held through a song's change (kThemeHold), so the look never dips.
     const bool theme_on = g.theme && InMatch() && std::chrono::steady_clock::now() < g.theme_until;
     if (g.theme) p.theme = g.theme;

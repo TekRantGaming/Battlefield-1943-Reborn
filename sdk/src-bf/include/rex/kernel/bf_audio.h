@@ -46,4 +46,13 @@ REX_KERNEL_API void EndDeferredXmaKicks();
  */
 REX_KERNEL_API void RaiseAudioThreadPriority(const char* what);
 
+/**
+ * Linux (opt-linux, 14 Dec 2026): how RaiseAudioThreadPriority raises a thread when the system refuses the nice value
+ * itself, as it does for every normal user (RLIMIT_NICE 0): the title's call (SDL3's SDL_SetLinuxThreadPriority), which
+ * asks RealtimeKit over D-Bus; rtkit grants the threads of a program in the active session up to its MinNiceLevel (-15
+ * on Bazzite). tid: the thread's Linux id; true when the thread now runs at that nice value. Null: no fallback.
+ */
+using NiceFallback = bool (*)(long long tid, int nice);
+REX_KERNEL_API void SetThreadNiceFallback(NiceFallback fallback);
+
 }  // namespace rex::kernel::bf

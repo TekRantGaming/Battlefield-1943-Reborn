@@ -482,6 +482,21 @@ C_BROADCAST = 11
 # the message (each a length byte and text). A game from v0.4.8 leaves the match and shows them in its notice pop-up;
 # an older one ignores it and gets the same text in the broadcast box (Comms.tell) just before its link is dropped.
 C_KICKED = 12
+# Squad management (bf/src/squads.cpp, docs/SQUADS.md): a game's request (op, squad, a name), the squads' state to
+# everyone (version 1, the US's and Japan's private squads as 3 bytes each, then each squad's leader: team, squad, name)
+# and a note to one player (id, kind, squad, name; three times). The dedicated server decides: the requests go to its
+# --bf_squad_inbox folder, its answers come back in its --bf_squad_events file.
+C_SQUAD, C_SQUADS, C_SQUAD_NOTE = 14, 15, 16
+SQUAD_ASK, SQUAD_INVITE = 7, 8
+SQUAD_REQUESTS_PER, SQUAD_REQUESTS_OVER = 5, 5.0  # as chat's 5 in 5 s (squads.cpp holds the same limit)
+SQUAD_INBOX_MAX = 512  # requests waiting for the server: past this (no server reading them) new ones are dropped
+# The server's events (0.4.8.10): every 2 s to every player, version 1 and the flags (bit 0 the Christmas event), from
+# --events-file (events.json next to broadcast.json: {"christmas": true}), read again when it changes. The event server
+# alone switches an event on (TekRantGaming, 9 Dec 2026); a game takes it only from an official server, as the
+# Community Night show. A game older than 0.4.8.10 ignores it.
+C_EVENTS = 17
+EVENTS_VERSION = 1
+EVENT_CHRISTMAS = 1
 BROADCAST_KINDS = {'custom': 0, 'update': 1, 'restart': 2, 'maintenance': 3}
 COMMS_PROTOCOL = 1
 CHAT_ALL, CHAT_TEAM, CHAT_SQUAD = 0, 1, 2
@@ -501,6 +516,7 @@ class CommsClient:
         self.chat_times = []
         self.chat_seen = []  # the last message numbers: each message comes twice (UDP may lose one)
         self.voice_second, self.voice_count = 0, 0
+        self.squad_times = []  # its last squad requests: at most SQUAD_REQUESTS_PER in SQUAD_REQUESTS_OVER seconds
         self.mute = (None, None)  # (the ban list's stamp, the mute entry then): GameHost.muted
         self.mute_told = 0.0
 
@@ -538,6 +554,22 @@ class Comms:
         self.balance_seq = 0
         self.balance_looked = 0.0
         self.server_msg = 0         # the number of the host's own chat lines (each client keeps the first of each)
+        # Squad management: --squad-inbox (the server reads and deletes each file) and --squad-events (as the balance's).
+        self.squad_inbox = ''
+        self.squad_events = ''
+        self.squad_pos = None
+        self.squad_seq = 0
+        self.squad_looked = 0.0
+        self.squad_state = None     # the body of the last SQUADS (None: the server has said nothing yet)
+        self.squad_sent = 0.0
+        self.squad_note_id = 0
+        self.squad_file_n = 0
+        # The server's events: --events-file (C_EVENTS).
+        self.events_file = ''
+        self.events_flags = 0
+        self.events_stamp = None   # the file's (mtime, size) last read
+        self.events_looked = 0.0
+        self.events_sent = 0.0
 
     def send(self, kind, body, addr):
         self.host.transport.sendto(COMMS + bytes([kind]) + body, addr)
@@ -652,6 +684,80 @@ class Comms:
         except (TypeError, ValueError):
             seconds = 10
         self.broadcast(m.get('text', ''), str(m.get('kind', 'custom')), seconds)
+
+    def read_events_file(self, now):
+        """The event server's switches (events.json): {"christmas": true}. No file, or a bad one, is no event."""
+        if not self.events_file or now - self.events_looked < 2:
+            return
+        self.events_looked = now
+        try:
+            st = os.stat(self.events_file)
+            stamp = (st.st_mtime, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self.events_stamp:
+            return
+        self.events_stamp = stamp
+        flags = 0
+        if stamp is None:
+            # The file gone: every mode off too (from its next round), not only the look (before the polish pass the
+            # modes' switch files kept "1").
+            for mode in self.modes():
+                if mode:
+                    mode.set_config(None, self.events_file)
+        else:
+            try:
+                # utf-8-sig: Notepad and Windows PowerShell's Set-Content write a byte order mark first.
+                with open(self.events_file, encoding='utf-8-sig') as f:
+                    m = json.load(f)
+                if m.get('christmas') is True:
+                    flags |= EVENT_CHRISTMAS
+                # The Christmas boss mode (server/xmas_boss.py): its own switch, and the Christmas look with it.
+                if self.host.xmas:
+                    self.host.xmas.set_config(m.get('boss'), self.events_file)
+                    if self.host.xmas.on():
+                        flags |= EVENT_CHRISTMAS
+                # Santa's Air Raid (server/xmas_coral.py): its own switch, and the Christmas look with it.
+                if self.host.coral:
+                    self.host.coral.set_config(m.get('coral'), self.events_file)
+                    if self.host.coral.on():
+                        flags |= EVENT_CHRISTMAS
+                # Present Run (server/xmas_presents.py): its own switch, and the Christmas look with it.
+                if self.host.presents:
+                    self.host.presents.set_config(m.get('presents'), self.events_file)
+                    if self.host.presents.on():
+                        flags |= EVENT_CHRISTMAS
+                # Capture the Flag on Guadalcanal (server/xmas_ctf.py; 14 Dec 2026): its own switch.
+                if getattr(self.host, 'ctf', None):
+                    self.host.ctf.set_config(m.get('ctf'), self.events_file)
+                # Wake Island Frozen (server/xmas_frozen.py): its own switch, and the Christmas look with it.
+                if self.host.frozen:
+                    self.host.frozen.set_config(m.get('frozen'), self.events_file)
+                    if self.host.frozen.on():
+                        flags |= EVENT_CHRISTMAS
+            except (OSError, ValueError, TypeError, AttributeError) as e:
+                self.host.note('comms: the events file could not be read (%s: %s): no event' % (type(e).__name__, e))
+        if flags != self.events_flags:
+            self.host.note('comms: the Christmas event is %s (%s)' % ('on' if flags & EVENT_CHRISTMAS else 'off',
+                                                                     self.events_file))
+            self.events_sent = 0.0  # told at once
+        self.events_flags = flags
+
+    def modes(self):
+        """The Christmas modes' host sides (None where not made: no server folder, or a test's host)."""
+        return tuple(getattr(self.host, name, None) for name in ('xmas', 'coral', 'presents', 'ctf'))
+
+    def send_events(self, now):
+        if not self.events_file or not self.clients or now - self.events_sent < 2:
+            return
+        self.events_sent = now
+        flags = self.events_flags
+        # A Christmas mode's round still running (switched off mid-round, it plays to its end): its look stays with it.
+        if any(mode and mode.phase != 0 for mode in self.modes()):
+            flags |= EVENT_CHRISTMAS
+        body = struct.pack('>BB', EVENTS_VERSION, flags)
+        for c in self.clients.values():
+            self.send(C_EVENTS, body, c.addr)
 
     def read_restart_notice(self, now):
         if not self.notice_file or now - self.notice_looked < 2.0:
@@ -778,18 +884,114 @@ class Comms:
                     if d2 > VOICE_RANGE * VOICE_RANGE:
                         continue
                 self.send(C_VOICE_RELAY, relay, other.addr)
+        elif kind == C_SQUAD:
+            op, squad, n = struct.unpack_from('>BBB', body)
+            target = body[3:3 + n].decode('utf-8', 'replace')
+            client.squad_times = [t for t in client.squad_times if now - t < SQUAD_REQUESTS_OVER]
+            if len(client.squad_times) >= SQUAD_REQUESTS_PER:
+                return  # more than 5 in 5 s from this player
+            client.squad_times.append(now)
+            if op in (SQUAD_ASK, SQUAD_INVITE) and self.host.muted(client):
+                return  # a muted player puts no box on another player's screen
+            if self.squad_inbox and 1 <= op <= 10:
+                try:
+                    waiting = sum(1 for e in os.scandir(self.squad_inbox) if e.name.endswith('.txt'))
+                except OSError:
+                    waiting = 0
+                if waiting >= SQUAD_INBOX_MAX:
+                    return  # the server is not reading them: no pile of files on its disk
+                line = '\t'.join(clean_field(v) for v in (client.name, str(op), str(squad), target)) + '\n'
+                os.makedirs(self.squad_inbox, exist_ok=True)
+                self.squad_file_n += 1
+                name = '%d-%06d' % (int(time.time() * 1000), self.squad_file_n)
+                path = os.path.join(self.squad_inbox, name + '.tmp')
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(line)
+                os.replace(path, os.path.join(self.squad_inbox, name + '.txt'))  # whole, or not there
+        elif kind in (21 + 1, 21 + 2):  # Capture the Flag's drop and take keys (server/xmas_ctf.py C_CTF_DROP, C_CTF_TAKE)
+            if getattr(self.host, 'ctf', None):
+                self.host.ctf.ask(kind, client.name, now)
         elif kind == C_BYE:
             self.host.note('comms: %s out' % client.name)
             del self.clients[addr]
             self.roster_at = 0
 
+    def read_squad_events(self, now):
+        if not self.squad_events or now - self.squad_looked < 0.25:
+            return
+        self.squad_looked = now
+        try:
+            size = os.path.getsize(self.squad_events)
+        except OSError:
+            return
+        if self.squad_pos is None or size < self.squad_pos:
+            self.squad_pos, self.squad_seq = 0, 0  # the server writes a new file each run: all of it is this run's
+        if size == self.squad_pos:
+            return
+        with open(self.squad_events, 'rb') as f:
+            f.seek(self.squad_pos)
+            data = f.read(size - self.squad_pos)
+        end = data.rfind(b'\n') + 1
+        self.squad_pos += end
+        for line in data[:end].splitlines():
+            try:
+                m = json.loads(line)
+                seq = int(m.get('seq', 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if seq and seq <= self.squad_seq:
+                continue
+            self.squad_seq = seq or self.squad_seq
+            try:
+                self.squad_event(m)
+            except (ValueError, TypeError, AttributeError) as e:  # one bad line: the others still apply
+                self.host.note('comms: a squad event skipped (%s: %s)' % (type(e).__name__, e))
+
+    def squad_event(self, m):
+        if m.get('kind') == 'state':
+            body = bytes([1])
+            for mask in (int(m.get('us') or 0), int(m.get('japan') or 0)):
+                body += struct.pack('>I', mask & 0xFFFFFF)[1:]
+            leaders = [l for l in m.get('leaders') or [] if isinstance(l, list) and len(l) == 3][:48]
+            body += bytes([len(leaders)])
+            for team, squad, name in leaders:
+                body += bytes([int(team) & 0xFF, int(squad) & 0xFF]) + short_text(str(name)[:64])
+            # Sent at the next tick, but at most every half second (a squad made private and public again and again).
+            self.squad_state, self.squad_sent = body, min(self.squad_sent, time.monotonic() - 1.5)
+        elif m.get('kind') == 'note':
+            to = str(m.get('to', ''))
+            self.squad_note_id = self.squad_note_id % 0xFFFF + 1
+            body = struct.pack('>HBB', self.squad_note_id, int(m.get('note') or 0) & 0xFF, int(m.get('squad') or 0) & 0xFF) + \
+                short_text(str(m.get('name', ''))[:64])
+            for c in self.clients.values():
+                if plain_name(c.name) == to:
+                    for _ in range(3):
+                        self.send(C_SQUAD_NOTE, body, c.addr)
+
     def tick(self, now):
+        try:
+            self.read_squad_events(now)
+        except Exception as e:  # never the host's own loop for a message
+            if not getattr(self, 'squad_error', None):
+                self.squad_error = True
+                self.host.note('comms: the squad events could not be read (%s: %s)' % (type(e).__name__, e))
+        if self.squad_state is not None and self.clients and now - self.squad_sent > 2:
+            self.squad_sent = now
+            for c in self.clients.values():
+                self.send(C_SQUADS, self.squad_state, c.addr)
         try:
             self.read_balance_file(now)
         except Exception as e:  # never the host's own loop for a message
             if not getattr(self, 'balance_error', None):
                 self.balance_error = True
                 self.host.note('comms: the balance file could not be read (%s: %s)' % (type(e).__name__, e))
+        try:
+            self.read_events_file(now)
+            self.send_events(now)
+        except Exception as e:  # never the host's own loop for a message
+            if not getattr(self, 'events_error', None):
+                self.events_error = True
+                self.host.note('comms: the events could not be sent (%s: %s)' % (type(e).__name__, e))
         try:
             self.read_broadcast_file(now)
         except Exception as e:  # never the host's own loop for a message (run bcast1: an error here stopped it)
@@ -822,6 +1024,20 @@ class Comms:
             body = bytes([min(len(self.clients), 64)]) + entries
             for c in self.clients.values():
                 self.send(C_ROSTER, body, c.addr)
+
+
+def clean_field(s):
+    """A field of a squad request line: no tabs or line ends."""
+    return ''.join(' ' if c in '\t\r\n' else c for c in str(s))[:64]
+
+
+def plain_name(name):
+    """A player's name without its clan tag ("[TAG]Name" is "Name"), as bf/src/squads.cpp compares names."""
+    if len(name) > 2 and name[0] == '[':
+        close = name.find(']')
+        if close != -1 and close + 1 < len(name):
+            return name[close + 1:]
+    return name
 
 
 def short_text(s):
@@ -1132,6 +1348,207 @@ CLASSIC_WORLD = {'day_night': False, 'hour': 16.0, 'day_minutes': 0.0, 'cover': 
                  'fog': 0.0, 'ground_fog': 0.0, 'wind': 0.3, 'cloud_height': 450.0}
 
 
+# The weather by category (the user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dust; and then
+# their own storm selection, such as Thunderstorm or Hurricane for Rain, Blizzard for Snow, and Sandstorm for Dust";
+# then Storm type and Intensity rows of their own: "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full,
+# since Fair is the default weather without a storm type"). WeatherSphere's lines and their measured values
+# (bf/third_party/weathersphere/cpp/port/weather_presets.cpp, the same rows in the same order: their numbers are on the
+# wire; tools/test_weather_presets.py compares the two). A line: id, category, storm type (0 a thunderstorm, 1 a
+# hurricane). Its values, Fair then Storm - Light, Medium, Heavy, Full (a line with no storm has its Fair only): cloud
+# cover, weather, wind, distance fog, temperature (degrees C) and dust (0 to 1, not drawn yet).
+WEATHER_CATEGORIES = ('clear', 'rain', 'snow', 'dust')
+WEATHER_LEVELS = ('fair', 'light', 'medium', 'heavy', 'full')
+WEATHER_LINES = (
+    ('clear', 'clear', 0), ('rain', 'rain', 0), ('thunderstorm', 'rain', 0), ('hurricane', 'rain', 1),
+    ('snow', 'snow', 0), ('blizzard', 'snow', 0), ('dust', 'dust', 0), ('sandstorm', 'dust', 0),
+)
+_THUNDER = ((0.750, 0.500, 0.164, 0.300, 15.0, 0.000), (0.850, 0.827, 0.327, 0.775, 15.0, 0.000),
+            (0.900, 0.852, 0.524, 0.850, 15.0, 0.000), (0.950, 0.883, 0.749, 0.925, 15.0, 0.000),
+            (1.000, 0.950, 1.000, 1.000, 15.0, 0.000))
+WEATHER_VALUES = (
+    ((0.000, 0.000, 0.089, 0.000, 15.0, 0.000),),  # clear (the original's Clear Skies)
+    # D523: a category's Soft (its weather with no storm: wet and dripping, a rare few flakes, settled dust).
+    ((0.750, 0.500, 0.164, 0.300, 15.0, 0.000),),  # rain (Soft: no rain falling)
+    _THUNDER,                                       # thunderstorm (Full: Thunderstorm)
+    _THUNDER,                                       # hurricane: the thunderstorm's, storm type 1
+    ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000),),  # snow (Soft: Light Snow's sky, a rare few flakes)
+    # D547: Light to Heavy from the blizzard's Soft, not the Snow preset (weather_presets.cpp).
+    ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000), (0.775, 0.685, 0.253, 0.625, -1.1, 0.000),
+     (0.850, 0.753, 0.464, 0.750, -1.1, 0.000), (0.925, 0.821, 0.715, 0.875, -1.1, 0.000),
+     (1.000, 0.950, 1.000, 1.000, -1.1, 0.000)),   # blizzard (Full: Blizzard)
+    ((0.700, 0.000, 0.032, 0.100, 39.0, 0.300),),  # dust (Soft: settled dust, none in the air)
+    ((0.700, 0.000, 0.032, 0.100, 39.0, 0.300), (0.737, 0.000, 0.164, 0.325, 41.5, 0.962),
+     (0.775, 0.000, 0.354, 0.550, 44.0, 0.975), (0.812, 0.000, 0.586, 0.775, 46.5, 0.988),
+     (0.850, 0.000, 0.854, 1.000, 49.0, 1.000)),   # sandstorm (Full: Sand/Dust Storm)
+)
+LINE_CUSTOM = LEVEL_CUSTOM = 255  # none named / moved by hand
+# 13 Dec's first table's names, read as the nearest of this one.
+_OLD_PRESETS = {'rain_light': (1, 0), 'rain_moderate': (1, 0), 'rain_heavy': (1, 0), 'thunderstorm': (2, 4),
+                'hurricane': (3, 4), 'snow_light': (4, 0), 'snow_moderate': (4, 0), 'blizzard': (5, 4),
+                'dust_light': (6, 0), 'sandstorm': (7, 4)}
+
+
+def is_storm(line):
+    return 0 <= line < len(WEATHER_LINES) and len(WEATHER_VALUES[line]) > 1
+
+
+def default_level(line):
+    return 4 if is_storm(line) else 0
+
+
+def preset_values(line, level):
+    """A line's values at a level (its default for Custom; Fair for a line with no storm)."""
+    rows = WEATHER_VALUES[line if 0 <= line < len(WEATHER_LINES) else 0]
+    if not 0 <= level < len(WEATHER_LEVELS):
+        level = default_level(line)
+    return rows[level if len(rows) > 1 else 0]
+
+
+def preset_id(line, level):
+    """'clear', 'rain' (a line's Fair), 'thunderstorm_heavy', 'rain_custom'; 'custom' with no line."""
+    if not 0 <= line < len(WEATHER_LINES):
+        return 'custom'
+    if level != LEVEL_CUSTOM and not is_storm(line):  # (a storm's bare id is its Full)
+        return WEATHER_LINES[line][0]
+    return '%s_%s' % (WEATHER_LINES[line][0], WEATHER_LEVELS[level] if 0 <= level < len(WEATHER_LEVELS) else 'custom')
+
+
+def preset_from_id(name):
+    """(line, level) for a preset's id (a storm's bare id: its Full), or None."""
+    if name in _OLD_PRESETS:
+        return _OLD_PRESETS[name]
+    for i, row in enumerate(WEATHER_LINES):
+        if name == row[0]:
+            return i, default_level(i)
+        if name.startswith(row[0] + '_'):
+            lv = name[len(row[0]) + 1:]
+            if lv == 'custom':
+                return i, LEVEL_CUSTOM
+            if lv == 'soft':  # D523: Soft is the plain weather's level
+                lv = 'fair'
+            if lv in WEATHER_LEVELS and (is_storm(i) or lv == 'fair'):
+                return i, WEATHER_LEVELS.index(lv)
+    return None
+
+
+class StormWander:
+    """D522's wander (WeatherSphere cpp/port/storm_wander.cpp, gm_host.cpp's), ported for this host for D545: the
+    Christmas event's blizzard. A timer of interval_min to interval_max seconds; at each, a level picked by weight
+    (repeats allowed), reached over transition x the interval from the weather as it is, the clouds, wind and fog by
+    quad_in_out(alpha), the snow by quad_in_out(alpha)^3.1 in precipitation. The level said is the one the snow has
+    gone past halfway to."""
+
+    def __init__(self, line, level, now, seed, interval_min=200.0, interval_max=300.0, transition=0.35,
+                 weights=(1, 1, 1, 1, 1)):
+        self.line, self.from_level = line, level
+        self.to_level = level
+        self.a = self.b = self.now = tuple(now)
+        self.rng = random.Random(seed)
+        lo, hi = sorted((interval_min, interval_max))
+        self.lo, self.hi = max(1.0, lo), max(1.0, hi)
+        self.transition = min(1.0, max(0.0, transition))
+        self.weights = weights
+        self.timer = self.duration = self.since = 0.0
+        self.interval = self.lo + (self.hi - self.lo) * self.rng.random()
+
+    @staticmethod
+    def quad_in_out(a):
+        a = min(1.0, max(0.0, a))
+        return 2 * a * a if a < 0.5 else 1 - (2 - 2 * a) ** 2 / 2
+
+    @staticmethod
+    def precipitation(weather):
+        x = min(1.0, max(0.0, (weather - 0.55) / 0.4))
+        return x * x * (3 - 2 * x)
+
+    @staticmethod
+    def weather_of(p):
+        p = min(1.0, max(0.0, p))
+        x = 0.5 - math.sin(math.asin(1 - 2 * p) / 3)
+        return 0.55 + 0.4 * min(1.0, max(0.0, x))
+
+    def alpha(self):
+        return min(1.0, max(0.0, self.since / self.duration)) if self.duration > 0 else 1.0
+
+    def level(self):
+        if self.from_level == self.to_level:
+            return self.to_level
+        return self.to_level if self.quad_in_out(self.alpha()) >= 0.5 ** (1 / 3.1) else self.from_level
+
+    def pick(self):
+        total = sum(max(0.0, w) for w in self.weights)
+        if total <= 0:
+            return 4
+        r = self.rng.random() * total
+        for level, w in enumerate(self.weights):
+            r -= max(0.0, w)
+            if r < 0:
+                return level
+        return 4
+
+    def blend(self):
+        a = self.quad_in_out(self.alpha())
+        rain = a ** 3.1
+        mix = lambda x, y, t: x + (y - x) * t
+        cover, weather, wind, fog, temperature, dust = (mix(x, y, a) for x, y in zip(self.a, self.b))
+        if self.a[1] < 0.55 and self.b[1] < 0.55:
+            weather = mix(self.a[1], self.b[1], a)
+        else:
+            weather = self.weather_of(mix(self.precipitation(self.a[1]), self.precipitation(self.b[1]), rain))
+        self.now = (cover, weather, wind, fog, temperature, dust)
+
+    def step(self, dt):
+        """Runs dt seconds; True when a new change began (its pick in to_level)."""
+        if dt <= 0:
+            return False
+        self.timer += dt
+        self.since += dt
+        began = False
+        if self.timer >= self.interval:
+            self.timer = 0.0
+            self.a = self.now
+            self.from_level = self.level()
+            self.to_level = self.pick()
+            self.b = preset_values(self.line, self.to_level)
+            self.interval = self.lo + (self.hi - self.lo) * self.rng.random()
+            self.duration = self.interval * self.transition
+            self.since = 0.0
+            began = True
+        if self.duration > 0:
+            self.blend()
+        return began
+
+
+BLIZZARD = 5  # WEATHER_LINES' blizzard (the snow's storm)
+# D617: the Christmas event's Capture the Flag round: (cover, weather, wind, fog, temperature, dust), calmer than the
+# blizzard's Soft (0.700, 0.583, 0.089, 0.500): less cloud, a gentle snowfall, a quarter of the storm's least fog.
+CTF_CALM = (0.600, 0.350, 0.089, 0.120, -1.1, 0.000)
+
+
+def preset_index(name):
+    """Kept for the manager: True-ish check of a preset id (its (line, level) or None)."""
+    return preset_from_id(name)
+
+
+def preset_from_old(weather, storm_type=0):
+    """An old setting's preset id (before categories: the weather 0 to 1 and the storm's type), as WeatherSphere's
+    PresetFromOld: clear under the rain's start, then the nearest by weather of the rain's Fair and the thunderstorm's
+    steps (the hurricane's with its type)."""
+    if not weather >= 0.55:
+        return 'clear'
+    storm = 3 if storm_type == 1 else 2
+    # D523: the rain's Soft rains no more, so an old rain nearest the reference data's Rain (0.805) is its storm's Light.
+    line, level = storm, 1
+    best = abs(weather - 0.805)
+    for v in range(1, 5):
+        d = abs(weather - WEATHER_VALUES[storm][v][1])
+        if d < best:
+            best, line, level = d, storm, v
+    if weather > WEATHER_VALUES[storm][4][1]:
+        line, level = storm, 4
+    return preset_id(line, level)
+
+
 def custom_world(args):
     """A host's command line: True when its world is customised (listed as Reborn Operations), False when Classic. An
     event server (Reborn Operations, an old Night Ops or Daybreak) is neither: it says its event itself."""
@@ -1162,7 +1579,20 @@ class World:
         self.fog = self.ground_fog = 0.0
         self.wind = 0.3
         self.cloud_height = 450.0
+        self.storm_type = 0  # D224: 0 a thunderstorm, 1 a hurricane (sent since 13 Dec 2026; 0 before)
+        # The weather's preset, temperature and dust (13 Dec 2026, WEATHER_LINES): sent after the rest.
+        self.line, self.level, self.temperature, self.dust = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0
         self.weather_system = False  # D254: configure() sets it
+        # D545: the Christmas event's dynamic storm (the blizzard wandering Storm - Light to Full while events.json has
+        # the event on); what the world was before it, put back when the event ends. configure() sets the switch.
+        self.xmas_storm, self.xmas_wander, self.xmas_saved, self.xmas_at = True, None, None, None
+        # D609: an admin set the world while the Christmas event is on: the event's storm stops for good and every
+        # player's game takes the host's hour and weather (sent as flag 8, "held", on a server that is not Night Ops
+        # or Daybreak). Until the event ends or the host restarts.
+        self.xmas_admin = False
+        self.xmas_timer = (200.0, 300.0, 0.35)
+        self.xmas_max = 2  # the highest level it wanders to (--christmas-storm-max; the user: "Light to Medium only")
+        self.xmas_medium = 0.25  # the picks over Light (--christmas-storm-medium)
         # Classic (1 Dec 2026, CLASSIC_WORLD): the original game's world, locked (an admin's change refused); custom: the
         # host's own world, listed as Reborn Operations. An event server is neither. configure() sets them.
         self.classic = self.custom = False
@@ -1196,6 +1626,9 @@ class World:
         self.storm_cap = self.storm_floor = None
         self.held = set()  # Night Ops: what an admin set this round (NIGHT_OPS_HELD), which the build leaves alone
         self.tickets = 0  # each team's tickets at the round's start, from match.txt; 0: the level's own (read_match)
+        # The round's time (match.txt's fourth and fifth values, 9 Dec 2026): the limit in minutes (0 none) and the
+        # seconds left (-1 none) as of `time_at` (time.monotonic()), for the players' time above the ticket bars.
+        self.time_limit, self.time_left, self.time_at = 0, -1.0, 0.0
         self.ramp_from = time.monotonic()
         self.round_from = time.monotonic()  # Daybreak: when this round's sunrise was (Back to Daybreak's clock)
         self.paused = False  # Daybreak: its clock waits while nobody is on the server (advance)
@@ -1455,9 +1888,39 @@ class World:
         self.wind = self.base_wind = clamp(args.wind, 0, 1)
         self.cloud_height = clamp(args.cloud_height, 100, 1500)
         self.base_rate, self.base_cloud_height = self.rate, self.cloud_height
+        # The weather by category (13 Dec 2026): --weather-preset names the preset and brings its storm type,
+        # temperature and dust (each still set apart by --storm-type, --temperature, --dust); the clouds, weather, wind
+        # and fog are the ones given (the manager writes the preset's into them). Without it (a config from before), the
+        # preset its weather falls in, and the temperature and dust as they were (15, 0).
+        name = getattr(args, 'weather_preset', '') or ''
+        found = preset_from_id(name) if name else None
+        if name and found is None and name not in ('custom', 'none'):
+            self.host.note('world: unknown weather preset %r: none' % name)
+        if not name:
+            found = preset_from_id(preset_from_old(self.weather, getattr(args, 'storm_type', None) or 0))
+        self.line, self.level = found if found else (LINE_CUSTOM, LEVEL_CUSTOM)
+        row = preset_values(self.line, self.level) if found else None
+        given_type = getattr(args, 'storm_type', None)
+        self.storm_type = (1 if given_type == 1 else 0) if given_type is not None else (
+            WEATHER_LINES[self.line][2] if found else 0)
+        given = getattr(args, 'temperature', None)
+        self.temperature = clamp(given if given is not None else (row[4] if row else 15.0), -60, 60)
+        given = getattr(args, 'dust', None)
+        self.dust = clamp(given if given is not None else (row[5] if row else 0.0), 0, 1)
         # D254 (the user, 28 Nov 2026): the weather system (the renderer's sky, volumetric clouds, rain and storm in
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
+        self.xmas_storm = not getattr(args, 'no_christmas_storm', False)  # D545
+        top = getattr(args, 'christmas_storm_max', 'medium') or 'medium'
+        self.xmas_max = WEATHER_LEVELS.index(top) if top in WEATHER_LEVELS[1:] else 2
+        self.xmas_medium = min(1.0, max(0.0, float(getattr(args, 'christmas_storm_medium', 0.25))))
+        timer = getattr(args, 'storm_wander', '') or ''
+        try:
+            if timer:
+                lo, hi, blend = (float(v) for v in timer.split(','))
+                self.xmas_timer = (lo, hi, blend)
+        except ValueError:
+            self.host.note('world: --storm-wander %r is not min,max,blend: 200,300,0.35' % timer)
         self.base_weather_system = bool(getattr(args, 'weather_system', False))
         self.weather_system = self.base_weather_system or self.scheduled
         if not self.weather_system:
@@ -1469,6 +1932,7 @@ class World:
             for key, value in CLASSIC_WORLD.items():
                 if not (self.plain and key in self.OWNER_KEEPS):  # a first Daytime round keeps the owner's three
                     setattr(self, key, value)
+            self.line, self.level, self.temperature, self.dust, self.storm_type = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0, 0
             self.base_wind = self.wind
         self.round, self.progress, self.stage = None, 0.0, -1
         self.held = set()
@@ -1480,11 +1944,34 @@ class World:
                        if a.strip()}
         self.key = args.admin_key
         self.host.note('world: %s' % self.said())
+        self.host.note('world: %s' % self.climate_said())
         if self.classic:
             self.host.note("world: Classic: the original game's world, locked (an admin's F9 change is refused); "
                            'listed as Classic')
         elif self.custom:
             self.host.note("world: customised (the host's own world): listed as Reborn Operations")
+
+    def climate_said(self):
+        return 'weather preset %s, storm type %s, temperature %.1f C, dust %.0f%%' % (
+            preset_id(self.line, self.level) if self.line != LINE_CUSTOM else 'none',
+            'hurricane' if self.storm_type == 1 else 'storm', self.temperature, self.dust * 100)
+
+    def read_climate(self, name, data, at):
+        """An admin's change, after its touched mask (at + 49): the storm's type (at + 38) and, from a game since 13 Dec
+        2026, the weather's line and level, temperature and dust (two bytes and two floats). A game from before sends
+        neither."""
+        before = self.climate_said()
+        if len(data) >= at + 39:
+            self.storm_type = 1 if data[at + 38] == 1 else 0
+        if len(data) >= at + 59:
+            line, level = data[at + 49], data[at + 50]
+            temperature, dust = struct.unpack_from('>2f', data, at + 51)
+            self.line = line if line < len(WEATHER_LINES) else LINE_CUSTOM
+            self.level = level if level < len(WEATHER_LEVELS) else LEVEL_CUSTOM
+            self.temperature = max(-60.0, min(60.0, temperature if math.isfinite(temperature) else 15.0))
+            self.dust = max(0.0, min(1.0, dust if math.isfinite(dust) else 0.0))
+        if self.climate_said() != before:
+            self.host.note('world: %s set %s' % (name or 'an admin', self.climate_said()))
 
     def said(self):
         return ('day and night %s, %.1f h, a day in %.0f min, clouds %.0f%% at rate %.0f%%, weather %.0f%%, fog %.0f%%, '
@@ -1628,11 +2115,28 @@ class World:
                 if tickets != self.tickets:
                     self.host.note('world: each team starts the round with %d tickets' % tickets)
                     self.tickets = tickets
+            if len(parts) >= 5:
+                # the file's age: the server writes it each second while a limit runs (match_rules.cpp)
+                age = max(0.0, time.time() - os.stat(self.match_file).st_mtime)
+                self.time_limit = max(0, min(0xFFFF, int(parts[3])))
+                self.time_left, self.time_at = float(parts[4]), now - age
             if len(parts) >= 2:
                 self.match(int(parts[0]), float(parts[1]))
         except (OSError, ValueError):
             pass
         self.announce()
+
+    def round_clock(self):
+        """(Not round_time: that name is the Reborn Operations round's time, a property above; a method of the same
+        name replaced it and the heartbeat died on its first beat, 10 Dec 2026.)
+        The time limit (minutes) and the round's seconds left for a world answer; (0, -1.0) for none, and when
+        match.txt has not been written for 5 s (no round running: between levels, or the server stopped)."""
+        if self.time_limit <= 0 or self.time_left < 0:
+            return 0, -1.0
+        since = time.monotonic() - self.time_at
+        if since > 5.0 and self.time_left - since > 0:
+            return 0, -1.0
+        return self.time_limit, max(0.0, self.time_left - since)
 
     def advance(self):
         now = time.monotonic()
@@ -1653,6 +2157,105 @@ class World:
             self.hour = (self.hour + dt / (self.day_minutes * 60) * 24) % 24
         self.seconds += dt
         self.evolve += dt * self.rate
+
+    def christmas_weights(self):
+        """D545: the Christmas storm's picks by level: Light 1 - the medium share, the levels over it to
+        --christmas-storm-max the share between them."""
+        share = min(1.0, max(0.0, self.xmas_medium))
+        over = max(1, self.xmas_max - 1)
+        return tuple(1.0 - share if level == 1 else share / over if 1 < level <= self.xmas_max else 0.0
+                     for level in range(len(WEATHER_LEVELS)))
+
+    def christmas_storm(self, now):
+        """D545 (the user: "Christmas event snow weather have dynamic storm enabled following our new dynamic storm
+        rules"): while the server's Christmas event is on (events.json), the world is D522's dynamic storm on the
+        blizzard line, wandering Storm - Light to Medium on its timer; every player's game takes it (its own hour, cold
+        and lying snow are the event's). Not on an event server (Night Ops, Daybreak: their schedules drive the world).
+        When the event ends, the world as it was before."""
+        # Not on a Classic server either (the original game's world, locked: its players' games would refuse the storm
+        # and say so once a minute). Merge fix, 14 Dec 2026.
+        event = bool(getattr(self.host.comms, 'events_flags', 0) & EVENT_CHRISTMAS)
+        if not event:
+            self.xmas_admin = False
+        # D610 (TekRantGaming, 14 Dec 2026: the boss fight's weather "too intense", he wants "a nice Sunny day with
+        # light snowfall"): no storm while a boss round runs (server/xmas_boss.py's phase); the players' games draw the
+        # boss round's own sunny sky and light snow (christmas.cpp). It wanders again from the next round that is not.
+        xmas = getattr(self.host, 'xmas', None)
+        boss = xmas is not None and getattr(xmas, 'phase', 0) != 0
+        # D613: a Present Run round too (server/xmas_presents.py's phase): Iwo Jima's own sunny look, as the boss round's.
+        presents = getattr(self.host, 'presents', None)
+        boss = boss or (presents is not None and getattr(presents, 'phase', 0) != 0)
+        on = (self.xmas_storm and not getattr(self, 'scheduled', False) and not getattr(self, 'classic', False) and
+              event and not self.xmas_admin and not boss)
+        dt = 0.0 if self.xmas_at is None else now - self.xmas_at
+        self.xmas_at = now
+        if not on:
+            if self.xmas_wander is not None and self.xmas_admin:
+                # D609: an admin's world: the storm stops where it is, nothing put back over what the admin set.
+                self.xmas_wander = self.xmas_saved = None
+                self.host.note('world: the Christmas event\'s storm stops: an admin set the world (D609)')
+            elif self.xmas_wander is not None and getattr(self, 'scheduled', False):
+                # A Reborn Operations rotation went from a plain round to Night Ops or Daybreak: that round's own world
+                # is already set (switch_event); the plain round's, weather system off, must not be put back over it.
+                # Merge fix, 14 Dec 2026.
+                self.xmas_wander = self.xmas_saved = None
+                self.host.note('world: the Christmas event\'s storm stops for the scheduled round')
+            elif self.xmas_wander is not None:
+                (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust, self.line, self.level,
+                 self.storm_type, self.weather_system) = self.xmas_saved
+                self.xmas_wander = self.xmas_saved = None
+                self.host.note('world: %s, the world back to %s' % (
+                    'a boss or Present Run round: the Christmas event\'s storm stops for it (D610, D613)' if boss and event
+                    else 'the Christmas event ended', self.said()))
+            return
+        w = self.xmas_wander
+        if w is None:
+            self.xmas_saved = (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust, self.line,
+                               self.level, self.storm_type, self.weather_system)
+            lo, hi, blend = self.xmas_timer
+            # Storm - Light to --christmas-storm-max (Medium by default; the user: "Light to Medium only"), Light the
+            # most common (the user: "Let's have light storm be what rolls most commonly, with a less-than-common
+            # chance to roll a medium storm"): the rest, --christmas-storm-medium (0.25), shared by the levels over
+            # Light. The first level by the same weights; a pick of the level it is at holds it another interval.
+            weights = self.christmas_weights()
+            seed = int(time.time() * 1000) & 0xFFFFFFFF
+            first = StormWander(BLIZZARD, 1, preset_values(BLIZZARD, 1), seed ^ 0x5A5A, lo, hi, blend, weights).pick()
+            w = self.xmas_wander = StormWander(BLIZZARD, first, preset_values(BLIZZARD, first), seed, lo, hi, blend,
+                                               weights)
+            self.line, self.level, self.storm_type, self.weather_system = BLIZZARD, first, 0, True
+            (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = w.now
+            self.host.note('world: the Christmas event\'s storm (D545) wanders from %s: the next change in %.0f s' %
+                           (preset_id(BLIZZARD, first), w.interval))
+            return
+        # D617 (TekRantGaming, 14 Dec 2026: "the weather is again to strong on the CTF mode can you reducse the
+        # intensity"): a Capture the Flag round (server/xmas_ctf.py's phase) holds a calm snowy day of its own, overcast
+        # with a gentle snowfall and little fog, instead of the storm's Light to Medium; the storm wanders on underneath
+        # and takes over again from the next round.
+        ctf = getattr(self.host, 'ctf', None)
+        calm = ctf is not None and getattr(ctf, 'phase', 0) != 0
+        stepped = w.step(dt)
+        if calm:
+            if not getattr(self, 'ctf_calm', False):
+                self.ctf_calm = True
+                self.host.note('world: a Capture the Flag round: a calm snowy day (D617), not the storm')
+            (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = CTF_CALM
+            self.level = 0
+            return
+        if getattr(self, 'ctf_calm', False):
+            self.ctf_calm = False
+            (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = w.now
+            self.host.note('world: the Capture the Flag round is over: the storm again')
+        if stepped:
+            self.host.note('world: the storm turns from %s to %s over %.0f s; the next change in %.0f s' %
+                           (WEATHER_LEVELS[w.from_level], WEATHER_LEVELS[w.to_level], w.duration, w.interval))
+        if w.duration > 0:
+            (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = w.now
+        level = w.level()
+        if level != self.level:
+            self.level = level
+            self.host.note('world: the storm is now %s (clouds %.0f%%, weather %.1f%%, wind %.0f%%, fog %.0f%%)' %
+                           (preset_id(BLIZZARD, level), self.cover * 100, self.weather * 100, self.wind * 100,
+                            self.fog * 100))
 
     def admin(self, name, key, addr):
         if key:
@@ -1763,10 +2366,15 @@ class World:
                                    "Operations)" % (name or 'an admin'))
             elif flags & 1 and admin and len(data) >= at + 33 and self.scheduled:
                 self.night_ops_set(name, data, at)
+                self.read_climate(name, data, at)
             elif flags & 1 and admin and len(data) >= at + 33:
                 day_night = data[at] != 0
                 values = [v if math.isfinite(v) else 0.0 for v in struct.unpack_from('>8f', data, at + 1)]
                 before = self.said()
+                if (bool(getattr(self.host.comms, 'events_flags', 0) & EVENT_CHRISTMAS) and not self.xmas_admin):
+                    self.xmas_admin = True  # D609
+                    self.host.note('world: %s set the world during the Christmas event: players\' games take the '
+                                   'host\'s hour and weather from now (D609)' % (name or 'an admin'))
                 self.day_night = day_night
                 self.hour = max(0.0, values[0]) % 24
                 self.day_minutes = max(0.0, min(1440.0, values[1]))
@@ -1780,6 +2388,7 @@ class World:
                         self.cloud_height = max(100.0, min(1500.0, height))
                 if self.said() != before:
                     self.host.note('world: %s set %s' % (name or 'an admin', self.said()))
+                self.read_climate(name, data, at)
             # The asker's ping (flag 4, an ask without a change; a game from before 20 Nov 2026 sends none): kept for
             # a joined player, by the name it plays under.
             if flags & 4 and not flags & 1 and len(data) >= at + 2:
@@ -1798,7 +2407,7 @@ class World:
             # host says whether the weather system is on; 32, it is. Flag 128 (1 Dec 2026; a game from before reads
             # none): a Classic server, its world the original game's and locked (an admin's change is refused).
             reply = b'BF43WRLR' + bytes([1, (1 if self.day_night else 0) | (2 if admin else 0) |
-                                         (4 if self.scheduled else 0) | (8 if self.held else 0) |
+                                         (4 if self.scheduled else 0) | (8 if self.held or self.xmas_admin else 0) |
                                          (16 if self.daybreak else 0) |
                                          (32 if self.weather_system else 0) | 64 |
                                          (128 if self.classic else 0)]) + struct.pack(
@@ -1808,11 +2417,15 @@ class World:
             # dynamic storm (off: this host has none), and the match's rules: each team's tickets at the round's start
             # (0 the level's own; the HUD's ticket bars, 24 Nov 2026), the time limit in minutes (0: not told) and the
             # round's seconds left (-1: none shown).
-            reply += struct.pack('>BHHf', 0, self.tickets, 0, -1.0)
+            # (9 Dec 2026: the time limit and the seconds left from match.txt; before, always 0 and -1.)
+            reply += struct.pack('>BHHf', 0, self.tickets, *self.round_clock())
             # Then (26 Nov 2026, as gm_host.cpp sends them since D224 and 21 Nov; a game from before reads none): the
             # storm's type (0 a thunderstorm: what every game drew from this host before, which sent none), and the
             # surface fog's depth and sparseness (the games' own defaults, 0.5 m and 0.7, but on Daybreak).
-            reply += struct.pack('>Bff', 0, self.ground_fog_height, self.ground_fog_sparse)
+            reply += struct.pack('>Bff', self.storm_type, self.ground_fog_height, self.ground_fog_sparse)
+            # Then (13 Dec 2026; a game from before reads none): the weather's line and level, the temperature and the
+            # dust.
+            reply += struct.pack('>BBff', self.line, self.level, self.temperature, self.dust)
             self.host.transport.sendto(reply, addr)
             if flags & 4:
                 self.host.transport.sendto(self.ping_list(), addr)
@@ -1836,6 +2449,11 @@ class GameHost(asyncio.DatagramProtocol):
         self.comms = Comms(self)
         self.world = World(self)
         self.community = None  # Community Night 1 (server/community_night.py): serve() sets it
+        self.xmas = None  # the Christmas boss mode (server/xmas_boss.py): serve() sets it
+        self.coral = None  # Santa's Air Raid (server/xmas_coral.py): serve() sets it
+        self.presents = None  # Present Run (server/xmas_presents.py): serve() sets it
+        self.frozen = None  # Wake Island Frozen (server/xmas_frozen.py): serve() sets it
+        self.ctf = None  # Capture the Flag on Guadalcanal (server/xmas_ctf.py): serve() sets it
         self.transport = None
         self.tick_task = None
         self.error_noted = 0  # monotonic time of the last socket error written to the log
@@ -2138,8 +2756,19 @@ class GameHost(asyncio.DatagramProtocol):
                                                             ' (it never linked; its first packet %s)' % (peer.first or b'').hex()))
                     self.drop(addr)
             self.comms.tick(now)
+            self.world.christmas_storm(now)  # D545
             if self.community:
                 self.community.tick(now)
+            if self.xmas:
+                self.xmas.tick(now)
+            if self.coral:
+                self.coral.tick(now)
+            if self.presents:
+                self.presents.tick(now)
+            if self.frozen:
+                self.frozen.tick(now)
+            if self.ctf:
+                self.ctf.tick(now)
             # The players' traffic each minute (server sizes, docs/SERVER-SIZES.md: what a bigger server costs).
             if now - self.traffic_at >= 60:
                 players = self.player_count()
@@ -2492,6 +3121,9 @@ async def serve(args):
             host = await start(listen, parse_address(args.game_server), reply['uid'], reply['pid'], args.name, log,
                                public, sock)
             host.comms.broadcast_file = args.broadcast_file
+            # The server's events (the Christmas event): events.json next to broadcast.json, or the file given.
+            host.comms.events_file = args.events_file or (os.path.join(os.path.dirname(args.broadcast_file),
+                                                                       'events.json') if args.broadcast_file else '')
             if args.map_file:
                 host.comms.notice_file = os.path.join(os.path.dirname(args.map_file), 'restart_notice.txt')
             # Community Night 1: community_night.json in the server's folder (next to broadcast.json), or the file given.
@@ -2503,11 +3135,58 @@ async def serve(args):
                     host.community = community_night.CommunityNight(host, night_file, args.map_file, args.map)
                 except ImportError:
                     pass
+            # The Christmas boss mode (server/xmas_boss.py): its switch and state files in the server's user data folder
+            # (match.txt's), its music next to the events file.
+            try:
+                import xmas_boss  # (the official servers' package only)
+                host.xmas = xmas_boss.XmasBoss(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.xmas.mode_file = os.path.join(data_dir, 'event_mode.txt') if data_dir else ''
+                host.xmas.state_file = os.path.join(data_dir, 'boss_state.bin') if data_dir else ''
+            except ImportError:
+                pass
+            # Santa's Air Raid (server/xmas_coral.py): its switch and state files in the same folder.
+            try:
+                import xmas_coral  # (the official servers' package only)
+                host.coral = xmas_coral.XmasCoral(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.coral.mode_file = os.path.join(data_dir, 'coral_mode.txt') if data_dir else ''
+                host.coral.state_file = os.path.join(data_dir, 'coral_state.bin') if data_dir else ''
+            except ImportError:
+                pass
+            # Present Run (server/xmas_presents.py): its switch and state files in the same folder.
+            try:
+                import xmas_presents  # (the official servers' package only)
+                host.presents = xmas_presents.XmasPresents(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.presents.mode_file = os.path.join(data_dir, 'presents_mode.txt') if data_dir else ''
+                host.presents.state_file = os.path.join(data_dir, 'presents_state.bin') if data_dir else ''
+            except ImportError:
+                pass
+            # Wake Island Frozen (server/xmas_frozen.py): its switch file in the same folder.
+            try:
+                import xmas_frozen  # (the official servers' package only)
+                host.frozen = xmas_frozen.XmasFrozen(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.frozen.mode_file = os.path.join(data_dir, 'frozen_mode.txt') if data_dir else ''
+            except ImportError:
+                pass
+            # Capture the Flag on Guadalcanal (server/xmas_ctf.py): its switch, state and asks in the same folder.
+            try:
+                import xmas_ctf  # (the official servers' package only)
+                host.ctf = xmas_ctf.XmasCtf(host)
+                data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
+                host.ctf.mode_file = os.path.join(data_dir, 'ctf_mode.txt') if data_dir else ''
+                host.ctf.state_file = os.path.join(data_dir, 'ctf_state.bin') if data_dir else ''
+                host.ctf.inbox = os.path.join(data_dir, 'ctf_asks') if data_dir else ''
+            except ImportError:
+                pass
             if network is None:  # once: the ids it has seen stay through a new registration
                 network = NetworkCheck(trusted_broadcast_keys(official_key))
                 if not network.keys:
                     host.note('network broadcasts: no official broadcast key known, none will be shown')
             host.comms.balance_file = args.balance_file
+            host.comms.squad_inbox, host.comms.squad_events = args.squad_inbox, args.squad_events
             host.world.configure(args)
             host.server_number = args.server_number
             if args.bans_file:
@@ -2925,8 +3604,16 @@ def main():
     ap.add_argument('--community-night', default='',
                     help="Community Night 1's switch (server/community_night.py), a JSON file read every 2 s; by "
                          "default community_night.json next to --broadcast-file")
+    ap.add_argument('--events-file', default='',
+                    help='the event server switches, a JSON file read every 2 s when it changes: {"christmas": true} '
+                         'turns the Christmas event on for every player here (official servers only); by default '
+                         'events.json next to --broadcast-file')
     ap.add_argument('--stats-file', default='',
                     help="each player's stats from the game (its --bf_stats_file): every new line goes to the backend")
+    ap.add_argument('--squad-inbox', default='',
+                    help="the dedicated server's squad request folder (its --bf_squad_inbox; docs/SQUADS.md)")
+    ap.add_argument('--squad-events', default='',
+                    help="the dedicated server's squad answers and state (its --bf_squad_events)")
     ap.add_argument('--balance-file', default='',
                     help="the dedicated server's team balance events (its --bf_balance_events): players are told of "
                          'moves and refused team changes')
@@ -2939,6 +3626,32 @@ def main():
     ap.add_argument('--cloud-rate', type=float, default=0.33, help='how fast the clouds form and change, 0 to 1')
     ap.add_argument('--weather', type=float, default=0.0,
                     help='the weather, 0 fair to 1 a storm (overcast, mist, far rain shafts, lightning)')
+    # The weather by category (13 Dec 2026, WEATHER_LINES): the preset's id; its storm type, temperature and dust
+    # unless given apart. Configs from before have none: their weather's preset is named for them.
+    ap.add_argument('--weather-preset', default='',
+                    help='the weather preset: clear, rain, snow, dust (Fair), or a storm (thunderstorm, hurricane, '
+                         'blizzard, sandstorm) and _light, _medium, _heavy or _full; <line>_custom when moved by hand '
+                         '(empty: from --weather)')
+    ap.add_argument('--no-christmas-storm', action='store_true',
+                    help="D545: the Christmas event's world as before (no dynamic storm of its own: every player's "
+                         "game holds its overcast); by default the event runs the blizzard's dynamic storm")
+    ap.add_argument('--christmas-storm-max', default='medium', choices=['light', 'medium', 'heavy', 'full'],
+                    help="D545: the Christmas storm's highest level (it wanders Storm - Light to this, evenly); by "
+                         "default medium (the user: \"Light to Medium only\")")
+    ap.add_argument('--christmas-storm-medium', type=float, default=0.25,
+                    help="D545: the share of the Christmas storm's picks over Storm - Light (Medium; with "
+                         "--christmas-storm-max over it, shared between them); by default 0.25, Light 0.75 (the user: "
+                         "\"Let's have light storm be what rolls most commonly, with a less-than-common chance to roll a "
+                         "medium storm\")")
+    ap.add_argument('--storm-wander', default='',
+                    help='D545 (tests): the Christmas storm\'s timer, "min,max,blend" (seconds, seconds, share); by '
+                         'default 200,300,0.35 (D522\'s)')
+    ap.add_argument('--storm-type', type=int, default=None, choices=[0, 1],
+                    help="the storm: 0 a thunderstorm, 1 a hurricane (default: the preset's)")
+    ap.add_argument('--temperature', type=float, default=None,
+                    help="the air's temperature, degrees C: under about 2 what falls is snow (default: the preset's, else 15)")
+    ap.add_argument('--dust', type=float, default=None,
+                    help="the dust in the air, 0 to 1 (kept and sent; not drawn yet; default: the preset's, else 0)")
     ap.add_argument('--fog', type=float, default=0.0, help='the distance fog, 0 to 1')
     ap.add_argument('--ground-fog', type=float, default=0.0, help='the ground fog, 0 to 1')
     ap.add_argument('--wind', type=float, default=0.3, help='the wind, 0 calm to 1 a gale: how far the rain leans')

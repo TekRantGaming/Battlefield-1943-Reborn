@@ -394,7 +394,9 @@ void Grain(ImDrawList* d, ImVec2 a, ImVec2 b, float u) {
 }  // namespace
 
 void Backdrop(ImDrawList* d, ImVec2 size, float u, float over_game) {
-  if (over_game > 0) {
+  if (over_game <= 0 && Christmas()) {
+    ChristmasBackdrop(d, size, u);
+  } else if (over_game > 0) {
     d->AddRectFilled(ImVec2(0, 0), size, IM_COL32(16, 18, 12, int(255 * std::clamp(over_game, 0.0f, 1.0f))));
   } else {
     // radial-gradient(ellipse at 50% 30%, #343a29, #1f2318 60%, #15180f): top lighter, edges darker.
@@ -433,6 +435,8 @@ void Paper(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool torn) {
     d->AddRectFilled(a, b, kPaper);
   }
   Grain(d, ImVec2(a.x + 2 * u, a.y + 2 * u), ImVec2(b.x - 2 * u, b.y - 2 * u), u);
+  if (Christmas() && b.x - a.x > 120 * u && b.y - a.y > 80 * u)
+    ChristmasTop(d, a, b, u, b.x - a.x > 240 * u && b.y - a.y > 150 * u);
 }
 
 void Tape(ImDrawList* d, ImVec2 centre, float w, float h, float degrees) {
@@ -622,6 +626,8 @@ bool ImageFileUv(const std::filesystem::path& file, ImVec2& uv0, ImVec2& uv1, in
 
 bool DrawImageFile(ImDrawList* d, const std::filesystem::path& file, ImVec2 a, ImVec2 b, bool stretch, bool fit,
                    int max_width, ImU32 tint) {
+  KeepColours keep(d);  // a picture keeps its colours in the season's look
+  ChristmasPicture(a, b);
   if (NoGameArt()) {
     // The pictures taken from the player's game files (the maps', the startup cards') live in cache\extracted.
     const std::string p = file.generic_string();
@@ -677,6 +683,7 @@ bool DrawImageFile(ImDrawList* d, const std::filesystem::path& file, ImVec2 a, I
 }
 
 bool DrawMask(ImDrawList* d, const char* key, const unsigned char* mask, int size, ImVec2 a, ImVec2 b, ImU32 tint) {
+  KeepColours keep(d);
   static std::map<std::string, ImFontAtlasRectId> ids;
   ImFontAtlasRectId& id = ids.emplace(key, ImFontAtlasRectId_Invalid).first->second;
   ImFontAtlasRect r;
@@ -742,6 +749,7 @@ float Cap(ImDrawList* d, const std::string& t, ImVec2 at, float h, bool draw) {
 }  // namespace
 
 float Glyph(ImDrawList* d, Style style, Button b, const std::string& key, ImVec2 at, float h, bool draw) {
+  KeepColours keep(draw ? d : nullptr);  // the buttons' own colours (the A's green) in the season's look
   // The game's own buttons (its menus' glyph sprites, cut from its atlases: A, B, X, Y, LB, RB, LT, RT) for the Xbox
   // 360 style, once the menu art is there. Xbox Series draws Kenney's pictures, as every other style (TekRantGaming,
   // 16 Nov 2026: our prompts all from Kenney's Input Prompts; the pack has no Xbox 360 buttons).
@@ -799,6 +807,7 @@ float Glyph(ImDrawList* d, Style style, Button b, const std::string& key, ImVec2
 }
 
 float GlyphPicture(ImDrawList* d, Style style, const std::string& name, ImVec2 at, float h, bool draw) {
+  KeepColours keep(draw ? d : nullptr);
   const char* set = style == Style::kKeyboard ? nullptr : SetName(style);
   ImFontAtlasRect r;
   const GlyphImage* g = Picture(set ? set : "xbox_series", name, r);
@@ -883,6 +892,11 @@ void FolderTab(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool front, bool over
 }
 void PaperArt(ImDrawList* d, ImVec2 a, ImVec2 b) {
   if (!Art(d, "paper", a, b, true)) d->AddRectFilled(a, b, kPaper);
+  // The season's snow (and lights on the big ones) on its top; never on a row or a small card.
+  const float u = ImGui::GetIO().DisplaySize.y / 720.0f;
+  if (Christmas()) a.y = ChristmasPanelTop(a, b, u);  // a picture on its top: the panel starts there
+  if (Christmas() && b.x - a.x > 120 * u && b.y - a.y > 80 * u)
+    ChristmasTop(d, a, b, u, b.x - a.x > 240 * u && b.y - a.y > 150 * u);
 }
 
 }  // namespace bf1943::kit
@@ -890,6 +904,7 @@ void PaperArt(ImDrawList* d, ImVec2 a, ImVec2 b) {
 namespace bf1943 {
 bool BfFontReadyNamed(const std::string& name, const std::filesystem::path& game_dir, const std::filesystem::path& user_dir);
 float BfTextWidthNamed(const std::string& name, const std::string& text, float cap, float track);
+bool BfFontHasNamed(const std::string& name, const std::string& text);
 bool BfTextNamed(const std::string& name, ImDrawList* d, ImVec2 top_left, float cap, ImU32 color, const std::string& text,
                  float track);
 }  // namespace bf1943
@@ -933,8 +948,10 @@ bool GameFontReady(GameFont f) {
 }
 
 float GameTextWidth(GameFont f, float cap, const std::string& t, float track) {
-  // The game's atlases (fonts/us) have every Latin letter of our six languages but no Japanese: Japanese text is ours.
-  if (GameFontReady(f) && !lang::NeedsWideFont(t)) return BfTextWidthNamed(GameFontName(f), t, cap, track);
+  // The game's atlases (fonts/us) have no Japanese and miss a few accented capitals (Artbrush has no \u00cb): text
+  // with a letter the game's font lacks is ours, whole.
+  if (GameFontReady(f) && !lang::NeedsWideFont(t) && BfFontHasNamed(GameFontName(f), t))
+    return BfTextWidthNamed(GameFontName(f), t, cap, track);
   float size = 0;
   ImFont* font = StandIn(f, cap, size);
   return SpacedWidth(font, size, t, track);
@@ -942,7 +959,8 @@ float GameTextWidth(GameFont f, float cap, const std::string& t, float track) {
 
 float GameText(ImDrawList* d, GameFont f, float cap, ImVec2 at, ImU32 col, const std::string& t, float track) {
   if (t.empty()) return 0;
-  if (GameFontReady(f) && !lang::NeedsWideFont(t) && BfTextNamed(GameFontName(f), d, at, cap, col, t, track))
+  if (GameFontReady(f) && !lang::NeedsWideFont(t) && BfFontHasNamed(GameFontName(f), t) &&
+      BfTextNamed(GameFontName(f), d, at, cap, col, t, track))
     return BfTextWidthNamed(GameFontName(f), t, cap, track);
   float size = 0;
   ImFont* font = StandIn(f, cap, size);

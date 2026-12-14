@@ -33,6 +33,7 @@ namespace diag {
 namespace {
 
 Totals g_totals;
+std::atomic<bool> g_in_play_named{false};  // stage 1b item 3: set with NoteStoredFinished
 FrameTextures g_frame_textures;
 std::atomic<FrameDiagnosticsFn> g_frame_fn{nullptr};
 std::atomic<const char*> g_repatch_reason{nullptr};
@@ -122,14 +123,48 @@ void NotePipelineReady(double ms, bool failed, uint64_t vs, uint64_t ps) {
   MaxOf(g_totals.pipeline_slowest_us, uint64_t(ms * 1000));
   static LineBudget budget(30);
   const double over = Level() >= 4 ? kQuickPipelineMs : Level() == 3 ? 25.0 : 50.0;
-  if (ms > over && LinesOn() && budget.Take())
+  if (ms > over && LinesOn() && budget.Take()) {
     REXLOG_INFO("[native_x_renderer] diagnostics: a pipeline was ready {:.0f} ms after it was asked for (VS {:016X}, "
                 "PS {:016X}): compiled here, not from the driver's cache; the time includes its wait behind others being "
                 "compiled",
                 ms, vs, ps);
+  } else if (ms > 50.0 && g_in_play_named.load(std::memory_order_relaxed)) {
+    // Rendering plan stage 1b item 3: in play every player's log names a slow one (20 a minute at most), so a report
+    // of objects missing says which pipelines were being built.
+    static std::mutex m;
+    static std::chrono::steady_clock::time_point minute{};
+    static int used = 0;
+    std::lock_guard lock(m);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - minute >= std::chrono::minutes(1)) minute = now, used = 0;
+    if (used++ < 20)
+      REXLOG_INFO("[native_x_renderer] slow pipeline in play: ready {:.0f} ms after it was asked for (VS {:016X}, PS "
+                  "{:016X}); its draws waited or were skipped meanwhile",
+                  ms, vs, ps);
+  }
 }
 
 void NoteShaderFailure() { g_totals.shader_failures.fetch_add(1, std::memory_order_relaxed); }
+
+namespace {
+std::atomic<bool> g_in_play{false};  // the stored pipelines are made (NoteStoredFinished)
+}
+void NoteBadConstants() { g_totals.bad_constant_draws.fetch_add(1, std::memory_order_relaxed); }
+void NoteStoredFinished() {
+  g_in_play.store(true, std::memory_order_relaxed);
+  g_in_play_named.store(true, std::memory_order_relaxed);
+}
+void NoteDrawFrame(uint32_t translating, uint32_t compiling, uint32_t failed, uint32_t waited, double waited_ms,
+                   uint32_t pipelines_created) {
+  auto add = [](std::atomic<uint64_t>& a, uint64_t v) { if (v) a.fetch_add(v, std::memory_order_relaxed); };
+  Totals& t = g_totals;
+  add(t.skipped_translating, translating), add(t.skipped_compiling, compiling), add(t.skipped_failed, failed);
+  add(t.waited, waited), add(t.waited_us, uint64_t(waited_ms * 1000));
+  if (!g_in_play.load(std::memory_order_relaxed)) return;
+  add(t.play_skipped_translating, translating), add(t.play_skipped_compiling, compiling);
+  add(t.play_skipped_failed, failed), add(t.play_pipelines, pipelines_created);
+  add(t.play_waited, waited), add(t.play_waited_us, uint64_t(waited_ms * 1000));
+}
 
 void NoteSwapChainResize(uint32_t width, uint32_t height) {
   g_totals.swap_chain_resizes.fetch_add(1, std::memory_order_relaxed);
@@ -272,6 +307,18 @@ DiagnosticsTotals GetDiagnosticsTotals() {
   out.stored_pipelines = diag::g_stored[2].load(std::memory_order_relaxed);
   out.stored_bytes = diag::g_stored_bytes.load(std::memory_order_relaxed);
   out.storage_failed = diag::g_storage_failed.load();
+  out.skipped_translating = get(t.skipped_translating);
+  out.skipped_compiling = get(t.skipped_compiling);
+  out.skipped_failed = get(t.skipped_failed);
+  out.waited = get(t.waited);
+  out.waited_ms = get(t.waited_us) / 1000.0;
+  out.play_skipped_translating = get(t.play_skipped_translating);
+  out.play_skipped_compiling = get(t.play_skipped_compiling);
+  out.play_skipped_failed = get(t.play_skipped_failed);
+  out.play_pipelines = get(t.play_pipelines);
+  out.play_waited = get(t.play_waited);
+  out.play_waited_ms = get(t.play_waited_us) / 1000.0;
+  out.bad_constant_draws = get(t.bad_constant_draws);
   return out;
 }
 

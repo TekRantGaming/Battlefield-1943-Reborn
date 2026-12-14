@@ -215,6 +215,9 @@ struct ResolvedTexture {
   // the frame at which it is hashed again before its memory is marked a resolve's again (0: none). A file read
   // reports its range before it writes it.
   uint64_t recheck_frame = 0;
+  // D606: the guest allocation its memory was part of when that hash was taken (its base and size; 0: none found).
+  // Allocated again as another allocation, the memory holds what the game put there since, not the resolve.
+  uint32_t allocation_base = 0, allocation_size = 0;
 
   // Every slice as a 2D array, as the translated shaders sample 2D and stacked textures (not a cube).
   Diligent::ITextureView* ArrayView() const { return cube ? nullptr : array_view_; }
@@ -291,6 +294,9 @@ class ResolvedTextures {
   // Once a frame (EndFrame): the textures kept with their data unchanged are hashed again, then watched again or
   // invalidated.
   void RecheckKept();
+  // D607: a standing resolve whose guest memory is not the allocation it was resolved into any more (released, or
+  // allocated again) is dropped, whether or not the change was reported.
+  void SweepAllocations();
   // Changes whenever what FindNewest returns may have changed (D83): a texture created, resolved to, invalidated or
   // freed.
   uint64_t generation() const { return generation_; }
@@ -377,6 +383,8 @@ class ResolvedTextures {
   bool recheck_pending_ = false;
   void Invalidate(ResolvedTexture& texture, bool cpu_write, uint32_t range_first, uint32_t range_last);
   uint32_t invalidated_ = 0, logged_invalidations_ = 0, kept_ = 0, logged_kept_ = 0;
+  uint32_t logged_reallocated_ = 0;  // D606
+  uint32_t logged_swept_ = 0;  // D607
   // The addresses resolves wrote whose textures are gone (invalidated or freed), until a resolve writes there again.
   struct Gone {
     uint32_t width, height, format;

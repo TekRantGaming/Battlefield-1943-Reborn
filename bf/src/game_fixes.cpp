@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 
+#include "xmas_boss.h"
 #include "bf1943_pch.h"
 
 #include <rex/cvar.h>  // (v0.10's generated precompiled header brought these)
@@ -1140,6 +1141,9 @@ REX_HOOK_RAW(sub_8236B688) {
     ctx.r3.u64 = 0;
     return;
   }
+  // The Christmas boss fight (xmas_boss.cpp): every soldier spawns on its own team's carrier, whatever point it chose.
+  if (player != 0 && REXCVAR_GET(server) && bf1943::xmas_boss::FightOn())
+    ctx.r3.u64 = bf1943::xmas_boss::SpawnInstead(ctx, base, ctx.r3.u32, player);
   __imp__sub_8236B688(ctx, base);
 }
 REX_EXTERN(__imp__sub_82348640);

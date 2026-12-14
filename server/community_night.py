@@ -53,6 +53,16 @@ quarter of the tickets, then quiet until the full storm's song; the storm by the
                              {"music": "song2.bfmusic", "from_progress": 0.25, "disco": true, "look": 2}],
                     "songs": [{"music": "nsl_battlefield_remix.bfmusic", "from_stage": 3, "disco": true, "look": 3}]}
 
+The Christmas boss round's song (TekRantGaming, 14 Dec 2026: Kinetic Krampus with "a version of the lights that were
+white ... or yellow" as I Will Survive's, "a Christmassy light show ... a little less chaotic ... in step with the song";
+"The song and light show start at the 7-minute marker on the countdown ... When the song ends, the light show should end
+as well"): "boss_show" plays once a boss round (server/xmas_boss.py's phase 1, the match before the tree wakes) when
+the tree's countdown (the state's match_limit less its phase time) is down to "at_left" seconds; once, never looped; it
+stops if the tree wakes first. Any round, not Night Ops only. Its look 4 is the Christmas light show (calmer, warm
+whites and golds with some red and green, its lights moving in step with the song's beats; D611):
+
+    "boss_show": {"music": "kinetic_krampus.bfmusic", "at_left": 420, "look": 4, "disco": false, "volume": 1.0}
+
 The stream: C_MUSIC (13) every frame's time (24 ms): version (2), the state (1 playing, 0 stopped: the games fade it
 out), the play's number (u16: a new start), the gain (f32), how many frames, the theme (0 none, 1 neon80s), the flags
 (1: the beats' disco), and each frame: its number in the play (u32), its MP3 bytes' length (u16), its look (6 bytes,
@@ -223,8 +233,47 @@ class CommunityNight:
         return 0, ([(self.cfg['music'], stage, FLAG_DISCO, 1.0)] if self.cfg.get('music') else [])
 
     def flags_of(self, s):
-        """A track's flags: the disco (bit 0) and its look (bits 1 and 2)."""
-        return (FLAG_DISCO if s.get('disco', True) else 0) | (int(self.number(s, 'look', 0, 0, 3)) << 1)
+        """A track's flags: the disco (bit 0) and its look (bits 1 to 3; 4, the Christmas show, D611: a game from
+        before reads bits 1 and 2 alone, so none)."""
+        return (FLAG_DISCO if s.get('disco', True) else 0) | (int(self.number(s, 'look', 0, 0, 4)) << 1)
+
+    def boss_left(self):
+        """The Christmas boss round's countdown (seconds before the tree wakes) while its match runs, else None: from
+        xmas_boss.py's last state (bf/src/xmas_boss_shared.h Encode: the phase time at 4, match_limit after the lists)."""
+        xmas = getattr(self.host, 'xmas', None)
+        data = getattr(xmas, 'state', b'') if xmas is not None else b''
+        if not data or getattr(xmas, 'phase', 0) != 1 or data[0] < 2 or len(data) < 61:
+            return None
+        try:
+            phase_time, = struct.unpack_from('>f', data, 4)
+            at = 60
+            for size in (21, 22, 8, 10):  # projectiles, minions, waves, events: a count, then each this many bytes
+                at += 1 + data[at] * size
+            limit, = struct.unpack_from('>H', data, at)
+        except (IndexError, struct.error):
+            return None
+        if not 60 <= limit <= 3600 or not 0.0 <= phase_time < 4000.0:
+            return None
+        return limit - phase_time
+
+    def boss_step(self, now):
+        """community_night.json's "boss_show": (song, key, volume, why) while it plays or is due, else None."""
+        cfg = self.cfg.get('boss_show')
+        if not isinstance(cfg, dict) or not cfg.get('music'):
+            return None
+        left = self.boss_left()
+        if left is None:
+            return None
+        w = self.host.world
+        song = self.load(cfg['music'])
+        if not song or (w.round, song.path) in self.done:
+            return None
+        at_left = self.number(cfg, 'at_left', 420, 0, 3600)
+        playing = self.playing and self.cur and self.cur[0] == song.path
+        if not playing and not (at_left - 20.0 <= left <= at_left):  # (not begun 20 s late: it would end off its mark)
+            return None
+        return song, (song.path, 0, self.flags_of(dict(cfg, disco=cfg.get('disco', False)))), \
+            self.number(cfg, 'volume', 1.0, 0, 2), 'the show: the boss round at %d:%02d' % (int(left) // 60, int(left) % 60)
 
     def show_of(self, now):
         """The round's map's show: ([(music, at, flags, volume)], hold_storm), or ([], False)."""
@@ -295,6 +344,9 @@ class CommunityNight:
         if not self.cfg.get('enabled'):
             w.storm_cap = w.storm_floor = None
             return None, None, 0.0, 'off'
+        boss = self.boss_step(now)
+        if boss is not None:
+            return boss
         now_flag = bool(self.cfg.get('now'))
         if not now_flag:
             if not w.night_ops:

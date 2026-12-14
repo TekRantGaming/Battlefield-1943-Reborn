@@ -363,8 +363,12 @@ class Dashboard:
                 out['rate'] = float(line.split('ticks: ', 1)[1].split(' ', 1)[0])
                 if 'longest gap ' in line:
                     out['gap_ms'] = float(line.split('longest gap ', 1)[1].split(' ', 1)[0])
-                if "own work " in line:
-                    out['work_ms'] = float(line.split("own work ", 1)[1].split(' ', 1)[0])
+                # "the tick's work 5.48 ms average" (server_rotation.cpp; "own work" was never in the line, so the
+                # page had no work figure).
+                for key in ("the tick's work ", "own work "):
+                    if key in line:
+                        out['work_ms'] = float(line.split(key, 1)[1].split(' ', 1)[0])
+                        break
             except (ValueError, IndexError):
                 pass
             self.ticks[n] = out

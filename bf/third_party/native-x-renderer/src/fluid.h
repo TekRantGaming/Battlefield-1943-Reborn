@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-WeatherSphere.md.
+//
 // NativeXRenderer - a GPU particle fluid (internal; D227, 20 Nov 2026).
 //
 // The user, 20 Nov 2026: "controlled particle-based fluid dynamics into the clouds ... planes to fly through clouds,
@@ -20,6 +23,8 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "Buffer.h"
 #include "DeviceContext.h"
@@ -150,6 +155,7 @@ class FluidSim {
   struct Pass {
     Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
     Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
+    const char* name = "";  // (NXR_FLUID_PASSES: its line in the log)
   };
   bool MakePass(const std::string& body, const char* name, uint32_t local_size, Pass& out, uint32_t flags = 0);
   bool HasClouds() const { return cloud_view_ != nullptr; }
@@ -174,6 +180,7 @@ class FluidSim {
   Diligent::RefCntAutoPtr<Diligent::IBuffer> pos_, pred_, vel_, lambda_, delta_, omega_, eta_, dv_;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> key_, counts_, starts_, cursor_, sorted_, nbr_, nbr_count_;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> tpos_, tvel_, accum_;
+  Diligent::RefCntAutoPtr<Diligent::IBuffer> block_sums_;  // opt-win: the buckets' scan, a sum per block of 256
   Diligent::RefCntAutoPtr<Diligent::ITexture> density_;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> readback_;
   Diligent::RefCntAutoPtr<Diligent::ITexture> no_pattern_;  // a 1x1 layer of nothing, bound while there is none
@@ -193,6 +200,7 @@ class FluidSim {
 
   Pass predict_, clear_, hash_, scan_, scatter_, neighbours_, lambda_pass_, delta_pass_, apply_, advect_, curl_,
       gradient_, vapply_, tracers_, splat_, resolve_, grid_splat_, grid_resolve_, cloud_pass_;
+  Pass scan_blocks_, scan_sums_, scan_add_;  // opt-win: the buckets' scan in three passes (kScanBlocksCS ...)
   DebugTextureView debug_view_;
 
   static constexpr int kQueries = 4;
@@ -202,6 +210,14 @@ class FluidSim {
   bool query_active_ = false, queries_failed_ = false;
   double timer_total_ms_ = 0.0, timer_max_ms_ = 0.0;
   int timer_steps_ = 0;
+  // opt-win (14 Dec 2026): NXR_FLUID_PASSES=1 (a measuring aid): each pass's GPU time, logged with the step's.
+  static constexpr int kMaxPassTimes = 40;
+  Diligent::RefCntAutoPtr<Diligent::IQuery> pass_queries_[kQueries][kMaxPassTimes];
+  const char* pass_query_names_[kQueries][kMaxPassTimes] = {};
+  int pass_query_count_[kQueries] = {};
+  std::vector<std::pair<std::string, double>> pass_ms_;  // (first seen first)
+  void ReadPassTimes(int slot);
+  void CheckScan(Diligent::IDeviceContext* context);  // NXR_FLUID_SCAN_CHECK=1: the starts against the CPU's sum, once
 };
 
 }  // namespace native_x_renderer

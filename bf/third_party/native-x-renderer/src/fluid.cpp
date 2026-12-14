@@ -1,3 +1,7 @@
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
+// all rights reserved (LICENSE-WeatherSphere.md); one change by TekRantGaming and contributors stays under LICENSE;
+// the port keeps threejs-particle-fluids' own MIT notice (Daniel Greenheck and Bryan Amrein).
+//
 // NativeXRenderer - a GPU particle fluid (fluid.h; D227). Ported from threejs-particle-fluids (MIT, Daniel Greenheck
 // and Bryan Amrein): its air (position based fluids, XPBD density constraints, a hash grid with a counting sort and
 // neighbour lists, vorticity confinement, XSPH viscosity) and its smoke tracers, as GLSL compute passes.
@@ -6,12 +10,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
 #include <rex/logging.h>
 
 #include "glsl.h"
+#include "weathersphere_glsl.h"  // the GLSL, embedded from WeatherSphere's shaders/ at build time
 
 using namespace Diligent;
 
@@ -45,627 +51,127 @@ struct Constants {
   float emit[FluidSim::kMaxEmitters][4];
 };
 
-constexpr const char* kCommon = R"GLSL(
-layout(std140, set = 0, binding = 0) uniform FluidConstants {
-  vec4 f_domain_min, f_domain_max, f_kernel, f_solve, f_counts, f_flow, f_force0, f_force1, f_force2, f_force3,
-       f_pattern0, f_pattern1, f_pattern2, f_splat_min, f_splat_size, f_cloud0, f_cloud1, f_cloud2, f_cloud3;
-  uvec4 f_splat_dims;
-  uvec4 f_cloud_dims;
-  vec4 f_emit[16];
-};
-layout(std430, set = 0, binding = 1) buffer FluidPos { vec4 g_pos[]; };
-layout(std430, set = 0, binding = 2) buffer FluidPred { vec4 g_pred[]; };
-layout(std430, set = 0, binding = 3) buffer FluidVel { vec4 g_vel[]; };
-layout(std430, set = 0, binding = 4) buffer FluidLambda { float g_lambda[]; };
-layout(std430, set = 0, binding = 5) buffer FluidDelta { vec4 g_delta[]; };
-layout(std430, set = 0, binding = 6) buffer FluidOmega { vec4 g_omega[]; };
-layout(std430, set = 0, binding = 7) buffer FluidEta { vec4 g_eta[]; };
-layout(std430, set = 0, binding = 8) buffer FluidDv { vec4 g_dv[]; };
-layout(std430, set = 0, binding = 9) buffer FluidKey { uint g_key[]; };
-layout(std430, set = 0, binding = 10) buffer FluidCounts { uint g_counts[]; };
-layout(std430, set = 0, binding = 11) buffer FluidStarts { uint g_starts[]; };
-layout(std430, set = 0, binding = 12) buffer FluidCursor { uint g_cursor[]; };
-layout(std430, set = 0, binding = 13) buffer FluidSorted { uint g_sorted[]; };
-layout(std430, set = 0, binding = 14) buffer FluidNbr { uint g_nbr[]; };
-layout(std430, set = 0, binding = 15) buffer FluidNbrCount { uint g_nbr_count[]; };
-layout(std430, set = 0, binding = 16) buffer FluidTPos { vec4 g_tpos[]; };
-layout(std430, set = 0, binding = 17) buffer FluidTVel { vec4 g_tvel[]; };
-layout(std430, set = 0, binding = 18) buffer FluidAccum { uint g_accum[]; };
-layout(std430, set = 0, binding = 21) buffer FluidGridSum { int g_gsum[]; };
-layout(std430, set = 0, binding = 22) buffer FluidGridVel { vec2 g_gvel[]; };
-
-const uint MAXN = 64u;
-uint particle_count() { return uint(f_counts.x); }
-bool is3d() { return f_domain_min.w > 2.5; }
-float dt() { return f_domain_max.w; }
-float poly6(float r2) {
-  float d = max(f_kernel.y - r2, 0.0);
-  return d * d * d * f_kernel.z;
-}
-vec3 spiky_grad(vec3 r) {
-  float l = length(r);
-  float t = max(f_kernel.x - l, 0.0);
-  return (l > 1e-6 ? r / l : vec3(0.0)) * (-f_kernel.w * t * t);
-}
-ivec3 cell_of(vec3 p) { return ivec3(floor((p - f_domain_min.xyz) / f_counts.w)); }
-uint key_of(ivec3 c) {
-  uint h = (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u);
-  return h & (uint(f_counts.z) - 1u);
-}
-vec3 keep_in(vec3 p) {
-  p = clamp(p, f_domain_min.xyz, f_domain_max.xyz);
-  if (!is3d()) p.y = f_domain_min.y;
-  return p;
-}
-)GLSL";
+constexpr const char* kCommon = ::weathersphere::glsl::fluid::kCommon;
 
 // 1. Forces and the prediction: x* = x + v dt (Macklin and Mueller 2013, Algorithm 1), with the storm's drivers.
-constexpr const char* kPredictCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 x = g_pos[i].xyz, v = g_vel[i].xyz;
-  vec2 d = x.xz - f_force1.xz;
-  float r = length(d);
-  // The updraft: up and out of the layer, back at the source radius at a hashed bearing, at rest.
-  if (f_force3.x > 0.0 && r < f_force3.x) {
-    uint n = i * 747796405u + uint(f_force3.z) * 2891336453u;
-    n = ((n >> ((n >> 28u) + 4u)) ^ n) * 277803737u;
-    float a = float((n >> 22u) ^ n) / 4294967295.0 * 6.2831853;
-    vec3 back = vec3(f_force1.x + cos(a) * f_force3.y, x.y, f_force1.z + sin(a) * f_force3.y);
-    back = keep_in(back);
-    g_pos[i] = vec4(back, 0.0);
-    g_pred[i] = vec4(back, 0.0);
-    g_vel[i] = vec4(0.0);
-    return;
-  }
-  vec3 a = f_force0.xyz;
-  vec2 dir = r > 1e-3 ? d / r : vec2(0.0);
-  float near = 1.0 - smoothstep(f_force2.x * 0.8, f_force2.x * 1.25, r);
-  a.xz += -dir * f_force1.w * near;                       // toward the low
-  a.xz += vec2(-dir.y, dir.x) * f_force0.w * near;        // round it
-  a.xz += f_force2.y * vec2(v.z, -v.x);                   // Coriolis: the moving air turned to its right
-  v += a * dt();
-  v *= max(1.0 - f_flow.w * dt(), 0.0);
-  if (!is3d()) v.y = 0.0;
-  g_vel[i] = vec4(v, 0.0);
-  g_pred[i] = vec4(keep_in(x + v * dt()), 0.0);
-}
-)GLSL";
+constexpr const char* kPredictCS = ::weathersphere::glsl::fluid::kPredictCS;
 
-constexpr const char* kClearCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint k = gl_GlobalInvocationID.x;
-  if (k < uint(f_counts.z)) g_counts[k] = 0u;
-}
-)GLSL";
+constexpr const char* kClearCS = ::weathersphere::glsl::fluid::kClearCS;
 
 // 2. The grid: each particle's cell, counted per hash bucket, the buckets' starts (one workgroup's scan), the order.
-constexpr const char* kHashCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  uint key = key_of(cell_of(g_pred[i].xyz));
-  g_key[i] = key;
-  atomicAdd(g_counts[key], 1u);
-}
-)GLSL";
+constexpr const char* kHashCS = ::weathersphere::glsl::fluid::kHashCS;
 
-constexpr const char* kScanCS = R"GLSL(
-layout(local_size_x = 256) in;
-shared uint s_sum[256];
-void main() {
-  uint t = gl_LocalInvocationID.x;
-  uint n = uint(f_counts.z), per = (n + 255u) / 256u, b = t * per;
-  uint sum = 0u;
-  for (uint k = 0u; k < per; ++k)
-    if (b + k < n) sum += g_counts[b + k];
-  s_sum[t] = sum;
+constexpr const char* kScanCS = ::weathersphere::glsl::fluid::kScanCS;
+
+constexpr const char* kScatterCS = ::weathersphere::glsl::fluid::kScatterCS;
+
+// opt-win (14 Dec 2026): the buckets' starts (an exclusive prefix sum of the counts) in three passes over every
+// compute unit, in place of WeatherSphere's one workgroup in which each thread walks 128 buckets after one another,
+// twice (its reads 512 bytes apart): 0.11 of the step's 0.28 ms on an RTX 4070 Ti, the largest pass. Blocks of 256
+// buckets scanned each by its own workgroup, the blocks' sums scanned by one, each block's offset added. Sums of whole
+// numbers: the same starts and cursors to the bit. NXR_FLUID_SCAN_OLD=1 (a measuring aid): WeatherSphere's pass.
+constexpr const char* kScanHead = R"(
+layout(std430, set = 0, binding = 23) buffer FluidBlockSums { uint g_block[]; };
+shared uint s_scan[256];
+uint group_scan(uint v, uint t) {  // the group's inclusive sum to thread t
+  s_scan[t] = v;
   barrier();
   for (uint off = 1u; off < 256u; off <<= 1u) {
-    uint add = t >= off ? s_sum[t - off] : 0u;
+    uint add = t >= off ? s_scan[t - off] : 0u;
     barrier();
-    s_sum[t] += add;
+    s_scan[t] += add;
     barrier();
   }
-  uint run = s_sum[t] - sum;
-  for (uint k = 0u; k < per; ++k) {
-    uint idx = b + k;
-    if (idx < n) {
-      g_starts[idx] = run;
-      g_cursor[idx] = run;
-      run += g_counts[idx];
-    }
-  }
+  return s_scan[t];
 }
-)GLSL";
-
-constexpr const char* kScatterCS = R"GLSL(
-layout(local_size_x = 64) in;
+layout(local_size_x = 256) in;
+)";
+constexpr const char* kScanBlocksBody = R"(
 void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  g_sorted[atomicAdd(g_cursor[g_key[i]], 1u)] = i;
+  uint t = gl_LocalInvocationID.x, g = gl_WorkGroupID.x, n = uint(f_counts.z), idx = g * 256u + t;
+  uint v = idx < n ? g_counts[idx] : 0u;
+  uint inc = group_scan(v, t);
+  if (idx < n) g_starts[idx] = inc - v;
+  if (t == 255u) g_block[g] = inc;
 }
-)GLSL";
+)";
+constexpr const char* kScanSumsBody = R"(
+void main() {
+  uint t = gl_LocalInvocationID.x, n = uint(f_counts.z), blocks = (n + 255u) / 256u;
+  uint per = (blocks + 255u) / 256u, b = t * per, sum = 0u;
+  for (uint k = 0u; k < per; ++k)
+    if (b + k < blocks) sum += g_block[b + k];
+  uint run = group_scan(sum, t) - sum;
+  for (uint k = 0u; k < per; ++k)
+    if (b + k < blocks) {
+      uint s = g_block[b + k];
+      g_block[b + k] = run;
+      run += s;
+    }
+}
+)";
+constexpr const char* kScanAddBody = R"(
+void main() {
+  uint t = gl_LocalInvocationID.x, g = gl_WorkGroupID.x, n = uint(f_counts.z), idx = g * 256u + t;
+  if (idx >= n) return;
+  uint s = g_starts[idx] + g_block[g];
+  g_starts[idx] = s;
+  g_cursor[idx] = s;
+}
+)";
+bool ScanOld() {
+  static const bool old = [] {
+    const char* v = std::getenv("NXR_FLUID_SCAN_OLD");
+    return v && *v == '1';
+  }();
+  return old;
+}
 
 // The neighbours within h of each particle, gathered once a step (each bucket visited once: two cells may share one).
-constexpr const char* kNeighboursCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 x = g_pred[i].xyz;
-  ivec3 c = cell_of(x);
-  uint seen[27];
-  uint nseen = 0u, cnt = 0u;
-  int yr = is3d() ? 1 : 0;
-  for (int dx = -1; dx <= 1; ++dx)
-    for (int dy = -yr; dy <= yr; ++dy)
-      for (int dz = -1; dz <= 1; ++dz) {
-        uint key = key_of(c + ivec3(dx, dy, dz));
-        bool again = false;
-        for (uint s = 0u; s < nseen; ++s) again = again || seen[s] == key;
-        if (again) continue;
-        seen[nseen++] = key;
-        uint s0 = g_starts[key], s1 = s0 + g_counts[key];
-        for (uint k = s0; k < s1 && cnt < MAXN; ++k) {
-          uint j = g_sorted[k];
-          vec3 r = x - g_pred[j].xyz;
-          if (dot(r, r) < f_kernel.y) g_nbr[i * MAXN + cnt++] = j;
-        }
-      }
-  g_nbr_count[i] = cnt;
-}
-)GLSL";
+constexpr const char* kNeighboursCS = ::weathersphere::glsl::fluid::kNeighboursCS;
 
 // 3. The density constraint, C = rho / rho0 - 1 (only against compression, as the library's gas), XPBD's lambda.
-constexpr const char* kLambdaCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 x = g_pred[i].xyz;
-  float m = f_solve.w, rho = 0.0, gsq = 0.0;
-  vec3 gsum = vec3(0.0);
-  uint n = g_nbr_count[i];
-  for (uint k = 0u; k < n; ++k) {
-    uint j = g_nbr[i * MAXN + k];
-    vec3 r = x - g_pred[j].xyz;
-    rho += m * poly6(dot(r, r));
-    vec3 g = spiky_grad(r) * m;
-    gsum += g;
-    gsq += dot(g, g);
-  }
-  float c = rho * f_solve.y - 1.0;
-  if (c <= 0.0) {
-    g_lambda[i] = 0.0;
-    return;
-  }
-  float norm = (dot(gsum, gsum) + gsq) * f_solve.y * f_solve.y;
-  g_lambda[i] = -c / max(norm + f_solve.z, 1e-20);
-}
-)GLSL";
+constexpr const char* kLambdaCS = ::weathersphere::glsl::fluid::kLambdaCS;
 
-constexpr const char* kDeltaCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 x = g_pred[i].xyz;
-  float li = g_lambda[i];
-  vec3 sum = vec3(0.0);
-  uint n = g_nbr_count[i];
-  for (uint k = 0u; k < n; ++k) {
-    uint j = g_nbr[i * MAXN + k];
-    sum += spiky_grad(x - g_pred[j].xyz) * ((li + g_lambda[j]) * f_solve.w);
-  }
-  g_delta[i] = vec4(sum * f_solve.y, 0.0);
-}
-)GLSL";
+constexpr const char* kDeltaCS = ::weathersphere::glsl::fluid::kDeltaCS;
 
-constexpr const char* kApplyCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 d = g_delta[i].xyz;
-  float l = length(d), most = f_kernel.x * 0.25;  // (at most a quarter of h an iteration: run fluid4's first step threw
-  if (l > most) d *= most / l;                     // particles at 650 m/s from a slightly packed start)
-  g_pred[i] = vec4(keep_in(g_pred[i].xyz + d), 0.0);
-}
-)GLSL";
+constexpr const char* kApplyCS = ::weathersphere::glsl::fluid::kApplyCS;
 
 // 4. Velocities from the solved positions, then vorticity confinement and XSPH viscosity.
-constexpr const char* kAdvectCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 x = g_pos[i].xyz, xs = g_pred[i].xyz;
-  vec3 v = (xs - x) / max(dt(), 1e-6);
-  float s = length(v);
-  if (s > f_force3.w) v *= f_force3.w / s;
-  g_vel[i] = vec4(v, 0.0);
-  g_pos[i] = vec4(xs, 0.0);
-}
-)GLSL";
+constexpr const char* kAdvectCS = ::weathersphere::glsl::fluid::kAdvectCS;
 
-constexpr const char* kCurlCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 xi = g_pos[i].xyz, vi = g_vel[i].xyz;
-  float volume = f_solve.w * f_solve.y;
-  vec3 curl = vec3(0.0), smoothing = vec3(0.0);
-  uint n = g_nbr_count[i];
-  for (uint k = 0u; k < n; ++k) {
-    uint j = g_nbr[i * MAXN + k];
-    vec3 r = xi - g_pos[j].xyz, vj = g_vel[j].xyz;
-    curl += cross(vi - vj, spiky_grad(r)) * volume;
-    smoothing += (vj - vi) * poly6(dot(r, r)) * volume;
-  }
-  g_omega[i] = vec4(curl, length(curl));
-  g_dv[i] = vec4(smoothing * f_flow.y, 0.0);
-}
-)GLSL";
+constexpr const char* kCurlCS = ::weathersphere::glsl::fluid::kCurlCS;
 
-constexpr const char* kGradientCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 xi = g_pos[i].xyz;
-  float oi = g_omega[i].w, volume = f_solve.w * f_solve.y;
-  vec3 eta = vec3(0.0);
-  uint n = g_nbr_count[i];
-  for (uint k = 0u; k < n; ++k) {
-    uint j = g_nbr[i * MAXN + k];
-    eta += spiky_grad(xi - g_pos[j].xyz) * ((g_omega[j].w - oi) * volume);
-  }
-  g_eta[i] = vec4(eta, 0.0);
-}
-)GLSL";
+constexpr const char* kGradientCS = ::weathersphere::glsl::fluid::kGradientCS;
 
-constexpr const char* kVApplyCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 change = g_dv[i].xyz;
-  vec3 eta = g_eta[i].xyz;
-  float el = length(eta);
-  if (el >= 1e-12) change += cross(eta / el, g_omega[i].xyz) * (f_flow.x * dt());
-  vec3 v = g_vel[i].xyz + change;
-  if (!is3d()) v.y = 0.0;
-  g_vel[i] = vec4(v, 0.0);
-}
-)GLSL";
+constexpr const char* kVApplyCS = ::weathersphere::glsl::fluid::kVApplyCS;
 
 // 5. The tracers: new ones at the emitters (a ring of slots), the rest carried by the air's velocity where they are,
 // v(x) = sum v_j W / sum W (Macklin et al. 2014, eq. 28), until their life is over.
-constexpr const char* kPatternGLSL = R"GLSL(
-layout(set = 0, binding = 20) uniform sampler2DArray g_pattern;
-float hash11(uint n) {
-  n = (n << 13u) ^ n;
-  n = n * (n * n * 15731u + 789221u) + 1376312589u;
-  return float(n & 0x7fffffffu) / float(0x7fffffff);
-}
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float vnoise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x), mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
-}
-// D229: the chance a new tracer is kept at q (relative to the centre): scattered convective cells blended by the
-// organisation into the pattern, turned and zoomed; nothing past the disc's edge.
-float emit_chance(vec2 q) {
-  float radius = f_pattern1.z;
-  vec2 u = q / radius;
-  float len = length(u);
-  float edge = 1.0 - smoothstep(0.85, 1.0, len);
-  float c = cos(f_pattern0.w), sn = sin(f_pattern0.w);
-  vec2 up = len > 1e-5 ? u / len * pow(len, f_pattern2.y) : vec2(0.0);  // (D229: the radius to the pattern's power)
-  vec2 ur = vec2(c * up.x - sn * up.y, sn * up.x + c * up.y);
-  vec2 tuv = vec2(0.5 + ur.x * 0.5 * f_pattern1.x, 0.5 - ur.y * 0.5 * f_pattern1.x);  // (row 0 the north, +z)
-  float pat = mix(texture(g_pattern, vec3(tuv, f_pattern0.x)).r, texture(g_pattern, vec3(tuv, f_pattern0.y)).r,
-                  f_pattern0.z);
-  vec2 drift = vec2(f_pattern2.x * 0.013, -f_pattern2.x * 0.009);
-  float cells = smoothstep(0.55, 0.85, vnoise(u * 5.0 + drift) * 0.65 + vnoise(u * 13.0 - drift * 1.7) * 0.35);
-  cells *= 1.0 - smoothstep(0.55, 1.0, length(u));
-  return mix(cells, pat, f_pattern1.y) * edge;
-}
-)GLSL";
-constexpr const char* kTracersBody = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint s = gl_GlobalInvocationID.x, cap = uint(f_counts.y);
-  if (s >= cap) return;
-  uint emit = uint(f_force2.w), base = uint(f_splat_min.w), emitters = max(f_splat_dims.w, 1u);
-  uint rel = (s + cap - base) % cap;
-  if (rel < emit && f_pattern1.w > 0.5) {
-    // Up to eight tries at random in the disc, each kept with its chance there; none kept: no tracer this time.
-    for (uint k = 0u; k < 8u; ++k) {
-      uint seed = s * 9781u + base * 6271u + k * 1013u;
-      float a = hash11(seed) * 6.2831853, rr = f_pattern1.z * sqrt(hash11(seed + 1u));
-      vec2 q = vec2(cos(a), sin(a)) * rr;
-      if (hash11(seed + 2u) < emit_chance(q)) {
-        g_tpos[s] = vec4(keep_in(vec3(f_force1.x + q.x, f_domain_min.y, f_force1.z + q.y)), 0.0);
-        g_tvel[s] = vec4(0.0);
-        return;
-      }
-    }
-    g_tpos[s] = vec4(0.0, 0.0, 0.0, -1.0);
-    return;
-  }
-  if (rel < emit && f_splat_dims.w > 0u) {
-    vec4 e = f_emit[rel % emitters];
-    float a = hash11(s * 7u + base * 13u) * 6.2831853, rr = e.w * sqrt(hash11(s * 11u + base * 3u + 1u));
-    vec3 p = e.xyz + vec3(cos(a) * rr, 0.0, sin(a) * rr);
-    if (is3d()) p.y += (hash11(s * 5u + base + 2u) - 0.5) * e.w;
-    g_tpos[s] = vec4(keep_in(p), 0.0);
-    g_tvel[s] = vec4(0.0);
-    return;
-  }
-  vec4 tp = g_tpos[s];
-  if (tp.w < 0.0) return;
-  float age = tp.w + dt();
-  vec3 p = tp.xyz;
-  if (age > f_flow.z) {
-    g_tpos[s].w = -1.0;
-    return;
-  }
-  ivec3 c = cell_of(p);
-  int yr = is3d() ? 1 : 0;
-  vec3 vsum = vec3(0.0);
-  float wsum = 0.0;
-  uint seen[27];
-  uint nseen = 0u;
-  for (int dx = -1; dx <= 1; ++dx)
-    for (int dy = -yr; dy <= yr; ++dy)
-      for (int dz = -1; dz <= 1; ++dz) {
-        uint key = key_of(c + ivec3(dx, dy, dz));
-        bool again = false;
-        for (uint q = 0u; q < nseen; ++q) again = again || seen[q] == key;
-        if (again) continue;
-        seen[nseen++] = key;
-        uint s0 = g_starts[key], s1 = s0 + g_counts[key];
-        for (uint k = s0; k < s1; ++k) {
-          uint j = g_sorted[k];
-          vec3 r = p - g_pos[j].xyz;
-          float w = poly6(dot(r, r));
-          vsum += g_vel[j].xyz * w;
-          wsum += w;
-        }
-      }
-  vec3 v = wsum > 1e-20 ? vsum / wsum : vec3(0.0);
-  if (!is3d()) v.y = 0.0;
-  g_tpos[s] = vec4(keep_in(p + v * dt()), age);
-  g_tvel[s] = vec4(v, 0.0);
-}
-)GLSL";
+constexpr const char* kPatternGLSL = ::weathersphere::glsl::fluid::kPatternGLSL;
+constexpr const char* kTracersBody = ::weathersphere::glsl::fluid::kTracersBody;
 
 // 6. The tracers splatted into the density volume (trilinear, fixed point atomics), then resolved into it.
-constexpr const char* kSplatCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint s = gl_GlobalInvocationID.x;
-  if (s >= uint(f_counts.y)) return;
-  vec4 tp = g_tpos[s];
-  if (tp.w < 0.0) return;
-  float life = f_flow.z;
-  float w0 = f_force2.z * smoothstep(0.0, 2.0, tp.w) * (1.0 - smoothstep(life * 0.7, life, tp.w));
-  uvec3 dims = f_splat_dims.xyz;
-  vec3 g = (tp.xyz - f_splat_min.xyz) / f_splat_size.xyz * vec3(dims) - 0.5;
-  if (dims.y == 1u) g.y = 0.0;
-  ivec3 b = ivec3(floor(g));
-  vec3 f = g - vec3(b);
-  for (int k = 0; k < 8; ++k) {
-    ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
-    if (dims.y == 1u && o.y == 1) continue;
-    ivec3 q = b + o;
-    if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, ivec3(dims)))) continue;
-    vec3 t = mix(1.0 - f, f, vec3(o));
-    float w = w0 * t.x * (dims.y == 1u ? 1.0 : t.y) * t.z;
-    atomicAdd(g_accum[uint(q.x) + uint(q.y) * dims.x + uint(q.z) * dims.x * dims.y], uint(w * 256.0 + 0.5));
-  }
-}
-)GLSL";
+constexpr const char* kSplatCS = ::weathersphere::glsl::fluid::kSplatCS;
 
-constexpr const char* kResolveCS = R"GLSL(
-layout(local_size_x = 64) in;
-layout(set = 0, binding = 19, r32f) uniform writeonly image3D g_density;
-void main() {
-  uvec3 dims = f_splat_dims.xyz;
-  uint idx = gl_GlobalInvocationID.x;
-  if (idx >= dims.x * dims.y * dims.z) return;
-  uint x = idx % dims.x, y = (idx / dims.x) % dims.y, z = idx / (dims.x * dims.y);
-  imageStore(g_density, ivec3(x, y, z), vec4(float(g_accum[idx]) / 256.0));
-  g_accum[idx] = 0u;
-}
-)GLSL";
+constexpr const char* kResolveCS = ::weathersphere::glsl::fluid::kResolveCS;
 
 // D229: the cloud field. 7. The air's velocity splatted onto the grid (a tent of 1.5 cells, fixed point atomics).
-constexpr const char* kGridSplatCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uint i = gl_GlobalInvocationID.x;
-  if (i >= particle_count()) return;
-  vec3 x = g_pos[i].xyz, v = g_vel[i].xyz;
-  uvec2 dims = f_cloud_dims.zw;
-  vec2 g = (x.xz - f_domain_min.xz) / (f_domain_max.xz - f_domain_min.xz) * vec2(dims) - 0.5;
-  ivec2 b = ivec2(floor(g));
-  vec2 fr = g - vec2(b);
-  for (int dz = -1; dz <= 2; ++dz)
-    for (int dx = -1; dx <= 2; ++dx) {
-      ivec2 q = b + ivec2(dx, dz);
-      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(dims)))) continue;
-      vec2 t = max(1.0 - abs(vec2(dx, dz) - fr) / 1.5, 0.0);
-      float w = t.x * t.y;
-      if (w <= 0.0) continue;
-      uint c = (uint(q.x) + uint(q.y) * dims.x) * 3u;
-      atomicAdd(g_gsum[c], int(w * 1024.0 + 0.5));
-      atomicAdd(g_gsum[c + 1u], int(round(w * v.x * 64.0)));
-      atomicAdd(g_gsum[c + 2u], int(round(w * v.z * 64.0)));
-    }
-}
-)GLSL";
+constexpr const char* kGridSplatCS = ::weathersphere::glsl::fluid::kGridSplatCS;
 
 // 8. The grid's velocities from its sums (none where the air is too thin to say), the sums cleared.
-constexpr const char* kGridResolveCS = R"GLSL(
-layout(local_size_x = 64) in;
-void main() {
-  uvec2 dims = f_cloud_dims.zw;
-  uint c = gl_GlobalInvocationID.x;
-  if (c >= dims.x * dims.y) return;
-  float w = float(g_gsum[c * 3u]) / 1024.0;
-  vec2 v = vec2(float(g_gsum[c * 3u + 1u]), float(g_gsum[c * 3u + 2u])) / 64.0;
-  g_gvel[c] = w > 0.05 ? v / w * smoothstep(0.05, 0.3, w) : vec2(0.0);
-  g_gsum[c * 3u] = 0, g_gsum[c * 3u + 1u] = 0, g_gsum[c * 3u + 2u] = 0;
-}
-)GLSL";
+constexpr const char* kGridResolveCS = ::weathersphere::glsl::fluid::kGridResolveCS;
 
 // 9. The flow map and the convection carried a step (semi-Lagrangian, a midpoint trace back along the grid's velocity):
 // the flow map's phases where the air came from, plus how far; the convection drawn toward the pattern.
-constexpr const char* kCloudBody = R"GLSL(
-layout(local_size_x = 64) in;
-layout(set = 0, binding = 23) uniform sampler2D g_cloud_in;
-layout(set = 0, binding = 24, rgba32f) uniform writeonly image2D g_cloud_out;
-layout(set = 0, binding = 25) uniform sampler2D g_conv_in;
-layout(set = 0, binding = 26, rgba16f) uniform writeonly image2D g_conv_out;
-layout(set = 0, binding = 27) uniform sampler2D g_weather;
-layout(set = 0, binding = 28) uniform sampler3D g_shape;  // D234: the clouds' shape volume (r: their columns)
-vec2 grid_velocity(vec2 x) {
-  uvec2 dims = f_cloud_dims.zw;
-  vec2 g = (x - f_domain_min.xz) / (f_domain_max.xz - f_domain_min.xz) * vec2(dims) - 0.5;
-  g = clamp(g, vec2(0.0), vec2(dims) - 1.001);
-  ivec2 b = ivec2(floor(g));
-  vec2 f = g - vec2(b);
-  uint i = uint(b.x) + uint(b.y) * dims.x;
-  return mix(mix(g_gvel[i], g_gvel[i + 1u], f.x), mix(g_gvel[i + dims.x], g_gvel[i + dims.x + 1u], f.x), f.y);
-}
-void main() {
-  uvec2 dims = f_cloud_dims.xy;
-  uint idx = gl_GlobalInvocationID.x;
-  if (idx >= dims.x * dims.y) return;
-  uvec2 t = uvec2(idx % dims.x, idx / dims.x);
-  vec2 size = f_domain_max.xz - f_domain_min.xz;
-  vec2 x = f_domain_min.xz + (vec2(t) + 0.5) / vec2(dims) * size;
-  float speed = f_cloud0.x, step_dt = dt() * speed;
-  vec2 back = x - grid_velocity(x - grid_velocity(x) * step_dt * 0.5) * step_dt;
-  vec2 buv = (back - f_domain_min.xz) / size;
-  bool reset = f_cloud2.w > 0.5;
-  vec4 d = texture(g_cloud_in, buv) + vec4(back - x, back - x);
-  if (reset || f_cloud0.y > 0.5 || any(isnan(d.xy))) d.xy = vec2(0.0);
-  if (reset || f_cloud0.z > 0.5 || any(isnan(d.zw))) d.zw = vec2(0.0);
-  imageStore(g_cloud_out, ivec2(t), clamp(d, vec4(-1e5), vec4(1e5)));
-  vec2 rel = x - f_force1.xz;
-  // The weather map where the air has carried it from, the two phases blended.
-  vec2 sky = f_cloud1.xy + x * f_cloud1.z + f_cloud3.xy;
-  vec2 pa = sky + d.xy * f_cloud1.z, pb = sky + d.zw * f_cloud1.z;
-  vec2 wm = mix(textureLod(g_weather, pa * f_cloud1.w, 0.0).rg, textureLod(g_weather, pb * f_cloud1.w, 0.0).rg, f_cloud2.x);
-  // D234: the storm's cloud is the sky's own clouds, gathered and carried (the user, 23 Nov 2026: "be like PBF so the
-  // hurricane can be built from those clouds actually swirling and forming together"). Its r is no longer drawn toward
-  // the radar's pattern: it is a cloud amount carried by the air (with no phases: it lasts), that grows out of the
-  // clouds the sky has where the air brought them from (their columns as the march sees them: the shape noise at the
-  // layer's foot, cut by the cover), keeps a while once grown and is carried on round, so its trails are wound by the
-  // storm's turning into bands (the spiral is the flow's, not a picture); gathered where the air converges, cleared
-  // in the eye as it opens. The radar's pattern (and the scattered cells before the storm organises) only says how
-  // readily the clouds grow where they are.
-  float m = texture(g_conv_in, buv).r;
-  if (isnan(m) || reset) m = 0.0;
-  {
-    float hx = size.x / float(f_cloud_dims.z);
-    float div = (grid_velocity(x + vec2(hx, 0.0)).x - grid_velocity(x - vec2(hx, 0.0)).x +
-                 grid_velocity(x + vec2(0.0, hx)).y - grid_velocity(x - vec2(0.0, hx)).y) / (2.0 * hx);
-    m *= clamp(exp(-div * step_dt), 0.9, 1.1);
-  }
-  float strength = f_cloud2.y;
-  float r = length(rel) / max(f_pattern1.z, 1.0);   // in rain shields
-  float eye = f_pattern2.z / max(f_pattern1.z, 1.0), eye_open = f_pattern2.w;
-  // (The shape as the march reads it a third of the way up the layer, the forming clock's drift with it.)
-  vec3 sy = vec3(0.0, 2000.0 + f_cloud3.w * 40.0, f_cloud3.w * 18.0);
-  vec4 s = mix(textureLod(g_shape, (vec3(pa.x, 0.0, pa.y) + sy) / 9000.0, 0.0),
-               textureLod(g_shape, (vec3(pb.x, 0.0, pb.y) + sy) / 9000.0, 0.0), f_cloud2.x);
-  float wfbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
-  float fs = clamp((s.r - (wfbm - 1.0)) / max(2.0 - wfbm, 1e-3), 0.0, 1.0);
-  float cover = clamp(f_cloud3.z * (0.6 + wm.r * 0.8), 0.05, 1.0);
-  float seed = clamp((fs - (1.0 - cover)) / cover, 0.0, 1.0);
-  float wall_x = (r - eye * 1.45) / 0.14;  // (squared by hand: pow of a negative base is undefined in SPIR-V)
-  float wall = exp(-wall_x * wall_x);   // the eye's wall, where the inflow piles up and rises
-  float reach = 1.0 - smoothstep(0.55, 1.0, r);           // the rain shield
-  float ready = f_pattern1.w > 0.5 ? mix(1.0, 0.45 + 1.1 * emit_chance(rel), 0.5) : 1.0;
-  float target = strength * reach * clamp(smoothstep(mix(0.08, 0.0, wall), mix(0.55, 0.2, wall), seed) * ready, 0.0, 1.0);
-  float rate = f_cloud2.z * (1.0 + 2.0 * wall);
-  // Grows quickly toward what the clouds here make of it; once grown it is let go more slowly (half a minute), so it
-  // is carried on round as a trail.
-  m += (target - m) * (1.0 - exp(-(target > m ? rate : 1.0 / 30.0) * dt()));
-  m *= 1.0 - (1.0 - exp(-0.6 * dt())) * eye_open * (1.0 - smoothstep(eye * 0.75, eye * 1.05, r));
-  imageStore(g_conv_out, ivec2(t), vec4(clamp(m, 0.0, 1.0), wm, 1.0));
-}
-)GLSL";
+constexpr const char* kCloudBody = ::weathersphere::glsl::fluid::kCloudBody;
 
 // A developer's view of the density, over a corner of the picture.
-constexpr const char* kDebugVS = R"GLSL(
-layout(location = 0) out vec2 v_uv;
-void main() {
-  vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
-  v_uv = p;
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}
-)GLSL";
-constexpr const char* kDebugPS3D = R"GLSL(
-layout(set = 0, binding = 0) uniform sampler3D g_view;
-layout(std140, set = 0, binding = 1) uniform DebugConstants { vec4 g_params; };
-layout(location = 0) in vec2 v_uv;
-layout(location = 0) out vec4 o_color;
-void main() {
-  float v = texture(g_view, vec3(v_uv.x, 0.5, v_uv.y)).r;
-  float t = v / (v + 4.0);
-  o_color = vec4(mix(vec3(0.04, 0.05, 0.08), vec3(0.95, 0.97, 1.0), t), 0.85);
-}
-)GLSL";
-constexpr const char* kDebugPS2D = R"GLSL(
-layout(set = 0, binding = 0) uniform sampler2D g_view;
-layout(std140, set = 0, binding = 1) uniform DebugConstants { vec4 g_params; };
-layout(location = 0) in vec2 v_uv;
-layout(location = 0) out vec4 o_color;
-void main() {
-  vec4 q = texture(g_view, v_uv);
-  vec3 c = mix(vec3(0.04, 0.05, 0.08), vec3(1.0, 0.35, 0.2), clamp(q.r, 0.0, 1.0));
-  o_color = vec4(c, 0.9);
-}
-)GLSL";
-constexpr const char* kDebugPSFlow = R"GLSL(
-layout(set = 0, binding = 0) uniform sampler2D g_view;
-layout(std140, set = 0, binding = 1) uniform DebugConstants { vec4 g_params; };
-layout(location = 0) in vec2 v_uv;
-layout(location = 0) out vec4 o_color;
-void main() {
-  vec4 d = texture(g_view, v_uv);
-  vec2 p = (v_uv - 0.5) * g_params.x + d.xy;
-  float ch = mod(floor(p.x / 100.0) + floor(p.y / 100.0), 2.0);
-  o_color = vec4(mix(vec3(0.12, 0.14, 0.2), vec3(0.85, 0.88, 0.95), ch), 0.9);
-}
-)GLSL";
-constexpr const char* kDebugPSArray = R"GLSL(
-layout(set = 0, binding = 0) uniform sampler2DArray g_view;
-layout(std140, set = 0, binding = 1) uniform DebugConstants { vec4 g_params; };
-layout(location = 0) in vec2 v_uv;
-layout(location = 0) out vec4 o_color;
-void main() {
-  float v = texture(g_view, vec3(v_uv, g_params.x)).r;
-  o_color = vec4(mix(vec3(0.04, 0.05, 0.08), vec3(0.95, 0.97, 1.0), v), 0.9);
-}
-)GLSL";
+constexpr const char* kDebugVS = ::weathersphere::glsl::fluid::kDebugVS;
+constexpr const char* kDebugPS3D = ::weathersphere::glsl::fluid::kDebugPS3D;
+constexpr const char* kDebugPS2D = ::weathersphere::glsl::fluid::kDebugPS2D;
+constexpr const char* kDebugPSFlow = ::weathersphere::glsl::fluid::kDebugPSFlow;
+constexpr const char* kDebugPSArray = ::weathersphere::glsl::fluid::kDebugPSArray;
 
 RefCntAutoPtr<IShader> MakeShader(IRenderDevice* device, SHADER_TYPE type, const std::string& body, const char* name,
                                   bool common) {
@@ -701,9 +207,50 @@ uint32_t NextPow2(uint32_t n) {
 
 FluidSim::~FluidSim() = default;
 
+// opt-win (14 Dec 2026): the neighbour lists stored by column (entry k of every particle's list side by side,
+// g_nbr[k * particles + i]) in place of WeatherSphere's rows (g_nbr[i * 64 + k]): the 64 threads of a group read one
+// run of memory for each k instead of 64 lines 256 bytes apart, in the neighbour search that writes them and the four
+// passes that read them (lambda and delta three times a step, curl, the vorticity gradient). Each particle's list holds
+// the same neighbours in the same order, so every sum is as before. Done here on the shaders' text, so the submodule
+// stays as ZALIAS has it; each site must be found (else the rows stay, for every pass). NXR_FLUID_NBR_ROWS=1 (a
+// measuring aid): the rows, as before.
+namespace {
+const std::pair<const char*, const char*> kNbrColumns[] = {
+    {"g_nbr[i * MAXN + k]", "g_nbr[k * particle_count() + i]"},
+    {"g_nbr[i * MAXN + cnt++]", "g_nbr[(cnt++) * particle_count() + i]"},
+};
+bool NbrColumnsOn() {
+  static const bool on = [] {
+    const char* v = std::getenv("NXR_FLUID_NBR_ROWS");
+    const bool rows = v && *v == '1';
+    // Every site, as WeatherSphere's shaders have them: the writer once, four readers once each.
+    int found = 0;
+    for (const char* body : {kNeighboursCS, kLambdaCS, kDeltaCS, kCurlCS, kGradientCS}) {
+      const std::string s = body;
+      for (const auto& [from, to] : kNbrColumns)
+        for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + 1)) ++found;
+    }
+    const bool columns = !rows && found == 5;
+    REXLOG_INFO("[native_x_renderer] fluid: neighbour lists {} (opt-win; {} of 5 sites found{})",
+                columns ? "by column" : "by row, as WeatherSphere's", found, rows ? ", NXR_FLUID_NBR_ROWS=1" : "");
+    return columns;
+  }();
+  return on;
+}
+std::string NbrLayout(const std::string& body) {
+  if (!NbrColumnsOn()) return body;
+  std::string s = body;
+  for (const auto& [from, to] : kNbrColumns)
+    for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + std::strlen(to)))
+      s.replace(at, std::strlen(from), to);
+  return s;
+}
+}  // namespace
+
 bool FluidSim::MakePass(const std::string& body, const char* name, uint32_t, Pass& out, uint32_t flags) {
-  RefCntAutoPtr<IShader> cs = MakeShader(device_, SHADER_TYPE_COMPUTE, body, name, true);
+  RefCntAutoPtr<IShader> cs = MakeShader(device_, SHADER_TYPE_COMPUTE, NbrLayout(body), name, true);
   if (!cs) return false;
+  out.name = name;
   ComputePipelineStateCreateInfo info;
   info.PSODesc.Name = name;
   info.PSODesc.PipelineType = PIPELINE_TYPE_COMPUTE;
@@ -720,6 +267,10 @@ bool FluidSim::MakePass(const std::string& body, const char* name, uint32_t, Pas
   std::vector<ShaderResourceVariableDesc> variables;
   for (const char* b : kBuffers)
     variables.push_back({SHADER_TYPE_COMPUTE, b, SHADER_RESOURCE_VARIABLE_TYPE_STATIC, SHADER_VARIABLE_FLAG_NO_DYNAMIC_BUFFERS});
+  const bool block_sums = body.find("FluidBlockSums") != std::string::npos;  // (opt-win's scan passes only)
+  if (block_sums)
+    variables.push_back({SHADER_TYPE_COMPUTE, "FluidBlockSums", SHADER_RESOURCE_VARIABLE_TYPE_STATIC,
+                         SHADER_VARIABLE_FLAG_NO_DYNAMIC_BUFFERS});
   if (image) variables.push_back({SHADER_TYPE_COMPUTE, "g_density", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC});
   const bool pattern = flags & kPassPattern, clouds = flags & kPassClouds;
   if (pattern) variables.push_back({SHADER_TYPE_COMPUTE, "g_pattern", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC});
@@ -753,6 +304,7 @@ bool FluidSim::MakePass(const std::string& body, const char* name, uint32_t, Pas
   set("FluidKey", key_), set("FluidCounts", counts_), set("FluidStarts", starts_), set("FluidCursor", cursor_);
   set("FluidSorted", sorted_), set("FluidNbr", nbr_), set("FluidNbrCount", nbr_count_), set("FluidTPos", tpos_);
   set("FluidTVel", tvel_), set("FluidAccum", accum_), set("FluidGridSum", grid_sum_), set("FluidGridVel", grid_vel_);
+  if (block_sums) set("FluidBlockSums", block_sums_);
   out.pso->CreateShaderResourceBinding(&out.srb, true);
   if (!out.srb) return false;
   if (image)
@@ -833,6 +385,7 @@ bool FluidSim::Initialize(IRenderDevice* device, const Config& config, const cha
   buffer("tracer positions", t, 16, dead.data(), tpos_);
   buffer("tracer velocities", t, 16, zeros4.data(), tvel_);
   buffer("density sums", voxels, 4, zero_u.data(), accum_);
+  buffer("block sums", (table_ + 255) / 256, 4, zero_u.data(), block_sums_);  // opt-win's scan
   // D229: the cloud field (2D only), its grid's buffers a cell's worth without one (every pass declares them).
   if (config_.three_d) config_.cloud_dims[0] = config_.cloud_dims[1] = 0;
   const bool clouds = config_.cloud_dims[0] > 0 && config_.cloud_dims[1] > 0;
@@ -911,7 +464,7 @@ bool FluidSim::Initialize(IRenderDevice* device, const Config& config, const cha
   }
   if (!constants_ || !no_pattern_ || !pos_ || !pred_ || !vel_ || !lambda_ || !delta_ || !omega_ || !eta_ || !dv_ || !key_ || !counts_ ||
       !starts_ || !cursor_ || !sorted_ || !nbr_ || !nbr_count_ || !tpos_ || !tvel_ || !accum_ || !density_ ||
-      !grid_sum_ || !grid_vel_) {
+      !grid_sum_ || !grid_vel_ || !block_sums_) {
     REXLOG_ERROR("[native_x_renderer] fluid {}: its buffers could not be made", name_);
     return false;
   }
@@ -919,6 +472,10 @@ bool FluidSim::Initialize(IRenderDevice* device, const Config& config, const cha
                   MakePass(kClearCS, "NativeXRenderer fluid clear", 64, clear_) &&
                   MakePass(kHashCS, "NativeXRenderer fluid hash", 64, hash_) &&
                   MakePass(kScanCS, "NativeXRenderer fluid scan", 256, scan_) &&
+                  MakePass(std::string(kScanHead) + kScanBlocksBody, "NativeXRenderer fluid scan blocks", 256,
+                           scan_blocks_) &&
+                  MakePass(std::string(kScanHead) + kScanSumsBody, "NativeXRenderer fluid scan sums", 256, scan_sums_) &&
+                  MakePass(std::string(kScanHead) + kScanAddBody, "NativeXRenderer fluid scan add", 256, scan_add_) &&
                   MakePass(kScatterCS, "NativeXRenderer fluid scatter", 64, scatter_) &&
                   MakePass(kNeighboursCS, "NativeXRenderer fluid neighbours", 64, neighbours_) &&
                   MakePass(kLambdaCS, "NativeXRenderer fluid lambda", 64, lambda_pass_) &&
@@ -992,10 +549,34 @@ void FluidSim::Dispatch(IDeviceContext* context, Pass& pass, uint32_t threads, u
   context->SetPipelineState(pass.pso);
   context->CommitShaderResources(pass.srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   const uint32_t groups = (threads + local_size - 1) / local_size;
+  // opt-win: NXR_FLUID_PASSES=1, this pass's own duration query (within the step's).
+  static const bool pass_times = [] {
+    const char* v = std::getenv("NXR_FLUID_PASSES");
+    return v && *v == '1';
+  }();
+  IQuery* pass_query = nullptr;
+  if (pass_times && query_active_ && pass_query_count_[query_index_] < kMaxPassTimes) {
+    const int n = pass_query_count_[query_index_];
+    auto& q = pass_queries_[query_index_][n];
+    if (!q) {
+      QueryDesc desc;
+      desc.Name = "NativeXRenderer fluid pass time";
+      desc.Type = QUERY_TYPE_DURATION;
+      device_->CreateQuery(desc, &q);
+    }
+    if (q) {
+      pass_query = q;
+      pass_query_names_[query_index_][n] = pass.name;
+      ++pass_query_count_[query_index_];
+      context->BeginQuery(pass_query);
+    }
+  }
   context->DispatchCompute(DispatchComputeAttribs(std::min(groups, 65535u), 1, 1));  // (to 4 million threads)
+  if (pass_query) context->EndQuery(pass_query);
   // What one pass writes the next reads: a barrier on every buffer (UAV to UAV).
   IBuffer* all[] = {pos_, pred_, vel_, lambda_, delta_, omega_, eta_, dv_, key_, counts_,
-                    starts_, cursor_, sorted_, nbr_, nbr_count_, tpos_, tvel_, accum_, grid_sum_, grid_vel_};
+                    starts_, cursor_, sorted_, nbr_, nbr_count_, tpos_, tvel_, accum_, grid_sum_, grid_vel_,
+                    block_sums_};
   StateTransitionDesc barriers[std::size(all)];
   for (size_t k = 0; k < std::size(all); ++k)
     barriers[k] = StateTransitionDesc(all[k], RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS,
@@ -1064,7 +645,14 @@ void FluidSim::Step(IDeviceContext* context, float dt, const Forces& f, const Em
   Dispatch(context, predict_, n);
   Dispatch(context, clear_, table_);
   Dispatch(context, hash_, n);
-  Dispatch(context, scan_, 256, 256);
+  if (ScanOld()) {
+    Dispatch(context, scan_, 256, 256);
+  } else {
+    Dispatch(context, scan_blocks_, table_, 256);
+    Dispatch(context, scan_sums_, 256, 256);
+    Dispatch(context, scan_add_, table_, 256);
+  }
+  if (steps_ == 120) CheckScan(context);
   Dispatch(context, scatter_, n);
   Dispatch(context, neighbours_, n);
   for (uint32_t it = 0; it < config_.iterations; ++it) {
@@ -1281,7 +869,9 @@ void FluidSim::TimerBegin(IDeviceContext* context) {
       ++timer_steps_;
     }
     query_pending_[query_index_] = false;
+    ReadPassTimes(query_index_);
   }
+  pass_query_count_[query_index_] = 0;
   context->BeginQuery(queries_[query_index_]);
   query_active_ = true;
 }
@@ -1297,8 +887,74 @@ void FluidSim::TimerEnd(IDeviceContext* context) {
                 "{:.3f} ms); {} particles, {} tracers",
                 name_, timer_total_ms_ / double(timer_steps_), timer_steps_, timer_max_ms_, config_.particles,
                 config_.tracers);
+    if (!pass_ms_.empty()) {
+      std::string text;
+      for (const auto& [pass, ms] : pass_ms_)
+        text += fmt::format("{}{} {:.3f}", text.empty() ? "" : ", ", pass, ms / double(timer_steps_));
+      REXLOG_INFO("[native_x_renderer] fluid {} GPU time by pass (opt-win, ms a step, a pass run several times a step "
+                  "summed): {}",
+                  name_, text);
+      pass_ms_.clear();
+    }
     timer_total_ms_ = timer_max_ms_ = 0.0;
     timer_steps_ = 0;
+  }
+}
+
+// NXR_FLUID_SCAN_CHECK=1 (opt-win, a check of the scan): once, at step 120, the counts, starts and cursors read back
+// (the GPU waited for) and the starts compared with the counts' exclusive sum made here.
+void FluidSim::CheckScan(IDeviceContext* context) {
+  static const bool on = [] {
+    const char* v = std::getenv("NXR_FLUID_SCAN_CHECK");
+    return v && *v == '1';
+  }();
+  if (!on) return;
+  const uint64_t bytes = uint64_t(table_) * 4;
+  RefCntAutoPtr<IBuffer> staging;
+  BufferDesc d;
+  d.Name = "NativeXRenderer fluid scan check";
+  d.Size = bytes * 3;
+  d.Usage = USAGE_STAGING;
+  d.CPUAccessFlags = CPU_ACCESS_READ;
+  device_->CreateBuffer(d, nullptr, &staging);
+  if (!staging) return;
+  context->CopyBuffer(counts_, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, staging, 0, bytes,
+                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->CopyBuffer(starts_, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, staging, bytes, bytes,
+                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->CopyBuffer(cursor_, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, staging, bytes * 2, bytes,
+                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->WaitForIdle();
+  void* data = nullptr;
+  context->MapBuffer(staging, MAP_READ, MAP_FLAG_NONE, data);
+  if (!data) return;
+  const uint32_t* u = static_cast<const uint32_t*>(data);
+  uint64_t run = 0, wrong = 0, total = 0;
+  uint32_t first_wrong = UINT32_MAX;
+  for (uint32_t k = 0; k < table_; ++k) {
+    if (u[table_ + k] != run || u[table_ * 2 + k] != run) {
+      ++wrong;
+      first_wrong = std::min(first_wrong, k);
+    }
+    run += u[k], total += u[k];
+  }
+  context->UnmapBuffer(staging, MAP_READ);
+  REXLOG_INFO("[native_x_renderer] fluid {} scan check (opt-win, {}): {} buckets, {} particles counted, {} starts or "
+              "cursors wrong{}",
+              name_, ScanOld() ? "WeatherSphere's pass" : "three passes", table_, total, wrong,
+              wrong ? fmt::format(" (the first at {})", first_wrong) : std::string());
+}
+
+void FluidSim::ReadPassTimes(int slot) {
+  for (int n = 0; n < pass_query_count_[slot]; ++n) {
+    QueryDataDuration data;
+    if (!pass_queries_[slot][n] || !pass_queries_[slot][n]->GetData(&data, sizeof(data), true) || !data.Frequency) continue;
+    std::string name = pass_query_names_[slot][n] ? pass_query_names_[slot][n] : "?";
+    if (name.rfind("NativeXRenderer fluid ", 0) == 0) name = name.substr(22);
+    const double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
+    auto it = std::find_if(pass_ms_.begin(), pass_ms_.end(), [&](const auto& e) { return e.first == name; });
+    if (it == pass_ms_.end()) pass_ms_.emplace_back(name, ms);
+    else it->second += ms;
   }
 }
 

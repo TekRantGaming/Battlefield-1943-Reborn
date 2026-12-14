@@ -16,8 +16,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace native_x_renderer {
 
@@ -275,7 +277,31 @@ HostTarget* RenderTargets::Get(const GuestSurface& s, Kind kind) {
   // is what splits a scene into EDRAM tiles; NativeXRenderer antialiases with its own techniques.
   desc.SampleCount = 1;
   desc.BindFlags = BIND_SHADER_RESOURCE | (s.depth ? BIND_DEPTH_STENCIL : BIND_RENDER_TARGET);
-  device_->CreateTexture(desc, nullptr, &target.texture);
+  // Rendering plan stage 2 (5 Dec 2026), a poison test: NXR_POISON=1 starts every new colour target loud (magenta in
+  // 8-bit and half float formats, all bits set in the rest), so a read of a target before anything was drawn into it
+  // shows on every card instead of the zeros a driver happens to give.
+  static const bool poison = [] {
+    const char* v = std::getenv("NXR_POISON");
+    return v && *v == '1';
+  }();
+  std::vector<uint8_t> poison_pixels;
+  TextureSubResData poison_level;
+  TextureData poison_data;
+  if (poison && !s.depth) {
+    const TextureFormatAttribs& attribs = GetTextureFormatAttribs(format);
+    const uint32_t bpp = attribs.GetElementSize();
+    std::vector<uint8_t> pixel(bpp, 0xFF);
+    if (attribs.ComponentType == COMPONENT_TYPE_UNORM && attribs.ComponentSize == 1 && bpp == 4) pixel = {0xFF, 0x00, 0xFF, 0xFF};
+    if (attribs.ComponentType == COMPONENT_TYPE_FLOAT && attribs.ComponentSize == 2 && bpp == 8)
+      pixel = {0x00, 0x3C, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x3C};
+    poison_pixels.resize(size_t(desc.Width) * desc.Height * bpp);
+    for (size_t i = 0; i < poison_pixels.size(); i += bpp) std::memcpy(&poison_pixels[i], pixel.data(), bpp);
+    poison_level.pData = poison_pixels.data();
+    poison_level.Stride = uint64_t(desc.Width) * bpp;
+    poison_data.pSubResources = &poison_level;
+    poison_data.NumSubresources = 1;
+  }
+  device_->CreateTexture(desc, poison_pixels.empty() ? nullptr : &poison_data, &target.texture);
   if (!target.texture) {
     REXLOG_ERROR("[native_x_renderer] could not create the render target {}", name);
     return nullptr;
@@ -352,6 +378,40 @@ ITextureView* ResolvedTexture::PackedSliceView(IRenderDevice* device, uint32_t s
   return view;
 }
 
+namespace {
+// NXR_TEST_KEEP_RESOLVES=1 (tests, D606): a resolve whose memory was allocated, released or read into is kept however
+// its data changed (as when the game put the very bytes it held back), so that the kept path can be seen on demand.
+// NXR_RECHECK_FRAMES=<n> (tests, D606): RecheckKept that many frames after the report instead of 2 (the memory allocated
+// again by then, as on a machine whose loading thread is quicker against its frames).
+uint64_t RecheckFrames() {
+  static const uint64_t frames = [] {
+    const char* v = std::getenv("NXR_RECHECK_FRAMES");
+    const int n = v && *v ? std::atoi(v) : 2;
+    return uint64_t(std::clamp(n, 1, 600));
+  }();
+  return frames;
+}
+
+// NXR_RECHECK_WHEN_ALLOCATED=1 (tests, D606): a resolve whose memory is released at its recheck is checked again each
+// frame (for up to 600 frames since its last resolve) until its memory is allocated again, then at once: the timing of
+// a machine whose loading thread allocates the memory again within the two frames, before it copies anything in.
+bool TestRecheckWhenAllocated() {
+  static const bool on = [] {
+    const char* v = std::getenv("NXR_RECHECK_WHEN_ALLOCATED");
+    return v && *v == '1';
+  }();
+  return on;
+}
+
+bool TestKeepResolves() {
+  static const bool keep = [] {
+    const char* v = std::getenv("NXR_TEST_KEEP_RESOLVES");
+    return v && *v == '1';
+  }();
+  return keep;
+}
+}  // namespace
+
 void ResolvedTextures::Watch(GuestMemory* memory) {
   if (memory_ && watch_) memory_->memory().UnregisterPhysicalMemoryInvalidationCallback(watch_);
   watch_ = nullptr;
@@ -406,14 +466,14 @@ void ResolvedTextures::ApplyPending() {
       if (cpu_write) break;
     }
     if (!cpu_write && !other) continue;
-    if (!cpu_write && HashGuest(texture) == texture.guest_hash) {
+    if (!cpu_write && (HashGuest(texture) == texture.guest_hash || TestKeepResolves())) {
       // Allocated, released, reprotected or read into, with its data unchanged so far. A file read reports its range
       // before it writes it, and this thread runs behind the game's: marked a resolve's again now, the memory would
       // take the read's data unseen (Battlefield 1943 streams soldier textures into the memory of its loading
       // screen's resolve, and they stayed black). Unwatched until it is hashed again two frames on (RecheckKept,
       // D127).
       texture.watched = false;
-      texture.recheck_frame = frame_ + 2;
+      texture.recheck_frame = frame_ + RecheckFrames();
       recheck_pending_ = true;
       continue;
     }
@@ -457,6 +517,31 @@ bool AllocatedForWrites(rex::memory::Memory& memory, uint32_t first, uint32_t la
   }
   return false;
 }
+
+// D606: the allocation guest physical memory at `address` is part of, in whichever view of physical memory has it
+// committed: its base and size (both 0 if none has).
+std::pair<uint32_t, uint32_t> AllocationOf(rex::memory::Memory& memory, uint32_t address) {
+  struct View {
+    uint32_t base, physical_offset;
+  };
+  for (const View& view : {View{0xA0000000u, 0}, View{0xC0000000u, 0}, View{0xE0000000u, 0x1000}}) {
+    if (address < view.physical_offset || address >= 0x20000000u) continue;
+    const uint32_t guest = view.base + (address - view.physical_offset);
+    rex::memory::BaseHeap* heap = memory.LookupHeap(guest);
+    rex::kernel::HeapAllocation info{};
+    if (heap && heap->QueryRegionInfo(guest, &info) && info.state && info.allocation_size)
+      return {info.allocation_base, info.allocation_size};
+  }
+  return {0, 0};
+}
+
+bool KeepReallocated() {  // NXR_KEEP_REALLOCATED=1 (tests): as before D606
+  static const bool keep = [] {
+    const char* v = std::getenv("NXR_KEEP_REALLOCATED");
+    return v && *v == '1';
+  }();
+  return keep;
+}
 }  // namespace
 
 void ResolvedTextures::RecheckKept() {
@@ -480,8 +565,42 @@ void ResolvedTextures::RecheckKept() {
     // allocating it again never reached the mirror (Battlefield 1943's soldier textures, in its loading screen's
     // memory, drew black).
     auto* kernel_memory = REX_KERNEL_STATE() ? REX_KERNEL_MEMORY() : nullptr;  // (SDK v0.11+: the address space's heaps)
-    if (!kernel_memory || !AllocatedForWrites(*kernel_memory, first, last) || HashGuest(texture) != texture.guest_hash) {
+    if (TestRecheckWhenAllocated() && kernel_memory && !AllocatedForWrites(*kernel_memory, first, last) &&
+        frame_ < texture.last_resolve_frame + 600) {
+      texture.recheck_frame = frame_ + 1;
+      recheck_pending_ = true;
+      continue;
+    }
+    // D606 (TekRantGaming, 0.4.8.10-test4, 14 Dec 2026: from a round's second level load on, every soldier black with
+    // white patches, the first person hands black, some soldiers missing but for their rifles): its data unchanged
+    // is not its data kept when the memory is another allocation now. Battlefield 1943 resolves its loading screen
+    // into memory that held the last round's soldier textures (guest memory keeps them: a resolve writes the host
+    // texture and the mirror, not guest memory), lets it go, takes it again for the same textures and reads the same
+    // files into it: the same bytes, so the resolve was kept and the mirror marked holding it, and the soldier
+    // textures were loaded from the mirror's loading screen picture. On the console the resolve had written over
+    // that memory, and the read wrote the textures back.
+    const std::pair<uint32_t, uint32_t> allocation =
+        kernel_memory ? AllocationOf(*kernel_memory, first) : std::pair<uint32_t, uint32_t>{0, 0};
+    // (Released, no allocation now: dropped below as before, AllocatedForWrites.)
+    const bool another = !KeepReallocated() && texture.allocation_size && allocation.second &&
+                         (allocation.first != texture.allocation_base || allocation.second != texture.allocation_size);
+    if (another && logged_reallocated_ < 32) {
+      ++logged_reallocated_;
+      REXLOG_INFO("[native_x_renderer] resolve target {:#x} {}x{}x{} guest format {}: its memory another allocation "
+                  "now ({:#x}, {} KB; was {:#x}, {} KB), its data the same: dropped, the pages taken from guest memory "
+                  "(D606){}",
+                  texture.address, texture.guest_width, texture.guest_height, texture.slices, texture.guest_format,
+                  allocation.first, allocation.second >> 10, texture.allocation_base, texture.allocation_size >> 10,
+                  logged_reallocated_ == 32 ? " (not logged again)" : "");
+    }
+    if (!kernel_memory || !AllocatedForWrites(*kernel_memory, first, last) || another ||
+        (HashGuest(texture) != texture.guest_hash && !TestKeepResolves())) {
       Invalidate(texture, false, first, last);
+      // D412 (rendering plan stage 3 C4): the report of this change came two frames ago, while the resolve still
+      // stood, so a texture at this address asked for since then was taken as the resolve's and not loaded (D70),
+      // and the data the game put there after its report was never uploaded: it showed the old picture, then
+      // nothing (black). Its pages are taken from guest memory again and its watches fired, so it loads now.
+      if (memory_) memory_->GuestDataChanged(first, texture.guest_bytes);
       continue;
     }
     // As on the console, the memory still holds the resolve. Watched again, so that the CPU's next write is
@@ -497,6 +616,46 @@ void ResolvedTextures::RecheckKept() {
     }
     memory_->ResolveWritten(texture.address, texture.guest_bytes);
     texture.watched = true;
+    texture.allocation_base = allocation.first, texture.allocation_size = allocation.second;
+  }
+}
+
+// D607 (TekRantGaming's 0.4.8.10-test4 log, 14 Dec 2026: Coral Sea's first level load, every soldier black, the first
+// person hands black). Of the loading screen's three resolves, 0x17904000's memory was reported released and it was
+// dropped, but 0x16f04000's and 0x1729c000's never were: they stood for the next 20 minutes, until the next level, and
+// the soldier textures the game read into that memory came from the mirror's loading screen picture (D127's black
+// arms; on this PC all three were reported, every run). Whatever let the report go (the watch of a page given up
+// while it was released, a thread's timing), the memory's allocation tells: each standing resolve's (as recorded at
+// its watch, D606) is compared with the memory's now, every frame for those resolved in the last 120 frames, every 30
+// frames for the others; another (released, or allocated again elsewhere) drops it and takes its pages from guest
+// memory again (D412). NXR_SWEEP_ALLOCATIONS_OFF=1: none (as before).
+void ResolvedTextures::SweepAllocations() {
+  static const bool off = [] {
+    const char* v = std::getenv("NXR_SWEEP_ALLOCATIONS_OFF");
+    return v && *v == '1';
+  }();
+  if (off || !memory_) return;
+  auto* kernel_memory = REX_KERNEL_STATE() ? REX_KERNEL_MEMORY() : nullptr;
+  if (!kernel_memory) return;
+  const bool all = frame_ % 30 == 0;
+  for (auto& [key, texture] : textures_) {
+    if (!texture.texture || texture.invalidated || !texture.guest_bytes || texture.recheck_frame || !texture.watched)
+      continue;
+    if (!all && frame_ > texture.last_resolve_frame + 120) continue;
+    const std::pair<uint32_t, uint32_t> allocation = AllocationOf(*kernel_memory, texture.address);
+    if (allocation.first == texture.allocation_base && allocation.second == texture.allocation_size) continue;
+    const uint32_t first = texture.address, last = texture.address + (texture.guest_bytes - 1);
+    if (logged_swept_ < 32) {
+      ++logged_swept_;
+      REXLOG_INFO("[native_x_renderer] resolve target {:#x} {}x{}x{} guest format {}: its memory's allocation "
+                  "({:#x}, {} KB) not the one it was resolved into ({:#x}, {} KB), unreported, {} frames after its last "
+                  "resolve: dropped, the pages taken from guest memory (D607){}",
+                  texture.address, texture.guest_width, texture.guest_height, texture.slices, texture.guest_format,
+                  allocation.first, allocation.second >> 10, texture.allocation_base, texture.allocation_size >> 10,
+                  frame_ - texture.last_resolve_frame, logged_swept_ == 32 ? " (not logged again)" : "");
+    }
+    Invalidate(texture, false, first, last);
+    memory_->GuestDataChanged(first, texture.guest_bytes);
   }
 }
 
@@ -518,6 +677,11 @@ void ResolvedTextures::Touch(ResolvedTexture* texture, uint32_t guest_bytes) {
   if (texture->watched) {
     memory_->ResolveWritten(texture->address, guest_bytes);
     texture->guest_hash = HashGuest(*texture);
+    // D606: and the allocation it is in, for RecheckKept.
+    auto* kernel_memory = REX_KERNEL_STATE() ? REX_KERNEL_MEMORY() : nullptr;
+    const std::pair<uint32_t, uint32_t> allocation =
+        kernel_memory ? AllocationOf(*kernel_memory, texture->address) : std::pair<uint32_t, uint32_t>{0, 0};
+    texture->allocation_base = allocation.first, texture->allocation_size = allocation.second;
   }
 }
 
@@ -678,6 +842,7 @@ Freed ResolvedTextures::EndFrame(uint64_t unused_frames, uint64_t keep_bytes) {
   Freed freed;
   ++frame_;
   RecheckKept();
+  SweepAllocations();
   if (frame_ % 600 != 0) return freed;
   // The textures not used for `unused_frames` (D52). An invalidated one is freed: its memory holds newer data, so no
   // fetch finds it again. One that still holds its resolve is what the console's memory would still hold, and the

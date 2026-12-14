@@ -137,8 +137,8 @@ A match hosted from the game (**Custom match**) also has:
   the mode). The match then plays them in turn, the next one after each round. Off, it plays the one map.
 - **Tickets**: each team's tickets at a round's start (the map's own is 130, Coral Sea 100).
 - **Match time**: how long a round lasts. When it is up, the team with fewer tickets loses; with both level, the next
-  ticket lost decides. Players see the time left over the ticket bars. Off, a round ends only when a team has no
-  tickets left.
+  ticket lost decides. Players see the time left above the ticket bars while the HUD is up. Off, a round ends only
+  when a team has no tickets left.
 - **Dynamic storm** (under Weather and time): the weather builds from its setting to a full storm over each round and
   eases again (over the match time, or half an hour without one); the wind goes with it unless set apart. The admin
   panel (**F9**) shows the weather as it moves and can switch the storm.
@@ -146,6 +146,31 @@ A match hosted from the game (**Custom match**) also has:
 A dedicated server takes the same as `--bf_match_tickets=<n>`, `--bf_match_time_limit=<minutes>` and
 `--bf_world_dynamic_storm=true` on its command line; the server package's own host (`gmhost.py`) does not pass them
 yet.
+
+## Squads (from 0.4.8.10)
+
+Players choose their squads as in Bad Company 2: join one, start one, ask to join a private one or invite a player,
+and the leader can make the squad private, remove a member (kept out for 2 minutes) or hand over the lead. The server
+decides every move; a game only asks. The whole design is in [SQUADS.md](SQUADS.md).
+
+- On by default (`bf_squads`). The server manager passes the server and its host the files they talk through:
+  `--bf_squad_inbox` and `--bf_squad_events` to the server, `--squad-inbox` and `--squad-events` to `gmhost.py`
+  (a folder `squads` and a file `squads.txt` in the server's own folder).
+- A server set up by hand, without the manager, needs the same four options, or its players get only the game's own
+  Find an open squad and Leave squad.
+- A server whose host is older than 0.4.8.10 sends no squad state, so newer players' squad pages fall back to the
+  game's own two commands. Older players on a newer server see the game's squads as before, and can still join a
+  private squad through the game's own squad menu (only the new pages' requests are checked).
+- The manager and `gmhost.py` must be updated together: a new manager starts an older `gmhost.py` with
+  `--squad-inbox`, which it does not know, and the host stops at once.
+
+## Events: Christmas (official servers, from 0.4.8.10)
+
+The Christmas event (snowy dusk, snow, trees, snowmen, tinsel) is turned on and off by the server, never by players'
+own clocks. Write `{"christmas": true}` to `events.json` next to the server's broadcast file (or the file
+`gmhost.py --events-file` names); `false`, or no file, turns it off. The host reads it every 2 s and tells every
+player in the match. Games take it only from official Reborn servers, so on a community server it does nothing.
+Details: [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md).
 
 ## Dashboard
 

@@ -85,6 +85,13 @@
 #include "guest_readable.h"
 #include "guest_resident.h"
 #include "player_limits.h"
+#include "squads.h"
+#include "server_stats.h"
+#include "xmas_boss.h"
+#include "xmas_coral.h"
+#include "xmas_presents.h"
+#include "level_variants.h"     // LastLevelFolder (Wake Island Frozen)
+#include "xmas_frozen_shared.h"  // its ice
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 
@@ -216,6 +223,7 @@ REX_EXTERN(sub_82410950);
 // tests b0 and b1) a bot removed while flying a Corsair gave thousands of calls through a null method table
 // (from 82303C94, 8236F1CC, 822E454C) within 15 ms, as the 12:13:52 removal on Community Night #1 did.
 REX_EXTERN(sub_8238EFC8);
+REX_EXTERN(sub_82303A68);  // a soldier's death by its own hand (the game's suicide, sub_8239DDA0, calls it)
 REX_EXTERN(sub_821D51C8);  // the game's string assign (string, C text)
 REX_EXTERN(sub_8238EFD8);  // the player manager's add (manager, player, eastl string* name)
 REX_EXTERN(sub_822C1478);  // EntryInput's constructor (360 bytes)
@@ -284,6 +292,13 @@ struct VehicleHit {
 };
 std::mutex vehicle_hits_mutex;
 std::unordered_map<uint32_t, VehicleHit> vehicle_hits;
+// Santa's Air Raid: the last hit by the other side on each vehicle's driver (by the driver's player), and who gave it:
+// a plane that then crashes is that shooter's kill (LastEnemyHitOn).
+struct DriverHit {
+  Clock::time_point at{};
+  uint32_t shooter = 0;
+};
+std::unordered_map<uint32_t, DriverHit> driver_hits;  // (under vehicle_hits_mutex)
 bool BailHoldOn() {
   static const bool ab_off = [] {
     const char* v = std::getenv("BF_AB_BAIL_HOLD");
@@ -449,6 +464,9 @@ struct Bot {
   Clock::time_point plane_last_at{};
   float plane_speed = 0;
   bool plane_flying = false;
+  // Santa's Air Raid: flying straight on, away from a target too near to turn onto (a turn is ~250 m across), until
+  // then; it comes round once far enough out.
+  Clock::time_point plane_extend_until{};
   // Issue 82: whether land is near its boat (ShoreNear), looked at once a second while it would get off.
   bool shore_near = true;
   Clock::time_point shore_at{};
@@ -507,6 +525,8 @@ struct Bot {
   bool leaving = false;           // backfill: a player needs its slot; it leaves when dead (now, or when it next dies)
   Clock::time_point made_at{};    // when MakeBot made it (never taken out at once in its first 2 s: the bal1 note)
   bool evening = false;           // leaving to even the teams (with leaving): a bot joins the other side in its place
+  Clock::time_point leave_seen{};  // first seen leaving and alive (kLeaveAliveSeconds)
+  bool leave_ended = false;         // its life ended for it to leave
   bool defending = false;  // its goal is a flag its side holds
   std::vector<std::array<float, 3>> path;  // the way to its goal (cell centres), the next first
   float path_goal[3] = {};
@@ -665,6 +685,7 @@ struct State {
   // (sub_822F1CF8, the game's own "is a vehicle" test, compares its type with 0x82D55EF0, that class's).
   std::set<uint32_t> vehicles;
   std::set<uint32_t> ended_vehicles;  // vehicles destroyed since (their addresses), until one is made there again
+  std::map<uint32_t, Clock::time_point> vehicle_born;  // when each of `vehicles` was made (PlanesFirst: new planes)
   // Squads (the user, 19 Nov 2026: "All bot squad-leaders should be able to issue commands and play the map tactically,
   // moving with their squad to capture objectives"): each squad's leader by (side, squad), and a bot leader's order
   // for its squad: the flag, whether to hold it, and until when (made in BotsTick's squads every 2 s).
@@ -723,6 +744,8 @@ bool SitsOut(const std::string& title, const std::vector<Flag>& flags) {
     if (f.name == "CQ_MP_AIRSUPERIORITY") return true;
   return false;
 }
+// Santa's Air Raid (xmas_coral.cpp, the event server's switch): bots play Coral Sea in planes, at its targets.
+bool SitOutNow() { return g.sit_out && !bf1943::xmas_coral::BotsFly(); }
 
 int WantedBots() {
   static const int env = [] {
@@ -1357,6 +1380,10 @@ struct Nav {
 } nav;
 
 uint64_t CellKey(int ix, int iz) { return (uint64_t(uint32_t(ix)) << 32) | uint32_t(iz); }
+// Wake Island Frozen (docs/CHRISTMAS-FROZEN.md): the level's data in memory is Wake Island's (its title, its learned
+// routes, its grid and its mesh) with the lagoon made ground (FreezeLagoon). None of it is ever written back or shared:
+// Wake Island's own files must keep the lagoon as water.
+bool g_learn_frozen = false;
 float NavNow() { return std::chrono::duration<float>(Clock::now() - nav.epoch).count(); }
 bool RaysSpent() { return nav.rays_left <= 0 || Clock::now() > nav.ray_deadline || g_path_ray_ms_left <= 0; }
 // A step's key (StepKey: the cell's key shifted by 3, the direction in the low 3) back to its cell: x keeps 29 bits.
@@ -1925,6 +1952,10 @@ bool SaveStep(bool whole) {
 // A periodic save begins (nothing taken yet; the ticks after it walk the store).
 void StartSave() {
   if (save_job.active) return;
+  if (g_learn_frozen) {  // (Wake Island Frozen: nothing written back)
+    learn.dirty = false, learn.saved_at = Clock::now();
+    return;
+  }
   const std::filesystem::path file = LearnedFile();
   if (file.empty()) return;
   own.map = learn.map;
@@ -1986,7 +2017,7 @@ constexpr uint32_t kGridMagic = 0x42475233, kGridMagicV2 = 0x42475232, kGridMagi
 // An official server's level grid for the shared set (a scan finished here, not yet handed): a copy into the outbox,
 // once per grid (bots/sent/<map>.grid.txt keeps the size handed).
 void ShareGrid(const std::string& map) {
-  if (!REXCVAR_GET(bf_bots_share) || BotsDir().empty() || map.empty()) return;
+  if (!REXCVAR_GET(bf_bots_share) || BotsDir().empty() || map.empty() || g_learn_frozen) return;
   const std::string name = MapFileName(map);
   const std::filesystem::path grid = BotsDir() / (name + ".grid"), marker = BotsDir() / "sent" / (name + ".grid.txt");
   std::thread([grid, marker, name] {
@@ -2016,18 +2047,80 @@ void ShareGrid(const std::string& map) {
   }).detach();
 }
 
-// What earlier matches learned on this map: this server's own, the shared set over it (less what of own is in it
-// already), into the store, and the walked ground into the grid.
-void LoadLearned(const std::string& map) {
-  SaveStep(true);  // a save under way finishes with the store it began on
-  learn = Learned{}, own = Learned{}, sent = Learned{};
-  learn.map = own.map = sent.map = map;
-  learn.saved_at = Clock::now();
-  const std::string name = MapFileName(map);
-  if (!ReadLearned(LearnedFile(), own))
-    REXLOG_INFO("BF bots: nothing learned on {} yet ({})", map, LearnedFile().string());
-  // What of own went to the shared set (official servers): never more than own holds (a file of own deleted).
-  if (!BotsDir().empty() && ReadLearned(BotsDir() / "sent" / (name + ".txt"), sent)) {
+// A grid file read (the server optimisation run of 14 Dec 2026: read whole and parsed from memory; seven stream reads a
+// cell were most of the grid's time on the tick). Its records sorted by cell (a cell's record found again by LoadGrid's
+// replay below); an older file's water cells of another level's height left out.
+struct GridRec {
+  uint64_t k;
+  float y;
+  uint8_t state, open, closed;
+};
+struct GridPart {
+  bool ok = false, cells_only = false;
+  uint32_t done = 0;
+  uint64_t count = 0, dropped = 0;
+  std::vector<GridRec> recs;
+};
+GridPart ParseGrid(const std::string& bytes) {
+  GridPart g;
+  if (bytes.size() < 16) return g;
+  const char* at = bytes.data();
+  const char* const end = at + bytes.size();
+  uint32_t magic = 0;
+  std::memcpy(&magic, at, 4), std::memcpy(&g.done, at + 4, 4), std::memcpy(&g.count, at + 8, 8);
+  at += 16;
+  if ((magic != kGridMagic && magic != kGridMagicV2 && magic != kGridMagicOld) || g.count > 20000000) return g;
+  // An older grid: its cells (ground heights) only, its steps tested again by the scan (not "the whole level" yet).
+  g.cells_only = magic != kGridMagic;
+  const bool old_water = magic == kGridMagicOld;
+  g.recs.reserve(size_t(std::min<uint64_t>(g.count, uint64_t(end - at) / 15)));
+  for (uint64_t i = 0; i < g.count && end - at >= 15; ++i, at += 15) {
+    int32_t x = 0, z = 0;
+    GridRec r{};
+    std::memcpy(&x, at, 4), std::memcpy(&z, at + 4, 4), std::memcpy(&r.y, at + 8, 4);
+    std::memcpy(&r.state, at + 12, 1), std::memcpy(&r.open, at + 13, 1), std::memcpy(&r.closed, at + 14, 1);
+    r.k = CellKey(x, z);
+    if (old_water && r.state == 3) {  // (another level's water height: not this level's sea; found again)
+      ++g.dropped;
+      continue;
+    }
+    g.recs.push_back(r);
+  }
+  std::sort(g.recs.begin(), g.recs.end(), [](const GridRec& a, const GridRec& b) { return a.k < b.k; });
+  g.ok = true;
+  return g;
+}
+// One grid record onto its cell (`water`: the level's water height, nav.water's value).
+void ApplyGridRec(NavCell& have, std::unordered_set<uint64_t>& scanned, const GridRec& r, bool cells_only, float water) {
+  const bool boat_rider = r.state == 3 && water > -1e8f && have.y >= water - 0.9f && have.y < water + 3.0f;  // BoatRiderOverWater
+  if (have.state == 0) have.y = r.y, have.state = r.state;  // what was walked (already in) stands over the scan's
+  else if (have.state == 1 && boat_rider) have.y = r.y, have.state = 3;  // (a boat's rider)
+  if (cells_only) return;  // (not marked scanned: the scan tests its steps again)
+  scanned.insert(r.k);
+  have.open |= r.open;
+  have.closed |= uint8_t(r.closed & ~have.open);
+}
+void LogGrid(const GridPart& g, const char* what) {
+  REXLOG_INFO("BF bots: the level's grid loaded ({}): {} cells{}{}", what, g.count - g.dropped,
+              g.cells_only ? " (an older grid: its ground kept, its steps tested again"
+                           : g.done != 0 ? " (the whole level" : " (a scan in part",
+              g.dropped ? fmt::format("; {} water cells of another level's water height left out)", g.dropped)
+                        : std::string(")"));
+}
+// A map's learning made ready from its files (no state of the bots touched: on the level scan's thread, or on the tick
+// when its files were not read ahead). own: this server's own file; sent: what of own went to the shared set (official
+// servers), never more than own holds (a file of own deleted); learn: own + the shared set - sent.
+struct MergedLearned {
+  Learned learn, own, sent;
+  bool have_own = false, have_shared = false;
+  size_t shared_entries = 0;
+};
+MergedLearned MergeLearned(const std::string& map, Learned own, bool have_own, Learned sent, bool have_sent,
+                           const Learned& shared, bool have_shared) {
+  MergedLearned m;
+  m.have_own = have_own, m.have_shared = have_shared;
+  own.map = map, sent.map = map;
+  if (have_sent) {
     const Learned beyond = Delta(own, sent);
     Learned capped = own;
     Combine(capped, beyond, -1.0f);
@@ -2036,27 +2129,167 @@ void LoadLearned(const std::string& map) {
     capped.map = map;
     sent = std::move(capped);
   }
-  Learned shared;
-  shared_pick = PickShared();
-  const bool have_shared = !shared_pick.dir.empty() && ReadLearned(shared_pick.dir / (name + ".txt"), shared);
-  learn = own;
-  learn.map = map;
-  learn.saved_at = Clock::now();
+  m.learn = own;
+  m.learn.map = map;
   if (have_shared) {
-    Combine(learn, shared, 1.0f);
-    Combine(learn, sent, -1.0f);
-    Tidy(learn);
+    Combine(m.learn, shared, 1.0f);
+    Combine(m.learn, sent, -1.0f);
+    Tidy(m.learn);
+    m.shared_entries = Entries(shared);
+  }
+  m.own = std::move(own), m.sent = std::move(sent);
+  return m;
+}
+
+// The next level's bot files, read and made ready ahead on the level scan's thread (the server optimisation run of 14 Dec
+// 2026: read, parsed and merged on the tick, the learned stores and grids held the server's tick at each level change,
+// on the EU test server 2251 ms at Wake Island's). The tick then only takes them (LoadLearned, LoadGrid).
+struct LevelFiles {
+  std::string map;  // the map they were read for (the load takes them only for the same map)
+  SharedPick pick;
+  MergedLearned merged;
+  std::string grid_own, grid_shared;  // the grid files' bytes (empty: none)
+  // The grid made ready (PreGrid): the learned cells and steps, then the grid files, as LoadLearned and LoadGrid
+  // would put them into an empty grid, for the level's water height `water`; LoadGrid takes it in place of both.
+  struct PreGrid {
+    bool ok = false, scan_done = false, used_shared = false;
+    float water = -1e9f;
+    std::unordered_map<uint64_t, NavCell> cells;
+    std::unordered_set<uint64_t> scanned;
+    GridPart own, shared;
+  } pre;
+  // The navigation mesh (LoadNavMesh's places, read here): the one to use, its file, and those refused (file, why).
+  bool mesh_looked = false;
+  std::shared_ptr<botnav::ReadMesh> mesh;
+  std::string mesh_file;
+  std::vector<std::pair<std::string, std::string>> mesh_refused;
+  double ms = 0;
+};
+std::vector<std::filesystem::path> NavMeshPlaces(const std::string& map, const std::filesystem::path& bots_dir);
+std::string ReadAll(const std::filesystem::path& file) {
+  std::string out;
+  if (file.empty()) return out;
+  std::ifstream f(file, std::ios::binary);
+  if (!f) return out;
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(file, ec);
+  if (ec || size > (512u << 20)) return out;
+  out.resize(size_t(size));
+  if (!f.read(out.data(), std::streamsize(out.size()))) out.resize(size_t(f.gcount()));
+  return out;
+}
+std::shared_ptr<LevelFiles> ReadLevelFiles(const std::string& map, const std::filesystem::path& bots_dir) {
+  const auto t0 = Clock::now();
+  auto f = std::make_shared<LevelFiles>();
+  f->map = map;
+  const std::string name = MapFileName(map);
+  f->pick = PickShared();
+  Learned own, sent, shared;
+  bool have_own = false, have_sent = false, have_shared = false;
+  if (!bots_dir.empty()) {
+    have_own = ReadLearned(bots_dir / (name + ".txt"), own);
+    have_sent = ReadLearned(bots_dir / "sent" / (name + ".txt"), sent);
+    f->grid_own = ReadAll(bots_dir / (name + ".grid"));
+  }
+  if (!f->pick.dir.empty()) {
+    have_shared = ReadLearned(f->pick.dir / (name + ".txt"), shared);
+    f->grid_shared = ReadAll(f->pick.dir / (name + ".grid"));
+  }
+  f->merged = MergeLearned(map, std::move(own), have_own, std::move(sent), have_sent, shared, have_shared);
+  // The grid made ready (LevelFiles::PreGrid): what LoadLearned's cells and steps and LoadGrid's files would make of an
+  // empty grid. The water height the load will have: nav.water is reset at the level change and set to the level's
+  // known height just before the loads (BotsTickImpl); LoadGrid checks it is the same.
+  {
+    auto& pg = f->pre;
+    pg.water = KnownWater(name);
+    const Learned& l = f->merged.learn;
+    pg.cells.reserve(l.walk_y.size() + f->grid_own.size() / 15 + f->grid_shared.size() / 15);
+    for (const auto& [k, y] : l.walk_y) {
+      NavCell& c = pg.cells[k];
+      c.y = y, c.state = 1;
+    }
+    for (const auto& [k, w] : l.step_use) {  // SetStep(StepCellX(k), StepCellZ(k), k & 7, true)
+      NavCell& c = pg.cells[CellKey(StepCellX(k), StepCellZ(k))];
+      const uint8_t bit = uint8_t(1 << int(k & 7));
+      c.open |= bit, c.closed &= uint8_t(~bit), c.retry &= uint8_t(~bit);
+    }
+    pg.own = ParseGrid(f->grid_own);
+    if (pg.own.ok) {
+      for (const GridRec& r : pg.own.recs) ApplyGridRec(pg.cells[r.k], pg.scanned, r, pg.own.cells_only, pg.water);
+      if (!pg.own.cells_only) pg.scan_done = pg.own.done != 0;
+    }
+    if (!pg.scan_done && !f->pick.dir.empty()) {
+      pg.used_shared = true;
+      pg.shared = ParseGrid(f->grid_shared);
+      if (pg.shared.ok) {
+        for (const GridRec& r : pg.shared.recs) ApplyGridRec(pg.cells[r.k], pg.scanned, r, pg.shared.cells_only, pg.water);
+        if (!pg.shared.cells_only) pg.scan_done = pg.scan_done || pg.shared.done != 0;
+      }
+    }
+    std::string().swap(f->grid_own), std::string().swap(f->grid_shared);  // (parsed: the bytes not needed)
+    pg.ok = true;
+  }
+  if (REXCVAR_GET(bf_bots_navmesh)) {
+    for (const auto& file : NavMeshPlaces(map, bots_dir)) {
+      if (file.empty() || !std::filesystem::exists(file)) continue;
+      std::string why;
+      if ((f->mesh = botnav::Read(file.string(), &why))) {
+        f->mesh_file = file.string();
+        break;
+      }
+      f->mesh_refused.push_back({file.string(), why});
+    }
+  }
+  f->mesh_looked = true;
+  f->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  return f;
+}
+
+// What earlier matches learned on this map: this server's own, the shared set over it (less what of own is in it
+// already), into the store, and the walked ground into the grid. `files`: read ahead for this map (else read here).
+void LoadLearned(const std::string& map, LevelFiles* files) {
+  SaveStep(true);  // a save under way finishes with the store it began on
+  // The old map's stores freed on a thread of their own (the server optimisation run of 14 Dec 2026: hundreds of
+  // thousands of entries on Wake Island, about 10 ms of the tick).
+  {
+    auto old = std::make_shared<std::array<Learned, 3>>();
+    (*old)[0] = std::move(learn), (*old)[1] = std::move(own), (*old)[2] = std::move(sent);
+    std::thread([old]() mutable { old.reset(); }).detach();
+  }
+  learn = Learned{}, own = Learned{}, sent = Learned{};
+  learn.map = own.map = sent.map = map;
+  const std::string name = MapFileName(map);
+  if (files && files->map != map) files = nullptr;
+  MergedLearned m;
+  if (files) {
+    shared_pick = files->pick;
+    m = std::move(files->merged);
+  } else {
+    shared_pick = PickShared();
+    Learned o, s, sh;
+    const bool ho = ReadLearned(LearnedFile(), o);
+    const bool hs = !BotsDir().empty() && ReadLearned(BotsDir() / "sent" / (name + ".txt"), s);
+    const bool hsh = !shared_pick.dir.empty() && ReadLearned(shared_pick.dir / (name + ".txt"), sh);
+    m = MergeLearned(map, std::move(o), ho, std::move(s), hs, sh, hsh);
+  }
+  learn = std::move(m.learn), own = std::move(m.own), sent = std::move(m.sent);
+  learn.saved_at = Clock::now();
+  if (!m.have_own)
+    REXLOG_INFO("BF bots: nothing learned on {} yet ({})", map, LearnedFile().string());
+  if (m.have_shared) {
     REXLOG_INFO("BF bots: the shared bot data {} ({}) on {}: {} entries (this server's own: {}, of it handed already: {})",
-                shared_pick.version, shared_pick.from, map, Entries(shared), Entries(own), Entries(sent));
+                shared_pick.version, shared_pick.from, map, m.shared_entries, Entries(own), Entries(sent));
   } else if (!shared_pick.dir.empty()) {
     REXLOG_INFO("BF bots: the shared bot data {} ({}) has nothing on {}", shared_pick.version, shared_pick.from, map);
   }
-  nav.cells.reserve(nav.cells.size() + learn.walk_y.size());
-  for (const auto& [k, y] : learn.walk_y) {
-    NavCell& c = nav.cells[k];
-    c.y = y, c.state = 1;
+  if (!(files && files->pre.ok && files->pre.water == nav.water)) {  // (else the grid made ready has them: LoadGrid)
+    nav.cells.reserve(nav.cells.size() + learn.walk_y.size());
+    for (const auto& [k, y] : learn.walk_y) {
+      NavCell& c = nav.cells[k];
+      c.y = y, c.state = 1;
+    }
+    for (const auto& [k, w] : learn.step_use) SetStep(StepCellX(k), StepCellZ(k), int(k & 7), true);
   }
-  for (const auto& [k, w] : learn.step_use) SetStep(StepCellX(k), StepCellZ(k), int(k & 7), true);
   float kills = 0, deaths = 0;
   for (int s = 0; s < 2; ++s) {
     for (const auto& [k, w] : learn.kills[s]) kills += w;
@@ -2231,7 +2464,7 @@ const std::pair<const char*, double Style::*> kStyleFields[] = {
 
 void SaveStyle() {
   const std::filesystem::path file = StyleFile();
-  if (file.empty() || style_match.time < 5) return;
+  if (file.empty() || style_match.time < 5 || g_learn_frozen) return;
   std::error_code ec;
   std::filesystem::create_directories(file.parent_path(), ec);
   std::ofstream f(file.string() + ".new", std::ios::trunc);
@@ -2294,7 +2527,7 @@ void NoteSharePlayer(const uint8_t* base, uint32_t player) {
 
 void ShareLearned(const std::string& why) {
   shared_at = Clock::now();
-  if (!REXCVAR_GET(bf_bots_share) || learn.map.empty() || BotsDir().empty()) return;
+  if (!REXCVAR_GET(bf_bots_share) || learn.map.empty() || BotsDir().empty() || g_learn_frozen) return;
   auto& players = share_players[learn.map];
   const int need = std::max(0, REXCVAR_GET(bf_bots_share_min_players));
   if (int(players.size()) < need) {
@@ -2374,7 +2607,7 @@ std::filesystem::path GridFile() {
 
 void SaveGrid() {
   const std::filesystem::path file = GridFile();
-  if (file.empty()) return;
+  if (file.empty() || g_learn_frozen) return;
   struct Row {
     int32_t x, z;
     float y;
@@ -2408,57 +2641,120 @@ void SaveGrid() {
   }).detach();
 }
 
-bool LoadGridFile(const std::filesystem::path& file, const char* what) {
-  if (file.empty()) return false;
-  std::ifstream f(file, std::ios::binary);
-  if (!f) return false;
-  uint32_t magic = 0, done = 0;
-  uint64_t count = 0;
-  f.read(reinterpret_cast<char*>(&magic), 4);
-  f.read(reinterpret_cast<char*>(&done), 4);
-  f.read(reinterpret_cast<char*>(&count), 8);
-  if (!f || (magic != kGridMagic && magic != kGridMagicV2 && magic != kGridMagicOld) || count > 20000000) return false;
-  // An older grid: its cells (ground heights) only, its steps tested again by the scan (not "the whole level" yet).
-  const bool cells_only = magic != kGridMagic, old_water = magic == kGridMagicOld;
-  uint64_t dropped = 0;
-  nav.cells.reserve(nav.cells.size() + count);
-  for (uint64_t i = 0; i < count && f; ++i) {
-    int32_t x = 0, z = 0;
-    NavCell c;
-    uint8_t open = 0, closed = 0;
-    f.read(reinterpret_cast<char*>(&x), 4);
-    f.read(reinterpret_cast<char*>(&z), 4);
-    f.read(reinterpret_cast<char*>(&c.y), 4);
-    f.read(reinterpret_cast<char*>(&c.state), 1);
-    f.read(reinterpret_cast<char*>(&open), 1);
-    f.read(reinterpret_cast<char*>(&closed), 1);
-    const uint64_t k = CellKey(x, z);
-    if (old_water && c.state == 3) {  // (another level's water height: not this level's sea; found again)
-      ++dropped;
-      continue;
-    }
-    NavCell& have = nav.cells[k];
-    if (have.state == 0) have.y = c.y, have.state = c.state;  // what was walked (already in) stands over the scan's
-    else if (have.state == 1 && BoatRiderOverWater(c.state, have.y)) have.y = c.y, have.state = 3;  // (a boat's rider)
-    if (cells_only) continue;  // (not marked scanned: the scan tests its steps again)
-    nav.scanned.insert(k);
-    have.open |= open;
-    have.closed |= uint8_t(closed & ~have.open);
-  }
-  if (!cells_only) nav.scan_done = nav.scan_done || done != 0;
-  REXLOG_INFO("BF bots: the level's grid loaded ({}): {} cells{}{}", what, count - dropped,
-              cells_only ? " (an older grid: its ground kept, its steps tested again"
-                         : done != 0 ? " (the whole level" : " (a scan in part",
-              dropped ? fmt::format("; {} water cells of another level's water height left out)", dropped) : std::string(")"));
+bool LoadGridBytes(const std::string& bytes, const char* what) {
+  const GridPart g = ParseGrid(bytes);
+  if (!g.ok) return false;
+  nav.cells.reserve(nav.cells.size() + g.recs.size());
+  for (const GridRec& r : g.recs) ApplyGridRec(nav.cells[r.k], nav.scanned, r, g.cells_only, nav.water);
+  if (!g.cells_only) nav.scan_done = nav.scan_done || g.done != 0;
+  LogGrid(g, what);
   return true;
 }
 
+bool LoadGridFile(const std::filesystem::path& file, const char* what) { return LoadGridBytes(ReadAll(file), what); }
+
 // This server's own grid; when it has none, or only a scan in part, the shared set's finished one (the official
-// servers mapped the level already: no scan of its own needed here).
-void LoadGrid() {
-  LoadGridFile(GridFile(), "this server's own");
-  if (!nav.scan_done && !shared_pick.dir.empty() && !learn.map.empty())
-    LoadGridFile(shared_pick.dir / (MapFileName(learn.map) + ".grid"), shared_pick.from);
+// servers mapped the level already: no scan of its own needed here). `files`: read ahead for this map (else read here).
+void LoadGrid(LevelFiles* files) {
+  if (files && files->map != learn.map) files = nullptr;
+  if (files && files->pre.ok && files->pre.water == nav.water) {
+    // The grid made ready on the level scan's thread in place of the grid; the cells walked on the tick since the level
+    // change (players walking at the level's start) put back as the loads would have left them: the learned over them,
+    // then the grid files' records under them.
+    auto& pg = files->pre;
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_PREGRID_CHECK=1 (developer builds): the grid also made the old way (the walked cells, the learned over them,
+    // the files' records under them, in the loads' order) and compared cell by cell with the one made ready. Walked
+    // cells made up first (every 500th cell of the grid made ready, a little off, and 100 new ones), so the putting
+    // back is tested without players walking at the level's start.
+    static const bool pregrid_check = std::getenv("BF_DEV_PREGRID_CHECK") != nullptr;
+    if (pregrid_check) {
+      size_t i = 0;
+      for (const auto& [k, c] : pg.cells)
+        if (++i % 500 == 0) {
+          NavCell& w = nav.cells[k];
+          w.y = c.y + 0.3f, w.state = uint8_t(1 + i % 3), w.open = uint8_t(i * 37), w.closed = uint8_t(~(i * 37));
+        }
+      for (int n = 0; n < 100; ++n) nav.cells[CellKey(5000 + n, -5000 - n)] = NavCell{float(n), 1, 0x0F, 0xF0, 0, 0};
+    }
+#endif
+    std::unordered_map<uint64_t, NavCell> walked = std::move(nav.cells);
+    std::unordered_set<uint64_t> walked_scanned = std::move(nav.scanned);
+#if defined(BF_DEV_TOOLS)
+    std::unordered_map<uint64_t, NavCell> ref;
+    std::unordered_set<uint64_t> ref_scanned;
+    bool ref_done = nav.scan_done;
+    if (pregrid_check) {
+      ref = walked, ref_scanned = walked_scanned;
+      for (const auto& [k, y] : learn.walk_y) {
+        NavCell& c = ref[k];
+        c.y = y, c.state = 1;
+      }
+      for (const auto& [k, w] : learn.step_use) {
+        NavCell& c = ref[CellKey(StepCellX(k), StepCellZ(k))];
+        const uint8_t bit = uint8_t(1 << int(k & 7));
+        c.open |= bit, c.closed &= uint8_t(~bit), c.retry &= uint8_t(~bit);
+      }
+      if (pg.own.ok) {
+        for (const GridRec& r : pg.own.recs) ApplyGridRec(ref[r.k], ref_scanned, r, pg.own.cells_only, nav.water);
+        if (!pg.own.cells_only) ref_done = ref_done || pg.own.done != 0;
+      }
+      if (!ref_done && !shared_pick.dir.empty() && pg.shared.ok) {
+        for (const GridRec& r : pg.shared.recs) ApplyGridRec(ref[r.k], ref_scanned, r, pg.shared.cells_only, nav.water);
+        if (!pg.shared.cells_only) ref_done = ref_done || pg.shared.done != 0;
+      }
+    }
+#endif
+    nav.cells = std::move(pg.cells);
+    nav.scanned = std::move(pg.scanned);
+    nav.scan_done = nav.scan_done || pg.scan_done;
+    const auto rec = [](const GridPart& g, uint64_t k) -> const GridRec* {
+      const auto it = std::lower_bound(g.recs.begin(), g.recs.end(), k, [](const GridRec& r, uint64_t key) { return r.k < key; });
+      return it != g.recs.end() && it->k == k ? &*it : nullptr;
+    };
+    for (const auto& [k, e] : walked) {
+      NavCell c = e;
+      if (const auto it = learn.walk_y.find(k); it != learn.walk_y.end()) c.y = it->second, c.state = 1;
+      for (int d = 0; d < 8; ++d)
+        if (learn.step_use.count(StepKey(CellX(k), CellZ(k), d))) {
+          const uint8_t bit = uint8_t(1 << d);
+          c.open |= bit, c.closed &= uint8_t(~bit), c.retry &= uint8_t(~bit);
+        }
+      if (pg.own.ok)
+        if (const GridRec* r = rec(pg.own, k)) ApplyGridRec(c, nav.scanned, *r, pg.own.cells_only, nav.water);
+      if (pg.used_shared && pg.shared.ok)
+        if (const GridRec* r = rec(pg.shared, k)) ApplyGridRec(c, nav.scanned, *r, pg.shared.cells_only, nav.water);
+      nav.cells[k] = c;
+    }
+    for (const uint64_t k : walked_scanned) nav.scanned.insert(k);
+    if (pg.own.ok) LogGrid(pg.own, "this server's own");
+    if (pg.used_shared && pg.shared.ok) LogGrid(pg.shared, shared_pick.from);
+    if (!walked.empty())
+      REXLOG_INFO("BF bots: the grid made ready ahead; {} cells walked since the level change put back", walked.size());
+#if defined(BF_DEV_TOOLS)
+    if (pregrid_check) {
+      size_t differ = 0;
+      for (const auto& [k, c] : ref) {
+        const auto it = nav.cells.find(k);
+        if (it == nav.cells.end() || it->second.y != c.y || it->second.state != c.state || it->second.open != c.open ||
+            it->second.closed != c.closed || it->second.retry != c.retry || it->second.retry_at != c.retry_at)
+          ++differ;
+      }
+      REXLOG_INFO("BF dev: the grid made ready against the old way: {} and {} cells, {} differ; scanned {} and {}{}; "
+                  "whole level {} and {} ({} walked cells put back)",
+                  nav.cells.size(), ref.size(), differ, nav.scanned.size(), ref_scanned.size(),
+                  nav.scanned == ref_scanned ? " (the same)" : " (NOT the same)", nav.scan_done, ref_done, walked.size());
+    }
+#endif
+    pg.own = GridPart{}, pg.shared = GridPart{};
+    return;
+  }
+  if (files) LoadGridBytes(files->grid_own, "this server's own");
+  else LoadGridFile(GridFile(), "this server's own");
+  if (!nav.scan_done && !shared_pick.dir.empty() && !learn.map.empty()) {
+    if (files) LoadGridBytes(files->grid_shared, shared_pick.from);
+    else LoadGridFile(shared_pick.dir / (MapFileName(learn.map) + ".grid"), shared_pick.from);
+  }
 }
 
 // Starts the scan from these places (each a cell and its ground's height).
@@ -2521,18 +2817,68 @@ bool ScanTick(PPCContext& ctx, uint8_t* base, uint32_t soldier, double budget_ms
   return true;
 }
 
+// Wake Island Frozen: the lagoon's ice walked as ground. The grid's cells whose middle is on the ice made ground at the
+// ice's top (Wake Island's grid has them as water, and its scan is done: they would not be looked at again), the ones
+// it lacks added; the mesh's water polygons there made ground (bot_nav.h WaterToGround).
+void FreezeLagoon() {
+  using namespace bf1943::frozen;
+  size_t made = 0, added = 0;
+  for (auto& [k, c] : nav.cells) {
+    const int ix = int32_t(uint32_t(k >> 32)), iz = int32_t(uint32_t(k));
+    if (!IceAt(CellCenter(ix), CellCenter(iz))) continue;
+    if (c.state != 1 || std::fabs(c.y - kIceTop) > 0.05f) c.state = 1, c.y = kIceTop, ++made;
+  }
+  const double f = (kSide - 1) / kSpan;
+  for (const auto& run : kIceRuns) {
+    const float z = float(kMin + run[0] / f);
+    for (int c = run[1]; c <= run[2]; ++c) {
+      const float x = float(kMin + c / f);
+      const int ix = CellOf(x), iz = CellOf(z);
+      if (!IceAt(CellCenter(ix), CellCenter(iz))) continue;
+      auto [it, fresh] = nav.cells.try_emplace(CellKey(ix, iz));
+      if (fresh) it->second.state = 1, it->second.y = kIceTop, ++added;
+    }
+  }
+  const int polys = botnav::WaterToGround([](float x, float z) { return IceAt(x, z); });
+  REXLOG_INFO("BF bots: Wake Island Frozen: the lagoon is ground: {} grid cells made ground, {} added, {} mesh polygons; "
+              "nothing learned here is kept",
+              made, added, polys);
+}
+
 // ---- The navigation mesh (bots2-0486; bot_nav.h) ------------------------------------------------------------------
 // The level's mesh, looked for at each level load: this server's own (bots/navmesh/<map>.nav, a developer build's), else
 // the one shipped with the program (data/bots/navmesh/<map>.nav). Without one (or with bf_bots_navmesh off) every
 // route is the grid's, as before.
-void LoadNavMesh(const std::string& map) {
-  botnav::Unload();
-  if (map.empty() || !REXCVAR_GET(bf_bots_navmesh)) return;
+std::vector<std::filesystem::path> NavMeshPlaces(const std::string& map, const std::filesystem::path& bots_dir) {
   const std::string name = MapFileName(map) + ".nav";
   const std::filesystem::path program = ProgramDir();
-  const std::filesystem::path places[] = {BotsDir().empty() ? std::filesystem::path() : BotsDir() / "navmesh" / name,
-                                          program.empty() ? std::filesystem::path() : program / "data" / "bots" / "navmesh" / name};
-  for (const auto& file : places) {
+  return {bots_dir.empty() ? std::filesystem::path() : bots_dir / "navmesh" / name,
+          program.empty() ? std::filesystem::path() : program / "data" / "bots" / "navmesh" / name};
+}
+// `files`: read ahead for this map (its mesh read on the level scan's thread, put in use here), else read here.
+void LoadNavMesh(const std::string& map, LevelFiles* files) {
+  if (files && (files->map != map || !files->mesh_looked)) files = nullptr;
+  if (files) {
+    if (map.empty() || !REXCVAR_GET(bf_bots_navmesh)) {
+      botnav::Unload();
+      return;
+    }
+    for (const auto& [file, why] : files->mesh_refused)
+      REXLOG_WARN("BF bots: the navigation mesh {} not used: {}", file, why);
+    if (files->mesh) {
+      botnav::Use(files->mesh);
+      files->mesh.reset();
+      REXLOG_INFO("BF bots: the navigation mesh loaded from {} ({}): routes on foot over it", files->mesh_file,
+                  botnav::Describe());
+      return;
+    }
+    botnav::Unload();
+    REXLOG_INFO("BF bots: no navigation mesh for {}: routes over the grid", map);
+    return;
+  }
+  botnav::Unload();
+  if (map.empty() || !REXCVAR_GET(bf_bots_navmesh)) return;
+  for (const auto& file : NavMeshPlaces(map, BotsDir())) {
     if (file.empty() || !std::filesystem::exists(file)) continue;
     std::string why;
     if (botnav::Load(file.string(), &why)) {
@@ -4977,6 +5323,19 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
       moved_off = true;
     }
   }
+  // Present Run (xmas_presents.cpp): a present to pick up, a tree to take its present to, a carrier to hunt. A carrier
+  // keeps running for its tree rather than turning to fight (its fight's moves dropped; it still shoots as it runs).
+  {
+    float present_goal[3];
+    bool carrying = false;
+    if (bf1943::xmas_presents::BotGoal(bot.player, team, pos, present_goal, &carrying)) {
+      std::copy(present_goal, present_goal + 3, bot.goal_pos), moved_off = true;
+      if (carrying) bot.plan_move = false;
+      if (REXCVAR_GET(bf_bots_log_detail) && now >= bot.next_log)
+        REXLOG_INFO("BF bots: {} Present Run goal {:.0f} {:.0f} {:.0f} ({})", bot.name, present_goal[0], present_goal[1],
+                    present_goal[2], carrying ? "carrying" : "fetching or hunting");
+    }
+  }
   if (bot.plan_move) std::copy(bot.plan_pos, bot.plan_pos + 3, bot.goal_pos), moved_off = true;
   // Walking back along its own trail (getting unstuck, below): that point is its goal until it is there (10 s at most).
   if (now < bot.backtrack_until && !bot.plan_move) {
@@ -5721,7 +6080,29 @@ void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_
     const float d = Dist2D(at, a->pos);
     if (d < best) best = d, enemy = true, std::copy(a->pos, a->pos + 3, target);
   }
+  // Santa's Air Raid (xmas_coral.cpp): its targets (gifts, crackers, Santa, golden gifts, depots) instead. Kills score
+  // there too, so its pilots also fight the other team's planes they have spotted: always one within 400 m, and one
+  // within 900 m for a third of them (by the bot's own player); aimed where it will be when the bullets get there.
+  bool dogfight = false;
+  if (bf1943::xmas_coral::RaidOn() && bot.plane_flying) {
+    const bool hunter = (bot.player >> 4) % 3 == 0;
+    float reach = hunter ? 900.0f : 400.0f;
+    for (const Bot::Contact& c : bot.contacts) {
+      if (!c.spotted || !c.visible || now < c.react_at) continue;
+      const Actor* a = ActorOf(c.player);
+      if (!a || a->kind != brain::Kind::kPlane || a->team == team) continue;
+      const float dx = a->pos[0] - at[0], dy = a->pos[1] - at[1], dz = a->pos[2] - at[2];
+      const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (d >= reach) continue;
+      reach = d, dogfight = true;
+      const float lead = std::min(d / 300.0f, 1.5f);
+      for (int i = 0; i < 3; ++i) target[i] = a->pos[i] + a->vel[i] * lead;
+    }
+  }
+  const bool raid = bf1943::xmas_coral::RaidOn() && (dogfight || bf1943::xmas_coral::PlaneTarget(bot.player, team, at, target));
+  if (raid) enemy = true;
   float analog[8] = {};
+  bool extending = false;
   analog[0] = 1.0f;
   float want = YawTo(at, target), nose_want = 0.0f;
   const float cruise = (top > -1e8f ? top : at[1]) + 100.0f;
@@ -5732,6 +6113,18 @@ void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_
     want = hdg;
     nose_want = bot.plane_speed > 25.0f ? 0.25f : nose;
     if (height > 30.0f && bot.plane_speed > 25.0f) bot.plane_flying = true;
+  } else if (raid && (now < bot.plane_extend_until ||
+                      (flat < 230.0f && std::fabs(WrapAngle(want - hdg)) > 0.7f))) {
+    // Too near to turn onto (it would only circle it): straight on, level with it, 5 s out, then round again.
+    if (now >= bot.plane_extend_until) bot.plane_extend_until = now + std::chrono::milliseconds(5000);
+    extending = true;
+    want = hdg;
+    nose_want = std::clamp((target[1] - at[1]) / 150.0f, -0.25f, 0.3f);
+  } else if (raid && flat < 700.0f) {
+    // Straight at it, up or down (most of them hang in the air); a depot's dive is ended by the ground's rule below.
+    nose_want = std::clamp(tdy / std::max(dist, 1.0f), -0.6f, 0.55f);
+  } else if (raid) {
+    nose_want = std::clamp((target[1] - at[1]) / 150.0f, -0.3f, 0.35f);
   } else if (enemy && flat < 350.0f && flat > 90.0f && height > 75.0f) {
     nose_want = std::clamp(tdy / std::max(dist, 1.0f), -0.7f, 0.2f);  // the dive
   } else {
@@ -5743,15 +6136,16 @@ void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_
   analog[6] = std::clamp((bank_want - bank) * 2.0f, -1.0f, 1.0f);
   analog[5] = std::clamp(-(nose_want - nose) * 3.0f - std::fabs(bank) * 0.3f, -1.0f, 1.0f);
   analog[4] = bot.plane_flying ? std::clamp(err * 0.5f, -0.5f, 0.5f) : std::clamp(err * 1.0f, -1.0f, 1.0f);
-  if (enemy && bot.plane_flying && dist < 350.0f && std::fabs(err) < 0.15f &&
+  if (enemy && bot.plane_flying && dist < (raid ? 450.0f : 350.0f) && std::fabs(err) < 0.15f &&
       std::fabs(nose - tdy / std::max(dist, 1.0f)) < 0.15f)
     analog[7] = 1.0f;
   if (now >= bot.next_log) {
     bot.next_log = now + std::chrono::seconds(2);
     REXLOG_INFO("BF bots: {} flies at {:.0f} {:.0f} {:.0f} ({:.0f} m up, {:.0f} m/s), heading {:.2f} nose {:.2f} bank {:.2f}, "
-                "{} {:.0f} m{}",
-                bot.name, at[0], at[1], at[2], height, bot.plane_speed, hdg, nose, bank, enemy ? "enemy" : "flag", flat,
-                analog[7] > 0 ? ", firing" : "");
+                "{} {:.0f} m{}{}",
+                bot.name, at[0], at[1], at[2], height, bot.plane_speed, hdg, nose, bank,
+                dogfight ? "enemy plane" : raid ? "target" : enemy ? "enemy" : "flag",
+                flat, analog[7] > 0 ? ", firing" : "", extending ? ", extending" : "");
   }
   // The aim follows the nose (the guns are fixed).
   bot.yaw = hdg, bot.pitch = std::asin(std::clamp(nose, -1.0f, 1.0f));
@@ -7430,7 +7824,15 @@ std::string DmgShooter(const uint8_t* base, uint32_t giver) {
 // The team of whoever gave a hit (1 the US, 2 Japan, 0 not known): the giver's first word points at a word that points
 // 220 bytes into the shooting entity (DmgShooter), matched to a listed player's own entry, soldier (+288) or what it
 // controls (+312: the vehicle a driver or gunner fires from).
+uint32_t ShooterPlayer(const uint8_t* base, uint32_t giver);
 int ShooterTeam(const uint8_t* base, uint32_t giver) {
+  const uint32_t p = ShooterPlayer(base, giver);
+  if (!p) return 0;
+  const uint32_t t = Load32(base, p + 48);
+  return t == 1 || t == 2 ? int(t) : 0;
+}
+// The listed player who gave a hit (0 not known).
+uint32_t ShooterPlayer(const uint8_t* base, uint32_t giver) {
   if (!Readable(giver, 4)) return 0;
   const uint32_t g0 = Load32(base, giver);
   if (!g0 || !Readable(g0, 4)) return 0;
@@ -7441,10 +7843,7 @@ int ShooterTeam(const uint8_t* base, uint32_t giver) {
   const auto same = [ent](uint32_t a) { return a && (a & 0x1FFFFFFF) == ent; };
   for (const uint32_t p : ListedPlayers(base, manager)) {
     if (!Readable(p, 0x140)) continue;
-    if (same(p) || same(Load32(base, p + 288)) || same(Load32(base, p + 312))) {
-      const uint32_t t = Load32(base, p + 48);
-      return t == 1 || t == 2 ? int(t) : 0;
-    }
+    if (same(p) || same(Load32(base, p + 288)) || same(Load32(base, p + 312))) return p;
   }
   return 0;
 }
@@ -7454,17 +7853,18 @@ int ShooterTeam(const uint8_t* base, uint32_t giver) {
 // with the amount and the health the bots read before and after (whether a bot's rocket or pack reaches a tank at all).
 REX_EXTERN(__imp__sub_82316018);
 REX_HOOK_RAW(sub_82316018) {
-  if (!REXCVAR_GET(server) || g.bots.empty()) {
+  if (!REXCVAR_GET(server) || (g.bots.empty() && !bf1943::xmas_coral::BotsFly())) {
     __imp__sub_82316018(ctx, base);
     return;
   }
   const uint32_t vehicle = ctx.r3.u32, giver = ctx.r5.u32;
-  const int team = ShooterTeam(base, giver);
+  const uint32_t shooter = ShooterPlayer(base, giver);
+  const int team = shooter && (Load32(base, shooter + 48) == 1 || Load32(base, shooter + 48) == 2) ? int(Load32(base, shooter + 48)) : 0;
   const float before = VehicleHealth(base, vehicle);
 #if defined(BF_DEV_TOOLS)
   static const bool on = std::getenv("BF_BOT_DAMAGE_LOG") != nullptr;
   const uint32_t hit = ctx.r4.u32;
-  const std::string shooter = on ? DmgShooter(base, giver) : std::string();
+  const std::string shooter_name = on ? DmgShooter(base, giver) : std::string();
   const bool hit_ok = Readable(hit, 68);
   const float amount = hit_ok ? LoadF(base, hit + 56) : -1.0f, other = hit_ok ? LoadF(base, hit + 64) : -1.0f;
 #endif
@@ -7485,6 +7885,11 @@ REX_HOOK_RAW(sub_82316018) {
       });
     VehicleHit& vh = vehicle_hits[vehicle];
     vh.at[team] = now;
+    if (driver && team && side && team != side) {
+      if (driver_hits.size() > 256)
+        std::erase_if(driver_hits, [now](const auto& kv) { return now - kv.second.at > std::chrono::seconds(60); });
+      driver_hits[driver] = {now, shooter};
+    }
     // Gone up, empty, after a bot bailed out of it: whether the other side had it (this hit or one in the last 15 s).
     if (after <= 0.0f)
       for (auto it = left_vehicles.begin(); it != left_vehicles.end(); ++it) {
@@ -7504,7 +7909,7 @@ REX_HOOK_RAW(sub_82316018) {
   static int logged = 0;
   if (on && ++logged <= 400)
     REXLOG_INFO("BF bots dmg: vehicle {:08X} '{}' amount {:.1f} (+64 {:.1f}) health {:.3f} -> {:.3f}, by {} (team {})",
-                vehicle, VehicleName(base, vehicle), amount, other, before, after, shooter, team);
+                vehicle, VehicleName(base, vehicle), amount, other, before, after, shooter_name, team);
 #endif
 }
 #if defined(BF_DEV_TOOLS)
@@ -7625,6 +8030,14 @@ REX_EXTERN(__imp__sub_8237F1F8);
 REX_HOOK_RAW(sub_8237F1F8) {
   if (REXCVAR_GET(server) && IsBot(ctx.r3.u32)) return;
   if (REXCVAR_GET(server) && !REXCVAR_GET(bf_editor_control).empty()) return;
+#if defined(BF_DEV_TOOLS)
+  // Tests (BF_DEV_NO_IDLE_KICK=1): a scripted test player watching through a test camera stays in the match.
+  static const bool no_idle_kick = [] {
+    const char* v = std::getenv("BF_DEV_NO_IDLE_KICK");
+    return v && *v == '1';
+  }();
+  if (no_idle_kick && REXCVAR_GET(server)) return;
+#endif
   __imp__sub_8237F1F8(ctx, base);
 }
 
@@ -7647,6 +8060,7 @@ REX_HOOK_RAW(sub_8230A580) {
     std::lock_guard lock(g.mutex);
     g.vehicles.insert(vehicle);
     g.ended_vehicles.erase(vehicle);
+    g.vehicle_born[vehicle] = Clock::now();
   }
 }
 REX_EXTERN(__imp__sub_822FF5B0);
@@ -7654,6 +8068,7 @@ REX_HOOK_RAW(sub_822FF5B0) {
   if (REXCVAR_GET(server)) {
     std::lock_guard lock(g.mutex);
     g.vehicles.erase(ctx.r3.u32);
+    g.vehicle_born.erase(ctx.r3.u32);
     if (g.ended_vehicles.size() < 4096) g.ended_vehicles.insert(ctx.r3.u32);
   }
   __imp__sub_822FF5B0(ctx, base);
@@ -7872,6 +8287,18 @@ void BotsNoteKill(PPCContext& ctx, uint8_t* base, uint32_t killer, uint32_t vict
 // One of our bots (server_stats.cpp keeps them out of the players' stats). The server thread's.
 bool BotIsPlayer(uint32_t player) { return player && IsBot(player); }
 
+// server_stats.cpp, a player killed by the world or by themself (Santa's Air Raid: a crash): the other side's player
+// who last hit the vehicle they drove, within `within` seconds.
+bool LastEnemyHitOn(uint32_t victim, double within, uint32_t* shooter) {
+  std::lock_guard lock(vehicle_hits_mutex);
+  const auto it = driver_hits.find(victim);
+  if (it == driver_hits.end() || !it->second.shooter) return false;
+  if (std::chrono::duration<double>(Clock::now() - it->second.at).count() > within) return false;
+  *shooter = it->second.shooter;
+  driver_hits.erase(it);
+  return true;
+}
+
 // The bots' load cap (BotsLoadCap): until when its windows say nothing. After a level change the bots spawn again and
 // the work is low for a while (US Central, 1 Dec 2026: the cap went up 2 at each window after one, down again later).
 static Clock::time_point load_cap_settle{};
@@ -8028,11 +8455,152 @@ static void StepCensus(PPCContext& ctx, uint8_t* base, double ticks) {
               each(pushing), top.empty() ? "none" : top);
 }
 
+// Wake Island Frozen (docs/CHRISTMAS-FROZEN.md): every 30 s on a frozen round, how many bots stand on the ice and
+// how high (a bot in the water would be below it), and how many different bots have been on it since the level began.
+static void IceCensus(PPCContext& ctx, uint8_t* base) {
+  if (!g_learn_frozen) return;
+  static std::set<std::string> seen;
+  static std::string seen_map;
+  if (seen_map != learn.map) seen.clear(), seen_map = learn.map;
+  int on_foot = 0, in_vehicles = 0;
+  float low = 1e9f, high = -1e9f;
+  for (const Bot& b : g.bots) {
+    if (!b.player || !Readable(b.player, 0x140)) continue;
+    const uint32_t soldier = Load32(base, b.player + 288), entity = Load32(base, b.player + 312);
+    if (!soldier || !Readable(soldier, 0x140)) continue;
+    const bool foot = !entity || entity == soldier;
+    float at[3] = {};
+    if (!CachedPosition(ctx, base, foot ? soldier : entity, at) || !bf1943::frozen::IceAt(at[0], at[2])) continue;
+    ++(foot ? on_foot : in_vehicles);
+    if (foot) low = std::min(low, at[1]), high = std::max(high, at[1]);
+    seen.insert(b.name);
+  }
+  REXLOG_INFO("BF bots: Wake Island Frozen: on the ice now {} on foot ({}), {} in vehicles; {} different bots on it "
+              "since the level began",
+              on_foot, on_foot ? fmt::format("{:.2f} to {:.2f} m, the ice's top {:.2f}", low, high, bf1943::frozen::kIceTop)
+                               : std::string("-"),
+              in_vehicles, seen.size());
+}
+
 // Every server tick (server_rotation.cpp, after the game's own tick).
 static void BotsTickImpl(PPCContext& ctx, uint8_t* base);
+// Santa's Air Raid: planes for the players first (TekRantGaming's 0.4.8.10-test4 play, 14 Dec 2026: "The nanosecond a
+// plane spawns in, a bot teleports into the plane, stopping real players from being able to get into planes"). Every
+// bot took any free plane within 160 m of it the moment the plane was made (BotsTick: seated by the server, no walk),
+// so on a full server a player on the deck never reached one. Now, worked out twice a second for the bots:
+// - each player on foot (a human, alive, in no vehicle) has the free plane nearest to them within 250 m kept for them;
+// - a plane made less than kNewPlaneHold ago is left to the players while its side has a player not in a vehicle (on
+//   foot, or dead and about to spawn again): the one who sees it appear gets to it first.
+// The bots take every other plane as before, so a server of bots alone flies as it did. BF_BOTS_PLANES_FIRST_OFF=1
+// (tests): as before.
+constexpr auto kNewPlaneHold = std::chrono::seconds(6);
+constexpr float kKeptPlaneReach = 250.0f;
+struct PlanesFirst {
+  Clock::time_point at{};
+  std::set<uint32_t> kept;   // free planes kept for a player on foot
+  bool waiting[3] = {};      // side 1, 2: a player of that side not in a vehicle
+  int on_foot = 0, waiting_players = 0, flying = 0;
+  int skipped_kept = 0, skipped_new = 0;  // the bots' passes since the last line
+  Clock::time_point said{};
+} planes_first;
+
+bool PlanesFirstOff() {
+  static const bool off = [] {
+    const char* v = std::getenv("BF_BOTS_PLANES_FIRST_OFF");
+    return v && *v == '1';
+  }();
+  return off;
+}
+
+void UpdatePlanesFirst(PPCContext& ctx, uint8_t* base, Clock::time_point now) {
+  PlanesFirst& pf = planes_first;
+  if (now - pf.at < std::chrono::milliseconds(500)) return;
+  pf.at = now;
+  pf.kept.clear();
+  pf.waiting[1] = pf.waiting[2] = false;
+  pf.on_foot = pf.waiting_players = pf.flying = 0;
+  const uint32_t manager = Manager(base);
+  if (!manager) return;
+  struct Walker {
+    float pos[3];
+    int team;
+  };
+  std::vector<Walker> walkers;
+  for (uint32_t p : ListedPlayers(base, manager)) {
+    if (!Readable(p, 0x220) || IsBot(p) || base[p + 532] != 0) continue;
+    const int team = int(Load32(base, p + 48));
+    if (team != 1 && team != 2) continue;
+    const uint32_t soldier = Load32(base, p + 288), controls = Load32(base, p + 312);
+    if (soldier && Readable(soldier, 0x140) && controls && controls != soldier) {
+      ++pf.flying;  // (or driving: in a vehicle of some kind)
+      continue;
+    }
+    pf.waiting[team] = true, ++pf.waiting_players;
+    Walker w{{}, team};
+    if (soldier && Readable(soldier, 0x140) && CachedPosition(ctx, base, soldier, w.pos)) walkers.push_back(w), ++pf.on_foot;
+  }
+  if (walkers.empty()) return;
+  struct Free {
+    uint32_t v;
+    float pos[3];
+  };
+  std::vector<Free> free;
+  {
+    std::vector<uint32_t> vs;
+    {
+      std::lock_guard lock(g.mutex);
+      vs.assign(g.vehicles.begin(), g.vehicles.end());
+    }
+    for (uint32_t v : vs) {
+      if (!IsPlane(VehicleName(base, v)) || SeatPlayer(base, v, 0)) continue;
+      if (const float hp = VehicleHealth(base, v); hp >= 0.0f && hp < 0.4f) continue;
+      Free f{v, {}};
+      if (CachedPosition(ctx, base, v, f.pos)) free.push_back(f);
+    }
+  }
+  for (const Walker& w : walkers) {
+    const Free* best = nullptr;
+    float best_d = kKeptPlaneReach;
+    for (const Free& f : free) {
+      if (pf.kept.count(f.v)) continue;
+      const float d = Dist2D(f.pos, w.pos);
+      if (d < best_d) best_d = d, best = &f;
+    }
+    if (best) pf.kept.insert(best->v);
+  }
+}
+
+// Whether a bot of `team` leaves the free plane `v` to the players now (UpdatePlanesFirst).
+bool PlaneForPlayers(uint32_t v, int team, Clock::time_point now) {
+  PlanesFirst& pf = planes_first;
+  if (pf.kept.count(v)) {
+    ++pf.skipped_kept;
+    return true;
+  }
+  if ((team == 1 || team == 2) && pf.waiting[team]) {
+    Clock::time_point born{};
+    {
+      std::lock_guard lock(g.mutex);
+      const auto it = g.vehicle_born.find(v);
+      if (it != g.vehicle_born.end()) born = it->second;
+    }
+    if (born != Clock::time_point{} && now - born < kNewPlaneHold) {
+      ++pf.skipped_new;
+      return true;
+    }
+  }
+  return false;
+}
+
 void BotsTick(PPCContext& ctx, uint8_t* base) {
   if (!REXCVAR_GET(server)) return;
   NoteBotsPlaying();
+  // Once a second, the stats' lives against the players really on the server (server_stats.h NoteOnServer), with or
+  // without bots.
+  if (static Clock::time_point on_server_at{}; Clock::now() - on_server_at >= std::chrono::seconds(1)) {
+    on_server_at = Clock::now();
+    if (const uint32_t manager = Manager(base)) bf1943::server_stats::NoteOnServer(base, ListedPlayers(base, manager));
+  }
   if (WantedBots() <= 0) return;
 #if defined(BF_DEV_TOOLS)
   // BF_BOT_DETAIL=1 (tests): bf_bots_log_detail on in a test's hosted server (its moves, sights, flags, deaths).
@@ -8071,6 +8639,7 @@ void BotsTick(PPCContext& ctx, uint8_t* base) {
                   u.miss[botnav::kMissEnd], u.miss[botnav::kMissRoute], u.miss[botnav::kMissHere], u.trail_routes, u.falls, u.drops, u.onto_mesh, u.grenades,
                   u.grenade_looks, u.frozen);
       ClassCensus(base);
+      IceCensus(ctx, base);
     }
     cost = BotCost{};
     cost.since = t1;
@@ -8320,24 +8889,36 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       uint32_t manager = 0;
       std::map<uint32_t, std::vector<uint32_t>> kits;
       std::vector<Flag> flags;
+      std::shared_ptr<LevelFiles> files;  // the level's bot files, read ahead (LevelFiles)
       std::atomic<bool> done{false};
     };
     static std::shared_ptr<LevelScan> scan;
     if (!scan || scan->manager != manager) {
       scan = std::make_shared<LevelScan>();
       scan->manager = manager;
-      std::thread([base, s = scan] {
+      // The map the load below will take, if the rotation names it already (else its files are read there).
+      std::string next = CurrentMapTitle();
+      if (next == learn.map) next.clear();  // (the same map: nothing loaded)
+      // BF_BOTS_LOAD_ON_TICK=1: read on the tick as before (an A/B of the read-ahead on one build).
+      static const bool on_tick = std::getenv("BF_BOTS_LOAD_ON_TICK") && *std::getenv("BF_BOTS_LOAD_ON_TICK") == '1';
+      if (on_tick) next.clear();
+      std::thread([base, s = scan, next, dir = BotsDir()] {
         const auto t0 = Clock::now();
         ScanTeams(base, s->kits);
         ScanFlags(base, s->flags);
         REXLOG_INFO("BF bots: the level's kits and flags found in {:.0f} ms (on a thread of its own)",
                     std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        if (!next.empty()) {
+          s->files = ReadLevelFiles(next, dir);
+          REXLOG_INFO("BF bots: {}'s bot files read in {:.0f} ms (on the same thread)", next, s->files->ms);
+        }
         s->done = true;
       }).detach();
     }
     if (!scan->done) return;
     g.team_kits = scan->kits;
     g.flags = scan->flags;
+    const std::shared_ptr<LevelFiles> files = scan->files;
     scan.reset();
     // The kits of the live TeamData (LiveTeamKits above) in place of the scan's, which can find one left in freed
     // memory; the scan's only when no constructor was seen. Both logged, to tell them apart.
@@ -8381,22 +8962,38 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // What earlier matches learned here: by the map's title (the rotation's), else its first flag's name.
     std::string map = CurrentMapTitle();
     g.sit_out = SitsOut(map, g.flags);
-    if (g.sit_out)
+    if (g.sit_out && bf1943::xmas_coral::BotsFly())
+      REXLOG_INFO("BF bots: Air Superiority ({}): Santa's Air Raid is on, the bots fly", map.empty() ? "by its flag" : map);
+    else if (g.sit_out)
       REXLOG_INFO("BF bots: Air Superiority ({}): the bots sit this level out, they cannot fly",
                   map.empty() ? "no rotation, by its flag" : map);
     if (map.empty() && !g.flags.empty()) map = g.flags.front().name;
     if (!map.empty() && map != learn.map) {
+      // Each part's time in the log (the server optimisation run of 14 Dec 2026: this block held the server's tick for
+      // 115-133 ms at each level change).
+      const auto t_save = Clock::now();
       if (learn.dirty) SaveLearned();
       ShareLearned("level change");
+      const auto t_load = Clock::now();
       // The level's water height known from the start: the server has no water mesh (a player's game logs it, "BF
       // level <name>: its water at ..."), and until a bot stood near the water the mapping took the seabed within a
       // step's reach for ground (run botrot2: Guadalcanal's scan box all ground, its sea included).
       if (const float known = KnownWater(MapFileName(map)); known > nav.water) nav.water = known;
-      LoadLearned(map);
-      LoadGrid();
+      g_learn_frozen = LastLevelFolder() == bf1943::frozen::kFolder;  // (before the loads: they save nothing then)
+      LoadLearned(map, files.get());
+      const auto t_grid = Clock::now();
+      LoadGrid(files.get());
+      const auto t_style = Clock::now();
       LoadStyle();
-      LoadNavMesh(map);
+      const auto t_mesh = Clock::now();
+      LoadNavMesh(map, files.get());
+      if (g_learn_frozen) FreezeLagoon();
       recent_deaths[0].clear(), recent_deaths[1].clear(), recent_fire[0].clear(), recent_fire[1].clear();
+      auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+      REXLOG_INFO("BF bots: level change to {} took {:.1f} ms on the tick{}: the old map's save {:.1f}, learned {:.1f}, "
+                  "grid {:.1f}, style {:.1f}, navmesh {:.1f}",
+                  map, ms(t_save, Clock::now()), files && files->map == map ? " (its files read ahead)" : "", ms(t_save, t_load), ms(t_load, t_grid), ms(t_grid, t_style),
+                  ms(t_style, t_mesh), ms(t_mesh, Clock::now()));
     }
   }
 #if defined(BF_DEV_TOOLS)
@@ -8438,11 +9035,28 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     if (std::find(listed.begin(), listed.end(), it->player) == listed.end()) {
       REXLOG_INFO("BF bots: {} is no longer in the player list", it->name);
       it = g.bots.erase(it);
+    } else if (it->leaving && Load32(base, it->player + 288)) {
+      // Leaving, still alive (opt-server, 14 Dec 2026, F3): a bot that does not die (a pilot circling, one stuck or out of
+      // the fight) held its place, and the evening behind it, for as long as it lived. After kLeaveAliveSeconds its life
+      // is ended by the game's own suicide (no score or stats: server_stats::ModeKill), and it leaves next tick.
+      constexpr int kLeaveAliveSeconds = 45;
+      if (it->leave_seen == Clock::time_point{}) it->leave_seen = now;
+      if (!it->leave_ended && now - it->leave_seen > std::chrono::seconds(kLeaveAliveSeconds)) {
+        it->leave_ended = true;
+        const uint32_t soldier = Load32(base, it->player + 288);
+        REXLOG_INFO("BF bots: {} still alive {} s after it was told to leave: its life ended for it to go", it->name,
+                    kLeaveAliveSeconds);
+        bf1943::server_stats::ModeKill mode_kill;
+        PPCContext call = ctx;
+        call.r3.u64 = soldier;
+        sub_82303A68(call, base);
+      }
+      ++it;
     } else if (it->leaving && !Load32(base, it->player + 288)) {
       // Backfill: out through the game's own removal, as a player who left; dead, so no soldier of its own is left
       // behind. Its input is ours (Alloc): taken off the player first and freed after.
       REXLOG_INFO("BF bots: {} leaves ({})", it->name,
-                  g.sit_out ? "the bots sit this level out" : it->evening ? "to even the teams" : "room for a player");
+                  SitOutNow() ? "the bots sit this level out" : it->evening ? "to even the teams" : "room for a player");
       it = RemoveBotNow(ctx, base, manager, it);
       removed = true;
     } else {
@@ -8470,7 +9084,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // so a joining player always gets in and gets a team; past that, bots leave (the side with more players first).
     int room = std::max(0, int(REXCVAR_GET(bf_gm_max_players)) - humans - kBackfillSpare);
     if (const int total = REXCVAR_GET(bf_bots_total); total > 0) room = std::min(room, std::max(0, total - humans));
-    const int target = g.sit_out ? 0 : std::min({wanted, room, BotsLoadCap(wanted)});
+    const int target = SitOutNow() ? 0 : std::min({wanted, room, BotsLoadCap(wanted)});
     {
       int staying = 0;
       for (const Bot& b : g.bots) staying += b.leaving ? 0 : 1;
@@ -8493,19 +9107,19 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         pick->leaving = true;
         --side[int(Load32(base, pick->player + 48)) == 2 ? 2 : 1];
         --staying;
-        if (!g.sit_out)
+        if (!SitOutNow())
           REXLOG_INFO("BF bots: {} will leave for a player ({} humans, {} bots wanted, room for {})", pick->name, humans,
                       wanted, target);
       }
       // A player left again: a bot that was leaving and is still here stays after all.
       for (Bot& b : g.bots)
         if (b.leaving && !b.evening && staying < target) {
-          b.leaving = false, ++staying;
+          b.leaving = false, b.leave_seen = {}, b.leave_ended = false, ++staying;
           REXLOG_INFO("BF bots: {} stays after all (a player left)", b.name);
         }
     }
     static int told = -1;
-    if (!g.sit_out && target < wanted && told != target) {
+    if (!SitOutNow() && target < wanted && told != target) {
       told = target;
       REXLOG_INFO("BF bots: {} wanted, room for {} beside {} human player(s) ({} at most)", wanted, target, humans,
                   REXCVAR_GET(bf_gm_max_players));
@@ -8517,7 +9131,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // death), and the fill below puts a new bot on the other side once it has left. One at a time.
     // Only with real players on (the bots wait otherwise), at most one every 10 s, and never a bot that has not
     // spawned yet (test bal1: one taken out in the tick it was made crashed the server in the game's removal).
-    if (!g.sit_out && humans > 0 && now - g.evened_at >= std::chrono::seconds(10)) {
+    if (!SitOutNow() && humans > 0 && now - g.evened_at >= std::chrono::seconds(10)) {
       bool pending = false;
       for (const Bot& b : g.bots) pending = pending || (b.leaving && b.evening);
       if (!pending && std::abs(side[1] - side[2]) >= 2) {
@@ -8876,6 +9490,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       int best_sq = -1, best_rank = -1;
       for (const auto& [key, m] : squads) {
         if (key.first != side || int(m.size()) >= kSquadSize) continue;
+        if (bf1943::squads::ServerPrivate(side, int(key.second))) continue;  // a players' own squad (squads.cpp S6)
         const bool with_human = has_human(m);
         const int rank = human ? (with_human ? -1 : int(m.size())) : (with_human ? 10 : 5) + int(m.size());
         if (rank > best_rank) best_rank = rank, best_sq = int(key.second);
@@ -9039,6 +9654,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         }
       }
       if (!human || human_leads || !bot_leads) continue;
+      if (bf1943::squads::ServerChosenLeader(key.first, int(key.second))) continue;  // the player chose it (squads.cpp S9)
       for (uint32_t q : m) {
         if (!IsBot(q) || !(base[q + 132] & 0x80)) continue;
         PPCContext call = ctx;
@@ -9340,7 +9956,23 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     if (ScenarioOn()) bot.next_ride = now + std::chrono::hours(1), bot.boated = true;
 #endif
     if (NavBuildActive()) bot.next_ride = now + std::chrono::hours(1);  // (making a mesh: no vehicles)
-    if (now >= bot.next_ride && Rand01() < 0.25f) {
+    // Santa's Air Raid (xmas_coral.cpp): every bot flies, a plane on its own carrier's deck taken at once.
+    const bool air_raid = g.sit_out && bf1943::xmas_coral::BotsFly();
+    // The Christmas boss's fight (xmas_boss.cpp) refuses every plane's and boat's seat: no tries (a refused line each).
+    const bool boss_fight = xmas_boss::FightOn();
+    if (air_raid && !PlanesFirstOff()) {
+      UpdatePlanesFirst(ctx, base, now);
+      PlanesFirst& pf = planes_first;
+      if (now - pf.said >= std::chrono::seconds(30)) {
+        pf.said = now;
+        REXLOG_INFO("BF bots: planes for the players first: {} players in vehicles, {} on foot, {} waiting to spawn; {} "
+                    "planes kept for them now; bots passed over a kept plane {} times, a new one {} times (30 s)",
+                    pf.flying, pf.on_foot, pf.waiting_players - pf.on_foot, pf.kept.size(), pf.skipped_kept,
+                    pf.skipped_new);
+        pf.skipped_kept = pf.skipped_new = 0;
+      }
+    }
+    if (now >= bot.next_ride && !boss_fight && (air_raid || Rand01() < 0.25f)) {
       int driving = 0, flying = 0;
       for (const Bot& o : g.bots) {
         const uint32_t oc = Load32(base, o.player + 312), os = Load32(base, o.player + 288);
@@ -9349,7 +9981,8 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       }
       float me[3] = {};
       const int tank_cap = Aggression(int(Load32(base, bot.player + 48))) >= 0.5f ? 3 : 2;
-      if ((driving < tank_cap || flying < 1) && Position(ctx, base, soldier, me)) {
+      const int plane_cap = air_raid ? 64 : 1;
+      if ((driving < tank_cap || flying < plane_cap) && Position(ctx, base, soldier, me)) {
         std::vector<uint32_t> vs;
         {
           std::lock_guard lock(g.mutex);
@@ -9359,13 +9992,20 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
           float vp[3];
           const std::string kind = VehicleName(base, v);
           const bool tank = IsTank(kind), plane = IsPlane(kind);
-          if ((!tank || driving >= tank_cap) && (!plane || flying >= 1)) continue;
+          if ((!tank || driving >= tank_cap) && (!plane || flying >= plane_cap)) continue;
           if (v == bot.off_vehicle && now < bot.off_until) continue;  // just got out of it
           if (const float hp = VehicleHealth(base, v); hp >= 0.0f && hp < 0.4f) continue;  // burning, or nearly
-          if (SeatPlayer(base, v, 0) || !Position(ctx, base, v, vp) || Dist2D(vp, me) > (plane ? 40.0f : 20.0f)) continue;
+          if (SeatPlayer(base, v, 0) || !Position(ctx, base, v, vp) ||
+              Dist2D(vp, me) > (plane ? (air_raid ? 160.0f : 40.0f) : 20.0f))
+            continue;
           if (EnemyAboard(base, v, Load32(base, bot.player + 48))) {  // an enemy in a gun seat
             if (REXCVAR_GET(bf_bots_log_detail))
               REXLOG_INFO("BF bots: {} leaves the {} alone: an enemy is aboard", bot.name, VehicleName(base, v));
+            continue;
+          }
+          if (plane && air_raid && !PlanesFirstOff() && PlaneForPlayers(v, int(Load32(base, bot.player + 48)), now)) {
+            if (REXCVAR_GET(bf_bots_log_detail))
+              REXLOG_INFO("BF bots: {} leaves the {} to the players", bot.name, VehicleName(base, v));
             continue;
           }
           bot.plane_flying = false, bot.plane_last_at = {};
@@ -9433,15 +10073,19 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // of the way sea, a bot that has not boarded waits there for a boat for up to 90 s of its life, still looking for
     // one, instead of walking off the deck and swimming 500 m to the island (run bot86_2: two that found their boats
     // gone swam from the US carrier for over a minute each).
+    // The Christmas boss's fight: no boats (locked) and no waiting for one, which went on before the fight's aim below.
+    // Polish pass, 13 Dec 2026, run b1: bots walked down the ramps for the boats into the well dock, and the deck lock
+    // sent them back (499 suicides in the kill feed in 12 minutes); those waiting on the deck never fired at the tree.
+    if (boss_fight) bot.boat = 0;
     bool on_deck = false;
-    if (!bot.boat && !bot.boated && bot.goal >= 0 && !bot.enemy && nav.water > -1e8f && pos[1] > nav.water + 8.0f &&
+    if (!boss_fight && !bot.boat && !bot.boated && bot.goal >= 0 && !bot.enemy && nav.water > -1e8f && pos[1] > nav.water + 8.0f &&
         now - bot.life_at < std::chrono::seconds(90) && Dist2D(pos, bot.goal_pos) > 250.0f &&
         StraightWater(pos, bot.goal_pos) > 150.0f) {
       if (now >= bot.shore_at) bot.shore_at = now + std::chrono::seconds(1), bot.shore_near = ShoreNear(pos, 40.0f);
       on_deck = !bot.shore_near;
     }
-    if (!bot.boat && !bot.boated && (now - bot.life_at < std::chrono::seconds(45) || on_deck) && now >= bot.boat_check &&
-        bot.goal >= 0) {
+    if (!boss_fight && !bot.boat && !bot.boated && (now - bot.life_at < std::chrono::seconds(45) || on_deck) &&
+        now >= bot.boat_check && bot.goal >= 0) {
       bot.boat_check = now + std::chrono::seconds(3);
       // Only for a long way (the beach's shallows count as water: a bot just landed 100 m from its flag took the
       // next beached boat back out, run boatdrive5).
@@ -9716,10 +10360,22 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       continue;
     }
 #endif
-    if (now >= bot.next_think) {
+    // (Not in the Christmas boss fight: its brain would walk it to the boats and planes, and off the deck, run xb2.)
+    if (now >= bot.next_think && !xmas_boss::FightOn()) {
       bot.next_think = now + std::chrono::milliseconds(250);
       CostTimer t(&cost.think);
       Think(ctx, base, bot, soldier, pos, listed, now);
+    }
+    // The Christmas boss fight (xmas_boss.cpp): the bot stands on its carrier and shoots the presents thrown at it, else
+    // the tree.
+    if (xmas_boss::FightOn()) {
+      const float eye[3] = {pos[0], pos[1] + 1.6f, pos[2]};
+      float yaw = 0, pitch = 0;
+      bool fire = false;
+      if (xmas_boss::BotAim(bot.team, eye, &yaw, &pitch, &fire)) {
+        bot.want_yaw = yaw, bot.want_pitch = pitch, bot.fire = fire, bot.fire_tol = 0.06f;
+        bot.forward = 0, bot.strafe = 0, bot.sprint = false, bot.boat = 0;
+      }
     }
     {
       CostTimer t(&cost.drive);
@@ -9736,3 +10392,197 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
 }
 
 }  // namespace bf1943
+
+// The Christmas boss mode's view of the world (xmas_boss.h): the players, spawn points, vehicles and flags as the bots
+// read them.
+namespace bf1943::xmas_boss {
+
+std::vector<WorldPlayer> WorldPlayers(PPCContext& ctx, uint8_t* base) {
+  std::vector<WorldPlayer> out;
+  const uint32_t manager = Manager(base);
+  if (!manager) return out;
+  std::unordered_map<uint32_t, const Bot*> bots;
+  for (const Bot& b : g.bots) bots[b.player] = &b;
+  const auto now = Clock::now();
+  for (uint32_t p : ListedPlayers(base, manager)) {
+    if (!Readable(p, 0x220)) continue;
+    WorldPlayer w;
+    w.player = p, w.team = int(Load32(base, p + 48));
+    if (w.team != 1 && w.team != 2) continue;
+    w.name = PlayerName(base, p);
+    const auto bit = bots.find(p);
+    w.bot = bit != bots.end() || base[p + 532] != 0;
+    const uint32_t so = Load32(base, p + 288);
+    if (so && Readable(so, 0x140)) {
+      w.soldier = so;
+      const uint32_t ctl = Load32(base, p + 312);
+      if (ctl && ctl != so && Readable(ctl, 0x20)) w.controlled = ctl, w.vehicle = VehicleName(base, ctl);
+      if (!Position(ctx, base, w.controlled ? w.controlled : so, w.pos)) w.soldier = 0;
+      // A plane's pilot (Santa's Air Raid, xmas_coral.cpp): its nose, the transform's third row (as PlaneTick's).
+      if (w.soldier && w.controlled && Load32(base, p + 292) == 0 && IsPlane(w.vehicle)) {
+        PPCContext mc = ctx;
+        mc.r3.u64 = w.controlled;
+        sub_822A7BB0(mc, base);
+        const uint32_t mt = mc.r3.u32;
+        if (Readable(mt, 64)) {
+          const float f[3] = {LoadF(base, mt + 32), LoadF(base, mt + 36), LoadF(base, mt + 40)};
+          const float l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+          if (l > 0.5f && std::isfinite(l)) {
+            w.pilot = true;
+            for (int i = 0; i < 3; ++i) w.fwd[i] = f[i] / l;
+          }
+        }
+      }
+    }
+    if (bit != bots.end()) {
+      const Bot& b = *bit->second;
+      w.firing = now - b.fired_at < std::chrono::milliseconds(150);
+      w.yaw = b.yaw, w.pitch = b.pitch, w.aim = true;
+    } else {
+      const uint32_t in = Load32(base, p + 280), st = in && Readable(in, 360) ? Load32(base, in + 352) : 0;
+      if (st && Readable(st, 176)) {
+        w.firing = LoadF(base, st + 8 + 4 * 7) > 0.5f;
+        w.bomb = w.pilot && LoadF(base, st + 8 + 4 * 8) > 0.5f;  // (a pilot's right bumper: mnk_actions.cpp's c8)
+        w.yaw = LoadF(base, st + 136), w.pitch = LoadF(base, st + 140);
+        w.aim = std::isfinite(w.yaw) && std::isfinite(w.pitch);
+      }
+    }
+    if (w.pilot) {  // (a pilot's aim is its plane's nose, a bot's or a player's)
+      w.yaw = std::atan2(-w.fwd[0], w.fwd[2]), w.pitch = std::asin(std::clamp(w.fwd[1], -1.0f, 1.0f));
+      w.aim = true;
+    }
+    out.push_back(std::move(w));
+  }
+  return out;
+}
+
+std::vector<WorldSpawn> WorldSpawns(PPCContext& ctx, uint8_t* base) {
+  std::vector<WorldSpawn> out;
+  std::vector<uint32_t> spawns;
+  std::set<uint32_t> vehicle_spawns;
+  {
+    std::lock_guard lock(g.mutex);
+    spawns.assign(g.spawns.begin(), g.spawns.end());
+    vehicle_spawns = g.vehicle_spawns;
+  }
+  for (uint32_t e : spawns) {
+    if (!Readable(e, 0x100) || Load32(base, e) != kSoldierSpawnVtable || !Readable(Load32(base, e + 20), 0x110)) continue;
+    WorldSpawn w;
+    w.entity = e, w.team = int(Load32(base, e + 52)), w.vehicle = vehicle_spawns.count(e) != 0;
+    if (!Position(ctx, base, e, w.pos)) continue;
+    out.push_back(w);
+  }
+  return out;
+}
+
+int GroundAt(PPCContext& ctx, uint8_t* base, float x, float z, float top, float bottom, float* y) {
+  // The soldier that cast last, else the first listed one with a physics world (the bots' own first: they are many).
+  static uint32_t last = 0;
+  auto cast = [&](uint32_t soldier) -> int {  // 1 hit, 0 nothing hit, -1 no ray through this soldier
+    const float from[3] = {x, top, z}, to[3] = {x, bottom, z};
+    float frac = 1.0f;
+    bool failed = true;
+    const bool got = Ray(ctx, base, soldier, from, to, &frac, nullptr, &failed);
+    if (failed) return -1;
+    if (!got || frac >= 1.0f) return 0;
+    *y = top + (bottom - top) * frac;
+    return 1;
+  };
+  if (last && Readable(last, 0x140)) {
+    const int r = cast(last);
+    if (r >= 0) return r;
+  }
+  last = 0;
+  const uint32_t manager = Manager(base);
+  if (!manager) return -1;
+  for (uint32_t p : ListedPlayers(base, manager)) {
+    if (!Readable(p, 0x140)) continue;
+    const uint32_t so = Load32(base, p + 288);
+    if (!so || !Readable(so, 0x140)) continue;
+    const int r = cast(so);
+    if (r < 0) continue;
+    last = so;
+    return r;
+  }
+  return -1;
+}
+
+bool LockedVehicle(const uint8_t* base, uint32_t vehicle, std::string* name) {
+  const VehicleKind& k = KindOf(base, vehicle);
+  if (name) *name = k.name;
+  return k.boat || IsPlane(k.name);
+}
+
+std::vector<WorldVehicle> WorldVehicles(PPCContext& ctx, uint8_t* base) {
+  std::vector<WorldVehicle> out;
+  std::vector<uint32_t> vs;
+  {
+    std::lock_guard lock(g.mutex);
+    vs.assign(g.vehicles.begin(), g.vehicles.end());
+  }
+  for (uint32_t v : vs) {
+    if (!Readable(v, 0x200)) continue;
+    WorldVehicle w;
+    w.vehicle = v;
+    const VehicleKind& k = KindOf(base, v);
+    w.name = k.name, w.boat = k.boat, w.plane = IsPlane(k.name);
+    const uint32_t seats = SeatCount(ctx, base, v);
+    for (uint32_t i = 0; i < seats && !w.occupied; ++i) w.occupied = SeatPlayer(base, v, i) != 0;
+    if (!Position(ctx, base, v, w.pos)) continue;
+    out.push_back(w);
+  }
+  return out;
+}
+
+std::vector<uint32_t> FindGuestWords(const uint8_t* base, const uint32_t* words, size_t count, size_t max) {
+  std::vector<uint32_t> found;
+  if (!base || !words || !count) return found;
+  ForEachGuestRange(base, [&](uint64_t start, uint64_t end) {
+    if (found.size() >= max) return;
+    for (uint64_t a64 = (start + 3) & ~3ull; a64 + 4 * count <= end && found.size() < max; a64 += 4) {
+      const uint32_t a = uint32_t(a64);
+      if (Load32(base, a) != words[0]) continue;
+      size_t k = 1;
+      while (k < count && Load32(base, a + uint32_t(4 * k)) == words[k]) ++k;
+      if (k == count) found.push_back(a);
+    }
+  });
+  return found;
+}
+
+bool WorldFlags(uint8_t* base, std::vector<WorldFlag>& out) {
+  out.clear();
+  // The bots' own scan when they run; else the mode's own, once a level (on a thread: it reads all guest memory).
+  static std::vector<Flag> own;
+  static uint32_t own_manager = 0;
+  static std::shared_ptr<std::pair<std::vector<Flag>, std::atomic<bool>>> scan;
+  const std::vector<Flag>* flags = &g.flags;
+  if (g.flags.empty()) {
+    const uint32_t manager = Manager(base);
+    if (!manager) return false;
+    if (own_manager != manager) {
+      if (!scan) {
+        scan = std::make_shared<std::pair<std::vector<Flag>, std::atomic<bool>>>();
+        scan->second = false;
+        std::thread([base, s = scan] {
+          ScanFlags(base, s->first);
+          s->second = true;
+        }).detach();
+      }
+      if (!scan->second) return false;
+      own = scan->first, own_manager = manager;
+      scan.reset();
+    }
+    flags = &own;
+  }
+  if (flags->empty()) return false;
+  for (const Flag& f : *flags) {
+    WorldFlag w;
+    w.entity = f.entity, w.name = f.name, w.takeable = f.takeable, w.owner = FlagOwner(base, f);
+    std::copy(f.pos, f.pos + 3, w.pos);
+    out.push_back(std::move(w));
+  }
+  return true;
+}
+
+}  // namespace bf1943::xmas_boss

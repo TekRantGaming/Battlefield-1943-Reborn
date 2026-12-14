@@ -15,6 +15,9 @@
 #include <cstring>
 
 #include <rex/audio/audio_system.h>
+#if defined(__linux__)
+#include <SDL3/SDL_system.h>
+#endif
 #include <rex/hook.h>
 #include <rex/ppc/context.h>
 
@@ -47,6 +50,11 @@ bool EaMixerReady() {
 
 const bool g_registered = [] {
   rex::audio::SetRenderReadyCheck(&EaMixerReady);
+#if defined(__linux__)
+  // opt-linux (14 Dec 2026): the audio threads' nice -10 through RealtimeKit when the system refuses it (rex/kernel/
+  // bf_audio.h). Every Linux log so far said "refused by the system, left at normal".
+  rex::kernel::bf::SetThreadNiceFallback([](long long tid, int nice) { return SDL_SetLinuxThreadPriority(tid, nice); });
+#endif
   return true;
 }();
 

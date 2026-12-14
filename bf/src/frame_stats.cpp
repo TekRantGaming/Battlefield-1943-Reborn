@@ -38,6 +38,8 @@
 
 namespace bf1943 {
 uint64_t TakeLimitWaitedUs();  // frame_rate.cpp: our limit's waits since the last call
+uint64_t TakeThrottleWaitedUs();  // frame_rate.cpp: the game's D3D throttle's waits since the last call
+uint32_t TakeTickCount();  // tick_blend.cpp: the client ticks since the last call
 }
 
 namespace {
@@ -241,8 +243,30 @@ extern "C" REX_FUNC(__imp__VdSwap) {
   using bf1943::diagnostics::Ours;
   using bf1943::diagnostics::OursTimer;
   // Each part timed by name (diagnostics.h Ours): the black box's account of a game frame.
+  // BF_FRAME_PARTS=<file> (opt-linux, 14 Dec 2026, tests only): each frame's time and its parts, in microseconds, one
+  // frame a line: "frame limit swap throttle ticks", the throttle being the game's D3D wait for the GPU (frame_rate.cpp),
+  // ticks the client ticks the main thread ran since the last line (tick_blend.cpp).
+  static FILE* const parts_file = [] {
+    const char* path = std::getenv("BF_FRAME_PARTS");
+    return path && *path ? std::fopen(path, "a") : nullptr;
+  }();
+  const auto parts_t0 = std::chrono::steady_clock::now();
   { OursTimer t(Ours::kFrameLimit); LimitFrame(); }
+  const auto parts_t1 = std::chrono::steady_clock::now();
   { OursTimer t(Ours::kSdkSwap); if (original) original(ctx, base); }
+  if (parts_file) {
+    static std::chrono::steady_clock::time_point parts_last{};
+    static uint32_t parts_lines = 0;
+    const auto parts_t2 = std::chrono::steady_clock::now();
+    const auto us = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
+    const uint64_t throttle = bf1943::TakeThrottleWaitedUs();
+    const uint32_t ticks = bf1943::TakeTickCount();
+    if (parts_last.time_since_epoch().count())
+      std::fprintf(parts_file, "%lld %lld %lld %llu %u\n", us(parts_t0 - parts_last), us(parts_t1 - parts_t0),
+                   us(parts_t2 - parts_t1), (unsigned long long)throttle, ticks);
+    if (++parts_lines % 600 == 0) std::fflush(parts_file);
+    parts_last = parts_t0;
+  }
   // The swap is in the ring buffer: counted for NativeXRenderer's presenting with the guest's swaps (SDK v0.11+ port:
   // v0.10's kernel did this in VdSwap; the bfnative driver's hooks keep the count now).
   if (auto* graphics = rex::system::bfnative_graphics()) graphics->NoteSwapIssued();

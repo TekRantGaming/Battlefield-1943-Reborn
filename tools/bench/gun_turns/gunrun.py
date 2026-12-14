@@ -40,7 +40,17 @@ def run(name, build, rate, inp, extra_env, extra_args, seconds=45.0):
     settings = [f'frame_rate = {rate}' if capped else 'frame_rate = unlimited', 'vsync = on' if capped else 'vsync = off',
                 'fullscreen = off', 'cvar.bf_master_volume = 0', 'cvar.bf_voice_volume = 0']
     settings += [k + ' = ' + v for k, v in extra_env.items() if k.startswith('cvar.')]
-    extra_env = {k: v for k, v in extra_env.items() if not k.startswith('cvar.')}
+    # GUNRUN_SEED_USER=<folder> (rendering plan stage 4): the client's user folder starts as a copy of that one (its
+    # cache and settings: a second start), the run's own settings over its settings.
+    seed = extra_env.get('GUNRUN_SEED_USER')
+    if seed:
+        shutil.copytree(seed, out / 'user', dirs_exist_ok=True)
+        ours = {line.split('=', 1)[0].strip() for line in settings}
+        old = out / 'user' / 'bf1943-settings.txt'
+        kept = [line for line in (old.read_text().splitlines() if old.exists() else [])
+                if '=' in line and line.split('=', 1)[0].strip() not in ours]
+        settings = kept + settings
+    extra_env = {k: v for k, v in extra_env.items() if not k.startswith('cvar.') and k != 'GUNRUN_SEED_USER'}
     (out / 'user' / 'bf1943-settings.txt').write_text('\n'.join(settings) + '\n')
     exe = Path(build) / 'bf1943.exe'
     flags = subprocess.CREATE_NEW_PROCESS_GROUP

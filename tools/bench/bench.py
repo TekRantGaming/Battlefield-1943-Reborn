@@ -175,22 +175,35 @@ def run_one(a, preset):
     common = ['--fullscreen=false'] + ([f'--game_data_root={game}'] if game else [])
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
 
-    env = dict(os.environ, BF_BENCH_DIR=str(out), BF_LOOPBACK_ONLY='1')
+    # --loopback <server>,<client> (opt-win, 14 Dec 2026): the server and the game on loopback addresses of their own, so
+    # a run never meets another session's test on 127.0.0.1 (RUN.md's address sets).
+    server_ip, client_ip = (a.loopback.split(',') + ['', ''])[:2] if a.loopback else ('127.0.0.1', '')
+    env = dict(os.environ, BF_BENCH_DIR=str(out), BF_LOOPBACK_ONLY='1', BF_TEST_OWN_SLOT='1')
     if a.explode:  # the server blows up what the game's free camera asks for (trigger.txt)
         env['BF_BENCH_EXPLODE'] = 'view'
         env['BF_BENCH_EXPLODE_VIEW'] = a.explode
+    senv = dict(env, BF_LOOPBACK_ADDR=server_ip) if a.loopback else dict(env)
+    # --lan-port <port> (opt-win, 14 Dec 2026): the server's LAN backend binds its ports (port, +5, +9) on every address,
+    # exclusively, so another session's backend on 127.0.0.1:18241 stops it ("a port is taken"); this moves the whole
+    # set, as the map editor's own backend does (game_menu.cpp UseOwnBackend).
+    registry_port = a.lan_port + 9 if a.lan_port else 18250
     server_args = [str(exe), *common, f'--user_data_root={out / "server-user"}', f'--log_file={out / "server.log"}',
                    '--window_start=hidden', '--server', f'--cl=-dedicated -level {LEVELS[a.map]}',
-                   f'--bf_map_rotation={a.map}', '--bf_round_end_delay=45', '--bf_gm_backend=127.0.0.1:18250',
-                   '--bf_gm_listen=127.0.0.1:18300', '--bf_gm_name=bench', '--bf_gm_description=[player host]',
+                   f'--bf_map_rotation={a.map}', '--bf_round_end_delay=45', f'--bf_gm_backend={server_ip}:{registry_port}',
+                   f'--bf_gm_listen={server_ip}:18300', '--bf_gm_name=bench', '--bf_gm_description=[player host]',
                    '--bf_gm_listed=false', '--bf_gm_upnp=false', '--bf_lan_backend=true', f'--bf_bots={a.bots}']
     if a.storm is not None:
-        server_args += [f'--bf_world_weather={a.storm}', '--bf_world_cloud_cover=1', f'--bf_world_wind={a.storm}']
+        # (since D254 a match's weather needs its weather system on: without it the game's own sky and no storm)
+        server_args += [f'--bf_world_weather={a.storm}', '--bf_world_cloud_cover=1', f'--bf_world_wind={a.storm}',
+                        '--bf_world_weather_system=true']
+    if a.lan_port:  # the server's backend on ports of its own, and the server's connects to it there
+        server_args += [f'--bf_lan_backend_port={a.lan_port}']
+        senv['BF_BACKEND_PORTS'] = str(a.lan_port)
     server_args += a.server_arg
     server = client = None
     try:
         with open(out / 'server-stdout.txt', 'w') as so:
-            server = subprocess.Popen(server_args, cwd=build, env=env, stdout=so, stderr=subprocess.STDOUT,
+            server = subprocess.Popen(server_args, cwd=build, env=senv, stdout=so, stderr=subprocess.STDOUT,
                                       creationflags=flags)
         if not wait_for(out / 'server.log', 'registered with the backend', 120, server):
             sys.exit('the server never registered (server.log)')
@@ -198,7 +211,7 @@ def run_one(a, preset):
         if a.explode and not wait_for(out / 'server.log', 'BF explode: scan done', 120, server):
             sys.exit('the server never finished its scan of the props (server.log)')
 
-        cenv = dict(env, BF_AUTO_JOIN='1', BF_FRAME_STATS='1', BF_FRAME_TIMES=str(out / 'frame_times.txt'))
+        cenv = dict(env, BF_AUTO_JOIN='1', **({'BF_LOOPBACK_ADDR': client_ip} if client_ip else {}), BF_FRAME_STATS='1', BF_FRAME_TIMES=str(out / 'frame_times.txt'))
         if preset:  # the game applies it to the run's copy of the settings at its start (game_menu.cpp)
             cenv['BF_BENCH_PRESET'] = preset
         if a.freecam:
@@ -209,14 +222,27 @@ def run_one(a, preset):
         # SDK v0.11 keeps the shader cache in the user folder, a new one each run: one cache beside the build for all runs.
         client_args = [str(exe), *common, f'--user_data_root={out / "user"}', f'--log_file={out / "bf1943.log"}',
                        f'--cache_root={build / "bench-cache"}',
-                       '--bf_online_host=127.0.0.1', '--native_x_renderer=true', '--bf_engine_d3d_path=true',
+                       f'--bf_online_host={server_ip}', '--native_x_renderer=true', '--bf_engine_d3d_path=true',
                        f'--native_x_renderer_hitch_ms={a.hitch_ms}']
         if a.mode == 'uncapped':
             client_args += ['--bf_max_fps=0', '--native_x_renderer_present_mode=immediate']  # (SDK v0.11: no --vsync)
+        if a.background:  # never over the person's screen, and never their Discord status
+            client_args += ['--window_start=background', '--bf_discord_status=false']
+        if a.lan_port:
+            cenv.update(BF_ONLINE_PORT_45410004=str(a.lan_port), BF_BACKEND_PORTS=str(a.lan_port))
+            client_args += [f'--bf_backend_registry={server_ip}:{registry_port}']
         client_args += a.arg
         with open(out / 'stdout.txt', 'w') as co:
             client = subprocess.Popen(client_args, cwd=build, env=cenv, stdout=co, stderr=subprocess.STDOUT,
                                       creationflags=flags)
+        if a.affinity:  # the game held to these processors (a machine with fewer cores), from its start
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x0200 | 0x0400, False, client.pid)  # PROCESS_SET_INFORMATION | QUERY_INFORMATION
+            if not h or not k32.SetProcessAffinityMask(h, ctypes.c_size_t(int(a.affinity, 16))):
+                print(f'could not set the affinity {a.affinity}', file=sys.stderr)
+            if h:
+                k32.CloseHandle(h)
         if not wait_for(out / 'bf1943.log', 'level loaded, spawning', 240 * float(os.environ.get('BF_BENCH_WAIT_SCALE', 1)), client):
             sys.exit('the game never reached the level (bf1943.log)')
         duration = a.duration if a.duration is not None else ('lap' if a.freecam else '60')
@@ -367,7 +393,13 @@ def main():
     r.add_argument('--settings', help='the bf1943-settings.txt to copy (default: the dev build\'s user folder)')
     r.add_argument('--game', help='the game folder (default: <build>/game when there)')
     r.add_argument('--out', help='the folder for the run folders (default runs/)')
+    r.add_argument('--loopback', help='<server>,<client>: loopback addresses of their own for the server and the game')
+    r.add_argument('--lan-port', type=int, help='the LAN backend\'s ports from this one (+5, +9) instead of 18241, '
+                   'when another backend on this PC holds those')
+    r.add_argument('--background', action='store_true', help='the game window in the background, Discord status off')
     r.add_argument('--arg', action='append', default=[], help='one more option for the game (repeatable)')
+    r.add_argument('--affinity', help='hex processor mask for the game (Windows), e.g. 55 for every other one of '
+                   'the first 8: a machine with fewer cores')
     r.add_argument('--server-arg', action='append', default=[], help='one more option for the server (repeatable)')
     r.set_defaults(func=run)
     rp = sub.add_parser('report', help='summary.txt again for a run')

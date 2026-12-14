@@ -44,6 +44,40 @@ constexpr ImU32 kStamp = IM_COL32(206, 62, 48, 242);        // the stamp's ink
 constexpr ImU32 kStampEdge = IM_COL32(196, 52, 40, 217);
 constexpr ImU32 kRed = IM_COL32(176, 52, 40, 255);          // an error on the paper
 
+// ---- the season's look: Christmas, Version A "Silent Night" (TekRantGaming, 13 Dec 2026: "go ahead and build a ...
+// We will be using this throughout our Christmas update, and we will switch back at the conclusion ... So don't
+// completely bin the original UI"; the mockups in Recomp\ui-xmas). Switched by a game update, never by date or
+// server: true for the Christmas update's builds, false again in the update after it. With it off every menu is the
+// Field Report look exactly as before (nothing below draws, nothing is recoloured).
+constexpr bool kChristmasMenus = true;
+// kChristmasMenus, or (dev builds) BF_DEV_MENU_SEASON=off for the original look.
+bool Christmas();
+// The night over the snow (our own drawing, no game art): sky, stars, the moon, snowy hills and pines, falling snow.
+void ChristmasBackdrop(ImDrawList* d, ImVec2 size, float u);
+// The falling snow alone (over the match behind the pause).
+void ChristmasSnow(ImDrawList* d, ImVec2 size, float u, int flakes);
+// Snow along a panel's top edge; with `lights` a string of coloured lights hung under it and holly at its corner. A
+// panel from the top of the screen (a.y at 0) gets the lights alone.
+void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights);
+// The colours of everything drawn into `d` since `start` (its vertex count then) turned to the season's: the field's
+// green (the selection, the progress) to cranberry, the olive darks (the rails, the shades, the ink) to midnight
+// blue. Pictures (the game's art, the map, the button glyphs) and our own season drawings keep theirs.
+void ChristmasColours(ImDrawList* d, int start);
+// A picture drawn this frame over a..b (DrawImageFile), and the top of the panel a paper at a..b belongs to: a
+// picture's top when one sits on the paper's top edge (the Quick Play card's map over its paper), else a.y.
+void ChristmasPicture(ImVec2 a, ImVec2 b);
+float ChristmasPanelTop(ImVec2 a, ImVec2 b, float u);
+// Vertices added to `d` while one of these lives keep their colours in ChristmasColours.
+class KeepColours {
+ public:
+  explicit KeepColours(ImDrawList* d);
+  ~KeepColours();
+
+ private:
+  ImDrawList* d_;
+  int start_;
+};
+
 // ---- fonts: the mockups' Big Shoulders Stencil Display, Special Elite and Oswald (all SIL OFL). Each is taken from
 // <exe>\fonts when it is there; otherwise the nearest one on the PC: Windows' Stencil, Courier New Bold, and our
 // Oswald.

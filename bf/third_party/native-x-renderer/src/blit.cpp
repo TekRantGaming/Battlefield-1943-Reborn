@@ -323,6 +323,41 @@ struct MirrorConstants {
   float s[4];
 };
 
+// D430: k_8_8_8_8 texels packed as the guest's resolve packs them (red in the low byte, each channel saturated and
+// rounded to 8 bits), then its endian, at their place in the guest's layout from the destination's start.
+const char kReadBackShader[] = R"(#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2DArray XeReadBackSource;
+layout(std430, set = 0, binding = 1) buffer XeReadBackDest { uint xe_words[]; };
+layout(std140, set = 0, binding = 2) uniform XeReadBackConstants {
+  uvec4 a;  // width, height, pitch (texels), tiled
+  uvec4 b;  // endian
+  vec4 s;   // host texels per guest texel across and down, the slice
+};
+uint Swap(uint v, uint endian) {
+  if (endian == 1u) return ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+  if (endian == 2u) return (v << 24) | ((v & 0xFF00u) << 8) | ((v >> 8) & 0xFF00u) | (v >> 24);
+  if (endian == 3u) return (v << 16) | (v >> 16);
+  return v;
+}
+int TiledOffset2D(int x, int y, uint pitch, int bpb_log2) {
+  int p = int((pitch + 31u) & ~31u);
+  int macro_ = ((x >> 5) + (y >> 5) * (p >> 5)) << (bpb_log2 + 7);
+  int micro = ((x & 7) + ((y & 0xE) << 2)) << bpb_log2;
+  int offset = macro_ + ((micro & ~0xF) << 1) + (micro & 0xF) + ((y & 1) << 4);
+  return ((offset & ~0x1FF) << 3) + ((y & 16) << 7) + ((offset & 0x1C0) << 2) +
+         (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 0x3F);
+}
+void main() {
+  uvec2 p = gl_GlobalInvocationID.xy;
+  if (p.x >= a.x || p.y >= a.y) return;
+  ivec3 h = ivec3(int((float(p.x) + 0.5) * s.x), int((float(p.y) + 0.5) * s.y), int(s.z));
+  uvec4 u = uvec4(clamp(texelFetch(XeReadBackSource, h, 0), 0.0, 1.0) * 255.0 + 0.5);
+  uint offset = a.w != 0u ? uint(TiledOffset2D(int(p.x), int(p.y), a.z, 2)) : (p.y * a.z + p.x) * 4u;
+  xe_words[offset / 4u] = Swap(u.r | (u.g << 8) | (u.b << 16) | (u.a << 24), b.x);
+}
+)";
+
 }  // namespace
 
 bool Blitter::WriteToMirror(IDeviceContext* context, ITextureView* source_array, IBuffer* mirror,
@@ -399,6 +434,102 @@ bool Blitter::WriteToMirror(IDeviceContext* context, ITextureView* source_array,
                               RESOURCE_STATE_SHADER_RESOURCE | RESOURCE_STATE_INDEX_BUFFER,
                               STATE_TRANSITION_FLAG_UPDATE_STATE};
   context->TransitionResourceStates(1, &barrier);
+  return true;
+}
+
+bool Blitter::ReadBack(IDeviceContext* context, ITextureView* source_array, const MirrorWrite& write, uint32_t bytes,
+                       uint8_t* out) {
+  if (write.guest_format != 6) return false;  // k_8_8_8_8
+  if (!context || !source_array || !out || !write.width || !write.height || !bytes) return false;
+  if (!read_back_tried_) {
+    read_back_tried_ = true;
+    RefCntAutoPtr<IShader> shader =
+        CreateShader(device_, SHADER_TYPE_COMPUTE, CompileGlsl(GlslStage::kCompute, kReadBackShader, "read back"),
+                     "NativeXRenderer read back CS");
+    BufferDesc constants;
+    constants.Name = "NativeXRenderer read back constants";
+    constants.Size = sizeof(MirrorConstants);
+    constants.Usage = USAGE_DYNAMIC;
+    constants.BindFlags = BIND_UNIFORM_BUFFER;
+    constants.CPUAccessFlags = CPU_ACCESS_WRITE;
+    device_->CreateBuffer(constants, nullptr, &read_back_constants_);
+    if (shader && read_back_constants_) {
+      ComputePipelineStateCreateInfo info;
+      info.PSODesc.Name = "NativeXRenderer read back";
+      info.PSODesc.PipelineType = PIPELINE_TYPE_COMPUTE;
+      info.pCS = shader;
+      ShaderResourceVariableDesc variables[] = {
+          {SHADER_TYPE_COMPUTE, "XeReadBackSource", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+          {SHADER_TYPE_COMPUTE, "XeReadBackDest", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
+      SamplerDesc point;
+      point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+      point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+      ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_COMPUTE, "XeReadBackSource", point}};
+      info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+      info.PSODesc.ResourceLayout.Variables = variables;
+      info.PSODesc.ResourceLayout.NumVariables = 2;
+      info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+      info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+      device_->CreateComputePipelineState(info, &read_back_.pso);
+      if (read_back_.pso) {
+        if (auto* variable = read_back_.pso->GetStaticVariableByName(SHADER_TYPE_COMPUTE, "XeReadBackConstants"))
+          variable->Set(read_back_constants_);
+        read_back_.pso->CreateShaderResourceBinding(&read_back_.srb, true);
+      }
+    }
+    if (!read_back_.srb) REXLOG_ERROR("[native_x_renderer] read back (D430): the compute pass could not be made");
+  }
+  if (!read_back_.srb) return false;
+  const uint32_t size = (bytes + 255u) & ~255u;
+  if (size > read_back_size_) {
+    read_back_words_.Release();
+    read_back_cpu_.Release();
+    read_back_uav_ = nullptr;
+    read_back_size_ = 0;
+    BufferDesc words;
+    words.Name = "NativeXRenderer read back words";
+    words.Size = size;
+    words.BindFlags = BIND_UNORDERED_ACCESS;
+    words.Mode = BUFFER_MODE_RAW;
+    device_->CreateBuffer(words, nullptr, &read_back_words_);
+    BufferDesc cpu;
+    cpu.Name = "NativeXRenderer read back for the CPU";
+    cpu.Size = size;
+    cpu.Usage = USAGE_STAGING;
+    cpu.CPUAccessFlags = CPU_ACCESS_READ;
+    device_->CreateBuffer(cpu, nullptr, &read_back_cpu_);
+    if (!read_back_words_ || !read_back_cpu_) return false;
+    read_back_uav_ = read_back_words_->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS);
+    if (!read_back_uav_) return false;
+    read_back_size_ = size;
+  }
+  {
+    void* data = nullptr;
+    context->MapBuffer(read_back_constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+    if (!data) return false;
+    MirrorConstants c{};
+    c.a[0] = write.width, c.a[1] = write.height, c.a[2] = write.pitch, c.a[3] = write.tiled ? 1u : 0u;
+    c.b[0] = write.endian;
+    c.s[0] = write.scale_x, c.s[1] = write.scale_y, c.s[2] = float(write.slice);
+    std::memcpy(data, &c, sizeof(c));
+    context->UnmapBuffer(read_back_constants_, MAP_WRITE);
+  }
+  IShaderResourceVariable* source_var = read_back_.srb->GetVariableByName(SHADER_TYPE_COMPUTE, "XeReadBackSource");
+  IShaderResourceVariable* dest_var = read_back_.srb->GetVariableByName(SHADER_TYPE_COMPUTE, "XeReadBackDest");
+  if (!source_var || !dest_var) return false;
+  source_var->Set(source_array);
+  dest_var->Set(read_back_uav_);
+  context->SetPipelineState(read_back_.pso);
+  context->CommitShaderResources(read_back_.srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->DispatchCompute(DispatchComputeAttribs((write.width + 7) / 8, (write.height + 7) / 8, 1));
+  context->CopyBuffer(read_back_words_, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, read_back_cpu_, 0, bytes,
+                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->WaitForIdle();
+  void* data = nullptr;
+  context->MapBuffer(read_back_cpu_, MAP_READ, MAP_FLAG_NONE, data);
+  if (!data) return false;
+  std::memcpy(out, data, bytes);
+  context->UnmapBuffer(read_back_cpu_, MAP_READ);
   return true;
 }
 

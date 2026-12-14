@@ -38,11 +38,18 @@
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
 #include "compat/sdk_module.h"
+#include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "clan_tags.h"
 #include "voice_mute.h"
 #include "comms.h"
 #include "flash_spawn.h"
+#include "flash_keys.h"
+#include "squads.h"
 #include "free_cam.h"
+#include "ctf.h"  // Capture the Flag: the ticket bars hidden (D322)
+
+#include "seat_info.h"
+#include "mnk_actions.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -295,6 +302,20 @@ uint16_t Step() {
       REXLOG_INFO("BF menu driver: still on the deploy screen: A again ({} of 10)", retries);
     }
 #if defined(BF_DEV_TOOLS)
+    // BF_DEV_RESPAWN=1 (tests): after a death too, A every 4 s while the deploy screen is up (the Christmas boss mode's
+    // tests: its switch to the fight kills every soldier, and the player then spawns on their carrier).
+    static const bool respawn = [] {
+      const char* v = std::getenv("BF_DEV_RESPAWN");
+      return v && *v == '1';
+    }();
+    static Clock::time_point respawn_at{};
+    if (respawn && AutoTest() && g.spawning && spawned && g.script.empty() && SpawnMouseActive() &&
+        Since(respawn_at) > 4.0) {
+      respawn_at = now;
+      g.script.push_back({0.2, kA});
+      g.script_at = now;
+      REXLOG_INFO("BF menu driver: the deploy screen after a death: A (BF_DEV_RESPAWN)");
+    }
     // BF_SUICIDE_AT=<s> (tests): the soldier dies that long after the first level's spawn presses, wherever he is (in a
     // vehicle's seat too, where the editor's own steps do not run): the deploy screen is the test's own after it.
     static const double suicide_at = [] {
@@ -1571,11 +1592,38 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }();
   bf1943::diagnostics::OursTimer ours_timer(bf1943::diagnostics::Ours::kPadHook);  // the black box's account
   const bool seated = bf1943::LocalSeated(base);
+  // The game's own screens (flash_keys.cpp): out of the world, or the game's own page from our pause, with our menu,
+  // the chat and the free camera away, the keys are the UI's own buttons.
+  {
+    uint32_t ui;
+    { std::lock_guard lock(bf1943::g.mutex); ui = bf1943::g.ui; }
+    // In the world as the log's scene has it (game_menu.cpp): on foot or in a vehicle's seat. After a death the seat
+    // test above stays true for some seconds under the deploy screen (run mnk_fk_deploy: its keys did nothing for 5 s).
+    bf1943::SeatInfo seat_info;
+    const bool in_world = bf1943::LocalOnFoot() || (bf1943::LocalSeat(seat_info) && seat_info.vehicle);
+    bf1943::flash_keys::Tick(ctx, base, ui,
+                             !hidden && !bf1943::freecam::Active() &&
+                                 (!in_world || bf1943::GameMenuPassing()));
+  }
+  // Native keyboard and mouse (mnk_actions.cpp): in the world the keys stop pressing the pad, from the next read.
+  bf1943::mnk::PadRead(hidden, seated || bf1943::LocalOnFoot());
   native_x_renderer::NightVehicleSeated(seated);  // D178: a vehicle's lamps are on while someone is in it
   native_x_renderer::SetEyeOnFoot(!seated && bf1943::LocalOnFoot());  // D193: the storm shakes the view only on foot
   native_x_renderer::SetEyeInWorld(seated || bf1943::LocalOnFoot());  // the sea splashes only on a living player's view
+  // D269, D286: rough air in cloud (WeatherSphere's port/buffet_input.cpp): seated in a vehicle inside a cloud
+  // (the renderer's CloudBuffet, 0 to 1: the cloud's density at the eye), the sticks are nudged as the bumps come. Not
+  // while a menu has the pad.
+  if (seated && !hidden) {
+    const float rough = native_x_renderer::CloudBuffet();
+    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto get = [&](int at) { return int16_t(p[at] << 8 | p[at + 1]); };
+    auto put = [&](int at, int16_t v) { p[at] = uint8_t(uint16_t(v) >> 8), p[at + 1] = uint8_t(uint16_t(v)); };
+    const weathersphere::Sticks s = weathersphere::BuffetSticks({get(8), get(10), get(12), get(14)}, t, rough);
+    put(8, s.lx), put(10, s.ly), put(12, s.rx), put(14, s.ry);
+  }
   bf1943::comms::NoteInWorld(seated || bf1943::LocalOnFoot());  // voice goes out only from the world
   bf1943::comms::ReadTeam(base, bf1943::LevelLoaded());  // team and squad chat (comms.cpp), the deploy screen too
+  bf1943::squads::ReadPlayers(base);  // the Squads page and the deploy screen's squads (squads.cpp)
   bf1943::CapturePointsTick(base, bf1943::LevelLoaded());  // the flags' letters and the pause menu's map
   bf1943::MapPlayersTick(base, bf1943::LevelLoaded());  // the pause menu's map: team mates and seen enemies
   bf1943::clan::GameNamesTick(&ctx, base, bf1943::LevelLoaded());  // clan tags: "[TAG]Name" in the game's player list
@@ -1616,7 +1664,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   // Capture native navigation before the mouse helper adds any kit/button pulses.
   const auto nav_axis = [&](int at) { return std::abs(int(int16_t(p[at] << 8 | p[at + 1]))) > 4915; };
   const bool spawn_navigation = (uint16_t(p[4] << 8 | p[5]) & 0xB01F) != 0 ||
-                                nav_axis(8) || nav_axis(10) || nav_axis(12) || nav_axis(14);
+                                nav_axis(8) || nav_axis(10) || nav_axis(12) || nav_axis(14) ||
+                                bf1943::flash_keys::TakeNavigation();  // the keys, which are not on the pad there
   // The deploy screen's pointer (flash_mouse.cpp): a level is loaded and the player is in no seat and not on foot.
   bf1943::SpawnMousePad(p + 4, bf1943::LevelLoaded() && !menu && !hidden && !bf1943::g_walking,
                         !seated && !bf1943::LocalOnFoot());
@@ -1625,6 +1674,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::ProcessSpawnSelection(ctx, base, spawn_ui,
                                 bf1943::LevelLoaded() && !menu && !hidden && !bf1943::g_walking && bf1943::SpawnMouseActive(),
                                 spawn_navigation);
+  bf1943::ctf::HudTick(ctx, base, spawn_ui, bf1943::LevelLoaded());  // ctf_ui.cpp: Capture the Flag blinks a taken flag in the ticket bars
   if (press & 0x0C00) {  // the driver's left stick (BF_SPAWN_PRESSES lsr, lsl)
     const int v = press & 0x0400 ? 32767 : -32768;
     p[8] = uint8_t(uint16_t(v) >> 8), p[9] = uint8_t(v);
@@ -2109,6 +2159,78 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     } else {
       const double t = std::chrono::duration<double>(now - in_vehicle_at).count();
       uint16_t held = 0;
+#if defined(BF_DEV_TOOLS)
+      // BF_VEHICLE_DRIVE_TO=<from s>,<to s>:<x>,<z>[;<x>,<z>...] (dev builds only; Wake Island Frozen's tank test, 13 Dec
+      // 2026): between those seconds of the vehicle script, the left trigger (drive) toward each point in turn (passed
+      // within 8 m; the last held straight on), steered with the left stick from the heading of the last 0.4 s. Which
+      // way the stick turns is learnt from the first clear turn. The script's own inputs come after (they can add to it).
+      // BF_VEHICLE_DRIVE_GAP=<from s>,<to s>: no drive meanwhile, still steered (a coast on the way: land's to compare).
+      static const auto drive = [] {
+        struct Drive {
+          double from = 0, to = 0, gap_from = 0, gap_to = 0;
+          std::vector<std::array<float, 2>> points;
+        } d;
+        if (const char* g = std::getenv("BF_VEHICLE_DRIVE_GAP")) std::sscanf(g, "%lf,%lf", &d.gap_from, &d.gap_to);
+        const char* v = std::getenv("BF_VEHICLE_DRIVE_TO");
+        if (!v || std::sscanf(v, "%lf,%lf", &d.from, &d.to) != 2) return d;
+        for (const char* c = std::strchr(v, ':'); c && *++c;) {
+          std::array<float, 2> pt{};
+          if (std::sscanf(c, "%f,%f", &pt[0], &pt[1]) == 2) d.points.push_back(pt);
+          c = std::strchr(c, ';');
+          if (!c) break;
+        }
+        return d;
+      }();
+      if (!drive.points.empty() && t >= drive.from && t < drive.to) {
+        static size_t leg = 0;
+        static bool have_last = false, have_heading = false, learnt = false;
+        static float last[2] = {};
+        static double hx = 0, hz = 0, sign = 1, steer = 0, commanded = 0;
+        static SClock::time_point last_at{}, told_at{};
+        auto dist = [&](const std::array<float, 2>& pt) { return std::hypot(pt[0] - view[0], pt[1] - view[2]); };
+        while (leg + 1 < drive.points.size() && dist(drive.points[leg]) < 8.0f) {
+          ++leg;
+          REXLOG_INFO("BF drive: at point {} of {} ({:.1f} {:.1f} {:.1f})", leg, drive.points.size(), view[0], view[1],
+                      view[2]);
+        }
+        static bool arrived = false;  // the last point reached: straight on from then (no turning back to it)
+        if (!arrived && leg + 1 == drive.points.size() && dist(drive.points[leg]) < 8.0f) {
+          arrived = true;
+          REXLOG_INFO("BF drive: at the last point ({:.1f} {:.1f} {:.1f}): straight on", view[0], view[1], view[2]);
+        }
+        if (!have_last || now - last_at >= std::chrono::milliseconds(400)) {
+          const double dx = double(view[0]) - last[0], dz = double(view[2]) - last[1], l = std::hypot(dx, dz);
+          if (have_last && l > 0.5) {
+            const double nx = dx / l, nz = dz / l;
+            if (have_heading && !learnt && std::abs(commanded) > 0.3) {
+              const double rot = std::atan2(hx * nz - hz * nx, hx * nx + hz * nz);
+              if (std::abs(rot) > 0.08) {
+                learnt = true;
+                if ((rot > 0) != (commanded > 0)) sign = -sign;
+                REXLOG_INFO("BF drive: the stick turns {:.2f} for {:.2f}: sign {}", rot, commanded, sign);
+              }
+            }
+            hx = nx, hz = nz, have_heading = true;
+          }
+          if (have_heading && !arrived) {
+            const double tx = drive.points[leg][0] - view[0], tz = drive.points[leg][1] - view[2];
+            commanded = std::atan2(hx * tz - hz * tx, hx * tx + hz * tz);
+            steer = std::clamp(commanded * 1.5, -1.0, 1.0) * sign;
+          } else {
+            commanded = 0, steer = 0;
+          }
+          last[0] = view[0], last[1] = view[2], have_last = true, last_at = now;
+        }
+        if (now - told_at >= std::chrono::seconds(1)) {
+          told_at = now;
+          REXLOG_INFO("BF drive: at {:.1f} {:.1f} {:.1f}, to point {} at {:.1f} m, steer {:.2f}", view[0], view[1], view[2],
+                      leg + 1, dist(drive.points[leg]), steer);
+        }
+        if (t < drive.gap_from || t >= drive.gap_to) p[6] = 0xFF;  // the left trigger: drive
+        const int sv = int(std::clamp(steer, -1.0, 1.0) * 32767);
+        p[8] = uint8_t(uint16_t(sv) >> 8), p[9] = uint8_t(sv);
+      }
+#endif
       static std::set<std::string> vehicle_keys_down;
       std::set<std::string> vehicle_keys_now;
       for (const ScriptInput& in : vehicle_script) {

@@ -47,6 +47,7 @@ constexpr auto kMinCallbackSpacing = kFramePeriod * 3 / 4;
 // Before a render callback, how long to wait for the title's mixer (SetRenderReadyCheck).
 constexpr auto kRenderWait = std::chrono::milliseconds(12);
 std::atomic<rex::kernel::bf::RenderReadyCheck> g_render_ready{nullptr};
+std::atomic<rex::kernel::bf::NiceFallback> g_nice_fallback{nullptr};  // opt-linux, 14 Dec 2026 (bf_audio.h)
 // WaitForGameMixer sleeps on this until the title's mixer ticks (bf::NotifyGameMixerTick).
 std::mutex g_mixer_tick_mutex;
 std::condition_variable g_mixer_tick_cv;
@@ -367,6 +368,7 @@ bool APU::TakeCredit(u32 index) {
 
 namespace rex::kernel::bf {
 void SetRenderReadyCheck(RenderReadyCheck check) { g_render_ready.store(check, std::memory_order_relaxed); }
+void SetThreadNiceFallback(NiceFallback fallback) { g_nice_fallback.store(fallback, std::memory_order_relaxed); }
 void NotifyGameMixerTick() {
   // The lock orders this notice after a waiter's check of ready(), so none is missed between the two.
   { std::lock_guard lock(g_mixer_tick_mutex); }
@@ -385,10 +387,23 @@ void RaiseAudioThreadPriority(const char* what) {
 #elif REX_PLATFORM_LINUX
   // The thread's own nice value (Linux keeps one per thread). Lowering it needs CAP_SYS_NICE or an RLIMIT_NICE that
   // allows it: refused, the thread stays as it was. (Never the SDK's SetCurrentThreadPriority: SCHED_FIFO there.)
-  const bool ok = setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), -10) == 0;
+  // opt-linux (14 Dec 2026): refused (every Ally log: a normal user has RLIMIT_NICE 0), the title's fallback asks
+  // RealtimeKit over D-Bus (SetThreadNiceFallback), which grants a thread of the active session nice -10.
+  const long long tid = static_cast<long long>(syscall(SYS_gettid));
+  bool ok = setpriority(PRIO_PROCESS, static_cast<id_t>(tid), -10) == 0;
+  const char* how = "";
+  if (!ok) {
+    if (const auto fallback = g_nice_fallback.load(std::memory_order_relaxed); fallback && fallback(tid, -10)) {
+      ok = true;
+      how = " (nice -10 through RealtimeKit)";
+    }
+  }
 #else
   const bool ok = false;
 #endif
-  REXAPU_INFO("audio: {} at high priority{}", what, ok ? "" : ": refused by the system, left at normal");
+#if !REX_PLATFORM_LINUX
+  const char* how = "";
+#endif
+  REXAPU_INFO("audio: {} at high priority{}{}", what, how, ok ? "" : ": refused by the system, left at normal");
 }
 }  // namespace rex::kernel::bf

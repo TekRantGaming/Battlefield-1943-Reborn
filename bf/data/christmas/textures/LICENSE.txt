@@ -1,0 +1,21 @@
+The Christmas event's photo textures: made from ambientCG's texture sets (https://ambientcg.com, by
+Lennart Demes), released under CC0 1.0 Universal (no rights reserved; no credit required).
+Packed by tools/xmas_textures.py (resized to 512 x 512, maps combined, some made colourless).
+
+bark: Bark014 (https://ambientcg.com/view?id=Bark014)
+needles: Moss002 (https://ambientcg.com/view?id=Moss002)
+ice: Ice003 (https://ambientcg.com/view?id=Ice003)
+snow: Snow010A (https://ambientcg.com/view?id=Snow010A)
+paper: Paper006 (https://ambientcg.com/view?id=Paper006)
+satin: Fabric019 (https://ambientcg.com/view?id=Fabric019)
+felt: Fabric034 (https://ambientcg.com/view?id=Fabric034)
+fur: Fabric084 (https://ambientcg.com/view?id=Fabric084)
+leather: Leather026 (https://ambientcg.com/view?id=Leather026)
+wood: Wood049 (https://ambientcg.com/view?id=Wood049)
+brushed: Metal032 (https://ambientcg.com/view?id=Metal032)
+iron: Metal038 (https://ambientcg.com/view?id=Metal038)
+foil: Foil002 (https://ambientcg.com/view?id=Foil002)
+biscuit: Cork002 (https://ambientcg.com/view?id=Cork002)
+sugar: Plaster003 (https://ambientcg.com/view?id=Plaster003)
+rubber: Rubber004 (https://ambientcg.com/view?id=Rubber004)
+coal: Rock031 (https://ambientcg.com/view?id=Rock031)

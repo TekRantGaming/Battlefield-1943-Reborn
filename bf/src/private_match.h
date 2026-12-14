@@ -37,9 +37,13 @@ struct PrivateMatchOptions {
   // The match's world (gm_host.cpp's bf_world_*; world_sync.cpp follows it).
   bool day_night = false;
   float time = 16.0f, day_minutes = 0.0f, cloud_cover = 0.35f, cloud_rate = 0.33f, weather = 0.0f, fog = 0.0f, ground_fog = 0.0f, wind = 0.3f;
-  float cloud_height = 450.0f;  // metres
+  float cloud_height = 250.0f;  // metres (D293: 450 before)
   bool dynamic_storm = false;  // the weather builds to a storm over each round and eases again
   int storm_type = 0;          // D224: 0 a thunderstorm, 1 a hurricane
+  // The weather by category (13 Dec 2026; WeatherSphere's port/weather_presets.h): the preset's id (empty: none), and
+  // the quantities the presets add: the temperature (degrees C; snow under about 2) and the dust (0 to 1).
+  std::string weather_preset;
+  float temperature = 15.0f, dust = 0.0f;
   // The weather system (D254; the user, 28 Nov 2026): on, the renderer's sky, volumetric clouds, rain and storm in
   // every player's game; off, the game's own sky, graded for the hour. Weather and time's switch, or an event's.
   bool weather_system = false;
@@ -47,6 +51,9 @@ struct PrivateMatchOptions {
   // servers; -1: the map's own; else the count) and a round's time limit in minutes (0: none; a round then ends only
   // when a team has no tickets left).
   int tickets = 0, time_limit = 0;
+  // Capture the Flag (ctf.cpp, D322): the match's mode ("ctf"; empty: each level's own) and the captures that win.
+  std::string mode;
+  int captures = 3;
   // The map editor's match (map_editor.cpp): the server reads this game's maps folder and takes the editor's reload
   // requests from its control folder. Empty: an ordinary match.
   std::string maps_dir, editor_control;

@@ -17,11 +17,13 @@
 // varint string index; 6 bytes, a varint count then the bytes; 7 an array, a varint count, a byte size, the data; 0x80:
 // children follow, ended by a 0 tag), then the attributes (name and value, varint string indices).
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -192,14 +194,21 @@ struct LampModel {
   const char* blueprint;  // the start of the blueprint's reference (lower case)
   std::vector<LampPart> parts;
   float share = 1.0f;  // D170: the share of these objects lit (some houses lived in, the rest dark), by where they stand
+  // D528: on a breakable object, the index counts of the draws of the part that carries the lamps and of a part drawn
+  // while any of it stands (its ruin), from its mesh data's subsets (0: none; see NightLamp::intact).
+  uint32_t intact0 = 0, intact1 = 0, base0 = 0, base1 = 0;
 };
 
 const std::vector<LampModel>& Models() {
   // The lamppost's glasses (Level04_light): centres -0.48 / 0.48, 6.35, 0.42; each faces (-/+0.15, -0.93, 0.35).
+  // D528: the post breaks in three pieces over its ruin (Level02 to Level04, 20 health each; its top, Level04, carries
+  // the glasses and goes with any below it). Its mesh's subsets: Level04_light (12 indices, levels of detail 0 and 1)
+  // and Level04_metal (330, level 1) only on the top; ruin_wood (498, 351) on every piece and the ruin.
   static const std::vector<LampModel> models = {
       {"objects/beach_objects/lamppost_01/lamppost_01/",
        {{-0.48f, 6.33f, 0.42f, -0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM},
-        {0.48f, 6.33f, 0.43f, 0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM}}},
+        {0.48f, 6.33f, 0.43f, 0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM}},
+       1.0f, 12, 330, 498, 351},
       {"objects/beach_objects/bomb_lamp/bomb_lamp/", {{0.0f, 0.27f, 0.0f, 0.0f, 0.0f, 0.0f, 9.0f, 0.0f, 0.0f, 2.0f, 0.05f}}},
       // D170 (TekRantGaming, 14 Nov 2026, the night maps' lighting): each from the model's own parts
       // (tools/level_objects.py for where they stand, the meshes' part bounds for where on them).
@@ -427,6 +436,9 @@ void NightLampsFromLevel(const uint8_t* data, size_t size, const std::string& fo
         l.range = part.range;
         l.cone_inner = part.inner, l.cone_outer = part.outer;
         l.glow = part.glow;
+        l.intact[0] = model.intact0, l.intact[1] = model.intact1;  // D528
+        l.base[0] = model.base0, l.base[1] = model.base1;
+        for (int k = 0; k < 3; ++k) l.object[k] = r[12 + k];
         lamps.push_back(l);
       }
       break;
@@ -493,6 +505,47 @@ void NightJeeps() {
   // every level read for it); a far Sherman (its lamps reach 30 m) shows none.
   for (uint32_t n : {29745u, 14685u}) add(n, kShermanLamp[0], kShermanLamp[1], kShermanLamp[2], 26);
   for (uint32_t n : {29418u, 14535u, 7281u}) add(n, kChiHaLamp[0], kChiHaLamp[1], kChiHaLamp[2], 17);
+  // D486: models with no lamps, listed so the renderer knows their draws as a vehicle's (the rain's wet copy: beads
+  // on their skin, no puddles on them, none on the controls by the eye): the landing boat (gen_Landingcraft's
+  // Main_Body, 19242 and 9303 indices; its third part's matrix, c23, run ro24_plane: the boat on the carrier's davit
+  // at the place its part tree gave).
+  auto add_unlit = [&](uint32_t indices, uint32_t matrix_register) {
+    native_x_renderer::NightModelLamps m;
+    m.index_count = indices;
+    m.matrix_register = matrix_register;
+    m.lamp_count = 0;
+    models.push_back(m);
+  };
+  for (uint32_t n : {19242u, 9303u}) add_unlit(n, 23);
+  // The Corsair (all its parts in one draw of 20778 indices, each part its own matrix; c26 its body's, run ro29_corsair:
+  // its translation the plane's place on the carrier's deck, the eye 1.4 m from it in the cockpit). The Zero not yet
+  // measured (the seeker could not reach the Japanese carrier's planes).
+  add_unlit(20778, 26);
+  // The Zero (one draw of 24366 indices; c26 its left wing's matrix, the fuselage's (part 10) the same rows: run
+  // ro38_zero, from its cockpit on the Japanese carrier after a change of team).
+  add_unlit(24366, 26);
+  // D482: each model's controls, by its parts (a vertex's part: its fourth bone byte; runs ro38: each part's box in its
+  // own frame): the parts listed, and a box (min x y z, max x y z) on the main part for a dashboard or a cockpit's
+  // inside that is one with the body. Never by the eye's distance (the user: "the beads are still on the jeep's
+  // steering wheel, but now missing from the body/hood of the vehicle").
+  auto controls = [&](std::initializer_list<uint32_t> counts, uint64_t parts, uint32_t box_part,
+                      std::array<float, 6> box) {
+    for (auto& m : models)
+      for (uint32_t n : counts)
+        if (m.index_count == n) {
+          m.clear_parts = parts, m.box_part = box_part;
+          std::copy(box.begin(), box.end(), m.clear_box);
+        }
+  };
+  // The Willys: part 5 its steering wheel (0.48 m across, before the driver's seat); its dashboard on the body (part
+  // 2) between the wheel and the windscreen.
+  controls({18861u, 9975u, 4545u}, 1ull << 5, 2, {-0.80f, 0.85f, 0.12f, 0.80f, 1.30f, 0.42f});
+  // The landing boat: part 5 its wheel (a 0.48 m ring).
+  controls({19242u, 9303u}, 1ull << 5, ~0u, {});
+  // The Corsair and the Zero: the cockpit's inside on the fuselage (the Corsair's part 12, the Zero's 10), round and
+  // ahead of the pilot's eye, under the canopy's sill.
+  controls({20778u}, 0, 12, {-0.45f, 0.10f, -1.50f, 0.45f, 1.00f, 0.15f});
+  controls({24366u}, 0, 10, {-0.45f, -0.20f, -1.80f, 0.45f, 0.75f, -0.10f});
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_NIGHT_BOAT_LAMPS=1 (tests): the landing boat (gen_Landingcraft, Main_Body, 19242 and 9303 indices; its box z
   // -4.57 to 4.71, up to 2.39 m) gets two at its +z end, high: the model lamps' placement checked at the carrier's spawn.

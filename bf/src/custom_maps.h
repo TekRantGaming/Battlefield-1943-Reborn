@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -131,6 +132,13 @@ std::string LevelOfFolder(const std::string& folder);
 std::string ReloadFolderOf(const std::string& id, const std::string& current_folder);
 // For a level variant folder "custom_<id>": its variant (build reads the map file), or null.
 const LevelVariant* CustomMapVariant(const std::string& folder);
+// A built-in level variant's reduced-level-00.fbrb (`out`, in its folder <cache>\levels\<variant>\) that is the base
+// level unchanged under the variant's own name (LevelVariants()' level): Wake Island Frozen (xmas_frozen.cpp), whose
+// difference is its terrain.
+// `edit` may change any of the base level's own entries on the way (its lower case name, its bytes): Wake Island
+// Frozen's ice friction in the level's materials.
+using EntryEdit = std::function<void(const std::string& name, std::vector<uint8_t>& bytes)>;
+bool BuildRenamedLevel(const std::string& base_folder, const std::filesystem::path& out, const EntryEdit& edit = {});
 // Builds the level archive for map `id` now (the editor's Build); false with the reason.
 bool BuildNow(const std::string& id, std::string* why, const std::string& folder = "");
 // The level loaded last was built from map `id`'s file with this hash ("" when no custom map is loaded).

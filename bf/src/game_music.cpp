@@ -22,6 +22,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -44,7 +45,9 @@
 
 extern "C" {
 #include "libavcodec/avcodec.h"
+#include "libavutil/frame.h"
 #include "libavutil/mem.h"
+#include "libavutil/samplefmt.h"
 extern AVCodec ff_xma2_decoder;  // wmaprodec.c: compiled in, not in the SDK's codec list
 }
 
@@ -189,6 +192,8 @@ WavPlayer g_player;
 // muted at Master 0 or Music 0 still played them, and so did every test run (which keeps the PC silent with the
 // master volume at 0).
 float g_music_gain = 1.0f;
+// The playing track's own level on top of it (1 for the game's own music; the Christmas song's below).
+float g_track_gain = 1.0f;
 
 // SDL's audio thread asks for more: the WAV from where it was, from its start again when it loops.
 void SDLCALL FeedWav(void* user, SDL_AudioStream* stream, int additional, int) {
@@ -228,8 +233,9 @@ bool PlayWav(const fs::path& wav, bool loop) {
     StopWav();
     return false;
   }
-  SDL_SetAudioStreamGain(g_player.stream, g_music_gain);
-  REXLOG_INFO("BF music: {} at gain {:.2f} (master x music)", wav.filename().string(), g_music_gain);
+  SDL_SetAudioStreamGain(g_player.stream, g_music_gain * g_track_gain);
+  REXLOG_INFO("BF music: {} at gain {:.2f} (master x music) x {:.2f} (the track's own)", wav.filename().string(),
+              g_music_gain, g_track_gain);
   return true;
 }
 }  // namespace
@@ -239,24 +245,188 @@ void SetMusicGain(float gain) {
   gain = std::clamp(gain, 0.0f, 1.0f);
   if (gain == g_music_gain) return;
   g_music_gain = gain;
-  if (g_player.stream) SDL_SetAudioStreamGain(g_player.stream, gain);
+  if (g_player.stream) SDL_SetAudioStreamGain(g_player.stream, gain * g_track_gain);
 }
 
 // A sound played once (the startup cards' logo music: game_menu.cpp IntroPage), and every sound stopped.
-void PlaySoundOnce(const fs::path& wav) { PlayWav(wav, false); }
+void PlaySoundOnce(const fs::path& wav) {
+  g_track_gain = 1.0f;
+  PlayWav(wav, false);
+}
 void StopSounds() { StopWav(); }
 
-// The menu music on loop (SDL's audio thread feeds it), or stopped.
-void PlayMenuMusic(const fs::path& wav, bool on) {
+// The menu music on loop (SDL's audio thread feeds it) at `track_gain` of the music's volume, or stopped.
+void PlayMenuMusic(const fs::path& wav, bool on, float track_gain) {
   static bool playing = false;
   if (on == playing) return;
   if (on) {
+    g_track_gain = std::clamp(track_gain, 0.0f, 1.0f);
     playing = PlayWav(wav, true);
     if (playing) REXLOG_INFO("BF music: the menu music plays on loop (SDL)");
   } else {
     StopWav();
     playing = false;
     REXLOG_INFO("BF music: the menu music stopped");
+  }
+}
+
+// ---- The Christmas update's menu music (TekRantGaming, 14 Dec 2026: "The attached file is now our main menu music
+// until i release an update in the new year to change it back"): "Holiday Mayhem", made by ZALIAS for the event
+// (data/christmas/music/NOTICE.md), in place of the game's menu track while the Christmas menus are on (launcher_kit.h kChristmasMenus: the one switch for both; false in the
+// new year's update and the game's own menu music is back, nothing else to change). It ships as
+// data/christmas/music/holiday_mayhem.mp3 (48 kHz stereo, made from the WAV untouched); the first start with it
+// decodes it once, on a thread of its own, into a 16 bit WAV in the user's cache, which the player above plays as it
+// plays the game's own. A game without the file (or one that cannot read it) plays the game's own music.
+std::filesystem::path ExecutableDir();  // shader_prep.cpp: the folder of bf1943.exe
+
+namespace {
+
+constexpr char kChristmasSong[] = "holiday_mayhem";
+// The song is mastered about 7 dB louder than the game's menu track (RMS -16.9 against -24.3 dBFS): played at this
+// much of the music's volume, the menus are as loud as players have set them. The file itself is never changed.
+constexpr float kChristmasSongGain = 0.43f;
+
+// The MP3 at `path` as 16 bit interleaved stereo (a mono file doubled) at its own rate.
+bool DecodeMp3Stereo(const fs::path& path, std::vector<int16_t>& lr, int& rate) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return false;
+  std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  if (file.size() < 128) return false;
+  const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_MP3);
+  AVCodecParserContext* parser = av_parser_init(AV_CODEC_ID_MP3);
+  AVCodecContext* ctx = codec ? avcodec_alloc_context3(codec) : nullptr;
+  AVPacket* packet = av_packet_alloc();
+  AVFrame* frame = av_frame_alloc();
+  bool ok = parser && ctx && packet && frame && avcodec_open2(ctx, codec, nullptr) == 0;
+  auto take = [&] {
+    while (avcodec_receive_frame(ctx, frame) == 0) {
+      rate = frame->sample_rate;
+      const int ch = std::max(1, frame->channels);
+      const auto fmt = AVSampleFormat(frame->format);
+      for (int i = 0; i < frame->nb_samples; ++i) {
+        for (int k = 0; k < 2; ++k) {
+          const int c = std::min(k, ch - 1);
+          float v = 0.0f;
+          if (fmt == AV_SAMPLE_FMT_FLTP) v = reinterpret_cast<const float*>(frame->extended_data[c])[i];
+          else if (fmt == AV_SAMPLE_FMT_FLT) v = reinterpret_cast<const float*>(frame->extended_data[0])[i * ch + c];
+          else if (fmt == AV_SAMPLE_FMT_S16P) v = reinterpret_cast<const int16_t*>(frame->extended_data[c])[i] / 32768.0f;
+          else if (fmt == AV_SAMPLE_FMT_S16) v = reinterpret_cast<const int16_t*>(frame->extended_data[0])[i * ch + c] / 32768.0f;
+          lr.push_back(int16_t(std::lround(std::clamp(v, -1.0f, 32767.0f / 32768.0f) * 32768.0f)));
+        }
+      }
+    }
+  };
+  if (ok) {
+    file.resize(file.size() + AV_INPUT_BUFFER_PADDING_SIZE, 0);  // the parser reads past the end
+    const uint8_t* data = file.data();
+    int left = int(file.size() - AV_INPUT_BUFFER_PADDING_SIZE);
+    while (left > 0) {
+      uint8_t* pkt = nullptr;
+      int pkt_size = 0;
+      const int used = av_parser_parse2(parser, ctx, &pkt, &pkt_size, data, left, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+      if (used < 0) break;
+      data += used, left -= used;
+      if (pkt_size > 0) {
+        packet->data = pkt, packet->size = pkt_size;
+        if (avcodec_send_packet(ctx, packet) == 0) take();
+      }
+      if (used == 0 && pkt_size == 0) break;
+    }
+    uint8_t* pkt = nullptr;
+    int pkt_size = 0;
+    av_parser_parse2(parser, ctx, &pkt, &pkt_size, nullptr, 0, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+    if (pkt_size > 0) {
+      packet->data = pkt, packet->size = pkt_size;
+      if (avcodec_send_packet(ctx, packet) == 0) take();
+    }
+    avcodec_send_packet(ctx, nullptr);
+    take();
+  }
+  av_frame_free(&frame);
+  av_packet_free(&packet);
+  avcodec_free_context(&ctx);
+  if (parser) av_parser_close(parser);
+  if (!ok || rate <= 0 || lr.size() < 2 * size_t(rate)) return false;
+  // The encoder's silence before and after the song (its delay and padding) goes, so the loop has no gap: the song
+  // itself starts within 2 ms. Only near silent samples at the very edges, at most a tenth of a second each.
+  const size_t edge = size_t(rate / 10);
+  size_t head = 0, tail = 0;
+  while (head < edge && std::abs(lr[2 * head]) <= 2 && std::abs(lr[2 * head + 1]) <= 2) ++head;
+  const size_t frames = lr.size() / 2;
+  while (tail < edge && std::abs(lr[2 * (frames - 1 - tail)]) <= 2 && std::abs(lr[2 * (frames - 1 - tail) + 1]) <= 2)
+    ++tail;
+  lr.resize(2 * (frames - tail));
+  lr.erase(lr.begin(), lr.begin() + 2 * head);
+  return true;
+}
+
+// `lr` (16 bit stereo at `rate`) as a WAV at `wav`, written beside it first and then renamed.
+bool WriteWav16Stereo(const fs::path& wav, const std::vector<int16_t>& lr, int rate) {
+  std::vector<uint8_t> out;
+  const uint32_t bytes = uint32_t(lr.size() * 2);
+  out.insert(out.end(), {'R', 'I', 'F', 'F'});
+  Le32(out, 36 + bytes);
+  out.insert(out.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+  Le32(out, 16), Le16(out, 1), Le16(out, 2), Le32(out, uint32_t(rate));
+  Le32(out, uint32_t(rate * 4)), Le16(out, 4), Le16(out, 16);
+  out.insert(out.end(), {'d', 'a', 't', 'a'});
+  Le32(out, bytes);
+  std::error_code ec;
+  fs::create_directories(wav.parent_path(), ec);
+  const fs::path temp = wav.string() + ".tmp";
+  {
+    std::ofstream f(temp, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+    f.write(reinterpret_cast<const char*>(lr.data()), std::streamsize(bytes));
+    if (!f) return false;
+  }
+  fs::remove(wav, ec);
+  fs::rename(temp, wav, ec);
+  return !ec;
+}
+
+}  // namespace
+
+// The menu music's file: the game's own (`game_wav`) at full level, or with `christmas` the song's WAV at its own
+// level; empty while the song's WAV is still being made (a second or so, on the first start with it).
+fs::path MenuMusicFile(const fs::path& user_dir, const fs::path& game_wav, bool christmas, float& track_gain) {
+  track_gain = 1.0f;
+  if (!christmas) return game_wav;
+  // 0 not looked at, 1 being made, 2 made, 3 none (no file, or it could not be read): the game's own then.
+  static std::atomic<int> state{0};
+  static fs::path made;
+  if (state.load() == 0) {
+    const fs::path mp3 = ExecutableDir() / "data" / "christmas" / "music" / (std::string(kChristmasSong) + ".mp3");
+    std::error_code ec;
+    const auto size = fs::file_size(mp3, ec);
+    if (ec) {
+      REXLOG_INFO("BF music: no Christmas menu music ({}): the game's own", mp3.string());
+      state = 3;
+    } else {
+      // Named by the MP3's size: a different file in an update is made again.
+      made = user_dir / "cache" / "christmas" / (std::string(kChristmasSong) + "-" + std::to_string(size) + ".wav");
+      if (fs::exists(made, ec)) {
+        state = 2;
+      } else {
+        state = 1;
+        std::thread([mp3, wav = made] {
+          const auto t0 = std::chrono::steady_clock::now();
+          std::vector<int16_t> lr;
+          int rate = 0;
+          const bool ok = DecodeMp3Stereo(mp3, lr, rate) && WriteWav16Stereo(wav, lr, rate);
+          const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+          if (ok) REXLOG_INFO("BF music: the Christmas menu music made ({:.1f} s at {} Hz, in {:.0f} ms)",
+                              double(lr.size() / 2) / rate, rate, ms);
+          else REXLOG_WARN("BF music: the Christmas menu music could not be made from {}: the game's own", mp3.string());
+          state = ok ? 2 : 3;
+        }).detach();
+      }
+    }
+  }
+  switch (state.load()) {
+    case 1: return {};
+    case 2: track_gain = kChristmasSongGain; return made;
+    default: return game_wav;
   }
 }
 

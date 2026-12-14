@@ -37,6 +37,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -121,6 +122,7 @@ struct Pipeline {
   // Compiled and its resources set up (PipelineCache::Ready); failed: compilation failed (logged).
   bool ready = false, failed = false;
   std::chrono::steady_clock::time_point created_at{};  // for the diagnostics (diag.h)
+  bool delayed = false;  // stage 2: NXR_PIPELINE_DELAY_MS applies (a pipeline created in play)
   std::array<const rex::graphics::SpirvShader*, 2> shaders{};  // owned by the shader cache
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
   // Per stage (0 vertex, 1 pixel), in the order of the shader's texture and sampler bindings. An entry
@@ -147,9 +149,13 @@ struct Pipeline {
   std::array<std::vector<uint32_t>, 2> sampler_indices;
   std::unordered_multimap<uint64_t, std::unique_ptr<BindingSet>> binding_sets;
   BindingSet* current_set = nullptr;
-  // D259 (macOS): the pipeline's key across runs (PipelineCache::SetFailedList).
+  // D259, D402: the pipeline's key across runs (PipelineCache::SetFailedList).
   uint64_t lasting_key = 0;
 };
+
+#if defined(__APPLE__)
+std::string MacOSVersion();  // D259: the failed list's header on macOS
+#endif
 
 class PipelineCache {
  public:
@@ -157,12 +163,13 @@ class PipelineCache {
   void Initialize(Diligent::IRenderDevice* device, const PipelineBuffers& buffers);
   // DiligentCore's pipeline cache the pipelines are compiled with (D42); none by default.
   void SetCache(Diligent::IPipelineStateCache* cache) { cache_ = cache; }
-#if defined(__APPLE__)
   // D259: the file listing the pipelines Metal's compiler could not compile on this Mac (its compiler service crashed
   // on them, again at every try). Get gives none for those from then on, as for a pipeline that could not be created,
   // instead of compiling them again at every start. The list holds for one macOS version.
-  void SetFailedList(const std::filesystem::path& path);
-#endif
+  // D402 (rendering plan stage 3 D2): on every platform, the list holds for one `header` (macOS's version; elsewhere
+  // the card and driver, DriverKey): a driver update tries them again, and a game update deletes the folder.
+  void SetFailedList(const std::filesystem::path& path, const std::string& header);
+  uint32_t failed_listed() const { return uint32_t(failed_keys_.size()); }
 
   // The pipeline for a state, its compilation started on first use (`created` set then). nullptr if it
   // could not be created. `motion`: a motion pipeline (D48), whose pixel shader is not a guest shader
@@ -221,10 +228,8 @@ class PipelineCache {
  private:
   uint32_t ReleaseSets(Pipeline& pipeline, uint64_t frame, uint64_t unused_frames,
                        const std::function<void(Diligent::ITexture*)>& let_go);
-#if defined(__APPLE__)
-  std::filesystem::path failed_path_;
+  std::filesystem::path failed_path_;  // D259, D402
   std::unordered_set<uint64_t> failed_keys_;
-#endif
 
   Diligent::IRenderDevice* device_ = nullptr;
   Diligent::IPipelineStateCache* cache_ = nullptr;

@@ -48,7 +48,10 @@ $lock = Join-Path $runs "game.lock"
 $build = $(if ($BuildDir) { (Resolve-Path $BuildDir).Path } else { Join-Path $root "bf\out\build\$Preset" })
 New-Item -ItemType Directory -Force $runs | Out-Null
 
-$hold = "F:\KK-native-renderer\runs\game.lock"
+# TekRantGaming's own hold ("user" in it: he is playing). Since 7 Dec 2026 every Battlefield 1943 Reborn folder lives in
+# F:\1943 Reborn\Recomp and nothing is kept outside it, so the hold is there, beside the worktrees (it was in King
+# Kong's runs folder before).
+$hold = Join-Path (Split-Path -Parent $root) "game.lock"
 if ((Test-Path $hold) -and ((Get-Content $hold -Raw).Trim() -eq "user")) { throw "TekRantGaming holds the game slot (user): not launching" }
 # Local servers started by tools\run_local_servers.ps1 (runs\servers\bin) do not count. A game the last test stopped
 # can take a few seconds to close (a RenderDoc run's most of all), so one still there gets up to 30 s first.
@@ -60,7 +63,7 @@ function Get-OtherGames {
         # folders) do not count; any other game does (his own copy: never a test beside it).
         # TekRantGaming, 29 Nov 2026 (the map editor's "own independent game ... regardless of the other sessions"): a
         # session's game run straight from its build folder (bf\out\build) does not count either.
-        Where-Object { $env:BF_TEST_OWN_SLOT -ne "1" -or ($_.ExecutablePath -notlike "*\runs\*" -and $_.ExecutablePath -notlike "F:\BF1943-decomp\local\*" -and $_.ExecutablePath -notlike "*\bf\out\build\*") } |
+        Where-Object { $env:BF_TEST_OWN_SLOT -ne "1" -or ($_.ExecutablePath -notlike "*\runs\*" -and $_.ExecutablePath -notlike "F:\BF1943-decomp\local\*" -and $_.ExecutablePath -notlike "F:\1943 Reborn\Decomp\*" -and $_.ExecutablePath -notlike "*\bf\out\build\*") } |
         # A game whose path and command line this account cannot read runs under another account: on the Hetzner box
         # (25 Nov 2026) the live official servers, started by their boot task. Never a person's own copy, which runs
         # as the signed in user.
@@ -174,6 +177,10 @@ if (-not $Interactive) { $launchArgs += "--bf_update_feed=$(if ($env:BF_TEST_UPD
         $devPadSaved = $env:BF_DEV_PAD; $env:BF_DEV_PAD = $(if ($kind -ne "server" -and $pad -ne "driver") { $pad } else { "" })
         if ($kind -eq "peer") { $env:BF_LOOPBACK_ADDR = "127.0.0.2" }  # its own address and XUID (bf\src\live_layers.cpp)
         if ($kind -eq "peer2") { $env:BF_LOOPBACK_ADDR = "127.0.0.4" }  # .3 is the GameManager host's gateway then
+        # BF_TEST_SERVER_ADDR (run_dedicated_test.ps1): the dedicated server's game socket on a loopback address of its own,
+        # so a test runs beside another session's on the usual 127.0.0.1:1003 (TekRantGaming, 14 Dec 2026: "You're allowed
+        # to run your own game slot independent of anybody else").
+        if ($kind -eq "server" -and $env:BF_TEST_SERVER_ADDR) { $env:BF_LOOPBACK_ADDR = $env:BF_TEST_SERVER_ADDR }
         # BF_PEER_CLEAR (tests): environment variables the second client does not get, names separated by commas (the
         # host's own pause test in a private match test, say).
         $cleared = @{}
@@ -196,6 +203,7 @@ if (-not $Interactive) { $launchArgs += "--bf_update_feed=$(if ($env:BF_TEST_UPD
     # triggers the capture itself at BF_RENDERDOC_AT seconds (bf\src\dev_renderdoc.cpp). The capture goes to
     # runs\<name>\rdoc*.rdc. The process watched is renderdoccmd, which waits for the game (-w).
     $launchExe = $exe
+    if ($env:BF_TEST_CLIENT_ADDR) { $env:BF_LOOPBACK_ADDR = $env:BF_TEST_CLIENT_ADDR }  # (its own, as the server's above)
     if ($env:BF_RENDERDOC) {
         $procArgs = @("capture", "-w", "-d", "`"$bin`"", "-c", "`"$(Join-Path $dir 'rdoc')`"", "`"$exe`"") + $procArgs
         $launchExe = $env:BF_RENDERDOC
@@ -204,6 +212,7 @@ if (-not $Interactive) { $launchArgs += "--bf_update_feed=$(if ($env:BF_TEST_UPD
         -WindowStyle $(if ($Interactive) { "Normal" } else { "Minimized" }) -RedirectStandardError (Join-Path $dir "stderr.txt") `
         -RedirectStandardOutput (Join-Path $dir "stdout.txt") -PassThru
     $null = $proc.Handle  # keeps the exit code readable after exit
+    if ($env:BF_TEST_CLIENT_ADDR) { $env:BF_LOOPBACK_ADDR = "" }
     "started PID $($proc.Id)"
     if ($Interactive) {
         Set-Content -Path $lock -Value "tekrantgaming $Name $($proc.Id) $(Get-Date -Format s)" -Encoding ascii

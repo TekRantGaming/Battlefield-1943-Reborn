@@ -34,6 +34,21 @@ REX_HID_API int16_t LastKeyLeftStick(bool y);
 /** The right stick at the last read: the keys' and the mouse's own (hid.mnk_mouse), -32767 to 32767. */
 REX_HID_API int16_t LastKeyRightStick(bool y);
 
+/**
+ * Native keyboard and mouse (Battlefield 1943 Reborn, 6 Dec 2026, docs/native-input.md): with the feed off the keys
+ * and the mouse give the pad nothing (a neutral state, LastKey* all 0), and the title reads them as actions of its own
+ * (KeysHeld). On by default: the keys press the pad's buttons as before.
+ */
+REX_HID_API void SetPadFeed(bool feed);
+REX_HID_API bool PadFeed();
+/** The buttons (XInput bits) whose binds the held keys press at the last read, given to the pad or not. */
+REX_HID_API uint16_t HeldBindButtons();
+/**
+ * Whether any of the keys in a binding's text ("W,Up", "Shift+F", "LMB", "Mouse4") was held at the last read, by the
+ * binds' own rules (a key named with no modifier counts whatever modifiers are held). Wheel notches are never held.
+ */
+REX_HID_API bool KeysHeld(std::string_view keys);
+
 /** Tests: a key (a VirtualKey below 256) held as if pressed, with or without the window's focus. */
 REX_HID_API void SetTestKey(uint16_t virtual_key, bool down);
 

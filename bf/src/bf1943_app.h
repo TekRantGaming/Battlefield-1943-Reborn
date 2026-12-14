@@ -47,6 +47,7 @@
 namespace bf1943 {
 void InstallFpeGuard();  // fpe_guard.cpp
 void LogInputSettings();  // input_settings.cpp: Keyboard & mouse on or off, in the log
+void NoteWeatherSphere();  // weather_audio.cpp: WeatherSphere's Rust core linked, in the log
 #if defined(BF_DEV_TOOLS)
 bool DevPadOn();                 // dev_pad.cpp: BF_DEV_PAD is set
 rex::IModule* DevPadModule();    // dev_pad.cpp: its input driver's module (null without BF_DEV_PAD)
@@ -56,7 +57,7 @@ void RaiseTimerResolution();  // frame_rate.cpp
 void SetPacingWindow(void* native_window);  // frame_rate.cpp: the frame limit while minimised
 void NoteWindowMinimized(bool minimized);   // frame_rate.cpp (not Windows: from the window's events)
 void ExtractGameArt(const std::filesystem::path& game, const std::filesystem::path& out_dir);  // shader_prep.cpp
-void SetLevelGameRoot(const std::filesystem::path& game);  // shader_prep.cpp: the level's water height for the grass
+void SetLevelGameRoot(const std::filesystem::path& game);  // shader_prep.cpp: the level's water height and lamps
 void SetLevelVariantRoots(const std::filesystem::path& game, const std::filesystem::path& user);  // level_variants.cpp
 void HdExport(const std::filesystem::path& game);          // shader_prep.cpp: developer, the HD pack's source
 void HdExportUi(const std::filesystem::path& game);        // shader_prep.cpp: BF_HD_EXPORT_UI, the menus' and HUD's

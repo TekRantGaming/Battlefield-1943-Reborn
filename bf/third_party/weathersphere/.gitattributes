@@ -1,0 +1,3 @@
+# The shaders and their manifest: LF in every checkout (cmake/embed_glsl.cmake reads CR LF too).
+*.glsl text eol=lf
+shaders/manifest.txt text eol=lf

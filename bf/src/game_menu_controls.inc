@@ -95,6 +95,8 @@
       {"keybind_chat_all", N_("Chat to everyone")},
       {"keybind_chat_team", N_("Chat to your team")},
       {"keybind_chat_squad", N_("Chat to your squad")},
+      {"keybind_squad_accept", N_("Accept a squad request or invitation")},
+      {"keybind_squad_decline", N_("Decline a squad request or invitation")},
       {"keybind_mark_problem", N_("Mark a problem for the log")}};
   // The controller's button behind each button action (the bf_remap_* settings say what each button presses).
   static constexpr std::pair<const char*, const char*> kPadOfBind[] = {
@@ -237,6 +239,13 @@
   // flight (the controller's, GstInput Scheme3FlipY, native_input.cpp), and the keys' stick goes through it as a
   // controller's does: with it Inverted the right stick's down key is the one that climbs.
   std::string FlightKeyCvar(int i) {
+    if (NativeKeys()) {  // the action map's air rows (N4: the keys' pitch is the stick's, before Invert flight)
+      static const char* kRow[] = {"pitch_up", "pitch_down", "yaw_left", "yaw_right", "roll_left", "roll_right"};
+      std::string_view id = kRow[i];
+      if (i < 2 && GameValue("GstInput", "Scheme3FlipY", "1") == "0") id = i == 0 ? "pitch_down" : "pitch_up";
+      for (const bf1943::mnk::Row& row : bf1943::mnk::Rows())
+        if (id == row.id) return bf1943::mnk::RowCvar(bf1943::kBindAir, row);
+    }
     std::string bind = kFlightActions[i].bind;
     if (i < 2 && GameValue("GstInput", "Scheme3FlipY", "1") == "0")
       bind = i == 0 ? "keybind_rstick_down" : "keybind_rstick_up";
@@ -335,6 +344,22 @@
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> uses;
     std::string flight[kFlightCount];
     for (int f = 0; f < kFlightCount; ++f) flight[f] = FlightKeyCvar(f);
+    if (NativeKeys()) {  // the action map's air rows, and the settings every seat shares
+      for (const bf1943::mnk::Row& row : bf1943::mnk::Rows()) {
+        const std::string cvar = bf1943::mnk::RowCvar(bf1943::kBindAir, row);
+        std::string what = TR(bf1943::mnk::RowLabel(bf1943::kBindAir, row));
+        for (int f = 0; f < kFlightCount; ++f)
+          if (flight[f] == cvar) what = TR(kFlightActions[f].label);
+        for (const std::string& k : BindTokens(Cvar(cvar))) uses[k].push_back({cvar, what});
+      }
+      for (const auto& [infantry, label] : kBindActions) {
+        if (!OwnBindRow(infantry) || !bf1943::BindInSet(bf1943::kBindAir, infantry)) continue;
+        const std::string cvar = bf1943::BindCvar(bf1943::kBindAir, infantry);
+        for (const std::string& k : BindTokens(Cvar(cvar)))
+          uses[k].push_back({cvar, TR(bf1943::BindLabel(bf1943::kBindAir, infantry, label))});
+      }
+      return uses;
+    }
     for (const auto& [infantry, label] : kBindActions) {
       const std::string cvar = bf1943::BindCvar(bf1943::kBindAir, infantry);
       if (cvar.empty()) continue;
@@ -445,6 +470,9 @@
       for (const FlightAction& a : kFlightActions) names.push_back(bf1943::BindCvar(bf1943::kBindAir, a.bind));
       for (const std::string& n : names)
         if (const auto* info = rex::cvar::GetFlagInfo(n)) SetCvar(n, info->default_value);
+      if (NativeKeys())  // the action map's air rows of pitch, yaw and roll (their defaults are worked out)
+        for (const bf1943::mnk::Row& row : bf1943::mnk::Rows())
+          if (row.input_concept >= 4 && row.input_concept <= 6) SetCvar(bf1943::mnk::RowCvar(bf1943::kBindAir, row), bf1943::mnk::RowDefault(bf1943::kBindAir, row));
       REXLOG_INFO("BF settings: plane flight back to its defaults");
     };
     rows.push_back(reset);
@@ -519,7 +547,114 @@
   // The keyboard's page: each action's two keys and two mouse buttons (the 13 Nov bindings without the controller's
   // column, which is on the controller's page). A click on a slot, or A on the one left and right are on, waits for
   // a press (CaptureBind).
+  // ---- Native keyboard and mouse (6 Dec 2026, mnk_actions.cpp, docs/native-input.md): each row is one of the game's
+  // own actions and its keys go straight to the game, no controller between. The keybind_* settings stay for what is
+  // no game action (chat, voice, seats, Free-Look) and for the game's own screens (deploy, end of round), which read
+  // only a controller: the Menu keys section, on the infantry's tab.
+  static bool NativeKeys() { return bf1943::mnk::Enabled(); }
+  // The rows the old list keeps beside the action map: chat, voice, seats, Free-Look, the problem mark.
+  static bool OwnBindRow(std::string_view infantry) {
+    return infantry == bf1943::kFreeLookBind || infantry.rfind("keybind_seat_", 0) == 0 ||
+           infantry == "keybind_push_to_talk" || infantry.rfind("keybind_chat_", 0) == 0 ||
+           infantry.rfind("keybind_squad_", 0) == 0 ||
+           infantry == "keybind_mark_problem";
+  }
+  // A row of two keys and two mouse buttons for a setting (`with_pad`: the pause panel's older list, its first slot
+  // the controller's, empty here).
+  SettingRow KeySlotsRow(const char* section, const std::string& label, const std::string& cvar, const std::string& help,
+                         bool with_pad) {
+    SettingRow r{section, label, help};
+    const int first = with_pad ? 1 : 0, last = with_pad ? 4 : 3;
+    const bool chosen = int(rows_built_) == row_;
+    const std::array<std::string, 4> slots = BindSlots(Cvar(cvar));
+    if (with_pad) r.slots.push_back("");
+    r.slots.insert(r.slots.end(), slots.begin(), slots.end());
+    r.slot_cursor = chosen ? std::clamp(slot_cursor_, first, last) : -1;
+    r.slot_capture = capture_ == cvar && !capture_flight_ ? capture_slot_ + first : -1;
+    r.slot_click = [this, cvar, first, last](int slot) {
+      slot_cursor_ = std::clamp(slot, first, last);
+      capture_ = cvar, capture_slot_ = slot_cursor_ - first, capture_flight_ = false;
+    };
+    r.activate = [this, cvar, first, last] {
+      capture_ = cvar, capture_slot_ = std::clamp(slot_cursor_, first, last) - first, capture_flight_ = false;
+    };
+    r.nudge = [this, first, last](int by) { slot_cursor_ = std::clamp(slot_cursor_ + by, first, last); };
+    for (int k = 0; k < int(r.slots.size()); ++k) {
+      std::string shown = r.slot_capture == k ? TR("PRESS") : r.slots[size_t(k)].empty() ? "-" : r.slots[size_t(k)];
+      if (chosen && r.slot_cursor == k) shown = "[" + shown + "]";
+      r.value += (k == 0 ? "" : (k == first || k == first + 2) ? "   |   " : "  ") + shown;
+    }
+    return r;
+  }
+  size_t rows_built_ = 0;  // KeySlotsRow: the index the next row gets (its own count of the list being made)
+  void NativeBindRows(std::vector<SettingRow>& rows, const char* section, bool with_pad) {
+    EnsureWheelBindable();
+    rows.push_back(BindSetRow(section));
+    const int set = std::clamp(bind_set_, 0, int(bf1943::kBindSetCount) - 1);
+    const std::string help =
+        TR("Two keys and two mouse buttons for each of the game's own actions: any of them does it, straight to the "
+           "game (no controller between). Click a slot (or A on it), then press the key or the mouse button; the "
+           "mouse columns also take the side buttons and a wheel notch. Esc keeps what it has; hold Esc to clear the "
+           "slot.");
+    bool flight_shown = false;
+    static const char* kFlightRows[] = {"pitch_up", "pitch_down", "yaw_left", "yaw_right", "roll_left", "roll_right"};
+    for (const bf1943::mnk::Row& row : bf1943::mnk::Rows()) {
+      // The Air vehicles tab: the flight rows (their first box the mouse's movement) in place of pitch, yaw and roll.
+      if (set == bf1943::kBindAir && std::find_if(std::begin(kFlightRows), std::end(kFlightRows), [&](const char* f) {
+            return std::string_view(f) == row.id;
+          }) != std::end(kFlightRows)) {
+        if (!flight_shown) FlightRows(rows, section), flight_shown = true;
+        continue;
+      }
+      if (!bf1943::mnk::RowShown(set, row)) continue;
+      rows_built_ = rows.size();
+      rows.push_back(KeySlotsRow(section, TR(bf1943::mnk::RowLabel(set, row)), bf1943::mnk::RowCvar(set, row), help,
+                                 with_pad));
+    }
+    // Chat, voice, the seats, Free-Look: their own settings, as before.
+    for (const auto& [infantry, label] : kBindActions) {
+      if (!OwnBindRow(infantry) || !bf1943::BindInSet(set, infantry)) continue;
+      rows_built_ = rows.size();
+      rows.push_back(KeySlotsRow(section, bf1943::BindLabel(set, infantry, label), bf1943::BindCvar(set, infantry),
+                                 TR("Two keys and two mouse buttons: any of them does it."), with_pad));
+    }
+    // The game's own screens (the deploy screen, the end of round): the keys they take as their own buttons
+    // (flash_keys.cpp, N10), beside Enter, Esc and the arrows.
+    if (set == bf1943::kBindInfantry) {
+      static const std::pair<const char*, const char*> kMenuKeys[] = {
+          {"keybind_a", N_("Menus: confirm, Enter battle (A)")}, {"keybind_b", N_("Menus: back (B)")},
+          {"keybind_x", N_("Menus: X")},                         {"keybind_y", N_("Menus: Y (flag spawn)")},
+          {"keybind_dpad_up", N_("Menus: up")},                  {"keybind_dpad_down", N_("Menus: down")},
+          {"keybind_dpad_left", N_("Menus: left")},              {"keybind_dpad_right", N_("Menus: right")},
+          {"keybind_back", N_("Menus: Back button")},            {"keybind_start", N_("Menus: Start button")}};
+      for (const auto& [cvar, label] : kMenuKeys) {
+        rows_built_ = rows.size();
+        rows.push_back(KeySlotsRow(N_("Menu keys"), TR(label), cvar,
+                                   TR("The game's own screens (the deploy screen, the end of round) take these keys "
+                                      "as their own buttons; Enter, Esc and the arrow keys are always confirm, back "
+                                      "and the directions there. In a match the action rows above have the keys."),
+                                   with_pad));
+      }
+    }
+    SettingRow reset{section, ResetBindsName(),
+                     TR("Every key and mouse button of this tab back to its default. The other tabs keep theirs, and "
+                        "the controller's buttons theirs (they are on the controller's page).")};
+    reset.activate = [this, set] {
+      for (const bf1943::mnk::Row& row : bf1943::mnk::Rows())
+        SetCvar(bf1943::mnk::RowCvar(set, row), bf1943::mnk::RowDefault(set, row));
+      for (const auto& [infantry, label] : kBindActions) {
+        if (!OwnBindRow(infantry) || !bf1943::BindInSet(set, infantry)) continue;
+        const std::string cvar = bf1943::BindCvar(set, infantry);
+        if (const auto def = rex::cvar::bridge::DefaultOf(cvar)) SetCvar(cvar, *def);
+      }
+      REXLOG_INFO("BF settings: the {} keys and mouse buttons back to their defaults", bf1943::BindSetName(set));
+    };
+    rows.push_back(reset);
+    if (set == bf1943::kBindAir) FlightResetRow(rows, section);
+  }
+
   void KeyboardBindRows(std::vector<SettingRow>& rows) {
+    if (NativeKeys()) return NativeBindRows(rows, N_("Bindings"), false);
     EnsureWheelBindable();
     rows.push_back(BindSetRow(N_("Bindings")));
     const int set = std::clamp(bind_set_, 0, int(bf1943::kBindSetCount) - 1);

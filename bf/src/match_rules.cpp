@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -41,7 +42,11 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "ctf.h"
 #include "world_sync.h"
+#include "xmas_boss.h"
+#include "xmas_coral.h"
+#include "xmas_presents.h"
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
@@ -99,8 +104,25 @@ std::atomic<float> g_left{1.0f};          // the share of its tickets the team w
 std::atomic<int> g_tickets_now{0};        // each team's tickets at this round's start; 0: no round's counters yet
 
 // The setting: > 0 a count the server's owner chose, 0 automatic, -1 the level's own.
-int TicketsSetting() { return std::clamp(REXCVAR_GET(bf_match_tickets), -1, 9999); }
-double LimitSeconds() { return std::clamp(REXCVAR_GET(bf_match_time_limit), 0.0, 600.0) * 60.0; }
+// Capture the Flag (ctf.cpp, D322): each team's tickets are the captures that win (a capture takes one off the other).
+int TicketsSetting() {
+  return bf1943::ctf::On() ? bf1943::ctf::Captures() : std::clamp(REXCVAR_GET(bf_match_tickets), -1, 9999);
+}
+double LimitSeconds() {
+  // Santa's Air Raid (xmas_coral.cpp): its own match length (20 minutes) while a round of it runs.
+  if (const double own = bf1943::xmas_coral::LimitSeconds(); own > 0.0) return own;
+  // Present Run (xmas_presents.cpp): the same, its 20 minutes.
+  if (const double own = bf1943::xmas_presents::LimitSeconds(); own > 0.0) return own;
+  // The Christmas event's Capture the Flag on Guadalcanal (TekRantGaming, 14 Dec 2026: "15 min or 3 captures"): at
+  // the time, the team whose flag was taken more often loses (the time-up rule below: captures are the tickets).
+  if (bf1943::ctf::EventRound()) {
+#if defined(BF_DEV_TOOLS)
+    if (const char* v = std::getenv("BF_DEV_CTF_MINUTES"); v && std::atof(v) > 0) return std::atof(v) * 60.0;
+#endif
+    return 15.0 * 60.0;
+  }
+  return std::clamp(REXCVAR_GET(bf_match_time_limit), 0.0, 600.0) * 60.0;
+}
 
 // Automatic tickets (TekRantGaming, 24 Nov 2026: "if the server owner was to select, for example, 64 players, but not
 // change the ticket count from the game's default, the matches would run pretty quick, because more players equals
@@ -178,6 +200,26 @@ struct MatchClock {
   uint32_t round = 0;       // counts the rounds started
   float left = 1;           // the share of its tickets the team with fewer still has (Night Ops' and Daybreak's build)
 };
+// The event's CTF (ctf.cpp): the running round's counters set to `tickets` once it knows the round plays it (its
+// counters may have started before, at Conquest's count). Not a new round: the clock and the round's number kept.
+void SetRoundTickets(uint8_t* base, int tickets) {
+  if (!base || tickets < 1) return;
+  std::lock_guard lock(g.mutex);
+  int set = 0;
+  for (uint32_t counter : g.counters) {
+    if (Load32(base, counter) != kCounterVtable) continue;
+    const uint32_t data = Load32(base, counter + 20);
+    if (!Plausible(data)) continue;
+    Store32(base, data + 136, uint32_t(tickets));
+    StoreF(base, counter + 132, float(tickets));
+    for (OwnCount& o : g_own)
+      if (o.data == data) o.written = tickets;
+    ++set;
+  }
+  if (set) g_tickets_now = tickets;
+  REXLOG_INFO("BF match rules: the round's tickets {} for each team ({} counters; Capture the Flag's captures)", tickets, set);
+}
+
 MatchClock CurrentMatchClock() {
   MatchClock c;
   // The count this round's counters were given (automatic tickets differ from map to map); before a round's counters
@@ -205,10 +247,13 @@ void MatchRulesRoundOver() {
 // when a team is out), into <user data>/match.txt as "<round> <left>", which gmhost.py --match-file reads. Written only
 // when it changes; a round with no counters running writes nothing. Third (24 Nov 2026): each team's tickets at the
 // round's start, which gmhost.py tells the players' games for their HUD's ticket bars (automatic tickets, a count
-// chosen by the server's owner).
+// chosen by the server's owner). Fourth and fifth (9 Dec 2026): the time limit in minutes (0: none) and the round's
+// seconds left (-1: none), which gmhost.py tells the players' games for the time above the ticket bars; it had sent
+// "not told" since 19 Nov, so a dedicated server's players never saw a round's time (a hosted match's did, gm_host.cpp).
+// With a limit the line changes each second; the log line below only when its first three values do.
 void WriteMatchProgress(uint8_t* base) {
   static Clock::time_point next{};
-  static std::string written;
+  static std::string written, logged;
   const auto now = Clock::now();
   if (now < next) return;
   next = now + std::chrono::seconds(1);
@@ -234,8 +279,10 @@ void WriteMatchProgress(uint8_t* base) {
   g_left = float(left);  // the game's own host (gm_host.cpp) reads it here; gmhost.py from match.txt
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
   if (dir.empty()) return;
-  char line[64];
-  std::snprintf(line, sizeof(line), "%u %.3f %d\n", g_round.load(), left, most);
+  char progress[48], line[96];
+  std::snprintf(progress, sizeof(progress), "%u %.3f %d", g_round.load(), left, most);
+  std::snprintf(line, sizeof(line), "%s %d %.0f\n", progress, int(std::lround(LimitSeconds() / 60.0)),
+                std::ceil(double(g_seconds_left.load())));
   if (written == line) return;
   const std::filesystem::path file = dir / "match.txt", tmp = dir / "match.txt.new";
   {
@@ -247,6 +294,8 @@ void WriteMatchProgress(uint8_t* base) {
   std::filesystem::rename(tmp, file, ec);
   if (ec) return;
   written = line;
+  if (logged == progress) return;
+  logged = progress;
   REXLOG_INFO("BF match rules: round {}, the team with fewer tickets has {:.0f}% of its count left ({} counters)",
               g_round.load(), left * 100, found);
 }
@@ -267,6 +316,12 @@ void MatchRulesTick(PPCContext& ctx, uint8_t* base) {
     if (elapsed < limit || g.ended) return;
     counters = g.counters;
   }
+  // Santa's Air Raid decides by its points, not the tickets (it ends the round itself).
+  if (xmas_coral::TimeUp(ctx, base) || xmas_presents::TimeUp(ctx, base)) {
+    std::lock_guard lock(g.mutex);
+    g.ended = true;
+    return;
+  }
   // Time is up: the team with fewer tickets loses the rest.
   uint32_t loser = 0;
   float fewest = 0, most = 0;
@@ -279,6 +334,25 @@ void MatchRulesTick(PPCContext& ctx, uint8_t* base) {
     ++found;
   }
   if (found < 2) return;  // a team already out: the game ends the round itself
+  if (fewest == most && bf1943::ctf::EventRound()) {
+    // The event's Capture the Flag (TekRantGaming, 14 Dec 2026: "A draw at 15:00"): equal captures at the time, a
+    // draw: both teams' tickets to 0 in the same tick (as Present Run's draw).
+    REXLOG_INFO("BF match rules: time is up ({:.0f} min) with equal captures ({:.0f} left each): a draw", limit / 60, most);
+    {
+      std::lock_guard lock(g.mutex);
+      g.ended = true;
+    }
+    bf1943::ctf::AllowTicketChange(true);
+    for (uint32_t c : counters) {
+      if (Load32(base, c) != kCounterVtable || Load32(base, c + 140) != 0) continue;
+      PPCContext call = ctx;
+      call.r3.u64 = c;
+      call.f1.f64 = 0.0;
+      sub_82335388(call, base);
+    }
+    bf1943::ctf::AllowTicketChange(false);
+    return;
+  }
   if (fewest == most) {
     std::lock_guard lock(g.mutex);
     if (!g.tie_said) REXLOG_INFO("BF match rules: time is up with both teams at {:.0f} tickets: the next ticket lost decides", most);
@@ -295,7 +369,9 @@ void MatchRulesTick(PPCContext& ctx, uint8_t* base) {
   PPCContext call = ctx;
   call.r3.u64 = loser;
   call.f1.f64 = 0.0;
+  bf1943::ctf::AllowTicketChange(true);  // (Capture the Flag holds every change but its own and this)
   sub_82335388(call, base);
+  bf1943::ctf::AllowTicketChange(false);
 }
 
 }  // namespace bf1943
@@ -341,3 +417,35 @@ REX_HOOK_RAW(sub_8222B120) {
     REXLOG_INFO("BF match rules: the HUD's ticket bars over the match's {} tickets (the level's {})", s.tickets, ctx.r3.u32);
   ctx.r3.u64 = uint32_t(s.tickets);
 }
+
+// The Christmas boss mode (xmas_boss.cpp): the round's counters and its number.
+namespace bf1943::xmas_boss {
+std::vector<Counter> RoundCounters(uint8_t* base) {
+  std::vector<uint32_t> counters;
+  {
+    std::lock_guard lock(g.mutex);
+    if (!g.running) return {};
+    counters = g.counters;
+  }
+  std::vector<Counter> out;
+  for (uint32_t c : counters) {
+    if (Load32(base, c) != kCounterVtable) continue;
+    const uint32_t data = Load32(base, c + 20);
+    Counter k;
+    k.counter = c, k.team = Plausible(data) ? int(Load32(base, data + 156)) : 0;
+    k.tickets = LoadF(base, c + 132), k.out = Load32(base, c + 140) != 0;
+    out.push_back(k);
+  }
+  return out;
+}
+uint32_t RoundNumber() { return g_round.load(); }
+}  // namespace bf1943::xmas_boss
+
+// Santa's Air Raid (xmas_coral.cpp): the round's clock.
+namespace bf1943::xmas_coral {
+double RoundElapsed() {
+  std::lock_guard lock(g.mutex);
+  if (!g.running) return -1.0;
+  return std::chrono::duration<double>(Clock::now() - g.round_start).count();
+}
+}  // namespace bf1943::xmas_coral

@@ -16,6 +16,8 @@
 // A player the game marks at +532 (it gets no score record) is left out. The best kill streak is counted here.
 
 #include "server_stats.h"
+#include "xmas_coral.h"
+#include "xmas_presents.h"
 
 #include <algorithm>
 #include <cctype>
@@ -48,6 +50,7 @@ namespace bf1943 {
 std::string CurrentMapTitle();  // server_rotation.cpp
 bool BotIsPlayer(uint32_t player);  // bots.cpp: one of the server's bots
 void BotsNoteKill(PPCContext& ctx, uint8_t* base, uint32_t killer, uint32_t victim);  // bots.cpp: what bots learn
+bool LastEnemyHitOn(uint32_t victim, double within, uint32_t* shooter);               // bots.cpp: a crash's kill
 }  // namespace bf1943
 
 namespace {
@@ -72,7 +75,7 @@ std::map<std::string, Life> g_lives;
 
 void AddLocked(const std::string& name, const std::string& what, long long n) {
   if (name.empty() || n <= 0) return;
-  if (g_players.size() >= 128 && !g_players.count(name)) return;
+  if (g_players.size() >= 256 && !g_players.count(name)) return;  // (a guard: names leave the table, above)
   Counts& c = g_players[name];
   c.n[what] += n;
   if (what == "kills") {
@@ -153,6 +156,11 @@ std::string PlayerName(const uint8_t* base, uint32_t player) {
   if (!Plausible(player) || !Readable(player, 0x220) || base[player + 532] || bf1943::BotIsPlayer(player)) return {};
   return Eastl(base, player + 0x18, 64);
 }
+// Any player's name, a bot's too (Santa's Air Raid's kills: a bot's kill scores for its team as a player's does).
+std::string AnyPlayerName(const uint8_t* base, uint32_t player) {
+  if (!Plausible(player) || !Readable(player, 0x220)) return {};
+  return Eastl(base, player + 0x18, 64);
+}
 // "CQ_StringForFlagCapture" -> "flagcapture", "melee kill" -> "meleekill"
 std::string Squash(const std::string& s) {
   std::string t;
@@ -215,6 +223,15 @@ std::string TakeServerStatsMessage(const std::string& map) {
       taken[name] = c;
       c.n.clear(), c.best = c.streak;  // the streak goes on in this life
     }
+    // A name with nothing left to send that is no longer on the server is dropped (opt-server, 14 Dec 2026): the table
+    // kept every name the process ever saw, the bots' too, and refused new ones past its cap, so on a busy server the
+    // newest players' kills, deaths, times and wins were never sent once it had seen that many names.
+    for (auto it = g_players.begin(); it != g_players.end();) {
+      if (it->second.n.empty() && !g_lives.count(it->first))  // (a whole score was taken above)
+        it = g_players.erase(it);
+      else
+        ++it;
+    }
   }
   if (taken.empty()) return {};
   const std::string key = MapKey(map);
@@ -248,16 +265,51 @@ void ServerStatsTick() {
 
 }  // namespace bf1943
 
+namespace bf1943::server_stats {
+void NoteOnServer(const uint8_t* base, const std::vector<uint32_t>& players) {
+  std::vector<std::string> names;
+  names.reserve(players.size());
+  for (const uint32_t p : players)
+    if (std::string n = PlayerName(base, p); !n.empty()) names.push_back(std::move(n));
+  std::sort(names.begin(), names.end());
+  std::lock_guard lock(g_mutex);
+  if (g_lives.empty()) return;
+  const auto now = Clock::now();
+  for (auto it = g_lives.begin(); it != g_lives.end();) {
+    if (std::binary_search(names.begin(), names.end(), it->first)) {
+      ++it;
+      continue;
+    }
+    CloseLife(it->first, it->second, now);
+    it = g_lives.erase(it);
+  }
+}
+}  // namespace bf1943::server_stats
+
 // ---- the hooks
 
 // Set while the game handles a kill whose victim is a bot (the server thread's, as the awards it gives meanwhile).
 bool g_bot_victim = false;
+// Set while a mode's own kill runs (server_stats::ModeKill): its awards and its death are not the player's.
+thread_local int g_mode_kill = 0;
+namespace bf1943::server_stats {
+ModeKill::ModeKill() { ++g_mode_kill; }
+ModeKill::~ModeKill() { --g_mode_kill; }
+}  // namespace bf1943::server_stats
 
 REX_EXTERN(__imp__sub_823F8960);
 REX_HOOK_RAW(sub_823F8960) {
   // A bot gets no award: the game would look up its score record, which a bot has none of (bots.cpp; run bots_s1d,
   // a null read after a bot's "flagcapture").
   if (REXCVAR_GET(server) && bf1943::BotIsPlayer(ctx.r4.u32)) return;
+  if (REXCVAR_GET(server) && g_mode_kill > 0 && ctx.f1.f64 < 0.0) {
+    static int said = 0;
+    if (said < 5) {
+      ++said;
+      REXLOG_INFO("BF server stats: the mode's own kill: its award {:+.0f} made 0", ctx.f1.f64);
+    }
+    ctx.f1.f64 = 0.0;
+  }
   if (REXCVAR_GET(server)) {
     const std::string name = PlayerName(base, ctx.r4.u32);
     if (!name.empty()) {
@@ -307,8 +359,8 @@ REX_HOOK_RAW(sub_82409708) {
     }
     // A death to a bot is no death for the stats either (a player's K/D stays the players' own).
     if (!vname.empty() && !(killer && bf1943::BotIsPlayer(killer))) {
-      AddLocked(vname, "deaths", 1);
-      if (killer == victim) AddLocked(vname, "suicides", 1);
+      if (g_mode_kill == 0) AddLocked(vname, "deaths", 1);
+      if (killer == victim && g_mode_kill == 0) AddLocked(vname, "suicides", 1);
       CloseLife(vname, g_lives[vname], now);
     }
     static int logged = 0;
@@ -316,6 +368,35 @@ REX_HOOK_RAW(sub_82409708) {
       ++logged;
       REXLOG_INFO("BF server stats: {} killed {}{}", kname.empty() ? "(the world)" : kname, vname.empty() ? "?" : vname,
                   headshot ? " (headshot)" : "");
+    }
+  }
+  // Santa's Air Raid (xmas_coral.cpp): an enemy killed scores points for the killer's team, bots' kills too (outside
+  // this file's lock: the mode takes its own).
+  // A pilot or driver killed by the world or by themself (a crash) within 10 s of a hit by the other side on their
+  // vehicle is the kill of the one who hit it.
+  if (REXCVAR_GET(server) && ctx.r5.u32) {
+    uint32_t killer = ctx.r4.u32;
+    const uint32_t victim = ctx.r5.u32;
+    if (!killer || killer == victim) {
+      uint32_t by = 0;
+      if (bf1943::LastEnemyHitOn(victim, 10.0, &by)) {
+        killer = by;
+        if (::bf1943::xmas_coral::BotsFly())
+          REXLOG_INFO("BF xmas coral: {} went down after a hit by {}: their kill", AnyPlayerName(base, victim),
+                      AnyPlayerName(base, by));
+      }
+    }
+    if (killer && killer != victim) {
+      const std::string kname = AnyPlayerName(base, killer);
+      if (!kname.empty())
+        ::bf1943::xmas_coral::NoteKill(int(L32(base, killer + 48)), kname, int(L32(base, victim + 48)), nullptr);
+    }
+    // Present Run (xmas_presents.cpp): a carrier killed drops its present at once; by the other team, the intercept.
+    {
+      const bool by_other = killer && killer != victim;
+      ::bf1943::xmas_presents::NoteKill(by_other ? int(L32(base, killer + 48)) : 0,
+                                        by_other ? AnyPlayerName(base, killer) : std::string(), victim,
+                                        int(L32(base, victim + 48)));
     }
   }
   bf1943::BotsNoteKill(ctx, base, ctx.r4.u32, ctx.r5.u32);  // where it happened: what the bots learn

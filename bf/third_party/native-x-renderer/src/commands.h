@@ -88,6 +88,9 @@ struct Command {
   uint32_t clear_stencil = 0;
   // Resolve: the call's return address (the profile's upscale_resolve_caller, D119).
   uint32_t caller = 0;
+  // Resolve: the game reads its destination on the CPU (the profile's cpu_read_resolves): its texels are read back
+  // into guest memory as it runs (D430).
+  bool read_back = false;
 
   // BeginTiling: the tile count and the size of the whole image; EndTiling: a resolve destination given;
   // query: the sample count address; frame end: the frame number.
@@ -112,6 +115,7 @@ struct Command {
     has_color = has_rect = has_texture = has_source_rect = has_dest_point = scene_caller = false;
     clear_stencil = 0;
     caller = 0;
+    read_back = false;
     has_matrix = on = false;
     swap_tag = 0;
   }

@@ -19,6 +19,7 @@
 // capitals `cap` pixels high (the H's rows), their advances and kerning as the game's tables have them.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -60,6 +62,7 @@ struct Font {
   int cap_rows = 0, cap_top = 0;  // a capital's rows and its offset from the line's top (H, else A)
   std::map<int, Glyph> glyphs;
   std::map<std::pair<int, int>, int> kerning;
+  std::set<int> boxes;         // codes whose glyph is the font tool's placeholder box (FindBoxes)
   std::vector<uint8_t> alpha;  // w x h, untiled
   ImFontAtlasRectId rect = ImFontAtlasRectId_Invalid;
 };
@@ -245,6 +248,27 @@ bool EnsureRect(Font& f) {
   return true;
 }
 
+// The codes that have only the font tool's placeholder: in every one of the game's atlases some 200 codes (Artbrush's
+// \u00cb and \u00c7 among them, 13 Dec 2026, run u4fr: French "NO\u00cbL" drew a box) share one and the same bitmap, the
+// same size and metrics. A real letter shares its bitmap with one other code at most (a lower case letter drawn as
+// its capital), so a bitmap shared by 16 or more is the box.
+void FindBoxes(Font& f) {
+  std::map<std::pair<std::array<int, 5>, uint64_t>, std::vector<int>> same;
+  for (const auto& [c, g] : f.glyphs) {
+    if (g.w <= 0 || g.h <= 0) continue;
+    uint64_t h = 1469598103934665603ull;  // FNV-1a over the glyph's ink
+    for (int y = 0; y < g.h; ++y)
+      for (int x = 0; x < g.w; ++x) {
+        const int ax = g.x + kInkShift + x, ay = g.y + kInkShift + y;
+        const uint8_t a = ax < f.w && ay < f.h ? f.alpha[size_t(ay) * f.w + ax] : 0;
+        h = (h ^ a) * 1099511628211ull;
+      }
+    same[{{g.w, g.h, g.min_x, g.y_offset, g.advance}, h}].push_back(c);
+  }
+  for (const auto& [key, codes] : same)
+    if (codes.size() >= 16) f.boxes.insert(codes.begin(), codes.end());
+}
+
 // The font called `name`, loaded once from its cache in the user folder; normal_large also from the game itself
 // (its old path; the others are prepared on the worker, BfFontPrepare).
 Font* Get(const std::string& name, const fs::path& game_dir, const fs::path& user_dir) {
@@ -262,9 +286,10 @@ Font* Get(const std::string& name, const fs::path& game_dir, const fs::path& use
       f.ok = true;
     }
   }
+  if (f.ok) FindBoxes(f);
   if (f.ok || name == kLegacy)
-    REXLOG_INFO("BF menu font {}: {} ({} glyphs, {} kerning pairs, {}x{}, capitals {} rows)", name,
-                f.ok ? "ready" : "not found", f.glyphs.size(), f.kerning.size(), f.w, f.h, f.cap_rows);
+    REXLOG_INFO("BF menu font {}: {} ({} glyphs, {} placeholders, {} kerning pairs, {}x{}, capitals {} rows)", name,
+                f.ok ? "ready" : "not found", f.glyphs.size(), f.boxes.size(), f.kerning.size(), f.w, f.h, f.cap_rows);
   return f.ok ? &f : nullptr;
 }
 
@@ -368,6 +393,16 @@ float BfTextWidth(const std::string& text, float cap) {
     prev = c;
   }
   return w;
+}
+
+// Whether the font `name` has a real glyph for every letter of `text` (spaces aside): not missing, not the placeholder
+// box (FindBoxes). The game's atlases miss a few of our translations' capitals (13 Dec 2026: Artbrush has no \u00cb).
+bool BfFontHasNamed(const std::string& name, const std::string& text) {
+  const Font* f = Get(name, g_game_dir, g_user_dir);
+  if (!f) return false;
+  for (const int c : CodePoints(text))
+    if (c != ' ' && (!f->glyphs.count(c) || f->boxes.count(c))) return false;
+  return true;
 }
 
 // The width of `text` in the font `name`, its capitals `cap` pixels high, `track` extra pixels after each glyph.

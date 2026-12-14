@@ -41,7 +41,36 @@ stay as they are, no other file's name may contain them, and the program's own v
    more than before at a steady 45 FPS or at an uneven 38 to 66 FPS. About an hour and a half; it waits for the PC's
    game test slot. Its `report.md` goes to the owner with the release. A failure is looked into before the release,
    never waved through.
-10. Owner sign off (TekRantGaming) before the release is published.
+10. **The rendering checks** (since 0.4.8.10, the rendering plan's stage 5), on the candidate's `bf-dev` build:
+    1. *The pipeline gate:* a match from a fresh user folder
+       (`python -I tools\bench\gun_turns\gunrun.py <name> <bf-dev folder> 45 none BF_SPAWN_PRESSES=up,up,a,up,lsl,a,a,a`),
+       then `python -I tools\bench\pipeline_gate.py runs\gun\<name>\bf1943.log`. It refuses more than 7 pipelines built
+       in play, any draw skipped in play, and any pipeline or shader failure.
+    2. *The validation tour:* the same match with the Khronos validation layer (`VK_LAYER_PATH` to
+       `deps\vulkan-layers`, `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, its log to a file): no errors. The one
+       known warning, `Undefined-Value-ShaderOutputNotConsumed-DynamicRendering`, is allowed.
+    3. *The health counters* in the run's `BF summary` lines at 0, or at their known numbers: bad positions (skinned
+       draws with bone values not numbers), refused graphics memory blocks, failed pipelines (D402), null page guard
+       zeros.
+    4. *Second start over a new driver:* `GUNRUN_SEED_USER=<a first run's user folder>` with its `.vkcache` driver id
+       changed: the log says "another driver's", the shader page shows ("a new graphics card or driver"), and the gate
+       passes.
+    5. *Picture comparison* of the camera tours on NVIDIA, AMD Windows and the ROG Ally (Intel when there is one), and
+       first person frame bursts at each level's start and at the first sight of bots.
+    6. *The shipped pipeline set:* any renderer change that alters what a stored pipeline means refreshes
+       `bf\data\shaders\5841097E.nxr` in the same change; the build's layout check (`cmake\modification_layout.cmake`)
+       and `tools\nxr_lint.py` (run by `check_package.ps1`) refuse a stale one.
+    7. *The ROG Ally's long match* (AMD, RADV): the candidate's Linux `bf-dev` build and the shipped set in a 5 minute
+       hosted Daybreak match with 23 bots, played in first person with the right stick swung
+       (`NOFREECAM=1 TURN=25,0.4,6 SECS=320 tools/linux/ally/render_check.sh start <name>`, the Ally test harness's
+       rules: its own cache, nothing of the owner's touched). The pipeline gate on its log passes (the NVIDIA match
+       ends at 45 s; Daybreak's later shaders only show here), `tools/bench/bad_positions.py` on its log finds no case
+       inside a shader's declared constants (a case outside them is another shader's data, read only by a bone index past the shader's bones), and
+       `tools/bench/band_scan.py` on its frames flags none. A second run with the bad position guard off (`NANCLIP=0`)
+       is the band's canary: a flagged frame or an inside case there means a source of them came back (the first was
+       the aim matrix's unwritten fourth words, fixed in `bf/src/look.cpp`), looked into before the release even
+       though the guard hides it. Turning matters: without it the aim matrix source never fired.
+11. Owner sign off (TekRantGaming) before the release is published.
 
 ## The minimum test PC profile
 

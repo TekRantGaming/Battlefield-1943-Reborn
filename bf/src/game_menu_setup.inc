@@ -46,6 +46,7 @@
     const ImVec2 ra = st.P(48, 93), rb = st.P(400, 650);
     d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
     d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     kit::Spaced(d, f.typed, st(10), ImVec2(ra.x + st(20), ra.y + st(16)), kit::kKhakiDim, TR("FIRST START \xC2\xB7 ABOUT FOUR MINUTES"), st(2));
     kit::GameText(d, kit::GameFont::kHeadline, st(30), ImVec2(ra.x + st(20), ra.y + st(32)), kit::kCream, TR("SETUP"));
     float y = ra.y + st(78);

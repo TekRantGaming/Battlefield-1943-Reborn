@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -85,9 +86,17 @@ class Builder {
 
 // The level's mesh on a players' server.
 bool Load(const std::string& path, std::string* why);
+// A mesh read from its file but not in use yet (the server optimisation run of 14 Dec 2026: read on the level scan's
+// thread, put in use on the tick by Use, which unloads the one before). Freed unused when dropped.
+struct ReadMesh;
+std::shared_ptr<ReadMesh> Read(const std::string& path, std::string* why);  // null: refused (why says why)
+void Use(const std::shared_ptr<ReadMesh>& mesh);
 void Unload();
 bool Loaded();
 std::string Describe();  // tiles, polygons, the file's map (for the log)
+// Wake Island Frozen (xmas_frozen.cpp): the loaded mesh's water polygons whose middle `ground` says is ground (the
+// frozen lagoon) walked as ground from now on. Returns how many.
+int WaterToGround(const std::function<bool(float x, float z)>& ground);
 
 // A step of a route over the mesh: its point, and whether the route enters a fence's area there.
 struct PathPoint {

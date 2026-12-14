@@ -83,6 +83,22 @@ public:
     }
   }
   uint32_t screen() const { return screen_; }
+  // SetClipMembers: a number member set on each clip found by its whole path (-1 with no root movie).
+  int SetMembers(const std::vector<std::string> &clips, const char *member,
+                 int value) {
+    if (!Value(root_))
+      return -1;
+    int set = 0;
+    for (const std::string &path : clips) {
+      const uint32_t clip = Lookup(root_, path);
+      if (!Clip(clip))
+        continue;
+      const uint32_t number = Call(sub_8295B1A0, {uint32_t(value)});
+      if (number && Pin(number) && SetOn(clip, member, number))
+        ++set;
+    }
+    return set;
+  }
   std::vector<SpawnMouseMarker> Markers(const std::vector<CapturePoint> &points) {
     std::vector<SpawnMouseMarker> markers;
     const uint32_t map = Lookup(screen_, "m_activeSpawnMap");
@@ -435,6 +451,20 @@ private:
     Call(sub_8295C470, {Load(scratch_)});
     return result;
   }
+  // As Set, on another clip (SetClipMembers).
+  bool SetOn(uint32_t clip, const char *name, uint32_t value) {
+    std::memcpy(base_ + scratch_ + 16, name, std::strlen(name) + 1);
+    Call(sub_82958C20, {scratch_, scratch_ + 16});
+    const bool result = Call(sub_82986808, {0x82D13BB8, clip, 0, scratch_,
+                                            value, 1, 0, 1}) != 0;
+    Call(sub_8295C470, {Load(scratch_)});
+    return result;
+  }
+  // A movie clip: of the root's own class, or of the deploy screen's clips'.
+  bool Clip(uint32_t value) const {
+    return Value(value) && Value(root_) &&
+           (Load(value) == Load(root_) || Load(value) == 0x820BEDB0);
+  }
   PPCContext &parent_;
   uint8_t *base_;
   uint32_t root_ = 0, screen_ = 0, scratch_ = 0, old_player_ = 0,
@@ -459,6 +489,22 @@ void SpawnSelectionFocus(bool focused) {
   if (!focused)
     CancelSpawnSelection();
 }
+int SetClipMembers(PPCContext &ctx, uint8_t *base, uint32_t ui,
+                   const std::vector<std::string> &clips, const char *member,
+                   int value) {
+  static thread_local bool busy = false;
+  if (busy || !ui)
+    return -1;
+  busy = true;
+  int set = -1;
+  {
+    AptUi apt(ctx, base, ui);
+    set = apt.SetMembers(clips, member, value);
+  }
+  busy = false;
+  return set;
+}
+
 bool QueueSpawnSelection(const std::string &name, uint32_t entity) {
   std::lock_guard lock(g_mutex);
   return g_focused.load(std::memory_order_relaxed) &&

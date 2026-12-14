@@ -7916,3 +7916,6898 @@ the switch on. The log line says both: `pipelines compile on 14 threads (D135; t
 **Tested:** an M4 Max (16 threads, 15.7 GB available): 0 compiled on 14 threads, -1 and 64 on 16. On a cold Metal
 cache (a new app, all 2,898 pipelines compiled), the 14 threads' Metal compiler processes held 3.6 to 3.8 GB in all,
 about 265 MB each on average and 2 GB the largest: 512 MB a thread leaves room for the uneven ones.
+
+## D265 — A stored vertex variant takes this run's clip bit, and the variant layout is checked at build time (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the NaN clip guard of 30 November (`Modification::vertex::nan_clip`, bit 38, in the black band fix) became
+part of every ordinary draw's vertex variant, and stored records were loaded as they were stored. No record of the
+shipped set (Battlefield 1943's `5841097E.nxr`, 3,371 pipelines merged 27 Nov) had the bit, so from 0.4.8.6 the
+shader page compiled 3,195 pipelines that no draw asked for, and every pipeline a level needed was built in play:
+209 and 291 in two runs of 0.4.8.8 on an RTX 4070 Ti, with 3,730 and 4,285 draws skipped in the level's first minute
+(D28, D34). Players saw this as objects and soldiers missing for a frame or several. The storage rule (storage.cpp:
+bump `kVersion` when the translator's bits change) was missed, and nothing enforced it. The proof by experiment:
+0.4.8.8 with `NXR_NAN_CLIP=0` built 3 in play and skipped 6.
+
+**What:**
+- When a stored translation or pipeline is loaded, its vertex variant's `nan_clip` is worked out for this run (the
+  rule the draws use: the guard on, the device's clip distances, a plain vertex shader), as D164 does for the pixel
+  position bit (`DrawPath::StoredVertexModification`). Records that become the same are prepared once.
+- Stored pipelines of another MSAA setting than this run's are not prepared at start (the shipped set now carries
+  players' 2x and 4x uploads); the log line names how many were left out.
+- A CMake configure step (`cmake/modification_layout.cmake`) hashes the bit fields and `kVersion` of
+  `SpirvShaderTranslator::Modification` and stops the build when they change without the recorded hash changing too,
+  so the next layout change needs a load rule or a version bump. Tested: the header without `nan_clip` fails.
+- The game's merge tool (`tools/shader_list.py`) clears the bits worked out at load before it compares records, drops
+  retired colour formats, and takes players' uploads only when seen in three files and plausible; the shipped set was
+  merged again from the old set, two test runs and the 0.4.8.7 and 0.4.8.8 uploads: 5,409 pipelines (3,148 at MSAA
+  off, 1,111 at 2x, 1,150 at 4x). `tools/nxr_lint.py` checks a shipped set and the package check runs it.
+
+**Tested:** a fresh cache, Wake Island, 8 bots, the same run as the 0.4.8.8 baseline: 2,972 stored pipelines compiled
+at start, 2,261 of the other MSAA settings left out; after the level loaded 0 pipelines built and 0 draws skipped
+(`tools/bench/pipeline_gate.py`).
+
+## D266 — A draw into the game's view waits for its pipeline within a budget a frame (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** a scene draw whose pipeline was still compiling was skipped (D28), so the object was missing until the
+pipeline was ready. Offscreen draws already waited within a budget (D101, D128). TekRantGaming's ruling of 5 Dec 2026
+(decision 2 of the rendering plan): a short hitch is better than an invisible object.
+
+**What:** `native_x_renderer_scene_pipeline_wait_ms` (default 4): a draw into a target of the output's size waits for
+its translations and pipeline until the frame's waits reach that many ms in all (D128's count), then it is skipped as
+before; 0 restores the old way. While any draw waits, the compile threads run at normal priority for the rest of that
+frame (D135 keeps them below normal in play otherwise). The counter line says "draws that waited for theirs (D101,
+D266)". The game side (not here) holds a join until the stored pipelines are made, at most 30 s.
+
+## D267 — The ground fog as a fluid: stable fluids round the eye, the billows carried by the air (2026-11-29, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 29 Nov 2026: the ground fog should behave as a real fluid: drift and swirl, and react to players,
+vehicles and characters moving through it (stirring, wakes, parting and curling back in), with no visible tiling or
+noise loops. References given: Stam, "Stable Fluids" (SIGGRAPH 1999) and "Real-Time Fluid Dynamics for Games" (GDC
+2003); Harris, "Fast Fluid Dynamics Simulation on the GPU" (GPU Gems, ch. 38); Fedkiw, Stam and Jensen, "Visual
+Simulation of Smoke" (SIGGRAPH 2001, vorticity confinement); Selle et al., "An Unconditionally Stable MacCormack
+Method" (2008); Bridson, Hourihan and Nordenstam, "Curl-Noise for Procedural Fluid Flow" (SIGGRAPH 2007); and a video,
+"Ocarina of Time-Style Interactive Ground Fog in Godot" (its title only: no description could be read).
+
+D231's field was a semi-Lagrangian advection of the air's motion with no pressure: what moved through the fog dragged
+the air with it and pushed it outward (a divergent push, so the fog was thinned and piled, not parted), the gusts
+were a value noise scrolled by the clock (an hour's jump at its wrap), and the fog pass read only how much fog the field
+held at the ground under each pixel: the billows themselves never moved with the air, only faded where it was thin.
+
+**What:** `ground_fog.cpp` / `.h`, the same API (Step, Pusher, View, origin), the hooks unchanged (renderer.cpp's
+`StepGroundFog`, tick_blend.cpp's `SetFogMovers`, recoil.cpp's `FogShot`).
+- The field: 256 x 256 texels over 128 m round the eye (was 192 m: half a metre a texel, so a soldier's 0.7 m is
+  several texels and his wake shows), moved by whole texels, stepped at 60 Hz. Textures: the air (x, z in m/s, an
+  expansion rate), the fog (where it was carried from as an x, z offset in metres, how much there is, how stirred),
+  a prediction pair, the divergence and curl, the pressure (R32F), each twice over.
+- Each step, five passes (Stam 1999; Harris 2004 for the GPU layout):
+  1. Predict: each texel's air and fog a step back along the air's motion, the wind and the curl noise, the midpoint's
+     motion (second order in the trace).
+  2. Correct (MacCormack, Selle et al.): the prediction carried forward again and half its error taken off, limited to
+     the range of the four texels it was carried from (so no new extremes, unconditionally stable). Then the forces:
+     vorticity confinement (Fedkiw et al.: ε h (N x ω), from the last step's curl; ε 0.6), what moves through the fog
+     (the air within 1.6 radii, at least a metre, pulled to its motion; the fog within about a radius thrown up, the
+     faster the more; the air it passes stirred; left out 2.5 to 6 m over the ground, a plane), blasts (an expansion
+     rate, below) and shots (D231's strike hole, now with a small expansion).
+     The motion dies down over 5 s; the fog comes back to rest over 12 s.
+  3. The divergence (less a blast's expansion rate) and the curl; the pressure warm-started from the last step's.
+  4. Jacobi, 16 iterations: none at the field's edge (open air), none across what stands (its own value there).
+  5. The projection: the pressure's slope taken off; none into what stands. Now the air goes round a moving soldier:
+     ahead of it the air gives way, behind it the air closes in, and the fog it carries does the same.
+- A blast is a source of divergence in the projection (the explosion as an expansion), not a push the projection
+  would take off at once; the fog thins where it expands.
+- Ambient drift: curl noise (Bridson et al.), the curl of a stream function of two octaves (38 m and 13.7 m) of a
+  gradient noise in x, z and time, brought to nothing where something stands so the eddies go along it. Its lattice
+  wraps at 256 cells each way; its drift with the wind and its time are kept and wrapped at the same 256 on the CPU
+  (in doubles), so it never loops within hours and never jumps. The rain's dimples likewise (D231's were a value noise
+  scrolled by the clock).
+- The fog pass (sky.cpp, D231's surface fog): the field is read at each of the march's eight samples (not once at the
+  ground under the pixel), and the billows are read where the fluid carried that fog from (its offset), so they swirl,
+  part and close in with the air. The offset eases back over 6 s and is held under 8 m, so the noise is never
+  stretched past knowing; the wind's even drift stays the fog pass's own. Stirred fog is worn thinner. The billows'
+  and wisps' noise lattices are turned 37 and 69 degrees from the clumps': their repeats no longer line up (tiling).
+- The step's GPU time is measured by itself (duration queries, logged every 600 steps). `NXR_GROUND_FOG_ITER` (the
+  Jacobi iterations, 16) and `NXR_GROUND_FOG_VORT` (the confinement, 0.6) are a developer's knobs;
+  `NXR_GROUND_FOG_PICTURE=1` with D231's `NXR_GROUND_FOG_DEBUG=1` shows the fluid in a corner (how much fog, over a
+  checkerboard of 2 m squares read where the fog was carried from); `NXR_GROUND_FOG_REACH=<m>` (renderer.cpp) lets the
+  layer lie higher over the sea than its 14 m, for tests on Wake Island's airfield (18.5 m).
+
+**Tested** (dev build, `.build-tools\port012-rebuild-dev.cmd`; the shader test, NXR_SHADER_TEST=1, 0 failed; Wake
+Island, a hosted LAN match, 1280 x 720 window, RX 7900 XTX; 11 runs, none lost the device or logged a renderer error):
+- Cost, the same view and script before and after (the carrier's spawn, swimming toward the island; D231's exe kept as
+  `runs\gf_d231_bin` for it): the fog pass ("fog and rain", `native_x_renderer_gpu_sections`) 0.133 ms a frame with
+  D231 (run gf_before2), 0.138 ms with D267 (gf_after2), the per-sample reads of the field. The fluid by itself 0.062
+  to 0.081 ms a step in every run (its own timer), 60 steps a second: about 4 ms of GPU a second, 0.016 ms a frame at
+  240 FPS. D231's single pass was not timed. At the airfield, with fog all round, the fog pass took 0.208 ms
+  (gf_air_day).
+- Look (the layer 1 m deep and not sparse, `NXR_GROUND_FOG_HEIGHT=1.0`, `NXR_GROUND_FOG_SPARSE=0`, reach 30 m, eight
+  bots): a lane through the fog behind a soldier walking backwards (the player's own body is a mover, radius 0.7), by
+  day and by night (gf_back_day2, gf_back_night2); the fog lying round rocks and walls and off the buildings
+  (gf_air_day);
+  from inside the Sherman driving through it, day and night (gf_tank_day, gf_tank_night). The developer's view
+  (gf_pic, NXR_GROUND_FOG_TEST's mover circling at 8.4 m/s, radius 1.8): a swept hole along its circle with the
+  checkerboard bent round it, the buildings' marks as walls, nothing growing without bound.
+- **Not shown:** a vehicle's wake from outside. Vehicles are first person here; the developer's view is covered by the
+  Sherman's vision port; bots' vehicles reached the fog as movers (the log's radius 2.8 movers) but none was caught in a
+  picture. Two seeks to the jeep were blocked by a fence and a hangar (gf_jeep2, gf_jeep3). Not at 3440 x 1440 (the fog
+  pass scales with the pixels; about 5.4 times this window's). Water, rain and blasts not looked at. The runway takes
+  no fog: its surface is marked as standing in the fog (D231's mark from the view, unchanged).
+
+**30 Nov 2026, the fog in the world (D267, second step).** The user, with a screenshot: the plane in the fog looked
+drawn in front of it, the tire tracks over it, fog seen through a fence; "should render in-world the way clouds do".
+- The surface fog is marched along the whole view ray (sky.cpp): from the eye to what is seen, 150 m at the most, the
+  sky's pixels too, only where the ray is low enough to be in the layer, in 16 steps lengthening with the distance; the
+  terrain's height from one gather a step (`TerrainHeightGather`); wisps only within 70 m. It lies in front of the
+  haze now. What stands in it is hidden by the fog in front of it; nothing has fog painted on it.
+- The fluid no longer takes the fog out where something stands (ground_fog.cpp): the marks' half-metre squares showed
+  round the plane. What stands still stops the air.
+- The fog waits for the world's own draws after the sky dome (renderer.cpp, run gf4_draws: decals that multiply the
+  ground's colour, shader 617653D17C0D6DD5 among them, and lamps' glows, on the dome's targets with the depth test
+  on): it is applied before the first draw that is not one (the effects' layer, the screen's passes).
+  `NXR_FOG_EARLY=1` puts it back before the first draw after the dome.
+- Cost (1280 x 720, the same views): the fog pass 0.306 ms on the carrier's view (0.138 ms with the first step), 0.334 ms
+  at the airfield with the layer forced thick (0.208 ms), 0.183 ms there at the default depth and sparseness; 20
+  steps before the trim cost 0.401 and 0.502 ms. About 5.4 times that at 3440 x 1440: a half-size march is the next
+  saving. No device lost in 9 runs; the shader test 0 failed.
+- **Open:** the tracks under the fog not yet seen in a picture (the test spawns landed in a hangar); the layer fills
+  rooms (it lies on the heightmap, which goes on under roofs); a fine cross-hatch from the march's dither in thick fog
+  close by; walls are still known only where the view has seen them, and the wind is not yet turned by them.
+
+**30 Nov 2026, the fog collides (D267, third step).** The user: "Can we give the fog object collision too? Otherwise it
+just floats through walls and objects. I'd like vehicles, bullets and explosions to also be able to interact with it."
+- **The wind in the air** (ground_fog.cpp): the air's motion is the whole of it now, the wind with it (its own motion
+  eases back to the wind's over 5 s, not to nothing), so the pressure projection turns the wind round what stands as
+  it does the rest; beyond the field the air is the wind. The wind is the surface fog's old drift: 0.05 of the clouds'
+  clock (6 and 3 m a second), four times that in a gale (renderer.cpp).
+- **The billows carried by the air alone** (a flow map): the field holds two layers of where-it-came-from offsets
+  (`field_`, x and z each), carried and lengthened by the air's motion every step and started again in turn every 8 s
+  (`kFlowPeriod`, half a period apart). The fog pass (sky.cpp) reads the billows and the wisps once through each layer
+  and weighs them by a triangle that is nothing when a layer starts again, so its start is never seen; each start
+  takes a new shift in the noise, and the mix is scaled back to either one's contrast. So the billows stop at a wall,
+  go round it and swirl behind it instead of drifting through it with the wind's even drift. Only within 45 m (blended
+  out over 35 to 45 m); beyond, one read drifting with the wind. The patches and clumps (41 to 260 m) drift as before.
+  The fog's amount and stir are a texture of their own (`amount_`, the fog pass's `groundAmountTex`).
+- **The level's rooms stand in the fog** (D222's boxes, `NightRoom`, by day too): the 16 nearest within 96 m are boxes
+  in the field: what stands (the air goes round a house, seen or not), and no fog inside (the fog pass takes it out
+  where the field says a room is). Only the buildings D222 measured have rooms (beach houses, storeroom, factory,
+  hangar, warehouse, tower, lighthouse, bunkers); others fill as before.
+- **A vehicle is a box** (tick_blend.cpp, `FogMover::axis` and `half`): the span of its parts' places along its own x
+  axis and across, the outermost tenth each way left out (a Sherman's whole set spanned 5 by 8.4 m, run gf6_tank), with
+  0.6 m round it: 3.2 by 6.2 m for the Sherman (run gf7_tank). The air in the box goes with it and the fog in it is
+  thrown up, as a soldier's circle was.
+- **Every explosion and bullet strike** (fog_events.cpp; the functions found from the image's type registrations and
+  vtables): `sub_8221C9A8`, ClientExplosionEntity's detonation, its place at +16 and its data's BlastRadius (+0x88)
+  and ShockwaveRadius (+0x94): a blast (`FogBlast`) of 0.7 times the larger reach (2.5 to 12 m). Called for grenades,
+  rockets and satchels (the ghost projectiles, the server's copies), explosive shells and a vehicle's death.
+  `sub_8222DE28`, ClientBulletEntity's hit: its place at the hit +0, the bullet's motion at +80; its last 30 m as a shot
+  (`FogShot`). Both run on each player's game for what happens near it, not only for the player's own (bots' grenades
+  86 to 130 m away and their rifle grenade's strike were logged, run gf5_room; the player's own strikes, gf5_room2).
+  D231's own shot from recoil.cpp stays (the line along the view).
+- Developer's switches: `NXR_GROUND_FOG_FLOWMAP=0` the billows read once, drifting, as before (to compare);
+  `BF_GROUND_FOG_FLOW_AB=1` with the layers and without by turns, 600 frames each.
+- **Tested** (dev build; the shader test 0 failed; Wake Island, 1280 x 720, RX 7900 XTX; 9 runs, no device lost):
+  - Cost, the same walk at the airfield with the layers and without by turns (runs gf8_ab_*): the fog pass 0.180 ms
+    against 0.176 ms at the default depth and sparseness; 0.51 to 0.59 ms against 0.35 to 0.37 ms with the layer forced
+    thick (2 m deep, no gaps, the eye in it), where every sample is within 45 m. The fluid 0.069 to 0.077 ms a step (it
+    was 0.062 to 0.081 ms).
+  - The fluid's view: the Sherman's wake a trail of thinned, stirred fog (gf6_tank); the room boxes as walls in it.
+  - **Not shown or not done:** the billows bending round a wall in a picture (the developer's view is too small to
+    see the 2 m checkerboard shear at this wind; the wind is 0.3 m/s); a building at the airfield still filled with fog
+    (taken here for a hangar's hall missing from D222's rooms: it is the storeroom, one of them; the cause was the
+    depth, the fourth step below); walls are still found
+    from the view only where the view has seen them; other players' bullets in flight (only where they strike);
+    a ceiling test from the view (a roof seen overhead) was tried and left out: it marked nothing under the hangar's
+    ceiling (run gf6_air).
+
+**30 Nov 2026, the fog in the world's depth indoors (D267, fourth step).** The storeroom by Wake Island's airfield (D222's
+storeroom room, the soldier's spawn in the tests) still filled with fog after the third step. The room was known to
+the fog pass (`NXR_GROUND_FOG_PROBE=1`: inside a room at the eye; `=2`: inside a room 3 m along every ray), but the
+march ran through its walls: the depth it read held only the first person weapon (`=3`, the stored depth in bands:
+black everywhere but the gun; run gf10_depth). The fog is applied after the world's draws when the game draws its sky
+dome (8ABF56776060E64C, the second step); indoors the dome is not drawn, and the fog waited for the frame's end, by
+which the weapon's draws had cleared the depth (D162 met the same at night).
+- renderer.cpp: D162's copy of the world's depth (at the game's own depth copy for its ambient occlusion, before the
+  weapon clears it) is made whenever the fog is on, and handed to the fog pass (`Sky::Inputs::world_depth`).
+- sky.cpp: the fog pass takes the nearer of the view's depth and that copy at each pixel (`worldDepthTex`): the weapon
+  where it is, the world elsewhere. Where the fog comes after the world's draws, as outdoors, the two are the same.
+- `NXR_GROUND_FOG_PROBE=1`, `2`, `3` (a developer's): the fluid at the eye in a corner; the room 3 m along each ray and
+  how far the depth says what is seen is; the stored depth in bands (over 0.02 red, over 0.004 green, over 1e-5 blue).
+- ground_fog.cpp: a room's fog is gone at its walls' inner faces and fades over 0.45 m outward, inside the walls (it
+  faded over the last 0.3 m inside, and a wisp crept along a wall's foot in the storeroom, run gf10_look).
+- Tested (the shader test 0 failed; runs gf10_look, gf10_look2): the storeroom clear of fog inside, to its walls and
+  corners, the fog seen outside through its open side and its door, the gun not fogged. Not looked at again: the fence the user saw distant fog through (it may
+  be the same cause where the dome was not drawn); the cost of the extra depth copy (one full-size copy a frame).
+
+## D268 — The storm's bands stirred into cloud: a turbulence field for the clouds' shape, detail and the storm's carried cloud (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026, with a picture: "Some weird funnel strands are showing up": during a storm long, smooth
+tubes and swirls of cloud crossed the sky, one with a faint seam. An earlier session found the cause (its note
+`cloud-strands-findings.md`): not D211's roll cloud and not the flow map's period, but the storm's carried cloud amount
+(D234, the fluid's `kCloudBody`), a smooth field on the ground's plan, drawn as a whole cover plus D217's deck fill
+through whole columns, with the shape read 9 km to a tile: a band was that field's contour stood upright.
+
+**What** (sky.cpp `cloud_density`, shared by the clouds' march and the fog pass's cloud shadows):
+- A turbulence field (after three-geospatial's turbulence texture, Takram, MIT: the curl of a Perlin noise): the
+  weather map is RGBA8 now, its b and a the curl of a four octave potential (`WeatherMap`), 7.2 km to a tile (swirls
+  of 2.4 km down to 300 m, each octave's push a third of the one before's). No new texture or binding.
+  `cloud_turbulence` reads it further along with the height (0.8 m a metre) and with the clouds' clock, so no column
+  is pushed one way through its whole depth.
+- The storm's flow map and carried cloud are read where the turbulence stirred them from (to 220 of the layer's
+  metres); the shape and the detail likewise (to 230 m through a storm band's depth; in fair weather to 150 m at the
+  clouds' feet and none from 45% of the way up, as three-geospatial weights it toward the base).
+- D217's fill: its edge is the carried field broken by the shape's billows (less toward the storm's core), its
+  underside hangs lower from place to place (to a fifth of the column's depth), and the fill itself is worn by the
+  detail (from the detail's third mip level in the fill).
+- D211's roll cloud rewritten as the trial patch had it: the tube only an envelope, carved by the shape and eroded by
+  the detail, every along-the-front noise read at the point on the ring (the breaks were placed by `atan` and jumped
+  where the angle wraps: the seam).
+- `NXR_SKY_DEFINES=OLD_CLOUDS`: the clouds as before D268 to D271, for comparisons from one build.
+
+**Tested** (dev build, Wake Island, 17:00, weather 80, ground fog 60, 16 bots, 1280 x 720, RX 7900 XTX; runs
+cl_storm_old with OLD_CLOUDS and cl_storm_final; pictures `clouds_storm_before_after_70.png` and `_130.png` in the
+session's notes): the bands' sides billow in and out where they were one smooth contour; no seam. The offline shader
+test 0 of 7 failed; no device lost. The clouds' march 0.53 ms before, 0.62 ms after in the storm (0.45 and 0.46 ms in
+fair weather, cover 25%).
+**Wrong turns, for whoever tunes this:** thin bright veins all over the deck's underside came with the first build and
+stayed through five guesses (the push folding the noise, the underside's cell noise, the detail's cell borders, the
+fill edge's cell noise): they were D271's cause, the base rising with the cloud's kind, which the stirred storm field
+creased. A push of 620 m did fold the noise as well (denser veins); the amounts above are under the fold bound.
+**Not done:** a band's body is still a broad smooth sheet from below (the shape's scale, 9 km; a finer shape is the
+next step); the roll cloud was not seen on screen in these runs (the storm at a fixed 80% has no gust front coming in).
+
+## D269 — Rough air in cloud: a vehicle's view buffeted and its stick nudged by the cloud's density at the eye (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "We can even add turbulence when flying directly through a cloud", and later: "When I
+was talking about turbulence, I was talking about turbulence of the plane flying through clouds."
+
+**What:**
+- sky.cpp `Sky::ProbeCloudAtEye`: every eighth frame the clouds' own pixel shader draws one pixel with `bolt.w`'s 8 set
+  (the mean of `cloud_density` at the eye and 25 m round it, over the clouds' strength), copied to a staging texture
+  and read four frames later (`MAP_FLAG_DO_NOT_WAIT`). So it is the cloud as drawn: the storm's, the stirred shapes.
+- `cloud_buffet_` follows it (0.03 to 0.45 of the density, a second to come and to go) while the player is seated in
+  a vehicle (`SetEyeOnFoot` false, `SetEyeInWorld` true). On foot nobody is in the layer.
+- The view: added to D251's shake in the lens pass (`drift`): 2 to 9 Hz, to 0.45% of the view's height and a fifth of a
+  degree of roll, in bumps that come and go within a second or two.
+- The stick (bf/src/auto_join.cpp, the pad hook; `native_x_renderer::CloudBuffet()`): the left stick nudged by a slow
+  wander of up to a tenth of its travel and a bump of up to a third for a fifth of a second every second or two.
+- `native_x_renderer_cloud_buffet` (default on) turns both off. `NXR_CLOUD_BUFFET_TEST=<0 to 1>` forces the amount;
+  `NXR_CLOUD_BUFFET_LOG=1` logs what is read.
+
+**Tested** (run cl_probe: seated in the carrier's Corsair with `NXR_CLOUD_LIFT=650`, cover 95%): the cloud at the eye
+read 0.70 to 0.75, the buffeting 1.00, the left stick's values moving in the pad log with no input.
+**Not tested:** a real flight through cloud. Scripted, the Corsair takes off (the left trigger is its throttle) but
+neither stick pitched it in the test profile (runs cl_plane): it flew level out of the map. How it feels, and whether
+the stick's bumps are too strong or too weak in a dogfight, is for the user to judge.
+
+## D270 — Ground bounce on the clouds' feet (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the task: better clouds drawing on three-geospatial (Takram, MIT). Its clouds add the light the ground sends
+back up; ours had only the sky's ambient at the base, and from the ground the bases were heavy.
+
+**What:** sky.cpp `kCloudPS`: the sun on the ground between the clouds' shadows (less of it the more the sky is
+covered) and half the fog's colour, 28% of a third of it, on the lower half of the layer, falling off with the square
+of the height. Theirs marches down to the ground for its shadowing; this takes the height in the layer for it (no
+samples). Before D223's storm darkening, which takes it with the rest. Off with `OLD_CLOUDS`.
+
+**Tested** (runs cl_f25_old and cl_f25_new, Wake Island, 10:00, cover 25%): the bases a little lighter, nothing else
+changed. A small effect by itself.
+
+## D271 — One flat base for every cloud (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026, of the test shots: "those clouds look indented upward, or almost curved like an
+umbrella". The base rose with the cloud's kind (`local_type` squared times 400 m), and the kind is tallest in the
+middle of a mass of cloud and in a storm's bands: the middle of every underside stood higher than its rim, a vault
+from below, and a storm's deck hung down at its edges. It was so before D268 (the same in the OLD_CLOUDS shots).
+
+**What:** sky.cpp `cloud_density`: no rise (`base_rise`; the old rise with `OLD_CLOUDS`); the base's slow wander of
+150 m either way is kept, and the layered sky's bands take their own heights as before.
+
+**Tested** (runs cl_storm_final, cl_f25_new): undersides level in fair weather and under the storm; the thin veins on
+the storm deck's underside (D268's wrong turns) gone with it. D234's note about the ordinary clouds' base 400 m under
+the storm's round a hurricane's eye no longer applies; a hurricane was not run again.
+
+## D272 — Heaped cumulus: the clouds' shape at half its scale, carved again, finer detail, a clumped cover map (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026, with a picture of three-geospatial's clouds (Takram, MIT): heaped cumulus, white where
+the sun is on them and shaded under, where ours were a few large smooth masses. Their numbers: the shape 3.3 km to its
+tile (ours 9 km), the detail 170 m (ours 1.4 km), a cell noise for the cover.
+
+**What** (sky.cpp; all off with `NXR_SKY_DEFINES=OLD_LOOK`, and with `OLD_CLOUDS`):
+- `shape_scale` 4500 (9000 before). This is the change that matters: the clouds are what the shape noise makes of the
+  cover, and at 9 km its billows, and so the clouds, were masses of several kilometres whatever the cover map held.
+- The same volume read again twice as fine carves a cloud into heaps of some 500 m, more toward the top (the feet stay
+  whole); not for the light's samples (they are most of the march's; the look is the same without, runs cl_l_new3 and
+  cl_l_new4; `MID_IN_LIGHT` puts it back).
+- The detail 560 m to its tile.
+- The light: the feet's ambient 0.34 of the fog's colour (0.45), a billow's lit side to its shaded one 1.55 to 0.4
+  (1.35 to 0.5).
+- The weather map's cover: 55% cells of 5, 2.5 and 1.25 km (`WeatherMap`; `NXR_WEATHER_OLD=1` the smooth noise). By
+  itself it changed little (run cl_l_new2: the same masses in the same places); kept for the gaps it puts in a mass.
+- Not changed: fluid.cpp's `kCloudBody` still reads the shape at 9 km where it asks how readily the storm's cloud grows
+  (a readiness, not a picture; the storm's bands looked right, run cl_l_storm4).
+
+**Tested** (dev build, Wake Island, 1280 x 720, RX 7900 XTX; pictures `clouds_fair_before_after.png`, `_b.png` and
+`clouds_storm_before_after_70.png` in the session's notes): at 16:00 with 30% cover a field of separate heaped cumulus
+where there were three or four smooth masses (runs cl_l_old with OLD_LOOK, cl_l_new4); the storm's bands lumpy cloud
+with lit turrets at their edges, not smooth sheets (run cl_l_storm4, against cl_storm_old). The shader test 0 of 7
+failed; no device lost. The clouds' march: fair 0.42 ms before, 0.47 ms after; the storm 0.53 ms before D268, 0.66 ms
+after D272.
+**Not done or not seen:** the light is still flatter than the reference's at a low sun (one warm tone: run cl_l_low3);
+3440 x 1440 and its cost there; a hurricane; night; the clouds from above or from a plane; the clouds' shadows on the
+ground (the fog pass shares `cloud_density`, so they follow, unseen here); the cover setting now gives more, smaller
+clouds for the same number, which the match's weather presets were not retuned for.
+
+## D273 — The clouds' light: the shade from the sky above, the sun's side kept the sun's colour; rims worn finer (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Tune clouds more". After D272 the clouds were heaped but one tone: an even pale grey
+by day, all the horizon's pink at a low sun (run cl_l_low3), where the reference's are white in the sun and blue-grey
+in their shade.
+
+**What** (sky.cpp `kCloudPS`, `cloud_density`; `NXR_SKY_DEFINES=OLD_LIGHT`: as before D273):
+- The ambient on a cloud is the sky's upper colours (45% `mid_color`, 55% `zenith_color`), with 8% of the fog's
+  colour at its foot and 25% at its top. It was the fog's colour, the haze at the horizon: warm at dusk, so shade and
+  sunlight were one colour.
+- The blue-grey of a dense core is on the shaded light only; the sun's own light keeps the sun's colour (warm
+  white on thin wisps as before). Over both, it greyed the lit sides of the thick clouds. The sun's term 0.95 (0.8).
+- The detail's finer cells weigh more (0.5, 0.3, 0.2 for 0.625, 0.25, 0.125) and the edges are worn further (0.82 for
+  0.7) outside a storm.
+
+**Tested** (dev build, Wake Island, 30% cover, 1280 x 720; runs cl_g_old13/cl_h_new13, cl_g_old17/cl_g_new17,
+cl_h_storm; pictures `clouds_light_before_after_13h.png`, `_1730h.png`, `clouds_storm_after_D264.png` in the
+session's notes): at 13:00 white sunlit rims against blue-grey shade; at 17:30 pink lit sides against blue-violet
+shade; the storm a dark blue-grey deck with lit turrets. The shader test 0 of 7 failed (a first try gave no line
+within its minute; passed when run again); no device lost. The clouds' march 0.49 ms fair, 0.67 ms in the storm.
+**Not seen:** night (the zenith is dark there: the moon's own term carries it), an overcast, dawn, 3440 x 1440.
+**The user's verdict after it:** "They still don't look like our three-geospatial references": the next step is their
+cloud model ported whole (density and light), with textures recreated to their recipes, not more tuning of ours.
+
+## D274 — The clouds shade themselves: the light's way sees the heaps and the detail, in short first steps (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026, with three-geospatial's picture again: "Our clouds still seem so smooth compared to
+the defined shadows and sparse fluff one in the reference." A cloud's body was one even tone with a bright rim: the
+march toward the sun went through the plain shape (no heaps, D272; no detail) in five steps of 80 m, so a lump could
+not shade the one behind it.
+
+**What** (sky.cpp; `NXR_SKY_DEFINES=OLD_SHADE`: as before D274):
+- The light's five steps end at 25, 70, 150, 290 and 480 m (80 to 400 m). A global, `light_fine`, set before each,
+  tells `cloud_density` what that sample sees: the nearest two the heaps and the detail (from the detail's third mip
+  level; from its second the shade was no better and no less grainy), the third the heaps, the last two the plain
+  shape as before. The fog pass's cloud shadows on the ground are unchanged (`light_fine` 0).
+- The cloud to its own light: 0.065 of the optical depth (0.045).
+- The detail 420 m to its tile (560 in D272).
+- Tried before this and dropped: three-geospatial's own density function (their sampleWeather and sampleMedia) with
+  our textures and light, as a second model (`tg-density-trial.patch` in the session's notes): soft white puffs with
+  less in them than ours. Their look is their light, not their density recipe.
+
+**Tested** (dev build, Wake Island, 16:30, 45% cover, level views, 1280 x 720; runs cl_s_old with OLD_SHADE, cl_s_new2;
+pictures `clouds_shade_before_after_a.png`, `_b.png` in the session's notes): lit patches and dark creases inside the
+clouds' bodies where they were even, the rims more broken. A storm at 80% (run cl_s_storm): the deck dark with lit
+turrets, no device lost. The shader test 0 of 7 failed. The clouds' march: fair 0.45 ms before, 0.50 ms after; the
+storm 0.67 ms (D273) to 0.76 ms: 0.53 ms before D268, so 43% more in a storm since the morning.
+**Not done:** the storm's cost (the fine light samples could be left out under a storm's deck, where little of it
+shows); 3440 x 1440; night; what still separates these from the reference is outside the clouds' own shader: the sky's
+colours, one cloud's shadow on another and on the air (their shadow maps), the shafts.
+
+## D275 — The clouds' shadow map: one cloud's shade on another, a tall cloud's on its own foot (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Cloud shadow map, then sky next". After D274 a cloud shaded itself over the 480 m its
+light's steps reach and no further: no cloud was in another's shade, and a tall cloud's foot was as bright as a
+shallow one's. three-geospatial (Takram, MIT) has beer shadow maps for this.
+
+**What:**
+- sky.cpp `Sky::DrawCloudShadow`: 512 x 512 texels over 32 km of the layer round the eye, its middle moved by whole
+  texels. The clouds' own pixel shader draws it with `bolt.w`'s 16 set (no second copy of `cloud_density`'s inputs or
+  pipeline): each texel a ray from the layer's top down against the light (held no lower than 7 degrees, so it stays
+  finite at dawn and dusk), 24 steps through the shape and its heaps; stored as theirs are: where the cloud begins
+  along it, its mean density from there to its end, all of it (RGBA16F). Two textures by turns, since the pipeline
+  holds the map as an input while one is drawn. Drawn every third frame (every frame it was 0.10 ms, a fifth again
+  of the march, run cl_m_new); the constants carry where the map in use was drawn (`shadow_map`).
+- `kCloudPS`: after the light's five steps, the cloud beyond their 480 m from the map: its mean density times as
+  much of the way to the layer's top as lies past where its cloud begins, no more than all it holds. None beyond
+  the map (it fades out over its last 4%).
+- `NXR_CLOUD_SHADOW=0`: no map drawn or read. `NXR_SKY_DEFINES=NO_CLOUD_SHADOW`: the read compiled out.
+
+**Tested** (dev build, Wake Island, 16:30, 45% cover, level views, 1280 x 720; runs cl_m_old with NXR_CLOUD_SHADOW=0,
+cl_n_new; pictures `clouds_shadowmap_before_after_a.png`, `_b.png` in the session's notes): the clouds behind and
+under larger ones slate-grey where all were lit alike, bodies and feet darker and more varied. With the other
+session's sun rays on (D279; run cl_n_rays against cl_n_norays, 17:20, `clouds_sunrays_off_on_1720.png`): a glow
+about the sun over the clouds, nothing doubled or broken. A storm at 80% (run cl_n_storm): no device lost. The shader
+test 0 of 7 failed. The clouds' march: fair 0.50 ms without, 0.54 ms with; the storm 0.76 ms both ways.
+**Not done:** the fog pass still marches the clouds for their shadows on the ground (D214): it could read this map
+(cheaper, and the same shadows as the clouds wear); the shafts in the air under the clouds (their shadow length);
+night under the moon was not looked at; 3440 x 1440; a map beyond 16 km from the eye (far clouds are unshaded by it).
+
+## D276 — A physical sky, as a trial behind a switch (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: three-geospatial's "atmosphere swap is worth a look", and "Cloud shadow map, then sky
+next". Our sky is four painted colours mixed by the height of the view (`sky_color`, the palette of `Sky::Fill`);
+theirs (Takram, MIT) is Bruneton's precomputed atmospheric scattering.
+
+**What** (sky.cpp `kCommon`; only with `NXR_SKY_DEFINES=PHYS_SKY`, so nothing changes by default):
+- `phys_sky`: the sun's light scattered once by the air (Rayleigh, 8 km scale height), by its haze (Mie, 1.2 km,
+  g 0.8) and thinned by the ozone, marched along the view ray in 16 steps (short near the eye) with 6 toward the sun
+  at each, the planet's own shadow taken; a small even term for the light scattered more than once. The constants are
+  the literature's (Bruneton and Neyret 2008; Hillaire 2020). No look up tables and no asset: written for the trial.
+- Its brightness: times 26, then a shoulder (x / (1 + 0.7 x)), so the horizon is about 1 and keeps its colour. Without
+  one, at a scale matching the painted zenith, everything under 20 degrees was white (run cl_p_new12's first).
+- `sky_color` takes it for the painted bands by day and leaves out the painted glow about the sun (the haze makes
+  one); the night, the stars, the moon and the sun's disc are as they were.
+- Not touched: the palette (`fog_color`, `horizon_color`, `mid_color`, `zenith_color`, `sun_color`), which the
+  clouds, the fog, the haze, the sea's reflection and the storm's greying all read.
+
+**Seen** (dev build, Wake Island, 35% cover, 1280 x 720; runs cl_p_old12/17/07 and cl_p_new12/17/07; pictures
+`sky_painted_vs_physical_1200.png`, `_1720.png`, `_0700.png` in the session's notes, painted left, physical right): at
+noon a deeper blue overhead paling to a bright horizon, where the painted sky is one saturated blue; at 17:20 and
+07:00 a blue-grey sky with a warm glow about the low sun, where the painted one is pink and purple all round. The
+clouds keep the painted palette's pink at dusk against it: the two no longer agree. The sky's draw 0.04 ms painted,
+0.13 ms physical.
+**What a swap would take** (not done; for the user's say):
+1. The palette from the same physics, on the CPU: the sun's colour (its light through the air), the sky's colours at
+   the heights the palette names, the fog's: so the clouds, fog and sea follow the sky. This is the real work.
+2. Its cost: a small sky-view table drawn when the sun moves (Hillaire's way), read by the sky pass.
+3. The weather: more haze (Mie) with the fog's setting and the storm, in place of the palette's greying.
+4. Twilight and night: the painted night kept, blended in as the sun goes under.
+5. Left alone: the game's own sky when the weather is off (D254).
+three-geospatial's precomputed tables (downloaded for reference, not in the repository) are not needed this way.
+
+## D277 — The physical sky by default: the palette from it, a table for its cost, haze by the weather, a longer golden hour (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026, of D276's trial and its list of what a swap would take: "Yes, full swap".
+
+**What:**
+- `native_x_renderer_physical_sky` (default on; off: the painted sky and palette exactly as before). `phys` in the
+  sky's constants: x on (2 once the table is drawn), y the haze, z this draw fills the table, w the air's depth
+  toward a low sun.
+- The palette (`Sky::Fill`): kCommon's `phys_sky` and `ps_to_sun` again on the CPU (`namespace phys`: the same
+  constants and steps; change one and change the other). The sun's colour is its light through the air to the eye,
+  its brightest part 1 (its energy is `sun_dir.w`, as before); `zenith_color`, `mid_color`, `horizon_color` and
+  `fog_color` are the sky a quarter turn round from the sun at 70, 22, 6 and 1.5 degrees up. So the clouds' shade
+  (D273), the fog, the haze, the sea's reflection and the storm's greying follow the sky that is drawn. The painted
+  dusk's mixes are not used with it; the night's are, as the sun goes under, and the weather's grey as before.
+- The sky's table (`Sky::DrawSkyTable`, kSkyPS): 192 x 128 texels by direction (across: the angle round from the sun,
+  0 to 180 degrees; up: the square root of the height's sine), drawn each frame by the sky's own shader in a mode,
+  two textures by turns; the sky's pass reads it (`g_phys_day`) instead of marching every pixel.
+- The haze (Mie): 1 on a clear day, plus 5 times the fog's setting and up to 2 with the weather from 30%; under the
+  weather the sky also goes toward the palette's grey, as the painted one did.
+- A longer golden hour: the air toward the sun taken as deeper than it is, to 2.6 times under 3 degrees, as it is
+  from 26 up (`phys.w`, in the shader's and the CPU's sums alike). At its true depth the sun 15 degrees up, an hour
+  before it sets on this clock, is pale straw and the evening looked like early afternoon (run cl_q_new17); the
+  painted sky was pink from 28 degrees down. The glow stays about the sun (the sun's place is not moved).
+- three-geospatial's precomputed tables (Bruneton's; downloaded for reference) are not used and nothing of them is in
+  the repository: the user's "Recreate them for our sky" is this table, made at run time by our own sums.
+
+**Tested** (dev build, Wake Island, 35% cover, 1280 x 720; pictures in the session's notes: `sky_swap_painted_vs_
+physical.png` (painted left), `sky_swap_evening_morning.png`, `sky_swap_storm_fog_night.png`): noon a pale to deep
+blue with white clouds (runs cl_q_old12, cl_q_new12); 16:00 a clear afternoon, 17:12 cream clouds in warm light,
+17:45 a red and orange sunset with the glow at the horizon, 06:24 a golden sunrise, 07:00 morning (runs cl_r_*); a
+storm at 80% at 15:00 a grey deck over a bright horizon, fog at 50% a white sky, 18:40 the painted night (runs
+cl_q_storm, cl_q_fog, cl_q_new19). The shader test 0 of 7 failed; no device lost in any. The sky's draw 0.038 ms
+painted, 0.052 to 0.061 ms with the table.
+**Not seen or not done:** other maps; 3440 x 1440; the sea's reflection and the lit world close up under the new sun
+colour (the deck and the Corsair looked right in passing); the minutes of twilight between 17:50 and night; a
+hurricane; the fog at 100%; the game's own sky with the weather off is untouched (D254) and was not run; aerial
+perspective on far land and far clouds from the same sums (they still fade to `fog_color`); the lens flare and the
+dithering of three-geospatial's effects.
+
+## D278 — The clouds' shadows on the ground from their shadow map; the shafts tried, and left off (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Let's do the shafts and ground shadows next." D214's shadows on the ground marched
+the clouds' density twice a pixel in the fog pass; D275's map already holds all the cloud along the light's way.
+
+**What** (sky.cpp, the fog pass):
+- `cloudShadowTex` (binding 21; past the pass's 16 immutable samplers, so it takes the fallback's linear clamp, which
+  is what it wants). `Sky::Fog` hands the pass the map as the clouds' pass last drew it (`shadow_map`), while it is
+  under half a second old.
+- The ground's shade: one read of the map where it reaches (16 km of the layer round the eye, 4.8 km of the world at
+  the usual scale), `exp(-od * 0.012 * the light's height)`, set to give D235's darkness; beyond it, D214's two
+  samples as before. `NXR_SKY_DEFINES=OLD_GROUND_SHADE`: those only.
+- The shafts: twelve places along the view ray under the clouds, each looked up in the map, weighed by the air's
+  thickness, the share in shade taken off the haze's light and the sky. **Off** (only with
+  `NXR_SKY_DEFINES=CLOUD_SHAFTS`): it draws no beams, only an even dimming of the sky toward the sun under broken
+  cloud, a fifth at most (runs cl_u_new at 16:24, cl_w_new toward a sun 12 degrees up). The shade averaged along
+  6 km of a ray has no stripes left in it. What a working one needs: the light kept per place and not averaged (the
+  beams are where neighbouring rays differ), or D279's screen-space smear fed with this map.
+
+**Tested** (dev build, Wake Island, 1280 x 720): the ground's shade on the deck and the sea as before to the eye
+(runs cl_u_old with OLD_GROUND_SHADE, cl_u_new; fog 0, 8% and 20%); no device lost; the shader test 0 of 7 failed (a
+first try gave no line in its minute; passed when run again). The fog pass 0.126 ms before, 0.137 ms with the shafts
+on; without them not measured again (the ground's read replaces two marches of the clouds' density near the eye).
+**Also seen, and not this change:** at 60% cover and 17:18 the sky is one sheet with little in it, painted or
+physical, with the shadow map or without (`sky_60cover_1718_painted_nomap_new.png` in the session's notes: painted,
+physical without the map, physical with it): purple painted, grey-brown physical. The cover, not the light. At 55% and
+16:24 the physical sky is paler and whiter toward the sun than the painted one's saturated blue
+(`sky_55cover_1624_painted_vs_physical.png`).
+**A first batch of these runs was lost** to something else loading the machine (a run that never left its loading
+screen at 36 frames a second, black pictures): check a run reached "playing" before reading its pictures.
+
+## D279 — The sun's rays: the sky's light near the sun smeared away from it, round what stands before it (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "what existing features can we drastically improve so this game doesn't look like it's
+still being held back by those Xbox 360 limitations?", then, of the list given, sun rays first. Asked for before
+(GRAPHICS-UPGRADES.md's known gaps: "around objects, clouds and the first person view") and never started. (The number:
+D268 to D272 were the cloud session's on the same day.)
+
+**What:**
+- `sun_rays.h`, `sun_rays.cpp` (new): a pass over the finished view at the scene's end (UpscaleScene, after the depth
+  of field), before the game's own bloom and composite, so its bloom and exposure take the rays too. The view is a
+  16-bit float target there (RGBA16F), in the scene's own units.
+  - A half size mask: the sky's own colour where nothing hides it (the nearer of the view's depth and D162's copy of
+    the world's from before the first person weapon, four samples a texel so thin things hide a share), times a glow
+    about the sun's place in the view (0.3 of the height wide). No texel counts for more than three times its blue
+    part, so the sun's disc leads without sparks. Clouds are in the picture: a thick one is dark and gives little.
+  - Smeared toward the sun in three passes of eight taps, each an eighth as long as the one before (512 places along a
+    ray), over 70% of the way to the sun and at most 0.9 of the view's height, a tenth left at its end.
+  - Added to the view, a quarter as much over what is under 1.5 m from the eye, whole from 80 m.
+- renderer.cpp: `native_x_renderer_sun_rays` (0 off, the default; 1 on, 0.95 of that light; 2 strong, 1.4), read every
+  frame. The sun's place: the hour's sun with the day and night on (SkyLightAt, SkyNoonAzimuth), else the game's own
+  light direction, through the view's camera (`NoteViewCamera`: the terrain's world-view-projection of the view whose
+  opaque draws ended last; the night's own record is the frame's first). None with the sun behind the camera, under
+  2 degrees down, fading out to half a view off the screen, and from 40 to 85% of the weather (an overcast). The
+  world's depth copy (D162) is made while the rays are on.
+- game_menu.cpp: Settings > Enhancements > Lighting > Sun rays: Off, On, Strong. Off by default, as the other
+  enhancements since 20 Nov.
+- `NXR_SUN_RAYS_LOG=1` (a developer's): every 600 frames the sun's direction, its place in the view, the camera's rows
+  and the strength. `NXR_SUN_RAYS_SHOW=1`, `2`: the smeared mask, the rays alone.
+
+**Tried first and dropped:** a mask of the picture's brightness over a threshold and a screen blend, as for an 8-bit
+picture: nothing showed, the view being floating point there with the sky far from 1 (runs sunrays9, sunrays10).
+
+**Tested** (the sdk012 dev build, 1280x720, Wake Island's airfield at 17:30, the sun 9 degrees up and in view; the
+shader test 0 of 7 failed): off, strong and on in one run each with the game's painted sky (weather 0, run sunrays13)
+and the renderer's sky under 45% cloud (weather 30, run sunrays14), at strengths 0.6 and 0.95: at 0.95 a warm glow
+about the sun, the palm before it throwing a darker shaft, the huts' roofs hazed; at 0.6 hardly a difference, so On
+was raised to 0.95 and Strong to 1.4. The sun's place agrees with the drawn sun (0.444 0.395 logged, the disc at 568
+284 of 1280x720).
+**Not tested:** the final strengths (0.95 was seen as Strong; 1.4 was not seen); 3440x1440; the first person weapon
+before the sun (the test camera shows none); a sun high up or just off the screen; a storm; MSAA; a temporal upscaler
+(the reduced view); the other three maps; a view without terrain (indoors: no camera is taken there, so no rays); the
+cost (not measured: three half size passes of eight taps and one full size).
+
+**30 Nov 2026, the moon's rays; Off and On only (D279, second step).** The user: "I'd also like to have rays for the
+moon light too", then, shown the moon at 0.95 with its face lost in the glow: "Drop the strong option, just have off
+and on (0.95) for sun, but the moon rays and moon's brightness should be softer at maybe 0.65".
+- renderer.cpp (ApplySunRays): with the day and night on and the sun more than 3 degrees down the light is the moon,
+  opposite the sun (sky.cpp's moon_dir), its rays from 4 degrees up, whole from 12, strength 0.65, tinted its pale
+  blue (0.72 0.84 1). The sun's 0.95; Strong (1.4, never seen) is gone: `native_x_renderer_sun_rays` is 0 or 1 (a
+  saved 2 is on).
+- sun_rays.cpp: over the light's own disc (`Inputs::disc`, the moon's 0.03 of the height, 0 for the sun) a quarter of
+  the rays is added, whole from twice that radius: the moon's face stays.
+- game_menu.cpp: the row's choices Off and On; its text says the moon throws fainter ones.
+- Tested (the shader test 0 of 7 failed; Wake Island's airfield at 19:00, the renderer's sky under 30% cloud, the moon
+  18 degrees up in view): at 0.95 a blue glow over the clouds and the moon a white blot (run moonrays2); at 0.65 with
+  the disc kept, a soft glow round the moon and its seas still seen (run moonrays4). Not tested: the moon behind a
+  palm or a building, the game's painted night sky (weather off: it draws no moon; the rays would come from the bare
+  sky there), a moon high up, the sun's rays again after this change (its numbers are as tested, 0.95).
+
+On by default since 12 Dec 2026 (the user: "Let's also make sun rays on by default"). Off in Settings,
+Lighting, Sun rays still gives the original game's look.
+
+## D280 — A cloud hides the sun: its disc cut by the cloud before it, none of it back through the far clouds' fade (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Why is the sun silhouette so clearly seen through a cloud? the cloud should be able
+to cover/block the sun, which cast's its shadow, and complete coverage would darken the scene."
+
+**Cause:** two things in the sky's pass (kSkyPS), neither in the clouds themselves.
+- The far clouds' fade into the haze (D238) mixed the finished picture back toward the whole sky, the sun's disc in
+  it: about a fifth of the disc at a sun 12 degrees up, more the lower it stood, through any cloud however thick.
+- The disc is six times the sky's brightest and was only multiplied by what the cloud lets through (the march stops
+  at 1%, but a cloud's thinner parts leave a tenth or more): a twelfth of it is still a white disc.
+
+**What:**
+- `g_sun_keep` (kCommon): what shows of the disc and of the tight glow round it (the 400th power's), set by the sky's
+  pass to the square of the clouds' alpha there before it asks for the sky; with the composite's own factor the disc
+  takes the cube: a veil shows a dimmed sun, a cumulus none. The fade of D238 then brings back a sky without them.
+  1 everywhere else (the sea's reflection, the probes).
+- The fog pass: with the eye under the layer and in a cloud's shadow (D275's map read where the eye is), the haze's
+  glow toward the sun falls to a third of itself at the most.
+- `NXR_SKY_DEFINES=OLD_SUN_THROUGH`: both as before.
+- Not changed: how dark a cloud's shadow is on the ground (45% of the scene at the most, about 12% on average: the
+  user's own setting, D235). Said to the user; theirs to change.
+
+**Tested:** the shader test 0 of 7 failed; Wake Island's carrier, 16:40 at 55% cover and 15:30 at 60%, old and new
+from one build (runs cl_y_*): at 16:40 the old shows a hard white disc through a grey sheet of cloud, the new none,
+the rest of both pictures alike; at 15:30 the sun was out of the views. No device loss; the fog pass 0.115 to
+0.118 ms at 1280x720. Not seen: the sun through a thin veil or at a cloud's edge, the sun under 4 degrees (the clouds
+are faded out there, so it shows), the moon (not changed: it is laid over the sky, and the clouds over it).
+
+**30 Nov 2026, the fog before the depth is cleared (D267, fifth step).** The clouds' session, from the user's screenshots:
+on the carrier the sea mirrored the sky after a spawn and turned flat blue 11 to 19 s later. The second step's fog waits
+after the sky dome for the first draw that is not the world's; once the spawn's effects were over there was none before
+the first person weapon's draws, which clear the depth, so the fog came at the frame's end and the sea's reflection,
+whose mask is drawn against the view's depth there, was lost (its `NXR_FOG_EARLY=1` run kept it 68 s).
+- renderer.cpp, `FogBeforeDepthClear`: a clear of the view's depth (ClearF's, or a resolve's) while the fog is still
+  waiting in this frame applies the fog first. Indoors (no dome) the fog now comes there too, before the weapon and the
+  effects, not at the frame's end; the fourth step's world depth copy stays as the fog pass's guard.
+- Tested (run gf11_sea: the carrier, 14:00, 16 bots, standing): the sea alike at 30, 56 and 88 s, with the sky in it;
+  the storeroom still clear (gf11_room). The old order's failure was not rerun here (the clouds' session's runs show it).
+
+## D281 — The air's light over what is far, each colour by how the air scatters it (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Aerial perspective, sun lens flare and dithering" (after "Fix the light shafts"). The
+world's haze (D238) laid the horizon's colour over what is far by one number for all three colours: a far island
+went straight from its own colour to the horizon's pale one.
+
+**What:** `AirLight` in the fog's pass (kFogPS): how much of the horizon's light the air between has gathered is kept
+for the green as the haze works it out, and taken per colour by the physical sky's own numbers at the sea
+(`ps_extinction`: the molecules scatter blue nearly six times as much as red, the haze all alike): the blue gathers
+sooner, the red later, so the middle distance stands in a blue veil before it pales. Less of a difference the more
+haze there is (the fog's setting, the weather); by day and with the physical sky only. What shows of the scene behind
+is by the one number as before: the pass has one alpha. `NXR_SKY_DEFINES=OLD_AERIAL`: one number for all.
+
+**Tested:** Wake Island's carrier at 14:00, cover 20%, old and new from one build (runs cl_s_day, cl_s_dayold): the
+far island and the far sea a little bluer, nothing near changed; a small difference. None of 6 runs with it on lost the GPU
+(the losses of that evening were D283's). Not seen: a hazy day, a low sun, other maps, from a plane.
+
+## D282 — The sun's lens flare, drawn by the sun rays' pass (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the same request; three-geospatial has a lens flare among its effects (Takram, MIT: theirs is made of the
+picture's bright parts, ghosts and a halo; this one is written here and only the sun throws it).
+
+**What:**
+- `native_x_renderer_sun_flare` (default on). The sun rays' pass (D279, sun_rays.cpp) runs for it too: with the rays
+  off, its mask and its composite only (no smear). `SunRaysOn()` is true with either, so the view's camera and the
+  world's depth are kept for it as for the rays.
+- How much of the sun shows: the mask at the sun's place (five reads within its disc) against the sky a little way
+  off it (the brightest of four): the bare disc is several times the sky round it, a cloud before it no brighter than
+  its neighbours (D280 hides the disc there), a palm or the weapon nothing. So no flare through a cloud.
+- What is drawn, on the line from the sun through the middle of the view: a soft veil round the sun, a faint ring,
+  five ghosts of the iris each of its own size and tint; in the sun's light's colour, fading as the sun leaves the
+  view, none at night (the moon throws none), less under an overcast and as the sun sets.
+- The veil at 0.045 and 0.02 washed the sky round the sun out (run cl_t_flare): 0.026 and 0.011.
+
+**Tested:** the shader test 0 of 7 failed; Wake Island's carrier at 17:10: cover 15%, the sun bare: veil, ring and
+ghosts (run cl_u_flare, lens_flare_final_1710.png in the notes); cover 40%, the sun behind a cloud's edge, with the
+rays on: a faint ghost only (run cl_t_both). No device loss in these. Not seen: MSAA on (the pass resolves the view
+for itself as the rays' does), 3440x1440, the sun at the view's edge, in a vehicle, with the weather off (the game's
+own sky and sun).
+
+## D283 — The sky dithered: tried, lost the GPU in its first form, and of no measurable use: off (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the same request; three-geospatial dithers its output against the bands of a slow gradient in 8 bits.
+
+**What happened:**
+- First form, in the sky's pass (kSkyPS): a grain of one 8 bit step (two values of a fixed pattern) added to the sky's
+  colour, its size by the colour (`seen / (0.25 + seen)`). With it most runs lost the GPU on the AMD driver (RX 7900
+  XTX) some 25 s after the spawn, `ERROR_DEVICE_LOST` at the present, no page fault reported: 6 of 8 runs with it, none
+  of 6 without (runs cl_b_*, cl_s_*; the lens flare and D281 were cleared by the same batches). Why is not
+  established. A colour without an end makes that term not a number, and D230 found this driver lost by places that
+  are not numbers; whether that was it here is a guess.
+- Second form: only on a colour that is a plain number, 0 or more, its size by a part held to 64: 0 of 6 runs lost.
+- Then measured (runs cl_s_night and cl_s_day against the same without): in the night sky and the day's, neighbouring
+  pixels of the finished picture differ as often without it as with it (the same level 29% of the time at night
+  either way): the clouds' own grain and the game's post-processing leave no bands for it to break.
+- So it is OFF: `NXR_SKY_DEFINES=SKY_DITHER_ON` turns the second form on ("SKY_DITHER 2.0" its size in steps).
+
+## D284 — The sun's rays under broken cloud: the light counts by how near it comes to the sun's own (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Fix the light shafts, either with the screen-space sun rays, or doing it volumetric."
+D278's volumetric term draws no beams (tried again here under 40% cover with haze, runs cl_z_d and cl_z_e: nothing to
+see), and the sun rays (D279) under broken cloud gave one white glow over the clouds near the sun with faint streaks
+in it (run cl_z_b): every texel of sky near the sun gave its light alike, the blue between the clouds as the sun in a
+gap.
+
+**What:** the rays' mask (sun_rays.cpp, kMaskPS) weighs a texel's light by how near it comes to the sun's disc's own
+brightness in the view (`Sky::SunDiscLight`, from the last view's constants: the disc's luminance, the exposure in
+it): the plain sky a quarter of what it gave, from 7% of the disc's brightness rising to all of it at 30%. A cloud's
+lit rim gives more than the sky, the disc and the glare round it in a gap all of theirs. By day with the renderer's
+sky; the moon's rays and the game's own sky as before. `NXR_SUN_RAYS_OLD=1`: all the light alike.
+D280 is what lets a cloud hide the disc at all; with both, a cloud before the sun throws its shadow in the rays.
+
+**Tested:** Wake Island's carrier at 17:10, cover 40%, the sun behind a cloud's edge, rays on, old and new from one
+build (runs cl_s_raysold, cl_s_rays; sunrays_cloud_old_above_new_below_1710.png in the notes): the old a white wash
+over a third of the sky, the new a tighter glow with the clouds round it still seen and soft streaks through the
+gaps. Streaks in a glow, not hard beams. The fog pass's cost unchanged; the rays' own not measured apart. Not seen:
+a clear sky's rays round a palm or a building after this change (they come from less light now: the sun rays are off
+by default, `native_x_renderer_sun_rays`), a high sun, other maps.
+
+## D285 — The rough air in cloud (D269) flown: what was found; nothing changed (2026-11-30, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "The in-cloud buffeting" (D269 had only been checked parked).
+
+**Found**, Wake Island, the carrier's Corsair flown by the vehicle script (runs cl_t_plane, cl_u_plane, cl_v_*):
+- The plane's controls from a controller: the left trigger is the throttle; the right stick pitches it (up climbs:
+  `rsu35` about 7.5 m a second; down dives); it leaves the deck by itself under throttle.
+- It climbs no higher than 190 m over the sea (held there, twice). The clouds' base is 450 m unless the match's
+  admin lowers it (F9, "Cloud height", from 100 m): at the default height no plane reaches the clouds, and D269
+  never acts. A private match has no setting for the height (only F9), so the layer could not be lowered from a
+  test's settings.
+- Flown with the eye taken as 400 m higher for the clouds (NXR_CLOUD_LIFT=400: in the layer while climbing from 100 to
+  180 m): the cloud at the eye 0.76 to 1.0, the buffeting 1.0 throughout, and the game got the left stick's nudges
+  (to 14000 of 32767 either way, in 7043 pad reads). The climb itself was the same 2 m each quarter second as in
+  clear air: the left stick is the plane's rudder and not its elevator, so the bumps turn the nose a little and the
+  view shakes, but the plane does not rise and fall.
+- Open, the user's to choose: the right stick nudged too (the plane would buck in pitch and roll; it is also the
+  mouse's stick for those who fly by mouse), and whether the clouds' default height should be within the planes'
+  reach.
+
+## D287 — Fair-weather clouds gathered and of their own sizes and heights (2026-12-02, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 1 Dec 2026: "The cloud pattern at a low percentage should be more procedural I think. It's too
+uniform. We're also missing varying individual cloud heights too."
+
+**Cause:** under a light cover the weather map moved the cover by two fifths either way and no more, so the sky was the
+shape noise cut at one level everywhere: puffs of one size at one spacing, and each as tall as the cloud kind there,
+which changes over kilometres.
+
+**What** (`cloud_density`, sky.cpp; fair weather only, none of it in a storm or with the layer in bands):
+- The weather map's own patches (1.2 to 5 km) count for far more under a light cover: the cover there from a third of
+  itself to 1.6 times (none of this from 65% cover up): fields of cloud and stretches of bare sky.
+- One more read of the weather map, 9 km to its tile: each cloud larger or smaller than its neighbour (the cover 0.75
+  to 1.25 of itself) and taller or lower (0.42 to 1.75 of its depth, no deeper than the layer and 300 m; whole fields
+  a little more or less by the map's other channel). One flat base for all, as D271 has it.
+- `NXR_SKY_DEFINES=OLD_FIELD`: without.
+
+**Tried on the way:** a second, coarser read for the gathering (108 km to its tile) with the cover from a quarter:
+under 15% the sky was left with a few thin wisps (run cl_z_15new). Then the map's own patches with the cover to over
+twice: at 30% the gathered clouds ran into flat sheets (runs cl_a_30new, cl_a_30low).
+
+**Tested:** the shader test 0 of 7 failed; Wake Island's carrier at 14:00 with 15, 30 and 45% cover and at 17:00 with
+30%, there against OLD_FIELD from the same build (runs cl_b_*): clouds of mixed sizes, clumps and gaps, some standing
+taller; no sheets. No device loss in 6 runs. The clouds' march at 1280x720: 0.47 to 0.57 ms at 15%, 0.59 to 0.66 ms at
+30% (17:00: 0.54 to 0.67): a tenth of a millisecond more, the price of the one read. Not seen: from the air or from
+above, other maps, night, 3440x1440, the clouds' shadows on the ground under the new field, cover from 50% up against
+the old.
+
+**Also found, not this change's:** in one run of that evening (cl_z_15old, the new field switched off) a dark
+polygon stood across most of the sky from the spawn for some 25 s (the sky's pass cost a third of its usual while it
+did: something drawn with depth over the sky, not the sky). The user saw it ("strange vertex stretching"). Not found
+again in 16 runs after; its picture and log are in the sessions' notes (stretched_polygon_cl_z_15old*).
+
+## D286 — The rough air in cloud on the plane's elevator and ailerons; and D285's "ceiling" corrected (2026-12-02, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 1 Dec 2026, asked whether the buffeting should also nudge the right stick so the plane bucks in
+pitch and roll: "Yes, add it". And of the test flights: "I feel like your test run plane isn't pitching up enough to
+even really climb."
+
+**D285 was wrong about a ceiling.** There is none at 190 m. The flights that "stopped" there held 35% of the stick
+(7.5 m a second) and flew straight out of the level's combat area, where the game takes a deserter down some 33 s
+after take-off, at whatever height it has reached (190 m, then 204 m). With 45% held in a climbing turn
+(`BF_VEHICLE_SCRIPT=1:lt/300,8:rsu45/300,9:rsl25/300`) the Corsair climbs at 35 m a second to 1,110 m over the sea on
+Wake Island, slowing from about 950 m, and goes over the top. The levels' own `MaxVehicleHeight` is 1000 on all four
+maps (LevelData, levels/<map>.dbx); the planes' own `HeightLimit` of 60 is their landing gear's. So planes reach the
+clouds at their default 450 m in about 15 s of climbing, and neither the planes' limits nor the clouds' default
+height were changed (the user's approval of both rested on D285's claim; told so).
+
+**What** (bf/src/auto_join.cpp, the pad's read, seated in a vehicle with `CloudBuffet()` over 0.02):
+- The right stick gets a wander and bumps of its own, at their own pace (0.12 and 0.25 of its travel in pitch, 0.10
+  and 0.20 in roll, times the buffeting).
+- On a stick at rest they start from 0.265 of its travel (XInput's own dead zone for it); on a stick the pilot holds
+  further over than that they are added as they are.
+- `BF_DEV_PADLOG=2` (developer builds): the right stick in the pad's log too.
+
+**How it got there:** added plainly to a stick at rest, the nudges did nothing to the plane at any size tried (0.08
+and 0.28; then 0.26 and 0.4: the game's own read showed the stick at up to 64% of its travel, runs cl_a_buffet,
+cl_b_buffet, cl_c_rough): the climb, hands off, was as even in cloud as in clear air. The game takes nothing from a
+stick within about a quarter of its travel of the middle (a turn held at 12% did not turn the plane, at 25% it
+did). And a flight script that holds the right stick writes it after the nudge, so such a flight shows nothing of it.
+
+**Tested:** flown through a real 95% deck with no offset (run cl_z_plane and after: in cloud from about 500 m to 830
+m, the cloud at the eye 0.7 to 1.0, the buffeting 1.0, none below or above the layer). With the final form, hands off
+from the deck with the eye taken as in cloud (NXR_CLOUD_LIFT=600, run cl_d_rough): the climb's rate wanders between
+about 4 and 11 m a second where in clear air and before it held a steady 7 (run cl_c_calm), and it gained 163 m in
+the time it gained 118. It does not descend. Not measured: the roll (only the eye's height is logged), a pilot
+holding the stick, a mouse's stick, ground vehicles (none can be in a cloud), how it feels in the hand: nobody has
+flown it by hand.
+
+## D288 — The sky from two small tables of the air, by day; the palette read back from the sky that is drawn (2026-12-02, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 2 Dec 2026, of a list of techniques for the sky, the clouds and the weather: "Let's go down the
+whole suggested order"; its first step, the atmosphere from tables, with the sun's colour from the same sums. And
+the user's standing word on the physical sky (D278): toward the sun it was paler and whiter than the painted sky's
+blue ("We can't color the sky like our old one?").
+
+**What** (sky.cpp: kSkyPS, `Sky::DrawSkyTable`, `Sky::Fill`):
+- Two tables drawn by the sky's pass before the sky's own (D277's 192 x 128), after Hillaire 2020 ("A Scalable and
+  Production Ready Sky and Atmosphere Rendering Technique"), our own sums:
+  - what the air lets through to its top (256 x 64, laid out as Bruneton and Neyret 2008 lay theirs; 40 steps);
+  - the light scattered more than once (64 x 32: across it the sun's height as the square of a sine's root, so a
+    quarter of its texels lie within six degrees of the horizon; up it the height): the second scattering over 64
+    directions of 16 steps each, short near the place, the ground's return in it, the later orders as its series.
+    Stored 1024 times brighter (a twilight's values are otherwise 16 bit floats' denormals).
+- The sky's table is then 24 steps, each with the sun's light from the first table and the rest from the second, at
+  `AIR_SKY_SCALE` 21.4 with D276's shoulder (at 26 a clear noon's zenith was a sixth brighter than the old march's;
+  21.4 brings it back, a shade bluer).
+- The two air tables are drawn again only when the haze (`phys.y`) or the air's depth toward a low sun (`phys.w`)
+  moves by a part in a thousand: nothing else they hang on changes.
+- By day only: from the sun 4 degrees up to 2 degrees down the table's sky is mixed over to the old march (below).
+- The palette (`zenith/mid/horizon/fog_color`) is read back from the sky's table itself: its column a quarter turn
+  round from the sun, copied out every fourth frame and read four frames later (as the cloud at the eye is, D269),
+  at 70, 22, 6 and 1.5 degrees up. One sky for what is drawn and for the clouds, the fog and the sea, and no second
+  copy of the sums on the CPU to keep in step. Until a read arrives, after a second without one, and with OLD_AIR:
+  D277's march on the CPU, as before. Chosen over the same tables on the CPU: that is the second table's 64 x 16
+  sums at each of the 96 places the four directions' marches pass, in C++ that must change with the shader; the
+  read-back is 2 x 128 texels and gives the drawn sky's colours by construction. The palette now follows the eye's
+  height (the table's march starts at the eye), as the sky drawn always did.
+- The sun's colour: what the air lets through from 30 m toward it, summed in 64 steps on the CPU (it was 6: at 8
+  degrees up they let 40% too much of its green and 85% too much of its blue through against 20,000 steps; 64 agree
+  to three places). It is a little warmer under 15 degrees.
+- `NXR_SKY_DEFINES=OLD_AIR`: everything as before (the old march, no air tables drawn, the palette and the sun's
+  colour from the CPU's old sums). `NXR_SKY_SIDE_LOG=1` (a developer's): what the palette read, every 64th read, and
+  how often the air's tables have been drawn.
+
+**Found and fixed in the draft:** the Bruneton layout's H (the distance to the top of the air along the ground's
+tangent) was 1,130,487 m for 1,132,254 (the worst error in the air's thickness 0.09 against 0.03 with it right); the
+second table's 32 columns even in the sun's cosine put the whole twilight (the sun from +6 to -6 degrees) in three
+columns and were up to twice the true value between them (64 columns by the root: within 14%); its 16 even steps
+stepped over the haze's lowest kilometre (a fifth too much at haze 8; by the square: within 8%). Checked against a
+numpy copy of the sums (layouts, units, lookups inside the textures, the ground's case). The cost: the draft drew
+the second table every frame, 1,024 texels of 1,024 steps each (a long wait for so few texels), with OLD_AIR too.
+
+**Tried, not kept: the tables' own twilight.** Under the sun's 4 degrees the tables' sky falls tenfold for every three
+degrees, as it should, and lerped into the night's palette it went black, darker than the night (run cl_h_18nogain:
+1 1 4 at the top of the picture at 18:20, the old march 14 24 43); the old march's even term for the light scattered
+again had kept a blue-grey dusk. Raising it as an eye adapts (16, 64 and 256 times under 4 degrees) brought back the
+light and a fine red afterglow toward the sun, and turned the whole sky purple (runs cl_g_*, 18:10 and 18:20): with
+three colours standing for the spectrum the ozone takes the green of the light that grazes the air and leaves the
+red. So the old march keeps the dusk. Pictures `air_tables_twilight_tried_*`.
+
+**Tested** (dev build, Wake Island's carrier, cover 20%, 1280 x 720; old and new from one build; pictures in the
+session's notes, `air_tables_*`): the shader test 0 of 7 failed; no device lost in 17 runs. 12:00: the same blue, a
+shade deeper; the horizon as pale. 17:10: toward the sun the old's large white halo is a smaller warm glow with blue
+beside it, a warmer horizon, warmer clouds. 07:00 as 17:10. 17:45: a slate-blue sky over an orange horizon and warm
+clouds. 18:00 and 18:20: as the old (the handover), 18:00 a little darker. 14:00 at weather 80 and 12:00 at weather
+80: as the old, a shade bluer; the air's tables drawn 5 times in each run as the haze moved.
+The sky's GPU time ("the sky drawn": its tables and the sky): 0.052 to 0.094 ms with OLD_AIR, 0.052 to 0.072 ms new
+(0.08 under the weather, where the tables are drawn again now and then). The draft's 0.33 ms, in both its runs, was
+the second table drawn every frame. Not the 0.4.8.6 merge: it changed nothing in the sky's pass.
+**Not seen or not done:** other maps; 3440 x 1440; a plane high up (the palette now follows the eye's height); fog at
+its full setting (haze 6); the sea's reflection close up; the frames in which the air's tables are drawn again (about
+0.3 ms each, the draft's measure) were not timed apart; the twilight between 18:00 and 18:20 with the old march is
+the old twilight, never compared with a real one.
+
+## D289 — The clouds' shadow on the ground made soft: a blurred, mipped copy of the shadow map (2026-12-02, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 2 Dec 2026, of the list of techniques for the sky, the clouds and the weather: "Let's go down the
+whole suggested order"; its second step, a blurred, mipped cloud shadow map: the ground's cloud shadows given an edge
+as wide as a real cloud's shadow has (tens of metres for a cloud 450 m and more up, softer for a higher or thinner
+one), and a filtered map for the light shafts of the next step to read. The shadows' strength is the user's (D235:
+"about 50% lighter") and is not changed.
+
+**What** (sky.cpp: kShadowBlurPS, `Sky::SoftenCloudShadow`, kFogClouds' `CloudShadowThrough`, the fog pass):
+- Each time the shadow map (D275) is drawn (every third frame), a Gaussian of one texel (sigma; 62 m of the layer,
+  19 m of the world at the usual cloud height) across and then down, two passes of 512 x 512 texels with seven reads
+  each, into a texture of its own, then its mips (6, 512 to 16 texels). What is blurred is the light let through
+  (exp of the optical depth as the ground's shade had it) in r, and the optical depth itself in g: light is what
+  spreads in a penumbra; a blurred depth under a thick cloud is still black at the edge.
+- The fog pass reads the soft copy, for the ground's shade, the haze's glow at the eye (D280) and the shafts kept off
+  (D278), through one function: a mip as wide as the edge should be at that place, SHADOW_EDGE_SPREAD (0.03, about
+  1.7 degrees) of the distance from the place up to the clouds' base along the light. The sun's disc alone gives half
+  a degree; a cloud's ragged edge and the light it scatters forward give the rest. At 14:00 (sun 61 degrees) that is
+  the first level (sigma 19 m); toward a low sun up to the fourth.
+- The clouds' own march keeps the map as drawn (its front, mean density and depth: a blurred front means nothing, and
+  the clouds' self-shadow is not flattened).
+- Chosen over the checkerboard march of the map (half its texels a frame): the map is drawn every third frame already,
+  so half a frame's texels each frame would cost half as much again.
+- `NXR_SKY_DEFINES=OLD_SHADOW_EDGE`: the map as drawn, sharp, and no soft copy made. `SHADE_VIEW` (a developer's): the
+  light the clouds let through to the ground, in grey, in place of the scene, to compare edges.
+
+**Found:** seen in SHADE_VIEW, the old shade's large edges were already graded by the clouds' own density over tens
+to a hundred metres; what read as hard was the texel-sized mottling and steps within and along them (62 m texels of
+the layer, bilinear) and small clouds' crisp blots. The soft copy takes those away and widens the edges a little;
+from the ground at a grazing view the difference is small.
+
+**Tested** (dev build, Wake Island, 1280 x 720, old and new from one build; pictures in the session's notes,
+`cloud_shadow_edge_*`): the shader test 0 of 7 failed; no device lost in 19 runs, 11 with the change on. Cover 40% at
+14:00 and 35% at 17:00 from a camera 120 m over the island looking down, in SHADE_VIEW and as drawn; cover 15% at 14:00
+and a storm (weather 80, cover 45%, 17:00): as before. Two shots a second apart: the shade changes less between them
+than the old's did (mean 3.4 against 3.6 of 255); nothing swims or flickers. The carrier's deck and the sea: the sea
+showed no shade we could see (its reflection is added to the scene after the shade is taken), the deck too small to hold an edge.
+GPU time (the clouds' march section, which holds the shadow map; cs runs on the carrier): the map itself 0.045 ms a
+frame on average (0.636 ms without it, 0.680 with it, 14:00); the soft copy 0.008 ms a frame more on average (0.680
+to 0.687 at 14:00, 0.699 to 0.702 at 17:00), so about 0.025 ms in the frames it is made.
+**Not seen or not done:** other maps; 3440 x 1440; a cloud height other than 450 m (the map's texels and the edge both
+scale with it); the eye in or over the clouds; a plane's view of the shadows; the shafts (still off) with the soft map;
+night (the moon's shadows are not drawn on the ground).
+
+## D290 — The air's volume (froxels) for light shafts under broken cloud: built, works as the physics says, off (2026-12-02, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "Fix the light shafts, either with the screen-space sun rays, or doing it volumetric";
+2 Dec 2026, of the list of techniques for the sky and the weather: "Let's go down the whole suggested order", whose
+third step is a froxel fog volume for light shafts, aerial perspective and the ground fog lit and shaded by it. D278's
+shafts (off) averaged the shade along a whole view ray and drew no beams; D279's sun rays (off) are screen-space and
+need the sun in view.
+
+**What** (sky.cpp: kFroxelCS, `Sky::PrepareFroxels` / `DrawFroxels`, kFogPS's `FroxelShade`, `FroxelSun`,
+`SunInHaze`): the froxel volumetric fog of Wronski 2014 ("Volumetric fog and lighting", SIGGRAPH) and Hillaire 2015
+("Physically based and unified volumetric rendering in Frostbite"), for the sun's light under the clouds only.
+- A 3D texture (RGBA16F) of the view: 90 columns down, as many across as keep cells square (160 at 16:9: 8 x 8 pixels
+  at 1280 x 720), 64 slices whose far ends lie at 4 km x (i/64)^2 (a metre deep at the eye, 31 m at 1 km, 125 m at
+  4 km). 4 km: as far as the clouds' shadow map (32 km of the layer, 9.6 km of the world at 450 m) reaches with room
+  for a low sun's slant. 7.4 MB, two by turns.
+- One compute pass before the fog pass, a thread a column marching its 64 cells from the eye: in each, the sun the
+  clouds let through (D289's soft map, `CloudShadowThrough`) at a place in the cell that changes each frame (Halton
+  2, 3, 5 over 64 frames), blended 1:9 with the cell as the last frame had it (its middle taken to the last frame's
+  view and slice; none after a 30 m jump of the eye or a frame without the volume). Air in or over the cloud layer
+  counts as lit. Then two sums toward the eye, of the light each haze scatters (by height, as the fog pass has them:
+  fog_a's, and D238's horizon haze from 400 m) times 1 - the sun let through: the share of each haze's light that
+  came from air in shade. Without cloud they are 0.
+- The fog pass reads the volume at each pixel's depth (one trilinear read) and takes that share of the sun's part of
+  the haze's light off (SunInHaze: FROX_SIDE 0.5 of the haze's brightness in the sun's colour, times a forward phase
+  0.7 across to 1.7 toward the sun, plus the haze's sun glow; at most 85% of it), the same for the horizon's haze, and
+  off the sky over the horizon FROX_SKY 0.6 of the horizon haze's share (at most half). D280's dimming of the glow by
+  the eye's own shade is left out with the volume (the volume shades the glow's air place by place). Beyond 4 km the
+  air is lit, as before.
+- The ground fog (D231/D267, the other session's): only its light's sun terms in the composition (not its march) are
+  times the volume's sun let through 60 m along the view (`fog_sun`); 1 without the volume.
+- Aerial perspective (step 3's optional part) not done: D281 stays.
+- **Off by default**: `NXR_SKY_DEFINES=FROXEL_ON` turns it on (`OLD_FROXEL` keeps it off); off, no texture is filled,
+  nothing is dispatched and the fog pass draws as before. `FROXEL_VIEW` (a developer's): the sums (red, green, times
+  4) and the sun let through (blue) in place of the scene. kCommon is now kCommonBlock (the constants, which the
+  compute pass takes alone) + kCommonRest; `CloudShadowThrough` moved into its own string, kCloudShadowRead.
+
+**Found:** the volume does what the physics says (FROXEL_VIEW at 17:15, cover 40%, fog 45: a lit wedge of air toward
+the sun where it shines through a gap, shaded air round it, streaks near the horizon away from it), but in the
+picture it does not draw beams one would point at: with the clouds' base at 450 m the air under them is thin, and a
+ray across it passes under many clouds' shadows, so neighbouring rays differ little. What shows is greyer, a little
+darker air under broken cloud (the sky's upper half 4 to 8 of 255 darker at fog 20) and a narrower warm glow round
+the sun (its glow kept only in the lit wedge). Twice the sun's share (FROX_SIDE 0.9, 17:30, fog 30) is the same,
+stronger. Not clearly better than without it, so off.
+
+**Tested** (dev build, Wake Island's carrier, 1280 x 720, on foot turning through four headings; old and new from one
+build): the shader test 0 of 7 failed; no device lost in 16 runs, 10 with the volume on; the default (no switch) as without it (run fx_h_def against fx_h_on). Cover 40% at 17:00 to 17:30
+with fog 20, 30 and 45; cloudless (cover 0, 14:00, fog 20): the sky's mean the same to 0.03 of 255; a storm (weather
+80, cover 45%, ground fog 60, 17:00): nothing wrong seen. GPU time ("fog and rain", the compute pass inside it): 0.064
+to 0.085 ms without, 0.124 to 0.172 ms with: 0.06 to 0.09 ms. Pictures in the session's notes, `froxel_*`.
+**Not seen or not done:** indoors (the late fog pass with the world's depth: the read takes the same depth as the
+rest of the pass); night (the volume is not drawn then); other maps; 3440 x 1440; a cloud base other than 450 m (a
+run asked for 900 m did not get it: the same clouds); from a plane; the ground fog's light under a cloud's shadow seen
+in a picture; the game's own shadow map (near things' shafts) not used. Where beams could come from: a higher cloud
+base, or the fog pass's haze given a much stronger forward peak toward the sun.
+## D291 — A sky-light cube: the sea reflects the sky as drawn, clouds and all, where the view holds none of it (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 2 Dec 2026, of the list of techniques for the sky, the clouds and the weather: "Let's go down the
+whole suggested order"; its fourth step, a sky-light cube for ambient light and reflections: what lights or mirrors
+"the sky" took a four-colour palette (zenith, middle, horizon, fog) and the sun's colour, greyed under clouds by a
+weather number, not by the sky that is drawn.
+
+**Who used the palette for the sky's light** (read before building; sky.cpp unless said):
+- (a) The sea's reflection (D190, fog pass, `sky_way`): where the reflected ray finds nothing in the view's depth, the
+  sky drawn in the picture that way, else the nearest sky above it in the picture, else the palette greyed by the
+  cover. On by default (Reflections Enhanced).
+- (b) The planar reflection (D252, opt-in): the same `sky_way` where the mirrored world holds nothing.
+- (c) The window glass (D191, kLensPS's `sky_way`): the palette where the reflected way is out of the view. Off by
+  default (native_x_renderer_glass_reflections), not seen working in a match.
+- (d) Wetness: kWetPS takes no sky colour (beads and darkening); the wet weapon's shine scales the game's sun
+  specular (draw.cpp `wet_shine`). No wet ground in this renderer yet.
+- (e) The game's own sky cube map (draw.cpp `SeaSkyView`, D240): a 4 x 4 cube of the palette for the sea's shaders,
+  which with Reflections on reflect none of it (strength 0, draw.cpp "a sky reflection"); used with Reflections Off.
+  Other shiny game materials reflect the game's day cube, dimmed (SkyReflectionLeft).
+- (f) Ambient: GTAO and the night pass take none; SSGI a flat grey (native_gi_ambient), not the sky; the game's own
+  ambient is scaled by a curve of the hour and the weather on the CPU (SkyLightAt `sky`, draw.cpp `scale(r->top...)`).
+- (g) The clouds' own ambient (kCloudPS `amb`, the ground bounce): the palette.
+So one consumer that is on by default changes: (a), with (b) for free.
+
+**What** (sky.cpp: `Sky::DrawSkyCubeClouds`, `Sky::ComposeSkyCube`, `CubeRay`, the cloud PS's and the sky PS's cube
+modes, the fog pass's `sky_way`): the prefiltered environment map of image-based lighting (Miller and Hoffman 1984;
+Debevec 1998; Karis 2013), of the sky as this renderer draws it.
+- A cube map, 64 texels a face, the view's format, 4 mips (made by GenerateMips: boxes, not a reflection lobe's
+  filter). Its six faces are drawn side by side into two 384 x 64 textures, then copied into the cube's slices.
+- Its clouds: the clouds' own shader in a mode (sky_cube.x), each texel a direction of a face, marched from the eye
+  coarsely: 16 to 32 steps, two steps of the plain shape toward the light (120 and 360 m) and the shadow map beyond,
+  no billow facing, each texel's start in its step fixed (no grain moving from frame to frame). One face a frame
+  (NXR_SKY_CUBE_FACES), so each is at most six frames old.
+- The sky over them: the sky's own pass in the same mode, every frame, all six faces: the table's physical sky, the
+  far clouds' fade into the haze, the overcast's patches, the exposure; no sun's disc, no stars (smaller than a texel,
+  they would sparkle), darker under the horizon as D190's small cube was.
+- The fog pass reads it for the sea (lod 1, SKY_CUBE_LOD) in place of the palette, and wherever the reflected way is
+  out of the view in place of the picture's sky nearest it. Where the reflected way is in the view, the picture's sky
+  as before (sharper).
+- On by default. `NXR_SKY_DEFINES=OLD_SKY_CUBE`: none of it made, the fog pass as before. `NXR_SKY_CUBE_AB=<s>` (a
+  developer's): the cube made, the fog pass reading it and the palette by turns, a mark in the view's top left corner
+  (green the cube, red the palette). `NXR_SKY_CUBE_SIZE` (16 to 128). New GPU section "(sky: the sky-light cube)".
+- Not fed, and why: (c) glass is off and unproven; (e) the game's sea cube is only used with Reflections Off, and its
+  faces' orientation in the game's shader was never checked (the 4 x 4 cube is alike all round, so a turned or
+  mirrored cube would not have shown); (f) no clean place where this renderer applies the sky's ambient: the game's
+  ambient is a CPU multiplier (it would need the cube's irradiance read back, a change to the game's lighting), and
+  SSGI's ambient belongs to another session; (g) the clouds lit by a cube that holds them is a loop: step 5's light
+  cache.
+
+**Found:** looking down at the sea (the dev camera 85 m up), the old fallback drew a sharp-edged pale V across the
+sea: where the reflected way is above the view, the walk up the picture started at the view's top edge, which holds
+the horizon's haze (pink at 17:10), and outside the V the palette. With the cube the V is gone at every hour and
+weather, the far sea takes the sky's brightness toward the horizon, and the clouds show as faint patches. Seen level
+(the reflected way in the view), old and new are the same. From 85 m the sea's Fresnel is small, so an overcast
+still reads as the water's own blue: the cube does not make the sea grey by itself.
+
+**Tested** (dev build, Wake Island, 1280 x 720, the dev camera over the sea west of the carrier, level then pitched
+down through four headings, old and new in each run by NXR_SKY_CUBE_AB=1; pictures in the session's notes,
+`sky_cube_*`): the shader test 0 of 7 failed; no device lost in 12 runs, the cube made in all. Cover 0, 40 and 95%
+and a storm (weather 80, cover 45%) at 14:00; 40% and the storm at 17:10; 40% at 21:30 (night: the sea 0.6 to 0.8 of
+255 brighter, moonlit clouds faintly in it, no sparkle). The mirrored sky alone (native_x_renderer_sky_debug 7).
+GPU time, "(sky: the sky-light cube)", the march, the sky, the copies and the mips: 0.06 to 0.08 ms cloudless, 0.09
+overcast, 0.11 at 40%, 0.14 (once 0.16, a window with the loading in it) in the storm. 32 texels a face cost the same
+as 64 (the few texels' march is latency-bound: fewer steps, not fewer texels, would make it cheaper); seven mips
+cost about 0.005 to 0.01 ms more than four (earlier runs, not the same views).
+**Not seen or not done:** the default without the A/B switch (the same code with the fog pass's switch held on);
+the planar reflection with it; other maps; 3440 x 1440; on foot at the shore looking down; from a plane over the
+clouds (the cube's lower face then holds the clouds below); lightning in the cube (it takes the flash as the march
+does); rain on the sea; the A/B mark's two shots a second apart differ by the ripples' motion as well.
+
+## D292 — The clouds' light cache: the march's far light steps read from two volumes made a few rows a frame (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 2 Dec 2026, of the list of techniques for the sky, the clouds and the weather: "Let's go down the
+whole suggested order"; its fifth step, a cloud light cache. The clouds' march is the sky's dearest pass (0.5 to 0.8 ms
+at 1280 x 720), and for every sample in cloud it took five more density samples toward the light (25, 70, 150, 290,
+480 m), one more 50 m toward it for the billow's facing, and the shadow map for the rest. What the user fought for
+must stay: heaped, self-shadowed cumulus with defined shade (D272, D274, D275).
+
+**Measured first** (the dev camera 85 m over the sea, level, half the view sky; the variants by turns in one run, each
+in a 600-frame window wholly its own; ms of "the clouds' march"):
+
+| cover | all | no light steps | the near two only | no facing | no shadow map | none of them |
+|---|---|---|---|---|---|---|
+| 20% | 0.678 | 0.444 | 0.560 | 0.605 | 0.665 | 0.413 |
+| 45% | 0.632 | 0.385 | 0.514 | 0.583 | 0.639 | 0.339 |
+| 95% | 0.490 | 0.228 | 0.389 | 0.411 | 0.470 | 0.178 |
+| storm (weather 80) | 0.775 | 0.450 | 0.634 | 0.689 | 0.765 | 0.405 |
+
+So the five light steps are 35 to 53% of the march, the far three (150, 290, 480 m) 0.10 to 0.14 ms, the facing
+sample 0.05 to 0.09, the shadow map's read about nothing.
+
+**What** (sky.cpp `kCloudLightCS`, `CloudLightRead`, `Sky::PrepareCloudLight`, `Sky::DrawCloudLight`; renderer.cpp a
+GPU section): the cached cloud lighting of Schneider ("The real-time volumetric cloudscapes of Horizon Zero Dawn",
+SIGGRAPH 2015; "Nubis, evolved", SIGGRAPH 2022) and Hillaire (2016, "Physically based sky, atmosphere and cloud
+rendering in Frostbite"), laid out as a deep shadow map (Lokovic and Veach 2000; Kim and Neumann's opacity shadow
+maps 2001): a volume's columns are the light's ways down through the layer (as the shadow map's, D275: from the
+layer's top, at 7 degrees at the least), not the world's verticals, so one march down a column fills all its slices,
+each texel the optical depth over it along the light.
+- Two volumes round the eye, R16F: near 512 x 512 columns 125 of the layer's m apart, 64 slices of 52 m (32 MB), read
+  whole to 28 km from its middle; far 256 x 256, 625 m apart, 32 slices of 105 m (4 MB), read whole to 70 km. Each
+  gives way over its outer cells (2 km, 5 km) to the next, then to the march's own steps. Their middles where the
+  light's way from the layer's middle over the eye enters the top (a low sun's columns lean far).
+- Toroidal: a column is held at its world place modulo the size (a wrapping sampler), so a moving eye leaves made what
+  it passed; every 64th row of both made again a frame (all in 64 frames, about a second at 60 frames a second), the
+  outer cells the margin for columns not yet made. All of it out of date (not read until made again) when the eye
+  jumps 1 km in a frame, the light half a degree, or nothing was made for half a second.
+- Compute, one dispatch: a 64-thread group a column (two with 32 slices), each thread one slice's part (64 samples a
+  column, the density as the third light step sees it: shape and heaps), summed down the column in shared memory.
+  The far volume's samples spread across their 625 m.
+- The march: the near two steps as before (25 and 70 m, the lumps and their detail), the facing sample as before;
+  past them one read of the cache in place of the far three steps and the shadow map. Read 60 m further on than the
+  70 m step, that step's density standing for the 60 m (CLOUD_LIGHT_BIAS).
+- Switches: `NXR_SKY_DEFINES=OLD_CLOUD_LIGHT` (or OLD_SHADE): nothing made, the march as before. `CLOUD_LIGHT_NEAR`
+  (1 to 3 near steps), `CLOUD_LIGHT_BIAS`, `CLOUD_LIGHT_FINE`, `CLOUD_LIGHT_SPREAD`. `NXR_CLOUD_LIGHT_AB=<frames>` (a
+  developer's): read and not read by turns, a mark in the top left corner (green read, red not). `NXR_CLOUD_LIGHT_CELL`,
+  `_SLICES`, `_EVERY`. GPU section "(sky: the clouds' light cache)". On by default.
+- Nothing spent: the saving is banked (the user's goals did not call for deeper light in thick cloud in this step).
+
+**Found on the way** (runs lc_a to lc_g):
+- One volume 512 columns a shadow map's texel apart (32 km) saved the march 0.02 ms of the 0.12: in a level view most
+  of the far steps' cost is in clouds past 14 km toward the horizon (read everywhere, right or wrong: 0.14 saved). And
+  under a whole cover the rays along the horizon past 56 km took all of it (far volume 500 m apart: 95% saved 0.015
+  ms; 625 m apart: 0.12).
+- One thread marching a whole column cost the same for every 8th row as for every 32nd (0.08 ms): too few threads to
+  hide 64 dependent texture reads. A thread a slice: 0.03 ms for every 64th.
+- Read right after the 70 m step, the cache's texels took in the cloud under a lit surface: the sunlit sides were
+  darker (at 17:10 the brightest hundredth of the sky's top 7% darker, 201 for 215 of 255). Spreading the near
+  samples changed nothing; reading 60 m on did it (213.6 for 214.5); keeping the 150 m step did half and cost half
+  the saving.
+
+**Tested** (dev build, Wake Island, 1280 x 720, 7900 XTX; the dev camera 85 m over the sea, held level 60 to 100 s
+then three turns of about 90 degrees, one toward the sun; old and new in each run by NXR_CLOUD_LIGHT_AB=1200, cost in
+the windows wholly in one state; pictures in the session's notes, `cloud_light_*`): the shader test 0 of 7 failed in
+every build; no device lost in 27 runs with the cache made. Cost (old march, then new march + cache; ms):
+
+| condition | old | new | saving |
+|---|---|---|---|
+| 20%, 14:00 | 0.691 | 0.616 + 0.027 | 0.049 |
+| 45%, 14:00 | 0.669 | 0.541 + 0.029 | 0.098 |
+| 95%, 14:00 | 0.501 | 0.376 + 0.031 | 0.094 |
+| storm, 14:00 | 0.816 | 0.708 + 0.031 | 0.077 |
+| 20%, 17:10 | 0.708 | 0.608 + 0.028 | 0.073 |
+| 45%, 17:10 | 0.682 | 0.562 + 0.029 | 0.091 |
+| 95%, 17:10 | 0.506 | 0.376 + 0.031 | 0.100 |
+| storm, 17:10 | 0.826 | 0.690 + 0.034 | 0.102 |
+| 45%, 21:30 (the moon) | 0.684 | 0.594 + 0.030 | 0.061 |
+
+(20%, the storms, 17:10 at 20 and 45% and the night with the far volume 500 m apart, before its last change: their
+savings are if anything a little short. With the eye moving at a plane's speed (7 km in 60 s, 400 to 600 m up, the
+cache read all along): march 0.94 to 0.97 ms in and round the cloud, cache 0.03.) The look: old and new side by side
+in four headings at each condition: the same clouds, the same shade; the sky's top part's luminance over all shots
+within 1 to 3% (mean, 90th and 99th percentiles); at night the moonlit clouds alike. The eye moving: shots a second
+apart, no seam, no jump.
+**Not seen or not done:** other maps; 3440 x 1440; from a plane over or in the clouds at rest; a hurricane; lightning;
+a low sun under 7 degrees (the cache's columns then lean less than the light, as the shadow map's did); the hour
+changed suddenly in a match (the cache is out of date for a second, the march as before meanwhile); weather changing
+fast (the cache follows a second behind); frame rates under 60 (the cache's turn is in frames: a slower game waits
+longer for a moving eye's new columns, the margin is 16 near columns); a GPU with less memory (36 MB more).
+
+## D293 — Big, low cumulus: the clouds' size apart from their base's height (250 m); rain and storm cloud dark at its foot (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 3 Dec 2026: "I'd like to have the clouds big and low" (big, low cumulus), and earlier whether the
+default height should be 200 to 250 m; and "Storm/rain clouds should also have darker/blacker shading on their lower
+portions to make them distinct from higher and other clouds that aren't stormy". Standing wishes kept: heaped,
+self-shadowed cumulus (D270, D272, D274), one flat base (D269), mixed sizes gathered under a light cover (D287), a sun
+a cloud hides (D278). The weather model the user chose (3 Dec 2026): effects derived from the state or from the sky
+as drawn, with an override, not new multiples of the weather number.
+
+**Found:** the whole layer was one model scaled by its base's height (Sky::Fill, `scale = cloud_height / 1500`): the
+base at 1,500 of the layer's units, 2,800 deep, the shape 4,500 to its tile. Lowering the base made every cloud as much
+smaller: from the ground the sky looked the same at any height. At the old 450 m: shape tile 1,350 m, layer 840 m deep
+(plus the 120 m shell over it). Everything in the clouds' code (march, shadow map, light cache, sky-light cube, eye
+probe, fog pass's ground shade, froxels, wakes) is in the layer's units through `misc.z`, so it follows any scale; what
+assumed the coupling was: the far clouds' fade into the sky (kSkyPS: the base taken as 1,500 units), the overcast's
+patches (projected at 1,500 units), the rain shafts (kFogPS: the layer's base, 1,500 units, compared with the eye's
+height in metres: their tops three times the base's height), and the wakes' height band (renderer.cpp: the top as the
+base times 3,200 / 1,500). The weather sounds' "over the cloud" test (weather_audio.cpp) uses the base's height alone
+and stays right.
+
+**What** (sky.cpp Fill, kCloudShared, kCloudPS, kSkyPS, kFogPS; sky.h; renderer.cpp; bf/src defaults):
+- The scale is the clouds' own size: `native_x_renderer_cloud_width` (the shape's width across, metres; scale = it /
+  4,500) and `native_x_renderer_cloud_depth` (the layer's depth, metres; in the layer's units clamped 2,200 to 6,000:
+  under 2,200 the overcast's bands, layer_amount, would begin); the base where its height falls in those units.
+  Defaults 1,500 m and 1,500 m (scale 0.333; 4,500 units deep).
+- The detail's lumps keep their world size (126 m to a tile, as at the old 0.3) as the clouds grow (DETAIL_LAYER: in
+  the layer's units).
+- The base 250 m by default (was 450): the renderer's cvar, the host's `bf_world_cloud_height`, the Custom Match page's
+  default and starting values (game_menu_launcher.inc), private_match.h, world_sync.h, sky.h's Inputs. Nothing in the
+  sync's format, the menus' rows or text changed.
+- The places that assumed the coupling, made right: the far fade by the base's distance in the world (9 km, as 1,500
+  over 30,000 units at the old 0.3); the overcast's patches at the base; the rain shafts from the base in metres (its
+  fade 0.77 to 1.1 of the base, as 350 m under to 150 m over 1,500); the wakes' band to the layer's top as drawn
+  (Sky::CloudTop).
+- The rain cloud's dark foot: cloud_density tells the march's own sample its column (`column_out`): how far up it is
+  and whether it rains. How wet the air is there: the rain's state (`rain_cloud.x`: native_x_renderer_cloud_rain, or
+  from the weather outside a storm, rain from 55% as at the eye) or the storm's strength there (storm_look, the fluid's
+  convection; smoothstep 0.15 to 0.5), whichever is more. Where it is wet the deepest columns rain first (from 0.9 of
+  the layer's depth at a drizzle to 0.4 at heavy rain), and where the storm is strong (0.3 to 0.6) all its cloud. A
+  raining column's light is held down toward a near black blue-grey (0.05, 0.058, 0.072) over its lowest third,
+  lighter up it and none from 0.85 of its height (its top lit), the darker the denser; the darker of this and the
+  storm's own darkening (D223) taken. NXR_RAIN_BASE_DARK (0.95), NXR_RAIN_BASE_AB=<s> (on and off by turns, a mark at
+  the top left: blue on, yellow off).
+- Switches: NXR_SKY_DEFINES=OLD_CLOUD_SCALE (the scale from the base's height, and the four places as before; give the
+  old height too: private_match_cloud_height=450), OLD_RAIN_BASE, DETAIL_LAYER.
+
+**Chosen, and why:** the base 250 m (the top of the 200 to 250 m the user floated; also a step of the Custom Match
+page's 50 m row; planes are in cloud a few seconds after take-off). The clouds 1,500 m wide (their shape's tile; was
+1,350 m at 450 m) and the layer 1,500 m deep (was 840): from the ground a cloud is about 1.8 times as wide and 2.6
+times as tall for its height over the eye as before. Tried at 30% and 50% cover from 85 m over the sea and from the
+carrier's deck: 1,350 x 840 (the old size, lower: heaped, but hardly bigger), 2,000 x 1,250 (big, but long flat
+masses with smooth undersides: stratocumulus, not cumulus), 2,700 x 1,700 (smooth blobs), 1,750 x 1,500, 1,500 x
+1,250, 1,500 x 1,000, 1,000 x 1,000. 1,500 x 1,500 gave the tallest heaped towers with the cauliflower tops kept.
+Against the proportions in the clouds' technique brief (a low layer's base at 1 km, its clouds some 3 km deep, the
+shape noise 4 km to a tile: width 4 and depth 3 times the base's height), these are 6 and 6 times: bigger and taller
+than that brief, as the user asked for big clouds. Tops reach about 1,750 m (the layer's 1,500 m and its shell over
+the base); a typical cloud's top 800 to 1,200 m over the sea: a plane (ceiling 1,000 m) climbs through the small ones
+and under the tall ones.
+
+**Tested** (dev build, Wake Island unless said, 1280 x 720, 7900 XTX, 14:00; old = NXR_SKY_DEFINES=OLD_CLOUD_SCALE,
+OLD_RAIN_BASE with private_match_cloud_height=450; pictures in the session's notes, `clouds_big_low_*`,
+`clouds_rain_foot_*`): the shader test 0 of 7 failed in every build (6 builds); no device lost in 54 runs, all with the change
+built in (on, or off by its switches). What was seen:
+- 15%: few, bigger heaps, no wisps. 30%: big heaped cumulus of mixed sizes with lit tops and grey flat bases, from the
+  deck and from 85 m. 50%: NOT a field of cumulus: from below a broken deck, mostly grey undersides with gaps (old: a
+  broken field of small cumulus). Not cured by any size tried, smaller ones included: the eye is two to three times as
+  near the base, in the layer's units, as at 450 m, so the clouds overhead fill the view and their sides hide the gaps
+  at a slant. 75% and 95%: overcast, as before.
+- The storm (weather 80, its edge 1.5 km off): its deck slate-dark underneath beside white-topped fair cumulus. The
+  dark foot on and off by turns in one run (the darkest tenth of the sky's top, 0 to 255): weather 80 from outside
+  the storm 117 to 100; weather 95 at its edge (its strength there ~0.5) 92 to 72; in its core (the weather here 0.98)
+  only 108 to 94: there the storm's own mist and rain on the lens veil the base (the fog pass, after the clouds), so
+  it is not near black from under a full storm. With the rain's state set to 0.6 at 50% cover (no storm) only the
+  deepest columns' bases go near black, the shallower cloud beside them stays grey-white: the clearest "both in one
+  sky". With the weather alone there is no rain cloud outside a storm (the weather outside a storm is held at 0.15 or
+  less, storm.h), so for now the rain cloud is the storm's, or the cvar's.
+- A plane (the Corsair's climbing spiral): in cloud from 320 to 455 m, density at the eye 0.76 to 0.9, buffeting 1.0,
+  out over the tops by 485 m, on to 1,090 m; at 450 m old, under 0.1 all the way. Guadalcanal (hills to 44 m
+  over its water) and Iwo Jima from the ground: no ground reaches the base; big cumulus over both.
+- Cost, the clouds' march, ms (85 m over the sea, held level then turned and up; mean of the run):
+
+| condition | old | new |
+|---|---|---|
+| 15% | 0.552 | 0.659 |
+| 30% | 0.612 | 0.595 |
+| 50% | 0.543 | 0.447 |
+| 75% | 0.413 | 0.345 |
+| 95% | 0.379 | 0.327 |
+| storm (weather 80) | 0.708 | 0.672 |
+| the deck, 30% / 50% | 0.609 / 0.510 | 0.592 / 0.415 |
+| the plane climbing (max) | 1.37 | 1.61 |
+
+  Cheaper wherever the cloud fills the view (rays end sooner); dearer under a light cover (0.11 ms at 15%): the layer
+  is 4,500 of its units deep for 2,800, so a clear ray through it takes more of its steps (up to 144).
+**Not seen or not done:** a low sun, dusk and night with the new size; 3440 x 1440; the light shafts and the froxel
+volume (off) with the lower base; the sky-light cube's reflections checked by eye only in passing; a hurricane; old
+servers in a real match (an old server or the dedicated server's gmhost.py, still 450 m, sends its height: the client
+draws the new size at that base; a saved private_match_cloud_height = 450 in a player's settings keeps 450); the rain
+on the ground still follows the weather at the eye, not the rain cloud (step 7); the precipitation state is the
+weather's for now and needs syncing as its own; the 50% cover look above.
+
+## D294 — The cloud cover setting as the share of the sky seen as cloud: less cloud through the middle of its range (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** after D293 (big, low cumulus) the sky at 50% cover from the carrier's deck read as a broken grey deck with a
+few gaps where, in the pictures compared, the old 50% had been a field of cumulus with blue between (the upgrade list's
+supervisor, 3 Dec 2026, clouds_big_low_deck_30_50_old_new.png): the cover SETTING should mean roughly "this share of
+the sky is cloud as seen from the ground"; 15% and 30% looked right and had to stay; 75% and up overcast; no jump.
+
+**Found:** measured as the share of the upper sky's pixels that are cloud (8 to 28% down the view, about 25 to 50
+degrees up: (b - r) / b under 0.36 is cloud, checked against masks; lower, the pale sky toward the horizon reads as
+cloud), averaged ALL ROUND (seven covers 3 s each, seven times over, the view stepped right every 4 s: 9 to 13 shots a
+cover at as many headings), the old sky (450 m, the old scale) and the new one before this change were nearly the same
+at every cover: from the deck 15% 0.20 / 0.21, 30% 0.54 / 0.48, 40% 0.79 / 0.72, 50% 0.94 / 0.91, 60% 0.97 / 0.98,
+75% and 95% 0.99; from 85 m up 0.19 / 0.22, 0.46 / 0.43, 0.73 / 0.71, 0.91 / 0.96, 0.95 / 0.99. One heading alone
+disagreed both ways (from the deck 30%: old 0.39, new 0.52; 50%: old 0.93, new 0.84), which is what the picture that
+started this showed: at 50% the old sky was also mostly cloud overhead, its smaller clouds leaving more, smaller gaps
+at some headings. So the setting overstated the cloud seen at both scales: 50% set was nine tenths of the upper sky.
+
+**What** (sky.cpp kCloudShared `cover_amount`, used once in `cloud_density` where the cover becomes the threshold):
+the cover set (cloud.x, the weather's added) less a smooth dip through the middle: amount = set - 0.12 * 16 t^2 (1 - t)^2,
+t = (set - 0.30) / 0.45 clamped; none to 30%, none again from 75%, its slope continuous at both ends, never
+decreasing (the dip's limit for that is 0.146). 40% -> 0.34, 45% -> 0.36, 50% -> 0.38, 55% -> 0.43, 60% -> 0.51,
+65% -> 0.59, 70% -> 0.68. The fair-weather gathering of D287 still fades out by 65% of the cover AS SET (not of the
+amount), so the two keep to one meaning of the setting. Sky::CoverAmount is its copy for the C++ (the fluid's storm
+seeds from the sky's cover, Sky::CloudShape). Switches: NXR_SKY_DEFINES=OLD_COVER_MAP (the setting as the amount);
+COVER_DIP, COVER_FROM, COVER_TO (a developer's). A developer's NXR_COVER_CYCLE=<start s>:<each s>:<cover %>,... sets
+the cover through a list in one run (each change logged "sky: cover cycle").
+
+**Chosen, and why:** the dip as large as keeps 40 to 50% from flattening into one look (0.14 would leave 40 to 50%
+all but the same amount); its predicted shares against the setting (from the unmapped curve) 40% ~0.6, 50% ~0.7, 60%
+~0.9: nearer "the setting is the share seen" than 0.72, 0.91, 0.98, and 30% left as it is (~0.5). The weather's own
+cover (Lerp toward 1 with the weather) is remapped too: around a storm's edge (the weather outside it 0.15, the cover
+then 0.39 at a 30% setting) a little less cloud than before (0.37).
+
+**Tested** (dev build, Wake Island, 1280 x 720, 7900 XTX, 14:00, cloud base 250 m; the share of the upper sky that
+is cloud, all round as above: old = 450 m with NXR_SKY_DEFINES=OLD_CLOUD_SCALE,OLD_RAIN_BASE,OLD_COVER_MAP; D293 =
+OLD_COVER_MAP; D294 = as built, in D295's build: pictures here `clouds_cover_remap_deck_old450_D286_D287.png` and
+`clouds_cover_remap_85m_old450_D286_D287.png`, one pass of each cover, its 60% and 75% with D295's grey light):
+
+| cover | deck old | deck D293 | deck D294 | 85 m old | 85 m D293 | 85 m D294 |
+|---|---|---|---|---|---|---|
+| 15% | 0.20 | 0.21 | 0.25 | 0.19 | 0.22 | 0.22 |
+| 30% | 0.54 | 0.48 | 0.50 | 0.46 | 0.43 | 0.43 |
+| 40% | 0.79 | 0.72 | 0.66 | 0.73 | 0.71 | 0.58 |
+| 50% | 0.94 | 0.91 | 0.76 | 0.91 | 0.96 | 0.81 |
+| 60% | 0.97 | 0.98 | 0.94 | 0.95 | 0.99 | 0.97 |
+| 75% | 0.99 | 0.99 | 0.99 | 0.98 | 0.99 | 0.99 |
+| 95% | 0.99 | 0.99 | 0.99 | 0.99 | 0.99 | 0.99 |
+
+  (15% and 30% are the same amount in D293 and D294: their differences are the headings' noise, 0.02 to 0.04.) Seen:
+  50% from 85 m is broken cumulus with blue between where D293's was a grey deck; from the deck 50% has big gaps of
+  blue; 60% is mostly cloud with a few gaps; 75% overcast. The shader test 0 of 7 failed in each of 4 builds; no
+  device lost in 21 runs with it built in. The clouds' march cost is not changed by it (one function of the cover).
+**Not seen or not done:** the share near the horizon and straight up (the band is 25 to 50 degrees up); a low sun,
+other maps, a plane over the clouds, a storm's surroundings (where the weather's cover is now a little less); the
+fluid's storm seeding from the remapped cover (CloudShape) not looked at; the menus still say "cloud cover" for what
+is now the share seen, which is what the user asked it to mean.
+
+## D295 — The world's light follows the sky: under heavy cover less sun, a grey sky's light, the sea in cloud shade (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 3 Dec 2026, with a picture at about 95% cover from a height: "With this much coverage, the world
+should be quite darker, no?" The sky was a grey overcast; the island's sand, the carrier's deck and the sea were lit as
+on a clear afternoon. The upgrade list's task: under heavy cover the whole scene dims and flattens (less direct sun,
+cooler, softer contrast), smoothly with how much of the sky round the sun and overhead is cloud, from the sky as drawn,
+on land, deck and sea alike; broken cloud keeps its patchy shadows at the user's strength (D235: at most about 45% of
+the direct sun); a clear sky unchanged. The weather model the user chose (3 Dec 2026): derived from the sky as drawn,
+with an override, not a new multiple of the weather number.
+
+**Found:**
+- The game's lighting is the game's own shaders' sun (key), sky (top) and ground (bottom) colours, multiplied on upload
+  (draw.cpp ApplyOutdoorLight) by renderer.cpp's OutdoorLight from SkyLightAt(hour, weather): the sun 75% down and the
+  sky's light greyed only by the weather number, nothing from the clouds. The sea as the game lights it (D245) takes
+  one factor for all its light, the key's luminance.
+- The clouds' ground shade (fog pass, `cloud_shade`) multiplies the scene by at most 0.555 (D235), shrunk only by the
+  weather (`direct`).
+- Why the sea showed no cloud shadow: the shade multiplies what shows of the scene, and of the sea that is only its own
+  colour times (1 - sea_f); the sky it mirrors (sea_r * sea_f, most of the sea seen from any height: half and more
+  500 m out from 85 m up) is added after, unshaded. The game's water under it is dark, so 45% of it was a few
+  hundredths of the sea's brightness.
+- The game's own sun shadows are drawn inside its own (translated) shaders, on the key light; D197's soft filter
+  (shadows.cpp, native_x_renderer_soft_shadows, off by default) changes only how the map is filtered. With the key
+  down, their contrast goes with it: nothing to change there.
+- The palette (k.fog, horizon, mid, zenith: the clouds' own light from the sky, D271, the haze, the horizon) was greyed
+  only by the weather: the overcast as drawn was a bluish grey, and the sea mirrored it so.
+
+**What:**
+- The measure (sky.cpp): Sky::ProbeWorldLight, every 8th frame, the clouds' own shader in a mode (world_light.w) draws
+  8 x 8 texels: places on the sea round the eye 500 m apart, each the direct light the clouds let through to it along
+  the light (no lower than 7 degrees, as the shadow map) and from straight overhead (16 steps through the layer each
+  way, the shadow map's own measure exp(-0.012 l.y od)); read back four frames late, weighed by a Gaussian of 1.2 km
+  round the eye (so a big cloud over the sun is felt, small ones passing hardly), followed over 1.5 s. Sky::
+  ReadSkyCubeLight, every 16th composition, the sky-light cube's 8-texel level (D291) read back: the light it gives a
+  level surface against what the palette's clear sky would give (each colour, 0.4 to 1.6), followed over 1.5 s; not
+  read in the A/B's "before" turns.
+- What it drives (SkyLightUnderClouds, used by renderer.cpp for OutdoorLight): the sun's light = the hour's times
+  `least` (0.15) to 1 by smoothstep(0.03, 0.30, the sun let through) (whole wherever 30% or more gets through: broken
+  cloud, where the patchy shade does the rest; 0.45 first, which took 27% of the sun at 50% cover at 17:10, the low
+  sun's long slant through the layer letting 0.29 through); the sky's light = the hour's times the cube's ratio in the share of the
+  sky that is cloud overhead (grey under an overcast, dark under a storm); the ground's their mean; the sea's one factor
+  0.55 of the sun's part and 0.45 of the sky's (it went black with the key alone). None of it at night (the sun's
+  `direct`, -3 to 6 degrees).
+- With the weather's own dimming: the darker of the two, never both. Where the clouds leave less of the sun than the
+  weather does, theirs (blended in over 0.08 of the sun's light), otherwise the weather's alone, exactly as before. The
+  fog pass's shade takes min(weather's direct, the clouds' sun left): the less sun, the less a cloud's shadow takes. The
+  palette is greyed by max(weather, the clouds' overcast), the clouds' share toward a plain grey (the weather's bluish
+  grey left the overcast lavender, 122, 124, 137: `world_light_first_tune_lavender_overcast_1400.png`); the
+  weather's alone kept as the cube's clear sky.
+- The sea: its mirrored sky takes 0.6 (SEA_SHADE) of the clouds' shade too.
+- Override: native_x_renderer_overcast_light (-1 derived; 0 clear to 1 a whole overcast). Switches: NXR_SKY_DEFINES=
+  OLD_WORLD_LIGHT (as before, nothing drawn or read), SEA_SHADE; NXR_WORLD_LIGHT=<least>,<from>,<to>;
+  NXR_WORLD_LIGHT_AB=<s> (old and new by turns, a mark 48 to 64 px in at the top: magenta new, cyan old). The log says
+  what it found every 10 s ("sky: the world's light (D295)").
+
+**Tested** (dev build, Wake Island, 1280 x 720, 7900 XTX; the dev camera 85 m over the sea by the carrier, the island
+0.4 to 1 km beyond; covers held 20 s each in one run (NXR_COVER_CYCLE), old and new by turns of 3 s in the same run
+(NXR_WORLD_LIGHT_AB), shots from 5 s into each hold; mean sRGB luma 0 to 255 of the island's sand (its bright,
+yellow pixels), the deck and the sea; pictures here `world_light_*`). The final build (to 0.30, the neutral grey):
+
+| | sand old / new | deck old / new | sea old / new |
+|---|---|---|---|
+| 14:00 clear | 233 / 233 (identical shots) | 87 / 87 | |
+| 14:00 15% (the build before) | 207 / 207 | 85.7 / 85.7 | 94.2 / 93.7 |
+| 14:00 50% | 199 / 198 (0.99) | 67.6 / 67.0 (0.99) | 82.1 / 72.4 (0.88: the patchy shade on the sea) |
+| 14:00 60% | 180 / 168 (0.93) | 64.4 / 59.0 (0.92) | 77.7 / 69.7 (0.90) |
+| 14:00 75% | 177 / 116 (0.66) | 59.9 / 36.9 (0.62) | 74.4 / 62.9 (0.85) |
+| 14:00 95% | 176 / 112 (0.64) | 59.7 / 34.8 (0.58) | 73.6 / 61.1 (0.83) |
+| 17:10 clear (the build before) | 116 / 116 | 49.0 / 49.0 | 62.4 / 62.5 |
+| 17:10 15% (the build before) | 163 / 163 | 49.4 / 49.4 | 73.7 / 73.8 |
+| 17:10 50% | 156 / 154 (0.99) | 49.0 / 48.7 (0.99) | 67.9 / 67.4 (0.99) |
+| 17:10 60% | 154 / 137 (0.89) | 48.8 / 42.3 (0.87) | 66.4 / 59.6 (0.90) |
+| 17:10 75% | 131 / 102 (0.78) | 48.7 / 31.1 (0.64) | 64.8 / 48.2 (0.74) |
+| 17:10 95% | 127 / 97 (0.77) | 42.3 / 27.8 (0.66) | 58.4 / 45.5 (0.78) |
+| storm 14:00 / 17:10 (weather 95, the eye at its edge, the weather here 0.57; the build before) | 1.01 / 1.02 | 1.01 / 1.01 | 0.98 / 1.03 |
+| night 21:30, 95% (the build before) | 1.00 | 1.00 | 1.00 |
+
+  Against a clear sky the new 95% at 14:00 is sand 48%, deck 40%, sea 65% (old: 76%, 69%, 79%). Colour: at 14:00 the
+  sand under 95% goes from the sun's warm (233, 226, 193 clear) to a flat warm grey (118, 112, 98), the deck and hull
+  lose their lit sides (`world_light_carrier_clear_top_95_bottom_old_left_new_right_1400.png`); the overcast as drawn
+  (120, 124, 130) for the old's bluish (124, 142, 169). What the measure found: the sun let through 1.0 clear, 0.90 at
+  15%, 0.41 at 50% (17:10: 0.29), 0.05 at 75%, 0.012 at 95%; the sky open overhead about the same; the cube's light
+  against the palette's at 95%, 14:00: 1.02, 0.87, 0.76. The storm: the weather's dimming (the sun to 0.57) is darker
+  than the clouds' there (0.87), so the weather's light stands, as before: nothing doubles. Night: none of it (the
+  sun's `direct`). The shader test 0 of 7 failed in each build (3); no device lost in 16 runs with it on. Cost: the
+  clouds' march section (the probe drawn in it every 8th frame) 0.529 ms without (OLD_WORLD_LIGHT), 0.534 with, at 50%
+  from 85 m (one run each); the cube's read is a 48 x 8 copy every 16th frame.
+**Not seen or not done:** a storm's core overhead (only its edge); the hurricane; dawn; other maps; 3440 x 1440; a
+plane over the clouds (the probe looks at the sea under the eye whatever its height); moonlight under an overcast (left
+as it was); the game's shadow-map shadows' strength measured (seen flatter only: they are on the key inside the
+game's shaders; nothing in D197's soft filter changes or needs changing); at 17:10 the overcast scene keeps the
+evening's warmth (the sand's r/b 1.30 new against 1.26 old): the cube's grey has none of the clear sky's blue, so the
+sky's light loses its blue as the sun's warm light goes; if it should read cooler, take only the cube's brightness;
+the haze's own sun light (fog pass) is not dimmed under an overcast (the next task, the air in the world); the
+override cvar is not synced and has no menu row (none added).
+## D296 — The air in the world: the air's own light laid over what is seen by its distance, from the air's volume (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 3 Dec 2026, with two pictures from a height over the carrier at the fog setting 0: "See how it
+doesn't look like any of the fog volume or haze is actually in the world? It looks like it's beyond the horizon (sky
+box), not in the map world"; of the shafts: "I think the shafts are rendering behind the horizon, that's why we couldn't
+see them. They're in the skybox, not in the world." In them the island a kilometre or two off and a far ship were crisp
+and full contrast, the sea clear to its edge, the haze a pale band in the sky at the horizon with a thin dark blue strip
+under it. Earlier: "Fix the light shafts, either with the screen-space sun rays, or doing it volumetric", and "Try a
+stronger sun glow". The weather model the user chose (3 Dec 2026): derived from the state (the haze) with an override.
+
+**Found** (run d289_a_base, the dev camera 85 m over the sea by the carrier, 14:00, fog 0; pixels down the horizon):
+- The world's haze (D238, its colour per colour by D281) began 400 m out, 1/6000 a metre at the sea: a tenth by 1 km.
+  The island here is 0.6 to 1.2 km off: 3 to 13%, toward a colour that was not the sky's at the horizon.
+- That colour, `low_haze()`, is the palette's horizon (the sky 6 degrees up, times 1.06): with the physical sky (D275)
+  the sky drawn at the horizon is the table's, much paler (232, 235, 244 against 185, 221, 254). The sea's last two
+  degrees (D242) were faded into the bluer one: the light blue band under the paler sky.
+- The thin dark blue strip under it is the band past the sea's draws (D238), filled with the colour of the drawn sea's
+  edge from the scene before the fog pass: the water's own dark colour, before its reflection (which the fog pass adds).
+- The air's volume of D290 only took the sun's share off that weak haze; it added no light of its own.
+
+**What** (sky.cpp kFroxelCS, Sky::PrepareFroxels / DrawFroxels, kFogPS's AirAt / AirDepth and the D238 block; constants
+air_a, air_b at kCommonBlock's end; renderer.cpp cvar):
+- The volume of D290 (160 x 90 x 64 at 16:9, slices to 4 km at (i/64)^2) now also fills a second 3D texture by the
+  same pass: per cell, front to back (Hillaire 2015's sum of each step's light through its own thinning), the light the
+  air between the eye and the cell's far end sends to the eye (rgb) and what shows through it (a, the colours' mean).
+  The air: the molecules (the physical sky's numbers at the sea, 8 km scale height: blue thins nearly six times as
+  fast as red) and a haze of 2e-4 a metre at the sea at the sky's haze 1 (a sight of about 18 km), times 1 + (haze -
+  1) / 2 with the sky's haze (phys.y: 1 + 5 x the fog setting + 2 x the weather), 1 km scale height, thinner over the
+  first 40 m (AIR_NEAR). Its light per unit of thickness, the same for all the air this way: the sky as the sky pass
+  draws it at the horizon this way round from the sun (the sky's table's lowest row under the weather's and the night's
+  mix, or the painted horizon), so a long enough way through it ends in the sky's own colour. Of that the sun's share
+  (each colour: single scattering, the molecules' and the haze's phase toward the sun through the air's two tables of
+  D288, against the light scattered more than once) is there only as much as the clouds' soft shadow map lets the sun
+  through to the cell (smoothstep 3% to 35%, as D295 has the world's sun); the rest, under an overcast (D295's measure,
+  as it greys the palette), the greyed palette's horizon. Under a heavy cover the sun's share at 0.3.
+- The view's 2D texture of the air's colour by direction (the same pass) for the air past the volume: the fog pass
+  lays, by each pixel's distance, the volume's light to 4 km and then the same air in closed form (its optical depth
+  per colour), its sun's part as much as the clouds round the eye let through (D295's probe), none under an overcast.
+  So the reach (4 km) leaves no line. Over everything the fog pass draws (land, ships, the sea, the band past the sea's
+  draws), in place of D238's haze; the sky is left as drawn.
+- The sea's last two degrees still fade (D242), now into the sky as drawn just over the horizon in the same column of
+  the view (the scene before this pass, found by eight steps up the view), clouds and all; the band past the sea's
+  draws is that sky's mirror (AIR_BAND 0.9 of it), not the drawn sea's unreflected edge.
+- Reach: 4 km, kept. The maps' islands lie within 3 km of most places; the shadow map (32 km of the layer, 10.7 km of
+  the world at the 1,500 m cloud width) reaches 4 km with room for a low sun's slant over the 250 m base; 6 km would
+  thicken the near slices by half again. Beyond it the air has no cloud shade (the probe's mean instead).
+- ON by default. NXR_SKY_DEFINES=OLD_AIR_WORLD (or OLD_FROXEL): all as D295 (the volume not drawn unless FROXEL_ON, which
+  is D290 as it was). NXR_AIR_AB=<s>: new and old by turns, a mark 80 to 96 px in at the top (orange new, blue old), the
+  volume not drawn in the old turns. Tunables NXR_AIR_HAZE (2e-4), NXR_AIR_HAZE_H (1000), AIR_NEAR, AIR_BAND, AIR_GLOW
+  (0: an added forward glow), AIR_SKY_SHADE (off: the sky darkened by the share of its near air in cloud shade, as
+  D290's FROX_SKY), AIR_VIEW (the air's light alone x4). Override native_x_renderer_air_haze (-1 derived; else the sky's
+  haze measure for the world's air): not synced, no menu row.
+- The sky's own pixels keep D280's dimming of the fog setting's glow by the eye's shade (not the volume's), so the sky
+  is as before.
+
+**Tested** (dev build, Wake Island, 1280 x 720, 7900 XTX; the dev camera 85 m over the sea by the carrier turned
+through four headings (the carrier and the island, toward the sun, the island and a far ship ahead), old and new by
+turns of 3 s in each run (NXR_AIR_AB); pictures in the session's notes, `air_world_*`):
+- The haze's amount, tried at 14:00, fog 0 (`air_world_haze_tried_old_then_8e-5_16e-5_30e-5_1400.png`): 8e-5 left the
+  island hardly touched, 3e-4 began to be a mist; 2e-4 taken.
+- Contrast (linear luminance; Weber, a ship's dark hull against the sea beside it; the island's darkest tenth), old to
+  new: 14:00 clear, fog 0: the far ship (~1.5 km) -0.74 to -0.62, the near carrier (~0.2 km) -0.88 to -0.81, the
+  island's dark tenth 0.230 to 0.267; 17:10: -0.61 to -0.53, -0.90 to -0.83, 0.098 to 0.127; fog 30 at 14:00 (a build
+  before the last): -0.47 to -0.39, -0.79 to -0.72; 95% cover at 14:00: -0.74 to -0.62, -0.94 to -0.85; storm (weather
+  80, ground fog 60, 17:00): -0.56 to -0.50, -0.83 to -0.75. The near carrier's dark hull gains 0.014 of luminance, the
+  far ship's 0.054 (`air_world_island_old_above_new_below_{1400,1710}.png`).
+- The horizon: the blue band and the dark strip gone; the sea runs into the sky's own colour, clear, at 17:10 (warm),
+  under an overcast and a storm (`air_world_old_new_diff_*`). The sky itself: the storm's sky over the horizon (rows
+  300 to 355) 169.0 old, 168.9 new; elsewhere the differences are the clouds moving between turns.
+- On the way (pictures kept): the air's colour times D295's sky light tinted the overcast's horizon brown, and the sky
+  darkened by the share of its air in shade (D290's way) laid a dark band over a storm's horizon
+  (`air_world_tried_overcast_tinted_band_buildE.png`); the clear sky's sun glow at a few hundredths of the sun let
+  through stood as a golden band toward a low sun under 70% (`air_world_tried_golden_band_toward_sun_40_70cover_buildF.png`).
+- Shafts: none seen as beams, at 40, 55, 70, 75 and 85% cover (the remap of D294 makes 70% and more a closed deck from
+  85 m) at 16:50 to 17:10 with fog 30 and 40, toward and across the sun, with the sun rays on and off: under broken
+  cloud the air toward the sun glows warm where the sun gets under the clouds, and is grey elsewhere. The air's light
+  alone (AIR_VIEW, x4, `air_world_AIR_VIEW_air_light_alone_x4_55cover_fog30_1700.png`) is a smooth veil: along a view
+  ray the air passes many clouds' shadows and their stripes average out, as D290 found. A stronger glow (AIR_GLOW 0.6,
+  1.5: `air_world_glow_tried_*`) brightens the glow toward the sun, no beams: left at 0. With the sun rays on nothing
+  doubled, but the sun's disc was behind cloud in those views.
+- From 500 m up (`air_world_old_new_diff_500m_up_1400.png`): the bright band at the far sea's edge gone; the sea is
+  veiled more than before (about a quarter at 2 km). From the deck in a storm with ground fog 60
+  (`air_world_old_new_diff_deck_storm80_groundfog60_1700.png`): the weapon and the deck unchanged; the ground fog's code
+  is not touched and showed nothing different there (it was hardly visible from the deck's height). Night 21:50: no
+  change seen. Guadalcanal (Map 1, the dev tour): one view across water, its far shore lightly hazed; the rest of the
+  tour looked at the sky.
+- Cost ("fog and rain", which holds the volume's pass; same view, two runs): 0.151 / 0.124 ms (two views) with
+  OLD_AIR_WORLD, 0.227 / 0.201 ms new: +0.077 ms for the volume and its laying over the world.
+- The shader test 0 of 7 failed (five builds; one run printed nothing, rerun: 0 of 7); no device lost in 38 runs, all
+  with the new air on in their new turns.
+**Not seen or not done:** 3440 x 1440; dawn; a hurricane; a plane at speed through the volume (its blend after a 30 m
+jump); the volume's history with a fast-turning view (the air has none: its light is made each frame from the blended
+sun let through); other maps beyond one view; the ground fog seen at the water from the shore; indoors. The haze cvar
+(native_x_renderer_air_haze) is not synced to a match and has no menu row. The far air's sun follows D295's probe round
+the eye, not the clouds along each ray beyond 4 km.
+
+## D297 — Cloud types: a broken deck of its own over the cumulus, rain cells with dark feet, tops leaning with the wind (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the upgrade list's sixth step, "cloud type layers with height profiles and wind shear". The weather model the
+user chose (3 Dec 2026, "Let's go with your recommendation then."): the state holds "cloud cover (later per cloud
+type)", effects derived with overrides, no new menu rows. The user, 3 Dec 2026: "Storm/rain clouds should also have
+darker/blacker shading on their lower portions to make them distinct from higher and other clouds that aren't stormy"
+(D293 drew the dark foot, but from a global number: the deepest columns everywhere rained; with the weather alone no
+rain cloud was drawn outside a storm). Asked three times for light shafts; since D294, 70% cover and more was a closed
+deck from 85 m, so the weather in which shafts occur outdoors, an overcast with holes, existed at no setting. Kept:
+big, low, heaped cumulus with one flat base as the default look (D293).
+
+**Found:** the clouds were one layer whose kind is one number (`cloud.y` 0.62, nudged by the weather map) choosing a
+height profile from three (`height_gradient`); `layer_amount`'s three bands are never reached since D293 (the layer is
+2,200 of its units deep or more). Altocumulus (5 km) and cirrus are painted in `sky_color` (no depth, shadow or light).
+Everything that reads the clouds calls `cloud_density` (the march and its light steps, the light cache's compute
+shader, the shadow map, the sky-light cube's march, the world's light probe, the eye's buffeting probe, the fog pass's
+ground shade beyond the shadow map), so a type added there is in all of them; the march's shell runs from the base to
+the layer's depth and 400 units over it (1,883 m at the defaults), and anything inside it costs no new steps. The
+weather map's r and g are not evenly spread (r: a quarter of the map under 0.337, half under 0.397, three quarters
+under 0.464; g: 0.426, 0.491, 0.554): a cover taken as a level of them is not a share of the sky. Test matches start
+with the wind at 0% (the host's world log): the wind follows the weather there.
+
+**What** (sky.cpp kCloudShared, Fill, MakeTextures; kCommonBlock + SkyConstantBlock; sky.h; renderer.cpp cvars):
+- The broken deck (stratocumulus), `deck_density`: a sheet of its own, by default 300 m deep with its base half way up
+  the cumulus's layer (1,000 m over the 250 m base), kept inside the march's shell. Broken where the weather map's cell
+  noise (r, 6 km of the world to a tile, apart from the cumulus's read) is under the level that leaves the deck's cover
+  as the share of the map over it (`Sky::WeatherLevel`, a 65-step table of the map's own r and g made once with the
+  map, after the brief's note to threshold at the noise's measured quantile). Its holes' edges 0.05 of the noise wide,
+  rounded off toward its lumpy top (the shape volume) and its foot in rolls (the same cell noise read finer, 2.3 km to
+  a tile), worn by the detail as the cumulus are. The larger of it and the cumulus is the density; none in a storm's
+  own cloud. A sample out of its height costs one compare; in a hole, one more read.
+- The cover setting from 55% up hands its cloud to the deck: the cumulus's own cover goes from the setting to the 30%
+  look by 80% (`Lerp(set, 0.3, smoothstep(0.55, 0.8, set))`), the deck's cover = sqrt((set - 0.55) / 0.4): 35% at
+  60%, 61% at 70%, 79% at 80%, 94% at 90%, closed at 95%. Under 55% nothing changes. The weather still pushes the
+  cumulus toward a whole cover as before (`Lerp(cumulus, 1, 0.85 x weather outside a storm)`), so the weather's
+  overcast is as it was.
+- Rain cells (the rain cloud as its own type): where the weather map's g, read at 4 km of the world to a tile (cells of
+  1 to 2 km), is over the level for the rain's share of the sky (8% + 47% of the rain's state: 36% at 0.6), the
+  cumulus there are of the tallest kind (the cumulonimbus profile), close in (cover at least 0.8), grow to the whole
+  layer and 300 m, and rain: their columns (from 0.45 of the layer's depth) take D293's dark foot. Beside them the fair
+  cumulus are untouched. The rain's state: native_x_renderer_cloud_rain, or from the weather outside a storm from 40%
+  (heavy by 80%; was 50 to 92%, which a storm's outside weather, held at 0.15, never reached). The storm rains by its
+  strength as before (its edge by depth, D293).
+- Shear: every read of the clouds is moved downwind by `shear x height over the base` (the drift's way), so the tops
+  lean with the wind and the shade, the light cache and the shadow map lean with them (one place: the brief's "slant
+  applied in one reader and not another" cannot happen). Derived: none to the wind's 30%, 0.45 m a metre at a gale
+  (smoothstep 0.3 to 1); in test matches the wind follows the weather, so a storm (weather 80) leans 0.36.
+- The places that ask how cloudy the sky is take the larger of the cumulus's cover and the deck's: the clouds' ground
+  bounce, the fog pass's palette fallback for the sea's mirrored sky, the game's sea cube colours (SeaSkyColours). The
+  fog pass's ground shade past the shadow map samples the deck's middle too.
+- Override cvars (each player's own; NOT synced; no menu rows): native_x_renderer_cloud_deck (its cover; -1 from the
+  cover setting), _cloud_deck_height, _cloud_deck_depth (metres; 0 or less: derived), _cloud_shear (m a metre; -1 from
+  the wind). Log every 10 s "sky: the cloud types (D297)". Switches: NXR_SKY_DEFINES=OLD_CLOUD_TYPES (all as D296: the
+  shader without the types, the C++ with the old cover, rain and no deck or shear); NXR_CLOUD_TYPES_AB=<s> (new and old
+  by turns, a mark 112 to 128 px in at the top: cyan new, magenta old; old turns as OLD_CLOUD_TYPES at run time).
+
+**Chosen, and why:**
+- Analytic profiles, not a lookup table: the brief's table would be one more texture read per sample everywhere; the
+  types here are three, and two of them cost nothing unless switched on (the deck's cover and the rain at 0 are
+  uniform branches). No density field volume (the brief's section 3): the march's samples already read the weather map
+  directly and the field would be another pass to keep in step with the light cache; left for when there are more
+  types.
+- The deck inside the cumulus's shell (base to 1,883 m): no new steps. The altocumulus at 5 km and the cirrus stay
+  painted: a volumetric layer there needs a second shell and march (the march is ~0.6 ms already), its own light cache
+  rows and shadow map: not affordable within this step's 0.1 ms.
+- The deck at 1,000 m, not at the cumulus's 250 m base: the air under a hole is then four times as deep (the shafts'
+  room; D290 asked for a higher base for beams); and cumulus under a stratocumulus deck is a common sky.
+- Holes at 6 km to a tile: at 10 km a cover of 80% left one or two holes a kilometre or more across in sight and solid
+  grey elsewhere (run d290_b_c1400); 6 km gives several holes of a few hundred metres in each view.
+
+**Tested** (dev build, Wake Island, 1280 x 720, 7900 XTX; NXR_CLOUD_TYPES_AB in each run so old and new are compared at
+one heading; pictures in the session's notes, `cloud_types_*`):
+- Defaults unchanged (`cloud_types_default_unchanged_15_30_50_old_new_diff_1400.png`): the dev camera 85 m over the
+  sea by the carrier, 14:00, covers 15, 30 and 50% held 16 s each, old and new by turns of 4 s. Mean difference of the
+  upper half of the view between shots a second apart: across a switch 3.44, 5.44, 5.00 (0 to 255); between two shots
+  of one kind 3.46, 5.41, 5.02: the clouds' drift in a second, nothing else. Share of the upper sky that is cloud 0.02,
+  0.42, 0.67 old and 0.02, 0.42, 0.65 new. (Mathematically the same: under 55% the cover, rain and shear are as before
+  and the deck's branch is not taken.)
+- The broken deck (`cloud_types_broken_deck_70_80_90_95_old_new_diff_85m_1400.png`,
+  `cloud_types_broken_deck_70_80_90_from_carrier_deck_old_new_diff_{1400,1700}.png`): old 70 to 95% one closed grey
+  deck from 85 m and from the carrier's deck. New: 70% a field of heaped cumulus under a deck with large gaps; 80% a grey
+  deck with distinct holes of blue, the cumulus under it; 90% a darker overcast with a few small holes; 95% closed, the
+  cumulus's bases darker on its underside. Share of the upper sky that is cloud (85 m): 70% 0.91, 80% 0.86, 90% 0.97,
+  95% 0.99 (old 0.99 at all four): the cumulus thin from 70 to 80% faster than the deck closes, a dip of 0.05.
+- The world's light under it (D295's log in the same run): 80% new: the sun let through 0.11, the sun's light left 0.34;
+  old (closed): 0.02, 0.15. The broken deck leaves the world lighter and patchy, as broken cloud should.
+- Shafts (`cloud_types_toward_sun_70_80_fog30_old_new_diff_1700_no_beams.png`,
+  `cloud_types_toward_sun_80_fog30_horizon_old_new_diff_1700_no_beams.png`): toward a low sun at 17:00 with
+  private_match_fog 30, 70 and 80%, the air's volume (D296) on as by default, the sun rays off (default): the holes' rims
+  are lit warm and silver toward the sun; no beams in the air under the holes, looking up into them or toward the
+  horizon under them (the sun's disc itself was over the frame in every view). The old closed deck's warm glow along
+  the horizon is a little less under the new one. The air's volume was not touched.
+- Rain cells (`cloud_types_rain60_old_left_new_right_diff_1400.png`): native_x_renderer_cloud_rain 0.6 at 30% cover:
+  old, the deepest columns everywhere with dark feet; new, a rain cell's slate-dark deck over the camera beside white
+  fair cumulus. The darkest 5% of the sky (0 to 255): old 124, new 95 (no rain: 148).
+- Shear (`cloud_types_shear045_old_left_new_right_diff_1400.png`): native_x_renderer_cloud_shear 0.45: the tops stand
+  off downwind of their feet; from 85 m most clouds are seen from below, so it shows mostly on the far ones' sides.
+- A storm (weather 80, 45% cover, the deck, 17:00; `cloud_types_storm80_old_left_new_right_diff_1700.png`): as before
+  but for the lean (the match's wind followed the weather: shear 0.36); the cumulus's cover 0.52, as before.
+- Cost (ms, 1280 x 720; the clouds' march holds the shadow map and the world's light probe):
+
+| condition | march | sky-light cube | light cache |
+|---|---|---|---|
+| 30%, OLD_CLOUD_TYPES / new (two runs) | 0.611 / 0.634 | 0.112 / 0.120 | 0.031 / 0.027 |
+| 80%, 85 m, old / new (A/B) | 0.352 / 0.681 | 0.087 / 0.136 | 0.031 / 0.029 |
+| 70 to 90% from the deck 14:00, old / new | 0.415 / 0.682 | 0.094 / 0.129 | 0.032 / 0.029 |
+| 70 to 90% from the deck 17:00, old / new | 0.484 / 0.684 | 0.103 / 0.135 | 0.032 / 0.031 |
+| rain 0.6, 30%, old / new | 0.627 / 0.593 | 0.123 / 0.133 | 0.027 / 0.034 |
+| shear 0.45, 30%, old / new | 0.627 / 0.624 | 0.123 / 0.123 | 0.027 / 0.028 |
+
+  At the defaults +0.02 ms the march and +0.01 the cube (the code's size: nothing new is evaluated). Under the broken
+  deck the march costs what the 30% sky does (0.68 for the old overcast's 0.35): its rays now go through gaps where
+  the closed deck ended them; 0.08 ms over the march's 0.6 ms budget there.
+- The shader test 0 of 7 failed (3 builds; one run printed nothing in a batch, the next build's printed 0 of 7); no
+  device lost in 22 runs, all with the types built in and on in their new turns.
+**Not seen or not done:** 3440 x 1440; dusk, night and dawn under the deck; a plane flying
+in or over the deck (its buffeting reads it, not flown); other maps; the hurricane; lightning in the deck; rain on the
+ground, wetness and the rain shafts, which still follow the weather at the eye and its map, not the rain cells (step
+7); the dedicated server. The deck, the shear and the rain state are each player's own cvars: NOT synced to a match (the
+cover setting that drives them is). The deck's look from above was not seen. The cover's look is not monotone between
+70 and 80% (above).
+
+## D298 — Rain where the rain cloud is, and the ground's wetness from the rain that fell (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the upgrade list's seventh step, "rain and wetness: top-down rain blocker map, rain only under rain cloud,
+wetness from the same map". The weather model the user chose (3 Dec 2026, "Let's go with your recommendation then."):
+among the derived effects, "where rain falls from where the rain cloud is; wetness and puddles from rain accumulated
+and drying", each automatic with an override, no new menu rows. The user asked that wetness be part of this upgrade
+("Including wetness"). Two steps reported the gap: "Rain on the ground and wetness still follow the weather at the eye,
+not the rain cloud."
+
+**Found (what decided the rain before, and whose it was):** one number, the weather at the eye (renderer.cpp World:
+storm.h's WeatherAt at the listener's place; outside a storm the match's weather, at most 0.15), turned in Sky::Fill
+into `fog_b.w` = smoothstep(0.55, 0.95) (the rain here) and `fog_b.y` = smoothstep(0.45, 0.9) (the far shafts). From
+it: the fog pass's streaks on cylinders round the eye, the rings and the kick-up, the far shafts (20 steps to 16 km,
+patches of the weather map at 40 km), "what is rained on" 12% darker (only while it rains), the lens (lens_rain_), what
+is held and the vehicle's wet copies (weapon_wet_, kWetPS through Sky::WetCopy, renderer.cpp), and the rain's sound
+(bf/src/weather_audio.cpp, from the weather itself). Cover from the rain: the game's sun shadow map (Covered(), the
+cascades as turned to the sky's sun) for each drop, ring and wet pixel, and five places round the eye (kSeaPS's last
+pixel, read with the sea's heights) for the lens, the sound and what is held. The rain and wetness were the weather
+sessions' (bc3e3404, 7a6af860), the rain's clock 0.4.8.6's (TekRantGaming), the shadow turn and the planar redraw the
+draw path's. D297's rain cells (36% of the sky at native_x_renderer_cloud_rain 0.6) rained nothing, and the ground
+dried the moment a storm moved off. Also: Fill's above-the-clouds fade takes the sea off twice (`k.eye[1] - sea`,
+k.eye[1] being the height over the sea already): on Wake Island the rain fades 215 m higher than meant (left as it is
+in the old path; the new one uses the height over the sea).
+
+**What** (sky.cpp kCommonBlock + SkyConstantBlock, kFogClouds/kFogPS, kRainMapBindings/kRainMapCS, PrepareRainMap,
+DrawRainMap, Fog, Fill, FogWanted, DryForNewRound; sky.h; renderer.cpp cvars; native_x_renderer.h/.cpp RainHere;
+bf/src/weather_audio.cpp one line):
+- The rain map: 128 x 128 texels of 200 m round the eye (25.6 km), RGBA32F, made every 4th fog pass by a compute
+  shader from the clouds' own density (kCloudShared's cloud_density, the march's): each texel asks nine places over a
+  texel and a half, 160 of the layer's units over the cloud base, whether their column rains (`column_rain`: D297's
+  rain cells, D293's raining columns, the storm's cloud) and takes the cell's rain as hard as the rain's state asks
+  (0.45 at a drizzle's state to 1 at a downpour's); the storm's own rain there as the eye had it (smoothstep(0.55,
+  0.95) of storm.h's weather at that place: its rain shield, its bands, its dry eye); the larger. So the rain falls where
+  the rain cloud is drawn, and the same field the clouds are drawn from decides it. A cell's edge thins over some 300
+  to 400 m (the nine samples and the texels' blend; measured below).
+- The wetness, in the same texels: dw/dt = a (1 - w) - b w, solved exactly each making (Lagarde 2012, "Water drop";
+  the brief's section 1.3), a = rain / 40 s, b = (0.35 + 1.3 x the sunshine) (1 + 0.8 x the wind) / 900 s x (1 - rain),
+  the sunshine from the sun's height, the night and D295's direct light the clouds leave. A downpour soaks the ground
+  in about two minutes; dry, it falls to a third in about 7 minutes under a clear noon sun and a breeze, about half an
+  hour under an overcast or at night. Carried from map to map by the same place of the world (the map moves with the
+  eye in whole texels, so nothing is blurred by moving); a place newly in the map, and every place at a new round's start,
+  starts as wet as its rain keeps it (dry where it does not rain).
+- The fog pass reads the map: the rain at the eye for the streaks, rings and kick-up (with the storm's own at the eye
+  itself, as before, so a storm's core rains exactly as it did); along each far shaft's step, the cloud it falls from
+  (upwind by the rain's lean): in the storm's rain as before (the weather map's patches, by the storm's strength there
+  in place of the eye's), under a rain cell as hard as it rains, at half the storm's density and lit as a grey veil (0.6
+  of the haze's colour, the storm's 0.3); past the map the storm's own. 12 steps when there is no storm (20 before).
+  The wet look by the ground's wetness at each pixel's place, in the open only (the same cover), 18% darker when
+  soaked (WET_DARK; it was 12% and only while it rained); the sea (its mask) 12% only while it rains on it.
+- The CPU's rain here (the lens, what is held, the vehicle's wet copies): the map's at the eye, read back (a 2 x 2
+  copy each making, read at the next), under the cloud base. RainHere() (native_x_renderer.h) gives it to the rain's
+  sound, which takes the larger of it and the weather's as before (weather_audio.cpp).
+- Overrides (each player's own, NOT synced, no menu rows): native_x_renderer_rain_here (the rain everywhere, 0 to 1;
+  -1 derived), native_x_renderer_ground_wet (the ground's wetness everywhere; -1 derived: 1 makes wet ground under a
+  clear sky). Switches: NXR_SKY_DEFINES=OLD_RAIN_MAP (none of it made: all as before, from one build); NXR_RAIN_MAP_AB=<s>
+  (read and not by turns, a mark 144 to 160 px in at the top: green new, red old; the map made all along);
+  NXR_RAIN_MAP_LOG=<s> (a line every that many seconds, 10 by default, and the whole map read back with it: its share
+  raining within 6 km, the nearest rain and dry place); NXR_WET_CLOCK=<x> (the wetness's clock x times as fast);
+  NXR_RAIN_SET_AT=<from>,<to>,<rain> (the rain set between those seconds, for the rise and the drying in one run);
+  WET_DARK, CELL_SHAFTS (0.5) in NXR_SKY_DEFINES.
+
+**The rain blocker map: not built.** The cover stays the game's sun shadow map. What a top-down blocker map would take,
+from reading draw.cpp: the shadow pass's caster draws (IsShadowPass, depth only, the cascade's clip matrix L or L x W
+in c0 to c3) kept per frame with their constants and bindings as KeepPlanarDraw keeps the planar reflection's (D252),
+and drawn again every few frames into a D32 target of their own with c0 to c3 replaced by T x L^-1 x (L x W) (T an
+orthographic view straight down or along the rain's lean, texel-snapped; the same algebra as the sun's turn in
+LatchShadowTurn), through new depth-only pipeline variants of each caster's shaders. The game picks its casters for its
+own steep sun round the camera, so a top-down view of cascade 1 or 2 would hold nearly the same set. Cost: D252
+measured about 1.7 us of GPU a redrawn draw on the 7900 XTX, so a cascade's few hundred casters are 0.2 to 0.5 ms a
+redraw before amortising, against this step's 0.05 ms; and draw.cpp's shadow pass and planar redraw are other
+sessions' work. Left as described. Until then cover under a low sun is along the sun (a wall toward it shelters, a
+roof's edge away from it does not), as before.
+
+**Puddles: not built.** No pass that draws the world's surfaces has a height or relief input to hold standing water
+(kWetPS's relief is the weapon's and the vehicle's textures; the fog pass has only the view's depth): they need the
+game's materials or the G-buffer this renderer does not have. Listed.
+
+**Chosen, and why:**
+- The map from cloud_density's own `column_rain` (one call a sample), not a copy of the rain cell's noise: every way
+  a column comes to rain (D297's cells, the storm's cloud, OLD_CLOUD_TYPES' deepest columns) is in it, and it moves
+  with the clouds' drift and shear.
+- The storm's rain from storm.h's field, not from its cloud: the hurricane's rain shield rains between its bands and
+  its eye is dry exactly as before; the carried cloud (D229) does not reach the rain.
+- RGBA32F: the wetness moves a few ten thousandths a making while drying, under a half's step.
+- 200 m texels: a cell (1 to 2 km) is 5 to 10 texels; the far shafts reach 16 km.
+
+**Tested** (dev build, 1280 x 720, 7900 XTX; NXR_RAIN_MAP_AB in most runs; pictures in the session's notes,
+`rain_map_*`):
+- Rain cells (Wake Island, 14:00, 30% cover, -Weather 55: the storm off the map, 0.15 outside it, so before D298 no rain
+  anywhere; native_x_renderer_cloud_rain 0.6; the dev camera gliding 4 km at 35 m over the sea, and on Iwo Jima at 60
+  m): the map's share raining (over 0.3) within 6 km 0.40 to 0.42 (D297's cells: 36% of the sky). Under a cell the
+  rain here 0.78 (old 0), streaks, the lens's drops and the curtains toward the horizon; beside one 0.04 to 0.09, no
+  streaks, the neighbouring cells' grey curtains in the distance; along the glide the rain fell from 0.74 to 0.08 over
+  about 480 m of flight out from under a cell, and rose from 0.04 to 0.75 over about 440 m under the next. Pictures
+  `rain_map_cells_wake_old_new_diff_under_still_under_beside_1400.png`, `rain_map_cells_wake_new_under_cell_full.png`,
+  `rain_map_cells_iwojima_old_new_diff_under_edge_1400.png`. A first tune (cells' curtains at the storm's density and
+  colour) drew a dark flat band along the horizon: `rain_map_cells_first_tune_dark_band_tried.png`.
+- A storm's core (-Weather 80, 17:00, the camera 85 m up 200 m from its centre) and a hurricane's (-StormType 1, 14:00,
+  in its core): old and new by turns of 4 s, the same picture but for the streaks' own noise
+  (`rain_map_storm80_inside_old_new_diff_1700.png`, `rain_map_storm80_inside_final_old_new_diff_1700.png`,
+  `rain_map_hurricane80_inside_old_new_diff_1400.png`). The map's texels alone gave 0.96 (storm) and 0.93 (hurricane)
+  at the eye for the old 1.00: hence the storm's own at the eye itself (final build). Beside a storm (1.2 km off its
+  centre, on the carrier) no rain here, old or new; the map rains 456 m away.
+- Wetness, logged (NXR_RAIN_MAP_LOG=1, NXR_WET_CLOCK=10, the rain set to 0.8 from 75 to 105 s, island from 40 m;
+  times in the game's seconds, real ones ten times as long): 0 dry; rain: 0.35 after 2 s, 0.75 after 7, 0.95 after 17,
+  0.98 at its end; dry: 0.94 after 2 s, 0.71 after 17, 0.49 after 37, 0.30 after 67 (drying 0.00183/s at 14:00, cover
+  30%, wind 0.3: a third left after about 10 real minutes). `rain_map_wetness_rise_dry_island_clock10_dry_wet_dried.png`
+  (the view's heading and the clouds' shadows moved between those shots: the wet look is measured below instead).
+- Wet under a clear sky (native_x_renderer_ground_wet 1, cover 15%, old and new by turns of 2 s, one heading): the sand
+  178 -> 166 (0 to 255, -7%), the grass 130 -> 124, the sea 99 -> 99 (only while it rains);
+  `rain_map_ground_wet_1_clear_sky_old_new_diff_1400.png`. A first build took the beach's flat sand within half a metre
+  of the sea's height for the sea and left it dry: the sea is told by its mask now.
+- The rain set (native_x_renderer_rain_here 0.8) on the carrier's deck under a clear sky: rain, a wet deck, the drops on
+  the lens and the gun (`rain_map_rain_here_0.8_override_carrier_deck_new_old.png`).
+- Cost, the fog pass ("fog and rain", ms, 1280 x 720): fair weather, no rain cells, OLD_RAIN_MAP 0.201 / new 0.212 (the
+  map's making and two reads a pixel: +0.011); a storm's core, old / new turns of the same run 0.446 / 0.49 to 0.51
+  (+0.04 to 0.06: the storm's rain looked up at each of the far shafts' 20 steps); under a rain cell 0.209 (OLD: no rain
+  falls there) / 0.384 (12 shaft steps; 20 gave the same 0.384, so it is the rain's own streaks, rings and kick-up, as a
+  storm's rain always cost). The map itself is a 16 x 16 dispatch every 4th frame (nine density samples a texel).
+- The shader test 0 of 7 failed (3 builds; one run printed nothing and its rerun 0 of 7). No device lost in 18 runs, all
+  with the map made (old turns included).
+**Not seen or not done:** the top-down blocker map and puddles (above). Under a roof or in a hangar: NOT tested (the
+test's soldier spawns on the carrier's deck with either team, and no building's place was at hand; the cover is the same
+Covered() as before, now also for the wet look). Night, dusk; 3440 x 1440; a plane flying into and out of a cell; the
+weapon's and a vehicle's wetness rising under a cell (they follow the rain here as before: not looked at); the rain's
+sound under a cell (only its code); Guadalcanal; a match's round change resetting the wetness; the far shafts under
+cells seen from the island's ground. The rain at the eye for the CPU is up to 4 fog passes late (the copy's read). In
+the wet-look picture a straight-edged patch of sand by the stream stayed undarkened (likely the sea mask's rectangle or
+a shadow cascade's edge; not looked into). The rain's state, the overrides and the drying are each player's own: NOT
+synced (the cells' places and the storm's are, through the match's clock and weather); a joining player's ground starts
+as wet as the rain over it keeps it, not as wet as the others'.
+
+## D299 — The wind round the eye shaped by the ground and in gusts: the rain's lean and the wind's sound from it (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the upgrade list's eighth step, "3D terrain-following wind". The weather model the user chose (3 Dec 2026,
+"Let's go with your recommendation then."): the wind is a state quantity; among the derived effects, "drift and slant
+from wind", automatic with an override, no new menu rows. The step's brief asked first which of our consumers a local
+wind would visibly change, and to build the smallest thing that gives those gains (or nothing, if nothing would show).
+The technique's reference is a nested 3D stable-fluids grid (Stam 1999, "Stable Fluids"; vorticity confinement, Fedkiw,
+Stam and Jensen 2001, "Visual Simulation of Smoke") read by vegetation, particles, cloth and the CPU; its own advice is
+that a scene with only ambient wind is served by analytic wind.
+
+**Found (the consumers, where they take a wind now, and whether a local wind would show):**
+- The rain's streaks round the eye (sky.cpp kFogPS, `wind_way`): one lean for the whole view, rain.x = the match's
+  wind x (0.7 + 1.4 in a strong storm) (Sky::Fill, `k.rain[0]`), its way fixed at 6 : 3 of x and z. A local wind shows:
+  the lean is what one sees of the wind in rain. FED.
+- The far rain shafts (kFogPS, `along`): the same fixed way and lean, hanging 0.5 to 16 km off from the cloud base: the
+  ground's shelter (tens to hundreds of metres, near the ground) does not reach curtains a kilometre tall. Not fed.
+- Rings, kick-up, the lens's drops, the wet look: no wind in them, none wanted. Not fed.
+- The ground fog's fluid (ground_fog.cpp, the other session's): relaxes toward one wind (`v = g_wind.xy + ...`, its
+  value from renderer.cpp, 0.3 to 1.3 m/s) over a field 128 m across round the eye, which already goes round what
+  stands in it. Its 128 m holds no hill on Wake and little elsewhere. Not fed; the hook, if wanted later: a sampler of the
+  wind map in its step shader read at each texel in place of g_wind.
+- The clouds' drift, D297's shear, the planes' wakes in the clouds: kilometres up, past the ground's reach. Not fed.
+- The sea's ripples in the renderer's reflection (kFogPS `amp`, by the wind's setting): TRIED (fed, built, measured)
+  and taken out: in the island's lee and the gusts' patches the ripples' fine detail moved 1 to 2%, unseen beside the
+  game's own waves (run d292_i_wake_sea_lee, high-pass RMS of four boxes of sea, old/new 7.17/7.08, 7.65/7.71,
+  8.81/8.68, 5.72/5.61).
+- Smoke, dust, sparks and other particles, the trees, the flags: the game's own draws (its shaders and its CPU's
+  positions); none can be pushed without rewriting the game's code. Not fed.
+- The renderer's grass (grass.cpp, `native_grass`): a developer's prototype, off by default; its sway is a sine with no
+  wind (`sway`). Not fed (nobody sees it); the hook is one WindLocal read per tuft.
+- The weather's sounds (bf/src/weather_audio.cpp): the wind loop by the match's wind. A local wind is heard (louder on
+  a rise, quiet in a lee, in gusts). FED.
+- Nothing in the game's play reads a wind: the field need not be the same for every player, and is not synced.
+
+**Decided: the smallest form (the brief's outcome a).** No fluid: with the rain's lean and a sound as the only visible
+and audible readers, both at the eye, a pressure solve would buy nothing seen. What is built:
+- kWindMapCS: a top-down map round the eye, 128 x 128 texels of 16 m (2 km), RGBA32F, of the wind the ground leaves for
+  the match's of 1 and how stirred the air is, made again only when the eye has gone 512 m (the ground stands still;
+  every 1,800 fog passes as well). Per texel: shelter, the steepest rise upwind within half a kilometre as a slope (32
+  steps, a texel apart; Winstral, Marks and Gurney 2002's Sx), from 1.7 degrees the wind falls away to 30% at 14, from
+  17 degrees a weak eddy back toward the rise (-0.25); rises, 1.6 times the height over the ground 150 m round over
+  that distance (Jackson and Hunt 1975), -35% to +80%; slopes, the way laid on the ground's tangent plane (as the
+  reference does near the ground). The sea is ground at its height.
+- kWindRead's WindLocal (fog pass): the map (its ground part fading out from 30 to 150 m over the ground), and gusts:
+  two sizes of a value noise (cells 120 and 45 m along the wind, 70 and 30 m across) carried down the wind at its speed
+  (1 + 19 x the wind, m/s), +-50% at most (GUST), twice that where the air is stirred, where a 25 m eddy also turns the
+  way by up to 80 degrees. The noise's lattice repeats every 256 cells and the carried offsets wrap there: no jump.
+- The rain's lean at the eye = WindLocal there x rain.x (at most 2.6, 69 degrees). The way stays the rain's (see below).
+- The CPU: the map read back whole once made (4 fog passes late), and the same gusts worked out at the eye
+  (WindNoiseCpu) -> NoteWindHere / WindHere (native_x_renderer.h); weather_audio.cpp's wind loop by the match's wind x
+  that share. The tornado's roar stays the storm's.
+- Override: cvar native_x_renderer_wind_local (-1 derived = 1; 0 the match's wind alike everywhere, exactly as before;
+  up to 4). NXR_SKY_DEFINES=OLD_WIND_FIELD: nothing made, as before. NXR_WIND_FIELD_AB=<s>: by turns, the mark at x 176
+  to 192 (yellow the field, purple alike). NXR_WIND_FIELD_LOG=<s> (default 10), NXR_WIND_FIELD_DUMP=<file> (the map
+  read back, raw), WIND_VIEW (the field over the scene: red speed, green along the match's way, blue stirred).
+- kFogTerrain's terrain reads moved into kTerrainRead (MassAt stays), so the compute shader takes them.
+
+**The way, found and left:** the rain leans and its shafts hang toward +(6, 3) of x and z (falls toward it), while the
+clouds' drift (k.drift = 6t, 3t read further on, so they move toward -(6, 3)), D297's shear and the ground fog's
+billows (renderer.cpp step.wind = -(6, 3) x ...) go toward -(6, 3): the rain blows the other way from the clouds and
+the fog. The field takes the rain's way (its one reader that shows a direction), so the lee is downwind of the rain.
+Not changed here: whoever unifies them flips one number (the rain's `wind_way` / `along`, and wind_b's way).
+
+**Tested** (dev build, 1280 x 720, 7900 XTX; the match's wind set apart from the weather: fire_run_x's -Wind with
+-Extra private_match_wind_manual=1: the launcher's wind follows the weather unless that flag is on, which is why -Wind
+did nothing; the host's log then says "wind 70%"; rain by native_x_renderer_rain_here 0.8; pictures in the session's
+notes, `wind_field_*`):
+- Iwo Jima at 70%, the dev camera at a soldier's height on a ridge (24, 51.5, 184; the map's highest ground, 48 m) and
+  112 m downwind of it (136, 16, 184), the field and alike by turns of 2 and 5 s: on the ridge the wind here x1.13 to
+  x1.59 (the ground's x1.34 times the gusts), the rain's lean from 26 degrees (alike) to 29 to 38; in the lee x0.02 to
+  x0.05 (the eddy: its way wanders round), the rain straight down (1 to 2 degrees). `wind_field_rain_iwojima_ridge_lee_old_new_highpass.png`
+  (high-passed crops of the sky: the streaks), `..._plain.png`, `wind_field_rain_iwojima_ridge_gust_series_seconds_apart_highpass.png`
+  (the same heading, x1.19, x1.34, x1.33, x1.59 a few seconds apart).
+- Over the sea by the carrier (Wake, 70%): the gusts alone, x0.74 to x1.36, a big gust some 8 s (120 m at 14 m/s).
+  Looking up from the deck the streaks' lean is hard to see at any setting (`a_pick` not kept).
+- The field seen (WIND_VIEW, Iwo Jima from 400 m, and the map dumped over Iwo Jima and Wake): faster over the rises,
+  the lee downwind of the island's cliffs and over the water past its downwind shore, 2% of the map under x0.8.
+  First form only (exponential upwind steps that drew the lee over the sea in bands: replaced by steps a texel apart):
+  `wind_field_view_iwojima_glide_400m_first_form.png`, `wind_field_map_*_first_form_banded.png`.
+- The sound (BF_DEV_WEATHER_SOUND_LOG): at 30% the wind loop's gain 0.04 to 0.17 with the gusts (before: a steady 0.08);
+  at 70% it stays near its top, 0.62 to 0.70.
+- Cost, the fog pass ("fog and rain", ms, raining at the carrier, 6 lines each): OLD_WIND_FIELD 0.225, new 0.235 (70%)
+  and 0.237 (30%): +0.010 to 0.012, the WindLocal at each streak pixel and the map's makings (one 16 x 16 dispatch of 45
+  height reads a texel, a few times a minute).
+- The shader test 0 of 7 failed (four builds; one printed nothing, the next 0 of 7). No device lost in 11 runs
+  with the field on (and 2 without).
+**Not seen or not done:** Guadalcanal; a soldier walking (the eye moving through a lee: the map was only crossed by the
+dev camera's jumps); night; 3440 x 1440; a storm's or hurricane's rain under the field (the lean x2.1 there: the cap
+at 2.6 holds a gust to 69 degrees, not looked at); the field's map remade as the eye goes 512 m (logged, not looked at
+for a seam: the two maps agree, the ground standing still). Big buildings: not in the heightmap, no shelter from them.
+The sound heard only as logged gains (the tests run silent). The field and its override are each player's own: NOT
+synced, nothing in play reads them.
+
+## D300 — One wind for the whole sky: the rain leans and falls the way the clouds and the ground fog drift (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** found in D299 and given as a repair before the upgrade list's ninth step: "Rain leans and falls toward
++(6,3), while the clouds, their shear and the ground fog drift toward -(6,3). So rain blows the opposite way from the
+clouds." The weather model the user chose (3 Dec 2026): the wind is one state quantity, and "drift and slant from
+wind" are derived from it, so every reader must agree on its way. A wrong way also puts D299's lee on the windward
+side of a hill.
+
+**Found (what the wind's way is elsewhere):**
+- The match's wind (world_sync.h `wind`, private_match.h): a strength alone, 0 to 1, no way. Nothing to agree with.
+- The weather's sounds (weather_audio.cpp): a gain, no way. The storm (storm.h): its bearing turns once in 312,000 s
+  with the world's clock, not with the wind; it does not travel with it.
+- The sea's ripples in the renderer's reflection (kFogPS): five fixed directions, no wind way.
+- The clouds: Fill's `k.drift` grows (6, 3) m a second and the layer is read at p + drift, so what is seen moves
+  toward -(6, 3); the painted layers (kSkyPS, the same drift) and D297's shear (tops read further toward +(6, 3),
+  so they lean toward -(6, 3): downwind of the drift) agree. The storm's carried mist and the surface fog's billows
+  (kFogPS `wind = drift.xy * ...`) likewise. The ground fog's fluid (renderer.cpp, `step.wind = -6, -3` times a share;
+  the other session's code) moves toward -(6, 3).
+- Toward +(6, 3): the rain's streaks (kFogPS `wind_way`, axis (-w.x, 1, -w.y): drops move toward +w as they fall),
+  the far shafts and D298's rain from upwind cloud (`along`), NXR_RAIN_TRACE's copy on the CPU, and D299's field
+  (wind_b.xy, so its shelter looked upwind toward -(6, 3) and the lee lay on the +(6, 3) side).
+So -(6, 3) is the way of everything but the rain and the field, and is in code other sessions own (the ground fog).
+
+**What:** the rain and the field turned to -(6, 3), the smallest change: one function, MatchWindWay (sky.cpp), gives
+the way; PrepareWindMap puts it in wind_b.xy (and its CPU copy of the gusts and the eye's wind), kFogPS's streaks and
+far shafts read wind_b.xy in place of their own normalize(vec2(6, 3)), TraceRain takes it too. kWindMapCS already
+works from wind_b.xy, so the shelter now looks toward +(6, 3) and the lee falls on the -(6, 3) side. Clouds, shear,
+ground fog unchanged. NXR_SKY_DEFINES=OLD_WIND_WAY: +(6, 3) as before (C++ and shaders together).
+
+**Tested** (dev build, 1280 x 720, 7900 XTX; Wake, 14:00, cover 30, the match's wind 70% set apart
+(private_match_wind_manual=1), rain native_x_renderer_rain_here 0.8, the clouds' change rate 0 (private_match_cloud_rate
+=0: with it the clouds' growing and dying hid their drift in shots 10 s apart, runs d293_a_verify2 and d293_a_up), the
+dev camera 4 m over the sea at (-700, -60) looking across the wind; runs d293_b_way_new and _old):
+- Before (OLD_WIND_WAY): over 32 s the clouds move left across the view; the streaks lean top-left to bottom-right,
+  falling to the right: the rain against the clouds. After: the clouds the same, the streaks lean the other way,
+  falling to the left with them. `wind_way_rain_vs_clouds_old_above_new_below_16s_apart.png` (shots 60, 76, 92 and a
+  high-passed crop of the streaks for each).
+- D299's lee, from the dumped wind map round the eye (NXR_WIND_FIELD_DUMP, 369 land texels): before, at the sheltered
+  land texels (under 0.6 of the match's wind) the ground 48 m toward +(6, 3) was 5.1 m LOWER than 48 m toward
+  -(6, 3) (24% higher): the lee on the side the clouds blow toward the hill from. After: 12.8 m higher (95%): the
+  hill upwind, the lee downwind of it, as the clouds and the fog drift. The mean way over land -0.86, -0.44.
+- No device lost in either run.
+**Not seen or not done:** the ground fog's drift and the storm's were taken from the code, not from pictures (the
+ground fog drifts 0.3 m a second); the game's own particles (smoke, dust) have their own way in the game's code, not
+looked for; Iwo Jima's ridge and its lee not run again (the dump on Wake shows the lee's side).
+
+## D301 — The fog's glow: lights and bright sky spread into fog, mist, heavy rain and the ground fog by its optical depth (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the upgrade list's ninth step, "smaller ideas: fog glow". The step's brief: in fog, mist, heavy rain and the
+ground fog, lights should bloom into the medium (a lamp's halo growing with the fog between it and the eye, the sun or
+the moon through mist a wide soft glow, bright sky bleeding a little over dark silhouettes); clear air untouched. The
+weather model the user chose (3 Dec 2026): derived from the state (here, the fog actually in the view), with an
+override, no menu rows.
+
+**Basis:** the blurred-radiance approximation of the light fog scatters forward many times (Elek, Ritschel and Seidel
+2013, "Real-time screen-space scattering in homogeneous environments"; used with froxel fog by Wronski 2014,
+"Volumetric fog and lighting"); the point spread function widening with optical depth (Narasimhan and Nayar 2003,
+"Shedding light on the weather"); the pyramid's filters of Jimenez 2014 (13-tap downsample, Karis's average on the
+first level, 3 x 3 tent upsample).
+
+**Found first:** the night's lamps, their glass, bloom, halo and lens flare are drawn by the night pass (night.h, the
+other session's) on the game's composite, AFTER the fog pass and the game's bloom: they are not in the scene the fog
+pass sees. The game's own bloom runs on the composite chain after the fog. The fog pass (kFogPS) already copies the
+scene before the fog (fog_scene_, for the sea) and sums each pixel's optical depth of the weather's media (tau, tau_low,
+tau_rain, the surface fog's surf_through: `shows`).
+
+**What:**
+- Where: in the fog pass itself (after the fog, before the game's bloom, as asked; no full-screen pass of its own).
+  Sky::DrawGlow, right after the fog pass's copy of the scene: kGlowPS, 6 levels from half the view (640 x 360 to
+  20 x 11 at 1280 x 720), RGBA16F: downsamples (13 reads; the first from the scene with Karis's weights and every read
+  held to GLOW_CLAMP 48 x the view's scale, against fireflies and the sun's disc), then upsamples (tent of the level
+  under, mixed with this level's down at 1 / (levels from here down): each level the mean of all under it, normalised),
+  copied into the 6 mips of one texture (glowTex, binding 28). The blur route is the one D289's shadow blur uses (pixel
+  passes into their own textures; no read and write of one texture).
+- The fog PS: tau = -ln(shows); level = GLOW_SPREAD (1.6) x log2(1 + tau); the spread light that came through the fog,
+  (1 - shows) x the pyramid there, is added only as far as it is brighter than the fog's own light at the pixel
+  (`light`, already the sky's and the sun's scattered light from all round), in its own colour, times glow.x. So an
+  even scene under fog stays as it was; the sun's glow through mist and bright sources glow.
+- First form, dropped: the spread light taking a share of the fog's own light's place (energy-wise the textbook form):
+  at 17:10 with fog 40 the whole fogged view went 5 to 10 of 255 darker and bluer (the scene before the fog is bluer
+  and darker than the warm fog): `fog_glow_first_form_dropped_darker_bluer_fog40_1710.png`.
+- Which fog: the weather's only (distance fog setting and the storm's mist fog_a.x, the mist's layer fog_a.z, the far
+  rain's shafts while rain may fall, the ground fog surf). NOT D296's clear air or D238's horizon haze, so a clear sky
+  is the same picture. No such fog in the view: no pyramid, glow.x 0.
+- Override: cvar native_x_renderer_fog_glow (-1 derived = 0.5; 0 none; up to 1). NOT synced (each player's picture).
+  NXR_SKY_DEFINES=OLD_FOG_GLOW: nothing made, the fog pass as before. GLOW_VIEW (the glow alone x4), GLOW_SPREAD,
+  GLOW_CLAMP. NXR_FOG_GLOW_AB=<s>: by turns, a mark at x 208 to 224 (green on, red off). Log every 10 s: "the fog's
+  glow (D301): made in N of M fog passes".
+
+**Tested** (dev build, 1280 x 720, 7900 XTX; A/B by turns of 6 s in one run; pictures old | new | diff x4 in the
+session's notes):
+- Sun low through mist, 17:10, fog 40, the dev camera 85 m up by the carrier: toward the sun a wide soft glow over the
+  horizon (sky +1.5 to 1.8 of 255 on average there, most of it round the sun); the other three headings unchanged
+  (+0.1 to 0.3). `fog_glow_sun_mist_fog40_1710_old_new_diff.png`. Subtle at 0.5.
+- Storm (weather 80, 17:00, same camera): no change seen beyond the clouds' own motion between shots (the storm's mist
+  thin round the camera). `fog_glow_storm80_1700_old_new_diff.png`.
+- Night, 22:00, Wake's airfield, the camera 21 m over (300, 215), ground fog 60 and fog 40 apart: no change (the diff
+  is the sea's and palms' motion). The lamps (the night pass's) keep their own small bloom; nothing doubles it, and
+  they get no halo from the fog either. `fog_glow_night_groundfog60_airfield_2200_old_new_diff.png`,
+  `fog_glow_night_fog40_airfield_2200_old_new_diff.png`. (A first camera at ground level stood inside a building.)
+- Clear day 14:00 and clear night 22:00, fog 0: the pyramid made in 0 of 2,400 fog passes (as OLD_FOG_GLOW); new
+  against OLD_FOG_GLOW, two processes, first shot: night mean |diff| 0.711 of 255 = two shots of one run 0.710; day 3.4
+  against 4.4 for two shots of one run (the clouds' motion). `fog_glow_clear_day_night_unchanged_old_new_diff.png`.
+- Cost, "fog and rain" GPU ms, glow on / off in the same run: fog 40 at 17:10 0.330 / 0.258 (+0.072); storm 0.417 /
+  0.329 (+0.088); night ground fog 60 0.259 / 0.185 (+0.074); night fog 40 0.247 / 0.171 (+0.076); clear: none.
+- Shader test 0 of 7 failed (three builds); no device lost in 8 runs with the glow (and 4 without).
+**Not seen or not done:** the lamp's halo in fog, the step's first example: the lamps are drawn after the fog by the
+night pass (night.h, not ours) and never reach this pyramid. Two ways, both for whoever owns the night pass: the night
+pass widening its own bloom by the fog's optical depth at the lamp (the fog pass would hand it a small texture of
+tau), or this pyramid taking last frame's lamp sprites (renderer.cpp g_night_frame_sprites) splatted into its first
+level, with the night pass's bloom then turned down in fog so the two do not double. The moon through mist (not run);
+heavy rain's own glow (the storm runs had little rain round the eye); 3440 x 1440; other maps. The night's ~0.075 ms
+buys nothing visible while there is fog at night (the scene before the fog is dark): skipping the pyramid at night
+when nothing in it outshines the fog would need a read-back, not done.
+
+## D302 — Snow: the temperature turns what falls to snow, flakes and a pale veil, blizzards, and snow lying from what fell and melting (2026-12-03, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 30 Nov 2026: "With the holidays coming up, I'd love to add Snow, blizzards, and snow building up on
+the ground for fun. I also plan to add desert and snow maps to the game later." The weather model the user chose
+(3 Dec 2026): the state holds "precipitation rate with temperature (rain or snow)"; derived effects include "snow cover
+from snowfall and melting", automatic with a cvar override; no menu rows, no sync changes; the presets Snow and
+Blizzard come later with the menu work (another session's), and the state must be able to make them. The upgrade
+list's ninth step ("weathering and snow"). Basis: the weathering-tile and wet-surface model of the techniques brief
+(snow is surface weathering like wetness), Winstral et al. 2002 for drifting into the lee (D299's map), Wang and Wade
+2004 for falling snow near the eye as particles and far off as a haze.
+
+**What:**
+- State: cvar `native_x_renderer_temperature` (degrees C, default 15: nothing changes). The snow's share of what falls
+  = 1 - smoothstep(-1, 2, T) (sleet between). NOT synced, no menu row.
+- Where it falls: D298's rain map's r is now "what falls"; the share is snow. Rain's streaks, rings, kick-up, the lens's
+  drops, the held weapon's wet copy and the rain's sound (`NoteRainHere`, so weather_audio's rain loop) take only the
+  rain's share: snow is quiet and leaves no drops (`lens_rain_`, `NoteRainHere` in sky.cpp: the smallest hooks; nothing
+  in weather_audio.cpp touched).
+- Falling snow (kFogPS): flakes on six cylinders round the eye (1.6 to 26 m) as the rain's streaks, the axis leaning
+  with D299's local wind (lean = wind / 6 m/s, at most 4: 48 degrees at the match's 30%, 73 at 100%), falling 1.4 m/s
+  along it, tumbling side to side, soft discs of 4 to 12 mm (bigger in heavy snow), stretched by a 60th of a second's
+  travel, never under ~1.5 pixels (fainter for it: far flakes are a haze), hidden under cover (`Covered`) and by depth,
+  lit by the sky (the sky-light cube, D291), the sun with a forward glow and the moon, never darker than the snow's
+  own veil (grey flakes on a bright sky read as rain). Composited over everything after the air and shafts.
+- The veil: the eye's snowfall all along each ray to the cloud base (at most 4 km), SNOW_FALL_EXT 0.0025/m at the
+  heaviest (a sight of ~1.2 km; ~2.4 km at half). The far rain shafts under snow are a paler, unstreaked veil.
+- Blizzard: blowing snow where snow lies or falls, from gusts of 9 m/s, thick by 17 (D299's gusts at the eye): a layer
+  SNOW_BLOW_H 8 m deep over the ground under six places along the first 150 m (over the sea's level past them), in
+  streamers carried down the wind (D299's gust noise), SNOW_BLOW_EXT 0.03/m. Its light: the haze's, greyed, a little
+  cool, a forward glow toward the sun. The sky goes pale by the same veil. D301's glow is made with it.
+- Snow lying: the rain map's a (kRainMapCS), per 200 m texel: dC/dt = 1/600 s x snowfall (from bare to whole in 10
+  minutes of the heaviest) - melt; melt = max(T, 0)/4500 + sunshine x smoothstep(-6, 0, T)/2400 per s (5 degrees in
+  sun: 0.00153/s, a whole cover gone in 11 minutes). Melting wets the ground under it (a rain of melt x 1200 into D298's
+  wetness, from -1 degree up); snow falling does not wet it. Cvar `native_x_renderer_snow_cover` (-1 derived; 0 to 1
+  everywhere: snow under a clear sky). NOT synced. NXR_SNOW_TEMP_AT=<s>,<T> (a developer's) changes the temperature
+  mid-run; NXR_WET_CLOCK speeds both clocks.
+- The layer (kFogPS, after the wetness): the normal from the view's depth (four neighbours 1 to 4 px off by distance,
+  each side the nearer one); whole to 37 degrees of slope, none past 63; none on walls, undersides, the sea (its mask),
+  within 1.2 m of the eye (the held weapon); none where something is between 0.9 and SNOW_ROOF 6 m over the point along
+  the game's shadow map's light (`CoverHeight`: roofs, overhangs, vehicles, trees; under 0.9 m is grass, buried);
+  thicker in hollows (terrain height against its mean 6 m round, +-30%), in D299's lee (+40%), thinner on exposed rises
+  (-15%); laid in patches (weather map noise at 23 and 4 m) that join as it deepens (a thin cover a patchy dusting,
+  whole from ~0.4). Lit by SnowLight (the cube's sky half greyed, the sun by N.L in the game's shadow, four looks half a
+  metre apart, D295's direct share, the moon), raised to SNOW_SCENE 2.6 x the scene's own light round the pixel (5 taps
+  6 px apart; at most 0.95) where that is brighter: our sky's light alone left dusk and overcast snow no brighter than
+  the sand (six tenths of the excess, tried, left it a muddy brown at dusk).
+  A soft sparkle in the sun within 12 m; at night a lamp's pool is kept (the scene's own light x1.25). The wet look is
+  lifted under it. Over the scene by coverage, behind the same fog and cloud shade.
+- The world's light (D295 untouched): with snow lying at the eye the game's ground light (from below) x(1 + 0.5 cover)
+  (renderer.cpp); while snow falls at the eye the game's shadows go steep (as in rain from 55% weather), so the cover
+  test is "under something from nearly straight above".
+- Switches: NXR_SKY_DEFINES=OLD_SNOW (none of it; rain whatever the temperature), NXR_SNOW_AB=<s> (snow drawn and not
+  by turns, mark at x 240 to 256: white on, black off), SNOW_VIEW (red laid, green facing up, blue held off by cover),
+  SNOW_ALBEDO, SNOW_SUN, SNOW_SKY, SNOW_SCENE, SNOW_TINT, SNOW_ROOF, SNOW_FALL_EXT, SNOW_BLOW_EXT, SNOW_BLOW_H. Log
+  every 10 s: "the snow (D302)".
+
+**Tested** (dev build, 1280 x 720, 7900 XTX; A/B by turns in one run, old = the same rain, new = snow; pictures in the
+session's notes `snow_final_*`): Wake Island's airfield from a dev camera 6 m up (300, 240, 215), turned four ways;
+the carrier's deck (on foot); Iwo Jima's ridge (24, 53, 184). Default (15 degrees), A/B by turns of 4 s with a still camera:
+neighbouring shots across the switch differ as much as within a phase (mean 4.17 vs 4.2 of 255, the camera's settling
+aside), "fog and rain" 0.164 ms either way, the glow made in 0 passes, the snow log "none yet". Noon cover set 1: white roofs, ground, table tops and parapets, blue palm
+shadows, bare walls. Heavy snow without wind: round flakes, a pale veil, no drops on the lens, dry ground. Blizzard
+(wind 100%, cover 95%): flakes driven near level, whiteout haze. Night 22:00: moonlit blue snow, palm shadows, lit
+windows kept. Dusk 17:30: rosy snow. Iwo Jima: the ridge under snow, steep rock bare, the sea seen through a light
+veil. Cover over time (x10 clock, snowfall 1.0 then +5 degrees, logged at the eye): 0.17, 0.32, 0.47, 0.62, 0.77, 0.93
+at 9 s steps of the run (90 s real each), wetness 0.00 throughout the snowfall; then 0.94, 0.83, 0.69, 0.55, 0.41,
+0.26, 0.13, 0.00 with the wetness 0.41, 0.84, 0.99, 1.00.
+Cost ("fog and rain" GPU ms, snow / the same rain): heavy snowfall alone 0.359 / 0.360; the cover layer alone (cover 1,
+no wind, nothing falling) 0.208 / 0.163 (+0.045); light snow at dusk with cover 0.7 0.393 / 0.364; blizzard with cover
+1 0.439 / 0.379 (layer + blowing snow + its glow). With the sun's four shadow looks the layer alone is +0.055 (0.216 /
+0.161). No device lost in 33 runs (shader test 0 of 7 failed on every build; once it printed nothing and was rerun).
+**Wrong or not done:** (1) The cover test is the game's sun shadow map: with the sun low and no snow falling (snow
+lying under a clear sky) the shadow of anything up to 6 m tall (huts) has no snow, and moves with the sun. SNOW_VIEW in
+the blizzard (`snow_view_blizzard_*`) shows the same: a hut's shadow held off as "covered". The steep shadows while
+snow falls (renderer.cpp) did NOT visibly change that in the test (weather 0, the rain cvar): not followed further. (2) The snow's brightness follows the scene's light round it, so over a
+darker texture (the airfield's pads) it is dimmer, and at dusk a pad's outline shows. (3) Foliage and thin geometry
+take snow on whatever faces up in the depth (palm fronds, fences, wires a pixel wide flicker); vehicles get snow on
+their tops even when driving; the held weapon none (within 1.2 m). (4) Fixed late: bright dashes along the ground on Iwo Jima's ridge were the
+sparkle's hash of a world place x70 running out of float digits (now wrapped; `snow_iwo_ridge_sparkle_hash_*`); the
+flakes' row index is wrapped likewise (the rain's own streaks have the same overflow after a long session, untouched). (5) Not
+in the game's own textures: what is drawn after the fog (the night pass's lamps, the weapon) has none. (6) Not seen:
+Guadalcanal, 3440 x 1440, a moving vehicle, indoors from inside a building (no building's coordinates on foot), sleet
+(0 to 2 degrees) as such, snow on the lens (none drawn by design). The temperature and cover need syncing.
+
+## D303 — The rain's streaks, splash rings and lens blots keep their pattern in long sessions; the old rain fade over the cloud base no longer 215 m too high (2026-12-04, Claude for Battlefield 1943 Reborn)
+
+**Why:** round 2 of the upgrade list (the user: "Let's get to work on the items Still open from the whole list then"),
+its first piece: two small bugs. D302 found the rain's streak rows overflowing after a long session and left them;
+D298 found Fill's rain fade over the cloud base taking the sea off twice and fixed it only on its new path.
+
+**Found:** (1) The rain's own clock (rain.z, Sky::Fog) runs to an hour and wraps. A streak's row is floor((y + clock x
+8..11 m/s) / 0.8..2.5 m), so it grew to about 50,000 within the hour, and the drop's presence hash h21(col + row x 13)
+multiplies its input by 123 and 456 before fract(): past 2^24 a float keeps no fraction. A float32 copy of the shader's
+maths (scratchpad d296/hash.py, 1,000 columns x 200 places): 171 distinct hash values at clock 0, 4 at 600 s, 1 from
+1,800 s on: every column of a cylinder hashes alike, so all its drops show or none do. On the 7900 XTX it was "none"
+for the near cylinders: at clock 3,300 s the bold near streaks were gone and only the far fine ones were left (pictures
+below). So from about ten minutes into every hour of rain until the clock wrapped, the rain was mostly missing.
+(2) Drop() (splash rings and kick-up): its cell id (world x, z / 0.32 m: 6,000 at 2 km from the world's middle) and
+its turn (the drop's count, to 6,800 in the hour) went into h21 the same way: ring centres in a 120 x 120 cell patch
+by the carrier took 3,000 distinct values at clock 0 and 243 at 3,500 s; 55 at (1800, 1800) already at clock 0.
+(3) The lens's splash blots (kLensPS, after a splash only): vnoise's lattice slid with the lens clock to 330 cells.
+(4) Fill: k.eye[1] is already the eye over the sea (plus the dev cloud lift), and the fade took the sea off it again.
+Still used whenever the rain map is not read: its first seconds, a readback older than 2 s, OLD_RAIN_MAP; and the lens
+then.
+Looked at and left: the far rain shafts' weather map reads (wp / 40000, wp / 1700) are bounded by the clouds' drift
+wrap (50,400 m: uv under 30, fine); the beads and runners on the lens hash screen cells and take time only through
+fract of small products; the held/vehicle wet copies (kWetPS) likewise; every other eye height in Fill, FillBolt and
+the fog pass (eye_world.y - eye_world.w, cloud.z x scale - eye.y, in.eye[1] - sea) subtracts the sea once.
+
+**What:**
+- Streaks: v = y / period + mod(clock x speed / period + offset, 256), and the row hashed is mod(floor(v), 256). The
+  wrap moves v by whole rows only and the row repeats with it, so the streaks run on without a jump and the hash's
+  input stays as small as at the clock's start (float32 copy: 122-142 distinct values at every clock, 0.74-0.77 of
+  drops shown at 0.6 rain, against 0.70 at clock 0 before and 1.00 after 600 s).
+- Drop(): cells hashed round 512 (164 m; rings show within 45 m, so no two alike are seen), turns round 256: ring
+  centres 3,000-4,700 distinct at every clock and place tried.
+- Lens blots: the slide wrapped every 50 cells with the lattice repeating in y (VNoiseWrapY; 115 for the finer octave,
+  50 x 2.3), so they slide on without a jump.
+- Fill: the old fade by in.eye[1] - sea, as D298's line.
+- NXR_SKY_DEFINES=OLD_RAIN_HASH: the three hashes as before; OLD_RAIN_FADE: the fade as before (C++, SkyDefined).
+  NXR_RAIN_CLOCK_AT=<s> (tests): starts the rain's clock and the lens's at s seconds.
+
+**Tested:** one build, 6 game runs, 0 device lost, shader test 0 of 7 failed. Airfield camera 6 m up, 14:00, cover 75,
+rain_here 0.6, shots 1 s apart: old and new at clock 0 and at NXR_RAIN_CLOCK_AT=3300. Each shot minus its run's 5-shot
+median isolates the streaks: old at 3,300 has nearly no near streaks over the sky and the ground; new at 3,300 looks as
+at clock 0 (rain_hash_*_minus_median_* in the notes). A whole-crop count of streak pixels was too coarse to show it
+(clouds and HUD dominate; 2.2-2.5% either way): the pictures are the evidence. Fade: storm (weather 80, 17:00), the
+camera gliding up from 15 m to 885 m over the sea, OLD_RAIN_MAP so the old path is used: rain at the eye began to fade
+at 468 m over the sea and was 0.01 at 885 m (old); at 267-284 m and 0.00 from 687 m (new), for a 250 m base:
+215 m lower, as expected. "Fog and rain" GPU 0.338 -> 0.342 ms at clock 0 (noise level).
+NOT tested: splash rings and kick-up seen in pictures (too small at 6 m up; only the float32 copy shows them fixed),
+the lens blots (need a splash), Guadalcanal (sea 173 m), 3440 x 1440, a real hour-long session, the wrap of the clock
+at 3,600 s itself (still one jump an hour, as before: every streak, ring and lens drop changes once).
+
+## D304 — Rain and snow covered by what stands over them: a blocker map from above along their fall, not the sun's shadow (2026-12-04, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 4 Dec 2026, round 2 of the upgrade list: "Let's get to work on the items Still open", among them
+"the top-down rain and snow blocker map" (D298 left it out as too dear: 0.2 to 0.5 ms a redraw before amortising).
+Cover from the rain and the snow was the game's sun shadow map (Covered() in the fog pass; the eye's cover from five
+places in kSeaPS's last pixel), so (D302's worst flaw, its SNOW_VIEW showed it) the sun shadow of anything under about
+6 m had no snow and the bare patch moved with the sun; at a low sun the cover lay far to the roof's side; at night and
+noon it was whatever the shadow map held; and rain fell through roofs the sun's shadow missed (inside a hut at 14:00
+the streaks fell under the roof and the lens got wet: run d297_d_hut, below).
+
+**What** (draw.h/.cpp, renderer.cpp, sky.h/.cpp):
+- The map: a depth map of the top of what stands over each place round the eye, orthographic, seen from above along the
+  way the rain or the snow falls (x' = x + l.x (y - from), z' likewise; l the lean a metre of fall: the streaks' (the
+  match's wind way x rain.x) and the flakes' (wind speed / 6, at most 4) by the snow's share, in steps of 0.05; `from`
+  the eye's height in steps of 8 m), 1024 x 1024 texels of 0.5 m (512 m), heights from 48 m under the eye to 80 m over
+  it (a plane overhead is not a roof; from high up the ground is past it). Its middle snapped to whole texels. After the
+  rain occlusion map of Tatarchuk 2006 ("Artist-directable real-time rain rendering in city environments") and the
+  technique brief's: depth larger is higher, cleared to 0 (nothing), two by turns so readers use the place a map was
+  drawn with; the last one kept when a making drew nothing.
+- What is drawn into it: the main view's world draws of every 8th frame (NXR_BLOCKER_EVERY), the same the planar
+  reflection keeps (D252: they write depth; not the first person weapon's, not the sea's), not the terrain's patches
+  (the ground is not a roof and has no overhangs), drawn again at ApplyFog before the fog's pass (renderer.cpp) through
+  B = T VP^-1 A (A the draw's world-view-projection, VP its depth partition's view-projection from this frame's terrain,
+  as DrawPlanar takes them; T the map's), with their own shaders (the pixel shader cuts out a palm's fronds), no
+  culling, depth only into the map (an R8 colour target nobody reads), the system constants' viewport transform as none
+  (no jitter, no half pixel, one sample), sorted by pipeline. Small models (under 2,000 vertices) whose origin is well off
+  the map are left out. A vehicle's cover lags by those 8 frames. Only while the fog pass reads cover: rain or snow here
+  or anywhere the rain map says it may fall, wet or snowy ground (or as set), within 45 minutes of the last rain or snow,
+  or debug view 6; in dry weather none is kept or drawn.
+- Readers (kFogShared BlockTop, binding 29): Covered(p) and CoverHeight(p) take the map where it reaches p (covered when
+  the top over p is 40 cm higher at the least), the shadow map as before past it. So the streaks and flakes, the splash
+  rings and kick-up, the wet look, the lying snow, and the eye's cover (the lens, the rain's sound, what is held) all
+  follow it. The lying snow: where the map reaches, whatever stands over the point keeps the snow off however high
+  (a hangar's roof); past it SNOW_ROOF as before. The snow's sun/shade (SnowLight's sunlit) stays the shadow map's
+  (ShadowCoverHeight). D298's rain map (200 m texels: wetness and snow cover accumulated) is unchanged: the per-pixel
+  cover decides what lies under a roof.
+- Switches: NXR_SKY_DEFINES=OLD_PRECIP_COVER (nothing kept or drawn, the cover as before, from one build);
+  NXR_BLOCKER_AB=<s> (read and not by turns, the map made all along; a mark 272 to 288 px in at the top: green the map,
+  red the shadow map); NXR_BLOCKER_EVERY, _SIZE, _SPAN, _ALWAYS, _MAX, _UNSORTED, _LIST, _FLIP (measuring aids, in
+  sky.cpp's and draw.cpp's comments). GPU section "(rain: the blocker map)". Logs: "sky: the blocker map (D304)" every
+  10 s, "blocker map (D304)" (draws kept/drawn) every 1,800 frames, "sky: the eye under cover / in the open" on change.
+
+**Chosen, and why:**
+- The main view's draws, not the shadow pass's casters (D298's sketch): they have pixel shaders (cut-outs), the planar
+  reflection already keeps them (measured, working), and the shadow pass is another session's. What is not in the view
+  is not in the map, but a building whose ground or floor is seen is drawn whole (inside a hut, 27 draws, its roof among
+  them: the eye under cover).
+- Every 8th frame: a redraw costs about 2.3 us a draw on the 7900 XTX (363 draws 0.83 ms, 590 draws ~1.2 ms); sorting
+  by pipeline saved 5% (0.87 -> 0.83). The pixels hardly count (D252), so the size (1024) costs nothing over 512.
+- Terrain left out: 55,000 to 128,000 patch draws in 1,800 frames would have more than doubled the cost; hills' lee from
+  slanted snow is lost (as before, the shadow map gave none either).
+- The lean: the cover of slanted snow lies downwind (wind 30%: lean 1.1 for snow, 0.2 for rain). In calm it is straight
+  under the roofs.
+
+**Measured** (1280 x 720, 7900 XTX, Wake Island airfield 6 m up, 14:00, 600 draws in view): "(rain: the blocker map)"
+0.137 to 0.141 ms a frame at every 8th (0.27 to 0.30 at every 4th; 0.83 every frame with 363 draws); 0.009 to 0.012 ms
+indoors, on the carrier and on Iwo Jima's ridge (13 to 46 draws). Reading it: "fog and rain" with an empty map
+(NXR_BLOCKER_MAX=0) 0.363 against 0.354 drawn: no cost found. A redraw is one frame's ~1.2 ms spike every 8 frames.
+
+**Tested** (dev build, 13 game runs this step, 0 device lost; shader test 0 of 7 failed; pictures in the session's notes,
+`precip_cover_*`; A/B in one run, the mark sorting the shots): snow lying (cover set 1, -5 C, wind 30%) at the airfield at
+14:00, 17:30 and 22:00: the huts' and the bunker's sun shadows, the long low-sun shadows over the pad and a palm's shadow
+on a hut's roof were bare with the shadow map and are snowed now; at night the two differ little (the night's shadow map
+was nearly empty), a few small bare spots downwind of the bunker's window ledges are new. Cover view (debug 6): the walls
+under the huts' eaves and the palms' trunks under their crowns covered; with the map's rows flipped (NXR_BLOCKER_FLIP)
+the cover lay in the open: the orientation is right. Rain (rain_here 1) inside an airfield building at 14:00: with the
+shadow map streaks fell under the roof and the eye was "in the open" (lens 1.00), with the map no streaks indoors and the
+eye "under cover", by turns every 8 s. Iwo Jima's ridge: a bare patch in a ridge's shadow by the beach snowed now; the
+town is past the map. The Corsair taking off from the carrier's deck (cockpit view, two runs): runs, nothing seen of its own cover (the dev
+camera does not take over a seated player's view, so it was not seen from above).
+NOT tested: a vehicle's bare patch moving, the carrier island's overhang, Guadalcanal,
+3440 x 1440, rain splashes and the wet look under a porch in pictures (the cover view shows them follow Covered), a
+blizzard's lean (up to 4), the rain's sound under cover (it follows the eye's cover, logged), MSAA, a frame rate under 60
+(the cover then lags a vehicle by up to 8 frames).
+
+## D305 — Rain and snow only ever fall: one clock that counts on, drops in a sheared frame, heights from the world's level (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 4 Dec 2026, from their own play: "Rain and Snow play in both directions, and should only flow
+downward, never upward." Round 2 of the upgrade list, after the blocker map (D304).
+
+**Found** (NXR_RAIN_TRACE's "precip trace (D305)" lines work out each pass how the old way's drops moved; runs at the
+airfield 6 m up, rain set rising and falling 0.55 to 1.0 over 8 s (NXR_RAIN_WAVE), wind 60 to 100%, clock started at
+600 s, 60, 150 and uncapped frame rates, level, up and down):
+- The streaks: a row's place was the rain's clock (up to an hour) times the speed over the spacing AS IT WAS THAT FRAME;
+  the spacing (and the columns round the cylinder) closed in a downpour (from 75% of the rain here). Each change of how
+  hard it rained counted the whole clock's rows again: while the rain went between 75 and 100% the slowest streak moved
+  -2,214 to +2,232 m/s (600 of 2,600 passes upward at 60 fps; 1,451 of 6,545 at 150; 2,278 of 10,080 uncapped). Early
+  in a session (a small clock) that is a slide up the columns as the rain eases; later every streak jumps to a new place
+  each frame.
+- The flakes: the same with the speed and spacing from the wind at the eye, which gusts every moment: -266 to +237 m/s
+  (wind 80%), and as far as -80 m/s in steady rain at 60% wind: the flakes rushed up and down with every gust.
+- The gusts' lean (D299): the cylinders were turned with the lean, so each gust swung the whole field round the eye. At
+  60% wind the swing never beat the fall; in a storm (weather 80, wind 100%) a drop five radii up the lean (looking up
+  into the rain) went up in 7,955 of 23,599 passes (to -6.1 m/s).
+- Looking up into leaned rain the drops run up the picture above the point they come from: that is perspective (they
+  stream out of that point), right as it is; in the world they fall.
+- Frame rate: no aliasing found at 60 or more (a step a frame is a quarter of the closest spacing at 60); under 30 fps
+  the old clock's cap (a 30th of a second) let a downpour's closest drops step 0.47 of their spacing.
+- The eye's own rise (a jump, a climb) lifted the drops with it: they were counted from the eye's height.
+- The lens's runs (kLensPS Runners) took the lens clock times the splash's pace now: a splash jumped every run.
+
+**What** (kFogPS, `fall_new`; Sky::PrecipClocks):
+- One clock for the fall (precip_a.x), a step a pass of at most 0.025 s (a drop moves at most a third of the closest
+  spacing a pass; under 40 fps it falls a little slower instead), wrapped at the hour; each column's speed in steps that
+  fall a whole 256 rows in the hour, so the wrap does not jump either.
+- Streaks: the columns stand in a SHEARED frame (a drop's place is its column's on the level plus the lean times its
+  height), so a change of lean moves drops sideways only. Spacing and columns fixed at a downpour's (0.65 of the old
+  spacing, 1.8 times the columns), as many shown as before by chance (the old count's share, times the cube of the ray's
+  share across the sheared against the turned axis); they fall 8 to 11 m/s straight down the frame (faster along a
+  steep lean, as wind-blown drops do); across them measured at right angles to the slant, so they stay as thin.
+- Flakes: the same frame, 1.4 m/s down it, rows the cell apart (as few shown as the old wider rows had), distances in the
+  world's metres along and across their way.
+- Heights from the world's level: the eye's height followed up at once and down no faster than half the slowest fall
+  (rain 4 m/s, snow 0.56 m/s), so no drop rises in the world, nor on the screen when the eye drops fast (a dive).
+- The wind at the eye that leans them followed over a second (NXR_PRECIP_LEAN_TAU).
+- Kept from the interrupted draft: splash rings' paces, flakes' tumble, the lens's beads, blots and the held weapon's runs
+  in whole turns of the hour (no jump at the wrap); the lens's runs on their own clock (precip_c.w, Sky::Lens).
+- Switches: NXR_SKY_DEFINES=OLD_PRECIP_FALL (all as before); NXR_PRECIP_FALL_AB=<s> (the streaks and flakes by turns; a
+  mark 304 to 320 px in at the top: cyan new, orange old); NXR_RAIN_TRACE=1 (the trace; NXR_FRAME_DUMP=<dir>,rain,<n>
+  starts when the old way goes up 30 passes running); NXR_RAIN_WAVE=<low>,<high>,<period>[,<from>] (the rain set rising
+  and falling, a test aid).
+
+**Measured:** with the new fall, every pass of every run: the slowest streak +5.6 to +9.3 m/s down in the world and
+against the eye, the slowest flake +0.78 to +1.30 (the eye was still: these are the clock's steps); 0 passes up in 13
+runs (60, 150, uncapped; level, up, down; rain, snow, a storm). Frame dumps of the rain easing at 60 fps: old streaks
+jumped to new places each frame; new ones fell. Look, A/B in one run, constant rain 0.6: streak blobs in a sky box 925
+old against 984 new; a blizzard (wind 80%, snow 0.8): flakes 1,515 against 1,018 in the sky box (sd 800 old: the
+blowing snow), 1,848 against 1,745 lower down; the new blizzard flakes look a little longer. "Fog and rain" GPU: rain
+easing 0.82-0.84 -> 0.85-0.86 ms, snow 0.41 -> 0.41.
+
+**Tested:** dev build 0.4.8.8 (0f68e74b + this), shader test 0 of 7 failed, 22 game runs on it (some old-only), one device
+lost (ERROR_DEVICE_LOST) in a run of snow, wind 80%, uncapped, looking up, with the A/B, a second after a screenshot in a
+new turn; not seen again in three runs of the same (new only, old only, new with the trace). Pictures in the session's
+notes: precip_fall_*.
+NOT tested: Guadalcanal, 3440 x 1440, a plane's dive in rain (the height's rule is by the trace's numbers only), a real
+hour-long session to the wrap, the lens's runs after a splash in a picture, the snow under 40 fps, whether the user still
+sees anything run upward (they must look).
+
+## D306 — The blocker map drawn a slice a frame: its redraw spread over 8 frames, no spike (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** D304 left a one-frame spike: all the map's draws were drawn again on every 8th frame (about 0.85 ms of GPU at
+Wake Island's airfield with 363 draws, and the frame times showing it), and asked whether a roof out of view is lost.
+
+**What:** the main view's draws are kept a slice a frame (draw.cpp KeepBlockerDraw: a model, by its shaders, its
+vertex count and its indices' place in the guest's memory, keeps the slice it was given when first seen, the slice with
+the fewest draws then) and drawn into the map being made, over NXR_BLOCKER_EVERY (8) frames; the map's place is set on
+its first slice (cleared then) and kept for the rest; it is read once all slices are in (Sky::BlockerDrawn), the other map
+read meanwhile. A pause over 250 ms starts a map again. NXR_BLOCKER_SPREAD=0: D304's way; NXR_BLOCKER_SPREAD_AB=<s>
+spread and not by turns (logged). The draws' log line gives each slice's draws.
+
+**Measured** (1280 x 720, 7900 XTX, uncapped, airfield camera 6 m up, 14:00, rain 1, the last 12,000 frames of a run
+each, before NXR_BLOCKER_SPREAD=0 / after): "(rain: the blocker map)" 0.106 ms a frame on average, all of it on every
+8th frame (0.85 ms then) / 0.119 every frame (410 draws in a cycle, 31 to 93 a slice); frame time mean 4.28 / 3.90 ms,
+99th percentile 9.99 / 6.65 ms, the frames folded by 8 differ by 0.89 / 0.47 ms, a cycle's slowest over its median
+3.54 / 2.85 ms. So about 0.013 ms more GPU a frame on average and no spike.
+
+**Roof:** inside an airfield building (camera 296, 236, 205), rain 1, spread and not by turns of 8 s: "the eye under
+cover" from the start and never back in the open; the lens's pass stopped as its water dried; the building is one model,
+drawn whole while any of it is seen (5 draws kept, 2 drawn a slice). No roof was lost, so no remedy was added.
+Seen, not this decision's: in both ways a band of streaks shows just under the ceiling, where a streak's cylinder meets
+it: Covered() takes a point as covered only 40 cm under the top over it, so drops in the last 40 cm under a roof are
+drawn (picture blocker_spread_indoors_x4_*).
+
+**Tested:** same build and runs as D305 (3 runs for this). NOT tested: a moving vehicle's cover (it now lags by up to 8
+frames and a slice), Guadalcanal, MSAA, under 60 fps, a roof whose own model is out of view (none found).
+
+## D307 — Clouds seen from near the base, in the layer and over it; the far sea where nothing is drawn (2026-12-07, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 7 Dec 2026: "The horizon draws overtop the clouds, and flying up to the clouds makes the clouds
+render weirdly". Iwo Jima, 12 h, cover 50, weather 0, cloud height 450: right at 200 m; at 430 m (the base) a flat
+white haze band over the clouds' lower part; at 520 m the clouds torn into strips; and past a hard curved rim of sea a
+white field (from 3600 m all of the view under the horizon).
+
+**Causes:** (1) the band: kSkyPS's D238 far-cloud fade takes every cloud to lie at the base seen from the ground, so
+from near the base clouds a few degrees up and a few hundred metres off were faded into the horizon's haze, a band by
+view elevation; and kCloudPS's `low` thinned clouds under 4 degrees until the eye was within 150 units of the base. (2)
+The strips: from near, in or over the layer a ray runs on to the march's end (60,000 units), so its even steps were 300
+to 420 units long and nearby clouds were cut into slices a step deep. (3) The rim is the end of the game's own sea draws
+(sky_debug=4), a few km out; past it the sky pass gave the horizon's haze for rays under the horizon and the fog pass's
+D296 band laid the sky's colour there.
+
+**What** (sky.cpp): kCloudPS: with the eye higher than ALOFT_BELOW (450 units) under the base, steps grow with distance,
+min(dt, max(30, 0.03 t)), the dithered start by the first such step, the loop +128; `low` whole from 150 units under the
+base, ramping from ALOFT_BELOW. kSkyPS: D238's fade distance times clamp((base - eye) / (0.5 base), 0, 1): exactly as
+before under half the base's height, none at the base and over it. kSkyPS far sea: undrawn pixels from 2 degrees down
+(whole by 5.7) a mirror: the sky table's colour the mirrored way (no disc), Schlick Fresnel (0.02), over a dark body;
+kFogPS's D296 band mixes to that pixel over the same angles. NXR_SKY_DEFINES=OLD_CLOUD_ALOFT: the clouds as before;
+OLD_FAR_SEA: the far sea as before.
+
+**Measured** (1280 x 720, 7900 XTX): 430 m the band gone, the clouds down to the horizon; 520 m no strips; 200 m as
+before; 3600 m the clouds below over a blue-grey sea, not white. The clouds' march 0.535 to 0.69 ms at 430 m, 0.45 to
+0.60-0.63 ms at 520 m (over the 0.6 ms budget only near the layer), unchanged on the ground (0.66) and at 3600 m. Four
+runs with it on, no device loss; utility shader test 0 of 7 failed. Golden set: live blocks of clear_1710 and
+night_2130 the same byte for byte; clear_1400's frames: prefog, postfog and presky within (`--only-stages --max-pixels
+2000`), preao differs in about 7,750 texels (not a stage these passes write; the golden set predates D311-D313).
+Pictures: clouds_aloft_D307_old_left_new_right_200_430_520_3600m.png (the clouds' part, before the far sea).
+
+**Open:** a thin pale band in the last 2 degrees over the horizon and the hard rim where the game's sea draws end are
+still seen from 430-520 m; the far sea's body (0.12) is untuned; the camera tests ran on Wake Island, not the user's
+Iwo Jima; no look-down shot from over the tops; clear_1710's and night_2130's frames not compared (their dumps went to a
+Git Bash path the game cannot write: give golden_runs.sh an E:/ path).
+
+## D310 — The camera matrix read where the shader names it: the game's constant tables, not a guess by values (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the renderer found a draw's camera matrix by its values alone (CameraVote::FindMatrix: the first four
+consecutive vertex registers that look like a perspective), at about nine places: the projection vote (D119), the
+scene's start, the camera vote (D118), the planar reflection's (D252) and the blocker map's (D304) kept draws, the
+weapon's classing and layer move, MoveAttached (D154) and the tick blend. Every one of the game's vertex shaders names it
+in its Direct3D constant table (docs/bc2-reference.md, section 1): worldViewProjMatrix or viewProjMatrix.
+
+**What:** tools/matrix_constants.py reads the vertex shaders' constant tables (bf1943-shaders.list, and the shader
+storages of runs and of the user's play as tools/light_constants.py does) into src/bf_matrices.inc: per shader hash, its
+camera matrix's first register and kind, worldMatrix's and boneMatrices'. 265 shaders (149 worldViewProjMatrix, 105
+viewProjMatrix, 11 none: the post process's and a few screen passes); none has both; all are declared column major.
+CameraVote::FindCameraMatrix: for a listed shader, the named four registers, if they are among the draw's in a row and
+pass the same perspective test (which also says how they are laid out); else no matrix, no guess. An unlisted shader is
+guessed as before. draw.cpp's sites take the draw's vertex shader (draw_vertex_shader_, set with its constants). The two
+diagnosis probes (NXR_NEAR_DUMP's and NXR_SKY_PROBE=2's) still guess. NXR_MATRIX_TABLE=0: the guess everywhere, as
+before. NXR_MATRIX_TABLE_CHECK=1: both, every 10 s a count of how they compared, and the first 48 shaders on which only
+one found a matrix, with the registers' values.
+
+**Measured** (run d310_chk3: Wake Island, storm (rain, the blocker map on), a hosted match with a camera tour of 6
+spots, 170 s, the check on): 19,313,744 looks the same register as the guess, 0 another, 0 only the table, 2,105,051
+only the guess, 1,671,966 neither; every shader looked at was listed. Of the 48 shaders logged where only the guess
+found one, 46 were the planar and blocker keeps' search for further matrices (up to four a draw) past the named one:
+the guess took four registers in the bones' area whose last three rows are (1, 1, 1, 1) (with (376, 280, 311, 3.5e8)
+before them), which pass the perspective test (z = w), and those keeps then turned them as a camera matrix for their
+replays. A shader has one camera matrix, so they now find one. The other 2 (0BC048494A654497, Guadalcanal's;
+EE808D40A661A3A7, Coral Sea's; both drawn on Wake Island) name c12, which holds a 16:9 perspective (py 1.29) whose z row
+is 1.54 times its w row: the test's k (0.8 to 1.25) refuses it, and the guess took (1, 1, 1, 1) rows at c20 or a block
+at c150 instead; now they have none. What these draws are was not looked into.
+
+**Seen:** the run's pictures (rain, the wet gun, the arms, the carrier's deck) as before. NOT measured: the render
+thread's time (the lookup replaces a scan of every four registers; perf-04861 had found FindMatrix and MoveAttached at
+6.8 % of it on foot), the planar reflection with soldiers in it, the other maps, vehicles and aircraft views, a
+before/after picture comparison.
+
+## D311 — The boats' wake trails drawn: E20CB2628975A77D no longer passed over as the painted clouds' sprites (2026-12-06, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 6 Dec 2026: "I just discovered a rendering bug with our SSR and planar water; the wakes are hidden."
+then "it's not showing with SSR or Planar off either." Found by the map editor's session in hosted matches on Wake
+Island (no editor involved): the foam ribbon behind a moving landing craft draws with pixel shader E20CB2628975A77D,
+vertex shader 74C2EE64938F7712 and the map's sky sheet (format 59, 2048 x 1024), into the output sized target, 25 to 38
+draws after the dome, its vertex count growing 6 a step (210, 216 ... 564) while the boat moves. D249's rule passed over
+every such draw as the painted clouds' sprites, and D201's catch-all then took their vertex counts as sky shapes.
+
+**What:** draw.cpp: E20CB2628975A77D is no longer passed over by default. D249 had found the painted clouds' sprites,
+drawn, change nothing seen on the four maps by day and by night. NXR_SKY_SPRITES_NEAR=<n> (the diagnosis aid) still
+passes over those within n draws after the dome; 0 or unset passes over none, so they no longer enter D201's sky shapes.
+
+**Tested** (by the map editor's session, the same behaviour by NXR_SKY_SPRITES_NEAR=0 on the build before this change:
+Wake Island, day, clear, a landing craft driven): the trail drawn; the sky looked the same (pictures in
+tools/editor_launcher/shots: wake_crop_skipped_vs_drawn.png, wake_pair_skipped_vs_drawn.png, wake_sky_unchanged.png).
+Reflections (SSR, planar, off) and the sea pass were ruled out as the cause. This build compiles; NOT run. NOT checked:
+storms, night, the other maps; wakes round ships or wading soldiers.
+
+## D312 — The beach's wash drawn on every map: EE301688055DFECB and 3206097F1E8CC042 are the wash, not sky (2026-12-06, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 6 Dec 2026, the wash's animated foam on the sand (the level's wake_1 and wake_2 objects) missing with
+Reflections SSR, Planar and off alike. Found by the map editor's session in hosted matches (Wake Island by day at two
+beaches, Guadalcanal): the wash is drawn by pixel shader EE301688055DFECB with vertex shader 63302D0C99305DF8, batches
+of 396 and 576 vertices, a 512 x 512 format 20 sheet (the same on both maps), and the rule for the other maps' sky tint
+and painted clouds (D188, D201) passed it over (the rule skip log, D249, names that rule for it). D188 had taken it for
+Guadalcanal's tint, tested only skipped together with 1CE8C9384750D860 and the haze. On Iwo Jima and Coral Sea the
+same signature (vertex shader 63302D0C99305DF8, 396 and 576 vertices, 1 to 5 draws after the dome) is 3206097F1E8CC042,
+which D188 had taken for those maps' painted clouds.
+
+**What:** draw.cpp: neither shader is in that rule any more (it keeps the tints 1106AB346E573399, 1CE8C9384750D860 and
+062964B870D68445). With them gone, D201's sky shapes no longer take the wash's vertex shader and counts either (they
+were kept for the whole run, so after Iwo Jima or Coral Sea the wash on the other two maps could have been caught
+again). NXR_SKY_KEEP_PS=<hash>,<hash>... (a diagnosis aid): those pixel shaders drawn whatever the own sky's rules say.
+The NXR_FOAM aid's comment no longer names 617653D17C0D6DD5 as the wash (drawn opaque with no depth or stencil test it
+changes nothing seen; its blend is a multiply).
+
+**Tested:** EE301688055DFECB by the map editor's session (a temporary build that left only it unskipped): the foam line
+back at both of Wake's beaches as the SDK's renderer draws it; Wake's day sky unchanged; Guadalcanal at 21 h the same
+with it skipped or drawn. 3206097F1E8CC042 here, hosted matches with the test camera over three wash objects each
+(BF_DEV_CAMERA_POINTS from the levels' wake_1 and wake_2 positions), --bf_map_play to choose the map: at 12 h on Iwo
+Jima (runs d312_iwo_skip2 against d312_iwo_keep, NXR_SKY_KEEP_PS) and Coral Sea (d312_coral_skip against
+d312_coral_keep) the foam line along the waterline drawn, missing before; above the horizon the pictures differ by a
+mean of 2.9 to 3.6 levels, as much as two runs of the same build do (3.0 to 3.1, d312_iwo_skip against d312_iwo_skip2),
+with no sign. Iwo Jima at 21 h on the final build (d312_iwo_night against d312_iwo_night_skip, NXR_SKIP_PS): the wash
+drawn along the beach, the night sky the same (2.3 levels, no sign; no painted clouds or sunset).
+
+**Not checked:** storms, dawn; Coral Sea and Guadalcanal at night on this build; whether the wash's colour at night
+matches the renderer's night lighting (at 21 h it shows as a grey band, lighter than the dark sand beside it).
+## D313 — The beach's wash graded by the hour: the sea's light on its colour (2026-12-07, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 7 Dec 2026, through the map editor's session: "For the shoreline wakes, can we have those graded for
+all times of day like we did the foam? ... Currently, the wakes are too bright at night." The wash drawn again (D312)
+takes no outdoor light: its two shaders (EE301688055DFECB, 3206097F1E8CC042; their constant tables in the levels'
+Shaders/Single.res: colorScale at c0, time at c1, three samplers, nothing else) draw its foam sheets times colorScale as
+made for the day, so at 21 h it was a near-white line, two to three times as bright as the moonlit sand beside it.
+
+**What:** draw.cpp, where the game's shaders' constants are uploaded: those two shaders' colorScale.rgb times the sea's
+light (D245, D295: one factor, 1 by day, the hour's and the clouds' below), the light the sea's own foam out on the water
+gets; with native_x_renderer_sea_game_light off, the effects' mix (D195: 0.35 of the key light and 0.65 of the sky's).
+Its alpha is left. By day nothing changes (the factor is 1 under a clear sky at noon).
+
+**Tested** (hosted matches on Iwo Jima, the test camera over three wash objects as in D312, BF_LOOPBACK_ONLY=1 with the
+map editor's LAN backend change: no firewall rule added, 6 before and after): at 21 h (run d313_iwo_night against
+D312's d312_iwo_night at the same spot) the wash is a faint pale band at the waterline, its brightest about the sand's
+(sampled across it: 25 to 50 of 255 against 45 to 60 of sand; before 84 and 146); at 06:30 (d313_iwo_dawn) the foam line
+drawn, soft, under the sunrise's light. The sky unchanged.
+
+**Not checked:** noon on this build (the factor is 1 there by construction); Wake Island, Guadalcanal and Coral Sea;
+storms and overcast (the factor drops with the clouds, as the sea's does). The boats' wake trails (D311,
+E20CB2628975A77D) were already graded: by D195's effects' mix when blended (not added), by the painted sky's light
+while the game's own sky is drawn.
+
+## D315 — Wet ground and wet vehicles darkened by OpenPBR's coat darkening, by their own colour (2026-12-07, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 7 Dec 2026, on the OpenPBR Surface specification (Academy Software Foundation,
+github.com/AcademySoftwareFoundation/OpenPBR): asked whether it could help, and to the proposal to darken what is wet by
+its coat-darkening rule in place of one number, "Yes". What the rain wetted was darkened by one factor whatever the
+surface: the ground 18% when soaked (D298's WET_DARK), what is held and the vehicles' wet copies 22% (D217). A film of
+water darkens a dark surface by more of its light than a bright one, and its weaker colour channels more than its
+stronger, so wet sand goes deeper and more golden, not just greyer.
+
+**What** (WeatherSphere: shaders/lib/sky/wet_darkening.glsl, new; vulkan/sky/fog_ps.glsl; vulkan/sky/wet_ps.glsl;
+manifest.txt):
+- The rule, the formulas only (our own code): the water a clear coat on the surface; light leaving the surface into it
+  comes back by the film's inside reflection, a share K, so the surface keeps (1 - K) / (1 - E_b K) of its light, E_b
+  its own reflectance, per colour channel. K for a rough base (the spec's K_r = 1 - (1 - E_F) / eta^2; a dielectric
+  base's roughness stays near 1 in the spec's mix whatever its gloss): water's eta 1.33 (the spec's example water), E_F
+  0.0659, K 0.472. White keeps all its light, sand of 0.4 65%, dark soil of 0.1 55%. WET_DARKENING (the spec's
+  coat_darkening, 1) scales it.
+- The ground (the fog pass, where it was WET_DARK): its reflectance is the scene's colour over the light that falls
+  there, the sky's and the sun's as the lying snow is lit (SnowLight, one look at the game's shadow map) times
+  WET_LIGHT 2, held to 0.03 to 0.85. The game lights its world brighter than our sky's own measure (as SNOW_SCENE found
+  for the snow): without the 2 Wake Island's sunlit sand came out at 0.6 to over 1 and was hardly darkened; with it
+  0.3 to 0.5. The pass keeps one number of the scene for all three channels (its output's alpha), so each channel's
+  difference from the brightness's darkening is added to its colour after the snow (the scene times what was kept over
+  the wetness's factor). The sea as before (12% while it rains on it).
+- What is held and the vehicles' wet copies (D217's 22%): the same rule on the copied texture's own colour (8-bit,
+  gamma 2.2 taken for the game's colour textures). A mid grey paint keeps 0.79 of its stored value, about what the 22%
+  did; brighter paint keeps more, dark or strongly coloured paint loses more of its weaker channels.
+- Switches: NXR_SKY_DEFINES=OLD_WET_DARK (both as before, from one build); WET_LIGHT=<x>, WET_DARKENING=<x>;
+  WET_ALBEDO_VIEW (a developer's: the reflectance found for wet ground in bands, blue under 0.1, cyan 0.2, green 0.35,
+  yellow 0.6, red 1, magenta over).
+
+**Tested** (hosted LAN matches with BF_LOOPBACK_ONLY=1, the test camera over three beaches, noon, cloud cover 0.1, the
+ground set soaked under a clear sky with native_x_renderer_ground_wet 1; runs d315_dry, d315_old (OLD_WET_DARK),
+d315_new, d315_view; firewall rules 6 before and after): measured on the screen against dry (0 to 255), sunlit sand on
+the slopes from (236, 219, 149) to (227, 206, 136) before and (219, 191, 118) now, darker ground from (54, 50, 38) to
+(52, 49, 36) before and (49, 45, 33) now; across the three places the dark ground 7 to 13% darker now against 1 to 4%
+before, the sand's blue 9 to 20% where it was 4 to 9%. The bands showed the hillsides' ground at 0.1 to 0.6. No shader
+failures.
+
+**Not checked:** the vehicles' and what is held's wet copies on screen (only their numbers worked out: the copies are
+made only in rain at the eye); dusk, night and an overcast (our light differs most from the game's there; the clamp
+holds the reflectance to 0.85, so the darkening is then the lighter); other maps. The wide pale strip of beach by the
+water is the game's shallow sea over the sand (the sea's mask): it takes the sea's look, as before.
+
+## D316 — The Christmas event's switch, snowmen and decorated trees in the buildings (2026-12-08, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 8 Dec 2026, for the 1943 maps' Christmas event: "a few Snowmen scattered around, and decorated
+Christmas trees in huts/houses", the whole event behind one switch (a date window, 20 Dec - 6 Jan, and a manual on/off).
+
+**What** (src/christmas.cpp/.h, new, MIT OR Apache-2.0; a hook in renderer.cpp's ApplyOpaqueEffects after the grass,
+a "Christmas decorations" GPU section; CMakeLists):
+- (Replaced by D414, 9 Dec 2026: the event server alone turns it on; the setting below is gone.)
+  `native_x_renderer_christmas` = auto (default: on from 20 Dec to 6 Jan by the local clock) | on | off.
+  `ChristmasOn()` is the event's one accessor; it logs one line when it decides and when it changes ("on (set on; today
+  8 Dec)", "off (auto, outside 20 Dec - 6 Jan; today 8 Dec)"). The weather preset is not part of this (left to the
+  preset's own piece).
+- Our own procedural meshes, built once per map on the CPU into one buffer (about 121,000 vertices on Wake Island) and
+  drawn with one draw per depth partition of the terrain's draws (as the grass prototype is), into the scene's colour
+  and depth before the AO, so the fog, AO and the game's later draws treat them as the world. Snowman: three white
+  spheres, a carrot cone, coal eyes and buttons, two stick arms with twigs. Fir: a trunk and four dark green cones,
+  15 to 18 baubles (red, gold, blue, silver) and a star, emissive only (no light source).
+- Placement from data the renderer already has: the night rooms (D222; night_lamps.cpp from the level's placed
+  buildings). Trees: one per building with a room (at most 32, nearest the buildings' middle first) on the room's floor
+  half way from its middle to a corner, as tall as the room's ceiling allows (1.2 to 1.9 m). Snowmen: six, spread over
+  the buildings (the one nearest their middle, then each the farthest from those chosen), 3 m out past the room's -z
+  face, facing away; their foot put on the terrain's own heightmap in the vertex shader (as the grass reads it).
+  Wake Island: 30 trees, 6 snowmen; Guadalcanal 28 and 6. Maps without rooms (Coral Sea) get none.
+- Light: the sky's sun direction and its key and sky multipliers (SkyLightUnderClouds), times 2 for the game's brighter
+  world measure (as D315's WET_LIGHT).
+- Off: nothing in christmas.cpp runs past the switch; the game's draws and shaders are untouched.
+
+**Tested** (hosted LAN matches, BF_LOOPBACK_ONLY=1, 17.17 h, still camera stops; runs xmas_r1 to r7, 7 windows):
+the snowman stands on the sand beside the first building with its foot in the ground, the tree stands on the house's
+floor with its baubles and star glowing (shots in the session notes); with the switch on auto today (8 Dec) the log
+says off, no layout line, no GPU section, and the same house is empty. GPU: 0.005 to 0.010 ms a frame at 1280x720.
+No device losses; shader failures 0; utility shader test 0 of 7 failed.
+
+**Not checked:** maps other than Wake Island and Guadalcanal; snowmen at every placement (one seen; the others may
+stand on slopes, near walls or among props: placed by building, not by capture point, which the renderer does not
+know); the trees' light indoors (lit as outdoors, only the AO darkens them); snow cover on them; host MSAA; the
+switch-off build compared pixel for pixel with one without the code (the off path draws nothing and the shots match
+by eye only).
+
+## D317 — The Christmas event's weather preset, tinsel on the telegraph poles' lines, the snowmen further out (2026-12-08, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 8 Dec 2026: "Interactive snow on ground, light overcast snow fall, dusk time, tinsel on the lamp
+post power lines with christmas lights in the palm trees"; the snowmen of D316 stood against walls and props (one
+leaning on crates).
+
+**What:**
+- The preset "Christmas" (the weather model: state quantities, then the preset, then the derived effects): while
+  ChristmasOn() the world (the match's or the player's own, christmas.cpp ChristmasWorld, in World() before the hour is
+  used) is held at dusk (17.17 h, the day and night on, its clock stopped), cloud cover 0.75, weather 0.3, no storm; the
+  snow's quantities (ChristmasWeather, before SetRainMap and SetSnow) are a temperature of at most -3 C, the snow cover
+  0.75 and the fall's rain_here 0.3 (D298: all of it snow at that temperature, D302). These win over the host's and the
+  settings' values while the switch is on: the event server turns the event off (D414). No menu
+  entry: the game has no list of named presets outside the map editor (another session's), so no menu text was added.
+- Tinsel: the poles from the level's lamps (NightLamps, D163: Wake Island's lampposts, two lamps either side of each
+  pole): lamps within 1.6 m are one pole; each pole joined to its two nearest within 8 to 70 m (and 6 m of height), at
+  most 160 garlands, each hanging from 0.5 m over the lamps with a sag of 6% of its length: a twisted gold or silver
+  ribbon 12 cm wide (a little emissive) and a bulb every 1.5 m (red, gold, blue, green octahedra, emissive only, each
+  twinkling slowly on its own beat). In the decorations' one buffer and draw (D316).
+- Snowmen 8 m out past their building's room (3 before) and half the room's width to one side.
+- Lights in the palms: not done. The palms are the forest system's (ForestEntity's Havok asset's transforms, which
+  nothing reads yet), not placed objects, and the renderer does not tell a palm's draw from another tree's; finding them
+  from the draws (the blocker map's kept alpha-tested draws and their world matrices) is left for later.
+
+**Tested** (hosted LAN matches on Wake Island, BF_LOOPBACK_ONLY=1, the match set to weather 0 and cover 30; runs xmas_r8
+to r10 and xmas_off, 4 windows): with the switch on the sky is a light overcast at dusk, light snow falls and the ground
+lies white (the log: -3.0 C, falling 0.300, lying 0.750); 105 garlands between 92 poles from 346 lamps, the tinsel and
+its bulbs seen hanging from a pole's top along its line; with the switch off the same camera shows the match's own
+weather and no decorations. Decorations 0.009 to 0.014 ms a frame at 1280x720 (0.005 before the tinsel). No device
+losses; shader failures 0; utility shader test 0 of 7 failed.
+
+**Not checked:** maps other than Wake Island; whether every garland follows a real line (the pairing is by nearness,
+not by the wires' geometry: a garland may cross where no wire runs); the twinkle by eye (shots are stills); the snowmen's
+new spots on every map.
+
+## D318 — The Christmas event's snow that blasts clear (2026-12-08, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 8 Dec 2026: "Interactive snow on ground"; asked what interactive should mean: "Blasts are enough"
+(no tracks).
+
+**What:** every explosion the game reports (fog_events.cpp's FogBlast, D267: grenades, shells, rockets, satchels, a
+vehicle's death) is also handed to ChristmasBlast while the event is on: the newest 48 are kept, each with its radius
+(FogBlast's, 2.5 to 12 m). Each frame the blocker map is drawn (D304: the rain's and the snow's top-down cover map,
+0.5 m texels over 512 m round the eye), a disc per blast is drawn into it after the world's draws: 4 rings of 20
+sectors, every vertex 1.6 m over the terrain under it (the heightmap read in the vertex shader, as the snowmen's feet),
+its edge ragged by two sines of the angle in the pixel shader. The fog pass lays no snow where a cover stands more than
+0.9 m over the ground (D304), so the patch shows the ground; its radius shrinks with the square root of the time left
+over 180 s (the edge creeping in as the snow falls again). A blast more than 4 m off the terrain (in the air, on a roof)
+clears nothing. Built again every half second while any is left; no buffer, no pass while there are none.
+- In this renderer, not in WeatherSphere: the snow's shader (fog_ps.glsl) has no extension point where the cover is
+  read, and its constant block's slots are full; the blocker map is ours (sky.cpp, draw.cpp) and already says where the
+  snow may lie. The cost: snowflakes over a patch end 1.6 m over the ground (the map is also the fall's cover, D305).
+- NXR_XMAS_BLAST=<x>,<z>,<radius>,<seconds> (a developer's): one blast on the ground there, for pictures.
+
+**Tested** (run xmas_r10, the same camera as xmas_r9's tinsel shot, NXR_XMAS_BLAST=308,214,6,20): a bare patch of
+about 10 m opens in the snow at the blast's place and has shrunk a little 24 s later; the log says 1 patch; the blocker
+map's section 0.19 to 0.21 ms with it. No device losses.
+
+**Not checked:** a real fight's blasts (only the test's: the hook is FogBlast's, which D267 checked); the full refill
+over 3 minutes; the patch's edge is stepped at the blocker map's 0.5 m texels (its read is nearest), so the ragged
+circle shows as a blocky outline; blasts beyond the blocker map's 256 m clear nothing until the eye comes nearer.
+
+> **Numbering (9 Dec 2026):** D401 to D413 below are the 0.4.8.10 rendering plan's decisions. They were D267 to D279
+> when written (5 Dec), which pull request 153 (ZALIAS's weather work, D267 to D318) also used, so they were
+> renumbered before the merge. The 0.4.8.10 commit messages of 5 Dec still give the old numbers: D267 there is D401,
+> and so on up to D279, which is D413.
+
+## D401 — Scalar block layout enabled: the translated shaders' uniform layout is valid Vulkan (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the rendering plan's stage 2 ran the Khronos SPIR-V validator over every shader a Battlefield 1943 run
+translated (1,125, through `NXR_DUMP_SPIRV`): all failed on one rule. The ReXGlue translator's `XeSystemConstants`
+has a `vec4[6]` at offset 28, legal only with scalar block layout; with `--scalar-block-layout` all 1,125 passed. The
+validation layer reported the same at every shader module (VUID-VkShaderModuleCreateInfo-pCode-08737), and nothing
+else in a whole match but a harmless warning. DiligentCore never enabled the feature, so every card ran shaders
+whose uniform layout the driver had not promised to honour: NVIDIA reads the explicit offsets, another driver may
+read the system constants wrong.
+
+**What:** `diligent_patches/0015` queries `VkPhysicalDeviceScalarBlockLayoutFeatures` (Vulkan 1.2, or
+VK_EXT_scalar_block_layout) with the other features and enables it where the device has it (NVIDIA, AMD, Intel,
+MoltenVK). The identity line says "scalar block layout yes", or NO where a device lacks it.
+
+## D402 — A pipeline is stored once it compiled; the failed list on every platform (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** a pipeline new to the run was appended to the stored records (D42) when it was created, before its
+compilation finished. One that then failed to compile was stored anyway, sent with the uploads, and could reach the
+shipped set; at every later start it was compiled again and failed again. D259 kept such pipelines out only on macOS.
+
+**What:** a new pipeline goes to the records once DiligentCore reports it compiled (checked once a frame, before the
+records' flush); one that failed is logged ("a pipeline that failed to compile is not stored", the first 8 and then
+each power of two) and put on the failed list instead. The failed list (D259) is kept on every platform: beside the
+records as `.failed`, whose header is the card and driver (vendor:device, driver version, the driver's pipeline cache
+UUID; `DriverKey`), so a driver update tries those pipelines again; macOS keeps its `.metal-failed` and its version
+header. A game update deletes the folder (every update clears the shaders), so it tries them again too.
+
+## D403 — A mirror block the card refused memory for is not taken as sent (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** with the sparse mirror (D174), a copy into a 1 MB block that the card refused memory for is lost, yet the
+pages were recorded as sent: their hash matched at the next request, so nothing copied them again, and once the block
+got memory it read zeros until the game happened to write there.
+
+**What:** the refused blocks are listed. A copy into one leaves its pages with no hash and no valid unwatched copy, and
+marks them lost. Every 30 frames each refused block is tried again; once bound, its lost pages (only those: the rest
+may be memory the game never allocated) are copied from guest memory, and the log says so (the first 8, then each
+power of two).
+
+## D404 — The bad position test by bit pattern, an all-zero position bad, NaN kept by the driver (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the vertex shaders' bad position guard (nan_clip, 0.4.8.6) tested `abs(position) <= largest` as floats. A
+driver that assumes no NaN in shaders may fold such a compare away, so the guard could hold on one card and not on
+another: the rendering plan's stage 3 B2 asks for a guard that holds on every driver. A position whose four
+components are all zero (a vertex read from memory never written, or skinned with zero bone weights) drew a triangle
+stretched to the screen's centre and passed the guard. And NativeXRenderer never asked the driver to keep NaN and
+infinity intact (the translator's float controls were all off), though the cards it runs on offer it.
+
+**What:** the ReXGlue translator tests the position's bits: the magnitude (sign cleared) above the largest good
+coordinate's bits is bad (a positive float's bits order as its value, and NaN and infinity lie above every finite
+value), and so is a position whose four magnitudes are zero. NativeXRenderer sets
+`signed_zero_inf_nan_preserve_float32` where the device offers `shaderSignedZeroInfNanPreserveFloat32` (Vulkan 1.2,
+SPIR-V 1.5), so every translated shader carries the SignedZeroInfNanPreserve execution mode; `NXR_FLOAT_PRESERVE=0`
+leaves it off for an A/B run. The Modification layout is unchanged, so the stored and shipped pipelines keep their
+meaning; the SPIR-V changes, so the driver compiles them again (every update clears the shaders anyway).
+
+## D405 — A relative constant or register index held inside its array (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** a vertex shader reads its bones by an address register (`c[a0 + n]`), and the ReXGlue translator indexed
+the float constants (and the registers) with that value as it was. An address register holding a bad value read
+past the array: undefined in Vulkan (another uniform's data, zeros, or a fault on some drivers), one of the two
+unlimited reads the rendering plan's audit named (stage 3 B3).
+
+**What:** every relative index (address register or loop relative) is clamped to the array it reads or writes: the
+shader's float constants (`float_count`) or its registers. Absolute indices are unchanged. A bad index now reads the
+nearest element, the same on every driver; the bad position guard (D404) still clips what that makes of a vertex.
+
+## D406 — A change of the MSAA setting in play prepares its stored pipelines in the background (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** D265 prepares at load only the stored pipelines of this run's MSAA setting. The setting applies at once, so a
+player who changed it in play had every pipeline of the new setting built as the draws asked for it: skipped or
+waited draws for the first minutes (the rendering plan's stage 3 A2).
+
+**What:** the stored records of the other settings are kept at load (normalised, without their translations queued).
+When the setting changes, those of the new sample count join the stored pipelines being prepared (PrepareStored, a
+bounded number a frame, compiled on DiligentCore's threads), most of their translations already made, so they are
+ready by the time the player leaves the settings page. The log says how many.
+
+**Measured** (RTX 4070 Ti, MSAA 1x to 4x 45 s into a match): with the background preparation alone, 102 pipelines
+were still built by draws and 520 draws skipped (543 and 116 without it, `NXR_MSAA_PREP=0`): the draws of the first
+frame after the change ask for the new setting's pipelines before the preparation starts. So the draws into a
+target in its first frames (made at a level's load, or again for a new MSAA setting or size) now wait for their
+pipelines without the per-frame budget (as D128's offscreen draws into new targets): one short hitch at the change,
+the "preparing" step, in place of missing draws.
+That alone left 515 draws skipped and 102 built (a target is new for 2 frames; the stored set takes about 400 ms),
+so the wait without the budget lasts while the background preparation runs (`MsaaPreparing`). Measured again: 1
+draw skipped, 102 waited for 150 ms in all, the preparation done in 539 ms.
+
+## D407 — Damage in the stored file is told from a cut-short write, and the shipped set refills it (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the stored records (D42) ended at the first record that could not be read, whatever the reason, and the file
+was written again with what came before it. A record cut short by a closed game is normal; a record whose content is
+wrong (a disk or copy fault, an edited file) dropped every record after it for good, and the next start made those
+pipelines in play (the rendering plan's stage 3 A4).
+
+**What:** each record's content is checked as it is read: a shader's code against its hash (the hash is the code's
+XXH3, as ShaderCache::Get makes it), a translation's type, a pipeline's sample count, target count and vertex shader.
+A wrong one is damage: the records before it are kept, the log says DAMAGED, and a `.damaged` marker beside the file
+makes the game's shader preparation (shader_prep.cpp) run again at the next start, which merges the shipped set back
+in. A record cut short at the end is dropped as before, without the marker.
+
+## D408 — A present with nothing at the front buffer is counted, and after 30 frames shows the last front buffer (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** issue 122 reports a black screen with the game still running after a respawn; in its log's last minute the
+scaling into the window ran 0 times in 1,800 frames while it was on. The present composes the newest picture resolved
+at the address the game presents, and draws black alone when nothing was resolved there, which is the only way the
+scaling does not run with a picture. Nothing logged it (the rendering plan's stage 3 G).
+
+**What:** a present that finds nothing at its front buffer address is counted and logged (the first 8, then each power
+of two, with the address and how many frames in a row). After 30 frames in a row (a fade's short black stays black),
+the newest picture at the last front buffer address that had one is shown instead, until the game's own address has
+a picture again, which is logged too. The cause (why the game presents an address nothing was resolved to) is still
+to be found from a report with these lines.
+
+## D409 — The sparse mirror only where a read of unbound memory gives zeros (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the sparse guest memory mirror (D174) leaves the 1 MB blocks nothing has written without memory. Vulkan gives
+zeros for a read there only where the device reports `residencyNonResidentStrict`; elsewhere the value is undefined
+(old data, another resource's), which a shader reading a vertex or bone there would draw as a collapsed or stretched
+shape. The rendering plan's stage 3 C2 asks for the answer per card and no unbacked blocks where it is not zeros.
+
+**What:** the mirror is sparse only on a device with `SPARSE_RESOURCE_CAP_FLAG_NON_RESIDENT_STRICT` (the identity
+line says "strict yes" or "no"); elsewhere it is whole, as with `native_x_renderer_sparse_guest_memory` off, and the
+log gives the reason. `NXR_SPARSE_ANY=1` keeps it sparse anyway, for an A/B run.
+
+## D410 — A vertex read held inside the 512 MB mirror (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** with the mirror in one binding, the translated shaders indexed it with the vertex fetch address (and an
+index read from memory, and a memory export's address) as it came: memory holding garbage, which is what an empty or
+stale page is, could send a read or a write past the 512 MB storage buffer, which Vulkan leaves undefined. The split
+bindings (2 or 4) already kept it inside by their switch. The rendering plan's stage 3 B3 asks for the limit.
+
+**What:** `LoadUint32FromSharedMemory` and `StoreUint32ToSharedMemory` mask the dword address to 27 bits in the
+one-binding case, as the console's 29-bit physical addresses wrap. Measured: all 1,125 translated shaders pass
+spirv-val; the gate passes. The translator's output changed, so the driver's own cache misses once (795 draws waited
+or skipped at the first load after it, 0 at the second); the stored records do not change.
+
+## D411 — The bad position guard covers points and rectangle lists (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the guard (nan_clip, D256/D404) was left off for the vertex shader types that expand a point or a rectangle
+into a strip; the plan's stage 3 B4 asks for them.
+
+**What:** `NanClipCovers` names the covered types (the plain vertex shader, points, rectangle lists), used by the draw
+and by the stored record's normalising (D265) alike, so the two cannot differ. A point's four corners run the guest
+shader on the same vertex and are all clipped; a rectangle's made fourth corner takes its clip distances from the
+three (the translator's rectangle path, at most 8 distances: 6 user planes and this one); a bad corner is first put
+at (0, 0, 0, 1). Cards without clip distances stay uncovered: none of the target cards lacks them (the identity line
+says so). Measured: gate PASS, 0 built and 0 skipped in play, at a first and a second start.
+
+## D412 — A resolve found changed when checked again makes its textures load (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the rendering plan's stage 3 C4 asked for the three smaller paths of empty or old memory to be traced. One
+is real. A file read (or an allocation) into a resolve's memory is reported before its data is written; D127 keeps
+the resolve for two frames and hashes it again (`RecheckKept`). The report fires the texture cache's watches at once,
+so a texture at that address asked for in those two frames is taken as the resolve's: its load skipped (D70), its
+watch armed again. When the recheck then finds the memory changed and drops the resolve, nothing marked that texture
+outdated, and the data written after the report had no report of its own: the texture showed the old picture for two
+frames, then never loaded (zeros: black). A CPU write is not affected (the resolve lookup applies pending
+invalidations first, so the reload sees it gone).
+
+**What:** when `RecheckKept` drops a resolve whose memory changed, `GuestMemory::GuestDataChanged` takes its pages
+from guest memory again and fires their watches (as `WriteIfChanged` does), so the textures there load. The other two
+paths are closed already: a wet copy is made again whenever the rain's time moves on (60 a second), so one made from
+an empty source is remade once the source loads; the old picture shown in place of a texture at the same address
+lasts only the two frames of the recheck, and now ends in a load. Measured: gate PASS; the three 1280x720 resolves
+dropped at the level's load went this way.
+
+## D413 — The bad position line says where its constant came from; the band's first source found (2026-12-05, Claude for Battlefield 1943 Reborn)
+
+**Why:** the rendering plan's 3B1 asked for a match on AMD (the ROG Ally, RADV) to run until a bad position fired,
+and for its source to be found. A vertex shader's float constants reach the register file two ways: written into the
+command ring (SET_CONSTANT and its kin) or loaded from guest memory (LOAD_ALU_CONSTANT), and the bad position line
+(the constant check, rendering stage 3) could not tell which.
+
+**What:** `RegisterFile::alu_constant_source[512]` keeps, per float constant, 0 when the command ring last wrote it,
+else the guest address it was loaded from with bit 0 set; the bad position line ends "written from the command ring"
+or "written from guest memory at 0x...". With it and first person play with the stick swinging (the bench free
+camera never fired it), the first source showed: the first person arms' bone rows came from the command ring with
+the eye position and a NaN fourth word. The game's aim matrix builder (sub_822047F8) loads each row 16 bytes at a time
+after storing only three floats, so the fourth word is stack it never wrote; our once a frame rebuild of that matrix
+(`bf/src/look.cpp`, PrepareAim, from inside other hooks) found NaN patterns there. `SanitizeAimPads` there sets a
+fourth word that is not a number to 0, 0, 0, 1. Measured on NVIDIA, 2 minutes of turning each: 3 of 3 runs without
+the fix had 119 to 833 bad position draws, 3 of 3 with it had none; the guard (nan_clip, D404) stays, as other sources may be
+left (the Ally's c35 case from a resolve's vertex data, once in rc_on1, is not this one).
+
+The check looks at every constant a shader that indexes its constants is sent, not the ones it reads, so
+`tools/bench/bad_positions.py` names each case from the game's constant tables: inside a declared array (a real
+source: before the fix, cameraPos c16 and the last bone row c197 held the eye with a NaN w) or outside every declared
+constant. What was left after the fix, on the Ally and NVIDIA alike, is c205 = (0, 800, 1, NaN): the smoke and dust
+particles' constants[17] (VS 74C2EE64938F7712, D140), whose translated shader reads only .x, .y and .z; in the skinned
+shaders it lies past their bones (they end at c184 to c201). Harmless, and listed as such in the tool.
+
+## D414 — The Christmas event is the event server's alone (2026-12-09, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 9 Dec 2026, on D316's date window: "Disregard that, it's purely going to be enabled or
+disabled through access to an event server, much like how we controlled the previous community event server." A
+window by each player's own clock also let players in one match see different skies (D317's preset wins over the
+match's world).
+
+**What:**
+- `christmas.cpp`: `native_x_renderer_christmas` and the date logic are gone. `SetChristmas(bool)` (new in
+  `native_x_renderer.h`) sets it; `ChristmasOn()` reads it. One log line each time it changes ("Christmas event
+  (D316): on (the event server)").
+- The game (`bf/src/comms.cpp`): BF43COMM kind 17, EVENTS (version 1, flags; bit 0 Christmas). Taken only while
+  `world::JoinedReborn()` (an official, not promoted, server; anything else is logged once and ignored); the event is
+  on while the last word is under 10 s old and bit 0 is set, so it goes off when the player leaves, the server stops
+  sending, or a newer host is replaced by an older one.
+- The host (`server/gmhost.py`): `--events-file` (default `events.json` beside the broadcast file), read every 2 s
+  by its time and size, `{"christmas": true}` on, anything else (false, no file, a broken file) off; a byte order mark
+  is allowed (Windows PowerShell and Notepad write one). Sent to every client every 2 s.
+- Not synced, not saved: a player cannot turn it on or off. A server older than this sends nothing: off.
+
+**Tested** (9 Dec 2026, bf-dev, a local dedicated server registered as official with a throwaway test key): run xmas4
+(Classic official server, camera tour of 8 spots): the host "on" at 11:33:52, the game "on (the event server)" as it
+linked, 30 trees, 6 snowmen, 105 garlands; the file set false, host and game "off" in the same second. On Classic the
+game's own sky stays (no snowy dusk, no lying snow): the preset needs the weather system. Run xmas5 (Night Ops): the
+preset wins over Night Ops (overcast dusk, -3 C, falling 0.30, lying 0.75), snow on the ground, tinsel lit. Before
+the official key was passed, the game logged "an event from a server that is not an official Reborn server: ignored"
+and stayed off, as meant. `server/test_comms.py` test_events_christmas_switch: off without a file, on with a BOM file,
+sent every 2 s, off when broken or removed.
+
+## D415 — Snow is not held off by grass: SNOW_BURY and four soft looks (2026-12-09, Claude for Battlefield 1943 Reborn)
+
+**Why:** the 0.4.8.10 test pass of pull requests 153 and 154 (run xmas5, Night Ops with the Christmas event on, Wake
+Island, camera tour spot 7): square patches of bare green ground, 0.5 m to 1.5 m, lay in the snow beside every clump
+of tall grass and scrub. D302's snow took D304's blocker map at one texel (0.5 m), and anything over 0.9 m above the
+point held the snow off, so each grass clump cut a square hole. Before the Christmas preset (D317) snow on the ground
+needed a developer's setting; now it is in front of every player in the event.
+
+**What** (WeatherSphere `shaders/vulkan/sky/fog_ps.glsl`, local branch `reborn/snow-bury`, aa5277a): four looks a
+third of a metre round the point, each a quarter of the cover; on the blocker map only what stands `SNOW_BURY`
+(1.5 m, a define) over the point holds the snow off; past the map the shadow map's rule as before (0.9 m to SNOW_ROOF).
+
+**Tested:** run xmas6, the same tour (seed 7): spot 7's squares gone, the grass standing in snow, bare ground kept
+under the big tree and the roofs (runs\snow_ab_112.png, before and after). No shader errors.
+**Not done:** the change is a commit in the WeatherSphere submodule on a local branch; it has to go to
+ThatZaliaSGuy's WeatherSphere repository (or a fork the superproject points at) before any push of 0.4.8.10.
+
+## D416 — Christmas lights in the palms, found by their textures (2026-12-09, Claude for Battlefield 1943 Reborn)
+
+**Why:** the first of the Christmas event's ten "Left to do" pieces (docs/CHRISTMAS-EVENT.md; ThatZaliaSGuy's phase
+2, all ten wanted by TekRantGaming on 9 Dec 2026): small emissive bulbs in a few colours, slowly twinkling, wound round
+the palms. The doc's lead was the blocker map's alpha-tested draws (D304), by shader and vertex count; a palm's draw is
+found more surely by what it samples: the game's palm trunk and crown textures are the same everywhere (the forest
+system's palms and the placed ones), whatever shader or mesh draws them.
+
+**What** (`christmas_look.cpp`, `christmas_look.h`, new; `guest_textures.cpp`, `draw.cpp`, `renderer.cpp`):
+- The game's textures the event knows, by a content key worked out offline from the game's archives: XXH3 of the first
+  level's first 64 KB (or less) xor its format and size, as the HD pack's (D149). PalmTreeBark_01 (DXT1 512x1024) and
+  PalmTreeBarkTop_01 (DXT1 256x512). The key is computed at each load of a texture of a known size and format only (a
+  size and format check first: nothing hashed for others) and kept on the host texture (`xmas_kind`);
+  `GuestTextures::ChristmasKind(fetch)` reads it at a draw. One log line the first time each is seen.
+- While `ChristmasOn()`: a draw whose pixel shader samples one of the two is kept (as the weapon skin's mesh pass keeps the gun's):
+  its vertex shader's constants, system, bool/loop and fetch constants, and the coordinate register of the fetch that
+  samples the palm texture (`XmasNote`: Xenos pixel shaders start with r0 to rN holding interpolators 0 to N, so the
+  fetch's register is the interpolator, its swizzle the u and v components). At the AO's moment (ApplyOpaqueEffects,
+  after the opaque draws) each kept draw is drawn again with its own vertex shader (the motion pass's copy) and a pixel
+  shader made per interpolator (`CreateChristmasPalmShader`), depth tested equal to what it wrote, added to the scene's
+  colour (its MSAA twin where the game drew there). At most 512 a frame; the vertex constants are kept for every draw
+  while the event is on (the keep flag of D48's).
+- The bulbs: strings round the trunk as a helix in the texture's place (3 strings, 1 turn and 6 bulbs a unit of v;
+  the crown two rings of 8), each bulb a soft dot sized from the pixel's own size so far ones do not shimmer, in red,
+  gold, blue and green, twinkling as the tinsel's (D317's beat). Emissive only: nothing lit by them. A developer's
+  `NXR_XMAS_PALM=<strings>,<turns>,<bulbs>,<half across>,<half along>` tunes the trunk's.
+- Its GPU section "Christmas palm lights". With the event off nothing is kept or drawn (the textures are still told
+  apart at their loads: a size check, and a hash of 64 KB for the two sizes).
+
+**Tested** (9 Dec 2026, bf-dev, a local dedicated server registered as official with a throwaway test key, events.json
+`{"christmas": true}`, 16 bots, camera tours): run xl1, Wake Island (tour 14 spots): both textures found ("palm trunk",
+"palm crown"), the trunk and crown draws by vertex shader 7F9C4510A49E9322 with their place in interpolator 8 (z, w);
+bulbs on every palm in view (runs\evidence\palms_wake_xl1.jpg). "Christmas palm lights" 0.003 to 0.018 ms a frame
+(0.010 typical), the decorations 0.033. Run xl2, Guadalcanal (tour 12 spots): other shaders (crown 7B9E5DB50D267D72
+interpolator 5, trunk 0964981094716FD4 interpolator 7, both x, y), bulbs on the trunks
+(runs\evidence\palms_guadalcanal_xl2.jpg), 0.002 to 0.011 ms. Measured at the test window's own size (3200 x
+1800, the PC's 250 % scaling of 1280 x 720): at 1280 x 720 it can only be less.
+Run xl3, Wake Island with `{"christmas": false}` (the same tour): the game's own clear sky and sand, no bulbs, no
+"Christmas palm lights" section in the GPU log and no palm draw kept (the two textures still logged as loaded).
+
+## D417: Christmas models: a glTF (.glb) loader, and presents under the trees (docs/CHRISTMAS-EVENT.md piece 2)
+
+Why: the event's later pieces (presents, Santa hats, the sleigh and its reindeer, the Scout's gift) need real models
+with their own textures, not shapes made in shaders. glTF binary (.glb) is the open format every tool writes
+(Blender, Sketchfab's downloads), so one loader serves both our own models and the CC BY models TekRantGaming
+approved (9 Dec), if those are downloaded later.
+
+What:
+- `src/glb.cpp`: reads a .glb (its own small JSON reader, no new library): every mesh node's triangles (lists, strips,
+  fans) with the node's transforms applied (normals by the inverse transpose; a mirroring transform flips the
+  winding), positions, normals (flat ones made when missing), the first texture coordinates, and each material's
+  metallic-roughness PBR values and textures (base colour, metallic-roughness, normal, emissive; PNG or JPEG through
+  DiligentCore's own stb_image), KHR_materials_emissive_strength and alpha MASK.
+- `src/christmas_models.cpp`: `XmasModels()`, the event's models: `Find("gift_box.glb")` reads
+  `data/christmas/<name>` on a thread of its own (never the frame), uploads it once (mips made on the CPU, sRGB
+  textures averaged in linear light), and `Add(model, place, tint, mode, glow)` queues an instance; `Draw` draws
+  every queued instance in one instanced draw a model part after the opaque world, lit as the decorations are (the
+  sun, the sky and the night's lamps from the same frame values), normal-mapped, with a soft highlight. Mode 1
+  (`kTintRedTo`) turns a model's red paint to the instance's colour, so one present model gives red, green, blue and
+  silver presents.
+- `christmas.cpp` (D316's trees) keeps where it put each tree; `AddPresents` puts three presents round each tree's
+  foot, scaled to the tree, turned each its own way.
+- `tools/xmas_models.py` makes our own models (pure Python and numpy; written by us, CC0): `gift_box.glb`, a 36 x 26
+  x 36 cm box of red paper with a pressed diamond pattern, a gold ribbon both ways and a looped bow (836 triangles,
+  four 256 to 512 px textures, 470 KB). Release packages carry `data\christmas\*.glb` (tools\make_packages.ps1; the
+  Linux AppImage copies all of data).
+- Its own GPU section, "Christmas models". Only while the event is on (the trees and their presents are only laid
+  out then).
+
+The Sketchfab models were not downloaded: their site needs a signed-in account, which a session cannot use. The
+loader reads them as they are, should TekRantGaming download them (credits then in THIRD_PARTY_NOTICES.md).
+
+Tested: run xl4, Wake Island, `{"christmas": true}`, a camera at the tree in the village's house: "gift_box.glb read
+in 13 ms: 2 parts, 836 triangles, 4 textures"; a green present with its gold ribbon at the tree's foot, in the room's
+own dim light, behind the tree's lowest branches as it should be (runs\evidence\presents_wake_xl4.png). "Christmas
+models": 0.006 to 0.013 ms a frame (90 presents on the map, 3200 x 1800).
+
+## D322 — Capture the Flag, first slice: the rules and the HUD, on Guadalcanal (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+*Local 0.4.8.10 (14 Dec 2026): Capture the Flag's comms kinds moved to 21 (the host's state) and 22 (the drop key), and the use key's ask to 23, because 0.4.8.10 already uses 20 for Present Run's state. The text below says the new numbers.*
+
+**Why:** the user, 12 Dec 2026: "BF1942 had a native CTF game mode. Could we add that to 1943? I would test it on
+Guadalcanal, with the CTF points being the USMC and JP airfields on each side of the island", with both flags always
+on every player's HUD and a taken flag flashing. The rules are BF1942's as its manual and community pages describe
+them (behaviour only: nothing of BF1942's code, data or art).
+
+**What:**
+- The rules (ctf_rules.h, checked without the game by tools/ctf_rules_test.cpp): a player takes the other team's
+  flag by running over it (3 m across, 4 m up or down); he scores by bringing it to his own team's flag while that is
+  at home. A carrier who dies, leaves or changes team drops it where he was last seen alive (a jump of over 40 m in a
+  tenth of a second is read as a respawn: dropped too). His team mates take it up again by running over it. The
+  flag's own team sends it home by staying within 3 m of it for 10 s on end (bf_ctf_return_hold_seconds; the zone
+  left empty, it starts over; an enemy reaching it takes it), and left alone it goes home after 60 s
+  (bf_ctf_return_seconds), as the user chose ("the flag returns automatically in 1min instead of 30sec, and the team
+  that owns that flag has to be present within a 3m zone for 10sec to successfully return it to their base"; BF1942
+  sent it home at a touch, after 30 s). One flag a player. Carriers may use vehicles in this slice.
+- The server (ctf.cpp, from the server's tick; --bf_match_mode=ctf): the flags are each team's base, the capture
+  point the level fixes to a team (Guadalcanal: CQ_MP_BASE_CANAL_ALLIED_BASE and _AXIS_BASE, 790 m apart). The
+  Conquest points stay as the level starts them (UnableToChangeTeam set, as the editor's Sandbox does) and the flags'
+  ticket bleed is off. A team's tickets are its captures still to concede: each counter starts at the captures that
+  win (bf_ctf_captures, 3), every other change of a counter is held (the ticket hook, in xmas_boss.cpp here; on the map editor's line in editor_rules.cpp), and a
+  capture takes one off the flag's team through the game's own sub_82335388, so the game's own round end, winner
+  and rotation follow at 0. The time limit still ends a round (match_rules.cpp; its call is let through): more
+  captures win, a tie goes on to the next capture. Every event is logged ("BF ctf: ...").
+- The players' games: our GameManager host sends the state twice a second and at once on a change (comms kind 21:
+  each flag's state, place, carrier, return countdown and how far its team has returned it; the captures; the last
+  event). The HUD (ctf_ui.cpp) is the
+  game's own, as the user asked ("Maybe we use the ticket bars, but section it up per the number of captures needed
+  to win. Every capture fills a segment. This way we're sticking to the game's own theme by reusing it's own
+  assets!"): the ticket bars stay; each team's bar is its tickets, the captures it can still concede, out of the
+  captures that win: full at the start, a segment lost each time the other team captures its flag (the user, 14 Dec
+  2026: "start full like normal, and reduce in their segments based on captures"; until then each bar filled up with
+  its own team's captures). A hook on the HUD's per-team table sets it (sub_824083E8, which the bars' u() reads: fraction at +0, blink at +4); each bar is marked into one
+  segment for each capture (drawn over the bars' fill channel, measured at 461 and 667, 151 wide, 62 to 72 of the
+  1280 x 720 stage); the national flag in a team's bar (_root.fCap.home.flag, .away.flag) blinks four times a second
+  while that team's flag is taken (its _visible through the Flash player's own SetMember, flash_spawn.cpp
+  SetClipMembers); under each bar its flag's state, AT BASE, TAKEN - <carrier>, DROPPED m:ss, or RETURNING with a
+  bar of how far, in 15-unit text. While the player is in the world, a marker with the distance over each flag
+  (none over the flag he carries; a lying one's return bar under it); a line for each event for 4 s. All of it only on a live player's HUD (the user: "only draw on a live player's HUD
+  (not over menu elements or deploy screen)"): not under a menu, on the deploy screen or while the bars are gone
+  (dead). Conquest's flag pictures (the world markers, the maps) are hidden in CTF (capture_points.cpp). Earlier
+  tries, set aside by the user: our own row over the bars; the bars hidden and the captures as numbers beside the
+  national flags.
+- The flags on the maps, as the user asked ("The flag icons should also show on the Map, Deploy screen, Minimap, and
+  3D HUD; so that if taken, every player can see where that flag is moving"): each team's national flag where the
+  flag is (its base, its carrier, blinking, or where it lies), for every player. The icon atlas the game's maps draw
+  from (menu/minimap/icons0, 512 x 256) gets the two flags, 22 x 14 texels from the HUD's own (cache\extracted\menu
+  flag_us.png, flag_jp.png), in the lettered flags' H row (no level has eight lettered points): at runtime through
+  hud_glyphs.cpp's patcher, and in the pause menu map's copy (shader_prep.cpp, now icons-2.png). The game's minimap
+  and deploy screen map (sub_824354B0) draw them through the game's own sprite call (sub_8241FA58: the map, a colour,
+  a 4 x 4 matrix, the picture's rectangle, a word and a byte): a map's items (288 bytes: the picture's number at +0,
+  the world place at -0x30, the colour at -0x20, the matrix at -0xA0 with the sprite's place at elements 12, 13, the
+  screen's -1 to 1 across and up) give where the world is on that map: a turn, a scale and a shift (a mirror on
+  Guadalcanal) fitted from every icon it drew that frame, two at a time, kept by the most icons within 1.5 pixels and
+  refined over those (run ctf8: the capture points alone all sit at the minimap's rim, which holds an icon beyond
+  its reach on the way from the player to it; fitted on them, both flags sat at the rim). A flag beyond the rim is
+  held at it the same way (its radius: the icons the fit leaves out, nearer the middle than it puts them). The pause
+  menu's map (ours, game_menu_map.inc) draws them from the same atlas, kept at its edge, Conquest's lettered flags
+  hidden.
+- The poles (ctf_world.cpp; the user, 13 Dec 2026: "place a flag pole for each teams flag, and remove the other poles
+  in the map for this game mode"): a capture point's pole and flags are built as its entity is made (sub_82240728,
+  r3 the entity): its data's CapturePoint (+0xC8) is the pole's blueprint (objects/objects/mp_flagpole), its
+  FlagTemplates (+0xE0, an array object of 20 bytes) the neutral, US and Japanese flags, and IsVisible (+0x12D) puts
+  its team's flag up. Guadalcanal's bases have neither (the level file: no pole stands at the airfields). In a CTF
+  match each base is lent, for that call only, a Conquest point's pole and flag list and made visible, and each
+  Conquest point is lent a base's empty list and no pole: the game builds its own pole with the team's flag at each
+  base and nothing at the five points. Each game decides for itself: the server by its mode, a player's game by the
+  host's word (kind 21), which came 5 s before its level was made in the runs (a point made before it keeps
+  Conquest's pole). While a team's flag is away, its pole stands bare: the per-frame code (sub_8222FFD8) raises the
+  flag of the point's team to the pole's foot plus that team's height (entity +0xCC + team * 4), set 100 m down until
+  the flag is home. A level-file way (a CTF variant built by level_variants.cpp, or a layout from the map editor) was
+  not taken for this slice: it needs every level-name lookup taught the variant.
+- The flag away from its base (ctf_world.cpp; the user, 13 Dec 2026, chose "Dropped flag in world" next and asked
+  "Shouldn't we have the flag holding animations and pole too?"): each team has a loose pole, the pole of one of the
+  first two Conquest points made, lent back to it as it is made (no flags). It and the team's flag object (the base's,
+  sunk at the base) are moved each frame through the objects' own set-transform call (vtable +68, the same function
+  for a pole and a flag, 822AFCD0; r4 a 4 x 4 matrix of rows right, up, forward, place), the pole shrunk to 0.3 and
+  the flag at its top (the base flag's height times 0.3). While the base's flag object is shown so, its point's
+  IsVisible is cleared around the game's own per-frame call, so the cloth is set once a frame. Lying: the pole stands
+  upright where the flag lies. Carried: at the carrier's right side, 0.9 m above his feet, turned as he faces; his
+  soldier is the carrying team's nearest where the host last had the flag (the game's player list, as
+  map_players.cpp reads it; kept while within 30 m). At home the loose pole is 100 m under its own point. The holding
+  animations come later.
+- The carrier (the user, 12 Dec 2026: "the capturer can't use a weapon while holding the flag"; 13 Dec, "Carrier
+  rules next", then "Instead of making the carrier slower, just make it so they can't sprint"): on his own game
+  (ctf.cpp CarrierInput, from native_input.cpp's mapper hook after the game's and the keys' mapping, so a
+  controller's and the keyboard's alike) his fire (concept 7) and alternative fire (9) are cleared, and on foot his
+  aim (11), weapon switch (17), grenades (18), knife (19), reload (20), sprint (22) and weapons 1 to 4 (30 to 33). On
+  foot the weapon switch (RB on a controller) is the drop key: his game sends comms kind 22 (twice) and at its next
+  tick the host tosses his flag 0.75 m in front of him (the user, 13 Dec 2026: "about 0.5-1m in front of the
+  carrier, which is roughly how Halo does it"; the way he faces is his soldier's transform's third row). A vehicle's first seat (the driver's, the pilot's, a lone gun's: the seat list's first
+  entry holds him, ServerVehicleEntity +144, entry +284) drops the flag where he got in; a player there takes no flag;
+  the other seats are his (their guns' fire cleared). Whoever let a flag go so may not take it again for 3 s (he
+  stands on it); his team mates may at once. A line on his HUD says so while he carries it. Not slower: his walk is
+  the game's own (the user's choice). The weapon stays drawn in his hands until the holding animations.
+- The return (the user, 13 Dec 2026: "The return timer should be part of the 3D HUD icon marker for the flag, and we
+  can draw a 0.5m radius around the flag for a zone the team returning the flag has to stand in to return it faster.
+  1 player in zone = normal time, with an increase of % return time speedup per additional team mate in circle with
+  them, up to a max of 5 players"; then, 0.5 m holding only one or two, "Widen to 2 m"): the zone is 2 m around a
+  lying flag (bf_ctf_return_radius); one of its team
+  there returns it in 10 s; each more adds 25 % to the rate (bf_ctf_return_speedup_percent), the players counted up
+  to 5 (bf_ctf_return_most): five return it in 5 s. The return is now a progress kept by the rules (each tick adds
+  its time over the hold, times the rate; an empty zone starts it over). The host's body (kind 21) is version 3: the
+  zone's radius and each flag's players in it. On the HUD a lying flag's marker carries its countdown to going home
+  by itself and, while its team is in the zone, the return's bar and their number past one (x2..); the user, 13 Dec
+  2026: "Let's make the timer and return bar larger, and if a return is happening, replace the timer with a flashing
+  "Returning!"": the countdown is 16 px at the HUD's scale, the bar 60 by 6, and while a return runs a green
+  "Returning!" (translated) shows 0.5 s of every 0.8 s in the countdown's place; the zone is a
+  ring on the ground around it within 60 m, yellow, green while its team stands in it. The test aid
+  BF_DEV_CTF_OWN_DROPPED=<m> lays the tester's own flag that far in front of him.
+- The marker and zone restyled, and the zone held (the user, 14 Dec 2026: "draw that solid zone circle as broken up
+  and slowly rotation clockwise ... a bit thicker, and draw it onto the terrain with some translucency. Maybe style
+  it like a white stamp or paint streak"; the bar, text and circle "match the color for the team ... (Red if it's the
+  enemy team's flag, Blue if it's the your team's flag)" and "flash when it's actively being returned"; "If just
+  dropped and not in a returning state, texted should just be "Dropped!" below the flags icon in white with the
+  circle"; "If any team member of their own flag's circle ... an opposing team's player cannot pick it up"). The ring
+  is 14 dashes of a dry brush (four bristle bands across a 0.22 m stroke, ragged tapered ends, a faint dark bed),
+  laid flat at the flag's foot, translucent, turning clockwise seen from above once in 24 s; white while the flag
+  lies, its side's colour (blue the player's own flag, red the enemy's) while its team returns it. A lying flag's
+  marker reads "Dropped!" in white (its countdown to going home by itself stays under the bars at the top only);
+  while it is returned, "Returning!", the bar and the ring flash together (0.5 s of every 0.8; the bar and ring
+  dimmed in the off part), all in its side's colour, as are the x2.. count and the RETURNING line under the top bars.
+  The ring is drawn on the HUD's layer, so it shows over what stands in it (no depth-tested world drawing in the
+  renderer yet), and flat at the flag's height (no ground height on the client). The rules: while one of a lying
+  flag's team is alive in its zone, the other team cannot take it (a flag at home is not held so).
+- Later on 14 Dec 2026 (the user):
+  - The ring on the ground, not over objects ("the ring should draw over objects. Just the terrain it's on", read as
+    should not): the renderer paints it into the scene (ground_rings.h/.cpp, native_x_renderer::SetGroundRings) at
+    the end of the main view's opaque draws, where the grass and the Christmas decorations are drawn, once per depth
+    partition of the terrain's draws; each ring 128 quads on the terrain's heightmap (flat at the flag's height where
+    the terrain is over 1.5 m off: a floor, a roof), the same dry brush made in its pixel shader, lit as the ground
+    facing up (never under a quarter of its colour). Its depth test is the pixel shader's, against the scene's depth
+    read as 0.1 / distance (as the grass): what stands over 0.35 m in front covers it. A plain depth test hid nearly
+    all of it on the airfield (run ctf26: the sand is a mesh laid a little over the terrain). That moment exists only
+    with the AO or the GI on; without, GroundRingsDrawn() is false and the HUD draws its own ring over the picture.
+  - "make the HUD flag icons, distance, timer, returning bar and text larger": the marker half again as large (the
+    flag icon 36 by 22.5, the distance 14 px, the text 22, the bar 90 by 8, the count 18), and the bars' state line
+    under the top bars up to 18 px with its bar 100 by 6 (the countdown is there now). A lying flag's marker drawn
+    last, so the other flag's does not cover its text (run ctf26).
+  - The return: "make the player return time be 10sec, with an increase with up to 3 players instead", then "1 player
+    = 1sec at a time, 2 player = 2sec at a time, 3 player = 3sec at a time": each player counts whole
+    (bf_ctf_return_speedup_percent 100), up to 3 (bf_ctf_return_most): 10, 5 and 3.3 s. "reduce the auto-return
+    timer back down to 30sec": bf_ctf_return_seconds 30.
+  - Seats: "players with the flag can get in passenger or gunner seats, but cannot drive. When in a gunner seat, the
+    flag is placed on the player models back, like in Halo". The host drops the flag only in a vehicle's first seat
+    when its class is not Stationary_* (a stationary gun's one seat is a gunner's; the class read as bots.cpp reads
+    it, and logged when a carrier sits down, since the AA guns' class is not yet seen); in any seat he keeps his gun
+    (nothing cleared) and his flag is shown on his back, its pole's foot 0.45 m up and 0.22 m behind, leaning back 20
+    degrees. The host's body (kind 21) is version 4: each flag's carrier seated or not. The carrier's HUD line only
+    on foot. Built only, not yet seen in a run.
+  - The use key: "we need a prompt with the use key to take or pickup the flag". A flag, the other team's at its base
+    or lying, is taken only by a player who presses the use key (Interact, concept 16; B on a controller) within reach
+    (ctf_rules.h take_by_key, Who.wants_take). His HUD shows the prompt on foot, carrying none, within 2.8 m across of
+    it (the host's reach is 3 m) and not while its own team holds its zone: "[B] TAKE THE FLAG" at a base, "[B] PICK
+    UP THE FLAG" where it lies, the key named in the player's prompt style (hud_glyphs.cpp PromptKeyName: the bound
+    keyboard key after the keyboard, PlayStation's shape names). While it shows, the press asks the host (comms kind
+    22, twice), which holds the ask for a second; that press, and the vehicle key on the same button (ChangeVehicle,
+    13), are kept from the game until released, so no jeep is entered beside a flag. Run ctfk3: the player stood 2 m
+    from Japan's flag for 26 s and took nothing, with the prompt showing; B took it ("the use key" in the server's
+    log) and, his own flag at his feet, captured it. Not seen: the lying flag's prompt, the keyboard's key in it.
+- Custom Match: a fourth game mode, CAPTURE THE FLAG (Guadalcanal only for now); in it the TICKETS row is CAPTURES TO
+  WIN (1, 2, 3, 5, 7, 10). The map list under the game mode tabs shows only the maps that play the chosen mode (the
+  user, 13 Dec 2026, asked for "a list to filter by game mode" and chose "Hide other maps"; before, the others were
+  greyed with the mode they play); the pad's up and down skip the hidden ones.
+- Tests: BF_DEV_CTF_NEAR=<m> (dev builds; passed to a hosted match's server) puts the first human player's team flag
+  at his feet and the other that far ahead of him, so a scripted walk takes, carries and captures.
+
+**Checked:** the rules' test (tools/ctf_rules_test.cpp: the return zone's 10 s, starting over when left, the zone held
+from the enemy, home by itself at 30 s, the drop key, the seats). Hosted matches on Guadalcanal from Custom Match,
+no bots, one scripted player (runs ctf1 to ctf6, 12 Dec, BF_DEV_CTF_NEAR putting the flags beside him): the bases
+found (the US at CQ_MP_BASE_CANAL_ALLIED_BASE, Japan at CQ_MP_BASE_CANAL_AXIS_BASE), the points locked and the bleed
+off; he took Japan's flag, captured it (the US 1 - 0, the first of three segments of the US bar filled, as the bars then counted up), took it
+again, died with it (the death's ticket held), it dropped where he fell and went home after 60 s (run ctf7); each
+event on his HUD from the host. The bar's national flag blinks while taken; nothing of ours on the deploy screen or while dead.
+The minimap (run ctf9, the flags at their bases): the US flag at the player's base in its middle, Japan's held at
+its rim toward Japan's base (29 of 37 icons fitted, 6 held at the rim). The poles (runs ctf11 to ctf13, 13 Dec, both
+rounds of a match): the five Conquest points made without pole or flags, both bases with a pole built from a Conquest
+point's; seen from the camera at each, the US flag on its pole at the Allied base, the Japanese at the Axis base, no
+pole at the Outpost or the Ridge; Japan's flag taken (a scripted walk), its pole stood bare. The flag away (run
+ctf18): both loose poles moved by the flag's call; Japan's flag on its short pole went with its carrier (his own
+soldier is not drawn under the dev camera) and stood where he died, beside his kit, in the death camera. The carrier
+(runs ctf20, ctf21): holding fire 2 s while carrying left the Thompson's magazine full; RB dropped the flag in front
+of him and his weapon stayed as it was (ctf20 switched to the bazooka: the press, still held when the drop came back,
+reached the game; now kept from it until released); fire worked again after; he took it again on walking back. The
+driver's seat rule is checked by the rules test only. The return (run ctf23): the US flag laid 0.3 m before the
+tester, he stood in its ring (drawn green around its foot, then 0.5 m) and it went home in 10 s; its marker counted down 0:58 to
+0:52 with the bar filling. The larger marker and the 2 m zone (run ctf24): the flag laid 1.2 m before him, inside
+the green ring; "Returning!" over the larger bar, gone in some shots and back in others (the flash), and the flag home
+in 10 s; the larger countdown not seen there (he never left the zone). The restyle (run ctf25, 14 Dec): the flag laid
+3 m before him read "Dropped!" in white over a white dashed ring (faint on the airfield's pale sand); walking in
+turned it to a blue "Returning!" over a blue bar with the ring blue, text, bar and ring flashing together, and home in
+10 s; the ring's far side moved right between shots 1 s apart (clockwise from above). Red (the enemy's flag) and
+the held flag need a second player: the rules test checks the hold (an enemy at a flag being returned does not take
+it; he does once its team has left; a flag at home is taken with its team beside it). The ring in the scene (run
+ctf26): the renderer drew it (its log line: one ring, 3 depth partitions), the flag went home in 10 s; with the plain
+depth test only specks of it showed, so the test moved into the pixel shader, built and not yet seen. The players
+counted whole up to 3, 30 s alone, and a seated carrier keeping the flag: the rules test only. The speedup by team mates is checked by the rules test only (one tester). The Custom Match list
+built, not yet seen on screen (no scripted way to open the page). No firewall rule added. Not checked: more than one
+player in a zone, the pause menu's map (no scripted way to open it), other resolutions than 16:9.
+
+**Later slices (agreed with the user):** the flag stands placed or moved in the map editor (its gameplay objects are read-only so far); the flags'
+cloth drawn solid (the user, 13 Dec: it looks see-through; the cloth is a particle-like draw, VS 74C2EE64938F7712 and
+PS E20CB2628975A77D, under way); the carrier holding it, with no weapon (a one-hit melee with
+it, a drop key, a passenger only in vehicles, slower), and new first- and third-person animations of our own (Halo
+Reach's official editing kit used as a reference only); bots playing CTF; other maps; the Python relay
+(server/gmhost.py) sending kind 21.
+
+**On Krampus (0.4.8.10):** the comms kinds are 20 (the flags' state) and 21 (the drop key), since Krampus uses 17
+to 19 for the official server's events, the boss and Santa's Air Raid (they were 17 and 18 on the SDK v0.12 line).
+The ticket hold is in xmas_boss.cpp's hook of sub_82335388 (Krampus has no editor_rules.cpp), and the ring pass runs
+at g_opaque_moment (the grass prototype's moment, renamed).
+
+## D418: Christmas sounds: carols, sleigh bells and the air raid's "Ho, ho, ho!" (docs/CHRISTMAS-EVENT.md piece 3)
+
+Why: the event looked like Christmas but sounded like the game. Recordings would need downloads or TekRantGaming's
+voice; the sounds are made instead as the game runs (bf/src/christmas_audio.cpp), nothing recorded, nothing
+downloaded, none of the game's own sounds used.
+
+What:
+- Four carols whose tunes are hundreds of years old and free of rights (Jingle Bells, 1857; We Wish You a Merry
+  Christmas; Deck the Halls; Silent Night, 1818), one after another with a minute and a half of quiet between,
+  the first 25 s into a match: a celesta's melody (a struck bar's partials, as a music box's), a soft plucked bass
+  and a string pad on the chords, sleigh bells on the beat of Jingle Bells. Quiet and under the battle: down to a
+  quarter (-12 dB) as the game's own sound rises from -30 to -12 dB (its loudness, as the weather's sounds take it).
+- The air raid: the renderer tells when the raid's bombers are drawn (their body textures, by content key;
+  `ChristmasBombersSeconds` in native_x_renderer.h); a run seen after more than a minute without one brings sleigh
+  bells shaken sixteen times and a deep "Ho, ho, ho!" (a glottal pulse through the "o"'s three formants, a breath
+  before each syllable, falling in pitch), once a run.
+- Mixed into the game's frame (audio_settings.cpp, after Community Night's song), so the master volume applies;
+  only while the event server has Christmas on and in a match, fading in and out over two seconds.
+- `BF_XMAS_TEST_RAID=<s>` (tests): the bombers taken as seen that many seconds after the sounds began.
+
+Not done: the game's own air raid siren is not replaced (its sounds are EA's mixer's, not reachable from the frame),
+and no spoken "Merry Christmas!" (a voice to say it is TekRantGaming's to record).
+
+Tested: runs xl4 and xl5, Wake Island, `{"christmas": true}`, the game's sound captured (BF_DEV_GAME_AUDIO_OUT):
+"on", Jingle Bells 25 s later, the raid 50 s in. xl4 found the laugh far too loud (+3 dB peaks: the formant filters'
+gain was not normalised, and a syllable played before its start); fixed, xl5: the laugh's peak -15 dB over the
+match's -21 dB, never clipping; the carols about -30 dB under the battle. Clips in
+runs\evidence\xmas_sounds_carol_xl5.wav and xmas_sounds_raid_xl5.wav. No GPU cost (the sound thread only).
+
+## D419: Christmas snowball explosions: the particles made snow (docs/CHRISTMAS-EVENT.md piece 4)
+
+Why: ZALIAS's list asks for the explosions as snowball bursts. Fire and black smoke do not belong in the event's
+snowy look; new particle effects would mean changing the game's effect data, so the game's own particles are drawn
+as snow instead, the same draws with their colour changed.
+
+What:
+- Which draws: the game's particles all sample one texture per level, its particle atlas (Levels/<level>/
+  emittertexturealpha, 2048 x 1024 DXT5A, guest format 59; Iwo Jima's 1024 x 2048), so the draws are told apart by
+  that texture's content key (christmas_look.cpp: three keys cover the five levels; Wake and Guadalcanal share one,
+  Coral Sea and the tutorial another). The single effect textures (Textures/Effects/...) are never loaded on their
+  own: the first try keyed on them and found nothing (NXR_XMAS_KEYS=1, a test switch, logs the keys that match
+  nothing, with their first bytes, to look such textures up in the archives).
+- How: such a draw (blended, not the first person weapon's) takes a copy of its pixel shader with its colour output
+  patched (spirv_patch.cpp MakeSnowPixelShader; made on a shader worker as the motion shaders are, shaders.cpp
+  GetSnowShader), and its own pipeline. The particles blend with premultiplied alpha (ONE, INV_SRC_ALPHA); with b
+  their luminance: cover = max(alpha, min(0.6 b, 0.9)), so a flame's added light becomes a puff that covers (many of
+  them reach the snow's white, not past it); colour = a cold white (0.90, 0.93, 0.98) x cover x mix(0.45, 1,
+  min((b / cover) ^ 0.3, 1)), the particle's own light and shade kept between 0.45 and white; alpha = cover. So the
+  explosion is a white burst and its smoke a shaded snow cloud, the shapes, motion and fading the game's.
+- Until the snow shader and its pipeline are ready, the game's own colours. Logged: each particle shader made snow
+  once, and every 1800 frames the most particle draws made snow in a frame.
+- Everything that uses the atlas turns to snow: the explosions, their smoke and dust, the bazooka's back blast,
+  vehicles' dust; in a snowy world that is meant.
+
+Not done: the explosions' flash of light (the game's dynamic light) stays warm.
+
+Tested (Wake Island, `{"christmas": true}`, the Infantry's bazooka fired at the carrier's deck, frame bursts
+NXR_FRAME_DUMP from the trigger): xl14, the atlas found ("particle atlas texture is loaded", key 7F2E3EA7D96991FF) and
+both particle shaders (E20CB2628975A77D, DE60E17F72CE8181) made snow, up to 14 draws a frame. Three looks were tried:
+xl15, the colour only made white: the flames' added light clipped to a flat white blob and the smoke stayed black;
+xl16, covering: a dark grey cloud; xl17 and xl18, the shade between 0.45 and white: a light snow cloud, its billows
+kept (runs\evidence\snow_explosion_burst_xl18.png; the first try snow_explosion_first_try_xl15.png). GPU: the same
+draws with another pixel shader of a few more instructions, nothing drawn more; no section of its own (it cannot
+be timed apart from the game's own particle draws).
+
+## D420: Christmas recolours: the bazooka a candy cane, Santa's and the elves' uniforms, the Scout's charge a present (docs/CHRISTMAS-EVENT.md pieces 5, 6 and 10)
+
+Why: ZALIAS's list asks for the Infantry's bazooka as a candy cane, the soldiers dressed as Santa and his elves, and
+the Scout's charge as a gift box, on the game's own models. New models for each would be much more work, and art made
+from the game's textures may not go in git; so the game's own textures are recoloured on the GPU as the game runs, and
+nothing of them is stored.
+
+What (christmas_recolour.cpp, the hook in renderer.cpp, the binding swap in draw.cpp):
+- A texture the event knows by its content key (christmas_look.h) gets a copy made once from it while the event is on:
+  RGBA8 (sRGB if the original is), half size above 1024 texels, with its mips. Its brightness (wear, folds, light and
+  shade) is the game's own; its colour the event's. At most two copies are made a frame, between draws (like the
+  weapon skin's copies); a copy not drawn with for 1800 frames is let go. Every draw that samples the texture takes the
+  copy in its place: nothing more is drawn.
+- The recolours (one pixel shader):
+  - The bazookas (US M18, US_M18_CM; the Japanese Type 5, Jap_Type5_D): red and white bands wound round the tube, the
+    paint even, the darkest parts (the bore, the sights' holes) as they were.
+  - The uniforms (US_Body_Color and the first person sleeves US_1pBody_Color: Santa's red; Jap_Body_Color: the elves'
+    green): the cloth dyed, its folds kept and the camouflage's blotches mostly gone (the shade's contrast halved), the
+    darkest leather black, skin kept by its hue (red over green over blue, warm, not grey), creases and nails too.
+  - The Scout's charge (US_Explosive_tnt_D): red paper with small white spots, a gold ribbon both ways.
+  - (The beach houses' gingerbread is written but not switched on: their baked texture is only their far look, near
+    they are drawn with shared facade, wood and roof textures. Piece 8 takes both.)
+- GPU section "Christmas recolours": the copies' making, only in the frames that make one.
+
+Tested (Wake Island, `{"christmas": true}`, bf-dev): xl6 to xl18. The Infantry's bazooka is rb (y is the wrench,
+xl9); xl11 and xl14: the copy made when it was brought out, candy stripes in first person
+(runs\evidence\candy_cane_bazooka_xl11.png). US soldiers in Santa red (santa_uniforms_xl8.png), the first person
+sleeve red with the arm's skin kept (santa_sleeve_xl9.png). The first version (xl6) left red spots on the thumb's
+nail and black camouflage blotches: fixed (skin test widened, contrast halved). GPU: the section showed 0.000 ms in
+the one frame of xl14 that made a copy, and runs in no other frame; the draws themselves cost what the game's do (the
+same draws, another texture).
+
+Not yet seen in game: the Japanese bazooka and uniform (the runs played the US side) and the Scout's charge; their
+keys are the archives' (texlist.py), checked as the US ones were. A later run on the Japanese side and as a Scout
+checks them (docs/CHRISTMAS-EVENT.md).
+
+## D421: Santa's hats on the soldiers (docs/CHRISTMAS-EVENT.md piece 7)
+
+Why: ZALIAS's list asks for a Santa hat on every soldier. The game's characters are skinned on the GPU, so where a
+head is in a frame is known only to its draw; a hat drawn by the event has to find each head from that draw.
+
+What (christmas_hats.cpp; the note of the head and kit draws in draw.cpp; the hat's model santa_hat.glb from
+tools/xmas_models.py, drawn in the Christmas models' pass of D417):
+- The heads' colour textures (US_Head_Color, US_infantry_head_diffuse, Jap_Head_Color) and the kits' (US_Items_Color:
+  helmet, pack and belts; jap_hat_diffuse: the Japanese scout's cap) are known by their content keys. Each such draw
+  gives a "spot": about a thousand of its vertices read from the game's memory (half float positions), put in the
+  world by their four bones as its vertex shader does (the bone rows c[17 + step * bone], the step the whole number in
+  c255), its top and the band a few cm under it (its middle and width), and for a head the way its face looks (of the
+  head bone's two level axes, the one the head's vertices lean along).
+- Before the Christmas models' draw, one hat a head: on the kit's top when a kit's top is just over that head (a
+  helmet), else on the head; sized to the band (0.85 to 1.7 times the model), upright, facing as the face does, the
+  bobble falling behind. A head drawn in parts or twice gives one spot (spots within 15 cm merged); a head not drawn
+  yet this frame when the models draw keeps last frame's spot (at most two frames old). Red for the Americans, the
+  elves' green for the Japanese. Up to 64 hats.
+- Nothing runs while the event is off: the keys match only when ChristmasOn().
+- Tests: NXR_XMAS_HAT_LOG=1 logs each head shader's vertex layout once and the hats' counts every 120 frames;
+  NXR_XMAS_HAT=<down>,<scale>,<front sign> moves them.
+
+Tested (Wake Island, `{"christmas": true}`, bf-dev): xl19 to xl34. The first tries took the bones as the weapons'
+shaders have them (c255.x, the highest bone): no hat, or lying sideways. Read from the heads' own vertices (xl24 on)
+they stand on the heads; xl27 at four times their size shows the model (runs\evidence\santa_hat_4x_xl27.png). Helmets
+hid them until the kit draws counted (xl31 keyed US_Items_Color as DXT1: it is DXT5; fixed in xl32); xl32 then gave
+two hats to some heads (runs\evidence\santa_hats_two_a_head_xl32.png), fixed in xl33 by merging spots: one hat a
+soldier, on the helmet, the bobble falling behind as he runs (santa_hats_xl33.png, santa_hat_close_xl33.png). The log:
+4 to 12 hats a frame with 4 to 12 soldiers near, most of them on helmets. GPU: Christmas models 0.007 to 0.011 ms with
+the hats and presents (xl33, xl34); the vertex reading is on the CPU (about a thousand vertices a head draw).
+
+Not yet seen in game: the Japanese side (the elves' green hats) and the scout's cap; a run on the Japanese side checks
+them with pieces 6 and 10.
+
+## D422: Gingerbread houses (docs/CHRISTMAS-EVENT.md piece 8)
+
+Why: ZALIAS's list asks for the huts and houses as gingerbread: brown walls, white icing on the edges, sweets on the
+roof, and only on those buildings. Their textures are shared with other models (fences, piers, bunkers), so a texture
+alone cannot say which draws are a house's.
+
+What (christmas_look.h kinds, christmas_recolour.cpp, DrawPath::XmasAtHut and XmasHutGrey in draw.cpp, the sweets in
+christmas.cpp, the gumdrop model from tools/xmas_models.py):
+- A draw is a house's when a rigid matrix among its vertex shader's constants (c16 to c47, as D222's standing parts are
+  found) stands within 0.75 m of a building with rooms (D222; the renderer keeps their places, each building once).
+  Only such draws take the copies of the shared textures (D420's recoloured copies, now one a texture and kind).
+- What the beach houses are drawn with (found with NXR_XMAS_HUT_LOG=1, which logs every texture drawn at a building
+  with rooms by its draw's index count, run xl37): the walls (1599 indices) Colors_Architecture/Fasade_t03_C, made
+  gingerbread (baked brown, grain kept, the brightest parts icing); the frames (1926, 228) and the roof (603) the
+  shared Colors_Generic Grey_t01_C under a wood or tile detail texture. The grey is the frames' icing in a draw with
+  the frames' wood (Wood_t09_Df, Wood_t31_Df, themselves lightened there so the icing is white), the roof's dark
+  gingerbread in one with its tiles (RoofTiles_t06_Df, t06v02_Df), else left. Far off, the houses' own baked textures
+  (beachhouse_t01, t02) are gingerbread too.
+- Sweets: gumdrops (a sugared dome, 0.32 m across, tinted red, green, orange or white) along the ridge and half way
+  down both sides of each beach house's roof (the rooms whose roof falls 0.495 m a metre), stood square to the roof, in
+  the Christmas models' pass (D417). Only on a house whose roof the game drew this frame or the last (D222's standing
+  part, now followed by day too while the event is on), so a ruin has none.
+- The roof itself is under the weather's snow, as every roof is: the sweets stand on the snow.
+- Nothing of this while the event is off (the copies and the places are given only while ChristmasOn()).
+
+Tested (Wake Island, `{"christmas": true}`, bf-dev, the camera at a beach house from three places): xl35 the walls
+alone (runs\evidence\gingerbread_walls_only_xl35.png: the roof and frames unchanged, being the shared grey); xl36 and
+xl37 the textures logged; xl38 the grey by its draw (the frames tan: the wood's grain darkens them); xl39 the gumdrops;
+xl40 the wood lightened: white icing frames, gingerbread walls, sweets on a snowy roof (gingerbread_house_xl40.png,
+gingerbread_roof_sweets_xl40.png). GPU: Christmas models 0.016 ms with the sweets, presents and hats (about 45
+gumdrops a house in view); the copies are made once (D420's section); the draws are the game's own.
+
+Not yet: Guadalcanal and Iwo Jima's beach houses (the same textures and keys: textures.tsv) are not seen in a run; the
+other buildings with rooms (storeroom, hangar, factory, bunkers) are left as they are, as their textures differ.
+
+## D423: Santa's sleigh in place of the air raid's bombers (docs/CHRISTMAS-EVENT.md piece 9)
+
+Why: ZALIAS's list asks for the bomber run as Santa's sleigh with reindeer, following the bombers' path, its bombs
+falling as wrapped presents. The chosen Sketchfab sleigh has no reindeer and needs a login to download; a procedural
+sleigh, Santa and reindeer in the style of the hat and gift box need neither and stay CC0 (made here).
+
+What (christmas_sleigh.cpp, the bombers' and bomb's draws in draw.cpp, the camera in renderer.cpp's D417 block, the
+models from tools/xmas_models.py: santa_sleigh, reindeer, red_nose):
+- The raid's planes are one instanced draw of their body texture (D418's kXmasBomberUS, kXmasBomberJP), each plane's
+  world matrix three rows of its vertex shader's constants from c17 (c17, c20, c23; run xl42 logged every rigid
+  matrix of those draws with NXR_XMAS_HUT_LOG=1). They are kept while rigid, heading as the first and within 80 m of
+  it, each place once (4 m), and the draw is left out once the models are loaded.
+- In the Christmas models' pass (D417), each plane is a red lacquered sleigh on gold runners with Santa at the reins
+  and a sack of presents (3.3 m, drawn 1.6 times so it reads from the raid's cameras), 7.5 m behind the plane's place,
+  and ahead of it four pairs of reindeer in a leap and Rudolph in the lead, his nose glowing red (the glow of D417),
+  each bobbing as it runs. The team's middle is where the plane is, on its path and heading.
+- What else was drawn of the planes: their propellers and glass (drawn on their own) and their shadows (the shadow
+  pass, the matrices from c17 or later). A draw with a rigid matrix from c16 to c47 inside a plane's room (12 m to
+  each side, 4 m up or down, 10 m ahead or behind) is left out while the raid flies (run xl51: no plane left in view
+  or on the sea).
+- The bombs: Gen_Bomb_CM (DXT1 256x512, key 201871bd18202e97, from the archives) is kXmasBomb. Each bomb's draw is
+  left out and the gift box (D417) drawn at its matrix (c16 to c18, after its view-projection c12 to c15; run xl52) at
+  1.5 m, in the four colours of the presents under the trees, turning as it falls. Only within 20 s of the raid's
+  planes being drawn: the bombs players drop share the texture and were not tried.
+- The raid's camera over the sea draws no terrain, which the models' pass takes its camera from: there it takes the
+  bombers' draw's (its view-projection c12 to c15, viewport and depth test; the bombs' have the same).
+- Nothing of this while the event is off (the bombers are known by kind only while ChristmasOn()).
+
+Tested (Wake Island, `{"christmas": true}`, bf-dev, the raid called from the airfield's bunker and bombs dropped,
+xl43 to xl59): the sleighs from behind (runs\evidence\sleigh_run_behind_xl59.png) and from above
+(sleigh_run_above_xl53.png, sleigh_run_zoom_xl53.png: Santa in each sleigh); no propellers, glass or shadows left
+(xl51); the presents placed at each bomb as it falls (the log, xl56: up to 15 at once) and drawn (xl57 with
+NXR_XMAS_PRESENT_TEST=1: a present over each plane, sleigh_presents_test_xl57.png). GPU: Christmas models 0.022 to
+0.025 ms with three teams (30 models) and the other pieces' models; the left-out draws save the planes' own.
+
+Not seen: a falling present in a shot. The raid's cameras lose a bomb within a second or two of its fall (behind the
+formation, or below the camera), the game's own bombs as these (xl43, before this change: none in view either). Not
+tried: the Japanese raid (the Ki-21's draw is found the same way); a player's plane within a bomber's room is left out
+with it while the raid flies (they would be touching).
+
+## D424: The Japanese side as elves, checked (docs/CHRISTMAS-EVENT.md pieces 6, 7 and 10)
+
+Why: D420 and D421 were seen in game only on the American side. A run on the Japanese side as a Scout (xl60:
+BF_DEV_HUMANS_TEAM=2, BF_SPAWN_PRESSES for the Scout) showed three faults: the uniform came out tan with green
+blotches, no soldier had a hat, and the helmets were left as they were.
+
+What (christmas_recolour.cpp, draw.cpp's XmasNote, christmas_hats.cpp, christmas_models.cpp, renderer.cpp's D417
+block, grass.h):
+- The elves' uniform has its own recolour. The Japanese tan passes D420's skin test by its hue, so most of the cloth
+  was kept. Now: the cloth is green, its folds kept (contrast halved); the leather (belts, straps, pouches, boots: the
+  saturated, redder browns) is an elf's red; the puttees (their rectangle in Jap_Body_Color) are red and white rings;
+  skin is kept only in the hands' corner of the texture. Worked out on the texture itself first (a preview of the
+  shader's maths), then in game (xl61).
+- The Japanese helmet is drawn with the uniform's texture (its round piece with the star), not a kit's, so its draw
+  is now a kit for the hats as well (kXmasKitJP): the hat sits on the helmet, not inside it.
+- Why no hat was seen (xl63 logged the heads' spots, right; xl65 projected each model through the models' camera):
+  the models' draw took its camera from the terrain's draws, one for each depth partition the terrain is drawn in
+  (TerrainFrame). On the Japanese carrier the only terrain in view is the far island, so only the far partition was
+  known, and a hat 9 m off came out at depth -1.3, in front of it. Each head's draw now gives its own partition (its
+  view-projection c12 to c15, kept when it takes the head's top into view; its viewport, scissor and depth test), by
+  its viewport's depth range. Those the terrain's lack are added to the models' draw for the hats alone
+  (Partition::only_model). Every other model is drawn as before, and only a partition of the main view's size is
+  taken (not a reflection's or a scope's).
+- The Scout's charge (D420's wrapped present) needed nothing: red paper with white spots and a gold ribbon, in hand
+  and as it is thrown.
+
+Tested (Wake Island, `{"christmas": true}`, bf-dev, the Japanese side as a Scout, xl60 to xl69):
+- The first version: runs\evidence\elves_first_version_blotches_xl60.png.
+- The elves: green suits, red belts and straps, striped stockings (elves_uniforms_xl61.png).
+- Green hats on the elves' heads and helmets, and on a boat's gunner (elves_green_hats_xl69.png and its crop).
+- The charge as a present (scout_charge_present_xl66.png).
+- The candy-cane bazooka in a Japanese soldier's hands (xl60, xl61).
+- xl66 once showed the sky and sea as flat brown for about 70 s, its sky pass at 0.5 ms instead of 4. That was while
+  every model was drawn in the added partitions; xl67 and xl68 on the same code did not show it. Since the hats are
+  drawn there alone (xl69, and every run since), it has not been seen.
+- GPU: Christmas models 0.008 to 0.019 ms with the hats' partitions.
+
+Not yet: the thrown charge lying on the ground is too small to make out in a shot (xl62).
+
+## D425: The Christmas event on a second map, and its GPU cost (docs/CHRISTMAS-EVENT.md)
+
+Why: every piece was to be checked on Wake Island and one more map, and the whole event to stay under about 0.5 ms
+of GPU a frame at 1280 x 720.
+
+What: no change to the event. For the measurement, a test switch: `NXR_GPU_SECTIONS_TEST=<frames>` logs the GPU
+sections ("GPU ms a frame by pass (test, N frames)") every that many frames in place of every 600 (renderer.cpp, at
+the frame's end; off unless set). The 600-frame lines average ten seconds, too long to tie a cost to a view.
+
+Tested (Guadalcanal, `{"christmas": true}`, bf-dev, a camera tour of 16 spots and the player's view, xl70 to xl76; all
+measured at the test window's own 3200 x 1800, the PC's 250 % scaling of 1280 x 720, so at 1280 x 720 less):
+- Seen on Guadalcanal: snow and the snowy dusk, the trees, tinsel on the power lines (154 garlands), lights in the
+  palms (runs\evidence\palms_guadalcanal_xl70.png, tinsel_guadalcanal_xl70.png), the beach houses as gingerbread with
+  sweets on the roof, as on Wake (gingerbread_house_guadalcanal_xl70.png), a Santa with his hat
+  (santa_hat_guadalcanal_xl72_crop.png); the log shows the particles made snow, the hats and both sides' recolours.
+  Not run on Guadalcanal: the sleigh (an air raid) and the carols' timing (both map-independent; tested on Wake).
+- GPU over a run (each 600 frames): Christmas decorations 0.03 to 0.04 ms, palm lights 0.003 to 0.025, models 0.005 to
+  0.074, recolours 0.000 to 0.002 (only in frames that make a copy). On Wake (xl59 with the sleigh run, xl69 the
+  elves) the four together are 0.04 to 0.15 ms.
+- One exception: at one spot of the tour (the coast at 97, -344, looking along the cliff) "Christmas decorations"
+  rose to 0.2 to 0.4 ms (xl70 to xl74; 0.6 ms in one 600-frame line of xl70). Nothing of them is in view there (xl75,
+  drawn through everything: runs\evidence\decorations_xray_spot3_xl75.png). Drawn as one triangle a partition
+  (xl76) the section still took 0.1 to 0.2 ms there and 0.015 on average: the time is the section's render pass and
+  its barriers waiting on the game's work before it at that view, which the next pass would wait for otherwise; the
+  decorations' own work is about 0.02 to 0.03 ms. The distance partitions are the same three at every spot (xl72).
+
+## D426: The Christmas boss's three stage fight: a bigger, textured tree, its wake, minions, storm and see-through effects (docs/CHRISTMAS-BOSS.md)
+
+Why: TekRantGaming (10 Dec 2026) asked for the boss fight to be bigger: the tree larger and textured instead of flat
+colours, rising out of the sea with a wake and streaming water, three stages (waves at both carriers, then a small
+hurricane over its head with lightning), Christmas minions, and many more effects; realistic, not cartoon. The
+Christmas event's GPU budget is about 0.5 ms a frame in all, and the ROG Ally already runs Reborn Operations at 35 to
+40 FPS, so the effects had to stay cheap.
+
+What (src/xmas_boss.cpp, xmas_boss.h; BossScene in native_x_renderer.h):
+- **Bigger**: everything of the tree drawn at BossScene::scale (1.65: 152 m), the vertex shader scaling its posed
+  mesh about its foot. Its mesh built again with more parts: 12 roots, bark knots, fronds round each tier, snow on the
+  tiers, icicles, kelp hanging from the lowest tier, glass baubles, a tinsel garland, a face mask, ice teeth and claws,
+  a thorn crown.
+- **Textured without textures**: eleven procedural materials in the pixel shader (bark 20, needles 21, glass 22, ice
+  23, snow 24, gingerbread 25, sea water 26, the storm's cloud 27, feathers 28, holly 29, the waves' foam 30): value
+  noise and hashed cells
+  in the object's own space (v_q), their detail faded by its screen size (Keep) so a far tree does not shimmer. No
+  image files: nothing to license or ship. The shared helpers (the albedo table, H3, N3) moved to a block prepended to
+  both pixel shaders.
+- **The tree's own looks** (constants more/more2): wet (darker and glossier, and in DrawFx sheets of water pouring off
+  its tiers' rims, thinning to rivulets; the server sends how wet it is: soaked from the rise and each wave, drying
+  over 70 s), rime from stage 2, the storm's
+  veins of light in stage 3, a stage change's hardened glow (shift), the lightning's flash on it.
+- **Minions**: bauble bats (a glass bauble body on leather wings that beat), gingerbread men (biscuit, icing, a fuse
+  that glows as it burns; climbing the hull then running), dark angels (raven feathered wings, a cold glow); each
+  built each frame at its pose from the game (BossScene::Thing kinds 18 to 20).
+- **The storm**: an opaque spinning cloud disc and funnel over its head (material 27, lit from inside by the flash),
+  see-through wisps round it; lightning bolts from the cloud to the mark (BossScene::bolts: a seeded jagged path,
+  a solid white-hot core with a glow round it, two branches, fading over 0.75 s), and the strike marks on the decks.
+- **See-through effects in a pass of their own (DrawFx)**: spray, foam bands, mist, falling sheets and streams of
+  water, glows and the storm's wisps, as camera-facing puffs and flat bands, premultiplied alpha, depth tested but not
+  written. The game draws its sea after the opaque pass (where the boss is drawn), so effects drawn there were hidden
+  under the water: DrawFx runs after the fog (renderer.cpp ApplyFog, only where the fog dome ran), with its own
+  timer. Their light is mostly neutral, cooled a little (run b3: lit with the dusk's colour as it was, the rise's spray
+  read as orange dust).
+- **The waves**: a wall of sea across each wave's way, its curling crest of foam, its spray and a band of foam behind
+  it. Its sea and foam lit cool and mostly by brightness (runs b8, b9: lit by the dusk's warm light as the tree is,
+  and warmed again by the game's fog after this pass, a wave read as a tan dune); the effects' white water brighter
+  than the sea round it (at the first light, 1.15, the foam came out grey on a grey-blue sea). The ice (the tree's
+  teeth, claws and icicles, stage 3's shards) lit cool the same way, its cold light inside stronger (b14: the shards
+  over a deck read as tan pyramids).
+- **The wake**: foam rings spreading every 2.4 s from the rise (and the sinking), the churned sea round the trunk,
+  a curtain of spray round it and mist, from BossScene::wake (its clock) and wake_rise. No opaque swell: a ring of
+  sea mesh over the game's water read as a sandbar (run b1).
+- **Weather**: BossStormNow() lets christmas.cpp darken the Christmas sky and thicken its snow with the storm (kept
+  under the native lightning's threshold, 0.6, so the game's own storm never starts).
+- Two GPU sections: "Christmas boss" (the opaque pass) and "Christmas boss effects" (DrawFx).
+
+- Tests: `NXR_XMAS_FX_AB=1` (with `NXR_GPU_SECTIONS_TEST=90`, D425) leaves the effects' draws out of every other 90
+  frames, `=2` the whole effects pass: the section's and the frame's time with and without them, side by side in the
+  same views (Recomp\xmas-boss2\scripts\gpu_ab.py, gpu_views.py read the log). Off unless set.
+
+GPU (RTX 4070 Ti at the test window's 3200 x 1800, the PC's 250 % scaling of 1280 x 720; `NXR_GPU_SECTIONS_TEST=90`
+and the test camera's five views, runs b8 to b13):
+- "Christmas boss" (the opaque pass): 0.03 to 0.07 ms in stage 1 (b3), 0.08 on average in stage 2 (b9; 0.23 at
+  the most, close by the tree), 0.11 in stage 3 with the storm's disc (b10, b11; 0.33 at the most). The disc drawn
+  underside first and its cloud with two octaves of noise in place of four (b6: 0.14 to 0.30 before).
+- "Christmas boss effects": its own number is not its cost. Right after the fog pass, its section takes in the wait
+  for the fog's work (as D425 found for the decorations at one spot): with its draws left out it still read 0.82 ms
+  through stage 3 (b12, against 0.89 drawn); with the whole pass left out the frame was 0.15 ms faster on average
+  (median 0.08; b13). The effects' own work: 0.05 ms on average, 0.1 to 0.15 with the pass; up to about 0.7 ms for a
+  few seconds while the tree rises or falls in a close view.
+- Cut to get there: the wake's mist from ten puffs of 66 m to six of 45 m (b8: the rise and the fall 0.6 to 1.2 ms in
+  the close views; b9: 0.15 to 0.23, the fall 0.01 to 0.08); puffs faded out as the camera comes inside them; the
+  clear edges discarded; spray columns of eight puffs, not twelve; the rise's curtain twenty, not twenty-eight; the
+  storm's edge sixteen wisps, not twenty-six.
+- With the decorations (0.023) and models (0.025), the event's average in the fight is about 0.3 ms a frame here.
+  The ROG Ally at 1280 x 720 draws about a sixth of the pixels on a GPU about five times slower at blending, so about
+  0.8 times these figures: about 0.25 ms on average, near 0.8 ms for a few seconds at the rise and fall. An estimate:
+  not measured on the Ally itself.
+
+Not done: real textures (procedural patterns only), shadows of the tree on the sea, the waves' walls refracting the sea
+behind them.
+
+## D427: The Christmas test build's playtest fixes (0.4.8.10-test2): the hats' switch, every partition's camera, the bombers' parts, still things for the snow's cover
+
+TekRantGaming played 0.4.8.10-test1 on the EU test server on 10 Dec 2026 (the boss fight on Wake Island, Santa's Air
+Raid on Coral Sea) and found these; the game's own parts (the boss's "stay on your carrier" line, Coral Sea's planes)
+are in docs/CHRISTMAS-BOSS.md and docs/CHRISTMAS-CORAL.md. Each was tested old against new in the same steps (dev
+build, local server, first person; the old ways kept behind the switches below, test aids only).
+
+- **The hats off** (TekRantGaming: disable them for now): `native_x_renderer_christmas_hats`, off by default. Off, no
+  head or kit draw is noted (XmasNote), no hat is placed (ChristmasHatsAdd) or given a camera (ChristmasHatCameras):
+  the soldiers' and the seated soldiers' in vehicles. The code stays.
+- **Every partition's camera** (the tree and its shots vanished looking up from a carrier; Santa's Air Raid's
+  balloons and targets at some angles). The Christmas pieces took their camera from the terrain's depth partitions
+  (TerrainFrame): with no terrain in the picture (the sky, the sea alone) there was none and nothing was drawn. Now
+  (`CaptureXmasView`, draw.cpp) the listed shaders' camera at c12 (kind 2, or kind 1 with its world at c16: VP = WVP
+  W^-1) is taken per depth partition (the viewport's exact depth range), up to six candidates voted on; each
+  partition's depth range and z row (z = a w + b) is learnt once seen (renderer.cpp XmasLearnBand), and a partition
+  missing this frame is made from the frame's camera (its x, y and w rows, shared by all partitions) with the learnt
+  a and b. `NXR_XMAS_VIEW_OLD=1`: the terrain's partitions only; `NXR_XMAS_VIEW_LOG=1`: a line every 120 frames.
+  Runs up-old/up-new (first person on the US deck, the view raised in steps): at 92 s the old draw has an empty sky
+  where the new one has the tree, its star and a thrown present; cup2-old/new (Coral Sea's deck, looking up): the old
+  sky empty, the new one with the sleigh and the gifts; c1 (the test camera's views over open sea): every target
+  drawn.
+- **The bombers' parts** (the picture froze getting into the air raid, the game going on). D423 left out every draw
+  with a rigid matrix from c16 to c47 inside a bomber's room (its propellers, glass and shadows). With the camera on
+  the bombers, the raid's own scene draws (vertex shader 3BBA6B72D31EAE8B, hundreds of them) had such a matrix too and
+  were all left out: the last picture stayed. Now only a matrix that is the draw's own world (the listed world
+  register) or one of its bones counts (`ChristmasBomberPart`'s world, bones arguments); other draws with one there
+  are logged (up to 8) and drawn. `NXR_XMAS_BOMBER_PART_OLD=1`: the old rule. Runs raid-old/raid-new (Wake's air
+  raid recipe, the hats off): old, the picture identical (difference 0.0) from 82 to 88 s with the HUD moving on;
+  new, the sleigh's chase view and the bomb sight at once.
+- **Still things for the snow's cover** (shadows on the snow at a low frame rate, the snow flickering in places). The
+  blocker map (D304, D306) is drawn in eight slices over eight frames, so anything moving in it (a soldier, a vehicle,
+  a plane on the ground) moved in steps of 7.5 a second and its snow came and went behind it. Now (KeepBlockerDraw) a
+  model is kept only when it has stood still for 30 frames (its shaders, vertex count, index offset and its world's or
+  bones' place within 5 cm and heading within 0.02); the moving ones are counted ("left out as moving" in the blocker
+  map's line). The map's lean with the wind (sky.cpp BlockerTarget) is kept until the wind's lean is 0.075 away (it
+  toggled the whole map between two leans). `NXR_SNOW_MOVING_OLD=1`: the old way. A line every 1800 frames tells how
+  many fog passes had the frame's cover shadow map ("snow cover (D427)": 1800 of 1800 in the runs). Runs snow2-old
+  and snow2-new (90 frames at Wake's airfield): no flicker on the ground in either at that spot (the falling snow's
+  streaks only); the flicker as seen in the playtest was not reproduced there, so this one is checked by its counts
+  (3004 to 22848 draws left out as moving in each 30 s line, 0 the old way) and not by a picture.
+
+## D428: The grass and the terrain's grass white as the snow builds up (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass` (on) the grass's textures are drawn white while snow lies:
+- **Which:** the terrain's grass layers (WI/GC/IJ_grass_leaf_01_C, CS_grass_01_C, GC_ and IJ_sand_grass_01_C) and the
+  grass and scrub plants (Beach_Grass_01_C, UG_Set_01, MEBushLeaves_01), known by content key (christmas_look.cpp).
+  Trees' leaves, the jungle leaf, bamboo and the grass's dust are left as they are.
+- **How:** D420's recolour copies (christmas_recolour.cpp), swapped in every draw while any white is on: a slightly
+  blue white as an albedo of 0.76 to 0.84 linear, the texture's own light and shade kept about its average, its alpha
+  as it was. The scene lights it.
+- **What drives it:** the snow lying at the eye (D302's cover, read back from the rain map), eased from a trace to 60%
+  cover: it whitens as the snow builds up and goes back to green as it melts. Followed at a quarter a second, in 16ths.
+  Falling snow with none lying yet does not whiten it.
+
+Off, or no snow lying: the game's own textures, as before.
+
+**Why:** the owner: the grass and the terrain should be white during the snow's build-up too.
+
+**From:** pr/krampus-snow e45314e0 and 477ba775 (the white once followed whether it snowed on the map), here driven by
+the build-up. Not taken: 9737a13d (D429) and edfd21c6.
+
+## D430: The game's own undergrowth: its cell masks read back into guest memory (the owner, 12 Dec 2026)
+
+**Decision:** a resolve the game reads on the CPU (`Profile::cpu_read_resolves`, D165's entries, renamed) is now read
+back: the capture marks the command (`Command::read_back`), and the renderer's thread, as it runs the resolve, packs
+the destination's texels in the guest's layout on the GPU (`Blitter::ReadBack`: k_8_8_8_8 as the guest's resolve
+packs it, red in the low byte, saturated and rounded to 8 bits, the Xenos 2D tiling at the fetch constant's pitch,
+the copy's endian from RB_COPY_DEST_INFO, else the fetch constant's), waits for the GPU, and writes them to guest
+memory where they differ, before the memory is marked the resolve's (`ResolvedTextures::Touch`). The command
+processor's next signal waits for the command (commands.h, the SDK's recomp change 31), so a reader that waits for
+the GPU's fence, as the console's needs to, finds the mask the console's resolve wrote (not proven for every
+reader: the plants seen in the runs below are the evidence). D165's zeros at the call
+stay (what a reader finds before the renderer has run the resolve, and if the read back cannot be made). Battlefield
+1943's profile: the 64 x 64 guest format 6 masks from the game's resolve function (0x82586834). `NXR_D430_OFF=1` (a
+diagnosis aid): not read back (D165 alone, no game undergrowth). A line at the first and every 100th read back gives
+the count, how many changed the memory or held anything, and the time each took.
+
+**Why:** the owner, 12 Dec 2026, the same spot on Wake Island side by side: on the Xbox 360 dense, tall grass blades
+all over the slope and fuller ferns and bushes; here mostly bare ground with a few short sparse tufts. The game places
+its undergrowth (Beach_Grass_01, the UG_Set_01 ferns and weeds) on the CPU from a 64 x 64 mask it draws and resolves
+for each cell near the camera (D165). Resolves stayed on the host (D70), so the jobs read zeros: no undergrowth at all
+since the first release, and the renderer's own grass (D144 to D152) stood in for it with its tufts. D165 named the
+read back as the way to the console's undergrowth and left it, as it was not asked for then; the owner has asked for
+the original foliage in place of ours ("If our own grass system is replacing it, we should remove ours in favor of the
+original foliage"), which D431 does.
+Run fol_b (Wake Island, noon, the test camera at the bunker by the compound): 600 masks read back in the first
+minute, 477 of them holding plants, 0.48 ms each on average (19.5 ms the first, its pipeline made) on an RX 7900 XTX;
+the picture 240 frames a second, the longest 15.7 ms while playing. The slopes have the game's grass blades, ferns
+and weeds; with `NXR_D430_OFF=1` (run fol_a) none.
+
+## D431: The grass prototype removed; the terrain's frame and the ground probe kept (the owner, 12 Dec 2026)
+
+**Decision:** the renderer's own grass (D144 to D152: grass.cpp and grass.h, `native_grass*`) is gone, with what
+only it used:
+- **Removed:** its draws in the opaque effects and its water marking; the `native_grass`, `native_grass_radius`,
+  `native_grass_textures` and other `native_grass_*` switches; the menu's Grass distance row and the presets' grass
+  radius; F8's two grass rows; the clients' forced `native_grass` (TekRantGaming, 10 Nov); the plant pictures made at
+  shader preparation (shader_prep.cpp's vegetation block) and the level's grass map (`GrassMap`, D151). Saved
+  settings starting `cvar.native_grass` are dropped from the settings file at start (an old file would otherwise
+  name switches that are no longer there). The menu's strings only the grass used are dropped from the translations.
+- **Kept, in terrain.h and terrain.cpp:** `TerrainFrame` (the terrain's depth partitions and heightmap, which the
+  shadows' pivot (D205), the Christmas pieces and the sky and fog use) and the ground probe, renamed from the grass
+  (`GrassProbe`, `GrassProbeResult`, `GrassCameraGround` are now `GroundProbe`, `GroundProbeResult`, `CameraGround`;
+  `TerrainProbe`, a one thread compute pass, its answer read three frames later as before). Its GPU time is the
+  renderer's "ground probe" section. The sea's height the sky takes (D242) is `native_x_renderer_water_level` (was
+  `native_grass_water_level`), set by shader preparation as before.
+
+**Why:** the owner, 12 Dec 2026: "If our own grass system is replacing it, we should remove ours in favor of the
+original foliage", and not tune ours to match. With D430 the game places its own undergrowth as on the Xbox 360; the
+prototype's tufts would be drawn on top of it (D165: "on top of D151's grass").
+
+## D432: The undergrowth kept out of the ambient occlusion (the owner, 12 Dec 2026)
+
+**Decision:** draws whose vertex shader the profile lists in `ao_keep_out_vertex_shaders` are kept out of the
+ambient occlusion (D132). Each such draw of the main view is kept as it is made (its constants, as the palms' lights
+keep theirs, D416), and at the occlusion's moment drawn again with its own vertex shader into a mask (R8, the scene
+targets' size, one sample) against the view's one-sample depth, depth tested equal and not written, so the mask is
+set exactly where that draw is the nearest thing in the picture (its alpha cut out as the game cut it). GTAO's apply
+pass multiplies no occlusion in where the mask is set. Everything else (terrain, buildings, vehicles, rocks) is
+darkened as before, and the grass still counts as an occluder for what is around it. Battlefield 1943's profile
+lists the undergrowth's one vertex shader, `1D287E9327272A17` (pixel shaders `FCA2AAACEE8BA471` and
+`CE3B31894DF18360`). `native_ao_keep_out` (on; read every frame) off brings the old look back; with
+`native_ao_mode=2` the kept-out draws show white.
+
+**Why:** the owner, 12 Dec 2026: with D430 the grass's density matched the Xbox 360's, yet ours looked sparser, and
+the console's picture has no ambient occlusion. The occlusion darkened each tuft's base and the ground between tufts
+read as dark bands, so the slope looked patchy where the console's is an even field of blades. The shader was found
+by skipping vertex shaders (runs fol2_b1 to fol2_b7, Guadalcanal, the bunker by the compound): with `1D287E93...`
+skipped every grass tuft and fern was gone and nothing else. The draws write depth (greater or equal, one sample),
+32 a frame there. Runs fol2_ao_keep, fol2_ao_old and fol2_ao_off (same point, noon): the grass with the keep-out
+looks as with the occlusion off, while the buildings' corners and the bunker keep theirs. The cost is the
+undergrowth's draws once more, depth tested, into an R8 target, and the target's clear, within the occlusion's GPU
+section.
+
+## D433: Puddles on the wet ground: water's near-mirror in sparse, rounded puddles on flat ground (the owner, 12 Dec 2026)
+
+**Decision:** the rain's water stands in puddles, drawn in the sky's fog pass (WeatherSphere
+`shaders/vulkan/sky/fog_ps.glsl`: `WetPuddle`, `WetRipple`, `WetGloss`). The pass sees only the finished picture, so
+the water is laid on it and the game's materials are not touched. Ground out of the puddles keeps D298's and D315's
+darkening and nothing more.
+
+- **Where:** a mask on the world's x and z, so a puddle stays where it lies as the eye moves. It is built from:
+  - our own value noise in 3 m and 1.25 m octaves, turned apart;
+  - a 13 m octave that gathers puddles into wetter and drier stretches;
+  - the CC0 puddle breakup noise (below) for the edges' finer breakup;
+  - the terrain heightmap's hollows.
+
+  Nothing in the mask comes from the view's depth or the terrain's triangles.
+- **Coverage:** puddles show past a threshold that falls as the ground is soaked (soaked times open, D298). It goes
+  from half soaked (about 0.5% of flat ground) to soaked through (about 20%, the larger puddles joined), by the cube of
+  the way between. A long light rain holds the ground at about 0.85, which gives some 6% in small puddles. Only a
+  downpour soaks the ground through. Puddles shrink again as it dries.
+- **Slope:** puddles form only where the slope is under `WET_PUDDLE_SLOPE`, 6%, over a smoothstep band from 3 to 7.5%,
+  so no edge is drawn where the slope crosses the limit.
+  - A road's 2% crossfall still holds water in its ruts. By some 5 to 8% water runs off.
+  - The heightmap's facing is a mean over several metres, so the small hollows on such a slope are not seen.
+  - The facing used is the terrain heightmap's (central differences 2 texels apart, bilinear), never the view's depth's
+    flat triangles. With it, the darkening's light no longer changes from triangle to triangle.
+- **Edges and colour:**
+  - Puddles do not form on what is green by its own colour (the light's colour divided out, so grass at dusk counts).
+  - The edge is a smooth falloff over some 10 cm, wider far off.
+  - Some 20 to 30 cm of ground round each puddle is fully darkened, the damp soaked into it.
+- **In the water:**
+  - Colour goes toward water's measured (0.0208, 0.0186, 0.0162) by 0.35 of the puddle.
+  - It is a near-mirror: F0 0.04, roughness 0.04, level.
+  - The CC0 ripple flipbook ripples it, tied to the rain's clock. Its rain rings tile every 2.5 m at 30 frames a second
+    and scale with the rain. Its wind waves tile every 1.6 m and scale by a tenth of the wind. Past 16 texels a pixel,
+    the ripples become roughness.
+  - **What it mirrors:**
+    - what stands round it: a 16-step march through the view's depth;
+    - otherwise the sky that way, from the sky-light cube;
+    - D252's planar reflection near the sea.
+  - Each is weighted by Fresnel.
+  - **Glints:** the sun and the moon add GGX glints, limited by:
+    - the game's shadow map, read in four softened looks, and only as far as its light is drawn along ours (full within
+      5 degrees, none past 15);
+    - the view's depth toward the light: two staggered marches, each a soft decision;
+    - the clouds' shade.
+- **A sheen out of the puddles** (`WET_SHEEN`): left at 0, meaning none. At 0.35, a rough sheen (roughness 0.6) put a
+  grey, milky wash over the wet sand and road and took the darkening back. Shown side by side (runs `wp2_light_true`
+  against `wp2_light_sheen0`), the ground without it looked the more real.
+
+The switch is `native_x_renderer_wet_gloss` (on), which sets the fog pass's flag 1024 (`Sky::Inputs::wet_gloss`).
+With it off, the pass draws as before. `NXR_SKY_DEFINES=OLD_WET_GLOSS` leaves all of this out of the shader: its
+SPIR-V is then byte for byte the one before (checked with glslangValidator). `NXR_SKY_DEFINES=WET_PUDDLE_VIEW` (a
+developer's switch) shows the mask:
+- blue the water;
+- red the damp;
+- green how open the ground is;
+- dimmed where the slope is past 6%.
+
+Tuning defines: WET_PUDDLE_SLOPE, WET_SHEEN, WET_SHEEN_ROUGH, WET_GLOSS_F0, _ROUGH, _STEEP, _MAX, _BUMP, _FAR, _GRAIN,
+_LEAFY, _GLINT, _STEPS.
+
+**The textures:** two of AtmosphereKit's `samples/weather_textures`, CC0 1.0. They are repacked from a CC0 weather
+texture set, and the owner confirmed them CC0 for this use on 12 Dec 2026. They live in WeatherSphere's
+`data/puddles` with a NOTICE.md.
+- `puddle_noise.png`: `surface_noise`'s red channel at half size, 512 px, one tile every 500 m.
+- `puddle_ripples.png`: the 8 x 4 flipbook at half size, 128 px frames.
+
+Together they are 1.5 MB. The build embeds them (`cmake/embed_data.cmake`), and WeatherSphere's Diligent backend
+(`puddle_textures.cpp`, stb_image) makes them with their mips and their own linear, repeated sampler on the views. Sky
+binds them as `puddleNoiseTex` and `puddleRippleTex`. They are also listed in THIRD_PARTY_NOTICES.md.
+
+**What was looked at** (web pages only; nothing was downloaded, and no code was taken from any source):
+- Sébastien Lagarde's "Water drop" series on physically based wet surfaces: puddles are thick water, with water's
+  reflectance and a flat facing, and they dry slower than the film round them.
+- The common practice of puddle masks from a height map or painted colour: Ben Cloward's GDC 2019 talk on Anthem's
+  shading, as a UE4 wet-material breakdown describes it.
+- Bart Wronski's Digital Dragons 2014 slides on wet surfaces and rain ripples.
+- AtmosphereKit's measured puddle formula (`docs/surface-weather.md` 3.1): water where the facing is within some 18
+  degrees of up, under a sharp threshold of the breakup noise. Here it is kept under the owner's asks: softer edges,
+  sparser, varied sizes, and a slope limit in percent.
+
+Battlefield 1 was not run or opened.
+
+**Why:** two messages from the owner, both on 12 Dec 2026.
+- Of a storm run: "The ground wetness gets dark, but it's missing the gloss".
+- Of the first version, a film over all of it: "Let's have wet ground be sparse puddles of varying sizes where it's
+  flat or the slope is less than a certain percentage. The puddle edges should be rounded, not sharp ... Right now,
+  the entire terrain get's glossy, which gives it a fake plastic look". The owner also asked that no shader here show
+  the terrain's triangles or vertices.
+
+**The stepped edge of the sun's path at dusk** (`dusk_sun_side_by_side.png`, the first version):
+- The game's shadow map is drawn along its own light, which at dusk is far higher than our sun, and its coarse texels
+  are read point by point. It no longer counts away from our light (see the Glints bullet above).
+- The view-depth test toward the sun is now soft and staggered.
+- What stays is the house's own outline (the roof's end and its corner), cast toward the eye by the low sun. That is
+  our sun's real shadow on the water. The game's ground shading does not have it, because the game lights the ground
+  from its higher light (D244).
+
+**Tyre tracks holding water** (the owner's idea): not built. The ruts are relief in the ground's normal maps and in the
+CPU-built track strips (D241, D243). The fog pass has neither a height nor where the tracks lie. Building it would take
+a mask written by the track passes, the two D243 shaders, into a small target the fog pass reads. A per-pixel height
+to fill would need the ground shaders' normal maps turned into one; nothing like that exists.
+
+**Cost:** the fog pass's GPU section (`native_x_renderer_gpu_sections`, RX 7900 XTX, 1280x720, Wake Island, the same
+run with the switch off):
+
+| Scene | Off | On |
+|---|---|---|
+| Light rain, the yard orbit (a few small puddles) | 0.373 ms | 0.420 ms (+0.05) |
+| Storm, the yard orbit (large puddles in view) | 0.463 ms | 0.527 ms (+0.06) |
+| Dusk, wet ground forced (puddles soaked through) | 0.216 ms | 0.293 ms (+0.08) |
+
+By the pixel count, that is about 0.25 to 0.4 ms at 3440x1440.
+
+The puddles' own work (the march, the cube, the glints, the ripples) runs only where a puddle is. On every wet pixel
+the pass adds five terrain gathers and one noise read. Dry ground and the switch off cost nothing more.
+
+**Runs** (Wake Island, shots in the session's `scratchpad\wetgloss\puddles`):
+- the yard by the airfield's huts in light rain (rain 0.3, the wetness by the rain map, NXR_WET_CLOCK 15): a few small
+  puddles;
+- a storm, the wetness by the rain map: large joined puddles, rippled; the hillsides and slopes with none;
+- dusk, the sun's path on the water;
+- the sheen against none;
+- facet checks, close and grazing, at dusk with the slope limit raised to 25%: no triangles, no vertex spots.
+
+The firewall rule count was unchanged throughout.
+
+
+## D434: The rain's near streaks as GPU particles in a bubble that stands in the world (the owner, 12 Dec 2026)
+
+**Decision:** the near rain is drawn as particles. The fog pass's four nearest rain cylinders (3 to 17.5 m) step aside
+for them (fog flag 2048). WeatherSphere's particle pass simulates and draws them: a compute step moves every slot, and
+each slot is drawn as six vertices. The owner asked for "the GPU particles for weather effects from the AtmosphereKit notes.
+Rain, drips/run-offs, snow, and build-up".
+
+- **A bubble, not a screen effect:** a new spawn shape (2), a box 44 m wide round the eye, from 12 m over it to 5 m
+  under it.
+  - Each slot is one drop for good. It falls in the world at its own speed.
+  - When the eye leaves it a box behind, it is taken to the box's far side at the same height. Nothing is fixed to the
+    screen or follows the camera: the player runs through the drops.
+  - A drop that lands is born again at the box's top. Landing means the terrain (its heightmap) or cover: something
+    over it along the rain's way, from D304's blocker map.
+  - On its first step the box is filled.
+- **Measured numbers** (AtmosphereKit `docs/particle-effects.md` and `runtime.md`, written from their numbers, no code
+  copied):
+  - 64,000 slots, about 2 drops a cubic metre, as the measured 30,000 a second of 1.5 to 2.5 s in a 25 m cylinder;
+  - falling 4.2 m/s in light rain to 8.8 in a storm, plus or minus 15%;
+  - 4 mm wide, about 25 cm long, opacity 0.35 to 0.6;
+  - the wind's drift, 18 m/s at full, scaled by (W/10)^1.5 of the wind's Beaufort-like W, with gusts of
+    1 + 0.25 x noise(t x 0.5);
+  - faded from 0.5 to 2.5 m from the eye.
+- **Seen:** the measured 4 mm alone is a fraction of a pixel past a few metres. Drawn by its coverage, the rain was all
+  but unseen (runs pp_yard and pp_vis). Each streak is therefore:
+  - drawn 2.5 times its width;
+  - at least a pixel wide, as faint as the square root of its share of that pixel.
+- **Lit** by the sky's light and the sun (the fog pass's own, in its units).
+- **Hidden by the scene** through the view's depth, which the new shapes compare along the view's axis.
+- **The old path** stays behind the switch. `native_x_renderer_particle_rain` (default on) turns it all on. Off, the
+  fog pass's cylinders draw the near rain as before.
+
+## D435: The rain's splashes where it lands, on what covers the ground and on the puddles (the owner, 12 Dec 2026)
+
+**Decision:** splashes are born where the rain lands round the eye, a new spawn shape (3). There are no GPU events and
+no atomics: each step, spawning slots look for a landing place.
+
+- **Where it lands:** a random place within 10 m. Its column is read in the blocker map, along the rain's lean:
+  - on what stands there (a roof, a deck, a vehicle), where its top is more than 25 cm over the ground;
+  - else on the terrain under it, found along the lean in three steps.
+
+  The landing place faces up by the terrain's smooth facing (its heightmap, 1.5 m differences), or by the roof's top
+  two texels across.
+- **Layers** (measured: impact probes 600 a second within 10 m):
+
+  | Layer | Size | Life | Look |
+  |---|---|---|---|
+  | Crown | 3 to 12 cm, growing 0.6 to 1.58 times | 0.1 to 0.2 s | an 8-frame flipbook |
+  | Droplets | 0.75 to 1.8 cm, thrown up | | lit by the sky from their facing (the sprite's normal) |
+  | Wet spots | 5 to 8.75 cm | | lying flat, darker only |
+  | Puddle splashes | | | only on D433's puddles, the same mask as the fog pass's (its math, in the simulation) |
+
+  Off the puddles, crowns and spots.
+- **Switch:** `native_x_renderer_particle_splashes` (with the rain's). The fog pass's rings stay; its own kick-up
+  (spray near the eye) steps aside with flag 2048.
+- **Rings on wet ground** (the owner, 12 Dec: "I don't see the rain ring and splash effects ... yet"): drawn in the fog
+  pass, flag 131072, `native_x_renderer_rain_rings`.
+  - On wet ground that faces up, out of the puddles too, as AtmosphereKit's wet_overlay has it: "up-facing ground gets
+    animated raindrop ripples".
+  - The ring is the ripple's tilt times its highlight of 6, saturated.
+  - The ripple is the CC0 flipbook's rain rings (rg), a tile every 2.5 m at 30 frames a second, as D433's puddles
+    have it.
+  - Up means the smooth facing; nothing under cover; within 30 m.
+  - The rings catch the sky's light, or twice the ground's own where that is brighter. At the sky's light alone they
+    were unseen in a storm (run pp_c).
+  - impact_splash's ring particles (normal-map decals in the measured game) are left to these rings: the kit gives no
+    texture for them, and the flipbook is the measured ring.
+
+## D436: Drips off the eaves, run-off streams and water running down wet walls (the owner, 12 Dec 2026)
+
+**Decision:** two parts.
+
+- **Particles** (a new spawn shape, 4):
+  - The eaves are found in the blocker map on the GPU. The game gives no roof edges. An eave is a texel whose top is
+    more than 1 m over its neighbour's or the terrain. The hotter texels (the lowest along a roof's edge) drip more.
+  - Drips: §16's measured roof drips, 250 a metre a second, 2.5 to 3.5 s.
+  - Their splashes where they land.
+  - Run-off streams from the hottest 3% of the eave texels: larger drops close together, while it rains hard.
+  - The drips are lit drops, not bent through: no copy of the scene is passed to the particle pass here.
+- **The walls' run-off** in the fog pass (flag 32768): AtmosphereKit's `surface-weather.md` 4.4, written from its
+  numbers.
+  - The CC0 drip noise lies on the face's own plane, a tile every 1.5 m stretched twice down it, scrolled down.
+  - The face's facing only picks the plane, x or z, blended by its fourth power, so a curved face shows no seam. It is
+    never lit by, so the view's depth's facets do not show.
+  - Faces within 30 degrees of level have none.
+  - The film darkens the wall where it runs, as wet as the ground is there.
+  - The texture's mip goes by what a pixel spans there. At mip 0 it sparkled far off, and a sheen on it read as noise
+    (run pp_hut); both are gone.
+- **Switches:** `native_x_renderer_particle_drips` and `native_x_renderer_wall_runoff`.
+
+## D437: The snow's flakes as GPU particles in the same bubble, and blowing snow (the owner, 12 Dec 2026)
+
+**Decision:** the near snow is particles in a bubble, as the rain's (D434). The fog pass's five nearest snow
+cylinders (1.6 to 15 m) step aside for them (flag 4096). There are three layers, from the measured numbers:
+
+| Layer | Slots | Box | Flakes | Motion |
+|---|---|---|---|---|
+| Near | 12,000 | 21 m wide | 1.5 to 3.6 cm, falling 1 to 1.6 m/s | the curl noise's turbulence 0.6 m/s; a flutter of 0.25 m/s at 0.7 Hz; 15 m/s full drift |
+| Far | 60,000 | 44 m | finer, drawn a pixel at least | |
+| Blowing snow | 6,000 | from the ground to 1.2 m | | shown as the wind passes 4 to 9 on the W scale |
+
+- Flakes land on the terrain and under cover as the rain does.
+- Drawn wider than measured (near 3 times, far twice), as the rain's: the measured sizes alone were all but unseen
+  (run pp_sd).
+- **Switch:** `native_x_renderer_particle_snow`.
+- **Sleet** (AtmosphereKit's sleet_fall, its numbers), `native_x_renderer_particle_sleet`, in the rain's bubble:
+  - 40,000 slots (16,000 a second of 2 to 3.5 s);
+  - 6 mm streaks about 8 cm long, falling 7 m/s plus or minus 25%;
+  - opacity 0.5; 18 m/s full drift; 0.3 m/s swirls;
+  - shown by 4 times the rain's share times the snow's: whole at half and half (about 0.5 C).
+
+  The rain and the snow keep their own shares, so sleet is drawn over them.
+
+## D438: The snow's build-up on smooth facings: no terrain triangles, frost at its edges, melting to wet (the owner, 12 Dec 2026)
+
+**Decision:** D302's lying snow keeps its amount: the rain map's cover, which grows while it snows and melts over
+freezing, wetting the ground as it goes. Under flag 65536 (`native_x_renderer_snow_buildup`) its facing and its edges
+are new:
+
+- **Facing:** the facing of what the snow lies on is always smooth.
+  - On the terrain it is the heightmap's, two texels apart (WetTerrain).
+  - On what stands there it is the blocker map's tops: the nearest of a texel's and its four neighbours' tops to the
+    pixel's height, the facing from the tops 1.5 m round.
+  - The view's depth's facing, whose flat triangles showed through the old cover, only gates walls off. Without the
+    gate, a wall's pixels met a leaned column's top at their own height, in steps (run pp_snow). The gate is whole to
+    53 degrees and the snow lies only to 49 degrees, so its facets do not show.
+- **Slope:** the measured cover, whole to 27 degrees and none past 49 (`surface-weather.md` 3.2).
+- **Edges:** the cover less a breakup noise, its edges by the CC0 snow scatter, a tile every 5 m, at a slope of 8.
+  Thin snow lies in soft patches that join up as it builds.
+  - Frost round it while it freezes (0 to -4 degrees): up to 45% white in the scatter's finer patches, where the cover
+    has not closed (ice_formation's frost).
+  - Everything is on the world's x and z, by smooth fields, and stays put as the eye moves.
+- **Light:** the smooth facing tilted by the CC0 snow normal (AtmosphereKit's `snow_normal`, packed into the
+  scatter texture's g and b), a tile every 5 m, its mip by what a pixel spans. The snow's brightness no longer follows
+  the game's own shading of the pixel under it (D302 had 40% of it), which follows the ground's triangles.
+- **Far ground:** the game draws far terrain coarser, metres off the heightmap. How far the pixel may lie off the
+  heightmap and still count as ground grows with the distance (0.3 to 0.9 m, plus 2 to 5 cm a metre). With a fixed
+  limit the far hills were left bare (run pp_tri).
+- **Check (runs pp_tri, pp_tri2):** low sun (17:30), the cover at 0.6, gentle and rolling ground, near and far, and
+  grazing. Off, the old cover shows the terrain's triangles in flat-shaded patches. On, no triangle pattern was seen
+  in the shots, near or far.
+- **Works alongside white grass** (D428): it draws only in the fog pass, over the picture, and does not touch the
+  ground's materials.
+- **Melting** is D302's: the cover thins and the ground under it is wet.
+- **Developer switch:** `NXR_SNOW_RATE_SCALE=<x>` speeds the cover's growth and melt in a test.
+
+**Runs and cost (D434 to D438):** Wake Island, 1280x720, RX 7900 XTX, `native_x_renderer_gpu_sections`. Shots are
+in the session's `scratchpad\particles`.
+
+Each line is a run's mean over its 600-frame sections, with every weather particle switch on (on) or off (off).
+In "off" the particle pass still steps the slots it has (the bolts, and kinds left at rate 0), so the per-effect
+costs are the differences:
+
+| Scene | Weather particles | Fog and rain | Whole frame |
+|---|---|---|---|
+| Storm at the hut, all on | 0.098 ms | 0.425 ms | 3.53 ms |
+| Storm, drips off | 0.081 | 0.427 | 3.52 |
+| Storm, splashes off | 0.099 | 0.427 | 3.54 |
+| Storm, walls' run-off off | 0.097 | 0.417 | 3.50 |
+| Storm, all off (the old near rain) | 0.058 | 0.477 | 3.56 |
+| Rain, moving past the hut, on / off | 0.108 / 0.069 | 0.397 / 0.431 | 3.23 / 3.22 |
+| Snow building up at -6 C, on / off | 0.097 / 0.069 | 0.509 / 0.495 | 3.67 / 3.63 |
+| Snow in a gale (blowing snow), on / off | 0.092 / 0.059 | 0.496 / 0.488 | 3.49 / 3.45 |
+| Sleet at 0.5 C, all on | 0.120 | 0.559 | 3.72 |
+
+The costs per effect, from those differences:
+- the rain's streaks: about 0.02 ms;
+- the eave drips: about 0.02 ms;
+- the splashes: under 0.01 ms;
+- the walls' run-off: about 0.01 ms in the fog pass;
+- the snow's flakes: about 0.03 ms;
+- the build-up: about 0.01 ms in the fog pass.
+
+The fog pass is 0.03 to 0.05 ms cheaper with its near rain left to the particles. With all of it on, the frame costs
+about what it did before, within the runs' noise.
+
+The firewall rule count was unchanged throughout (10 rules for the game, 902 in all).
+
+**Not done, or not verified:**
+- The eave drips and run-off streams are built, but no drip showed clearly at the airfield's hut in the test shots.
+  Whether the blocker map finds that hut's eaves is not checked.
+- The splashes are faint at 1280x720: crowns of a few pixels.
+- The drips are lit, not bent through the scene.
+- Tyre tracks filling with water, snow or ice are not built. The landing-place search (D435) and the smooth-facing
+  read (D438) are where a track mask would plug in, once the track passes write one (D433).
+
+## D439: The measured bolt hangs from the clouds' base over the sea (the owner, 12 Dec 2026)
+
+**Decision:** the measured lightning's bolt (D434's particle bolt, the parity plan) hangs from the clouds' base as the
+sky draws it: the sea's height (D242) plus the cloud height (100 to 3,000 m), as the fog pass's bolt and the clouds
+have it. `native_x_renderer_bolt_cloud_base` (on); off: as before. The strike's place on the cloud base and the
+bolt's cloud cut (its ragged hide above the base, `decode_lightning.md` 2.1 step 9) both use it.
+
+**Why:** the owner, in an interactive run: "Lightning doesn't always look like it's coming from the clouds, and
+sometimes it's horizontal across the screen". The bolt hung from the cloud height's number taken as a height in the
+world, though it is a height over the sea. On Wake Island (its sea at 215 m) the bolt's top was at 250 m, 16 m over
+the airfield's eye, where the sky's cloud base is at 465 m. Most of the 750 m card was under the sea and the ground,
+and the cloud cut hid what was left above the horizon. What could be seen was a short stub or a band along the
+horizon.
+
+The suspects in the hand-over were checked and are not the cause:
+- the view-projection: the rain's streaks use the same one and stand upright;
+- right and up: they are normalised;
+- the axes: y is up, in metres;
+- the view: it is the frame's own.
+
+The bolt's way down is the measured cone (55 degrees round straight down, `decode_lightning.md` 4.4) and is kept.
+
+**Runs:** pp_bolt_old and pp_bolt_new, Wake Island, a storm at 14:00, three views (the airfield to the sea, a hut,
+over the sea from 300 m). Off, no bolt, or a stub at the horizon; on, the bolt comes down out of the cloud.
+- **Developer switch:** `NXR_PARITY_BOLT=<m>,<degrees>` gives a strike every 1.2 s, that far straight ahead, leaning
+  that many degrees across the view, so a bolt is up for every shot.
+- **Not verified:** a measured strike's own bolt was not caught in a shot (pp_bolt_real: strikes 2.3 to 4.8 km off,
+  31 to 74 degrees from the view, between the shots).
+
+## D440: The sky's flash and the thunder's strikes from the measured strikes; the fog pass's bolt off (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_parity_lightning` (on), the measured strikes (WeatherSphere's strikes.rs)
+drive all of the lightning:
+- **The sky's flash** (`SkyFlashAt`) is the measured strikes' flash light, `ws_parity_flash_light`. It is the
+  brighter of the two strikes alive, where its bolt is drawn.
+- **The thunder's strikes** (`LightningStrikes`) are the measured strikes that started since the last look. Each is
+  a bolt, placed where its bolt is drawn (`ParityStrikeAt`: the bolt's latched place, or latched then from the last
+  view the particles saw).
+- **The fog pass's own bolt** (D192, `FillBolt`) is not drawn: `bolt.x` stays 0, and `bolt.w`, the fog pass's
+  switches, is left as it is.
+- **The close strike's shove** (D222) is not started. The measured strikes fall 1.55 km off or more, never within
+  its 600 m.
+
+Off: the old lightning (lightning.rs's slots), as before.
+
+**Why:** the hand-over's item 2. Before this the old slots still lit the sky, drew the fog pass's bolt and set the
+thunder, so two lightnings ran at once: a flash and thunder with no particle bolt, and a particle bolt with no flash.
+
+## D441: The measured thunder: 0.15 s a km, at the strike's own volume (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_parity_lightning`, a measured strike's thunder (`bf/src/weather_audio.cpp`)
+starts 0.15 s a km after its flash, from where its bolt is (AtmosphereKit's measured delay, `strikes.rs`
+thunder_delay). It plays at the strike's own volume, `thunder_volume`: 1.3 near to 0.4 far. Before, it waited
+distance / 343 s, at D207's gains. Which sound plays (close, distant, clouds) is as before. Off: as before.
+
+**Why:** the hand-over's item 3, the measured numbers.
+
+**Run:** pp_bolt_real (Wake Island, a storm). Strikes 2,258 to 4,789 m off played in 0.3 to 0.7 s; at distance / 343
+these would have been 6.6 to 14 s.
+
+## D442: Smooth ground maps: no blocky wet or snow edges (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_smooth_ground` (on; fog flag 262144) the fog pass reads its ground maps smoothly:
+- **The heightmap's normal and hollow** come from a 4x4 cubic B-spline over the heights (and its derivatives), not
+  from bilinear heights. The flat-place band and the hollow test no longer follow the map's triangles.
+- **The coarse snow map and the 1 m puddle noise** are read by B-spline (four bilinear taps).
+- **The roof cover** (Covered) is eight looks in a 0.45 m disc turned by world noise, eased: a soft dry edge under a
+  roof. On the ground only; walls keep the single look (on a wall half the disc falls in the wall itself).
+- **The snow's sun and shade** are eight looks in a 0.9 m disc, each eased over the height in the way (0.6 to 1.5 m).
+- **On the ground** is eased over 1 to 3 m (plus 3 to 8 cm a metre away), not 0.3 to 0.9 m: the drawn terrain's
+  coarse far triangles stand off the heightmap, and the snow and wet were cut along their straight edges.
+- Walls (facing up less than 0.3 to 0.6) are kept out of the ground's wet normal and its rings.
+
+Off: the old point and bilinear looks.
+
+**What each blocky shape was:**
+- Sharp polygons in the snow and wet patches (facets_lowsun rows 2-3, bolt_cloudbase row 1): thresholds on the
+  bilinear heightmap's normal and hollow, and the on-ground test against the drawn terrain's coarse triangles.
+- Rectangular darker or dry patches on grass by the fence (rings_close): the point look of the blocker map
+  (Covered/BlockTop), a hard 0 or 1 per texel.
+- Stepped shade edges on snow at noon: four hard looks of the shadow cover map.
+
+**Runs:** pp_blk2 (off and on at 12:00 and 17:30, snow cover 0.6), pp_blk3 (on, after the widening), pp_r6 (fences).
+
+## D443: Rain rings with a crest and a trough; splash crowns seen at play distance (the owner, 12 Dec 2026)
+
+**Decision:** under `native_x_renderer_rain_rings`:
+- **Rings** are the ripple's slope against the view: the side facing the eye takes the sky's light (a crest, at most
+  the sky's whole light), the far side darkens the wet colour by up to 70% (a trough), with Fresnel. They now show on
+  puddles as well as wet flat ground, out to 30 m. (D446 takes them off wet ground again: on the puddles and the sea
+  only, the owner's "Rings should only be on water and puddles".)
+- **Splash crowns** (particles) are at least 0.6 px or 1.6 px at 1080p (scaled with the screen height), with their
+  alpha thinned in step, and at least 1.6 times the light behind them.
+
+**Why:** at 1080p the rings were faint (additive only, dim under overcast) and the crowns a few grey pixels.
+
+**Runs:** pp_r3 (off/on), pp_r4_seq (frames at 50-55 s), pp_r6.
+
+## D444: The distance fog and the haze close in round the eye, by real extinction (the owner, 12 Dec 2026)
+
+**Decision:** the distance fog and the air's haze hide what is seen by its distance through a density that matters
+at a game's distances, so more fog or haze closes in round the eye instead of thickening a band at the map's edge.
+Both curves are WeatherSphere's (`crates/weathersphere-core/src/sky.rs`: `distance_fog`, `air_haze`; through the C
+interface `ws_distance_fog`, `ws_air_haze`); `sky.cpp`'s Fill only calls them. The fog pass already worked by
+extinction (`exp(-density * distance)`, thinner with height), so its shader is unchanged; only the densities were
+too low.
+
+- **Distance fog** (`fog_a.x`, `fog_a.y`): AtmosphereKit's measured fog response (its `runtime.md`, the weather
+  controls: a distance fog of `0.012 f^2` and a volumetric one of `0.01 f^2` per metre), here as one: `0.022 f^2` per
+  metre at the sea. A sight (to a 5% contrast, 3 / density) of about 3.4 km at 0.2, 550 m at 0.5, 210 m at 0.8 and
+  140 m at 1; at 1, half of what stands 31 m off is hidden. It thins with height to 1/e over 500 m with no fog, 200 m
+  at the most (a fog lies on the ground), so over a light one the sky still shows. The storm's mist is as before, and
+  with no fog set both are as before.
+  - Before: `0.0035 f^2` per metre, a sight of about 860 m at the most and over 3 km at half: the owner, of the
+    distance fog, "it never gets closer to the player camera like it should, it only increases it's density at the
+    edge of the map".
+- **Haze** (D296's air in the world, `air_a.y`): the weather menu's new **Haze** row (`native_x_renderer_haze`, 0 to 1,
+  0 by default; this game's own, like the free camera: not the match's) adds `0.0028 h^1.5` per metre to the air's
+  own haze: a sight of about 6.7 km at 0.2, 2.5 km at 0.5, 1.4 km at 0.8 and 1 km at 1. It is the air's light, laid by
+  D296's volume (its in-scattering, the sun's part shaded by the clouds), so far things soften and pale into the sky's
+  colour by their distance and the sky stays blue. The owner: "the Atmospheric Haze should work the same way too,
+  giving a distant blur in the world, not just a band near the map edge". No setting by that name existed; the closest
+  was `native_x_renderer_air_haze` (D296, the sky's measure, unchanged), whose densities (2e-4 to 7e-4 per metre)
+  touched only the far edge.
+  - Before (the switch): the setting fed the air's haze as the fog's setting feeds the sky's haze, at most 5e-4 per
+    metre more.
+- **Distant blur** (an option, off): `native_x_renderer_haze_blur`, 0 to 1. Far detail is softened as the air hides it,
+  by `1 - ` what shows through the air, from 150 m (whole by 400 m), up to 4 pixels of a 1440 pixel view at 1: eight
+  looks at the scene before the fog pass round the pixel on a golden-angle spiral, each only where the view's depth is
+  no nearer than half again, so a near edge does not bleed into what is far behind it (`fog_ps.glsl`, `air_b.z`). It
+  is laid as its difference from the scene, so the pass's blend is unchanged. Not the default: shown for the owner
+  first.
+
+**Switches:** `NXR_SKY_DEFINES=OLD_DIST_FOG` (the distance fog as before), `OLD_AIR_HAZE` (the Haze row as before); the
+blur is off unless set. With no fog and no haze set, the look is unchanged either way.
+
+**Tests** (developers'): `NXR_DIST_FOG_SWEEP=<start>,<step>` and `NXR_HAZE_SWEEP=<start>,<step>` step the setting once
+through 0.2, 0.5, 0.8 and 1 from `start` seconds after the first frame, each `step` seconds as before and then as now,
+each step logged, so one run shows both from one place. `NXR_HAZE_BLUR_AB=<seconds>` turns the blur on and off by
+turns.
+
+
+## D445: The cover's edges soft on walls and under the snow: no rectangles from the blocker map's texels (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_soft_cover` (on; fog flag 524288) the fog pass reads the rain's and the snow's
+cover (D304's blocker map, half a metre a texel) softly in the two places D442 left a single look:
+- **Walls** (`WallOpenSoft`): how open a wall's face is to the rain is looked up in the air in front of it, not at the
+  face itself: out along its level facing by 0.6 m (or a texel and a half), so no look falls in the wall's own
+  footprint, at twelve places spread 1.2 m either way along the face and 0.4 m up and down, their spread pushed by
+  the world's noise, near looks counted more (a tent), and eased. Only the face's level direction is taken from the
+  view's depth (a wall's plane), never its light. Faces facing up 0.3 to 0.6 blend into D442's ground look.
+- **Snow by fences and under roofs** (`SnowCoverSoft`): D442's eight looks in a 0.45 m disc become twelve in a
+  0.9 m disc, pushed by the world's noise in three sizes (1.7, 0.6 and 0.25 m), the noise's domain turned 37 degrees
+  off the world's axes (value noise's lattice lines its features up with x and z), and eased about a threshold the
+  noise moves (0.5 plus or minus 0.125, over 0.4 either way): a sheltered strip's edge is uneven and some 30 to 60 cm
+  wide; a strip narrower than that, the fence's own lean, fills in.
+
+Off: as D442.
+
+**What each was:**
+- Light rectangles on the corrugated wall in the rain (rings4_offon_1080, rows 1 and 2, right): the wall's wetness
+  took one look of the blocker map at the face itself, 30 cm up. Half the face's texels hold the wall's own top (dry),
+  half not (wet), and the texel grid drew squares on it. D442 had tried a disc there and reverted it: half of it fell
+  inside the wall.
+- Angular green strips along the fence in snow (blocky_before_after, row 4): the fence's footprint along the snow's
+  lean in the blocker map, its straight edges and corners the texels', cut by D442's 0.45 m disc only a little.
+
+**Runs** (Wake Island, 1920x1080, the yard's corrugated wall, `scratchpad\snowlook`):
+- sl_wall_true and sl_wall_false: rain 0.8 at 13:00, wet ground. Off, a lighter rectangle on the wall (stop 3); on, the
+  wall is wet evenly, its darkening varying only softly.
+- sl_fence_true and sl_fence_false: snow cover 0.6 at 12:00. Off, angular green strips by the palm's foot and along
+  the wall; on, they are gone, the snow meeting the wall's foot with a soft grey edge.
+
+**Cost:** in the fog pass only, on wet walls (twelve blocker map looks) and on lying snow (twelve looks of the cover's
+height in place of eight).
+
+## D446: Rain splashes as dense as seen, and each puddle ring from its own drop's impact (the owner, 12 Dec 2026)
+
+The owner: "The rain splash in the rings shouldn't be minimal", "Rings should only be on water and puddles", and "the
+rings should form from the impact for each splash, so they match up". The heavy-rain screenshots
+(AtmosphereKit `heavy_rain_screenshots`, a reference only, nothing from them kept) against AtmosphereKit's measured
+numbers (runtime.md, impact_splash.json, particle-effects.md).
+
+**Decision:**
+- **Splashes** (`native_x_renderer_splash_dense`, on): a crown and its droplets for drops landing within 20 m at the
+  rain streaks' own landing rate (30000 a second over a 25 m disc, some 15.3 a square metre a second at full rain),
+  four of every five drawn, scaled by the rain (a quarter of it in light rain); their alpha 0.55 to 0.9 (measured 0.26
+  to 0.55, after D443's 1.3 times), eased over the flipbook's alpha so the sparse CC0 crown reads as one fleck; lit
+  white by the sky (at least 0.9 of the sky's light, shaded 0.8 to 1.2 by the flipbook) and kept when up to 25 cm
+  under the drawn ground (they are born on the height map or the blocker map's top, often just under the game's mesh).
+  Wet spots and the puddles' own splashes at the same rate within 10 m. Off: as D435 and D443 (the impact probes'
+  600 a second within 10 m, the measured alpha, not lit by the sky).
+- **Rings only on water** (under `native_x_renderer_rain_rings`, flag 131072, as before): the puddles (fading in with
+  D433's mask from 0.05 to 0.5) and the sea; wet ground, grass and sand get the splashes only. The older far ripples
+  (D435's sea ripple) only where the sea is.
+- **Each ring from its own impact** (with the dense splashes and the particle rain and splashes on): when a crown or a
+  puddle splash is born on a puddle, the particle simulation writes its ring into a 256 x 256 map of 12.5 cm cells
+  wrapped round the world (x, z, the particles' clock, its final diameter and life): impact_splash's ripple ring, 8.75
+  to 17.5 cm across at the end, 0.15 to 0.25 s. The fog pass reads the nine cells round each puddle pixel within
+  12 m and draws each ring as a crest and trough 1.2 cm wide (wider and as much fainter where a pixel spans more),
+  growing from 5% to its full size from the splash's own point, fading in over its first tenth and out over the rest.
+  The same event places the splash and its ring, in world space, at the same time, so nothing swims with the camera;
+  a cell keeps the last ring born in it. Past 9 to 12 m the tiled ripple flipbook stays as a faint fallback (0.35).
+
+**Measured against the screenshots:** the screenshots show more and brighter splashes than the measured numbers
+give. "Splashes on the ground" holds some 7 to 10 bright flecks a square metre at once, near white; the impact probes'
+600 a second within 10 m and 0.1 to 0.2 s give some 0.3 at once, at 0.26 to 0.55 alpha. The streaks' landing rate
+(15.3 a square metre a second) with the crowns' life gives 2 to 3 at once; four in five drawn with their droplets,
+brighter, comes near the picture. "A puddle": the rings there are small and faint, which the measured ring size and
+alpha match; ours are as small, and at a grazing view read as short bright dashes on the puddle.
+
+**Not matched (notes for later):**
+- Streaks ("Looking up into the rain"): the reference data's are long, bright and dense, many per screen area, with a dark
+  vignette; ours are fewer and fainter, and the screen in the reference is crossed with fine scratch-like lines.
+- Wet surfaces ("Wall.png", in fact a floor seen from above): fine pale speckle and spatter over the dark wet colour;
+  our wet walls darken evenly, with no speckle.
+
+**Developer's switches:** `NXR_RINGS_EVERYWHERE=1` with `NXR_SKY_DEFINES=RING_VIEW` gives every crown its ring on any
+wet ground, to see the rings grow out of the splashes.
+
+**Runs** (Wake Island, 1920x1080, rain 0.95 at 13:00, `scratchpad\splash` and `scratchpad\snowlook\raw`):
+- spe_true and spe_false: looking down 55 degrees at wet ground: off, a few grey specks; on, pale flecks some 0.3 to 0.8 m
+  apart and droplets. No rings on the ground in either (cmp_ground_down.png against "Splashes on the ground").
+- spq2_true and spq_false: level at the yard's puddle: rings only on the puddle (cmp_puddle.png against "A puddle").
+- spr_true with the developer's switches and frames seq4 (30 frames at 36 s): rings growing out of the splash points,
+  each centred on a crown.
+
+**GPU cost** (the test machine, 1080p, mean of the last five 600-frame windows): particles 0.119 to 0.136 ms on, 0.121 to 0.132 off;
+the fog pass 0.515 ms on against 0.479 off looking down, 0.544 against 0.535 at the puddle.
+
+## D447: The white grass's lime taken off in step with the snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_neutral` (on; fog flag 1048576) the fog pass takes the game's own
+green off the grass D428 draws white, in step with its white (precip_b.y, D428's white now, 0 to 1): where the
+surface weather's mask marks the undergrowth's grass (its b), and on the heightmap's ground where the terrain's
+grass layer shows lime through its tint (a reflectance over 0.2 to 0.35 that is green over blue and over 0.9 of red,
+the light's colour divided out, on ground facing up), the colour goes toward a neutral grey (0.97, 0.99, 1.0) of the
+same reflectance under the same light. Off: as D428.
+
+**The surface weather's mask** (for D447 to D450): the renderer keeps the draws of the shaders the game's profile
+lists (`surface_mask_shaders`: a vertex shader hash, whether it is a decal, and its flags: 1 foliage, 2 roads, 4 the
+grass drawn white) and draws them again after the opaque scene into an RGBA8 mask of the scene's size, where their
+depth is the scene's (a decal by its own depth test); the fog pass reads it pixel for pixel. Only while snow lies at the
+eye and one of its users is on. Battlefield 1943's: the undergrowth (D432's vertex shader 1D287E9327272A17: its grass,
+ferns and weeds; foliage and white grass) and the palms (D416's 7F9C4510A49E9322: foliage). A plant's mark on the
+ground seen through its clear parts is left out (within 6 to 15 cm of the heightmap's ground, more further off).
+
+**Why:** the owner: the partly white grass was lime-yellow at 0.3 cover, its green tinted through the white.
+
+The adjusted grass is laid behind the lying snow (in front of it, the ground taken for lime at dusk hid the snow
+there and the ground's tyre tracks showed, run sg1_17_08_on).
+
+## D448: The white grass no brighter than the lying snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_match` (on; fog flag 2097152) where the mask marks the white grass
+(b), its brightness is eased down to the lying snow's under the same light (D302's: the brighter of SnowLight's and
+SNOW_SCENE times the scene's light round the place, at most 0.95; 92% of it at full white): what is over 60% of that
+is eased toward it on an exponential knee, the texture's own light and shade kept under it. Off: as D428.
+
+**Why:** at 17:30 the white grass glowed next to the snow (the owner's dusk shots): D428 draws it as white as the
+game's own colour map allows, lit by the game's light, which at dusk is brighter than the fog pass's snow under it.
+
+## D449: Snow on the upper parts of foliage, a speckled dusting (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_foliage` (on; fog flag 4194304) the ferns and bushes are no longer drawn
+all white (D428's swap leaves out the new kind `kSnowFoliagePlant`: the undergrowth's UG_Set_01 and MEBushLeaves_01
+textures, "ferns and scrub"), and where the mask marks foliage (r) the fog pass lays a speckled dusting on what faces
+up (from 0.1 to 0.7 of the facing) and has nothing over it within 0.3 to 1.2 m (the blocker map's top: a crown's upper
+leaves, not those under them): a fine world noise (6 and 15 cm, off the world's axes, evened out to its mean as a
+pixel spans it), its threshold lowered as the snow lies deeper (from a trace to 60% cover: up to some 60% of such
+leaves), melting with it; coloured as the lying snow under this light. In place of the build-up's solid coat there.
+Off: as D428 (ferns and bushes white).
+
+**Foliage hashes** (Battlefield 1943's profile): vertex shaders 1D287E9327272A17 (the undergrowth: grass, ferns,
+weeds, bushes) and 7F9C4510A49E9322 (the palms); D428's textures UG_Set_01 (0xdc962679db15e48c) and MEBushLeaves_01
+(0x5dd3181572893d94). Not yet found: the broadleaf trees' (the acacias on Wake Island, Guadalcanal's jungle); they
+keep the build-up's coat (D438) only.
+
+**Runs** (1920x1080, Wake Island from the yard's three views, Guadalcanal on foot from the base; `scratchpad\snowlook`):
+sg0_ and sg1_ at 12:00 cover 0 (on: as today), cover 0.3 at 12:00 (on and off) and 17:30, cover 0.8 at 12:00 and
+17:30 (on and off); sg1_17_08_on3 after the order fix. Off at 0.3 the grass is lime and the ferns white; on, grey-white
+and the ferns green with a dusting. Off at 17:30 the grass glows yellow-white over the pinkish snow; on, it is the
+snow's brightness. GPU: the mask 0.016 to 0.027 ms; the fog pass 0.588 against 0.588 ms (Wake, 0.3) and 0.728 against
+0.665 (Guadalcanal, 0.8 at 17:30).
+
+## D450: Roads under snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_roads` (on), where snow lies the roads stay mostly clear: a thin broken
+dusting, the road wet and darker as the snow on it melts into slush; along both edges a band of grey-brown pushed snow
+(the lying snow mixed with the ground under it); clean snow beyond. Puddles still form (D435's are unchanged).
+
+- **Where:** the surface weather's mask (D447) marks the roads' decals green: vertex shader 96250C119B870C4F (the
+  dirt roads and tyre tracks drawn over the terrain; run cy_road: with that shader's draws left out, the tracks were
+  gone and nothing else). The fog pass looks at the mask round the place in a disc of 1.2 m (twelve looks in a
+  golden-angle spiral, each counted only where its depth is within a road's width of the place's, so a road behind a
+  near thing does not reach round it), and breaks the result with the world's noise (0.5 and 0.2 m): smooth bands, no
+  pixel edges.
+- **Road:** where the result passes 0.55 to 0.8 the snow is taken off, but for a dusting in the finer patches of the
+  CC0 snow scatter (D438's, a tile every 1.2 m; at most 55%); wetness eased down by up to 30% as the snow on it lies
+  (slush).
+- **Edge:** from 0.06 to 0.3 of the result up to the road, the snow mixed toward the ground's own colour under it (lit
+  as the snow) by 25% to 45%, most at the road's edge.
+
+**Runs** (1920x1080, Wake Island, the yard's road: 293.7, 236.5, 132.2 and two more views; `scratchpad\snowlook`):
+rd0_false (off: the road buried) and rd0b_true (on); c_rd.png, c_rd_z.png. GPU: the fog pass 0.725 ms off against
+0.854 on at 0.6 cover (the road's twelve looks a pixel near roads); the mask 0.004 to 0.007 ms.
+
+**Not done:** Iwo Jima not seen (the on-foot spawn was on a ship, no road in view); other maps' road decals may use
+other shaders (only Wake's was looked up); the band's brown comes from the ground under it (on Wake's coral sand it
+reads grey).
+
+## D451: The rain's drops and runs on the lens from the CC0 lens textures (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_lens_textured` (on) the lens pass (D189's) draws the rain on the lens from
+AtmosphereKit's CC0 `lens_droplets` and `lens_drips` textures (WeatherSphere `data/lens`, see its NOTICE.md), by the
+measured settings of its `rain_drops_screen` and runtime.md section 14, in place of D189 to D305's drawn beads:
+- **Drops:** the drops' texture once a view's height (droplet tiling 1); each drop (its coverage, b) shows while its
+  own phase (a) against the drops' clock (0.3 a second of the lens's clock, which runs faster the harder it rains)
+  lies within how wet the lens is, so drops form one by one and dry the same way; bent by their normal (rg) 0.3 at the
+  middle and 5 at the edges, times 0.0015 of the view's height, only where a drop is (a first try bent the whole
+  view by the texture whenever the lens pass ran, rain or not: run wv_nolens); bead shading lit from above (0.35) and
+  a glint (0.15).
+- **How many:** the lens's wetness (as before: two seconds to wet, four to dry, none under cover) times how much it
+  faces into the rain: toward ((dot(up, forward) + 1) / 2)^2 (the rain taken as from overhead), rising at 3 a
+  second and clearing at 0.035 (some 28 s): looking level a quarter, up into the rain all, down none.
+- **Runs:** the runs' texture (r its trail, g its sideways bend) a view's height across, scrolled down 0.05 of the
+  view's height a second, in some of eight columns a view's height, as many as clamp(exposure x 5 x (1 - |forward's
+  up|)) (facing level, approached at 0.6 a second) and the splashes of D189.
+- The middle stays clear as before (D189: the beads out of the middle, nothing on the sights).
+Off: D189 to D305's beads.
+
+## D452: Frost on the lens in snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_lens_frost` (on), in snow the lens frosts from the edges (AtmosphereKit's
+`screen_frost` and runtime.md section 14, measured): toward clamp((snow - 1) / 4) of the snow falling on the eye (its
+0 to 10 scale), none under cover; forming over 8 s, clearing over 12, eased in and out. Its edge half a round vignette
+and half the frame's edges, to the power 1.35; its front broken by the CC0 `frost_scatter` noise (three times a
+view's height; scatter 2, sharpness 12); none in the middle (the sights clear). Through it the view is bent by the
+CC0 `frost_normal` (0.2 at 0.85), a little blurred, and tinted (0.525, 0.569, 0.594) at 0.175, the frost lit by what
+it covers (its colour times the light of the view behind it: it never glows). Off: none.
+
+## D453: Rain's beads on wet walls, windows and the sides of things (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_window_rain` (on) the fog pass lays raindrop beads on wet faces steeper than 30
+degrees (walls, windows, the sides of vehicles and props) open to the rain now, within 30 m (AtmosphereKit
+`structure_weather`'s measured beads): the CC0 drops' texture on the face's own plane (as D436's run-off: x or z by
+its facing), a tile of 3 x 0.7 m, twice the rain's amount of its drops shown, each on its own phase at the drips'
+pace (64 x 0.005 a second), its normal at intensity 4: each bead a little darker below (up to 30%) and catching the
+scene's own light above (up to half of it). Off: as D436.
+
+**Not done:** the window panes themselves (D191's glass mask, which would let the drops bend the view through a pane)
+are off and not working (D191: the panes never pass the visibility test), so the beads are on the panes' faces as on
+any wall; no wet_overlay ground ripples (D435 and D446 do the puddles), no settling snow (D438 does).
+
+**Runs for D451 to D453** (1920x1080, Wake Island's yard, rain 95 under the open sky; `scratchpad\snowlook`): lt_false
+(D451 off: D189's beads) against lt_true, lt2_true and lt3_true (the drops' texture, fewer looking level than up, the
+middle clear); fr_false against fr_true and fr3_true (at -6 C: grey frosted edges, the middle clear); the corrugated
+wall's beads in lt3_true's first view (c_t4.png, c_lt_wall.png); wv_on against wv_nolens (no bending without rain).
+GPU: the lens pass 0.035 ms (D451 and D452 off) against 0.041 (on, no rain), 0.046 to 0.047 (rain) and 0.050 (frost);
+the fog pass 0.525 to 0.531 ms in the rain with D453 on or off (within the noise).
+
+**Not measured, chosen here:** the beads' shading on walls (30% darker below, 10% for the body, half the scene's
+light above) and their cover (twice the rain); the frost's blur (0.004 of the view's height) and its bend's scale (0.02
+of the lens's 0.035); the drops' glint (four times its 0.15); the runs shown in eight columns a view by a hash.
+
+## D454: Rain splashes as clear water, small and crisp; the bounce droplets at the crowns' scale (the owner, 12 to 13 Dec 2026)
+
+**Context:** the ground's splashes were soft grey-lilac blotches, 3 to 19 cm, lit as if glowing at night. The owner:
+"When it rains, what are the little particles that move upward from the ground (not the impact splash)? They look like
+large dust particles. the impact splashes should also maybe have some more transparency?", then "I believe maybe they
+are intended to be the same size. So however small the impact splashes are, they should follow relative scale for that
+I believe." The "dust" were the RainDroplet bounce droplets (kind 5, D446: 0.75 to 1.8 cm drawn soft, up at 1.2 to
+2 m/s, drawn out to 40 m with a pixel's floor, so they hung as motes), and the puddles' PuddleSplash sheets (kind 7).
+
+**Decision:** `native_x_renderer_splash_crisp` (WeatherSphere `e_bubble.w` 2):
+- One scale for both, SPLASH_SCALE 0.4 of the measured sizes: crowns 1.2 to 4.8 cm (measured 3 to 12), droplets 3 to
+  7.2 mm (measured 0.75 to 1.8 cm), puddle sheets 1.5 to 3.5 cm. The same width factor and one floor for both (half a
+  pixel, alpha by the square root of the share), so they keep their ratio at every distance.
+- Clear water: alpha 0.4 to 0.6, a hard edge a pixel wide (`fwidth`) that catches the light round a see-through body
+  (45%); lit by the scene's ambient and half the sun, or brighter than what is behind; never self-lit at night.
+- Short: crowns 0.06 to 0.12 s; droplets thin streaks up 0.5 to 0.9 m/s in a narrow cone, 1 to 4 cm high, gone in
+  0.08 to 0.12 s, born and drawn within 8 m only (past it a few millimetres are under a pixel).
+- Off: D446's numbers (the renderer puts them back per kind).
+- Departure from AtmosphereKit (noted 13 Dec 2026, D465): the kit's measured crowns are 3 to 12 cm (`impact_splash`)
+  and its bounce droplets 0.75 to 1.8 cm; the 0.4 scale is ours, because the owner asked for smaller, crisper splashes
+  kept "in relative scale" with the droplets ("So however small the impact splashes are, they should follow relative
+  scale for that"). The kit's lifetimes and opacity are kept (D463); D465 gives the crowns back a little size (1.25).
+
+## D455: The lens frost as a frosted layer, unbent (the owner, 12 Dec 2026)
+
+**Context:** the owner asked for "The edges of the screen being frosted during a full snow storm/blizzard would look
+nice", and of D452's frost: "I don't like how the screen frost on the corners look. it makes everything look rippled".
+D452 bent the view through the frost's relief; that bend was also the specks on the watchtower's thin lattice.
+
+**Decision:** `native_x_renderer_lens_frost_layer` (lens pass, `precip_b.y` +2): no refraction at all. The frost is a
+white-grey crystalline layer over a gentle blur (12 taps, at most 0.25% of the view's height), its brightness from a
+wide look at the scene (8 taps at 6% of the view), so it shows over a dark tower too; its fibres from the frost
+texture, denser toward the corners, the middle clear. It comes with the snow (none under 4.5 of 10, whole at 8.5) and
+more with the wind (55% calm, all at 0.8). Off: D452's bent frost. The D451 drops bend only inside a drop (their
+coverage), checked: nothing ripples outside one.
+
+## D456: The roads under snow from a smooth blur of their mask (the owner, 12 Dec 2026)
+
+**Context:** the roads' edges in the snow wobbled (c_rd_z.png). With the lens frost off (run sf_base_rd_true) the edges
+still showed scallops: D450's twelve looks in a disc turned by a world noise moved each edge contour by the turning
+offset, and its edge noise (0.3 m at 0.5 m) added more.
+
+**Decision:** `native_x_renderer_snow_roads_smooth` (fog pass, `precip_c.x` +2): the surface weather mask gets its
+mips each frame, and the fog pass reads its road channel through a 4-tap cubic B-spline at the mip that matches the
+footprint (two mips blended): a clean soft gradient. The edge's breakup is gentle and at the world's scale (0.14 at
+2.4 m, 0.05 at 0.8 m). D450's own path also gets an exact early out (all twelve looks read first; none on a road: no
+depth weighting). Off: D450's.
+
+**Cost** (Wake in snow, runs sf3_rd): the fog pass 0.854 ms against 0.862; the mask 0.036 against 0.008 (its mips);
+before this work the roads cost 0.020 ms more than with them off (sf_base_rd), D450's path now 0.008 (sf_rd).
+
+## D457: No lightning in the snow (the owner, 13 Dec 2026)
+
+**Context:** the owner chose "Off in snow": "We don't have lightning during a blizzard, do we? I don't think that
+exists."
+
+**Decision:** `native_x_renderer_snow_no_lightning`: as the snow's share of the precipitation grows (Sky::PrepareSnow),
+the bolts, in-cloud flashes, sky flash, thunder and D440's parity strikes are dropped, each by its own hash against
+smooth(0.15, 0.85, share): all in rain, none in snow, fewer one by one between (no pop). WeatherSphere:
+`lightning::kept_in_snow`, `sky_flash_at_snow`, `ws_lightning_kept_in_snow`, `ws_sky_flash_at_snow`; test
+`snow_fades_the_lightning_out`. Runs: the blizzard 0 strikes (sf2_fr_true, sf3_fr_true, sf3_ws) against 15 with the
+switch off (sf2_fr_false); the rain unchanged (13, 11 and 15 strikes).
+
+## D458: Lens drops few and larger; the weapon wet without beads (the owner, 13 Dec 2026)
+
+**Context:** looking down at the carrier's deck in rain, the Thompson was covered in an even field of round beads. The
+owner: "I think the wrong wetness shader is being used on the camera screen. That's the wetness shader that should be
+on walls and such." Checked with the switches: the beads on the gun stayed with the lens pass's drops and D453's wall
+beads both off (runs sf3_deck_true and false); they are D217's wet copy of the weapon's textures (beads in every cell
+of its texture). The lens's D451 drops were also many small ones, an even field over the sky.
+
+**Decision:**
+- `native_x_renderer_weapon_wet_plain` (the wet copy's `rain.w` 2): the first person weapon wet, darker and shining,
+  with no beads, as the hands. Off: D217's beads. Vehicles keep theirs.
+- `native_x_renderer_lens_sparse` (lens pass, `precip_b.y` +4): the drops' texture at half the scale (drops twice as
+  large), turned off the frame's axes, and at most a fifth of its drops at once; refraction inside a drop only. With it
+  D453's wall beads keep off anything within 1.5 m of the eye (`precip_c.x` +4), the held weapon.
+
+## D459: Each landing one event: the crown throws its own droplets (the owner, 13 Dec 2026)
+
+**Context:** the owner: "I think I see the issue with the bounce drops. Those should draw around every splash crown. I
+think some of the layers are firing off faster than others, such as the rain impact." The crowns and the droplets came
+from their own emitters, at their own rates, in their own places.
+
+**Decision:** `native_x_renderer_splash_one_event` (WeatherSphere crown `e_bubble.w` 3; the RainDroplet emitter's rate
+0, CROWN_OWN_DROPLETS): the crown's quad is drawn twice its size and its pixel shader draws two to four droplets (the
+reference's three a landing) born at its foot with it, thrown out round it and falling back over its life, each a
+short clear streak a fifth of the crown's size (the measured ratio), gone past 6 to 8 m. Its puddle ring was already
+from the same landing (D446). Off: the droplet emitter on again (the crowns' rate times 8 m squared times 4.5 over
+their radius squared).
+
+**Not done:** the wet spot (RainSpot) is still its own emitter (it lingers 0.4 to 1 s, a darkening, not a splash).
+
+## D460: The storm's blurred corners a soft blur (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Let's also bring back the additional blur vignette that is applied to the corners of the
+screen in harsh wind." D189 and D194's blur was still drawn (lens pass, `misc.w`, from 80% of the weather and a fresh
+wind, in the open), independent of D451; but its two rings of eight texel reads drew the corners as two or three sharp
+copies (the palms in runs sf3_wr and sf4_eave), which read as a ripple, not a blur.
+
+**Decision:** `native_x_renderer_storm_edge_soft` (lens pass, `precip_b.y` +8): 24 filtered reads on a golden-angle
+spiral filling the disc, the same reach (1.6% of the view's height at the most), strength and 15% darkening. No
+displacement. It lies under D455's frost layer, which blurs only a little more. Off: D194's rings.
+
+## D461: The textured lens drops calmed (the owner, 13 Dec 2026)
+
+**Context:** of D451's drops: "I think maybe it's too busy mainly because of the speed it's changing. The drips are
+warping around like they are rain drop impacts." Each drop's turn was 3.3 s with only a fifth of it shown (D458): drops
+popped in and out every half second; the runs slid at 0.05 of the view a second.
+
+**Decision** (under `native_x_renderer_lens_sparse`, so only with D451 on): a drop's turn is 24 s; it lands in 0.15 s,
+sits still with its bend fixed inside it for 2 to 5 s by the wetness, and dries over its last 1.5 s; none in the middle
+fifth of the view; the runs slide at a third of the speed.
+
+## D462: The lens's drawn beads (D189 to D305) are the default again (the owner, 13 Dec 2026)
+
+**Context:** shown the carrier in heavy rain with D451's drops over the whole view, the owner: "Let's use our previous
+camera screen wetness though, not the one in this photo which looks far too busy".
+
+**Decision:** `native_x_renderer_lens_textured` (D451) is off by default; its code stays behind it (with D458's and
+D461's changes). The edge frost (D452 with D455's unbent layer), the storm's soft corners (D460) and the eye's cover do
+not depend on it.
+
+## D463: The splashes at the measured pace and opacity: soft water, not sparks (the owner, 13 Dec 2026)
+
+**Context:** watching D454 and D459 in a run, the owner: "raindrop impacts on ground still look like they are firing
+off too fast, and the crowns still look a bit too opaque. They look like speedy fireworks." D454 had cut the crowns to
+0.06 to 0.12 s and the droplets to 0.08 to 0.12 s, at alpha 0.4 to 0.6, with a bright rim and colour up to twice
+what is behind.
+
+**Decision:** `native_x_renderer_splash_soft`: AtmosphereKit's impact_splash pace again: crowns 0.1 to 0.2 s (the
+flipbook once over the life, grown 0.6 to 1.58 times), droplets 0.12 to 0.16 s (thrown up gently, 0.5 to 0.9 m/s);
+alpha the measured 0.2 to 0.42 times 1.3 (0.26 to 0.55). Shading (in WeatherSphere for every crisp splash): a clearer
+body (35%, 45% before), a faint rim (+30%, +80% before), lit at most 0.75 of the scene's light or 1.3 times what is
+behind (0.9 and 2 before): no white-hot cores. D459's droplets drawn as short drops, not streaks. Off: D454's lives
+and alpha (the shading stays).
+
+**Runs:** sf7_deck_true and false (the carrier's deck looking down in rain 95; 12 consecutive frames, every 4th at
+60 fps: `splash_seq_after_every4th_60fps.png`, `splash_seq_before_every4th_60fps.png`): a crown now stays two or three
+of those frames and is faint on the dark deck.
+
+## D464: The blizzard's lens frost from AtmosphereKit's measured screen frost, unbent (13 Dec 2026)
+
+**Decision:** `native_x_renderer_lens_frost_spec`. AtmosphereKit `runtime.md` 14 and `screen_frost.json`, written our
+way. Already as measured in D452 and D455: forms over 8 s, clears over 12 s, eased in and out; grows in from the edges
+(edge shape 0.5, falloff 1.35) through the CC0 frost scatter texture at scale 3. Now also: the growth front's sharpness
+12 (soft over 1/24, 0.12 before), and the ice tinted the measured (0.525, 0.569, 0.594).
+
+**Departures from the spec:** no refraction (the spec's distortion 0.2 at alpha 0.85): the owner's no-ripple rule
+(D455). The frost is drawn as a frosted layer (a light blur and lit ice at up to 0.85), not the spec's tint at 0.175,
+which with no bend leaves it unseen. Its amount: none under 4.5 of 10 snow, whole at 8.5, and 55% to 100% by the wind
+(D455; the spec's target is (snow - 1) / 4, whole at 5): the owner asked for it in "a full snow storm/blizzard". Its
+front reaches at most 0.55 of the way in, so the middle and the sights stay clear.
+
+**Runs:** sf8_fr_true and false (Wake, snow at -6 C, wind 0.95; `blizzard_frost_spec_off_on.png`); lens pass 0.051 ms
+against 0.053.
+
+## D465: Splashes on a dark deck given a little more presence (the owner, 13 Dec 2026)
+
+**Context:** the carrier's deck in heavy rain from standing height: the D454/D463 splashes were nearly unseen on the
+dark wet planks (`deck_rain_before_after.png`).
+
+**Decision:** `native_x_renderer_splash_presence`: the crisp crowns and their droplets 1.25 times D454's size (crowns
+1.5 to 6 cm, droplets 3.8 to 9 mm), the puddle sheets likewise, and a brighter rim round the see-through body (+60%
+over the body where D463 has +30%; the body itself is not more opaque: 35% plus the rim). The measured lifetimes and
+opacity (D463) are kept: no longer, no brighter cores. WeatherSphere carries it as the fraction of `e_bubble.w`
+(2.25); off, the renderer takes the fraction off and the sizes back.
+
+**Departure from AtmosphereKit:** the kit's crowns are 3 to 12 cm; with D454's 0.4 scale and this 1.25 they are 1.5
+to 6 cm (see D454's note: the owner's "relative scale").
+
+**Cost** (runs ro1_eave and ro5_ro, D465 to D468 switched together, 600-frame means at 1080p): the weather particles 0.131 against 0.157 ms and 0.144 against 0.165 ms; the whole frame up 0.02 ms.
+
+## D466: Drips off eaves that are seen; the carrier's edges over the sea (the owner, 13 Dec 2026)
+
+**Context:** the owner: "do we have the run-offs yet? Those should be on edges of building overhangs, around edges of
+exposed top cover, or tops of exposed doorways; such as huts, towers, sheds/metal canopies, and bunkers", and "If
+there's an overhang above a doorway, such as the huts, then the run-off gets applied to that overhang. Same with
+bunkers and towers, and the carrier decks." D436's drips were not seen at a hut's eave (`eave_hut_rain.png`).
+
+**Found:** a spawn found an eave in its 12 looks over a 20 m disc of 0.5 m texels about one time in twenty, so an
+edge dripped some 2 to 20 drops a metre a second (the measured 250); each was a drop of 6 to 12.5% alpha a pixel or
+two wide. The measured drips show by bending the scene behind them, and no copy of the scene reaches the particles
+here. With eight times fatter drips (a developer's check, run ro2_drip) they came off the hut's eave, some fifteen in
+view.
+
+**Decision:** `native_x_renderer_eave_drips_seen` (WeatherSphere `e_fade.z` 1 on the eave emitters):
+- Within 12 m, 24 looks, the drip starting a fifth of a texel inside the edge (under the roof's own edge, not up to
+  half a texel out in the air), at 6000 a second (3000 hot), the rest of an edge a third as often as a hot spot (an
+  eighth measured).
+- Each drawn 3 sizes wide (1.5 measured) at 25 to 45% alpha, lit by the sky over it (at least 0.8 of the haze's
+  light), and shown only once it has left its edge (a twenty-fifth of its life).
+- The sea's height counts as where it lands: the sea is not in the blocker map, so what drips off the carrier's deck
+  and its island's ledges fell to the sea floor before.
+- Off: D436's numbers.
+
+**Departures from AtmosphereKit (runtime.md 16):** fewer hot spots (a third, not an eleventh, of the rest's rate),
+wider and more opaque drips lit by the sky in place of the refraction the kit's look depends on.
+
+**Cost:** with D465, D467 and D468 (runs ro1_eave, ro3_cov, ro5_ro): the weather particles up 0.02 to 0.03 ms (0.127 to 0.151 at the bunker); the blocker map unchanged (0.03 to 0.11 ms by the place).
+
+## D467: Openings without an overhang drip from their top edge (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Exposed bunker and building windows without glass (such as when glass is destroyed), the
+run-offs apply to those if there is no overhang above them. We also would need to apply it to building destruction
+when edges are exposed."
+
+**Decision:** `native_x_renderer_opening_drips` (WeatherSphere kind 15, spawn shape 5) and
+`native_x_renderer_opening_runoff` (fog pass flag `precip_c.x` +8).
+- Found from the scene's depth near the eye (within 15 m), as the game names no openings: a place on a wall or an
+  underside with something solid 12 cm over it and open air 6, 25 and 50 cm under it in the view, not under cover a
+  metre out from the face in the blocker map (an overhang drips from its own edge, D466/D471). A broken window, a
+  bunker's slit, a doorway's top and a hole in a damaged wall are the same to it.
+- Drips at 1500 a second from such edges (3 sizes wide, sky-lit as D466); the wall below an opening gets more of the
+  walls' run-off film (D436's steep term up to 1.45 times, where the fog pass sees an opening above within 1.65 m).
+- Off the view nothing is found (the blocker map has no openings).
+
+**Cost:** the fog pass's opening run-off 0.02 to 0.03 ms (runs ro3_cov 0.566 against 0.585 ms, ro5_ro 0.514 against 0.546); its drips within D466's.
+
+## D468: Drops and flakes end where they cross what the view shows near the eye (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Objects should also block horizontal rain/snow right? Depending on the angle." and "We also
+want to make sure rain/snow isn't passing directly through any objects."
+
+**Decision:** `native_x_renderer_particle_depth_hits`: the bubbles' rain and snow (the emitters that die on cover) end
+when a step takes them from in front of what the view shows to behind it, within 30 m, read in this frame's depth
+(the weapon's 1.5 m left out); drips off eaves and openings end on what they fall into (a sill, a deck, a rail). The
+blocker map still ends them off the view and under roofs. Measured: weather particles 0.154 to 0.160 ms against 0.128
+to 0.130 with D466 to D468 off (rain 95, wind 0.95, runs ro3_cov_true and false); in the blizzard 0.123 against
+0.122.
+
+**Checked by reading:** the D453 beads, D436 film and D446 rings use the fog pass's cover (`open_here`); D446 splashes
+are born on the blocker map's tops or the terrain; D449's dusting uses `CoverHeight`; D450 and the snow lying go by
+what is open; the lens's wetness and frost are none under cover.
+
+**Cost:** none measured (run ro3_bliz, snow, alone: the weather particles 0.123 ms both ways, the fog pass 0.666 against 0.672).
+
+## D469: Streaks drawn between their ends as the view shows them (the owner, 13 Dec 2026)
+
+**Context:** looking steeply down at the carrier's deck in rain, the owner: "the run-offs look on-screen from this
+angle."
+
+**Decision:** `native_x_renderer_particle_streaks_projected` (WeatherSphere `p_sun_color.w` +2): a streak (rain,
+drips, run-off streams, droplets) is drawn between its two ends, each projected, as wide in pixels as its width at
+its middle; seen end on (its ends nearer each other on the screen than it is wide) it is a round drop. Off: a quad in
+the world along the velocity turned to the eye. The fog pass's own streaks lie on cylinders along the rain's way and
+fade looking along it: not changed.
+
+**Cost:** none measured (run ro6_down: the weather particles 0.170 against 0.168 ms; run ro7_wake with D471: 0.168 against 0.175).
+
+## D470: The weapon's and the vehicles' wetness from the walls' beads and runs, in the mesh's own space (the owner, 13 Dec 2026)
+
+**Context:** the owner: "For the wall wetness shader, should we have that replace our weapon wetness shader too for
+both better quality and continuity?"; then "Ensure the wetness shader is uniform and properly scaled across all
+textures/meshes it's used", and of a first try laid in the texture's UVs: "the sniper rifle with inconsistent size and
+direction between the scope metal and the receiver/bolt below it."
+
+**Decision:** `native_x_renderer_wet_surface_model` (off by default since D477; on, it takes D477's place).
+- The wet copy (D217) is still made in each colour texture's space, so what it lays stays on the model. The host bakes,
+  from the model's own triangles as the game draws them (vertices and indices from the game's memory, the weapon's
+  bones from its constants, a vehicle's world matrix from D217's register), for each texel of a 512 x 512 map the
+  place on the mesh it shows (metres, the weapon's main part's or the vehicle's frame) and the mesh's smooth facing
+  (`wet_bake.cpp`). The beads and runs are laid by that place, never by the UVs: the same size in centimetres on every
+  part and model (the scope, the receiver, a tank's hull), round on stretched or mirrored UVs, unbroken across the
+  texture's seams (triplanar by the facing, as the walls').
+- The world's down in the mesh's frame goes with each copy (60 a second): runs go down along gravity on whatever way
+  the gun is held.
+- The beads: AtmosphereKit surface-weather.md 4.3, the CC0 drops at the walls' tile (2.1 m: beads 0.2 to 1.7 cm
+  across, 0.6 median), on up and side facing parts, fewer facing down; the weapon three quarters as many as a wall,
+  the same size. The runs: 4.4's drip noise (1.5 m tile, its measured pace) on steep faces. The film: D315's darkening.
+- No beads or runs on the hands (D217's skin rules kept). D255 kept: shown while aiming.
+- A model whose vertices are not float positions with float UVs is not baked: it is only darker and wet.
+- **The layer hook:** one weather input a surface (`SurfaceWeather`: wet, frost, dust, snow), one place on the mesh
+  (`MeshPlace`: place, facing, down, how much it faces up), each layer its own function. Built: the wet layer. To come:
+  frost (AtmosphereKit `ice_formation.json`, with the snow job), dust or sand (4.6's dust path, with the dust storm
+  job), and light snow settling on what faces up on vehicles and a little on the weapon (4.6, with the snow job).
+- Off: D458's plain wet weapon and D217's vehicles.
+
+**Cost:** the wet copies 0.026 against 0.036 ms (run ro2_wpn, the weapon in hand; the bake itself is on the CPU, once a mesh). Off by default since D477.
+
+## D471: Drips only from a lip with open air under it (the owner, 13 Dec 2026)
+
+**Context:** on the carrier, the owner: "the run-offs from the side of this LCVB wench should be at the overhang, not
+the side", then "This probably needs to be rechecked for all objects." D436 took any blocker texel more than 1 m over
+its neighbour for an eave and dripped from its top: down the whole flank of a davit's arm.
+
+**Decision:** `native_x_renderer_eave_lips` (WeatherSphere `p_sun_color.w` +4): an eave the blocker map finds is
+checked against what the view shows: down from the top's edge in 10 cm steps (to 3 m) to the first place in open air
+(the view shows something at least 12 cm, or 1.5% of the distance, beyond it); that is the lip, the drip starts there,
+and it must stay open for another 25 cm. A tall side with nothing jutting out gives none (its water is D436's film).
+(First 0.6 and 1.2 m under it: that took the drips off a bunker's slit, some 0.4 m tall over its sill, run ro7.)
+Off the view it is not known, and the blocker map's edge is kept as before.
+
+**Cost:** with D469 (run ro7_wake): the weather particles 0.168 against 0.175 ms, the whole frame the same (3.982 ms).
+
+## D472: The lightning's bolt in the world (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Lightning should also be in-world, not screen-space."
+
+**Found:** the measured bolt (D434, D439) was already a card in the world: hung from its strike's latched place on the
+cloud base along the strike's own way down (55 degree cone), turned to the eye about that axis. Three things made it
+read as drawn on the screen:
+- **The developer's strike** (`NXR_PARITY_BOLT`) was placed anew every 1.2 s straight ahead of the view, leaning
+  across the view: a bolt always in the middle of the screen, following the camera.
+- **One side for the whole card:** turned to the eye from its top only; a bolt near the eye twisted flat toward its
+  foot.
+- **One depth for the whole card:** hidden by the scene at its top's distance. Its foot showed in front of the ground
+  and hills nearer than the strike were cut as one.
+
+**Decision:** `native_x_renderer_bolt_world` (WeatherSphere `p_sun_color.w` +8):
+- The card is turned to the eye about its world axis at each of its ends (an axial billboard), and is hidden by the
+  scene at each pixel by its own depth along the view (its foot goes into the ground; a roof or a hill in front hides
+  what is behind it).
+- It is dimmed by the fog between it and the eye (the fog's density by the distance), to a fifth at most: the light
+  it throws into that fog is the sky's flash's (D440).
+- Off: as before.
+- **The developer's switch:** a third number, `NXR_PARITY_BOLT=<m>,<degrees>,<heading>`, holds its strikes at that
+  world heading from the eye, so the view can turn while the bolt stays. The measured strikes are not changed: each is
+  placed once, in the world, at a bearing from where the eye looked as it started (strikes.rs, the kit's -100 to 100
+  degrees), and stays there.
+
+**The flash (D440):** the sky, the fog and the clouds are already lit toward the strike (the fog pass's glow toward
+`flash.xyz`, the clouds by their distance from it). The scene is lit by a uniform lift of the game's sky and ground
+light, as the game's shaders have only a top and a bottom colour and the sun. A flash from the strike's side would
+mean turning the game's sun and its shadows toward each strike, so it is left as it is.
+
+**Cost:** none measured (run ro9_bolt, a bolt on screen: the weather particles 0.185 ms both ways, the fog pass 0.471 against 0.458).
+
+## D473: The weapon's and the vehicles' beads and runs raised, as glass (the owner, 13 Dec 2026)
+
+**Context:** the owner, of D470 in a test window: "The wetness on the weapons should look 3D like the previous beaded
+shader with runs we had." D470's beads were a flat tint; D217's (kWetPS before D470) were domes.
+
+**Decision:** `native_x_renderer_wet_beads_3d` (the wet copy's `misc.x` 2), on D470's mesh-space layer:
+- **Each bead a dome of glass, its own normal** from the CC0 drops' texture (AtmosphereKit surface-weather.md 4.7
+  step 2: the bead's tilt into the normal) turned to the world: the light from the sky's side. A sharp glint and the
+  sky's reflection on its upper side, the light gathered in a crescent low inside it, a dark rim on its lower edge,
+  and the metal under it drawn in and bent (by the texture's own slope of the bead, a bead's radius in texels from
+  the bake's UVs a metre). Its shadow just below it (4 mm down the world's down).
+- **The runs raised trails:** their slope across them (lit on one flank, in shade on the other), a clearer, brighter
+  line down the middle where they are thick, thinner where the drip noise thins them, and a bead at each run's head
+  (where the trail ends along the way down).
+- **The normal map** gets the same: raised outward from each bead's middle along the texture's slope, as steep as
+  its dome, the runs' trails raised the same way.
+- Kept: D470's sizes in centimetres, the runs down the world's down, the CC0 drops' uneven places (not D217's even
+  grid of dots).
+- **Wood darker only** (the owner: "For weapon wetness, we should still have the rule in place that the wood of
+  weapons don't get the shader, they just get the darker tinting to denote them as wet, like the previous bead work
+  followed"): told as D217 told it, by the texel's colour (warm: red over green by 1.1 to 1.28 times, green over
+  blue by 1.02 to 1.14). There the beads, the runs, their heads, slopes and shadows are all off; only the film's
+  darkening stays. The same goes for vehicles and anything else on this path. The normal map's copy cannot see the
+  colour, so its relief beads are not kept off the wood there.
+- Off: D470's flat beads.
+
+**Cost:** within D470's (the same wet copy's pass, 0.03 to 0.04 ms). Off by default since D477.
+
+## D474: A size factor for each weapon and vehicle (the owner, 13 Dec 2026)
+
+**Context:** the owner: "the scale of the wetness shader may need to be scaled smaller depending on each weapon or
+vehicle to keep consistency." The first person weapons are drawn in their own depth range and projection (D217) and
+may be modelled at another scale from the world; vehicles vary too.
+
+**Decision:** `native_x_renderer_wet_item_sizes`: each item's bake (D470) is divided by its factor from
+`wet_bake.cpp`'s table, so its beads, runs, shadows and the bend under its beads all scale together (0.5 halves
+them). An item is keyed by its first mesh (triangles x vertices x vertex bytes: the same every run, unlike its
+texture's address), else by its kind ("weapon", "vehicle"); 1 where neither is listed. `NXR_WET_SIZE="key=factor,..."`
+overrides it for calibration. Each key and its factor is logged as the item is first baked. Off: every item at 1.
+
+**The table:**
+
+| Key | Factor | Why |
+|---|---|---|
+| (none listed) | 1 | With D477, the cell is D217's on the Thompson (1.4 cm), and every bake so far is in true metres: the Thompson (4455x5697x36) 2.06 UV a metre, the whole texture 0.49 m; the Springfield (4856x6673x36) 1.37 UV a metre. An item modelled at another scale gets its own key here. |
+
+(With D470's CC0 drops, a "weapon" factor of 0.5 was tried first. Their largest read as blotches and trails several
+centimetres long at the hip (runs ro9_us_inf_new, ro9_us_sco_new), where D217's beads were about a centimetre.)
+
+**Cost:** none (one factor a texture on the CPU).
+
+## D475: No run-off on fences, trees, palms and the undergrowth (the owner, 13 Dec 2026)
+
+**Context:** the owner, of a corrugated metal fence on Wake Island in rain with its face covered in beads and streaks:
+"I'm thinking fences and trees shouldn't get the run-offs." Then: "The bridges can have run-offs from them to below
+though."
+
+**Decision:** `native_x_renderer_runoff_keep_out`:
+- The surface weather's mask (D447 to D450) gets a fourth channel, alpha: "no run-off". Battlefield 1943's profile
+  sets it for the undergrowth (D432's `1D287E9327272A17`), the palms (D416's `7F9C4510A49E9322`), the fences and the
+  broadleaf trees (their shaders below).
+- The shaders (runs ro12, ro18: each skipped by NXR_SKIP_VS at a view of it): the corrugated fences' vertex shader
+  `B521AB5FBF795C05` (Wake's hut yard; nothing else went); the broadleaf trees' `6C93E93EE74CD4EB` (their trunks),
+  `7B9E5DB50D267D72` (the same pixel shaders) and `FE66BEA49B1163B5` (Guadalcanal's jungle; the three together took
+  the trees and nothing else). Alpha only for these: their snow is as before.
+- While it rains or the ground is wet at the eye, the mask is drawn with that channel alone when there is no snow
+  (its red, green and blue, snow's, stay empty then).
+- The fog pass draws neither the walls' run-off film (D436, D467) nor their beads (D453) where the alpha is set. The
+  particles start no drips from such a place: not an eave's top or lip (D466, D471), nor an opening's edge (D467).
+- Their wet darkening and gloss are as before. They stay in the blocker map, so they still give cover.
+- Bridges, their decks and railings are not on the list: they drip from their lips as any overhang (D471).
+- Off: as before.
+
+**Also:** the beads' "not within 1.5 m on the weapon" (D458, `precip_c.x` +4) is now read from its own bit. Since
+D467 added +8 it held whenever D467 was on.
+
+**Cost** (run ro21_fence, Wake's fence): the surface mask's pass 0.094 ms while it rains (shared with D481 and D485); the weather particles 0.228 against 0.189 ms, fewer drips started.
+
+## D476: An eave's drip from the edge the view shows, out past it, under its lip (the owner, 13 Dec 2026)
+
+**Context:** the owner, looking down at the carrier's deck by its edge under a davit: "I think some of these run-off
+drips are meant to be over the carrier deck's edge to the ocean below, but are showing from the wrong side of the
+object, making them look like they are on-screen?"
+
+**Found:** the blocker map's half-metre texel says only that an edge lies somewhere in it. D466 started the drip a
+tenth of a metre inside the texel's side, 3 cm under its top, so it could be up to half a metre inside the deck's
+footprint. D471's lip search then went down from that place.
+
+**Decision:** `native_x_renderer_eave_edge` (WeatherSphere `p_sun_color.w` +32), with D471:
+- The search runs across the texel along the step's way out (toward the lower texel, in the world), from 5 cm past
+  its side inward in 5 cm steps at the top's height, to the first place the view shows as solid. That is the edge.
+- From just inside that edge it goes down to the edge's underside: the lip, with a quarter metre of air under it.
+- The drip starts 5 cm out past the edge, under the lip: in the open air, never over the top it drips from.
+- No edge seen, a tall side, or a fence's or a tree's (D475): none. Off the view: as before.
+- **Depth:** every drip is hidden by the scene's depth at each of its pixels (the particles' `behind`, a hard step
+  for the drips), as the other particles. This was checked and was already so.
+- Off: D471's lip under the texel's side.
+
+**Cost** (runs ro32_drip and ro32_deck, D476 and D469's keep-out switched together, 600-frame means at 1080p): by the
+bridges and the carrier's edge the weather particles 0.184 against 0.209 ms, the whole frame 4.130 against 4.154; on the
+deck under the davit none (0.170 against 0.169 ms).
+
+## D477: D217's weapon and vehicle wetness kept, in metres and down the world's way down (the owner, 13 Dec 2026)
+
+**Context:** the owner, after D470 and D473: "Maybe we should just stick with the previous weapon wetness, and instead
+just improve it following our current to-do list; scaled per weapon to keep consistency, runs by gravity, more
+frequent and faster runs in heavier rain or storm."
+
+**Decision:** `native_x_renderer_wet_beads_metric` (on; the wet copy's `misc.x` 3):
+- **The look kept:** D217's kWetPS beads and runs and their glass look (drawn in, glint, sky, crescent, rim, shadow)
+  stay the base, in the colour and the normal map.
+- **Size:** they are laid in metres, not texels. D470's bake gives each texel its place on the mesh, so its metres
+  along the texture's x and y are known. The bead cells are 1.4 and 0.7 cm, D217's 30 and 15 texels on the Thompson,
+  on every part of every model: the scope and the receiver alike. D474's table scales an item modelled at another
+  scale. At a seam of the UVs, or a texel the bake missed, there are no beads, only the wet.
+- **Runs by gravity:** the runs' columns lie across the world's way down as it crosses the texture there, and their
+  heads creep down it (over 0.5 m spans), so they turn as the gun tilts. None on what faces up or down.
+- **Rain:** in light rain a quarter of D217's share of columns, at half its pace. In heavy rain or a storm most of
+  them, twice its pace.
+- **Varied places:** each bead jittered over three quarters of its cell (half before), and the share of cells with a
+  bead varied by a slow noise across the surface (0.45 to 1.55 times). Not D217's even field.
+- **Kept:**
+  - wood and skin only darker (D217's warm test, the hands' shaders);
+  - the sights clear while aiming (D255);
+  - none on the scope's glass (its own texture, not wet).
+- **D458's plain weapon** is a switch again, off by default (`native_x_renderer_weapon_wet_plain`). D470's mesh-space
+  model and D473 stay behind `native_x_renderer_wet_surface_model` (off).
+- **The layer hook:** D470's `SurfaceWeather` (wet, frost, dust, snow) and `MeshPlace` stay in wet.glsl. Frost, dust
+  and settling snow plug into this path the same way: each a function of the texel's place and facing from the bake
+  (`MeshPlaceAt`) and its amount (`wind_c`), applied after the wet in the copy.
+- Off: D217's in the textures' own UVs.
+
+
+## D479: one implementation per effect at a time (the owner, 13 Dec 2026)
+
+**Context:** the owner: "We shouldn't have any of our older effects layered in with the imported AtmosphereKit
+effects." Every weather effect that now has an AtmosphereKit-based version was checked for its older one drawing with
+it by default.
+
+| Effect | Older path | Kit path | Drawn together before | Now |
+|---|---|---|---|---|
+| Near rain streaks | fog pass's six cylinders (D189-D305) | GPU particle rain (D434, `particle_rain`) | No: the four cylinders within 22 m are skipped (fog flag 2048). The two past 22 m are the distance's rain, not drawn by the particles. | Kept. |
+| Rain kick-up splashes | fog pass's kick-up (D189 era) | particle crowns and droplets (D435, D446, D454, D459) | No: skipped with flag 2048 | Kept. |
+| Rain rings on the ground | fog pass's `Drop()` rings | CC0 ripple flipbook and the drops' own rings (D435, D446, `rain_rings`) | No on the ground (D446: the old ones only on the sea). **Yes on the sea**: both within 30 m. | Fixed: `kit_only` turns the old rings off wherever the kit's switch is on. |
+| Near snowfall | fog pass's flake cylinders (D302) | particle snow (D437, `particle_snow`) | No: the near cylinders are skipped (flag 4096); the far ones are the distance's snow. | Kept. |
+| Lightning | lightning.rs slots and the fog pass's bolt | parity strikes, particle bolt (D440, `parity_lightning`) | No: `ParityLightning()` returns early from the old strikes, flash and bolt. | Kept. |
+| Roof and eave drips | RoofDrip and RoofSplash kinds (0, 1) | eave and opening drips, streams (D436, D466, D467) | No: kinds 0 and 1 are not emitted. | Kept. |
+| Wet spots | the fog pass's general wet darkening | RainSpot (D435) | No: the darkening is the ground's wetness, not spots. | Kept. |
+| Wall run-off | none older | D436 film, D453 beads | n/a | |
+| Lens drops | D179-era lens drops | CC0 lens (D451, `lens_textured`) | No: either/or. The old one is the default (D462, the owner's choice). | Kept. |
+| Lens frost | D452 bent frost | D455 frosted layer, D464 measured front | No: either/or (`lens_frost_layer`). | Kept. |
+| Weapon and vehicle wetness | D217 kWetPS | D470 mesh-space layer | No: either/or. D217's (improved, D477) is the default (the owner's choice). | Kept. |
+
+**Decision:** `native_x_renderer_kit_only` (on; the fog pass's precip_c.x +32): with the kit's rain rings on, the
+older rings are drawn nowhere. Off: as before. The rule is in WeatherSphere's docs/lessons.md ("One implementation
+per effect at a time").
+
+## D481: puddles only on the ground, never on vehicles (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the jeep from its seat in the rain: "The jeep's hood and windshield looks like a puddle on
+the vehicle. Puddles should not be able to form on vehicles." The fog pass's puddle test (D433) looks only at the
+depth's flatness and slope, so the jeep's flat bonnet and folded windscreen got puddle water, its reflection and the
+ripple rings.
+
+**Decision:** `native_x_renderer_puddle_ground_only` (on; the fog pass's precip_c.x +64): the vehicles' draws (the
+wet copy's list, D217: the jeeps', tanks' and landing boat's bodies) are drawn into the surface weather mask's alpha
+(D475's "not the ground" channel), and no puddle, reflection, ripple or ring forms where it is set. The vehicles keep
+their own wetness (D477). The mask is on while it rains or the ground is wet. Off: as before.
+
+**Not covered:** a model that is not in the wet copy's list (the aircraft) is not marked. Their wings are seldom flat
+and level on the ground, but a parked plane's wing can still get a puddle; listed as an exception.
+
+## D480: rain, drips and droplets as clear water (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The run-off droplets might be a little too big, and a little too opaque. Can we get rain and
+run-off to have more of a reflectiveness and transparency, like the current wetness shader on the camera?" D436 and
+D466 drew the drips as lit sprites, because the particle pass had no copy of the scene to bend. To be seen at all they
+were widened to three sizes (the measured 1.5) and given 0.25 to 0.45 alpha.
+
+**Decision:** `native_x_renderer_particle_clear_water` (on; the particles' p_sun_color.w +128):
+- The particle pass gets a copy of the view's colour, taken just before it draws (the lens pass's own copy texture,
+  reused, so there is no new memory; one copy of the view a frame, only while it rains or the surfaces drip).
+- The rain's streaks, the eave and opening drips, the run-off streams (the drop sheet) and the splashes' droplets (the
+  crisp ones, not the crowns) are drawn as clear water:
+  - the view behind each, bent through it: a lens across its width, the image turned over within it;
+  - a thin rim of the sky's light at its edges (Fresnel: 0.04 plus the cube of how far off its middle);
+  - a small glint of the sun near its upper side;
+  - its own tint 6%;
+  - drawn as fully as its shape and fade allow, up to 0.8, since what it shows is mostly the view behind.
+- The eave and opening drips go back to the measured width (runtime.md 16: 1.5 sizes, from D466's 3), and the drips'
+  and streams' alpha is 0.7 of D466's.
+- The kit's own rain_fall refraction flag (RoofDrip's n[8].w 2, "refraction") brightens by the scene; this follows its
+  intent (the drop shows the scene behind) with the lens's look the owner asked for.
+- **Against the sky** (run ro15_cw: the bridge's drips were gone against the bright sky, the view behind them being
+  the sky itself): the bend also shows what lies a little below the drop (a wide-angle lens, 3.5% of the view's height
+  at its thickest), and the rim is at least 0.35 where the drop is thin (a pixel or two across).
+- **Cost** (runs ro16, the carrier's deck in a storm, 600-frame means at 1080p): the weather particles
+  0.179 ms both ways, the whole frame 3.982 against 3.993 ms (the view's copy and the refraction within the noise).
+- Off: lit sprites, as before.
+
+## D482: no beads on a vehicle's controls, chosen by the model's parts (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the jeep from its seat: "Let's keep the beads off the steering wheel though". The same
+holds for a stick, a dashboard and gauges, and a cockpit's inside.
+
+**What was wrong first:** the first version cleared what lay within 1.1 m of the eye, in the vehicle mesh's frame. The
+owner, of its shots (c35jeepzoom.png): "the beads are still on the jeep's steering wheel, but now missing from the
+body/hood of the vehicle". The wheel is its own part (bone 5), with its own matrix, so its vertices lie near that
+part's origin, not near the eye. The bonnet in front of the seat was within the reach, so the earlier "Shown" here
+misread the shots.
+
+**Decision:** `native_x_renderer_wet_controls_clear` (on):
+- The profile lists each model's controls (bf/src/night_lamps.cpp, from runs ro38's per-part boxes):
+  - parts by number;
+  - a box in the main part's own frame, for what is one with the body.
+- The models:
+  - the Willys: part 5, its wheel, and a dashboard box on part 2;
+  - the landing boat: part 5, its wheel;
+  - the Corsair and the Zero: a cockpit box on the fuselage (parts 12 and 10).
+- D470's bake marks those triangles' texels (the facing's w 2). The wet copy gives them no beads or runs, only the
+  wet's darkening. Never by the eye's distance.
+- Off: beads there too.
+
+**Result** (runs ro42_jeep, from the seat; c42jeep.png): on, the wheel's rim clear and the bonnet beaded. Partly
+verified: the off run's seek failed. The Corsair and Zero boxes are estimates from the part boxes and are unverified
+from their cockpits.
+
+## D478: each sprite only its own cell; a wet spot not fogged grey (the owner, 13 Dec 2026)
+
+**Context:** the owner, of a soft grey rectangle of stacked horizontal bands on the dark carrier deck in a storm: "Why
+are these rain impact sprites showing up?"
+
+Which emitter: the same deck view in a storm was run with each one turned off in turn (NXR_PT_OFF, a developer's
+switch added for this; runs ro14_old, ro14_off6, ro14_off7, ro14_off4, ro14_new).
+- With the wet spots (6) or the puddle splashes (7) off, nothing changed.
+- With the crowns, their droplets and the eave splashes (4, 5, 9) off, the pale blocks went.
+
+So it was the crown's flipbook, drawn on a quad facing the eye (D483 turns it upright). Two faults were found on the
+way and fixed:
+- **Sampling:** the sheets were sampled with plain filtering and all their mips, so the filter and the lower mips
+  reached the next cell or frame.
+- **Wet spots:** a wet spot (a darkener) was blended with the fog's colour mixed in, so in a dense storm it drew as a
+  pale grey patch.
+
+**Decision:** `native_x_renderer_sprite_cells` (on; the particles' p_sun_color.w +64):
+- Each sprite samples only its own cell: the mip from the quad's own coordinates, held to where the cell is still 8
+  texels across, and the coordinates kept half a texel of that mip inside the cell.
+- A wet spot only darkens: no colour, alpha times (1 - fog).
+- Far splashes are not inflated into blocks: the crowns' pixel floor is 1.6 pixels, and fainter beyond it (D443, D454).
+- Off: as before.
+
+## D483: a crown stands on the surface it hit (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The sprite crown of the impact splash looks either rotated 90-degrees to the right, or in a
+direction other than splashing away from the direction of impact." The crowns were the one asymmetric sprite still
+drawn on a quad facing the eye (its side the view's right, its up the view's up). Looking down, or with the view's up
+not the world's, the spray pointed across the deck.
+
+**Decision:** `native_x_renderer_crown_upright` (on; p_sun_color.w +256):
+- A crown's up is the world's up: the normal of the ground and the deck, where the landings are found.
+- It is turned to the eye only about that axis: an axial billboard, its side across the up and the way to the eye.
+- Its foot is a quarter of its height under the surface.
+- It is mirrored left to right at random, never turned.
+- Its own droplets (D459) fly in the quad's frame, so they rise along the same up.
+- Seen from steeply above (the way to the eye within some 12 to 30 degrees of the up) it fades out; its spot and ring
+  stay.
+- Off: a quad facing the eye, as before.
+
+## D484: the splashes as clear water too (the owner, 13 Dec 2026)
+
+**Context:** the owner, after D480: "Can we get those rain impact and splash/bounce layers to also do the same
+reflectiveness and transparency as the rain?"
+
+**Decision:** `native_x_renderer_particle_clear_splashes` (on, with D480's switch; p_sun_color.w +512):
+- The splash crowns (with their own droplets, D459), the eaves' splashes and the puddles' jets are drawn through the
+  same function as the rain and the drips (draw_ps.glsl's ClearWater, one look for every water sprite so they cannot
+  drift apart).
+- Each has a thickness (a crown's or a jet's from its flipbook's coverage, a droplet round, a streak round across its
+  width), and the view behind is bent by that thickness's slope on the screen, up to its own size.
+- A thin Fresnel rim of the sky's light, a small glint of the sun, its own tint 6%.
+- The measured lives and sizes and D483's upright crowns are kept.
+- The wet spots stay a darkening (D478).
+- Off: lit white splashes, as before.
+
+## D485: sandbags only darken when wet (the owner, 13 Dec 2026)
+
+**Context:** the owner, of sandbag walls at Guadalcanal's jeep spawn in the rain, white blotches on their tops: "Let's
+also skip sandbags getting the wetness shader. They'll just keep their dark tint when wet."
+
+**Found:** the white patches were D433's puddles. The bags' tops are flat and level and open to the sky, so the fog
+pass laid a puddle on them mirroring the bright sky, with the posts' dark reflections in it (run ro15_jeep, both
+before and after D481). Not snow (none lay) and not a doubled effect.
+
+**Decision:** `native_x_renderer_wet_darken_only_cloth` (WeatherSphere `precip_c.x` +128):
+- The surface weather's mask gets a second value in its alpha: a half, "cloth": the wet's darkening only. The
+  profile's channel 16 marks such draws, drawn with their own pixel shader writing 0.5 to alpha. Battlefield 1943's
+  profile sets it for the sandbags' vertex shader `E3AD39B45EE2220E` (run ro20: skipped, every sandbag wall at
+  Guadalcanal's jeep spawn was gone and nothing else).
+- Where the alpha is a half, the fog pass draws no puddle, no sheen (WetGloss), no rain rings, no run-off film and
+  no beads. The wet darkening is as on any surface.
+- The fences' and trees' "no run-off" (alpha 1, D475) is unchanged: they keep their sheen.
+- The rain's splashes still land on the bags.
+- Off: the sandbags as any other surface (puddles on their tops).
+
+**Result** (runs ro23, the same build, the switch off and on, Guadalcanal's jeep spawn in a storm): off, the bags'
+tops carry the white puddle patches; on, they are only darker, with the rain's splashes landing on them. A flat post
+top beside them keeps a small puddle (wood is not cloth). The mask's pass costs 0.08 to 0.11 ms (it was already drawn
+for D475 and D481).
+
+## D486: the landing boat and the Corsair known as vehicles in the rain (the owner, 13 Dec 2026)
+
+**Context:** the owner's gaps after D481 and D482, relayed: the tank, the landing craft and the aircraft checked wet:
+"Aircraft: add them to the wet-model list. Parked wings get no puddles, cockpits no beads, the outer skin gets beads."
+
+**Found:**
+- The wet copy's list (D217) was the night lamps' models (D163): the jeeps and the tanks. The landing boat and the
+  planes have no lamps, so their draws were the world's: D433's puddles on their flat tops, no beads.
+- The landing boat (gen_Landingcraft's Main_Body: 19242 and 9303 indices) is placed by c23 (run ro24_plane: its
+  translation the boat's place on the carrier's davit). The Corsair is one draw of 20778 indices, every part its own
+  matrix from c17; c26 is its body's (run ro29_corsair: the plane's place on the deck, the eye 1.4 m from it in the
+  cockpit).
+- Both keep their places in four half floats, not three floats. D470's bake took only floats, so even listed they got
+  no bake, and D477's metric beads need one (run ro34_lcvp: "stride 28, attributes 32@0 ..."). The bake now reads
+  halves for a vehicle (not for a weapon: those as before).
+
+**Decision:** `native_x_renderer_wet_unlit_models` (on):
+- The profile lists models with no lamps beside the lamps' (bf/src/night_lamps.cpp): the landing boat (19242 and
+  9303, c23) and the Corsair (20778, c26). The renderer takes them into the wet copy's list only with the switch.
+- As vehicles they get D481's "not the ground" (no puddles on wings, decks or hulls), D477's beads on their skin and
+  D482's clear controls round the eye (the cockpit, the boat's wheel).
+- Off: drawn as the world, as before.
+
+**Not covered:** the Zero (the seeker could not reach the Japanese carrier's planes in a test match: BF_DEV_HUMANS_TEAM
+left the player American). Its index count is still to be read the same way. There are no trucks in the game.
+
+**Result** (runs ro35, the same build, the switch off and on): the boat baked ("a vehicle mesh into a texture's bake:
+6414 triangles"), its inside beaded on, none off; the Corsair baked (6926 triangles), and from its cockpit
+D482 fired at 1.4 m: the cowling only darker on, the puddle's sheen on it off. From the chase view the plane is too far
+in the storm's haze to tell beads.
+
+**Cost** (runs ro35, 600-frame means at 1080p): with the boat in view the wet copies' pass 0.105 ms (none before),
+the whole frame 4.078 against 4.131 ms; in the Corsair the wet copies 0.065 ms and the surface mask 0.034 ms (neither
+drawn before there), the whole frame 3.241 against 3.400 ms.
+
+## D487: the clear-water sprites with no bending (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the carrier's deck by the davits in a storm (c_deck.png): "rain now looks like larger white
+streaks, and there's some sort of ghosting/shadow of the Davits. What's going on here?" Then, of the fix: "Or we
+remove the bending all together."
+
+**Found** (runs ro37, the same deck view, switches against the build before this batch): the davit's ghost and the
+smeared streaks came and went with D480's clear water alone. With D480 off, or the whole batch off, the view was
+clean; with D469's projected stretch off, or the eave drips off, both stayed. D480 bent each drop's view of the scene
+up to 3.5% of the view's height, at up to 0.8 alpha: near streaks across a dark davit and a bright sky drew a dark copy
+of the davit over the sky and wide pale bands over the davit. The streaks' 2.5-times width (D490) made the bands wider.
+
+**Decision:** `native_x_renderer_particle_clear_unbent` (on; p_sun_color.w +1024):
+- The rain, the drips, the crowns, the droplets and the puddle jets keep D480's and D484's one clear-water function,
+  without its bending: no sample of the scene's copy.
+- Clear water is a low body (alpha 0.12 to 0.4 by the Fresnel term), a body a little darker than the sky, a subtle rim
+  of the sky's light and a small glint of the sun.
+- The scene's copy is no longer taken while it rains, except for D454's white splashes, which still read it when
+  D484 is off.
+- Off: D480's bending through the scene's copy.
+
+**Result** (runs ro42_deck, the same view and storm; c42deck.png): before this batch, clean; with D487 to D491 off,
+the ghost and the smeared streaks; with them on, neither, the rain faint and clear. A level view in the rain the same.
+
+## D488: the rain's impact layers as the kit measures them (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The rain impact effects still look a bit too blob-like, as if all the layers (crown, splash,
+bounce, etc) are all directly on top of each other."
+
+**Found:** D459 drew the droplets inside the crown's own quad, with its centre, its life and a fifth of its size, so
+they rose 1 to 4 cm and never left it. D454 and D465 scaled every layer by 0.4 x 1.25. A puddle jet fired under every
+raindrop on a puddle, but the kit's puddle splash (runtime.md 10.6) is for bodies and feet.
+
+**Decision:** `native_x_renderer_splash_kit` (on), the kit's impact_splash (v1.3.0) for each layer:
+
+| Layer | Ours before | The kit's, now | Why ours differed |
+|---|---|---|---|
+| crown size | 3-12 cm x 0.4 x 1.25 (1.5-6 cm) | 0.075 m +-60% (3-12 cm) | D454's "reference" scale, D465's presence: neither the owner's |
+| crown life | 0.1-0.2 s | 0.1-0.2 s | (D463 had already restored it) |
+| crown alpha | 0.26-0.55, fading over the last 60% | 0.4, fading 1 to 0 over its life | D463's "measured x 1.3" |
+| crown offset | 4 cm along the normal | 1 cm | D446 |
+| crown facing | upright on the normal (D483) | camera-facing | the owner's choice (D483), a departure; to be revisited (camera-facing with random rotation) |
+| droplets | drawn inside the crown, 2-4, 1-4 cm high | own particles, 3 a landing, 1.6 +-0.4 m/s up a 50 degree cone, gravity 9.81, 0.12-0.16 s, 0.75-1.8 cm, alpha 0.5 held to 70% | D459 |
+| wet spot | alpha 0.3-0.45 x amount, 2 cm up | 0.45 x amount, 4 mm up | D446 |
+| puddle jet | one under every raindrop on a puddle | none (the kit's is a body's or a foot's) | D435 |
+| ripple rings | 8.75-17.5 cm at the end, 0.15-0.25 s | 0.131 m +-33% grown x0.5 to x5, 0.15-0.25 s | not changed yet: drawn by the fog pass's ring cells |
+
+- The droplets are spawned at random landings within 8 m, three for each crown, not at each crown's own point.
+- Off: D454 to D465's.
+
+**Unverified:** the frame strips (runs ro42_strip, the particles' clock slowed 50 times) were taken but not yet read.
+
+## D489: every weather particle hidden by the world's depth (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The rain streaks and its impacts should not be able to be seen through objects", and "I've
+been able to see streaks and impacts through walls of buildings and sandbags. There could be more instances of this."
+
+**Found** (run ro41, the particles drawn as the depth they read): the particles are drawn at the frame's end (the
+upscale resolve). On foot the game has by then cleared the depth for its first-person weapon (D162, D267), so it held
+only the weapon. Every sprite over the world passed its test; only those over the weapon were hidden.
+
+| Draw | Depth it read | Wrong? |
+|---|---|---|
+| near streaks, eave and opening drips, run-off streams | the view's, at the frame's end | yes, on foot |
+| crowns, droplets, wet spots, puddle jets, eave splashes | the same | yes, on foot |
+| snow's flakes (near, far, blowing), sleet | the same | yes, on foot |
+| the bolt | the same (and the cloud) | yes, on foot |
+| the simulation's depth checks (D467's openings, D468's hits) | the same | yes, on foot |
+| the far rain (the fog pass's cylinders) | the world's copy (D267) | no |
+
+All of them use the same full-resolution, current-frame depth, with the right reversed compare, a point sampler and
+a soft fade that is zero behind. Only the moment was wrong.
+
+**Decision:** `native_x_renderer_particle_world_depth` (on):
+- The particles' draw and simulation take the nearer of the view's depth and the world's copy from before the
+  weapon's clear (D162's, made every frame with this switch), so the weapon still hides them.
+- Off: the view's depth alone.
+
+**Not covered:** the splashes still spawn from the blocker map's tops and the terrain. Small models not in that map
+(sandbags) get landings on the ground under them. Now hidden by the depth, except D446's 25 cm slack for sky-lit
+splashes.
+
+**Result** (runs ro42_hut, Wake's airfield on foot; c42hut.png): off, splash specks over the side of a parked Sherman;
+on, none.
+
+## D490: the near rain at the measured width (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the deck: "rain now looks like larger white streaks". WeatherSphere drew the near streaks
+2.5 times the measured 4 mm (D434), so 1 cm bars near the eye.
+
+**Decision:** `native_x_renderer_rain_width_measured` (on):
+- The measured width.
+- Past a few metres the pixel floor (draw_vs.glsl) keeps them a pixel wide and fades them by their share of it.
+- Off: 2.5 times.
+
+**Result:** part of c42deck.png's fixed column (with D487).
+
+## D491: the kit's rain volume, to compare (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Let's try using the kit's own method to compare."
+
+**Decision:** `native_x_renderer_rain_kit_volume` (off until the owner picks), the kit's presets/effects/rain_fall.json
+(v1.3.0):
+- **The streaks:**
+  - a 25 m cylinder 15 m high, its base 2 m under the eye;
+  - shifted toward the view's flat forward by forward_bias x half the radius (0.9 x 12.5 m). This is the kit's own
+    approximation, per core.behaviors.json and the Godot adapter's placement, which also moves the cylinder up and
+    upwind by half the drop's velocity;
+  - born anywhere in it and wrapped to its far side when they leave it;
+  - 1.5-2.5 s, 7 m/s +-15%, alpha 0.5, 60000 slots (30000 a second at full rain).
+- **The splashes:** the impact probes': 600 a second x intensity within 10 m (crowns and wet spots), three droplets
+  each.
+- The measured streak width (D490) is kept.
+- Off: WeatherSphere's box of 22 m, +12 to -5 m, and a crown under every drop within 20 m.
+
+**Unverified:** the comparison runs were stopped at the first (the pause).
+
+## D492: the falling snow as measured (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Let's focus on getting the snow done right now". The game's own numbers come first (captures
+33149, 68405 and 70857, weather-spec-package.md's SNOW and its refinements). Where they differ, they override the
+kit's older ones.
+
+**Decision:** `native_x_renderer_snow_measured` (on; p_sun_color.w +2048), for the near and the far flakes:
+
+| What | Measured | Ours before |
+|---|---|---|
+| width | 1.5-3.6 cm, at that width (the pixel floor beyond) | the same, drawn 3 and 2 times as wide |
+| length | along the velocity, 1 + 1 to 12 sizes at 7 m/s: light some 3-11 cm, a blizzard 5-30 cm | round, a little stretched in a gale |
+| speed | light 2 m/s at 45 degrees, a blizzard about 6.6 m/s at 22-32 degrees: fall 1.4 to 3 m/s, drift's full speed 6 m/s | fall 1 to 1.6 m/s, drift's full speed 15 m/s |
+| alpha | light 0.26, a blizzard 0.19 (the median), rising from 0.54 to 1.46 times that from 1 m to 25 m (0.108 to 0.292) | 0.85-0.9 near, 0.8-0.9 far |
+| density | near cluster within 4 m: some 10 a cubic metre at full snow; far within 25 m: about 1 | near 12000 slots in 21 m, far 60000 in 44 m |
+| light | the fog's colour x Snow Ambient 3.51, plus the scene behind raised to 5.5 c^4; no sun | sky and half the sun |
+
+- The scene's copy is taken while it snows (for the 5.5 c^4 term).
+- Off: WeatherSphere's.
+
+**Not covered:** stuck flakes (2.25-3.75 cm for 1.5 s where they land). Lightning stays off in snow (D457).
+
+**Result** (runs ro43, Wake's airfield on foot, light snow at wind 0.3 and a blizzard at wind 1, off and on;
+c43.png): the flakes stretched and seen in light snow, and long sideways streaks in the blizzard.
+
+**Cost** (600-frame means at 1080p): the weather particles 0.114 against 0.127 ms in light snow, and 0.119 against
+0.130 ms in the blizzard. The whole frame is within its noise.
+
+**Amended (13 Dec 2026, the AtmosphereKit update, runtime.md "Particle drift"):** the snow's full-wind drift is
+6.5 m/s sideways at W 10 (the measured drawn drift; the weather actor's 15 is 2-3 times too much). D492 had 6.0 with a
+blizzard fall of 3.0 m/s, about 63 degrees from vertical; now 6.5 with 3.6 m/s down (±15%): 57.5 to 64.8 degrees,
+61 on the mean, inside the measured 58-64, and 7.4 m/s in all against the measured 7.3. Light snow unchanged.
+
+## D493: the snow cover's rates as measured (the owner, 13 Dec 2026)
+
+**Context:** as D492. The measured surface rates (1 Hz logs) are linear: build-up +0.0075/s (bare to full in about
+133 s), melt in rain -0.011/s (about 91 s).
+
+**Decision:** `native_x_renderer_snow_rates_measured` (on):
+- The rain map's cover grows at 0.0075 a second at the heaviest snowfall (by the snow falling there).
+- It melts at least 0.011 a second where rain falls over freezing. D302's melt by the degrees and the sun stays
+  otherwise.
+- Off: D302's (600 s to build).
+
+**Result** (runs ro44_build, a blizzard on Wake's airfield from bare, shots at 40, 80, 120 and 160 s; c44.png): off,
+no cover by 160 s; on, the ground white by 80 s and nearly whole by 160 s, the roads bare (D450).
+
+**The rest of the cover, checked against the measurements:**
+- Ground albedo 0.945 x Snow Color 0.9 is 0.85, which is SNOW_ALBEDO already.
+- Our snow is lit as diffuse, so the measured roughness 0.70 adds no term yet.
+- The 12 cm depth is for the trails (item 5).
+- §4.6's slope test gives a vertical face snow only from its wind shift (at most 0.3 at full wind). That is not enough
+  for cover after the -0.2 bias, and the G-buffer agrees: cliff faces 0.18, a boulder's side 0.43, against 0.80 on
+  its top. So the measurement backs "vertical faces get no cover", with only a slight windward share on steep but
+  not vertical faces.
+
+## D494: the lying snow from the kit's CC0 snow textures (the owner, 13 Dec 2026)
+
+**Context:** the owner chose "Textures first" for the snow cover: the kit's snow_normal, snow_rough_normal,
+snow_windswept_normal and snow_scatter in the fog pass, tiled in the world at the kit's scale with no repeat or
+stretching on slopes, the wind-swept normal by the wind, a soft noisy cover edge in place of c44's hard line, and the
+ground fading under as the cover grows, so 160 s "reads as snow, not grey fog".
+
+**Decision:** `native_x_renderer_snow_kit_textures` (on; kFogPS's precip_c.x +256):
+- Data (WeatherSphere data/particles, CC0): snow_normal.png (rg settled, ba trodden, 512²), snow_swept.png (the two
+  wind-swept layers, 512²), and the surface noise's g in snow_scatter.png's alpha.
+- Cover as surface-weather.md §3.2: `saturate(8 (cover x slope - surface_noise.g - 0.2 scatter))`, the scatter a
+  tile every 5 m and triplanar on slopes (§4.6's blend: xy/zy by |n.x|, then xz by |n.y|).
+- Normal as §3.4/§4.7: the snow normal (5 m, triplanar) plus the wind-swept layer (chosen by the wind's z) x 0.7,
+  scaled in from 2 to 12 m/s of wind.
+- The relief lit even under an overcast: up to ±20% along the light's way over the ground (the sun's side).
+- A thin layer shows the ground's grain through it (its brightness against the 6-pixel ring round it), fading out
+  between cover 0.45 and 1 (the kit's depth 0.12 x cover).
+- The kit does not specify a sparkle or subsurface term for lying snow (only for icicles); the D438 sparkle stays.
+- Off: D438's cover as before.
+
+**Result** (runs ro45-ro52, a blizzard on Wake's airfield on foot, level and looking down, shots at 40, 80, 120 and
+160 s, with D497; c_final.png, c_close.png): the cover's edge breaks into the scatter's patches; the gravel's grain
+shows through the thin layer and fades under it by 160 s. The cover reaches full later than D438's (the kit's surface
+noise holds it back to about cover 0.5). Under the blizzard's overcast the full cover is still a light grey: its
+brightness is the measured albedo under that light.
+
+**Cost** (600-frame means, 1080p): fog and rain 0.692 → 0.705 ms level, 0.750 → 0.797 ms looking down (with D495's
+map); the whole frame within its noise.
+
+## D495: snow builds up again under a destroyed roof (the owner, 13 Dec 2026)
+
+**Context:** "Interiors under destroyed roofs build up over time; intact ones stay clear; a little blows in through
+windward openings." The rain map's 200 m cover grows everywhere and the fog pass only holds it off while a roof
+stands, so a destroyed roof's floor showed the full cover at once.
+
+**Decision:** `native_x_renderer_snow_shelter` (on):
+- kSnowShelterCS: 512² texels of 0.5 m round the eye, every 8th fog pass, from the blocker map (D304) and the
+  heightmap: r the snow fallen since the place was last under cover, g that cover's top, b how long under it.
+  Covered for over 20 s (more than 0.9 m up) resets r; walkers do not clear trails. A place new to the map is taken as
+  long open.
+- The fog pass scales the lying snow under a former cover (P under its top less 0.4 m) by r over the cover outside.
+- Intact roofs: as before (the cover test). Windward openings: under cover, up to 30% of the outside cover within
+  2 m of an open place upwind, in winds from 2 to 10 m/s.
+- NXR_SHELTER_TEST=<from>,<to> (a developer's): the whole map under a roof 5 m up between those seconds.
+- Off: as before.
+
+**Result** (runs ro46_shel, ro52_shel: NXR_SHELTER_TEST=20,70, looking down): the ground bare until 70 s, then the
+snow builds again at the measured rate, partial at 160 s, where the cover without the test is full. No destroyed roof
+was tested in play: the test stands in for one. Intact roofs and the windward share were not checked in a run.
+
+## D496: stuck snowflakes (the owner, 13 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_stuck` (on): WeatherSphere's emitter kind 16 (SnowStuck): a flake where the snow
+lands within 10 m (spawn shape 3, faces up 0.5 or more), lying flat, 2.25-3.75 cm, alpha 0.4-0.59, 1.5 s, lit as
+D492's flakes and grey 0.8-1.0 (weather-spec-package.md, Stuck snow). As many as the near flakes land (1500 a second
+over 12 m), by the snow. Off: none.
+
+**Result:** the flakes are drawn (particles 0.119 → 0.125 ms) but at 2-4 cm are hard to pick out in the blizzard's
+shots at standing height.
+
+## D497: the snow's cover seen along its measured lean (13 Dec 2026)
+
+**Context:** the hard stepped "diagonal line" in c44 and in D494's first runs (ro45 to ro50) was not the roads (D450),
+the soft cover (D445), the surface mask (D447-D449), the slope, the sea test or the rain map (each turned off or shown
+in a debug view in turn). It was the lee of a parked Sherman in the blocker map: D304 sees the snow's cover along a
+lean of the wind's speed over 6 m/s, at most 4 m a metre, so in a blizzard a 2.7 m hull kept some 11 m of ground bare,
+edged by the hull's stepped outline. The update (runtime.md, Particle drift) gives the flakes' measured lean: 6.5
+m/s sideways at full wind over 3.6 m/s down (D492 as amended), about 1.8 m a metre.
+
+**Decision:** `native_x_renderer_snow_lean_measured` (on): the snow's lean for the blocker map is the wind's way x 1.8 x
+(W / 16.5 m/s)^1.5. Rain's lean is unchanged (rain work is parked; its measured 6.75 m/s drift is noted for later).
+Off: D304's.
+
+**Result** (runs ro51, a blizzard on Wake's airfield looking down at 160 s; c_final.png): off, the long bare patch
+with its stepped edge; on, the ground covered round the tank's foot, the cover's edge broken by the kit's scatter.
+
+## D498: snow without debug colours or texel stairs, held to a texture spec (13 Dec 2026)
+
+**Context:** the owner, from a test run: "Let's make sure we prevent visual bugs like this." The crop showed (a) the
+snow tinted bright green with magenta patches and (b) a sharply cut bare rectangle with 0.5 m stepped edges.
+(a) was a temporary debug view of mine (SNOW_DBG3, run ro53_dbg3: our sky's light in red, the scene's term in green,
+the snow's luminance in blue, written straight to the screen) in a test build only; it was never committed and is
+removed. (b) was real: a debug view (SNOW_DBG4, run ro54) showed the snow there taken off by D495's shelter map while
+the fog pass's own cover test found the place open. The shelter pass judges cover from the terrain's height, so on
+ground standing over the terrain heightmap it took what was over the heightmap for a roof, and the fog pass read the
+map at its nearest texel, so the patch's edge showed every texel.
+
+**Decision:**
+- `native_x_renderer_snow_shelter_soft` (on): the shelter map is read with its four texels blended, through a lookup
+  pushed by the world's noise up to 0.35 m (no texel stairs), the cover's top as the four texels' highest; and where
+  the map says the place is under cover now it is left to the fog pass's own cover test (the map only adds what that
+  test cannot know: how long since a roof went). Off: D495's nearest texel.
+- WeatherSphere's shaders/texture_spec.txt: the fog pass's data textures, their bindings, formats, data files and
+  neutral texels. `tools/ws_glsl.py check` now fails when the fog pass binds one elsewhere, when two resources of any
+  program share a slot, when a data file's channels do not fit its format, or when puddle_textures.h's
+  kFogTextureSpec differs from the spec (tried: snowSweptTex moved to 37 failed both ways).
+- At run time the fog pass binds each through kFogTextureSpec: one missing or of another format gets the spec's
+  neutral 1 x 1 texel (flat normals 0.5, nothing 0; the shader already leaves a 1 x 1 texture's effect out), and a
+  wrong format is logged once as an error. No debug colour can come from a missing texture.
+- The test runs' collect step screens every shot (shotcheck.py: saturated green, magenta or other loud colour outside
+  the HUD; long straight and stair-stepped edges) and fails a run whose log has a shader compile error or a D498
+  error. The log check caught a fog shader that compiled standalone but not in the game (a forward declaration
+  `WithSafeFetch` composition rejects; run ro55, no snow at all), so the shots of that run were not reported.
+- The test profile now matches the owner's: field of view 108 (was the default), the owner's AO strength 2, GI
+  distance 3, LOD distance 8 and look switches, windowed at a fixed 1920 x 1080 (was borderless fullscreen), with only
+  the switches under test on the command line.
+
+**Result** (runs ro56_soft and ro56_hard, the owner's settings, a blizzard looking down by the parked Sherman): no
+bare stepped patch either way at this spawn's view; the D497 lee by the tank soft-edged. No cost seen (fog and rain
+0.80 ms either way).
+
+## D499: brighter full snow cover (13 Dec 2026), off for now
+
+**Context:** the owner chose "Brighter, then go on": full cover read grey (about 0.7 of the horizon sky looking
+down). Checked first for a bug: the albedo is applied once (SnowLight; the scene's term is SNOW_SCENE x the ground's
+light, with no albedo), the tint is normalised to luminance 1, the scatter's alpha only shapes the cover's edge, and
+the composite adds the snow under the fog's transmittance as it should. No sRGB or linear mix-up found. SNOW_DBG3
+showed the scene's term the brighter one almost everywhere; it is capped at 0.95 whatever the exposure, and our sky's
+term reads the sky cube along the normal at a small mip, not the hemisphere's light.
+
+**Decision:** `native_x_renderer_snow_brighter` (off): the sky's light over the hemisphere (the cube at five
+cosine-weighted ways) x the snow's albedo as a floor, the cap the brighter of 0.95 and 1.15 x that; the kit's 5 m
+tiles read a second time turned 37 degrees at 1.37 x the scale; the ground's grain through a thin layer at most 0.35
+and broken by noise.
+
+**Result** (runs ro57, the owner's settings, 160 s): level, the snow's ground 111 to 120 (sRGB median); looking down
+unchanged (122 both), and the faint dotted pattern is still there, so it is not the kit's tiling. Fog and rain 0.804
+to 0.821 ms. Not yet an improvement where it matters, so it stays off; next: find what holds the looked-down snow
+(the dots point at the ground's own texture showing through `under`, or the D438 scatter normal at 5 m).
+
+
+## D500: even, brighter full snow cover lit by the sky (13 Dec 2026)
+
+**Context:** the owner chose "Brighter, then go on" (D499's question): full cover read grey, and D499's floor did not
+help where it mattered. Its first try here was dull too (run ro60: looking down 102 against 121 with it off): its
+sky light, the veil's haze, was taken before the view's exposure while the rest of the snow's light was after it, so
+it came out at about a third of the sky (0.43 against 1.36).
+
+**Decision:** `native_x_renderer_snow_even` (on; the fog pass's `precip_c.x` +2048): where the snow builds up, it is
+lit by the brighter of the light that falls on it and the sky above it (the veil over the hemisphere, exposed), the
+tint that light's colour; the hollows and the lee change its thickness, not its cover; D499's gentle grain under it.
+Off: as before.
+
+**Result:** runs ro62_dn_on and _off and ro62_lvl_on (the owner's settings, Wake, a blizzard at 13:00, 160 s): looking
+down, the cover is brighter and even (the dotted grey of D499's question gone); level, no faceting, steps or debug
+colours from it. The night was not run (the session was stopped for the usage limit). On.
+
+**Cost:** fog and rain 0.823 ms against 0.811 (runs ro62_dn_on and _off, the owner's settings, Wake, a blizzard).
+
+## D501: the lying snow's trodden trails, 3D by the original's shading trick (13 Dec 2026), off and unverified
+
+**Context:** the owner: "No let's keep the shading trick like the original game it comes from, but just make it look
+like it's 3D". The original keeps a trail field (R8, 4000 x 4000 at 2.5 cm, resting 0.749) and shades the snow
+through it by a parallax march (depth 0.12, interaction 0.8, 36 steps).
+
+**Decision:** `native_x_renderer_snow_march` (off; `precip_c.x` +4096): a trail field of our own (snow_trail.cpp,
+the compute shader snow_trail_cs: two R8 4000 x 4000 textures round the eye, moved every 12.5 m, stamped by the
+players' capsules, filled back in by the kit's timed fade: a pass every 15 s / (1 to 5 by the snowfall cubed), for
+45 passes after the last stamp), and the fog pass's march through it: the
+snow's surface found along the view ray, its trodden normal and the rims lit. The field is made and updated only
+while the switch is on.
+
+**Status: unverified, off.** Run ro61 (test ruts and footprints stamped by NXR_TRAIL_TEST) showed thin rut and
+footprint lines with a white rim and dark edges at a low view, but the bowl floor is as bright as the snow round it,
+so it barely reads as 3D: it needs the field's self-shadow or the sky's occlusion in the bowl. Not shipped on.
+
+## D502: the falling snow drawn as the original draws it; no blowing snow along the ground (13 Dec 2026)
+
+**Context:** the owner: "The snow fall particles look transparent, bright, and large... I don't recall the massive
+horizontal particles blasting across the ground", then "let's definitely turn off those horizontal particles blowing
+across the ground though. AtmosphereKit's measurements already state those don't exist." The decode of
+captures 297513 and 364390 (weather-spec-package.md, update 2026-12-13): the original runs only GPU_Snow,
+GPU_Stuck_Snow and Wind_Debris, with no ground-hugging blowing snow. A flake's opacity is 0.5 x the particle's alpha
+(0.108 near, rising to 0.292 at 20 to 30 m) x the flake mask x the soft depth fade sat(10 x gap); its colour the
+Ambient Fog Color (the dark MPC value: midday (0.084, 0.032, 0.021), night (0.0030, 0.0039, 0.0070)) x 3.51 plus
+5.5 c^4 of the scene behind it; on screen 7.9% of pixels brighten by more than 3%, the frame +1.5%. Ours (D492) was
+24.6% and +4.0%.
+
+**Decision:**
+- `native_x_renderer_snow_blowing` (off): WeatherSphere's blowing snow (kind 13) is not spawned and has no slots.
+  On: as before.
+- `native_x_renderer_snow_look_measured` (on since its runs, below; the particles' `p_sun_color.w` +4096): the near and far flakes at
+  the measured opacity (0.5 x D492's ramp x the sprite's alpha x the soft fade), coloured by the measured Ambient
+  Fog Color (blended geometrically from midday to night by the sky's night share, which is not measured) x 3.51
+  plus min(5.5 c^4, 16) of the scene behind, times the exposure. Off: D492's.
+- Checked for other ground-hugging streaks: the far flakes (12), the stuck flakes (16, lying flat, 1.5 s, not
+  moving) and the near flakes do not slide along the ground; the band of long streaks along the ground from the
+  middle distance to the horizon (run ro62_lvl_on) is most likely kind 13; no run with it off was taken before
+  the session stopped.
+
+**Result** (the owner's settings, Wake on foot, 13:00, 120 to 160 s; NXR_SNOW_COMPARE in the game's linear HDR at its
+1280 x 720 render; the target, measured in the reference data in a blizzard: 7.9% of pixels brightened by over 3%, those
+by a median +14% (p90 +35%), the frame +1.5%):
+- The blowing snow off (runs ro65_bz_new against ro65_bz_base, blowing on): the bright band of long streaks along the
+  ground from the middle distance to the horizon is gone.
+- Blizzard, D492's look (ro65_bz_base): 13.2 to 14.5% of pixels, median +29 to +31%, p90 +93%, the frame +7.5 to +7.8%.
+- Blizzard, this look (ro65_bz_new): 9.4 to 10.8%, median +16.2 to +16.6%, p90 +41%, the frame +2.8 to +3.0%. With
+  D510's lit part (ro67_lv_on): 10.6 to 11.1%, median +17.2 to +17.9%, p90 +45%, the frame +3.1 to +3.4%. The median
+  is near the target's; the share is about 1.3 times it (in part the lower render's pixel floor: a flake under a
+  pixel brightens it less than one over several).
+- Light snow (wind 0.3, RainHere 0.42; no measured target): D492's (ro67_ls_base) 2.2 to 3.2%, median +21 to +26%, the
+  frame +1.4 to +1.6%; this look (ro65_ls_new) 2.2 to 2.3%, median +13 to +14%, the frame +0.6%; with D510
+  (ro67_ls_on) 3.0 to 3.7%, median +14 to +16%, the frame +0.7 to +0.9%.
+- No stair-steps, debug colours or banding from it in the shots. On.
+
+**Cost** (600-frame means): weather particles 0.124 ms against D492's 0.130 (blizzard), 0.115 against 0.119 (light
+snow).
+
+## D503: the wind fog on the fluid fog (13 Dec 2026), off (the user: "Leave it off", 14 Dec 2026; D548)
+
+**Context:** the decode of the original's Post_Process_Wind_Fog (capture 63333): a quarter-resolution density
+pass, 63 cm steps within 8 m of the eye along a ray widened 1.5x horizontally, tiling cell noise at 8.75 m moved by
+the accumulated wind, times the weather occlusion, x 0.039375 x the intensity (the largest weather term / 5), added
+to the scene in the Ambient Fog Color x 1.3. The owner: "For the wind fog that gets blown, we could use our existing
+fluid fog system and tune it to look like blowing snow", and "the AtmosphereKit wind fog spec will be used if our
+fluid fog system ends up looking bad, or drastically affects performance". The coordinator: its own effect on the
+fluid, alongside the ground fog (not a retune of it).
+
+**Decision:** `native_x_renderer_wind_fog` (off; sky constants `wind_fog`, `wind_fog_b`): in the fog pass, the
+measured march (12 steps of 0.63 m within min(seen, 8 m), the ray widened 1.5x), its density from the ground fog
+fluid's billows (two flow-map layers at 8.75 m, shifted by the wind in the fluid's turned frame), its held amount and
+room, faded at the march's end, x the measured scale and intensity, added in the Ambient Fog Color x 1.3. The fluid
+steps while either the ground fog or the wind fog is on. With it on, D302's blowing-snow layer gives way (none drawn).
+Rule: the fluid version ships only if it looks right and costs little; otherwise the kit's quarter-resolution pass
+replaces it. Only one ships on.
+
+**Status: unverified, off.** Built (run snap48) but not yet measured against the original's densities (0.10 at 2 to
+4 m, 0.14 at 4 to 8 m, 0.42 beyond) or costed. Next after the camera shake.
+
+## D504: no lying snow on vehicles (13 Dec 2026)
+
+**Context:** in the owner's blizzard shot at Wake, the Sherman's hull and tracks were covered in blocky, stair-stepped
+white patches. Found: the build-up's lying snow on the tank itself. The blocker map (D304) holds the top of what
+stands over each 0.5 m texel, the tank included, so on the tank's own faces the snow's cover and "on a top" tests
+passed and failed texel by texel. Vehicle snow of its own is not built yet.
+
+**Decision:** `native_x_renderer_snow_off_vehicles` (on since its runs, below; `precip_c.x` +8192): while snow lies, the vehicles' bodies
+(D217's list: the jeeps', tanks' and landing boat's) are drawn into the surface weather mask's alpha at 0.8 (a pixel
+shader of their own, write mask alpha only), and the fog pass lays no snow where the mask reads 0.8. D481's
+vehicles (1.0, no puddles) still count as not the ground. The vehicle is known by its draw's index count whether or
+not it is wet; the wet copy (D217) still runs only when wet. Off: as before.
+
+**Result** (runs ro65_bz_new and _base, ro67_tour_new and _base: the owner's settings, Wake, a blizzard, the parked
+tank at 3 to 15 m): with it on the hull and turret carry no blocky white patches (with it off: the stepped white
+blocks along the hull and the sponsons). Between the road wheels and under the track's lower run the snow on the
+ground behind shows through the gaps, as it should. The ground's snow round the tank is unchanged. On.
+
+**Cost** (600-frame means): the surface weather mask 0.501 ms against 0.488 off (blizzard, ro65), within the runs'
+spread.
+
+## D505: the lens frost as measured; the hands and weapon solid under it (13 Dec 2026)
+
+**Context:** the owner, of the blizzard's lens frost: "Too faint", and "Looks like it's making the player
+hands/weapon meshes transparent": the arm, hand and Thompson see-through near the screen's edge. Found: D455's frost
+is an almost opaque layer (0.85) whose brightness is a wide look at the view round each pixel (8 looks at 6% of the
+view's height). Over the dark weapon near the edge that brightness is the snow-covered ground beside it, so the
+weapon read as see-through. The weather particles and the lens's copy are not the cause (reasoned from the code;
+the runs to confirm it, frost off against on, were set up but not taken). Its front also came in at most 0.55 of the way, less than the measured frost.
+
+**Decision:** `native_x_renderer_lens_frost_measured` (on since its runs, below; the lens pass's `precip_b.y` +32): AtmosphereKit's
+screen_frost as measured (runtime.md 14): the edge mask (shape 0.5, falloff 1.35) x the frost, through the CC0
+scatter texture at scale 3 (scatter 2, sharpness 12); over it the view at 0.85, tinted the measured (0.525, 0.569,
+0.594) x (0.7 + 0.6 x scatter) at 0.175 / 0.85. Nothing in it is lit from the pixels round it. The frost's amount,
+its 8 s to form and 12 s to clear, and D455's heavy-snow and wind gate are kept.
+`native_x_renderer_lens_frost_bend` (off; +64): the view bent through the frost normal as measured (0.2 at 0.85,
+0.05 of the view); off, by the owner's no-ripple rule (D455), the same reach (0.0085 of the view's height) is a soft
+16-look blur instead. Off: D455's layer.
+
+**Departure:** the original draws the frost before its tonemap, in HDR; ours is in the lens pass on the finished
+view, so the frost's colour is taken as display values.
+
+**Result** (runs ro65_dn_old, _meas, _bend and _nofrost: the owner's settings, Wake, a blizzard at 13:00 looking
+down at the hands, 120 to 160 s; sheets d505_hands_zoom_nofrost_old_meas_bend_160.png, d505_frost_full_160.png):
+- Frost off: the hand on the magazine solid.
+- D455's layer (the default until now): the same hand see-through, the magazine's edges and the snow showing through
+  the fingers. The cause confirmed: it goes with the frost, not the particles or the lens's copy.
+- Measured: the hand solid; over it, at the frame's lower edge, the frost's soft frosted look (the view softened over
+  some 9 pixels and tinted), with the scatter's front breaking it into patches over the receiver's dark underside.
+- Measured and bent: the same, sharper and rippled a little (the owner's no-ripple rule, D455), so the bend stays off.
+- Strength: the measured edge haze is light: a pale veil in the corners and along the lower edge at full frost. That is
+  the measured amount (0.85 x the edge mask, the tint at 0.175); it is not made stronger here. The owner said D455's
+  was "Too faint"; the two are shown side by side for the owner to judge.
+- On: `native_x_renderer_lens_frost_measured`. `_bend` stays off.
+
+**Cost** (600-frame means, the lens pass): D455's 0.054 ms, measured 0.048 ms, measured and bent 0.041 ms (frost off:
+the pass not drawn).
+
+## D506: no weather particle over the first person weapon (13 Dec 2026), off: no effect seen
+
+**Context:** the owner: "Snow particles also look like they might not be rendering on the right layer, or are rendering
+behind things they shouldn't be." The weather's particles are drawn at the frame's end, before the lens, tested
+against the nearer of the view's depth and D489's world depth. On foot the view's depth then holds only the first
+person weapon and arms (drawn after the world in their own projection, the rest cleared to far), so a flake or streak
+nearer than the gun's own depth (the near flakes start 0.2 m from the eye) was drawn over the gun and the forearm. In the
+reference data the foreground (the weapon) is drawn after the world and all its translucency, so no snow is ever over it.
+
+**Decision:** `native_x_renderer_particles_under_weapon` (WeatherSphere's `snow_fog.w` bit 1, in the particles' pixel
+shader): where the view's depth is nearer than the world's and within 3 m (the weapon, D162's test), no particle is
+drawn. Without the world's copy both depths are the view's, so it never holds (vehicles seen from outside, cockpits
+drawn with the world). Off: as before.
+
+**Checked with it (item 2 of the round):**
+- Draw order and depth test: one draw at the frame's end, after the fog pass and the game's effects, depth-tested per
+  pixel against max(view, world) depth (reversed: 0.1 / m), the flakes' depth the view's own axis (gl_Position.w, as
+  the scene's), not the eye's distance, so no wrong hiding off the middle of a 108-degree view.
+- The soft fade: sat(gap / 0.1 m), the measured sat(10 x gap) in metres.
+- The fog and the wind fog: both in the fog pass, before the particles (the reference data: wind fog before translucency).
+- The near and far layers: one draw, near flakes first; a far flake drawn over a near one has nearly the same colour
+  (the same scene behind, the same light), so the order does not show at the measured opacities; not changed.
+
+- The depth test itself, shown (runs ro67_dbg_lv, _dbg_ls, ro67_dbg2_lv and _dbg2_tour: a temporary view colouring each
+  flake green where drawn, red where the depth hid it, yellow if the world's copy was missing; the owner's settings,
+  Wake on foot, a blizzard and light snow, past the parked tank, a hut, a corrugated fence and the hill): every flake
+  in front of the hut, the fence, the tank, the ground and the hill green (drawn), those behind them red (hidden),
+  none yellow; the log showed the world's copy bound every frame at the view's size (1280 x 720). So the depth test,
+  the world's copy and the soft fade are right; the owner's "rendering behind terrain and objects/buildings" was the
+  flakes' light (D510) and the vehicles' lee (D507), not the depth.
+
+**Result:** **no effect seen, so it stays off.** In the same debug runs flakes nearer than the gun were still drawn
+over it (the hand and grip at the lower right): the test's condition, the view's depth nearer than the world's, did
+not hold there, so the weapon's depth is likely in the world's copy in these settings too (not checked further). The
+flakes behind the gun are hidden by the depth as they should be. Off; the owner's report of flakes over the weapon
+stays open.
+
+**Cost:** none (off).
+
+## D507: no lee behind vehicles while it snows (13 Dec 2026)
+
+**Context:** the owner: "The snow particles look like they are drawing behind the ground tracks." The shot showed a
+dark bare patch beside a parked tank, edged with dark, angular, glass-like shards. It was the tank's lee in the
+blocker map (D304, D497): the map holds the top of whatever stands in each 0.5 m texel along the fall's lean, the
+tank included, so behind a 2.7 m tank (lean 1.8 m a metre in a blizzard) about 5 m of ground counted as covered. There
+the lying snow was bare and the falling flakes were killed (pt_covered) before they reached the ground, so the flakes
+seemed to vanish into the ground; the shards were the cover test's texel steps at the lee's edge. The reference
+data's measured shelter for rain is cut along slanted path traces against the static world; its snow on the ground is a
+world-space layer with no lee from vehicles that move.
+
+**Decision:** `native_x_renderer_snow_no_vehicle_lee`: while snow lies or falls here, the draws D504 marks as vehicles
+are left out of the blocker map, so a vehicle casts no lee: no bare patch, no shards, and flakes fall past it to the
+ground (its own depth still hides those behind it). Rain keeps the vehicles in the map (a jeep still keeps rain off
+what is under it). With D504 the vehicle has no snow of its own either. Off: as before.
+
+**Result** (ro65_bz_new against ro67_lv_on, ro67_tour_base against _new: the owner's settings, Wake, a blizzard, the
+parked tank): the dark bare patch beside and behind the tank and its shard-like edge are gone; the ground there is
+snow-covered like the rest, and flakes fall to the ground beside the tank (in the debug view, drawn in front of it
+and hidden behind it). The lees of the static buildings stay (a hut's ground under its eaves is bare; that is the
+cover the measured rain has too). On.
+
+**Cost** (600-frame means): the blocker map 0.118 ms against 0.123 off (the tour), within the runs' spread.
+
+## D508: the snow on tops found softly (13 Dec 2026)
+
+**Context:** in the item 2 shots the far fences, sandbag walls and a tank's tracks carried blocky white 0.5 m blocks
+and stairs in a blizzard (seen in the base runs as well, so not from this round). The fog pass's lying snow on what
+stands (SnowSmoothFacing's on-top test) took the nearest blocker texel's top within 0.3 m of the point: on a rail or
+a wall's top narrower than a texel the answer flipped texel by texel, as D498's lesson warns ("read every cover map
+with blended texels and a noise-dithered lookup").
+
+**Decision:** `native_x_renderer_snow_tops_soft` (the fog shader's precip_c.x bit 16384): the four texels round the
+point, each giving how close its top is to the point (1 within 0.15 m, 0 past 0.4 m), blended bilinearly at a lookup
+pushed by the world's noise (as D498's soft shelter read); the result times the facing's up as before. Off: the nearest
+texel.
+
+**Result** (ro67_tour_base against _new: the owner's settings, Wake, a blizzard, the hedgehogs, sandbags and fences
+past a hut at 5 to 30 m): the stepped white blocks on the hedgehogs and the sandbag wall's top are gone, their snow
+now following the tops in soft patches; no new stair-steps or banding. On.
+
+**Cost** (600-frame means): fog and rain 0.692 ms against 0.707 off (the tour), within the runs' spread.
+
+## D509: WeatherSphere all rights reserved, with permission for Battlefield 1943 Reborn (13 Dec 2026)
+
+**Context:** the owner: "We need to change our license to all rights reserved. I plan to change it back to Apache/MIT
+later." and "PRs can still go, as I control explicit permissions of use." WeatherSphere's own repository changes its
+licence the same day (its LICENSE, LICENSE-EARLIER.md and NOTICE).
+
+**Decision:** only WeatherSphere's parts of this repository change:
+- `LICENSE-WeatherSphere.md`: the all-rights-reserved text with the permission granted to Battlefield 1943 Reborn, its
+  maintainers and contributors; its table of what WeatherSphere covers kept.
+- `LICENSE-WeatherSphere-EARLIER.md` keeps the MIT and Apache 2.0 texts for the versions from before 13 December 2026
+  (the Apache text moved from `LICENSE-WeatherSphere-APACHE.txt`).
+- WeatherSphere's rows in both `THIRD_PARTY_NOTICES.md`, and its headers in `bf/src` (auto_join.cpp, gm_host.cpp,
+  weather_audio.cpp, world_sync.h) and the renderer (fluid, shadows.cpp, sky, sky_block.h, snow_trail, storm.h,
+  weathersphere_host): `LicenseRef-WeatherSphere` or "all rights reserved (LICENSE-WeatherSphere.md)".
+- The parts by TekRantGaming and contributors, HollywoodExplorer and others keep their licences; this repository's
+  `LICENSE`, `LICENSE-EXCEPTION.md` and `LICENSE-MIT-EARLIER.md` are unchanged. Earlier entries that name the old
+  licence are history and stay as written.
+- Not changed, for the owner to say: `christmas.cpp`/`.h` and `xmas_boss.cpp`/`.h` carry `MIT OR Apache-2.0` (the
+  first two with the owner's copyright) but are not named as WeatherSphere nor listed in its table.
+
+**Cost:** none at run time (comments and licence files only).
+
+## D510: the falling snow's lit part, as measured (14 Dec 2026)
+
+**Context:** the owner: "snow is absolutely rendering behind terrain and objects/buildings." The depth test was shown
+right (D506's checks: in a debug view every flake in front of a hut, a fence, a tank and the hill was drawn). What
+made them look hidden was their light: D502 drew each flake from the measured shader's emissive terms only (the
+Ambient Fog Color x Snow Ambient 3.51, plus 5.5 c^4 of the scene behind). Against the bright sky c^4 is large, so the
+flakes showed there; over the ground, a wall or a tank it is near nothing, so a flake there added almost nothing and
+the snow seemed to fall only behind things. The measured shader also has a lit part (weather-spec-package.md, "Rain
+and snow lighting"): base colour 1 lit by the translucency lighting volume plus the sky SH (no direct sun).
+
+**Decision:** `native_x_renderer_snow_lit_part` (on; the particles' `p_sun_color.w` +8192, with D502's look only): each
+flake also gets its sprite x the sky's light at the eye (the particles' ambient: the fog's colour plus twice the
+moon's, exposed; this renderer has no translucency volume, so the sky's light stands for both). Off: D502's emissive
+terms alone.
+
+**Result** (the owner's settings, Wake on foot, 13:00, with D502, D504, D505, D507 and D508 on; sheets
+d510_tour_before_after_140.png, d510_kills_on_off_140.png, d510_light_snow_lit_160.png):
+- Past the hut, the fence and the tank (ro67_tour_base against ro69_tour_final): the flakes now show in front of the
+  hut's wall, the fence and the tank as soft white streaks, where before they showed against the sky only.
+- Light snow (ro65_ls_new against ro67_ls_on): the flakes show over the ground and the hut's wall; still faint over
+  the dark tank (the measured opacity, 0.108 near to 0.292 far, x the sprite's mask).
+- Blizzard (ro69_lv_final): 10.8 to 12.7% of pixels brightened by over 3%, median +17.1 to +17.8%, the frame +3.2 to
+  +3.6% (D502's figures without it: 9.4 to 10.8%, +16.2 to +16.6%, +2.8 to +3.0%; the measured target 7.9%, +14%,
+  +1.5%). The lit part brings us a little further from the target's share; it is in the measured shader, so it stays.
+- The kills checked at the same place (ro69_tour_nokill, only the terrain killing flakes): no visible difference in
+  front of the hut, so the cover and depth-crossing kills were not what hid them.
+- No stair-steps, ghosting or debug colours from it. On.
+
+**Cost** (600-frame means): weather particles 0.125 ms against 0.124 without it (blizzard), 0.115 (light snow).
+
+## D511: the falling snow's flakes counted and stretched as measured (14 Dec 2026), off: further from the target
+
+**Context:** the owner: "Snow still looks see-through transparent and bright." After D510 a blizzard brightened
+10.8 to 12.7% of the pixels by over 3% (median +17 to +18%, the frame +3.2 to +3.6%) against the reference data's
+7.9%, +14% and +1.5%. Our flakes were two even boxes: 4,500 slots about 12 a cubic metre within 4 m, and 42,500 about
+1.2 a cubic metre to 25 m, so some 11,500 were on the screen between 10 and 30 m (the reference data about 3,940) and
+too few between 2 and 10 m; past about 12 m at 720p they are under a pixel, floored to one with the square root of
+their share as alpha.
+
+**Decision:** `native_x_renderer_snow_count_measured` (WeatherSphere `snow_fog.w` +2, with D502's look), **off**: the
+flakes thinned per flake by the distance to the reference data's on-screen counts by band (0 to 2 m about 170, 2 to 5 m
+2,550, 5 to 10 m 4,400, 10 to 30 m 3,940 at its 120 by 72 degree view), turned into densities by each band's share of
+the view's frustum (about 29, 33, 9.9 and 0.4 a cubic metre: the spec's "13 to 15 a cubic metre within 1 m" divided
+the counts by whole spheres), the near box 9.6 m wide with 102,000 slots and the far 25 m with 15,400; each flake its
+width plus 0.020 s of its speed long (the measured stretch); under a pixel wide, fainter by its share (not its square
+root). `SnowCompare` also logs the flakes as blobs (count, peak over the scene, mean over peak, area and long side at
+1440 lines, the scene under them) and with `NXR_SNOW_COMPARE_DUMP=<folder>` writes the before and after frames' luminance.
+
+**Result** (Wake on foot, 13:00, blizzard wind 1, the owner's settings, open view, runs ro70_lv_base and ro70_lv_new;
+sheet d511_blizzard_open_off_left_on_right_140.png):
+
+| At 120 / 140 / 160 s | Off | On | Reference data |
+|---|---|---|---|
+| Pixels over 3% brighter | 11.1 / 11.0 / 11.3% | 23.5 / 22.3 / 21.9% | 7.9% (a partly blocked view) |
+| Their median | +17.9 / 17.7 / 17.4% | +20.1 / 18.4 / 19.3% | +14% |
+| The frame | +3.4 / 3.3 / 3.3% | +7.6 / 6.4 / 6.5% | +1.5% |
+| Flakes (blobs) | 6,500 to 6,900 | 2,700 to 3,400 | 2,120 |
+| Peak over the scene | x1.44 (p90 1.78) | x1.38 (p90 1.68) | x1.33 (p90 1.78) |
+| Mean over peak | 0.70 | 0.55 | 0.46 |
+| Area / long side at 1440 lines | 8 / 4 px | 24 to 28 / 10 px | 57 / 15 px |
+
+Each flake's shape moved toward the measured one (fewer, longer, its peak and falloff nearer), but the near flakes the
+counts ask for double the share of the view brightened and the frame's gain: further from the target. **Off.** The
+hut, fence and tank tour and the light snow were not run (the owner stopped the long test batches).
+- Open: what the counts are of (the reference capture's 2,120 blobs were in a partly blocked view; its open view's
+  counts include flakes too faint to brighten a pixel by 3%), so the near densities may be the drawn quads, not the
+  visible ones.
+
+**Cost:** none (off). On: 117,400 snow slots asked for against 47,000; not measured.
+
+## D512: the weather's sounds as the reference data plays them (14 Dec 2026)
+
+**Context:** the user: "Make sure we get the proper AtmosphereKit weather audio hooked up too. This will replace our
+current weather audio", "we can delete our old added sound files for weather, since the AtmosphereKit ones replace
+them", and on the ducking: "get rid of it and use the atmospherekit audio as it's measured to be used." Until now the
+weather played our own recordings (17 Nov) through port/weather_mix: rain in three strengths, wind, a rumble and three
+kinds of thunder, turned down under the game's loud moments (D187, D207).
+
+**Decision:** the measured sound set (AtmosphereKit's `presets/audio/weather_sounds_sample.json`, its rules in
+`docs/runtime.md` sections 8 and 8.1, its Godot adapter `ak_audio.gd` as the reference) over the measured CC0 set of
+recordings, in place of the old mix (no switch: the user's "replace"; the old files are gone).
+- WeatherSphere `crates/weathersphere-core/src/sound_set.rs` (C: `ws_sound_set_*`), the parity set's numbers as they
+  are: 15 beds (light and medium rain on four fixed world axes, the close rain, the wind on four axes, its whistle, the
+  far rumble), their curves by their drivers, re-taken every 0.5 s and glided to with a 0.5 s time constant; the axes'
+  lean with the wind (1 + 0.4 x wind x dot(axis, upwind)); the wind beds' wobble (0.7 to 1) and pitch wander (-3 to +3
+  semitones), re-drawn every 0.55 to 1.15 s and glided to linearly; their low pass by the wind (3 to 8 kHz); start
+  offsets drawn in each bed's range; a bed stopped under 0.002; rain hits on the four axes every 0.2 to 1.5 s in light
+  rain only (gain 0.3 to 1, pitch +-2 semitones, no immediate repeat); the master 1.94 dB; each strike's thunder 0.15 s
+  a km after it, none past 25 km, its gain 1.3 at 1.55 km to 0.4 at 6.5 km, pitch -3 to +2 semitones, none of the last
+  5 variants again, at most 3 at once (a new one stops the oldest), -9.63 dB, from the strike's bearing; under shelter
+  the whole at 0.2 and low-passed to 600 Hz (linear in openness to 20 kHz), faded over 0.55 s. No ducking.
+- The drivers here: rain the rain falling where the camera is (D298's map, its rain not its snow); wind
+  (speed - 0.5) / 16 with our wind's m/s where the camera is (D299, with its gusts); thunder the measured strikes'
+  thunder value over 10 (`ThunderDriver`: the kit's sqrt(rate / full rate) is its thunder knob when the rate grows with
+  the knob's square, as its own lightning does), none with the player's lightning off, thinned with D457 in snow.
+- The files: WeatherSphere `data/sounds/weather` (20 Ogg Vorbis files, 2.3 MB, unchanged; CC0, NOTICE.md), copied next
+  to the exe by the build and packed by `tools/make_packages.ps1`. Decoded by the SDK's FFmpeg's Vorbis decoder, which
+  the SDK does not build: `bf/CMakeLists.txt`'s `bf_vorbis` compiles its three sources (the C inverse coupling,
+  `src/vorbis_dsp.c`); the Ogg pages are read in `weather_audio.cpp`. Resampled to 48 kHz as before.
+- Volume: Master x Weather (`bf_weather_volume`, the menu's Weather volume), glided over 0.1 s, so the slider is heard
+  at once and 0 is silent; Effects no longer touches the weather (the news window's storm too).
+- The state mixes: dead or on the deploy screen (the soldier neither on foot nor seated) out over 2.5 s and in over
+  2.5 s; out of a match, between rounds or under our menus out over 1 s and in over 2.5 s.
+
+**Removed:** `bf/data/sounds/weather/` (LICENSE.txt, Lightning_clouds.mp3, Lightning_strike-close.mp3,
+Lightning_strike-distant.mp3, Rain_medium.mp3, Rain_soft.mp3, Rain_storm.mp3, Thunder_distant.mp3,
+Wind_hurricane.mp3, Wind_tornado.mp3) from the repository and the build's and the package's lists (an existing build
+folder keeps its old copies until it is cleaned; nothing reads them). The game no longer calls port/weather_mix's
+loop mix or its ducking (`ws_mix`, `ws_mix_loop_targets`); its helpers (resampling, the strikes' placement, the
+storm's aim) stay in use. The news window's storm plays the new clips.
+
+**Result: not yet verified in game; to be checked after the PR** (the user: "Let's get it hooked up now and check it
+after PR. We can always do a hotfix, but I need snow committed so we can build the PR."). Checked: WeatherSphere's
+tests (the curves, silence until audible, the slider scaling all of it and 0 silent, the thunder's delay and three at
+most, no variant of the last five, the 2.5 s fade), its header's layouts, and the BF build.
+- **Not reproduced:** the gust factor on the wind's sounds (the wind driver takes our gusts where the camera is, not
+  the kit's separate factor); the close thunder's reverb and its pan mix (one panned voice); the exact surround weights
+  (directional beds equal-power between the corner speakers, the others front at 1 and back at 0.7, as the old mix);
+  per-direction shelter (one shelter for all, from D187's look); the match's start intro mute (no clean hook: the level
+  is silent while it loads, then the deploy screen's 2.5 s mute holds until the first spawn).
+- **Low pass:** two-pole, Q 0.707 (the kit names no slope).
+
+**Cost:** the mix of up to 15 beds and a few one-shots on the game's sound thread (not measured); the clips decoded on
+low-priority threads (about 45 MB of 48 kHz PCM, the far thunder 21 MB of it; each driver's clips let go a minute after it
+stops).
+
+## D515: the wind's camera shake as measured, in place of D193's jitter (14 Dec 2026), off
+
+**Context:** the user: "Make sure we get the camera shake from AtmosphereKit's measurements too, shared for the
+storms", "the camera shake from atmospherekit is intended to also replace our old camera shake during storm, but
+following the atmospherekit measured states and values. no 1st-person camera shake for tanks though", and "and no camera
+shake for 3rd-person cameras". D193's shake was a jitter of 6 to 18 Hz from 80% of the weather; the reference data's
+camera has no power above 6 Hz.
+
+**Decision:** `native_x_renderer_wind_shake` (**off**; the owner has `native_x_renderer_storm_sway` off): AtmosphereKit
+docs/runtime.md section 13: amount = max(0, (W - 8) / 2) x exposure x 1.5 (the measured level's scale), W = (speed -
+0.5) / 1.6 with our wind's m/s where the eye is (D299, its gusts), exposure 1 - shelter faded over 0.55 s; a smooth
+noise sway per unit amount, pitch 0.3 degrees at 0.8 Hz, yaw 0.3 at 1.2 Hz, roll 0.09 at 1 Hz, drawn as the picture's
+offset and turn in the lens pass (the aim stays); while the picture moves it is read bilinearly (WeatherSphere
+lens_ps.glsl, for every move of the picture: the cloud buffet, a strike's shove and the boss's quake too). Shared by
+every storm that blows (rain, snow, dust). Only on foot in first person: none in any vehicle (tanks included), none in
+a third-person camera (chase cameras, the kill camera, the deploy and spectator views).
+- **Removed:** D193's jitter in `Sky::Lens` (its buffet and three 37 to 109 rad/s sine sums) and its rule in `Sky`'s
+  sway (80% weather x the wind, on foot in the open, 2 s in, 0.5 s out). `native_x_renderer_storm_sway` keeps D189's
+  blurred edges (D194) and D222's shove; the menu's "Storm shake" still sets that switch.
+- **Not reproduced:** the 1 cm sway of position (no parallax at a picture's scale); the reference's re-triggered 1 s
+  shakes (their smooth sum stands in).
+- **Not measured:** the jeeps', boats' and planes' first-person views (none shaken here; the owner's say). D269's
+  buffet in cloud (planes) is not a storm's and stays.
+
+**Result:** built and checked to compile; **not run** (the owner stopped the long test batches). Expected at wind 10 in
+the open: pitch about 0.25, yaw 0.22, roll 0.09 degrees RMS, nothing above 2 Hz.
+
+**Cost:** none (off); on, a few multiplies a frame.
+
+## D524: WeatherSphere's NOTICE: Battlefield 1943 Reborn's permission, required by the build (14 Dec 2026)
+
+**Context:** the owner, after D509: "BF1943-Reborn is both Tek and My project, and I give the project explicit
+permission to use it." ... "In the BF repo, but with a NOTICE that BF1943 has explicit permission to use
+WeatherSphere. Outside usage is unauthorized. please scatter watermarks throughout our code too that requires this
+NOTICE present."
+
+**Decision:**
+- WeatherSphere's `NOTICE` (its commit 7572622) says it plainly: the copyright, all rights reserved; one
+  "Permission:" line (the Battlefield 1943 Reborn project, its maintainers and contributors may use, copy, modify,
+  build and distribute WeatherSphere as part of it); any use outside Battlefield 1943 Reborn is unauthorized without
+  the copyright holder's written permission; the NOTICE goes, unchanged, with every copy. Its ID is
+  `WS-NOTICE-BF1943-1ca5ce3e` (the first 8 hex digits of the line's SHA-256). The CC0 data credits stay, listed.
+  Its `LICENSE` (and `LICENSE-WeatherSphere.md` here): the permission is on the condition that the NOTICE is kept.
+- The build requires it: WeatherSphere's configure (`cmake/WeatherSphereNotice.cmake`), its shaders' embedding and
+  its Rust core's `build.rs` stop with "WeatherSphere: NOTICE missing or altered; see LICENSE" when the NOTICE is
+  missing or its permission line altered.
+- Marks in the program, each a string the program keeps: one in the Rust core's root and each of its 12 modules,
+  one in its C interface (`ws_notice()`, `ws_notice_id()` added), one in `ws::SetHost`, the Diligent backend's five
+  passes, the port's three wrappers and this renderer's host (`weathersphere_host.cpp`); and the line
+  `// WeatherSphere WS-NOTICE-BF1943-1ca5ce3e — see NOTICE` in each of WeatherSphere's 80 embedded shader constants
+  (after `#version` where one starts with it, so `WithSafeFetch` and `NXR_SKY_DEFINES` still put their lines there).
+  The renderer's own shaders (`community_show_glsl.h`) get no mark.
+- The game logs once, when the sky first asks for the host: "WeatherSphere 0.1.0 — WS-NOTICE-BF1943-1ca5ce3e — used
+  with permission by Battlefield 1943 Reborn; see NOTICE".
+- The packages carry WeatherSphere's `NOTICE`, `LICENSE`, `LICENSE-EARLIER.md` and `LICENSE-WeatherSphere.md` in
+  `licences` (`tools/make_packages.ps1`); `tools/check_package.ps1` fails without the first two.
+
+**Cost:** none to speak of: one pointer store where a part starts, one log line, a comment line in each shader (the
+pipeline cache builds those shaders once more).
+
+## D483 — A switch to draw the flags' cloth solid (2026-12-14, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026, while testing Capture the Flag (D322): "I noticed the flags have a transparency to
+them. Can we make that solid/opaque?" The cloth on the poles is see-through: trees show through it, and its back
+through its front.
+
+**What the cloth is:** a particle-style draw, a quad list with vertex shader 74C2EE64938F7712 and pixel shader
+E20CB2628975A77D. Run ctf15 (13 Dec) left that vertex shader out and the US flag was gone from its pole, which stood
+bare. It blends premultiplied and writes no depth. Its alpha is a dissolve of a mask times a fade against the
+scene's depth, so the game draws it see-through itself; the renderer's "Smooth" transparent edges (D69) do not.
+
+**Decision:** native_x_renderer_flag_cloth picks how that one shader pair is drawn:
+- game: as the game draws it (the default, unchanged).
+- depth: depth written where its alpha is at least 0.5 (the cut of D69's alpha-to-coverage draws), so its front hides
+  its back.
+- solid: as depth, and not blended, as the game's opaque meshes.
+Each mode it is first drawn in is logged once ("flag cloth (D483): drawn ..."). The draws logged by NXR_DRAWS_AFTER_S now
+also logs each draw's blend and colour control registers.
+
+**Checked:** it builds; with the default nothing changes. **Not checked:** depth and solid were never seen in a run
+(ctf17 was queued and stopped while the slot was busy). A solid cloth may show the hard edge of its mask where the
+game dissolves it; its fade against the scene's depth is lost with the blending. The default stays game until a run
+shows which mode looks right.
+
+## D520 — The weather chosen by type, storm and intensity, from the original's measured weather (2026-12-13, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026: "We should also maybe separate our weather into categories then, especially on the
+custom match and server settings. Rain, Snow, Dust; and then their own storm selection, such as Thunderstorm or
+Hurricane for Rain, Blizzard for Snow, and Sandstorm for Dust". Then: "Let's have 'Intensity' be 'Storm Type', and have
+Intensity as it's own presets below Storm Type ... This automatically adjusts the slider settings below to their
+measured presets, and still allows users to customize them by change any one of them (which automatically sets the
+Intensity setting to 'Custom')", "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the
+default weather without a storm type", and "Have [the measurement session] assist with your measurements". The user chose the existing
+hurricane (D224) for Rain > Hurricane, and the temperature in the match's synced state.
+
+**What:**
+- Three rows in Custom Match, F9 and the server manager:
+  - Weather type: Clear sky, Rain, Snow, Dust.
+  - Storm type: None (Fair), Thunderstorm, Hurricane, Blizzard, Sandstorm.
+  - Intensity: a storm's Storm - Light, Medium, Heavy or Full.
+  Choosing one sets the cloud, weather, wind and fog rows and the storm type. Moving any of those four afterwards makes
+  the intensity Custom. Behind `bf_weather_categories` (on); off, the old Storm type row.
+- WeatherSphere `cpp/port/weather_presets.*` (WS branch weather-categories, 348c194 and 07b939e) holds the lines and
+  values. The server's copy is `server/gmhost.py` (WEATHER_LINES, WEATHER_VALUES); `tools/test_weather_presets.py`
+  compares the two.
+  - Fair = the original's Rain, Snow and Sand/Dust presets. Full = its Thunderstorm, Blizzard and Sand/Dust Storm.
+  - Light to Heavy are a straight line in the knobs between them. That is the method; the steps are not in the
+    original, which has only full storms and no hurricane. The hurricane takes the thunderstorm's values.
+  - Mapping (the intensity-curves.md):
+    - cover = clouds/10;
+    - weather from the precipitation through the rain's ramp;
+    - wind = (W/10)^1.5;
+    - fog = the fog knob/10;
+    - temperature: -1.1 C for snow, 39-49 C for dust, 15 C for rain.
+- The match's world carries the line, level, temperature and dust after every other part of both messages (10 bytes;
+  a peer from before reads none of it). Both hosts send it: gm_host.cpp (cvars bf_world_weather_preset,
+  bf_world_temperature, bf_world_dust) and gmhost.py (--weather-preset, --storm-type, --temperature, --dust).
+- A player's game, while the match sends a preset and its weather system is on, sets three renderer settings and
+  restores the player's own afterwards:
+  - the temperature (native_x_renderer_temperature);
+  - the rain everywhere for rain and snow (native_x_renderer_rain_here), from the weather through the ramp. The user:
+    "Fair is no rain, what?". The renderer's weather alone rains only under the storm's clouds, which reach the whole
+    map at 100%.
+  - the lightning switch, held off below a thunderstorm's or hurricane's Medium. The user: "lightning shouldn't start
+    until Medium".
+- Old settings and server configs load. With no preset saved, the nearest preset by weather is named for them; their
+  values are unchanged.
+- Translated into fr, de, it, es and ja.
+
+**Checked:**
+- Builds compile with no errors.
+- test_weather_presets.py: OK (8 lines, 24 rows; ids both ways; old mapping).
+- A gmhost.py harness:
+  - An old config at 90% weather is named thunderstorm_heavy.
+  - Answers carry the 10-byte part.
+  - An admin's ask with the part is taken and noted.
+  - Classic sends none.
+- manager.clean_config: an old server.json at 90% gives thunderstorm_heavy; 20% gives clear; 100% with a hurricane
+  gives hurricane_full; "blizzard" (13 Dec's first name) gives blizzard_full.
+- Runs under source/runs, windowed, BF_LOOPBACK_ONLY=1:
+  - wx_menu: Custom Match's Weather tab. Snow, then Blizzard (Storm - Full), then Storm - Heavy, then Custom once Cloud
+    cover was moved.
+  - wx_old_f9: the user's own saved match with no preset loaded as clear and hosted. F9 chose Snow > Blizzard >
+    Storm - Medium. The host echoed blizzard_medium and the snow switched on at -1.1 C.
+  - wx_clear, wx_rain and the cut batch's hosted presets, which said the presets in their logs.
+- In wx_rain and wx_old_f9, nothing fell where the player stood. That is what the rain-everywhere setting above fixes.
+- No firewall rule added.
+
+**Not checked:**
+- The rain-everywhere and lightning settings in a game: they were built after the runs, inside the user's time limit.
+- The other storm steps in a game: only a cut set ran.
+- The server manager's page in a browser.
+- The lightning steps the user asked for next: "Distant thunder on light, only in the clouds at Medium, clouds and
+  strikes at Heavy, and increased frequency at Full". This needs the renderer's and WeatherSphere's lightning code,
+  which this task does not touch. The level is already sent to every player for it. Against AtmosphereKit's measured
+  lightning (docs/runtime.md section 17): in-cloud 2.5 clamp((thunder - 2) / 6) a second; ground strikes from thunder
+  6.6, about 21 a minute at 9 to 10. Our steps' thunder knob: 6.25, 7.5, 8.75, 10. So Medium with no strikes departs
+  from the original (its first strike is at 6.6); the user wins. Heavy's rate (about 11 a minute, half of Full's) is
+  derived.
+- Dust is still drawn by nothing.
+
+## D521 — The lightning by the storm's intensity: distant thunder, in the clouds, bolts, more bolts
+
+**The user, 13 Dec 2026:** "Distant thunder on light, only in the clouds at Medium, clouds and strikes at Heavy, and
+increased frequency at Full", and "Refer to [the] AtmosphereKit for the measured data". Before this,
+the lightning followed the weather alone (slots of 16 s down to 5 s from 60 % to 95 %), and D520 only held the
+player's lightning switch off below Medium.
+
+**What changed** (behind `native_x_renderer_lightning_step`, -1 by default: the lightning by the weather, as before):
+- WeatherSphere `lightning.rs` (`step_stream`, `flash_in_step_slot`, `step_strikes`, `step_sky_flash_at`, WS 4a13718).
+  Each step has up to two streams of slots, each with its own seed, so every player still sees the same strikes:
+  - Light: an unseen flash 5 to 8 km off once in 20 s, heard only (the clouds' rumble 15 to 23 s later);
+  - Medium: flashes inside the clouds once in 4 s, no bolts;
+  - Heavy: those, and bolts to the ground once in 5.5 s;
+  - Full: those, the bolts once in 2.75 s.
+- `sky.cpp`: the strikes, the sky's flash, the bolt drawn and the storm's shove take the step's streams when it is set
+  (`RecentFlashes`). A distant flash is never drawn, lit or felt.
+- `world_sync.cpp` `ApplyClimate`: a thunderstorm or hurricane sets its level's step; Fair rain, snow, a blizzard and
+  dust set 0; a Custom intensity or no preset leaves the lightning by the weather. The player's own Lightning switch
+  still turns it all off.
+
+**Against AtmosphereKit's measured lightning** (`docs/runtime.md` section 17, the `intensity-curves.md`):
+- The original's ground strikes are about 21 a minute at its thunder knob 9 to 10, period about 2.75 s: Full's stream
+  uses that period.
+- Heavy's 5.5 s (about 11 a minute) is derived, half of Full's: the ramp between 6.6 and 9 was not measured.
+- The original's first strike is at thunder 6.6, below Medium's 7.5. Medium with no bolts is the user's rule.
+- The original's in-cloud flashes (2.5 clamp((thunder - 2) / 6) a second) are faint cards that add no light. Ours
+  light the clouds, so they come once in 4 s at every step from Medium (the measured rate is nearly the same from
+  Medium to Full).
+
+**Checked** (hosted runs from copies under runs\, about 83 s of strikes each, dev builds log every strike):
+
+| Preset | Step | Strikes heard |
+|---|---|---|
+| rain (Fair) | 0 | none |
+| thunderstorm_light | 1 | 2, both the clouds' rumble, 6.4 and 6.7 km off; none seen |
+| thunderstorm_medium | 2 | 12 in the clouds, no bolts |
+| thunderstorm_heavy | 3 | 12 in the clouds, 9 bolts (1 close) |
+| thunderstorm_full | 4 | 12 in the clouds, 13 bolts (1 close) |
+
+- WS tests: the step counts over 10 minutes are in range (Heavy 100 to 110 bolts, Full 210 to 219) with no storm in
+  the world.
+- Rain (Fair) now rains over the player (D520's rain everywhere: 0.68 from the weather), which it did not before.
+
+**Not checked / open:**
+- In a match the storm's placement drops strikes where it is weak, so Heavy heard about 6.5 bolts a minute and Full
+  about 9.4, not 11 and 21. Full is still more frequent than Heavy, as the user asked. Matching the measured rate
+  would mean shorter slots or keeping every bolt in the storm: left for the user's say.
+- The hurricane's steps and a step changed mid-match from F9 were not run.
+
+## D522 — A dynamic storm's intensity wanders between Storm - Light and Full on the reference data's timer
+
+**The user, 14 Dec 2026:** "when dynamic storm is enabled, this should follow the atmospherekit's measured weather
+changes, so it can randomly curve between light, medium, heavy, and full based on the same timer."
+
+**What changed** (behind `bf_world_storm_wander`, on; off, the dynamic storm builds over the round as before):
+- WeatherSphere `cpp/port/storm_wander.h/.cpp` (engine-independent): AtmosphereKit's weather changes
+  (`docs/runtime.md` section 6, `random_interval`), with the values from the weather-spec-package.md, "UPDATE
+  2026-12-14: random weather changes":
+  - the interval, uniform 200 to 300 s [decoded; the live intervals 212, 254 and 264 s fit];
+  - the change over 0.35 x the interval (70 to 105 s), from the current blended state [decoded, live];
+  - alpha linear in time; clouds, wind and fog by quad_in_out(alpha); rain, snow and thunder by
+    quad_in_out(alpha)^3.1, so they lag the clouds [decoded, live];
+  - no filters: no avoid-repeat, no cloud-shift filter, no multipliers, so a step may be picked again [decoded];
+  - the pool, Storm - Light to Full with even weights [chosen: the reference data has only full storms]. Its rain
+    climate was seen going Light Rain, Rain, Thunderstorm; random picks only here, no sequence.
+- `gm_host.cpp`: with the dynamic storm on and a storm type chosen (thunderstorm, hurricane, blizzard, sandstorm), the
+  host runs it in place of the round's build and sets the clouds, weather, wind, fog, temperature, dust and the level.
+  The level said is the one the thunder has gone past halfway to. Every player gets it through D520's climate sync,
+  and the lightning follows its step (D521). An admin choosing another line, or a level the wander is not between,
+  starts it again from there. Cvars `bf_world_storm_wander_min`, `_max` (200, 300 s) and `_blend` (0.35); dev builds
+  take `BF_DEV_STORM_WANDER=min,max,blend` for tests (passed to the match's server).
+- The server manager's Python host has no dynamic storm, so nothing changes there.
+
+**Checked** (a hosted run from a copy under runs\, Thunderstorm - Medium, dynamic storm on, a 35 to 40 s test
+timer at 0.6): the host went Medium, then Heavy (over 21 s), then Full (22 s), then Full again (a repeat, 24 s).
+The clouds, wind and fog moved smoothly through each change while the rain lagged (at 47 %: clouds 90 to 92 %,
+weather 85.0 to 85.2 %). The level switched halfway through each change, and the player's game took each step
+(lightning step 2, 3, 4).
+
+**Not checked:** a hurricane, blizzard or sandstorm wandering; a full-length 200 to 300 s timer; an admin's F9 change
+mid-wander. Whether the category's Soft weather (D523) belongs in the pool was asked of the user; until they answer,
+it never is.
+
+## D523 — Soft: a category's weather with no storm, and the calm in a dynamic storm's wander
+
+**The user, 14 Dec 2026:** "Correction on the 'None' option earlier for weather intensity. This should be measured as
+'Soft', and such as rain, is the state where it's wet and dripping, but no raining. For snow, this would be snow
+covering the ground, but vary rare amount of snow particles falling down." On dust: "You're correct on Dust" (settled
+dust cover with almost no airborne dust). On D522's pool: "Yes, include Soft".
+
+**What changed:**
+- The Storm type's "None" and the level "Fair" are **Soft** in Custom Match, F9 and the server manager, in all five
+  languages. Ids are unchanged (`rain`, `snow`, `dust`; `rain_soft` is also read), and old configs' None/Fair read as
+  Soft. An old weather percentage that rained (55 % and over) is now named its storm's Storm - Light at least, since
+  a Soft rain rains no more.
+- The values (WeatherSphere `weather_presets.cpp`, gmhost.py the same). The reference data has no Soft presets
+  (the weather-spec-package.md, "UPDATE 2026-12-14: Soft states"), so its measured pieces are used and the rest
+  is chosen:
+  - Rain: clouds 75 %, wind 16 % (the reference data's Overcast) and fog 30 % [chosen: its Overcast and Foggy fogs are
+    fog weathers]; weather 50 %, under the rain's 55 %, so nothing falls [chosen]; no lightning (step 0). Each game
+    holds the ground wet at 0.55 (`native_x_renderer_ground_wet`; the reference data's Wet in Foggy).
+  - Snow: clouds 70 %, wind 9 %, fog 50 % (Light Snow); weather 58.3 %, a precipitation of 0.02: a very rare few
+    flakes [chosen: the reference data's low-snowfall flake rate is unmeasured]. Each game holds the snow cover at
+    0.5 (`native_x_renderer_snow_cover`; Light Snow's cover) [holding it with almost no snowfall is the user's
+    design: the reference data never does].
+  - Dust: clouds 70 %, wind 3 %, fog 10 % (Sand/Dust); the dust knob at 3, where its airborne dust is
+    clamp((dust - 3) / 7) = 0. Dust is still not drawn.
+  - A storm's Soft (thunderstorm, hurricane, blizzard, sandstorm) is its category's.
+- D522, updated: the wander's pool is Soft and Storm - Light to Full, with even weights [chosen]. Soft is the calm
+  between storms. Its level 0 sets lightning step 0 and the category's ground holds.
+- The F9 panel shows the new key "SOFT" title-cased, apart from the soft shadows' "Soft" (a plural adjective in
+  French, Italian and Spanish).
+
+**Not built** (no such controls exist yet): puddles at 0.35 coverage and sharpness 40; roof drips at the wet-only
+rate (Wet x 0.01 x 250 a metre a second x the line's length, about 4.4 a second on a 1.9 m line); the wetting (50 s)
+and drying (333 s) into and out of Soft, which is held at once; the snow cover's build (0.0075 a second) and melt
+(about 90 s); the dust cover's build (30 s) and clearing (60 s windy, 180 s calm, 60 s under rain).
+
+**Checked:** tools/test_weather_presets.py (the C++ and Python tables and ids match; old configs map as above). On a
+build without the wet-gloss work (before the user's note that those shots show old weather), the hosted Rain and
+Snow runs said the preset and held the ground (wet, snow cover); those numbers were 0.59 and 1 then. The shots for
+this entry come from the local/weather-categories worktree, which merges pr/wet-gloss (see the commit after this).
+
+**D521, update (14 Dec 2026).** In a match, Heavy and Full gave fewer bolts than meant: about 6.5 and 9.4 a minute
+against 11 and 21. A strike is placed in the storm's cell and dropped where the storm is weak there; the clouds are not
+the cause (Storm - Full's cover is already 100 %). The user: "Yes, match it". Now a step's slot that loses its strike
+puts it again, up to 8 times (WeatherSphere `STEP_TRIES`), so each slot has its strike, still where the storm is strong.
+WeatherSphere's test: Full under a 6 km storm gives its 200 to 219 bolts in 10 minutes (105 with one try).
+With D512's measured sound set (14 Dec 2026) each strike's thunder still comes from these strikes (LightningStrikes),
+so the steps drive it; its distant-thunder bed follows the weather (ThunderDriver), which rises with the steps, and is
+silent at step 0 (no storm, Soft).
+
+## D525 — The weather menus' labels: Fair, and Off for no storm
+
+**The user, 14 Dec 2026:** "Weather type (Clear sky, Rain, Snow, Dust) wasn't supposed to replace "Fair" with "Clear
+sky". and Storm type (None/Fair, Thunderstorm, Hurricane, Blizzard, Sandstorm) was supposed to use just "Off" not
+"None/Fair"". So in Custom Match and F9 the Weather type row reads Fair, Rain, Snow, Dust, and the Storm type row
+reads Off for a category's weather with no storm (D523's Soft, which the Intensity row still shows), then
+Thunderstorm, Hurricane, Blizzard or Sandstorm. Only the names change: the preset ids sent to servers ("clear",
+"rain", "snow", "dust", ...) and every value stay as they were. WeatherSphere's LineTable names its first line Fair.
+The five translations follow (Beau temps, Heiter, Sereno, Despejado, 晴れ; the game's own word for Off).
+
+## D526: The white grass's blades reached by D447 and D448 however far off (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_blades` (on; the fog pass's precip_c.x 32768) the surface weather's
+mask's white grass (its b, the undergrowth's draws, D447) is kept wherever the mask marks it. The test that leaves
+out a plant's mark on the ground seen through a card's clear parts (what lies within 6 to 15 cm of the heightmap's
+ground, 2 to 4 cm more a metre off) is kept for the foliage's dusting (r, D449) only. Off: as D448 (the test on both).
+
+**Why:** the owner, on the Christmas event's dusk with snow lying (17.2 h, 0.75, Wake Island; run xmas_krampus153):
+"Grass looks neon green, not painted white." The blades drew lime-yellow and brighter than the snow round them,
+clipped in red and green (sRGB 227, 228, 164 next to the snow's 115, 114, 108 in shot 3).
+- **Not lost in the merge:** fog_ps.glsl, christmas_recolour.cpp, christmas_look.cpp, draw.cpp and the profile's
+  mask shaders are the same as on pr/wet-gloss, where D447 to D449 were made. Everything else was on in the log: D428's
+  white at 1.00 and its copy of Beach_Grass_01_C made; the mask drawn every frame (0.12 to 0.22 ms) with
+  1D287E9327272A17 into channels 13 (foliage, white grass, no run-off); the fog pass's flags.
+- **The cause:** D428's white copy is drawn through the game's own tint (the undergrowth's colour map, lime), and is
+  far brighter than the green it replaces; D447 and D448 take that off only where the mask's b holds, and b went
+  through the plant test above. A grass blade is some tens of centimetres tall, and that test's lower edge passes
+  0.2 m at 7 m off and 0.5 m at 22 m: past a few metres the whole blade was taken for the ground, so neither D447
+  nor D448 reached it. The runs D447 to D449 were made on looked at the grass from the yard, within a few metres;
+  this run's stops look at it from 15 to 40 m.
+- **Why b does not need the test:** the mask is drawn where its draws' depth is the scene's, so only a card lying
+  flat on the ground marks the ground. There D447 gives the ground the neutral grey of its own reflectance under the
+  same light, and D448 holds it to the snow's brightness, behind the lying snow: no dusting or snow put there (the
+  harm the test was for, run sg1_17_08_on, was D449's dusting on the ground).
+- **Not changed here:** the lime-yellow fringe round rocks where the snow thins on a slope is the terrain's grass
+  layer (D447's ground test), not the undergrowth.
+
+**Run:** xmas_grass526 (the same event, dusk, snow lying 0.75 on Wake Island and the same stops; 1920x1080, FSR 1
+from 1280x720): stops 1 to 4 on, then `BF_DEV_CVAR_AT` turned it off during stop 5, and stops 6 to 9 are the same
+views off. On, the blades are grey-white at about the snow's brightness. Off, they are neon lime as before. Pixels
+with green over blue by more than 40 (of 255) in the grass's part of the frame: stop 3 9069 (mean 133, 129, 78: the
+blades' dark edges) against 42133 off (194, 195, 130); stop 2 4003 against 34948; the wide view (stop 4) 6464
+against 15841. Far off a few yellowish pixels are left on the blades' edges. The rocks' fringe (stop 1) is the same
+on and off.
+
+## D527: The surface weather's mask at or a hair nearer than the scene's depth (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_surface_mask_near` (on) the mask's draws that wrote depth are tested at or a
+hair nearer than what they wrote (8 of the depth's least steps toward the eye, on top of the draw's own bias), as the
+sea's mask already is, in place of equal alone. Off: equal, as D447.
+
+**Why:** the owner, after D526: "Grass is still showing green, and I also noticed at distances there's some sort of
+bright green ghosting on the sides of foliage and trees. This might be what's causing the grass to still have a
+bright green rim". In run xmas_grass526 (D526 on) the far blades were grey-white with scattered lime pixels on their
+edges and tips, and the undergrowth's bushes had lime pixels round their sides. The mask's draws use the draw's
+vertex shader drawn again (the motion pass's copy); its depth can round differently, most where a card is seen
+edge-on (the depth changes fastest across a pixel there). Pixels it missed had no D447 or D448: the white copy
+through the game's lime tint. It is a still rim, not ghosting: the run had no temporal antialiasing (FXAA, FSR 1). The
+sea's mask met the same (equal alone missed scattered pixels far off, run shore_on2) and the bias of 8 is its value.
+The coloured specks on the palms' trunks are D416's lights.
+
+## D319 — Tick-rate fixes: late frames, a release server's pace, the inputs a packet repeats, the stick's turn (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026, on upstream pull request 149 (a tick-rate review by an outside contributor): "This
+sounds promising, but we want this done our way and we don't want the individual added as a contributor to our
+project". Its findings were read; the code here is our own, and none of its commits are taken. Bad Company 2's exe
+(the same timer code: docs/bc2-reference.md section 4) and Battlefield 1's plain-text setting names
+(docs/bf1-reference.md) were read for how Frostbite handles the same questions.
+
+**What:**
+- Late frames (tick_rate.cpp, bf_tick_catch_up, on): the game's timer runs at most timer+56 ticks a frame, 2 as made
+  and put back to 2 by the game (BC2 sets it every frame), and drops the rest, so a frame longer than two ticks slowed
+  the game: at 100 ticks any frame over 20 ms. Now the same time at any rate, round(2 x rate / 30) ticks: 4 at 60, 5 at
+  75, 7 at 100 (BC2's cap is 8, BF1 ships 3 at its rates). Written before every step, only over the game's 2 or our
+  own last value (a pause's 1 left alone).
+- A release server's frame pace (tick_rate.cpp): ServerFramePace (server_rotation.cpp, bf_server_frame_pace) was called
+  only from the developer build's timer hook (dev_call_rate.cpp), so release servers never paced their frames. The
+  step's hook is now in all builds, the developer trace a function it calls.
+- The inputs a packet repeats and the server's input queue (net_rate.cpp, bf_net_input_scale, on): a player's game
+  repeats each input in 4 packets (connection+1712+56) and the server's queue keeps counts of 3, 6, 6 and 3 (queue+24,
+  +32, +40, +44), all in ticks; scaled by rate / 30 so they cover the same time (8 and 6/12/12/6 at 60). BC2's player
+  sends at a literal 30 a second whatever its settings, and BF1 keeps its queue in milliseconds.
+- The stick's turn per tick (look.cpp): an update's tick time was used only while the tick clock stayed within two
+  ticks of the frame; with more ticks a frame than that (100 ticks at 30 FPS) every update started again from the frame
+  and the stick turned 13% fast. Now within two ticks or two frames, whichever is longer.
+- Bots (bots.cpp): a squad leader's player is read only while its memory is there (a leader who left to even the teams
+  was freed, and the read took a server down).
+
+**Tested** (tools/tick_check.py, our own driver: a hosted LAN match on Wake Island with BF_LOOPBACK_ONLY=1, the US
+carrier's spawn moved to flat ground, three standing jumps then four 4 s walks; runs tk30, tk60, tk100, tk100slow,
+tk100slow_off, tksw): walking 4.49 m/s at 30, 60 and 100 ticks and 240 FPS; at 100 ticks with frames of 33 to 50 ms
+(24 FPS) 4.40 m/s with the late-frame limit and 1.53 m/s without it. The standing jump 1.260 m and 0.713 s in the air
+at 30 (the pull request's reference: 1.258 m, 0.717 s), 1.309 m at 60, 1.349 m at 100.
+
+**Found, not fixed:** the jump's extra height above 30 ticks is the game's own step: each tick it takes gravity off the
+speed before moving by it, which loses about half a tick's travel from the top. A take-off speed of 7.2 m/s and
+gravity of 18.7 m/s^2 give 1.258, 1.315 and 1.339 m at 30, 60 and 100 (within 8 mm of the runs). A take-off speed
+chosen per rate to reach 30's top would make them alike; where the game sets it is not yet found.
+
+**Not checked:** the stick's turn at 100 ticks and 30 FPS on screen (the fix is the pull request's finding, reasoned
+here, not measured); the network counts against a real ping; a release server's pace on the Hetzner servers.
+
+## D320 — A server of another tick rate joined, or a match hosted at it, without starting the game again (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026, chose "Rate switch, no restart" from upstream pull request 149's findings, done our own
+way. Joining a 30 Hz server from a game at 60 (or hosting at another rate) started the game again.
+
+**What** (tick_rate.cpp, bf_tick_switch_live, **off** until tested from start to end): SetTickRate, outside a match, takes the new rate even after the
+game's timers are made. What the game made from the rate is made again where it is used, on its own thread, the next
+time it is used: each main timer's rate (+44), tick time (+232), ten frame times (+152 to +224) and +240 (the tick time
+times +136), before its step; its most ticks a frame (D319); every GameTime's rate (+4) and kept 1/rate (+20) as its
+dt is read (sub_822BB9F8); the shared 1/30 (0x820071D4). The client update's own frame time is left alone (the pull
+request found the soldier pulled back when it was rewritten). Our frame limit already follows the rate (frame_rate.cpp).
+In a match, or with the switch off, the game starts again as before.
+
+**Tested:** built, and the start-up path (the rate taken before the timers are made) in every run of D319. Not the
+switch itself: tools/tick_check.py could not bring a running game to its menu to host again (a start without the
+launcher stopped at the shader page; a scripted Play on the launcher's Home did not start the game), so the switch is
+off by default.
+
+**To check:** with --bf_tick_switch_live=true, start at 60, join a 30 Hz server (or host a 30 Hz Custom Match) without a
+restart; the log says "switched between matches" and each timer and game time "switched from 60 to 30"; walking 4.5 m/s
+and a jump of 1.26 m as at 30. Then vehicles, and Linux.
+
+## D321 — The graphics panel no longer opens from the controller; two more upstream findings done our own way (2026-12-12, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 12 Dec 2026, from pull request 149: "Remove the graphics panel shortcut for controller"; and, after
+reviewing that contributor's other pull requests, "we'll treat it the same way" (macOS work left out: Windows and
+Linux are what we support).
+
+**What:**
+- F8's graphics panel (f8_panel.cpp): L3 with R3 no longer opens it. It opened in the middle of a match when a player
+  sprinted and crouched together. F8 only, as before on the keyboard.
+- A GameManager host keeps a hello that comes before the backend announces its player (gm_host.cpp, from pull request
+  141): the join notice comes on another connection and can be later; the hello was dropped and the player waited on
+  the loading screen until the join timed out. Now held, and taken when the notice comes.
+- The news window's Mute (game_menu_news.inc, from pull request 101): also silences the storm's rain, wind and
+  thunder, and is shown even when no video plays in the window.
+
+**Not checked:** the early hello (it needs the backend's notice delayed); the news window's Mute on screen.
+
+## D528 — A level lamp on a lamppost goes out once its pole is broken (2026-12-13, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026: "when a light pole is destroyed along with it's light source model, a ghost
+projection of light still remains on the ground from the emitter". The night lamps (D163) are placed from the level
+file once and knew nothing of what the match broke.
+
+**What:**
+- The lampposts (Lamppost_01) carry, in night_lamps.cpp, the index counts of the draws of their top part (the lamp's
+  glass at both levels of detail, 12 indices, and the top's metal at the far one, 330) and of their ruin's wood (498
+  near, 351 far), which is drawn while any of the post stands. Each lamp keeps its object's placed position.
+- The renderer's D222 part reports (draw.cpp: the rigid matrices' translations of a listed draw that writes depth,
+  output sized, in the scene's view) now also mark each lamp's top and base as seen this frame when drawn within
+  0.75 m of the lamp's object (NoteIntactPart).
+- Positive evidence only: a lamp counts a frame as missing only when its base is drawn there and its top is not;
+  after 20 such frames it goes out (fading over 15 frames), and it comes back if its top is drawn again. Out of view,
+  hidden or too far, neither is drawn and nothing changes: a lamp broken far off stays lit until its post is next
+  seen. Logged: "night lamps (D528)" (each lamp going out or on, and a summary every 3,600 frames at night).
+
+**Checked:** run lamps480d (Wake Island hosted LAN at 22:00, the dev camera at the lamppost at (-21.2, 123.5), the
+oil drum beside it set off by the bench tool at 95 s): its two lamps went out 0.25 s after the blast, no other lamp
+went out (184 lamps on breakable objects, 102 seen standing in that view); the ground's warm pool under it is gone
+in the shots after. The bench tool's settings now reach a hosted match's server (private_match.cpp's
+ServerEnvironment: BF_BENCH_EXPLODE and BF_BENCH_DIR, developer builds only). No firewall rule added.
+
+**Not done:** the other breakable lamp objects (radio and water towers, antennas: swapped for their wreck when
+destroyed; houses' lamps on their many parts); only the lampposts are covered.
+
+## D529 — The lights seen in the fog: lamps, headlights, flashes and explosions glow in the air (2026-12-13, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026, with a picture of street lamps in a thick mist: "Does our fog illuminate from the
+cone of light too", then "our fog should be able to take light from all sources that can give it (explosions,
+gunfire, lamps, headlights, etc)". Only the lighthouse's turning beams were seen in the air (D195).
+
+**What:** the night pass (night.h, after the beams' shaft) adds, per pixel, the light each lamp in its screen tile
+(TileLights; the beams left to D195) scatters toward the eye from the air between the eye and what the pixel shows (to the sky's 100 km on sky pixels; the first
+person weapon in front cuts it short):
+- The air's scatter is the fog pass's own (sky.cpp's Fill: the distance fog's haze thinning with the height over the
+  sea, the storm's low mist) plus the rain's, times 8 (NXR_AIR_LIGHT: 0 none, a number the gain), at most 0.15 a
+  metre. No fog, mist or rain: nothing drawn and the loop skipped.
+- The glow in the air reaches half of each light's range (NXR_AIR_REACH, a share): the user, 13 Dec 2026, after the
+  first try (gain 8, the whole range): "Reduce the cone length and amount of light dispersed through the fog"; then,
+  of gain 4 with half the reach: "I like the previous glow amount, but I like the more limited reach".
+- The effects' own light (fire, muzzle flashes, explosions) in the fog: their layer's coarse mips (3 and 5) spread
+  round them on screen, as much as the air at the eye scatters. Not from the effects' four lights (D163's places,
+  the nearest surface round each bright spot of their layer): those jump from frame to frame, and one picked near
+  the eye lit the whole view's air orange on some frames (the user, 13 Dec 2026: "lights are flickering like crazy",
+  "explosion effects and smoke also flicker").
+- Each light's falloff (as on the surfaces: 1 / (1 + k d^2), to nothing at its range) is integrated exactly along
+  the ray's chord through its reach; the rest (the spot's cone, the air's height, a forward leaning scatter, Henyey-
+  Greenstein g 0.6 mixed with an even one) is its mean over six places spread as the falloff is, so a bulb's bright
+  core needs no fine steps and nothing flickers. A lamppost's cone shows under it; the glow is strongest looking at
+  the lamp. Rolled off like the lamps' light (x / (1 + 0.8 x)).
+
+**Checked:** Wake Island at 22:00, fog 80, the camera at the D528 lamppost: air481a (NXR_AIR_LIGHT=0, as before),
+air481b (gain 20: the near yard washed amber, too strong), air481c (gain 8: the far lamps on the hill in soft halos,
+the near post's cone and its glow over the yard; the user found the cone too long and the glow too much), air481d
+(gain 4, half the reach: the glow kept close to each lamp), air481e (gain 8, half the reach: flickering, the whole
+view orange and blocky on some frames, from the effects' lights; air481f with NXR_AIR_LIGHT=0: twelve frames in a
+row the same), air481h and air481i (the effects' glow on screen, gain 8, half the reach, the default: twelve frames
+in a row the same, four shots over 30 s the same). The whole frame 3.53 ms without and 3.79 ms with
+(gain 20, the same work as any gain) in that view of some twenty lamps; air481c's own times (7.4 to 10 ms) were taken with
+other work on the machine and are not the pass's. No compile error in the night shader. No firewall rule added.
+
+**Not checked:** the storm's mist and rain (weather 0 in these runs), a vehicle's headlights and the effects' lights
+in the fog on screen (no gunfire or explosion in the fog runs: the effects' wide glow in the fog is unseen), the surface ground fog's thin sheet (it is not in the
+air's sum: its height follows the terrain, which the night pass does not read), lights through walls (no shadowing:
+the glow of a lamp behind a thin wall shows through it within its reach).
+
+## D530 — The particles' light kept as one chain over the game's three buffers; the effects' lights eased from frame to frame (2026-12-13, Claude for Battlefield 1943)
+
+**Decision:**
+- **The particles' light (D140's stream).** Each resolve read as vertices is also copied into the other buffers of
+  its ring: their textures (CopyTexture) and their memory in the guest memory mirror (`Blitter::WriteToMirror` at
+  each one's address). The ring: the resolves read as vertices of the same size and format, resolved in the last 8
+  frames (`renderer.cpp`, after D140's mirror write; up to 6 addresses). `NXR_D140_RING=0` (a diagnosis aid): as before.
+- **The effects' four lights (D163's compute search).** Last frame's four are kept (a second 4 x 2 texture, copied in
+  before the search when the search ran on the pass before). Each new light within its reach of one of last frame's
+  eases from it: its place and range a third of the way a frame, its light rising at once and falling by a third. A
+  slot empty now keeps last frame's light there, fading by a third a frame, unless one of this frame's took it up.
+
+**Why:** the user, 13 Dec 2026: "explosion effects and smoke also flicker", "The explosions were flickering even before
+we just did todays fog light work", then "I think it's mostly the smoke from explosion that is flickering".
+- **The smoke.** Every frame dumped across two oil drums blown up at night (runs boom7 and boom8, Wake Island): the
+  smoke over the blast lighter and darker in a three-frame beat (over the burning drum the mean went 18, 20, 20, 18,
+  20, 20). With NXR_D140_LOG the beat followed the buffer each frame's draws read: the game steps each particle's
+  light on the GPU from the values in the buffer it is about to write, read as vertices, so its three buffers were
+  three chains of the same particles. With NXR_D140_VALUES (a diagnosis aid added here: each resolve's texels read
+  back), run boom11: 875, 868 and 874 particles, means 0.237, 0.229 and 0.234, each buffer going on from its own
+  values of three frames before. A texture copy alone (boom12) left three chains: the pass reads the mirror.
+- **The effects' lights.** Window grabs across a blast (run boom3): the hut's wall beside the drum lit yellow in one
+  grab, not in the next, in turn. Each frame's lights are found anew and each placed on the nearest surface round a
+  bright spot, so a light hopped between the wall and the blast, its strength with it.
+
+**Checked:** run boom13 (every frame dumped, 640 x 360): the three buffers hold the same 754 particles. Over the
+blast's smoke, pixels whose brightness differs with the buffer read, by more than 3 levels: 2,350 in boom8, 8 in
+boom13; by more than 6: 591 and 0. Nine frames in a row of the smoke: the puffs no longer go light, light, dark.
+No compile error. No firewall rule added.
+
+**Not checked:** the effects' easing on its own (the window grabs are 15 frames apart at 240 FPS; boom4/boom5's grabs
+show the wall steadier, not measured frame by frame). The three buffers' means still differ a little per buffer
+(0.225, 0.240, 0.224 in boom13) with the same particles: the game's light pass may itself work on a third of the
+particles a frame; it no longer shows. A burning vehicle's smoke, gunfire, the day. One run (boom4) crashed in SDL3
+(SDL3rd.dll, 0xC0000005) while loading, before any blast; its rerun did not.
+
+## D539 — The Christmas bulbs, the tinsel's and the palms', light the world and the snowy air in their own colours, at any hour of the event (2026-12-14, Claude for Battlefield 1943 Reborn)
+
+**Asked:** the user, 14 Dec 2026: "We also need the christmas lights to emit colored light at all times". After the
+first look: "Make it stronger, with a glow like we did the lamp light in fog", then "a little too bright", and "Tree
+christmas lights should also be lit the same way too", and "I think the bloom radius is what's too large around
+each bulb".
+
+**Before:** the tinsel's bulbs (D317) and the palms' (D416) were only their own glass, emissive and twinkling. The
+night pass, which lights the world from lamps, ran only when the day cycle is dark (`NightPassOn`, dark over 0.01).
+The event holds dusk at 17.17 h, where dark is about 0, so the pass never ran while the event was on.
+
+**Now:**
+- **The tinsel.** Each garland bulb is kept where it hangs in the world, with its colour and its twinkle's beat
+  (`ChristmasDecorations::bulbs_`, filled by `Garland`). `BulbLights` turns each into a point light in its own colour
+  (red, gold, blue, green as the glass), twinkling in step with its glass. It also gives each the pass's bloom round
+  the glass (the nearest 64 in view, as every lamp).
+- **The palms.** Their bulbs are drawn on the trunks' own draws (D416), so no list of them exists. Each trunk's draw
+  names its worldMatrix in the matrix table (c16; checked: upright axes, places on the map). `DrawPath` keeps each
+  trunk's origin and up axis (`XmasPalmPlaces`, last frame's, a palm drawn in two depth partitions once).
+  `PalmLights` puts four lights up each trunk, from 1 m to 7 m, each a little off the trunk on another side, each
+  with a colour and a beat of its own.
+- **When.** While the event is on and `native_x_renderer_xmas_lights` (new, 1.0; 0 off, up to 8) and the lamps'
+  setting are above 0, the night pass runs at any hour (`XmasLightsOn`, `NightLightsPass`). The level's own lamps
+  are then scaled by the darkness, as before, so by day they stay out; the bulbs are not.
+- **In the air.** While the bulbs light, the event's falling snow shows them as the fog shows a lamp (D529): the
+  air's scatter at least 0.015 a metre (`NXR_XMAS_AIR`; the heaviest rain's is 0.032). Its glow is kept close to
+  each bulb: a quarter of the light's range (`NXR_XMAS_AIR_REACH`, 0.25: 2.5 m round a tinsel bulb, 1.75 m round a
+  palm's; a lamp's is half its range). The level's lamps are out by the event's day, so only the bulbs have it.
+- **Defaults** (after "a little too bright", about a quarter under the first strong try):
+  - Tinsel: 6 at a bulb's full twinkle, a reach of 10 m (they hang 6 to 7 m up), a bloom of 0.06 m
+    (`NXR_XMAS_LIGHT=<strength>,<range>,<halo>`).
+  - Palms: 6, a reach of 7 m, up to 7 m up the trunk, 4 lights (`NXR_XMAS_PALM_LIGHT=<strength>,<range>,<height>,<count>`).
+  - All are also scaled by `native_x_renderer_xmas_lights`.
+- The lighting is the night pass's on the GPU. The CPU only lists the lights a frame, as it does the level's lamps.
+
+**Checked:** runs xmas_lights3 to 7 (Wake Island, the event from a local event server, 1920 x 1080; lights on, then
+off about 20 s later, the camera still):
+- The pass ran at the event's dusk with 96 lights and 64 glows a frame.
+- At the first strength (1.5, a reach of 4.5 m) nothing reached the ground. At 4 and 12 m a pole's foot below a
+  garland was brighter by 15, 11 and 7 of 255 (red, green, blue): too faint to see.
+- With the air's glow (run 7), a palm casts green and gold light on the wall behind it and stands in a coloured haze;
+  the tinsel's bulbs glow in the snowy air.
+- 25 palms were lit at once; a trunk's draw has 1,564 to 1,646 indices.
+- "Christmas palm lights" (the palms' glass, D416) took 0.055 to 0.077 ms a frame.
+
+**Not checked:** the lights' own GPU cost. The event at real night. Other maps. A weaker GPU. Palms that bend in the
+wind (the draws have bone matrices too, c21): the lights stay on the trunk's upright axis.
+
+> **Numbering (14 Dec 2026):** D533 to D537 below were D528 to D532 when written, which Krampus's night fixes (D528 to
+> D530) also used, so they were renumbered before the merge.
+
+## D533: The white grass's tint swapped in its own draw as the snow builds up (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_tint` (on) the draws of the grass drawn white (D428's
+Beach_Grass_01_C; the ferns and bushes too while D449's dusting is off) take a copy of their pixel shader whose samples
+of the undergrowth's colour map go toward a fixed snow colour, in step with D428's white: rgb = mix(rgb, target,
+white), the target D428's snow albedo (0.76, 0.79, 0.84) halved, (0.38, 0.395, 0.42), as the shader doubles the
+colour map. The grass texture's alpha still scales it (its own light and shade). D448 caps what is brighter than the
+lying snow. (Space: the value replaces the sample before the translator's gamma decode, if the fetch constant asks
+for one; the colour map is a resolved target, taken as linear.)
+- **The tint:** the undergrowth's pixel shaders (FCA2AAACEE8BA471, CE3B31894DF18360; their constant tables, read from
+  the game's shader resources) sample sampler_Texture and sampler_ugCacheColormap, the undergrowth's colour map cache
+  (s2 and s1 in CE3B..., s1 and s2 in FCA2...; a sampler's register is its fetch constant, as the shadow map's s0 is
+  D197's 0). CE3B...'s microcode: the colour is the colour map times two, scaled about it by the grass texture's alpha
+  (cm + c250.y x cm x (2a - 1)), times the light. So the grass's colour is the colour map's, not its texture's: D428's
+  white copy of the texture changes little, and white x lime stayed lime. The colour map is drawn per cell by the
+  game and is shared with the ferns, so it is not recoloured as a texture; the grass's draws swap it in the shader.
+- **How:** the profile lists the shaders and the colour map's fetch constant (`Profile::grass_tint_shaders`). Such a
+  draw that binds the grass's texture takes `spirv::MakeTintPixelShader`'s copy (each four-component sample of the
+  translator's xe_texture<n>_* followed by the mix; made on a shader worker as D419's), with (hue, amount) in the
+  system constants' soft_shadow[3], reserved by D197, filled for these draws only. Until it is ready, the game's own.
+- **Dust:** no dust cover builds up in the renderer yet. The row takes a colour and an amount; when a dust cover exists,
+  its colour and build-up go in it the same way (renderer.cpp, next to SnowGrassStep), the larger build-up winning.
+- **Kept:** D447 (its grass part too), D448, D526, D527, all on. The terrain's grass layer (the yellow haze
+  round rocks where the snow thins) is the terrain shaders' colour map, shared with every ground layer, and stays
+  D447's ground test.
+
+**Why:** the owner: "Why aren't we just coloring the actual texture snow-white? Wouldn't that solve the grass?" and
+"Yeah that tint should be swapped when snow or dust is built up." Every fix so far (D447, D448, D526, D527) corrected
+the white x lime afterwards through the surface weather's mask, and every pixel the mask missed showed the lime.
+
+**Runs** (the Christmas event, Wake Island at dusk, snow lying 0.75, xmas_grass526's stops; 1920x1080, FSR 1; stops
+1 to 4 on, `BF_DEV_CVAR_AT` turned D533 off at 83 s, stops 6 to 9 the same views off; CE3B... made with fetch constant
+1 swapped and used for the grass's draws, FCA2... not drawn with the grass there):
+- xmas_tint528, the first try (toward a neutral of the sample's own brightness), with D447's grass part left out while
+  D533 was on: the blades lost the lime but stayed dim olive-khaki (stop 2's crop: 10722 pixels with green at or over
+  red and over blue by 30, mean 102, 106, 63), against grey with D447 (293); before both (xmas_krampus153) neon lime
+  (67988, mean 200, 206, 143). So D447 stays.
+- xmas_white528, the fixed snow target, with D447 and D448 on (the defaults): stop 2's crop 53 such pixels on against
+  329 off, its mean colour the same (110, 102, 101 against 108, 101, 100); the far view (stop 4 against 9) 3447 against
+  3416, the same mean. On screen the blades look as they did with D447 and D448 alone: grey-brown, darker than the
+  lying snow, not white. With those two on, what the blades show is their colour as D447 and D448 set it on screen,
+  so the colour map's swap changes little there; making them white needs those passes changed (D447's grey and
+  D448's cap), not the tint. The rocks' haze (stop 1) the same on and off.
+
+**After (xmas_white528b, the same stops; stops 1 to 4 all on, D534 off at 83 s, D533 off as well at 116 s):** the
+tint's fetch constant is format 6 (k_8_8_8_8), sign 0, not gamma (logged), so the target is given as it is (linear;
+the draw path encodes it if a gamma fetch is ever seen). Leaving D447's grey off the white grass (b) while D533 was on,
+tried in this run, left the blades olive to tan (the scene's light, and draws the swap does not reach), so D447's grass
+part stays on.
+
+## D534: D448 two ways: the white grass lifted to the lying snow's brightness (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_lift` (on; precip_c.x's 131072) where the mask marks the white grass
+(b), its brightness goes toward the lying snow's under the same light both ways: what is over it held at it, what is
+darker lifted on D448's knee width (a blade with no light of its own reaches 0.63 of it), with D428's white; the
+texture's own light and shade kept as a ratio. Off: as D448 (only eased down).
+
+**Why:** after D533 the blades were grey-brown and darker than the snow round them, not white.
+
+**Run:** xmas_white528b stop 2 against stop 7 (D534 off), with D447's grass part left out then: barely changed (the
+crop's mean 112, 104, 96 against 110, 102, 94; the blades olive to tan). xmas_white530 stop 3 (all on, D447's grass
+part back): light grey blades near the snow's brightness.
+
+## D535: The yellow haze where the snow lies thin taken off (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_ground_haze` (on; precip_c.x's 262144) D447's ground test also takes ground
+that is yellow to lime (the light divided out: chroma over 0.12 to 0.3, blue the lowest, green over 0.55 to 0.8 of red,
+a reflectance over 0.1 to 0.25), facing any way, where snow lies, to the same grey, and holds it no brighter than the
+lying snow (0.92 of it). Off: D447's ground test alone (lime on ground facing up).
+
+**Why:** the owner: "Something else is still brightening up the grass ground texture and the foliage edges when in
+front of snow", a bright yellow band all along the lying snow's edge and round rocks. Its colour, run xmas_white528b
+stop 3: about sRGB 149, 132, 95 next to the snow's 110, 106, 109: yellow (red over green), so D447's lime test (green
+over 0.9 of red, ground facing up) missed it.
+
+**Run:** xmas_white530 (stops 1 to 4 on, D535 off at 83 s, stops 6 to 9 off). Bright yellow pixels (red over blue by
+35, green over blue by 25, a sum over 300): stop 1 1185 against 63949 off; stop 3 8397 against 23193; the far view 447
+against 8960. The bands and the rocks' haloes are gone. It reaches the rocks' warm faces too, which turn a cool grey.
+The yellow specks on the acacia's leaf edges are not D535's (not ground) and stay.
+
+## D536: The terrain's grass layers keep their own texture in snow (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_ground_own` (on) D428's white copies are no longer drawn for the terrain's
+grass layers (its kind kSnowGrassGround: WI/GC/IJ_grass_leaf_01_C, CS_grass_01_C, GC_ and IJ_sand_grass_01_C); the
+lying snow alone whitens the ground. The grass and scrub plants keep D428 (and D533). Off: as D428.
+
+**Why:** the owner, from an older sheet whose second row (the snow starting to build) shows all the grassy ground and
+foliage glowing yellow-lime: "I think the glow issue is from earlier work when we were texturing the ground. The
+second row in this photo shows it". The terrain multiplies the grass layer by its colour map (lime), as the undergrowth
+does (D533), so a white grass layer drew a glowing yellow wherever the lying snow is thin.
+- **Not D533's swap:** the terrain's 296 pixel shaders name their samplers generically (sampler_Texture2,
+  sampler_ColorDetail at registers 1 to 9; their constant tables), so the colour map's fetch constant is not known
+  for each; patching them would need each shader's microcode read. Not drawing the white copy takes the cause away.
+**Run:** xmas_d531 (the same stops; 1 to 4 on, D536 off at 83 s, 6 to 9 off; D533 to D535 on throughout). On, the
+snow's edges meet the rock and ground with no band: off, D535's grey shows as cool blue-grey bands along them (stop 1)
+and as peach-tan bands round the rocks in the far view (stop 4 against 9). Stop 3's rock halo, pale off, is gone on.
+The close blades' colour is the same on and off (stop 2's crop 105, 98, 97 against 109, 102, 101): D533 to D535 set
+it.
+
+## D537: The broadleaf trees' leaves dusted with snow, and Wake Island's trunks kept from run-off (the owner, 14 Dec 2026)
+
+**Decision:** the profile's surface weather's mask (D447) lists the broadleaf trees' leaves as foliage the snow dusts
+and with no run-off (1 | 8), so D449's speckled dusting is laid on the acacias' crowns as on the palms: vertex shaders
+C942FBC6EF02E2D5, 6581E327BA6721BF and 97727DA4C171BA92. And Wake Island's palm and acacia trunks and branches
+(0964981094716FD4) with no run-off (8), as D475's trunks. A profile entry under D449 and D475; no new switch
+(`native_x_renderer_snow_foliage` covers the dusting).
+
+**Why:** the owner: "What about trees leaves getting snow on them?" and "So let's fix it then". D449 had not found the
+broadleaf trees' leaf draws; they kept the build-up's coat alone.
+
+**How they were found:** the shaders that share the palms' constant table or pixel shaders (from the pipeline storage's
+pairs) were skipped first (run xmas_leafskip, `NXR_SKIP_VS`): 0964981094716FD4 took the palm's and the acacia's trunks
+and branches and nothing else; 09D937FC1BAE588E and 2F4FB6736609E295 (run xmas_leafdump) left the acacia's crown. Then
+`NXR_DRAWS_AFTER_S` at the acacia by the hut (run xmas_leafdump): the main view's alpha-tested draws not yet listed
+were those three, one family (bones and the hemisphere's top and bottom light in the vertex shader; pixel shaders
+with colorScale, as the undergrowth's), 119, 32 and 28 draws in the dump. Guadalcanal's jungle trees are not checked.
+
+**Run:** xmas_leaves (the Christmas event, Wake at dusk, snow lying 0.75; the acacia by the hut and a far view of the
+acacias by the radar, on, then `native_x_renderer_snow_foliage` off at 83 s): on, the acacias' crowns are speckled
+white on their upper leaves near and far; off, green. The yellow specks on the acacia's leaf edges (seen before with
+every switch off) were not looked into further.
+
+## D538: The falling snow one look against the sky and the ground (the owner, 14 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_one_look` (on; with D502's measured look): each flake is the measured 1.5 to 4
+times the luminance of the scene behind it at full opacity (the reference data's snow shader on its captures), white
+(Snow Color 1, particle colour 1), from its sprite's soft edge to its full middle; its length its width plus 0.020 s of
+its speed (D511's stretch, without D511's counts); and the fog pass draws no flakes of its own beside the particles
+(precip_c.x's 65536). Opacity stays D502's (0.05 near to 0.15 far before the mask). Off: D502 and D510's terms, D492's
+stretch and the fog pass's 26 m cylinder of flakes.
+
+**Why:** the owner: "snow particles still look different against the sky vs in front of terrain and objects". Three
+causes, one particle system and one leftover:
+- the flake's colour was the measured shader's 5.5 c^4 of the scene behind (plus the dark Ambient Fog Color and D510's
+  sky light), on this view's own values: against the bright dusk sky some 5.5 c^3 times the scene, over the darker
+  ground next to nothing. So the same flake was a bright streak against the sky and all but unseen over the land;
+- D492's stretch, 1 + 1 to 12 widths at 7 m/s, drew some flakes 13 times as long as wide (the measured aspect is about
+  6 in a blizzard), and only the bright ones against the sky showed it;
+- the fog pass's own flakes (D302) kept their last cylinder, 26 m out, beside the particles (D437 drops the nearer
+  five). It shows only where the view reaches past 26 m: round dots in the sky and on far land, none on near ground.
+  The reference data runs its snow as particles alone, to 25 m.
+
+**Run:** xmas_snowlook2 (the Christmas event, Wake at dusk, snow falling; the radar hill view with the sky and the
+ground in one frame, then the switch off live). `NXR_SNOW_COMPARE` now also logs the view's top third (the sky here)
+and bottom third (the ground) apart:
+- on: the brightened pixels' median +6.8 to +9.3% in the top third and +6.4 to +6.6% in the bottom third (p90 12 to 20%
+  and 12 to 14%): one look;
+- off: +11 to +16.6% in the top third (p90 28 to 42%) against +7.6 to +8.4% in the bottom third (p90 14 to 18%).
+The shots show it: off, bright streaks and dots against the sky; on, short faint flakes alike over both. Still under
+the reference data's screen measure (7.9% of pixels brightened over 3%, median +14%): 1 to 2% of pixels here, median
++7 to +9%. That is the flakes' count by distance (D511, off) and their brightness on this view's values; not changed
+here. The look-up view did not turn the camera up (the tour's point held it level), so it adds nothing.
+
+## D540: The falling snow dense and solid (the owner, 14 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_dense` (on, with D538): D511's flake counts by distance (0 to 2 m about 170, 2 to
+5 m 2,550, 5 to 10 m 4,400, 10 to 30 m 3,940 on the reference data's screen, as densities) drawn at
+`native_x_renderer_snow_count_scale` 0.5 of them, every band alike; each falling flake's own alpha 1 and its core
+solid (opaque where its mask is over half, soft to its edge: WeatherSphere `snow_fog.w` +8); its colour D538's 1.5 to 4
+times the luminance behind it, but no darker than the measured shader's lit part (base colour 1 x the sky's light).
+Still faint by its share of a pixel when it is under one, and within 10 cm of a surface behind it (the measured depth
+fade). Off: D538 alone.
+
+**Why:** the owner: "Yes, match density, but the snow particles still look transparent", and "As soon as flakes get in
+front of the terrain or an object, they almost look faded out of existence."
+- **Held** from the reference data: the counts by distance (as one share), the stretch (width + 0.020 s x speed), the
+  10 cm depth fade, the 1.5 to 4 times brightness, the lit part.
+- **Changed** for the owner's feedback: the per-flake opacity. The measured opacity was Snow Sprite Alpha 0.5 x the
+  particle alpha (0.108 near to 0.292 far) x the soft mask: 0.05 near to 0.15 far at the mask's peak, and the mask's
+  falloff (mean over peak 0.41) leaves no pixel of a flake near solid. So the per-flake peak (measured x1.33 over the
+  scene) and the brightened pixels' median (+14%) are not kept: a solid flake brightens its core by 50 to 300%.
+
+**Run:** xmas_snowdense (the Christmas event, Wake at dusk; the radar hill, the hut at 20 m below the eye, and a view
+45 degrees up (`BF_DEV_CAMERA_PITCH=1`, new: the dev camera tilted to its point's height); on at counts x1, the radar
+view at x0.5, then off). `NXR_SNOW_COMPARE` (720 lines), against the reference data's 7.9% of pixels over 3% brighter,
+their median +14%, the frame +1.5%:
+- on, x1: 8 to 22% of pixels, median +50 to +90%, the frame +9 to +20% (radar and hut);
+- on, x0.5 (radar): 2.0 to 2.4% (top third 3.5 to 6%), median +58 to +60%, the frame +2.2 to +2.9%;
+- off (D538): 0.4 to 1.1%, median +7%, the frame +0.05 to +0.1%;
+- the hut's view, bottom third (the ground and the hut): on 12.8 to 15.6% at x1, off 0.13 to 0.2%.
+0.5 is the share nearest the frame's measured gain; the share of pixels is then under the measured 7.9% (a solid flake
+covers its few pixels fully, where the measured faint ones spread over more). The look-up view logged no compare
+(none fell in it) and shows only a few flakes overhead.
+
+**Faded in front of what stands:** not a depth fade (10 cm, the flake's own depth, scene depth as the fog pass reads
+it), nor the fog (by the flake's own distance). Two causes: the old opacity (above), and the flakes' boxes round the
+eye, which end 3 m (near) and 5 m (far) under it. From a raised view (the dev camera over the radar hill, over the hut
+7 m up) there are no flakes between that and the ground: the ground and the hut below show none in front of them, the
+sky does. On foot (the eye 1.7 m up) the boxes reach under the ground. Not changed here: the boxes to reach the ground
+under a raised eye (their slots grown in proportion) is the next step.
+
+## D541: The falling snow down to the ground under a raised eye (the owner, 14 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_to_ground` (on, with D540): each flake box reaches down to the ground under the
+eye (CameraGround, the terrain probe's answer a few frames late, plus 1 m), not 3 m (near) and 5 m (far) under it; at
+most each box's own reach (the near box's 9.6 m, the far's 30 m: D511's counts draw no flake past those). The slots
+are fixed for the deepest box (a change of slots lays every particle out again) and D540's share applied to them; the
+share shown is the box's height over the deepest's, so a cubic metre holds as many flakes at any depth. Off: D540's
+boxes.
+
+**Why:** the owner: "Yes, extend it". D540 found the flakes missing in front of the lower ground from a raised view.
+
+**Cost:** the slots for the deepest boxes at D540's share: 88,000 near and 19,000 far (107,000) against D540's 117,400
+(its share hid half of them). Run xmas_snowground: the weather particles' GPU time 0.141 to 0.159 ms a frame on and
+0.140 to 0.149 ms off (720 lines).
+
+**Run:** xmas_snowground (the Christmas event, Wake at dusk; the radar hill, over the hut 7 m up, on foot by the hut;
+on, then off). `NXR_SNOW_COMPARE`, the view's bottom third, the share of pixels over 3% brighter:
+- the radar hill: on 7.2 to 8.1%, off 4.2 to 5.1%;
+- over the hut: on 4.5 to 9.9%, off 1.7 to 3.2%;
+- on foot by the hut: on 2.2 to 3.8%, off 3.1 to 6.6% (the box already reached the ground; the views differ by the
+  flakes in them).
+The shots show flakes over the lower ground and the hut from above with it on, fewer off.
+
+## D542: the undergrowth's atlas white as the grass
+
+**What:** `native_x_renderer_snow_undergrowth_white` (on): the undergrowth's own atlas of grass tufts, weeds and ferns
+(Textures/Undergrowth/UG_Set_01, the undergrowth's Smallplant_01 material, pixel shader FCA2AAACEE8BA471) is a kind of
+its own (kSnowUndergrowth), drawn white as the grass (D428) with D533's tint swap while it snows, even with D449's
+dusting on. The scrub (MEBushLeaves_01) keeps the dusting. Off: as D449 (UG_Set_01 dusted, not white).
+
+**Why:** the owner: "Grass looks neon green, not painted white", then "Yes, grass next". With the dusting on, UG_Set_01
+was a foliage plant, so D533 never swapped FCA2AAACEE8BA471's tint (run xmas_grassnear: only CE3B31894DF18360 was
+swapped) and D428 never whitened it.
+
+**Run:** xmas_grassnear2 (Wake at dusk, on foot by the hut and the wide view; on, off, then D543): FCA2AAACEE8BA471's
+tint swapped and UG_Set_01's white copy made. The tan streaks in the close snow by the hut did not change (blades
+108,96,90 on, 105,94,90 off, the snow beside them 107,103,105): they are not plants but the terrain's grass layer
+seen through the gaps in the lying snow (D536 keeps that layer the game's own, times the terrain's yellow colour map).
+Still open.
+
+## D543: D535's ground toward the snow's white (a variant)
+
+**What:** `native_x_renderer_snow_ground_haze_white` (off): D535's yellow to lime ground under the snow taken toward
+the lying snow's own lit colour (D428's albedo, 0.76, 0.79, 0.84, under the snow's light), by the snow's cover there,
+in place of grey, and held at the snow's brightness rather than 0.92 of it (precip_c.x's 524288).
+
+**Why:** the owner: "for D535 [then numbered D530], if we whitened it instead of grey, would the scene look brighter?"
+
+**Run:** xmas_grassnear2, mean luminance (0 to 255) with D535 grey, then white: on foot by the hut, the frame 106.9 to
+109.6 and its bottom third 93.1 to 95.7; the wide view 112.9 to 116.1 and 86.9 to 90.0. About 3% brighter, near the
+run's own drift (the same settings 3 to 4% apart over the run). Off by default until the owner has seen it.
+
+**Update (14 Dec 2026):** the owner chose grey: "Keep grey". It stays off by default.
+
+## D545: the Christmas event's weather a dynamic storm (the blizzard)
+
+**The user:** "Christmas event snow weather have dynamic storm enabled following our new dynamic storm rules."
+
+**What:** the Christmas event runs on official servers, whose host is `server/gmhost.py`, and that host had no dynamic
+storm (D522 is gm_host.cpp's, the private matches'). So gmhost.py now has D522's wander ported (`StormWander`, the
+same timer, blend, curves and level rule). While events.json has the event on (and the server is not Night Ops or
+Daybreak), the host's world is the blizzard line wandering Storm - Light to Full with even weights, from a first random
+pick of them, with the weather system on. When the event ends, the world goes back to what it was. Every player's game
+takes it by D520's climate sync. `--no-christmas-storm` turns it off on the host; `--storm-wander min,max,blend` sets
+the timer for tests (by default 200, 300, 0.35).
+
+In the game (`native_x_renderer_christmas_storm`, on), ChristmasWorld no longer pins the cloud cover (0.75), weather
+(0.3) and storm (0) when the host sends falling snow (weather 0.55 or more). It keeps the hour (17.17), the cold (-3 C)
+and the event's lying snow (0.75), and the snow falls where the storm's clouds are (rain_here as the player set it).
+The boss's hurricane (D426) still raises the clouds, weather and snowfall to at least its own. A host that sends no
+falling snow, or the switch off, gives the event's own overcast as before.
+
+**Run:** xmas_storm (a 20 to 30 s test timer at 0.35). The host went Full, Heavy, Medium, Light, Full, Heavy, Medium,
+one change every 20 to 26 s over 7 to 9 s, and the game took each preset (blizzard_heavy, _medium, _light, _full).
+At the wide view the frame's mean luminance (0 to 255) was 107.5 at Medium, 109.8 at Light and 102.7 at Full.
+Switched off in the game alone, it read 101.7: the clouds and weather go back to the event's, but the fog, wind and
+the preset's own settings are still the host's blizzard, so the old look needs the host's `--no-christmas-storm`.
+
+**D545, update (14 Dec 2026).** The user: "Light to Medium only". The event's storm now wanders between Storm - Light
+and Medium, evenly, from a random one of the two. `--christmas-storm-max light|medium|heavy|full` sets the top (by
+default medium). Why Light was already close to a whiteout: nothing is stacked on it. The host sends the blizzard's
+Light row as it is (clouds 88.7 %, weather 81.6 %, wind 49.4 %, fog 70 %). That row is the straight line a quarter of
+the way from the snow's Soft (fog 50 %) to the measured Blizzard (fog 100 %), not a measured value of its own. Its
+weather is already about 74 % of the full snowfall (D522's precipitation curve). The event's 0.75 cover applies only
+to the lying snow, the ground fog stays at the server's 0, and the game uses the host's fog as it does for any
+preset. Run xmas_storm2 (the same wide view, a 20 to 30 s test timer): Light, Medium, Light, Medium, Light, with no
+level above Medium. At Light (clouds 89 %, weather 82.9 %, fog 72 %) the frame's mean luminance was 103.7 to 106.8 and
+its bottom third 88.4 to 93.9; at Medium (clouds 92 %, weather 83.0 %, fog 78 %) 102.2 to 104.5 and 90.4 to 92.9.
+
+## D546: each flake's core the measured brightness
+
+**What:** `native_x_renderer_snow_flake_measured` (on; p_snow_fog.w +16): D540's solid flake core is now the measured
+per-flake peak, 1.33 times the luminance behind it, with no floor. Before, it was D538's 1.5 to 4 times, and at least
+the sky's light (D540). The core stays opaque. Off: D540.
+
+**Why:** the owner: "The snowfall is a little too bright still", then "use the measured value then". D540's flakes
+brightened what was behind them by a median of +58 to +60 %, against the reference data's +14 % (per-flake peak x1.33).
+
+**Run:** xmas_snowbright (the Christmas event, Wake at dusk, the radar hill, the event's storm at Light; on, then off).
+`NXR_SNOW_COMPARE`, the whole frame, the pixels over 3 % brighter:
+- on: 8 to 24 % of pixels, median +19 to +24 % (p90 +33 %), the frame +1.4 to +5.7 %;
+- off: 11 to 24 %, median +60 to +76 % (p90 +222 to +237 %), the frame +10 to +25 %.
+The measured target is 7.9 %, a median of +14 % and the frame +1.5 %. The median sits above +14 % because a solid core
+is all peak, where the measured flakes fall off from theirs. The share of pixels is higher here because the storm's
+Light snows heavily (D545's update).
+
+**D545, update (14 Dec 2026).** The user: "Let's have light storm be what rolls most commonly, with a less-than-common
+chance to roll a medium storm". The event's picks, both the first level and each change, are now Light 75 % and
+Medium 25 %. 75/25 is our reading of "less-than-common"; `--christmas-storm-medium` adjusts it (the share over Light,
+spread evenly over the levels up to `--christmas-storm-max`). A pick of the level the storm is already at holds it
+for another interval. tools/test_christmas_storm.py checks the split over many rolls (75 % within 1 to 1.5 %, for the
+first level and for the changes) and the event's world on and off.
+
+## D547: the blizzard's Light to Heavy from its Soft
+
+**The user:** "I thought light storm was barely any snowflakes falling".
+
+**Why Light snowed hard:** the preset, not the game. Blizzard Light was 1/4 of the way along the straight line in the
+knobs from the Snow preset to its Blizzard. That Snow already falls at 0.65 of the full snowfall, so Light
+fell at 0.74 (weather 0.816), Medium at 0.82 and Heavy at 0.91. D523 changed the category's Soft but left these rows on
+the old base. Run xmas_storm2: the host sent the Light row unchanged (clouds 89 %, weather 82.9 %, wind 52 %, fog 72 %).
+In the game nothing multiplied it further:
+- the event's 0.65·fall and 0.22·fall apply only to Santa's Air Raid;
+- the boss was not in its stage;
+- D540's counts follow the snowfall;
+- the game's fog is the host's.
+
+**What:** Light, Medium and Heavy are on the same straight line, now from the blizzard's Soft (0.70, a precipitation
+of 0.02, wind 0.089, fog 0.5) to its Full, at 1/4, 2/4 and 3/4 (WeatherSphere weather_presets.cpp and gmhost.py; their
+test passes):
+
+| | Clouds | Weather (snowfall) | Wind | Fog |
+|---|---|---|---|---|
+| Light, was | 0.887 | 0.816 (0.74) | 0.494 | 0.700 |
+| Light, now | 0.775 | 0.685 (0.26) | 0.253 | 0.625 |
+| Medium, was | 0.925 | 0.843 (0.82) | 0.650 | 0.800 |
+| Medium, now | 0.850 | 0.753 (0.51) | 0.464 | 0.750 |
+| Heavy, was | 0.963 | 0.877 (0.91) | 0.818 | 0.900 |
+| Heavy, now | 0.925 | 0.821 (0.76) | 0.715 | 0.875 |
+
+Soft and Full are the measured ones; the three between are derived. The thunderstorm's and the sandstorm's middle
+rows are derived the same way from the Rain and Sand/Dust presets, not from D523's Soft; they are not
+changed here.
+
+**Run:** xmas_storm3 (the radar hill; Medium's share at 0.5 for the test, so both levels showed). The host's log read
+Light at clouds 79 %, weather 71.9 %, wind 29 %, fog 65 %, and Medium at 84 %, 72.1 %, 42 %, 73 % (mid-blend).
+`NXR_SNOW_COMPARE` at Light: 3.5 to 4 % of pixels brightened, the frame +0.7 to +0.8 % (xmas_snowbright's old Light:
+8 to 24 % and +1.4 to +5.7 %). At Medium: 7 to 14 %, the frame +1.3 to +3.3 %. The frame's mean luminance was 106 to
+109 at Light, against 102 to 107 at the old Light.
+
+**D503, update (14 Dec 2026): measured, kept off.** The user wants the wind fog in before the PR ("Yes, before the
+PR"). Run xmas_windfog (the radar hill; the Christmas storm at Light and Medium, then the event off: clear at 16.0 h
+with the wind at 90 %; the wind fog off, then on, in each):
+- **How it looks.** In the storm, on gives the view a warm brown cast: the frame's mean luminance 109 to 113 with it on
+  (Light into Medium) against 99 to 105 off. The colour is the reference data's Ambient Fog Color x 1.3. Its measured dark
+  value is reddish (midday 0.084, 0.032, 0.021), so what it adds reads brown, not as blowing white. In the clear
+  windy view, on takes away D302's blowing snow (it gives way to the wind fog by design) and adds almost nothing of
+  its own: the bottom third 106 to 109 on against 130 to 132 off. So it does not look like blowing snow.
+- **Against the reference data's densities** (0.10 at 2 to 4 m, 0.14 at 4 to 8 m, 0.42 beyond): from the code, with the
+  fluid's billows near their mean (0.45) and the fluid's amount full, the march gives about 0.05 to 0.11 x the
+  intensity by 4 m, 0.11 to 0.21 x by 8 m, and at most 0.21 x past it. The intensity is the largest term / 5: 2 in a
+  blizzard, about 1.8 at the wind's 90 %. So the densities are near the measured ones. The look fails on the colour and
+  on what it replaces, not the amount. These densities are worked out from the code, not read back from the GPU.
+- **Cost:** the fog pass 0.85 to 0.89 ms on against 0.81 to 0.84 off in the storm, and 0.74 to 0.79 against 0.70 in
+  the clear. The fluid it needs (no ground fog here) adds 0.066 to 0.072 ms a step at 60 steps a second. About 0.1 to
+  0.16 ms a frame in all, which is cheap.
+- **Order:** it is added in the fog pass, which runs before the weather particles, as the reference data adds it before its
+  particles. Right.
+
+Off. Next, a decision for the owner: whether the kit's quarter-resolution pass is worth building. It would take the
+same measured colour, so it would have the same brown cast unless the colour is chosen otherwise. Or whether D302's
+blowing snow (white, visible) stays as the wind's look.
+
+## D548: the wind fog's and the flakes' fog colour by what the wind carries (D502, D503 amended)
+
+**The user:** "the reddish color is from the dust measurement, not the blizzard".
+
+**What:** D502 took the reference data's Ambient Fog Color from two captures: the reddish midday value (0.084, 0.032, 0.021)
+and the night blizzard's (0.0030, 0.0039, 0.0070), mixed by the night's share. That gave both the flakes'
+p_snow_fog and D503's wind fog the reddish value by day. Per the user, that midday value is the dust's. The reference
+data has no daytime value of the snow's own. AtmosphereKit's wind fog takes "the fog the scene shows", so the
+snow's colour is now the scene's lit fog colour (k.fog). The measured reddish is kept for dust alone, mixed by the
+dust's share of what the wind carries: the dust in the air (`native_x_renderer_dust`, new, set by the match's
+climate) against the snow falling here. Without dust it is the snow's. For the flakes it is scaled by 1 / 3.51 (their
+shader multiplies by Snow Ambient). With D538 on, a flake's colour no longer reads p_snow_fog at all, so the falling
+snow was not tinted in practice; D548 corrects the value either way.
+
+**Run:** xmas_windfog2 (the radar hill; the storm held at Light, wind fog off then on; then the event off, clear at
+16.0 h with the wind at 90 %, off then on). Mean luminance (frame / bottom third, bottom-third RGB):
+- the storm at Light: off 107.5 to 108.6 / 90.8 to 91.4 (95, 90, 89); on 122.1 to 124.0 / 105.8 to 108.4
+  (109 to 112, 105 to 108, 103 to 106). The brown cast is gone: it adds a neutral grey of the snow's fog.
+- the clear wind: off 160.8 to 161.5 / 131.7 to 134.9 (D302's blowing snow over the ground); on 229.7 to 233.2 /
+  207.5 to 210.4: a whiteout over the whole view. The clear sky's bright fog x 1.3 x the wind's intensity (1.8) washes
+  it out. In the reference data the colour is the dark value, which is far dimmer by day.
+
+**D503, update:** off, by the user's choice after this run: "Leave it off". It passes in the storm, but in a clear wind it washes the view out, and it takes the
+place of D302's blowing snow there. Open for the owner: in a wind with nothing falling and no dust, whether the wind
+fog should draw at all (the reference data's intensity has a wind term, but what it would carry is then nothing), and what
+daytime brightness the snow's colour should take (no measured value).
+
+**D548, the user (14 Dec 2026):** "Leave it off". The wind fog (D503) stays off by default; D548's colour fix stays in for whoever turns it on.
+## D601: The Christmas event's photo textures: CC0 texture sets on the boss, Santa's Air Raid, the decorations and the models
+
+TekRantGaming, 12 Dec 2026: "Can everything be textured now?", and CC0 photo textures chosen over our own. Sixteen
+texture sets from ambientCG (Lennart Demes, CC0 1.0: bark, moss for needles, ice, snow, paper, a fine weave for satin
+and sacking, felt, fur, leather, wood, brushed and riveted metal, foil, cork for gingerbread, plaster for sugar,
+rubber), packed by `tools/xmas_textures.py` into `bf/data/christmas/textures`: for each layer a 512 x 512 colour,
+normal-and-height and roughness JPG, 4.6 MB in all (as PNGs, 16). Credited in THIRD_PARTY_NOTICES.md (CC0 needs no
+credit), the sets listed in the folder's LICENSE.txt; `tools/make_packages.ps1` carries the folder.
+
+- **The loader** (`christmas_textures.cpp`): read on a thread of its own the first time a pass asks (500 to 530 ms
+  for the sixteen, its own static stb_image JPEG reader, the files read by the game rather than stb's fopen), then
+  two Texture2DArrays with mips: colour (sRGB) with roughness in alpha, normal (OpenGL's) with height. About 45 MB
+  of video memory. Until then, or without the files, a neutral one-layer array: the shaders see one layer
+  (`XmasPhotoReady`) and keep their own patterns. A missing or wrongly sized file is logged and the photos left out.
+- **The sampling** (`kXmasPhotoGlsl`): from three sides of the thing's own frame, with no UVs. The things' frames
+  (Mesh::Frame in xmas_boss.cpp) are in metres or scaled to the thing's size, and some are left-handed: everything
+  is worked out from the screen's derivatives instead (Mikkelsen's surface gradients, 2020). That gives the metres
+  in a unit of the frame, how far each axis leans out of the surface (the sides' weights, whichever way round the
+  axes are) and each axis's direction along it (the bumps, a normal map's slopes along those directions). This holds
+  for any frame scaled the same along its three axes; the tree's squash is slightly off. Sides under 3 % of the
+  blend are not read, and the reads use gradients taken before the branches. Far off (32 to 64 texels a pixel) the
+  photo fades to its mean and is not read at all.
+- **Where** (`Photo` in the boss's kPS; the decorations' kPS): the materials keep their colours, tints and printed
+  patterns (stripes, dots, stars, seams, rust), and the photo adds its detail measured against its mean (some take
+  part of its own colour: bark, wood, gingerbread), its normal and its roughness against its mean (the shine). The
+  boss: bark, needles, ice, snow, gingerbread, and Santa's Air Raid's paper, ribbon, balloons, foil, gold, felt, fur,
+  beard, wood, painted boards, the reindeer's coat, iron, cloth, leather and silk. Left as they were: skin, antler,
+  coal, horn, glass, the moving water, cloud and foam, feathers and holly. The decorations: the snowmen, their stick
+  arms, the firs' needles and trunks, and the tinsel. The models (`tools/xmas_models.py`): their colour, normal and
+  roughness textures made from the photos (tinted, our own patterns kept under them) and stored as JPEG.
+- **Tuned in game** (each change A/B in the same views: `NXR_XMAS_PHOTOS=ab`, the photos on and off by turns, 5 s each):
+  - b22: the needles at a third of the moss's own colour read as camouflage over the tree; now its detail only, at
+    0.45 strength and three times smaller.
+  - b23: the ice photo at full strength read as marble; now 0.55.
+  - b25: the bark at 0.12 repeats a metre was faint; now 0.2 with a stronger bend.
+  - b28: the snowmen in the snow photo's own colour came out a dirty grey; the snow, the boss's included, now takes
+    only its grain.
+- **GPU** (RTX 4070 Ti, the test window's 3200 x 1800, `NXR_GPU_SECTIONS_TEST=90`, 90-frame samples sorted into the
+  on and off windows by `xmas-boss2\scripts\gpu_photo_ab.py`):
+  - The fight's five test views (b27, stage 2): the boss's section 0.085 ms off, 0.099 ms on (+0.014).
+  - The low view by the Japanese hull in the storm (b24): +0.002.
+  - A close view filling the screen with the tree's face and arms (b25 and b26): 0.42 ms off, 0.67 ms on with all
+    three sides read, 0.59 ms with the cut above (+0.16).
+  - The decorations' and the models' sections unchanged (0.023 to 0.025 ms; 0.012 to 0.019 ms).
+  - The ROG Ally at 1280 x 720 has a sixth of the pixels and roughly a sixth of the GPU: about +0.15 ms at the
+    closest (an estimate, not measured on it).
+- **Checked**: b22 to b29 on Wake Island and c1 on Coral Sea:
+  - Wake: the tree at stages 1 to 3, its face and arms close by, a snowman, a gingerbread hut's gumdrops.
+  - Coral Sea (Santa's Air Raid): the sleigh, Santa and the reindeer through the test camera's views.
+  - Every model read with its new textures (log), no seams at the frames' edges, no black or flickering pixels.
+  - Not seen close: the presents under the firs (inside the huts), the firs themselves, the tinsel, the balloons'
+    and crackers' close-ups.
+- Test aid: `BF_DEV_BOSS_EYE="x,y,z,tx,ty,tz"`, the boss test camera held at a view of the test's own (dev builds).
+
+## D602: Wake Island Frozen's ice: a lagoon frozen over, drawn on the game's raised ground
+
+TekRantGaming, 13 Dec 2026: "freeze the water make it walkable for players it should use ice textures you find
+online" (1943 Reborn's docs/CHRISTMAS-FROZEN.md). The game raises the lagoon's ground inside the marked area to the
+ice's top (215.4 m, the sea at 215.0) in a level of its own, so the physics, the server and every player agree on it;
+the renderer only draws the ice over it (`christmas_ice.h`, `christmas_ice.cpp`).
+
+- **The game's word** (`SetFrozenIce`, native_x_renderer.h): when the frozen level loads, a field of 1 m cells (520 x
+  383 on Wake Island) of two bytes: the signed distance to the ice's edge (128 + 8 x metres) and how near the open
+  sea is (255 at it, 0 from 12 m). Null on any other level: nothing is drawn, nothing is read.
+- **The top**: flat tiles of 8 m where the ice comes within 2 m, 4 cm over the raised ground, the edge cut where the
+  field (with two octaves of value noise, less along the open sea) goes below 0. Drawn into the scene's colour and
+  depth at the AO's moment in every depth partition (`ChristmasView`, as the boss), whatever the event's switch says
+  (the raised ground is there either way). Its own section, "Wake Island Frozen's ice".
+- **Its look**: three ambientCG CC0 sets packed by `tools/xmas_frozen/textures.py` into `bf/data/christmas/ice`
+  (1024 x 1024, colour with roughness, normal with height: Ice004 the plates and cracks at 3 m, Ice001 at 9 m and as
+  the layer seen 40 cm down along the view, Snow009A for wind streaks across the ice and a rim along the shores).
+  Frosted white where the surface's own light parts are and toward the shores, blue-green where clear. Lit as the
+  decorations (SkyLightUnderClouds, gains 1.8 and 0.9) but half greyed and a touch cooler, and the sky it mirrors (by
+  Fresnel) in the sky light's brightness, cool grey: the warm under-cloud light as it is made the far ice salmon, like
+  sand, beside a grey-white beach (1943 Reborn run f6). The sun's glint by the roughness, rougher with distance (the
+  cracks' normals sparkled far off) and at most 2.5. The sun's light off where the game's shadow map
+  (DrawPath::ShadowMap, as the snow cover reads it) has something 25 cm or more over the ice, four looks a quarter
+  metre apart.
+- **The open sea's side**: where the field's edge is within 2.4 m of open water, marching squares give its line and a
+  face goes from the top to 80 cm under it, 15 cm in (the top overhangs it).
+- **The drifts**: the fog pass's lying snow would cover the whole ice (it faces up). A cover in the blocker map
+  (D304), 1.95 m over the top (the snow's SNOW_BURY 1.5 looked for 0.3 m up), over all of the ice but a ragged band 1
+  to 13 m wide along the shores: the snow lies there as on the beach next to it. The falling flakes under that cover
+  are hidden (it is their roof too).
+- **On every preset**: drawn at the AO's moment, which runs whenever GTAO or SSGI could start, whatever native_ao_mode
+  and native_gi_mode say (Low and Potato turn both off and still have it: 1943 Reborn run f19, Low and Ultra the same).
+  Not drawn only where neither can start at all (no AO's moment): the raised lagoon bed shows there.
+- **Cost** (3200 x 1800, 1943 Reborn runs f1 and f6): 0.18 to 0.22 ms a frame (median), the worst 60-frame window
+  0.32 ms; the shadow map was this frame's in 600 of 600 frames.
+
+## D603: The Christmas polish pass's textures: coal gets a photo layer, antlers and horns the wood's, the carried straps framed on their carrier
+
+(Numbered D603: the Wake Island Frozen branch, not yet merged, has its own D602.)
+
+Why: TekRantGaming, 13 Dec 2026: "anything in game that we have added that isn't properly textured. Go ahead and find
+textures that we can use for them." After D601 the modes' things still drawn plain were the coal (Present Run's
+Krampus coal, the boss's snowmen's eyes, the coal heaped in Santa's Air Raid's depots), the reindeer's antlers, the
+depots' horns and the carried present's straps, which slid.
+
+- **Coal**: ambientCG Rock031 (Lennart Demes, CC0 1.0: dark layered rock) as a 17th layer of the photo array
+  (`kPhotoCoal`, 512² colour, normal and roughness JPEGs, 610 KB; `tools/xmas_textures.py --only coal` adds it and
+  leaves the other layers' files byte for byte). An older texture folder without it draws the coal plain grey instead
+  of turning every photo off.
+- **Antlers and horns**: the wood layer (`Photo` cases 13 and 19 in xmas_boss.cpp's kPS; the coal is case 15), its
+  grain as bone's streaks (2.2 repeats) or a horn's fibres (1.8), at half contrast and bent: no new file.
+- **The straps**: the carried present's leather was drawn in world space (`Unframe`), so its grain slid as a carrier
+  ran; it is framed on the carrier, as the present.
+- **Checked** (run cb1, Coral Sea, 16 bots, `BF_DEV_CORAL_BURST=1`, half resolution frame dumps): Santa and his
+  reindeer from 16 m, 35 frames in a row: the antlers read as antler, frame to frame change 2.0 to 2.7 of 255 (the
+  snow; 4.2 to 4.5 on two pairs of frames as the reindeer's legs swing), no flicker or seams.
+- Run pb1 (Present Run, the full 20 minutes, 62 bots, `BF_DEV_PRESENTS_BURST=1`, which since this pass also bursts
+  the sleigh's view): a carrier running with his present (18 frames: the straps and the present's stripes stay put on
+  his back, frame to frame change 4 to 8 as the camera follows him), a tree, a present on the ground (1.3 to 1.6) and
+  the sleigh with its reindeer (1.4 to 1.6).
+- **GPU** (RTX 4070 Ti, 3200 x 1800, `NXR_GPU_SECTIONS_TEST=90` with `NXR_XMAS_PHOTOS=ab`, medians of each whole run):
+  - cb1 (Coral Sea, 4 minutes): the Christmas section 0.105 ms with the photos off, 0.133 ms on (+0.028); the
+    models' 0.006 and 0.009.
+  - pb1 (Iwo Jima, 20 minutes): 0.144 off, 0.165 on (+0.021); the models' 0.022 and 0.024, the decorations' 0.036 and
+    0.034.
+  Far inside the event's 0.5 ms.
+- **Present Run's presents on the ground** (14 Dec 2026, TekRantGaming: "not all presents touch the ground. Some
+  float in the air"): `BossScene::Thing::ground` carries a tree's ground round its foot (16 heights against its place,
+  8 ways at 1.1 m and 2.6 m, measured by the server's rays). `kPile` stands each of its up to 30 presents at the lowest
+  of that ground under the present's 4 corners, 3 cm in, between the samples and on along the slope beyond them: 10
+  in a ring at 1.5 m, 8 further out, 6 small ones by the trunk, and the last 6 each on top of one of the first ring's
+  (the old rings 2 to 4 stood 0.65 to 1.75 m up over the first ring's gaps). `NXR_XMAS_OLD_PILE=1` draws the old pile
+  (the before pictures). A dropped `kParcel` no longer bobs 8 cm; its glow still pulses. The lying presents' heights
+  are the server's ground (the bf side's `xmas_presents.cpp`), drawn as given.
+
+## D604: A Christmas recolour copy is made again when its texture loads again
+
+TekRantGaming played 0.4.8.10-test4 on the EU test server on 14 Dec 2026: every soldier black (grey and white where
+the light catches it), the first person hands black, some soldiers missing but for their rifles. The black parts are
+exactly the three textures the event recolours (D420): `US_Body_Color`, `Jap_Body_Color` and `US_1pBody_Color`.
+
+**Why:** each recolour copy (christmas_recolour.cpp) was made once, from the game's texture as it was at that
+moment, and kept for as long as the texture's view lived. A texture's kind is found from guest memory, its picture
+from the mirror (guest_textures.cpp, D127): one the game streams in can load first from pages that do not hold its
+data yet and again once they do. A copy made in between stayed as it was, though the game's own texture came right.
+
+**What:** `HostTexture::loads` counts a texture's loads; `ChristmasKind` hands it to the draw, and
+`ChristmasRecolourView` makes the copy again (the game's own texture drawn until it is) when the texture has loaded
+since its copy was made. A diagnosis line, "Christmas recolours (D604)", names a recoloured texture loaded more than
+once or from mirror pages older than guest memory (`GuestMemory::MirrorPagesBehind`), 24 at most.
+`NXR_XMAS_RECOLOUR_ONCE=1`: as before. Not reproduced on this PC (runs a1 to a12: no D604 line); it closes a path that
+leaves exactly his picture, at no cost (a copy is made again only after a reload). The cause was another: D607.
+
+## D605: The Christmas pieces' camera without terrain is the one where the main view's eye was
+
+TekRantGaming, the same play (the boss fight on Wake Island): "the tree boss when you look up in the air suddenly
+moves the tree into the air"; his video shows the whole tree, foot and all, in the middle of the sky.
+
+**Why:** with no terrain in view, D427 takes the camera from the listed draws, per depth partition the camera most
+draws agree on, and the partition with the most votes for its camera gives the x, y and w rows. On a carrier, the
+draws of the carrier's own things give, as view-projection times their world's inverse, the camera in the carrier's
+space. Run a5 (`NXR_XMAS_VIEW_LOG=1`, now with each camera's eye): looking up from the US deck, partition 0 voted the
+world's camera, eye (-548.4, 230.4, 31.4), partitions 1 and 2 the carrier's, eye (7.8, 14.8, -73.0): 215.6 m lower.
+When the carrier's wins, the tree, placed at the sea's height in the world, is drawn as if the eye were 215 m lower:
+from the deck, 350 m away, its foot 30 degrees up and its top 48, the middle of a view raised 45 degrees, as in his
+video.
+
+**What:** `XmasCameraEye` (draw.cpp) finds a view-projection's eye from its x, y and w rows.
+- The main view's eye: the local soldier's camera as the game places it (`SetMainCameraEye`, called from look.cpp's
+  camera hook, world space on a carrier too; a quarter second without one: none), else the terrain's camera's, else
+  the camera last taken.
+- Each frame with terrain, `ChristmasView` (renderer.cpp) compares the terrain's camera with every listed camera far
+  from it (`XmasViewCameras`): the move M with that camera = the world's times M, from the x, y and w rows, is kept
+  (`XmasLearnSpace`, four at most) when it is a rotation and a move. One found in the same place 30 times in a row is a
+  still space (a carrier; a plane's or a boat's moves on).
+- `XmasViewNow` hands each listed camera to a pick: one within 150 m of where a still space's cameras were (in that
+  space) is moved into the world's (`XmasSpaceToWorld`, M inverted); it, or a camera as it is, is taken when its eye is
+  within 30 m of the main view's (3 m more a frame since that was known, 120 m at most; of two spaces, the one that
+  puts it nearest). With none in a partition it is left out (nothing drawn that frame; a line, 8 at most).
+- With no main view's eye for 120 frames (in a vehicle after a cut): a space's camera by the space whose cameras were
+  seen nearest it, none if two are within 5 m of each other; any other as before. (The two carriers are one model: a
+  camera on the US deck is also near where cameras were on the Japanese one's. Without the game's eye, runs a17 to
+  a20 took the Japanese carrier's after a cut and drew the tree 590 m off.)
+- `NXR_XMAS_VIEW_ANY=1`: as before always.
+
+Runs a13 (before, `NXR_XMAS_VIEW_ANY=1`) and a21 (after), the same steps: Wake, the boss round, 62 bots, the boss
+test camera held on the US deck's eye (-548.4, 232.0, 31.4) looking up at (-440, 520, -300), 120 frames from 150 s.
+Before: the camera taken was the carrier's, eye (7.8, 16.5, -73.0), and the whole tree stood in the middle of the sky
+in every frame. After: the world's, eye (-548.4, 232.0, 31.4), forward (0.24, 0.64, -0.73), for the whole hold; only
+the tree's top shows, at the bottom of the view, where it is. Cost: the frame's work at the 60 FPS limit 2.61 ms
+before, 2.53 ms after (100 s each, within the noise).
+
+## D606: A resolve whose memory became another allocation is not kept
+
+The same report (D604). D127's black arms (issues 36 and 51, November) had the same look on the textures the
+loading screen's memory holds; with D127 and D412 they were gone in 0.4.8.
+
+**Why:** D127 keeps a resolve whose memory was allocated, released or read into when, two frames on, the memory is
+allocated for writes and its guest data unchanged. Unchanged guest data is not the resolve's data: a resolve writes
+the host texture and the mirror, not guest memory, so guest memory still holds what was there before (the last
+round's soldier textures, from a second level load on). If the game takes the memory again within those two frames
+and has not copied anything in yet, the resolve is kept and its pages marked the mirror's again; a copy through
+another view of physical memory is then not seen and the textures load the loading screen's picture or zeros.
+
+**What:** each resolve remembers the guest allocation its memory is part of (`AllocationOf`: the base and size of the
+first view of physical memory that has it committed) when its hash is taken; `RecheckKept` drops it, and takes its
+pages from guest memory again (D412), when the memory is another allocation now (a line, 32 at most).
+`NXR_KEEP_REALLOCATED=1`: as before. Test aids: `NXR_RECHECK_FRAMES=<n>` (the recheck after n frames, not 2),
+`NXR_RECHECK_WHEN_ALLOCATED=1` (a released one checked every frame until allocated again, then at once),
+`NXR_TEST_KEEP_RESOLVES=1` (kept whatever its data). A released one (no allocation at the recheck) is dropped as
+before (`AllocatedForWrites`). On this PC the timing never kept one: at the first level load and at a round change
+(runs a7 to a12, Wake; a22 and a23, Coral Sea's Santa's Air Raid, new rule and old) the memory was still released at
+the recheck, or written by the frame it was allocated again, and the soldiers and hands stayed textured with the old
+rule too; not his cause (D607). Forced kept 60 frames on (a11) the textures had their data by then: textured.
+
+## D607: A standing resolve whose memory is not its allocation any more is dropped, reported or not
+
+The cause of D604's report (black soldiers and first person hands, 0.4.8.10-test4), found in TekRantGaming's own client
+log of 14 Dec 2026 and reproduced here with his settings (Ultra, a 120 FPS cap, V-Sync on).
+
+**Why:** at Coral Sea's first level load, of the loading screen's three resolves only 0x17904000's memory was reported
+released (and dropped); 0x16f04000's and 0x1729c000's never were. They stood until the next level, 20 minutes on, the
+mirror holding the loading screen's picture over that memory, and the soldier textures the game read into it loaded
+from the mirror (D127's black arms): his log has no line for either between the load at 09:11 and the next level at
+09:31. With the default settings (60 FPS, runs a22 and a23) all three were reported, every run; with his (runs a25 and
+a26: 110 FPS) the same two were not, and the hands were black in all 60 frames of a25. Run a25's D604 line said it: the
+US uniform's 512 base and 176 mip pages loaded from mirror pages older than guest memory. D604 and D606 are not it
+(no reload, nothing kept).
+
+**What:** `ResolvedTextures::SweepAllocations` (targets.cpp), each frame from `EndFrame`: each standing, watched
+resolve's allocation as recorded at its watch (D606's `AllocationOf`) is compared with the memory's now, every frame
+for those resolved in the last 120 frames and every 30 frames for the others. Another (released, or allocated again
+elsewhere) drops it (`Invalidate`) and takes its pages from guest memory again (`GuestDataChanged`, D412); a line, 32 at
+most. `NXR_SWEEP_ALLOCATIONS_OFF=1`: as before.
+
+Runs a25 (before, this build without the sweep) and a26 (after), the same steps: Coral Sea, Santa's Air Raid, 62 bots,
+his settings, 60 frames from 60 s. Before: the first person hand black in every frame; after: the three resolves dropped
+1 to 3 frames after their last resolve, when their memory was released ("(D607)" lines), the hand textured in every
+frame; a27, a normal Coral Sea round with the sweep: the same three dropped, the hand textured in every frame.
+Cost: 109.9 FPS, 99th percentile 11.59 ms before and 11.49 ms after (100 s each).
+
+## D608: A sky shape after the dome is passed over however many draws after it, in the dome's frame
+
+**Why:** TekRantGaming's 0.4.8.10-test4 play on Coral Sea, 14 Dec 2026: "firing the main gun of the plane causes the
+skybox to flash. I think it's showing the original skybox behind it." D201 passes over a variant of the game's sky tint
+(a known tint's vertex shader and vertex count, drawn by another pixel shader on frames with an effect) only within the
+24 draws after the sky dome. The effects drawn between the dome and the tint push the tint further from the dome the
+more of them there are: his own log had Coral Sea's variant C7149298A2818B64 23 draws after the dome; with a Corsair's
+guns firing (run s6, the old rule kept by NXR_SKY_SHAPE_NEAR=1) it came 46, 54, 61 and 70 draws after it and was drawn:
+the game's own tint and painted sky over the renderer's sky for that frame.
+
+**What:** draw.cpp: any draw of a known sky shape into the output sized target in the same frame as the dome is passed
+over, however many draws after it. A sky shape left drawn is logged ("left drawn (D608)", once a pixel shader and ten
+draws of distance). `NXR_SKY_SHAPE_NEAR=1`: within 24 draws only, as before.
+
+## D609: An admin's world during the Christmas event: the host's hour and weather drawn, the event's storm stopped
+
+TekRantGaming (14 Dec 2026), on the EU test server's Wake Island Frozen with his own game made an admin: he wants to
+"play around with time of day and weather". Before this, nothing he set showed: every player's game held the event's
+dusk (17:10, D317's `ChristmasWorld`) and its overcast unless the host's weather was a storm (D545), and the host's
+event storm (D545) set its world again every tick, over his.
+
+**Decision:** once an admin sets the world while the event is on, on a server that is not Night Ops or Daybreak, the
+host (`server/gmhost.py` `World.xmas_admin`) stops the event's storm for good (nothing put back over the admin's) and
+sends flag 8 ("held", until now only Night Ops' and Daybreak's) in its answers; the game (`world_sync.cpp`) passes it
+as `WorldState::admin_held`, and `ChristmasWorld` then draws the host's hour, clouds, weather and fog as sent (the cold,
+the lying snow and the snow falling where the weather is stay the event's). Until the event ends or the host
+restarts. A game from before reads flag 8 only on Night Ops: nothing changes for it. `tools/test_christmas_admin.py`.
+
+## D610: The Christmas boss fight on Wake Island Frozen, under a sunny sky with light snow, after 15 minutes of Conquest
+
+TekRantGaming (14 Dec 2026): the boss fight's weather was "too intense. I want it to be a nice Sunny day with light
+snowfall"; the frozen lake "extracted and merged into the boss fight version. I want those to become one"; and the
+Conquest part before the fight "from 3min to 15min".
+
+**Decision:** (1) With the frozen and boss switches both on, every Wake Island round is Wake Island Frozen
+(`xmas_frozen.cpp` `LevelFor`: no more turns) and the boss fight runs on it (`xmas_boss.cpp` no longer skips the frozen
+level; the tree stands in the sea at (-440, -300), clear of the ice). (2) A boss round, every phase of it (the player's
+game says so each frame, `SetBossRound` from `xmas_boss_client.cpp`, `BossRoundNow`), is drawn at 13:00 under 20 %
+fair weather cloud, no weather, fog, ground fog, storm or lightning, the wind at most 0.25, with a light snowfall
+everywhere (`rain_here` 0.12; D298). The boss's hurricane (stage 3) no longer darkens the whole sky (D426's darkening):
+its own clouds, shards and lightning over the tree stay. The host's event storm (D545) stops while a boss round runs
+(`gmhost.py`, from `xmas_boss.py`'s phase) and wanders again from the next round that is not one. An admin's world
+(D609) still comes first. (3) `kMatchLimit` 900 s (events.json `match_seconds` still overrides it).
+
+## D611: The Christmas boss round's song and light show: Kinetic Krampus at 7:00 on the tree's countdown
+
+TekRantGaming (14 Dec 2026): as Community Night 1's I Will Survive on Wake Island ("a version of the lights that were
+white ... or yellow") for his song Kinetic Krampus; "The song and light show start at the 7-minute marker on the
+countdown of the game. When the song ends, the light show should end as well"; then "a little less chaotic as for a
+nice Christmas melody ... in step with the song ... a Christmassy light show".
+
+**Decision:** `server/community_night.py`'s `"boss_show"` (community_night.json) plays the song once a boss round when
+the tree's countdown (`xmas_boss.py`'s state: match_limit less the phase time) reaches `at_left` (420 s), on any round
+(not Night Ops only); it stops if the tree wakes first and never loops. Its look is a new one, 4 (the C_MUSIC flags'
+bits 1 to 3; a game from before reads bits 1 and 2 alone: none), drawn by `ShowXmas` (`community_show.glsl`): look 1's
+mirror ball, rays, searchlights, laser fans and spots, in warm whites and golds with Christmas reds and greens, and
+calm: nothing flashes on and off; the ball turns once in 16 bars, the searchlights rise and lean as a wave round the
+ring every 2 bars, the fans open and close over 4 bars and turn over 8, the spots and mirrors twinkle by the beat. They
+move by the song's beat as a smooth count (`community_show.cpp`: the beat's number and the share of a beat since it, by
+the song's clock and the beats' spacing), so they keep in step with it. The club's lamps and smoke (2, 3) are not
+look 4's. While it plays the boss round's sunny sky (D610) goes to night (18:36) over 2.5 s, eased in and out, and
+back to day as fast after it ends (`christmas.cpp` `ShowDusk`; his word: "just before the song begins ... a smooth
+kind of transition to go to the night ... and then at the end ... back up to day ... within ... a couple of seconds");
+the song's .bfmusic starts with 2.5 s of quiet and the show at 422.5 s, so the night is in at 7:00's first note. The song itself is never in git or a package:
+the official server's folder alone has its .bfmusic (Recomp\event-music).
+
+## D612: The Christmas event's own carols and jingles keep quiet while the server's song plays
+
+TekRantGaming (14 Dec 2026), after test8: "ensure that our other little Christmas jingles that we have play out through
+the game don't play during the duration of the song". **Decision:** while the server's song is heard (C_MUSIC playing,
+or its fade out; `event_music.cpp` `EventMusicHeard`), D418's sounds (`christmas_audio.cpp`: the carols, the sleigh
+bells and the raid's "Ho, ho, ho!") fade out over two seconds and wait; the carols begin again 25 s after the song.
+
+## D613: Present Run's Iwo Jima: a sunny look of its own with light snow, like the boss round's
+
+TekRantGaming (14 Dec 2026), on the test server's Iwo Jima: its weather "needs a little bit work ... can we match the
+exact same that we had for our Wake Island", then "You don't have to make it an exact match ... but something similar
+... But enough so that it's unique in itself". **Decision:** a Present Run round says it is on (`SetPresentRound` from
+`xmas_presents_client.cpp`, as the boss round's `SetBossRound`), and is drawn as D610's but its own: a low late
+afternoon sun (15:45) instead of 13:00, 32 % cloud instead of 20 %, a touch of weather (0.05), the wind at most 0.3,
+and a little more snow falling (`rain_here` 0.16, the boss round's 0.12); no fog, storm or lightning; the event's full
+lying snow. Its own snow on the host's weather (`SetEventSnow`, heavier in the last two minutes, a thin cover) is gone,
+and the host's event storm stops in its rounds as in the boss's (`gmhost.py`, from `xmas_presents.py`'s phase). An
+admin's world (D609) still comes first.
+
+## D614: Present Run's HUD: "GIFTS DELIVERED" and each team's count, no ticket bars and no clock
+
+TekRantGaming (14 Dec 2026), on the test server's Iwo Jima: "the UI ... still also shows the conquest ticket countdown
+and bar we just need gifts delivered and a number use pre existing ui eliments". Present Run's own ticket bars (the
+game's look, filled by the points' shares) and its clock above them read as Conquest's. **Decision:** in their place
+(`xmas_presents_client.cpp` `Hud`), "GIFTS DELIVERED" in the game's message lettering (Eurostile, the dark ink), under
+it each team's points (a delivery 1, a golden present 5, an intercept 1) in the game's figures, white with the dark
+edge, beside its nation's small flag from the ticket bars (`hud_flag_us`, `hud_flag_jp`), the player's team on the
+left; the "+N" pops past them. Then (his next word: "make sure we've got a countdown as well ... the game does
+actually end at 15 minutes") the round's countdown between the two counts in the game's match clock lettering (red and
+pulsing in the final two minutes; the game's own clock stays hidden), and the round 15 minutes (`xmas_presents.cpp`
+`minutes`, was 20; the round ends itself at its length, `EndRound`; the sleigh's runs scale with it). The line is
+translated (`lang_strings.inc`).
+
+## D616
+
+Capture the Flag on the official servers (TekRantGaming, 14 Dec 2026: "put the server on the gacamala CTF gamemode
+for the christmas event", then "Fix it so CTF works"). D322's CTF needed our own host (`gm_host.cpp` relays its state
+as comms kind 21 and passes the players' drop and take keys, 22 and 23); the official servers' host is `gmhost.py`,
+which had neither, so a CTF server there played with no flags on anyone's screen. Now, as Present Run's: the events
+file's `"ctf": true` (or `{"captures": N}`) makes `server/xmas_ctf.py` write `ctf_mode.txt` in the server's user data
+folder; the server (`ctf.cpp`) then plays CTF on Guadalcanal's rounds alone (its two airfields, `CQ_MP_BASE_CANAL_*`
+found by the scan; Conquest untouched on every other map), sets the running round's tickets to the captures that win
+(`match_rules.cpp` `SetRoundTickets`: the counters started before the airfields were found), and writes its state to
+`ctf_state.bin` every 100 ms. The host sends it to every player as kind 21 while fresh (3 s), and writes the players'
+drop and take keys as files in `ctf_asks/` for the server to read. A level change (`server_rotation.cpp`) makes it
+look for Guadalcanal again. `--bf_match_mode=ctf` (Custom Match, community servers) is as before. Proven locally
+through the official host (run g1: the airfields found, 3 tickets each, the state relayed, the players' CTF HUD with
+both flags at home).
+
+## D617
+
+The Christmas event's Capture the Flag round (TekRantGaming, 14 Dec 2026): "15 min or 3 captures", equal captures at
+15:00 "A draw at 15:00" (bots never take flags, so 0 - 0 is common; sudden death could hold the rotation forever), and
+"the weather is again to strong on the CTF mode can you reducse the intensity". `ctf::EventRound()` gives
+`match_rules.cpp` `LimitSeconds` 15 minutes (`BF_DEV_CTF_MINUTES` in dev builds); at the time the team whose flag was
+taken more often loses (captures are the tickets), equal captures end both teams' tickets in the same tick, a draw
+(proven locally, run g2: 2-minute rounds, "a draw", the next round with both flags home). `gmhost.py`
+`christmas_storm`: while a CTF round's state is fresh the world holds `CTF_CALM` (cover 0.60, weather 0.35, wind
+0.089, fog 0.12: less than the blizzard's Soft) instead of the storm's Light to Medium; the storm wanders on underneath
+and takes over again from the next round. Not tested in game, at his word ("dont test it").

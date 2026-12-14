@@ -44,13 +44,18 @@ $python = if ($env:BF_PYTHON) { $env:BF_PYTHON } else { "python" }  # Python 3.1
 if ($Dump) { $env:BF_NET_DUMP = "1" }
 $log = Join-Path $root "runs\plasma_$Name.log"
 $gateway = $(if ($PeerPad) { "127.0.0.3:1000" } else { "127.0.0.2:1000" })
-$plasmaArgs = @("-I", (Join-Path $root "server\plasma.py"), "--seconds", "$($Seconds + 60)", "--log", $log)
+# BF_TEST_GATEWAY and BF_TEST_SERVER_ADDR (run_game.ps1): the host's gateway and the server's game socket on loopback
+# addresses of their own, with -BackendHost another backend's: a test beside another session's on the usual ones.
+if ($env:BF_TEST_GATEWAY) { $gateway = $env:BF_TEST_GATEWAY }
+$gameServer = "$(if ($env:BF_TEST_SERVER_ADDR) { $env:BF_TEST_SERVER_ADDR } else { '127.0.0.1' }):1003"
+# Paths quoted: the project lives under "F:\1943 Reborn" (7 Dec 2026), and Start-Process joins its arguments as given.
+$plasmaArgs = @("-I", "`"$(Join-Path $root 'server\plasma.py')`"", "--seconds", "$($Seconds + 60)", "--log", "`"$log`"")
 if ($BackendHost -ne "127.0.0.1") {
     $plasmaArgs += @("--host", $BackendHost, "--theater-host", $BackendHost)
     if (-not $ClientOnMain) { $GameArgs += "--bf_online_host=$BackendHost" }
     $PeerArgs = ("--bf_online_host=$BackendHost " + $PeerArgs).Trim()
 }
-if ($InProcess) { $plasmaArgs += @("--dedicated", "$gateway=127.0.0.1:1003") }
+if ($InProcess) { $plasmaArgs += @("--dedicated", "$gateway=$gameServer") }
 $plasmaArgs += $BackendArgs
 $p = Start-Process -FilePath $python -ArgumentList $plasmaArgs -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $root "runs\plasma_$Name.out") -PassThru
@@ -61,8 +66,8 @@ if ($BuiltInHost) {
                    "--bf_gm_listed=true " + $ServerArgs).Trim()
 } elseif (-not $InProcess) {
     $gmLog = Join-Path $root "runs\gmhost_$Name.log"
-    $gmArgs = @("-I", (Join-Path $root "server\gmhost.py"), "--backend", "$($BackendHost):18250", "--listen", $gateway,
-                "--game-server", "127.0.0.1:1003", "--name", "`"Local test server`"", "--log", $gmLog)
+    $gmArgs = @("-I", "`"$(Join-Path $root 'server\gmhost.py')`"", "--backend", "$($BackendHost):18250", "--listen", $gateway,
+                "--game-server", $gameServer, "--name", "`"Local test server`"", "--log", "`"$gmLog`"")
     if ($Night) { $gmArgs += "--night" }  # Start-Process takes no empty argument
     $gmArgs += $HostArgs
     $gm = Start-Process -FilePath $python -ArgumentList $gmArgs -WindowStyle Hidden `

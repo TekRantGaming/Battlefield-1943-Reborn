@@ -577,6 +577,11 @@ def new_server(name, port):
             # the player IDs who may change them in game.
             'day_night': False, 'time': 16.0, 'day_minutes': 0, 'cloud_cover': 35, 'cloud_rate': 33, 'weather': 0,
             'fog': 0, 'ground_fog': 0, 'wind': 30, 'cloud_height': 450, 'admins': '',
+            # The weather by category (13 Dec 2026; gmhost.py WEATHER_LINES): the preset the world's weather rows came
+            # from ('clear', 'rain', 'thunderstorm_heavy', 'snow_custom' ...), and the storm's type (0 a thunderstorm, 1
+            # a hurricane). A server.json from before has neither: its weather's preset is named for it
+            # (gmhost.preset_from_old), its rows unchanged.
+            'weather_preset': 'clear', 'storm_type': 0,
             # The Weather switch (D254; the user, 28 Nov 2026): the weather system and volumetric clouds in players'
             # games only when it is on (Night Ops and Daybreak always have it); off, the game's own sky, graded for the hour.
             'weather_system': False,
@@ -588,9 +593,24 @@ def new_server(name, port):
             'custom_world': False}
 
 
+def weather_presets():
+    """Every preset of gmhost.py's table: its id, line, category, level (fair, light ... full) and values."""
+    h = host_module()
+    out = []
+    for line, (lid, cat, storm) in enumerate(h.WEATHER_LINES):
+        for level, v in enumerate(h.WEATHER_VALUES[line]):
+            if level == 0 and len(h.WEATHER_VALUES[line]) > 1:
+                continue  # a storm's steps only: its Fair is the category's Soft (D523)
+            out.append({'id': h.preset_id(line, level), 'line': lid, 'category': cat, 'level': h.WEATHER_LEVELS[level],
+                        'cloud_cover': round(v[0] * 100), 'weather': round(v[1] * 100), 'wind': round(v[2] * 100),
+                        'fog': round(v[3] * 100), 'storm_type': storm, 'temperature': v[4], 'dust': v[5]})
+    return out
+
+
 # A Classic server's world (gmhost.py CLASSIC_WORLD): the original game's, as new_server() has it.
 CLASSIC_WORLD = {'day_night': False, 'time': 16.0, 'day_minutes': 0, 'cloud_cover': 35, 'cloud_rate': 33, 'weather': 0,
-                 'fog': 0, 'ground_fog': 0, 'wind': 30, 'cloud_height': 450, 'weather_system': False}
+                 'fog': 0, 'ground_fog': 0, 'wind': 30, 'cloud_height': 450, 'weather_system': False,
+                 'weather_preset': 'clear', 'storm_type': 0}
 # Reborn Operations (TekRantGaming, 6 Dec 2026: "if a server operator is running reborn operations, they can also use
 # the presets that we've made there, but they can also fully customize the entire thing to their liking, whilst also
 # maintaining the trusted community server status"): its rounds set the clock, clouds, weather and fog, and cloud height,
@@ -737,6 +757,14 @@ def clean_config(raw):
                 entry[key] = max(0, min(top, int(s.get(key, entry[key]))))
         with contextlib.suppress(TypeError, ValueError):
             entry['cloud_height'] = max(100, min(1500, int(s.get('cloud_height', entry['cloud_height']))))
+        # The weather by category (13 Dec 2026): a known preset as saved; else (a server.json from before, or one
+        # unknown) the preset its weather and storm type fall in.
+        hostmod = host_module()
+        entry['storm_type'] = 1 if s.get('storm_type') == 1 else 0
+        preset = s.get('weather_preset')
+        found = hostmod.preset_from_id(preset) if isinstance(preset, str) else None
+        entry['weather_preset'] = hostmod.preset_id(*found) if found \
+            else 'custom' if preset == 'custom' else hostmod.preset_from_old(entry['weather'] / 100, entry['storm_type'])
         # D254: a server saved before the switch keeps its rain and fog when it had any.
         if 'weather_system' in s:
             entry['weather_system'] = s.get('weather_system') is True
@@ -1414,6 +1442,9 @@ class Manager:
                  '--bf_balance_delay=%d' % s['balance_delay'],
                  '--bf_balance_block_stacking=%s' % ('true' if s['balance_block_stacking'] else 'false'),
                  '--bf_balance_events=' + os.path.join(directory, 'balance.txt'),
+                 # Squad management (docs/SQUADS.md): the players' requests in, the answers out, through the host.
+                 '--bf_squad_inbox=' + os.path.join(directory, 'squads'),
+                 '--bf_squad_events=' + os.path.join(directory, 'squads.txt'),
                  # Each player's stats (server_stats.cpp), for the host to send to the backend.
                  '--bf_stats_file=' + os.path.join(directory, 'stats.txt')]
         # The game simulates at the rate set here: the server's own, else the manager's.
@@ -1441,6 +1472,7 @@ class Manager:
                 '--max-players', str(s['max_players']), '--tick', str(tick),
                 '--broadcast-file', os.path.join(directory, 'broadcast.json'),
                 '--balance-file', os.path.join(directory, 'balance.txt'), '--host-key-file', self.host_key(),
+                '--squad-inbox', os.path.join(directory, 'squads'), '--squad-events', os.path.join(directory, 'squads.txt'),
                 '--stats-file', os.path.join(directory, 'stats.txt'),
                 # Moderation: the ban list and log this manager keeps for all its servers, and which one this is.
                 '--bans-file', BANS_FILE, '--moderation-log', MODERATION_LOG, '--server-number', str(n)]
@@ -1458,6 +1490,9 @@ class Manager:
                  '--weather', str(s['weather'] / 100), '--fog', str(s['fog'] / 100),
                  '--ground-fog', str(s['ground_fog'] / 100), '--wind', str(s['wind'] / 100),
                  '--cloud-height', str(s['cloud_height'])]
+        # The weather by category (13 Dec 2026): the preset's name (its temperature and dust come with it) and the
+        # storm's type.
+        host += ['--weather-preset', s.get('weather_preset') or 'custom', '--storm-type', str(1 if s.get('storm_type') == 1 else 0)]
         if s['day_night']:
             host.append('--day-night')
         if s.get('weather_system'):  # D254
@@ -2463,6 +2498,8 @@ class Manager:
             return {
                 'version': self.version, 'platform': 'windows' if WINDOWS else 'linux', 'official': self.flags['official'],
                 'night_ops': self.flags['night_ops'], 'config': cfg, 'servers': servers,
+                # The weather's presets, for the page's Weather type, Storm type and Intensity (gmhost.py's table).
+                'weather_presets': weather_presets(),
                 'trust_approved': self.trust_known(),  # a Trusted Community Server's host (server_status)
                 'backend': {'mode': self.own_backend(), 'running': backend_up},
                 'game_installed': game_installed(), 'install': dict(self.install),

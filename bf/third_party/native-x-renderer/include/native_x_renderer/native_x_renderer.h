@@ -185,24 +185,49 @@ struct Profile {
   // out from the depth and multiplied into the scene's colour just before it. Needs the view found from the draws
   // (upscale_resolve_caller). 0: no ambient occlusion.
   uint32_t ao_resolve_caller = 0;
+  // D432: the vertex shaders (their microcode's XXH3 hash; 0: none) of draws kept out of the ambient occlusion: where
+  // such a draw is the nearest thing in the picture, the occlusion is not multiplied in. Battlefield 1943: its
+  // undergrowth (grass, ferns), which the Xbox 360 drew with no occlusion. native_ao_keep_out off: as everything else.
+  uint64_t ao_keep_out_vertex_shaders[4] = {};
+  // D447, D448: the draws marked in the surface weather's mask (an RGBA8 target of the scene's size, drawn where such a
+  // draw is the nearest thing, as D432's): each a shader's hash (its vertex shader's, or its pixel shader's with
+  // `by_pixel`) and the mask's channels it sets (1 red: foliage the snow dusts; 2 green: roads the snow keeps off; 4
+  // blue: the grass drawn white in snow; 8 alpha: not the ground, no run-off, D475; 16: cloth, a half in alpha, the
+  // wet's darkening only, D485). The fog pass reads it. 0: none.
+  struct SurfaceMaskShader {
+    uint64_t hash = 0;
+    bool by_pixel = false;
+    uint8_t channels = 0;
+  };
+  SurfaceMaskShader surface_mask_shaders[24] = {};
+  // D533: the pixel shaders that multiply the grass's texture by a tint of their own (Battlefield 1943's undergrowth:
+  // its colour map, sampler_ugCacheColormap), and the texture fetch constant of that tint. In the draws of the grass
+  // drawn white (D428), that tint goes toward a neutral of its own brightness as the snow builds up
+  // (native_x_renderer_snow_grass_tint). 0: none.
+  struct GrassTintShader {
+    uint64_t pixel_shader = 0;
+    uint32_t fetch_constant = 0;
+  };
+  GrassTintShader grass_tint_shaders[4] = {};
   // D197: the pixel shaders' texture fetch constant of the game's sun shadow map, a stacked depth texture with a
   // cascade a layer, which they filter themselves with point taps at half texel offsets (Battlefield 1943: 0, its
   // outdoorLightShadowmapTexture). The translator then gives their compares a softer filter whose penumbra widens
   // with the blocker's distance (native_x_renderer_soft_shadows). UINT32_MAX: none.
   uint32_t soft_shadow_fetch_constant = UINT32_MAX;
-  // Resolves whose destination the game then reads on the CPU (D165). A resolve stays on the host (D70): its texels
-  // reach guest memory only where a draw reads them as vertices (D140). A CPU reader would get what that memory held
-  // before: zeros in a fresh process, another level's leftovers once the heap has been used again. For a resolve
+  // Resolves whose destination the game then reads on the CPU (D165, D430). A resolve stays on the host (D70): its
+  // texels reach guest memory only where a draw reads them as vertices (D140). A CPU reader would get what that memory
+  // held before: zeros in a fresh process, another level's leftovers once the heap has been used again. For a resolve
   // that matches an entry here (the return address of the Resolve call; its caller's too when the game resolves
   // through one function of its own, 0: any; the destination's size, 0: any; its guest format, -1: any) the
-  // destination's guest bytes are set to zero as the game makes the call, on its own thread, so the reader finds an
-  // empty picture every time (Battlefield 1943's undergrowth cell masks: its jobs place the game's own undergrowth
-  // from them, and placed plants on roads from a second level on). caller 0: an unused entry.
-  struct ZeroedResolve {
+  // destination's guest bytes are set to zero as the game makes the call, on its own thread (D165), and the renderer's
+  // thread then writes the resolve's texels there in the guest's layout as it runs the resolve (D430), before the
+  // command processor's next signal lets the game see the GPU past it. Battlefield 1943's undergrowth cell masks: its
+  // jobs place the game's own undergrowth (grass, ferns, bushes) from them. caller 0: an unused entry.
+  struct CpuReadResolve {
     uint32_t caller = 0, outer_caller = 0, width = 0, height = 0;
     int32_t format = -1;
   };
-  ZeroedResolve zeroed_resolves[4];
+  CpuReadResolve cpu_read_resolves[4];
   // The game draws its 2D layer after the main 3D view (its HUD; GH Metallica's note highway and notes) with inline
   // vertices whose first two floats are their position in pixels of the output canvas (output_width x output_height).
   // With frame generation those draws' motion comes from their vertices, each draw matched with the last frame's
@@ -270,6 +295,12 @@ bool DeviceLost();
 // whether the storage was read (at the first draw), and whether all are done (also when there is nothing to make or
 // NativeXRenderer does not draw). For a setup screen over the game's first frames; callable from any thread.
 void StorageProgress(uint32_t* queued, uint32_t* done, uint32_t* loading, uint32_t* finished);
+// Rendering plan stage 4 (5 Dec 2026): whether the saved driver results were another card's or driver's (or damaged),
+// so the stored pipelines compile from nothing at this start: the game shows its shader page for it. Known once the
+// storage was opened (before the first frame StorageProgress counts); callable from any thread.
+bool DriverChanged();
+// D402: the pipelines this card and driver failed to compile (listed by earlier runs, and this one's), left out.
+uint32_t FailedPipelines();
 
 // D142: a game's own pictures over a guest texture's (Battlefield 1943's controller button prompts in its UI atlases,
 // in the player's chosen style). After each load of the base level of a guest k_8_8_8_8 2D texture with a single mip,
@@ -372,6 +403,17 @@ bool ListenerView(float eye[3], float right[3], float forward[3], double* age);
 // first. Any thread.
 void NoteEyeCovered(bool covered);
 bool EyeCovered(double* age);
+// D298: how hard it rains where the camera is (0 none to 1 heavy, under the cloud that rains there: the sky's rain map,
+// read back a few times a second while the fog pass runs with it) and how wet the ground there is (0 to 1), and how many
+// seconds ago that was noted (1e9: never; NXR_SKY_DEFINES=OLD_RAIN_MAP never notes it). Any thread.
+void NoteRainHere(float rain, float wet);
+float RainHere(double* age, float* wet = nullptr);
+// D299: the wind where the camera is, as a share of the match's (1: as the match's wind on open level ground between
+// gusts; less in a rise's lee, more over a rise and in a gust: the sky's wind field), how stirred the air is there (0
+// to 1), and how many seconds ago that was noted (1e9: never; NXR_SKY_DEFINES=OLD_WIND_FIELD never notes it). Any
+// thread.
+void NoteWindHere(float share, float stirred);
+float WindHere(double* age, float* stirred = nullptr);
 // One of the game's own menu screens is up now (its UI says so about once a second): the 2D layer is a menu, kept
 // together in the middle, not anchored to the edges. Any thread.
 void NoteGameMenu();
@@ -392,23 +434,16 @@ bool NisSupport(bool* runs, std::string* gpu);
 // them for the GPU, XeSS as Intel's library answers, DLSS on an NVIDIA GeForce RTX. False until the renderer has started.
 bool TemporalSupport(bool* fsr4, bool* fsr3, bool* xess, bool* dlss);
 
-// Developer tests (a camera tour): the terrain's ground height at world x, z, as the grass reads it, asked for with a
-// number and answered a few frames later (GrassProbeResult true once it is, with that number). Grass must be on.
-void GrassProbe(float x, float z, uint32_t id);
-bool GrassProbeResult(uint32_t* id, float* ground);
+// Developer tests (a camera tour): the terrain's ground height at world x, z, read from its heightmap (terrain.h), asked
+// for with a number and answered a few frames later (GroundProbeResult true once it is, with that number).
+void GroundProbe(float x, float z, uint32_t id);
+bool GroundProbeResult(uint32_t* id, float* ground);
 // D205: the ground's height under (x, z) for the renderer's own use (the turned shadows' pivot): asked through the
-// probe whenever it is free, the last answer within 40 m returned (false before one, or with grass off).
-bool GrassCameraGround(float x, float z, float* ground);
+// probe whenever it is free, the last answer within 40 m returned (false before one).
+bool CameraGround(float x, float z, float* ground);
 // D239: the shadow ray (from the sun to the ground) the game's own shadow setup should build its cascades from, given
 // the one it was about to use: the sky's sun's while the day and night cycle moves it; false to leave the game's.
 bool ShadowSourceDirection(const float game_ray[3], float out_ray[3]);
-
-// D151: where grass may grow on the level, from the game's own map of its ground (TekRantGaming, 9 Nov 2026: grass decided
-// from the screen flickered at the edges of the ground's grass, moved about, and faded in as he turned): each cell's
-// distance to ground that is not grass (m x 16, at most 255; 0 not grass), `width` x `height` cells of `cell` m, the
-// first cell's corner at world (x0, z0), its columns along x and rows along z; copied. Width 0 with cell 0: the level's
-// map is being read (no grass until it comes); width 0 with cell < 0: none known (grass decides from the screen).
-void GrassMap(const uint8_t* distance, uint32_t width, uint32_t height, float x0, float z0, float cell);
 
 // D163: a lamp of the level, for the night (Battlefield 1943 Reborn: lit while its day and night cycle is dark: the
 // level's lampposts, from its own files): where its light comes from, where it points, how far it reaches, its colour.
@@ -423,6 +458,15 @@ struct NightLamp {
   // the world's up axis (radians a second, 0 still: a lighthouse's beam).
   float flicker = 0.0f;
   float spin = 0.0f;
+  // D528 (the user, 13 Dec 2026: "when a light pole is destroyed along with it's light source model, a ghost projection
+  // of light still remains on the ground"): a level lamp on a breakable object. `intact`: the index counts of the draws
+  // of the part that carries the lamp (gone once that part is destroyed); `base`: of a part drawn while any of the
+  // object stands (its ruin); two levels of detail each, 0 none; both drawn at the object's placed position `object`.
+  // The lamp goes out once the first has been missing on a few frames on which the second was drawn there, and comes
+  // back if it is drawn again. All 0: always lit.
+  uint32_t intact[2] = {};
+  uint32_t base[2] = {};
+  float object[3] = {};
 };
 // The level's lamps, copied (count 0: none). Lit only at night.
 void NightLamps(const NightLamp* lamps, uint32_t count);
@@ -450,6 +494,8 @@ struct WorldState {
   int storm_type = 0;           // D224: the storm's type (storm.h StormType): 0 a thunderstorm, 1 a hurricane
   double cloud_seconds = 0.0; // the clouds' drift clock now, seconds
   double cloud_evolve = 0.0;  // the clouds' forming clock now (seconds times the rate, summed)
+  bool admin_held = false;    // D609: the match's admin set the world (not Night Ops' or Daybreak's hold): an event's
+                              // own look (the Christmas dusk and overcast) takes the host's hour and weather instead
 };
 void SetWorldState(const WorldState& state);
 // D228: a storm's radar pattern, baked by tools/storm_bake.py from real radar (Hurricane Michael's, 10 Oct 2018):
@@ -474,6 +520,13 @@ struct LightningStrike {
   bool bolt = false;  // D225: a bolt to the ground (else a flash inside the clouds)
 };
 uint32_t LightningStrikes(double from, double to, float weather, LightningStrike* out, uint32_t max);
+// D440, D441: the measured lightning on (native_x_renderer_parity_lightning): LightningStrikes gives its strikes, and
+// a strike's thunder is the measured (ParityThunderOf: its volume, 1.3 near to 0.4 far; its delay 0.15 s a km).
+bool ParityLightning();
+// D512: the weather's sounds' thunder driver (0 to 1): the measured thunder value at `weather` (as the measured strikes
+// take it) over 10; 0 with the player's lightning off; thinned as the snow's share thins the strikes (D457).
+float ThunderDriver(float weather);
+bool ParityThunderOf(double at, float* volume);
 // What is drawn now: the server's (run on to this moment) or the player's own settings.
 WorldState CurrentWorldState();
 // D221: a new round or level is coming in (the game's round end, its next level's load): for `seconds` from now the
@@ -504,13 +557,124 @@ struct Disco {
   // skybox could look like a disco ball", then "full RGB lighting ... all the light sources on the map should suddenly
   // beat to the music and the ground fog too", then the storm's): searchlights and laser fans round the level, a
   // mirror ball over its middle, its spots on the sky and the world. show: 0 none, 1 the white and yellow light show,
-  // 2 the RGB club (the lamps and a club's smoke on the ground to the beat), 3 the storm's (all of 2 in the storm).
+  // 2 the RGB club (the lamps and a club's smoke on the ground to the beat), 3 the storm's (all of 2 in the storm),
+  // 4 the Christmas show (D611: 1's lights calmer, warm whites and golds with red and green, moving with the beats).
   uint32_t show = 0;
   float show_amount = 0.0f;  // 0 to 1 (the song's fade)
   float song_time = 0.0f;    // seconds into the song by its frames (the server's clock: the same on every screen)
   uint32_t song_beat = 0;    // the song's own beat number (the encoder's): the lasers' patterns change by its bars
 };
 void SetDisco(const Disco& disco);
+// The Christmas event (D316, docs/CHRISTMAS-EVENT.md): on only while the joined official server's host says so (the
+// game's comms, kEvents from events.json on the event server). Off at the start.
+void SetChristmas(bool on);
+// D418: for the event's sounds (the game's christmas_audio.cpp): the event on now (SetChristmas's word), and the seconds
+// since the air raid's bombers were last drawn while it was on (huge: not seen).
+bool ChristmasOn();
+double ChristmasBombersSeconds();
+// Santa's Air Raid (docs/CHRISTMAS-CORAL.md): while set (each frame; a second without one ends it) the Christmas
+// event's weather keeps the host's own world (Daybreak's dawn) instead of its dusk preset, and its snow falls by
+// `fall` (0 none to 1 a steady snowfall, clouds gathering with it) on a lying cover of `cover` (0 to 0.75).
+void SetEventSnow(float fall, float cover);
+// D602: 1943 Reborn's Wake Island Frozen (docs/CHRISTMAS-FROZEN.md; the game's bf/src/xmas_frozen.cpp): the lagoon's
+// ice, drawn while the frozen level is loaded (christmas_ice.h). `field` is width x height cells of two bytes, `cell`
+// metres apart, cell (i, j) at x0 + i * cell, z0 + j * cell: the first byte the signed distance to the ice's edge as
+// 128 + 8 x metres (inside positive), the second how near the open sea is (255 at it, 0 from 12 m off). `top` is the
+// ice's top (the raised ground's height). Null: no ice (any other level).
+void SetFrozenIce(const uint8_t* field, uint32_t width, uint32_t height, float x0, float z0, float cell, float top);
+// 1943 Reborn's Christmas boss mode (docs/CHRISTMAS-BOSS.md; the game's bf/src/xmas_boss_client.cpp): what to draw of
+// it now, in the world's space (xmas_boss.h). Set every frame while the mode runs; `on` false, or no set for a second,
+// draws nothing.
+struct BossScene {
+  bool on = false;
+  float at[3] = {};     // the tree's foot: its trunk at the sea, lower while it rises or sinks
+  float yaw = 0.0f;     // radians: its face toward (sin yaw, cos yaw) in x, z
+  float lean[2] = {};   // its top's offset in metres (x, z): its sway, a throw, a stagger, its fall
+  float squash = 1.0f;  // its height's scale
+  float arms[2] = {};   // its left and right arms raised, radians
+  float mouth = 0.0f;   // 0 shut to 1 wide (a roar, a laugh)
+  float eyes = 1.0f;    // its eyes' glow, 0 to 2
+  float roots = 0.0f;   // its roots' glow (a wave's charge), 0 to 1
+  float hurt = 0.0f;    // a hit's flash, 0 to 1
+  bool rage = false;    // red eyes and star
+  // Santa's Air Raid (docs/CHRISTMAS-CORAL.md; bf/src/xmas_coral_client.cpp) draws only things: no tree.
+  bool tree = true;
+  enum Kind : uint8_t {
+    kPresent = 0, kBauble = 1, kSparks = 2, kBlast = 3, kSplash = 4,
+    // Santa's Air Raid's: a gift under its balloons (amount: 1 full, 0 a far one's few parts), a cracker along `fwd`
+    // (turn its spin), Santa's sleigh and reindeer flying along `fwd` (turn the clock: their gallop), a coal depot on
+    // the ground (amount its health, 0 to 1), a beam of light up from `pos` (size its height; colour 0 red, 1 gold;
+    // amount its strength), a burst of confetti (turn its age, 0 to 1), a paper crown (turn its spin), a parachute
+    // with its load under it (colour 0 Santa, 1 a golden gift; size the canopy's radius), coal flung out (a burst).
+    kGift = 5, kCracker = 6, kSleigh = 7, kDepot = 8, kBeam = 9, kConfetti = 10, kCrown = 11, kChute = 12, kCoal = 13,
+  };
+  struct Thing {
+    float pos[3] = {};
+    float size = 1.0f;   // metres: a present's side, a bauble's radius, a burst's reach
+    float turn = 0.0f;   // radians: its spin; a burst's age, 0 to 1
+    uint8_t kind = kPresent;
+    uint8_t colour = 0;  // 0 to 3 (a gift's 0 to 4: 4 gold)
+    float fwd[3] = {0.0f, 0.0f, 1.0f};  // the way it faces or flies (a cracker, the sleigh), unit
+    float amount = 1.0f;
+    // A tree's pile (Present Run): the level's ground round its foot, metres against pos, way i (of 8) along
+    // (cos 45i deg, sin 45i deg) at 1.1 m (ground[i]) and 2.6 m (ground[8 + i]); all 0 on flat ground.
+    float ground[16] = {};
+  };
+  std::vector<Thing> things;
+  struct Wall {  // a wave's front: a wall of sea `width` wide across `dir`, `height` high, rolling along dir
+    float at[3] = {}, dir[2] = {0.0f, 1.0f};
+    float width = 100.0f, height = 10.0f;
+  };
+  std::vector<Wall> walls;
+  struct Strip {  // a glowing strip (a carrier's warning, a landing mark)
+    float from[3] = {}, to[3] = {};
+    float width = 0.5f, glow = 1.0f;
+    uint8_t colour = 0;  // 0 red, 1 gold, 2 ice
+  };
+  std::vector<Strip> strips;
+  // The three stage fight (D426, 10 Dec 2026). The tree drawn `scale` times its mesh's 92 m; `wet` (0 to 1) the sea
+  // streaming off it (a sheen, rivulets, drips and the sheets of water off its tiers); `stage` its look (2 rimed with
+  // ice, 3 charged by its storm); `shift` a stage's change now (0 to 1: its hardened shell's glow).
+  float scale = 1.0f, wet = 0.0f, shift = 0.0f;
+  uint8_t stage = 1;
+  // The rise's (or sinking's) wake: seconds since the sea broke over it (-1 none), and how far it has risen (0 to 1).
+  float wake = -1.0f, wake_rise = 0.0f;
+  // The hurricane over its head: its strength (0 to 1; its cloud grows from its middle), place and radius.
+  float storm = 0.0f, storm_at[3] = {}, storm_radius = 100.0f;
+  float flash = 0.0f;  // a lightning flash's light now (0 to 1): the storm's cloud and the tree lit by it
+  enum Kind2 : uint8_t {
+    // The three stage fight's things (after Santa's Air Raid's): an ice shard from the storm (along fwd); a column of
+    // spray (size its height, turn its age 0 to 1); a ring of foam and swell spreading on the sea (size its last
+    // radius, turn its age); a glow (size, turn its age); the minions (fwd their heading, turn their clock, amount:
+    // a gingerbread man's fuse 0 to 1; colour a variety); a strike's mark (turn its warning, 0 to 1).
+    kShardIce = 14, kPlume = 15, kRing = 16, kGlow = 17, kBat = 18, kGinger = 19, kAngel = 20, kBoltMark = 21,
+  };
+  enum Kind3 : uint8_t {
+    // Present Run's (the game's docs/CHRISTMAS-PRESENTS.md, bf/src/xmas_presents_client.cpp): a Christmas tree at a
+    // flag (pos its foot, size its height; colour its lights, 0 nobody's, 1 the viewer's team's, 2 the other's, +4 a
+    // team's home tree; amount a delivery's flash, 0 to 1); the presents piled under it (pos the tree's foot, size how
+    // many, to 30); a present on the ground (size its side, turn its spin, colour 0 to 4, 4 the golden one; amount 0
+    // lying, up to 1 dropped and glowing); the presents a soldier carries on his back (pos where the soldier stands,
+    // fwd the way he faces, size how many, colour 4 a golden one among them; put on the soldier drawn nearest).
+    kFirTree = 22, kPile = 23, kParcel = 24, kCarried = 25,
+  };
+  struct Bolt {  // a lightning strike from the storm's cloud to `to` (age 0 to 1 over its flicker)
+    float from[3] = {}, to[3] = {};
+    float age = 0.0f;
+    uint32_t seed = 0;
+  };
+  std::vector<Bolt> bolts;
+};
+void SetBoss(const BossScene& scene);
+// D610: a Christmas boss round is on (any of its phases, the match before the tree rises too), said every frame by
+// bf/src/xmas_boss_client.cpp: the event's weather is then the boss round's own sunny day with light snow
+// (christmas.cpp). Off after 1 s unsaid.
+void SetBossRound(bool on);
+// D613: a Present Run round is on (xmas_presents_client.cpp, every frame): its own sunny look, a late afternoon's low
+// sun with a little more cloud and snow than the boss round's. Off after 1 s unsaid.
+void SetPresentRound(bool on);
+// A shake of the view (the tree's roar, a wave's hit, a bauble bomb close by): `strength` 0 to 1 for `seconds`.
+void BossQuake(float strength, float seconds);
 // The look set now (SetDisco), for the renderer's own light and lamps.
 Disco DiscoNow();
 
@@ -524,6 +688,12 @@ struct NightModelLamps {
   uint32_t matrix_register = 17;
   NightLamp lamps[4];
   uint32_t lamp_count = 0;
+  // D482: the model's controls (a steering wheel, a stick, a dashboard and gauges, a cockpit's inside), kept clear of
+  // the rain's beads and runs: its parts so (bit n: the vertices on bone n, the vertex's part byte), and a box in the
+  // frame of the part `box_part` (its own vertices' places: min x, y, z, max x, y, z; ~0: none).
+  uint64_t clear_parts = 0;
+  uint32_t box_part = ~0u;
+  float clear_box[6] = {};
 };
 void NightModels(const NightModelLamps* models, uint32_t count);
 // D222: the rooms of the level's buildings (TekRantGaming, 23 Nov 2026: at night "the insides of buildings are far too
@@ -562,13 +732,34 @@ void SetPlayerGroups(const float* xz, uint32_t count);
 struct FogMover {
   float position[3] = {};
   float velocity[3] = {};
-  float radius = 1.0f;  // metres
+  float radius = 1.0f;  // metres (a box: the margin round it)
+  // D267, third step: a box (a vehicle): its footprint's axis (x, z, unit) and its half sizes along it and across
+  // (metres; 0: a circle of `radius`), `position` its middle.
+  float axis[2] = {1.0f, 0.0f};
+  float half[2] = {};
 };
 void SetFogMovers(const FogMover* movers, uint32_t count);
 void FogBlast(const float position[3], float radius, float strength);
 void FogShot(const float from[3], const float to[3], float strength);
+// D322: rings painted on the ground (Capture the Flag's return zones), drawn under what stands on them (ground_rings.h).
+// The game hands in the rings now each frame, at most kMaxGroundRings (a list not renewed for half a second is
+// dropped). From any thread.
+constexpr uint32_t kMaxGroundRings = 4;
+struct GroundRing {
+  float centre[3] = {};  // world metres; the ring lies on the terrain there, or flat at this height off it
+  float radius = 1.0f;   // metres to the stroke's middle
+  float width = 0.22f;   // metres across the stroke
+  float turn = 0.0f;     // radians the dashes are turned by (about +y, from +x toward +z)
+  float colour[4] = {1.0f, 1.0f, 1.0f, 0.65f};  // the paint's, 0 to 1, alpha its strength
+};
+void SetGroundRings(const GroundRing* rings, uint32_t count);
+// The renderer drew the ground rings in the last quarter second (false: the game should draw them itself, e.g. over
+// the picture: the moment they are drawn at exists only with the AO or the GI on).
+bool GroundRingsDrawn();
 // D193: the player is on foot, not in a vehicle: a strong storm shakes the view only then (and only in the open).
 void SetEyeOnFoot(bool on_foot);
+// D269: how strongly a plane in cloud is buffeted now (0 to 1; the pad hook nudges the stick by it).
+float CloudBuffet();
 // The view is the player's own, alive in the world (on foot or in a seat), not the camera of a death, the deploy
 // screen or a menu: only then can the sea splash on it (true until told otherwise).
 void SetEyeInWorld(bool in_world);
@@ -590,6 +781,10 @@ void BeginView(const float* scene_view_projection);
 // hold the frame's eye within half a metre: the air raid's bomb sight, up to a tick of a bomber's flight from the
 // frame's eye, was left out on the frames a whole tick behind.)
 void SetAttachedCameraMove(const float* position, const float* move, const float* placed);
+// D605: the local soldier's camera's eye in the world's space, from the game's thread each time the game places it; the
+// Christmas pieces take the camera whose eye is there when the picture has no terrain (a quarter second without one:
+// none known).
+void SetMainCameraEye(const float* eye);
 // The first person weapon's picture moved in the view (Battlefield 1943's SMG iron sights, 0.4.2): `move` is a rigid
 // 4x4 in the view's own space (column form, rows m[r * 4 + c]: x right, y up, z forward, metres), applied to every
 // draw whose projection has the first person weapon's own vertical field of view (`fov_degrees`, as the game gives it
@@ -703,6 +898,14 @@ struct DiagnosticsTotals {
   // written, and whether a write failed.
   uint64_t stored_shaders = 0, stored_translations = 0, stored_pipelines = 0, stored_bytes = 0;
   bool storage_failed = false;
+  // Rendering plan stage 1b item 2: draws skipped by cause and waits over the run; the same since the stored
+  // pipelines were made ("in play"), with the pipelines created since then.
+  uint64_t skipped_translating = 0, skipped_compiling = 0, skipped_failed = 0, waited = 0;
+  double waited_ms = 0;
+  uint64_t play_skipped_translating = 0, play_skipped_compiling = 0, play_skipped_failed = 0, play_pipelines = 0;
+  uint64_t play_waited = 0;
+  double play_waited_ms = 0;
+  uint64_t bad_constant_draws = 0;  // stage 1b item 6: skinned draws with bone constants not numbers or infinite
 };
 inline constexpr double kQuickPipelineMs = 20.0;
 DiagnosticsTotals GetDiagnosticsTotals();
@@ -716,7 +919,7 @@ struct VideoMemory {
 };
 bool QueryVideoMemory(VideoMemory* out);
 
-// The GPU time of the renderer's own passes (sky, fog, grass, GTAO, SSGI, upscaler, ...) in one frame, as the duration
+// The GPU time of the renderer's own passes (sky, fog, GTAO, SSGI, upscaler, ...) in one frame, as the duration
 // queries measured it (native_x_renderer_gpu_sections; read a few frames later, so a recent frame may have none yet):
 // up to `max` (name, ms) pairs, the largest first. The frame is FrameDiagnostics::frame's. Any thread.
 struct GpuSection {

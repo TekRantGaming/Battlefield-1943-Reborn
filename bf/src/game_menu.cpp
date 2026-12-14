@@ -51,9 +51,11 @@
 #include "account_key.h"
 #include "compat/cvar_bridge.h"
 #include "audio_devices.h"
+#include "mnk_actions.h"  // native keyboard and mouse: the action map's rows and their seeding
 #include "briefing_audio.h"  // the "Two ways to play" page's voice-over (game_menu_briefing.inc)
 #include "voiceover_audio.h"  // the first start's narrator (game_menu_voiceover.inc)
 #include "capture_points.h"
+#include "ctf.h"
 #include "clan_tags.h"
 #include "display_modes.h"
 #include "player_limits.h"
@@ -70,11 +72,13 @@
 #include "projects_art.h"
 #include "steam_shortcut.h"
 #include "comms.h"
+#include "squads_ui.h"
 #include "voice_mute.h"  // the scoreboard's voice mute
 #include "scoreboard_ping.h"  // the scoreboards' ping (bars and ms), and the far server warning's limit
 #include "discord_presence.h"
 #include "custom_maps.h"
 #include "world_sync.h"
+#include "port/weather_presets.h"  // the weather's presets by category (WeatherSphere, MIT OR Apache-2.0)
 #include "player_name.h"
 #include "text_filter.h"
 #include "changelog.h"
@@ -148,6 +152,7 @@ REXCVAR_DECLARE(bool, bf_flag_letters);  // capture_points.cpp: letters in the c
 REXCVAR_DECLARE(bool, server);         // server_mode.cpp: a dedicated server has no menu
 REXCVAR_DECLARE(int32_t, bf_log_runs);  // run_logs.cpp: how many runs' logs the logs folder keeps
 REXCVAR_DECLARE(bool, bf_scoreboard_ping);  // voice_mute.cpp: the scoreboards show players' pings
+REXCVAR_DECLARE(bool, bf_weather_categories);  // gm_host.cpp: the weather by category and preset (13 Dec 2026)
 REXCVAR_DECLARE(std::string, cache_root);  // the runtime's: the shader cache's folder (empty: user\cache)
 REXCVAR_DECLARE(double, bf_max_fps);
 REXCVAR_DECLARE(bool, native_x_renderer);  // NativeXRenderer: its own shader storage is made before the first draw
@@ -239,35 +244,45 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
   // they are defaults instead (NewInstallDefaults, install_defaults 7) and a preset leaves the player's choice alone.
   // Since hotfix 0.4.8.1 (install_defaults 9) Transparent edges is Smooth and Animation smoothing off on every preset and
   // for everyone (0.4.8 had Original, install_defaults 8).
+  // opt-win (14 Dec 2026): Ultra's antialiasing is bf_post_aa as the others' (13 Nov's rename from
+  // native_x_renderer_antialiasing missed it; ApplyUpscaler rewrites that from bf_post_aa, so Potato then Ultra left the
+  // picture without antialiasing while the row said Ultra).
+  // opt-win (14 Dec 2026, TekRantGaming: "yes give fast clouds to low", after the main session's yes for Potato): Fast
+  // clouds (native_x_renderer_cloud_checkerboard) on Potato and Low (the auto detect's slow tier), the presets that
+  // trade looks for speed (the clouds' march about halved; ROG Ally storm at Low 34.3 -> 39.1 FPS), and off on Medium
+  // to Ultra, so Low then Medium gives back the full clouds. A stock Potato or Low from before has it on once
+  // (fast_clouds_potato, NewInstallDefaults).
   static const std::vector<GraphicsPreset> kPresets = {
       {N_("Potato"),
        {{"bf_post_aa", "off"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "0"}, {"native_ao_mode", "0"},
-        {"native_gi_mode", "0"}, {"native_grass_radius", "45.000000"}, {"native_x_renderer_hd_textures", "false"},
-        {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"}}},
+        {"native_gi_mode", "0"}, {"native_x_renderer_hd_textures", "false"},
+        {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"},
+        {"native_x_renderer_cloud_checkerboard", "true"}}},
       {N_("Low"),
        {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "2"}, {"native_ao_mode", "0"},
-        {"native_gi_mode", "0"}, {"native_grass_radius", "45.000000"}, {"native_x_renderer_hd_textures", "false"},
-        {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"}}},
+        {"native_gi_mode", "0"}, {"native_x_renderer_hd_textures", "false"},
+        {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"},
+        {"native_x_renderer_cloud_checkerboard", "true"}}},
       {N_("Medium"),
        {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "4"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "1"}, {"native_gi_mode", "1"}, {"native_gi_quality", "1"}, {"native_gi_distance", "1"},
-        {"native_grass_radius", "180.000000"}, {"native_x_renderer_soft_shadows", "off"},
-        {"native_x_renderer_reflections", "false"}}},
+        {"native_x_renderer_soft_shadows", "off"},
+        {"native_x_renderer_reflections", "false"}, {"native_x_renderer_cloud_checkerboard", "false"}}},
       {N_("High"),
        {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "2.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "2"}, {"native_gi_mode", "1"}, {"native_gi_quality", "2"}, {"native_gi_distance", "2"},
-        {"native_grass_radius", "1440.000000"}, {"native_x_renderer_soft_shadows", "soft"},
-        {"native_x_renderer_reflections", "true"}}},
+        {"native_x_renderer_soft_shadows", "soft"},
+        {"native_x_renderer_reflections", "true"}, {"native_x_renderer_cloud_checkerboard", "false"}}},
       {N_("Ultra"),
-       {{"native_x_renderer_antialiasing", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
+       {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "4.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "3"}, {"native_gi_mode", "1"}, {"native_gi_quality", "3"}, {"native_gi_distance", "3"},
-        {"native_grass_radius", "1440.000000"}, {"native_x_renderer_soft_shadows", "soft"},
-        {"native_x_renderer_reflections", "true"}}},
+        {"native_x_renderer_soft_shadows", "soft"},
+        {"native_x_renderer_reflections", "true"}, {"native_x_renderer_cloud_checkerboard", "false"}}},
   };
   return kPresets;
 }
@@ -483,7 +498,10 @@ std::string LoadedLevelFolder();        // shader_prep.cpp: the level the game h
 bool LevelVariantLoaded();              // level_variants.cpp: that level is a variant (a custom map)
 std::string LastLevelFolder();          // level_variants.cpp: the folder of the level loaded last
 const char* MapIconsFileName();         // shader_prep.cpp: the pause menu map's icons in cache\extracted\minimap
-void PlayMenuMusic(const std::filesystem::path& wav, bool on);  // game_music.cpp
+void PlayMenuMusic(const std::filesystem::path& wav, bool on, float track_gain = 1.0f);  // game_music.cpp
+// game_music.cpp: the menu music's file, the game's own or (Christmas) ZALIAS's Holiday Mayhem; empty while being made
+std::filesystem::path MenuMusicFile(const std::filesystem::path& user_dir, const std::filesystem::path& game_wav,
+                                    bool christmas, float& track_gain);
 void SetMusicGain(float gain);  // game_music.cpp: the menu music's and the startup cards' gain
 void SetGameAudioMuted(bool muted);  // audio_settings.cpp: the game's own sound silent while our menus show
 void PlaySoundOnce(const std::filesystem::path& wav);
@@ -1002,6 +1020,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     std::lock_guard<std::mutex> lock(pad_mutex_);
     return passing_ >= 0;
   }
+  // The keys on BF's own page (flash_keys.cpp): they reach it as the UI's own buttons, not through the pad, so the
+  // way back is followed from them here (as Pad does for the controller's).
+  void PassingKey(uint16_t xinput) {
+    std::lock_guard<std::mutex> lock(pad_mutex_);
+    if (!open_) Passing(xinput);
+  }
 
   // Player 1's pad, from the game's own pad reads: edges become our input.
   // The controller's whole state, without what the keyboard and mouse gave it (triggers 0 to 255, sticks lx ly rx ry,
@@ -1057,6 +1081,46 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // F12: a screenshot for a report (game_menu_report.inc); not on the shader page, which nothing is drawn over.
     if (!(open_ && page_ == Page::kShaders)) ReportShotTick(ImGui::GetForegroundDrawList(), io);
     UpdateWalk(io);
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_CVAR_AT=<seconds>:<cvar>=<value>[;...] (rendering plan stage 3 A2's test): a setting changed that many
+    // seconds after the menu came up, as a player's change in play (the MSAA setting's stored pipelines, D406). Several
+    // changes separated by ';' (D534's test).
+    {
+      struct At {
+        double seconds = 0;
+        std::string name, value;
+        bool done = false;
+      };
+      static std::vector<At> ats = [] {
+        std::vector<At> out;
+        const char* v = std::getenv("BF_DEV_CVAR_AT");
+        std::string all = v ? v : "";
+        size_t start = 0;
+        while (start < all.size()) {
+          size_t end = all.find(';', start);
+          if (end == std::string::npos) end = all.size();
+          const std::string s = all.substr(start, end - start);
+          const size_t colon = s.find(':'), eq = s.find('=');
+          if (colon != std::string::npos && eq != std::string::npos && eq > colon) {
+            At a;
+            a.seconds = std::atof(s.substr(0, colon).c_str());
+            a.name = s.substr(colon + 1, eq - colon - 1);
+            a.value = s.substr(eq + 1);
+            out.push_back(a);
+          }
+          start = end + 1;
+        }
+        return out;
+      }();
+      for (At& at : ats) {
+        if (!at.done && at.seconds > 0 && ImGui::GetTime() >= at.seconds) {
+          at.done = true;
+          SetCvar(at.name, at.value);
+          REXLOG_INFO("BF dev: {} = {} at {:.0f} s (BF_DEV_CVAR_AT)", at.name, at.value, ImGui::GetTime());
+        }
+      }
+    }
+#endif
     if (hd_import_->turn_on.exchange(false)) SetCvar("native_x_renderer_hd_textures", "true");
     // D150: the GPU's speed, timed once (the log keeps it) after the stored pipelines are made and 3 s of steady
     // frames (none over 50 ms). Timed while they compiled (a first start, or the first after an update), an RTX 4070
@@ -1146,7 +1210,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     QueueTick();  // a place in a full server's queue: its answers, its turn
     if (page_ == Page::kJoining && !queue_popup_) {
       const int stage = MenuDriverStage();
-      if (!pending_.empty() && stage == 2) {  // the game is at its menu now, signed in
+      if (!pending_.empty() && stage == 2 && !StoredSetHoldsJoin()) {  // the game is at its menu now, signed in
         if (ReserveSignedIn()) StartAutoJoin(pending_);
         pending_.clear();
       }
@@ -1204,7 +1268,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       VoiceFrame();
       const bool voice = voiceover::Active() || (page_ == Page::kBriefing && briefing_sound_ && !briefing_done_);
       SetMusicGain(MenuMusicGain() * MusicDuck(voice));  // before any music starts (the startup cards' too: IntroPage)
-      PlayMenuMusic(UserDir() / "cache" / "extracted" / "music" / "menu.wav", want);
+      // The Christmas menus play ZALIAS's Holiday Mayhem instead (launcher_kit.h kChristmasMenus, game_music.cpp).
+      float track_gain = 1.0f;
+      const fs::path music = MenuMusicFile(UserDir(), UserDir() / "cache" / "extracted" / "music" / "menu.wav",
+                                           kit::Christmas(), track_gain);
+      PlayMenuMusic(music, want && !music.empty(), track_gain);
     }
     NotePresence();  // Discord Rich Presence, the menu open or not
     NoteRebornAchievements();  // Reborn's own achievements, once a joined match's level has the soldier
@@ -1267,6 +1335,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     OwnSwitchJoinTick();    // a join on another backend, once the game signed in there
     OwnBackendIdleTick();   // on another backend with no match to play there: back on the main servers
     HostLanAtStartTick();   // a LAN match asked for before a restart
+#if defined(BF_DEV_TOOLS)
+    DevWeatherTabTick();    // BF_DEV_PM_WEATHER: Custom Match's Weather tab for a test
+#endif
     // The server list is wanted (server_list.h Want) by a match being played and the friends page here; the browser
     // and Quick Play ask for it themselves.
     if (!joined_gid_.empty() || page_ == Page::kFriends) list_.Want();
@@ -1395,6 +1466,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoInputs);
     ImDrawList* d = ImGui::GetWindowDrawList();
+    const int season_from = d->VtxBuffer.Size;  // the season's colours from here (kit::ChristmasColours)
 #if defined(BF_DEV_TOOLS)
     if (LauncherPage(page_)) DevTextInputCheck();
 #endif
@@ -1495,6 +1567,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       const Stage st = StageOf(io);
       kit::Stamp(d, ImVec2(io.DisplaySize.x - st(36) - st(130), st(34) + st(32)), st.u, 5, 1.0f, true);
     }
+    kit::ChristmasColours(d, season_from);  // the Christmas update's colours (launcher_kit.h kChristmasMenus)
     BfFontDebug(d);
     ImGui::End();
     ImGui::PopStyleVar();
@@ -3234,6 +3307,27 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (in.accept && waited > 0.6) return LeaveQueue("A on Close");  // not the A of the join itself
   }
 
+  // Rendering plan stage 0 step 5 (TekRantGaming's decision 3, 5 Dec 2026): the join goes to the server only once the
+  // renderer has made its stored pipelines (behind this Joining page, from the driver's cache: about 1.5 s on a
+  // 4070 Ti), so the level's first minute draws every object; at most 30 s (a cold driver cache on a slow PC), then
+  // the join goes on and the rest are made in play. Never a shader page here (ruled 13 Nov).
+  bool StoredSetHoldsJoin() {
+    if (!shader_progress_) return false;
+    uint32_t queued = 0, done = 0, loading = 0, finished = 0;
+    shader_progress_(&queued, &done, &loading, &finished);
+    if (finished || stored_hold_over_) {
+      if (stored_hold_at_ >= 0) {
+        REXLOG_INFO("BF shaders: the join held {:.1f} s for the stored pipelines ({} of {} made{})",
+                    MenuTime() - stored_hold_at_, done, queued, finished ? "" : "; the time limit");
+        stored_hold_at_ = -1;
+      }
+      return false;
+    }
+    if (stored_hold_at_ < 0) stored_hold_at_ = MenuTime();
+    if (MenuTime() - stored_hold_at_ > 30.0) stored_hold_over_ = true;
+    return !stored_hold_over_;
+  }
+
   // The game started from Home's Joining page (a server picked, or Help's tutorial): its films, title and sign in
   // hidden behind that page. King Kong's rule: shaders not prepared for this version (just updated, or never) get the
   // shader page first, then the Joining page again (AfterShaders); prepared ones are made behind it.
@@ -3408,6 +3502,20 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
   // A LAN match asked for while the game already ran (the first start after an update makes its shaders with the
   // game running): the game started again (HostPrivateMatch), and the match is hosted from Home, before the game.
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_PM_WEATHER=1 (tests, 13 Dec 2026): Custom Match opens on its Weather tab from Home, nothing hosted (the
+  // weather's category and preset rows shown for a picture; BF_MENU_STEPS moves over them).
+  void DevWeatherTabTick() {
+    const char* v = std::getenv("BF_DEV_PM_WEATHER");
+    if (!v || *v != '1' || page_ != Page::kHome) return;
+    SetEnv("BF_DEV_PM_WEATHER", "");
+    page_ = Page::kPrivateMatch, pm_error_.clear();
+    LoadPrivateMatchChoices();
+    pm_weather_on_ = true, pm_tab_ = 1, pm_col_ = 0, pm_row_ = kPmCategory;
+    REXLOG_INFO("BF private match: the Weather tab opened for a test (preset {})",
+                PmPresetId());
+  }
+#endif
   void HostLanAtStartTick() {
     const char* v = std::getenv("BF_HOST_LAN_AT_START");
     if (!v || *v != '1' || page_ != Page::kHome) return;
@@ -4689,8 +4797,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "anisotropic_override",
                           {{TR("Game"), "-1"}, {TR("Off"), "0"}, {"2\xC3\x97", "2"}, {"4\xC3\x97", "3"}, {"8\xC3\x97", "4"},
                            {"16\xC3\x97", "5"}}));
-    // Grass and shrubs (NativeXRenderer grass.cpp) are always on (TekRantGaming, 10 Nov 2026): no row turns them off, only
-    // their distance below is the player's (the F8 panel still switches them, for testing).
     // HD textures (TekRantGaming, 9 Nov 2026: an HD texture pack, imported in the launcher, toggled here; NativeXRenderer D149).
     // Benched since v0.4.7.4 (TekRantGaming, 18 Nov 2026: "Remove the HD textures options in the game settings ... we're
     // benching it for a while"): the two rows are not shown and no pack is given to the renderer (bf1943_app.h).
@@ -4721,15 +4827,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       import.activate = [this] { ImportHdPack(); };
       rows.push_back(import);
     }
-    // How far the grass reaches (TekRantGaming, 9 Nov: "Right now it's too small"; later the same day: more grass appeared as
-    // he walked towards it, so on the maps every plant within the distance is drawn at its full density, NXR D152;
-    // Full map is the default). On a level without a grass map the far rings still have larger, sparser tufts.
-    rows.push_back(Choice(N_("Grass"), N_("Grass distance"),
-                          TR("How far from you the grass and shrubs are drawn. Every plant within it is drawn, as "
-                          "dense far away as near; the smallest far ones fade out. Applies at once."),
-                          "native_grass_radius",
-                          {{TR("Low"), "45.000000"}, {TR("Medium"), "90.000000"}, {TR("High"), "180.000000"},
-                           {TR("Extreme"), "360.000000"}, {TR("Full map"), "1440.000000"}}));
     // Rebuild shaders (TekRantGaming, 18 Nov 2026: players fixed black bars and black textures by deleting the shader
     // cache by hand): the whole cache deleted at the next start and the shader page builds it again (update.cpp).
     {
@@ -4738,7 +4835,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       SettingRow rebuild{N_("Shaders"), N_("Rebuild shaders"),
                          TR("Deletes the game's saved shaders and builds them all again the next time the game starts, "
                          "behind the shader screen. Use it if you see black textures, black bars or other drawing "
-                         "faults. Applies at the next start.")};
+                         "faults. Applies at the next start. Your graphics driver's own cache is not cleared by this; the "
+                         "game builds them again by itself when the driver changes.")};
       rebuild.value = waiting ? TR("At the next start") : TR("Rebuild");
       rebuild.activate = [this, cache] {
         if (update::RequestShaderRebuild(cache)) {
@@ -4783,7 +4881,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                                  "bf_effects_volume", 0, 100, 1, Percent, 100));
     rows.push_back(Slider(N_("Game audio"), N_("Voices volume"), TR("How loud the soldiers' voices and radio calls are. Applies at once."),
                                  "bf_voices_volume", 0, 100, 1, Percent, 100));
-    // The weather's sounds (weather_audio.cpp; the user, 17 Nov 2026: their own recordings).
+    // The weather's sounds (weather_audio.cpp; D512: the measured sound set, at Master x this volume, not Effects).
     rows.push_back(Slider(N_("Game audio"), N_("Weather volume"),
                           TR("How loud the rain, the wind and the thunder are in a match. Applies at once."),
                           "bf_weather_volume", 0, 100, 1, Percent, 100));
@@ -4895,6 +4993,19 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                                "bf_mouse_zoom_sensitivity", 25, 200, 5, Percent);
       if (!mnk) zoom.disabled = true, zoom.note = mnk_note;
       rows.push_back(zoom);
+      SettingRow vert = Slider(N_("Keyboard & mouse"), N_("Vertical sensitivity"),
+                               TR("How fast the mouse turns up and down against left and right, on foot, in vehicles "
+                               "and in planes. 100% is the same speed both ways."),
+                               "bf_mouse_vertical_scale", 50, 200, 5, Percent);
+      if (!mnk) vert.disabled = true, vert.note = mnk_note;
+      rows.push_back(vert);
+      SettingRow native = Toggle(N_("Keyboard & mouse"), N_("Native keys"),
+                                 TR("On: in a match your keys and mouse buttons go straight to the game's own actions "
+                                 "(each action has its own keys, under Bindings), and the controller stays the "
+                                 "controller's alone. Off: the keys press a pretend controller's buttons, as before."),
+                                 "bf_mnk_native", TR("Off"), TR("On"));
+      if (!mnk) native.disabled = true, native.note = mnk_note;
+      rows.push_back(native);
       SettingRow veh = Slider(N_("Keyboard & mouse"), N_("Vehicle sensitivity"),
                               TR("How fast the mouse turns vehicles and their guns (planes have Plane mouse "
                               "sensitivity). The mouse's own: the controller's camera sensitivity does not change it."),
@@ -5117,6 +5228,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // keyboard keys and its first two mouse buttons, each a slot of its own. The wheel's notches are mouse buttons
     // for the bindings that are a button (look.cpp WheelNotch); the first visit puts the wheel where it was, on Toggle
     // Weapon.
+    if (NativeKeys()) {  // native keyboard and mouse: the action map's rows (game_menu_controls.inc)
+      std::vector<SettingRow> rows;
+      NativeBindRows(rows, N_("Bindings"), true);
+      return rows;
+    }
     EnsureWheelBindable();
     // 0.4.2 ("combine the Keybinds and Remap Gamepad tabs into a single tab called Remap, and add a single column
     // for controller inputs to the left of the Keyboard columns"): the first slot is the controller's button for the
@@ -5307,6 +5423,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "sunlight does: sharp at a post's foot, blurred under a tree's top. Off keeps the game's "
                           "hard edges. Applies at once."),
                           "native_x_renderer_soft_shadows", {{TR("Off"), "off"}, {TR("Soft"), "soft"}, {TR("Softer"), "softer"}}));
+    // The sun's rays (NativeXRenderer D279; the user, 30 Nov 2026: "what existing features can we drastically improve so
+    // this game doesn't look like it's still being held back by those Xbox 360 limitations?", then sun rays first).
+    rows.push_back(Choice(N_("Lighting"), N_("Sun rays"),
+                          TR("Shafts of sunlight round whatever stands before the sun: palms, buildings, clouds, your "
+                          "weapon. Strongest with the sun low and in view; none under an overcast. At night the moon "
+                          "throws fainter ones. Off is the original game's look. Applies at once."),
+                          "native_x_renderer_sun_rays", {{TR("Off"), "0"}, {TR("On"), "1"}}));
     // Reflections (the user, 19 Nov 2026: "an option for planar reflections. This is be in the enhancements tab as
     // \"Reflections\" with Off / SSR / Planar"): moved here from Graphics > Sky's Sea reflections. D252: the world drawn
     // again mirrored in the water (native_x_renderer_reflection_mode). D253 (the user, 28 Nov 2026: "New planar
@@ -6672,6 +6795,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 
   bool joined_from_start_ = false;  // the join began before the game had signed in (a server picked on Home)
   double joining_load_at_ = -1;     // when the joined level's load began (our page waits for its loading screen)
+  double stored_hold_at_ = -1;      // when a join began to wait for the stored pipelines (StoredSetHoldsJoin)
+  bool stored_hold_over_ = false;   // that wait reached its limit once: never again this run
 
   // The map a join or a match is on, by its title, as MainBackdrop's index (-1: not one of the four).
   static int MapIndexOf(const std::string& title) {
@@ -6699,6 +6824,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const ImVec2 ra = st.P(48, 93), rb = st.P(400, 620);
     d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
     d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     kit::Spaced(d, f.typed, st(8), ImVec2(ra.x + st(24), ra.y + st(18)), kit::kKhakiDim, Upper(caption), st(2));
     // The heading at its size, smaller when it would not fit the rail (a long server name as the heading).
     float hs = st(26);
@@ -7111,6 +7237,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool shaders_prepared_hint_ = false;  // decided at Play (ShadersPreparedForPlay), before the game has loaded
   bool join_after_shaders_ = false;     // a server picked on Home: its join once the shader page is done
   bool shaders_update_ = false;         // the shader page is an update's (PrepareShadersAtStart: another version's marker)
+  double shaders_decide_from_ = -1;     // stage 4: waiting for the renderer's storage (a new driver?), at most 15 s
   double shaders_wait_from_ = -1;       // the game was started for the shader page: until its renderer is up (or 60 s)
 
   // King Kong's rule decided at Play: the start's own check (CheckShadersAfterUpdate) runs once the game has loaded,
@@ -7414,6 +7541,24 @@ void NewInstallDefaults(Settings& settings) {
     REXLOG_INFO("BF settings: hotfix 0.4.8.1's defaults for everyone: Transparent edges Smooth (it was {}), Animation "
                 "smoothing off (it was {})", was_edges == "blend" ? "Smooth" : "Original", was_bones == "true" ? "on" : "off");
   }
+  // opt-win (14 Dec 2026): Fast clouds joined the Potato and Low presets (GraphicsPresets). Once, for every settings
+  // file: a player whose settings are a stock Potato or Low from before (the last preset chosen, and every other
+  // setting of it still as it set them) has Fast clouds on, so the Graphics page still names that preset. Anyone else
+  // keeps theirs. A run without a settings file writes none here.
+  if (settings.Get("fast_clouds_potato", "").empty() && !settings.values.empty()) {
+    const std::string chosen = settings.Get("graphics_preset", "");
+    bool stock = chosen == "Potato" || chosen == "Low";
+    for (const GraphicsPreset& p : GraphicsPresets()) {
+      if (chosen != p.name) continue;
+      for (const auto& [name, value] : p.settings)
+        if (std::string(name) != "native_x_renderer_cloud_checkerboard")
+          stock = stock && PresetValueMatches(name, settings.Get(std::string("cvar.") + name, ""), value);
+    }
+    if (stock) settings.values["cvar.native_x_renderer_cloud_checkerboard"] = "true";
+    settings.values["fast_clouds_potato"] = "1";
+    settings.Save();
+    if (stock) REXLOG_INFO("BF settings: Fast clouds on, as the {} preset has it now", chosen);
+  }
   if (REXCVAR_GET(server) || !settings.Get("launcher_setup", "").empty() || !settings.Get("install_defaults", "").empty())
     return;
   const std::string start = rex::cvar::GetFlagByName("window_start");
@@ -7427,12 +7572,11 @@ void NewInstallDefaults(Settings& settings) {
       // Display
       {"frame_rate", "60"}, {"vsync", "on"}, {"cvar.bf_fov", "86"}, {"cvar.bf_motion_blur", "false"},
       // Graphics: FXAA, shadows High (2x), sharpness High, 16x texture filtering, ambient occlusion Strong at High
-      // quality, global illumination High to Medium distance, grass to the full map (always on: no row turns it off)
+      // quality, global illumination High to Medium distance
       {"cvar.native_x_renderer_antialiasing", "fxaa"}, {"cvar.native_x_renderer_shadow_scale", "2.000000"},
       {"cvar.native_x_renderer_sharpness", "0.800000"}, {"cvar.anisotropic_override", "5"},
       {"cvar.native_ao_mode", "1"}, {"cvar.native_ao_strength", "3"}, {"cvar.native_ao_samples", "3"},
       {"cvar.native_gi_mode", "1"}, {"cvar.native_gi_quality", "3"}, {"cvar.native_gi_distance", "2"},
-      {"cvar.native_grass", "true"}, {"cvar.native_grass_radius", "1440.000000"},
       // Upscaler AMD FSR 1 at Quality, King Kong's default (TekRantGaming, 11 Nov 2026, v0.2.1); NVIDIA NIS from the first
       // answer of an NVIDIA GPU that runs it (upscaler_auto, NoteNisSupport; 20 Nov 2026).
       {"cvar.native_x_renderer_scaling", kPresetUpscaler}, {"cvar.bf_upscaler_mode", "quality"},  // macOS: MetalFX
@@ -7500,6 +7644,20 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   auto set = [&](const char* key, const char* cvar) {
     if (auto it = settings.values.find(key); it != settings.values.end()) rex::cvar::SetFlagByName(cvar, it->second);
   };
+  // NXR D431: the renderer's grass prototype is gone (the game's own undergrowth is drawn, D430): its settings saved by
+  // an older version (native_grass, native_grass_radius) are dropped from the file.
+  {
+    bool dropped = false;
+    for (auto it = settings.values.begin(); it != settings.values.end();) {
+      if (it->first.rfind("cvar.native_grass", 0) == 0) {
+        it = settings.values.erase(it);
+        dropped = true;
+      } else {
+        ++it;
+      }
+    }
+    if (dropped) settings.Save();
+  }
   // Every runtime setting the menu saved ("cvar.<name>"), except the renderer, which OnPreSetup chooses itself
   // (StartupGpuPlugin), and what SettingsFileMayChange leaves to the command line.
   for (const auto& [key, value] : settings.values) {
@@ -7512,14 +7670,27 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
     }
     rex::cvar::SetFlagByName(name, value);
   }
+  if (!REXCVAR_GET(server)) {  // (opt-win, 14 Dec 2026: what the Graphics page's preset row shows, for players' logs)
+    const char* now = "Custom";
+    for (const GraphicsPreset& p : GraphicsPresets()) {
+      bool all = true;
+      for (const auto& [name, value] : p.settings)
+        all = all && PresetValueMatches(name, rex::cvar::GetFlagByName(name), value);
+      if (all) {
+        now = p.name;
+        break;
+      }
+    }
+    REXLOG_INFO("BF settings: graphics preset at the start: {} (last chosen {})", now,
+                settings.Get("graphics_preset", "none"));
+  }
   if (!REXCVAR_GET(server))
     REXLOG_INFO("BF lang: the game's language at its start: user_language {} (saved {})",
                 rex::cvar::GetFlagByName("user_language"), settings.Get("cvar.user_language", "none"));
-  // Grass and shrubs are always on (TekRantGaming, 10 Nov 2026: no longer a setting; only their distance is): a saved Off
-  // from an older version is not taken. The F8 panel still switches them for the session.
-  if (!REXCVAR_GET(server)) rex::cvar::SetFlagByName("native_grass", "true");
   // 18 Nov 2026: each vehicle kind's keys (vehicle_binds.cpp) start as the infantry's are now, once.
   if (!REXCVAR_GET(server) && bf1943::SeedVehicleBinds(settings.values)) settings.Save();
+  // 6 Dec 2026: native keyboard and mouse (mnk_actions.cpp): each action's keys start as the keys pressed it, once.
+  if (!REXCVAR_GET(server) && bf1943::mnk::SeedKeys(settings.values)) settings.Save();
   // Antialiasing is Off or FXAA (TekRantGaming, 9 Nov 2026): FXAA by default and in place of a mode no longer offered
   // (SMAA, DLAA, DLSS, FSR 3.1); no frame generation (it needed those).
   if (!REXCVAR_GET(server)) {
@@ -7918,6 +8089,9 @@ void GameMenuPad(uint16_t buttons, int16_t lx, int16_t ly) {
   if (g_menu) g_menu->Pad(buttons, lx, ly, true);  // closed: it only watches for the way back from BF's pause screens
 }
 bool GameMenuPassing() { return g_menu && g_menu->passing(); }
+void GameMenuPassingKey(uint16_t xinput) {
+  if (g_menu) g_menu->PassingKey(xinput);
+}
 void NoteGameMenuSignal() {
   const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
   const int64_t last = g_game_menu_signal_at.exchange(now, std::memory_order_relaxed);

@@ -421,6 +421,9 @@ header { background: url(logo) right center / contain no-repeat, #111; }
     <label class="field"><span>A day lasts, minutes (0: time stands still)</span><input type="number" id="e-dayminutes" min="0" max="1440" step="1"></label>
     <label class="field"><span>Cloud cover, %</span><input type="number" id="e-cloud" min="0" max="100" step="1"></label>
     <label class="field"><span>Cloud change rate, %</span><input type="number" id="e-cloudrate" min="0" max="100" step="1"></label>
+    <label class="field"><span>Weather type (sets the clouds, weather, wind and fog below; change them after to fine tune)</span><select id="e-wcat"><option value="clear">Fair</option><option value="rain">Rain</option><option value="snow">Snow</option><option value="dust">Dust (not drawn in the game yet)</option><option value="custom">Custom: as set below</option></select></label>
+    <label class="field"><span>Storm type (Soft: no storm)</span><select id="e-wstorm"></select></label>
+    <label class="field"><span>Intensity (a storm's; moving the clouds, weather, wind or fog below makes it Custom)</span><select id="e-wpreset"></select></label>
     <label class="field"><span>Weather, % (0 fair, 100 a storm: mist, far rain, lightning)</span><input type="number" id="e-weather" min="0" max="100" step="1"></label>
     <label class="field"><span>Distance fog, %</span><input type="number" id="e-fog" min="0" max="100" step="1"></label>
     <label class="field"><span>Ground fog, %</span><input type="number" id="e-groundfog" min="0" max="100" step="1"></label>
@@ -799,6 +802,7 @@ function openEdit(n) {
   $('e-cloud').value = sv.cloud_cover ?? 35; $('e-cloudrate').value = sv.cloud_rate ?? 33; $('e-weather').value = sv.weather ?? 0;
   $('e-fog').value = sv.fog ?? 0; $('e-groundfog').value = sv.ground_fog ?? 0; $('e-wind').value = sv.wind ?? 30;
   $('e-cloudheight').value = sv.cloud_height ?? 450;
+  weatherPick(sv.weather_preset || 'clear', sv.storm_type === 1 ? 1 : 0, false);
   $('e-customworld').checked = own;
   $('e-admins').value = sv.admins ?? '';
   $('e-night-box').style.display = state.night_ops ? '' : 'none';
@@ -911,6 +915,79 @@ $('e-rotation').addEventListener('change', worldLock);
 // owner's to set up (TekRantGaming, 6 Dec 2026: "they can also use the presets that we've made there, but they can also
 // fully customize the entire thing to their liking"): its rounds set the time, clouds, weather and fog each round and
 // leave cloud height, wind and cloud change rate to the owner; Your own world opens every setting.
+// The weather by category (the user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dust; and then
+// their own storm selection"; then "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the
+// default weather without a storm type"): Weather type, Storm type (Off: no storm, wet and dripping, a rare few flakes or settled dust) and a storm's Intensity, from
+// the manager's state (gmhost.py WEATHER_LINES, the original game's measured weather). Choosing one fills in the
+// world's rows; moving one of those after makes the intensity Custom. The preset's name, storm type, temperature and
+// dust go with the server (gmhost.py --weather-preset). A server saved before has its weather's preset named by the
+// manager.
+const LINE_NAMES = { clear: 'Off', rain: 'Off', thunderstorm: 'Thunderstorm', hurricane: 'Hurricane', snow: 'Off',
+  blizzard: 'Blizzard', dust: 'Off', sandstorm: 'Sandstorm' };  // D523, D525: Off, a category's weather with no storm (its Intensity Soft)
+const LEVEL_NAMES = { fair: 'Soft', light: 'Storm - Light', medium: 'Storm - Medium', heavy: 'Storm - Heavy',
+  full: 'Storm - Full', custom: 'Custom' };
+let weatherStorm = 0, weatherFilling = false;
+function weatherPresets() { return Array.isArray(state.weather_presets) ? state.weather_presets : []; }
+function weatherLines(cat) { return [...new Set(weatherPresets().filter(x => x.category === cat).map(x => x.line))]; }
+// A preset id into its line and level ('thunderstorm_heavy', 'rain', 'snow_custom'); null for none.
+function weatherParse(id) {
+  if (typeof id !== 'string') return null;
+  const exact = weatherPresets().find(x => x.id === id);
+  if (exact) return { line: exact.line, level: exact.level };
+  const m = id.match(/^([a-z]+)_custom$/);
+  if (m && weatherPresets().some(x => x.line === m[1])) return { line: m[1], level: 'custom' };
+  const bare = weatherPresets().filter(x => x.line === id);  // a storm's bare id: its Full
+  if (bare.length) return { line: id, level: bare[bare.length - 1].level };
+  return null;
+}
+function weatherPick(id, storm, fill) {
+  const pick = weatherParse(id);
+  const first = pick && weatherPresets().find(x => x.line === pick.line);
+  const cat = first ? first.category : 'custom';
+  $('e-wcat').value = cat;
+  const lines = cat === 'custom' ? [] : weatherLines(cat);
+  $('e-wstorm').replaceChildren(...lines.map(l => h('option', { value: l }, LINE_NAMES[l] || l)));
+  $('e-wstorm').disabled = lines.length <= 1;
+  if (pick) $('e-wstorm').value = pick.line;
+  const levels = pick ? weatherPresets().filter(x => x.line === pick.line && x.level !== 'fair') : [];
+  const opts = levels.map(x => h('option', { value: x.level }, LEVEL_NAMES[x.level]));
+  if (pick && pick.level === 'custom') opts.push(h('option', { value: 'custom' }, LEVEL_NAMES.custom));
+  if (!levels.length) opts.push(h('option', { value: pick && pick.level === 'custom' ? 'custom' : 'fair' },
+                                  pick && pick.level === 'custom' ? LEVEL_NAMES.custom : LEVEL_NAMES.fair));
+  $('e-wpreset').replaceChildren(...opts);
+  $('e-wpreset').disabled = !levels.length;
+  if (pick) $('e-wpreset').value = pick.level;
+  const p = pick && weatherPresets().find(x => x.line === pick.line && x.level === pick.level);
+  weatherStorm = first ? first.storm_type : storm;
+  if (p && fill) {
+    weatherFilling = true;
+    $('e-cloud').value = p.cloud_cover; $('e-weather').value = p.weather; $('e-wind').value = p.wind; $('e-fog').value = p.fog;
+    weatherFilling = false;
+  }
+}
+// The preset's id as the page has it.
+function weatherId() {
+  if ($('e-wcat').value === 'custom') return 'custom';
+  const line = $('e-wstorm').value, level = $('e-wpreset').value || 'fair';
+  if (!line) return 'clear';
+  if (level === 'custom') return line + '_custom';
+  const p = weatherPresets().find(x => x.line === line && x.level === level);
+  return p ? p.id : line;
+}
+$('e-wcat').addEventListener('change', () => {
+  const first = weatherPresets().find(x => x.category === $('e-wcat').value);
+  weatherPick(first ? first.id : 'custom', weatherStorm, true);
+});
+$('e-wstorm').addEventListener('change', () => {
+  const rows = weatherPresets().filter(x => x.line === $('e-wstorm').value);
+  weatherPick(rows.length ? rows[rows.length - 1].id : 'custom', weatherStorm, true);  // a storm at its Full
+});
+$('e-wpreset').addEventListener('change', () => weatherPick(weatherId(), weatherStorm, true));
+for (const id of ['e-cloud', 'e-weather', 'e-wind', 'e-fog'])
+  $(id).addEventListener('input', () => {
+    const now = weatherParse(weatherId());
+    if (!weatherFilling && now && now.level !== 'custom') weatherPick(now.line + '_custom', weatherStorm, false);
+  });
 const CLASSIC_WORLD = { 'e-daynight': false, 'e-weathersystem': false, 'e-time': 16, 'e-dayminutes': 0, 'e-cloud': 35, 'e-cloudrate': 33,
   'e-weather': 0, 'e-fog': 0, 'e-groundfog': 0, 'e-wind': 30, 'e-cloudheight': 450 };
 // Reborn Operations' rounds as we set them up: the three that stay for every round.
@@ -928,6 +1005,7 @@ function worldLock() {
     : 'Your own world, every round: day and night, the weather system, storms, fog, clouds and wind as you set them below. Weather off gives the original game\'s sky. The browser lists the server under Reborn Operations. Admins can change the world with F9.';
   if (locked)
     for (const [id, v] of Object.entries(CLASSIC_WORLD)) { if (typeof v === 'boolean') $(id).checked = v; else $(id).value = v; }
+  if (locked) weatherPick('clear', 0, false);
   $('e-world').disabled = locked;
   for (const el of $('e-world').querySelectorAll('input')) el.disabled = rounds && !(el.id in REBORN_WORLD);
   $('e-world-preset').style.display = rounds ? '' : 'none';
@@ -985,6 +1063,7 @@ async function saveEdit(restart) {
     cloud_cover: Number($('e-cloud').value) || 0, cloud_rate: Number($('e-cloudrate').value) || 0, weather: Number($('e-weather').value) || 0,
     fog: Number($('e-fog').value) || 0, ground_fog: Number($('e-groundfog').value) || 0, wind: Number($('e-wind').value) || 0,
     cloud_height: Number($('e-cloudheight').value) || 450,
+    weather_preset: weatherId(), storm_type: weatherStorm,
     admins: $('e-admins').value.trim() };
   const n = editing;
   if (!await saveConfig({ servers: servers }, 'Saved')) return;

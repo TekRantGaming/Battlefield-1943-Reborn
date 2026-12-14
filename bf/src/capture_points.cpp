@@ -47,6 +47,7 @@
 
 #include "capture_points.h"
 #include "comms.h"
+#include "ctf.h"
 
 #if defined(BF_DEV_TOOLS)
 #include "dev_guest_memory.h"
@@ -226,6 +227,16 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
   if (!Plausible(out)) return;
   const bool letters = REXCVAR_GET(bf_flag_letters) && g_atlas_ready.load(std::memory_order_relaxed);
   const float u = LoadF(base, out), v = LoadF(base, out + 4);
+  // Capture the Flag (ctf.cpp, D322): the Conquest points' flags are not the match's; each picture of one (the row,
+  // the markers in the world, the maps) is the atlas's blank, as between two blinks. ctf_ui.cpp draws the two flags.
+  if (ctf::HideConquestFlags()) {
+    const bool flag = lr == kMinimapCaller ? (icon >= kSmallFlagIcon && icon <= kSmallFlagIcon + 2) || KindOf(kSmall, u, v) >= 0
+                                           : KindOf(kBig, u, v) >= 0;
+    if (flag) {
+      StoreRect(base, out, float(kBlankX), float(kBlankY), float(kBlankX + 20), float(kBlankY + 20));
+      return;
+    }
+  }
   if (lr == kRowCaller) {
     if (!letters || KindOf(kBig, u, v) < 0) return;
     const std::vector<CapturePoint> points = Points(base);
@@ -511,5 +522,6 @@ REX_HOOK_RAW(sub_826A4E48) {
   if (ctx.r3.u32 != 0 && (lr == bf1943::kRowCaller || lr == bf1943::kWorldCaller || lr == bf1943::kMinimapCaller)) {
     bf1943::Letter(base, lr, icon, r7, out, r31, r28);
     if (lr == bf1943::kMinimapCaller) bf1943::NoteMapIcon(base, out, r28);
+    if (lr == bf1943::kMinimapCaller) bf1943::ctf::NoteMapItem(r28, icon);  // ctf_ui.cpp: Capture the Flag's map flags
   }
 }

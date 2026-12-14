@@ -23,6 +23,12 @@ void SetLevelVariantRoots(const std::filesystem::path& game, const std::filesyst
 // The level now loaded is a variant (its own archive was the last level archive the game opened).
 bool LevelVariantLoaded();
 
+// The folder whose files in dist\xenon\levels stand for a level folder's: a built-in variant's base level
+// ("wake_island_frozen" -> "wake_island_s"), else the folder itself.
+std::string LevelFilesFolder(const std::string& folder);
+// The folder of the level archive the game opened last ("wake_island_s", "wake_island_frozen"; level_variants.cpp).
+std::string LastLevelFolder();
+
 // A file open's object attributes (guest address): a variant's path swapped for the file it stands for, until
 // RestoreLevelOpen (called after the kernel's own open).
 struct LevelOpenRedirect {

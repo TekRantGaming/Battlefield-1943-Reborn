@@ -38,6 +38,9 @@ class Host:
     def note(self, text):
         self.notes.append(text)
 
+    def muted(self, client):
+        return None  # no ban list here: nobody is muted (GameHost.muted)
+
 
 def text8(s):
     b = s.encode('utf-8')
@@ -330,6 +333,128 @@ class CommsTest(unittest.TestCase):
         self.comms.tick(now + 5)
         self.assertEqual(chat_lines()[0][4], 'Alpha was moved to US to even the teams')
 
+
+    def test_squads_requests_out_and_answers_in(self):
+        """Squad management (docs/SQUADS.md): a game's SQUAD is a line in a file of the server's inbox; the server's
+        notes go to their player three times, its state to everyone every 2 s."""
+        import json
+        import tempfile
+        import time
+        cid = self.join('Alpha', CA, 1, 1)
+        self.join('Bravo', CB, 1, 0)
+        for c in self.comms.clients.values():
+            if c.name == 'Bravo':
+                c.name = '[TAG]Bravo'  # its clan tag shown (a note names the plain name)
+        self.sent()
+        d = tempfile.mkdtemp(prefix='bfsquad_')
+        self.comms.squad_inbox = os.path.join(d, 'squads')
+        self.comms.squad_events = os.path.join(d, 'squads.txt')
+        self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([1, 3]) + text8(''), CA)  # Alpha: join squad 3
+        self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([8, 0]) + text8('Bra\tvo'), CA)  # invite, a tab in it
+        files = sorted(os.listdir(self.comms.squad_inbox))
+        self.assertEqual(len(files), 2)
+        self.assertTrue(all(f.endswith('.txt') for f in files))
+        with open(os.path.join(self.comms.squad_inbox, files[0]), encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'Alpha\t1\t3\t\n')
+        with open(os.path.join(self.comms.squad_inbox, files[1]), encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'Alpha\t8\t0\tBra vo\n')
+        with open(self.comms.squad_events, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'seq': 1, 'kind': 'note', 'to': 'Bravo', 'note': 2, 'squad': 3, 'name': 'Alpha'}) + '\n')
+            f.write(json.dumps({'seq': 2, 'kind': 'state', 'us': 8, 'japan': 0, 'leaders': [[1, 3, 'Alpha']]}) + '\n')
+        now = time.monotonic()
+        self.comms.tick(now)
+        packets = self.host.transport.packets[:]  # (sent() takes them all)
+        notes = self.sent(gmhost.C_SQUAD_NOTE)
+        self.assertEqual([a for a, _ in notes], [CB] * 3)  # "[TAG]Bravo" is Bravo
+        nid, kind, squad = struct.unpack_from('>HBB', notes[0][1])
+        self.assertEqual((kind, squad, notes[0][1][5:].decode()), (2, 3, 'Alpha'))
+        self.host.transport.packets[:] = packets
+        state = self.sent(gmhost.C_SQUADS)
+        self.assertEqual(sorted(a for a, _ in state), sorted([CA, CB]))
+        self.assertEqual(state[0][1], bytes([1, 0, 0, 8, 0, 0, 0, 1, 1, 3]) + text8('Alpha'))
+        self.comms.tick(now + 1)
+        self.assertEqual(self.sent(gmhost.C_SQUADS), [])  # not again before 2 s
+        self.comms.tick(now + 2.5)
+        self.assertEqual([a for a, _ in self.sent(gmhost.C_SQUADS)], [CA])  # (the stand-in host drops "[TAG]Bravo")
+        self.assertTrue(cid)
+
+    def test_squad_requests_limited(self):
+        """At most 5 squad requests in 5 s from a player; none at all past SQUAD_INBOX_MAX files waiting; a state
+        change is sent at most every half second; a bad events line skips only itself."""
+        import json
+        import tempfile
+        import time
+        self.join('Alpha', CA, 1, 1)
+        self.join('Bravo', CB, 1, 0)
+        self.sent()
+        d = tempfile.mkdtemp(prefix='bfsquad_')
+        self.comms.squad_inbox = os.path.join(d, 'squads')
+        self.comms.squad_events = os.path.join(d, 'squads.txt')
+        for _ in range(8):  # make private, public, private ... as fast as the game can send them
+            self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([4, 1]) + text8(''), CA)
+        self.assertEqual(len(os.listdir(self.comms.squad_inbox)), 5)
+        self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([1, 2]) + text8(''), CB)  # another player is not held up
+        self.assertEqual(len(os.listdir(self.comms.squad_inbox)), 6)
+        for c in self.comms.clients.values():
+            c.squad_times = []  # the 5 s over
+        for i in range(gmhost.SQUAD_INBOX_MAX):
+            open(os.path.join(self.comms.squad_inbox, 'x%04d.txt' % i), 'w').close()
+        self.comms.receive(bytes([gmhost.C_SQUAD]) + bytes([3, 0]) + text8(''), CB)
+        self.assertEqual(len(os.listdir(self.comms.squad_inbox)), gmhost.SQUAD_INBOX_MAX + 6)  # no server reading
+        now = time.monotonic()
+        with open(self.comms.squad_events, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'seq': 1, 'kind': 'state', 'us': 2, 'japan': 0, 'leaders': []}) + '\n')
+        self.comms.tick(now)
+        self.assertEqual(len(self.sent(gmhost.C_SQUADS)), 2)
+        with open(self.comms.squad_events, 'a', encoding='utf-8') as f:
+            f.write('{"seq": 2, "kind": "note", "to": "Alpha", "note": "x"}\n')  # a bad line: skipped, not the rest
+            f.write(json.dumps({'seq': 3, 'kind': 'state', 'us': 0, 'japan': 0, 'leaders': []}) + '\n')
+        self.comms.squad_looked = 0
+        self.comms.tick(now + 0.3)
+        self.assertEqual(self.sent(gmhost.C_SQUADS), [])  # changed, but not again within half a second
+        self.comms.tick(now + 0.6)
+        state = self.sent(gmhost.C_SQUADS)
+        self.assertEqual(len(state), 2)
+        self.assertEqual(state[0][1][:4], bytes([1, 0, 0, 0]))  # the second state, after the bad line
+
+    def test_events_christmas_switch(self):
+        """The event server's events.json: {"christmas": true} sends C_EVENTS flag 1 to every player every 2 s; a
+        change is told at once; no file, a bad file or false is 0."""
+        import json
+        import tempfile
+        import time
+        self.join('Alpha', CA, 1, 1)
+        self.join('Bravo', CB, 2, 0)
+        self.sent()
+        d = tempfile.mkdtemp(prefix='bfevents_')
+        self.comms.events_file = os.path.join(d, 'events.json')
+        now = time.monotonic()
+        self.comms.tick(now)
+        ev = self.sent(gmhost.C_EVENTS)
+        self.assertEqual(sorted(a for a, _ in ev), sorted([CA, CB]))
+        self.assertEqual(ev[0][1], bytes([1, 0]))  # no file: off
+        with open(self.comms.events_file, 'w', encoding='utf-8-sig') as f:  # with a byte order mark (PowerShell, Notepad)
+            json.dump({'christmas': True}, f)
+        self.comms.tick(now + 1)
+        self.assertEqual(self.sent(gmhost.C_EVENTS), [])  # the file looked at every 2 s
+        self.comms.tick(now + 2.1)
+        ev = self.sent(gmhost.C_EVENTS)
+        self.assertEqual([b for _, b in ev], [bytes([1, 1])] * 2)  # on, at once for both
+        self.comms.tick(now + 3)
+        self.assertEqual(self.sent(gmhost.C_EVENTS), [])
+        self.comms.tick(now + 4.2)
+        self.assertEqual([b for _, b in self.sent(gmhost.C_EVENTS)], [bytes([1, 1])] * 2)  # again every 2 s
+        with open(self.comms.events_file, 'w', encoding='utf-8') as f:
+            f.write('{"christmas": "yes"')  # broken: off
+        self.comms.tick(now + 6.3)
+        self.assertEqual([b for _, b in self.sent(gmhost.C_EVENTS)], [bytes([1, 0])] * 2)
+        with open(self.comms.events_file, 'w', encoding='utf-8') as f:
+            json.dump({'christmas': True, 'note': 'Christmas 2026'}, f)
+        self.comms.tick(now + 8.4)
+        self.assertEqual([b for _, b in self.sent(gmhost.C_EVENTS)], [bytes([1, 1])] * 2)
+        os.remove(self.comms.events_file)
+        self.comms.tick(now + 10.5)
+        self.assertEqual([b for _, b in self.sent(gmhost.C_EVENTS)], [bytes([1, 0])] * 2)  # file gone: off
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

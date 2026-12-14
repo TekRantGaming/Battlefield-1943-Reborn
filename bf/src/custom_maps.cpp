@@ -513,6 +513,8 @@ std::map<std::string, std::string> ReadProps(const Node& n, const PropDef (&defs
 
 // ---- the build
 std::string RoadDecalFrom(const Map& m);  // below: the level a road decal is taken from (Coral Sea's trails)
+// BuildRenamedLevel's change to the base level's entries, on the thread building it (null: none).
+thread_local const EntryEdit* g_entry_edit = nullptr;
 bool Build(const Map& m, const fs::path& out) {
   const auto start = std::chrono::steady_clock::now();
   const BaseLevel* base = FindBaseLevel(m.base);
@@ -528,7 +530,12 @@ bool Build(const Map& m, const fs::path& out) {
   }
   // Its folder: custom_<id>, or the map's second name (IdOfFolder); the level's names and ids follow it.
   const std::string folder = Lower(out.parent_path().filename().string()), space = folder, base_folder = base->folder;
-  const std::string level_name = LevelOfFolder(folder), level_id = "Custom_" + folder.substr(7);
+  std::string level_name = LevelOfFolder(folder), level_id = "Custom_" + folder.substr(7);
+  // A built-in level variant built as its base level renamed (BuildRenamedLevel: Wake Island Frozen, xmas_frozen.cpp):
+  // the level's own name ("Levels/Wake_island_frozen").
+  if (folder.rfind("custom_", 0) != 0)
+    for (const LevelVariant& v : LevelVariants())
+      if (folder == v.folder) level_name = v.level, level_id = std::string(v.level).substr(7);
   std::unordered_set<std::string> have;
   for (const auto& [n, i] : bl->archive.by) have.insert(n);
   for (const auto& [n, i] : lv->common.by) have.insert(n);
@@ -1046,6 +1053,7 @@ bool Build(const Map& m, const fs::path& out) {
         b = std::move(merged);
       }
     }
+    if (g_entry_edit) (*g_entry_edit)(n, b);
     // The level's own emitters (levels/<level>/emitters/..., fx/..., and objects/... where a plant's emitter is): every
     // muzzle flash, tracer, impact, explosion and debris effect. The engine finds each by the current level's folder
     // and the emitter's own name (FX/Weapons/MuzzleFlashes/..., as the preload list names them), so under the base's
@@ -2427,6 +2435,17 @@ bool BuildNow(const std::string& id, std::string* why, const std::string& folder
     return false;
   }
   return true;
+}
+
+bool BuildRenamedLevel(const std::string& base_folder, const fs::path& out, const EntryEdit& edit) {
+  Map m;
+  m.id = m.name = Lower(out.parent_path().filename().string()), m.base = base_folder;
+  std::error_code ec;
+  fs::create_directories(out.parent_path(), ec);
+  g_entry_edit = edit ? &edit : nullptr;
+  const bool ok = Build(m, out);
+  g_entry_edit = nullptr;
+  return ok;
 }
 
 MissingMapNote TakeMissingMap() {

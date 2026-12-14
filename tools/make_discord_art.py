@@ -4,11 +4,11 @@
 # Needs Pillow and runs/ui-designs/gamefont.py (the game's fonts) for the REBORN lettering.
 import os
 import sys
-sys.path.insert(0, 'F:/BF-1942-MP-Decomp/runs/ui-designs')
+sys.path.insert(0, 'F:/1943 Reborn/Recomp/BF-1942-MP-Decomp/runs/ui-designs')
 import gamefont
 from PIL import Image, ImageFilter, ImageEnhance
-SRC = sys.argv[1] if len(sys.argv) > 1 else 'F:/BF-1942-MP-Decomp/runs/aimtoggle1/user/cache/extracted'
-OUT = sys.argv[2] if len(sys.argv) > 2 else 'F:/BF-1942-MP-Decomp/runs/discord-art'
+SRC = sys.argv[1] if len(sys.argv) > 1 else 'F:/1943 Reborn/Recomp/BF-1942-MP-Decomp/runs/aimtoggle1/user/cache/extracted'
+OUT = sys.argv[2] if len(sys.argv) > 2 else 'F:/1943 Reborn/Recomp/BF-1942-MP-Decomp/runs/discord-art'
 os.makedirs(OUT, exist_ok=True)
 S = 1024
 # logo: the menu backdrop, darkened and blurred, the game's logo with REBORN in the launcher's gold beneath.

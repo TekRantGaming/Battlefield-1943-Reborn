@@ -31,7 +31,9 @@
   // The backdrop of the new look: the game's own menu picture (the islands from the air, its clouds) with the olive
   // wash and the map grid of the mockups; the maps from the air (MainBackdrop) until the art is there.
   void MenuBackdrop(ImDrawList* d, ImVec2 sz, const Stage& st) {
-    if (kit::Art(d, "backdrop", ImVec2(0, 0), sz)) {
+    if (kit::Christmas()) {  // the season's night over the snow (launcher_season.cpp), in place of the islands
+      kit::ChristmasBackdrop(d, sz, st.u);
+    } else if (kit::Art(d, "backdrop", ImVec2(0, 0), sz)) {
       d->AddRectFilledMultiColor(ImVec2(0, 0), sz, IM_COL32(18, 22, 14, 232), IM_COL32(18, 22, 14, 90),
                                  IM_COL32(18, 22, 14, 90), IM_COL32(18, 22, 14, 232));
     } else {
@@ -88,7 +90,10 @@
                 st(1.5f));
     // The line under it: players and servers online, or a match running.
     const float sw = kit::SpacedWidth(f.typed, st(11.25f), status, st(2));
-    d->AddCircleFilled(ImVec2(b.x - sw - st(11), st.P(0, 84).y), st(3), status_ok ? kit::kGreenBright : kit::kStamp);
+    {
+      kit::KeepColours keep(d);  // online stays green in the season's look
+      d->AddCircleFilled(ImVec2(b.x - sw - st(11), st.P(0, 84).y), st(3), status_ok ? kit::kGreenBright : kit::kStamp);
+    }
     kit::Spaced(d, f.typed, st(11.25f), ImVec2(b.x - sw, st.P(0, 79).y), kit::kKhakiText, status, st(2));
     return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   }
@@ -268,6 +273,7 @@
     const ImVec2 ra = st.P(48, 93), rb = st.P(400, 643);  // (620 until the News row, 15 Nov 2026)
     d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
     d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     int clicked = -1;
     float y = ra.y;
     for (int i = 0; i < n; ++i) {

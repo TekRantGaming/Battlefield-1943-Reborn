@@ -1,5 +1,8 @@
 // The game's app on the SDK's TitleApp (bf1943_app.h has the map from v0.10's hooks).
 #include "bf1943_app.h"
+#include "xmas_boss_client.h"
+#include "xmas_coral_client.h"
+#include "xmas_presents_client.h"
 
 #include <atomic>
 #include <cstdio>
@@ -408,6 +411,7 @@ rex::Result<void> Bf1943App::OnInit() {
       [] { rex::app::RequestShutdown(0); }, [] { return rex::ui::compat::GetWindow(); },
       [this] { return game_dir_; });
   if (!server) bf1943::LogInputSettings();  // input_settings.cpp: Keyboard & mouse on or off, in the player's log
+  bf1943::NoteWeatherSphere();  // weather_audio.cpp: WeatherSphere's Rust core linked and answering, in the log
   // A graphics driver reset (gpu_lost.cpp): the player told, and the game closed, instead of a frozen picture.
   if (!server)
     bf1943::WatchGpuDeviceLoss([this](std::function<void()> job) { GetUI().PostTask(std::move(job)); },
@@ -419,6 +423,9 @@ rex::Result<void> Bf1943App::OnInit() {
   if (!server) bf1943::CreateGraphicsPanel(drawer, window);   // F8 (f8_panel.cpp)
   if (!server) bf1943::CreateMapEditor(drawer, window);       // F10, the map editor (map_editor.cpp)
   if (window && bf1943::EditorApp()) window->SetTitle("Battlefield 1943 Reborn Map Editor");
+  if (!server) bf1943::CreateXmasBossOverlay(drawer);         // the Christmas boss mode's HUD (xmas_boss_client.cpp)
+  if (!server) bf1943::CreateXmasCoralOverlay(drawer);        // Santa's Air Raid's HUD (xmas_coral_client.cpp)
+  if (!server) bf1943::CreateXmasPresentsOverlay(drawer);     // Present Run's HUD (xmas_presents_client.cpp)
   if (!server) bf1943::CreateUiHider(drawer);                 // last of our overlays: it hides them (free_cam.cpp)
   if (!server) bf1943::InstallHudGlyphs();                    // the game's prompts in the chosen style
   if (!server) bf1943::InstallVehicleBinds();                 // each vehicle kind's keys (vehicle_binds.cpp)
@@ -443,13 +450,11 @@ void Bf1943App::ExtractArt(const std::filesystem::path& game) const {
   const auto cache = CacheRoot();
   // Pictures and the menu music for our menus from the player's game files, once (shader_prep.cpp, game_music.cpp).
   bf1943::ExtractGameArt(game, cache / "extracted");
-  bf1943::SetLevelGameRoot(game);  // the level's water height for the grass
+  bf1943::SetLevelGameRoot(game);  // the level's water height and lamps
   bf1943::HdExport(game);          // developer: BF_DEV_HD_EXPORT, the HD pack's source pictures
   bf1943::HdExportUi(game);        // BF_HD_EXPORT_UI: the menu and HUD pictures for the pack
   // NXR_SHADER_TEST=1 (a developer's check): the renderer's CMAA shaders compiled, the failures the exit code, no game.
   if (const char* v = std::getenv("NXR_SHADER_TEST"); v && *v == '1') std::_Exit(native_x_renderer::TestUtilityShaders());
-  // The grass's plants from the game's own textures (made there, NativeXRenderer grass.cpp loads them).
-  rex::cvar::SetFlagByName("native_grass_textures", (cache / "extracted" / "vegetation-2.bin").string());
 }
 
 // The first start's setup (no game installed), the player's name and the launcher, before the game: true when one of

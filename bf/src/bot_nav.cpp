@@ -335,8 +335,18 @@ size_t TileSize(const dtMeshHeader& h) {
          size_t(dtAlign4(int(sizeof(dtOffMeshConnection)) * h.offMeshConCount));
 }
 
-bool Load(const std::string& path, std::string* why) {
-  Unload();
+struct ReadMesh {
+  dtNavMesh* nav = nullptr;
+  dtNavMeshQuery* query = nullptr;
+  std::string desc;
+  ~ReadMesh() {
+    if (query) dtFreeNavMeshQuery(query);
+    if (nav) dtFreeNavMesh(nav);
+  }
+};
+namespace {
+
+bool ReadInto(const std::string& path, std::string* why, ReadMesh& out) {
   std::ifstream f(path, std::ios::binary);
   auto no = [&](const char* w) {
     if (why) *why = w;
@@ -388,17 +398,63 @@ bool Load(const std::string& path, std::string* why) {
     dtFreeNavMesh(nav);
     return no("the query could not be made");
   }
-  std::lock_guard lock(g_mutex);
-  g_nav = nav, g_query = query;
+  out.nav = nav, out.query = query;
   char text[200];
   std::snprintf(text, sizeof(text), "%s: %u tiles, %d polygons, %.1f m columns", map.c_str(), count, polys, double(cfg.cs));
-  g_desc = text;
+  out.desc = text;
+  return true;
+}
+
+}  // namespace
+
+std::shared_ptr<ReadMesh> Read(const std::string& path, std::string* why) {
+  auto m = std::make_shared<ReadMesh>();
+  if (!ReadInto(path, why, *m)) return nullptr;
+  return m;
+}
+
+void Use(const std::shared_ptr<ReadMesh>& mesh) {
+  Unload();
+  if (!mesh) return;
+  std::lock_guard lock(g_mutex);
+  g_nav = mesh->nav, g_query = mesh->query, g_desc = mesh->desc;
+  mesh->nav = nullptr, mesh->query = nullptr;  // (the mesh is ours now: not freed with it)
+}
+
+bool Load(const std::string& path, std::string* why) {
+  const auto mesh = Read(path, why);
+  if (!mesh) {
+    Unload();
+    return false;
+  }
+  Use(mesh);
   return true;
 }
 
 bool Loaded() {
   std::lock_guard lock(g_mutex);
   return g_nav != nullptr;
+}
+
+int WaterToGround(const std::function<bool(float x, float z)>& ground) {
+  std::lock_guard lock(g_mutex);
+  if (!g_nav) return 0;
+  int changed = 0;
+  const dtNavMesh* mesh = g_nav;
+  for (int t = 0; t < mesh->getMaxTiles(); ++t) {
+    const dtMeshTile* tile = mesh->getTile(t);
+    if (!tile || !tile->header) continue;
+    const dtPolyRef base = mesh->getPolyRefBase(tile);
+    for (int i = 0; i < tile->header->polyCount; ++i) {
+      const dtPoly& p = tile->polys[i];
+      if (p.getArea() != kAreaWater || p.getType() != DT_POLYTYPE_GROUND || !p.vertCount) continue;
+      float x = 0, z = 0;
+      for (int v = 0; v < p.vertCount; ++v) x += tile->verts[p.verts[v] * 3], z += tile->verts[p.verts[v] * 3 + 2];
+      x /= float(p.vertCount), z /= float(p.vertCount);
+      if (ground(x, z) && dtStatusSucceed(g_nav->setPolyArea(base | dtPolyRef(i), kAreaGround))) ++changed;
+    }
+  }
+  return changed;
 }
 
 std::string Describe() {

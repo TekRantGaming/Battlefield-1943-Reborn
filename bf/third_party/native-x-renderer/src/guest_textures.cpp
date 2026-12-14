@@ -2,6 +2,7 @@
 
 #include "guest_textures.h"
 
+#include "christmas_look.h"
 #include "diag.h"
 #include "guest_memory.h"
 #include "spirv_patch.h"
@@ -459,6 +460,12 @@ class GuestTextures::HostTexture final : public rg::TextureCache::Texture {
   bool hd_deferred = false;
   // win-0486: the upscaler's worker results seen when it was last tried (GetView tries again after more arrived).
   uint32_t hd_retry_gen = 0;
+  // D416: which of the game's textures the Christmas look knows this is (christmas_look.h), found at its load.
+  uint8_t xmas_kind = 0;
+  uint64_t xmas_key = 0;  // NXR_XMAS_HUT_LOG: its content key (D422 tests)
+  // D604: how many times its data has been loaded (base or mips): a recoloured copy made from an earlier load is made
+  // again (christmas_recolour.cpp).
+  uint32_t loads = 0;
 
  private:
   RefCntAutoPtr<ITexture> texture_;
@@ -734,6 +741,23 @@ ITextureView* GuestTextures::GetView(uint32_t fetch_constant, xenos::FetchOpDime
       (texture->hd_own ? g_upscaled_on.load(std::memory_order_relaxed) : REXCVAR_GET(native_x_renderer_hd_textures)))
     return texture->hd_view;
   return texture->view();
+}
+
+uint64_t GuestTextures::ChristmasKey(uint32_t fetch_constant, uint32_t* format, uint32_t* width, uint32_t* height) {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant);
+  if (!binding || !binding->texture) return 0;
+  const auto* t = static_cast<HostTexture*>(binding->texture);
+  const TextureKey k = t->GetKey();
+  *format = uint32_t(k.format), *width = k.GetWidth(), *height = k.GetHeight();
+  return t->xmas_key;
+}
+
+uint8_t GuestTextures::ChristmasKind(uint32_t fetch_constant, uint32_t* loads) {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant);
+  if (!binding || !binding->texture) return 0;
+  const auto* t = static_cast<HostTexture*>(binding->texture);
+  if (loads) *loads = t->loads;
+  return t->xmas_kind;
 }
 
 // D149: the HD pack's texture for this game texture's data as it is now, made the first time (kept for the session,
@@ -1125,8 +1149,37 @@ bool GuestTextures::LoadHostTextureDataFromResidentMemory(Texture& texture, bool
     }
   }
   if (!LoadFromMemory(host_texture, load_base, load_mips)) return false;
+  ++host_texture.loads;  // D604
   if (load_base) host_texture.base_hash = base_hash;
   if (load_base && !host_texture.hd_patched) host_texture.hd_view = HdView(host_texture);
+  if (load_base) {
+    // D416: the Christmas look finds the game's textures it knows by their content (as the HD pack does).
+    if (key.dimension == xenos::DataDimension::k2DOrStacked && key.GetDepthOrArraySize() == 1)
+      host_texture.xmas_kind = ChristmasTextureKind(
+          uint32_t(key.format), key.GetWidth(), key.GetHeight(),
+          memory_.memory().TranslatePhysical<const uint8_t*>(key.base_page << 12), host_texture.GetGuestBaseSize());
+    else
+      host_texture.xmas_kind = 0;
+    // D604 (a diagnosis line): a texture the event recolours, loaded from mirror pages older than guest memory holds
+    // now (the game's streaming thread wrote them after the mirror's copy): its kind is found from guest memory, its
+    // picture is the mirror's. Logged for the first 24 such loads.
+    if (ChristmasRecolourKind(host_texture.xmas_kind)) {
+      static std::atomic<int> said{0};
+      uint32_t pages = 0, mip_pages = 0;
+      const uint32_t behind = memory_.MirrorPagesBehind(key.base_page << 12, host_texture.GetGuestBaseSize(), &pages);
+      const uint32_t mips_behind =
+          load_mips ? memory_.MirrorPagesBehind(key.mip_page << 12, host_texture.GetGuestMipsSize(), &mip_pages) : 0;
+      if ((behind || mips_behind || host_texture.loads > 1) && said.fetch_add(1, std::memory_order_relaxed) < 24)
+        REXLOG_INFO("[native_x_renderer] Christmas recolours (D604): the game's {} texture loaded (load {}): {} of {} "
+                    "base pages and {} of {} mip pages in the mirror older than guest memory",
+                    ChristmasTextureName(host_texture.xmas_kind), host_texture.loads, behind, pages, mips_behind,
+                    mip_pages);
+    }
+    if (ChristmasHutLog() && key.dimension == xenos::DataDimension::k2DOrStacked)
+      host_texture.xmas_key = ChristmasTextureKey(
+          uint32_t(key.format), key.GetWidth(), key.GetHeight(),
+          memory_.memory().TranslatePhysical<const uint8_t*>(key.base_page << 12), host_texture.GetGuestBaseSize());
+  }
   if (load_mips) host_texture.mips_hash = mips_hash;
   return true;
 }

@@ -173,6 +173,12 @@ void SetLevelVariantRoots(const fs::path& game, const fs::path& user) {
 
 bool LevelVariantLoaded() { return g_variant_loaded.load(); }
 
+std::string LevelFilesFolder(const std::string& folder) {
+  for (const LevelVariant& v : LevelVariants())
+    if (folder == v.folder) return v.base_folder;
+  return folder;
+}
+
 // The map editor (map_editor.cpp): the folder of the level loaded last ("wake_island_s", "custom_<id>").
 std::string LastLevelFolder() {
   std::lock_guard lock(g_mutex);
@@ -225,9 +231,9 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
     if (link.empty()) return false;
     target = link + "\\" + folder + "\\reduced-level-00.fbrb";
     g_variant_loaded.store(true);
-  } else if (Lower(rest) == "\\terrain-00.fbrb" && folder.rfind("custom_", 0) == 0 &&
-             fs::is_regular_file(ArchiveDir() / folder / "terrain-00.fbrb")) {
-    // A custom map with terrain shaping: its own terrain archive (custom_maps.cpp BuildTerrain, built with its level).
+  } else if (Lower(rest) == "\\terrain-00.fbrb" && fs::is_regular_file(ArchiveDir() / folder / "terrain-00.fbrb")) {
+    // A custom map with terrain shaping: its own terrain archive (custom_maps.cpp BuildTerrain, built with its level);
+    // a built-in variant with ground of its own (Wake Island Frozen's ice, xmas_frozen.cpp): built with its level too.
     const std::string link = RegisterDevice();
     if (link.empty()) return false;
     target = link + "\\" + folder + "\\terrain-00.fbrb";

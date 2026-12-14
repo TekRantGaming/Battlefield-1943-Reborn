@@ -18,6 +18,7 @@
 #include <dbghelp.h>
 
 #include <algorithm>
+#include <map>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -359,6 +360,7 @@ std::mutex g_null_mutex;
 int g_null_steppers = 0;          // threads between the read and its step (the page readable meanwhile)
 std::atomic<uint64_t> g_null_reads{0};
 bool g_null_open = false;         // readable for good
+std::map<uint32_t, uint64_t> g_null_by_function;  // stage 1b item 7: hits by guest function (0: outside the game)
 thread_local bool t_null_stepping = false;
 constexpr uint32_t kNullPageSize = 0x10000;
 
@@ -377,9 +379,16 @@ LONG CALLBACK NullPageGuard(EXCEPTION_POINTERS* ep) {
   const uint64_t page = reinterpret_cast<uint64_t>(g_null_page);
   if (at < page || at >= page + kNullPageSize || t_null_stepping) return EXCEPTION_CONTINUE_SEARCH;
   const uint64_t n = g_null_reads.fetch_add(1) + 1;
+  bool approximate = false;
+  const uint32_t guest = GuestFunctionOf(ep->ContextRecord->Rip, &approximate);
+  {
+    // Rendering plan stage 1b item 7 (5 Dec 2026): the guard's hits counted by the game function that read, for the
+    // run's summary (NullPageReadsByFunction): a skeleton, mesh or camera function giving zeros explains a soldier
+    // or an object drawn wrong.
+    std::lock_guard<std::mutex> lock(g_null_mutex);
+    ++g_null_by_function[guest];
+  }
   if (n <= 16 || (n & (n - 1)) == 0) {
-    bool approximate = false;
-    const uint32_t guest = GuestFunctionOf(ep->ContextRecord->Rip, &approximate);
     auto* ts = rex::runtime::ThreadState::Get();
     PPCContext* ctx = ts ? ts->GetContext() : nullptr;
     const std::string where = guest ? std::string(approximate ? "near sub_" : "in sub_") + Hex(guest)
@@ -482,6 +491,18 @@ void InstallStrayReadGuard() {
 // Reads of the null page so far (server_rotation.cpp: a server past bf_server_damaged_null_reads restarts at the
 // round's end; a healthy one reads it a few dozen times in a run, one on damaged memory hundreds to thousands).
 uint64_t NullPageReads() { return g_null_reads.load(std::memory_order_relaxed); }
+std::string NullPageReadsByFunction(int top) {
+  std::vector<std::pair<uint64_t, uint32_t>> v;
+  {
+    std::lock_guard<std::mutex> lock(g_null_mutex);
+    for (const auto& [fn, n] : g_null_by_function) v.push_back({n, fn});
+  }
+  std::sort(v.rbegin(), v.rend());
+  std::string out;
+  for (int i = 0; i < int(v.size()) && i < top; ++i)
+    out += fmt::format("{}{} {}", i ? ", " : "", v[i].second ? "sub_" + Hex(v[i].second) : std::string("outside"), v[i].first);
+  return out;
+}
 
 // Whether a guest page is one the guard above gave (read only zeros) and the guest's heap has not taken since.
 bool StrayReadPage(uint32_t guest_page) {
@@ -818,6 +839,7 @@ void NoteGuestFrame() { g_last_frame_ms = NowMs(); }
 bool StrayReadPage(uint32_t) { return false; }
 // Linux: null page reads are not counted (the page is readable, no trap).
 uint64_t NullPageReads() { return 0; }
+std::string NullPageReadsByFunction(int) { return {}; }  // Linux: not counted (no trap per read)
 
 // The guest's null page on Linux (15 Nov 2026): a dedicated server's abort of 14 Nov was a server tick
 // walking a plane's part tree (sub_822A8F80) into a part already freed (its method table pointer was a heap address;

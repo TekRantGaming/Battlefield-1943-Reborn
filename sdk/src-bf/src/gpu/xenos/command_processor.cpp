@@ -1482,6 +1482,8 @@ bool CommandProcessor::ExecutePacketType3_SET_CONSTANT(memory::RingBuffer* reade
   switch (type) {
     case 0:
       WriteALURangeFromRing(reader, index, count_registers);
+      for (u32 d = index & ~3u; d < index + count_registers && (d >> 2) < 512; d += 4)
+        register_file_->alu_constant_source[d >> 2] = 0;  // rendering plan 3B1: from the ring
       break;
     case 1:
       WriteFetchRangeFromRing(reader, index, count_registers);
@@ -1507,6 +1509,8 @@ bool CommandProcessor::ExecutePacketType3_SET_CONSTANT2(memory::RingBuffer* read
                                                         [[maybe_unused]] u32 packet, u32 count) {
   u32 offset_type = reader->ReadAndSwap<u32>();
   u32 index = offset_type & 0xFFFF;
+  for (u32 r = std::max(index, 0x4000u); r < index + count - 1 && r < 0x4800u; r += 4)
+    register_file_->alu_constant_source[(r - 0x4000u) >> 2] = 0;  // rendering plan 3B1: from the ring
   WriteRegisterRangeFromRing(reader, index, count - 1);
   return true;
 }
@@ -1529,6 +1533,9 @@ bool CommandProcessor::ExecutePacketType3_LOAD_ALU_CONSTANT(memory::RingBuffer* 
   switch (type) {
     case 0:
       WriteALURangeFromMem(index, xlat_address, size_dwords);
+      // Rendering plan 3B1: each float constant written here remembers the guest address it came from.
+      for (u32 d = index & ~3u; d < index + size_dwords && (d >> 2) < 512; d += 4)
+        register_file_->alu_constant_source[d >> 2] = (address + (d - index) * 4) | 1;
       break;
     case 1:
       WriteFetchRangeFromMem(index, xlat_address, size_dwords);
@@ -1554,6 +1561,8 @@ bool CommandProcessor::ExecutePacketType3_SET_SHADER_CONSTANTS(memory::RingBuffe
                                                                u32 count) {
   u32 offset_type = reader->ReadAndSwap<u32>();
   u32 index = offset_type & 0xFFFF;
+  for (u32 r = std::max(index, 0x4000u); r < index + count - 1 && r < 0x4800u; r += 4)
+    register_file_->alu_constant_source[(r - 0x4000u) >> 2] = 0;  // rendering plan 3B1: from the ring
   WriteRegisterRangeFromRing(reader, index, count - 1);
   return true;
 }

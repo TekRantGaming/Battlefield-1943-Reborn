@@ -70,6 +70,7 @@ set(BF1943_SOURCES
     src/game_menu.cpp
     src/account_key.cpp
     src/launcher_kit.cpp
+    src/launcher_season.cpp
     src/lang.cpp
     src/achievement_toast.cpp
     src/theme_chime.cpp
@@ -93,14 +94,17 @@ set(BF1943_SOURCES
     src/game_music.cpp
     src/weather_audio.cpp
     src/event_music.cpp
+    src/christmas_audio.cpp
     src/plane_mouse.cpp
     src/vehicle_mouse.cpp
     src/native_input.cpp
+    src/mnk_actions.cpp
     src/vehicle_binds.cpp
     src/tick_rate.cpp
     src/net_rate.cpp
     src/flash_mouse.cpp
     src/flash_spawn.cpp
+    src/flash_keys.cpp
     src/lan_backend.cpp
     src/bf_font.cpp
     src/bf_list_shot.cpp
@@ -173,15 +177,30 @@ set(BF1943_SOURCES
     src/diagnostics_profiler.cpp
     src/game_options.cpp
     src/recoil.cpp
+    src/fog_events.cpp
     src/game_install.cpp
     src/server_rotation.cpp
     src/team_balance.cpp
     src/match_rules.cpp
+    src/xmas_boss.cpp
+    src/xmas_boss_client.cpp
+    src/xmas_coral.cpp
+    src/xmas_coral_client.cpp
+    src/xmas_presents.cpp
+    src/xmas_presents_client.cpp
+    src/xmas_frozen.cpp
+    src/xmas_hud.cpp
+    src/xmas_sfx.cpp
     src/bots.cpp
     src/bot_chat.cpp
     src/squad_colors.cpp
     src/sharp_text.cpp
     src/server_tick_probe.cpp
+    src/squads.cpp
+    src/squads_ui.cpp
+    src/ctf.cpp
+    src/ctf_ui.cpp
+    src/ctf_world.cpp
     src/gm_host.cpp
     src/private_match.cpp
     src/dev_watch.cpp
@@ -212,6 +231,25 @@ target_include_directories(bf_recast
 target_compile_definitions(bf_recast PRIVATE DT_POLYREF64 DT_VIRTUAL_QUERYFILTER)
 target_compile_features(bf_recast PRIVATE cxx_std_20)
 target_link_libraries(bf1943 PRIVATE bf_recast)
+# WeatherSphere (third_party/weathersphere, a git submodule: the user's weather, sky and lighting module, all rights
+# reserved and used with permission, in its own repository; see its README, LICENSE and NOTICE: its configure stops
+# without the NOTICE, D524): weathersphere::port, the port's C++ face over its core (included
+# as "port/<name>.h": the sound mix, the weather state's sync encoding, the buffeting's nudge, done by the Rust core),
+# compiled into the game with its own flags; and weathersphere::ffi, its Rust core through the C interface (weathersphere.h), a static library that
+# cargo builds (cargo build --release --locked; its target folder <build>/third_party/weathersphere/cargo). So the build
+# needs Rust (rustup's stable toolchain), on Linux too, where it builds the same way (libweathersphere_ffi.a).
+set(BF_WEATHERSPHERE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/weathersphere")
+if(NOT EXISTS "${BF_WEATHERSPHERE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "bf/third_party/weathersphere is empty: "
+                        "git submodule update --init bf/third_party/weathersphere")
+endif()
+add_subdirectory("${BF_WEATHERSPHERE_DIR}" third_party/weathersphere)
+target_link_libraries(bf1943 PRIVATE weathersphere::port weathersphere::ffi)
+# Rust's standard library on Windows also needs synchronization.lib (WaitOnAddress, WakeByAddress*: `cargo rustc --
+# --print native-static-libs` with Rust 1.100 lists it); WeatherSphere's own list leaves it out, so the link failed.
+if(WIN32)
+    target_link_libraries(bf1943 PRIVATE synchronization)
+endif()
 
 # Players get our Vulkan renderer only (DECISIONS.md, 5 Nov 2026 evening). The SDK's Xenos plugin (D3D12) is in the
 # developer build only, to capture reference frames.
@@ -300,11 +338,33 @@ target_link_libraries(bf1943 PRIVATE native_x_renderer)
 target_link_libraries(bf1943 PRIVATE libavcodec libavutil)
 set_source_files_properties(src/game_music.cpp PROPERTIES INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
-# The weather's sounds (src/weather_audio.cpp): the same FFmpeg's MP3 decoder and parser.
-set_source_files_properties(src/weather_audio.cpp PROPERTIES INCLUDE_DIRECTORIES
-    "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
+# The weather's sounds (src/weather_audio.cpp; D512): the measured CC0 set's Ogg Vorbis files, decoded by the same
+# FFmpeg's Vorbis decoder. The SDK builds FFmpeg without it (its codec list has the MP3, WMA and XMA decoders only), so
+# its sources are compiled here into a library of our own beside the SDK's libavcodec (its MDCT, VLC tables and Xiph
+# header split are already in it); the SIMD inverse coupling is left out (src/vorbis_dsp.c: the C one everywhere). The
+# Ogg pages are read by weather_audio.cpp itself.
+set(_bf_ffmpeg "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
+add_library(bf_vorbis STATIC
+    "${_bf_ffmpeg}/libavcodec/vorbisdec.c"
+    "${_bf_ffmpeg}/libavcodec/vorbis.c"
+    "${_bf_ffmpeg}/libavcodec/vorbis_data.c"
+    src/vorbis_dsp.c)
+target_include_directories(bf_vorbis PRIVATE "${_bf_ffmpeg}" "${_bf_ffmpeg}/libavcodec")
+if(WIN32)
+  target_include_directories(bf_vorbis PRIVATE "${_bf_ffmpeg}/compat/atomics/win32")
+else()
+  target_include_directories(bf_vorbis PRIVATE "${_bf_ffmpeg}/compat/atomics/gcc")
+endif()
+target_compile_definitions(bf_vorbis PRIVATE HAVE_AV_CONFIG_H _USE_MATH_DEFINES)
+target_compile_options(bf_vorbis PRIVATE -w)
+target_link_libraries(bf_vorbis PUBLIC libavcodec libavutil)
+target_link_libraries(bf1943 PRIVATE bf_vorbis)
+set_source_files_properties(src/weather_audio.cpp PROPERTIES INCLUDE_DIRECTORIES "${_bf_ffmpeg}")
 # Community Night 1's song from the server (src/event_music.cpp): the same MP3 decoder.
 set_source_files_properties(src/event_music.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
+# The Christmas event's recorded sound effects (src/xmas_sfx.cpp, data/christmas/sounds): the same MP3 decoder.
+set_source_files_properties(src/xmas_sfx.cpp PROPERTIES INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src-bf/thirdparty/FFmpeg")
 # The first start's narrator (src/voiceover_audio.cpp): the same MP3 decoder, for TekRantGaming's recorded lines.
 set_source_files_properties(src/voiceover_audio.cpp PROPERTIES INCLUDE_DIRECTORIES
@@ -333,6 +393,9 @@ endif()
 # build (a target of its own): as a step after linking they were left stale when only the list changed (7 Nov 2026).
 add_custom_target(bf1943_data ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/data $<TARGET_FILE_DIR:bf1943>/data
+    # D512: the weather's sounds, WeatherSphere's copy of the measured CC0 set (its data/sounds/weather/NOTICE.md).
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/third_party/weathersphere/data/sounds/weather
+            $<TARGET_FILE_DIR:bf1943>/data/sounds/weather
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/fonts $<TARGET_FILE_DIR:bf1943>/fonts
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/glyphs $<TARGET_FILE_DIR:bf1943>/glyphs
     COMMENT "Copying our shader list, fonts and button glyphs next to bf1943")
