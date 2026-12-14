@@ -67,6 +67,17 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     p.surface_mask_shaders[4] = {0x6C93E93EE74CD4EBull, false, 8};
     p.surface_mask_shaders[5] = {0x7B9E5DB50D267D72ull, false, 8};
     p.surface_mask_shaders[6] = {0xFE66BEA49B1163B5ull, false, 8};
+    // D532: Wake Island's palm and acacia trunks and branches (run xmas_leafskip: with vertex shader 0964981094716FD4
+    // skipped they were gone and nothing else; it shares FE66BEA49B1163B5's pixel shaders): no run-off, as D475's.
+    p.surface_mask_shaders[8] = {0x0964981094716FD4ull, false, 8};
+    // D532 (the owner: "What about trees leaves getting snow on them?", "So let's fix it then"): the broadleaf trees'
+    // leaves, foliage the snow dusts (D449) and no run-off. Run xmas_leafdump (NXR_DRAWS_AFTER_S at the acacia by the
+    // hut): the alpha-tested draws of the main view not yet listed were these three vertex shaders, one family (bones,
+    // the hemisphere's top and bottom light in the vertex shader, pixel shaders with colorScale as the undergrowth's);
+    // the acacia's crown stayed with 0964981094716FD4 and 2F4FB6736609E295 skipped (runs xmas_leafskip, _leafdump).
+    p.surface_mask_shaders[9] = {0xC942FBC6EF02E2D5ull, false, 1 | 8};
+    p.surface_mask_shaders[10] = {0x6581E327BA6721BFull, false, 1 | 8};
+    p.surface_mask_shaders[11] = {0x97727DA4C171BA92ull, false, 1 | 8};
     // D485 (the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep their dark tint when
     // wet."): the sandbags, cloth (16): the wet's darkening only, no puddle on their flat tops, no sheen, film or
     // beads. Their one vertex shader (run ro20 at Guadalcanal's jeep spawn: with E3AD39B45EE2220E skipped every

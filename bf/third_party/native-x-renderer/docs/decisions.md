@@ -14151,3 +14151,26 @@ snow's edges meet the rock and ground with no band: off, D530's grey shows as co
 and as peach-tan bands round the rocks in the far view (stop 4 against 9). Stop 3's rock halo, pale off, is gone on.
 The close blades' colour is the same on and off (stop 2's crop 105, 98, 97 against 109, 102, 101): D528 to D530 set
 it.
+
+## D532: The broadleaf trees' leaves dusted with snow, and Wake Island's trunks kept from run-off (the owner, 14 Dec 2026)
+
+**Decision:** the profile's surface weather's mask (D447) lists the broadleaf trees' leaves as foliage the snow dusts
+and with no run-off (1 | 8), so D449's speckled dusting is laid on the acacias' crowns as on the palms: vertex shaders
+C942FBC6EF02E2D5, 6581E327BA6721BF and 97727DA4C171BA92. And Wake Island's palm and acacia trunks and branches
+(0964981094716FD4) with no run-off (8), as D475's trunks. A profile entry under D449 and D475; no new switch
+(`native_x_renderer_snow_foliage` covers the dusting).
+
+**Why:** the owner: "What about trees leaves getting snow on them?" and "So let's fix it then". D449 had not found the
+broadleaf trees' leaf draws; they kept the build-up's coat alone.
+
+**How they were found:** the shaders that share the palms' constant table or pixel shaders (from the pipeline storage's
+pairs) were skipped first (run xmas_leafskip, `NXR_SKIP_VS`): 0964981094716FD4 took the palm's and the acacia's trunks
+and branches and nothing else; 09D937FC1BAE588E and 2F4FB6736609E295 (run xmas_leafdump) left the acacia's crown. Then
+`NXR_DRAWS_AFTER_S` at the acacia by the hut (run xmas_leafdump): the main view's alpha-tested draws not yet listed
+were those three, one family (bones and the hemisphere's top and bottom light in the vertex shader; pixel shaders
+with colorScale, as the undergrowth's), 119, 32 and 28 draws in the dump. Guadalcanal's jungle trees are not checked.
+
+**Run:** xmas_leaves (the Christmas event, Wake at dusk, snow lying 0.75; the acacia by the hut and a far view of the
+acacias by the radar, on, then `native_x_renderer_snow_foliage` off at 83 s): on, the acacias' crowns are speckled
+white on their upper leaves near and far; off, green. The yellow specks on the acacia's leaf edges (seen before with
+every switch off) were not looked into further.
