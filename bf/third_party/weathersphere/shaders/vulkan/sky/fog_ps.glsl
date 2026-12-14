@@ -194,6 +194,11 @@ bool SnowOffVehicles() { return mod(floor(precip_c.x / 8192.0), 2.0) > 0.5; }
 // by where the point lies between them, the lookup pushed by the world's noise up to 0.35 m (as D498's shelter map).
 // Without: the nearest of five texels' tops, texel by texel (white 0.5 m blocks and stairs on the far fences).
 bool SnowTopsSoft() { return mod(floor(precip_c.x / 16384.0), 2.0) > 0.5; }
+// D526 (precip_c.x's 32768; the owner: "Grass looks neon green, not painted white."): the mask's white grass (b) kept
+// however high over the heightmap's ground it stands. The test below that leaves out a plant's mark on the ground
+// (within 6 to 15 cm, 2 to 4 cm more a metre off) took whole blades for the ground past a few metres, so D447 and
+// D448 never reached them; the foliage's dusting (r) keeps it.
+bool SnowGrassBlades() { return mod(floor(precip_c.x / 32768.0), 2.0) > 0.5; }
 #ifndef SNOW_TRAIL_DEPTH
 #define SNOW_TRAIL_DEPTH 0.12
 #endif
@@ -2404,7 +2409,8 @@ void main() {
       if (WetTerrain(P, ntp, on_p, hol_p))
         plant = smoothstep(0.06 + 0.02 * seen, 0.15 + 0.04 * seen, abs(P.y - TerrainHeightGather(P.xz)));
     }
-    sm.rb *= plant;
+    sm.r *= plant;
+    if (!SnowGrassBlades()) sm.b *= plant;  // (D526: the white grass's blades are not the ground)
     // D447: the game's own green taken off the white grass, in step with its white (precip_b.y, D428's now): on the
     // grass drawn white (the mask's b: the undergrowth, whose green is its colour map, sampler_ugCacheColormap), and
     // on the ground where it shows the white grass layer through the terrain's tint (lime: a reflectance over 0.25 that

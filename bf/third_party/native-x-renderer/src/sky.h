@@ -93,6 +93,8 @@ class Sky {
     bool snow_roads = true;     // D450 (native_x_renderer_snow_roads; flag 8388608)
     bool roads_smooth = true;   // D456 (native_x_renderer_snow_roads_smooth; precip_c.x's 2): the mask's mips made, read smoothly
     float grass_white = 0.0f;   // D428's white on the grass now (0 to 1), for D447 and D448
+    bool grass_blades = true;   // D526 (native_x_renderer_snow_grass_blades; precip_c.x's 32768): the mask's white grass
+                                // kept at any height over the ground (not taken for the ground seen through a card)
     // D446: the drops' rings where the puddles' splashes were born (WeatherParticles::RingsView; null: none), and
     // whether the fog pass draws them in place of the ripple flipbook near the eye.
     Diligent::IBufferView* ring_cells = nullptr;

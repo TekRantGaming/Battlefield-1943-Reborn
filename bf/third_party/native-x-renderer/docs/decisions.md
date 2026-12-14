@@ -13761,3 +13761,38 @@ reads Off for a category's weather with no storm (D523's Soft, which the Intensi
 Thunderstorm, Hurricane, Blizzard or Sandstorm. Only the names change: the preset ids sent to servers ("clear",
 "rain", "snow", "dust", ...) and every value stay as they were. WeatherSphere's LineTable names its first line Fair.
 The five translations follow (Beau temps, Heiter, Sereno, Despejado, 晴れ; the game's own word for Off).
+
+## D526: The white grass's blades reached by D447 and D448 however far off (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_blades` (on; the fog pass's precip_c.x 32768) the surface weather's
+mask's white grass (its b, the undergrowth's draws, D447) is kept wherever the mask marks it. The test that leaves
+out a plant's mark on the ground seen through a card's clear parts (what lies within 6 to 15 cm of the heightmap's
+ground, 2 to 4 cm more a metre off) is kept for the foliage's dusting (r, D449) only. Off: as D448 (the test on both).
+
+**Why:** the owner, on the Christmas event's dusk with snow lying (17.2 h, 0.75, Wake Island; run xmas_krampus153):
+"Grass looks neon green, not painted white." The blades drew lime-yellow and brighter than the snow round them,
+clipped in red and green (sRGB 227, 228, 164 next to the snow's 115, 114, 108 in shot 3).
+- **Not lost in the merge:** fog_ps.glsl, christmas_recolour.cpp, christmas_look.cpp, draw.cpp and the profile's
+  mask shaders are the same as on pr/wet-gloss, where D447 to D449 were made. Everything else was on in the log: D428's
+  white at 1.00 and its copy of Beach_Grass_01_C made; the mask drawn every frame (0.12 to 0.22 ms) with
+  1D287E9327272A17 into channels 13 (foliage, white grass, no run-off); the fog pass's flags.
+- **The cause:** D428's white copy is drawn through the game's own tint (the undergrowth's colour map, lime), and is
+  far brighter than the green it replaces; D447 and D448 take that off only where the mask's b holds, and b went
+  through the plant test above. A grass blade is some tens of centimetres tall, and that test's lower edge passes
+  0.2 m at 7 m off and 0.5 m at 22 m: past a few metres the whole blade was taken for the ground, so neither D447
+  nor D448 reached it. The runs D447 to D449 were made on looked at the grass from the yard, within a few metres;
+  this run's stops look at it from 15 to 40 m.
+- **Why b does not need the test:** the mask is drawn where its draws' depth is the scene's, so only a card lying
+  flat on the ground marks the ground. There D447 gives the ground the neutral grey of its own reflectance under the
+  same light, and D448 holds it to the snow's brightness, behind the lying snow: no dusting or snow put there (the
+  harm the test was for, run sg1_17_08_on, was D449's dusting on the ground).
+- **Not changed here:** the lime-yellow fringe round rocks where the snow thins on a slope is the terrain's grass
+  layer (D447's ground test), not the undergrowth.
+
+**Run:** xmas_grass526 (the same event, dusk, snow lying 0.75 on Wake Island and the same stops; 1920x1080, FSR 1
+from 1280x720): stops 1 to 4 on, then `BF_DEV_CVAR_AT` turned it off during stop 5, and stops 6 to 9 are the same
+views off. On, the blades are grey-white at about the snow's brightness. Off, they are neon lime as before. Pixels
+with green over blue by more than 40 (of 255) in the grass's part of the frame: stop 3 9069 (mean 133, 129, 78: the
+blades' dark edges) against 42133 off (194, 195, 130); stop 2 4003 against 34948; the wide view (stop 4) 6464
+against 15841. Far off a few yellowish pixels are left on the blades' edges. The rocks' fringe (stop 1) is the same
+on and off.

@@ -420,6 +420,19 @@ A new lesson is added here whenever a fix comes from user feedback.
   - Bridges and other overhangs still drip.
 - **Detail:** D475.
 
+### A height test that hides thin plants far off
+- **Symptom:** grass drawn white in snow looked neon green and brighter than the snow ("Grass looks neon green, not
+  painted white."), though the fixes for its tint and brightness were on.
+- **Cause:** those fixes found the grass by a mask, and the mask's plants went through a test that took anything
+  within some centimetres of the terrain's heightmap for the ground. The test widened with distance (the drawn terrain
+  strays from the heightmap far off), so past a few metres a whole blade of grass counted as ground. It was tuned on
+  close views only.
+- **Rule:**
+  - Do not tell plants from the ground by height alone when the plants are about as tall as the test's margin.
+  - Apply such a test only to the effect it protects (here the dusting), not to every user of the mask.
+  - Check a look at the distances the player sees it from, not only up close.
+- **Detail:** D447, D448, D526.
+
 ## Sky and cover
 
 ### Lightning in snow

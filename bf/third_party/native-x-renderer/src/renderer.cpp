@@ -635,6 +635,9 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_neutral, true, "NativeXRenderer
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_match, true, "NativeXRenderer",
                     "D448: the white grass no brighter than the lying snow under the same light (at dusk it glowed "
                     "next to it). Off: as D428");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_blades, true, "NativeXRenderer",
+                    "D526: D447 and D448 on the white grass's blades however far off (they were taken for the ground "
+                    "under them past a few metres, and drew neon lime and brighter than the snow). Off: as D448");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_foliage, true, "NativeXRenderer",
                     "D449: snow on the upper parts of foliage: a speckled dusting on the leaves and fronds that face up "
                     "(palms, bushes, ferns, grass), growing and melting with the lying snow; the ferns and bushes no "
@@ -4255,6 +4258,7 @@ void ApplyOpaqueEffects() {
   g_fog_in.snow_roads = REXCVAR_GET(native_x_renderer_snow_roads);
   g_fog_in.roads_smooth = REXCVAR_GET(native_x_renderer_snow_roads_smooth);  // D456
   g_fog_in.grass_white = SnowGrassWhite();
+  g_fog_in.grass_blades = REXCVAR_GET(native_x_renderer_snow_grass_blades);  // D526
   GtaoSettings ao = GtaoSettings::FromCvars();
   ao.temporal_upscaler = g_temporal;
   SsgiSettings gi = SsgiSettings::FromCvars();
