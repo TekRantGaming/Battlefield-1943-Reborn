@@ -47,7 +47,7 @@ std::vector<uint32_t> MakeMotionVertexShader(const uint32_t* words, size_t word_
 std::vector<uint32_t> MakeSnowPixelShader(const uint32_t* words, size_t word_count, const float weights[3],
                                           float cover_gain, float cover_most, float shade_power, float shade_least);
 
-// D528 (the grass's tint swapped as snow or dust builds up): the pixel shader with every four-component sample of the
+// D533 (the grass's tint swapped as snow or dust builds up): the pixel shader with every four-component sample of the
 // textures of `fetch_constant` (the translator's variables xe_texture<n>_*) taken toward a fixed colour:
 // rgb = mix(rgb, colour, amount), its alpha as it was, with (colour, amount) the system constants' soft_shadow[3] (reserved by D197; the draw path fills it per draw). Empty for a module this
 // cannot patch (no such texture sampled, no system constants' soft_shadow, no GLSL.std.450 import).

@@ -191,7 +191,7 @@ std::atomic<float> g_snow_grass{0.0f};
 std::atomic<int> g_snow_grass_level{0};
 std::atomic<bool> g_snow_foliage_dust{false};  // D449
 std::atomic<bool> g_snow_undergrowth_white{true};  // D542
-std::atomic<bool> g_snow_ground_white{true};    // D531: the terrain's grass layers whitened (D428's ground kind)
+std::atomic<bool> g_snow_ground_white{true};    // D536: the terrain's grass layers whitened (D428's ground kind)
 constexpr int kSnowLevels = 16;
 
 struct State {
@@ -351,7 +351,7 @@ IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t
   if ((kind == kSnowFoliagePlant || (kind == kSnowUndergrowth && !SnowUndergrowthWhite())) &&
       g_snow_foliage_dust.load(std::memory_order_relaxed))
     return view;  // D449 (D542: the undergrowth white as the grass)
-  if (kind == kSnowGrassGround && !g_snow_ground_white.load(std::memory_order_relaxed)) return view;  // D531
+  if (kind == kSnowGrassGround && !g_snow_ground_white.load(std::memory_order_relaxed)) return view;  // D536
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);
   auto* original = static_cast<ITextureView*>(view);

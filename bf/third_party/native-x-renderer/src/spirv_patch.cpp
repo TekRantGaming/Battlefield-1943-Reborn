@@ -486,7 +486,7 @@ std::vector<uint32_t> MakeSnowPixelShader(const uint32_t* words, size_t word_cou
   return module;
 }
 
-// D528: see spirv_patch.h.
+// D533: see spirv_patch.h.
 std::vector<uint32_t> MakeTintPixelShader(const uint32_t* words, size_t word_count, uint32_t fetch_constant) {
   if (word_count < kHeaderWords) return {};
   constexpr uint32_t kOpExtInst = 12, kOpConstantComposite = 44, kOpVectorShuffle = 79, kOpVectorTimesScalar = 142,
@@ -585,7 +585,7 @@ std::vector<uint32_t> MakeTintPixelShader(const uint32_t* words, size_t word_cou
       module.insert(module.end(), {(6u << 16) | kOpAccessChain, pointer_vec4, pointer, system, member_id, row_id});
       module.insert(module.end(), {(4u << 16) | kOpLoad, type_vec4, row, pointer});
       module.insert(module.end(), {(8u << 16) | kOpVectorShuffle, type_vec3, rgb, raw, raw, 0, 1, 2});
-      // (D528: the target is the row's colour itself, a fixed snow colour in the tint's space.)
+      // (D533: the target is the row's colour itself, a fixed snow colour in the tint's space.)
       module.insert(module.end(), {(8u << 16) | kOpVectorShuffle, type_vec3, hue, row, row, 0, 1, 2});
       module.insert(module.end(), {(5u << 16) | kOpCompositeExtract, type_float, amount, row, 3});
       module.insert(module.end(), {(6u << 16) | kOpCompositeConstruct, type_vec3, amount3, amount, amount, amount});

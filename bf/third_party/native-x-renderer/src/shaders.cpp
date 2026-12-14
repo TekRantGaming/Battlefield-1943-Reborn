@@ -427,7 +427,7 @@ void ShaderCache::MakeSnowShader(const Job& job) {
   finish(kReady);
 }
 
-// On a worker thread: D528's tint pixel shader from a finished translation's SPIR-V.
+// On a worker thread: D533's tint pixel shader from a finished translation's SPIR-V.
 void ShaderCache::MakeTintShader(const Job& job) {
   const rg::Shader::Translation* translation = job.translation;
   auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
@@ -435,7 +435,7 @@ void ShaderCache::MakeTintShader(const Job& job) {
   std::vector<uint32_t> tint = spirv::MakeTintPixelShader(reinterpret_cast<const uint32_t*>(binary.data()),
                                                           binary.size() / 4, job.tint_fetch);
   if (tint.empty()) {
-    REXLOG_INFO("[native_x_renderer] grass tint (D528): PS {:016X} has no sample of fetch constant {} to swap",
+    REXLOG_INFO("[native_x_renderer] grass tint (D533): PS {:016X} has no sample of fetch constant {} to swap",
                 translation->GetShader().GetUcodeDataHash(), job.tint_fetch);
     return finish(kFailed);
   }
@@ -453,7 +453,7 @@ void ShaderCache::MakeTintShader(const Job& job) {
     REXLOG_ERROR("[native_x_renderer] {}: DiligentCore did not accept the SPIR-V ({} bytes)", name, spirv.size() * 4);
     return finish(kFailed);
   }
-  REXLOG_INFO("[native_x_renderer] grass tint (D528): PS {:016X}'s samples of fetch constant {} swapped",
+  REXLOG_INFO("[native_x_renderer] grass tint (D533): PS {:016X}'s samples of fetch constant {} swapped",
               translation->GetShader().GetUcodeDataHash(), job.tint_fetch);
   finish(kReady);
 }

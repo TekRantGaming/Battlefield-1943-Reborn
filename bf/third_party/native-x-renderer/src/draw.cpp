@@ -2263,7 +2263,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     }
   }
 
-  // D528 (the owner: "Yeah that tint should be swapped when snow or dust is built up."): a draw of the grass drawn white
+  // D533 (the owner: "Yeah that tint should be swapped when snow or dust is built up."): a draw of the grass drawn white
   // (D428's Beach_Grass_01_C; the ferns and bushes too while D449's dusting is off) with a pixel shader the profile
   // lists takes that shader with its tint (the undergrowth's colour map) taken toward a neutral of its own brightness
   // by soft_shadow[3]'s amount, so the white is not drawn through the lime. Until it is ready, the game's own shader.
@@ -2283,7 +2283,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         }
       }
       if (tint_is_albedo) {
-        NATIVE_X_RENDERER_WARN_ONCE("[native_x_renderer] grass tint (D528): PS {:016X}'s fetch constant {} is the "
+        NATIVE_X_RENDERER_WARN_ONCE("[native_x_renderer] grass tint (D533): PS {:016X}'s fetch constant {} is the "
                                     "grass's own texture, not its tint: not swapped",
                                     pixel_shader->GetUcodeDataHash(), tint_fetch);
       } else if (grass) {
@@ -2304,13 +2304,13 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
             static bool told = false;
             if (!told) {
               told = true;
-              REXLOG_INFO("[native_x_renderer] grass tint (D528): the tint's fetch constant {}: format {}, sign {} ({})",
+              REXLOG_INFO("[native_x_renderer] grass tint (D533): the tint's fetch constant {}: format {}, sign {} ({})",
                           tint_fetch, int(fetch.format), int(fetch.sign_x),
                           gamma ? "gamma: the target given encoded" : "not gamma: the target as it is");
             }
             static std::set<uint64_t> said;
             if (said.size() < 8 && said.insert(pixel_shader->GetUcodeDataHash()).second)
-              REXLOG_INFO("[native_x_renderer] grass tint (D528): the white grass's draws with PS {:016X} take its tint "
+              REXLOG_INFO("[native_x_renderer] grass tint (D533): the white grass's draws with PS {:016X} take its tint "
                           "(fetch constant {}) toward neutral",
                           pixel_shader->GetUcodeDataHash(), tint_fetch);
           }
@@ -5704,7 +5704,7 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
     std::memset(c.soft_shadow, 0, sizeof(c.soft_shadow));
   else
     std::memcpy(c.soft_shadow, soft_shadow_, sizeof(c.soft_shadow));
-  // D528: the grass's tint swap (hue, amount) in the reserved row, for its pixel shader only.
+  // D533: the grass's tint swap (hue, amount) in the reserved row, for its pixel shader only.
   for (int i = 0; i < 4; ++i) c.soft_shadow[3][i] = grass_tint_draw_ ? grass_tint_row_[i] : 0.0f;
 }
 

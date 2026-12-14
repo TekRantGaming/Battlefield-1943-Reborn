@@ -14053,7 +14053,10 @@ off about 20 s later, the camera still):
 **Not checked:** the lights' own GPU cost. The event at real night. Other maps. A weaker GPU. Palms that bend in the
 wind (the draws have bone matrices too, c21): the lights stay on the trunk's upright axis.
 
-## D528: The white grass's tint swapped in its own draw as the snow builds up (the owner, 14 Dec 2026)
+> **Numbering (14 Dec 2026):** D533 to D537 below were D528 to D532 when written, which Krampus's night fixes (D528 to
+> D530) also used, so they were renumbered before the merge.
+
+## D533: The white grass's tint swapped in its own draw as the snow builds up (the owner, 14 Dec 2026)
 
 **Decision:** with `native_x_renderer_snow_grass_tint` (on) the draws of the grass drawn white (D428's
 Beach_Grass_01_C; the ferns and bushes too while D449's dusting is off) take a copy of their pixel shader whose samples
@@ -14084,10 +14087,10 @@ for one; the colour map is a resolved target, taken as linear.)
 the white x lime afterwards through the surface weather's mask, and every pixel the mask missed showed the lime.
 
 **Runs** (the Christmas event, Wake Island at dusk, snow lying 0.75, xmas_grass526's stops; 1920x1080, FSR 1; stops
-1 to 4 on, `BF_DEV_CVAR_AT` turned D528 off at 83 s, stops 6 to 9 the same views off; CE3B... made with fetch constant
+1 to 4 on, `BF_DEV_CVAR_AT` turned D533 off at 83 s, stops 6 to 9 the same views off; CE3B... made with fetch constant
 1 swapped and used for the grass's draws, FCA2... not drawn with the grass there):
 - xmas_tint528, the first try (toward a neutral of the sample's own brightness), with D447's grass part left out while
-  D528 was on: the blades lost the lime but stayed dim olive-khaki (stop 2's crop: 10722 pixels with green at or over
+  D533 was on: the blades lost the lime but stayed dim olive-khaki (stop 2's crop: 10722 pixels with green at or over
   red and over blue by 30, mean 102, 106, 63), against grey with D447 (293); before both (xmas_krampus153) neon lime
   (67988, mean 200, 206, 143). So D447 stays.
 - xmas_white528, the fixed snow target, with D447 and D448 on (the defaults): stop 2's crop 53 such pixels on against
@@ -14097,26 +14100,26 @@ the white x lime afterwards through the surface weather's mask, and every pixel 
   so the colour map's swap changes little there; making them white needs those passes changed (D447's grey and
   D448's cap), not the tint. The rocks' haze (stop 1) the same on and off.
 
-**After (xmas_white528b, the same stops; stops 1 to 4 all on, D529 off at 83 s, D528 off as well at 116 s):** the
+**After (xmas_white528b, the same stops; stops 1 to 4 all on, D534 off at 83 s, D533 off as well at 116 s):** the
 tint's fetch constant is format 6 (k_8_8_8_8), sign 0, not gamma (logged), so the target is given as it is (linear;
-the draw path encodes it if a gamma fetch is ever seen). Leaving D447's grey off the white grass (b) while D528 was on,
+the draw path encodes it if a gamma fetch is ever seen). Leaving D447's grey off the white grass (b) while D533 was on,
 tried in this run, left the blades olive to tan (the scene's light, and draws the swap does not reach), so D447's grass
 part stays on.
 
-## D529: D448 two ways: the white grass lifted to the lying snow's brightness (the owner, 14 Dec 2026)
+## D534: D448 two ways: the white grass lifted to the lying snow's brightness (the owner, 14 Dec 2026)
 
 **Decision:** with `native_x_renderer_snow_grass_lift` (on; precip_c.x's 131072) where the mask marks the white grass
 (b), its brightness goes toward the lying snow's under the same light both ways: what is over it held at it, what is
 darker lifted on D448's knee width (a blade with no light of its own reaches 0.63 of it), with D428's white; the
 texture's own light and shade kept as a ratio. Off: as D448 (only eased down).
 
-**Why:** after D528 the blades were grey-brown and darker than the snow round them, not white.
+**Why:** after D533 the blades were grey-brown and darker than the snow round them, not white.
 
-**Run:** xmas_white528b stop 2 against stop 7 (D529 off), with D447's grass part left out then: barely changed (the
+**Run:** xmas_white528b stop 2 against stop 7 (D534 off), with D447's grass part left out then: barely changed (the
 crop's mean 112, 104, 96 against 110, 102, 94; the blades olive to tan). xmas_white530 stop 3 (all on, D447's grass
 part back): light grey blades near the snow's brightness.
 
-## D530: The yellow haze where the snow lies thin taken off (the owner, 14 Dec 2026)
+## D535: The yellow haze where the snow lies thin taken off (the owner, 14 Dec 2026)
 
 **Decision:** with `native_x_renderer_snow_ground_haze` (on; precip_c.x's 262144) D447's ground test also takes ground
 that is yellow to lime (the light divided out: chroma over 0.12 to 0.3, blue the lowest, green over 0.55 to 0.8 of red,
@@ -14128,31 +14131,31 @@ front of snow", a bright yellow band all along the lying snow's edge and round r
 stop 3: about sRGB 149, 132, 95 next to the snow's 110, 106, 109: yellow (red over green), so D447's lime test (green
 over 0.9 of red, ground facing up) missed it.
 
-**Run:** xmas_white530 (stops 1 to 4 on, D530 off at 83 s, stops 6 to 9 off). Bright yellow pixels (red over blue by
+**Run:** xmas_white530 (stops 1 to 4 on, D535 off at 83 s, stops 6 to 9 off). Bright yellow pixels (red over blue by
 35, green over blue by 25, a sum over 300): stop 1 1185 against 63949 off; stop 3 8397 against 23193; the far view 447
 against 8960. The bands and the rocks' haloes are gone. It reaches the rocks' warm faces too, which turn a cool grey.
-The yellow specks on the acacia's leaf edges are not D530's (not ground) and stay.
+The yellow specks on the acacia's leaf edges are not D535's (not ground) and stay.
 
-## D531: The terrain's grass layers keep their own texture in snow (the owner, 14 Dec 2026)
+## D536: The terrain's grass layers keep their own texture in snow (the owner, 14 Dec 2026)
 
 **Decision:** with `native_x_renderer_snow_ground_own` (on) D428's white copies are no longer drawn for the terrain's
 grass layers (its kind kSnowGrassGround: WI/GC/IJ_grass_leaf_01_C, CS_grass_01_C, GC_ and IJ_sand_grass_01_C); the
-lying snow alone whitens the ground. The grass and scrub plants keep D428 (and D528). Off: as D428.
+lying snow alone whitens the ground. The grass and scrub plants keep D428 (and D533). Off: as D428.
 
 **Why:** the owner, from an older sheet whose second row (the snow starting to build) shows all the grassy ground and
 foliage glowing yellow-lime: "I think the glow issue is from earlier work when we were texturing the ground. The
 second row in this photo shows it". The terrain multiplies the grass layer by its colour map (lime), as the undergrowth
-does (D528), so a white grass layer drew a glowing yellow wherever the lying snow is thin.
-- **Not D528's swap:** the terrain's 296 pixel shaders name their samplers generically (sampler_Texture2,
+does (D533), so a white grass layer drew a glowing yellow wherever the lying snow is thin.
+- **Not D533's swap:** the terrain's 296 pixel shaders name their samplers generically (sampler_Texture2,
   sampler_ColorDetail at registers 1 to 9; their constant tables), so the colour map's fetch constant is not known
   for each; patching them would need each shader's microcode read. Not drawing the white copy takes the cause away.
-**Run:** xmas_d531 (the same stops; 1 to 4 on, D531 off at 83 s, 6 to 9 off; D528 to D530 on throughout). On, the
-snow's edges meet the rock and ground with no band: off, D530's grey shows as cool blue-grey bands along them (stop 1)
+**Run:** xmas_d531 (the same stops; 1 to 4 on, D536 off at 83 s, 6 to 9 off; D533 to D535 on throughout). On, the
+snow's edges meet the rock and ground with no band: off, D535's grey shows as cool blue-grey bands along them (stop 1)
 and as peach-tan bands round the rocks in the far view (stop 4 against 9). Stop 3's rock halo, pale off, is gone on.
-The close blades' colour is the same on and off (stop 2's crop 105, 98, 97 against 109, 102, 101): D528 to D530 set
+The close blades' colour is the same on and off (stop 2's crop 105, 98, 97 against 109, 102, 101): D533 to D535 set
 it.
 
-## D532: The broadleaf trees' leaves dusted with snow, and Wake Island's trunks kept from run-off (the owner, 14 Dec 2026)
+## D537: The broadleaf trees' leaves dusted with snow, and Wake Island's trunks kept from run-off (the owner, 14 Dec 2026)
 
 **Decision:** the profile's surface weather's mask (D447) lists the broadleaf trees' leaves as foliage the snow dusts
 and with no run-off (1 | 8), so D449's speckled dusting is laid on the acacias' crowns as on the palms: vertex shaders
@@ -14271,30 +14274,32 @@ The shots show flakes over the lower ground and the hut from above with it on, f
 
 **What:** `native_x_renderer_snow_undergrowth_white` (on): the undergrowth's own atlas of grass tufts, weeds and ferns
 (Textures/Undergrowth/UG_Set_01, the undergrowth's Smallplant_01 material, pixel shader FCA2AAACEE8BA471) is a kind of
-its own (kSnowUndergrowth), drawn white as the grass (D428) with D528's tint swap while it snows, even with D449's
+its own (kSnowUndergrowth), drawn white as the grass (D428) with D533's tint swap while it snows, even with D449's
 dusting on. The scrub (MEBushLeaves_01) keeps the dusting. Off: as D449 (UG_Set_01 dusted, not white).
 
 **Why:** the owner: "Grass looks neon green, not painted white", then "Yes, grass next". With the dusting on, UG_Set_01
-was a foliage plant, so D528 never swapped FCA2AAACEE8BA471's tint (run xmas_grassnear: only CE3B31894DF18360 was
+was a foliage plant, so D533 never swapped FCA2AAACEE8BA471's tint (run xmas_grassnear: only CE3B31894DF18360 was
 swapped) and D428 never whitened it.
 
 **Run:** xmas_grassnear2 (Wake at dusk, on foot by the hut and the wide view; on, off, then D543): FCA2AAACEE8BA471's
 tint swapped and UG_Set_01's white copy made. The tan streaks in the close snow by the hut did not change (blades
 108,96,90 on, 105,94,90 off, the snow beside them 107,103,105): they are not plants but the terrain's grass layer
-seen through the gaps in the lying snow (D531 keeps that layer the game's own, times the terrain's yellow colour map).
+seen through the gaps in the lying snow (D536 keeps that layer the game's own, times the terrain's yellow colour map).
 Still open.
 
-## D543: D530's ground toward the snow's white (a variant)
+## D543: D535's ground toward the snow's white (a variant)
 
-**What:** `native_x_renderer_snow_ground_haze_white` (off): D530's yellow to lime ground under the snow taken toward
+**What:** `native_x_renderer_snow_ground_haze_white` (off): D535's yellow to lime ground under the snow taken toward
 the lying snow's own lit colour (D428's albedo, 0.76, 0.79, 0.84, under the snow's light), by the snow's cover there,
 in place of grey, and held at the snow's brightness rather than 0.92 of it (precip_c.x's 524288).
 
-**Why:** the owner: "for D530, if we whitened it instead of grey, would the scene look brighter?"
+**Why:** the owner: "for D535 [then numbered D530], if we whitened it instead of grey, would the scene look brighter?"
 
-**Run:** xmas_grassnear2, mean luminance (0 to 255) with D530 grey, then white: on foot by the hut, the frame 106.9 to
+**Run:** xmas_grassnear2, mean luminance (0 to 255) with D535 grey, then white: on foot by the hut, the frame 106.9 to
 109.6 and its bottom third 93.1 to 95.7; the wide view 112.9 to 116.1 and 86.9 to 90.0. About 3% brighter, near the
 run's own drift (the same settings 3 to 4% apart over the run). Off by default until the owner has seen it.
+
+**Update (14 Dec 2026):** the owner chose grey: "Keep grey". It stays off by default.
 
 ## D545: the Christmas event's weather a dynamic storm (the blizzard)
 

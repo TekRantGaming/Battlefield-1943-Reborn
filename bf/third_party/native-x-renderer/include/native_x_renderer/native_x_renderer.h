@@ -200,7 +200,7 @@ struct Profile {
     uint8_t channels = 0;
   };
   SurfaceMaskShader surface_mask_shaders[24] = {};
-  // D528: the pixel shaders that multiply the grass's texture by a tint of their own (Battlefield 1943's undergrowth:
+  // D533: the pixel shaders that multiply the grass's texture by a tint of their own (Battlefield 1943's undergrowth:
   // its colour map, sampler_ugCacheColormap), and the texture fetch constant of that tint. In the draws of the grass
   // drawn white (D428), that tint goes toward a neutral of its own brightness as the snow builds up
   // (native_x_renderer_snow_grass_tint). 0: none.

@@ -76,7 +76,7 @@ class ShaderCache {
   // (spirv::MakeSnowPixelShader: the particles' colour made a cold white of their own light), made on a worker thread
   // the same way.
   Diligent::IShader* GetSnowShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
-  // D528: the grass's pixel shader with its tint (the textures of `fetch_constant`) taken toward a neutral by the system
+  // D533: the grass's pixel shader with its tint (the textures of `fetch_constant`) taken toward a neutral by the system
   // constants' soft_shadow[3] (spirv::MakeTintPixelShader), made on a worker thread the same way.
   Diligent::IShader* GetTintShader(rex::graphics::SpirvShader& shader, uint64_t modification, uint32_t fetch_constant,
                                    bool& pending);
@@ -107,7 +107,7 @@ class ShaderCache {
     HostShader* host;
     bool motion;  // the motion vertex shader of a translation already made
     bool snow = false;  // D419: the snow pixel shader of a translation already made
-    bool tint = false;  // D528: the tint pixel shader of a translation already made, of this fetch constant
+    bool tint = false;  // D533: the tint pixel shader of a translation already made, of this fetch constant
     uint32_t tint_fetch = 0;
   };
 
@@ -131,7 +131,7 @@ class ShaderCache {
   std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> host_shaders_;
   std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> motion_shaders_;
   std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> snow_shaders_;
-  std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> tint_shaders_;  // D528
+  std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> tint_shaders_;  // D533
 
   // The workers. The destructor takes no lock (at process exit a worker may have been terminated holding
   // one): workers wake up on their own to see `shutdown_`.
