@@ -194,14 +194,21 @@ struct LampModel {
   const char* blueprint;  // the start of the blueprint's reference (lower case)
   std::vector<LampPart> parts;
   float share = 1.0f;  // D170: the share of these objects lit (some houses lived in, the rest dark), by where they stand
+  // D528: on a breakable object, the index counts of the draws of the part that carries the lamps and of a part drawn
+  // while any of it stands (its ruin), from its mesh data's subsets (0: none; see NightLamp::intact).
+  uint32_t intact0 = 0, intact1 = 0, base0 = 0, base1 = 0;
 };
 
 const std::vector<LampModel>& Models() {
   // The lamppost's glasses (Level04_light): centres -0.48 / 0.48, 6.35, 0.42; each faces (-/+0.15, -0.93, 0.35).
+  // D528: the post breaks in three pieces over its ruin (Level02 to Level04, 20 health each; its top, Level04, carries
+  // the glasses and goes with any below it). Its mesh's subsets: Level04_light (12 indices, levels of detail 0 and 1)
+  // and Level04_metal (330, level 1) only on the top; ruin_wood (498, 351) on every piece and the ruin.
   static const std::vector<LampModel> models = {
       {"objects/beach_objects/lamppost_01/lamppost_01/",
        {{-0.48f, 6.33f, 0.42f, -0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM},
-        {0.48f, 6.33f, 0.43f, 0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM}}},
+        {0.48f, 6.33f, 0.43f, 0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM}},
+       1.0f, 12, 330, 498, 351},
       {"objects/beach_objects/bomb_lamp/bomb_lamp/", {{0.0f, 0.27f, 0.0f, 0.0f, 0.0f, 0.0f, 9.0f, 0.0f, 0.0f, 2.0f, 0.05f}}},
       // D170 (TekRantGaming, 14 Nov 2026, the night maps' lighting): each from the model's own parts
       // (tools/level_objects.py for where they stand, the meshes' part bounds for where on them).
@@ -429,6 +436,9 @@ void NightLampsFromLevel(const uint8_t* data, size_t size, const std::string& fo
         l.range = part.range;
         l.cone_inner = part.inner, l.cone_outer = part.outer;
         l.glow = part.glow;
+        l.intact[0] = model.intact0, l.intact[1] = model.intact1;  // D528
+        l.base[0] = model.base0, l.base[1] = model.base1;
+        for (int k = 0; k < 3; ++k) l.object[k] = r[12 + k];
         lamps.push_back(l);
       }
       break;
