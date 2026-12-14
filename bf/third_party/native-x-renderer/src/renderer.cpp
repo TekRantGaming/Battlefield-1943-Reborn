@@ -2235,6 +2235,7 @@ enum class Binding { kUnknown, kDepthOnly, kWithColor };
 namespace native_x_renderer {
 void DumpNextDraws(int count);  // draw.cpp
 bool MainCameraEyeNow(double eye[3]);  // native_x_renderer.cpp: SetMainCameraEye within a quarter second (D605)
+void NoteDepthClear();  // draw.cpp (D528: the held flag's diagnosis)
 bool ObjectMotionBlurPaused();  // native_x_renderer.cpp: SetObjectMotionBlurPaused within a quarter second
 }
 namespace native_x_renderer::renderer {
@@ -3369,6 +3370,7 @@ void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, floa
     CLEAR_DEPTH_STENCIL_FLAGS clear_flags = CLEAR_DEPTH_FLAG_NONE;
     if (depth) clear_flags |= CLEAR_DEPTH_FLAG;
     if (stencil) clear_flags |= CLEAR_STENCIL_FLAG;
+    if (depth) NoteDepthClear();
     g_device->recorder().Do([view = target->view, msaa = target->msaa_view, clear_flags, z, s](IDeviceContext* context) {
       context->SetRenderTargets(0, nullptr, view, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
       context->ClearDepthStencil(view, clear_flags, z, s, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);

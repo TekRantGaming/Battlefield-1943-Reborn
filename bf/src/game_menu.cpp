@@ -575,6 +575,12 @@ std::string SmgSightTuneGun(double v[6]);                       // fov.cpp: the 
 void SmgSightTuneSet(const double v[6], bool reset);            // fov.cpp: its values set
 extern std::atomic<bool> g_smg_tune_hold;                       // fov.cpp: the aim held for the pause menu's sliders
 bool SmgSightTakeSave(std::string& name, std::string& value);  // fov.cpp: a tuned value to save
+#if defined(BF_INTERNAL_TOOLS)
+bool CtfHoldTuneShown();                                       // ctf_pose.cpp: the flag hold sliders' values
+int CtfHoldTuneCount();
+void CtfHoldTuneGet(double* v);
+void CtfHoldTuneSet(const double* v, bool reset);
+#endif
 void GameCommand(const std::string& name, const std::string& args);  // auto_join.cpp: a command as the game's menu sends it
 std::map<std::string, std::pair<int, double>> TakeScoreEvents();  // auto_join.cpp: the HUD's score events
 bool LevelLoaded();
