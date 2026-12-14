@@ -194,6 +194,7 @@ set(BF1943_SOURCES
     src/squads_ui.cpp
     src/ctf.cpp
     src/ctf_ui.cpp
+    src/ctf_pose.cpp
     src/ctf_world.cpp
     src/gm_host.cpp
     src/private_match.cpp

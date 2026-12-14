@@ -87,6 +87,9 @@ namespace bf1943 {
 // The vertical field of view the main camera is drawn with this frame (radians, bf_fov's mapping included): the map
 // editor (map_editor.cpp) projects its markers and the pointer's ray with it.
 std::atomic<float> g_view_fov{0.0f};
+// The first person weapon's (and the arms') vertical field of view this frame, degrees as drawn (0: none yet): the
+// flag carrier's pole (ctf_pose.cpp) is drawn with the world's, and is moved to sit in the fist the arms show.
+std::atomic<float> g_weapon_fov_deg{0.0f};
 // The map editor's flat top view (map_editor.cpp, Shift T): the camera's vertical field of view in degrees while it is
 // on (a narrow one from high up, nearly orthographic); 0: off, the game's (and bf_fov's) as always.
 std::atomic<float> g_editor_fov_deg{0.0f};
@@ -654,6 +657,13 @@ bool SmgSightTakeSave(std::string& name, std::string& value) {
   g_tune_save_name.clear();
   return true;
 }
+#if defined(BF_INTERNAL_TOOLS)
+// Another tuner's setting to save with the menu's settings (ctf_pose.cpp, the flag hold sliders).
+void TuneSettingToSave(const std::string& name, const std::string& value) {
+  std::lock_guard lock(g_tune_mutex);
+  g_tune_save_name = name, g_tune_save_value = value;
+}
+#endif
 }  // namespace bf1943
 namespace {
 // The held weapon's name (SoldierWeaponData: its name's first and last characters at +0x0C and +0x10).
@@ -1123,6 +1133,7 @@ REX_HOOK_RAW(sub_821FAAF0) {
   }
   if (first_person_weapon) {  // with the field of view the weapon's view gets this frame
     const double answer = ctx.f1.f64;
+    bf1943::g_weapon_fov_deg.store(float(answer), std::memory_order_relaxed);
     if (held) {
       // (Not in a gun seat or the cockpit: the soldier's own zoom there would move the turret's picture as an SMG's.)
       if (!seat_view) {
