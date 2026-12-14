@@ -51,6 +51,9 @@ struct PrivateMatchOptions {
   // servers; -1: the map's own; else the count) and a round's time limit in minutes (0: none; a round then ends only
   // when a team has no tickets left).
   int tickets = 0, time_limit = 0;
+  // Capture the Flag (ctf.cpp, D322): the match's mode ("ctf"; empty: each level's own) and the captures that win.
+  std::string mode;
+  int captures = 3;
   // The map editor's match (map_editor.cpp): the server reads this game's maps folder and takes the editor's reload
   // requests from its control folder. Empty: an ordinary match.
   std::string maps_dir, editor_control;

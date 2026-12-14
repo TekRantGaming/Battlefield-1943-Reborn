@@ -41,6 +41,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "ctf.h"
 #include "world_sync.h"
 #include "xmas_boss.h"
 #include "xmas_coral.h"
@@ -101,7 +102,10 @@ std::atomic<float> g_left{1.0f};          // the share of its tickets the team w
 std::atomic<int> g_tickets_now{0};        // each team's tickets at this round's start; 0: no round's counters yet
 
 // The setting: > 0 a count the server's owner chose, 0 automatic, -1 the level's own.
-int TicketsSetting() { return std::clamp(REXCVAR_GET(bf_match_tickets), -1, 9999); }
+// Capture the Flag (ctf.cpp, D322): each team's tickets are the captures that win (a capture takes one off the other).
+int TicketsSetting() {
+  return bf1943::ctf::On() ? bf1943::ctf::Captures() : std::clamp(REXCVAR_GET(bf_match_tickets), -1, 9999);
+}
 double LimitSeconds() {
   // Santa's Air Raid (xmas_coral.cpp): its own match length (20 minutes) while a round of it runs.
   if (const double own = bf1943::xmas_coral::LimitSeconds(); own > 0.0) return own;
@@ -314,7 +318,9 @@ void MatchRulesTick(PPCContext& ctx, uint8_t* base) {
   PPCContext call = ctx;
   call.r3.u64 = loser;
   call.f1.f64 = 0.0;
+  bf1943::ctf::AllowTicketChange(true);  // (Capture the Flag holds every change but its own and this)
   sub_82335388(call, base);
+  bf1943::ctf::AllowTicketChange(false);
 }
 
 }  // namespace bf1943

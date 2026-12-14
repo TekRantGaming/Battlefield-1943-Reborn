@@ -207,6 +207,8 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_DEV_DEADOBJ_TEST=", 20) == 0 ||  // a fault: the restart test
                               _wcsnicmp(entry.c_str(), L"BF_DEV_SQUAD_AS=", 16) == 0 ||  // squads' tests (squads.cpp)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_STORM_WANDER=", 20) == 0 ||  // D522's timer, short
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_CTF_NEAR=", 16) == 0 ||  // Capture the Flag's (ctf.cpp)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_CTF_OWN_DROPPED=", 23) == 0 ||  // its return's test
                               _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0;
 #else
       const bool for_server = false;
@@ -479,6 +481,8 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
            // As the server manager's: 0 automatic (the map's own scaled to the size), -1 the map's own (match_rules.cpp).
            {"--bf_match_tickets", o.tickets > 0 ? std::to_string(std::min(o.tickets, 9999)) : o.tickets < 0 ? "-1" : "0"},
            {"--bf_match_time_limit", std::to_string(std::clamp(o.time_limit, 0, 600))},
+           {"--bf_match_mode", o.mode == "ctf" ? "ctf" : "conquest"},                  // D322
+           {"--bf_ctf_captures", std::to_string(std::clamp(o.captures, 1, 99))},
            {"--bf_world_admin_key", admin_key},
            {"--bf_gm_status_file", (dir / "status.json").string(), true},
            {"--bf_gm_parent_pid", std::to_string(own_pid)},

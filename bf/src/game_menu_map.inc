@@ -156,8 +156,9 @@
       if (p.shown >= 0) return p.shown;
       return p.owner == 0 ? 0 : team > 0 ? (p.owner == team ? 1 : 2) : p.owner;
     };
+    const bool ctf_flags = ctf::HideConquestFlags();  // Capture the Flag: no capture points, the two flags below
     for (const CapturePoint& p : points) {
-      if (p.letter < 0) continue;
+      if (p.letter < 0 || ctf_flags) continue;
       const int kind = kind_of(p);
       if (p.contested && int(ImGui::GetTime() * 4.0) % 2 == 1) continue;  // being taken: it blinks, as in the game
       const ImVec2 c = kept(to_screen(p.x, p.z), st(10));
@@ -177,6 +178,13 @@
         d->AddText(f.ui_bold, st(12.75f), ImVec2(c.x - lw * 0.5f, c.y - st(11) * 0.72f), kind == 0 ? kit::kInk : IM_COL32(255, 255, 255, 255), letter);
       }
     }
+    // Capture the Flag (ctf_ui.cpp, D322): each team's national flag where it is, at its base, with its carrier
+    // (blinking) or where it lies, kept at the map's edge as the points' flags are.
+    if (ctf_flags && icons)
+      for (const ctf::MapFlag& m : ctf::MapFlags()) {
+        const ctf::AtlasRect r = ctf::NationalFlagRect(m.team);
+        sprite(float(r.x), float(r.y), float(r.x + r.w), float(r.y + r.h), kept(to_screen(m.x, m.z), st(12)), st(30), st(19));
+      }
     // An arrow at `c` pointing along the world's (dx, dz), `r` long, or a disc when it points nowhere.
     auto arrow = [&](ImVec2 c, float dx, float dz, float r, ImU32 fill) {
       const ImVec2 heading = turned(dx, dz);  // on the map

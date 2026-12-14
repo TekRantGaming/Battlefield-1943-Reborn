@@ -49,6 +49,7 @@
 #include "capture_points.h"
 #include "flash_keys.h"
 #include "squads_ui.h"
+#include "ctf.h"
 #include "flash_spawn.h"
 
 REXCVAR_DECLARE(bool, bf_spawn_mouse_direct);
@@ -164,6 +165,7 @@ class SpawnMouseOverlay final : public rex::ui::ImGuiDialog {
     // Squad management (squads_ui.cpp): the answer box and the notice in a match, the squads panel beside the deploy
     // screen.
     squads::DrawOverlay(io, g_active.load(std::memory_order_relaxed) && !io.AppFocusLost, GameMenuOpen());
+    ctf::DrawOverlay(io, g_active.load(std::memory_order_relaxed), GameMenuOpen());  // Capture the Flag (ctf_ui.cpp, D322): the flags' row and markers
     if (!g_active.load(std::memory_order_relaxed)) return;
     if (io.AppFocusLost) return;
     if (io.DisplaySize.x < 16 || io.DisplaySize.y < 16) return;

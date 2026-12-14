@@ -72,6 +72,13 @@ REXCVAR_DEFINE_STRING(native_x_renderer_alpha_to_coverage, "blend", "NativeXRend
                       "where the alpha is at least 0.5: close to the game's MSAA) or dither (the shader's 2x2 pattern, "
                       "as on the console without MSAA). Default blend since hotfix 0.4.8.1 (Transparent edges: Smooth)");
 
+// D483: the flags' cloth (the user, 13 Dec 2026: "I noticed the flags have a transparency to them. Can we make that
+// solid/opaque?"). The game draws a capture point's flag with a particle-style pair (a quad list, VS 74C2EE64938F7712,
+// PS E20CB2628975A77D): premultiplied alpha, no depth written, its alpha a dissolve of a mask times a fade against
+// the scene's depth, so the cloth's back shows through its front and the world through both.
+REXCVAR_DEFINE_STRING(native_x_renderer_flag_cloth, "game", "NativeXRenderer",
+                      "The flags' cloth (D483): game (as the game draws it, see-through), depth (depth written where "
+                      "its alpha is at least 0.5, so its front hides its back) or solid (as depth, and not blended)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_keep_pipeline_cache, false, "NativeXRenderer",
                     "Keep DiligentCore's pipeline cache for the whole run (D173). Off: it is let go once the stored "
                     "pipelines are compiled and the cache is saved (the driver's binaries of every stored pipeline, "
@@ -196,6 +203,7 @@ struct DrawContext {
   bool alpha_to_coverage_blended;  // D69: no dither; a depth-writing draw tests alpha against 0.5
   bool depth_write;
   bool terrain_overlap;  // D263: a depth-writing terrain draw (its partition widened)
+  bool cut_half = false;  // D483: the flags' cloth, its alpha tested against 0.5 where it writes depth
 };
 
 namespace {
@@ -1095,6 +1103,20 @@ bool InlineExtent(std::span<const DrawPath::Copy> copies, uint32_t count, float 
   return out[0] <= out[1];
 }
 
+// D483: how a draw of the flags' cloth is drawn (native_x_renderer_flag_cloth): 0 as the game asks, 1 depth written
+// where alpha >= 0.5, 2 that and not blended. Each mode it draws them in is logged once.
+int FlagClothMode(uint64_t vs, uint64_t ps) {
+  if (vs != 0x74C2EE64938F7712ull || ps != 0xE20CB2628975A77Dull) return 0;
+  const std::string& mode = REXCVAR_GET(native_x_renderer_flag_cloth);
+  const int m = mode == "solid" ? 2 : mode == "depth" ? 1 : 0;
+  static int said = 0;
+  if (m && said != m) {
+    said = m;
+    REXLOG_INFO("[native_x_renderer] flag cloth (D483): drawn {}", m == 2 ? "solid" : "with depth");
+  }
+  return m;
+}
+
 // D249: every distinct draw of the game's that one of our own rules leaves out (the own sky's, the crosshair's), logged
 // once: the rule, its pixel and vertex shaders, vertex count and target size, so that a rule that takes more than it
 // was meant to shows in any log (D243: the sky's took every map's tyre tracks). tools/skip_audit.py names each pixel
@@ -1304,6 +1326,9 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       scope_mask_drawn_ = true;
   }
   reg::RB_DEPTHCONTROL depth_control = draw_util::GetNormalizedDepthControl(regs);
+  // D483: the flags' cloth writes depth (its alpha cut at 0.5 in FillSystemConstants).
+  const int flag_cloth = pixel_shader ? FlagClothMode(vertex_shader->GetUcodeDataHash(), pixel_shader->GetUcodeDataHash()) : 0;
+  if (flag_cloth && depth_control.z_enable) depth_control.z_write_enable = 1;
   uint32_t param_gen_position = UINT32_MAX;
   uint32_t interpolator_mask =
       pixel_shader ? vertex_shader->GetWritesInterpolators() &
@@ -1369,12 +1394,12 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         float vp[4];
         std::memcpy(vp, &regs[0x210F], sizeof(vp));
         REXLOG_INFO("[native_x_renderer] draw dump {}: prim {} count {} index type {}; VS {:016X} PS {:016X}; surface "
-                    "{:08X} color {:08X} depth {:08X} modecontrol {:08X} depthcontrol {:08X}; scissor {:08X} {:08X}; "
-                    "viewport scale {:.1f} {:.1f} offset {:.1f} {:.1f}",
+                    "{:08X} color {:08X} depth {:08X} modecontrol {:08X} depthcontrol {:08X} blend {:08X} colorcontrol "
+                    "{:08X}; scissor {:08X} {:08X}; viewport scale {:.1f} {:.1f} offset {:.1f} {:.1f}",
                     dumped, uint32_t(primitives.guest_primitive_type), primitives.guest_draw_vertex_count,
                     uint32_t(primitives.index_buffer_type), vs_hash, pixel_shader ? pixel_shader->GetUcodeDataHash() : 0,
-                    regs[0x2000], regs[0x2001], regs[0x2002], regs[0x2208], regs[0x2200], regs[0x2081], regs[0x2082],
-                    vp[0], vp[2], vp[1], vp[3]);
+                    regs[0x2000], regs[0x2001], regs[0x2002], regs[0x2208], regs[0x2200], regs[0x2201], regs[0x2202],
+                    regs[0x2081], regs[0x2082], vp[0], vp[2], vp[1], vp[3]);
       }
     }
     // NXR_DUMP_VS=<hash>: that vertex shader's microcode (the SDK's disassembly) and the fetch constants of its first
@@ -2146,6 +2171,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       target.op = target.op_alpha = uint8_t(BLEND_OPERATION_ADD);
     }
   }
+  if (flag_cloth == 2)  // D483: solid, as the game's opaque meshes
+    for (uint32_t i = 0; i < render_target_count; ++i) state.targets[i].blend_enable = 0;
   // D163: whether each color target's last draw blended.
   for (uint32_t i = 0; i < render_target_count; ++i) {
     if (render_target_views[i] && targets[i]) targets[i]->last_draw_blended = state.targets[i].blend_enable != 0;
@@ -2333,7 +2360,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       state.depth_enable && state.depth_write && !state.targets[0].blend_enable &&
       (TerrainHeightBinding(regs, *vertex_shader) || (pixel_shader && GroundKind(pixel_shader->GetUcodeDataHash())));
   DrawContext draw{&regs, &primitives, &viewport_info, polygonal, used_texture_mask, alpha_to_coverage_blended,
-                   state.depth_enable && state.depth_write, terrain_overlap};
+                   state.depth_enable && state.depth_write, terrain_overlap, flag_cloth != 0};
   FillSystemConstants(draw);
   uploads_.count = 0;
   {
@@ -5476,7 +5503,7 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
   xenos::CompareFunction alpha_test =
       colorcontrol.alpha_test_enable ? colorcontrol.alpha_func : xenos::CompareFunction::kAlways;
   float alpha_reference = regs.Get<float>(rg::XE_GPU_REG_RB_ALPHA_REF);
-  if (draw.alpha_to_coverage_blended && draw.depth_write) {
+  if ((draw.alpha_to_coverage_blended || draw.cut_half) && draw.depth_write) {
     // D69: depth where the alpha is at least 0.5, or where the game's own test is stricter.
     if (alpha_test == xenos::CompareFunction::kAlways) {
       alpha_test = xenos::CompareFunction::kGreaterEqual;

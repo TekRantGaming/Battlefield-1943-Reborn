@@ -39,6 +39,7 @@
 #include "custom_maps.h"    // a custom map's own world (map_file.h World)
 #include "server_stats.h"   // each player's counts, sent with the status
 #include "squads.h"         // the players' squad requests (docs/SQUADS.md)
+#include "ctf.h"  // Capture the Flag's state to every player (D322)
 #include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "port/weather_presets.h"      // the weather's presets by category, and the climate part (WeatherSphere)
 #include "port/storm_wander.h"         // D522: a dynamic storm's intensity on a timer (WeatherSphere)
@@ -360,7 +361,12 @@ class Host;
 constexpr int kCommsProtocol = 1;
 enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster, kCVoice, kCVoiceRelay, kCBye, kCRefused,
                  // Squad management (docs/SQUADS.md): a game's request, the squads' state to all, a note to one.
-                 kCSquad = 14, kCSquads = 15, kCSquadNote = 16 };
+                 kCSquad = 14, kCSquads = 15, kCSquadNote = 16,
+                 // Capture the Flag (ctf.cpp, D322): the flags and the last event, to everyone.
+                 // (17 to 19 are the official server's events, boss and Air Raid: comms.cpp)
+                 kCCtf = 20,
+                 // A carrier's drop key (ctf.cpp CarrierInput): his flag drops where he stands.
+                 kCCtfDrop = 21 };
 constexpr size_t kChatMax = 200, kVoiceMax = 400;
 constexpr float kVoiceRange = 80.0f;
 
@@ -1485,6 +1491,8 @@ class Host {
     } else if (kind == kCSquad && body.size() >= 3) {
       const int n = u8(2);
       bf1943::squads::Request(client->name, uint8_t(u8(0)), u8(1), body.substr(3, size_t(std::max(n, 0))));
+    } else if (kind == kCCtfDrop) {
+      bf1943::ctf::AskedToDrop(client->name);
     } else if (kind == kCBye) {
       Note(fmt::format("comms: {} out", client->name));
       const std::string name = client->name;
@@ -1581,6 +1589,17 @@ class Host {
     }
     for (const CommsClient& c : comms) CommsSend(kCSquads, body, c.addr);
   }
+  // Capture the Flag (ctf.cpp): its state to everyone twice a second and at once on a change (each game shows the
+  // flags while it gets it; the last event's number tells a game a new one).
+  uint32_t ctf_sent = 0;
+  Clock::time_point ctf_at{};
+  void CtfTick(Clock::time_point now) {
+    uint32_t version = 0;
+    const std::string body = bf1943::ctf::HostBody(&version);
+    if (body.empty() || comms.empty() || (version == ctf_sent && now - ctf_at < std::chrono::milliseconds(500))) return;
+    ctf_sent = version, ctf_at = now;
+    for (const CommsClient& c : comms) CommsSend(kCCtf, body, c.addr);
+  }
   void CommsTick(Clock::time_point now) {
     ReadRestartNotice(now);
     for (auto it = broadcast_due.begin(); it != broadcast_due.end();) {
@@ -1613,6 +1632,7 @@ class Host {
                        l.text.substr(0, 80)));
     }
     SquadsTick(now);
+    CtfTick(now);
     if (!comms.empty() && now - roster_at > std::chrono::seconds(5)) {
       roster_at = now;
       Bytes body(1, char(std::min<size_t>(comms.size(), 64)));

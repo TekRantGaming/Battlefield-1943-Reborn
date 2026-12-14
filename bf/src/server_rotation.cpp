@@ -357,6 +357,9 @@ void TeamBalanceTick(PPCContext& ctx, uint8_t* base);  // team_balance.cpp: once
 namespace squads {
 void ServerTick(PPCContext& ctx, uint8_t* base);  // squads.cpp: the players' squad requests
 }
+namespace ctf {
+void ServerTick(PPCContext& ctx, uint8_t* base);  // ctf.cpp: Capture the Flag's rules (D322)
+}
 void BotsLevelChange();                               // bots.cpp: the old level's spawn points and bots gone
 void BotsTick(PPCContext& ctx, uint8_t* base);        // bots.cpp: every tick
 #if defined(BF_DEV_TOOLS)
@@ -1214,6 +1217,7 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::TeamBalanceTick(ctx, base);  // team_balance.cpp: an uneven match evened, a player who has died at a time
   bf1943::BotsTick(ctx, base);  // bots.cpp: the bots made, spawned and driven
   bf1943::squads::ServerTick(ctx, base);  // squads.cpp: the players' squad requests (docs/SQUADS.md)
+  bf1943::ctf::ServerTick(ctx, base);  // ctf.cpp: Capture the Flag (D322), on a server that plays it
 #if defined(BF_DEV_TOOLS)
   bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: BF_BENCH_EXPLODE (tools/bench)
 #endif
