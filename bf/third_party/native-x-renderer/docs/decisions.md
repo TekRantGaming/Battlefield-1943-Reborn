@@ -14052,3 +14052,41 @@ off about 20 s later, the camera still):
 
 **Not checked:** the lights' own GPU cost. The event at real night. Other maps. A weaker GPU. Palms that bend in the
 wind (the draws have bone matrices too, c21): the lights stay on the trunk's upright axis.
+
+## D528: The white grass's tint swapped in its own draw as the snow builds up (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_tint` (on) the draws of the grass drawn white (D428's
+Beach_Grass_01_C; the ferns and bushes too while D449's dusting is off) take a copy of their pixel shader whose samples
+of the undergrowth's colour map go toward a neutral of their own brightness, in step with D428's white: rgb =
+mix(rgb, hue x luminance(rgb), white), the hue a slightly blue white (0.97, 0.99, 1.0, D447's) at a luminance of 1.
+- **The tint:** the undergrowth's pixel shaders (FCA2AAACEE8BA471, CE3B31894DF18360; their constant tables, read from
+  the game's shader resources) sample sampler_Texture and sampler_ugCacheColormap, the undergrowth's colour map cache
+  (s2 and s1 in CE3B..., s1 and s2 in FCA2...; a sampler's register is its fetch constant, as the shadow map's s0 is
+  D197's 0). CE3B...'s microcode: the colour is the colour map times two, scaled about it by the grass texture's alpha
+  (cm + c250.y x cm x (2a - 1)), times the light. So the grass's colour is the colour map's, not its texture's: D428's
+  white copy of the texture changes little, and white x lime stayed lime. The colour map is drawn per cell by the
+  game and is shared with the ferns, so it is not recoloured as a texture; the grass's draws swap it in the shader.
+- **How:** the profile lists the shaders and the colour map's fetch constant (`Profile::grass_tint_shaders`). Such a
+  draw that binds the grass's texture takes `spirv::MakeTintPixelShader`'s copy (each four-component sample of the
+  translator's xe_texture<n>_* followed by the mix; made on a shader worker as D419's), with (hue, amount) in the
+  system constants' soft_shadow[3], reserved by D197, filled for these draws only. Until it is ready, the game's own.
+- **Dust:** no dust cover builds up in the renderer yet. The row takes a hue and an amount; when a dust cover exists,
+  its colour and build-up go in it the same way (renderer.cpp, next to SnowGrassStep), the larger build-up winning.
+- **Kept:** D447 (its grass part too), D448, D526, D527. The run below shows D447's grass part is not made redundant:
+  with D528 alone the blades lose the lime but keep the game's own light (the hemisphere's ground colour and the dusk
+  sun, olive to khaki), where D447 puts the lying snow's light on them. The terrain's grass layer (the yellow haze
+  round rocks where the snow thins) is the terrain shaders' colour map, shared with every ground layer, and stays
+  D447's ground test.
+
+**Why:** the owner: "Why aren't we just coloring the actual texture snow-white? Wouldn't that solve the grass?" and
+"Yeah that tint should be swapped when snow or dust is built up." Every fix so far (D447, D448, D526, D527) corrected
+the white x lime afterwards through the surface weather's mask, and every pixel the mask missed showed the lime.
+
+**Run:** xmas_tint528 (the Christmas event, Wake Island at dusk, snow lying 0.75, xmas_grass526's stops; 1920x1080,
+FSR 1): stops 1 to 4 with D528 on, `BF_DEV_CVAR_AT` turned it off at 83 s, stops 6 to 9 the same views off. Log: CE3B...
+made with fetch constant 1 swapped, used for the grass's draws; FCA2... was not drawn with the grass there. To compare
+D528 alone, the build used for the run also left D447's grass part out while D528 was on (reverted after the run; not
+in this change). Stop 2 next to the hut: the blades olive-khaki with D528 alone (pixels with green at or over red and
+over blue by 30: 10722 in the grass's crop, mean 102, 106, 63), grey with D447 (293); before both, run xmas_krampus153,
+neon lime (67988, mean 200, 206, 143). The rocks' haze (stop 1) the same on and off.
+

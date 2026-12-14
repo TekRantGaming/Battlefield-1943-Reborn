@@ -200,6 +200,15 @@ struct Profile {
     uint8_t channels = 0;
   };
   SurfaceMaskShader surface_mask_shaders[24] = {};
+  // D528: the pixel shaders that multiply the grass's texture by a tint of their own (Battlefield 1943's undergrowth:
+  // its colour map, sampler_ugCacheColormap), and the texture fetch constant of that tint. In the draws of the grass
+  // drawn white (D428), that tint goes toward a neutral of its own brightness as the snow builds up
+  // (native_x_renderer_snow_grass_tint). 0: none.
+  struct GrassTintShader {
+    uint64_t pixel_shader = 0;
+    uint32_t fetch_constant = 0;
+  };
+  GrassTintShader grass_tint_shaders[4] = {};
   // D197: the pixel shaders' texture fetch constant of the game's sun shadow map, a stacked depth texture with a
   // cascade a layer, which they filter themselves with point taps at half texel offsets (Battlefield 1943: 0, its
   // outdoorLightShadowmapTexture). The translator then gives their compares a softer filter whose penumbra widens

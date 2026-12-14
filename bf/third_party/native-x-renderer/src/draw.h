@@ -413,6 +413,17 @@ class DrawPath {
   // D504: the vehicles' draws marked in its alpha at 0.8 (no lying snow on them), with snow lying.
   void SetSurfaceMaskSnowVehicles(bool on) { surface_mask_snow_vehicles_ = on; }
   void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
+  // D528: the profile's grass tint shaders (Profile::grass_tint_shaders), and once a frame the tint's swap: (hue, amount)
+  // for the system constants' soft_shadow[3] of the white grass's draws (amount 0: the game's own tint), and whether
+  // the ferns and bushes are left green (D449's dusting on: their tint left as it is).
+  void SetGrassTintShaders(const native_x_renderer::Profile::GrassTintShader* shaders, size_t count) {
+    for (size_t i = 0; i < std::size(grass_tint_shaders_); ++i)
+      grass_tint_shaders_[i] = i < count ? shaders[i] : native_x_renderer::Profile::GrassTintShader{};
+  }
+  void SetGrassTint(const float row[4], bool foliage_dust) {
+    for (int i = 0; i < 4; ++i) grass_tint_[i] = row[i];
+    grass_tint_foliage_dust_ = foliage_dust;
+  }
   // D507: the vehicles' bodies (the D217 list) left out of the blocker map while it snows (no lee behind them).
   void SetBlockerSkipVehicles(bool on) { blocker_skip_vehicles_ = on; }
   bool HasSurfaceMask() const { return !surface_draws_.empty(); }
@@ -590,6 +601,10 @@ class DrawPath {
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_vehicle_ps_;  // D504
   uint64_t ao_keep_out_vs_[4] = {};
   bool ao_keep_out_on_ = false;
+  native_x_renderer::Profile::GrassTintShader grass_tint_shaders_[4] = {};  // D528
+  float grass_tint_[4] = {};
+  bool grass_tint_foliage_dust_ = true;
+  bool grass_tint_draw_ = false;  // this draw's pixel shader is D528's (FillSystemConstants fills soft_shadow[3])
   bool keep_out_failed_ = false;
   std::vector<XmasDraw> keep_out_draws_;
   std::vector<uint8_t> keep_out_data_;

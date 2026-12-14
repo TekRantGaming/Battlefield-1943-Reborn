@@ -486,4 +486,134 @@ std::vector<uint32_t> MakeSnowPixelShader(const uint32_t* words, size_t word_cou
   return module;
 }
 
+// D528: see spirv_patch.h.
+std::vector<uint32_t> MakeTintPixelShader(const uint32_t* words, size_t word_count, uint32_t fetch_constant) {
+  if (word_count < kHeaderWords) return {};
+  constexpr uint32_t kOpExtInst = 12, kOpConstantComposite = 44, kOpVectorShuffle = 79, kOpVectorTimesScalar = 142,
+                     kOpDot = 148, kOpCompositeConstruct = 80, kOpCompositeExtract = 81, kOpSampledImage = 86,
+                     kOpImageSampleImplicitLod = 87, kOpImageSampleExplicitLod = 88,
+                     kOpImageSampleProjImplicitLod = 91, kOpImageSampleProjExplicitLod = 92, kOpImageFetch = 95,
+                     kGlslFMix = 46;
+  const std::string prefix = "xe_texture" + std::to_string(fetch_constant) + "_";
+  uint32_t bound = words[3];
+  uint32_t type_float = 0, type_vec3 = 0, type_vec4 = 0, type_uint = 0, glsl = 0, system = 0, system_struct = 0;
+  int32_t soft_shadow_member = -1;
+  std::unordered_map<uint32_t, std::string> names;  // id -> OpName
+  std::unordered_map<uint32_t, uint32_t> textures;   // the fetch constant's texture variables
+  size_t first_function = 0;
+  for (size_t i = kHeaderWords; i < word_count;) {
+    const uint32_t opcode = words[i] & 0xFFFF, count = words[i] >> 16;
+    if (!count || i + count > word_count) return {};
+    const uint32_t* op = words + i + 1;
+    switch (opcode) {
+      case kOpExtInstImport:
+        if (count >= 3 && ReadString(op + 1, count - 2) == "GLSL.std.450") glsl = op[0];
+        break;
+      case kOpName:
+        if (count >= 3) names[op[0]] = ReadString(op + 1, count - 2);
+        break;
+      case kOpMemberName:
+        if (count >= 4 && ReadString(op + 2, count - 3) == "soft_shadow") {
+          system_struct = op[0];
+          soft_shadow_member = int32_t(op[1]);
+        }
+        break;
+      case kOpTypeFloat:
+        if (op[1] == 32) type_float = op[0];
+        break;
+      case kOpTypeInt:
+        if (op[1] == 32 && op[2] == 0) type_uint = op[0];
+        break;
+      case kOpTypeVector:
+        if (type_float && op[1] == type_float && op[2] == 3) type_vec3 = op[0];
+        if (type_float && op[1] == type_float && op[2] == 4) type_vec4 = op[0];
+        break;
+      case kOpVariable:
+        if (count >= 4) {
+          auto n = names.find(op[1]);
+          if (n != names.end() && n->second == "xe_uniform_system_constants") system = op[1];
+          if (n != names.end() && n->second.compare(0, prefix.size(), prefix) == 0) textures[op[1]] = 1;
+        }
+        break;
+      case kOpFunction:
+        if (!first_function) first_function = i;
+        break;
+    }
+    i += count;
+  }
+  if (!type_float || !type_vec4 || !glsl || !system || !system_struct || soft_shadow_member < 0 || textures.empty() ||
+      !first_function)
+    return {};
+
+  std::vector<uint32_t> declarations;
+  auto float_bits = [](float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return u;
+  };
+  if (!type_vec3) {
+    type_vec3 = bound++;
+    declarations.insert(declarations.end(), {(4u << 16) | kOpTypeVector, type_vec3, type_float, 3});
+  }
+  if (!type_uint) {
+    type_uint = bound++;
+    declarations.insert(declarations.end(), {(4u << 16) | kOpTypeInt, type_uint, 32, 0});
+  }
+  auto constant = [&](float f) {
+    const uint32_t id = bound++;
+    declarations.insert(declarations.end(), {(4u << 16) | kOpConstant, type_float, id, float_bits(f)});
+    return id;
+  };
+  const uint32_t l0 = constant(0.2126f), l1 = constant(0.7152f), l2 = constant(0.0722f);
+  const uint32_t luma_vec = bound++, member_id = bound++, row_id = bound++, pointer_vec4 = bound++;
+  declarations.insert(declarations.end(), {(6u << 16) | kOpConstantComposite, type_vec3, luma_vec, l0, l1, l2});
+  declarations.insert(declarations.end(), {(4u << 16) | kOpConstant, type_uint, member_id, uint32_t(soft_shadow_member)});
+  declarations.insert(declarations.end(), {(4u << 16) | kOpConstant, type_uint, row_id, 3u});
+  declarations.insert(declarations.end(), {(4u << 16) | kOpTypePointer, pointer_vec4, kStorageClassUniform, type_vec4});
+
+  // One pass: the loads of the fetch constant's images, the sampled images made of them, and after each of their
+  // four-component samples the tint taken toward the neutral (the sample's own result id kept for its users).
+  std::unordered_map<uint32_t, uint32_t> images, sampled;
+  std::vector<uint32_t> module(words, words + kHeaderWords);
+  module.reserve(word_count + declarations.size() + 256);
+  uint32_t patched = 0;
+  for (size_t i = kHeaderWords; i < word_count;) {
+    const uint32_t opcode = words[i] & 0xFFFF, count = words[i] >> 16;
+    const uint32_t* op = words + i + 1;
+    if (i == first_function) module.insert(module.end(), declarations.begin(), declarations.end());
+    if (opcode == kOpLoad && count >= 4 && textures.count(op[2])) images[op[1]] = 1;
+    if (opcode == kOpSampledImage && count >= 5 && images.count(op[2])) sampled[op[1]] = 1;
+    const bool sample = (opcode == kOpImageSampleImplicitLod || opcode == kOpImageSampleExplicitLod ||
+                         opcode == kOpImageSampleProjImplicitLod || opcode == kOpImageSampleProjExplicitLod) &&
+                        count >= 5 && sampled.count(op[2]);
+    const bool fetch = opcode == kOpImageFetch && count >= 5 && images.count(op[2]);
+    if ((sample || fetch) && op[0] == type_vec4) {
+      const uint32_t result = op[1];
+      const uint32_t raw = bound++, pointer = bound++, row = bound++, rgb = bound++, luma = bound++, hue = bound++,
+                     amount = bound++, target = bound++, amount3 = bound++, mixed = bound++;
+      const size_t at = module.size();
+      module.insert(module.end(), words + i, words + i + count);
+      module[at + 2] = raw;
+      module.insert(module.end(), {(6u << 16) | kOpAccessChain, pointer_vec4, pointer, system, member_id, row_id});
+      module.insert(module.end(), {(4u << 16) | kOpLoad, type_vec4, row, pointer});
+      module.insert(module.end(), {(8u << 16) | kOpVectorShuffle, type_vec3, rgb, raw, raw, 0, 1, 2});
+      module.insert(module.end(), {(5u << 16) | kOpDot, type_float, luma, rgb, luma_vec});
+      module.insert(module.end(), {(8u << 16) | kOpVectorShuffle, type_vec3, hue, row, row, 0, 1, 2});
+      module.insert(module.end(), {(5u << 16) | kOpCompositeExtract, type_float, amount, row, 3});
+      module.insert(module.end(), {(5u << 16) | kOpVectorTimesScalar, type_vec3, target, hue, luma});
+      module.insert(module.end(), {(6u << 16) | kOpCompositeConstruct, type_vec3, amount3, amount, amount, amount});
+      module.insert(module.end(), {(8u << 16) | kOpExtInst, type_vec3, mixed, glsl, kGlslFMix, rgb, target, amount3});
+      module.insert(module.end(), {(9u << 16) | kOpVectorShuffle, type_vec4, result, mixed, raw, 0, 1, 2, 6});
+      ++patched;
+      i += count;
+      continue;
+    }
+    module.insert(module.end(), words + i, words + i + count);
+    i += count;
+  }
+  if (!patched) return {};
+  module[3] = bound;
+  return module;
+}
+
 }  // namespace native_x_renderer::spirv
