@@ -409,6 +409,7 @@ class DrawPath {
   void SetSurfaceMaskVehicles(bool on) { surface_mask_vehicles_ = on; }  // D481: the vehicles' draws in its alpha
   // D504: the vehicles' draws marked in its alpha at 0.8 (no lying snow on them), with snow lying.
   void SetSurfaceMaskSnowVehicles(bool on) { surface_mask_snow_vehicles_ = on; }
+  void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
   // D507: the vehicles' bodies (the D217 list) left out of the blocker map while it snows (no lee behind them).
   void SetBlockerSkipVehicles(bool on) { blocker_skip_vehicles_ = on; }
   bool HasSurfaceMask() const { return !surface_draws_.empty(); }
@@ -574,6 +575,7 @@ class DrawPath {
   uint8_t surface_mask_channels_ = 15;  // D475
   bool surface_mask_vehicles_ = false;  // D481
   bool surface_mask_snow_vehicles_ = false;  // D504
+  bool surface_mask_near_ = true;  // D527
   bool blocker_skip_vehicles_ = false;  // D507
   bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
   bool surface_failed_ = false;

@@ -638,6 +638,10 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_match, true, "NativeXRenderer",
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_blades, true, "NativeXRenderer",
                     "D526: D447 and D448 on the white grass's blades however far off (they were taken for the ground "
                     "under them past a few metres, and drew neon lime and brighter than the snow). Off: as D448");
+REXCVAR_DEFINE_BOOL(native_x_renderer_surface_mask_near, true, "NativeXRenderer",
+                    "D527: the surface weather's mask drawn where its draws are at or a hair nearer than the scene's "
+                    "depth (8 of its least steps), not equal alone: far off the grass's and foliage's edges were "
+                    "missed and kept the game's lime. Off: equal, as D447");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_foliage, true, "NativeXRenderer",
                     "D449: snow on the upper parts of foliage: a speckled dusting on the leaves and fronds that face up "
                     "(palms, bushes, ferns, grass), growing and melting with the lying snow; the ferns and bushes no "
@@ -7435,6 +7439,7 @@ void ExecutePresent(const Command& c) {
                                    (snow_vehicles ? 32 : 0)));
     g_draw->SetSurfaceMaskVehicles(puddle_mask);
     g_draw->SetSurfaceMaskSnowVehicles(snow_vehicles);
+    g_draw->SetSurfaceMaskNear(REXCVAR_GET(native_x_renderer_surface_mask_near));  // D527
     // D507: no vehicle in the blocker map while snow falls or lies (no bare lee behind a tank, no flakes ended in it).
     g_draw->SetBlockerSkipVehicles(REXCVAR_GET(native_x_renderer_snow_no_vehicle_lee) &&
                                    (g_own_sky.SnowGrassTarget() > 0.001f || g_own_sky.SnowFallingHere() > 0.001f));

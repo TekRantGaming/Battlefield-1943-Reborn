@@ -13796,3 +13796,19 @@ with green over blue by more than 40 (of 255) in the grass's part of the frame: 
 blades' dark edges) against 42133 off (194, 195, 130); stop 2 4003 against 34948; the wide view (stop 4) 6464
 against 15841. Far off a few yellowish pixels are left on the blades' edges. The rocks' fringe (stop 1) is the same
 on and off.
+
+## D527: The surface weather's mask at or a hair nearer than the scene's depth (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_surface_mask_near` (on) the mask's draws that wrote depth are tested at or a
+hair nearer than what they wrote (8 of the depth's least steps toward the eye, on top of the draw's own bias), as the
+sea's mask already is, in place of equal alone. Off: equal, as D447.
+
+**Why:** the owner, after D526: "Grass is still showing green, and I also noticed at distances there's some sort of
+bright green ghosting on the sides of foliage and trees. This might be what's causing the grass to still have a
+bright green rim". In run xmas_grass526 (D526 on) the far blades were grey-white with scattered lime pixels on their
+edges and tips, and the undergrowth's bushes had lime pixels round their sides. The mask's draws use the draw's
+vertex shader drawn again (the motion pass's copy); its depth can round differently, most where a card is seen
+edge-on (the depth changes fastest across a pixel there). Pixels it missed had no D447 or D448: the white copy
+through the game's lime tint. It is a still rim, not ghosting: the run had no temporal antialiasing (FXAA, FSR 1). The
+sea's mask met the same (equal alone missed scattered pixels far off, run shore_on2) and the bias of 8 is its value.
+The coloured specks on the palms' trunks are D416's lights.

@@ -5317,6 +5317,15 @@ void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vert
   over.render_target_count = 1;
   over.samples = 1;
   if (state.depth_write) over.depth_func = uint8_t(COMPARISON_FUNC_EQUAL);
+  // D527: at or a hair nearer than what the draw wrote, as the sea's mask (run shore_on2 there: equal alone missed
+  // scattered pixels far off by a rounding of the depth drawn again; a bias of 8 of the depth's least steps toward
+  // the eye). Equal alone left the white grass's and the foliage's edges far off unmarked: their lime showed there.
+  const bool reversed = state.depth_func == COMPARISON_FUNC_GREATER || state.depth_func == COMPARISON_FUNC_GREATER_EQUAL;
+  const bool forward = state.depth_func == COMPARISON_FUNC_LESS || state.depth_func == COMPARISON_FUNC_LESS_EQUAL;
+  if (state.depth_write && surface_mask_near_ && (reversed || forward)) {
+    over.depth_func = uint8_t(reversed ? COMPARISON_FUNC_GREATER_EQUAL : COMPARISON_FUNC_LESS_EQUAL);
+    over.depth_bias = state.depth_bias + (reversed ? 8 : -8);
+  }
   over.depth_write = 0;
   over.stencil_enable = 0;
   over.stencil_read_mask = over.stencil_write_mask = 0;
