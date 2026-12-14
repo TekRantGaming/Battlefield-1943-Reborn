@@ -14347,3 +14347,47 @@ brightened what was behind them by a median of +58 to +60 %, against the referen
 The measured target is 7.9 %, a median of +14 % and the frame +1.5 %. The median sits above +14 % because a solid core
 is all peak, where the measured flakes fall off from theirs. The share of pixels is higher here because the storm's
 Light snows heavily (D545's update).
+
+**D545, update (14 Dec 2026).** The user: "Let's have light storm be what rolls most commonly, with a less-than-common
+chance to roll a medium storm". The event's picks, both the first level and each change, are now Light 75 % and
+Medium 25 %. 75/25 is our reading of "less-than-common"; `--christmas-storm-medium` adjusts it (the share over Light,
+spread evenly over the levels up to `--christmas-storm-max`). A pick of the level the storm is already at holds it
+for another interval. tools/test_christmas_storm.py checks the split over many rolls (75 % within 1 to 1.5 %, for the
+first level and for the changes) and the event's world on and off.
+
+## D547: the blizzard's Light to Heavy from its Soft
+
+**The user:** "I thought light storm was barely any snowflakes falling".
+
+**Why Light snowed hard:** the preset, not the game. Blizzard Light was 1/4 of the way along the straight line in the
+knobs from the original's Snow preset to its Blizzard. That Snow already falls at 0.65 of the full snowfall, so Light
+fell at 0.74 (weather 0.816), Medium at 0.82 and Heavy at 0.91. D523 changed the category's Soft but left these rows on
+the old base. Run xmas_storm2: the host sent the Light row unchanged (clouds 89 %, weather 82.9 %, wind 52 %, fog 72 %).
+In the game nothing multiplied it further:
+- the event's 0.65·fall and 0.22·fall apply only to Santa's Air Raid;
+- the boss was not in its stage;
+- D540's counts follow the snowfall;
+- the game's fog is the host's.
+
+**What:** Light, Medium and Heavy are on the same straight line, now from the blizzard's Soft (0.70, a precipitation
+of 0.02, wind 0.089, fog 0.5) to its Full, at 1/4, 2/4 and 3/4 (WeatherSphere weather_presets.cpp and gmhost.py; their
+test passes):
+
+| | Clouds | Weather (snowfall) | Wind | Fog |
+|---|---|---|---|---|
+| Light, was | 0.887 | 0.816 (0.74) | 0.494 | 0.700 |
+| Light, now | 0.775 | 0.685 (0.26) | 0.253 | 0.625 |
+| Medium, was | 0.925 | 0.843 (0.82) | 0.650 | 0.800 |
+| Medium, now | 0.850 | 0.753 (0.51) | 0.464 | 0.750 |
+| Heavy, was | 0.963 | 0.877 (0.91) | 0.818 | 0.900 |
+| Heavy, now | 0.925 | 0.821 (0.76) | 0.715 | 0.875 |
+
+Soft and Full are the measured ones; the three between are derived. The thunderstorm's and the sandstorm's middle
+rows are derived the same way from the original's Rain and Sand/Dust presets, not from D523's Soft; they are not
+changed here.
+
+**Run:** xmas_storm3 (the radar hill; Medium's share at 0.5 for the test, so both levels showed). The host's log read
+Light at clouds 79 %, weather 71.9 %, wind 29 %, fog 65 %, and Medium at 84 %, 72.1 %, 42 %, 73 % (mid-blend).
+`NXR_SNOW_COMPARE` at Light: 3.5 to 4 % of pixels brightened, the frame +0.7 to +0.8 % (xmas_snowbright's old Light:
+8 to 24 % and +1.4 to +5.7 %). At Medium: 7 to 14 %, the frame +1.3 to +3.3 %. The frame's mean luminance was 106 to
+109 at Light, against 102 to 107 at the old Light.

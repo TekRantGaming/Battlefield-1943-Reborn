@@ -1342,8 +1342,9 @@ WEATHER_VALUES = (
     _THUNDER,                                       # thunderstorm (Full: Thunderstorm)
     _THUNDER,                                       # hurricane: the thunderstorm's, storm type 1
     ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000),),  # snow (Soft: Light Snow's sky, a rare few flakes)
-    ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000), (0.887, 0.816, 0.494, 0.700, -1.1, 0.000),
-     (0.925, 0.843, 0.650, 0.800, -1.1, 0.000), (0.963, 0.877, 0.818, 0.900, -1.1, 0.000),
+    # D547: Light to Heavy from the blizzard's Soft, not the original's Snow (weather_presets.cpp).
+    ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000), (0.775, 0.685, 0.253, 0.625, -1.1, 0.000),
+     (0.850, 0.753, 0.464, 0.750, -1.1, 0.000), (0.925, 0.821, 0.715, 0.875, -1.1, 0.000),
      (1.000, 0.950, 1.000, 1.000, -1.1, 0.000)),   # blizzard (Full: Blizzard)
     ((0.700, 0.000, 0.032, 0.100, 39.0, 0.300),),  # dust (Soft: settled dust, none in the air)
     ((0.700, 0.000, 0.032, 0.100, 39.0, 0.300), (0.737, 0.000, 0.164, 0.325, 41.5, 0.962),
@@ -1554,6 +1555,7 @@ class World:
         self.xmas_storm, self.xmas_wander, self.xmas_saved, self.xmas_at = True, None, None, None
         self.xmas_timer = (200.0, 300.0, 0.35)
         self.xmas_max = 2  # the highest level it wanders to (--christmas-storm-max; the user: "Light to Medium only")
+        self.xmas_medium = 0.25  # the picks over Light (--christmas-storm-medium)
         # Classic (1 Dec 2026, CLASSIC_WORLD): the original game's world, locked (an admin's change refused); custom: the
         # host's own world, listed as Reborn Operations. An event server is neither. configure() sets them.
         self.classic = self.custom = False
@@ -1874,6 +1876,7 @@ class World:
         self.xmas_storm = not getattr(args, 'no_christmas_storm', False)  # D545
         top = getattr(args, 'christmas_storm_max', 'medium') or 'medium'
         self.xmas_max = WEATHER_LEVELS.index(top) if top in WEATHER_LEVELS[1:] else 2
+        self.xmas_medium = min(1.0, max(0.0, float(getattr(args, 'christmas_storm_medium', 0.25))))
         timer = getattr(args, 'storm_wander', '') or ''
         try:
             if timer:
@@ -2118,6 +2121,14 @@ class World:
         self.seconds += dt
         self.evolve += dt * self.rate
 
+    def christmas_weights(self):
+        """D545: the Christmas storm's picks by level: Light 1 - the medium share, the levels over it to
+        --christmas-storm-max the share between them."""
+        share = min(1.0, max(0.0, self.xmas_medium))
+        over = max(1, self.xmas_max - 1)
+        return tuple(1.0 - share if level == 1 else share / over if 1 < level <= self.xmas_max else 0.0
+                     for level in range(len(WEATHER_LEVELS)))
+
     def christmas_storm(self, now):
         """D545 (the user: "Christmas event snow weather have dynamic storm enabled following our new dynamic storm
         rules"): while the server's Christmas event is on (events.json), the world is D522's dynamic storm on the
@@ -2140,11 +2151,13 @@ class World:
             self.xmas_saved = (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust, self.line,
                                self.level, self.storm_type, self.weather_system)
             lo, hi, blend = self.xmas_timer
-            # Storm - Light to --christmas-storm-max (Medium by default; the user: "Light to Medium only"), even, from a
-            # first pick of them.
-            weights = tuple(1 if 1 <= level <= self.xmas_max else 0 for level in range(len(WEATHER_LEVELS)))
+            # Storm - Light to --christmas-storm-max (Medium by default; the user: "Light to Medium only"), Light the
+            # most common (the user: "Let's have light storm be what rolls most commonly, with a less-than-common
+            # chance to roll a medium storm"): the rest, --christmas-storm-medium (0.25), shared by the levels over
+            # Light. The first level by the same weights; a pick of the level it is at holds it another interval.
+            weights = self.christmas_weights()
             seed = int(time.time() * 1000) & 0xFFFFFFFF
-            first = 1 + random.Random(seed ^ 0x5A5A).randrange(self.xmas_max)
+            first = StormWander(BLIZZARD, 1, preset_values(BLIZZARD, 1), seed ^ 0x5A5A, lo, hi, blend, weights).pick()
             w = self.xmas_wander = StormWander(BLIZZARD, first, preset_values(BLIZZARD, first), seed, lo, hi, blend,
                                                weights)
             self.line, self.level, self.storm_type, self.weather_system = BLIZZARD, first, 0, True
@@ -3505,6 +3518,11 @@ def main():
     ap.add_argument('--christmas-storm-max', default='medium', choices=['light', 'medium', 'heavy', 'full'],
                     help="D545: the Christmas storm's highest level (it wanders Storm - Light to this, evenly); by "
                          "default medium (the user: \"Light to Medium only\")")
+    ap.add_argument('--christmas-storm-medium', type=float, default=0.25,
+                    help="D545: the share of the Christmas storm's picks over Storm - Light (Medium; with "
+                         "--christmas-storm-max over it, shared between them); by default 0.25, Light 0.75 (the user: "
+                         "\"Let's have light storm be what rolls most commonly, with a less-than-common chance to roll a "
+                         "medium storm\")")
     ap.add_argument('--storm-wander', default='',
                     help='D545 (tests): the Christmas storm\'s timer, "min,max,blend" (seconds, seconds, share); by '
                          'default 200,300,0.35 (D522\'s)')

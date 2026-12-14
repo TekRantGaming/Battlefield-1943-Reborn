@@ -59,10 +59,13 @@ constexpr PresetValues kValues[kLineCount][5] = {
     // Snow: the reference data's Light Snow clouds, wind and fog (7, 2, 5); a very rare few flakes (weather 0.583, a
     // precipitation of 0.02) [chosen: the reference data's flake rate is unmeasured at low snowfall].
     {{0.700f, 0.583f, 0.089f, 0.500f, -1.1f, 0.000f}},  // snow (Soft)
+    // D547 (the user: "I thought light storm was barely any snowflakes falling"): the blizzard's Light to Heavy on the
+    // straight line in the knobs from its Soft (above), not from the original's Snow (which already falls at 0.65 of
+    // the full snowfall, so Light snowed at 0.74). Light now falls at 0.26, Medium 0.51, Heavy 0.76.
     {{0.700f, 0.583f, 0.089f, 0.500f, -1.1f, 0.000f},   // blizzard (Soft: the snow's)
-     {0.887f, 0.816f, 0.494f, 0.700f, -1.1f, 0.000f},
-     {0.925f, 0.843f, 0.650f, 0.800f, -1.1f, 0.000f},
-     {0.963f, 0.877f, 0.818f, 0.900f, -1.1f, 0.000f},
+     {0.775f, 0.685f, 0.253f, 0.625f, -1.1f, 0.000f},
+     {0.850f, 0.753f, 0.464f, 0.750f, -1.1f, 0.000f},
+     {0.925f, 0.821f, 0.715f, 0.875f, -1.1f, 0.000f},
      {1.000f, 0.950f, 1.000f, 1.000f, -1.1f, 0.000f}},  // (Blizzard)
     // Dust (the user: "You're correct on Dust"): the reference data's Sand/Dust clouds, wind and fog (7, 1, 1); the
     // dust knob at 3, where its airborne dust is none (airborne = clamp((dust - 3) / 7)): settled dust.
