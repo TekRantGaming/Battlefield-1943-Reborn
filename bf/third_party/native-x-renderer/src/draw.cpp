@@ -111,7 +111,7 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_tick_interpolation, false, "NativeXRendere
 
 namespace native_x_renderer {
 
-// D528: the depth clears of the guest's (renderer.cpp), counted for the held flag's diagnosis.
+// D551: the depth clears of the guest's (renderer.cpp), counted for the held flag's diagnosis.
 std::atomic<uint64_t> g_depth_clears{0};
 std::atomic<bool> g_held_trace{false};  // NXR_HELD_TRACE: this frame's draws and clears in order
 void NoteDepthClear() {
@@ -2426,7 +2426,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   DrawContext draw{&regs, &primitives, &viewport_info, polygonal, used_texture_mask, alpha_to_coverage_blended,
                    state.depth_enable && state.depth_write, terrain_overlap, flag_cloth != 0};
   FillSystemConstants(draw);
-  HeldFrame();  // D528
+  HeldFrame();  // D551
   uploads_.count = 0;
   {
     MappedBuffer map(recorder, system_constants_buffer_, &uploads_);
@@ -2447,7 +2447,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = (!stage && (object_motion_on_ || camera_vote_on_ || tick_interpolation_ || model_lamp_counts_ ||
                             (hud_classify_ && aspect_box_))) ||
-                planar_on_ || blocker_keep_ || held_on_ ||  // (D304: the blocker map's as the planar's; D528)
+                planar_on_ || blocker_keep_ || held_on_ ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
     std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
     uint8_t* const mapped_start = out;
@@ -2950,7 +2950,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     viewport_valid_ = false;  // DiligentCore sets the viewport to the targets' size (D81)
     committed_ = nullptr;     // and the shader resources are committed again, transitioning what was a target (D82)
   }
-  // D528: the held flag's draws, kept from the world's pass, drawn before the first person weapon's first draw (after
+  // D551: the held flag's draws, kept from the world's pass, drawn before the first person weapon's first draw (after
   // the game cleared the depth for it), so the hands and the flag hide each other.
   held_match_ = HeldMatch();
   if (weapon_draw_ && held_on_) {
@@ -2965,7 +2965,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     if (held_log && frames < 3) {
       if (f != log_frame) log_frame = f, in_frame = 0, ++frames;
       if (in_frame++ < 24)
-        REXLOG_INFO("[native_x_renderer] held flag (D528): weapon draw {} of frame {}: {} vertices, depth {} (write {}, "
+        REXLOG_INFO("[native_x_renderer] held flag (D551): weapon draw {} of frame {}: {} vertices, depth {} (write {}, "
                     "test {}), range {:.4f} to {:.4f}, {} depth target{}", in_frame, f, primitives.host_draw_vertex_count,
                     state.depth_enable ? "on" : "off", state.depth_write ? 1 : 0, int(state.depth_func), weapon_z_[0],
                     weapon_z_[1], bound_[4] == replay_depth ? "the replay's" : "another",
@@ -3860,7 +3860,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       }
     }
   }
-  // D528: the held flag's draws (any that test depth: the depth pre-pass's too, in order), drawn again in the weapon's pass.
+  // D551: the held flag's draws (any that test depth: the depth pre-pass's too, in order), drawn again in the weapon's pass.
   // NXR_HELD_TRACE=<seconds> (a diagnosis aid): one frame's draws of the view's size, that long after the flag is
   // first held, in order with the depth clears.
   if (held_on_) {
@@ -4036,7 +4036,7 @@ void DrawPath::KeepGlassDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_mod
   draws.push_back(draw);
 }
 
-// D528: the held flag's world matrices (SetHeldFlagMatrices), from the game's thread.
+// D551: the held flag's world matrices (SetHeldFlagMatrices), from the game's thread.
 namespace {
 std::mutex g_held_mutex;
 float g_held_matrix[2][16];
@@ -4053,7 +4053,7 @@ void RecordHeldFlagMatrices(const float* pole, const float* flag) {
   g_held_any.store(pole || flag, std::memory_order_relaxed);
 }
 
-// D528: once a frame, whether the flag is held (SetHeldFlagMatrices) and its models' matrices; last frame's kept
+// D551: once a frame, whether the flag is held (SetHeldFlagMatrices) and its models' matrices; last frame's kept
 // draws not drawn (no weapon pass) are dropped.
 void DrawPath::HeldFrame() {
   const uint64_t frame = device_->frames_presented();
@@ -4065,7 +4065,7 @@ void DrawPath::HeldFrame() {
     const uint64_t after = g_depth_clears.load(std::memory_order_relaxed) - held_clears_at_;
     if (said < 20 && after) {
       ++said;
-      REXLOG_INFO("[native_x_renderer] held flag (D528): {} depth clear(s) after its draws last frame", after);
+      REXLOG_INFO("[native_x_renderer] held flag (D551): {} depth clear(s) after its draws last frame", after);
     }
     held_clears_at_ = 0;
   }
@@ -4081,7 +4081,7 @@ void DrawPath::HeldFrame() {
   held_on_ = held_have_[0] || held_have_[1];
 }
 
-// D528: whether this draw is one of the held flag's: its world matrix (SetHeldFlagMatrices) among its vertex constants.
+// D551: whether this draw is one of the held flag's: its world matrix (SetHeldFlagMatrices) among its vertex constants.
 // 0 the pole's, 1 the flag's, -1 neither.
 int DrawPath::HeldMatch() {
   if (!held_on_ || vertex_registers_.empty()) return -1;
@@ -4115,7 +4115,7 @@ int DrawPath::HeldMatch() {
     nearest = std::min(nearest, best);
     if (std::chrono::steady_clock::now() - said > std::chrono::seconds(1)) {
       said = std::chrono::steady_clock::now();
-      REXLOG_INFO("[native_x_renderer] held flag (D528): no draw with its matrix; the nearest {:.4f} off; the pole's "
+      REXLOG_INFO("[native_x_renderer] held flag (D551): no draw with its matrix; the nearest {:.4f} off; the pole's "
                   "place {:.3f} {:.3f} {:.3f}", nearest, held_matrix_[0][12], held_matrix_[0][13], held_matrix_[0][14]);
       nearest = 1e30;
     }
@@ -4123,7 +4123,7 @@ int DrawPath::HeldMatch() {
   return which;
 }
 
-// D528: a world draw of the held flag's (its world matrix as SetHeldFlagMatrices gave it among its constants), kept.
+// D551: a world draw of the held flag's (its world matrix as SetHeldFlagMatrices gave it among its constants), kept.
 void DrawPath::KeepHeldDraw(Pipeline* pipeline, bool binding_sets, const PipelineState& state, const Viewport& viewport,
                             const Rect& scissor, IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
                             uint32_t vertex_count, const float blend[4], bool stencil, uint32_t stencil_reference) {
@@ -4150,13 +4150,13 @@ void DrawPath::KeepHeldDraw(Pipeline* pipeline, bool binding_sets, const Pipelin
   static int said = 0;
   if (said < 4) {
     ++said;
-    REXLOG_INFO("[native_x_renderer] held flag (D528): the {}'s draw kept for the weapon's pass ({} vertices, depth {:.4f} "
+    REXLOG_INFO("[native_x_renderer] held flag (D551): the {}'s draw kept for the weapon's pass ({} vertices, depth {:.4f} "
                 "to {:.4f}, {} write)", which ? "flag" : "pole", vertex_count, viewport.MinDepth, viewport.MaxDepth,
                 state.depth_write ? "depth" : "no depth");
   }
 }
 
-// D528: the kept draws, drawn now into the weapon's targets (bound for its first draw), each with its own pipeline,
+// D551: the kept draws, drawn now into the weapon's targets (bound for its first draw), each with its own pipeline,
 // constants and textures; then the weapon's draw goes on as it was recorded (its own pipeline, viewport and resources
 // set again, its bool/loop constants uploaded again).
 void DrawPath::DrawHeld(const PipelineState& now) {
@@ -4169,7 +4169,7 @@ void DrawPath::DrawHeld(const PipelineState& now) {
     static int said = 0;
     if (said < 12) {
       ++said;
-      REXLOG_INFO("[native_x_renderer] held flag (D528): drawn before a weapon draw with depth {} (write {}, test {}), "
+      REXLOG_INFO("[native_x_renderer] held flag (D551): drawn before a weapon draw with depth {} (write {}, test {}), "
                   "range {:.4f} to {:.4f}, {} depth target as its own ({} draws), {} targets",
                   now.depth_enable ? "on" : "off", now.depth_write ? 1 : 0, int(now.depth_func), weapon_z_[0],
                   weapon_z_[1], held_draws_.front().depth_view == bound_[4] ? "the same" : "ANOTHER", held_draws_.size(),
@@ -4232,7 +4232,7 @@ void DrawPath::DrawHeld(const PipelineState& now) {
   static auto said = std::chrono::steady_clock::now();
   if (std::chrono::steady_clock::now() - said > std::chrono::seconds(10)) {
     said = std::chrono::steady_clock::now();
-    REXLOG_INFO("[native_x_renderer] held flag (D528): {} draws kept, {} drawn in the weapon's pass, {} with other "
+    REXLOG_INFO("[native_x_renderer] held flag (D551): {} draws kept, {} drawn in the weapon's pass, {} with other "
                 "targets' formats (not drawn) since the last line", held_kept_total_, held_drawn_, held_mismatch_);
     held_kept_total_ = held_drawn_ = held_mismatch_ = 0;
   }
@@ -6839,7 +6839,7 @@ void DrawPath::ClassifyWeapon(const uint32_t* regs, uint32_t first, const uint64
   export_textures_.clear();
   if (wet_tint_ < 0 && wet_count_ * wet_show_ < 0.01f && WeaponDumpAt() < 0.0 && !WeaponSkinNow() && !WeaponExportOn() &&
       !held_on_)
-    return;  // nothing to be wet, skinned or exported, and no flag held (D528)
+    return;  // nothing to be wet, skinned or exported, and no flag held (D551)
   const bool nearest = z_min > 0.99f && z_max > 0.005f && z_max < 0.05f;
   const uint64_t frame = device_->frames_presented();
   const bool farther = !nearest && z_max < z_min && z_min < 0.05f && world_py_frame_ != frame;

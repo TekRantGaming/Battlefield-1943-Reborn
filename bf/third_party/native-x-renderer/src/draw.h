@@ -613,7 +613,7 @@ class DrawPath {
   void KeepSkinDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
                     const Diligent::Viewport& viewport, const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer,
                     uint64_t index_offset, Diligent::VALUE_TYPE index_type, uint32_t vertex_count);
-  // D528: the held flag's draws (SetHeldFlagMatrices), kept from the world's pass with their own pipeline, and drawn again
+  // D551: the held flag's draws (SetHeldFlagMatrices), kept from the world's pass with their own pipeline, and drawn again
   // before the first person weapon's first draw after it (DrawHeld, into the weapon's targets: the same formats).
   struct HeldDraw {
     Pipeline* pipeline;

@@ -368,7 +368,7 @@ void RecordHideCrosshair();  // draw.cpp
 void HideCrosshair() { RecordHideCrosshair(); }
 void RecordWeaponLayerMove(const float* move, float fov_degrees);  // draw.cpp
 void SetWeaponLayerMove(const float* move, float fov_degrees) { RecordWeaponLayerMove(move, fov_degrees); }
-void RecordHeldFlagMatrices(const float* pole, const float* flag);  // draw.cpp (D528)
+void RecordHeldFlagMatrices(const float* pole, const float* flag);  // draw.cpp (D551)
 void SetHeldFlagMatrices(const float* pole, const float* flag) { RecordHeldFlagMatrices(pole, flag); }
 void SetAttachedCameraMove(const float* position, const float* move, const float* placed) {
   RecordAttachedCameraMove(position, move, placed);
