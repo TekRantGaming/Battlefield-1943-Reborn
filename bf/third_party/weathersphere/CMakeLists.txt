@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
-# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # WeatherSphere for C and C++ programs built with CMake (add_subdirectory). Three targets:
 #
@@ -28,6 +28,23 @@
 #   WEATHERSPHERE_CARGO_DIR    cargo's target folder (default: <this build folder>/cargo)
 cmake_minimum_required(VERSION 3.25)
 project(WeatherSphere LANGUAGES C CXX)
+
+# ---- the NOTICE (LICENSE's condition: kept, unchanged, with every copy). Checked here, at every configure, and by the
+# shaders' embedding and the Rust core's build.rs; none builds without it. weathersphere::notice: the generated
+# weathersphere_notice.h (the notice's ID and text, and the marks the parts keep in the program).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/WeatherSphereNotice.cmake")
+set(_ws_notice_dir "${CMAKE_CURRENT_BINARY_DIR}/weathersphere_notice")
+weathersphere_notice_header("${CMAKE_CURRENT_SOURCE_DIR}/NOTICE" "${_ws_notice_dir}/weathersphere_notice.h")
+weathersphere_notice_check("${CMAKE_CURRENT_SOURCE_DIR}/NOTICE" WEATHERSPHERE_NOTICE_ID _ws_notice_line)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE")
+message(STATUS "WeatherSphere: ${WEATHERSPHERE_NOTICE_ID}, used with permission (see NOTICE)")
+add_library(weathersphere_notice INTERFACE)
+add_library(weathersphere::notice ALIAS weathersphere_notice)
+target_include_directories(weathersphere_notice INTERFACE "${_ws_notice_dir}")
+# The NOTICE and LICENSE go with every installed copy.
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+              "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-EARLIER.md"
+        DESTINATION "share/doc/WeatherSphere" COMPONENT weathersphere_notice)
 
 # ---- the Rust core, through its C interface
 
@@ -87,6 +104,7 @@ add_library(weathersphere_ffi INTERFACE)
 add_library(weathersphere::ffi ALIAS weathersphere_ffi)
 add_dependencies(weathersphere_ffi weathersphere_cargo)
 target_include_directories(weathersphere_ffi INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/crates/weathersphere-ffi/include")
+target_link_libraries(weathersphere_ffi INTERFACE weathersphere_notice)
 target_link_libraries(weathersphere_ffi INTERFACE "${_ws_lib}")
 # What Rust's standard library needs from the system (`cargo rustc -- --print native-static-libs`, with a little room).
 if(WIN32)
@@ -114,7 +132,9 @@ add_library(weathersphere::port ALIAS weathersphere_port)
 target_sources(weathersphere_port INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/cpp/port/buffet_input.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/cpp/port/weather_mix.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/cpp/port/weather_state_codec.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/cpp/port/weather_state_codec.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cpp/port/weather_presets.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cpp/port/storm_wander.cpp")
 target_include_directories(weathersphere_port INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/cpp")
 target_compile_features(weathersphere_port INTERFACE cxx_std_17)
 target_link_libraries(weathersphere_port INTERFACE weathersphere_ffi)
@@ -128,6 +148,7 @@ target_link_libraries(weathersphere_port INTERFACE weathersphere_ffi)
 add_library(weathersphere_blocks INTERFACE)
 add_library(weathersphere::blocks ALIAS weathersphere_blocks)
 target_include_directories(weathersphere_blocks INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(weathersphere_blocks INTERFACE weathersphere_notice)
 
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
@@ -155,6 +176,7 @@ endif()
 add_library(weathersphere_host INTERFACE)
 add_library(weathersphere::host ALIAS weathersphere_host)
 target_include_directories(weathersphere_host INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(weathersphere_host INTERFACE weathersphere_notice)
 target_compile_features(weathersphere_host INTERFACE cxx_std_17)
 
 # ---- the shaders (shaders/: lib/ the functions, vulkan/ BF1943's entries; manifest.txt), embedded at build time
@@ -173,6 +195,7 @@ if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
     add_executable(weathersphere_ffi_smoke tests/ffi_smoke.c)
     target_link_libraries(weathersphere_ffi_smoke PRIVATE weathersphere::ffi)
+    target_compile_definitions(weathersphere_ffi_smoke PRIVATE "WS_NOTICE_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/NOTICE\"")
     add_test(NAME ffi_smoke COMMAND weathersphere_ffi_smoke)
     add_executable(weathersphere_port_cpp tests/port_cpp.cpp)
     target_link_libraries(weathersphere_port_cpp PRIVATE weathersphere::port)

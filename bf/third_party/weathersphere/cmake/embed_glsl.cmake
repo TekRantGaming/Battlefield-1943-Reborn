@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
-# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # Writes a C++ header of GLSL sources as raw strings (script mode: cmake -P). WeatherSphereGlsl.cmake runs it at build
 # time; see weathersphere_embed_glsl there for the arguments.
@@ -9,6 +9,8 @@
 #   -DOUTPUT=<file>     the header to write
 #   -DNAMESPACE=<ns>    the C++ namespace the constants go in (each line's own namespace inside it)
 #   -DINSERTS=<f|f>     optional: files of named pieces for the files' extension points
+#   -DWATERMARK=<0|1>   optional (default 1): mark each constant with WeatherSphere's notice line (below); 0 for a
+#                       program's own manifest
 #
 # What a source file goes through, so the constant is exactly what the program compiles:
 #   1. CR LF to LF (a checkout with core.autocrlf).
@@ -26,6 +28,10 @@
 #          <the piece's lines, as they are>
 #          //@end
 #      (lines outside the pieces are free). A piece no file asks for is an error.
+#   4. Marked (WATERMARK): the line "// WeatherSphere <notice ID> — see NOTICE" put first, or right after the
+#      #version line when the constant starts with one (a program puts its own lines after that line). The licence
+#      header is dropped in step 2; this line stays. The NOTICE is checked first (cmake/WeatherSphereNotice.cmake): no
+#      header is written without it.
 # The header is written only when its text changes, so what includes it is not rebuilt for nothing.
 cmake_minimum_required(VERSION 3.25)
 
@@ -35,6 +41,12 @@ foreach(_v MANIFEST OUTPUT NAMESPACE)
     endif()
 endforeach()
 string(REPLACE "|" ";" INSERTS "${INSERTS}")
+if(NOT DEFINED WATERMARK)
+    set(WATERMARK 1)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/WeatherSphereNotice.cmake")
+weathersphere_notice_check("${CMAKE_CURRENT_LIST_DIR}/../NOTICE" _ws_notice_id _ws_notice_line)
+set(_ws_mark "// WeatherSphere ${_ws_notice_id} — see NOTICE\n")
 
 # Read a file as LF text.
 function(_ws_read path out)
@@ -202,6 +214,16 @@ foreach(_l IN LISTS _lines)
         _ws_source("${_dir}/${_f}" _s)
         string(APPEND _text "${_s}")
     endforeach()
+    if(WATERMARK AND NOT _text STREQUAL "")
+        if(_text MATCHES "^#version[^\n]*\n")
+            string(LENGTH "${CMAKE_MATCH_0}" _vl)
+            string(SUBSTRING "${_text}" 0 ${_vl} _vline)
+            string(SUBSTRING "${_text}" ${_vl} -1 _vrest)
+            set(_text "${_vline}${_ws_mark}${_vrest}")
+        else()
+            set(_text "${_ws_mark}${_text}")
+        endif()
+    endif()
     string(FIND "${_text}" ")ws\"" _bad)
     if(NOT _bad LESS 0)
         message(FATAL_ERROR "embed_glsl: ${_const} holds )ws\" and cannot be a raw string")

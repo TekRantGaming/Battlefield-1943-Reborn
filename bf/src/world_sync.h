@@ -4,7 +4,8 @@
 
 #include <string>
 
-#include "port/weather_state_codec.h"  // the weather state and its wire encoding (WeatherSphere, MIT OR Apache-2.0)
+#include "port/weather_state_codec.h"  // the weather state and its wire encoding (WeatherSphere: LICENSE-WeatherSphere.md)
+#include "port/weather_presets.h"      // the weather's presets by category, and the climate part (WeatherSphere)
 
 namespace bf1943::world {
 
@@ -53,6 +54,10 @@ struct Status {
   // host says so (the answer's flag 128), or the server was listed as Classic (SetClassicWorld). The settings above are
   // then the original game's whatever the host sent, and the panel (F9) changes nothing of the match's world.
   bool classic = false;
+  // The weather by category (13 Dec 2026, gm_host.cpp bf_weather_categories): the preset the match's weather came
+  // from, its temperature and its dust, from a host that sends them (`climate_told`; an older host never does).
+  ::weathersphere::Climate climate;
+  bool climate_told = false;
   const char* EventName() const { return daybreak ? "Daybreak" : "Night Ops"; }
 };
 Status Current();
@@ -65,6 +70,8 @@ enum Touched : unsigned {
 // An admin's change: sent to the host, which every player's game then follows. `touched`: the settings moved (a Night
 // Ops server takes only those, and holds them for the rest of the round).
 void Request(const Settings& settings, unsigned touched = kTouchAll);
+// With the weather's preset, temperature and dust (sent after the rest; a host from before reads none).
+void Request(const Settings& settings, const ::weathersphere::Climate& climate, unsigned touched = kTouchAll);
 // Night Ops: an admin's "Back to Night Ops": everything set this round back on the server's schedule.
 void BackToNightOps();
 

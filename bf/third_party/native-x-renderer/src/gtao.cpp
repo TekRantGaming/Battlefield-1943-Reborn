@@ -52,6 +52,10 @@ REXCVAR_DEFINE_DOUBLE(native_ao_radius_scale, 1.0, "NativeXRenderer",
 REXCVAR_DEFINE_DOUBLE(native_ao_falloff, 0.0, "NativeXRenderer",
                       "GTAO's falloff range, 0 to 1 of the radius (0: XeGTAO's 0.615)");
 REXCVAR_DEFINE_DOUBLE(native_ao_power, 0.0, "NativeXRenderer", "GTAO's final power (0: from native_ao_strength)");
+REXCVAR_DEFINE_BOOL(native_ao_keep_out, true, "NativeXRenderer",
+                    "Keep the draws the game's profile names out of the ambient occlusion (read every frame; D432: "
+                    "Battlefield 1943's grass and ferns, which the Xbox 360 drew with none). Off: darkened as "
+                    "everything else");
 REXCVAR_DEFINE_DOUBLE(native_ao_fade, 0.0, "NativeXRenderer",
                       "GTAO's occlusion fades out linearly to this many near-plane distances (0: none)");
 
@@ -177,6 +181,8 @@ const char* GtaoSettings::QualityName(Quality quality) {
       return "auto";
   }
 }
+
+bool GtaoKeepOutOn() { return REXCVAR_GET(native_ao_mode) >= 1 && REXCVAR_GET(native_ao_keep_out); }
 
 GtaoSettings GtaoSettings::FromCvars() {
   GtaoSettings s;
@@ -384,6 +390,23 @@ bool Gtao::CreateComputePass(Pass& pass, const char* name, const std::string& de
   return pass.srb != nullptr;
 }
 
+ITextureView* Gtao::NoKeepOut() {
+  if (!no_keep_out_) {
+    TextureDesc desc;
+    desc.Name = "NativeXRenderer GTAO no keep-out";
+    desc.Type = RESOURCE_DIM_TEX_2D;
+    desc.Width = desc.Height = 1;
+    desc.Format = TEX_FORMAT_R8_UNORM;
+    desc.Usage = USAGE_IMMUTABLE;
+    desc.BindFlags = BIND_SHADER_RESOURCE;
+    const uint8_t zero[4] = {};
+    TextureSubResData sub{zero, 4};
+    TextureData data{&sub, 1};
+    device_->CreateTexture(desc, &data, &no_keep_out_);
+  }
+  return no_keep_out_ ? no_keep_out_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
+}
+
 Gtao::Pass* Gtao::ApplyPass(TEXTURE_FORMAT format, bool show, uint32_t samples) {
   // samples: the colour target's (host MSAA, targets.h: the factor goes into every sample of a pixel).
   auto key = std::make_pair(format, uint32_t(show ? 1 : 0) | std::max(samples, 1u) << 1);
@@ -423,13 +446,15 @@ Gtao::Pass* Gtao::ApplyPass(TEXTURE_FORMAT format, bool show, uint32_t samples) 
   info.pVS = apply_vs_;
   info.pPS = apply_ps_;
   ShaderResourceVariableDesc variables[] = {
-      {SHADER_TYPE_PIXEL, "g_srcOcclusion", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
-  ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "g_srcOcclusion", PointClamp()}};
+      {SHADER_TYPE_PIXEL, "g_srcOcclusion", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+      {SHADER_TYPE_PIXEL, "g_srcKeepOut", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};  // D432
+  ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "g_srcOcclusion", PointClamp()},
+                                     {SHADER_TYPE_PIXEL, "g_srcKeepOut", PointClamp()}};
   info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
   info.PSODesc.ResourceLayout.Variables = variables;
-  info.PSODesc.ResourceLayout.NumVariables = 1;
+  info.PSODesc.ResourceLayout.NumVariables = 2;
   info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
-  info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+  info.PSODesc.ResourceLayout.NumImmutableSamplers = 2;
   device_->CreateGraphicsPipelineState(info, &pass.pso);
   if (!pass.pso) {
     REXLOG_ERROR("[native_x_renderer] GTAO apply: no pipeline for target format {}", int(format));
@@ -712,6 +737,8 @@ bool Gtao::Apply(IDeviceContext* context, const Inputs& in) {
   k.fade[0] = s.fade > 0.0f ? s.fade * near_plane : 0.0f;
   const bool fade_old = renderer::AoDiscardOldNow();
   k.fade[1] = fade_old ? 1.0f : 0.0f;  // 1: the apply blends every pixel (BF_AO_DISCARD_AB)
+  ITextureView* keep_out = in.keep_out ? in.keep_out : NoKeepOut();  // D432
+  k.fade[2] = in.keep_out ? 1.0f : 0.0f;
   k.depth_range[0] = zs;
   k.depth_range[1] = zo;
   const Smoothing smoothing = SmoothingFor(s.normal_smoothing);
@@ -860,6 +887,8 @@ bool Gtao::Apply(IDeviceContext* context, const Inputs& in) {
     ITextureView* color = in.color;
     context->SetRenderTargets(1, &color, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     apply->srb->GetVariableByName(SHADER_TYPE_PIXEL, "g_srcOcclusion")->Set(output_srv);
+    if (auto* variable = apply->srb->GetVariableByName(SHADER_TYPE_PIXEL, "g_srcKeepOut"); variable && keep_out)
+      variable->Set(keep_out);
     Viewport viewport;
     viewport.TopLeftX = float(in.x);
     viewport.TopLeftY = float(in.y);

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The lightning (`weathersphere_core::lightning`) through the C interface. A null `WsStrikeWorld` is a world with no
 //! storm and no players' groups.
@@ -94,6 +94,31 @@ pub unsafe extern "C" fn ws_sky_flash_at(
     })
 }
 
+/// D457: the sky's flash now with only the flashes kept at the snow's share (`lightning::sky_flash_at_snow`).
+///
+/// # Safety
+/// `world` is null or points to a valid `WsStrikeWorld`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ws_sky_flash_at_snow(
+    seconds: f64,
+    weather: f32,
+    world: *const WsStrikeWorld,
+    by_mass: bool,
+    snow_share: f32,
+) -> WsSkyFlash {
+    // SAFETY: as the caller promises.
+    let w = unsafe { world_of(world) };
+    guarded(WsSkyFlash::default(), || {
+        lightning::sky_flash_at_snow(seconds, weather, &w, by_mass, snow_share)
+    })
+}
+
+/// D457: whether the strike starting at `at` is kept at the snow's share (`lightning::kept_in_snow`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_lightning_kept_in_snow(at: f64, snow_share: f32) -> bool {
+    guarded(true, || lightning::kept_in_snow(at, snow_share))
+}
+
 /// How bright a flash's bolt is `dt` seconds in (`lightning::bolt_light`); a null flash: 0.
 ///
 /// # Safety
@@ -161,4 +186,80 @@ pub unsafe extern "C" fn ws_crawler_shape(
     let pieces = guarded(Vec::new(), || lightning::crawler_shape(seed, start, dist));
     // SAFETY: as the caller promises.
     unsafe { put_pieces(&pieces, out, max) }
+}
+
+/// D521: a step's stream `i`: what its flashes are (0 off, 1 distant, 2 in the clouds, 3 to the ground), its slots'
+/// length into `period`.
+///
+/// # Safety
+/// `period` is null or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ws_step_stream(step: i32, i: i32, period: *mut f64) -> i32 {
+    let (kind, p) = lightning::step_stream(step, i);
+    if let Some(o) = unsafe { period.as_mut() } {
+        *o = p;
+    }
+    kind
+}
+
+/// D521: slot `s`'s flash in a step's stream `i` into `out`: false if it has none.
+///
+/// # Safety
+/// `world` is null or points to a valid `WsStrikeWorld`; `out` null or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ws_flash_in_step_slot(
+    step: i32,
+    i: i32,
+    s: i64,
+    world: *const WsStrikeWorld,
+    by_mass: bool,
+    out: *mut WsSlotFlash,
+) -> bool {
+    let w = unsafe { world_of(world) };
+    match guarded(None, || lightning::flash_in_step_slot(step, i, s, &w, by_mass)) {
+        Some(f) => {
+            if let Some(o) = unsafe { out.as_mut() } {
+                *o = f;
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// D521: a step's strikes that start after `from` and by `to` into `out`, at most `max`; how many.
+///
+/// # Safety
+/// `world` is null or valid; `out` null or valid for `max` writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ws_step_strikes(
+    step: i32,
+    from: f64,
+    to: f64,
+    world: *const WsStrikeWorld,
+    by_mass: bool,
+    out: *mut WsLightningStrike,
+    max: u32,
+) -> u32 {
+    if out.is_null() || max == 0 {
+        return 0;
+    }
+    let w = unsafe { world_of(world) };
+    let out = unsafe { std::slice::from_raw_parts_mut(out, max as usize) };
+    guarded(0, || lightning::step_strikes(step, from, to, &w, by_mass, out) as u32)
+}
+
+/// D521: the sky's flash at `seconds` at a step.
+///
+/// # Safety
+/// `world` is null or points to a valid `WsStrikeWorld`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ws_step_sky_flash_at(
+    step: i32,
+    seconds: f64,
+    world: *const WsStrikeWorld,
+    by_mass: bool,
+) -> WsSkyFlash {
+    let w = unsafe { world_of(world) };
+    guarded(WsSkyFlash::default(), || lightning::step_sky_flash_at(step, seconds, &w, by_mass))
 }

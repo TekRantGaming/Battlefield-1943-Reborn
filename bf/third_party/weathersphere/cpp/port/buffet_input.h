@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // Rough air in cloud on a pad's sticks (the buffeting): a vehicle's sticks nudged as the bumps come while it is inside
 // a cloud. The caller reads the pad and the cloud's density at the eye, calls BuffetSticks, and writes the sticks back.

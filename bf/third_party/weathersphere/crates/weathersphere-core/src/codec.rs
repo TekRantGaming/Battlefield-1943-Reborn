@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The weather state, and its encoding for the sync between a match's host and every player's game. Ported from the
 //! game port's C++ (`cpp/port/weather_state_codec`, layout plan step 5): the same bytes both ways. The parts and when
@@ -19,6 +19,13 @@
 //!   byte), the match's rules (tickets and the time limit in minutes, 16 bits each, 0 the level's own and none; the
 //!   round's seconds left, a float, -1 none), the storm's type (a byte), and the ground fog's depth and sparseness
 //!   (floats).
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::codec) - see NOTICE"
+);
 
 use crate::cpp;
 

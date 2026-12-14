@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/sky/fog_ps.glsl: BF1943 NativeXRenderer sky.cpp's kFogPS (with vulkan/sky/fog_ps.head.glsl, lib/sky/fog.glsl):
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.
 // Lines "//@ext <name>" are extension points: the program's own pieces go there when it embeds the file
@@ -123,13 +123,174 @@ vec3 SnowLight(vec3 N, float sunlit) {
   vec3 moon = moon_light.rgb * 3.0 * max(dot(N, lm), 0.0) * sunlit;
   return SNOW_ALBEDO * (SnowSky(N) * SNOW_SKY + (sun + moon) * view.z);
 }
+vec4 TexBSpline(sampler2D tex, vec2 uv);  // (D442, below)
+// D494 (precip_c.x's 256): the lying snow from AtmosphereKit's CC0 snow textures (surface-weather.md 3.2, 3.4, 4.6,
+// 4.7): its cover edge, normals and wind-swept drifts.
+bool SnowKitTextures() { return mod(floor(precip_c.x / 256.0), 2.0) > 0.5; }
+// D499 (precip_c.x's 1024; the owner chose "Brighter, then go on"): full cover read grey, about 0.7 of the horizon sky
+// under an overcast where a white lying under a uniform sky reads about as bright as the sky above it or brighter
+// (the owner's photos: near white). Why (SNOW_DBG3, run ro53): the scene's light round the pixel (SNOW_SCENE x the
+// ground's light) was the brighter term almost everywhere and was held at 0.95 whatever the exposure, so in a bright
+// overcast the snow was capped under the light it stands in; our own sky's term (the sky cube along the normal at a
+// small mip) is not the hemisphere's light and fell under the sky as drawn. Not a bug of albedo twice, sRGB or the
+// scatter's alpha. Now: the sky's light as the hemisphere gives it (the cube cosine-weighted over five ways) x the
+// snow's albedo as a floor, and the cap the brighter of 0.95 and 1.15 x that (it rises only with the sky's light, so
+// the snow never glows at night). And the kit's 5 m tiles read through a second look turned 37 degrees at 1.37 x the
+// scale (the repeating dots in the close-up), the ground's grain through a thin layer at most 0.35 and broken by noise.
+bool SnowBrighter() { return mod(floor(precip_c.x / 1024.0), 2.0) > 0.5; }
+// The sky's light on a face up, cosine-weighted (straight up and four ways 50 degrees down from it), its luminance.
+float SnowSkyHemi() {
+  const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+  float s = dot(SnowSky(vec3(0.0, 1.0, 0.0)), kL) * 0.4;
+  s += 0.15 * (dot(SnowSky(normalize(vec3(0.77, 0.64, 0.0))), kL) + dot(SnowSky(normalize(vec3(-0.77, 0.64, 0.0))), kL) +
+               dot(SnowSky(normalize(vec3(0.0, 0.64, 0.77))), kL) + dot(SnowSky(normalize(vec3(0.0, 0.64, -0.77))), kL));
+  return max(s, 0.0);
+}
+// D500 (precip_c.x's 2048; the owner: "Brighter, then go on", full cover "near the photos": clean, bright snow under
+// an overcast, no clipping, no glow at night). What held the full cover dull and dotted (a debug view of the snow's stages, runs ro58: the
+// snow's stages in strips through the same tonemap): its brightness was the brighter of our light and 2.6 x the scene
+// round the pixel (five places 6 pixels apart), so it followed the ground's own texture under it (the dots, and the dark
+// blotches where the ground is darker), at about 0.4 of the sky as seen (the sky 1.36, the snow 0.56 in the pass's
+// units, level, in a blizzard); and the hollows' and the lee's factors (D302's, not the kit's) took the cover itself
+// down, so with the kit's noise the full cover stayed partial in patches (snow_c 0.18 at its tenth percentile at 160 s
+// looking down). Now: the snow lit by its sky as the eye sees it (a white, rough surface under an even sky sends back
+// its albedo times that sky): the sky's light over the hemisphere (the cube, five ways) seen through the falling snow's
+// own veil overhead (the veil's light, the haze greyed as the fog pass draws the snowfall, by how thick it is up to the
+// cloud base), its colour that light's, nothing of the ground under it; and the cover the kit's alone (the lie times the
+// slope's share, less the kit's noise and scatter), the hollows and the lee left to the snow's thickness.
+#ifndef SNOW_FALL_EXT_ABOVE
+#define SNOW_FALL_EXT_ABOVE 0.0025
+#endif
+bool SnowEven() { return mod(floor(precip_c.x / 2048.0), 2.0) > 0.5; }
+// The light an up-facing snow at p sees from above (the pass's units, before the albedo): the sky's hemisphere through
+// the snowfall's veil overhead. `haze` the fog's colour as this pass has it, `snowing` the snowfall here.
+vec3 SnowSkyAbove(vec3 p, vec3 haze, float snowing) {
+  const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+  vec3 hemi = 0.4 * SnowSky(vec3(0.0, 1.0, 0.0)) +
+              0.15 * (SnowSky(normalize(vec3(0.77, 0.64, 0.0))) + SnowSky(normalize(vec3(-0.77, 0.64, 0.0))) +
+                      SnowSky(normalize(vec3(0.0, 0.64, 0.77))) + SnowSky(normalize(vec3(0.0, 0.64, -0.77))));
+  float base = cloud.z * max(misc.z, 1e-3);
+  float up = clamp(base - (p.y - eye_world.w), 0.0, 4000.0);
+  float t_up = exp(-SNOW_FALL_EXT_ABOVE * max(snowing, 0.0) * up);
+  // (The haze's light is before the exposure, as the fog's `light` is: times view.z here, as SnowSky's is. Without it
+  // the veil's light was a third of the sky's, the snow a dull grey: run ro60, 0.43 against the sky's 1.36.)
+  vec3 veil = mix(haze, vec3(dot(haze, kL)), 0.6) * vec3(0.99, 1.02, 1.07) * view.z;
+  vec3 c = mix(veil, max(hemi, vec3(0.0)), t_up);
+  return any(isnan(c)) || any(isinf(c)) ? vec3(0.0) : c;
+}
+// D501 (precip_c.x's 4096; the owner: "keep the shading trick like the original game it comes from, but just make it
+// look like it's 3D"): the lying snow's parallax through the snow's trail field (SnowTrail; AtmosphereKit
+// surface-weather.md 3.3 and 3.4, as the original does it): the view marched down through the field from its resting
+// top, 12 cm of snow at an interaction of 0.8, in the original's steps (min(max(depth x 100, 1) x 3, 64) of 0.75 /
+// (steps - 1) in height, each min(...) x depth x 1.5 x cover^2 along the view over the ground / (its facing + 0.08)),
+// the hit taken between the two last samples; every snow lookup after it at the place found. Only where a print is in
+// the field (snow_f.w), within 30 m (faded from 20) and where a texel of it is wider than a pixel's footprint.
+bool SnowMarch() { return mod(floor(precip_c.x / 4096.0), 2.0) > 0.5; }
+// D504: the surface weather's mask marks the vehicles' bodies at 0.8 in its alpha while snow lies; no lying snow there
+// (the cover map's 0.5 m texels, read on a moving tank's own faces, drew blocky white patches over its hull and tracks).
+bool SnowOffVehicles() { return mod(floor(precip_c.x / 8192.0), 2.0) > 0.5; }
+// D508 (precip_c.x's 16384): the snow on the tops of what stands (a fence's rail, a sandbag wall, a tank's track) found
+// softly: the blocker map's four texels round the point, each as close as its top lies to the point's height, blended
+// by where the point lies between them, the lookup pushed by the world's noise up to 0.35 m (as D498's shelter map).
+// Without: the nearest of five texels' tops, texel by texel (white 0.5 m blocks and stairs on the far fences).
+bool SnowTopsSoft() { return mod(floor(precip_c.x / 16384.0), 2.0) > 0.5; }
+#ifndef SNOW_TRAIL_DEPTH
+#define SNOW_TRAIL_DEPTH 0.12
+#endif
+#ifndef SNOW_TRAIL_INTERACTION
+#define SNOW_TRAIL_INTERACTION 0.8
+#endif
+float SnowTrailAt(vec2 xz) {
+  if (snow_f.w < 0.5 || textureSize(snowTrailTex, 0).x <= 1) return 0.749;
+  vec2 uv = (xz / max(snow_f.z, 1e-4) - snow_f.xy) / snow_f.w;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || any(isnan(uv))) return 0.749;
+  return textureLod(snowTrailTex, uv, 0.0).r;
+}
+// The offset (world x, z) from P to the snow's visible surface along the view `rd`; `hit` the field's height there.
+vec2 SnowTrailMarch(vec3 p, vec3 rd, vec3 n, float cover_g, float fade, out float hit) {
+  hit = SnowTrailAt(p.xz);
+  float cov = clamp(cover_g * 1.85, 0.0, 1.0) * fade;
+  if (cov <= 0.0 || hit >= 0.749) return vec2(0.0);
+  const float steps = min(max(SNOW_TRAIL_DEPTH * 100.0, 1.0) * 3.0, 64.0);
+  float dh = 0.75 / (steps - 1.0);
+  vec2 st = dh * SNOW_TRAIL_INTERACTION * SNOW_TRAIL_DEPTH * 1.5 * cov * cov * rd.xz / (clamp(dot(-rd, n), 0.0, 1.0) + 0.08);
+  float ray = 0.749, f = hit, ray0 = ray, f0 = f;
+  vec2 q = p.xz, q0 = q;
+  for (int i = 0; i < 64; ++i) {
+    if (float(i) >= steps) break;
+    if (f >= ray) {
+      float a = f - ray, b = f0 - ray0;
+      float w = a / max(a - b, 1e-5);
+      hit = mix(f, f0, w);
+      return mix(q, q0, w) - p.xz;
+    }
+    ray0 = ray, f0 = f, q0 = q;
+    ray -= dh, q += st;
+    f = SnowTrailAt(q);
+  }
+  hit = f;
+  return q - p.xz;
+}
+// The kit's triplanar look (4.6): the xy and zy faces blended by |n.x|, then the xz by |n.y|, a tile every `tile` m,
+// its mip by what a pixel spans there; the ground (n.y near 1) reads the xz alone, slopes blend the side faces in so
+// the texture is not stretched down them.
+vec4 SnowTri(sampler2D tex, vec3 p, vec3 n, float tile, float foot) {
+  float sz = float(textureSize(tex, 0).x);
+  float lod = max(log2(max(foot, 1e-5) * sz / tile), 0.0);
+  vec4 top = textureLod(tex, p.xz / tile, lod);
+  float wy = clamp((abs(n.y) - 0.55) / 0.4, 0.0, 1.0);
+  if (wy > 0.999) return top;
+  vec4 side = mix(textureLod(tex, p.zy / tile + 0.31, lod), textureLod(tex, p.xy / tile + 0.67, lod), abs(n.z) / max(abs(n.x) + abs(n.z), 1e-4));
+  return mix(side, top, wy);
+}
+// A kit tile read twice when D499 is on: as it is and turned 37 degrees at 1.37 x the scale, averaged (no repeat).
+vec4 SnowTri2(sampler2D tex, vec3 p, vec3 n, float tile, float foot) {
+  vec4 a = SnowTri(tex, p, n, tile, foot);
+  if (!SnowBrighter()) return a;
+  vec3 q = vec3(0.7986 * p.x - 0.6018 * p.z, p.y, 0.6018 * p.x + 0.7986 * p.z) + vec3(17.3, 0.0, 5.9);
+  return 0.5 * (a + SnowTri(tex, q, n, tile * 1.37, foot));
+}
+// D495: the snow's shelter map at xz (r the cover since the place was last under cover, g that cover's top); false
+// past it.
+// D498 (precip_c.x's 512; the owner: "Let's make sure we prevent visual bugs like this."): the map read softly. Its
+// texel looked up through the world's noise (pushed up to 0.35 m: its edges dithered, no 0.5 m stairs) and its four
+// texels blended; and where the map says the place is under cover now (b over 0.5 s) it is left to the fog pass's own
+// look at the cover from the point itself. (The map looks from the terrain's height: on an airfield's pad or a deck
+// over the terrain it found the pad itself over the ground and took the snow off a stepped square of open ground,
+// run ro53.) Without: the nearest texel, as D495 first had it.
+bool SnowShelterSoft() { return mod(floor(precip_c.x / 512.0), 2.0) > 0.5; }
+bool SnowShelterAt(vec2 xz, out vec2 rg) {
+  rg = vec2(1.0, -1e4);
+  if (snow_d.w < 0.5 || textureSize(snowShelterTex, 0).x <= 1) return false;
+  if (!SnowShelterSoft()) {
+    vec2 t = xz / max(snow_d.z, 0.01) - snow_d.xy;
+    if (any(lessThan(t, vec2(1.0))) || any(greaterThan(t, vec2(snow_d.w - 1.0))) || any(isnan(t))) return false;
+    rg = textureLod(snowShelterTex, t / snow_d.w, 0.0).rg;
+    return !(any(isnan(rg)) || any(isinf(rg)));
+  }
+  vec2 tw = vec2(0.7986 * xz.x - 0.6018 * xz.y, 0.6018 * xz.x + 0.7986 * xz.y);  // (SoftCoverTurn's: 37 degrees off the axes)
+  vec2 j = vec2(vnoise(tw / 1.1 + vec2(3.7, 0.4)), vnoise(tw / 1.1 + vec2(8.2, 5.9))) - 0.5;
+  vec2 t = (xz + j * 0.7) / max(snow_d.z, 0.01) - snow_d.xy - 0.5;
+  if (any(lessThan(t, vec2(1.0))) || any(greaterThan(t, vec2(snow_d.w - 2.0))) || any(isnan(t))) return false;
+  ivec2 i0 = ivec2(floor(t));
+  vec2 f = t - vec2(i0);
+  vec4 a = texelFetch(snowShelterTex, i0, 0), b1 = texelFetch(snowShelterTex, i0 + ivec2(1, 0), 0);
+  vec4 c = texelFetch(snowShelterTex, i0 + ivec2(0, 1), 0), d = texelFetch(snowShelterTex, i0 + ivec2(1, 1), 0);
+  vec4 s = mix(mix(a, b1, f.x), mix(c, d, f.x), f.y);
+  if (any(isnan(s)) || any(isinf(s)) || s.b > 0.5) return false;
+  rg = vec2(s.r, max(max(a.g, b1.g), max(c.g, d.g)));
+  return true;
+}
 // D302: the snow cover the rain map holds at a place (its a), 0 outside it.
 float SnowMapAt(vec2 xz) {
   vec2 n = vec2(textureSize(rainMapTex, 0));
   vec2 uv = (xz / max(rain_map.z, 1.0) - rain_map.xy) / max(n, vec2(1.0));
   vec2 e = min(uv, 1.0 - uv);
   float inside = smoothstep(0.0, 0.1, min(e.x, e.y));
-  return inside > 0.0 ? clamp(textureLod(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).a, 0.0, 1.0) * inside : 0.0;
+  if (inside <= 0.0) return 0.0;
+  float a = (int(bolt.w + 0.5) & 262144) != 0 ? TexBSpline(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0))).a
+                                              : textureLod(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).a;
+  return clamp(a, 0.0, 1.0) * inside;
 }
 // D302: the world's point a pixel of the view holds (the view's depth there).
 vec3 SnowPoint(vec2 px) {  // (px a pixel's middle, as gl_FragCoord)
@@ -162,6 +323,763 @@ float CoverHeight(vec3 p) {
   if (BlockTop(p, top)) return top > p.y + 0.4 ? top - p.y : 1e9;
   return ShadowCoverHeight(p);
 }
+// D433: the wet ground's gloss (the user, 12 Dec 2026, of a storm: "The ground wetness gets dark, but it's missing the
+// gloss"), in puddles (the user, the same day, of the gloss over all the wet ground: "Let's have wet ground be sparse
+// puddles of varying sizes where it's flat or the slope is less than a certain percentage. The puddle edges should be
+// rounded, not sharp ... Right now, the entire terrain gets glossy, which gives it a fake plastic look"). This pass sees
+// only the finished picture, so the water is laid on it here, not by the game's materials:
+//  - where: WetPuddle, a mask on the world's x and z (its own value noise, two octaves turned apart, 3 m and 1.25 m,
+//    and a 13 m one that gathers them into wetter and drier stretches; the CC0 puddle breakup noise, data/puddles,
+//    for their edges' finer breakup; with the heightmap's hollows, where it has them), so the puddles stay where they
+//    lie as the eye moves; nothing from the view's depth or the terrain's triangles; over a threshold that falls as
+//    the ground is
+//    soaked (soaked times open, D298): a few small ones in light rain, larger ones that join in a storm, shrinking
+//    again as it dries; only where the ground is under WET_PUDDLE_SLOPE of slope (6%: a road's 2% crossfall still holds
+//    water in its ruts, by some 5 to 8% it runs off, and the heightmap's facing is a few metres' mean, so the small
+//    hollows on such a slope that would hold some are not seen), and not on what is green (grass); its edge a smooth
+//    falloff over some 10 cm (rounded: the mask is smooth, its finest part weak), ringed by some 20 to 30 cm of
+//    fully darkened ground (the damp soaked into it round the water);
+//  - in the water: its colour toward water's measured (0.0208, 0.0186, 0.0162) by 0.35 of it, a near-mirror (a clear
+//    coat of reflectance WET_GLOSS_F0 at normal incidence and roughness WET_GLOSS_ROUGH, 0.04, the original's measured
+//    "specular 0.5" and roughness), level, rippled (WetRipple: the CC0 flipbook's rain rings, data/puddles, a tile
+//    every 2.5 m at 30 frames a second, by the rain; its wind waves a tile every 1.6 m, by the wind); what it
+//    mirrors: what stands round it (a short march through the view's depth) or the sky that way (the sky-light cube, or the palette without
+//    it; the planar reflection where that is on and the ground lies near the sea's level), by Fresnel (Schlick); the
+//    sun and the moon as glints (GGX with the height-correlated Smith term, the light widened by the disc's size), as
+//    far as the game's shadow map (four looks round the place, softened), the view's depth toward the light (two
+//    staggered looks, softened: a stepped edge to the sun's path at dusk, run wg_dusk) and the clouds leave them;
+//  - out of it: the darkening alone (D298, D315). WET_SHEEN (0: none) would add that much of a broad, rough sheen
+//    (roughness WET_SHEEN_ROUGH, no glints, no march: the sky alone, blurred), rougher on a coarse grain and on what is
+//    green, none on what has no surface for a film (a tree's crown), WET_GLOSS_STEEP of it on what is steep: at 0.35
+//    it laid a grey, milky wash over the wet sand and road and took the darkening back (runs wp2_light_true against
+//    wp2_light_sheen0), the plastic look again; none looked the more real.
+// What was looked at for the puddles' look (public pages only): Sebastien Lagarde's "Water drop" series on physically
+// based wet surfaces (puddles as thick water: water's own reflectance and a flat facing; drying slower than the film
+// round them), and the common practice of puddle masks from a height map or painted colour (Ben Cloward's GDC 2019
+// talk on Anthem's shading, as described in a UE4 wet material breakdown; Bart Wronski's Digital Dragons 2014 slides
+// on wet surfaces and rain ripples); and the measured puddle formula AtmosphereKit's surface weather documents (its
+// docs/surface-weather.md 3.1: puddles where the facing is within some 18 degrees of up, under a sharp threshold of
+// its breakup noise; its textures, CC0, are the two in data/puddles), kept to the owner's own asks above it: softer
+// edges, sparser, of varying sizes, a slope's limit in percent. No code from any of them.
+// Switched by the fog pass's flag 1024 (Sky's wet_gloss, native_x_renderer_wet_gloss): without it all as before;
+// NXR_SKY_DEFINES=OLD_WET_GLOSS leaves it out of the shader (the same SPIR-V as before it).
+#ifndef WET_GLOSS_F0
+#define WET_GLOSS_F0 0.04
+#endif
+#ifndef WET_GLOSS_ROUGH
+#define WET_GLOSS_ROUGH 0.04
+#endif
+#ifndef WET_GLOSS_STEEP
+#define WET_GLOSS_STEEP 0.8
+#endif
+#ifndef WET_GLOSS_MAX
+#define WET_GLOSS_MAX 4.0
+#endif
+#ifndef WET_GLOSS_BUMP
+#define WET_GLOSS_BUMP 0.12
+#endif
+#ifndef WET_GLOSS_FAR
+#define WET_GLOSS_FAR 150.0
+#endif
+#ifndef WET_GLOSS_GRAIN
+#define WET_GLOSS_GRAIN 0.15
+#endif
+#ifndef WET_GLOSS_LEAFY
+#define WET_GLOSS_LEAFY 0.12
+#endif
+#ifndef WET_GLOSS_GLINT
+#define WET_GLOSS_GLINT 0.1
+#endif
+#ifndef WET_GLOSS_STEPS
+#define WET_GLOSS_STEPS 16
+#endif
+#ifndef WET_PUDDLE_SLOPE
+#define WET_PUDDLE_SLOPE 0.06
+#endif
+#ifndef WET_SHEEN
+#define WET_SHEEN 0.0
+#endif
+#ifndef WET_SHEEN_ROUGH
+#define WET_SHEEN_ROUGH 0.6
+#endif
+#ifndef OLD_WET_GLOSS
+// A light's glint off the coat: the radiance (exposed, as `e` is) of a light from l whose light on a white rough
+// surface facing it would be e (SnowLight's measure: the albedo times e), the coat's GGX alpha squared a2.
+vec3 WetGlint(vec3 n, vec3 v, vec3 l, vec3 e, float a2) {
+  float nol = dot(n, l);
+  float nov = dot(n, v);
+  if (nol <= 0.0 || nov <= 0.0 || dot(e, e) <= 0.0) return vec3(0.0);
+  vec3 h = normalize(l + v);
+  float noh = clamp(dot(n, h), 0.0, 1.0), voh = clamp(dot(v, h), 0.0, 1.0);
+  float dd = noh * noh * (a2 - 1.0) + 1.0;
+  float d = a2 / (3.14159265 * dd * dd);
+  float vis = 0.5 / max(nol * sqrt(nov * nov * (1.0 - a2) + a2) + nov * sqrt(nol * nol * (1.0 - a2) + a2), 1e-5);
+  float f = WET_GLOSS_F0 + (1.0 - WET_GLOSS_F0) * pow(1.0 - voh, 5.0);
+  return e * (3.14159265 * d * vis * f * nol);  // (e is the irradiance over pi)
+}
+// How much of the light from l reaches P past what the view holds: twelve steps toward it through the view's depth,
+// from 0.3 m growing by a third each (some 30 m in all), the first `j` (0 to 1) of a step on; by how far the way passes
+// behind what is drawn (none from 0.3 m behind it, up to two steps thick), the least on the way; 1 where it leaves the
+// view. (The game's shadow map is drawn along its own light, which at dusk is far higher than our sky's sun: by it the
+// ground in a house's long evening shadow was lit, and glinted, run wg_dusk2_true. Its steps decided whole, the
+// shadow's edge on the ground came out in stairs, run wg_dusk.)
+float WetGlintReach(vec3 P, vec3 l, mat3 to_clip, float j) {
+  float step_len = 0.3;
+  vec3 X = P + l * (0.1 + 0.3 * j);
+  float vis = 1.0;
+  for (int i = 0; i < 12; ++i) {
+    X += l * step_len;
+    vec3 c = to_clip * (X - eye_world.xyz);
+    if (c.z <= 0.05) break;
+    vec2 uv = (c.xy / c.z - to_ndc.zw) / to_ndc.xy;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+    float dq = texelFetch(depthTex, ivec2(uv * (view.xy - 1.0)), 0).r;
+    float wq = dq > 1e-6 ? fog_b.x / dq : 1e9;
+    float behind = c.z - wq, thick = max(2.0, step_len * 2.0);
+    if (wq > 1.5) vis = min(vis, 1.0 - smoothstep(0.03, 0.3, behind) * (1.0 - smoothstep(thick, 1.5 * thick, behind)));
+    if (vis <= 0.0) break;
+    step_len *= 1.33;
+  }
+  return vis;
+}
+// The terrain under P, from its heightmap (central differences two texels apart, the four reads of one gather each:
+// smooth across the heightmap's texels, so its facing does not show them, nor the terrain's triangles): its facing, how much P is on it (whole within 0.3 m, none from 0.9 m, as the snow's hollows) and how far its
+// level there lies under the four round (a hollow: positive). False without the heightmap.
+// D442: the ground's maps read smoothly (flag 262144, native_x_renderer_smooth_ground): coarse maps read bilinearly
+// and then cut by a threshold drew straight edges and corners in the wetness, the puddles and the snow (the owner, 12
+// Dec 2026: "make sure wetness and snow on ground doesn't show those weird blocky artifacts"). A bilinear field is
+// linear within each texel, so any level line through it is a polygon on the texel grid. A cubic B-spline is smooth
+// to its second difference: level lines through it are curves.
+bool SmoothGround() { return (int(bolt.w + 0.5) & 262144) != 0; }
+// The cubic B-spline's weights for a fraction f, for texels -1 .. +2, and their first and second derivatives.
+void BSplineW(float f, out vec4 w, out vec4 d, out vec4 dd) {
+  float g = 1.0 - f;
+  w = vec4(g * g * g, 3.0 * f * f * f - 6.0 * f * f + 4.0, -3.0 * f * f * f + 3.0 * f * f + 3.0 * f + 1.0, f * f * f) / 6.0;
+  d = vec4(-0.5 * g * g, 1.5 * f * f - 2.0 * f, -1.5 * f * f + f + 0.5, 0.5 * f * f);
+  dd = vec4(g, 3.0 * f - 2.0, 1.0 - 3.0 * f, f);
+}
+// A filtered texture's cubic B-spline at uv (0 to 1) from four bilinear looks (the weights folded into where each
+// look falls between two texels), at mip 0.
+vec4 TexBSpline(sampler2D tex, vec2 uv) {
+  vec2 n = vec2(textureSize(tex, 0));
+  vec2 t = uv * n - 0.5, i = floor(t), f = t - i;
+  vec4 wx, wy, d, dd;
+  BSplineW(f.x, wx, d, dd);
+  BSplineW(f.y, wy, d, dd);
+  vec2 g0 = vec2(wx.x + wx.y, wy.x + wy.y), g1 = vec2(wx.z + wx.w, wy.z + wy.w);
+  vec2 h0 = (i - 0.5 + vec2(wx.y, wy.y) / max(g0, vec2(1e-6))) / n, h1 = (i + 1.5 + vec2(wx.w, wy.w) / max(g1, vec2(1e-6))) / n;
+  return g0.y * (g0.x * textureLod(tex, h0, 0.0) + g1.x * textureLod(tex, vec2(h1.x, h0.y), 0.0)) +
+         g1.y * (g0.x * textureLod(tex, vec2(h0.x, h1.y), 0.0) + g1.x * textureLod(tex, h1, 0.0));
+}
+// The terrain's height (m), its slope (dh/dx, dh/dz) and its Laplacian (1/m) at xz by a cubic B-spline over the 4 x 4
+// heightmap texels round it.
+void TerrainSmooth(vec2 xz, out float h, out vec2 grad, out float lap) {
+  vec2 g = (xz - terr_offset.xz) / terr_scale.xz;
+  vec2 t = (g * terr_uv.xy + terr_uv.zw) * terr.x - 0.5;
+  vec2 i = floor(t), f = t - i;
+  vec4 wx, dx, ddx, wy, dy, ddy;
+  BSplineW(f.x, wx, dx, ddx);
+  BSplineW(f.y, wy, dy, ddy);
+  float hv = 0.0, hx = 0.0, hy = 0.0, hxx = 0.0, hyy = 0.0;
+  int last = int(terr.x) - 1;
+  for (int b = 0; b < 4; ++b) {
+    float rv = 0.0, rx = 0.0, rxx = 0.0;
+    for (int a = 0; a < 4; ++a) {
+      ivec2 q = clamp(ivec2(i) + ivec2(a - 1, b - 1), ivec2(0), ivec2(last));
+      // (At the texel's middle, not texelFetch: the host's safe fetch takes 2D coordinates only.)
+      float v = TerrainDecode(textureLod(heightTex, vec3((vec2(q) + 0.5) / terr.x, 0.0), 0.0).r);
+      rv += wx[a] * v, rx += dx[a] * v, rxx += ddx[a] * v;
+    }
+    hv += wy[b] * rv, hx += wy[b] * rx, hxx += wy[b] * rxx, hy += dy[b] * rv, hyy += ddy[b] * rv;
+  }
+  // (Texels a metre: t grows by terr_uv * terr.x / terr_scale a metre.)
+  vec2 k = terr_uv.xy * terr.x / terr_scale.xz;
+  h = hv * terr_scale.y + terr_offset.y;
+  grad = vec2(hx, hy) * k * terr_scale.y;
+  lap = (hxx * k.x * k.x + hyy * k.y * k.y) * terr_scale.y;
+}
+// How much of p is under cover, softly: the blocker map's (or the shadow map's) cover looked up at eight places in a
+// disc of 0.45 m round p, turned and pushed by the world's own noise (a 1.7 m and a 0.6 m field), so a dry place under
+// a roof or by a fence has a soft, uneven edge some tens of centimetres wide, not the map's square texels.
+float CoveredSoft(vec3 p) {
+  if (!SmoothGround()) return Covered(p);
+  vec2 warp = vec2(vnoise(p.xz / 1.7), vnoise(p.xz / 1.7 + vec2(7.3, 1.9))) - 0.5;
+  warp += 0.5 * (vec2(vnoise(p.xz / 0.6 + vec2(3.1, 5.7)), vnoise(p.xz / 0.6 + vec2(9.4, 2.2))) - 0.5);
+  vec3 c = p + vec3(warp.x, 0.0, warp.y) * 0.5;
+  float a0 = vnoise(p.xz / 2.3 + vec2(1.7, 8.1)) * 6.2831853, sum = 0.0;
+  for (int k = 0; k < 8; ++k) {
+    float a = a0 + 2.3999632 * float(k), r = 0.45 * sqrt((float(k) + 0.5) / 8.0);
+    sum += Covered(c + vec3(cos(a), 0.0, sin(a)) * r);
+  }
+  return smoothstep(0.1, 0.9, sum / 8.0);
+}
+// D445: the cover's edges soft by tens of centimetres on walls and under the snow (flag 524288,
+// native_x_renderer_soft_cover). The blocker map is a grid of texels a few tens of centimetres across; one look at it
+// per pixel cuts a wall's wetness, or the snow by a fence, along that grid (the owner, 12 Dec 2026, of runs pp_r4 and
+// pp_blk3: light rectangles on the corrugated wall, angular green strips along the fence).
+bool SoftCover() { return (int(bolt.w + 0.5) & 524288) != 0; }
+// A domain turned 37 degrees off the world's axes (value noise's lattice would line its features up with x and z).
+vec2 SoftCoverTurn(vec2 xz) { return vec2(0.7986 * xz.x - 0.6018 * xz.y, 0.6018 * xz.x + 0.7986 * xz.y); }
+// How open a wall's face at P is to the rain, softly: the cover looked up in the air in front of the face (out along
+// its level facing by 0.6 m, or a texel and a half, so no look falls in the wall's own footprint), at twelve places
+// spread 1.2 m either way along the face and 0.4 m up and down, their spread pushed by the world's noise, and eased.
+// Only the face's level direction is used (from the view's depth: on a wall, its plane), never its light.
+float WallOpenSoft(vec3 P, vec3 facing, vec3 rd) {
+  vec2 nh = facing.xz;
+  if (dot(nh, nh) < 1e-4) nh = -rd.xz;
+  nh = normalize(nh + vec2(1e-6));
+  vec2 tg = vec2(-nh.y, nh.x);
+  float out_by = max(0.6, 1.5 * block_b.z);
+  vec2 w = SoftCoverTurn(P.xz) + vec2(0.0, 0.7 * P.y);
+  float j = vnoise(w / 1.3 + vec2(3.3, 0.6)), jh = vnoise(w / 0.9 + vec2(8.1, 2.4));
+  float sum = 0.0, wsum = 0.0;
+  for (int k = 0; k < 12; ++k) {
+    float s = ((float(k) + j) / 12.0 * 2.0 - 1.0) * 1.2;
+    float h = (fract(float(k) * 0.618034 + jh) - 0.5) * 0.8;
+    float wk = 1.0 - 0.6 * abs(s) / 1.2;  // (a tent: the near looks count more)
+    vec3 q = P + vec3(nh.x, 0.0, nh.y) * out_by + vec3(tg.x, 0.0, tg.y) * s + vec3(0.0, 0.3 + h, 0.0);
+    sum += wk * Covered(q), wsum += wk;
+  }
+  return 1.0 - smoothstep(0.15, 0.85, sum / max(wsum, 1e-4));
+}
+#ifndef SNOW_ROOF
+#define SNOW_ROOF 6.0
+#endif
+// How much the snow at p (lifted off what it lies on) is kept off by cover, softly: as the D442 disc, but over
+// twelve places in a 0.9 m disc, pushed by the world's noise in three sizes (1.7, 0.6 and 0.25 m, off the world's
+// axes), and eased about a threshold the noise moves, so a sheltered strip's edge is uneven and some 30 to 60 cm wide.
+// A place counts as kept off as D442's did (what stands over it, 0.9 m up or more and within the limit).
+float SnowCoverSoftR(vec3 q0, float radius);
+float SnowCoverSoft(vec3 q0) { return SnowCoverSoftR(q0, 0.9); }
+float SnowCoverSoftR(vec3 q0, float radius) {
+  vec2 t = SoftCoverTurn(q0.xz);
+  vec2 warp = vec2(vnoise(t / 1.7), vnoise(t / 1.7 + vec2(7.3, 1.9))) - 0.5;
+  warp += 0.5 * (vec2(vnoise(t / 0.6 + vec2(3.1, 5.7)), vnoise(t / 0.6 + vec2(9.4, 2.2))) - 0.5);
+  warp += 0.3 * (vec2(vnoise(t / 0.25 + vec2(5.5, 1.1)), vnoise(t / 0.25 + vec2(2.6, 6.3))) - 0.5);
+  vec3 q = q0 + vec3(warp.x, 0.0, warp.y) * 0.6;
+  float a0 = vnoise(t / 2.3 + vec2(1.7, 8.1)) * 6.2831853, kept = 0.0;
+  for (int k = 0; k < 12; ++k) {
+    float a = a0 + 2.3999632 * float(k), r = radius * sqrt((float(k) + 0.5) / 12.0);
+    vec3 qk = q + vec3(cos(a), 0.0, sin(a)) * r;
+    float rk = CoverHeight(qk), tk;
+    float lk = BlockTop(qk, tk) ? 1e8 : SNOW_ROOF;
+    kept += rk > 0.9 && rk < lk ? 0.0 : 1.0;
+  }
+  float edge = 0.5 + 0.25 * (vnoise(t / 0.45 + vec2(4.4, 9.9)) - 0.5);
+  return smoothstep(edge - 0.4, edge + 0.4, kept / 12.0);
+}
+// D447 to D450: the surface weather's mask at a pixel (the renderer's DrawSurfaceMask, pixel for pixel with the view's
+// depth): r foliage the snow dusts, g roads it keeps off, b the grass drawn white in snow; 0 without it.
+bool SurfaceFlag(int bit) { return (int(bolt.w + 0.5) & bit) != 0; }
+vec4 SurfaceMaskAt(vec2 px) {
+  ivec2 n = textureSize(surfaceMaskTex, 0);
+  if (n.x <= 1) return vec4(0.0);
+  return texelFetch(surfaceMaskTex, clamp(ivec2(px), ivec2(0), n - 1), 0);
+}
+// D450: how much of the ground within `radius` m of the pixel round P (seen `seen` m off, a pixel spanning `foot` m
+// there) is road, smoothly: twelve looks at the mask in a disc on the screen of that many metres (a golden-angle
+// spiral turned by the world's noise), each counted only as much as its depth lies within a road's width of P's (so a
+// road behind a near thing does not reach round it).
+float RoadNear(vec3 P, float seen, float foot, float radius) {
+  float rp = clamp(radius / max(foot, 1e-4), 1.0, 48.0);
+  float a0 = vnoise(SoftCoverTurn(P.xz) / 1.9 + vec2(2.2, 7.7)) * 6.2831853, sum = 0.0, wsum = 0.0;
+  vec2 lim = view.xy - 1.0;
+  // (D456: the mask's twelve looks first, and the depths only where one of them is road: away from the roads, most of
+  // the snow, the result is 0 either way, with twelve looks a pixel instead of twenty-five. The same result.)
+  vec2 qs[12];
+  float gs[12], any_g = 0.0;
+  for (int k = 0; k < 12; ++k) {
+    float a = a0 + 2.3999632 * float(k), r = rp * sqrt((float(k) + 0.5) / 12.0);
+    qs[k] = clamp(gl_FragCoord.xy + r * vec2(cos(a), sin(a)), vec2(0.5), lim);
+    gs[k] = SurfaceMaskAt(qs[k]).g, any_g += gs[k];
+  }
+  if (any_g <= 0.0) return 0.0;
+  float w0 = fog_b.x / max(texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r, 1e-7);
+  for (int k = 0; k < 12; ++k) {
+    float dq = texelFetch(depthTex, ivec2(qs[k]), 0).r;
+    float wq = dq > 1e-6 ? fog_b.x / dq : 1e9;
+    float wk = 1.0 - smoothstep(0.5 * radius, 1.5 * radius, abs(wq - w0));
+    sum += wk * gs[k], wsum += wk;
+  }
+  return sum / max(wsum, 1e-4);
+}
+// D456: how much of the ground round the pixel is road, as a smooth blur of the mask over about `radius` m: the mask's
+// mips (box-filtered, made each frame) read by a cubic B-spline (four bilinear looks a level) at the level whose texels
+// are some 0.77 of the radius in pixels, two levels blended by the fraction between. A clean, soft ramp across the
+// road's edge with no steps and no warp (D450's twelve looks in a disc turned by the world's noise drew each step of
+// the result as a copy of the road's edge shifted by a turning offset: wavy, "melted" edges).
+float MaskBSplineG(vec2 uv, int lod) {
+  vec2 n = vec2(textureSize(surfaceMaskTex, lod));
+  vec2 st = uv * n - 0.5, i = floor(st), f = st - i;
+  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+  vec2 w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
+  vec2 s0 = w0 + w1, s1 = w2 + w3;
+  vec2 c0 = (i - 0.5 + w1 / max(s0, 1e-6)) / n, c1 = (i + 1.5 + w3 / max(s1, 1e-6)) / n;
+  float l = float(lod);
+  return s0.y * (s0.x * textureLod(surfaceMaskTex, vec2(c0.x, c0.y), l).g + s1.x * textureLod(surfaceMaskTex, vec2(c1.x, c0.y), l).g) +
+         s1.y * (s0.x * textureLod(surfaceMaskTex, vec2(c0.x, c1.y), l).g + s1.x * textureLod(surfaceMaskTex, vec2(c1.x, c1.y), l).g);
+}
+float RoadNearSmooth(float foot, float radius) {
+  int levels = textureQueryLevels(surfaceMaskTex);
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(surfaceMaskTex, 0));
+  float rp = clamp(radius / max(foot, 1e-4), 1.0, 128.0);
+  float lod = clamp(log2(rp * 0.77), 0.0, float(levels - 1));
+  int l0 = int(floor(lod));
+  float a = MaskBSplineG(uv, l0);
+  return l0 + 1 < levels ? mix(a, MaskBSplineG(uv, l0 + 1), lod - float(l0)) : a;
+}
+// D446: the slope (xz) the drops' own rings give the water at xz (the owner: "the rings should form from the impact
+// for each splash, so they match up"): each ring born where a puddle's splash was (RainRings: the nine cells round
+// xz), at the clock now (precip_b.z, the particles' own, mod 4096 s); it spreads from nothing to its final diameter
+// over its life, fading in over its first tenth and out over the rest (impact_splash's ripple rings): one crest and
+// trough 1.2 cm wide, as wide as the pixel's footprint where that is more (and as much fainter: its slope's area kept).
+vec2 ImpactRings(vec2 xz, float now, float foot) {
+  ivec2 c0 = ivec2(floor(xz / 0.125));
+  float w = max(0.012, foot);
+  float amp = 0.5 * 0.012 / w;
+  vec2 slope = vec2(0.0);
+  for (int j = -1; j <= 1; ++j)
+    for (int i = -1; i <= 1; ++i) {
+      ivec2 c = (c0 + ivec2(i, j)) & ivec2(255);
+      vec4 r = g_rain_rings[c.y * 256 + c.x];
+      float life = fract(r.w), dia = floor(r.w) * 0.001;
+      float age = now - r.z;
+      if (age < 0.0) age += 4096.0;
+      if (life <= 0.0 || age > life) continue;
+      float f = age / life;
+      vec2 d = xz - r.xy;
+      float rr = length(d);
+      float R = 0.5 * dia * mix(0.05, 1.0, f);
+      float x = (rr - R) / w;
+      if (abs(x) >= 1.0 || rr < 1e-4) continue;
+      float a = amp * smoothstep(0.0, 0.1, f) * (1.0 - smoothstep(0.1, 1.0, f));
+      slope += (d / rr) * sin(3.14159265 * x) * a;
+    }
+  return slope;
+}
+bool WetTerrain(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
+  nt = vec3(0.0, 1.0, 0.0);
+  on_ground = 0.0;
+  hollow = 0.0;
+  if (terr.z <= 0.5) return false;
+  vec2 tex = terr_scale.xz / max(terr_uv.xy * terr.x, vec2(1e-6));
+  vec2 e = 2.0 * abs(tex);
+  if (SmoothGround()) {
+    // D442: the facing and the hollows from the B-spline (no texel's edge in them); on the ground by the drawn height.
+    float hs, lap;
+    vec2 grad;
+    TerrainSmooth(P.xz, hs, grad, lap);
+    float h0 = TerrainHeightGather(P.xz);
+    vec3 n = normalize(vec3(-grad.x, 1.0, -grad.y));
+    if (any(isnan(n)) || isnan(h0) || isnan(lap)) return false;
+    nt = n;
+    float seen_here = length(P - eye_world.xyz);  // (as SnowSmoothFacing: the coarse far terrain stands off the map)
+    on_ground = 1.0 - smoothstep(1.0 + 0.03 * seen_here, 3.0 + 0.08 * seen_here, abs(P.y - h0));
+    hollow = 0.25 * dot(e, e) * 0.5 * lap;  // (the four looks 2 texels out less the middle, as below: e^2 / 4 the Laplacian)
+    return true;
+  }
+  float hx0 = TerrainHeightGather(P.xz - vec2(e.x, 0.0)), hx1 = TerrainHeightGather(P.xz + vec2(e.x, 0.0));
+  float hz0 = TerrainHeightGather(P.xz - vec2(0.0, e.y)), hz1 = TerrainHeightGather(P.xz + vec2(0.0, e.y));
+  float h0 = TerrainHeightGather(P.xz);
+  float avg = 0.25 * (hx0 + hx1 + hz0 + hz1);
+  vec3 n = normalize(vec3(-(hx1 - hx0) / (2.0 * max(e.x, 1e-3)), 1.0, -(hz1 - hz0) / (2.0 * max(e.y, 1e-3))));
+  if (any(isnan(n)) || isnan(avg) || isnan(h0)) return false;
+  nt = n;
+  on_ground = 1.0 - smoothstep(0.3, 0.9, abs(P.y - h0));
+  hollow = avg - h0;
+  return true;
+}
+// How green the picture is at px (its green over the brighter of its red and blue): grass and leaves, whose blades hold
+// drops and no film.
+float WetLeafy(vec3 c0) {
+  float l0 = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+  return smoothstep(0.04, 0.2, (c0.g - max(c0.r, c0.b)) / max(l0 + 0.05, 0.05));
+}
+float WallRunoff(vec3 P, vec3 n, float wet, float rain, float tsec, float foot, float more);
+// D436: water running down a wet wall or steep face (AtmosphereKit surface-weather.md 4.4 and 4.5, the measured
+// drips and film, written from their numbers): the CC0 drip noise (data/particles: r a streak, a its timing) on the
+// face's own plane, a tile every 1.5 m stretched twice down it, scrolled down (speed 64 x 0.005 a second of the tile);
+// the face's facing only picks the plane, blended between the two (x and z) by its facing to the fourth (no seam where
+// a curved face turns, and no facet of the view's depth shows: the facing is not lit by, only used to weigh); faces
+// within 30 degrees of level have none. The film over it (0 to 0.8) where the streak runs, at the wetness wet.
+// `foot` the metres a pixel spans there (the texture's mip by it: no sparkle far off).
+float WallRunoff(vec3 P, vec3 n, float wet, float rain, float tsec, float foot) { return WallRunoff(P, n, wet, rain, tsec, foot, 0.0); }
+// (D467: `more` 0 to 1 the run-off from an opening above: its streaks' multiplier up by as much as 0.45.)
+float WallRunoff(vec3 P, vec3 n, float wet, float rain, float tsec, float foot, float more) {
+  if (textureSize(dripTex, 0).x <= 1) return 0.0;
+  float steep = clamp((1.0 - abs(n.y)) * 3.0 - 1.5, 0.0, 1.0);
+  if (steep <= 0.0 || wet <= 0.05) return 0.0;
+  const float kPorosity = 0.3, kTile = 1.5;
+  float r = clamp(rain + 0.05, 0.0, 1.0);
+  vec2 w = vec2(pow(abs(n.x), 4.0), pow(abs(n.z), 4.0));
+  w /= max(w.x + w.y, 1e-4);
+  float scroll = fract(tsec * 64.0 * 0.005);
+  float lod = max(log2(foot * float(textureSize(dripTex, 0).x) / kTile), 0.0);
+  float film = 0.0;
+  for (int k = 0; k < 2; ++k) {
+    float wk = k == 0 ? w.x : w.y;
+    if (wk < 0.02) continue;
+    vec2 uv = vec2(k == 0 ? P.z : P.x, -0.5 * P.y) / kTile;
+    vec4 s1 = textureLod(dripTex, uv - vec2(0.0, scroll), lod);
+    vec4 s2 = textureLod(dripTex, uv + vec2(r * 0.01 * (s1.r - 0.5), 0.0), lod);
+    float drip = s2.r * ((0.2 - 0.6 * s1.a) * r + 0.9) - 1.0 + (0.5 + 0.04 * kPorosity) * steep * (1.0 + 0.45 * more);
+    film += wk * clamp(clamp(wet * wet * max(drip, 0.0), 0.0, 1.0) * (25.0 - 22.0 * kPorosity), 0.0, 1.0) * 0.8;
+  }
+  return film;
+}
+// D467: how much a wall's pixel at P (facing n) lies under an opening the view shows (a window, a slit, a hole in a
+// damaged wall): along the face up to 1.6 m over it, the open air seen through the face (what the view shows there
+// well behind it), with the face solid again over that (a lintel: not the top of a wall against the sky or the far
+// hills). 1 just under its sill, less further down; 0 none.
+float OpeningAbove(vec3 P, vec3 n) {
+  mat3 to_clip = inverse(transpose(mat3(inv0.xyz, inv1.xyz, inv2.xyz)));
+  int first_open = -1;
+  for (int k = 0; k < 6; ++k) {
+    float h = 0.15 + 0.3 * float(k);
+    vec3 c = to_clip * (P + n * 0.03 + vec3(0.0, h, 0.0) - eye_world.xyz);
+    if (c.z <= 0.3) return 0.0;
+    vec2 uv = (c.xy / c.z - to_ndc.zw) / to_ndc.xy;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 0.0;
+    float dq = texelFetch(depthTex, ivec2(uv * (view.xy - 1.0)), 0).r;
+    float wq = dq > 1e-6 ? fog_b.x / dq : 1e9;
+    bool open = wq > c.z + max(0.4, 0.05 * c.z);
+    if (open && first_open < 0) {
+      if (dq <= 1e-6) return 0.0;  // (the sky over it: a wall's top, no opening)
+      first_open = k;
+    } else if (!open && first_open >= 0) {
+      if (abs(wq - c.z) > 0.3 + 0.03 * c.z) return 0.0;  // (something in front: not known)
+      return 1.0 - 0.15 * float(first_open);  // (a lintel over the open air)
+    } else if (!open && abs(wq - c.z) > 0.3 + 0.03 * c.z) {
+      return 0.0;  // (something in front of the face: not known)
+    }
+  }
+  return 0.0;
+}
+// D453: raindrops beaded on wet walls, windows and the sides of things (AtmosphereKit structure_weather's measured
+// beads, written from its numbers): the CC0 drops' texture (data/lens) on the face's own plane as WallRunoff's, a tile
+// of 3 x 0.7 m, twice the rain's amount of its drops shown, each on its own phase (alpha) at the drips' pace (64 x 0.005
+// a second); their normal (intensity 4, rg) returned as how much each bead faces up (x, -1 to 1) and its body (y, 0 to
+// 1). None on faces within 30 degrees of level, none past 30 m (its mip by what a pixel spans).
+vec2 WallBeads(vec3 P, vec3 n, float rain, float tsec, float foot) {
+  if (textureSize(beadTex, 0).x <= 1) return vec2(0.0);
+  float steep = clamp((1.0 - abs(n.y)) * 3.0 - 1.5, 0.0, 1.0);
+  float amount = clamp(rain * 2.0, 0.0, 1.0);
+  if (steep <= 0.0 || amount <= 0.0) return vec2(0.0);
+  const float kTile = 3.0 * 0.7;
+  vec2 w = vec2(pow(abs(n.x), 4.0), pow(abs(n.z), 4.0));
+  w /= max(w.x + w.y, 1e-4);
+  float lod = max(log2(foot * float(textureSize(beadTex, 0).x) / kTile), 0.0);
+  float pace = fract(tsec * 64.0 * 0.005);
+  vec2 out_b = vec2(0.0);
+  for (int k = 0; k < 2; ++k) {
+    float wk = k == 0 ? w.x : w.y;
+    if (wk < 0.02) continue;
+    vec2 uv = vec2(k == 0 ? P.z : P.x, -P.y) / kTile;
+    vec4 d = textureLod(beadTex, uv, lod);
+    float life = fract(d.a - pace);
+    float body = smoothstep(0.15, 0.6, d.b) * smoothstep(0.0, 0.04, life) * (1.0 - smoothstep(0.9 * amount, amount, life));
+    out_b += wk * vec2(clamp(-(d.g * 2.0 - 1.0) * 4.0, -1.0, 1.0) * body, body);
+  }
+  return out_b * steep;
+}
+// D438: the facing of what P lies on, always smooth (never the view's depth's, whose facets showed the terrain's
+// triangles under the snow): the terrain's own (its heightmap two texels apart, WetTerrain) as much as P lies on it,
+// or the top of what stands there in the blocker map (the nearest of its texel's and four neighbours' tops to P's
+// height, its facing from the tops 1.5 m round) as much as P lies on that; `on` how much P lies on either (0 a wall,
+// a side or an underside: no snow there). `up` the view's depth's facing's up (only to tell a roof from a wall beside
+// it: a wall's pixels met a leaned column's top at their own height in steps, run pp_snow; never lit by).
+vec3 SnowSmoothFacing(vec3 P, float up, out float on) {
+  vec3 N = vec3(0.0, 1.0, 0.0), nt;
+  float on_ground = 0.0, hollow;
+  on = 0.0;
+  // (A wall's foot by the ground is not the ground: the gate, whole to 53 degrees of the depth's facing, seldom bites
+  // where the smooth facing lets snow lie (none past 49 degrees), so its facets do not show.)
+  // (How far the drawn ground may lie off the heightmap grows with the distance: far off the game draws coarser
+  // terrain, metres off it, and the snow left the far hills bare, run pp_tri.)
+  if (WetTerrain(P, nt, on_ground, hollow)) {
+    float h0 = TerrainHeightGather(P.xz), d = abs(P.y - h0), seen_here = length(P - eye_world.xyz);
+    // (D442: with the smooth maps, wider: the drawn terrain's coarse triangles stand off the heightmap by a metre or
+    // more from some 30 m, and the snow was cut along their straight edges, run pp_blk2.)
+    float lo = SmoothGround() ? 1.0 + 0.03 * seen_here : 0.3 + 0.02 * seen_here;
+    float hi = SmoothGround() ? 3.0 + 0.08 * seen_here : 0.9 + 0.05 * seen_here;
+    N = nt, on = (1.0 - smoothstep(lo, hi, d)) * smoothstep(0.35, 0.6, up);
+  }
+  if (on < 0.99) {
+    float best = 1e9, top;
+    float e = max(block_b.z, 0.05);
+    float on_top;
+    if (SnowTopsSoft() && mod(block_a.w, 2.0) > 0.5) {
+      // D508: the four texels round the point (as BlockTop finds its texel, half a texel back), blended.
+      vec2 tw = SoftCoverTurn(P.xz);
+      vec2 j = (vec2(vnoise(tw / 1.1 + vec2(3.7, 0.4)), vnoise(tw / 1.1 + vec2(8.2, 5.9))) - 0.5) * 0.7;
+      float n = block_b.w;
+      vec2 m = vec2(P.x + j.x + block_a.x * (P.y - block_a.z), P.z + j.y + block_a.y * (P.y - block_a.z));
+      vec2 t = (m - block_b.xy) / max(e, 1e-4) + 0.5 * n - 0.5;
+      float near_top = 0.0;
+      if (!(any(isnan(t)) || any(isinf(t)) || t.x < 1.0 || t.y < 1.0 || t.x >= n - 2.0 || t.y >= n - 2.0 ||
+            P.y < block_c.x || P.y > block_c.x + block_c.y)) {
+        ivec2 i0 = ivec2(floor(t));
+        vec2 f = t - vec2(i0);
+        vec4 c4;
+        for (int k = 0; k < 4; ++k) {
+          float z = texelFetch(blockTex, i0 + ivec2(k & 1, k >> 1), 0).r;
+          c4[k] = z > 0.0 ? 1.0 - smoothstep(0.15, 0.4, abs(block_c.x + z * block_c.y - P.y)) : 0.0;
+        }
+        near_top = mix(mix(c4.x, c4.y, f.x), mix(c4.z, c4.w, f.x), f.y);
+      }
+      on_top = near_top * smoothstep(0.55, 0.8, up);
+    } else {
+      for (int k = 0; k < 5; ++k) {
+        vec2 o = k == 0 ? vec2(0.0) : vec2(k == 1 ? e : k == 2 ? -e : 0.0, k == 3 ? e : k == 4 ? -e : 0.0);
+        if (BlockTop(P + vec3(o.x, 0.0, o.y), top) && top > -1e8) best = min(best, abs(top - P.y));
+      }
+      on_top = (1.0 - smoothstep(0.15, 0.4, best)) * smoothstep(0.55, 0.8, up);
+    }
+    if (on_top > on) {
+      float l, r, d, u;
+      vec3 nr = vec3(0.0, 1.0, 0.0);
+      if (BlockTop(P + vec3(-1.5, 0.0, 0.0), l) && BlockTop(P + vec3(1.5, 0.0, 0.0), r) &&
+          BlockTop(P + vec3(0.0, 0.0, -1.5), d) && BlockTop(P + vec3(0.0, 0.0, 1.5), u) &&
+          max(max(abs(l - P.y), abs(r - P.y)), max(abs(d - P.y), abs(u - P.y))) < 1.2)
+        nr = normalize(vec3(l - r, 3.0, d - u));
+      N = nr, on = on_top;
+    }
+  }
+  return N;
+}
+// The puddles at P (seen `seen` m off, the ground's slope's facing `up`, at wetness `soak`): x how much P is in one
+// (0 to 1, its edge a smooth falloff), y how damp the ground is round it (1 in and some 20 to 30 cm round it, toward 0
+// past that). The mask's field is about 0.15 to 0.85: over 0.9 from half soaked (about 0.5% of flat ground in
+// puddles), over 0.63 soaked through (about 20%: the larger ones joined), by the cube of how far between (the ground
+// holds about 0.85 in a long light rain, D298's wetting and drying balanced at a rain of 0.3: some 6% in small
+// puddles; only a downpour soaks it through).
+vec2 WetPuddle(vec3 P, vec3 up, float seen, float soak, float hollow, float leafy) {
+  if (soak <= 0.45) return vec2(0.0);
+  vec2 x = P.xz;
+  vec2 x1 = mat2(0.8776, 0.4794, -0.4794, 0.8776) * x;   // (turned 0.5 and 1.3 radians: no lattice lined up)
+  vec2 x2 = mat2(0.2675, 0.9636, -0.9636, 0.2675) * x;
+  // The breakup noise (about 0.13 to 0.59, its mean 0.33; a texel a metre), low the wetter, toward its mean far off,
+  // where a pixel spans it; its mean without it.
+  float fine = 0.57;
+  if (textureSize(puddleNoiseTex, 0).x > 1)
+    fine = mix(clamp((0.5 - (SmoothGround() ? TexBSpline(puddleNoiseTex, fract(x / 500.0)).r
+                                             : textureLod(puddleNoiseTex, x / 500.0, 0.0).r)) / 0.3, 0.0, 1.0),
+               0.57, smoothstep(30.0, 80.0, seen));
+  float f = 0.62 * vnoise(x1 / 3.0) + 0.23 * vnoise(x2 / 1.25 + vec2(17.3, 3.1)) + 0.15 * fine;
+  f += 0.4 * (vnoise(x / 13.0 + vec2(5.1, 2.7)) - 0.5);
+  f += clamp(0.6 * hollow, -0.1, 0.15);
+  float sk = smoothstep(0.45, 1.0, soak);
+  float t = 0.9 - 0.27 * sk * sk * sk;
+  float w = 0.012 + seen * 0.0002;  // (the edge: some 10 cm near, wider far off, as a pixel spans more)
+  float tilt = sqrt(max(1.0 - up.y * up.y, 0.0)) / max(up.y, 1e-3);
+  // (A band either side of the limit, 3 to 7.5% at 6%, so where the slope crosses it no edge is drawn.)
+  float flat_here = (1.0 - smoothstep(0.5 * WET_PUDDLE_SLOPE, 1.25 * WET_PUDDLE_SLOPE, tilt)) * (1.0 - leafy);
+  float p = smoothstep(t - w, t + w, f) * flat_here;
+  float damp = smoothstep(t - 0.06, t, f) * flat_here;
+  return vec2(p, damp);
+}
+// The water's ripples at xz (the slope to tilt its facing by), from the CC0 flipbook (data/puddles): its rain rings
+// (rg, 0.5 flat) a tile every 2.5 m, at 30 frames a second on the rain's clock tsec, by the rain; its wind waves (ba)
+// a tile every 1.6 m, by a tenth of the wind there (0 to 1); at mip `lod` of a 2.5 m tile's (the wind's a step
+// finer). Within each frame's own texels (half a texel in from its edge at that mip: no seam from the next frame).
+vec2 WetRipple(vec2 xz, float rain, float wind, float tsec, float lod) {
+  if (textureSize(puddleRippleTex, 0).x <= 1) return vec2(0.0);
+  float frame = floor(mod(tsec * 30.0, 32.0));
+  vec2 cell = vec2(mod(frame, 8.0), floor(frame / 8.0));
+  float edge = 0.5 * exp2(lod) / 128.0;
+  vec2 ur = (cell + clamp(fract(xz / 2.5), vec2(edge), vec2(1.0 - edge))) / vec2(8.0, 4.0);
+  vec2 s = (textureLod(puddleRippleTex, ur, lod).rg - 0.5) * rain;
+  if (wind > 0.01) {
+    float lw = min(lod + 0.64, 4.0);  // (2.5 / 1.6 the more texels a metre)
+    float ew = 0.5 * exp2(lw) / 128.0;
+    vec2 uw = (cell + clamp(fract(xz / 1.6), vec2(ew), vec2(1.0 - ew))) / vec2(8.0, 4.0);
+    s += (textureLod(puddleRippleTex, uw, lw).ba - 0.5) * wind * 0.1;
+  }
+  return s;
+}
+// The water at P (seen at `seen` m along rd, its rough facing `facing`; in a puddle `puddle`, rained on `rain` at the
+// rain's clock tsec; the terrain's facing nt as much as on_ground): rgb the light it reflects (exposed, before the fog
+// in front of it) and a its Fresnel share of the sky (what of the ground's own light it holds back), at full wetness;
+// `lit` the sun's and the moon's glints apart (the clouds' shade is laid on them after), off the puddles only.
+vec4 WetGloss(vec3 P, vec3 rd, vec3 facing, float seen, float sea, float puddle, float rain, float tsec, vec3 nt,
+              float on_ground, out vec3 lit) {
+  lit = vec3(0.0);
+  vec2 px = gl_FragCoord.xy;
+  float np = floor(clamp(seen / 30.0, 1.0, 4.0));
+  vec3 pl = SnowPoint(px - vec2(np, 0.0)), pr = SnowPoint(px + vec2(np, 0.0));
+  vec3 pd = SnowPoint(px - vec2(0.0, np)), pu = SnowPoint(px + vec2(0.0, np));
+  vec3 dx = length(pr - P) < length(P - pl) ? pr - P : P - pl;
+  vec3 dy = length(pu - P) < length(P - pd) ? pu - P : P - pd;
+  vec3 n = cross(dx, dy);
+  n = dot(n, n) > 1e-12 ? normalize(n) : facing;
+  if (dot(n, rd) > 0.0) n = -n;
+  // How much the facing turns round the pixel: the four quarters' facings, each turned toward the eye; the shorter
+  // their mean, the wider the spread (the angles' variance about twice 1 - |mean|, GGX's alpha squared about that
+  // variance), added to the coat's alpha squared, at most 0.18 (a dull sheen).
+  vec3 q0 = cross(pr - P, pu - P), q1 = cross(pu - P, pl - P), q2 = cross(pl - P, pd - P), q3 = cross(pd - P, pr - P);
+  vec3 m = vec3(0.0);
+  m += dot(q0, q0) > 1e-12 ? normalize(q0) * sign(-dot(q0, rd) + 1e-9) : n;
+  m += dot(q1, q1) > 1e-12 ? normalize(q1) * sign(-dot(q1, rd) + 1e-9) : n;
+  m += dot(q2, q2) > 1e-12 ? normalize(q2) * sign(-dot(q2, rd) + 1e-9) : n;
+  m += dot(q3, q3) > 1e-12 ? normalize(q3) * sign(-dot(q3, rd) + 1e-9) : n;
+  float spread = clamp(1.0 - length(m) * 0.25, 0.0, 1.0);
+  // On the terrain, its heightmap's facing in place of the view's depth's: the depth holds the terrain's triangles,
+  // each flat, and the moon's and the sun's glints lit whole triangles at once (pale facets over the ground at night,
+  // run wg_night_true).
+  if (on_ground > 0.0) {
+    n = normalize(mix(n, nt, on_ground));
+    spread *= 1.0 - on_ground;
+  }
+  // The ground's own relief under the sheen, from its picture: the scene's brightness a pixel on either way, its rise
+  // over its level, tilts the facing by WET_GLOSS_BUMP a unit.
+  vec2 g = vec2(0.0);
+  const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+  vec3 c0 = texelFetch(sceneTex, ivec2(px), 0).rgb;
+  float leafy = WetLeafy(c0);
+  {
+    vec2 lim = view.xy - 1.0;
+    float l0 = dot(c0, kL);
+    float lx = dot(texelFetch(sceneTex, ivec2(clamp(px + vec2(1.0, 0.0), vec2(0.0), lim)), 0).rgb, kL);
+    float ly = dot(texelFetch(sceneTex, ivec2(clamp(px + vec2(0.0, 1.0), vec2(0.0), lim)), 0).rgb, kL);
+    g = clamp(vec2(lx - l0, ly - l0) / max(l0 + 0.05, 0.05), vec2(-1.0), vec2(1.0));
+    vec3 tx = dot(dx, dx) > 1e-12 ? normalize(dx) : vec3(0.0), ty = dot(dy, dy) > 1e-12 ? normalize(dy) : vec3(0.0);
+    vec3 nb = n - WET_GLOSS_BUMP * (g.x * tx + g.y * ty);
+    if (!any(isnan(nb)) && dot(nb, nb) > 1e-6) n = normalize(nb);
+  }
+  // The sheen's alpha squared: WET_SHEEN_ROUGH's, and rougher on a coarse grain, on what is green and where the facing
+  // turns much round the pixel.
+  float as = WET_SHEEN_ROUGH * WET_SHEEN_ROUGH;
+  float a2s = clamp(as * as + min(2.0 * spread, 0.18) + WET_GLOSS_GRAIN * min(dot(g, g), 1.0) + WET_GLOSS_LEAFY * leafy, 1e-6, 1.0);
+  // The water's facing: level, tilted by its ripples (where a pixel spans no more than 16 of the flipbook's texels,
+  // some 30 cm: past that toward level, the ripples a roughness instead).
+  float a = WET_GLOSS_ROUGH * WET_GLOSS_ROUGH;
+  vec3 nw = vec3(0.0, 1.0, 0.0);
+  float rip_lod = 9.0;
+  float wind = 0.0;
+  if (puddle > 0.0) {
+    vec3 r1 = ViewRay(px + vec2(1.0, 0.0)), r0 = ViewRay(px);
+    float foot = seen * length(r1 / length(r1) - r0 / length(r0)) / max(abs(rd.y), 0.15);
+    rip_lod = log2(max(foot, 1e-4) / (2.5 / 128.0));
+    wind = clamp(length(WindLocal(P).xy), 0.0, 1.0);
+    if ((rain > 0.01 || wind > 0.01) && rip_lod < 4.5) {
+      vec2 s = WetRipple(P.xz, rain, wind, tsec, clamp(rip_lod, 0.0, 4.0)) * (1.0 - smoothstep(3.0, 4.5, rip_lod));
+      nw = normalize(vec3(s.x, 1.0, s.y));
+    }
+  }
+  // The puddle's alpha squared: the water's own, rougher far off (where a pixel spans its ripples and the ground round
+  // it) and where its ripples are too fine to draw.
+  float a2p = a * a + 0.01 * smoothstep(15.0, WET_GLOSS_FAR, seen) +
+              (0.01 * rain + 0.002 * wind) * smoothstep(3.0, 4.5, rip_lod);
+  n = normalize(mix(n, nw, puddle));
+  float a2 = mix(a2s, a2p, puddle);
+  vec3 v = -rd;
+  float nov = clamp(dot(n, v), 1e-4, 1.0);
+  // The sky that way (the reflected way kept above the horizon: a facing turned from the eye reflects downward).
+  vec3 r = reflect(rd, n);
+  r.y = max(r.y, 0.01);
+  r = normalize(r);
+  vec3 sky_way = mix(horizon_color.rgb, zenith_color.rgb, sqrt(clamp(r.y, 0.0, 1.0)));
+  sky_way = mix(sky_way, vec3(dot(sky_way, vec3(0.3, 0.55, 0.15))) * 0.9, smoothstep(0.2, 0.8, max(cloud.x, cloud_deck.x))) * view.z;
+  if (sky_cube.z > 0.5) {
+    // (The cube's 64 texels a face at level 0; blurrier as the roughness grows.)
+    vec3 c = textureLod(skyCubeTex, r, clamp(sqrt(sqrt(a2)) * 6.0 - 1.0, 0.0, 3.0)).rgb;
+    if (!any(isnan(c)) && !any(isinf(c))) sky_way = max(c, vec3(0.0));
+  }
+  // Fresnel for the sky: Schlick's, its grazing rise held back as the (perceptual) roughness grows.
+  float f = WET_GLOSS_F0 + (max(1.0 - sqrt(sqrt(a2)), WET_GLOSS_F0) - WET_GLOSS_F0) * pow(1.0 - nov, 5.0);
+  // Out of the water WET_SHEEN of it, WET_GLOSS_STEEP of that on what is steep, half on what is green; none on what has
+  // no surface for a film (leaves, a tree's crown, an edge: the four quarters' facings far apart).
+  float k = mix(WET_SHEEN * mix(WET_GLOSS_STEEP, 1.0, smoothstep(0.5, 0.8, n.y)) * (1.0 - 0.5 * leafy), 1.0, puddle) *
+            (1.0 - smoothstep(0.03, 0.12, spread));
+  if (k <= 0.0) return vec4(0.0);
+  mat3 to_clip = inverse(transpose(mat3(inv0.xyz, inv1.xyz, inv2.xyz)));
+  // What stands round a puddle, mirrored: the reflected way marched through the view's depth (WET_GLOSS_STEPS steps,
+  // from a quarter metre growing by a quarter each, some 40 m in all), as the sea's reflection is (cheaper: no halving
+  // at the hit). Where it passes behind what is drawn (not the eye's own 1.5 m), the picture there, faded at the view's
+  // edges and toward the march's end; else the sky. (Only in the water, where the reflection is seen: under 4 to 8% of
+  // it, looking down at the water near by, what it mirrors makes little difference; nor past WET_GLOSS_FAR.)
+  vec3 found = vec3(0.0);
+  float got = 0.0;
+  float march = smoothstep(0.04, 0.08, f * k) * smoothstep(0.1, 0.4, puddle) *
+                (1.0 - smoothstep(0.6 * WET_GLOSS_FAR, WET_GLOSS_FAR, seen));
+  if (march > 0.0) {
+    float step_len = 0.25 + seen * 0.005;
+    vec3 X = P + n * 0.05;
+    for (int i = 0; i < WET_GLOSS_STEPS; ++i) {
+      X += r * step_len;
+      vec3 c = to_clip * (X - eye_world.xyz);
+      if (c.z <= 0.05) break;
+      vec2 uv = (c.xy / c.z - to_ndc.zw) / to_ndc.xy;
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+      float dq = texelFetch(depthTex, ivec2(uv * (view.xy - 1.0)), 0).r;
+      float wq = dq > 1e-6 ? fog_b.x / dq : 1e9;
+      if (c.z > wq && c.z - wq < max(1.0, step_len * 2.0) && wq > 1.5) {
+        vec2 e = min(uv, 1.0 - uv);
+        got = smoothstep(0.0, 0.08, min(e.x, e.y)) * (1.0 - smoothstep(0.6, 1.0, float(i) / float(WET_GLOSS_STEPS))) * march;
+        found = textureLod(sceneTex, uv, 0.0).rgb;
+        if (any(isnan(found)) || any(isinf(found))) got = 0.0;
+        break;
+      }
+      step_len *= 1.25;
+    }
+  }
+  // D252's planar reflection, where it is on and the water lies within a few metres of the sea's level (the world
+  // mirrored in the sea's plane: what is reflected D away along r, mirrored in that plane and so seen in it).
+  if (puddle > 0.0 && (int(bolt.w + 0.5) & 256) != 0 && P.y - sea < 4.0 && P.y - sea > -0.5) {
+    float D = 20.0 + 0.2 * seen;
+    vec3 X = P + r * D;
+    X.y = 2.0 * sea - X.y;
+    vec3 cm = to_clip * (X - eye_world.xyz);
+    if (cm.z > 0.05) {
+      vec2 uv = clamp((cm.xy / cm.z - to_ndc.zw) / to_ndc.xy, vec2(0.0), vec2(1.0));
+      if (textureLod(planarDepthTex, uv * ssr.w, 0.0).r > 0.0) {
+        vec3 c = textureLod(planarTex, uv * ssr.w, 0.0).rgb;
+        if (!any(isnan(c)) && !any(isinf(c)))
+          sky_way = mix(sky_way, c, (1.0 - smoothstep(1.0, 4.0, P.y - sea)) * puddle);
+      }
+    }
+  }
+  sky_way = mix(sky_way, found, got);
+  // The sun's and the moon's glints off the water; the sun's disc (and the moon's) about half a degree across widens the
+  // light's own alpha by its half-angle (0.0047), and the glint's alpha is at least WET_GLOSS_GLINT (the water's
+  // ripples, which the drops' rings do not all hold). Where the game's shadow map leaves the place lit: four looks
+  // 35 cm round it, turned by the pixel (its texels' edge, decided whole, was a stepped one).
+  if (puddle > 0.0) {
+    float al = max(sqrt(a2), WET_GLOSS_GLINT) + 0.0047;
+    float a2l = min(al * al, 1.0);
+    vec3 sun_e = sun_color.rgb * sun_dir.w * (1.0 - sun_color.w) * clamp(world_light.x, 0.0, 1.0) * view.z;
+    vec3 ls = normalize(sun_dir.xyz), lm = normalize(moon_dir.xyz);
+    vec3 gs = WetGlint(n, v, ls, sun_e, a2l);
+    vec3 gm = WetGlint(n, v, lm, moon_light.rgb * 3.0 * view.z, a2l);
+    // (The way to the light looked along only where a glint would show: the glints are few pixels.)
+    if (dot(gs + gm, kL) > 0.01) {
+      float j = ign(px);
+      float sunlit = 0.0;
+      for (int i = 0; i < 4; ++i) {
+        float ang = 6.2831853 * (j + 0.25 * float(i));
+        float hc = ShadowCoverHeight(P + n * 0.3 + 0.35 * vec3(cos(ang), 0.0, sin(ang)));
+        sunlit += hc > 1e8 ? 0.25 : 0.25 * (1.0 - smoothstep(0.6, 1.2, hc));
+      }
+      // (Only as far as the game's shadow map is drawn along our light: within 5 degrees of it whole, none past 15. At
+      // dusk its light stands far higher than our sun, its shadows are not our sun's, and its coarse texels cut the
+      // sun's path on the water into stairs, run wp4_dusk_true; the view's depth toward the light stands in there.)
+      vec3 gl = cover_m[2].xyz;
+      vec3 lw = dot(gs, kL) >= dot(gm, kL) ? ls : lm;  // (the light whose glint it mostly is)
+      float agree = dot(gl, gl) > 1e-12 ? abs(dot(normalize(gl), lw)) : 0.0;
+      sunlit = mix(1.0, sunlit, smoothstep(0.966, 0.996, agree));
+      if (dot(gs, kL) > 0.01) gs *= 0.5 * (WetGlintReach(P, ls, to_clip, j) + WetGlintReach(P, ls, to_clip, fract(j + 0.5)));
+      if (dot(gm, kL) > 0.01) gm *= 0.5 * (WetGlintReach(P, lm, to_clip, j) + WetGlintReach(P, lm, to_clip, fract(j + 0.5)));
+      lit += (gs + gm) * sunlit;
+    }
+    float ll = dot(lit, kL);
+    if (isnan(ll) || isinf(ll)) lit = vec3(0.0);
+    else if (ll > WET_GLOSS_MAX) lit *= WET_GLOSS_MAX / ll;
+    lit *= puddle;
+  }
+  lit *= k;
+  return vec4(sky_way * f * k, f * k);
+}
+#endif
 void main() {
   float depth = texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r;
   // D267, fourth step: the nearer of the view's depth and the world's before the first person weapon cleared it (the
@@ -258,7 +1176,7 @@ void main() {
   float tau_low = 0.0;
   float top = fog_a.w;
 //@ext sky.fog_ps.5 begin
-  int fog_off = int(bolt.w + 0.5);  // the fog pass's flags (bolt.w, the program's): 16 no shafts, 32 no rain or snow, 128 no horizon haze (D238), 256 a planar reflection (D252), 512 its view; 8192 the shafts' march halved (16384 not)
+  int fog_off = int(bolt.w + 0.5);  // the fog pass's flags (bolt.w, the program's): 16 no shafts, 32 no rain or snow, 128 no horizon haze (D238), 256 a planar reflection (D252), 512 its view; 8192 the shafts' march halved (16384 not); 1024 the puddles (D433); 2048 the near rain, 4096 the near snow drawn as particles (D434, D437); 32768 the walls' run-off (D436); 65536 the snow's build-up (D438); 131072 the rain's rings on the puddles and the sea (D435, D446); 262144 the ground's maps read smoothly (D442); 524288 the cover's edges soft on walls and under the snow (D445); 1048576, 2097152, 4194304, 8388608 the surface weather's mask's grass neutral, grass match, foliage dust, roads (D447 to D450)
   if (fog_a.z > 0.0 && fog_b.z > 0.5) {
 //@ext end
     float floor_h = nothing ? 0.0 : max(eye_h + rd.y * L - 2.0, 0.0) * gale.x;
@@ -591,6 +1509,13 @@ void main() {
   vec3 wet_tint = vec3(0.0);  // (D315: what each colour channel of the wet look is off its brightness's: below)
   float wet_e = -1.0;  // (D315: the ground's reflectance as found, for WET_ALBEDO_VIEW)
   float open_here = -1.0;  // (D298: whether what is seen is in the open, once looked up: -1 not yet)
+#ifndef OLD_WET_GLOSS
+  vec4 gloss = vec4(0.0);  // (D433: the wet ground's gloss: rgb the sky it reflects, a its share; at the wetness here)
+  vec3 gloss_lit = vec3(0.0);  // (D433: its sun's and moon's glints)
+#ifdef WET_PUDDLE_VIEW
+  vec4 puddle_view = vec4(-1.0);  // (D433: the puddles' mask, the damp round them, how open, the slope's facing's y)
+#endif
+#endif
   // D305: the streaks' and the flakes' fall from the clocks Sky::PrecipClocks sums (and the wind at the eye it follows);
   // false: as before (NXR_SKY_DEFINES=OLD_PRECIP_FALL, NXR_PRECIP_FALL_AB's off turns).
 #ifndef OLD_PRECIP_FALL
@@ -669,6 +1594,9 @@ void main() {
     for (int i = 0; i < 6; ++i) {
       float fi = float(i);
       if (i == 5 && heavy < 0.01) break;
+      // D434: the near rain drawn as particles (flag 2048, the weather particles' pass, a box 22 m round the eye): the
+      // cylinders within it left out, the two past it as before.
+      if (i < 4 && (fog_off & 2048) != 0) continue;
       float R = 3.0 * pow(1.8, fi);
       float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
       float y = fall_new ? rd.y * t : eye_along + along_ray * t;
@@ -751,15 +1679,31 @@ void main() {
 //@ext sky.fog_ps.16
       open_here = open;
       if (!rain_map_on) wet = 1.0 - 0.12 * amount * open;  // (D298: with the rain map, by the ground's wetness: below)
-      if (seen < 45.0 && facing.y > 0.96 && open > 0.5 && P.y < eye_world.y - 0.05) {
+      // (D446: with the rings' switch (flag 131072) these older rings only on the sea, the owner's "Rings should only be
+      // on water and puddles": the puddles' own below.)
+      bool ring_water = true;
+      if ((fog_off & 131072) != 0) {
+        if (mod(ssr.z, 10.0) > 0.5) {
+          float sea_r = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
+          ring_water = sea_r > 0.0 && abs(sea_r - depth) <= 0.002 * depth;
+        } else {
+          ring_water = fog_b.z > 0.5 && P.y < sea + 0.1;
+        }
+      }
+      // D479 (precip_c.x's 32; the owner: "We shouldn't have any of our older effects layered in with the imported
+      // AtmosphereKit effects"): with the drops' own and the flipbook's rings (flag 131072, the sea and the puddles),
+      // none of these older ones: they drew on the sea under the new within 30 m.
+      if ((fog_off & 131072) != 0 && mod(floor(precip_c.x / 32.0), 2.0) > 0.5) ring_water = false;
+      if (ring_water && seen < 45.0 && facing.y > 0.96 && open > 0.5 && P.y < eye_world.y - 0.05) {
         vec4 drop = Drop(P.xz, amount, tsec);
         float rr = length(P.xz - drop.xy);
         float ring = (1.0 - smoothstep(0.0, 0.012, abs(rr - drop.z * 0.13))) * (1.0 - drop.z) * (1.0 - drop.z);
         rain_light += streak * ring * drop.w * 0.6 * (1.0 - smoothstep(25.0, 45.0, seen));
       }
     }
-    // The kick-up. Toward the ground in the picture: the way the rays go down.
-    if (seen > 1.2) {
+    // The kick-up. Toward the ground in the picture: the way the rays go down. (D435: not with the near rain drawn as
+    // particles, flag 2048: their splashes instead.)
+    if (seen > 1.2 && (fog_off & 2048) == 0) {
       float dir = r_down.y < 0.0 ? 1.0 : -1.0;
       float ray_px = length(r_down);
       // How far off the ground under this pixel is (8 pixels down, of a 1440 pixel view), for the splash's size here.
@@ -859,6 +1803,8 @@ void main() {
     float clear = 1.0;  // (what shows through all the flakes in front)
     for (int i = 0; i < 6; ++i) {
       float fi = float(i);
+      // D437: the near snow drawn as particles (flag 4096, within 22 m of the eye): the cylinders within it left out.
+      if (i < 5 && (fog_off & 4096) != 0) continue;
       float R = 1.6 * pow(1.75, fi);
       float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
       if (t > seen || flat_len < 0.05) continue;
@@ -959,6 +1905,7 @@ void main() {
       if (water) {
         wet = 1.0 - 0.12 * soaked * open_here;
       } else {
+#ifdef OLD_WET_GLOSS
         vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
         if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
         float hc = ShadowCoverHeight(P + facing * 0.3);
@@ -969,6 +1916,142 @@ void main() {
         vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), soaked * open_here);
         wet = dot(wet_rgb, kL);
         wet_tint = wet_rgb - wet;
+#else
+        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+        vec3 lit_facing = facing;
+        // D442: how open the place is, softly (CoveredSoft: no square texels of the cover's map at a roof's dry edge).
+        // Ground only: on a wall half the disc falls in the wall's own footprint, and the old single look is kept
+        // there (run pp_r5: light and dark squares on the fences).
+        if (SmoothGround() && facing.y > 0.3)
+          open_here = mix(open_here, 1.0 - CoveredSoft(P + vec3(0.0, 0.3, 0.0)), smoothstep(0.3, 0.6, facing.y));
+        // D445: a wall's own soft look, in the air in front of it along the face (flag 524288): no rectangles of
+        // the cover's texels on it.
+        if (SoftCover() && facing.y < 0.6 && facing.y > -0.5)
+          open_here = mix(WallOpenSoft(P, facing, rd), open_here, smoothstep(0.3, 0.6, facing.y));
+        float wet_amt = soaked * open_here;
+        // D433: with the puddles (flag 1024), the ground's smooth facing (on the terrain its heightmap's, not the view's
+        // depth's flat triangles: by those the ground's light, and so its darkening, changed from one triangle to the
+        // next) for its light, its slope and the water's; the puddles' mask (WetPuddle) and the damp round them.
+        vec2 pud = vec2(0.0);
+        vec3 wet_nt = vec3(0.0, 1.0, 0.0);
+        float wet_on = 0.0;
+        float hollow = 0.0;
+        bool puddles = (fog_off & 1024) != 0 && open_here > 0.0;
+        // D481 (precip_c.x's 64; the owner: "Puddles should not be able to form on vehicles"): none where the surface
+        // weather mask's alpha marks what is not the ground (the vehicles' draws, as the wet copy knows them; fences,
+        // trees and the undergrowth): no puddle, its reflection, ripples or the drops' rings there.
+        if (puddles && mod(floor(precip_c.x / 64.0), 2.0) > 0.5 && SurfaceMaskAt(gl_FragCoord.xy).a > 0.5) puddles = false;
+        // D485 (precip_c.x's 128; the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep
+        // their dark tint when wet."): where the mask's alpha is a half (the profile's porous, cloth things: the
+        // sandbags), only the wet darkening: no puddle (the white patches on the bags' flat tops were D433's puddles
+        // mirroring the sky), no sheen, rings, film or beads.
+        float mask_a = SurfaceMaskAt(gl_FragCoord.xy).a;
+        bool darken_only = mod(floor(precip_c.x / 128.0), 2.0) > 0.5 && mask_a > 0.25 && mask_a < 0.75;
+        if (darken_only) puddles = false;
+        if (puddles && WetTerrain(P, wet_nt, wet_on, hollow)) {
+          // (D442: not a wall's foot: the terrain's wider reach (WetTerrain) took the lowest metres of the fences for
+          // ground, rings and all, in blocks, run pp_r4. The view's facing only tells a wall from the ground here.)
+          if (SmoothGround()) wet_on *= smoothstep(0.3, 0.6, facing.y);
+          lit_facing = normalize(mix(facing, wet_nt, wet_on));
+        }
+        float hc = ShadowCoverHeight(P + lit_facing * 0.3);
+        vec3 white = SnowLight(lit_facing, hc > 0.9 && hc < 1e8 ? 0.0 : 1.0) / SNOW_ALBEDO * WET_LIGHT;
+        const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+        vec3 e = clamp(here / max(dot(white, kL), 1e-4), vec3(0.03), vec3(0.85));
+        wet_e = dot(here, kL) / max(dot(white, kL), 1e-4);
+        if (puddles) {
+          // (What is green by its own colour, the light's taken off channel by channel: at dusk the grass under an
+          // orange light is not green in the picture, and puddles lay on it, run wp4_dusk_true.)
+          float leafy = WetLeafy(here / max(white, vec3(1e-4)));
+          pud = WetPuddle(P, lit_facing, seen, wet_amt, hollow * wet_on, leafy) * smoothstep(0.5, 0.9, open_here);
+          wet_amt = max(wet_amt, pud.y);
+#ifdef WET_PUDDLE_VIEW
+          puddle_view = vec4(pud, open_here, lit_facing.y);
+#endif
+        }
+        vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), wet_amt);
+        // (In the water its colour toward water's measured by 0.35 of it.)
+        if (pud.x > 0.0) wet_rgb = mix(wet_rgb, vec3(0.0208, 0.0186, 0.0162) / e, 0.35 * pud.x);
+        // D433: the water's gloss on the puddles, the sheen round them, as wet as it is here.
+        if ((fog_off & 1024) != 0 && open_here > 0.0 && (pud.x > 0.0 || WET_SHEEN > 0.0) && !darken_only) {
+          gloss = WetGloss(P, rd, facing, seen, sea, pud.x, rain_now, precip_a.x, wet_nt, wet_on, gloss_lit) * wet_amt;
+          gloss_lit *= wet_amt;
+        }
+        // D446: only on water: the puddles (fading in with their mask) and the sea, not on wet ground, grass or sand
+        // (the owner, 12 Dec 2026: "Rings should only be on water and puddles"; there the splashes only).
+        // D435: the rain's rings on wet ground that faces up, out of the puddles too (flag 131072; AtmosphereKit's
+        // wet_overlay: "up-facing ground gets animated raindrop ripples", its ring the ripple's tilt times its
+        // highlight 6, saturated): the CC0 ripple flipbook's rain rings (WetRipple, a tile every 2.5 m at 30 frames a
+        // second, its mip by what a pixel spans), catching the sky's light where they tilt; up by the smooth facing
+        // (lit_facing: the heightmap's on the terrain), not under cover, within 30 m.
+        if ((fog_off & 131072) != 0 && open_here > 0.0 && rain_now > 0.01 && seen < 30.0 && !darken_only) {
+          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(1.0, 0.0))) - rd) / max(abs(rd.y), 0.15);
+          float rip_lod = log2(max(foot, 1e-4) / (2.5 / 128.0));
+          float up = smoothstep(0.85, 0.97, lit_facing.y) * smoothstep(0.3, 0.6, facing.y);
+          if (rip_lod < 4.5 && up > 0.0) {
+            // (The rain's own strength, at least 0.6: the rings are the drops', and a light rain's are as deep.)
+            vec2 rs = WetRipple(P.xz, max(rain_now, 0.6), 0.0, precip_a.x, clamp(rip_lod, 0.0, 4.0)) *
+                      (1.0 - smoothstep(3.0, 4.5, rip_lod));
+            // D446: with the drops' own rings (precip_b.w 1), those within 10 m, where the puddles' splashes are born;
+            // the flipbook's only past that, faint (0.35), where each drop's ring is under a pixel.
+            if (precip_b.w > 0.5) {
+              float near_r = 1.0 - smoothstep(9.0, 12.0, seen);
+              rs = mix(rs * 0.35, ImpactRings(P.xz, precip_b.z, foot), near_r);
+            }
+            // A ring's two sides: its crest, tilted toward the eye, mirrors the higher, brighter sky; its trough,
+            // tilted away, the dark ground (the water as the original's: a mirror of reflectance 0.04 rising to
+            // all of it at grazing, Schlick). Its slope toward the eye, worked out on the level, times that light.
+            vec2 to_eye = normalize(-rd.xz + vec2(1e-5));
+            float tilt = dot(rs, to_eye);
+            float graze = clamp(1.0 - abs(rd.y), 0.0, 1.0);
+            float fres = 0.04 + 0.96 * pow(graze, 5.0);
+            vec3 sky_hi = mix(horizon_color.rgb, zenith_color.rgb, 0.8) * view.z;
+            float fade = wet_amt * up * open_here * (1.0 - smoothstep(20.0, 30.0, seen));
+#ifndef RING_VIEW
+            fade *= water ? 1.0 : smoothstep(0.05, 0.5, pud.x);  // (D446: water only)
+#else
+            fade = 1.0;  // (NXR_SKY_DEFINES=RING_VIEW, a developer's: the drops' rings on any wet ground, to see them)
+#endif
+            // (Ring strength: the flipbook's slope is about 0.2 to 0.5 at a ring; 4 times it a crest's mirror of the
+            // sky, more as the view grazes; a trough as much darker.)
+            // (4 times it left them faint at 1080p, run pp_r3: 12 times, the crest at most the sky's whole light.)
+            float k = 12.0 * (0.35 + fres);
+            gloss.rgb += clamp(max(tilt, 0.0) * k, 0.0, 1.0) * max(sky_hi, 2.0 * here) * fade;
+            wet_rgb *= 1.0 - clamp(max(-tilt, 0.0) * k * 0.8, 0.0, 0.7) * fade;
+          }
+        }
+        // D475 (precip_c.x's 16; the owner: "I'm thinking fences and trees shouldn't get the run-offs"): none of the
+        // run-off's film nor the beads where the surface weather's mask's alpha is set (fences, trees, palms, the
+        // undergrowth: the profile's list); their darkening and gloss as before.
+        float runs_here = mod(floor(precip_c.x / 16.0), 2.0) > 0.5 ? 1.0 - SurfaceMaskAt(gl_FragCoord.xy).a : 1.0;
+        if (darken_only) runs_here = 0.0;  // (D485)
+        // D436: the run-off down wet walls and steep faces (flag 32768): darker where the film runs (a sheen on it
+        // sparkled as noise, run pp_hut: left out).
+        if ((fog_off & 32768) != 0 && open_here > 0.0 && seen < 80.0 && runs_here > 0.0) {
+          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+          // D467 (precip_c.x's 8): more under an opening the view shows, within 25 m (the owner: windows "without
+          // glass (such as when glass is destroyed), the run-offs apply to those if there is no overhang above them").
+          float more = 0.0;
+          if (mod(floor(precip_c.x / 8.0), 2.0) > 0.5 && seen < 25.0 && abs(facing.y) < 0.5)
+            more = OpeningAbove(P, facing) * (1.0 - smoothstep(18.0, 25.0, seen));
+          float film = WallRunoff(P, facing, max(wet_amt, 0.8 * more * open_here), max(rain_now, more * rain_now), precip_a.x, foot, more) *
+                       (1.0 - smoothstep(40.0, 80.0, seen));
+          wet_rgb *= 1.0 - 0.4 * film * runs_here;
+        }
+        // D453: beads of rain on wet walls, windows and the sides of things (precip_c.x 1): each bead a little darker
+        // on its lower side and catching the light on its upper, as rain falls on it now, within 30 m.
+        // (D458, precip_c.x's 4: none within 1.5 m of the eye, on what is held: the first person weapon.)
+        if (mod(precip_c.x, 2.0) > 0.5 && (mod(precip_c.x, 8.0) < 3.5 || seen > 1.5) && open_here > 0.0 && rain_now > 0.01 &&
+            seen < 30.0 && runs_here > 0.0) {
+          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+          vec2 bead = WallBeads(P, facing, rain_now * open_here, precip_a.x, foot) * (1.0 - smoothstep(20.0, 30.0, seen)) * runs_here;
+          wet_rgb *= 1.0 - 0.3 * clamp(-bead.x, 0.0, 1.0) - 0.1 * bead.y;
+          gloss.rgb += clamp(bead.x, 0.0, 1.0) * 0.5 * here;
+        }
+        wet = dot(wet_rgb, kL);
+        wet_tint = wet_rgb - wet;
+#endif
       }
 #endif
     }
@@ -991,9 +2074,6 @@ void main() {
 #ifndef SNOW_ROOF
 #define SNOW_ROOF 6.0
 #endif
-#ifndef SNOW_BURY
-#define SNOW_BURY 1.5
-#endif
   float snow_c = 0.0;
   vec3 snow_rgb = vec3(0.0);
 #ifndef OLD_SNOW
@@ -1006,8 +2086,20 @@ void main() {
     } else {
       on_sea = fog_b.z > 0.5 && facing.y > 0.96 && P.y < sea + 0.1;
     }
-    if (lie > 0.002 && !on_sea) {
+    bool on_vehicle = SnowOffVehicles() && abs(SurfaceMaskAt(gl_FragCoord.xy).a - 0.8) < 0.1;  // D504
+    if (lie > 0.002 && !on_sea && !on_vehicle) {
       vec2 px = gl_FragCoord.xy;
+      bool build_up = (fog_off & 65536) != 0;  // D438
+      float foot = 0.0, sn = 0.0;  // (D438: what a pixel spans there; the scatter's size)
+      vec3 N;
+      float up;
+      if (build_up) {
+        // D438: the smooth facing of what it lies on (SnowSmoothFacing), the measured cover's slope (AtmosphereKit
+        // surface-weather.md 3.2: whole to 27 degrees, none past 49).
+        float on_it;
+        N = SnowSmoothFacing(P, facing.y, on_it);
+        up = clamp(4.41176 * (N.y - 0.66), 0.0, 1.0) * on_it;
+      } else {
       // (Further apart further off: one pixel's steps of the stored depth on far slopes made terraces whose edges
       // stood up as bright dashes along the contours, run d295_d_iwo.)
       float np = floor(clamp(seen / 30.0, 1.0, 4.0));
@@ -1015,12 +2107,16 @@ void main() {
       vec3 pd = SnowPoint(px - vec2(0.0, np)), pu = SnowPoint(px + vec2(0.0, np));
       vec3 dx = length(pr - P) < length(P - pl) ? pr - P : P - pl;
       vec3 dy = length(pu - P) < length(P - pd) ? pu - P : P - pd;
-      vec3 N = cross(dx, dy);
+      N = cross(dx, dy);
       N = dot(N, N) > 1e-12 ? normalize(N) : facing;
       if (dot(N, rd) > 0.0) N = -N;
-      float up = smoothstep(0.45, 0.8, N.y);
+      up = smoothstep(0.45, 0.8, N.y);
+      }
       if (up > 0.0) {
         float amount = lie * up;
+        float snow_thick = 1.0;  // (D500: the hollows' and the lee's share, for the snow's thickness, not its cover)
+        vec3 Ps = P;  // (D501: the snow's visible surface, the trail field's parallax)
+        float trail_fade = 0.0, trail_cover = 0.0, trail_hit = 0.749;
         // (Hollows and rises: on the terrain only, within half a metre of its heightmap.)
         if (terr.z > 0.5) {
           float g0 = TerrainHeightGather(P.xz);
@@ -1028,7 +2124,8 @@ void main() {
           if (on_ground > 0.0) {
             float ring = 0.25 * (TerrainHeightGather(P.xz + vec2(6.0, 0.0)) + TerrainHeightGather(P.xz - vec2(6.0, 0.0)) +
                                  TerrainHeightGather(P.xz + vec2(0.0, 6.0)) + TerrainHeightGather(P.xz - vec2(0.0, 6.0)));
-            amount *= 1.0 + 0.3 * on_ground * clamp((ring - g0) / 1.2, -1.0, 1.0);
+            float hollow = 1.0 + 0.3 * on_ground * clamp((ring - g0) / 1.2, -1.0, 1.0);
+            if (SnowEven() && build_up) snow_thick *= hollow; else amount *= hollow;
           }
         }
         // (The lee: D299's map, its wind's speed there against the open ground's; only with a wind to drift it.)
@@ -1041,7 +2138,8 @@ void main() {
             float sp = length(wt.xy);
             if (!(isnan(sp) || isinf(sp))) {
               float drift_by = smoothstep(2.0, 8.0, wind_b.z);
-              amount *= 1.0 + drift_by * (0.4 * clamp(1.0 - sp, 0.0, 1.0) - 0.15 * clamp(sp - 1.1, 0.0, 1.0));
+              float lee = 1.0 + drift_by * (0.4 * clamp(1.0 - sp, 0.0, 1.0) - 0.15 * clamp(sp - 1.1, 0.0, 1.0));
+              if (SnowEven() && build_up) snow_thick *= lee; else amount *= lee;
             }
           }
         }
@@ -1049,36 +2147,155 @@ void main() {
         // D304: where the blocker map reaches, whatever stands over the point along the snow's way keeps it off, however
         // high (a hangar's roof); past it, as before, only what is within SNOW_ROOF along the sun (a taller thing's
         // shadow is the open sky's shade).
-        // (9 Dec 2026, the Christmas test pass: the blocker map looked up once, a 0.5 m texel, left square bare patches
-        // beside every clump of tall grass and scrub on Wake Island's snow (run xmas5, shot 112). Now four looks a third
-        // of a metre round, each a quarter; and on the blocker map only what stands SNOW_BURY over the point holds the
-        // snow off: lower, the snow buries it.)
-        float held = 0.0;
-        for (int k = 0; k < 4; ++k) {
-          vec3 q = P + N * 0.3 + vec3(k == 0 || k == 3 ? 0.33 : -0.33, 0.0, k < 2 ? 0.33 : -0.33);
-          float q_top;
-          if (BlockTop(q, q_top)) {
-            held += q_top - q.y > SNOW_BURY ? 0.25 : 0.0;
-          } else {
-            float h = ShadowCoverHeight(q);
-            held += h > 0.9 && h < SNOW_ROOF ? 0.25 : 0.0;
+        float roof = CoverHeight(P + N * 0.3);
+        float roof_top;
+        float roof_limit = BlockTop(P + N * 0.3, roof_top) ? 1e8 : SNOW_ROOF;
+        if (SoftCover()) {
+          // D445; D494: in the kit's look the disc wider by the snow's lean (the blocker map's 0.5 m texels, seen along
+          // a blizzard's lean of up to 4 m a metre, drew the lee of a tank or a tower as a stepped edge 1 to 2 m a
+          // step, runs ro46 and ro48: the stepped line in c44 was this, not the roads), so the cover's ramp is wide
+          // enough for the scatter to break it into patches.
+          float cov = SnowKitTextures() ? SnowCoverSoftR(P + N * 0.3, 0.9 + 0.6 * min(length(block_a.xy), 4.0))
+                                        : SnowCoverSoft(P + N * 0.3);
+          if (snow_d.w > 0.5 && cov < 0.999 && wind_b.z > 2.0 && dot(wind_b.xy, wind_b.xy) > 1e-6) {
+            // D495: a little blows in under cover through what is open on the windward side (the owner: "a little
+            // blows in through windward openings"): up to 30% of the cover outside, in a strong wind, within 2 m of an
+            // opening upwind, less further in.
+            vec3 up_w = -vec3(normalize(wind_b.xy).x, 0.0, normalize(wind_b.xy).y);
+            float open_up = 0.0;
+            for (int k = 1; k <= 3; ++k) {
+              float d = 0.7 * float(k);
+              float rk = CoverHeight(P + N * 0.3 + up_w * d), tk;
+              float lk = BlockTop(P + N * 0.3 + up_w * d, tk) ? 1e8 : SNOW_ROOF;
+              if (!(rk > 0.9 && rk < lk)) open_up = max(open_up, 1.0 - d / 2.8);
+            }
+            cov = max(cov, 0.3 * smoothstep(2.0, 10.0, wind_b.z) * open_up);
           }
+          amount *= cov;
+        } else if (SmoothGround()) {
+          // D442: the same over eight places in a 0.45 m disc pushed by the world's noise (as CoveredSoft): a soft,
+          // uneven edge to the snow under a roof or a tree, not the cover map's square texels.
+          vec3 q = P + N * 0.3;
+          vec2 warp = vec2(vnoise(q.xz / 1.7), vnoise(q.xz / 1.7 + vec2(7.3, 1.9))) - 0.5;
+          warp += 0.5 * (vec2(vnoise(q.xz / 0.6 + vec2(3.1, 5.7)), vnoise(q.xz / 0.6 + vec2(9.4, 2.2))) - 0.5);
+          q += vec3(warp.x, 0.0, warp.y) * 0.5;
+          float a0 = vnoise(q.xz / 2.3 + vec2(1.7, 8.1)) * 6.2831853, kept = 0.0;
+          for (int k = 0; k < 8; ++k) {
+            float a = a0 + 2.3999632 * float(k), r = 0.45 * sqrt((float(k) + 0.5) / 8.0);
+            vec3 qk = q + vec3(cos(a), 0.0, sin(a)) * r;
+            float rk = CoverHeight(qk), tk;
+            float lk = BlockTop(qk, tk) ? 1e8 : SNOW_ROOF;
+            kept += rk > 0.9 && rk < lk ? 0.0 : 1.0;
+          }
+          amount *= smoothstep(0.1, 0.9, kept / 8.0);
+        } else {
+          amount *= roof > 0.9 && roof < roof_limit ? 0.0 : 1.0;
         }
-        amount *= 1.0 - held;
+        {
+          // D495: under where a cover stood (a roof since destroyed, a vehicle since driven off), only the snow that
+          // has fallen since it went (the shelter map's, in the cover's measure): it builds up again there over time
+          // and does not appear all at once. (As a share of the cover outside: the drifts and hollows kept.)
+          vec2 sh;
+          if (SnowShelterAt(P.xz, sh) && P.y < sh.g - (SnowShelterSoft() ? 0.9 : 0.4)) amount *= clamp(sh.r / max(lie, 1e-3), 0.0, 1.0);
+        }
         float n1 = textureLod(weatherTex, P.xz / 23.0, 0.0).r, n2 = textureLod(weatherTex, P.xz / 4.1 + 0.37, 0.0).g;
         float n = clamp(n1 * 0.65 + n2 * 0.35, 0.0, 1.0);
         snow_c = max(smoothstep(n - 0.15, n + 0.15, amount * 2.0), 0.5 * amount) * smoothstep(0.0, 0.05, amount);
+        if (build_up) {
+          // D438: the measured cover (surface-weather.md 3.2): the cover less a breakup noise, its edges by the CC0
+          // snow scatter (a tile every 5 m) at a slope of 8: patches that join up as it builds, soft-edged; all of
+          // it on the world's x and z and smooth fields (nothing of the view's pixels).
+          // (Its mip by what a pixel spans there: no sparkle far off.)
+          foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd) / max(abs(rd.y), 0.2);
+          sn = float(textureSize(snowScatterTex, 0).x);
+          float sc = sn > 1.0 ? textureLod(snowScatterTex, P.xz / 5.0, max(log2(foot * sn / 5.0), 0.0)).r : 0.5;
+          float cover_g = amount - 0.35 * n;
+          snow_c = clamp(8.0 * (cover_g - 0.2 * sc), 0.0, 1.0) * smoothstep(0.0, 0.05, amount);
+          if (SnowKitTextures()) {
+            // D494: the kit's cover as it is (surface-weather.md 3.2): the cover times the slope's share less the CC0
+            // surface noise's g (a tile every 500 m, in the scatter's alpha), edged by the CC0 scatter (a tile every
+            // 5 m, triplanar on slopes, 4.6) at a slope of 8: the edge breaks into the scatter's patches, not a line.
+            float gnoise = sn > 1.0 ? textureLod(snowScatterTex, P.xz / 500.0 + 0.13, 0.0).a : 0.31;
+            float sck = sn > 1.0 ? SnowTri2(snowScatterTex, P, N, 5.0, foot).r : 0.45;
+            cover_g = amount - gnoise;
+            if (SnowMarch() && snow_f.w > 0.5) {
+              trail_fade = (1.0 - smoothstep(20.0, 30.0, seen)) * (1.0 - smoothstep(snow_f.z, 4.0 * snow_f.z, foot));
+              trail_cover = cover_g;
+              vec2 toff = SnowTrailMarch(P, rd, N, cover_g, trail_fade, trail_hit);
+              Ps = P + vec3(toff.x, 0.0, toff.y);
+              sck = sn > 1.0 ? SnowTri2(snowScatterTex, Ps, N, 5.0, foot).r : 0.45;
+            }
+            snow_c = clamp(8.0 * (cover_g - 0.2 * sck), 0.0, 1.0) * smoothstep(0.0, 0.05, amount);
+          }
+          // Frost round the snow while it freezes (AtmosphereKit ice_formation's frost: crystalline patches spreading
+          // with the amount): a thin white of up to 45% in the scatter's finer patches (a tile every 1.2 m) where the
+          // cover has not closed, from 0 to -4 degrees.
+          float freeze = clamp(-snow.w / 4.0, 0.0, 1.0);
+          if (freeze > 0.0) {
+            float fp = sn > 1.0 ? textureLod(snowScatterTex, P.xz / 1.2 + 0.37, max(log2(foot * sn / 1.2), 0.0)).r : 0.5;
+            float frost = freeze * smoothstep(0.01, 0.2, amount) * smoothstep(0.35, 0.75, fp) * 0.45;
+            snow_c = max(snow_c, frost * (1.0 - snow_c));
+          }
+        }
         if (snow_c > 0.0) {
           // (In the game's own shadow the sun's light is off: four looks round the point, half a metre apart, so the
           // shadow map's own steps on a slope in shade do not stand out as lit dashes, run d295_e_iwo.)
           // (D304: the sun's shadow map's, whatever covers the snow.)
           float sunlit = 0.0;
-          for (int k = 0; k < 4; ++k) {
-            float a = 2.0944 * float(k);
-            float h = ShadowCoverHeight(P + N * 0.3 + (k == 0 ? vec3(0.0) : 0.5 * vec3(cos(a), 0.0, sin(a))));
-            sunlit += h > 0.9 && h < 1e8 ? 0.0 : 0.25;
+          if (SmoothGround()) {
+            // D442: eight looks in a 0.9 m disc turned by the world's noise, each eased over the height of what is in
+            // the way (0.6 to 1.5 m): the shade's edge on the snow soft, not the shadow map's stepped texels (run
+            // pp_blk2_12).
+            float a0 = vnoise(P.xz / 1.9 + vec2(4.2, 0.7)) * 6.2831853;
+            for (int k = 0; k < 8; ++k) {
+              float a = a0 + 2.3999632 * float(k), r = 0.9 * sqrt((float(k) + 0.5) / 8.0);
+              float h = ShadowCoverHeight(P + N * 0.3 + r * vec3(cos(a), 0.0, sin(a)));
+              sunlit += (h < 1e8 ? 1.0 - smoothstep(0.6, 1.5, h) : 1.0) * 0.125;
+            }
+            sunlit = smoothstep(0.0, 1.0, sunlit);
+          } else {
+            for (int k = 0; k < 4; ++k) {
+              float a = 2.0944 * float(k);
+              float h = ShadowCoverHeight(P + N * 0.3 + (k == 0 ? vec3(0.0) : 0.5 * vec3(cos(a), 0.0, sin(a))));
+              sunlit += h > 0.9 && h < 1e8 ? 0.0 : 0.25;
+            }
           }
-          snow_rgb = SnowLight(N, sunlit);
+          // (D438: lit by the smooth facing tilted by the CC0 snow normal (the scatter texture's g and b, a tile every
+          // 5 m, its mip by what a pixel spans): no facet of the ground's triangles in its light.)
+          vec3 NL = N;
+          vec2 kit_relief = vec2(0.0);  // (D494: the kit's normal's tilt, for its relief below)
+          if (build_up && sn > 1.0) {
+            vec2 dn = textureLod(snowScatterTex, Ps.xz / 5.0, max(log2(foot * sn / 5.0), 0.0)).gb * 2.0 - 1.0;
+            NL = normalize(N + vec3(dn.x, 0.0, dn.y) * 0.5);
+            if (SnowKitTextures() && textureSize(snowNormalTex, 0).x > 1) {
+              // D494: the kit's ground normal (surface-weather.md 3.4, 4.7): the CC0 snow normal (a tile every 5 m,
+              // triplanar on slopes) plus its wind-swept drifts (two layers, chosen by how the wind runs along z) x
+              // 0.7, the drifts by how hard the wind blows (none in a calm), over the smooth facing.
+              vec2 s2 = SnowTri(snowNormalTex, Ps, N, 5.0, foot).rg * 2.0 - 1.0;
+              if (SnowBrighter()) {  // (D499: a second look turned 37 degrees, its tilt turned back; the two averaged)
+                vec3 q = vec3(0.7986 * Ps.x - 0.6018 * Ps.z, Ps.y, 0.6018 * Ps.x + 0.7986 * Ps.z) + vec3(17.3, 0.0, 5.9);
+                vec2 t2 = SnowTri(snowNormalTex, q, N, 5.0 * 1.37, foot).rg * 2.0 - 1.0;
+                s2 = 0.5 * (s2 + vec2(0.7986 * t2.x + 0.6018 * t2.y, -0.6018 * t2.x + 0.7986 * t2.y));
+              }
+              if (textureSize(snowSweptTex, 0).x > 1) {
+                vec4 sw = SnowTri2(snowSweptTex, Ps, N, 5.0, foot);
+                vec2 wd = length(wind_b.xy) > 1e-4 ? normalize(wind_b.xy) : vec2(0.0);
+                s2 += mix(sw.rg - 0.5, sw.ba - 0.5, abs(wd.y)) * 0.7 * smoothstep(2.0, 12.0, wind_b.z);
+              }
+              if (trail_fade > 0.0) {
+                // D501: the kit's trodden snow (3.4): its rough normal where the field is pressed under resting
+                // (saturate(3.75 - 5 x the mean of three taps)), and the rims from the field's slope (taps 3.5 cm to -x
+                // and -z, x depth / 0.035 x 1.7 x the cover).
+                float h0 = SnowTrailAt(Ps.xz), hL = SnowTrailAt(Ps.xz - vec2(0.035, 0.0)), hD = SnowTrailAt(Ps.xz - vec2(0.0, 0.035));
+                vec2 rough = SnowTri(snowNormalTex, Ps, N, 5.0, foot).ba * 2.8 - 1.4;
+                s2 = mix(s2, rough, clamp(3.75 - 5.0 * (h0 + hL + hD) / 3.0, 0.0, 1.0) * trail_fade);
+                s2 += vec2(hL - h0, hD - h0) * (SNOW_TRAIL_DEPTH / 0.035 * 1.7) * clamp(trail_cover, 0.0, 1.0) * trail_fade;
+              }
+              NL = normalize(vec3(s2.x + N.x, N.y, s2.y + N.z));
+              kit_relief = s2;
+            }
+          }
+          snow_rgb = SnowLight(NL, sunlit);
           // How bright: the light worked out here (the sky's and the sun's in our sky's own measure) knows nothing of
           // how the game lights its world (its own key and ambient by the hour, its shadows, D295's dimming), and at
           // dusk and under an overcast it left the snow no brighter than the sand under it (runs d295_b_air_light_dusk,
@@ -1101,7 +2318,36 @@ void main() {
           // (Six tenths of the scene's excess, tried against a dark pad's outline at dusk, left the snow there a muddy
           // brown, run d295_e_light_dusk: all of it, and the outline stays.)
           float lum = max(la, min(SNOW_SCENE * ls, 0.95));
-          snow_rgb = tint * lum * (0.95 + 0.07 * n2) * mix(1.0, clamp(dot(under, kL) / max(ls, 1e-4), 0.8, 1.15), 0.4);
+          if (SnowEven() && build_up) {
+            vec3 above = SNOW_ALBEDO * SnowSkyAbove(P, haze, snow_now) * SNOW_SKY;
+            float lab = dot(above, kL);
+            lum = max(la, lab);
+            tint = lab > 1e-4 ? above / lab : snow_rgb / la;
+          } else if (SnowBrighter()) {  // (D499)
+            float hemi = SNOW_ALBEDO * SnowSkyHemi() * SNOW_SKY;
+            lum = max(max(la, hemi), min(SNOW_SCENE * ls, max(0.95, 1.15 * hemi)));
+          }
+          // (D438: not the scene's own pixel's shading under it, which follows how the game shaded the ground there:
+          // the snow's brightness from smooth inputs only.)
+          snow_rgb = tint * lum * (SnowEven() && build_up ? 1.0 : 0.95 + 0.07 * n2) *
+                     (build_up ? 1.0 : mix(1.0, clamp(dot(under, kL) / max(ls, 1e-4), 0.8, 1.15), 0.4));
+          if (build_up && SnowKitTextures()) {
+            // D494: the snow's relief in its light: the kit's normal's tilt toward the light's way over the ground
+            // (the sun's where it shines, the bright side of an overcast's sky, which is the sun's side, otherwise),
+            // up to a fifth brighter or darker; in a thin layer, the ground's own grain showing through it (its
+            // brightness against its surroundings', as the photos' gravel reads speckled white), fading under as the
+            // layer deepens (the kit's depth, 0.12 m at full cover).
+            vec2 lh = sun_dir.xz;
+            lh = dot(lh, lh) > 1e-6 ? normalize(lh) : vec2(0.6, 0.8);
+            float lit_by = mix(0.45, 1.0, sunlit * clamp(world_light.x, 0.0, 1.0) * (1.0 - clamp(sun_color.w, 0.0, 1.0)));
+            snow_rgb *= clamp(1.0 + 1.6 * lit_by * dot(kit_relief, lh), 0.8, 1.2);
+            float thin = 1.0 - smoothstep(0.45, 1.0, amount);
+            float grain = clamp(dot(under, kL) / max(ls, 1e-4), 0.55, 1.6);
+            if (SnowBrighter() || SnowEven())  // (D499: at most 0.35, broken by noise, so the ground's own tiling does not show as dots)
+              snow_rgb *= mix(1.0, clamp(grain, 0.75, 1.35), 0.35 * thin * vnoise(P.xz / 3.1 + vec2(2.7, 8.3)));
+            else
+              snow_rgb *= mix(1.0, grain, 0.55 * thin);
+          }
           // A soft sparkle: a few grains in a hundred catch the sun toward the eye, changing as the eye moves.
           if (sunlit > 0.5 && seen < 12.0 && sun_dir.w > 0.0) {
             vec3 hv = normalize(normalize(sun_dir.xyz) - rd);
@@ -1115,6 +2361,137 @@ void main() {
           wet = mix(wet, 1.0, snow_c);
           wet_tint *= 1.0 - snow_c;
         }
+      }
+    }
+  }
+  // D447 to D450: what the surface weather's mask marks, under the snow (flags 1048576, 2097152, 4194304, 8388608:
+  // native_x_renderer_snow_grass_neutral, _snow_grass_match, _snow_foliage, _snow_roads; none without the mask).
+  vec3 surf_rgb = vec3(0.0);
+  float surf_w = 0.0;
+  if (snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2 &&
+      (int(bolt.w + 0.5) & (1048576 | 2097152 | 4194304 | 8388608)) != 0) {
+    vec4 sm = SurfaceMaskAt(gl_FragCoord.xy);
+    float lie_here = snow.y >= 0.0 ? clamp(snow.y, 0.0, 1.0) : SnowMapAt(P.xz);
+    vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+    if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+    const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+    float foot_s = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+    // The light that falls here as the snow takes it (SnowLight's, one look at the game's shadow map), and the lying
+    // snow's brightness under it (as D302 works it out: the brighter of it and SNOW_SCENE times the scene's own light
+    // round the place, 12 pixels out at 720 lines, at most 0.95).
+    float hc_s = ShadowCoverHeight(P + vec3(0.0, 0.3, 0.0));
+    float sunlit_s = hc_s > 0.9 && hc_s < 1e8 ? 0.0 : 1.0;
+    vec3 snow_up = SnowLight(vec3(0.0, 1.0, 0.0), sunlit_s);
+    float o_s = 12.0 * view.y / 720.0;
+    vec2 lim_s = view.xy - 1.0;
+    vec3 round_s = vec3(0.0);
+    for (int k = 0; k < 4; ++k) {
+      vec2 d = k == 0 ? vec2(o_s, 0.0) : k == 1 ? vec2(-o_s, 0.0) : k == 2 ? vec2(0.0, o_s) : vec2(0.0, -o_s);
+      round_s += texelFetch(sceneTex, ivec2(clamp(gl_FragCoord.xy + d, vec2(0.0), lim_s)), 0).rgb * 0.25;
+    }
+    if (any(isnan(round_s)) || any(isinf(round_s))) round_s = vec3(0.0);
+    float la_s = max(dot(snow_up, kL), 1e-4);
+    float snow_lum = max(la_s, min(SNOW_SCENE * dot(round_s, kL), 0.95));
+    vec3 light_s = SnowLight(facing.y > -0.2 ? facing : vec3(0.0, 1.0, 0.0), sunlit_s) / SNOW_ALBEDO;
+    // (The mask's plants are kept where their depth is the scene's: a card lying flat on the ground marks the ground
+    // seen through its clear parts too, and the snow there went to the leaves' dusting, the ground's tracks showing
+    // through it in patches, run sg1_17_08_on. What lies on the heightmap's ground within a few centimetres (more
+    // further off, where the drawn terrain strays from it) is ground, not a plant.)
+    float plant = 1.0;
+    {
+      vec3 ntp;
+      float on_p, hol_p;
+      if (WetTerrain(P, ntp, on_p, hol_p))
+        plant = smoothstep(0.06 + 0.02 * seen, 0.15 + 0.04 * seen, abs(P.y - TerrainHeightGather(P.xz)));
+    }
+    sm.rb *= plant;
+    // D447: the game's own green taken off the white grass, in step with its white (precip_b.y, D428's now): on the
+    // grass drawn white (the mask's b: the undergrowth, whose green is its colour map, sampler_ugCacheColormap), and
+    // on the ground where it shows the white grass layer through the terrain's tint (lime: a reflectance over 0.25 that
+    // is green over blue, the light's colour divided out, on the heightmap's ground). Its colour's own light kept.
+    float white_now = clamp(precip_b.y, 0.0, 1.0);
+    vec3 adj = here;
+    float adj_w = 0.0;
+    if (SurfaceFlag(1048576) && white_now > 0.0) {
+      vec3 e = here / max(light_s, vec3(1e-4));
+      float le = dot(e, kL);
+      float lime = smoothstep(0.2, 0.35, le) * smoothstep(0.04, 0.15, (e.g - e.b) / max(le, 0.02)) *
+                   smoothstep(-0.05, 0.05, e.g - e.r * 0.9);
+      float tg, on_g, hol;
+      vec3 ntg;
+      float ground_here = WetTerrain(P, ntg, on_g, hol) ? on_g : 0.0;
+      float k = white_now * max(sm.b, lime * ground_here * smoothstep(0.3, 0.6, facing.y));
+      if (k > 0.0) {
+        vec3 grey = light_s * le * vec3(0.97, 0.99, 1.0);
+        adj = mix(adj, grey, k);
+        adj_w = max(adj_w, 1.0);
+      }
+    }
+    // D448: the white grass no brighter than the lying snow under the same light: its brightness eased down to the
+    // snow's (snow_lum) where it is over it, the texture's own light and shade kept under that.
+    if (SurfaceFlag(2097152) && white_now > 0.0 && sm.b > 0.5) {
+      float la = dot(adj, kL), top = snow_lum * mix(1.0, 0.92, white_now);
+      if (la > 0.6 * top) {
+        float soft = 0.6 * top + 0.4 * top * (1.0 - exp(-(la - 0.6 * top) / (0.4 * top)));
+        adj *= soft / max(la, 1e-4);
+        adj_w = 1.0;
+      }
+    }
+    if (adj_w > 0.0) surf_rgb = adj, surf_w = 1.0;
+    // D449: snow on the upper parts of foliage (the owner: "white on the upper parts of foliage"): a speckled dusting
+    // where the leaves face up (the view's facing on the foliage the mask's r marks: its leaf cards) and nothing over
+    // them (the blocker map's top within 0.3 to 1.2 m: the crown's top leaves, not those under it), by a fine noise in
+    // the world (6 and 15 cm, off the world's axes; evened out to its mean as a pixel spans it far off), covering more
+    // as the snow lies deeper (from a trace to 60% cover: up to some 60% of such leaves), melting with it. Its
+    // colour the lying snow's (SnowLight, at the snow's brightness under this light). In place of the build-up's
+    // cover there (a solid coat on the crown's top).
+    if (SurfaceFlag(4194304) && sm.r > 0.5 && lie_here > 0.002) {
+      float grow = smoothstep(0.02, 0.6, lie_here);
+      float upf = smoothstep(0.1, 0.7, facing.y);
+      float ch = CoverHeight(P + vec3(0.0, 0.05, 0.0));
+      float exposed = ch > 1e8 ? 1.0 : 1.0 - smoothstep(0.3, 1.2, ch);
+      vec2 t1 = SoftCoverTurn(vec2(P.x + 0.7 * P.y, P.z - 0.5 * P.y));
+      vec2 t2 = SoftCoverTurn(vec2(P.z + 0.6 * P.y, P.x + 0.4 * P.y)) + vec2(5.1, 3.7);
+      float fine = clamp(foot_s / 0.06, 0.0, 1.0), mid = clamp(foot_s / 0.15, 0.0, 1.0);
+      float nz = mix(vnoise(t1 / 0.06), 0.5, fine) * 0.6 + mix(vnoise(t2 / 0.15), 0.5, mid) * 0.4;
+      float th = 0.82 - 0.38 * grow, wdt = 0.05 + 0.3 * fine;
+      float dust = smoothstep(th - wdt, th + wdt, nz) * upf * exposed * grow;
+      vec3 nl = normalize(mix(facing, vec3(0.0, 1.0, 0.0), 0.6));
+      vec3 dl = SnowLight(nl, sunlit_s);
+      float ld = max(dot(dl, kL), 1e-4);
+      snow_rgb = dl / ld * max(ld, min(snow_lum, 0.95));
+      snow_c = dust;
+      wet = 1.0, wet_tint = vec3(0.0);
+    }
+    // D450: roads under snow (the owner's: roads stay mostly clear, a thin broken dusting with slush and wet
+    // darkening; along both edges a grey-brown band of dirty pushed snow with a soft, noisy edge, then white snow
+    // beyond; puddles still form). The road's decals (the mask's g) looked at round the place over 1.2 m (RoadNear),
+    // its edge pushed by the world's noise (0.5 and 0.2 m): mostly road, the snow kept off but for a dusting in the CC0
+    // scatter's finer patches (a tile every 1.2 m); from its edge out some 0.9 m, the snow mixed toward the ground
+    // under it (pushed snow is dirty with it), most at the road's edge.
+    if (SurfaceFlag(8388608) && snow_c > 0.0) {
+      // (D456, precip_c.x's 2: the smooth blur of the mask, and the edge's breakup gentle and at the world's scale:
+      // 2.4 m and 0.8 m, some 0.25 m either way at the most, where D450's 0.5 m and 0.2 m moved it as far as it
+      // undulated.)
+      bool road_smooth = mod(floor(precip_c.x / 2.0), 2.0) > 0.5;
+      float near_g = road_smooth ? RoadNearSmooth(foot_s, 1.2) : RoadNear(P, seen, foot_s, 1.2);
+      if (near_g > 0.01) {
+        vec2 tr = SoftCoverTurn(P.xz);
+        float jn = road_smooth ? (vnoise(tr / 2.4 + vec2(1.3, 4.4)) - 0.5) * 0.14 + (vnoise(tr / 0.8 + vec2(6.1, 0.3)) - 0.5) * 0.05
+                               : (vnoise(tr / 0.5 + vec2(1.3, 4.4)) - 0.5) * 0.25 + (vnoise(tr / 0.2 + vec2(6.1, 0.3)) - 0.5) * 0.12;
+        float mn = near_g + jn;
+        float clear = smoothstep(0.55, 0.8, mn);
+        float band = smoothstep(0.06, 0.3, mn) * (1.0 - clear);
+        float sn = float(textureSize(snowScatterTex, 0).x);
+        float fp = sn > 1.0 ? textureLod(snowScatterTex, P.xz / 1.2 + 0.71, max(log2(foot_s * sn / 1.2), 0.0)).r : 0.5;
+        float dusting = smoothstep(0.62, 0.8, fp) * 0.55;
+        snow_c *= mix(1.0, dusting, clear);
+        // (Dirty: the ground's own colour under it, lit as the snow, mixed in by up to 45% at the road's edge.)
+        vec3 g_e = clamp(here / max(light_s, vec3(1e-4)), vec3(0.0), vec3(1.0));
+        float bl = band * (0.25 + 0.2 * smoothstep(0.3, 0.55, mn));
+        snow_rgb = mix(snow_rgb, snow_rgb * mix(vec3(1.0), g_e / max(dot(g_e, kL), 0.05) * 0.55, 0.7), bl);
+        // Slush and wet on the cleared road: darker as the snow on it melts into it.
+        wet = min(wet, 1.0 - 0.3 * clear * smoothstep(0.02, 0.4, lie_here));
       }
     }
   }
@@ -1387,6 +2764,9 @@ void main() {
     if (wind_b.w > 0.0) gust_ms *= length(WindLocal(eye_world.xyz).xy);
 #endif
     float blow = smoothstep(9.0, 17.0, gust_ms) * max(lying, snow_now);
+    // D503: gives way to the original's measured wind fog (wind_fog.y): the original draws no blowing-snow layer of
+    // its own, only that (captures 297513, 364390).
+    if (wind_fog.y > 0.5) blow = 0.0;
     if (blow > 0.001) {
       // (Over the ground under each of six places along the first 150 m (the sea's where it is higher); past them
       // over the sea's level. With the ground under the eye for all of it, from a ridge the whole sea below was in
@@ -1606,6 +2986,12 @@ void main() {
     out_color.rgb += snow_rgb * snow_c * out_color.a;
     out_color.a *= 1.0 - snow_c;
   }
+  // D447, D448: the white grass's own colour, adjusted, in place of the scene's there: behind the lying snow (in
+  // front of it the adjusted ground hid the snow wherever it was taken for lime, run sg1_17_08_on).
+  if (surf_w > 0.0) {
+    out_color.rgb += surf_rgb * surf_w * out_color.a;
+    out_color.a *= 1.0 - surf_w;
+  }
   // D315: the wet look per colour channel. What is drawn keeps out_color.a of the scene, one number for all three
   // channels, wet (the brightness's darkening) among its factors; each channel's own darkening is wet + wet_tint, so
   // the difference is added here: the scene times what was kept over wet, times wet_tint.
@@ -1617,6 +3003,25 @@ void main() {
               : wet_e < 0.6 ? vec3(1, 1, 0) : wet_e < 1.0 ? vec3(1, 0, 0) : vec3(1, 0, 1);
     out_color = vec4(band * 0.5, 0.0);
     return;
+  }
+#endif
+#if !defined(OLD_WET_GLOSS) && defined(WET_PUDDLE_VIEW)
+  // (A developer's: where the puddles are: blue the water, red the damp round it, green how open to the rain, dimmed
+  // where the slope's facing is past 6%; the rest as it is.)
+  if (puddle_view.x >= 0.0) {
+    float tilt = sqrt(max(1.0 - puddle_view.w * puddle_view.w, 0.0)) / max(puddle_view.w, 1e-3);
+    out_color = vec4(vec3(puddle_view.y, puddle_view.z, puddle_view.x) * (tilt > 0.06 ? 0.3 : 0.7), 0.0);
+    return;
+  }
+#endif
+#ifndef OLD_WET_GLOSS
+  // D433: the wet ground's gloss, behind the same fog, rain and snow as the scene: the coat's share of the sky taken
+  // off the ground's own light (what the film reflects it does not let through), the sky it reflects and the glints
+  // (in the clouds' shade) added.
+  if (gloss.a > 0.0 || any(greaterThan(gloss_lit, vec3(0.0))) || any(greaterThan(gloss.rgb, vec3(0.0)))) {  // (D435: the rings add light alone)
+    float bare = 1.0 - snow_c;
+    out_color.a *= 1.0 - gloss.a * bare;
+    out_color.rgb += (gloss.rgb + gloss_lit * cloud_shade) * shows * bare;
   }
 #endif
   if (any(notEqual(wet_tint, vec3(0.0)))) {
@@ -1799,6 +3204,28 @@ void main() {
       out_color = vec4((out_color.rgb * air.a + air.rgb * view.z) * (1.0 - force) + (out_color.rgb + sky_at * out_color.a) * force,
                        out_color.a * air.a * (1.0 - force));
   }
+  // D444: the distant blur (air_b.z, native_x_renderer_haze_blur; 0, the default: none): far detail softened as the air
+  // hides it (the user, 12 Dec 2026: "giving a distant blur in the world"), by how much of what lies there the air's
+  // haze hides (1 - air.a) from 150 m, whole by 400: up to 4 pixels of a 1440 pixel high view at 1. Eight looks at the
+  // scene before this pass round the pixel on a golden-angle spiral (turned by the pixel's dither), each only where the
+  // view's depth there is no nearer than half again (a near edge does not bleed into what is far behind it). Laid as
+  // its difference from the scene, so the pass's blend stays as it is.
+  if (air_b.z > 0.0 && air_world && !nothing) {
+    float rad = air_b.z * 4.0 * (1.0 - air.a) * smoothstep(150.0, 400.0, L) * view.y / 1440.0;
+    if (rad > 0.25) {
+      vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+      vec3 sum = here;
+      float wsum = 1.0;
+      for (int i = 0; i < 8; ++i) {
+        float ang = (float(i) + dither) * 2.39996;
+        vec2 p = clamp(gl_FragCoord.xy + vec2(cos(ang), sin(ang)) * rad * sqrt((float(i) + 0.5) / 8.0), vec2(0.5), view.xy - 0.5);
+        float dd = max(texelFetch(depthTex, ivec2(p), 0).r, texelFetch(worldDepthTex, ivec2(p), 0).r);
+        vec3 c = textureLod(sceneTex, p / view.xy, 0.0).rgb;
+        if (dd <= depth * 1.5 && !any(isnan(c)) && !any(isinf(c))) sum += max(c, vec3(0.0)), wsum += 1.0;
+      }
+      if (!any(isnan(here)) && !any(isinf(here))) out_color.rgb += (sum / wsum - here) * out_color.a;
+    }
+  }
   // D290: the sky over the horizon holds the light of the air under the clouds too (the sky pass draws all of it as
   // lit): FROX_SKY of the share the horizon's haze sums for that air in shade is taken off it, so the shafts go on
   // up into the sky between the clouds (at most a fifth or so where the low air is all in shade).
@@ -1828,6 +3255,50 @@ void main() {
   if (flakes > 0.0) {
     float f = clamp(flakes, 0.0, 1.0);
     out_color = vec4(out_color.rgb * (1.0 - f) + flake_light * f, out_color.a * (1.0 - f));
+  }
+  // D503 (the owner: "There's also a storm fog that's part of the measurements too", and "For the wind fog that gets
+  // blown, we could use our existing fluid fog system and tune it to look like blowing snow"): the original's wind fog
+  // (Post_Process_Wind_Fog, capture 63333; weather-spec-package.md, UPDATE 2026-12-13) made from the ground fog's fluid
+  // (D267): a view-ray volume within 8 m of the eye, no height term, purely added (no darkening) in the original's
+  // Ambient Fog Color x 1.3, before the particles. Along the view (widened 1.5 times across, as measured) from 63 cm in
+  // 63 cm steps (12 at the most) up to the nearer of what is seen and 8 m: the fluid's billows (the cloud shape noise
+  // the ground fog's billows are, at the measured 8.75 m, read where the fluid carried them from through its two
+  // carried layers: the real wind's drift, the swirls round what stands and moves), times the fog the fluid holds there
+  // (thinned by blasts, none in a room), none under cover (the blocker map), faded over the last 63 cm before the scene;
+  // the sum x 0.039375 x the intensity (wind_fog.x). None with the eye in a room or under cover.
+  float wind_fog_density = 0.0;
+  if (wind_fog.x > 0.0 && ground_w.w > 0.5) {
+    vec2 ge = (eye_world.xz - ground_w.xy) * ground_w.z;
+    vec4 ga_eye = textureLod(groundAmountTex, ge, 0.0);
+    float etop;
+    bool eye_covered = (BlockTop(eye_world.xyz, etop) && etop > eye_world.y + 0.4) || clamp(ga_eye.b, 0.0, 1.0) > 0.5;
+    if (!eye_covered) {
+      float fw0 = clamp(ground_f0.z, 0.0, 1.0), fw1 = 1.0 - fw0;
+      float fnorm = inversesqrt(max(fw0 * fw0 + fw1 * fw1, 0.25));
+      const mat2 kTurnB = mat2(0.8, 0.6, -0.6, 0.8);
+      vec3 wide = vec3(rd.x * 1.5, rd.y, rd.z * 1.5);
+      float d = min(nothing ? 8.0 : seen, 8.0), sum = 0.0;
+      for (int i = 1; i <= 12; ++i) {
+        float t = 0.63 * float(i);
+        if (t >= d) break;
+        vec3 X = eye_world.xyz + wide * t;
+        vec2 guv = (X.xz - ground_w.xy) * ground_w.z;
+        vec4 ga = textureLod(groundAmountTex, guv, 0.0);
+        vec4 go = textureLod(groundTex, guv, 0.0);
+        if (any(isnan(ga)) || any(isinf(ga))) ga = vec4(1.0, 0.0, 0.0, 0.0);
+        if (any(isnan(go)) || any(isinf(go))) go = vec4(0.0);
+        go = clamp(go, vec4(-24.0), vec4(24.0));
+        vec2 p0 = kTurnB * (X.xz + go.xy + ground_f1.xy) + wind_fog.zw, p1 = kTurnB * (X.xz + go.zw + ground_f1.zw) + wind_fog.zw;
+        float n = 0.45 + ((textureLod(shapeTex, vec3(p0.x, X.y, p0.y) / 8.75, 0.0).r - 0.45) * fw0 +
+                          (textureLod(shapeTex, vec3(p1.x, X.y, p1.y) / 8.75, 0.0).r - 0.45) * fw1) * fnorm;
+        float held = clamp(ga.r, 0.0, 2.0) * (1.0 - clamp(ga.b, 0.0, 1.0));
+        float top;
+        float open = BlockTop(X, top) && top > X.y + 0.4 ? 0.0 : 1.0;
+        sum += clamp(n, 0.0, 1.0) * held * open * clamp((d - t) / 0.63, 0.0, 1.0);
+      }
+      wind_fog_density = sum * 0.039375 * wind_fog.x;
+      out_color.rgb += wind_fog_density * wind_fog_b.rgb;
+    }
   }
   // D252 (NXR_PLANAR_DEBUG): the planar reflection itself over the whole view (magenta where nothing was drawn).
   if ((fog_off & 512) != 0) {

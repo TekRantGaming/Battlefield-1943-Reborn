@@ -8478,6 +8478,9 @@ and on (0.95) for sun, but the moon rays and moon's brightness should be softer 
   palm or a building, the game's painted night sky (weather off: it draws no moon; the rays would come from the bare
   sky there), a moon high up, the sun's rays again after this change (its numbers are as tested, 0.95).
 
+On by default since 12 Dec 2026 (the user: "Let's also make sun rays on by default"). Off in Settings,
+Lighting, Sun rays still gives the original game's look.
+
 ## D280 — A cloud hides the sun: its disc cut by the cloud before it, none of it back through the far clouds' fade (2026-11-30, Claude for Battlefield 1943 Reborn)
 
 **Why:** the user, 30 Nov 2026: "Why is the sun silhouette so clearly seen through a cloud? the cloud should be able
@@ -11117,3 +11120,2405 @@ build, local server, first person; the old ways kept behind the switches below, 
   and snow2-new (90 frames at Wake's airfield): no flicker on the ground in either at that spot (the falling snow's
   streaks only); the flicker as seen in the playtest was not reproduced there, so this one is checked by its counts
   (3004 to 22848 draws left out as moving in each 30 s line, 0 the old way) and not by a picture.
+
+## D428: The grass and the terrain's grass white as the snow builds up (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass` (on) the grass's textures are drawn white while snow lies:
+- **Which:** the terrain's grass layers (WI/GC/IJ_grass_leaf_01_C, CS_grass_01_C, GC_ and IJ_sand_grass_01_C) and the
+  grass and scrub plants (Beach_Grass_01_C, UG_Set_01, MEBushLeaves_01), known by content key (christmas_look.cpp).
+  Trees' leaves, the jungle leaf, bamboo and the grass's dust are left as they are.
+- **How:** D420's recolour copies (christmas_recolour.cpp), swapped in every draw while any white is on: a slightly
+  blue white as an albedo of 0.76 to 0.84 linear, the texture's own light and shade kept about its average, its alpha
+  as it was. The scene lights it.
+- **What drives it:** the snow lying at the eye (D302's cover, read back from the rain map), eased from a trace to 60%
+  cover: it whitens as the snow builds up and goes back to green as it melts. Followed at a quarter a second, in 16ths.
+  Falling snow with none lying yet does not whiten it.
+
+Off, or no snow lying: the game's own textures, as before.
+
+**Why:** the owner: the grass and the terrain should be white during the snow's build-up too.
+
+**From:** pr/krampus-snow e45314e0 and 477ba775 (the white once followed whether it snowed on the map), here driven by
+the build-up. Not taken: 9737a13d (D429) and edfd21c6.
+
+## D430: The game's own undergrowth: its cell masks read back into guest memory (the owner, 12 Dec 2026)
+
+**Decision:** a resolve the game reads on the CPU (`Profile::cpu_read_resolves`, D165's entries, renamed) is now read
+back: the capture marks the command (`Command::read_back`), and the renderer's thread, as it runs the resolve, packs
+the destination's texels in the guest's layout on the GPU (`Blitter::ReadBack`: k_8_8_8_8 as the guest's resolve
+packs it, red in the low byte, saturated and rounded to 8 bits, the Xenos 2D tiling at the fetch constant's pitch,
+the copy's endian from RB_COPY_DEST_INFO, else the fetch constant's), waits for the GPU, and writes them to guest
+memory where they differ, before the memory is marked the resolve's (`ResolvedTextures::Touch`). The command
+processor's next signal waits for the command (commands.h, the SDK's recomp change 31), so a reader that waits for
+the GPU's fence, as the console's needs to, finds the mask the console's resolve wrote (not proven for every
+reader: the plants seen in the runs below are the evidence). D165's zeros at the call
+stay (what a reader finds before the renderer has run the resolve, and if the read back cannot be made). Battlefield
+1943's profile: the 64 x 64 guest format 6 masks from the game's resolve function (0x82586834). `NXR_D430_OFF=1` (a
+diagnosis aid): not read back (D165 alone, no game undergrowth). A line at the first and every 100th read back gives
+the count, how many changed the memory or held anything, and the time each took.
+
+**Why:** the owner, 12 Dec 2026, the same spot on Wake Island side by side: on the Xbox 360 dense, tall grass blades
+all over the slope and fuller ferns and bushes; here mostly bare ground with a few short sparse tufts. The game places
+its undergrowth (Beach_Grass_01, the UG_Set_01 ferns and weeds) on the CPU from a 64 x 64 mask it draws and resolves
+for each cell near the camera (D165). Resolves stayed on the host (D70), so the jobs read zeros: no undergrowth at all
+since the first release, and the renderer's own grass (D144 to D152) stood in for it with its tufts. D165 named the
+read back as the way to the console's undergrowth and left it, as it was not asked for then; the owner has asked for
+the original foliage in place of ours ("If our own grass system is replacing it, we should remove ours in favor of the
+original foliage"), which D431 does.
+Run fol_b (Wake Island, noon, the test camera at the bunker by the compound): 600 masks read back in the first
+minute, 477 of them holding plants, 0.48 ms each on average (19.5 ms the first, its pipeline made) on an RX 7900 XTX;
+the picture 240 frames a second, the longest 15.7 ms while playing. The slopes have the game's grass blades, ferns
+and weeds; with `NXR_D430_OFF=1` (run fol_a) none.
+
+## D431: The grass prototype removed; the terrain's frame and the ground probe kept (the owner, 12 Dec 2026)
+
+**Decision:** the renderer's own grass (D144 to D152: grass.cpp and grass.h, `native_grass*`) is gone, with what
+only it used:
+- **Removed:** its draws in the opaque effects and its water marking; the `native_grass`, `native_grass_radius`,
+  `native_grass_textures` and other `native_grass_*` switches; the menu's Grass distance row and the presets' grass
+  radius; F8's two grass rows; the clients' forced `native_grass` (TekRantGaming, 10 Nov); the plant pictures made at
+  shader preparation (shader_prep.cpp's vegetation block) and the level's grass map (`GrassMap`, D151). Saved
+  settings starting `cvar.native_grass` are dropped from the settings file at start (an old file would otherwise
+  name switches that are no longer there). The menu's strings only the grass used are dropped from the translations.
+- **Kept, in terrain.h and terrain.cpp:** `TerrainFrame` (the terrain's depth partitions and heightmap, which the
+  shadows' pivot (D205), the Christmas pieces and the sky and fog use) and the ground probe, renamed from the grass
+  (`GrassProbe`, `GrassProbeResult`, `GrassCameraGround` are now `GroundProbe`, `GroundProbeResult`, `CameraGround`;
+  `TerrainProbe`, a one thread compute pass, its answer read three frames later as before). Its GPU time is the
+  renderer's "ground probe" section. The sea's height the sky takes (D242) is `native_x_renderer_water_level` (was
+  `native_grass_water_level`), set by shader preparation as before.
+
+**Why:** the owner, 12 Dec 2026: "If our own grass system is replacing it, we should remove ours in favor of the
+original foliage", and not tune ours to match. With D430 the game places its own undergrowth as on the Xbox 360; the
+prototype's tufts would be drawn on top of it (D165: "on top of D151's grass").
+
+## D432: The undergrowth kept out of the ambient occlusion (the owner, 12 Dec 2026)
+
+**Decision:** draws whose vertex shader the profile lists in `ao_keep_out_vertex_shaders` are kept out of the
+ambient occlusion (D132). Each such draw of the main view is kept as it is made (its constants, as the palms' lights
+keep theirs, D416), and at the occlusion's moment drawn again with its own vertex shader into a mask (R8, the scene
+targets' size, one sample) against the view's one-sample depth, depth tested equal and not written, so the mask is
+set exactly where that draw is the nearest thing in the picture (its alpha cut out as the game cut it). GTAO's apply
+pass multiplies no occlusion in where the mask is set. Everything else (terrain, buildings, vehicles, rocks) is
+darkened as before, and the grass still counts as an occluder for what is around it. Battlefield 1943's profile
+lists the undergrowth's one vertex shader, `1D287E9327272A17` (pixel shaders `FCA2AAACEE8BA471` and
+`CE3B31894DF18360`). `native_ao_keep_out` (on; read every frame) off brings the old look back; with
+`native_ao_mode=2` the kept-out draws show white.
+
+**Why:** the owner, 12 Dec 2026: with D430 the grass's density matched the Xbox 360's, yet ours looked sparser, and
+the console's picture has no ambient occlusion. The occlusion darkened each tuft's base and the ground between tufts
+read as dark bands, so the slope looked patchy where the console's is an even field of blades. The shader was found
+by skipping vertex shaders (runs fol2_b1 to fol2_b7, Guadalcanal, the bunker by the compound): with `1D287E93...`
+skipped every grass tuft and fern was gone and nothing else. The draws write depth (greater or equal, one sample),
+32 a frame there. Runs fol2_ao_keep, fol2_ao_old and fol2_ao_off (same point, noon): the grass with the keep-out
+looks as with the occlusion off, while the buildings' corners and the bunker keep theirs. The cost is the
+undergrowth's draws once more, depth tested, into an R8 target, and the target's clear, within the occlusion's GPU
+section.
+
+## D433: Puddles on the wet ground: water's near-mirror in sparse, rounded puddles on flat ground (the owner, 12 Dec 2026)
+
+**Decision:** the rain's water stands in puddles, drawn in the sky's fog pass (WeatherSphere
+`shaders/vulkan/sky/fog_ps.glsl`: `WetPuddle`, `WetRipple`, `WetGloss`). The pass sees only the finished picture, so
+the water is laid on it and the game's materials are not touched. Ground out of the puddles keeps D298's and D315's
+darkening and nothing more.
+
+- **Where:** a mask on the world's x and z, so a puddle stays where it lies as the eye moves. It is built from:
+  - our own value noise in 3 m and 1.25 m octaves, turned apart;
+  - a 13 m octave that gathers puddles into wetter and drier stretches;
+  - the CC0 puddle breakup noise (below) for the edges' finer breakup;
+  - the terrain heightmap's hollows.
+
+  Nothing in the mask comes from the view's depth or the terrain's triangles.
+- **Coverage:** puddles show past a threshold that falls as the ground is soaked (soaked times open, D298). It goes
+  from half soaked (about 0.5% of flat ground) to soaked through (about 20%, the larger puddles joined), by the cube of
+  the way between. A long light rain holds the ground at about 0.85, which gives some 6% in small puddles. Only a
+  downpour soaks the ground through. Puddles shrink again as it dries.
+- **Slope:** puddles form only where the slope is under `WET_PUDDLE_SLOPE`, 6%, over a smoothstep band from 3 to 7.5%,
+  so no edge is drawn where the slope crosses the limit.
+  - A road's 2% crossfall still holds water in its ruts. By some 5 to 8% water runs off.
+  - The heightmap's facing is a mean over several metres, so the small hollows on such a slope are not seen.
+  - The facing used is the terrain heightmap's (central differences 2 texels apart, bilinear), never the view's depth's
+    flat triangles. With it, the darkening's light no longer changes from triangle to triangle.
+- **Edges and colour:**
+  - Puddles do not form on what is green by its own colour (the light's colour divided out, so grass at dusk counts).
+  - The edge is a smooth falloff over some 10 cm, wider far off.
+  - Some 20 to 30 cm of ground round each puddle is fully darkened, the damp soaked into it.
+- **In the water:**
+  - Colour goes toward water's measured (0.0208, 0.0186, 0.0162) by 0.35 of the puddle.
+  - It is a near-mirror: F0 0.04, roughness 0.04, level.
+  - The CC0 ripple flipbook ripples it, tied to the rain's clock. Its rain rings tile every 2.5 m at 30 frames a second
+    and scale with the rain. Its wind waves tile every 1.6 m and scale by a tenth of the wind. Past 16 texels a pixel,
+    the ripples become roughness.
+  - **What it mirrors:**
+    - what stands round it: a 16-step march through the view's depth;
+    - otherwise the sky that way, from the sky-light cube;
+    - D252's planar reflection near the sea.
+  - Each is weighted by Fresnel.
+  - **Glints:** the sun and the moon add GGX glints, limited by:
+    - the game's shadow map, read in four softened looks, and only as far as its light is drawn along ours (full within
+      5 degrees, none past 15);
+    - the view's depth toward the light: two staggered marches, each a soft decision;
+    - the clouds' shade.
+- **A sheen out of the puddles** (`WET_SHEEN`): left at 0, meaning none. At 0.35, a rough sheen (roughness 0.6) put a
+  grey, milky wash over the wet sand and road and took the darkening back. Shown side by side (runs `wp2_light_true`
+  against `wp2_light_sheen0`), the ground without it looked the more real.
+
+The switch is `native_x_renderer_wet_gloss` (on), which sets the fog pass's flag 1024 (`Sky::Inputs::wet_gloss`).
+With it off, the pass draws as before. `NXR_SKY_DEFINES=OLD_WET_GLOSS` leaves all of this out of the shader: its
+SPIR-V is then byte for byte the one before (checked with glslangValidator). `NXR_SKY_DEFINES=WET_PUDDLE_VIEW` (a
+developer's switch) shows the mask:
+- blue the water;
+- red the damp;
+- green how open the ground is;
+- dimmed where the slope is past 6%.
+
+Tuning defines: WET_PUDDLE_SLOPE, WET_SHEEN, WET_SHEEN_ROUGH, WET_GLOSS_F0, _ROUGH, _STEEP, _MAX, _BUMP, _FAR, _GRAIN,
+_LEAFY, _GLINT, _STEPS.
+
+**The textures:** two of AtmosphereKit's `samples/weather_textures`, CC0 1.0. They are repacked from a CC0 weather
+texture set, and the owner confirmed them CC0 for this use on 12 Dec 2026. They live in WeatherSphere's
+`data/puddles` with a NOTICE.md.
+- `puddle_noise.png`: `surface_noise`'s red channel at half size, 512 px, one tile every 500 m.
+- `puddle_ripples.png`: the 8 x 4 flipbook at half size, 128 px frames.
+
+Together they are 1.5 MB. The build embeds them (`cmake/embed_data.cmake`), and WeatherSphere's Diligent backend
+(`puddle_textures.cpp`, stb_image) makes them with their mips and their own linear, repeated sampler on the views. Sky
+binds them as `puddleNoiseTex` and `puddleRippleTex`. They are also listed in THIRD_PARTY_NOTICES.md.
+
+**What was looked at** (web pages only; nothing was downloaded, and no code was taken from any source):
+- Sébastien Lagarde's "Water drop" series on physically based wet surfaces: puddles are thick water, with water's
+  reflectance and a flat facing, and they dry slower than the film round them.
+- The common practice of puddle masks from a height map or painted colour: Ben Cloward's GDC 2019 talk on Anthem's
+  shading, as a UE4 wet-material breakdown describes it.
+- Bart Wronski's Digital Dragons 2014 slides on wet surfaces and rain ripples.
+- AtmosphereKit's measured puddle formula (`docs/surface-weather.md` 3.1): water where the facing is within some 18
+  degrees of up, under a sharp threshold of the breakup noise. Here it is kept under the owner's asks: softer edges,
+  sparser, varied sizes, and a slope limit in percent.
+
+Battlefield 1 was not run or opened.
+
+**Why:** two messages from the owner, both on 12 Dec 2026.
+- Of a storm run: "The ground wetness gets dark, but it's missing the gloss".
+- Of the first version, a film over all of it: "Let's have wet ground be sparse puddles of varying sizes where it's
+  flat or the slope is less than a certain percentage. The puddle edges should be rounded, not sharp ... Right now,
+  the entire terrain get's glossy, which gives it a fake plastic look". The owner also asked that no shader here show
+  the terrain's triangles or vertices.
+
+**The stepped edge of the sun's path at dusk** (`dusk_sun_side_by_side.png`, the first version):
+- The game's shadow map is drawn along its own light, which at dusk is far higher than our sun, and its coarse texels
+  are read point by point. It no longer counts away from our light (see the Glints bullet above).
+- The view-depth test toward the sun is now soft and staggered.
+- What stays is the house's own outline (the roof's end and its corner), cast toward the eye by the low sun. That is
+  our sun's real shadow on the water. The game's ground shading does not have it, because the game lights the ground
+  from its higher light (D244).
+
+**Tyre tracks holding water** (the owner's idea): not built. The ruts are relief in the ground's normal maps and in the
+CPU-built track strips (D241, D243). The fog pass has neither a height nor where the tracks lie. Building it would take
+a mask written by the track passes, the two D243 shaders, into a small target the fog pass reads. A per-pixel height
+to fill would need the ground shaders' normal maps turned into one; nothing like that exists.
+
+**Cost:** the fog pass's GPU section (`native_x_renderer_gpu_sections`, RX 7900 XTX, 1280x720, Wake Island, the same
+run with the switch off):
+
+| Scene | Off | On |
+|---|---|---|
+| Light rain, the yard orbit (a few small puddles) | 0.373 ms | 0.420 ms (+0.05) |
+| Storm, the yard orbit (large puddles in view) | 0.463 ms | 0.527 ms (+0.06) |
+| Dusk, wet ground forced (puddles soaked through) | 0.216 ms | 0.293 ms (+0.08) |
+
+By the pixel count, that is about 0.25 to 0.4 ms at 3440x1440.
+
+The puddles' own work (the march, the cube, the glints, the ripples) runs only where a puddle is. On every wet pixel
+the pass adds five terrain gathers and one noise read. Dry ground and the switch off cost nothing more.
+
+**Runs** (Wake Island, shots in the session's `scratchpad\wetgloss\puddles`):
+- the yard by the airfield's huts in light rain (rain 0.3, the wetness by the rain map, NXR_WET_CLOCK 15): a few small
+  puddles;
+- a storm, the wetness by the rain map: large joined puddles, rippled; the hillsides and slopes with none;
+- dusk, the sun's path on the water;
+- the sheen against none;
+- facet checks, close and grazing, at dusk with the slope limit raised to 25%: no triangles, no vertex spots.
+
+The firewall rule count was unchanged throughout.
+
+
+## D434: The rain's near streaks as GPU particles in a bubble that stands in the world (the owner, 12 Dec 2026)
+
+**Decision:** the near rain is drawn as particles. The fog pass's four nearest rain cylinders (3 to 17.5 m) step aside
+for them (fog flag 2048). WeatherSphere's particle pass simulates and draws them: a compute step moves every slot, and
+each slot is drawn as six vertices. The owner asked for "the GPU particles for weather effects from the AtmosphereKit notes.
+Rain, drips/run-offs, snow, and build-up".
+
+- **A bubble, not a screen effect:** a new spawn shape (2), a box 44 m wide round the eye, from 12 m over it to 5 m
+  under it.
+  - Each slot is one drop for good. It falls in the world at its own speed.
+  - When the eye leaves it a box behind, it is taken to the box's far side at the same height. Nothing is fixed to the
+    screen or follows the camera: the player runs through the drops.
+  - A drop that lands is born again at the box's top. Landing means the terrain (its heightmap) or cover: something
+    over it along the rain's way, from D304's blocker map.
+  - On its first step the box is filled.
+- **Measured numbers** (AtmosphereKit `docs/particle-effects.md` and `runtime.md`, written from their numbers, no code
+  copied):
+  - 64,000 slots, about 2 drops a cubic metre, as the measured 30,000 a second of 1.5 to 2.5 s in a 25 m cylinder;
+  - falling 4.2 m/s in light rain to 8.8 in a storm, plus or minus 15%;
+  - 4 mm wide, about 25 cm long, opacity 0.35 to 0.6;
+  - the wind's drift, 18 m/s at full, scaled by (W/10)^1.5 of the wind's Beaufort-like W, with gusts of
+    1 + 0.25 x noise(t x 0.5);
+  - faded from 0.5 to 2.5 m from the eye.
+- **Seen:** the measured 4 mm alone is a fraction of a pixel past a few metres. Drawn by its coverage, the rain was all
+  but unseen (runs pp_yard and pp_vis). Each streak is therefore:
+  - drawn 2.5 times its width;
+  - at least a pixel wide, as faint as the square root of its share of that pixel.
+- **Lit** by the sky's light and the sun (the fog pass's own, in its units).
+- **Hidden by the scene** through the view's depth, which the new shapes compare along the view's axis.
+- **The old path** stays behind the switch. `native_x_renderer_particle_rain` (default on) turns it all on. Off, the
+  fog pass's cylinders draw the near rain as before.
+
+## D435: The rain's splashes where it lands, on what covers the ground and on the puddles (the owner, 12 Dec 2026)
+
+**Decision:** splashes are born where the rain lands round the eye, a new spawn shape (3). There are no GPU events and
+no atomics: each step, spawning slots look for a landing place.
+
+- **Where it lands:** a random place within 10 m. Its column is read in the blocker map, along the rain's lean:
+  - on what stands there (a roof, a deck, a vehicle), where its top is more than 25 cm over the ground;
+  - else on the terrain under it, found along the lean in three steps.
+
+  The landing place faces up by the terrain's smooth facing (its heightmap, 1.5 m differences), or by the roof's top
+  two texels across.
+- **Layers** (measured: impact probes 600 a second within 10 m):
+
+  | Layer | Size | Life | Look |
+  |---|---|---|---|
+  | Crown | 3 to 12 cm, growing 0.6 to 1.58 times | 0.1 to 0.2 s | an 8-frame flipbook |
+  | Droplets | 0.75 to 1.8 cm, thrown up | | lit by the sky from their facing (the sprite's normal) |
+  | Wet spots | 5 to 8.75 cm | | lying flat, darker only |
+  | Puddle splashes | | | only on D433's puddles, the same mask as the fog pass's (its math, in the simulation) |
+
+  Off the puddles, crowns and spots.
+- **Switch:** `native_x_renderer_particle_splashes` (with the rain's). The fog pass's rings stay; its own kick-up
+  (spray near the eye) steps aside with flag 2048.
+- **Rings on wet ground** (the owner, 12 Dec: "I don't see the rain ring and splash effects ... yet"): drawn in the fog
+  pass, flag 131072, `native_x_renderer_rain_rings`.
+  - On wet ground that faces up, out of the puddles too, as AtmosphereKit's wet_overlay has it: "up-facing ground gets
+    animated raindrop ripples".
+  - The ring is the ripple's tilt times its highlight of 6, saturated.
+  - The ripple is the CC0 flipbook's rain rings (rg), a tile every 2.5 m at 30 frames a second, as D433's puddles
+    have it.
+  - Up means the smooth facing; nothing under cover; within 30 m.
+  - The rings catch the sky's light, or twice the ground's own where that is brighter. At the sky's light alone they
+    were unseen in a storm (run pp_c).
+  - impact_splash's ring particles (normal-map decals in the measured game) are left to these rings: the kit gives no
+    texture for them, and the flipbook is the measured ring.
+
+## D436: Drips off the eaves, run-off streams and water running down wet walls (the owner, 12 Dec 2026)
+
+**Decision:** two parts.
+
+- **Particles** (a new spawn shape, 4):
+  - The eaves are found in the blocker map on the GPU. The game gives no roof edges. An eave is a texel whose top is
+    more than 1 m over its neighbour's or the terrain. The hotter texels (the lowest along a roof's edge) drip more.
+  - Drips: §16's measured roof drips, 250 a metre a second, 2.5 to 3.5 s.
+  - Their splashes where they land.
+  - Run-off streams from the hottest 3% of the eave texels: larger drops close together, while it rains hard.
+  - The drips are lit drops, not bent through: no copy of the scene is passed to the particle pass here.
+- **The walls' run-off** in the fog pass (flag 32768): AtmosphereKit's `surface-weather.md` 4.4, written from its
+  numbers.
+  - The CC0 drip noise lies on the face's own plane, a tile every 1.5 m stretched twice down it, scrolled down.
+  - The face's facing only picks the plane, x or z, blended by its fourth power, so a curved face shows no seam. It is
+    never lit by, so the view's depth's facets do not show.
+  - Faces within 30 degrees of level have none.
+  - The film darkens the wall where it runs, as wet as the ground is there.
+  - The texture's mip goes by what a pixel spans there. At mip 0 it sparkled far off, and a sheen on it read as noise
+    (run pp_hut); both are gone.
+- **Switches:** `native_x_renderer_particle_drips` and `native_x_renderer_wall_runoff`.
+
+## D437: The snow's flakes as GPU particles in the same bubble, and blowing snow (the owner, 12 Dec 2026)
+
+**Decision:** the near snow is particles in a bubble, as the rain's (D434). The fog pass's five nearest snow
+cylinders (1.6 to 15 m) step aside for them (flag 4096). There are three layers, from the measured numbers:
+
+| Layer | Slots | Box | Flakes | Motion |
+|---|---|---|---|---|
+| Near | 12,000 | 21 m wide | 1.5 to 3.6 cm, falling 1 to 1.6 m/s | the curl noise's turbulence 0.6 m/s; a flutter of 0.25 m/s at 0.7 Hz; 15 m/s full drift |
+| Far | 60,000 | 44 m | finer, drawn a pixel at least | |
+| Blowing snow | 6,000 | from the ground to 1.2 m | | shown as the wind passes 4 to 9 on the W scale |
+
+- Flakes land on the terrain and under cover as the rain does.
+- Drawn wider than measured (near 3 times, far twice), as the rain's: the measured sizes alone were all but unseen
+  (run pp_sd).
+- **Switch:** `native_x_renderer_particle_snow`.
+- **Sleet** (AtmosphereKit's sleet_fall, its numbers), `native_x_renderer_particle_sleet`, in the rain's bubble:
+  - 40,000 slots (16,000 a second of 2 to 3.5 s);
+  - 6 mm streaks about 8 cm long, falling 7 m/s plus or minus 25%;
+  - opacity 0.5; 18 m/s full drift; 0.3 m/s swirls;
+  - shown by 4 times the rain's share times the snow's: whole at half and half (about 0.5 C).
+
+  The rain and the snow keep their own shares, so sleet is drawn over them.
+
+## D438: The snow's build-up on smooth facings: no terrain triangles, frost at its edges, melting to wet (the owner, 12 Dec 2026)
+
+**Decision:** D302's lying snow keeps its amount: the rain map's cover, which grows while it snows and melts over
+freezing, wetting the ground as it goes. Under flag 65536 (`native_x_renderer_snow_buildup`) its facing and its edges
+are new:
+
+- **Facing:** the facing of what the snow lies on is always smooth.
+  - On the terrain it is the heightmap's, two texels apart (WetTerrain).
+  - On what stands there it is the blocker map's tops: the nearest of a texel's and its four neighbours' tops to the
+    pixel's height, the facing from the tops 1.5 m round.
+  - The view's depth's facing, whose flat triangles showed through the old cover, only gates walls off. Without the
+    gate, a wall's pixels met a leaned column's top at their own height, in steps (run pp_snow). The gate is whole to
+    53 degrees and the snow lies only to 49 degrees, so its facets do not show.
+- **Slope:** the measured cover, whole to 27 degrees and none past 49 (`surface-weather.md` 3.2).
+- **Edges:** the cover less a breakup noise, its edges by the CC0 snow scatter, a tile every 5 m, at a slope of 8.
+  Thin snow lies in soft patches that join up as it builds.
+  - Frost round it while it freezes (0 to -4 degrees): up to 45% white in the scatter's finer patches, where the cover
+    has not closed (ice_formation's frost).
+  - Everything is on the world's x and z, by smooth fields, and stays put as the eye moves.
+- **Light:** the smooth facing tilted by the CC0 snow normal (AtmosphereKit's `snow_normal`, packed into the
+  scatter texture's g and b), a tile every 5 m, its mip by what a pixel spans. The snow's brightness no longer follows
+  the game's own shading of the pixel under it (D302 had 40% of it), which follows the ground's triangles.
+- **Far ground:** the game draws far terrain coarser, metres off the heightmap. How far the pixel may lie off the
+  heightmap and still count as ground grows with the distance (0.3 to 0.9 m, plus 2 to 5 cm a metre). With a fixed
+  limit the far hills were left bare (run pp_tri).
+- **Check (runs pp_tri, pp_tri2):** low sun (17:30), the cover at 0.6, gentle and rolling ground, near and far, and
+  grazing. Off, the old cover shows the terrain's triangles in flat-shaded patches. On, no triangle pattern was seen
+  in the shots, near or far.
+- **Works alongside white grass** (D428): it draws only in the fog pass, over the picture, and does not touch the
+  ground's materials.
+- **Melting** is D302's: the cover thins and the ground under it is wet.
+- **Developer switch:** `NXR_SNOW_RATE_SCALE=<x>` speeds the cover's growth and melt in a test.
+
+**Runs and cost (D434 to D438):** Wake Island, 1280x720, RX 7900 XTX, `native_x_renderer_gpu_sections`. Shots are
+in the session's `scratchpad\particles`.
+
+Each line is a run's mean over its 600-frame sections, with every weather particle switch on (on) or off (off).
+In "off" the particle pass still steps the slots it has (the bolts, and kinds left at rate 0), so the per-effect
+costs are the differences:
+
+| Scene | Weather particles | Fog and rain | Whole frame |
+|---|---|---|---|
+| Storm at the hut, all on | 0.098 ms | 0.425 ms | 3.53 ms |
+| Storm, drips off | 0.081 | 0.427 | 3.52 |
+| Storm, splashes off | 0.099 | 0.427 | 3.54 |
+| Storm, walls' run-off off | 0.097 | 0.417 | 3.50 |
+| Storm, all off (the old near rain) | 0.058 | 0.477 | 3.56 |
+| Rain, moving past the hut, on / off | 0.108 / 0.069 | 0.397 / 0.431 | 3.23 / 3.22 |
+| Snow building up at -6 C, on / off | 0.097 / 0.069 | 0.509 / 0.495 | 3.67 / 3.63 |
+| Snow in a gale (blowing snow), on / off | 0.092 / 0.059 | 0.496 / 0.488 | 3.49 / 3.45 |
+| Sleet at 0.5 C, all on | 0.120 | 0.559 | 3.72 |
+
+The costs per effect, from those differences:
+- the rain's streaks: about 0.02 ms;
+- the eave drips: about 0.02 ms;
+- the splashes: under 0.01 ms;
+- the walls' run-off: about 0.01 ms in the fog pass;
+- the snow's flakes: about 0.03 ms;
+- the build-up: about 0.01 ms in the fog pass.
+
+The fog pass is 0.03 to 0.05 ms cheaper with its near rain left to the particles. With all of it on, the frame costs
+about what it did before, within the runs' noise.
+
+The firewall rule count was unchanged throughout (10 rules for the game, 902 in all).
+
+**Not done, or not verified:**
+- The eave drips and run-off streams are built, but no drip showed clearly at the airfield's hut in the test shots.
+  Whether the blocker map finds that hut's eaves is not checked.
+- The splashes are faint at 1280x720: crowns of a few pixels.
+- The drips are lit, not bent through the scene.
+- Tyre tracks filling with water, snow or ice are not built. The landing-place search (D435) and the smooth-facing
+  read (D438) are where a track mask would plug in, once the track passes write one (D433).
+
+## D439: The measured bolt hangs from the clouds' base over the sea (the owner, 12 Dec 2026)
+
+**Decision:** the measured lightning's bolt (D434's particle bolt, the parity plan) hangs from the clouds' base as the
+sky draws it: the sea's height (D242) plus the cloud height (100 to 3,000 m), as the fog pass's bolt and the clouds
+have it. `native_x_renderer_bolt_cloud_base` (on); off: as before. The strike's place on the cloud base and the
+bolt's cloud cut (its ragged hide above the base, `decode_lightning.md` 2.1 step 9) both use it.
+
+**Why:** the owner, in an interactive run: "Lightning doesn't always look like it's coming from the clouds, and
+sometimes it's horizontal across the screen". The bolt hung from the cloud height's number taken as a height in the
+world, though it is a height over the sea. On Wake Island (its sea at 215 m) the bolt's top was at 250 m, 16 m over
+the airfield's eye, where the sky's cloud base is at 465 m. Most of the 750 m card was under the sea and the ground,
+and the cloud cut hid what was left above the horizon. What could be seen was a short stub or a band along the
+horizon.
+
+The suspects in the hand-over were checked and are not the cause:
+- the view-projection: the rain's streaks use the same one and stand upright;
+- right and up: they are normalised;
+- the axes: y is up, in metres;
+- the view: it is the frame's own.
+
+The bolt's way down is the measured cone (55 degrees round straight down, `decode_lightning.md` 4.4) and is kept.
+
+**Runs:** pp_bolt_old and pp_bolt_new, Wake Island, a storm at 14:00, three views (the airfield to the sea, a hut,
+over the sea from 300 m). Off, no bolt, or a stub at the horizon; on, the bolt comes down out of the cloud.
+- **Developer switch:** `NXR_PARITY_BOLT=<m>,<degrees>` gives a strike every 1.2 s, that far straight ahead, leaning
+  that many degrees across the view, so a bolt is up for every shot.
+- **Not verified:** a measured strike's own bolt was not caught in a shot (pp_bolt_real: strikes 2.3 to 4.8 km off,
+  31 to 74 degrees from the view, between the shots).
+
+## D440: The sky's flash and the thunder's strikes from the measured strikes; the fog pass's bolt off (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_parity_lightning` (on), the measured strikes (WeatherSphere's strikes.rs)
+drive all of the lightning:
+- **The sky's flash** (`SkyFlashAt`) is the measured strikes' flash light, `ws_parity_flash_light`. It is the
+  brighter of the two strikes alive, where its bolt is drawn.
+- **The thunder's strikes** (`LightningStrikes`) are the measured strikes that started since the last look. Each is
+  a bolt, placed where its bolt is drawn (`ParityStrikeAt`: the bolt's latched place, or latched then from the last
+  view the particles saw).
+- **The fog pass's own bolt** (D192, `FillBolt`) is not drawn: `bolt.x` stays 0, and `bolt.w`, the fog pass's
+  switches, is left as it is.
+- **The close strike's shove** (D222) is not started. The measured strikes fall 1.55 km off or more, never within
+  its 600 m.
+
+Off: the old lightning (lightning.rs's slots), as before.
+
+**Why:** the hand-over's item 2. Before this the old slots still lit the sky, drew the fog pass's bolt and set the
+thunder, so two lightnings ran at once: a flash and thunder with no particle bolt, and a particle bolt with no flash.
+
+## D441: The measured thunder: 0.15 s a km, at the strike's own volume (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_parity_lightning`, a measured strike's thunder (`bf/src/weather_audio.cpp`)
+starts 0.15 s a km after its flash, from where its bolt is (AtmosphereKit's measured delay, `strikes.rs`
+thunder_delay). It plays at the strike's own volume, `thunder_volume`: 1.3 near to 0.4 far. Before, it waited
+distance / 343 s, at D207's gains. Which sound plays (close, distant, clouds) is as before. Off: as before.
+
+**Why:** the hand-over's item 3, the measured numbers.
+
+**Run:** pp_bolt_real (Wake Island, a storm). Strikes 2,258 to 4,789 m off played in 0.3 to 0.7 s; at distance / 343
+these would have been 6.6 to 14 s.
+
+## D442: Smooth ground maps: no blocky wet or snow edges (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_smooth_ground` (on; fog flag 262144) the fog pass reads its ground maps smoothly:
+- **The heightmap's normal and hollow** come from a 4x4 cubic B-spline over the heights (and its derivatives), not
+  from bilinear heights. The flat-place band and the hollow test no longer follow the map's triangles.
+- **The coarse snow map and the 1 m puddle noise** are read by B-spline (four bilinear taps).
+- **The roof cover** (Covered) is eight looks in a 0.45 m disc turned by world noise, eased: a soft dry edge under a
+  roof. On the ground only; walls keep the single look (on a wall half the disc falls in the wall itself).
+- **The snow's sun and shade** are eight looks in a 0.9 m disc, each eased over the height in the way (0.6 to 1.5 m).
+- **On the ground** is eased over 1 to 3 m (plus 3 to 8 cm a metre away), not 0.3 to 0.9 m: the drawn terrain's
+  coarse far triangles stand off the heightmap, and the snow and wet were cut along their straight edges.
+- Walls (facing up less than 0.3 to 0.6) are kept out of the ground's wet normal and its rings.
+
+Off: the old point and bilinear looks.
+
+**What each blocky shape was:**
+- Sharp polygons in the snow and wet patches (facets_lowsun rows 2-3, bolt_cloudbase row 1): thresholds on the
+  bilinear heightmap's normal and hollow, and the on-ground test against the drawn terrain's coarse triangles.
+- Rectangular darker or dry patches on grass by the fence (rings_close): the point look of the blocker map
+  (Covered/BlockTop), a hard 0 or 1 per texel.
+- Stepped shade edges on snow at noon: four hard looks of the shadow cover map.
+
+**Runs:** pp_blk2 (off and on at 12:00 and 17:30, snow cover 0.6), pp_blk3 (on, after the widening), pp_r6 (fences).
+
+## D443: Rain rings with a crest and a trough; splash crowns seen at play distance (the owner, 12 Dec 2026)
+
+**Decision:** under `native_x_renderer_rain_rings`:
+- **Rings** are the ripple's slope against the view: the side facing the eye takes the sky's light (a crest, at most
+  the sky's whole light), the far side darkens the wet colour by up to 70% (a trough), with Fresnel. They now show on
+  puddles as well as wet flat ground, out to 30 m. (D446 takes them off wet ground again: on the puddles and the sea
+  only, the owner's "Rings should only be on water and puddles".)
+- **Splash crowns** (particles) are at least 0.6 px or 1.6 px at 1080p (scaled with the screen height), with their
+  alpha thinned in step, and at least 1.6 times the light behind them.
+
+**Why:** at 1080p the rings were faint (additive only, dim under overcast) and the crowns a few grey pixels.
+
+**Runs:** pp_r3 (off/on), pp_r4_seq (frames at 50-55 s), pp_r6.
+
+## D444: The distance fog and the haze close in round the eye, by real extinction (the owner, 12 Dec 2026)
+
+**Decision:** the distance fog and the air's haze hide what is seen by its distance through a density that matters
+at a game's distances, so more fog or haze closes in round the eye instead of thickening a band at the map's edge.
+Both curves are WeatherSphere's (`crates/weathersphere-core/src/sky.rs`: `distance_fog`, `air_haze`; through the C
+interface `ws_distance_fog`, `ws_air_haze`); `sky.cpp`'s Fill only calls them. The fog pass already worked by
+extinction (`exp(-density * distance)`, thinner with height), so its shader is unchanged; only the densities were
+too low.
+
+- **Distance fog** (`fog_a.x`, `fog_a.y`): AtmosphereKit's measured fog response (its `runtime.md`, the weather
+  controls: a distance fog of `0.012 f^2` and a volumetric one of `0.01 f^2` per metre), here as one: `0.022 f^2` per
+  metre at the sea. A sight (to a 5% contrast, 3 / density) of about 3.4 km at 0.2, 550 m at 0.5, 210 m at 0.8 and
+  140 m at 1; at 1, half of what stands 31 m off is hidden. It thins with height to 1/e over 500 m with no fog, 200 m
+  at the most (a fog lies on the ground), so over a light one the sky still shows. The storm's mist is as before, and
+  with no fog set both are as before.
+  - Before: `0.0035 f^2` per metre, a sight of about 860 m at the most and over 3 km at half: the owner, of the
+    distance fog, "it never gets closer to the player camera like it should, it only increases it's density at the
+    edge of the map".
+- **Haze** (D296's air in the world, `air_a.y`): the weather menu's new **Haze** row (`native_x_renderer_haze`, 0 to 1,
+  0 by default; this game's own, like the free camera: not the match's) adds `0.0028 h^1.5` per metre to the air's
+  own haze: a sight of about 6.7 km at 0.2, 2.5 km at 0.5, 1.4 km at 0.8 and 1 km at 1. It is the air's light, laid by
+  D296's volume (its in-scattering, the sun's part shaded by the clouds), so far things soften and pale into the sky's
+  colour by their distance and the sky stays blue. The owner: "the Atmospheric Haze should work the same way too,
+  giving a distant blur in the world, not just a band near the map edge". No setting by that name existed; the closest
+  was `native_x_renderer_air_haze` (D296, the sky's measure, unchanged), whose densities (2e-4 to 7e-4 per metre)
+  touched only the far edge.
+  - Before (the switch): the setting fed the air's haze as the fog's setting feeds the sky's haze, at most 5e-4 per
+    metre more.
+- **Distant blur** (an option, off): `native_x_renderer_haze_blur`, 0 to 1. Far detail is softened as the air hides it,
+  by `1 - ` what shows through the air, from 150 m (whole by 400 m), up to 4 pixels of a 1440 pixel view at 1: eight
+  looks at the scene before the fog pass round the pixel on a golden-angle spiral, each only where the view's depth is
+  no nearer than half again, so a near edge does not bleed into what is far behind it (`fog_ps.glsl`, `air_b.z`). It
+  is laid as its difference from the scene, so the pass's blend is unchanged. Not the default: shown for the owner
+  first.
+
+**Switches:** `NXR_SKY_DEFINES=OLD_DIST_FOG` (the distance fog as before), `OLD_AIR_HAZE` (the Haze row as before); the
+blur is off unless set. With no fog and no haze set, the look is unchanged either way.
+
+**Tests** (developers'): `NXR_DIST_FOG_SWEEP=<start>,<step>` and `NXR_HAZE_SWEEP=<start>,<step>` step the setting once
+through 0.2, 0.5, 0.8 and 1 from `start` seconds after the first frame, each `step` seconds as before and then as now,
+each step logged, so one run shows both from one place. `NXR_HAZE_BLUR_AB=<seconds>` turns the blur on and off by
+turns.
+
+
+## D445: The cover's edges soft on walls and under the snow: no rectangles from the blocker map's texels (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_soft_cover` (on; fog flag 524288) the fog pass reads the rain's and the snow's
+cover (D304's blocker map, half a metre a texel) softly in the two places D442 left a single look:
+- **Walls** (`WallOpenSoft`): how open a wall's face is to the rain is looked up in the air in front of it, not at the
+  face itself: out along its level facing by 0.6 m (or a texel and a half), so no look falls in the wall's own
+  footprint, at twelve places spread 1.2 m either way along the face and 0.4 m up and down, their spread pushed by
+  the world's noise, near looks counted more (a tent), and eased. Only the face's level direction is taken from the
+  view's depth (a wall's plane), never its light. Faces facing up 0.3 to 0.6 blend into D442's ground look.
+- **Snow by fences and under roofs** (`SnowCoverSoft`): D442's eight looks in a 0.45 m disc become twelve in a
+  0.9 m disc, pushed by the world's noise in three sizes (1.7, 0.6 and 0.25 m), the noise's domain turned 37 degrees
+  off the world's axes (value noise's lattice lines its features up with x and z), and eased about a threshold the
+  noise moves (0.5 plus or minus 0.125, over 0.4 either way): a sheltered strip's edge is uneven and some 30 to 60 cm
+  wide; a strip narrower than that, the fence's own lean, fills in.
+
+Off: as D442.
+
+**What each was:**
+- Light rectangles on the corrugated wall in the rain (rings4_offon_1080, rows 1 and 2, right): the wall's wetness
+  took one look of the blocker map at the face itself, 30 cm up. Half the face's texels hold the wall's own top (dry),
+  half not (wet), and the texel grid drew squares on it. D442 had tried a disc there and reverted it: half of it fell
+  inside the wall.
+- Angular green strips along the fence in snow (blocky_before_after, row 4): the fence's footprint along the snow's
+  lean in the blocker map, its straight edges and corners the texels', cut by D442's 0.45 m disc only a little.
+
+**Runs** (Wake Island, 1920x1080, the yard's corrugated wall, `scratchpad\snowlook`):
+- sl_wall_true and sl_wall_false: rain 0.8 at 13:00, wet ground. Off, a lighter rectangle on the wall (stop 3); on, the
+  wall is wet evenly, its darkening varying only softly.
+- sl_fence_true and sl_fence_false: snow cover 0.6 at 12:00. Off, angular green strips by the palm's foot and along
+  the wall; on, they are gone, the snow meeting the wall's foot with a soft grey edge.
+
+**Cost:** in the fog pass only, on wet walls (twelve blocker map looks) and on lying snow (twelve looks of the cover's
+height in place of eight).
+
+## D446: Rain splashes as dense as seen, and each puddle ring from its own drop's impact (the owner, 12 Dec 2026)
+
+The owner: "The rain splash in the rings shouldn't be minimal", "Rings should only be on water and puddles", and "the
+rings should form from the impact for each splash, so they match up". The heavy-rain screenshots
+(AtmosphereKit `heavy_rain_screenshots`, a reference only, nothing from them kept) against AtmosphereKit's measured
+numbers (runtime.md, impact_splash.json, particle-effects.md).
+
+**Decision:**
+- **Splashes** (`native_x_renderer_splash_dense`, on): a crown and its droplets for drops landing within 20 m at the
+  rain streaks' own landing rate (30000 a second over a 25 m disc, some 15.3 a square metre a second at full rain),
+  four of every five drawn, scaled by the rain (a quarter of it in light rain); their alpha 0.55 to 0.9 (measured 0.26
+  to 0.55, after D443's 1.3 times), eased over the flipbook's alpha so the sparse CC0 crown reads as one fleck; lit
+  white by the sky (at least 0.9 of the sky's light, shaded 0.8 to 1.2 by the flipbook) and kept when up to 25 cm
+  under the drawn ground (they are born on the height map or the blocker map's top, often just under the game's mesh).
+  Wet spots and the puddles' own splashes at the same rate within 10 m. Off: as D435 and D443 (the impact probes'
+  600 a second within 10 m, the measured alpha, not lit by the sky).
+- **Rings only on water** (under `native_x_renderer_rain_rings`, flag 131072, as before): the puddles (fading in with
+  D433's mask from 0.05 to 0.5) and the sea; wet ground, grass and sand get the splashes only. The older far ripples
+  (D435's sea ripple) only where the sea is.
+- **Each ring from its own impact** (with the dense splashes and the particle rain and splashes on): when a crown or a
+  puddle splash is born on a puddle, the particle simulation writes its ring into a 256 x 256 map of 12.5 cm cells
+  wrapped round the world (x, z, the particles' clock, its final diameter and life): impact_splash's ripple ring, 8.75
+  to 17.5 cm across at the end, 0.15 to 0.25 s. The fog pass reads the nine cells round each puddle pixel within
+  12 m and draws each ring as a crest and trough 1.2 cm wide (wider and as much fainter where a pixel spans more),
+  growing from 5% to its full size from the splash's own point, fading in over its first tenth and out over the rest.
+  The same event places the splash and its ring, in world space, at the same time, so nothing swims with the camera;
+  a cell keeps the last ring born in it. Past 9 to 12 m the tiled ripple flipbook stays as a faint fallback (0.35).
+
+**Measured against the screenshots:** the screenshots show more and brighter splashes than the measured numbers
+give. "Splashes on the ground" holds some 7 to 10 bright flecks a square metre at once, near white; the impact probes'
+600 a second within 10 m and 0.1 to 0.2 s give some 0.3 at once, at 0.26 to 0.55 alpha. The streaks' landing rate
+(15.3 a square metre a second) with the crowns' life gives 2 to 3 at once; four in five drawn with their droplets,
+brighter, comes near the picture. "A puddle": the rings there are small and faint, which the measured ring size and
+alpha match; ours are as small, and at a grazing view read as short bright dashes on the puddle.
+
+**Not matched (notes for later):**
+- Streaks ("Looking up into the rain"): the reference data's are long, bright and dense, many per screen area, with a dark
+  vignette; ours are fewer and fainter, and the screen in the reference is crossed with fine scratch-like lines.
+- Wet surfaces ("Wall.png", in fact a floor seen from above): fine pale speckle and spatter over the dark wet colour;
+  our wet walls darken evenly, with no speckle.
+
+**Developer's switches:** `NXR_RINGS_EVERYWHERE=1` with `NXR_SKY_DEFINES=RING_VIEW` gives every crown its ring on any
+wet ground, to see the rings grow out of the splashes.
+
+**Runs** (Wake Island, 1920x1080, rain 0.95 at 13:00, `scratchpad\splash` and `scratchpad\snowlook\raw`):
+- spe_true and spe_false: looking down 55 degrees at wet ground: off, a few grey specks; on, pale flecks some 0.3 to 0.8 m
+  apart and droplets. No rings on the ground in either (cmp_ground_down.png against "Splashes on the ground").
+- spq2_true and spq_false: level at the yard's puddle: rings only on the puddle (cmp_puddle.png against "A puddle").
+- spr_true with the developer's switches and frames seq4 (30 frames at 36 s): rings growing out of the splash points,
+  each centred on a crown.
+
+**GPU cost** (the test machine, 1080p, mean of the last five 600-frame windows): particles 0.119 to 0.136 ms on, 0.121 to 0.132 off;
+the fog pass 0.515 ms on against 0.479 off looking down, 0.544 against 0.535 at the puddle.
+
+## D447: The white grass's lime taken off in step with the snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_neutral` (on; fog flag 1048576) the fog pass takes the game's own
+green off the grass D428 draws white, in step with its white (precip_b.y, D428's white now, 0 to 1): where the
+surface weather's mask marks the undergrowth's grass (its b), and on the heightmap's ground where the terrain's
+grass layer shows lime through its tint (a reflectance over 0.2 to 0.35 that is green over blue and over 0.9 of red,
+the light's colour divided out, on ground facing up), the colour goes toward a neutral grey (0.97, 0.99, 1.0) of the
+same reflectance under the same light. Off: as D428.
+
+**The surface weather's mask** (for D447 to D450): the renderer keeps the draws of the shaders the game's profile
+lists (`surface_mask_shaders`: a vertex shader hash, whether it is a decal, and its flags: 1 foliage, 2 roads, 4 the
+grass drawn white) and draws them again after the opaque scene into an RGBA8 mask of the scene's size, where their
+depth is the scene's (a decal by its own depth test); the fog pass reads it pixel for pixel. Only while snow lies at the
+eye and one of its users is on. Battlefield 1943's: the undergrowth (D432's vertex shader 1D287E9327272A17: its grass,
+ferns and weeds; foliage and white grass) and the palms (D416's 7F9C4510A49E9322: foliage). A plant's mark on the
+ground seen through its clear parts is left out (within 6 to 15 cm of the heightmap's ground, more further off).
+
+**Why:** the owner: the partly white grass was lime-yellow at 0.3 cover, its green tinted through the white.
+
+The adjusted grass is laid behind the lying snow (in front of it, the ground taken for lime at dusk hid the snow
+there and the ground's tyre tracks showed, run sg1_17_08_on).
+
+## D448: The white grass no brighter than the lying snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_match` (on; fog flag 2097152) where the mask marks the white grass
+(b), its brightness is eased down to the lying snow's under the same light (D302's: the brighter of SnowLight's and
+SNOW_SCENE times the scene's light round the place, at most 0.95; 92% of it at full white): what is over 60% of that
+is eased toward it on an exponential knee, the texture's own light and shade kept under it. Off: as D428.
+
+**Why:** at 17:30 the white grass glowed next to the snow (the owner's dusk shots): D428 draws it as white as the
+game's own colour map allows, lit by the game's light, which at dusk is brighter than the fog pass's snow under it.
+
+## D449: Snow on the upper parts of foliage, a speckled dusting (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_foliage` (on; fog flag 4194304) the ferns and bushes are no longer drawn
+all white (D428's swap leaves out the new kind `kSnowFoliagePlant`: the undergrowth's UG_Set_01 and MEBushLeaves_01
+textures, "ferns and scrub"), and where the mask marks foliage (r) the fog pass lays a speckled dusting on what faces
+up (from 0.1 to 0.7 of the facing) and has nothing over it within 0.3 to 1.2 m (the blocker map's top: a crown's upper
+leaves, not those under them): a fine world noise (6 and 15 cm, off the world's axes, evened out to its mean as a
+pixel spans it), its threshold lowered as the snow lies deeper (from a trace to 60% cover: up to some 60% of such
+leaves), melting with it; coloured as the lying snow under this light. In place of the build-up's solid coat there.
+Off: as D428 (ferns and bushes white).
+
+**Foliage hashes** (Battlefield 1943's profile): vertex shaders 1D287E9327272A17 (the undergrowth: grass, ferns,
+weeds, bushes) and 7F9C4510A49E9322 (the palms); D428's textures UG_Set_01 (0xdc962679db15e48c) and MEBushLeaves_01
+(0x5dd3181572893d94). Not yet found: the broadleaf trees' (the acacias on Wake Island, Guadalcanal's jungle); they
+keep the build-up's coat (D438) only.
+
+**Runs** (1920x1080, Wake Island from the yard's three views, Guadalcanal on foot from the base; `scratchpad\snowlook`):
+sg0_ and sg1_ at 12:00 cover 0 (on: as today), cover 0.3 at 12:00 (on and off) and 17:30, cover 0.8 at 12:00 and
+17:30 (on and off); sg1_17_08_on3 after the order fix. Off at 0.3 the grass is lime and the ferns white; on, grey-white
+and the ferns green with a dusting. Off at 17:30 the grass glows yellow-white over the pinkish snow; on, it is the
+snow's brightness. GPU: the mask 0.016 to 0.027 ms; the fog pass 0.588 against 0.588 ms (Wake, 0.3) and 0.728 against
+0.665 (Guadalcanal, 0.8 at 17:30).
+
+## D450: Roads under snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_roads` (on), where snow lies the roads stay mostly clear: a thin broken
+dusting, the road wet and darker as the snow on it melts into slush; along both edges a band of grey-brown pushed snow
+(the lying snow mixed with the ground under it); clean snow beyond. Puddles still form (D435's are unchanged).
+
+- **Where:** the surface weather's mask (D447) marks the roads' decals green: vertex shader 96250C119B870C4F (the
+  dirt roads and tyre tracks drawn over the terrain; run cy_road: with that shader's draws left out, the tracks were
+  gone and nothing else). The fog pass looks at the mask round the place in a disc of 1.2 m (twelve looks in a
+  golden-angle spiral, each counted only where its depth is within a road's width of the place's, so a road behind a
+  near thing does not reach round it), and breaks the result with the world's noise (0.5 and 0.2 m): smooth bands, no
+  pixel edges.
+- **Road:** where the result passes 0.55 to 0.8 the snow is taken off, but for a dusting in the finer patches of the
+  CC0 snow scatter (D438's, a tile every 1.2 m; at most 55%); wetness eased down by up to 30% as the snow on it lies
+  (slush).
+- **Edge:** from 0.06 to 0.3 of the result up to the road, the snow mixed toward the ground's own colour under it (lit
+  as the snow) by 25% to 45%, most at the road's edge.
+
+**Runs** (1920x1080, Wake Island, the yard's road: 293.7, 236.5, 132.2 and two more views; `scratchpad\snowlook`):
+rd0_false (off: the road buried) and rd0b_true (on); c_rd.png, c_rd_z.png. GPU: the fog pass 0.725 ms off against
+0.854 on at 0.6 cover (the road's twelve looks a pixel near roads); the mask 0.004 to 0.007 ms.
+
+**Not done:** Iwo Jima not seen (the on-foot spawn was on a ship, no road in view); other maps' road decals may use
+other shaders (only Wake's was looked up); the band's brown comes from the ground under it (on Wake's coral sand it
+reads grey).
+
+## D451: The rain's drops and runs on the lens from the CC0 lens textures (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_lens_textured` (on) the lens pass (D189's) draws the rain on the lens from
+AtmosphereKit's CC0 `lens_droplets` and `lens_drips` textures (WeatherSphere `data/lens`, see its NOTICE.md), by the
+measured settings of its `rain_drops_screen` and runtime.md section 14, in place of D189 to D305's drawn beads:
+- **Drops:** the drops' texture once a view's height (droplet tiling 1); each drop (its coverage, b) shows while its
+  own phase (a) against the drops' clock (0.3 a second of the lens's clock, which runs faster the harder it rains)
+  lies within how wet the lens is, so drops form one by one and dry the same way; bent by their normal (rg) 0.3 at the
+  middle and 5 at the edges, times 0.0015 of the view's height, only where a drop is (a first try bent the whole
+  view by the texture whenever the lens pass ran, rain or not: run wv_nolens); bead shading lit from above (0.35) and
+  a glint (0.15).
+- **How many:** the lens's wetness (as before: two seconds to wet, four to dry, none under cover) times how much it
+  faces into the rain: toward ((dot(up, forward) + 1) / 2)^2 (the rain taken as from overhead), rising at 3 a
+  second and clearing at 0.035 (some 28 s): looking level a quarter, up into the rain all, down none.
+- **Runs:** the runs' texture (r its trail, g its sideways bend) a view's height across, scrolled down 0.05 of the
+  view's height a second, in some of eight columns a view's height, as many as clamp(exposure x 5 x (1 - |forward's
+  up|)) (facing level, approached at 0.6 a second) and the splashes of D189.
+- The middle stays clear as before (D189: the beads out of the middle, nothing on the sights).
+Off: D189 to D305's beads.
+
+## D452: Frost on the lens in snow (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_lens_frost` (on), in snow the lens frosts from the edges (AtmosphereKit's
+`screen_frost` and runtime.md section 14, measured): toward clamp((snow - 1) / 4) of the snow falling on the eye (its
+0 to 10 scale), none under cover; forming over 8 s, clearing over 12, eased in and out. Its edge half a round vignette
+and half the frame's edges, to the power 1.35; its front broken by the CC0 `frost_scatter` noise (three times a
+view's height; scatter 2, sharpness 12); none in the middle (the sights clear). Through it the view is bent by the
+CC0 `frost_normal` (0.2 at 0.85), a little blurred, and tinted (0.525, 0.569, 0.594) at 0.175, the frost lit by what
+it covers (its colour times the light of the view behind it: it never glows). Off: none.
+
+## D453: Rain's beads on wet walls, windows and the sides of things (the owner, 12 Dec 2026)
+
+**Decision:** with `native_x_renderer_window_rain` (on) the fog pass lays raindrop beads on wet faces steeper than 30
+degrees (walls, windows, the sides of vehicles and props) open to the rain now, within 30 m (AtmosphereKit
+`structure_weather`'s measured beads): the CC0 drops' texture on the face's own plane (as D436's run-off: x or z by
+its facing), a tile of 3 x 0.7 m, twice the rain's amount of its drops shown, each on its own phase at the drips'
+pace (64 x 0.005 a second), its normal at intensity 4: each bead a little darker below (up to 30%) and catching the
+scene's own light above (up to half of it). Off: as D436.
+
+**Not done:** the window panes themselves (D191's glass mask, which would let the drops bend the view through a pane)
+are off and not working (D191: the panes never pass the visibility test), so the beads are on the panes' faces as on
+any wall; no wet_overlay ground ripples (D435 and D446 do the puddles), no settling snow (D438 does).
+
+**Runs for D451 to D453** (1920x1080, Wake Island's yard, rain 95 under the open sky; `scratchpad\snowlook`): lt_false
+(D451 off: D189's beads) against lt_true, lt2_true and lt3_true (the drops' texture, fewer looking level than up, the
+middle clear); fr_false against fr_true and fr3_true (at -6 C: grey frosted edges, the middle clear); the corrugated
+wall's beads in lt3_true's first view (c_t4.png, c_lt_wall.png); wv_on against wv_nolens (no bending without rain).
+GPU: the lens pass 0.035 ms (D451 and D452 off) against 0.041 (on, no rain), 0.046 to 0.047 (rain) and 0.050 (frost);
+the fog pass 0.525 to 0.531 ms in the rain with D453 on or off (within the noise).
+
+**Not measured, chosen here:** the beads' shading on walls (30% darker below, 10% for the body, half the scene's
+light above) and their cover (twice the rain); the frost's blur (0.004 of the view's height) and its bend's scale (0.02
+of the lens's 0.035); the drops' glint (four times its 0.15); the runs shown in eight columns a view by a hash.
+
+## D454: Rain splashes as clear water, small and crisp; the bounce droplets at the crowns' scale (the owner, 12 to 13 Dec 2026)
+
+**Context:** the ground's splashes were soft grey-lilac blotches, 3 to 19 cm, lit as if glowing at night. The owner:
+"When it rains, what are the little particles that move upward from the ground (not the impact splash)? They look like
+large dust particles. the impact splashes should also maybe have some more transparency?", then "I believe maybe they
+are intended to be the same size. So however small the impact splashes are, they should follow relative scale for that
+I believe." The "dust" were the RainDroplet bounce droplets (kind 5, D446: 0.75 to 1.8 cm drawn soft, up at 1.2 to
+2 m/s, drawn out to 40 m with a pixel's floor, so they hung as motes), and the puddles' PuddleSplash sheets (kind 7).
+
+**Decision:** `native_x_renderer_splash_crisp` (WeatherSphere `e_bubble.w` 2):
+- One scale for both, SPLASH_SCALE 0.4 of the measured sizes: crowns 1.2 to 4.8 cm (measured 3 to 12), droplets 3 to
+  7.2 mm (measured 0.75 to 1.8 cm), puddle sheets 1.5 to 3.5 cm. The same width factor and one floor for both (half a
+  pixel, alpha by the square root of the share), so they keep their ratio at every distance.
+- Clear water: alpha 0.4 to 0.6, a hard edge a pixel wide (`fwidth`) that catches the light round a see-through body
+  (45%); lit by the scene's ambient and half the sun, or brighter than what is behind; never self-lit at night.
+- Short: crowns 0.06 to 0.12 s; droplets thin streaks up 0.5 to 0.9 m/s in a narrow cone, 1 to 4 cm high, gone in
+  0.08 to 0.12 s, born and drawn within 8 m only (past it a few millimetres are under a pixel).
+- Off: D446's numbers (the renderer puts them back per kind).
+- Departure from AtmosphereKit (noted 13 Dec 2026, D465): the kit's measured crowns are 3 to 12 cm (`impact_splash`)
+  and its bounce droplets 0.75 to 1.8 cm; the 0.4 scale is ours, because the owner asked for smaller, crisper splashes
+  kept "in relative scale" with the droplets ("So however small the impact splashes are, they should follow relative
+  scale for that"). The kit's lifetimes and opacity are kept (D463); D465 gives the crowns back a little size (1.25).
+
+## D455: The lens frost as a frosted layer, unbent (the owner, 12 Dec 2026)
+
+**Context:** the owner asked for "The edges of the screen being frosted during a full snow storm/blizzard would look
+nice", and of D452's frost: "I don't like how the screen frost on the corners look. it makes everything look rippled".
+D452 bent the view through the frost's relief; that bend was also the specks on the watchtower's thin lattice.
+
+**Decision:** `native_x_renderer_lens_frost_layer` (lens pass, `precip_b.y` +2): no refraction at all. The frost is a
+white-grey crystalline layer over a gentle blur (12 taps, at most 0.25% of the view's height), its brightness from a
+wide look at the scene (8 taps at 6% of the view), so it shows over a dark tower too; its fibres from the frost
+texture, denser toward the corners, the middle clear. It comes with the snow (none under 4.5 of 10, whole at 8.5) and
+more with the wind (55% calm, all at 0.8). Off: D452's bent frost. The D451 drops bend only inside a drop (their
+coverage), checked: nothing ripples outside one.
+
+## D456: The roads under snow from a smooth blur of their mask (the owner, 12 Dec 2026)
+
+**Context:** the roads' edges in the snow wobbled (c_rd_z.png). With the lens frost off (run sf_base_rd_true) the edges
+still showed scallops: D450's twelve looks in a disc turned by a world noise moved each edge contour by the turning
+offset, and its edge noise (0.3 m at 0.5 m) added more.
+
+**Decision:** `native_x_renderer_snow_roads_smooth` (fog pass, `precip_c.x` +2): the surface weather mask gets its
+mips each frame, and the fog pass reads its road channel through a 4-tap cubic B-spline at the mip that matches the
+footprint (two mips blended): a clean soft gradient. The edge's breakup is gentle and at the world's scale (0.14 at
+2.4 m, 0.05 at 0.8 m). D450's own path also gets an exact early out (all twelve looks read first; none on a road: no
+depth weighting). Off: D450's.
+
+**Cost** (Wake in snow, runs sf3_rd): the fog pass 0.854 ms against 0.862; the mask 0.036 against 0.008 (its mips);
+before this work the roads cost 0.020 ms more than with them off (sf_base_rd), D450's path now 0.008 (sf_rd).
+
+## D457: No lightning in the snow (the owner, 13 Dec 2026)
+
+**Context:** the owner chose "Off in snow": "We don't have lightning during a blizzard, do we? I don't think that
+exists."
+
+**Decision:** `native_x_renderer_snow_no_lightning`: as the snow's share of the precipitation grows (Sky::PrepareSnow),
+the bolts, in-cloud flashes, sky flash, thunder and D440's parity strikes are dropped, each by its own hash against
+smooth(0.15, 0.85, share): all in rain, none in snow, fewer one by one between (no pop). WeatherSphere:
+`lightning::kept_in_snow`, `sky_flash_at_snow`, `ws_lightning_kept_in_snow`, `ws_sky_flash_at_snow`; test
+`snow_fades_the_lightning_out`. Runs: the blizzard 0 strikes (sf2_fr_true, sf3_fr_true, sf3_ws) against 15 with the
+switch off (sf2_fr_false); the rain unchanged (13, 11 and 15 strikes).
+
+## D458: Lens drops few and larger; the weapon wet without beads (the owner, 13 Dec 2026)
+
+**Context:** looking down at the carrier's deck in rain, the Thompson was covered in an even field of round beads. The
+owner: "I think the wrong wetness shader is being used on the camera screen. That's the wetness shader that should be
+on walls and such." Checked with the switches: the beads on the gun stayed with the lens pass's drops and D453's wall
+beads both off (runs sf3_deck_true and false); they are D217's wet copy of the weapon's textures (beads in every cell
+of its texture). The lens's D451 drops were also many small ones, an even field over the sky.
+
+**Decision:**
+- `native_x_renderer_weapon_wet_plain` (the wet copy's `rain.w` 2): the first person weapon wet, darker and shining,
+  with no beads, as the hands. Off: D217's beads. Vehicles keep theirs.
+- `native_x_renderer_lens_sparse` (lens pass, `precip_b.y` +4): the drops' texture at half the scale (drops twice as
+  large), turned off the frame's axes, and at most a fifth of its drops at once; refraction inside a drop only. With it
+  D453's wall beads keep off anything within 1.5 m of the eye (`precip_c.x` +4), the held weapon.
+
+## D459: Each landing one event: the crown throws its own droplets (the owner, 13 Dec 2026)
+
+**Context:** the owner: "I think I see the issue with the bounce drops. Those should draw around every splash crown. I
+think some of the layers are firing off faster than others, such as the rain impact." The crowns and the droplets came
+from their own emitters, at their own rates, in their own places.
+
+**Decision:** `native_x_renderer_splash_one_event` (WeatherSphere crown `e_bubble.w` 3; the RainDroplet emitter's rate
+0, CROWN_OWN_DROPLETS): the crown's quad is drawn twice its size and its pixel shader draws two to four droplets (the
+reference's three a landing) born at its foot with it, thrown out round it and falling back over its life, each a
+short clear streak a fifth of the crown's size (the measured ratio), gone past 6 to 8 m. Its puddle ring was already
+from the same landing (D446). Off: the droplet emitter on again (the crowns' rate times 8 m squared times 4.5 over
+their radius squared).
+
+**Not done:** the wet spot (RainSpot) is still its own emitter (it lingers 0.4 to 1 s, a darkening, not a splash).
+
+## D460: The storm's blurred corners a soft blur (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Let's also bring back the additional blur vignette that is applied to the corners of the
+screen in harsh wind." D189 and D194's blur was still drawn (lens pass, `misc.w`, from 80% of the weather and a fresh
+wind, in the open), independent of D451; but its two rings of eight texel reads drew the corners as two or three sharp
+copies (the palms in runs sf3_wr and sf4_eave), which read as a ripple, not a blur.
+
+**Decision:** `native_x_renderer_storm_edge_soft` (lens pass, `precip_b.y` +8): 24 filtered reads on a golden-angle
+spiral filling the disc, the same reach (1.6% of the view's height at the most), strength and 15% darkening. No
+displacement. It lies under D455's frost layer, which blurs only a little more. Off: D194's rings.
+
+## D461: The textured lens drops calmed (the owner, 13 Dec 2026)
+
+**Context:** of D451's drops: "I think maybe it's too busy mainly because of the speed it's changing. The drips are
+warping around like they are rain drop impacts." Each drop's turn was 3.3 s with only a fifth of it shown (D458): drops
+popped in and out every half second; the runs slid at 0.05 of the view a second.
+
+**Decision** (under `native_x_renderer_lens_sparse`, so only with D451 on): a drop's turn is 24 s; it lands in 0.15 s,
+sits still with its bend fixed inside it for 2 to 5 s by the wetness, and dries over its last 1.5 s; none in the middle
+fifth of the view; the runs slide at a third of the speed.
+
+## D462: The lens's drawn beads (D189 to D305) are the default again (the owner, 13 Dec 2026)
+
+**Context:** shown the carrier in heavy rain with D451's drops over the whole view, the owner: "Let's use our previous
+camera screen wetness though, not the one in this photo which looks far too busy".
+
+**Decision:** `native_x_renderer_lens_textured` (D451) is off by default; its code stays behind it (with D458's and
+D461's changes). The edge frost (D452 with D455's unbent layer), the storm's soft corners (D460) and the eye's cover do
+not depend on it.
+
+## D463: The splashes at the measured pace and opacity: soft water, not sparks (the owner, 13 Dec 2026)
+
+**Context:** watching D454 and D459 in a run, the owner: "raindrop impacts on ground still look like they are firing
+off too fast, and the crowns still look a bit too opaque. They look like speedy fireworks." D454 had cut the crowns to
+0.06 to 0.12 s and the droplets to 0.08 to 0.12 s, at alpha 0.4 to 0.6, with a bright rim and colour up to twice
+what is behind.
+
+**Decision:** `native_x_renderer_splash_soft`: AtmosphereKit's impact_splash pace again: crowns 0.1 to 0.2 s (the
+flipbook once over the life, grown 0.6 to 1.58 times), droplets 0.12 to 0.16 s (thrown up gently, 0.5 to 0.9 m/s);
+alpha the measured 0.2 to 0.42 times 1.3 (0.26 to 0.55). Shading (in WeatherSphere for every crisp splash): a clearer
+body (35%, 45% before), a faint rim (+30%, +80% before), lit at most 0.75 of the scene's light or 1.3 times what is
+behind (0.9 and 2 before): no white-hot cores. D459's droplets drawn as short drops, not streaks. Off: D454's lives
+and alpha (the shading stays).
+
+**Runs:** sf7_deck_true and false (the carrier's deck looking down in rain 95; 12 consecutive frames, every 4th at
+60 fps: `splash_seq_after_every4th_60fps.png`, `splash_seq_before_every4th_60fps.png`): a crown now stays two or three
+of those frames and is faint on the dark deck.
+
+## D464: The blizzard's lens frost from AtmosphereKit's measured screen frost, unbent (13 Dec 2026)
+
+**Decision:** `native_x_renderer_lens_frost_spec`. AtmosphereKit `runtime.md` 14 and `screen_frost.json`, written our
+way. Already as measured in D452 and D455: forms over 8 s, clears over 12 s, eased in and out; grows in from the edges
+(edge shape 0.5, falloff 1.35) through the CC0 frost scatter texture at scale 3. Now also: the growth front's sharpness
+12 (soft over 1/24, 0.12 before), and the ice tinted the measured (0.525, 0.569, 0.594).
+
+**Departures from the spec:** no refraction (the spec's distortion 0.2 at alpha 0.85): the owner's no-ripple rule
+(D455). The frost is drawn as a frosted layer (a light blur and lit ice at up to 0.85), not the spec's tint at 0.175,
+which with no bend leaves it unseen. Its amount: none under 4.5 of 10 snow, whole at 8.5, and 55% to 100% by the wind
+(D455; the spec's target is (snow - 1) / 4, whole at 5): the owner asked for it in "a full snow storm/blizzard". Its
+front reaches at most 0.55 of the way in, so the middle and the sights stay clear.
+
+**Runs:** sf8_fr_true and false (Wake, snow at -6 C, wind 0.95; `blizzard_frost_spec_off_on.png`); lens pass 0.051 ms
+against 0.053.
+
+## D465: Splashes on a dark deck given a little more presence (the owner, 13 Dec 2026)
+
+**Context:** the carrier's deck in heavy rain from standing height: the D454/D463 splashes were nearly unseen on the
+dark wet planks (`deck_rain_before_after.png`).
+
+**Decision:** `native_x_renderer_splash_presence`: the crisp crowns and their droplets 1.25 times D454's size (crowns
+1.5 to 6 cm, droplets 3.8 to 9 mm), the puddle sheets likewise, and a brighter rim round the see-through body (+60%
+over the body where D463 has +30%; the body itself is not more opaque: 35% plus the rim). The measured lifetimes and
+opacity (D463) are kept: no longer, no brighter cores. WeatherSphere carries it as the fraction of `e_bubble.w`
+(2.25); off, the renderer takes the fraction off and the sizes back.
+
+**Departure from AtmosphereKit:** the kit's crowns are 3 to 12 cm; with D454's 0.4 scale and this 1.25 they are 1.5
+to 6 cm (see D454's note: the owner's "relative scale").
+
+**Cost** (runs ro1_eave and ro5_ro, D465 to D468 switched together, 600-frame means at 1080p): the weather particles 0.131 against 0.157 ms and 0.144 against 0.165 ms; the whole frame up 0.02 ms.
+
+## D466: Drips off eaves that are seen; the carrier's edges over the sea (the owner, 13 Dec 2026)
+
+**Context:** the owner: "do we have the run-offs yet? Those should be on edges of building overhangs, around edges of
+exposed top cover, or tops of exposed doorways; such as huts, towers, sheds/metal canopies, and bunkers", and "If
+there's an overhang above a doorway, such as the huts, then the run-off gets applied to that overhang. Same with
+bunkers and towers, and the carrier decks." D436's drips were not seen at a hut's eave (`eave_hut_rain.png`).
+
+**Found:** a spawn found an eave in its 12 looks over a 20 m disc of 0.5 m texels about one time in twenty, so an
+edge dripped some 2 to 20 drops a metre a second (the measured 250); each was a drop of 6 to 12.5% alpha a pixel or
+two wide. The measured drips show by bending the scene behind them, and no copy of the scene reaches the particles
+here. With eight times fatter drips (a developer's check, run ro2_drip) they came off the hut's eave, some fifteen in
+view.
+
+**Decision:** `native_x_renderer_eave_drips_seen` (WeatherSphere `e_fade.z` 1 on the eave emitters):
+- Within 12 m, 24 looks, the drip starting a fifth of a texel inside the edge (under the roof's own edge, not up to
+  half a texel out in the air), at 6000 a second (3000 hot), the rest of an edge a third as often as a hot spot (an
+  eighth measured).
+- Each drawn 3 sizes wide (1.5 measured) at 25 to 45% alpha, lit by the sky over it (at least 0.8 of the haze's
+  light), and shown only once it has left its edge (a twenty-fifth of its life).
+- The sea's height counts as where it lands: the sea is not in the blocker map, so what drips off the carrier's deck
+  and its island's ledges fell to the sea floor before.
+- Off: D436's numbers.
+
+**Departures from AtmosphereKit (runtime.md 16):** fewer hot spots (a third, not an eleventh, of the rest's rate),
+wider and more opaque drips lit by the sky in place of the refraction the kit's look depends on.
+
+**Cost:** with D465, D467 and D468 (runs ro1_eave, ro3_cov, ro5_ro): the weather particles up 0.02 to 0.03 ms (0.127 to 0.151 at the bunker); the blocker map unchanged (0.03 to 0.11 ms by the place).
+
+## D467: Openings without an overhang drip from their top edge (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Exposed bunker and building windows without glass (such as when glass is destroyed), the
+run-offs apply to those if there is no overhang above them. We also would need to apply it to building destruction
+when edges are exposed."
+
+**Decision:** `native_x_renderer_opening_drips` (WeatherSphere kind 15, spawn shape 5) and
+`native_x_renderer_opening_runoff` (fog pass flag `precip_c.x` +8).
+- Found from the scene's depth near the eye (within 15 m), as the game names no openings: a place on a wall or an
+  underside with something solid 12 cm over it and open air 6, 25 and 50 cm under it in the view, not under cover a
+  metre out from the face in the blocker map (an overhang drips from its own edge, D466/D471). A broken window, a
+  bunker's slit, a doorway's top and a hole in a damaged wall are the same to it.
+- Drips at 1500 a second from such edges (3 sizes wide, sky-lit as D466); the wall below an opening gets more of the
+  walls' run-off film (D436's steep term up to 1.45 times, where the fog pass sees an opening above within 1.65 m).
+- Off the view nothing is found (the blocker map has no openings).
+
+**Cost:** the fog pass's opening run-off 0.02 to 0.03 ms (runs ro3_cov 0.566 against 0.585 ms, ro5_ro 0.514 against 0.546); its drips within D466's.
+
+## D468: Drops and flakes end where they cross what the view shows near the eye (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Objects should also block horizontal rain/snow right? Depending on the angle." and "We also
+want to make sure rain/snow isn't passing directly through any objects."
+
+**Decision:** `native_x_renderer_particle_depth_hits`: the bubbles' rain and snow (the emitters that die on cover) end
+when a step takes them from in front of what the view shows to behind it, within 30 m, read in this frame's depth
+(the weapon's 1.5 m left out); drips off eaves and openings end on what they fall into (a sill, a deck, a rail). The
+blocker map still ends them off the view and under roofs. Measured: weather particles 0.154 to 0.160 ms against 0.128
+to 0.130 with D466 to D468 off (rain 95, wind 0.95, runs ro3_cov_true and false); in the blizzard 0.123 against
+0.122.
+
+**Checked by reading:** the D453 beads, D436 film and D446 rings use the fog pass's cover (`open_here`); D446 splashes
+are born on the blocker map's tops or the terrain; D449's dusting uses `CoverHeight`; D450 and the snow lying go by
+what is open; the lens's wetness and frost are none under cover.
+
+**Cost:** none measured (run ro3_bliz, snow, alone: the weather particles 0.123 ms both ways, the fog pass 0.666 against 0.672).
+
+## D469: Streaks drawn between their ends as the view shows them (the owner, 13 Dec 2026)
+
+**Context:** looking steeply down at the carrier's deck in rain, the owner: "the run-offs look on-screen from this
+angle."
+
+**Decision:** `native_x_renderer_particle_streaks_projected` (WeatherSphere `p_sun_color.w` +2): a streak (rain,
+drips, run-off streams, droplets) is drawn between its two ends, each projected, as wide in pixels as its width at
+its middle; seen end on (its ends nearer each other on the screen than it is wide) it is a round drop. Off: a quad in
+the world along the velocity turned to the eye. The fog pass's own streaks lie on cylinders along the rain's way and
+fade looking along it: not changed.
+
+**Cost:** none measured (run ro6_down: the weather particles 0.170 against 0.168 ms; run ro7_wake with D471: 0.168 against 0.175).
+
+## D470: The weapon's and the vehicles' wetness from the walls' beads and runs, in the mesh's own space (the owner, 13 Dec 2026)
+
+**Context:** the owner: "For the wall wetness shader, should we have that replace our weapon wetness shader too for
+both better quality and continuity?"; then "Ensure the wetness shader is uniform and properly scaled across all
+textures/meshes it's used", and of a first try laid in the texture's UVs: "the sniper rifle with inconsistent size and
+direction between the scope metal and the receiver/bolt below it."
+
+**Decision:** `native_x_renderer_wet_surface_model` (off by default since D477; on, it takes D477's place).
+- The wet copy (D217) is still made in each colour texture's space, so what it lays stays on the model. The host bakes,
+  from the model's own triangles as the game draws them (vertices and indices from the game's memory, the weapon's
+  bones from its constants, a vehicle's world matrix from D217's register), for each texel of a 512 x 512 map the
+  place on the mesh it shows (metres, the weapon's main part's or the vehicle's frame) and the mesh's smooth facing
+  (`wet_bake.cpp`). The beads and runs are laid by that place, never by the UVs: the same size in centimetres on every
+  part and model (the scope, the receiver, a tank's hull), round on stretched or mirrored UVs, unbroken across the
+  texture's seams (triplanar by the facing, as the walls').
+- The world's down in the mesh's frame goes with each copy (60 a second): runs go down along gravity on whatever way
+  the gun is held.
+- The beads: AtmosphereKit surface-weather.md 4.3, the CC0 drops at the walls' tile (2.1 m: beads 0.2 to 1.7 cm
+  across, 0.6 median), on up and side facing parts, fewer facing down; the weapon three quarters as many as a wall,
+  the same size. The runs: 4.4's drip noise (1.5 m tile, its measured pace) on steep faces. The film: D315's darkening.
+- No beads or runs on the hands (D217's skin rules kept). D255 kept: shown while aiming.
+- A model whose vertices are not float positions with float UVs is not baked: it is only darker and wet.
+- **The layer hook:** one weather input a surface (`SurfaceWeather`: wet, frost, dust, snow), one place on the mesh
+  (`MeshPlace`: place, facing, down, how much it faces up), each layer its own function. Built: the wet layer. To come:
+  frost (AtmosphereKit `ice_formation.json`, with the snow job), dust or sand (4.6's dust path, with the dust storm
+  job), and light snow settling on what faces up on vehicles and a little on the weapon (4.6, with the snow job).
+- Off: D458's plain wet weapon and D217's vehicles.
+
+**Cost:** the wet copies 0.026 against 0.036 ms (run ro2_wpn, the weapon in hand; the bake itself is on the CPU, once a mesh). Off by default since D477.
+
+## D471: Drips only from a lip with open air under it (the owner, 13 Dec 2026)
+
+**Context:** on the carrier, the owner: "the run-offs from the side of this LCVB wench should be at the overhang, not
+the side", then "This probably needs to be rechecked for all objects." D436 took any blocker texel more than 1 m over
+its neighbour for an eave and dripped from its top: down the whole flank of a davit's arm.
+
+**Decision:** `native_x_renderer_eave_lips` (WeatherSphere `p_sun_color.w` +4): an eave the blocker map finds is
+checked against what the view shows: down from the top's edge in 10 cm steps (to 3 m) to the first place in open air
+(the view shows something at least 12 cm, or 1.5% of the distance, beyond it); that is the lip, the drip starts there,
+and it must stay open for another 25 cm. A tall side with nothing jutting out gives none (its water is D436's film).
+(First 0.6 and 1.2 m under it: that took the drips off a bunker's slit, some 0.4 m tall over its sill, run ro7.)
+Off the view it is not known, and the blocker map's edge is kept as before.
+
+**Cost:** with D469 (run ro7_wake): the weather particles 0.168 against 0.175 ms, the whole frame the same (3.982 ms).
+
+## D472: The lightning's bolt in the world (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Lightning should also be in-world, not screen-space."
+
+**Found:** the measured bolt (D434, D439) was already a card in the world: hung from its strike's latched place on the
+cloud base along the strike's own way down (55 degree cone), turned to the eye about that axis. Three things made it
+read as drawn on the screen:
+- **The developer's strike** (`NXR_PARITY_BOLT`) was placed anew every 1.2 s straight ahead of the view, leaning
+  across the view: a bolt always in the middle of the screen, following the camera.
+- **One side for the whole card:** turned to the eye from its top only; a bolt near the eye twisted flat toward its
+  foot.
+- **One depth for the whole card:** hidden by the scene at its top's distance. Its foot showed in front of the ground
+  and hills nearer than the strike were cut as one.
+
+**Decision:** `native_x_renderer_bolt_world` (WeatherSphere `p_sun_color.w` +8):
+- The card is turned to the eye about its world axis at each of its ends (an axial billboard), and is hidden by the
+  scene at each pixel by its own depth along the view (its foot goes into the ground; a roof or a hill in front hides
+  what is behind it).
+- It is dimmed by the fog between it and the eye (the fog's density by the distance), to a fifth at most: the light
+  it throws into that fog is the sky's flash's (D440).
+- Off: as before.
+- **The developer's switch:** a third number, `NXR_PARITY_BOLT=<m>,<degrees>,<heading>`, holds its strikes at that
+  world heading from the eye, so the view can turn while the bolt stays. The measured strikes are not changed: each is
+  placed once, in the world, at a bearing from where the eye looked as it started (strikes.rs, the kit's -100 to 100
+  degrees), and stays there.
+
+**The flash (D440):** the sky, the fog and the clouds are already lit toward the strike (the fog pass's glow toward
+`flash.xyz`, the clouds by their distance from it). The scene is lit by a uniform lift of the game's sky and ground
+light, as the game's shaders have only a top and a bottom colour and the sun. A flash from the strike's side would
+mean turning the game's sun and its shadows toward each strike, so it is left as it is.
+
+**Cost:** none measured (run ro9_bolt, a bolt on screen: the weather particles 0.185 ms both ways, the fog pass 0.471 against 0.458).
+
+## D473: The weapon's and the vehicles' beads and runs raised, as glass (the owner, 13 Dec 2026)
+
+**Context:** the owner, of D470 in a test window: "The wetness on the weapons should look 3D like the previous beaded
+shader with runs we had." D470's beads were a flat tint; D217's (kWetPS before D470) were domes.
+
+**Decision:** `native_x_renderer_wet_beads_3d` (the wet copy's `misc.x` 2), on D470's mesh-space layer:
+- **Each bead a dome of glass, its own normal** from the CC0 drops' texture (AtmosphereKit surface-weather.md 4.7
+  step 2: the bead's tilt into the normal) turned to the world: the light from the sky's side. A sharp glint and the
+  sky's reflection on its upper side, the light gathered in a crescent low inside it, a dark rim on its lower edge,
+  and the metal under it drawn in and bent (by the texture's own slope of the bead, a bead's radius in texels from
+  the bake's UVs a metre). Its shadow just below it (4 mm down the world's down).
+- **The runs raised trails:** their slope across them (lit on one flank, in shade on the other), a clearer, brighter
+  line down the middle where they are thick, thinner where the drip noise thins them, and a bead at each run's head
+  (where the trail ends along the way down).
+- **The normal map** gets the same: raised outward from each bead's middle along the texture's slope, as steep as
+  its dome, the runs' trails raised the same way.
+- Kept: D470's sizes in centimetres, the runs down the world's down, the CC0 drops' uneven places (not D217's even
+  grid of dots).
+- **Wood darker only** (the owner: "For weapon wetness, we should still have the rule in place that the wood of
+  weapons don't get the shader, they just get the darker tinting to denote them as wet, like the previous bead work
+  followed"): told as D217 told it, by the texel's colour (warm: red over green by 1.1 to 1.28 times, green over
+  blue by 1.02 to 1.14). There the beads, the runs, their heads, slopes and shadows are all off; only the film's
+  darkening stays. The same goes for vehicles and anything else on this path. The normal map's copy cannot see the
+  colour, so its relief beads are not kept off the wood there.
+- Off: D470's flat beads.
+
+**Cost:** within D470's (the same wet copy's pass, 0.03 to 0.04 ms). Off by default since D477.
+
+## D474: A size factor for each weapon and vehicle (the owner, 13 Dec 2026)
+
+**Context:** the owner: "the scale of the wetness shader may need to be scaled smaller depending on each weapon or
+vehicle to keep consistency." The first person weapons are drawn in their own depth range and projection (D217) and
+may be modelled at another scale from the world; vehicles vary too.
+
+**Decision:** `native_x_renderer_wet_item_sizes`: each item's bake (D470) is divided by its factor from
+`wet_bake.cpp`'s table, so its beads, runs, shadows and the bend under its beads all scale together (0.5 halves
+them). An item is keyed by its first mesh (triangles x vertices x vertex bytes: the same every run, unlike its
+texture's address), else by its kind ("weapon", "vehicle"); 1 where neither is listed. `NXR_WET_SIZE="key=factor,..."`
+overrides it for calibration. Each key and its factor is logged as the item is first baked. Off: every item at 1.
+
+**The table:**
+
+| Key | Factor | Why |
+|---|---|---|
+| (none listed) | 1 | With D477, the cell is D217's on the Thompson (1.4 cm), and every bake so far is in true metres: the Thompson (4455x5697x36) 2.06 UV a metre, the whole texture 0.49 m; the Springfield (4856x6673x36) 1.37 UV a metre. An item modelled at another scale gets its own key here. |
+
+(With D470's CC0 drops, a "weapon" factor of 0.5 was tried first. Their largest read as blotches and trails several
+centimetres long at the hip (runs ro9_us_inf_new, ro9_us_sco_new), where D217's beads were about a centimetre.)
+
+**Cost:** none (one factor a texture on the CPU).
+
+## D475: No run-off on fences, trees, palms and the undergrowth (the owner, 13 Dec 2026)
+
+**Context:** the owner, of a corrugated metal fence on Wake Island in rain with its face covered in beads and streaks:
+"I'm thinking fences and trees shouldn't get the run-offs." Then: "The bridges can have run-offs from them to below
+though."
+
+**Decision:** `native_x_renderer_runoff_keep_out`:
+- The surface weather's mask (D447 to D450) gets a fourth channel, alpha: "no run-off". Battlefield 1943's profile
+  sets it for the undergrowth (D432's `1D287E9327272A17`), the palms (D416's `7F9C4510A49E9322`), the fences and the
+  broadleaf trees (their shaders below).
+- The shaders (runs ro12, ro18: each skipped by NXR_SKIP_VS at a view of it): the corrugated fences' vertex shader
+  `B521AB5FBF795C05` (Wake's hut yard; nothing else went); the broadleaf trees' `6C93E93EE74CD4EB` (their trunks),
+  `7B9E5DB50D267D72` (the same pixel shaders) and `FE66BEA49B1163B5` (Guadalcanal's jungle; the three together took
+  the trees and nothing else). Alpha only for these: their snow is as before.
+- While it rains or the ground is wet at the eye, the mask is drawn with that channel alone when there is no snow
+  (its red, green and blue, snow's, stay empty then).
+- The fog pass draws neither the walls' run-off film (D436, D467) nor their beads (D453) where the alpha is set. The
+  particles start no drips from such a place: not an eave's top or lip (D466, D471), nor an opening's edge (D467).
+- Their wet darkening and gloss are as before. They stay in the blocker map, so they still give cover.
+- Bridges, their decks and railings are not on the list: they drip from their lips as any overhang (D471).
+- Off: as before.
+
+**Also:** the beads' "not within 1.5 m on the weapon" (D458, `precip_c.x` +4) is now read from its own bit. Since
+D467 added +8 it held whenever D467 was on.
+
+**Cost** (run ro21_fence, Wake's fence): the surface mask's pass 0.094 ms while it rains (shared with D481 and D485); the weather particles 0.228 against 0.189 ms, fewer drips started.
+
+## D476: An eave's drip from the edge the view shows, out past it, under its lip (the owner, 13 Dec 2026)
+
+**Context:** the owner, looking down at the carrier's deck by its edge under a davit: "I think some of these run-off
+drips are meant to be over the carrier deck's edge to the ocean below, but are showing from the wrong side of the
+object, making them look like they are on-screen?"
+
+**Found:** the blocker map's half-metre texel says only that an edge lies somewhere in it. D466 started the drip a
+tenth of a metre inside the texel's side, 3 cm under its top, so it could be up to half a metre inside the deck's
+footprint. D471's lip search then went down from that place.
+
+**Decision:** `native_x_renderer_eave_edge` (WeatherSphere `p_sun_color.w` +32), with D471:
+- The search runs across the texel along the step's way out (toward the lower texel, in the world), from 5 cm past
+  its side inward in 5 cm steps at the top's height, to the first place the view shows as solid. That is the edge.
+- From just inside that edge it goes down to the edge's underside: the lip, with a quarter metre of air under it.
+- The drip starts 5 cm out past the edge, under the lip: in the open air, never over the top it drips from.
+- No edge seen, a tall side, or a fence's or a tree's (D475): none. Off the view: as before.
+- **Depth:** every drip is hidden by the scene's depth at each of its pixels (the particles' `behind`, a hard step
+  for the drips), as the other particles. This was checked and was already so.
+- Off: D471's lip under the texel's side.
+
+**Cost** (runs ro32_drip and ro32_deck, D476 and D469's keep-out switched together, 600-frame means at 1080p): by the
+bridges and the carrier's edge the weather particles 0.184 against 0.209 ms, the whole frame 4.130 against 4.154; on the
+deck under the davit none (0.170 against 0.169 ms).
+
+## D477: D217's weapon and vehicle wetness kept, in metres and down the world's way down (the owner, 13 Dec 2026)
+
+**Context:** the owner, after D470 and D473: "Maybe we should just stick with the previous weapon wetness, and instead
+just improve it following our current to-do list; scaled per weapon to keep consistency, runs by gravity, more
+frequent and faster runs in heavier rain or storm."
+
+**Decision:** `native_x_renderer_wet_beads_metric` (on; the wet copy's `misc.x` 3):
+- **The look kept:** D217's kWetPS beads and runs and their glass look (drawn in, glint, sky, crescent, rim, shadow)
+  stay the base, in the colour and the normal map.
+- **Size:** they are laid in metres, not texels. D470's bake gives each texel its place on the mesh, so its metres
+  along the texture's x and y are known. The bead cells are 1.4 and 0.7 cm, D217's 30 and 15 texels on the Thompson,
+  on every part of every model: the scope and the receiver alike. D474's table scales an item modelled at another
+  scale. At a seam of the UVs, or a texel the bake missed, there are no beads, only the wet.
+- **Runs by gravity:** the runs' columns lie across the world's way down as it crosses the texture there, and their
+  heads creep down it (over 0.5 m spans), so they turn as the gun tilts. None on what faces up or down.
+- **Rain:** in light rain a quarter of D217's share of columns, at half its pace. In heavy rain or a storm most of
+  them, twice its pace.
+- **Varied places:** each bead jittered over three quarters of its cell (half before), and the share of cells with a
+  bead varied by a slow noise across the surface (0.45 to 1.55 times). Not D217's even field.
+- **Kept:**
+  - wood and skin only darker (D217's warm test, the hands' shaders);
+  - the sights clear while aiming (D255);
+  - none on the scope's glass (its own texture, not wet).
+- **D458's plain weapon** is a switch again, off by default (`native_x_renderer_weapon_wet_plain`). D470's mesh-space
+  model and D473 stay behind `native_x_renderer_wet_surface_model` (off).
+- **The layer hook:** D470's `SurfaceWeather` (wet, frost, dust, snow) and `MeshPlace` stay in wet.glsl. Frost, dust
+  and settling snow plug into this path the same way: each a function of the texel's place and facing from the bake
+  (`MeshPlaceAt`) and its amount (`wind_c`), applied after the wet in the copy.
+- Off: D217's in the textures' own UVs.
+
+
+## D479: one implementation per effect at a time (the owner, 13 Dec 2026)
+
+**Context:** the owner: "We shouldn't have any of our older effects layered in with the imported AtmosphereKit
+effects." Every weather effect that now has an AtmosphereKit-based version was checked for its older one drawing with
+it by default.
+
+| Effect | Older path | Kit path | Drawn together before | Now |
+|---|---|---|---|---|
+| Near rain streaks | fog pass's six cylinders (D189-D305) | GPU particle rain (D434, `particle_rain`) | No: the four cylinders within 22 m are skipped (fog flag 2048). The two past 22 m are the distance's rain, not drawn by the particles. | Kept. |
+| Rain kick-up splashes | fog pass's kick-up (D189 era) | particle crowns and droplets (D435, D446, D454, D459) | No: skipped with flag 2048 | Kept. |
+| Rain rings on the ground | fog pass's `Drop()` rings | CC0 ripple flipbook and the drops' own rings (D435, D446, `rain_rings`) | No on the ground (D446: the old ones only on the sea). **Yes on the sea**: both within 30 m. | Fixed: `kit_only` turns the old rings off wherever the kit's switch is on. |
+| Near snowfall | fog pass's flake cylinders (D302) | particle snow (D437, `particle_snow`) | No: the near cylinders are skipped (flag 4096); the far ones are the distance's snow. | Kept. |
+| Lightning | lightning.rs slots and the fog pass's bolt | parity strikes, particle bolt (D440, `parity_lightning`) | No: `ParityLightning()` returns early from the old strikes, flash and bolt. | Kept. |
+| Roof and eave drips | RoofDrip and RoofSplash kinds (0, 1) | eave and opening drips, streams (D436, D466, D467) | No: kinds 0 and 1 are not emitted. | Kept. |
+| Wet spots | the fog pass's general wet darkening | RainSpot (D435) | No: the darkening is the ground's wetness, not spots. | Kept. |
+| Wall run-off | none older | D436 film, D453 beads | n/a | |
+| Lens drops | D179-era lens drops | CC0 lens (D451, `lens_textured`) | No: either/or. The old one is the default (D462, the owner's choice). | Kept. |
+| Lens frost | D452 bent frost | D455 frosted layer, D464 measured front | No: either/or (`lens_frost_layer`). | Kept. |
+| Weapon and vehicle wetness | D217 kWetPS | D470 mesh-space layer | No: either/or. D217's (improved, D477) is the default (the owner's choice). | Kept. |
+
+**Decision:** `native_x_renderer_kit_only` (on; the fog pass's precip_c.x +32): with the kit's rain rings on, the
+older rings are drawn nowhere. Off: as before. The rule is in WeatherSphere's docs/lessons.md ("One implementation
+per effect at a time").
+
+## D481: puddles only on the ground, never on vehicles (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the jeep from its seat in the rain: "The jeep's hood and windshield looks like a puddle on
+the vehicle. Puddles should not be able to form on vehicles." The fog pass's puddle test (D433) looks only at the
+depth's flatness and slope, so the jeep's flat bonnet and folded windscreen got puddle water, its reflection and the
+ripple rings.
+
+**Decision:** `native_x_renderer_puddle_ground_only` (on; the fog pass's precip_c.x +64): the vehicles' draws (the
+wet copy's list, D217: the jeeps', tanks' and landing boat's bodies) are drawn into the surface weather mask's alpha
+(D475's "not the ground" channel), and no puddle, reflection, ripple or ring forms where it is set. The vehicles keep
+their own wetness (D477). The mask is on while it rains or the ground is wet. Off: as before.
+
+**Not covered:** a model that is not in the wet copy's list (the aircraft) is not marked. Their wings are seldom flat
+and level on the ground, but a parked plane's wing can still get a puddle; listed as an exception.
+
+## D480: rain, drips and droplets as clear water (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The run-off droplets might be a little too big, and a little too opaque. Can we get rain and
+run-off to have more of a reflectiveness and transparency, like the current wetness shader on the camera?" D436 and
+D466 drew the drips as lit sprites, because the particle pass had no copy of the scene to bend. To be seen at all they
+were widened to three sizes (the measured 1.5) and given 0.25 to 0.45 alpha.
+
+**Decision:** `native_x_renderer_particle_clear_water` (on; the particles' p_sun_color.w +128):
+- The particle pass gets a copy of the view's colour, taken just before it draws (the lens pass's own copy texture,
+  reused, so there is no new memory; one copy of the view a frame, only while it rains or the surfaces drip).
+- The rain's streaks, the eave and opening drips, the run-off streams (the drop sheet) and the splashes' droplets (the
+  crisp ones, not the crowns) are drawn as clear water:
+  - the view behind each, bent through it: a lens across its width, the image turned over within it;
+  - a thin rim of the sky's light at its edges (Fresnel: 0.04 plus the cube of how far off its middle);
+  - a small glint of the sun near its upper side;
+  - its own tint 6%;
+  - drawn as fully as its shape and fade allow, up to 0.8, since what it shows is mostly the view behind.
+- The eave and opening drips go back to the measured width (runtime.md 16: 1.5 sizes, from D466's 3), and the drips'
+  and streams' alpha is 0.7 of D466's.
+- The kit's own rain_fall refraction flag (RoofDrip's n[8].w 2, "refraction") brightens by the scene; this follows its
+  intent (the drop shows the scene behind) with the lens's look the owner asked for.
+- **Against the sky** (run ro15_cw: the bridge's drips were gone against the bright sky, the view behind them being
+  the sky itself): the bend also shows what lies a little below the drop (a wide-angle lens, 3.5% of the view's height
+  at its thickest), and the rim is at least 0.35 where the drop is thin (a pixel or two across).
+- **Cost** (runs ro16, the carrier's deck in a storm, 600-frame means at 1080p): the weather particles
+  0.179 ms both ways, the whole frame 3.982 against 3.993 ms (the view's copy and the refraction within the noise).
+- Off: lit sprites, as before.
+
+## D482: no beads on a vehicle's controls, chosen by the model's parts (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the jeep from its seat: "Let's keep the beads off the steering wheel though". The same
+holds for a stick, a dashboard and gauges, and a cockpit's inside.
+
+**What was wrong first:** the first version cleared what lay within 1.1 m of the eye, in the vehicle mesh's frame. The
+owner, of its shots (c35jeepzoom.png): "the beads are still on the jeep's steering wheel, but now missing from the
+body/hood of the vehicle". The wheel is its own part (bone 5), with its own matrix, so its vertices lie near that
+part's origin, not near the eye. The bonnet in front of the seat was within the reach, so the earlier "Shown" here
+misread the shots.
+
+**Decision:** `native_x_renderer_wet_controls_clear` (on):
+- The profile lists each model's controls (bf/src/night_lamps.cpp, from runs ro38's per-part boxes):
+  - parts by number;
+  - a box in the main part's own frame, for what is one with the body.
+- The models:
+  - the Willys: part 5, its wheel, and a dashboard box on part 2;
+  - the landing boat: part 5, its wheel;
+  - the Corsair and the Zero: a cockpit box on the fuselage (parts 12 and 10).
+- D470's bake marks those triangles' texels (the facing's w 2). The wet copy gives them no beads or runs, only the
+  wet's darkening. Never by the eye's distance.
+- Off: beads there too.
+
+**Result** (runs ro42_jeep, from the seat; c42jeep.png): on, the wheel's rim clear and the bonnet beaded. Partly
+verified: the off run's seek failed. The Corsair and Zero boxes are estimates from the part boxes and are unverified
+from their cockpits.
+
+## D478: each sprite only its own cell; a wet spot not fogged grey (the owner, 13 Dec 2026)
+
+**Context:** the owner, of a soft grey rectangle of stacked horizontal bands on the dark carrier deck in a storm: "Why
+are these rain impact sprites showing up?"
+
+Which emitter: the same deck view in a storm was run with each one turned off in turn (NXR_PT_OFF, a developer's
+switch added for this; runs ro14_old, ro14_off6, ro14_off7, ro14_off4, ro14_new).
+- With the wet spots (6) or the puddle splashes (7) off, nothing changed.
+- With the crowns, their droplets and the eave splashes (4, 5, 9) off, the pale blocks went.
+
+So it was the crown's flipbook, drawn on a quad facing the eye (D483 turns it upright). Two faults were found on the
+way and fixed:
+- **Sampling:** the sheets were sampled with plain filtering and all their mips, so the filter and the lower mips
+  reached the next cell or frame.
+- **Wet spots:** a wet spot (a darkener) was blended with the fog's colour mixed in, so in a dense storm it drew as a
+  pale grey patch.
+
+**Decision:** `native_x_renderer_sprite_cells` (on; the particles' p_sun_color.w +64):
+- Each sprite samples only its own cell: the mip from the quad's own coordinates, held to where the cell is still 8
+  texels across, and the coordinates kept half a texel of that mip inside the cell.
+- A wet spot only darkens: no colour, alpha times (1 - fog).
+- Far splashes are not inflated into blocks: the crowns' pixel floor is 1.6 pixels, and fainter beyond it (D443, D454).
+- Off: as before.
+
+## D483: a crown stands on the surface it hit (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The sprite crown of the impact splash looks either rotated 90-degrees to the right, or in a
+direction other than splashing away from the direction of impact." The crowns were the one asymmetric sprite still
+drawn on a quad facing the eye (its side the view's right, its up the view's up). Looking down, or with the view's up
+not the world's, the spray pointed across the deck.
+
+**Decision:** `native_x_renderer_crown_upright` (on; p_sun_color.w +256):
+- A crown's up is the world's up: the normal of the ground and the deck, where the landings are found.
+- It is turned to the eye only about that axis: an axial billboard, its side across the up and the way to the eye.
+- Its foot is a quarter of its height under the surface.
+- It is mirrored left to right at random, never turned.
+- Its own droplets (D459) fly in the quad's frame, so they rise along the same up.
+- Seen from steeply above (the way to the eye within some 12 to 30 degrees of the up) it fades out; its spot and ring
+  stay.
+- Off: a quad facing the eye, as before.
+
+## D484: the splashes as clear water too (the owner, 13 Dec 2026)
+
+**Context:** the owner, after D480: "Can we get those rain impact and splash/bounce layers to also do the same
+reflectiveness and transparency as the rain?"
+
+**Decision:** `native_x_renderer_particle_clear_splashes` (on, with D480's switch; p_sun_color.w +512):
+- The splash crowns (with their own droplets, D459), the eaves' splashes and the puddles' jets are drawn through the
+  same function as the rain and the drips (draw_ps.glsl's ClearWater, one look for every water sprite so they cannot
+  drift apart).
+- Each has a thickness (a crown's or a jet's from its flipbook's coverage, a droplet round, a streak round across its
+  width), and the view behind is bent by that thickness's slope on the screen, up to its own size.
+- A thin Fresnel rim of the sky's light, a small glint of the sun, its own tint 6%.
+- The measured lives and sizes and D483's upright crowns are kept.
+- The wet spots stay a darkening (D478).
+- Off: lit white splashes, as before.
+
+## D485: sandbags only darken when wet (the owner, 13 Dec 2026)
+
+**Context:** the owner, of sandbag walls at Guadalcanal's jeep spawn in the rain, white blotches on their tops: "Let's
+also skip sandbags getting the wetness shader. They'll just keep their dark tint when wet."
+
+**Found:** the white patches were D433's puddles. The bags' tops are flat and level and open to the sky, so the fog
+pass laid a puddle on them mirroring the bright sky, with the posts' dark reflections in it (run ro15_jeep, both
+before and after D481). Not snow (none lay) and not a doubled effect.
+
+**Decision:** `native_x_renderer_wet_darken_only_cloth` (WeatherSphere `precip_c.x` +128):
+- The surface weather's mask gets a second value in its alpha: a half, "cloth": the wet's darkening only. The
+  profile's channel 16 marks such draws, drawn with their own pixel shader writing 0.5 to alpha. Battlefield 1943's
+  profile sets it for the sandbags' vertex shader `E3AD39B45EE2220E` (run ro20: skipped, every sandbag wall at
+  Guadalcanal's jeep spawn was gone and nothing else).
+- Where the alpha is a half, the fog pass draws no puddle, no sheen (WetGloss), no rain rings, no run-off film and
+  no beads. The wet darkening is as on any surface.
+- The fences' and trees' "no run-off" (alpha 1, D475) is unchanged: they keep their sheen.
+- The rain's splashes still land on the bags.
+- Off: the sandbags as any other surface (puddles on their tops).
+
+**Result** (runs ro23, the same build, the switch off and on, Guadalcanal's jeep spawn in a storm): off, the bags'
+tops carry the white puddle patches; on, they are only darker, with the rain's splashes landing on them. A flat post
+top beside them keeps a small puddle (wood is not cloth). The mask's pass costs 0.08 to 0.11 ms (it was already drawn
+for D475 and D481).
+
+## D486: the landing boat and the Corsair known as vehicles in the rain (the owner, 13 Dec 2026)
+
+**Context:** the owner's gaps after D481 and D482, relayed: the tank, the landing craft and the aircraft checked wet:
+"Aircraft: add them to the wet-model list. Parked wings get no puddles, cockpits no beads, the outer skin gets beads."
+
+**Found:**
+- The wet copy's list (D217) was the night lamps' models (D163): the jeeps and the tanks. The landing boat and the
+  planes have no lamps, so their draws were the world's: D433's puddles on their flat tops, no beads.
+- The landing boat (gen_Landingcraft's Main_Body: 19242 and 9303 indices) is placed by c23 (run ro24_plane: its
+  translation the boat's place on the carrier's davit). The Corsair is one draw of 20778 indices, every part its own
+  matrix from c17; c26 is its body's (run ro29_corsair: the plane's place on the deck, the eye 1.4 m from it in the
+  cockpit).
+- Both keep their places in four half floats, not three floats. D470's bake took only floats, so even listed they got
+  no bake, and D477's metric beads need one (run ro34_lcvp: "stride 28, attributes 32@0 ..."). The bake now reads
+  halves for a vehicle (not for a weapon: those as before).
+
+**Decision:** `native_x_renderer_wet_unlit_models` (on):
+- The profile lists models with no lamps beside the lamps' (bf/src/night_lamps.cpp): the landing boat (19242 and
+  9303, c23) and the Corsair (20778, c26). The renderer takes them into the wet copy's list only with the switch.
+- As vehicles they get D481's "not the ground" (no puddles on wings, decks or hulls), D477's beads on their skin and
+  D482's clear controls round the eye (the cockpit, the boat's wheel).
+- Off: drawn as the world, as before.
+
+**Not covered:** the Zero (the seeker could not reach the Japanese carrier's planes in a test match: BF_DEV_HUMANS_TEAM
+left the player American). Its index count is still to be read the same way. There are no trucks in the game.
+
+**Result** (runs ro35, the same build, the switch off and on): the boat baked ("a vehicle mesh into a texture's bake:
+6414 triangles"), its inside beaded on, none off; the Corsair baked (6926 triangles), and from its cockpit
+D482 fired at 1.4 m: the cowling only darker on, the puddle's sheen on it off. From the chase view the plane is too far
+in the storm's haze to tell beads.
+
+**Cost** (runs ro35, 600-frame means at 1080p): with the boat in view the wet copies' pass 0.105 ms (none before),
+the whole frame 4.078 against 4.131 ms; in the Corsair the wet copies 0.065 ms and the surface mask 0.034 ms (neither
+drawn before there), the whole frame 3.241 against 3.400 ms.
+
+## D487: the clear-water sprites with no bending (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the carrier's deck by the davits in a storm (c_deck.png): "rain now looks like larger white
+streaks, and there's some sort of ghosting/shadow of the Davits. What's going on here?" Then, of the fix: "Or we
+remove the bending all together."
+
+**Found** (runs ro37, the same deck view, switches against the build before this batch): the davit's ghost and the
+smeared streaks came and went with D480's clear water alone. With D480 off, or the whole batch off, the view was
+clean; with D469's projected stretch off, or the eave drips off, both stayed. D480 bent each drop's view of the scene
+up to 3.5% of the view's height, at up to 0.8 alpha: near streaks across a dark davit and a bright sky drew a dark copy
+of the davit over the sky and wide pale bands over the davit. The streaks' 2.5-times width (D490) made the bands wider.
+
+**Decision:** `native_x_renderer_particle_clear_unbent` (on; p_sun_color.w +1024):
+- The rain, the drips, the crowns, the droplets and the puddle jets keep D480's and D484's one clear-water function,
+  without its bending: no sample of the scene's copy.
+- Clear water is a low body (alpha 0.12 to 0.4 by the Fresnel term), a body a little darker than the sky, a subtle rim
+  of the sky's light and a small glint of the sun.
+- The scene's copy is no longer taken while it rains, except for D454's white splashes, which still read it when
+  D484 is off.
+- Off: D480's bending through the scene's copy.
+
+**Result** (runs ro42_deck, the same view and storm; c42deck.png): before this batch, clean; with D487 to D491 off,
+the ghost and the smeared streaks; with them on, neither, the rain faint and clear. A level view in the rain the same.
+
+## D488: the rain's impact layers as the kit measures them (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The rain impact effects still look a bit too blob-like, as if all the layers (crown, splash,
+bounce, etc) are all directly on top of each other."
+
+**Found:** D459 drew the droplets inside the crown's own quad, with its centre, its life and a fifth of its size, so
+they rose 1 to 4 cm and never left it. D454 and D465 scaled every layer by 0.4 x 1.25. A puddle jet fired under every
+raindrop on a puddle, but the kit's puddle splash (runtime.md 10.6) is for bodies and feet.
+
+**Decision:** `native_x_renderer_splash_kit` (on), the kit's impact_splash (v1.3.0) for each layer:
+
+| Layer | Ours before | The kit's, now | Why ours differed |
+|---|---|---|---|
+| crown size | 3-12 cm x 0.4 x 1.25 (1.5-6 cm) | 0.075 m +-60% (3-12 cm) | D454's "reference" scale, D465's presence: neither the owner's |
+| crown life | 0.1-0.2 s | 0.1-0.2 s | (D463 had already restored it) |
+| crown alpha | 0.26-0.55, fading over the last 60% | 0.4, fading 1 to 0 over its life | D463's "measured x 1.3" |
+| crown offset | 4 cm along the normal | 1 cm | D446 |
+| crown facing | upright on the normal (D483) | camera-facing | the owner's choice (D483), a departure; to be revisited (camera-facing with random rotation) |
+| droplets | drawn inside the crown, 2-4, 1-4 cm high | own particles, 3 a landing, 1.6 +-0.4 m/s up a 50 degree cone, gravity 9.81, 0.12-0.16 s, 0.75-1.8 cm, alpha 0.5 held to 70% | D459 |
+| wet spot | alpha 0.3-0.45 x amount, 2 cm up | 0.45 x amount, 4 mm up | D446 |
+| puddle jet | one under every raindrop on a puddle | none (the kit's is a body's or a foot's) | D435 |
+| ripple rings | 8.75-17.5 cm at the end, 0.15-0.25 s | 0.131 m +-33% grown x0.5 to x5, 0.15-0.25 s | not changed yet: drawn by the fog pass's ring cells |
+
+- The droplets are spawned at random landings within 8 m, three for each crown, not at each crown's own point.
+- Off: D454 to D465's.
+
+**Unverified:** the frame strips (runs ro42_strip, the particles' clock slowed 50 times) were taken but not yet read.
+
+## D489: every weather particle hidden by the world's depth (the owner, 13 Dec 2026)
+
+**Context:** the owner: "The rain streaks and its impacts should not be able to be seen through objects", and "I've
+been able to see streaks and impacts through walls of buildings and sandbags. There could be more instances of this."
+
+**Found** (run ro41, the particles drawn as the depth they read): the particles are drawn at the frame's end (the
+upscale resolve). On foot the game has by then cleared the depth for its first-person weapon (D162, D267), so it held
+only the weapon. Every sprite over the world passed its test; only those over the weapon were hidden.
+
+| Draw | Depth it read | Wrong? |
+|---|---|---|
+| near streaks, eave and opening drips, run-off streams | the view's, at the frame's end | yes, on foot |
+| crowns, droplets, wet spots, puddle jets, eave splashes | the same | yes, on foot |
+| snow's flakes (near, far, blowing), sleet | the same | yes, on foot |
+| the bolt | the same (and the cloud) | yes, on foot |
+| the simulation's depth checks (D467's openings, D468's hits) | the same | yes, on foot |
+| the far rain (the fog pass's cylinders) | the world's copy (D267) | no |
+
+All of them use the same full-resolution, current-frame depth, with the right reversed compare, a point sampler and
+a soft fade that is zero behind. Only the moment was wrong.
+
+**Decision:** `native_x_renderer_particle_world_depth` (on):
+- The particles' draw and simulation take the nearer of the view's depth and the world's copy from before the
+  weapon's clear (D162's, made every frame with this switch), so the weapon still hides them.
+- Off: the view's depth alone.
+
+**Not covered:** the splashes still spawn from the blocker map's tops and the terrain. Small models not in that map
+(sandbags) get landings on the ground under them. Now hidden by the depth, except D446's 25 cm slack for sky-lit
+splashes.
+
+**Result** (runs ro42_hut, Wake's airfield on foot; c42hut.png): off, splash specks over the side of a parked Sherman;
+on, none.
+
+## D490: the near rain at the measured width (the owner, 13 Dec 2026)
+
+**Context:** the owner, of the deck: "rain now looks like larger white streaks". WeatherSphere drew the near streaks
+2.5 times the measured 4 mm (D434), so 1 cm bars near the eye.
+
+**Decision:** `native_x_renderer_rain_width_measured` (on):
+- The measured width.
+- Past a few metres the pixel floor (draw_vs.glsl) keeps them a pixel wide and fades them by their share of it.
+- Off: 2.5 times.
+
+**Result:** part of c42deck.png's fixed column (with D487).
+
+## D491: the kit's rain volume, to compare (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Let's try using the kit's own method to compare."
+
+**Decision:** `native_x_renderer_rain_kit_volume` (off until the owner picks), the kit's presets/effects/rain_fall.json
+(v1.3.0):
+- **The streaks:**
+  - a 25 m cylinder 15 m high, its base 2 m under the eye;
+  - shifted toward the view's flat forward by forward_bias x half the radius (0.9 x 12.5 m). This is the kit's own
+    approximation, per core.behaviors.json and the Godot adapter's placement, which also moves the cylinder up and
+    upwind by half the drop's velocity;
+  - born anywhere in it and wrapped to its far side when they leave it;
+  - 1.5-2.5 s, 7 m/s +-15%, alpha 0.5, 60000 slots (30000 a second at full rain).
+- **The splashes:** the impact probes': 600 a second x intensity within 10 m (crowns and wet spots), three droplets
+  each.
+- The measured streak width (D490) is kept.
+- Off: WeatherSphere's box of 22 m, +12 to -5 m, and a crown under every drop within 20 m.
+
+**Unverified:** the comparison runs were stopped at the first (the pause).
+
+## D492: the falling snow as measured (the owner, 13 Dec 2026)
+
+**Context:** the owner: "Let's focus on getting the snow done right now". The game's own numbers come first (captures
+33149, 68405 and 70857, weather-spec-package.md's SNOW and its refinements). Where they differ, they override the
+kit's older ones.
+
+**Decision:** `native_x_renderer_snow_measured` (on; p_sun_color.w +2048), for the near and the far flakes:
+
+| What | Measured | Ours before |
+|---|---|---|
+| width | 1.5-3.6 cm, at that width (the pixel floor beyond) | the same, drawn 3 and 2 times as wide |
+| length | along the velocity, 1 + 1 to 12 sizes at 7 m/s: light some 3-11 cm, a blizzard 5-30 cm | round, a little stretched in a gale |
+| speed | light 2 m/s at 45 degrees, a blizzard about 6.6 m/s at 22-32 degrees: fall 1.4 to 3 m/s, drift's full speed 6 m/s | fall 1 to 1.6 m/s, drift's full speed 15 m/s |
+| alpha | light 0.26, a blizzard 0.19 (the median), rising from 0.54 to 1.46 times that from 1 m to 25 m (0.108 to 0.292) | 0.85-0.9 near, 0.8-0.9 far |
+| density | near cluster within 4 m: some 10 a cubic metre at full snow; far within 25 m: about 1 | near 12000 slots in 21 m, far 60000 in 44 m |
+| light | the fog's colour x Snow Ambient 3.51, plus the scene behind raised to 5.5 c^4; no sun | sky and half the sun |
+
+- The scene's copy is taken while it snows (for the 5.5 c^4 term).
+- Off: WeatherSphere's.
+
+**Not covered:** stuck flakes (2.25-3.75 cm for 1.5 s where they land). Lightning stays off in snow (D457).
+
+**Result** (runs ro43, Wake's airfield on foot, light snow at wind 0.3 and a blizzard at wind 1, off and on;
+c43.png): the flakes stretched and seen in light snow, and long sideways streaks in the blizzard.
+
+**Cost** (600-frame means at 1080p): the weather particles 0.114 against 0.127 ms in light snow, and 0.119 against
+0.130 ms in the blizzard. The whole frame is within its noise.
+
+**Amended (13 Dec 2026, the AtmosphereKit update, runtime.md "Particle drift"):** the snow's full-wind drift is
+6.5 m/s sideways at W 10 (the measured drawn drift; the weather actor's 15 is 2-3 times too much). D492 had 6.0 with a
+blizzard fall of 3.0 m/s, about 63 degrees from vertical; now 6.5 with 3.6 m/s down (±15%): 57.5 to 64.8 degrees,
+61 on the mean, inside the measured 58-64, and 7.4 m/s in all against the measured 7.3. Light snow unchanged.
+
+## D493: the snow cover's rates as measured (the owner, 13 Dec 2026)
+
+**Context:** as D492. The measured surface rates (1 Hz logs) are linear: build-up +0.0075/s (bare to full in about
+133 s), melt in rain -0.011/s (about 91 s).
+
+**Decision:** `native_x_renderer_snow_rates_measured` (on):
+- The rain map's cover grows at 0.0075 a second at the heaviest snowfall (by the snow falling there).
+- It melts at least 0.011 a second where rain falls over freezing. D302's melt by the degrees and the sun stays
+  otherwise.
+- Off: D302's (600 s to build).
+
+**Result** (runs ro44_build, a blizzard on Wake's airfield from bare, shots at 40, 80, 120 and 160 s; c44.png): off,
+no cover by 160 s; on, the ground white by 80 s and nearly whole by 160 s, the roads bare (D450).
+
+**The rest of the cover, checked against the measurements:**
+- Ground albedo 0.945 x Snow Color 0.9 is 0.85, which is SNOW_ALBEDO already.
+- Our snow is lit as diffuse, so the measured roughness 0.70 adds no term yet.
+- The 12 cm depth is for the trails (item 5).
+- §4.6's slope test gives a vertical face snow only from its wind shift (at most 0.3 at full wind). That is not enough
+  for cover after the -0.2 bias, and the G-buffer agrees: cliff faces 0.18, a boulder's side 0.43, against 0.80 on
+  its top. So the measurement backs "vertical faces get no cover", with only a slight windward share on steep but
+  not vertical faces.
+
+## D494: the lying snow from the kit's CC0 snow textures (the owner, 13 Dec 2026)
+
+**Context:** the owner chose "Textures first" for the snow cover: the kit's snow_normal, snow_rough_normal,
+snow_windswept_normal and snow_scatter in the fog pass, tiled in the world at the kit's scale with no repeat or
+stretching on slopes, the wind-swept normal by the wind, a soft noisy cover edge in place of c44's hard line, and the
+ground fading under as the cover grows, so 160 s "reads as snow, not grey fog".
+
+**Decision:** `native_x_renderer_snow_kit_textures` (on; kFogPS's precip_c.x +256):
+- Data (WeatherSphere data/particles, CC0): snow_normal.png (rg settled, ba trodden, 512²), snow_swept.png (the two
+  wind-swept layers, 512²), and the surface noise's g in snow_scatter.png's alpha.
+- Cover as surface-weather.md §3.2: `saturate(8 (cover x slope - surface_noise.g - 0.2 scatter))`, the scatter a
+  tile every 5 m and triplanar on slopes (§4.6's blend: xy/zy by |n.x|, then xz by |n.y|).
+- Normal as §3.4/§4.7: the snow normal (5 m, triplanar) plus the wind-swept layer (chosen by the wind's z) x 0.7,
+  scaled in from 2 to 12 m/s of wind.
+- The relief lit even under an overcast: up to ±20% along the light's way over the ground (the sun's side).
+- A thin layer shows the ground's grain through it (its brightness against the 6-pixel ring round it), fading out
+  between cover 0.45 and 1 (the kit's depth 0.12 x cover).
+- The kit does not specify a sparkle or subsurface term for lying snow (only for icicles); the D438 sparkle stays.
+- Off: D438's cover as before.
+
+**Result** (runs ro45-ro52, a blizzard on Wake's airfield on foot, level and looking down, shots at 40, 80, 120 and
+160 s, with D497; c_final.png, c_close.png): the cover's edge breaks into the scatter's patches; the gravel's grain
+shows through the thin layer and fades under it by 160 s. The cover reaches full later than D438's (the kit's surface
+noise holds it back to about cover 0.5). Under the blizzard's overcast the full cover is still a light grey: its
+brightness is the measured albedo under that light.
+
+**Cost** (600-frame means, 1080p): fog and rain 0.692 → 0.705 ms level, 0.750 → 0.797 ms looking down (with D495's
+map); the whole frame within its noise.
+
+## D495: snow builds up again under a destroyed roof (the owner, 13 Dec 2026)
+
+**Context:** "Interiors under destroyed roofs build up over time; intact ones stay clear; a little blows in through
+windward openings." The rain map's 200 m cover grows everywhere and the fog pass only holds it off while a roof
+stands, so a destroyed roof's floor showed the full cover at once.
+
+**Decision:** `native_x_renderer_snow_shelter` (on):
+- kSnowShelterCS: 512² texels of 0.5 m round the eye, every 8th fog pass, from the blocker map (D304) and the
+  heightmap: r the snow fallen since the place was last under cover, g that cover's top, b how long under it.
+  Covered for over 20 s (more than 0.9 m up) resets r; walkers do not clear trails. A place new to the map is taken as
+  long open.
+- The fog pass scales the lying snow under a former cover (P under its top less 0.4 m) by r over the cover outside.
+- Intact roofs: as before (the cover test). Windward openings: under cover, up to 30% of the outside cover within
+  2 m of an open place upwind, in winds from 2 to 10 m/s.
+- NXR_SHELTER_TEST=<from>,<to> (a developer's): the whole map under a roof 5 m up between those seconds.
+- Off: as before.
+
+**Result** (runs ro46_shel, ro52_shel: NXR_SHELTER_TEST=20,70, looking down): the ground bare until 70 s, then the
+snow builds again at the measured rate, partial at 160 s, where the cover without the test is full. No destroyed roof
+was tested in play: the test stands in for one. Intact roofs and the windward share were not checked in a run.
+
+## D496: stuck snowflakes (the owner, 13 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_stuck` (on): WeatherSphere's emitter kind 16 (SnowStuck): a flake where the snow
+lands within 10 m (spawn shape 3, faces up 0.5 or more), lying flat, 2.25-3.75 cm, alpha 0.4-0.59, 1.5 s, lit as
+D492's flakes and grey 0.8-1.0 (weather-spec-package.md, Stuck snow). As many as the near flakes land (1500 a second
+over 12 m), by the snow. Off: none.
+
+**Result:** the flakes are drawn (particles 0.119 → 0.125 ms) but at 2-4 cm are hard to pick out in the blizzard's
+shots at standing height.
+
+## D497: the snow's cover seen along its measured lean (13 Dec 2026)
+
+**Context:** the hard stepped "diagonal line" in c44 and in D494's first runs (ro45 to ro50) was not the roads (D450),
+the soft cover (D445), the surface mask (D447-D449), the slope, the sea test or the rain map (each turned off or shown
+in a debug view in turn). It was the lee of a parked Sherman in the blocker map: D304 sees the snow's cover along a
+lean of the wind's speed over 6 m/s, at most 4 m a metre, so in a blizzard a 2.7 m hull kept some 11 m of ground bare,
+edged by the hull's stepped outline. The update (runtime.md, Particle drift) gives the flakes' measured lean: 6.5
+m/s sideways at full wind over 3.6 m/s down (D492 as amended), about 1.8 m a metre.
+
+**Decision:** `native_x_renderer_snow_lean_measured` (on): the snow's lean for the blocker map is the wind's way x 1.8 x
+(W / 16.5 m/s)^1.5. Rain's lean is unchanged (rain work is parked; its measured 6.75 m/s drift is noted for later).
+Off: D304's.
+
+**Result** (runs ro51, a blizzard on Wake's airfield looking down at 160 s; c_final.png): off, the long bare patch
+with its stepped edge; on, the ground covered round the tank's foot, the cover's edge broken by the kit's scatter.
+
+## D498: snow without debug colours or texel stairs, held to a texture spec (13 Dec 2026)
+
+**Context:** the owner, from a test run: "Let's make sure we prevent visual bugs like this." The crop showed (a) the
+snow tinted bright green with magenta patches and (b) a sharply cut bare rectangle with 0.5 m stepped edges.
+(a) was a temporary debug view of mine (SNOW_DBG3, run ro53_dbg3: our sky's light in red, the scene's term in green,
+the snow's luminance in blue, written straight to the screen) in a test build only; it was never committed and is
+removed. (b) was real: a debug view (SNOW_DBG4, run ro54) showed the snow there taken off by D495's shelter map while
+the fog pass's own cover test found the place open. The shelter pass judges cover from the terrain's height, so on
+ground standing over the terrain heightmap it took what was over the heightmap for a roof, and the fog pass read the
+map at its nearest texel, so the patch's edge showed every texel.
+
+**Decision:**
+- `native_x_renderer_snow_shelter_soft` (on): the shelter map is read with its four texels blended, through a lookup
+  pushed by the world's noise up to 0.35 m (no texel stairs), the cover's top as the four texels' highest; and where
+  the map says the place is under cover now it is left to the fog pass's own cover test (the map only adds what that
+  test cannot know: how long since a roof went). Off: D495's nearest texel.
+- WeatherSphere's shaders/texture_spec.txt: the fog pass's data textures, their bindings, formats, data files and
+  neutral texels. `tools/ws_glsl.py check` now fails when the fog pass binds one elsewhere, when two resources of any
+  program share a slot, when a data file's channels do not fit its format, or when puddle_textures.h's
+  kFogTextureSpec differs from the spec (tried: snowSweptTex moved to 37 failed both ways).
+- At run time the fog pass binds each through kFogTextureSpec: one missing or of another format gets the spec's
+  neutral 1 x 1 texel (flat normals 0.5, nothing 0; the shader already leaves a 1 x 1 texture's effect out), and a
+  wrong format is logged once as an error. No debug colour can come from a missing texture.
+- The test runs' collect step screens every shot (shotcheck.py: saturated green, magenta or other loud colour outside
+  the HUD; long straight and stair-stepped edges) and fails a run whose log has a shader compile error or a D498
+  error. The log check caught a fog shader that compiled standalone but not in the game (a forward declaration
+  `WithSafeFetch` composition rejects; run ro55, no snow at all), so the shots of that run were not reported.
+- The test profile now matches the owner's: field of view 108 (was the default), the owner's AO strength 2, GI
+  distance 3, LOD distance 8 and look switches, windowed at a fixed 1920 x 1080 (was borderless fullscreen), with only
+  the switches under test on the command line.
+
+**Result** (runs ro56_soft and ro56_hard, the owner's settings, a blizzard looking down by the parked Sherman): no
+bare stepped patch either way at this spawn's view; the D497 lee by the tank soft-edged. No cost seen (fog and rain
+0.80 ms either way).
+
+## D499: brighter full snow cover (13 Dec 2026), off for now
+
+**Context:** the owner chose "Brighter, then go on": full cover read grey (about 0.7 of the horizon sky looking
+down). Checked first for a bug: the albedo is applied once (SnowLight; the scene's term is SNOW_SCENE x the ground's
+light, with no albedo), the tint is normalised to luminance 1, the scatter's alpha only shapes the cover's edge, and
+the composite adds the snow under the fog's transmittance as it should. No sRGB or linear mix-up found. SNOW_DBG3
+showed the scene's term the brighter one almost everywhere; it is capped at 0.95 whatever the exposure, and our sky's
+term reads the sky cube along the normal at a small mip, not the hemisphere's light.
+
+**Decision:** `native_x_renderer_snow_brighter` (off): the sky's light over the hemisphere (the cube at five
+cosine-weighted ways) x the snow's albedo as a floor, the cap the brighter of 0.95 and 1.15 x that; the kit's 5 m
+tiles read a second time turned 37 degrees at 1.37 x the scale; the ground's grain through a thin layer at most 0.35
+and broken by noise.
+
+**Result** (runs ro57, the owner's settings, 160 s): level, the snow's ground 111 to 120 (sRGB median); looking down
+unchanged (122 both), and the faint dotted pattern is still there, so it is not the kit's tiling. Fog and rain 0.804
+to 0.821 ms. Not yet an improvement where it matters, so it stays off; next: find what holds the looked-down snow
+(the dots point at the ground's own texture showing through `under`, or the D438 scatter normal at 5 m).
+
+
+## D500: even, brighter full snow cover lit by the sky (13 Dec 2026)
+
+**Context:** the owner chose "Brighter, then go on" (D499's question): full cover read grey, and D499's floor did not
+help where it mattered. Its first try here was dull too (run ro60: looking down 102 against 121 with it off): its
+sky light, the veil's haze, was taken before the view's exposure while the rest of the snow's light was after it, so
+it came out at about a third of the sky (0.43 against 1.36).
+
+**Decision:** `native_x_renderer_snow_even` (on; the fog pass's `precip_c.x` +2048): where the snow builds up, it is
+lit by the brighter of the light that falls on it and the sky above it (the veil over the hemisphere, exposed), the
+tint that light's colour; the hollows and the lee change its thickness, not its cover; D499's gentle grain under it.
+Off: as before.
+
+**Result:** runs ro62_dn_on and _off and ro62_lvl_on (the owner's settings, Wake, a blizzard at 13:00, 160 s): looking
+down, the cover is brighter and even (the dotted grey of D499's question gone); level, no faceting, steps or debug
+colours from it. The night was not run (the session was stopped for the usage limit). On.
+
+**Cost:** fog and rain 0.823 ms against 0.811 (runs ro62_dn_on and _off, the owner's settings, Wake, a blizzard).
+
+## D501: the lying snow's trodden trails, 3D by the original's shading trick (13 Dec 2026), off and unverified
+
+**Context:** the owner: "No let's keep the shading trick like the original game it comes from, but just make it look
+like it's 3D". The original keeps a trail field (R8, 4000 x 4000 at 2.5 cm, resting 0.749) and shades the snow
+through it by a parallax march (depth 0.12, interaction 0.8, 36 steps).
+
+**Decision:** `native_x_renderer_snow_march` (off; `precip_c.x` +4096): a trail field of our own (snow_trail.cpp,
+the compute shader snow_trail_cs: two R8 4000 x 4000 textures round the eye, moved every 12.5 m, stamped by the
+players' capsules, filled back in by the kit's timed fade: a pass every 15 s / (1 to 5 by the snowfall cubed), for
+45 passes after the last stamp), and the fog pass's march through it: the
+snow's surface found along the view ray, its trodden normal and the rims lit. The field is made and updated only
+while the switch is on.
+
+**Status: unverified, off.** Run ro61 (test ruts and footprints stamped by NXR_TRAIL_TEST) showed thin rut and
+footprint lines with a white rim and dark edges at a low view, but the bowl floor is as bright as the snow round it,
+so it barely reads as 3D: it needs the field's self-shadow or the sky's occlusion in the bowl. Not shipped on.
+
+## D502: the falling snow drawn as the original draws it; no blowing snow along the ground (13 Dec 2026)
+
+**Context:** the owner: "The snow fall particles look transparent, bright, and large... I don't recall the massive
+horizontal particles blasting across the ground", then "let's definitely turn off those horizontal particles blowing
+across the ground though. AtmosphereKit's measurements already state those don't exist." The decode of
+captures 297513 and 364390 (weather-spec-package.md, update 2026-12-13): the original runs only GPU_Snow,
+GPU_Stuck_Snow and Wind_Debris, with no ground-hugging blowing snow. A flake's opacity is 0.5 x the particle's alpha
+(0.108 near, rising to 0.292 at 20 to 30 m) x the flake mask x the soft depth fade sat(10 x gap); its colour the
+Ambient Fog Color (the dark MPC value: midday (0.084, 0.032, 0.021), night (0.0030, 0.0039, 0.0070)) x 3.51 plus
+5.5 c^4 of the scene behind it; on screen 7.9% of pixels brighten by more than 3%, the frame +1.5%. Ours (D492) was
+24.6% and +4.0%.
+
+**Decision:**
+- `native_x_renderer_snow_blowing` (off): WeatherSphere's blowing snow (kind 13) is not spawned and has no slots.
+  On: as before.
+- `native_x_renderer_snow_look_measured` (on since its runs, below; the particles' `p_sun_color.w` +4096): the near and far flakes at
+  the measured opacity (0.5 x D492's ramp x the sprite's alpha x the soft fade), coloured by the measured Ambient
+  Fog Color (blended geometrically from midday to night by the sky's night share, which is not measured) x 3.51
+  plus min(5.5 c^4, 16) of the scene behind, times the exposure. Off: D492's.
+- Checked for other ground-hugging streaks: the far flakes (12), the stuck flakes (16, lying flat, 1.5 s, not
+  moving) and the near flakes do not slide along the ground; the band of long streaks along the ground from the
+  middle distance to the horizon (run ro62_lvl_on) is most likely kind 13; no run with it off was taken before
+  the session stopped.
+
+**Result** (the owner's settings, Wake on foot, 13:00, 120 to 160 s; NXR_SNOW_COMPARE in the game's linear HDR at its
+1280 x 720 render; the target, measured in the reference data in a blizzard: 7.9% of pixels brightened by over 3%, those
+by a median +14% (p90 +35%), the frame +1.5%):
+- The blowing snow off (runs ro65_bz_new against ro65_bz_base, blowing on): the bright band of long streaks along the
+  ground from the middle distance to the horizon is gone.
+- Blizzard, D492's look (ro65_bz_base): 13.2 to 14.5% of pixels, median +29 to +31%, p90 +93%, the frame +7.5 to +7.8%.
+- Blizzard, this look (ro65_bz_new): 9.4 to 10.8%, median +16.2 to +16.6%, p90 +41%, the frame +2.8 to +3.0%. With
+  D510's lit part (ro67_lv_on): 10.6 to 11.1%, median +17.2 to +17.9%, p90 +45%, the frame +3.1 to +3.4%. The median
+  is near the target's; the share is about 1.3 times it (in part the lower render's pixel floor: a flake under a
+  pixel brightens it less than one over several).
+- Light snow (wind 0.3, RainHere 0.42; no measured target): D492's (ro67_ls_base) 2.2 to 3.2%, median +21 to +26%, the
+  frame +1.4 to +1.6%; this look (ro65_ls_new) 2.2 to 2.3%, median +13 to +14%, the frame +0.6%; with D510
+  (ro67_ls_on) 3.0 to 3.7%, median +14 to +16%, the frame +0.7 to +0.9%.
+- No stair-steps, debug colours or banding from it in the shots. On.
+
+**Cost** (600-frame means): weather particles 0.124 ms against D492's 0.130 (blizzard), 0.115 against 0.119 (light
+snow).
+
+## D503: the wind fog on the fluid fog (13 Dec 2026), off and unverified
+
+**Context:** the decode of the original's Post_Process_Wind_Fog (capture 63333): a quarter-resolution density
+pass, 63 cm steps within 8 m of the eye along a ray widened 1.5x horizontally, tiling cell noise at 8.75 m moved by
+the accumulated wind, times the weather occlusion, x 0.039375 x the intensity (the largest weather term / 5), added
+to the scene in the Ambient Fog Color x 1.3. The owner: "For the wind fog that gets blown, we could use our existing
+fluid fog system and tune it to look like blowing snow", and "the AtmosphereKit wind fog spec will be used if our
+fluid fog system ends up looking bad, or drastically affects performance". The coordinator: its own effect on the
+fluid, alongside the ground fog (not a retune of it).
+
+**Decision:** `native_x_renderer_wind_fog` (off; sky constants `wind_fog`, `wind_fog_b`): in the fog pass, the
+measured march (12 steps of 0.63 m within min(seen, 8 m), the ray widened 1.5x), its density from the ground fog
+fluid's billows (two flow-map layers at 8.75 m, shifted by the wind in the fluid's turned frame), its held amount and
+room, faded at the march's end, x the measured scale and intensity, added in the Ambient Fog Color x 1.3. The fluid
+steps while either the ground fog or the wind fog is on. With it on, D302's blowing-snow layer gives way (none drawn).
+Rule: the fluid version ships only if it looks right and costs little; otherwise the kit's quarter-resolution pass
+replaces it. Only one ships on.
+
+**Status: unverified, off.** Built (run snap48) but not yet measured against the original's densities (0.10 at 2 to
+4 m, 0.14 at 4 to 8 m, 0.42 beyond) or costed. Next after the camera shake.
+
+## D504: no lying snow on vehicles (13 Dec 2026)
+
+**Context:** in the owner's blizzard shot at Wake, the Sherman's hull and tracks were covered in blocky, stair-stepped
+white patches. Found: the build-up's lying snow on the tank itself. The blocker map (D304) holds the top of what
+stands over each 0.5 m texel, the tank included, so on the tank's own faces the snow's cover and "on a top" tests
+passed and failed texel by texel. Vehicle snow of its own is not built yet.
+
+**Decision:** `native_x_renderer_snow_off_vehicles` (on since its runs, below; `precip_c.x` +8192): while snow lies, the vehicles' bodies
+(D217's list: the jeeps', tanks' and landing boat's) are drawn into the surface weather mask's alpha at 0.8 (a pixel
+shader of their own, write mask alpha only), and the fog pass lays no snow where the mask reads 0.8. D481's
+vehicles (1.0, no puddles) still count as not the ground. The vehicle is known by its draw's index count whether or
+not it is wet; the wet copy (D217) still runs only when wet. Off: as before.
+
+**Result** (runs ro65_bz_new and _base, ro67_tour_new and _base: the owner's settings, Wake, a blizzard, the parked
+tank at 3 to 15 m): with it on the hull and turret carry no blocky white patches (with it off: the stepped white
+blocks along the hull and the sponsons). Between the road wheels and under the track's lower run the snow on the
+ground behind shows through the gaps, as it should. The ground's snow round the tank is unchanged. On.
+
+**Cost** (600-frame means): the surface weather mask 0.501 ms against 0.488 off (blizzard, ro65), within the runs'
+spread.
+
+## D505: the lens frost as measured; the hands and weapon solid under it (13 Dec 2026)
+
+**Context:** the owner, of the blizzard's lens frost: "Too faint", and "Looks like it's making the player
+hands/weapon meshes transparent": the arm, hand and Thompson see-through near the screen's edge. Found: D455's frost
+is an almost opaque layer (0.85) whose brightness is a wide look at the view round each pixel (8 looks at 6% of the
+view's height). Over the dark weapon near the edge that brightness is the snow-covered ground beside it, so the
+weapon read as see-through. The weather particles and the lens's copy are not the cause (reasoned from the code;
+the runs to confirm it, frost off against on, were set up but not taken). Its front also came in at most 0.55 of the way, less than the measured frost.
+
+**Decision:** `native_x_renderer_lens_frost_measured` (on since its runs, below; the lens pass's `precip_b.y` +32): AtmosphereKit's
+screen_frost as measured (runtime.md 14): the edge mask (shape 0.5, falloff 1.35) x the frost, through the CC0
+scatter texture at scale 3 (scatter 2, sharpness 12); over it the view at 0.85, tinted the measured (0.525, 0.569,
+0.594) x (0.7 + 0.6 x scatter) at 0.175 / 0.85. Nothing in it is lit from the pixels round it. The frost's amount,
+its 8 s to form and 12 s to clear, and D455's heavy-snow and wind gate are kept.
+`native_x_renderer_lens_frost_bend` (off; +64): the view bent through the frost normal as measured (0.2 at 0.85,
+0.05 of the view); off, by the owner's no-ripple rule (D455), the same reach (0.0085 of the view's height) is a soft
+16-look blur instead. Off: D455's layer.
+
+**Departure:** the original draws the frost before its tonemap, in HDR; ours is in the lens pass on the finished
+view, so the frost's colour is taken as display values.
+
+**Result** (runs ro65_dn_old, _meas, _bend and _nofrost: the owner's settings, Wake, a blizzard at 13:00 looking
+down at the hands, 120 to 160 s; sheets d505_hands_zoom_nofrost_old_meas_bend_160.png, d505_frost_full_160.png):
+- Frost off: the hand on the magazine solid.
+- D455's layer (the default until now): the same hand see-through, the magazine's edges and the snow showing through
+  the fingers. The cause confirmed: it goes with the frost, not the particles or the lens's copy.
+- Measured: the hand solid; over it, at the frame's lower edge, the frost's soft frosted look (the view softened over
+  some 9 pixels and tinted), with the scatter's front breaking it into patches over the receiver's dark underside.
+- Measured and bent: the same, sharper and rippled a little (the owner's no-ripple rule, D455), so the bend stays off.
+- Strength: the measured edge haze is light: a pale veil in the corners and along the lower edge at full frost. That is
+  the measured amount (0.85 x the edge mask, the tint at 0.175); it is not made stronger here. The owner said D455's
+  was "Too faint"; the two are shown side by side for the owner to judge.
+- On: `native_x_renderer_lens_frost_measured`. `_bend` stays off.
+
+**Cost** (600-frame means, the lens pass): D455's 0.054 ms, measured 0.048 ms, measured and bent 0.041 ms (frost off:
+the pass not drawn).
+
+## D506: no weather particle over the first person weapon (13 Dec 2026), off: no effect seen
+
+**Context:** the owner: "Snow particles also look like they might not be rendering on the right layer, or are rendering
+behind things they shouldn't be." The weather's particles are drawn at the frame's end, before the lens, tested
+against the nearer of the view's depth and D489's world depth. On foot the view's depth then holds only the first
+person weapon and arms (drawn after the world in their own projection, the rest cleared to far), so a flake or streak
+nearer than the gun's own depth (the near flakes start 0.2 m from the eye) was drawn over the gun and the forearm. In the
+reference data the foreground (the weapon) is drawn after the world and all its translucency, so no snow is ever over it.
+
+**Decision:** `native_x_renderer_particles_under_weapon` (WeatherSphere's `snow_fog.w` bit 1, in the particles' pixel
+shader): where the view's depth is nearer than the world's and within 3 m (the weapon, D162's test), no particle is
+drawn. Without the world's copy both depths are the view's, so it never holds (vehicles seen from outside, cockpits
+drawn with the world). Off: as before.
+
+**Checked with it (item 2 of the round):**
+- Draw order and depth test: one draw at the frame's end, after the fog pass and the game's effects, depth-tested per
+  pixel against max(view, world) depth (reversed: 0.1 / m), the flakes' depth the view's own axis (gl_Position.w, as
+  the scene's), not the eye's distance, so no wrong hiding off the middle of a 108-degree view.
+- The soft fade: sat(gap / 0.1 m), the measured sat(10 x gap) in metres.
+- The fog and the wind fog: both in the fog pass, before the particles (the reference data: wind fog before translucency).
+- The near and far layers: one draw, near flakes first; a far flake drawn over a near one has nearly the same colour
+  (the same scene behind, the same light), so the order does not show at the measured opacities; not changed.
+
+- The depth test itself, shown (runs ro67_dbg_lv, _dbg_ls, ro67_dbg2_lv and _dbg2_tour: a temporary view colouring each
+  flake green where drawn, red where the depth hid it, yellow if the world's copy was missing; the owner's settings,
+  Wake on foot, a blizzard and light snow, past the parked tank, a hut, a corrugated fence and the hill): every flake
+  in front of the hut, the fence, the tank, the ground and the hill green (drawn), those behind them red (hidden),
+  none yellow; the log showed the world's copy bound every frame at the view's size (1280 x 720). So the depth test,
+  the world's copy and the soft fade are right; the owner's "rendering behind terrain and objects/buildings" was the
+  flakes' light (D510) and the vehicles' lee (D507), not the depth.
+
+**Result:** **no effect seen, so it stays off.** In the same debug runs flakes nearer than the gun were still drawn
+over it (the hand and grip at the lower right): the test's condition, the view's depth nearer than the world's, did
+not hold there, so the weapon's depth is likely in the world's copy in these settings too (not checked further). The
+flakes behind the gun are hidden by the depth as they should be. Off; the owner's report of flakes over the weapon
+stays open.
+
+**Cost:** none (off).
+
+## D507: no lee behind vehicles while it snows (13 Dec 2026)
+
+**Context:** the owner: "The snow particles look like they are drawing behind the ground tracks." The shot showed a
+dark bare patch beside a parked tank, edged with dark, angular, glass-like shards. It was the tank's lee in the
+blocker map (D304, D497): the map holds the top of whatever stands in each 0.5 m texel along the fall's lean, the
+tank included, so behind a 2.7 m tank (lean 1.8 m a metre in a blizzard) about 5 m of ground counted as covered. There
+the lying snow was bare and the falling flakes were killed (pt_covered) before they reached the ground, so the flakes
+seemed to vanish into the ground; the shards were the cover test's texel steps at the lee's edge. The reference
+data's measured shelter for rain is cut along slanted path traces against the static world; its snow on the ground is a
+world-space layer with no lee from vehicles that move.
+
+**Decision:** `native_x_renderer_snow_no_vehicle_lee`: while snow lies or falls here, the draws D504 marks as vehicles
+are left out of the blocker map, so a vehicle casts no lee: no bare patch, no shards, and flakes fall past it to the
+ground (its own depth still hides those behind it). Rain keeps the vehicles in the map (a jeep still keeps rain off
+what is under it). With D504 the vehicle has no snow of its own either. Off: as before.
+
+**Result** (ro65_bz_new against ro67_lv_on, ro67_tour_base against _new: the owner's settings, Wake, a blizzard, the
+parked tank): the dark bare patch beside and behind the tank and its shard-like edge are gone; the ground there is
+snow-covered like the rest, and flakes fall to the ground beside the tank (in the debug view, drawn in front of it
+and hidden behind it). The lees of the static buildings stay (a hut's ground under its eaves is bare; that is the
+cover the measured rain has too). On.
+
+**Cost** (600-frame means): the blocker map 0.118 ms against 0.123 off (the tour), within the runs' spread.
+
+## D508: the snow on tops found softly (13 Dec 2026)
+
+**Context:** in the item 2 shots the far fences, sandbag walls and a tank's tracks carried blocky white 0.5 m blocks
+and stairs in a blizzard (seen in the base runs as well, so not from this round). The fog pass's lying snow on what
+stands (SnowSmoothFacing's on-top test) took the nearest blocker texel's top within 0.3 m of the point: on a rail or
+a wall's top narrower than a texel the answer flipped texel by texel, as D498's lesson warns ("read every cover map
+with blended texels and a noise-dithered lookup").
+
+**Decision:** `native_x_renderer_snow_tops_soft` (the fog shader's precip_c.x bit 16384): the four texels round the
+point, each giving how close its top is to the point (1 within 0.15 m, 0 past 0.4 m), blended bilinearly at a lookup
+pushed by the world's noise (as D498's soft shelter read); the result times the facing's up as before. Off: the nearest
+texel.
+
+**Result** (ro67_tour_base against _new: the owner's settings, Wake, a blizzard, the hedgehogs, sandbags and fences
+past a hut at 5 to 30 m): the stepped white blocks on the hedgehogs and the sandbag wall's top are gone, their snow
+now following the tops in soft patches; no new stair-steps or banding. On.
+
+**Cost** (600-frame means): fog and rain 0.692 ms against 0.707 off (the tour), within the runs' spread.
+
+## D509: WeatherSphere all rights reserved, with permission for Battlefield 1943 Reborn (13 Dec 2026)
+
+**Context:** the owner: "We need to change our license to all rights reserved. I plan to change it back to Apache/MIT
+later." and "PRs can still go, as I control explicit permissions of use." WeatherSphere's own repository changes its
+licence the same day (its LICENSE, LICENSE-EARLIER.md and NOTICE).
+
+**Decision:** only WeatherSphere's parts of this repository change:
+- `LICENSE-WeatherSphere.md`: the all-rights-reserved text with the permission granted to Battlefield 1943 Reborn, its
+  maintainers and contributors; its table of what WeatherSphere covers kept.
+- `LICENSE-WeatherSphere-EARLIER.md` keeps the MIT and Apache 2.0 texts for the versions from before 13 December 2026
+  (the Apache text moved from `LICENSE-WeatherSphere-APACHE.txt`).
+- WeatherSphere's rows in both `THIRD_PARTY_NOTICES.md`, and its headers in `bf/src` (auto_join.cpp, gm_host.cpp,
+  weather_audio.cpp, world_sync.h) and the renderer (fluid, shadows.cpp, sky, sky_block.h, snow_trail, storm.h,
+  weathersphere_host): `LicenseRef-WeatherSphere` or "all rights reserved (LICENSE-WeatherSphere.md)".
+- The parts by TekRantGaming and contributors, HollywoodExplorer and others keep their licences; this repository's
+  `LICENSE`, `LICENSE-EXCEPTION.md` and `LICENSE-MIT-EARLIER.md` are unchanged. Earlier entries that name the old
+  licence are history and stay as written.
+- Not changed, for the owner to say: `christmas.cpp`/`.h` and `xmas_boss.cpp`/`.h` carry `MIT OR Apache-2.0` (the
+  first two with the owner's copyright) but are not named as WeatherSphere nor listed in its table.
+
+**Cost:** none at run time (comments and licence files only).
+
+## D510: the falling snow's lit part, as measured (14 Dec 2026)
+
+**Context:** the owner: "snow is absolutely rendering behind terrain and objects/buildings." The depth test was shown
+right (D506's checks: in a debug view every flake in front of a hut, a fence, a tank and the hill was drawn). What
+made them look hidden was their light: D502 drew each flake from the measured shader's emissive terms only (the
+Ambient Fog Color x Snow Ambient 3.51, plus 5.5 c^4 of the scene behind). Against the bright sky c^4 is large, so the
+flakes showed there; over the ground, a wall or a tank it is near nothing, so a flake there added almost nothing and
+the snow seemed to fall only behind things. The measured shader also has a lit part (weather-spec-package.md, "Rain
+and snow lighting"): base colour 1 lit by the translucency lighting volume plus the sky SH (no direct sun).
+
+**Decision:** `native_x_renderer_snow_lit_part` (on; the particles' `p_sun_color.w` +8192, with D502's look only): each
+flake also gets its sprite x the sky's light at the eye (the particles' ambient: the fog's colour plus twice the
+moon's, exposed; this renderer has no translucency volume, so the sky's light stands for both). Off: D502's emissive
+terms alone.
+
+**Result** (the owner's settings, Wake on foot, 13:00, with D502, D504, D505, D507 and D508 on; sheets
+d510_tour_before_after_140.png, d510_kills_on_off_140.png, d510_light_snow_lit_160.png):
+- Past the hut, the fence and the tank (ro67_tour_base against ro69_tour_final): the flakes now show in front of the
+  hut's wall, the fence and the tank as soft white streaks, where before they showed against the sky only.
+- Light snow (ro65_ls_new against ro67_ls_on): the flakes show over the ground and the hut's wall; still faint over
+  the dark tank (the measured opacity, 0.108 near to 0.292 far, x the sprite's mask).
+- Blizzard (ro69_lv_final): 10.8 to 12.7% of pixels brightened by over 3%, median +17.1 to +17.8%, the frame +3.2 to
+  +3.6% (D502's figures without it: 9.4 to 10.8%, +16.2 to +16.6%, +2.8 to +3.0%; the measured target 7.9%, +14%,
+  +1.5%). The lit part brings us a little further from the target's share; it is in the measured shader, so it stays.
+- The kills checked at the same place (ro69_tour_nokill, only the terrain killing flakes): no visible difference in
+  front of the hut, so the cover and depth-crossing kills were not what hid them.
+- No stair-steps, ghosting or debug colours from it. On.
+
+**Cost** (600-frame means): weather particles 0.125 ms against 0.124 without it (blizzard), 0.115 (light snow).
+
+## D511: the falling snow's flakes counted and stretched as measured (14 Dec 2026), off: further from the target
+
+**Context:** the owner: "Snow still looks see-through transparent and bright." After D510 a blizzard brightened
+10.8 to 12.7% of the pixels by over 3% (median +17 to +18%, the frame +3.2 to +3.6%) against the reference data's
+7.9%, +14% and +1.5%. Our flakes were two even boxes: 4,500 slots about 12 a cubic metre within 4 m, and 42,500 about
+1.2 a cubic metre to 25 m, so some 11,500 were on the screen between 10 and 30 m (the reference data about 3,940) and
+too few between 2 and 10 m; past about 12 m at 720p they are under a pixel, floored to one with the square root of
+their share as alpha.
+
+**Decision:** `native_x_renderer_snow_count_measured` (WeatherSphere `snow_fog.w` +2, with D502's look), **off**: the
+flakes thinned per flake by the distance to the reference data's on-screen counts by band (0 to 2 m about 170, 2 to 5 m
+2,550, 5 to 10 m 4,400, 10 to 30 m 3,940 at its 120 by 72 degree view), turned into densities by each band's share of
+the view's frustum (about 29, 33, 9.9 and 0.4 a cubic metre: the spec's "13 to 15 a cubic metre within 1 m" divided
+the counts by whole spheres), the near box 9.6 m wide with 102,000 slots and the far 25 m with 15,400; each flake its
+width plus 0.020 s of its speed long (the measured stretch); under a pixel wide, fainter by its share (not its square
+root). `SnowCompare` also logs the flakes as blobs (count, peak over the scene, mean over peak, area and long side at
+1440 lines, the scene under them) and with `NXR_SNOW_COMPARE_DUMP=<folder>` writes the before and after frames' luminance.
+
+**Result** (Wake on foot, 13:00, blizzard wind 1, the owner's settings, open view, runs ro70_lv_base and ro70_lv_new;
+sheet d511_blizzard_open_off_left_on_right_140.png):
+
+| At 120 / 140 / 160 s | Off | On | Reference data |
+|---|---|---|---|
+| Pixels over 3% brighter | 11.1 / 11.0 / 11.3% | 23.5 / 22.3 / 21.9% | 7.9% (a partly blocked view) |
+| Their median | +17.9 / 17.7 / 17.4% | +20.1 / 18.4 / 19.3% | +14% |
+| The frame | +3.4 / 3.3 / 3.3% | +7.6 / 6.4 / 6.5% | +1.5% |
+| Flakes (blobs) | 6,500 to 6,900 | 2,700 to 3,400 | 2,120 |
+| Peak over the scene | x1.44 (p90 1.78) | x1.38 (p90 1.68) | x1.33 (p90 1.78) |
+| Mean over peak | 0.70 | 0.55 | 0.46 |
+| Area / long side at 1440 lines | 8 / 4 px | 24 to 28 / 10 px | 57 / 15 px |
+
+Each flake's shape moved toward the measured one (fewer, longer, its peak and falloff nearer), but the near flakes the
+counts ask for double the share of the view brightened and the frame's gain: further from the target. **Off.** The
+hut, fence and tank tour and the light snow were not run (the owner stopped the long test batches).
+- Open: what the counts are of (the reference capture's 2,120 blobs were in a partly blocked view; its open view's
+  counts include flakes too faint to brighten a pixel by 3%), so the near densities may be the drawn quads, not the
+  visible ones.
+
+**Cost:** none (off). On: 117,400 snow slots asked for against 47,000; not measured.
+
+## D512: the weather's sounds as the reference data plays them (14 Dec 2026)
+
+**Context:** the user: "Make sure we get the proper AtmosphereKit weather audio hooked up too. This will replace our
+current weather audio", "we can delete our old added sound files for weather, since the AtmosphereKit ones replace
+them", and on the ducking: "get rid of it and use the atmospherekit audio as it's measured to be used." Until now the
+weather played our own recordings (17 Nov) through port/weather_mix: rain in three strengths, wind, a rumble and three
+kinds of thunder, turned down under the game's loud moments (D187, D207).
+
+**Decision:** the measured sound set (AtmosphereKit's `presets/audio/weather_sounds_sample.json`, its rules in
+`docs/runtime.md` sections 8 and 8.1, its Godot adapter `ak_audio.gd` as the reference) over the measured CC0 set of
+recordings, in place of the old mix (no switch: the user's "replace"; the old files are gone).
+- WeatherSphere `crates/weathersphere-core/src/sound_set.rs` (C: `ws_sound_set_*`), the parity set's numbers as they
+  are: 15 beds (light and medium rain on four fixed world axes, the close rain, the wind on four axes, its whistle, the
+  far rumble), their curves by their drivers, re-taken every 0.5 s and glided to with a 0.5 s time constant; the axes'
+  lean with the wind (1 + 0.4 x wind x dot(axis, upwind)); the wind beds' wobble (0.7 to 1) and pitch wander (-3 to +3
+  semitones), re-drawn every 0.55 to 1.15 s and glided to linearly; their low pass by the wind (3 to 8 kHz); start
+  offsets drawn in each bed's range; a bed stopped under 0.002; rain hits on the four axes every 0.2 to 1.5 s in light
+  rain only (gain 0.3 to 1, pitch +-2 semitones, no immediate repeat); the master 1.94 dB; each strike's thunder 0.15 s
+  a km after it, none past 25 km, its gain 1.3 at 1.55 km to 0.4 at 6.5 km, pitch -3 to +2 semitones, none of the last
+  5 variants again, at most 3 at once (a new one stops the oldest), -9.63 dB, from the strike's bearing; under shelter
+  the whole at 0.2 and low-passed to 600 Hz (linear in openness to 20 kHz), faded over 0.55 s. No ducking.
+- The drivers here: rain the rain falling where the camera is (D298's map, its rain not its snow); wind
+  (speed - 0.5) / 16 with our wind's m/s where the camera is (D299, with its gusts); thunder the measured strikes'
+  thunder value over 10 (`ThunderDriver`: the kit's sqrt(rate / full rate) is its thunder knob when the rate grows with
+  the knob's square, as its own lightning does), none with the player's lightning off, thinned with D457 in snow.
+- The files: WeatherSphere `data/sounds/weather` (20 Ogg Vorbis files, 2.3 MB, unchanged; CC0, NOTICE.md), copied next
+  to the exe by the build and packed by `tools/make_packages.ps1`. Decoded by the SDK's FFmpeg's Vorbis decoder, which
+  the SDK does not build: `bf/CMakeLists.txt`'s `bf_vorbis` compiles its three sources (the C inverse coupling,
+  `src/vorbis_dsp.c`); the Ogg pages are read in `weather_audio.cpp`. Resampled to 48 kHz as before.
+- Volume: Master x Weather (`bf_weather_volume`, the menu's Weather volume), glided over 0.1 s, so the slider is heard
+  at once and 0 is silent; Effects no longer touches the weather (the news window's storm too).
+- The state mixes: dead or on the deploy screen (the soldier neither on foot nor seated) out over 2.5 s and in over
+  2.5 s; out of a match, between rounds or under our menus out over 1 s and in over 2.5 s.
+
+**Removed:** `bf/data/sounds/weather/` (LICENSE.txt, Lightning_clouds.mp3, Lightning_strike-close.mp3,
+Lightning_strike-distant.mp3, Rain_medium.mp3, Rain_soft.mp3, Rain_storm.mp3, Thunder_distant.mp3,
+Wind_hurricane.mp3, Wind_tornado.mp3) from the repository and the build's and the package's lists (an existing build
+folder keeps its old copies until it is cleaned; nothing reads them). The game no longer calls port/weather_mix's
+loop mix or its ducking (`ws_mix`, `ws_mix_loop_targets`); its helpers (resampling, the strikes' placement, the
+storm's aim) stay in use. The news window's storm plays the new clips.
+
+**Result: not yet verified in game; to be checked after the PR** (the user: "Let's get it hooked up now and check it
+after PR. We can always do a hotfix, but I need snow committed so we can build the PR."). Checked: WeatherSphere's
+tests (the curves, silence until audible, the slider scaling all of it and 0 silent, the thunder's delay and three at
+most, no variant of the last five, the 2.5 s fade), its header's layouts, and the BF build.
+- **Not reproduced:** the gust factor on the wind's sounds (the wind driver takes our gusts where the camera is, not
+  the kit's separate factor); the close thunder's reverb and its pan mix (one panned voice); the exact surround weights
+  (directional beds equal-power between the corner speakers, the others front at 1 and back at 0.7, as the old mix);
+  per-direction shelter (one shelter for all, from D187's look); the match's start intro mute (no clean hook: the level
+  is silent while it loads, then the deploy screen's 2.5 s mute holds until the first spawn).
+- **Low pass:** two-pole, Q 0.707 (the kit names no slope).
+
+**Cost:** the mix of up to 15 beds and a few one-shots on the game's sound thread (not measured); the clips decoded on
+low-priority threads (about 45 MB of 48 kHz PCM, the far thunder 21 MB of it; each driver's clips let go a minute after it
+stops).
+
+## D515: the wind's camera shake as measured, in place of D193's jitter (14 Dec 2026), off
+
+**Context:** the user: "Make sure we get the camera shake from AtmosphereKit's measurements too, shared for the
+storms", "the camera shake from atmospherekit is intended to also replace our old camera shake during storm, but
+following the atmospherekit measured states and values. no 1st-person camera shake for tanks though", and "and no camera
+shake for 3rd-person cameras". D193's shake was a jitter of 6 to 18 Hz from 80% of the weather; the reference data's
+camera has no power above 6 Hz.
+
+**Decision:** `native_x_renderer_wind_shake` (**off**; the owner has `native_x_renderer_storm_sway` off): AtmosphereKit
+docs/runtime.md section 13: amount = max(0, (W - 8) / 2) x exposure x 1.5 (the measured level's scale), W = (speed -
+0.5) / 1.6 with our wind's m/s where the eye is (D299, its gusts), exposure 1 - shelter faded over 0.55 s; a smooth
+noise sway per unit amount, pitch 0.3 degrees at 0.8 Hz, yaw 0.3 at 1.2 Hz, roll 0.09 at 1 Hz, drawn as the picture's
+offset and turn in the lens pass (the aim stays); while the picture moves it is read bilinearly (WeatherSphere
+lens_ps.glsl, for every move of the picture: the cloud buffet, a strike's shove and the boss's quake too). Shared by
+every storm that blows (rain, snow, dust). Only on foot in first person: none in any vehicle (tanks included), none in
+a third-person camera (chase cameras, the kill camera, the deploy and spectator views).
+- **Removed:** D193's jitter in `Sky::Lens` (its buffet and three 37 to 109 rad/s sine sums) and its rule in `Sky`'s
+  sway (80% weather x the wind, on foot in the open, 2 s in, 0.5 s out). `native_x_renderer_storm_sway` keeps D189's
+  blurred edges (D194) and D222's shove; the menu's "Storm shake" still sets that switch.
+- **Not reproduced:** the 1 cm sway of position (no parallax at a picture's scale); the reference's re-triggered 1 s
+  shakes (their smooth sum stands in).
+- **Not measured:** the jeeps', boats' and planes' first-person views (none shaken here; the owner's say). D269's
+  buffet in cloud (planes) is not a storm's and stays.
+
+**Result:** built and checked to compile; **not run** (the owner stopped the long test batches). Expected at wind 10 in
+the open: pitch about 0.25, yaw 0.22, roll 0.09 degrees RMS, nothing above 2 Hz.
+
+**Cost:** none (off); on, a few multiplies a frame.
+
+## D524: WeatherSphere's NOTICE: Battlefield 1943 Reborn's permission, required by the build (14 Dec 2026)
+
+**Context:** the owner, after D509: "BF1943-Reborn is both Tek and My project, and I give the project explicit
+permission to use it." ... "In the BF repo, but with a NOTICE that BF1943 has explicit permission to use
+WeatherSphere. Outside usage is unauthorized. please scatter watermarks throughout our code too that requires this
+NOTICE present."
+
+**Decision:**
+- WeatherSphere's `NOTICE` (its commit 7572622) says it plainly: the copyright, all rights reserved; one
+  "Permission:" line (the Battlefield 1943 Reborn project, its maintainers and contributors may use, copy, modify,
+  build and distribute WeatherSphere as part of it); any use outside Battlefield 1943 Reborn is unauthorized without
+  the copyright holder's written permission; the NOTICE goes, unchanged, with every copy. Its ID is
+  `WS-NOTICE-BF1943-1ca5ce3e` (the first 8 hex digits of the line's SHA-256). The CC0 data credits stay, listed.
+  Its `LICENSE` (and `LICENSE-WeatherSphere.md` here): the permission is on the condition that the NOTICE is kept.
+- The build requires it: WeatherSphere's configure (`cmake/WeatherSphereNotice.cmake`), its shaders' embedding and
+  its Rust core's `build.rs` stop with "WeatherSphere: NOTICE missing or altered; see LICENSE" when the NOTICE is
+  missing or its permission line altered.
+- Marks in the program, each a string the program keeps: one in the Rust core's root and each of its 12 modules,
+  one in its C interface (`ws_notice()`, `ws_notice_id()` added), one in `ws::SetHost`, the Diligent backend's five
+  passes, the port's three wrappers and this renderer's host (`weathersphere_host.cpp`); and the line
+  `// WeatherSphere WS-NOTICE-BF1943-1ca5ce3e — see NOTICE` in each of WeatherSphere's 80 embedded shader constants
+  (after `#version` where one starts with it, so `WithSafeFetch` and `NXR_SKY_DEFINES` still put their lines there).
+  The renderer's own shaders (`community_show_glsl.h`) get no mark.
+- The game logs once, when the sky first asks for the host: "WeatherSphere 0.1.0 — WS-NOTICE-BF1943-1ca5ce3e — used
+  with permission by Battlefield 1943 Reborn; see NOTICE".
+- The packages carry WeatherSphere's `NOTICE`, `LICENSE`, `LICENSE-EARLIER.md` and `LICENSE-WeatherSphere.md` in
+  `licences` (`tools/make_packages.ps1`); `tools/check_package.ps1` fails without the first two.
+
+**Cost:** none to speak of: one pointer store where a part starts, one log line, a comment line in each shader (the
+pipeline cache builds those shaders once more).
+
+## D520 — The weather chosen by type, storm and intensity, from the original's measured weather (2026-12-13, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026: "We should also maybe separate our weather into categories then, especially on the
+custom match and server settings. Rain, Snow, Dust; and then their own storm selection, such as Thunderstorm or
+Hurricane for Rain, Blizzard for Snow, and Sandstorm for Dust". Then: "Let's have 'Intensity' be 'Storm Type', and have
+Intensity as it's own presets below Storm Type ... This automatically adjusts the slider settings below to their
+measured presets, and still allows users to customize them by change any one of them (which automatically sets the
+Intensity setting to 'Custom')", "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the
+default weather without a storm type", and "Have [the measurement session] assist with your measurements". The user chose the existing
+hurricane (D224) for Rain > Hurricane, and the temperature in the match's synced state.
+
+**What:**
+- Three rows in Custom Match, F9 and the server manager:
+  - Weather type: Clear sky, Rain, Snow, Dust.
+  - Storm type: None (Fair), Thunderstorm, Hurricane, Blizzard, Sandstorm.
+  - Intensity: a storm's Storm - Light, Medium, Heavy or Full.
+  Choosing one sets the cloud, weather, wind and fog rows and the storm type. Moving any of those four afterwards makes
+  the intensity Custom. Behind `bf_weather_categories` (on); off, the old Storm type row.
+- WeatherSphere `cpp/port/weather_presets.*` (WS branch weather-categories, 348c194 and 07b939e) holds the lines and
+  values. The server's copy is `server/gmhost.py` (WEATHER_LINES, WEATHER_VALUES); `tools/test_weather_presets.py`
+  compares the two.
+  - Fair = the original's Rain, Snow and Sand/Dust presets. Full = its Thunderstorm, Blizzard and Sand/Dust Storm.
+  - Light to Heavy are a straight line in the knobs between them. That is the method; the steps are not in the
+    original, which has only full storms and no hurricane. The hurricane takes the thunderstorm's values.
+  - Mapping (the intensity-curves.md):
+    - cover = clouds/10;
+    - weather from the precipitation through the rain's ramp;
+    - wind = (W/10)^1.5;
+    - fog = the fog knob/10;
+    - temperature: -1.1 C for snow, 39-49 C for dust, 15 C for rain.
+- The match's world carries the line, level, temperature and dust after every other part of both messages (10 bytes;
+  a peer from before reads none of it). Both hosts send it: gm_host.cpp (cvars bf_world_weather_preset,
+  bf_world_temperature, bf_world_dust) and gmhost.py (--weather-preset, --storm-type, --temperature, --dust).
+- A player's game, while the match sends a preset and its weather system is on, sets three renderer settings and
+  restores the player's own afterwards:
+  - the temperature (native_x_renderer_temperature);
+  - the rain everywhere for rain and snow (native_x_renderer_rain_here), from the weather through the ramp. The user:
+    "Fair is no rain, what?". The renderer's weather alone rains only under the storm's clouds, which reach the whole
+    map at 100%.
+  - the lightning switch, held off below a thunderstorm's or hurricane's Medium. The user: "lightning shouldn't start
+    until Medium".
+- Old settings and server configs load. With no preset saved, the nearest preset by weather is named for them; their
+  values are unchanged.
+- Translated into fr, de, it, es and ja.
+
+**Checked:**
+- Builds compile with no errors.
+- test_weather_presets.py: OK (8 lines, 24 rows; ids both ways; old mapping).
+- A gmhost.py harness:
+  - An old config at 90% weather is named thunderstorm_heavy.
+  - Answers carry the 10-byte part.
+  - An admin's ask with the part is taken and noted.
+  - Classic sends none.
+- manager.clean_config: an old server.json at 90% gives thunderstorm_heavy; 20% gives clear; 100% with a hurricane
+  gives hurricane_full; "blizzard" (13 Dec's first name) gives blizzard_full.
+- Runs under source/runs, windowed, BF_LOOPBACK_ONLY=1:
+  - wx_menu: Custom Match's Weather tab. Snow, then Blizzard (Storm - Full), then Storm - Heavy, then Custom once Cloud
+    cover was moved.
+  - wx_old_f9: the user's own saved match with no preset loaded as clear and hosted. F9 chose Snow > Blizzard >
+    Storm - Medium. The host echoed blizzard_medium and the snow switched on at -1.1 C.
+  - wx_clear, wx_rain and the cut batch's hosted presets, which said the presets in their logs.
+- In wx_rain and wx_old_f9, nothing fell where the player stood. That is what the rain-everywhere setting above fixes.
+- No firewall rule added.
+
+**Not checked:**
+- The rain-everywhere and lightning settings in a game: they were built after the runs, inside the user's time limit.
+- The other storm steps in a game: only a cut set ran.
+- The server manager's page in a browser.
+- The lightning steps the user asked for next: "Distant thunder on light, only in the clouds at Medium, clouds and
+  strikes at Heavy, and increased frequency at Full". This needs the renderer's and WeatherSphere's lightning code,
+  which this task does not touch. The level is already sent to every player for it. Against AtmosphereKit's measured
+  lightning (docs/runtime.md section 17): in-cloud 2.5 clamp((thunder - 2) / 6) a second; ground strikes from thunder
+  6.6, about 21 a minute at 9 to 10. Our steps' thunder knob: 6.25, 7.5, 8.75, 10. So Medium with no strikes departs
+  from the original (its first strike is at 6.6); the user wins. Heavy's rate (about 11 a minute, half of Full's) is
+  derived.
+- Dust is still drawn by nothing.
+
+## D521 — The lightning by the storm's intensity: distant thunder, in the clouds, bolts, more bolts
+
+**The user, 13 Dec 2026:** "Distant thunder on light, only in the clouds at Medium, clouds and strikes at Heavy, and
+increased frequency at Full", and "Refer to [the] AtmosphereKit for the measured data". Before this,
+the lightning followed the weather alone (slots of 16 s down to 5 s from 60 % to 95 %), and D520 only held the
+player's lightning switch off below Medium.
+
+**What changed** (behind `native_x_renderer_lightning_step`, -1 by default: the lightning by the weather, as before):
+- WeatherSphere `lightning.rs` (`step_stream`, `flash_in_step_slot`, `step_strikes`, `step_sky_flash_at`, WS 4a13718).
+  Each step has up to two streams of slots, each with its own seed, so every player still sees the same strikes:
+  - Light: an unseen flash 5 to 8 km off once in 20 s, heard only (the clouds' rumble 15 to 23 s later);
+  - Medium: flashes inside the clouds once in 4 s, no bolts;
+  - Heavy: those, and bolts to the ground once in 5.5 s;
+  - Full: those, the bolts once in 2.75 s.
+- `sky.cpp`: the strikes, the sky's flash, the bolt drawn and the storm's shove take the step's streams when it is set
+  (`RecentFlashes`). A distant flash is never drawn, lit or felt.
+- `world_sync.cpp` `ApplyClimate`: a thunderstorm or hurricane sets its level's step; Fair rain, snow, a blizzard and
+  dust set 0; a Custom intensity or no preset leaves the lightning by the weather. The player's own Lightning switch
+  still turns it all off.
+
+**Against AtmosphereKit's measured lightning** (`docs/runtime.md` section 17, the `intensity-curves.md`):
+- The original's ground strikes are about 21 a minute at its thunder knob 9 to 10, period about 2.75 s: Full's stream
+  uses that period.
+- Heavy's 5.5 s (about 11 a minute) is derived, half of Full's: the ramp between 6.6 and 9 was not measured.
+- The original's first strike is at thunder 6.6, below Medium's 7.5. Medium with no bolts is the user's rule.
+- The original's in-cloud flashes (2.5 clamp((thunder - 2) / 6) a second) are faint cards that add no light. Ours
+  light the clouds, so they come once in 4 s at every step from Medium (the measured rate is nearly the same from
+  Medium to Full).
+
+**Checked** (hosted runs from copies under runs\, about 83 s of strikes each, dev builds log every strike):
+
+| Preset | Step | Strikes heard |
+|---|---|---|
+| rain (Fair) | 0 | none |
+| thunderstorm_light | 1 | 2, both the clouds' rumble, 6.4 and 6.7 km off; none seen |
+| thunderstorm_medium | 2 | 12 in the clouds, no bolts |
+| thunderstorm_heavy | 3 | 12 in the clouds, 9 bolts (1 close) |
+| thunderstorm_full | 4 | 12 in the clouds, 13 bolts (1 close) |
+
+- WS tests: the step counts over 10 minutes are in range (Heavy 100 to 110 bolts, Full 210 to 219) with no storm in
+  the world.
+- Rain (Fair) now rains over the player (D520's rain everywhere: 0.68 from the weather), which it did not before.
+
+**Not checked / open:**
+- In a match the storm's placement drops strikes where it is weak, so Heavy heard about 6.5 bolts a minute and Full
+  about 9.4, not 11 and 21. Full is still more frequent than Heavy, as the user asked. Matching the measured rate
+  would mean shorter slots or keeping every bolt in the storm: left for the user's say.
+- The hurricane's steps and a step changed mid-match from F9 were not run.
+
+## D522 — A dynamic storm's intensity wanders between Storm - Light and Full on the reference data's timer
+
+**The user, 14 Dec 2026:** "when dynamic storm is enabled, this should follow the atmospherekit's measured weather
+changes, so it can randomly curve between light, medium, heavy, and full based on the same timer."
+
+**What changed** (behind `bf_world_storm_wander`, on; off, the dynamic storm builds over the round as before):
+- WeatherSphere `cpp/port/storm_wander.h/.cpp` (engine-independent): AtmosphereKit's weather changes
+  (`docs/runtime.md` section 6, `random_interval`), with the values from the weather-spec-package.md, "UPDATE
+  2026-12-14: random weather changes":
+  - the interval, uniform 200 to 300 s [decoded; the live intervals 212, 254 and 264 s fit];
+  - the change over 0.35 x the interval (70 to 105 s), from the current blended state [decoded, live];
+  - alpha linear in time; clouds, wind and fog by quad_in_out(alpha); rain, snow and thunder by
+    quad_in_out(alpha)^3.1, so they lag the clouds [decoded, live];
+  - no filters: no avoid-repeat, no cloud-shift filter, no multipliers, so a step may be picked again [decoded];
+  - the pool, Storm - Light to Full with even weights [chosen: the reference data has only full storms]. Its rain
+    climate was seen going Light Rain, Rain, Thunderstorm; random picks only here, no sequence.
+- `gm_host.cpp`: with the dynamic storm on and a storm type chosen (thunderstorm, hurricane, blizzard, sandstorm), the
+  host runs it in place of the round's build and sets the clouds, weather, wind, fog, temperature, dust and the level.
+  The level said is the one the thunder has gone past halfway to. Every player gets it through D520's climate sync,
+  and the lightning follows its step (D521). An admin choosing another line, or a level the wander is not between,
+  starts it again from there. Cvars `bf_world_storm_wander_min`, `_max` (200, 300 s) and `_blend` (0.35); dev builds
+  take `BF_DEV_STORM_WANDER=min,max,blend` for tests (passed to the match's server).
+- The server manager's Python host has no dynamic storm, so nothing changes there.
+
+**Checked** (a hosted run from a copy under runs\, Thunderstorm - Medium, dynamic storm on, a 35 to 40 s test
+timer at 0.6): the host went Medium, then Heavy (over 21 s), then Full (22 s), then Full again (a repeat, 24 s).
+The clouds, wind and fog moved smoothly through each change while the rain lagged (at 47 %: clouds 90 to 92 %,
+weather 85.0 to 85.2 %). The level switched halfway through each change, and the player's game took each step
+(lightning step 2, 3, 4).
+
+**Not checked:** a hurricane, blizzard or sandstorm wandering; a full-length 200 to 300 s timer; an admin's F9 change
+mid-wander. Whether the category's Soft weather (D523) belongs in the pool was asked of the user; until they answer,
+it never is.
+
+## D523 — Soft: a category's weather with no storm, and the calm in a dynamic storm's wander
+
+**The user, 14 Dec 2026:** "Correction on the 'None' option earlier for weather intensity. This should be measured as
+'Soft', and such as rain, is the state where it's wet and dripping, but no raining. For snow, this would be snow
+covering the ground, but vary rare amount of snow particles falling down." On dust: "You're correct on Dust" (settled
+dust cover with almost no airborne dust). On D522's pool: "Yes, include Soft".
+
+**What changed:**
+- The Storm type's "None" and the level "Fair" are **Soft** in Custom Match, F9 and the server manager, in all five
+  languages. Ids are unchanged (`rain`, `snow`, `dust`; `rain_soft` is also read), and old configs' None/Fair read as
+  Soft. An old weather percentage that rained (55 % and over) is now named its storm's Storm - Light at least, since
+  a Soft rain rains no more.
+- The values (WeatherSphere `weather_presets.cpp`, gmhost.py the same). The reference data has no Soft presets
+  (the weather-spec-package.md, "UPDATE 2026-12-14: Soft states"), so its measured pieces are used and the rest
+  is chosen:
+  - Rain: clouds 75 %, wind 16 % (the reference data's Overcast) and fog 30 % [chosen: its Overcast and Foggy fogs are
+    fog weathers]; weather 50 %, under the rain's 55 %, so nothing falls [chosen]; no lightning (step 0). Each game
+    holds the ground wet at 0.55 (`native_x_renderer_ground_wet`; the reference data's Wet in Foggy).
+  - Snow: clouds 70 %, wind 9 %, fog 50 % (Light Snow); weather 58.3 %, a precipitation of 0.02: a very rare few
+    flakes [chosen: the reference data's low-snowfall flake rate is unmeasured]. Each game holds the snow cover at
+    0.5 (`native_x_renderer_snow_cover`; Light Snow's cover) [holding it with almost no snowfall is the user's
+    design: the reference data never does].
+  - Dust: clouds 70 %, wind 3 %, fog 10 % (Sand/Dust); the dust knob at 3, where its airborne dust is
+    clamp((dust - 3) / 7) = 0. Dust is still not drawn.
+  - A storm's Soft (thunderstorm, hurricane, blizzard, sandstorm) is its category's.
+- D522, updated: the wander's pool is Soft and Storm - Light to Full, with even weights [chosen]. Soft is the calm
+  between storms. Its level 0 sets lightning step 0 and the category's ground holds.
+- The F9 panel shows the new key "SOFT" title-cased, apart from the soft shadows' "Soft" (a plural adjective in
+  French, Italian and Spanish).
+
+**Not built** (no such controls exist yet): puddles at 0.35 coverage and sharpness 40; roof drips at the wet-only
+rate (Wet x 0.01 x 250 a metre a second x the line's length, about 4.4 a second on a 1.9 m line); the wetting (50 s)
+and drying (333 s) into and out of Soft, which is held at once; the snow cover's build (0.0075 a second) and melt
+(about 90 s); the dust cover's build (30 s) and clearing (60 s windy, 180 s calm, 60 s under rain).
+
+**Checked:** tools/test_weather_presets.py (the C++ and Python tables and ids match; old configs map as above). On a
+build without the wet-gloss work (before the user's note that those shots show old weather), the hosted Rain and
+Snow runs said the preset and held the ground (wet, snow cover); those numbers were 0.59 and 1 then. The shots for
+this entry come from the local/weather-categories worktree, which merges pr/wet-gloss (see the commit after this).
+
+**D521, update (14 Dec 2026).** In a match, Heavy and Full gave fewer bolts than meant: about 6.5 and 9.4 a minute
+against 11 and 21. A strike is placed in the storm's cell and dropped where the storm is weak there; the clouds are not
+the cause (Storm - Full's cover is already 100 %). The user: "Yes, match it". Now a step's slot that loses its strike
+puts it again, up to 8 times (WeatherSphere `STEP_TRIES`), so each slot has its strike, still where the storm is strong.
+WeatherSphere's test: Full under a 6 km storm gives its 200 to 219 bolts in 10 minutes (105 with one try).
+With D512's measured sound set (14 Dec 2026) each strike's thunder still comes from these strikes (LightningStrikes),
+so the steps drive it; its distant-thunder bed follows the weather (ThunderDriver), which rises with the steps, and is
+silent at step 0 (no storm, Soft).

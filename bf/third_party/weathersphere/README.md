@@ -125,12 +125,17 @@ one differs from what the spec makes. A spec describes a block as it is and is n
 
 ## Licence
 
-Licensed under either of
+All rights reserved. The copyright holder grants Battlefield 1943 Reborn, its maintainers and its contributors
+permission to use, copy, modify, build and distribute WeatherSphere as part of that project; any other use needs the
+copyright holder's written permission. See [LICENSE](LICENSE).
 
-- MIT License ([LICENSE-MIT](LICENSE-MIT))
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+Versions published before 13 December 2026 were released under the MIT License or the Apache License, Version 2.0,
+and keep those grants: see [LICENSE-EARLIER.md](LICENSE-EARLIER.md). Third-party assets keep their own licences:
+see [NOTICE](NOTICE). Keep the NOTICE file, unchanged, with any copy.
 
-at your option. Keep the [NOTICE](NOTICE) file with any copy.
-
-Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in WeatherSphere, as
-defined in the Apache-2.0 licence, shall be dual licensed as above, without any additional terms or conditions.
+The build checks the NOTICE: CMake's configure (`cmake/WeatherSphereNotice.cmake`), the shaders' embedding
+(`cmake/embed_glsl.cmake`) and the Rust core's `build.rs` stop with "WeatherSphere: NOTICE missing or altered; see
+LICENSE" when it is missing or its permission line is altered. Its ID (`WS-NOTICE-BF1943-1ca5ce3e`, from the line's
+SHA-256) is in the program: `weathersphere_core::NOTICE_ID`, `ws_notice_id()` and `ws_notice()` in the C interface,
+`WEATHERSPHERE_NOTICE_ID` in the generated `weathersphere_notice.h`, a mark in each part, and a line at the top of
+each embedded shader.

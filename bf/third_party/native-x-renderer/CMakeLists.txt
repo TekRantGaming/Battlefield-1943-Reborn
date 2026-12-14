@@ -111,7 +111,7 @@ add_library(native_x_renderer STATIC
     src/overlay.cpp
     src/pregame.cpp
     src/aa.cpp
-    src/grass.cpp
+    src/terrain.cpp
     src/gtao.cpp
     src/christmas.cpp
     src/christmas_look.cpp
@@ -131,9 +131,11 @@ add_library(native_x_renderer STATIC
     src/shadows.cpp
     src/fluid.cpp
     src/sky.cpp
+    src/snow_trail.cpp  # D501: the snow's trail field (WeatherSphere's kSnowTrailCS)
     src/weathersphere_host.cpp  # WeatherSphere's host (ws::Host) over Diligent and the game (layout plan step 7)
     src/weapon_export.cpp
     src/weapon_skin.cpp
+    src/wet_bake.cpp  # D470: the mesh's frame in the wet copies' texture space
     src/motion_blur.cpp
     src/taa.cpp
     src/xess.cpp

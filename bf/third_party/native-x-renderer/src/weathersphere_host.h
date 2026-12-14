@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-WeatherSphere.md.
 //
 // NativeXRenderer - WeatherSphere's host (ws::Host, weathersphere/host.h) for this renderer: the adapter between

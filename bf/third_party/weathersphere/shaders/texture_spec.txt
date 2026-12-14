@@ -1,0 +1,18 @@
+# WeatherSphere: the fog pass's textures, their slots, formats and channels (the spec the checks hold them to).
+#
+# Checked by tools/ws_glsl.py check (the fog pass, sky_fog_ps: each one on its binding; every program: no two resources on
+# one slot; the data file's channels against the format; backends/diligent/puddle_textures.h's kFogTextureSpec the
+# same names, formats and neutral texels as here) and by the renderer at the fog pass's first use (NativeXRenderer's
+# Sky::CheckFogTextures: what is bound has this format, or an error is logged and the neutral texel is bound).
+# A texture missing at run time gets its neutral texel, 1 x 1: the shader leaves a 1 x 1 texture's effect out
+# (textureSize > 1), and the texel itself is never a debug colour (flat normals 0.5, nothing 0).
+#
+# name            binding  format         data file (or -: made at run time)   neutral texel (rgba, 0-255; - none)
+puddleNoiseTex    30       R8_UNORM       data/puddles/puddle_noise.png         0 0 0 255
+puddleRippleTex   31       RGBA8_UNORM    data/puddles/puddle_ripples.png       128 128 128 128
+dripTex           32       RGBA8_UNORM    data/particles/drip_noise.png         0 128 128 0
+snowScatterTex    33       RGBA8_UNORM    data/particles/snow_scatter.png       128 128 128 80
+snowNormalTex     37       RGBA8_UNORM    data/particles/snow_normal.png        128 128 128 128
+snowSweptTex      38       RGBA8_UNORM    data/particles/snow_swept.png         128 128 128 128
+snowShelterTex    39       RGBA16_FLOAT   -                                     -
+snowTrailTex      40       R8_UNORM       -                                     -

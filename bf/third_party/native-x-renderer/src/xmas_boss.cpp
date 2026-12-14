@@ -17,7 +17,7 @@
 
 #include <native_x_renderer/native_x_renderer.h>  // BossScene
 #include "glsl.h"
-#include "grass.h"  // TerrainFrame
+#include "terrain.h"  // TerrainFrame
 #include "sky.h"    // SkyLightUnderClouds
 
 using namespace Diligent;

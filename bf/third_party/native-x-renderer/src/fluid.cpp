@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// MIT OR Apache-2.0 (LICENSE-WeatherSphere.md); one change by TekRantGaming and contributors stays under LICENSE;
+// all rights reserved (LICENSE-WeatherSphere.md); one change by TekRantGaming and contributors stays under LICENSE;
 // the port keeps threejs-particle-fluids' own MIT notice (Daniel Greenheck and Bryan Amrein).
 //
 // NativeXRenderer - a GPU particle fluid (fluid.h; D227). Ported from threejs-particle-fluids (MIT, Daniel Greenheck

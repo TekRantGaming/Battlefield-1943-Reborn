@@ -1,9 +1,16 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! Rough air in cloud on a pad's sticks (the buffeting): a vehicle's sticks nudged as the bumps come while it is
 //! inside a cloud. D269 (30 Nov 2026), D286 (1 Dec 2026). Ported from the game port's C++ (`cpp/port/buffet_input`,
 //! layout plan step 5) operation for operation: the same sticks for every input.
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::buffet) - see NOTICE"
+);
 
 use crate::cpp;
 

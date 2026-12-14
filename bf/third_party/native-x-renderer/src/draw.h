@@ -15,6 +15,7 @@
 #pragma once
 
 #include <native_x_renderer/native_x_renderer.h>
+#include "wet_bake.h"
 #include <rex/graphics/pipeline/shader/spirv_translator.h>
 
 #include <array>
@@ -37,7 +38,7 @@
 #include "TextureView.h"
 #include "camera_vote.h"
 #include "gtao.h"
-#include "grass.h"
+#include "terrain.h"
 #include "motion.h"
 #include "pipelines.h"
 #include "scale.h"
@@ -302,7 +303,7 @@ class DrawPath {
   void SetProjectionVote(bool on) { projection_vote_ = on; }
   // With its draws' viewport depth range (Battlefield 1943 maps the world's depth to 0.0047 down to 0, reversed).
   bool TakeProjection(GtaoProjection& out, float& z_min, float& z_max);
-  // The grass prototype (grass.h): the main view's terrain draws are kept in `terrain` (null: none).
+  // The main view's terrain draws are kept in `terrain` (terrain.h; null: none).
   void SetTerrainCapture(TerrainFrame* terrain) { terrain_ = terrain; }
   // D427: the main view's camera in each depth partition from the world's draws the matrix table lists (a
   // view-projection at c12; or a matrix there with the object's world at c16, tried as both the view-projection and
@@ -317,7 +318,13 @@ class DrawPath {
   // `index_counts` holds pairs: an index count, the first register of the model's world matrix.
   // D217: the vehicles' bodies, by their draws' index counts (pairs as SetModelLamps's: an index count, a register),
   // wet in the rain as the first person weapon is (their colour texture drawn with a wet copy); null: none.
-  void SetWetModels(const std::vector<uint32_t>* index_counts) { wet_models_ = index_counts; }
+  // D482: with each pair, the model's controls (wet_bake.h's WetModelClear).
+  void SetWetModels(const std::vector<uint32_t>* index_counts, const std::vector<WetModelClear>* clears) {
+    wet_models_ = index_counts, wet_model_clears_ = clears;
+  }
+  // D470: the weapon's and the vehicles' meshes baked into their colour textures' space as they are drawn wet
+  // (wet_bake.h), for the weather on their surface in the mesh's own space (native_x_renderer_wet_surface_model).
+  void SetWetSurfaceModel(bool on) { wet_surface_model_ = on; }
   void SetModelLamps(const std::vector<uint32_t>* index_counts, void (*report)(uint32_t, const Mat4d&)) {
     model_lamp_counts_ = index_counts;
     model_lamp_report_ = report;
@@ -378,6 +385,34 @@ class DrawPath {
   // The count; clears the kept draws. Binds its own targets.
   uint32_t DrawXmasPalms(Diligent::ITextureView* color, Diligent::ITextureView* depth);
   bool HasXmasPalms() const;
+  // D432: the draws kept out of the ambient occlusion (Profile::ao_keep_out_vertex_shaders), kept while `on` (set
+  // every frame by the renderer: native_ao_keep_out with the occlusion on).
+  void SetAoKeepOutShaders(const uint64_t* hashes, size_t count) {
+    for (size_t i = 0; i < std::size(ao_keep_out_vs_); ++i) ao_keep_out_vs_[i] = i < count ? hashes[i] : 0;
+  }
+  void SetAoKeepOut(bool on) { ao_keep_out_on_ = on; }
+  bool HasAoKeepOut() const;
+  // This frame's kept draws drawn again into `mask` (R8_UNORM, one sample, cleared to 0 by the caller) as 1 where their
+  // depth is what `depth` holds (the main view's one-sample depth, the same size). The count; clears the kept draws.
+  uint32_t DrawAoKeepOut(Diligent::ITextureView* mask, Diligent::ITextureView* depth);
+  void ClearAoKeepOut();
+  // D447, D448: the surface weather's mask (Profile::surface_mask_shaders), its draws kept while `on` (set every frame
+  // by the renderer: any of its users on). DrawSurfaceMask: this frame's kept draws drawn again into `mask` (RGBA8, one
+  // sample, cleared to 0 by the caller), each into its channels, where it is the nearest thing (a draw that wrote
+  // depth: its depth equal to what `depth` holds; one that did not, a decal: by its own depth test). The count; clears
+  // the kept draws.
+  void SetSurfaceMaskShaders(const native_x_renderer::Profile::SurfaceMaskShader* shaders, size_t count) {
+    for (size_t i = 0; i < std::size(surface_mask_); ++i) surface_mask_[i] = i < count ? shaders[i] : native_x_renderer::Profile::SurfaceMaskShader{};
+  }
+  // (D475: `channels` the mask's channels drawn: all with snow; only alpha, the run-offs' keep-out, in rain alone.)
+  void SetSurfaceMask(bool on, uint8_t channels = 15) { surface_mask_on_ = on && channels; surface_mask_channels_ = channels; }
+  void SetSurfaceMaskVehicles(bool on) { surface_mask_vehicles_ = on; }  // D481: the vehicles' draws in its alpha
+  // D504: the vehicles' draws marked in its alpha at 0.8 (no lying snow on them), with snow lying.
+  void SetSurfaceMaskSnowVehicles(bool on) { surface_mask_snow_vehicles_ = on; }
+  // D507: the vehicles' bodies (the D217 list) left out of the blocker map while it snows (no lee behind them).
+  void SetBlockerSkipVehicles(bool on) { blocker_skip_vehicles_ = on; }
+  bool HasSurfaceMask() const { return !surface_draws_.empty(); }
+  uint32_t DrawSurfaceMask(Diligent::ITextureView* mask, Diligent::ITextureView* depth);
   // D191: the window glass's draws of this frame drawn again into `mask` (R32 float, cleared to 0 by the caller): each
   // pixel the nearest pane's depth, untested (the reflection's pass tests it against the world's depth). The count.
   uint32_t DrawGlassMask(Diligent::ITextureView* mask, bool sea = false, Diligent::ITextureView* depth = nullptr);
@@ -503,6 +538,7 @@ class DrawPath {
   // D416: what this draw's pixel shader samples of the Christmas look's textures (XmasNote, in the bindings' loop).
   void XmasNote(uint32_t fetch_constant, const rex::graphics::SpirvShader& pixel_shader);
   bool xmas_on_ = false;       // ChristmasOn() at this draw
+  bool snow_grass_on_ = false;  // D428: the grass white now (SnowGrassOn) at this draw
   uint32_t xmas_snow_draws_ = 0;  // D419: this frame's particle draws made snow
   uint8_t xmas_kind_now_ = 0;  // the kind of the palm texture this draw samples (0: none)
   uint8_t xmas_head_now_ = 0;  // D421: the kind of the head or kit texture this draw samples (0: none)
@@ -524,6 +560,34 @@ class DrawPath {
   std::vector<uint8_t> xmas_data_;
   Diligent::RefCntAutoPtr<Diligent::IShader> xmas_palm_ps_[16];
   uint32_t xmas_palm_failed_ = 0;  // a bit per interpolator whose shader did not compile
+  // D432: the draws kept out of the ambient occlusion (XmasDraw's record: the same replay).
+  void KeepAoKeepOutDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification,
+                         const PipelineState& state, const Diligent::Viewport& viewport, const Diligent::Rect& scissor,
+                         Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,
+                         uint32_t vertex_count);
+  void KeepSurfaceMaskDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification,
+                           const PipelineState& state, const Diligent::Viewport& viewport, const Diligent::Rect& scissor,
+                           Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,
+                           uint32_t vertex_count, uint8_t channels);
+  native_x_renderer::Profile::SurfaceMaskShader surface_mask_[24] = {};
+  bool surface_mask_on_ = false;
+  uint8_t surface_mask_channels_ = 15;  // D475
+  bool surface_mask_vehicles_ = false;  // D481
+  bool surface_mask_snow_vehicles_ = false;  // D504
+  bool blocker_skip_vehicles_ = false;  // D507
+  bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
+  bool surface_failed_ = false;
+  std::vector<XmasDraw> surface_draws_;
+  std::vector<uint8_t> surface_data_;
+  Diligent::RefCntAutoPtr<Diligent::IShader> surface_ps_;
+  Diligent::RefCntAutoPtr<Diligent::IShader> surface_cloth_ps_;  // D485
+  Diligent::RefCntAutoPtr<Diligent::IShader> surface_vehicle_ps_;  // D504
+  uint64_t ao_keep_out_vs_[4] = {};
+  bool ao_keep_out_on_ = false;
+  bool keep_out_failed_ = false;
+  std::vector<XmasDraw> keep_out_draws_;
+  std::vector<uint8_t> keep_out_data_;
+  Diligent::RefCntAutoPtr<Diligent::IShader> keep_out_ps_;
   void KeepSkinDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
                     const Diligent::Viewport& viewport, const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer,
                     uint64_t index_offset, Diligent::VALUE_TYPE index_type, uint32_t vertex_count);
@@ -726,7 +790,7 @@ class DrawPath {
   const std::vector<uint32_t>* intact_counts_ = nullptr;  // D222
   void (*intact_report_)(uint32_t, const float*, uint32_t) = nullptr;
   bool intact_all_ = false;  // NXR_ROOMS_PARTS
-  TerrainFrame* terrain_ = nullptr;  // the grass prototype's (grass.h)
+  TerrainFrame* terrain_ = nullptr;  // the frame's terrain (terrain.h)
   // D427 (SetXmasViewCapture): each partition's candidate cameras and how many draws had each.
   struct XmasViewBand {
     TerrainFrame::Partition part;
@@ -904,6 +968,11 @@ class DrawPath {
   bool vehicle_draw_ = false;                        // D217: this draw is a vehicle's body (wet_models_)
   bool vehicle_relief_ = false;                      // D217: this texture of it is not its colour
   const std::vector<uint32_t>* wet_models_ = nullptr;  // D217
+  const std::vector<WetModelClear>* wet_model_clears_ = nullptr;  // D482
+  const WetModelClear* vehicle_clear_ = nullptr;                   // D482: this vehicle draw's controls
+  bool wet_surface_model_ = false;                     // D470
+  Diligent::ITextureView* wet_bake_view_ = nullptr;    // D470: this draw's colour texture with a wet copy
+  uint32_t vehicle_world_register_ = ~0u;              // D470: this vehicle draw's world matrix's first register
   uint32_t weapon_constants_ = 0;  // how many float constants the weapon's draw's vertex shader takes (bones: many)
   float world_py_ = 0.0f;
   float weapon_px_ = 0.0f, weapon_py_ = 0.0f;

@@ -28,9 +28,12 @@ sky kRainMapBindings vulkan/sky/rain_map_bindings.glsl
 sky kRainMapCS vulkan/sky/rain_map_cs.glsl
 sky kWindMapBindings vulkan/sky/wind_map_bindings.glsl
 sky kWindMapCS vulkan/sky/wind_map_cs.glsl
+sky kSnowShelterBindings vulkan/sky/snow_shelter_bindings.glsl
+sky kSnowShelterCS vulkan/sky/snow_shelter_cs.glsl
+sky kSnowTrailCS vulkan/version.glsl vulkan/sky/snow_trail_cs.glsl
 sky kSeaPS vulkan/sky/sea_ps.glsl
 sky kLensPS vulkan/sky/lens_ps.head.glsl lib/sky/lens.glsl vulkan/sky/lens_ps.glsl
-sky kWetPS vulkan/sky/wet_ps.head.glsl lib/sky/wet.glsl lib/sky/wet_darkening.glsl vulkan/sky/wet_ps.glsl
+sky kWetPS vulkan/sky/wet_ps.head.glsl lib/sky/wet_darkening.glsl lib/sky/wet.glsl vulkan/sky/wet_ps.glsl
 storm kGlsl lib/sky/storm.glsl
 sun_rays kVS vulkan/sun_rays/vs.glsl
 sun_rays kConstants vulkan/version.glsl vulkan/blocks/sun_rays_constants.glsl vulkan/sun_rays/constants.glsl
@@ -76,3 +79,6 @@ cloud_mass kCommon vulkan/version.glsl vulkan/blocks/cloud_mass_constants.glsl v
 cloud_mass kClearCS vulkan/cloud_mass/clear_cs.glsl
 cloud_mass kMoveCS vulkan/cloud_mass/move_cs.head.glsl lib/cloud_mass/move.glsl vulkan/cloud_mass/move_cs.glsl
 cloud_mass kResolveCS vulkan/cloud_mass/resolve_cs.glsl
+particles kSimCS vulkan/version.glsl vulkan/blocks/particle_constants.glsl vulkan/particles/bindings.glsl lib/particles/particles.glsl lib/particles/world.glsl vulkan/particles/sim_cs.glsl
+particles kDrawVS vulkan/version.glsl vulkan/particles/draw_define.glsl vulkan/blocks/particle_constants.glsl vulkan/particles/bindings.glsl lib/particles/particles.glsl vulkan/particles/draw_vs.glsl
+particles kDrawPS vulkan/version.glsl vulkan/blocks/particle_constants.glsl lib/particles/particles.glsl vulkan/particles/draw_ps.glsl

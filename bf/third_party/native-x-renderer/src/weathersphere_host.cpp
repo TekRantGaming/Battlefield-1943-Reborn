@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-WeatherSphere.md.
 //
 // NativeXRenderer - WeatherSphere's host for this renderer: see weathersphere_host.h.
@@ -9,6 +9,8 @@
 #include <cstdlib>
 
 #include <rex/logging.h>
+
+#include "weathersphere.h"  // ws_version, ws_notice_id: WeatherSphere's core (its C interface)
 
 namespace native_x_renderer {
 namespace renderer {
@@ -55,8 +57,19 @@ const char* WeatherSphereHost::Env(const char* name) const { return name ? std::
 void WeatherSphereHost::SectionBegin(int part) const { renderer::SkySectionBegin(part); }
 void WeatherSphereHost::SectionEnd(int part) const { renderer::SkySectionEnd(part); }
 
+// WeatherSphere's NOTICE (its LICENSE's condition: kept with every copy; the build stops without it), named once in
+// the log when the host is first asked for, with WeatherSphere's version and the notice's ID.
+static bool AnnounceWeatherSphere() {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("BF1943 host"));
+  REXLOG_INFO("WeatherSphere {} \xE2\x80\x94 {} \xE2\x80\x94 used with permission by Battlefield 1943 Reborn; see NOTICE",
+              ws_version(), ws_notice_id());
+  return true;
+}
+
 WeatherSphereHost& TheWeatherSphereHost() {
   static WeatherSphereHost host;
+  static const bool announced = AnnounceWeatherSphere();
+  (void)announced;
   return host;
 }
 

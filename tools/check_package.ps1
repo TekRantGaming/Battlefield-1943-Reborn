@@ -153,6 +153,10 @@ foreach ($m in 'rexkernel', 'rexapp', 'rexxam', 'rexgpu-xenos-bfnative', 'SDL3')
 foreach ($prefix in 'fonts/', 'glyphs/', 'licences/') {
     if (!($tree.Keys | Where-Object { $_.StartsWith($prefix) })) { Bad "no files under $prefix" }
 }
+# WeatherSphere's NOTICE and LICENSE (D524: the NOTICE goes, unchanged, with every copy).
+foreach ($r in 'licences/WeatherSphere NOTICE.txt', 'licences/WeatherSphere.txt') {
+    if (!$tree.Contains($r)) { Bad "required file missing: $r" }
+}
 
 # 3b. The shipped pipeline set (rendering plan stage 0 step 7, 5 Dec 2026): it parses, no retired formats, no records
 # that the game would prepare twice, every pipeline's vertex shader translated, at least 2000 pipelines; counts by

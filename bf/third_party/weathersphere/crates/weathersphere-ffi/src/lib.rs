@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! A C interface over `weathersphere-core`, built as a static library. The header is `include/weathersphere.h`,
 //! written by hand and kept in step with this file: every function and struct here is declared there, in the same
@@ -18,8 +18,11 @@ pub mod codec;
 pub mod lightning;
 pub mod mix;
 pub mod noise;
+pub mod particles;
 pub mod sky;
+pub mod sound_set;
 pub mod storm;
+pub mod strikes;
 
 /// The core's version, NUL-terminated (kept in step with `weathersphere_core::VERSION` by a test).
 static VERSION_C: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
@@ -67,10 +70,40 @@ pub(crate) fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
+/// The C interface's notice mark (see NOTICE), kept in the library by [`ws_notice_id`] and [`ws_version`].
+#[used]
+static NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("CARGO_PKG_VERSION"),
+    " (ffi) - see NOTICE - ",
+    "used with permission by Battlefield 1943 Reborn"
+);
+
+/// Reads the notice's marks (the core's and this crate's) so a program keeps them; nothing else is done.
+fn keep_notice_marks() -> &'static str {
+    std::hint::black_box(&NOTICE_MARK);
+    weathersphere_core::notice_id()
+}
+
 /// The core's version as a static NUL-terminated string ("0.1.0"). Never null; the caller does not free it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ws_version() -> *const c_char {
+    keep_notice_marks();
     VERSION_C.as_ptr().cast()
+}
+
+/// WeatherSphere's NOTICE (UTF-8), a static NUL-terminated string: it goes, unchanged, with every copy.
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_notice() -> *const c_char {
+    keep_notice_marks();
+    weathersphere_core::NOTICE_NUL.as_ptr().cast()
+}
+
+/// The notice's ID ("WS-NOTICE-BF1943-" and 8 hex digits), a static NUL-terminated string.
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_notice_id() -> *const c_char {
+    keep_notice_marks();
+    weathersphere_core::NOTICE_ID_NUL.as_ptr().cast()
 }
 
 /// The default weather state (a fair afternoon).
@@ -105,6 +138,22 @@ mod tests {
         // SAFETY: ws_version returns a static NUL-terminated string.
         let v = unsafe { CStr::from_ptr(ws_version()) };
         assert_eq!(v.to_str().unwrap(), weathersphere_core::VERSION);
+    }
+
+    #[test]
+    fn the_notice_through_the_boundary() {
+        // SAFETY: both return static NUL-terminated strings.
+        let notice = unsafe { CStr::from_ptr(ws_notice()) }.to_str().unwrap();
+        let id = unsafe { CStr::from_ptr(ws_notice_id()) }.to_str().unwrap();
+        assert_eq!(notice, weathersphere_core::NOTICE);
+        assert_eq!(id, weathersphere_core::NOTICE_ID);
+        assert!(id.starts_with("WS-NOTICE-BF1943-") && id.len() == 25);
+        assert!(notice.contains(&format!("Notice ID: {id} ")));
+        assert!(
+            notice
+                .lines()
+                .any(|l| l.starts_with("Permission: the Battlefield 1943 Reborn project"))
+        );
     }
 
     #[test]
@@ -158,6 +207,7 @@ mod tests {
         assert_eq!(size_of::<sky::WsWorldLight>(), 24);
         assert_eq!(std::mem::offset_of!(sky::WsWorldLight, key), 4);
         assert_eq!(size_of::<sky::WsCloudCover>(), 12);
+        assert_eq!(size_of::<sky::WsDistanceFog>(), 8);
         assert_eq!(size_of::<lightning::WsSlotFlash>(), 48);
         assert_eq!(std::mem::offset_of!(lightning::WsSlotFlash, bolt), 36);
         assert_eq!(std::mem::offset_of!(lightning::WsSlotFlash, shape), 40);
@@ -334,6 +384,8 @@ mod tests {
         let h = include_str!("../include/weathersphere.h");
         for name in [
             "ws_version",
+            "ws_notice(",
+            "ws_notice_id",
             "ws_weather_state_default",
             "ws_wind_speed_ms",
             "WsWeatherState",
@@ -416,6 +468,9 @@ mod tests {
             "ws_cover_amount",
             "WsCloudCover",
             "ws_cloud_cover",
+            "WsDistanceFog",
+            "ws_distance_fog",
+            "ws_air_haze",
             "WsSlotFlash",
             "WsStrikeWorld",
             "WsLightningStrike",
@@ -424,6 +479,8 @@ mod tests {
             "ws_flash_in_slot",
             "ws_lightning_strikes",
             "ws_sky_flash_at",
+            "ws_sky_flash_at_snow",
+            "ws_lightning_kept_in_snow",
             "ws_bolt_light",
             "ws_bolt_shape",
             "ws_crawler_shape",

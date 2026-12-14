@@ -83,6 +83,9 @@
 #include "free_cam.h"
 #include "launcher_kit.h"
 
+REXCVAR_DECLARE(double, native_x_renderer_haze);  // NativeXRenderer renderer.cpp (D444: the Haze row)
+REXCVAR_DECLARE(bool, bf_weather_categories);  // gm_host.cpp: the weather by category and preset (13 Dec 2026)
+
 namespace bf1943 {
 const std::string& PlayerName();  // live_layers.cpp: the name played under online
 uint32_t OnlinePlayerId();        // live_layers.cpp: the player's ID as a match's host sees it
@@ -117,6 +120,8 @@ Status g_status;
 bool g_have_request = false;
 Settings g_request;
 unsigned g_request_touched = 0;  // every setting moved since the last change went out (sent three times)
+::weathersphere::Climate g_request_climate;  // the preset, temperature and dust with it (bf_weather_categories)
+bool g_request_has_climate = false;
 int g_request_sends = 0;
 int g_back_sends = 0;  // Night Ops' "Back to Night Ops": asked until an answer says nothing is held (at most 3)
 std::atomic<bool> g_started{false};
@@ -133,6 +138,105 @@ std::string BoardKey(const std::string& name) {
   std::string s = comms::PlainName(name);
   for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
   return s;
+}
+
+// A renderer setting of the player's that the match's weather preset sets while it says one: the player's own value is
+// kept and comes back when the match no longer says (a host from before, the weather system off, or the match left).
+class HeldFlag {
+ public:
+  explicit HeldFlag(const char* name) : name_(name) {}
+  void Set(const std::string& value) {
+    if (!taken_) own_ = rex::cvar::GetFlagByName(name_), taken_ = true, set_.clear();
+    if (value != set_) set_ = value, rex::cvar::SetFlagByName(name_, value);
+  }
+  void Release() {
+    if (!taken_) return;
+    taken_ = false, set_.clear();
+    rex::cvar::SetFlagByName(name_, own_);
+    REXLOG_INFO("BF world: the match no longer sets {}: the player's own again ({})", name_, own_);
+  }
+  const std::string& own() const { return own_; }
+  const std::string& value() const { return set_; }
+  bool taken() const { return taken_; }
+
+ private:
+  const char* name_;
+  std::string own_, set_;
+  bool taken_ = false;
+};
+
+// D523: a menu value's text; "SOFT" (the weather's Soft) title-cased, so it has a key of its own apart from the soft
+// shadows' "Soft" (an adjective in the plural in French, Italian and Spanish).
+std::string Shown(const char* key) {
+  std::string t = TR(key);
+  if (std::strcmp(key, "SOFT") != 0) return t;
+  bool ascii = true;
+  for (const char c : t) ascii = ascii && (unsigned char)c < 0x80;
+  if (ascii)
+    for (size_t i = 1; i < t.size(); ++i) t[i] = char(std::tolower((unsigned char)t[i]));
+  return t;
+}
+
+// The match's climate (13 Dec 2026), while the host sends one and its weather system is on:
+// - the temperature: what falls is snow in the cold (native_x_renderer_temperature, D302);
+// - the rain everywhere (native_x_renderer_rain_here, D298) for rain and snow: the renderer's weather alone puts its
+//   rain under the storm's rain clouds, which cover the map only at 100%, so a fair rain at 80% fell elsewhere (the
+//   user: "Fair is no rain, what?"). It is the preset's measured precipitation, taken back from the weather through the
+//   rain's ramp (precipitation = smoothstep((weather - 0.55) / 0.4)), so moving the weather by hand moves it too;
+// - the lightning by the storm's intensity (D521, native_x_renderer_lightning_step; the player's own lightning switch
+//   still turns it all off): the user, "Distant thunder on light, only in the clouds at Medium, clouds and strikes at
+//   Heavy, and increased frequency at Full". A thunderstorm or hurricane takes its level's step; fair rain, snow, a
+//   blizzard and dust none; a Custom intensity or no preset leaves it by the weather, as before.
+// - D523, a category's Soft (the user, 14 Dec 2026: "such as rain, is the state where it's wet and dripping, but no
+//   raining. For snow, this would be snow covering the ground, but vary rare amount of snow particles falling down"):
+//   the ground held wet (native_x_renderer_ground_wet, 0.55: the reference data's Wet in its Foggy weather) for rain,
+//   the snow cover held (native_x_renderer_snow_cover, 0.5: the reference data's Light Snow cover) for snow (the
+//   reference data never holds a cover with no snow falling: the user's design). A storm's Soft (D522's calm between
+//   storms) is its category's. Nothing falls in the
+//   rain's Soft and a rare few flakes in the snow's, from its weather through the rain everywhere above.
+// The dust has nothing to draw it yet: kept in the status and said in the log.
+void ApplyClimate(const Status& s) {
+  namespace ws = ::weathersphere;
+  static HeldFlag temperature("native_x_renderer_temperature"), rain_here("native_x_renderer_rain_here"),
+      lightning("native_x_renderer_lightning_step"), ground_wet("native_x_renderer_ground_wet"),
+      snow_cover("native_x_renderer_snow_cover");
+  static int said_preset = -2;  // the line and level last said (line * 256 + level)
+  const bool use = s.climate_told && (!s.weather_told || s.weather_system);
+  if (!use) {
+    if (temperature.taken() || rain_here.taken() || lightning.taken()) said_preset = -2;
+    temperature.Release(), rain_here.Release(), lightning.Release(), ground_wet.Release(), snow_cover.Release();
+    return;
+  }
+  temperature.Set(fmt::format("{:.1f}", s.climate.temperature));
+  const int line = s.climate.line, level = s.climate.level, cat = ws::CategoryOf(line);
+  if (line != ws::kLineCustom && (cat == ws::kCategoryRain || cat == ws::kCategorySnow)) {
+    const float x = std::clamp((float(s.now.weather) - 0.55f) / 0.4f, 0.0f, 1.0f);
+    rain_here.Set(fmt::format("{:.2f}", x * x * (3.0f - 2.0f * x)));
+  } else {
+    rain_here.Release();
+  }
+  if (line != ws::kLineCustom && level != ws::kLevelCustom) {
+    const bool storm = line == ws::kLineThunderstorm || line == ws::kLineHurricane;
+    lightning.Set(std::to_string(storm ? std::clamp(int(level), 0, 4) : 0));
+  } else {
+    lightning.Release();
+  }
+  const bool soft = line != ws::kLineCustom && level == ws::kLevelFair;  // D523
+  if (soft && cat == ws::kCategoryRain) ground_wet.Set("0.55");
+  else ground_wet.Release();
+  if (soft && cat == ws::kCategorySnow) snow_cover.Set("0.50");
+  else snow_cover.Release();
+  if (line * 256 + level != said_preset) {
+    said_preset = line * 256 + level;
+    REXLOG_INFO("BF world: the match's weather preset {}: temperature {:.1f} C, dust {:.0f}% (dust not drawn yet), "
+                "rain everywhere {}, lightning {}{}",
+                line == ws::kLineCustom ? std::string("none") : ws::PresetId(line, level), s.climate.temperature,
+                s.climate.dust * 100, rain_here.taken() ? "set from the weather" : "the renderer's own",
+                lightning.taken() ? "step " + lightning.value() : std::string("by the weather"),
+                ground_wet.taken()   ? ", the ground held wet " + ground_wet.value()
+                : snow_cover.taken() ? ", the snow cover held " + snow_cover.value()
+                                     : std::string());
+  }
 }
 
 void PutText(std::string& b, const std::string& s) {
@@ -169,12 +273,17 @@ void Run() {
     }
     std::string joined, key;
     Settings request;
+    ::weathersphere::Climate request_climate;
+    bool request_has_climate = false;
     unsigned touched = 0;
     bool have_request = false, back = false;
     {
       std::lock_guard lock(g_mutex);
       joined = g_joined, key = g_key;
-      if (g_have_request && g_request_sends > 0) have_request = true, request = g_request, touched = g_request_touched;
+      if (g_have_request && g_request_sends > 0) {
+        have_request = true, request = g_request, touched = g_request_touched;
+        request_climate = g_request_climate, request_has_climate = g_request_has_climate;
+      }
       back = !have_request && g_back_sends > 0;
     }
     const double now = Now();
@@ -221,6 +330,7 @@ void Run() {
     if (valid && (sock == kNoSocket || now - last_answer > 8.0)) {
       valid = false;
       native_x_renderer::SetWorldState(native_x_renderer::WorldState{});
+      ApplyClimate(Status{});  // the player's own temperature again
       std::lock_guard lock(g_mutex);
       g_status = Status{};
       REXLOG_INFO("BF world: the match's host no longer answers: the player's own sky settings again");
@@ -258,6 +368,9 @@ void Run() {
         // 24 Nov 2026, last: the settings the admin moved (u16; world_sync.h Touched). A Night Ops server takes only
         // those, so a value its schedule moved since this game's last answer is never set back; others read none.
         ask += char((touched >> 8) & 0xFF), ask += char(touched & 0xFF);
+        // 13 Dec 2026, last: the weather's preset, temperature and dust (port/weather_presets.h; a host from before
+        // reads none).
+        if (request_has_climate && REXCVAR_GET(bf_weather_categories)) ::weathersphere::EncodeClimate(ask, request_climate);
         std::lock_guard lock(g_mutex);
         if (--g_request_sends <= 0) g_have_request = false, g_request_touched = 0;
       }
@@ -330,6 +443,9 @@ void Run() {
       s.weather_told = a.weather_told, s.weather_system = a.weather_system;  // D254: the weather system's switch
       s.classic = (buf[9] & 128) != 0 || g_classic_world.load();  // 1 Dec 2026: a Classic server, its world locked
       s.tickets = a.tickets, s.time_limit = a.time_limit, s.time_left = a.time_left;  // the match's rules
+      // 13 Dec 2026, after the rest: the weather's preset, temperature and dust (a host from before sends none). The
+      // other parts end at byte 80 from both hosts (gm_host.cpp, server/gmhost.py).
+      s.climate_told = REXCVAR_GET(bf_weather_categories) && ::weathersphere::DecodeClimate(buf, size_t(n), 80, s.climate);
       s.answered_at = now;
       // Classic (1 Dec 2026): the original game's world whatever the host sent (a host from before, or one that says
       // otherwise): no day and night, no weather system, no rain or fog, no event. The same values as a Classic
@@ -349,7 +465,9 @@ void Run() {
         s.now.ground_fog_height = kept.ground_fog_height, s.now.ground_fog_sparse = kept.ground_fog_sparse;
         s.weather_told = true, s.weather_system = false;
         s.night_ops = s.daybreak = s.held = false;
+        s.climate = ::weathersphere::Climate{}, s.climate_told = false;
       }
+      ApplyClimate(s);
       native_x_renderer::WorldState w;
       w.valid = true;
       w.cloud_height = s.now.cloud_height;
@@ -414,7 +532,7 @@ void StartOnce() {
 
 // Where the panel's rows are (in the 720 high stage's units `u`): its top, a row's height (as high as fit the screen
 // with the title and the help below, 44 at most), and a row's track under its label.
-constexpr int kPanelRows = 16;
+constexpr int kPanelRows = 19;  // (17 before the weather's storm type and intensity rows, 13 Dec 2026)
 struct Layout {
   float y0, rh, track;
 };
@@ -439,6 +557,10 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     // the panel opens by itself and is used as a player would, with a pretend pointer and keys: the weather's track
     // is clicked at 60% and dragged to 40%, the cloud height's box clicked and 777 typed, the time's box clicked and
     // 18:30:15 typed, each taken with Enter; what the host then keeps is logged (weather 40%, 777 m, 18:30:15 and on).
+    if (const char* v = std::getenv("BF_DEV_WORLD_PANEL_PRESET"); v && *v && status.admin && !dev_preset_opened_) {
+      static const double since = ImGui::GetTime();  // (opens it; the panel's rows choose, below)
+      if (ImGui::GetTime() - since > std::atof(v)) open = true, dev_preset_opened_ = true, edited_at_ = -100;
+    }
     if (const char* v = std::getenv("BF_DEV_WORLD_PANEL"); v && *v && status.admin) {
       static const double since = ImGui::GetTime();
       static int stage = 0;
@@ -546,7 +668,7 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
       return;
     }
     // The host's values, except for a second after a change of ours (its answer is on the way).
-    if (ImGui::GetTime() - edited_at_ > 1.5 && drag_ < 0) edit_ = status.now;
+    if (ImGui::GetTime() - edited_at_ > 1.5 && drag_ < 0) edit_ = status.now, edit_climate_ = status.climate;
     if (edit_.day_minutes > 0) kept_minutes_ = edit_.day_minutes;
 
     struct Row {
@@ -563,7 +685,54 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     // The dynamic storm (19 Nov 2026): a switch, as the first row.
     float storm = edit_.dynamic_storm ? 1.0f : 0.0f;
     float storm_type = float(edit_.storm_type);  // D224: a choice, last
+    // The weather by category (13 Dec 2026): with bf_weather_categories and a host that sends the climate, the storm
+    // type's row is the category (Clear sky, Rain, Snow, Dust); the next, Storm type, its storms (None, the plain
+    // weather, Fair; Rain: Thunderstorm, Hurricane; Snow: Blizzard; Dust: Sandstorm); the next a storm's Intensity
+    // (Storm - Light, Medium, Heavy, Full). The user: "have 'Intensity' be 'Storm Type', and have Intensity as it's
+    // own presets below Storm Type ... (which automatically sets the Intensity setting to 'Custom')", then "just Storm -
+    // Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the default weather without a storm type".
+    const bool cat_on = REXCVAR_GET(bf_weather_categories) && status.climate_told;
+    namespace ws = ::weathersphere;
+    const int line_before = edit_climate_.line;
+    const int cat_before = ws::CategoryOf(line_before);
+    int cat_lines[3];
+    const int line_n = ws::CategoryLines(cat_before, cat_lines);
+    int line_at = 0;
+    for (int k = 0; k < line_n; ++k)
+      if (cat_lines[k] == line_before) line_at = k;
+    const bool storm_line = ws::IsStormLine(line_before);
+    const int level_shown = edit_climate_.level >= ws::kLevelLight && edit_climate_.level <= ws::kLevelFull
+                                ? edit_climate_.level - 1
+                                : ws::kLevelFull - 1;
+    float category = float(cat_before), line_pick = float(line_at), level = float(level_shown);
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_WORLD_PANEL_PRESET=<seconds>,<preset id> (tests): that long after this game became an admin, the panel
+    // opens and the preset is chosen through its rows (the weather type, the storm type, the intensity), one a frame,
+    // as a player would.
+    if (const char* v = std::getenv("BF_DEV_WORLD_PANEL_PRESET"); v && *v && cat_on && !locked_world_dev_done_) {
+      static const double since = ImGui::GetTime();
+      const char* comma = std::strchr(v, ',');
+      int want_line = ws::kLineCustom, want_level = ws::kLevelCustom;
+      if (comma && ws::PresetFromId(comma + 1, want_line, want_level) && ImGui::GetTime() - since > 1.0) {
+        const int c = ws::CategoryOf(want_line);
+        if (c != cat_before || line_before == ws::kLineCustom) {
+          category = float(c);
+        } else if (want_line != line_before) {
+          for (int k = 0; k < line_n; ++k)
+            if (cat_lines[k] == want_line) line_pick = float(k);
+        } else if (ws::IsStormLine(want_line) && want_level != edit_climate_.level) {
+          level = float(want_level - 1);
+        } else {
+          locked_world_dev_done_ = true;
+        }
+        REXLOG_INFO("BF world: the panel's test chooses {} (now {})", comma + 1, ws::PresetId(line_before, edit_climate_.level));
+      }
+    }
+#endif
     float free_cam = freecam::Wanted() ? 1.0f : 0.0f, hide_ui = freecam::HideUi() ? 1.0f : 0.0f;
+    // D444: the haze (native_x_renderer_haze), this game's own like the free camera: not the match's.
+    float haze = std::clamp(float(REXCVAR_GET(native_x_renderer_haze)), 0.0f, 1.0f);
+    const float haze_before = haze;
     const Settings before = edit_;
     // Every slider moves in steps of one (18 Nov 2026: "stepped by 1pt each, with time stepped at 1pt for each
     // second"): a percent, a minute of a day's length, a metre of the cloud base, and a second of the time of day (the
@@ -578,6 +747,8 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
         {N_("Cloud change rate"), &edit_.cloud_rate, 0, 1, 0.01f, N_("How fast the clouds form and dissolve.")},
         {N_("Weather"), &edit_.weather, 0, 1, 0.01f, N_("From fair to a storm: overcast, mist, rain, lightning.")},
         {N_("Distance fog"), &edit_.fog, 0, 1, 0.01f, N_("A haze that hides what is far.")},
+        {N_("Haze"), &haze, 0, 1, 0.01f,
+         N_("Far things soften and pale into the sky's colour: at 100% the sight is about a kilometre. Only yours.")},
         {N_("Ground fog"), &edit_.ground_fog, 0, 1, 0.01f,
          N_("How thick the fog lying on the ground and the water is. What moves through it pushes it about.")},
         {N_("Ground fog sparseness"), &edit_.ground_fog_sparse, 0, 1, 0.01f,
@@ -588,21 +759,35 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
          N_("How deep the ground fog is, metres: 0.5 is shin high.")},
         {N_("Dynamic storm"), &storm, 0, 1, 1,
          N_("On, the weather builds to a storm over the match and eases again (shown live above). Weather moved: off.")},
-        {N_("Storm type"), &storm_type, 0, 1, 1,
-         N_("What the weather builds: a thunderstorm, or a hurricane with its eye and spiral rain bands.")},
+        cat_on ? Row{N_("Weather type"), &category, 0, float(ws::kCategoryCount - 1), 1,
+                     N_("Clear sky, Rain, Snow or Dust: sets the clouds, weather, wind and fog for it. Dust is not drawn yet.")}
+               : Row{N_("Storm type"), &storm_type, 0, 1, 1,
+                     N_("What the weather builds: a thunderstorm, or a hurricane with its eye and spiral rain bands.")},
+        {cat_on ? N_("Storm type") : N_("Weather type"), &line_pick, 0, float(std::max(line_n - 1, 1)), 1,
+         N_("Soft (wet and dripping, a rare few flakes or settled dust), or the weather's storm: Thunderstorm or Hurricane for "
+            "rain, Blizzard for snow, Sandstorm for dust.")},
+        {N_("Intensity"), &level, 0, float(ws::kLevelFull - 1), 1,
+         N_("The storm's measured steps, Light to Full. Moving the clouds, weather, wind or fog makes it Custom.")},
         // 24 Nov 2026 (free_cam.cpp): this game's own, not the match's: only the admin sees them.
         {N_("Free camera"), &free_cam, 0, 1, 1,
          N_("Sticks fly and look, A up, B down, LT faster, RT slower, L3 fast, LB/RB speed, Y HUD, Back off. Only yours.")},
         {N_("Hide HUD and UI"), &hide_ui, 0, 1, 1,
          N_("The HUD and every on-screen element hidden while this panel is closed (Y in the free camera). Only yours.")},
     };
-    constexpr int kStormRow = 12, kTypeRow = 13, kFreeCamRow = 14, kHideRow = 15;  // (10 and 11: the heights, in metres)
+    constexpr int kHazeRow = 8, kStormRow = 13, kTypeRow = 14, kLineRow = 15, kLevelRow = 16, kFreeCamRow = 17,
+                  kHideRow = 18;  // (11 and 12: the heights, in metres)
     static_assert(std::size(rows) == kPanelRows);
-    auto is_switch = [&](int i) { return i == 0 || i == kStormRow || i == kTypeRow || i >= kFreeCamRow; };
+    auto is_switch = [&](int i) {
+      return i == 0 || i == kStormRow || i == kTypeRow || i == kLineRow || i == kLevelRow || i >= kFreeCamRow;
+    };
     // Classic (1 Dec 2026): the match's world is the original game's and locked; only this game's own rows (the free
     // camera, Hide HUD) still change. The world's rows are shown greyed with the host's values.
     const bool locked = status.classic;
-    auto fixed = [&](int i) { return locked && i < kFreeCamRow; };
+    auto fixed = [&](int i) {
+      return (locked && i < kFreeCamRow) ||
+             (i == kLineRow && (!cat_on || line_n <= 1 || line_before == ws::kLineCustom)) ||
+             (i == kLevelRow && (!cat_on || !storm_line));
+    };
     if (locked && row_ < kFreeCamRow) row_ = kFreeCamRow;
     // A value put on its row's steps: whole seconds, percents, minutes or metres.
     auto snap = [](const Row& r, float v) {
@@ -685,10 +870,10 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
           Row& r = rows[typing_];
           if (typing_ == 1) v = std::clamp(v, 0.0f, kLastHour);
           else if (typing_ == 2) v = std::clamp(v, 0.0f, 1440.0f);
-          else if (typing_ == 10 || typing_ == 11) v = std::clamp(v, r.lo, r.hi);
+          else if (typing_ == 11 || typing_ == 12) v = std::clamp(v, r.lo, r.hi);
           else v = std::clamp(v / 100.0f, 0.0f, 1.0f);
           v = snap(r, v);
-          if (v != *r.value) *r.value = v, changed = true;
+          if (v != *r.value) *r.value = v, changed = typing_ != kHazeRow;
         }
         typing_ = -1;
       }
@@ -704,7 +889,29 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
       const ImU32 grey = IM_COL32(150, 146, 128, 150);
       d->AddText(f.ui, 15 * u, ImVec2(a.x + 10 * u, yy + 2 * u), fixed(i) ? grey : kit::kCream, TR(r.label));
       char value[128];  // (a translated word is longer, Japanese three bytes a character)
-      if (i == kTypeRow) {
+      if (i == kTypeRow && cat_on) {
+        static constexpr const char* kNames[] = {N_("Clear sky"), N_("Rain"), N_("Snow"), N_("Dust")};
+        std::snprintf(value, sizeof(value), "%s",
+                      line_before == ws::kLineCustom
+                          ? TR("Custom")
+                          : TR(kNames[std::clamp(int(std::lround(*r.value)), 0, ws::kCategoryCount - 1)]));
+      } else if (i == kLineRow) {
+        // (ws::LineTable's English names, translated here.)
+        static constexpr const char* kNames[] = {N_("Clear sky"), N_("SOFT"),     N_("Thunderstorm"), N_("Hurricane"),
+                                                 N_("SOFT"),      N_("Blizzard"), N_("SOFT"),         N_("Sandstorm")};  // D523
+        const int at = std::clamp(int(std::lround(*r.value)), 0, std::max(line_n - 1, 0));
+        std::snprintf(value, sizeof(value), "%s",
+                      !cat_on || line_n <= 0 || line_before == ws::kLineCustom ? "-" : Shown(kNames[cat_lines[at]]).c_str());
+      } else if (i == kLevelRow) {
+        static constexpr const char* kNames[] = {N_("SOFT"), N_("Storm - Light"), N_("Storm - Medium"), N_("Storm - Heavy"),
+                                                 N_("Storm - Full")};
+        const int lv = edit_climate_.level;
+        std::snprintf(value, sizeof(value), "%s",
+                      !cat_on || line_before == ws::kLineCustom ? "-"
+                      : lv == ws::kLevelCustom                  ? TR("Custom")
+                      : !storm_line                             ? Shown("SOFT").c_str()
+                                                                : TR(kNames[std::clamp(int(std::lround(*r.value)) + 1, 1, 4)]));
+      } else if (i == kTypeRow) {
         std::snprintf(value, sizeof(value), "%s", *r.value > 0.5f ? TR("Hurricane") : TR("Storm"));
       } else if (is_switch(i)) {
         std::snprintf(value, sizeof(value), "%s", *r.value > 0.5f ? TR("On") : TR("Off"));
@@ -715,8 +922,8 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
       } else if (i == 2) {
         std::snprintf(value, sizeof(value), "%s",
                       (*r.value <= 0 ? std::string(TR("Stands still")) : TRF("{} min", int(std::lround(*r.value)))).c_str());
-      } else if (i == 10 || i == 11) {
-        std::snprintf(value, sizeof(value), i == 11 ? "%.1f m" : "%.0f m", *r.value);
+      } else if (i == 11 || i == 12) {
+        std::snprintf(value, sizeof(value), i == 12 ? "%.1f m" : "%.0f m", *r.value);
       } else {
         std::snprintf(value, sizeof(value), "%.0f%%", *r.value * 100.0f);
       }
@@ -749,10 +956,11 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
         v = snap(r, std::clamp(snap(r, v) + key_step * steps * r.step, r.lo, std::max(r.hi, v)));
       }
       if (fixed(i)) v = *r.value;  // Classic: the match's world stays
-      if (v != *r.value) *r.value = v, changed = changed || i < kFreeCamRow;  // the last two are not the match's
+      if (v != *r.value) *r.value = v, changed = changed || (i < kFreeCamRow && i != kHazeRow);  // (the last two and the haze: not the match's)
     }
     if ((free_cam > 0.5f) != freecam::Wanted()) freecam::Set(free_cam > 0.5f);
     if ((hide_ui > 0.5f) != freecam::HideUi()) freecam::SetHideUi(hide_ui > 0.5f);
+    if (haze != haze_before) rex::cvar::SetFlagByName("native_x_renderer_haze", std::to_string(haze));
     // The first row: on, the clock runs at the length it had (24 minutes if none); off, it stands. A change of the
     // time or of a day's length gives the match its clock's light.
     if ((passes > 0.5f) != passed) {
@@ -764,6 +972,33 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     // The storm's switch; the weather moved by hand while the storm runs stops it (the storm would take it back).
     edit_.dynamic_storm = storm > 0.5f;
     edit_.storm_type = storm_type > 0.5f ? 1 : 0;  // D224
+    // The weather type's row: the category's plain weather (Fair); the storm type's: that line, a storm at its Full
+    // (the reference data's measured storm); the intensity's: the storm's step. Each sets the preset's quantities
+    // (WeatherSphere ApplyPreset), sent with its name, temperature and dust. Moving the clouds, the weather, the wind
+    // or the fog by hand after makes the intensity Custom (the line, temperature and dust stay).
+    if (cat_on && !locked) {
+      const int cat = std::clamp(int(std::lround(category)), 0, ws::kCategoryCount - 1);
+      int pick_line = -1, pick_level = ws::kLevelCustom;
+      if (cat != cat_before || (line_before == ws::kLineCustom && category != float(cat_before))) {
+        int list[3];
+        if (ws::CategoryLines(cat, list) > 0) pick_line = list[0], pick_level = ws::kLevelFair;
+      } else if (int(std::lround(line_pick)) != line_at && line_n > 0) {
+        pick_line = cat_lines[std::clamp(int(std::lround(line_pick)), 0, line_n - 1)];
+        pick_level = ws::DefaultLevel(pick_line);
+      } else if (storm_line && int(std::lround(level)) != level_shown) {
+        pick_line = line_before, pick_level = std::clamp(int(std::lround(level)), 0, ws::kLevelFull - 1) + 1;
+      }
+      if (pick_line >= 0) {
+        ws::ApplyPreset(pick_line, pick_level, edit_, edit_climate_);
+        changed = true;
+        REXLOG_INFO("BF world: the admin chose the weather preset {}", ws::PresetId(pick_line, pick_level));
+      } else if (line_before != ws::kLineCustom && edit_climate_.level != ws::kLevelCustom &&
+                 (edit_.cloud_cover != before.cloud_cover || edit_.weather != before.weather ||
+                  edit_.wind != before.wind || edit_.fog != before.fog)) {
+        edit_climate_.level = ws::kLevelCustom;
+        REXLOG_INFO("BF world: the admin moved the weather by hand: {}", ws::PresetId(line_before, ws::kLevelCustom));
+      }
+    }
     if (edit_.dynamic_storm && before.dynamic_storm && edit_.weather != before.weather) edit_.dynamic_storm = false;
     // The wind follows the weather while the two are the same (the user, 19 Nov 2026: "unless it's manually adjusted,
     // so 100% weather should result in 100% wind"): a wind set apart from the weather stays where it was put.
@@ -784,7 +1019,8 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
           (e.storm_type != before.storm_type ? kTouchStormType : 0) |
           (e.ground_fog_height != before.ground_fog_height ? kTouchFogHeight : 0) |
           (e.ground_fog_sparse != before.ground_fog_sparse ? kTouchFogSparse : 0);
-      Request(edit_, touched);
+      if (cat_on) Request(edit_, edit_climate_, touched);
+      else Request(edit_, touched);
     }
     const float fy = y0 + 48 * u + rh * count + 6 * u;
     d->AddLine(ImVec2(x0 + 12 * u, fy), ImVec2(x1 - 12 * u, fy), IM_COL32(201, 183, 122, 64));
@@ -800,6 +1036,9 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
 
  private:
   Settings edit_;
+  ::weathersphere::Climate edit_climate_;  // the preset, temperature and dust as this panel has them
+  bool locked_world_dev_done_ = false;     // BF_DEV_WORLD_PANEL_PRESET: chosen
+  bool dev_preset_opened_ = false;         // and the panel opened for it
   double edited_at_ = -100, told_at_ = 0;
   int row_ = 0, drag_ = -1;
   int typing_ = -1;       // the row whose value is typed in
@@ -851,8 +1090,15 @@ Status Current() {
   return g_status;
 }
 
+void Request(const Settings& settings, const ::weathersphere::Climate& climate, unsigned touched) {
+  Request(settings, touched);
+  std::lock_guard lock(g_mutex);
+  g_request_climate = climate, g_request_has_climate = true;
+}
+
 void Request(const Settings& settings, unsigned touched) {
   std::lock_guard lock(g_mutex);
+  g_request_has_climate = false;
   // UDP may lose one; a change still going out keeps what it moved (its values are in this one too: the panel's).
   g_request_touched = (g_have_request ? g_request_touched : 0) | (touched & kTouchAll);
   g_request = settings, g_have_request = true, g_request_sends = 3;

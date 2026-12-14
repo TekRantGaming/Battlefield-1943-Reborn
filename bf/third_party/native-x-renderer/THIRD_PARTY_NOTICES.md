@@ -1,7 +1,7 @@
 # Third-party notices
 
 NativeXRenderer's own code is under the MIT License (see [`LICENSE`](LICENSE)). Its weather, cloud, atmosphere and lighting work, WeatherSphere by Bryan J. Amrein (ZALIAS™), is
-under its own licence, MIT OR Apache-2.0 (see [`LICENSE-WeatherSphere.md`](LICENSE-WeatherSphere.md), which lists what it covers). A game built with it also
+under its own licence, all rights reserved with the author's permission for Battlefield 1943 Reborn (see [`LICENSE-WeatherSphere.md`](LICENSE-WeatherSphere.md), which lists what it covers). A game built with it also
 contains the following components, which keep their own licenses.
 
 | Component | License | License file |

@@ -38,7 +38,7 @@
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
 #include "compat/sdk_module.h"
-#include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere, MIT OR Apache-2.0)
+#include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "clan_tags.h"
 #include "voice_mute.h"
 #include "comms.h"

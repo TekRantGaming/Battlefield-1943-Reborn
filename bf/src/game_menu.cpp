@@ -77,6 +77,7 @@
 #include "discord_presence.h"
 #include "custom_maps.h"
 #include "world_sync.h"
+#include "port/weather_presets.h"  // the weather's presets by category (WeatherSphere, MIT OR Apache-2.0)
 #include "player_name.h"
 #include "text_filter.h"
 #include "changelog.h"
@@ -150,6 +151,7 @@ REXCVAR_DECLARE(bool, bf_flag_letters);  // capture_points.cpp: letters in the c
 REXCVAR_DECLARE(bool, server);         // server_mode.cpp: a dedicated server has no menu
 REXCVAR_DECLARE(int32_t, bf_log_runs);  // run_logs.cpp: how many runs' logs the logs folder keeps
 REXCVAR_DECLARE(bool, bf_scoreboard_ping);  // voice_mute.cpp: the scoreboards show players' pings
+REXCVAR_DECLARE(bool, bf_weather_categories);  // gm_host.cpp: the weather by category and preset (13 Dec 2026)
 REXCVAR_DECLARE(std::string, cache_root);  // the runtime's: the shader cache's folder (empty: user\cache)
 REXCVAR_DECLARE(double, bf_max_fps);
 REXCVAR_DECLARE(bool, native_x_renderer);  // NativeXRenderer: its own shader storage is made before the first draw
@@ -245,30 +247,30 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
       {N_("Potato"),
        {{"bf_post_aa", "off"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "0"}, {"native_ao_mode", "0"},
-        {"native_gi_mode", "0"}, {"native_grass_radius", "45.000000"}, {"native_x_renderer_hd_textures", "false"},
+        {"native_gi_mode", "0"}, {"native_x_renderer_hd_textures", "false"},
         {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"}}},
       {N_("Low"),
        {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "2"}, {"native_ao_mode", "0"},
-        {"native_gi_mode", "0"}, {"native_grass_radius", "45.000000"}, {"native_x_renderer_hd_textures", "false"},
+        {"native_gi_mode", "0"}, {"native_x_renderer_hd_textures", "false"},
         {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflections", "false"}}},
       {N_("Medium"),
        {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "4"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "1"}, {"native_gi_mode", "1"}, {"native_gi_quality", "1"}, {"native_gi_distance", "1"},
-        {"native_grass_radius", "180.000000"}, {"native_x_renderer_soft_shadows", "off"},
+        {"native_x_renderer_soft_shadows", "off"},
         {"native_x_renderer_reflections", "false"}}},
       {N_("High"),
        {{"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "2.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "2"}, {"native_gi_mode", "1"}, {"native_gi_quality", "2"}, {"native_gi_distance", "2"},
-        {"native_grass_radius", "1440.000000"}, {"native_x_renderer_soft_shadows", "soft"},
+        {"native_x_renderer_soft_shadows", "soft"},
         {"native_x_renderer_reflections", "true"}}},
       {N_("Ultra"),
        {{"native_x_renderer_antialiasing", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "4.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "3"}, {"native_gi_mode", "1"}, {"native_gi_quality", "3"}, {"native_gi_distance", "3"},
-        {"native_grass_radius", "1440.000000"}, {"native_x_renderer_soft_shadows", "soft"},
+        {"native_x_renderer_soft_shadows", "soft"},
         {"native_x_renderer_reflections", "true"}}},
   };
   return kPresets;
@@ -1303,6 +1305,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     OwnSwitchJoinTick();    // a join on another backend, once the game signed in there
     OwnBackendIdleTick();   // on another backend with no match to play there: back on the main servers
     HostLanAtStartTick();   // a LAN match asked for before a restart
+#if defined(BF_DEV_TOOLS)
+    DevWeatherTabTick();    // BF_DEV_PM_WEATHER: Custom Match's Weather tab for a test
+#endif
     // The server list is wanted (server_list.h Want) by a match being played and the friends page here; the browser
     // and Quick Play ask for it themselves.
     if (!joined_gid_.empty() || page_ == Page::kFriends) list_.Want();
@@ -3465,6 +3470,20 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
   // A LAN match asked for while the game already ran (the first start after an update makes its shaders with the
   // game running): the game started again (HostPrivateMatch), and the match is hosted from Home, before the game.
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_PM_WEATHER=1 (tests, 13 Dec 2026): Custom Match opens on its Weather tab from Home, nothing hosted (the
+  // weather's category and preset rows shown for a picture; BF_MENU_STEPS moves over them).
+  void DevWeatherTabTick() {
+    const char* v = std::getenv("BF_DEV_PM_WEATHER");
+    if (!v || *v != '1' || page_ != Page::kHome) return;
+    SetEnv("BF_DEV_PM_WEATHER", "");
+    page_ = Page::kPrivateMatch, pm_error_.clear();
+    LoadPrivateMatchChoices();
+    pm_weather_on_ = true, pm_tab_ = 1, pm_col_ = 0, pm_row_ = kPmCategory;
+    REXLOG_INFO("BF private match: the Weather tab opened for a test (preset {})",
+                PmPresetId());
+  }
+#endif
   void HostLanAtStartTick() {
     const char* v = std::getenv("BF_HOST_LAN_AT_START");
     if (!v || *v != '1' || page_ != Page::kHome) return;
@@ -4746,8 +4765,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "anisotropic_override",
                           {{TR("Game"), "-1"}, {TR("Off"), "0"}, {"2\xC3\x97", "2"}, {"4\xC3\x97", "3"}, {"8\xC3\x97", "4"},
                            {"16\xC3\x97", "5"}}));
-    // Grass and shrubs (NativeXRenderer grass.cpp) are always on (TekRantGaming, 10 Nov 2026): no row turns them off, only
-    // their distance below is the player's (the F8 panel still switches them, for testing).
     // HD textures (TekRantGaming, 9 Nov 2026: an HD texture pack, imported in the launcher, toggled here; NativeXRenderer D149).
     // Benched since v0.4.7.4 (TekRantGaming, 18 Nov 2026: "Remove the HD textures options in the game settings ... we're
     // benching it for a while"): the two rows are not shown and no pack is given to the renderer (bf1943_app.h).
@@ -4778,15 +4795,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       import.activate = [this] { ImportHdPack(); };
       rows.push_back(import);
     }
-    // How far the grass reaches (TekRantGaming, 9 Nov: "Right now it's too small"; later the same day: more grass appeared as
-    // he walked towards it, so on the maps every plant within the distance is drawn at its full density, NXR D152;
-    // Full map is the default). On a level without a grass map the far rings still have larger, sparser tufts.
-    rows.push_back(Choice(N_("Grass"), N_("Grass distance"),
-                          TR("How far from you the grass and shrubs are drawn. Every plant within it is drawn, as "
-                          "dense far away as near; the smallest far ones fade out. Applies at once."),
-                          "native_grass_radius",
-                          {{TR("Low"), "45.000000"}, {TR("Medium"), "90.000000"}, {TR("High"), "180.000000"},
-                           {TR("Extreme"), "360.000000"}, {TR("Full map"), "1440.000000"}}));
     // Rebuild shaders (TekRantGaming, 18 Nov 2026: players fixed black bars and black textures by deleting the shader
     // cache by hand): the whole cache deleted at the next start and the shader page builds it again (update.cpp).
     {
@@ -4841,7 +4849,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                                  "bf_effects_volume", 0, 100, 1, Percent, 100));
     rows.push_back(Slider(N_("Game audio"), N_("Voices volume"), TR("How loud the soldiers' voices and radio calls are. Applies at once."),
                                  "bf_voices_volume", 0, 100, 1, Percent, 100));
-    // The weather's sounds (weather_audio.cpp; the user, 17 Nov 2026: their own recordings).
+    // The weather's sounds (weather_audio.cpp; D512: the measured sound set, at Master x this volume, not Effects).
     rows.push_back(Slider(N_("Game audio"), N_("Weather volume"),
                           TR("How loud the rain, the wind and the thunder are in a match. Applies at once."),
                           "bf_weather_volume", 0, 100, 1, Percent, 100));
@@ -7513,12 +7521,11 @@ void NewInstallDefaults(Settings& settings) {
       // Display
       {"frame_rate", "60"}, {"vsync", "on"}, {"cvar.bf_fov", "86"}, {"cvar.bf_motion_blur", "false"},
       // Graphics: FXAA, shadows High (2x), sharpness High, 16x texture filtering, ambient occlusion Strong at High
-      // quality, global illumination High to Medium distance, grass to the full map (always on: no row turns it off)
+      // quality, global illumination High to Medium distance
       {"cvar.native_x_renderer_antialiasing", "fxaa"}, {"cvar.native_x_renderer_shadow_scale", "2.000000"},
       {"cvar.native_x_renderer_sharpness", "0.800000"}, {"cvar.anisotropic_override", "5"},
       {"cvar.native_ao_mode", "1"}, {"cvar.native_ao_strength", "3"}, {"cvar.native_ao_samples", "3"},
       {"cvar.native_gi_mode", "1"}, {"cvar.native_gi_quality", "3"}, {"cvar.native_gi_distance", "2"},
-      {"cvar.native_grass", "true"}, {"cvar.native_grass_radius", "1440.000000"},
       // Upscaler AMD FSR 1 at Quality, King Kong's default (TekRantGaming, 11 Nov 2026, v0.2.1); NVIDIA NIS from the first
       // answer of an NVIDIA GPU that runs it (upscaler_auto, NoteNisSupport; 20 Nov 2026).
       {"cvar.native_x_renderer_scaling", kPresetUpscaler}, {"cvar.bf_upscaler_mode", "quality"},  // macOS: MetalFX
@@ -7586,6 +7593,20 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   auto set = [&](const char* key, const char* cvar) {
     if (auto it = settings.values.find(key); it != settings.values.end()) rex::cvar::SetFlagByName(cvar, it->second);
   };
+  // NXR D431: the renderer's grass prototype is gone (the game's own undergrowth is drawn, D430): its settings saved by
+  // an older version (native_grass, native_grass_radius) are dropped from the file.
+  {
+    bool dropped = false;
+    for (auto it = settings.values.begin(); it != settings.values.end();) {
+      if (it->first.rfind("cvar.native_grass", 0) == 0) {
+        it = settings.values.erase(it);
+        dropped = true;
+      } else {
+        ++it;
+      }
+    }
+    if (dropped) settings.Save();
+  }
   // Every runtime setting the menu saved ("cvar.<name>"), except the renderer, which OnPreSetup chooses itself
   // (StartupGpuPlugin), and what SettingsFileMayChange leaves to the command line.
   for (const auto& [key, value] : settings.values) {
@@ -7601,9 +7622,6 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   if (!REXCVAR_GET(server))
     REXLOG_INFO("BF lang: the game's language at its start: user_language {} (saved {})",
                 rex::cvar::GetFlagByName("user_language"), settings.Get("cvar.user_language", "none"));
-  // Grass and shrubs are always on (TekRantGaming, 10 Nov 2026: no longer a setting; only their distance is): a saved Off
-  // from an older version is not taken. The F8 panel still switches them for the session.
-  if (!REXCVAR_GET(server)) rex::cvar::SetFlagByName("native_grass", "true");
   // 18 Nov 2026: each vehicle kind's keys (vehicle_binds.cpp) start as the infantry's are now, once.
   if (!REXCVAR_GET(server) && bf1943::SeedVehicleBinds(settings.values)) settings.Save();
   // 6 Dec 2026: native keyboard and mouse (mnk_actions.cpp): each action's keys start as the keys pressed it, once.

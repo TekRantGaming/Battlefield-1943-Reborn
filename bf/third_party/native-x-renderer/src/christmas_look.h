@@ -52,6 +52,12 @@ enum XmasTexture : uint8_t {
   kXmasKitUS,        // the Americans' kit (US_Items_Color: helmet, pack, belts): a helmet lifts the hat (D421)
   kXmasKitJP,        // the Japanese scouts' cap (jap_hat_diffuse): the same (D421)
   kXmasBomb,         // the air raid's bombs: presents (D423)
+  // D428: not the event's: the grass drawn white while it snows (any snow, the event's or the weather's).
+  kSnowGrassGround,  // the terrain's grass layers (grass_leaf_01_C, the sand grass)
+  kSnowGrassPlant,   // the grass drawn as plants (Beach_Grass_01_C)
+  // D449: the ferns, weeds and scrub (UG_Set_01, MEBushLeaves_01): white as the grass (kSnowGrassPlant) unless the
+  // foliage's dusting is on (SetSnowFoliageDust), which lays its snow on their upper parts instead.
+  kSnowFoliagePlant,
   kXmasTextureCount
 };
 
@@ -94,6 +100,22 @@ inline bool ChristmasHutKind(uint8_t kind) { return kind >= kXmasHutWall && kind
 Diligent::IDeviceObject* ChristmasRecolourView(Diligent::IDeviceObject* view, uint8_t kind, uint64_t frame);
 bool ChristmasRecolourWaiting();
 bool ChristmasRecolourMake(Diligent::IRenderDevice* device, Diligent::IDeviceContext* context, uint64_t frame);
+
+// D428 (ThatZaliaSGuy, 12 Dec 2026: "Instead of build-up, we're going to simplify it by changing any grass texture color
+// to a snow white color"): while it snows on the map, whether the event is on or not, the game's grass textures (the
+// terrain's grass layers and the grass and scrub drawn as plants, by their content keys) are drawn with copies made
+// white (ChristmasRecolourView, the same copies as D420's): the texture's own light and shade kept about its average, a
+// slightly blue white, its alpha as it was. SnowGrassStep, once a frame: the sky's "snowing on the map" (0 to 1,
+// Sky::SnowGrassTarget; none when it is older than 3 s, the fog pass not running) followed at a quarter a second, so
+// the white comes in and goes over 4 s; the copies made again at each 16th of it. SnowGrassOn: any white now (the
+// draws look for the grass's textures only then); with no snow the game's own textures, exactly as before.
+inline bool SnowGrassKind(uint8_t kind) {
+  return kind == kSnowGrassGround || kind == kSnowGrassPlant || kind == kSnowFoliagePlant;
+}
+void SetSnowFoliageDust(bool on);  // D449: native_x_renderer_snow_foliage, once a frame
+void SnowGrassStep(float target, bool fresh);
+bool SnowGrassOn();
+float SnowGrassWhite();  // D447, D448: the white now (0 to 1), followed as SnowGrassStep has it
 
 // D423: Santa's sleigh (christmas_sleigh.cpp). The bombers' draw (while the event is on): its vertex shader's
 // constants (the planes' matrices from c17), kept for this frame; whether the sleigh's models are loaded (the

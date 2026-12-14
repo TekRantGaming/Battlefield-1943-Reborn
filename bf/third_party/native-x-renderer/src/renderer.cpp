@@ -21,17 +21,20 @@
 #include "diag.h"
 #include "cpu_cores.h"
 #include "gtao.h"
-#include "grass.h"
+#include "terrain.h"
 #include "night.h"
 #include "scope.h"
 #include "ssgi.h"
 #include "dof.h"
 #include "sun_rays.h"
 #include "fluid.h"
+#include "particles.h"  // the weather's GPU particles (WeatherSphere's backend; the parity plan)
+#include "weathersphere.h"
 #include "ground_fog.h"
 #include "cloud_mass.h"
 #include "sky.h"
 #include "weapon_export.h"
+#include "wet_bake.h"
 #include "weapon_skin.h"
 #include "motion_blur.h"
 #include "upscaler.h"
@@ -175,6 +178,10 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_rain_here, -1.0, "NativeXRenderer",
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_ground_wet, -1.0, "NativeXRenderer",
                       "How wet the ground is everywhere, 0 dry to 1 soaked; below 0, from the rain that fell there and "
                       "its drying (D298)");
+// D433: the wet ground's gloss (the sky's fog pass: a film of water's near-mirror sheen, the sky and the sun's and the
+// moon's glints in it, where the ground is wet). Off: the wet ground as before, darker only.
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_gloss, true, "NativeXRenderer",
+                    "Wet ground glossy: the sky, the sun and the moon reflected in the film of water where it is wet (D433)");
 // D299: the wind from place to place round the eye (the sky's wind field: the ground's shelter, rises and slopes, and
 // its gusts). Not synced to the match (nothing in the game's play reads it).
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_wind_local, -1.0, "NativeXRenderer",
@@ -199,6 +206,11 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_overcast_light, -1.0, "NativeXRenderer",
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_air_haze, -1.0, "NativeXRenderer",
                       "How hazy the air in the world is, in the sky's own measure (1 a clear day's, 6 the fog at its "
                       "most); below 0, from the fog setting and the weather as the sky has it (D296)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_haze, 0.0, "NativeXRenderer",
+                      "The haze in the air, 0 none to 1 thick (a sight of about a kilometre): far things soften and pale "
+                      "into the sky's colour by their distance (D444); not synced to the match");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_haze_blur, 0.0, "NativeXRenderer",
+                      "The distant blur, 0 none to 1: far detail softened as the haze hides it (D444)");
 REXCVAR_DEFINE_INT32(native_x_renderer_storm_type, 0, "NativeXRenderer",
                      "Developer: the storm's type with native_x_renderer_world_own (D224): 0 a thunderstorm, 1 a "
                      "hurricane (a match's server sets its own)");
@@ -210,6 +222,9 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_shadows, true, "NativeXRenderer",
                     "The clouds cast their shadows on the ground by day (D214)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lightning, true, "NativeXRenderer",
                     "Lightning: a storm's flashes in the clouds, on the fog and on the ground");
+REXCVAR_DEFINE_INT32(native_x_renderer_lightning_step, -1, "NativeXRenderer",
+                     "D521: the lightning by a storm's intensity, set by the match's climate: -1 by the weather, 0 "
+                     "none, 1 distant thunder only, 2 in the clouds only, 3 bolts too, 4 more bolts");
 REXCVAR_DEFINE_BOOL(native_x_renderer_reflections, false, "NativeXRenderer",
                     "Reflections of the renderer's own on the sea (screen space; the game's day sky cube map left out "
                     "of its shaders, D190)");
@@ -232,7 +247,69 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_glass_reflections, false, "NativeXRenderer
                     "Experimental (D191): the window glass's reflections of the renderer's own in place of the game's "
                     "day sky cube map; with native_x_renderer_reflections");
 REXCVAR_DEFINE_BOOL(native_x_renderer_storm_sway, true, "NativeXRenderer",
-                    "A strong storm's shake: on foot in the open the view shakes lightly in the gusts, its edges blurred (D189, D193)");
+                    "A strong storm's blurred edges in the open (D189, D194) and a close strike's shove (D222); the "
+                    "shake itself is native_x_renderer_wind_shake's (D515)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wind_shake, false, "NativeXRenderer",
+                    "D515: the wind's camera shake as the reference data measured it (the owner: \"the camera shake from "
+                    "atmospherekit is intended to also replace our old camera shake during storm\"): from wind 8 of 10 "
+                    "up in any storm, a slow sway under 2 Hz (pitch 0.25, yaw 0.22, roll 0.09 degrees RMS at wind 10), "
+                    "less under a roof; only on foot in first person (no tank, no third-person camera). Off: none "
+                    "(D193's jitter is gone)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_textured, false, "NativeXRenderer",  // (D462: off by default)
+                    "D451: the rain's drops and runs on the lens drawn from the CC0 lens textures (bent weakly in the "
+                    "middle, strongly at the edges; drops form and dry one by one; the sights stay clear). Off: the "
+                    "drawn beads of D189 to D305, the default (D462: the owner chose them)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_frost, true, "NativeXRenderer",
+                    "D452: frost on the lens in snow, growing in from the edges (8 s to form, 12 to clear, none under "
+                    "cover), the view bent and greyed through it; the middle stays clear. Off: none");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_frost_spec, true, "NativeXRenderer",
+                    "D464: the lens frost's growth front and colour from AtmosphereKit's measured screen frost (sharpness "
+                    "12, colour 0.525/0.569/0.594). Off: D455's softer front and whiter ice");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_frost_measured, true, "NativeXRenderer",
+                    "D505: the lens frost drawn as AtmosphereKit's measured screen frost (its edge mask over the view, "
+                    "the scatter's front, the view through it at 0.85, tinted 0.525/0.569/0.594 at 0.175), not D455's "
+                    "layer lit by the view round it (which showed the ground through the hands and the weapon). Off: "
+                    "D455's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_frost_bend, false, "NativeXRenderer",
+                    "D505: with the measured frost, the view bent through the frost's normal as measured (0.2 at 0.85). "
+                    "Off (the owner's no-ripple rule, D455): softened over the same reach instead");
+REXCVAR_DEFINE_BOOL(native_x_renderer_storm_edge_soft, true, "NativeXRenderer",
+                    "D460: the storm's blurred corners (D189, D194) a soft blur, not two rings of sharp copies. Off: "
+                    "D194's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_weapon_wet_plain, false, "NativeXRenderer",
+                    "D458: the first person weapon wet (darker, shining) without the walls' even field of round beads. "
+                    "Off (the default since D477): D217's beads on it, D477's improved");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_item_sizes, true, "NativeXRenderer",
+                    "D474: each weapon's and vehicle's bead size factor from wet_bake.cpp's table (keyed by its first "
+                    "mesh), so a bead reads as the same drop on all of them. Off: every item at 1 (D470's sizes); read "
+                    "as each item is first baked");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_beads_3d, true, "NativeXRenderer",
+                    "D473: with D470's mesh-space wetness, each bead a raised dome of glass lit from the sky's side "
+                    "(glint, sky reflection, gathered light, dark lower rim, bent metal under it, its shadow below) and "
+                    "the runs raised trails with a bead at their head, in the colour and the normal map. Off: D470's "
+                    "flat beads and film");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_beads_metric, true, "NativeXRenderer",
+                    "D477: D217's beads and runs on the weapon and the vehicles in metres (a 1.4 cm cell on every part "
+                    "and model, by D470's bake, D474's sizes), the runs down the world's way down, more and faster as "
+                    "it rains harder, their places varied. Off: D217's in the textures' own UVs. (D470's model, when "
+                    "on, takes its place)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_surface_model, false, "NativeXRenderer",
+                    "D470: the held weapon's and the vehicles' wetness the walls' beads and runs (D453, D436) in the "
+                    "mesh's own space: beads on what faces up or sideways, runs down the world's way down across the "
+                    "mesh, the hands wet only (frost, dust and settling snow to plug in as layers later). Off: D458's "
+                    "plain wet weapon and D217's vehicles");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_sparse, true, "NativeXRenderer",
+                    "D458: the rain's drops on the lens few and larger (the drops' texture at twice the size, at most a "
+                    "fifth of its drops at once), not an even field of small beads; refraction only inside a drop. "
+                    "Off: D451's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lens_frost_layer, true, "NativeXRenderer",
+                    "D455: the lens's frost a frosted layer over the screen's edges (white crystals lit by the view, a "
+                    "little softening, nothing bent or rippled), only in heavy snow and more in wind, the middle clear. "
+                    "Off: D452's (the view bent by the frost, from light snow on)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_window_rain, true, "NativeXRenderer",
+                    "D453: rain's beads on wet walls, windows and the sides of things (the CC0 drops' texture on each "
+                    "face's plane, forming and drying one by one, darker below and catching the light above), as rain "
+                    "falls on them, within 30 m. Off: as D436");
 REXCVAR_DEFINE_BOOL(native_x_renderer_physical_sky, true, "NativeXRenderer",
                     "The sky's colours from the air's own scattering of the sun's light, and the clouds', fog's and "
                     "sea's from it (D277); off: the painted sky");
@@ -309,21 +386,286 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_glow, 1.0, "NativeXRenderer",
                       "explosions; 0 none)");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_lamps, 1.0, "NativeXRenderer",
                       "Night's lights (D163): how strongly the level's lamps light their surroundings and glow (0 none)");
-REXCVAR_DEFINE_INT32(native_x_renderer_sun_rays, 0, "NativeXRenderer",
+REXCVAR_DEFINE_INT32(native_x_renderer_sun_rays, 1, "NativeXRenderer",
                      "The sun's rays, and at night the moon's, round what stands before it, trees, buildings, clouds, the "
-                     "weapon (D279): 0 off, 1 on; taken at once");
+                     "weapon (D279): 0 off, 1 on (the default since 12 Dec 2026); taken at once");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lamp_bloom, true, "NativeXRenderer",
                     "Night's lights (D183): a soft bloom round a lit lamp's glass");
 REXCVAR_DEFINE_BOOL(native_x_renderer_sun_flare, true, "NativeXRenderer",
                     "The sun's lens flare (D282): a faint veil, ring and ghosts across the view while the sun's disc "
                     "shows; none behind a cloud, a palm or the weapon");
+REXCVAR_DEFINE_BOOL(native_x_renderer_weather_particles, true, "NativeXRenderer",
+                    "The weather's GPU particles (WeatherSphere's particle pass, the parity plan): the lightning's bolts "
+                    "and, where a level has them, the drips off its roofs");
+REXCVAR_DEFINE_BOOL(native_x_renderer_parity_lightning, true, "NativeXRenderer",
+                    "The lightning as measured (the parity plan, the user 12 Dec 2026: it replaces the old): its "
+                    "strikes, their flash and thunder from WeatherSphere's core strikes, its bolt a particle. Off: the "
+                    "old lightning (lightning.rs's slots and the fog pass's bolt)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_bolt_cloud_base, true, "NativeXRenderer",
+                    "D439: the measured bolt hangs from the clouds' base over the sea, as the sky draws it (on Wake "
+                    "Island 465 m, its sea at 215). Off: from the cloud height's number as a height in the world, as "
+                    "before (250 m there: a little over the airfield, the bolt mostly in the ground)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_rain, true, "NativeXRenderer",
+                    "D434: the near rain as GPU particles, streaks in a bubble round the eye that stands in the world (the "
+                    "player runs through it), dying on the ground and under cover; it replaces the fog pass's near streaks "
+                    "and kick-up (off: those as before)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_splashes, true, "NativeXRenderer",
+                    "D435: where the particle rain lands, splash crowns, droplets and wet spots, and splashes on the puddles "
+                    "(with native_x_renderer_particle_rain)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_drips, true, "NativeXRenderer",
+                    "D436: drips off the eaves round the eye (a roof's edge in the rain's blocker map), their splashes and "
+                    "run-off streams where the water leaves a roof");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass, true, "NativeXRenderer",
+                    "D428: the grass and the terrain's grass white as the snow builds up where you are, back to green as "
+                    "it melts (off: the game's own grass in snow)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_smooth_ground, true, "NativeXRenderer",
+                    "D442: the wet ground, the puddles and the lying snow from the ground's maps read smoothly (the "
+                    "heightmap's facing and hollows by a cubic B-spline, the snow's map and the puddles' noise too; "
+                    "the cover under roofs and trees softened over some 45 cm, its edge pushed by noise): no straight "
+                    "edges or corners from the maps' texels. Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_splash_dense, true, "NativeXRenderer",
+                    "D446: a splash for every raindrop that lands (the streaks' 30000 a second over 25 m, some 15 a "
+                    "square metre a second in heavy rain), crowns and droplets out to 20 m, lit white by the sky. Off: "
+                    "as D435 and D443 (the impact probes' 600 a second within 10 m)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_roads_smooth, true, "NativeXRenderer",
+                    "D456: the roads under snow read from a smooth blur of the roads' mask (its mips by a B-spline), "
+                    "their edge's breakup gentle and at the world's scale: a clean soft band, no wavy or melted "
+                    "edges. Off: D450's twelve looks in a turned disc");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_no_lightning, true, "NativeXRenderer",
+                    "D457: no lightning in snow: the strikes, the sky's flash and the thunder thin out as what falls "
+                    "turns to snow (all up to 15% snow, none from 85%). Off: lightning by the storm alone, as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_world_depth, true, "NativeXRenderer",
+                    "D489: the weather's particles (streaks, drips, crowns, droplets, spots, jets, flakes, the bolt) "
+                    "hidden by the world's depth as it was before the first person weapon's draws cleared it: they are "
+                    "drawn at the frame's end, when on foot the view's depth held only the weapon, so they showed "
+                    "through walls. Off: the view's depth alone");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particles_under_weapon, false, "NativeXRenderer",
+                    "D506 (no effect seen in its runs: off): no weather particle over the first person weapon and "
+                    "arms (the owner: \"Snow particles also look like they might not be rendering on the right "
+                    "layer, or are rendering behind things they shouldn't be\"): where the view's depth at the "
+                    "frame's end is nearer than the world's (the weapon, within 3 m) none is drawn, as in the "
+                    "reference data, whose foreground is drawn over every effect. Off: a flake nearer than the gun's "
+                    "own depth is drawn over it");
+REXCVAR_DEFINE_BOOL(native_x_renderer_rain_width_measured, true, "NativeXRenderer",
+                    "D490: the near rain's streaks at the measured drop's width (4 mm), kept seen at a distance by the "
+                    "pixel floor that fades them; not 2.5 times as wide (thick white bars near the eye). Off: 2.5 times");
+REXCVAR_DEFINE_BOOL(native_x_renderer_rain_kit_volume, false, "NativeXRenderer",
+                    "D491 (to compare; the owner picks): the rain spawned as the kit's rain_fall: its streaks in a 25 m "
+                    "cylinder 15 m high from 2 m under the eye, shifted 0.9 x half its radius toward the view, 1.5 to "
+                    "2.5 s, 7 m/s +-15%, alpha 0.5, wrapped round it, 30000 a second at full rain; the splashes its "
+                    "impact probes': 600 a second at full rain within 10 m (a crown, three droplets and a wet spot "
+                    "each). Off: WeatherSphere's box of 22 m, +12 to -5 m, and a crown under every drop within 20 m");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_measured, true, "NativeXRenderer",
+                    "D492: the falling snow as measured in the game (captures 33149, 68405, 70857): flakes 1.5 to 3.6 "
+                    "cm at their own width, stretched along their way (light 2 to 15 cm, a blizzard 5 to 38); light "
+                    "snow 2 m/s at 45 degrees, a blizzard about 6.6 m/s at 22 to 32 (the drift's full speed 6 m/s, the "
+                    "fall 1.4 to 3 m/s); alpha 0.26 to 0.19, rising some 2.7 times from 2 m to 25 m; a dense cluster "
+                    "round the eye (10 a cubic metre within a few metres), about 1 farther; lit by the fog's colour x "
+                    "3.51 and the scene behind raised to 5.5 c^4, no sun. Off: WeatherSphere's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_splash_kit, true, "NativeXRenderer",
+                    "D488: the rain's impact layers as the kit's impact_splash measures them, apart in space and time: "
+                    "the crown 3 to 12 cm, 0.1 to 0.2 s, alpha 0.4 fading over its life, 1 cm up; the droplets their "
+                    "own particles, three a landing, thrown up at 1.2 to 2 m/s against 9.81 m/s^2 (some 10 cm out and "
+                    "up), 0.75 to 1.8 cm, alpha 0.5 held to 70% of life; the wet spot alpha 0.45, 4 mm up; no puddle "
+                    "jet a raindrop (the kit's puddle splash is a body's or a foot's). Off: D454 to D465's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_splash_presence, true, "NativeXRenderer",
+                    "D465: the rain's crisp splashes a quarter larger, their rim fuller and brighter, so they read on a "
+                    "dark wet deck from standing height; the measured lives and the clear body kept. Off: D463's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_eave_drips_seen, true, "NativeXRenderer",
+                    "D466: the drips off eaves, roof edges, the carrier's deck and its island's ledges seen: found "
+                    "within 12 m in twice the looks, starting under the edge, landing on the sea where they fall over "
+                    "it, drawn wider and more opaque, lit by the sky. Off: D436's (faint, rarely found)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_opening_drips, true, "NativeXRenderer",
+                    "D467: drips off the top edges of openings with no overhang over them (glassless or broken windows, "
+                    "bunker slits, doorway tops, holes in damaged walls), found in the view's depth within 15 m. Off: "
+                    "none");
+REXCVAR_DEFINE_BOOL(native_x_renderer_runoff_keep_out, true, "NativeXRenderer",
+                    "D475: no run-off on fences, trees, palms and the undergrowth (the profile's surface weather mask's "
+                    "alpha): none of the walls' film or beads (D436, D453) and no drips from their edges (D466, D471); "
+                    "their wet darkening and gloss as before. Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_opening_runoff, true, "NativeXRenderer",
+                    "D467: a little more run-off down a wet wall under such an opening (the fog pass, within 25 m). "
+                    "Off: D436's run-off alone");
+REXCVAR_DEFINE_BOOL(native_x_renderer_bolt_world, true, "NativeXRenderer",
+                    "D472: the lightning's bolt in the world: turned to the eye about its own world axis at each of its "
+                    "ends, hidden by the scene at each pixel (its foot in the ground, a hill in front), dimmed by the "
+                    "fog by its distance. Off: as before (one side for the whole card, hidden by its top's distance)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_clear_unbent, true, "NativeXRenderer",
+                    "D487: the clear-water sprites (rain, drips, crowns, droplets, puddle jets) with no bending: no "
+                    "sample of the scene's copy, a low body a little darker than the sky, a subtle rim of the sky's "
+                    "light and a small glint. Off: D480's bending through the scene's copy");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_clear_splashes, true, "NativeXRenderer",
+                    "D484: the splash crowns (and their own droplets), the eaves' splashes and the puddles' jets drawn as "
+                    "clear water as the rain is (D480, with it): the view behind bent through them, a thin rim of the "
+                    "sky, a small glint. The wet spots stay a darkening. Off: lit white splashes, as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_crown_upright, true, "NativeXRenderer",
+                    "D483: a splash crown stands on the surface it hit: its up the world's up, turned to the eye only "
+                    "about it (never along the view's up), mirrored at random, never turned; faded when seen from "
+                    "steeply above. Off: a quad facing the eye, as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_unlit_models, true, "NativeXRenderer",
+                    "D486: the models the profile lists with no lamps (the landing boat, the planes) known as vehicles: "
+                    "the rain's beads on their skin, no puddles on them, none on their controls or in a cockpit by the "
+                    "eye. Off: as before, drawn as the world");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_controls_clear, true, "NativeXRenderer",
+                    "D482: no beads or runs on a vehicle's controls (the steering wheel, a stick, the dashboard and "
+                    "gauges, a cockpit's inside), chosen by the model's parts the profile lists, never by the eye's "
+                    "distance: only the wet's darkening there. Off: beads there too");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_brighter, false, "NativeXRenderer",
+                    "D499: full snow cover reads as clean snow under an overcast: lit at least by the sky's light over "
+                    "its hemisphere, its cap rising with the sky's light (never glowing at night); the kit's 5 m tiles "
+                    "read twice, turned, with no repeating dots; the ground's grain through a thin layer gentler. Off: as D494");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_off_vehicles, true, "NativeXRenderer",
+                    "D504: no lying snow on the vehicles (the tanks', jeeps' and landing boat's bodies, marked in the "
+                    "surface weather's mask while snow lies): the cover map's 0.5 m texels drew blocky white patches on "
+                    "a tank's hull and tracks. Vehicle snow of its own is not built yet. Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_even, true, "NativeXRenderer",
+                    "D500: full snow cover clean and as bright as its sky: lit by the sky's hemisphere seen through the "
+                    "snowfall's veil overhead (a white under an even sky), nothing of the ground's texture under it in its "
+                    "light or colour (no dots or blotches); the cover the kit's alone (the hollows and the lee only thicken "
+                    "it). Off: as D494 (with D499 if that is on)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_blowing, false, "NativeXRenderer",
+                    "D502: WeatherSphere's blowing snow, clumps streaked sideways within 1.2 m of the ground in a strong "
+                    "wind (the owner: \"let's definitely turn off those horizontal particles blowing across the ground "
+                    "though. AtmosphereKit's measurements already state those don't exist\"). Off: none, as in the original");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_lit_part, true, "NativeXRenderer",
+                    "D510: with the measured snowfall look (D502), each flake also gets the measured shader's lit part "
+                    "(base colour 1 lit by the sky's light), so flakes show over the ground, walls and vehicles, not only "
+                    "against the sky. Off: D502's emissive terms alone");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_tops_soft, true, "NativeXRenderer",
+                    "D508: the snow lying on the tops of what stands (fence rails, sandbag walls, a tank's tracks) found "
+                    "softly: the blocker map's four texels round the point blended, its lookup pushed by the world's "
+                    "noise, so no white 0.5 m blocks and stairs on the far fences. Off: the nearest texel's top");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_no_vehicle_lee, true, "NativeXRenderer",
+                    "D507: while it snows the vehicles' bodies (the jeeps', tanks' and landing boat's) are left out of "
+                    "the snow's blocker map (the owner: \"The snow particles look like they are drawing behind the "
+                    "ground tracks\"): no bare lee of tracked ground behind a parked tank with no flakes falling over "
+                    "it, as in the reference data, whose weather occlusion holds the static world only. Off: as "
+                    "before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_look_measured, true, "NativeXRenderer",
+                    "D502: the falling snow's look as the reference data draws it (the owner: \"The snow fall particles look "
+                    "transparent, bright, and large\"): each flake's "
+                    "opacity Snow Sprite Alpha 0.5 x its alpha (0.108 near to 0.292 at 20-30 m) x its soft mask, lit by "
+                    "the original's dark Ambient Fog Color x 3.51 (not the rendered fog's grey) plus 5.5 c^4 of the scene "
+                    "behind. Off: D492's");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_count_measured, false, "NativeXRenderer",
+                    "D511: the falling snow's flakes as many and as long as the reference data draws them (the owner: "
+                    "\"Snow still looks see-through transparent and bright\"): its counts on the screen by distance (about "
+                    "36 a cubic metre within 4 m, 13 to 15 at 6 to 8 m, 0.4 past 10 m to 30 m), the same count from the "
+                    "medium snow up, each flake its width plus 0.020 s of its speed long, and under a pixel wide fainter by "
+                    "its share of it (not its square root). Off: D492's two even boxes");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wind_fog, false, "NativeXRenderer",
+                    "D503: the original's wind fog (Post_Process_Wind_Fog) as its own effect on the ground fog's fluid: "
+                    "a view-ray volume within 8 m of the eye of the fluid's billows carried by the wind, its density by "
+                    "the weather's largest term, added to the scene before the particles in the original's Ambient Fog "
+                    "Color x 1.3; none under cover or in a room. D302's blowing snow gives way to it. Unverified: off for now");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_march, false, "NativeXRenderer",
+                    "D501: the lying snow's 3D by the original's shading trick: the view marched through the snow's trail "
+                    "field (12 cm deep, interaction 0.8, the original's step formula and an interpolated hit), the "
+                    "trodden snow's rough normal and the rims from the field's slope; nothing marched on untouched snow. "
+                    "In progress: nothing stamps the field yet but NXR_TRAIL_TEST; off for now");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_shelter_soft, true, "NativeXRenderer",
+                    "D498: the snow's shelter map (D495) read softly: its texels blended and looked up through the world's "
+                    "noise (no 0.5 m stairs at its edges), and a place it says is under cover now left to the fog pass's "
+                    "own look at the cover (no bare square on an airfield's pad). Off: its nearest texel, as D495 had it");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_kit_textures, true, "NativeXRenderer",
+                    "D494: the lying snow from AtmosphereKit's CC0 snow textures: the kit's cover edge (its scatter and "
+                    "surface noise), its snow normal and wind-swept drifts lighting the snow, the ground's grain through a "
+                    "thin layer. Off: the D438 cover as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_stuck, true, "NativeXRenderer",
+                    "D496: snowflakes stick where they land for a moment (the measured stuck snow: 2.25 to 3.75 cm, grey "
+                    "0.8 to 1.0, alpha at most 0.59, 1.5 s), lying flat on what faces up within 10 m. Off: none");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_shelter, true, "NativeXRenderer",
+                    "D495: the snow's shelter map: under a roof since destroyed (or a vehicle since moved) the snow builds "
+                    "up again from nothing, and a little blows in under cover from the windward side. Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wet_darken_only_cloth, true, "NativeXRenderer",
+                    "D485: the sandbags (the profile's porous, cloth things) only darken when wet: no puddle on their "
+                    "flat tops, no sheen, rings, film or beads. Off: as the other surfaces");
+REXCVAR_DEFINE_BOOL(native_x_renderer_puddle_ground_only, true, "NativeXRenderer",
+                    "D481: puddles (their water, reflection, ripples and the drops' rings) only on the ground, never on "
+                    "vehicles: the vehicles' draws (the wet copy's list) marked in the surface weather mask's alpha, "
+                    "where no puddle forms. Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_clear_water, true, "NativeXRenderer",
+                    "D480: the rain's streaks, the eaves' and openings' drips, the run-off streams and the splashes' "
+                    "droplets drawn as clear water: the view behind them bent through each drop, a thin bright rim of "
+                    "the sky and a small glint; the drips back to the measured 1.5 sizes wide and fainter. One copy of "
+                    "the view a frame while it rains. Off: lit sprites, as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_kit_only, true, "NativeXRenderer",
+                    "D479: one implementation per effect at a time: where an AtmosphereKit-based effect draws, the older "
+                    "one it replaced does not (the fog pass's older rain rings on the sea under the kit's rings). Off: "
+                    "as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_sprite_cells, true, "NativeXRenderer",
+                    "D478: each weather sprite samples only its own cell of its sheet (half a texel in, its mip held "
+                    "to 8 texels a cell), and a wet spot only darkens (not mixed to the fog's grey). Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_eave_edge, true, "NativeXRenderer",
+                    "D476: with D471, an eave's drip from the edge the view shows (searched across the blocker map's "
+                    "texel along the step's way out), 5 cm out past it in the open air, under its lip: never over the "
+                    "top it drips from. Off: D471's lip under the texel's edge");
+REXCVAR_DEFINE_BOOL(native_x_renderer_eave_lips, true, "NativeXRenderer",
+                    "D471: an eave's drips from its lip, the lowest edge of what juts out with open air under it, as "
+                    "the view shows it; none off a tall side (its water is the walls' film). Off: from the top of any "
+                    "edge the blocker map finds");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_streaks_projected, true, "NativeXRenderer",
+                    "D469: the rain's, the drips' and the droplets' streaks drawn between their two ends as the view "
+                    "shows them, a round drop when seen end on (looking down on falling water). Off: a quad along the "
+                    "velocity in the world");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_depth_hits, true, "NativeXRenderer",
+                    "D468: the rain's drops and the snow's flakes near the eye (30 m) end where they cross what the view "
+                    "shows (roofs, walls, vehicles, trunks, poles), the drips where they fall into a sill or a deck; the "
+                    "blocker map still covers what is off the view. Off: the blocker map alone");
+REXCVAR_DEFINE_BOOL(native_x_renderer_splash_soft, true, "NativeXRenderer",
+                    "D463: the splashes at the measured pace and opacity (crowns 0.1 to 0.2 s, droplets 0.12 to 0.16 s, "
+                    "alpha 0.26 to 0.55), soft water, not sparks. Off: D454's quicker ones");
+REXCVAR_DEFINE_BOOL(native_x_renderer_splash_one_event, true, "NativeXRenderer",
+                    "D459: each landing one event: the crown throws its own two to four droplets round it, at its "
+                    "foot and moment, at its scale. Off: the droplets from their own emitter, in their own places");
+REXCVAR_DEFINE_BOOL(native_x_renderer_splash_crisp, true, "NativeXRenderer",
+                    "D454: rain splashes as clear water, small and crisp: crowns and droplets 0.4 of their measured "
+                    "size (1.2 to 4.8 cm, 3 to 7 mm) for about 0.1 s, the droplets thin streaks a few cm up and back "
+                    "within 8 m, puddle splashes 1.5 to 3.5 cm, "
+                    "see-through with a light-catching rim, lit by the scene (dim at night). Off: D446's soft 3 to 19 "
+                    "cm crowns and 1 to 2 cm droplets");
+REXCVAR_DEFINE_BOOL(native_x_renderer_soft_cover, true, "NativeXRenderer",
+                    "D445: the cover's edges soft by tens of centimetres: a wall's wetness from the air in front of it "
+                    "along the face (no rectangles on walls), the snow's sheltered strips by fences and under roofs "
+                    "uneven and some 30 to 60 cm wide. Off: as D442");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_neutral, true, "NativeXRenderer",
+                    "D447: the game's own green on the white grass (the undergrowth's colour map, the terrain's grass "
+                    "layer's tint) taken off in step with the snow, so partly white grass is not lime. Off: as D428");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_match, true, "NativeXRenderer",
+                    "D448: the white grass no brighter than the lying snow under the same light (at dusk it glowed "
+                    "next to it). Off: as D428");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_foliage, true, "NativeXRenderer",
+                    "D449: snow on the upper parts of foliage: a speckled dusting on the leaves and fronds that face up "
+                    "(palms, bushes, ferns, grass), growing and melting with the lying snow; the ferns and bushes no "
+                    "longer drawn all white. Off: as D428");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_roads, true, "NativeXRenderer",
+                    "D450: roads under snow: mostly clear (a thin broken dusting, slush, wet), a band of dirty pushed "
+                    "snow along both edges, then white snow. Off: snow over the roads as over the ground");
+REXCVAR_DEFINE_BOOL(native_x_renderer_rain_rings, true, "NativeXRenderer",
+                    "D435: the rain's rings on wet ground that faces up, out of the puddles too (AtmosphereKit's "
+                    "wet_overlay, the CC0 ripple flipbook; the fog pass)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_sleet, true, "NativeXRenderer",
+                    "D437: sleet (AtmosphereKit's sleet_fall) as GPU particles in the rain's bubble, where what falls is "
+                    "part rain and part snow");
+REXCVAR_DEFINE_BOOL(native_x_renderer_wall_runoff, true, "NativeXRenderer",
+                    "D436: wet walls and steep surfaces streaked by water running down them (the fog pass)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_particle_snow, true, "NativeXRenderer",
+                    "D437: the near snow as GPU particles, near and far flakes in a bubble round the eye that stands in the "
+                    "world and snow blown along the ground in a strong wind; it replaces the fog pass's near flakes (off: "
+                    "those as before)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_buildup, true, "NativeXRenderer",
+                    "D438: the snow building up on the ground, roofs and what stands there while it snows, on smooth "
+                    "facings (the heightmap's, the blocker map's), soft-edged, with frost at its edges, melting to wet "
+                    "after (off: the lying snow as before)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_particle_quality, 1.0, "NativeXRenderer",
+                    "D434 to D437: the weather particles' counts and rates (1 as measured; 0.2, 0.3, 0.6 lower qualities)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lens_flare, true, "NativeXRenderer",
                     "Night's lights (D183): a subtle lens flare, halo and haze from the brightest lamps in view");
 REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_checkerboard, false, "NativeXRenderer",
                     "The sky's clouds: half their texels marched each frame, the rest filled in from their neighbours "
                     "and the last frames (about half the clouds' cost; a little softer in motion)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_gpu_sections, false, "NativeXRenderer",
-                    "The GPU time of the renderer's own passes (sky, fog, grass, AO, the night pass, ...), logged every "
+                    "The GPU time of the renderer's own passes (sky, fog, AO, the night pass, ...), logged every "
                     "600 frames (tests: a few duration queries a frame)");
 // perf-0486 (30 Nov 2026): Settings > Diagnostics > Rendering turns the section timers on for every player at Normal;
 // about 27 duration queries a frame. Timing one frame in N gives the same averages.
@@ -603,6 +945,7 @@ void NoteIntactPart(uint32_t index_count, const float* places, uint32_t n) {
 }
 std::vector<NightModelLamps> g_night_models_render;
 std::vector<uint32_t> g_night_model_counts;
+std::vector<WetModelClear> g_wet_model_clears;  // D482: with each pair of g_night_model_counts, its controls
 uint64_t g_night_models_render_version = 0;
 struct NightModelDraw {
   uint32_t index_count;
@@ -665,7 +1008,7 @@ bool NightPassOn() { return NightLightsAmount() > 0.01f; }
 bool SunRaysOn() { return REXCVAR_GET(native_x_renderer_sun_rays) > 0 || REXCVAR_GET(native_x_renderer_sun_flare); }
 
 // NXR_AB_OFF=<part>[,<part>...] with NXR_AB_PERIOD=<frames> (default 60; a diagnosis aid, 0.4.8.6 horizon-0486): the
-// parts named (ao, gi, over, fog, night, grass) left out in every other period of that many presented frames, so one run
+// parts named (ao, gi, over, fog, night) left out in every other period of that many presented frames, so one run
 // compares a frame with the part and without it (a frame dump's present number tells which: (present / period) odd is
 // without). For faults whose rate changes from match to match.
 bool AbOff(const char* part) {
@@ -683,23 +1026,22 @@ bool NightLightsWanted();
 bool BuildNightCamera(NightFrame& f, float to_u, float to_v, const NightSettings& s);
 Gtao g_gtao;           // ambient occlusion at the end of the main view's opaque draws (D132)
 bool g_gtao_on = false;
+RefCntAutoPtr<ITexture> g_ao_keep_out;  // D432: the keep-out mask (R8, the scene targets' size)
+RefCntAutoPtr<ITexture> g_surface_mask;  // D447 to D450: the surface weather's mask (RGBA8, the scene targets' size)
+bool SurfaceMaskWanted() {
+  return REXCVAR_GET(native_x_renderer_snow_grass_neutral) || REXCVAR_GET(native_x_renderer_snow_grass_match) ||
+         REXCVAR_GET(native_x_renderer_snow_foliage) || REXCVAR_GET(native_x_renderer_snow_roads);
+}
 bool g_gtao_done = false;  // the opaque effects ran in this frame's view
 Ssgi g_ssgi;           // global illumination at the same moment, after the AO (D133)
 bool g_ssgi_on = false;
-Grass g_grass;  // the grass prototype (grass.h), at the same moment, before the AO
 XmasBossDraw g_xmas_boss;  // the Christmas boss mode's tree monster and its things (xmas_boss.h)
-ChristmasDecorations g_christmas;  // D316: the Christmas event's snowmen and trees (christmas.h), after the grass
-bool g_grass_allowed = false;  // the AO's moment exists (the main view found from the draws)
-bool g_grass_tried = false, g_grass_ready = false;
-// native_grass on, the prototype set up the first time it is (nothing is created while it stays off).
-bool GrassOn() {
-  if (!g_grass_allowed || !Grass::On()) return false;
-  if (!g_grass_tried && g_device) {
-    g_grass_tried = true;
-    g_grass_ready = g_grass.Initialize(g_device->device());
-  }
-  return g_grass_ready;
-}
+ChristmasDecorations g_christmas;  // D316: the Christmas event's snowmen and trees (christmas.h)
+bool g_opaque_moment = false;  // the AO's moment exists (the main view found from the draws)
+// The ground's height asked at a point (terrain.h: the camera tour's, the turned shadows' pivot, D205), at the AO's
+// moment; made at its first use.
+TerrainProbe g_terrain_probe;
+int g_terrain_probe_state = 0;  // 0 not made, 1 made, -1 could not be
 TerrainFrame g_terrain;  // this frame's terrain draws, for it
 TerrainFrame g_fog_terrain;  // D231: the last terrain seen (its heightmap kept), for the ground fog's ground
 TerrainFrame g_planar_terrain;  // D252: this frame's terrain's depth partitions, for the planar reflection
@@ -709,6 +1051,11 @@ Upscaler g_upscaler;   // NVIDIA DLSS (Phase 5, D46)
 // occlusion or the upscaler takes it first), and the time of its last frame.
 DepthOfField g_dof;
 SunRays g_sun_rays;  // D279
+WeatherParticles g_weather_particles;  // the parity plan
+int g_weather_particles_state = 0;     // 0 not made, 1 made, -1 could not be
+// D434, D437: what the weather's particles drew last frame (1 the near rain, 2 the near snow): the fog pass leaves
+// its own near streaks and flakes out where they did (kFogPS's flags 2048, 4096).
+std::atomic<int> g_weather_drawn{0};
 int g_sun_rays_state = 0;  // 0 not made, 1 made, -1 could not be
 int g_dof_state = 0;  // 0 not made, 1 made, -1 could not be
 // The sky of its own (sky.h): made at its first use; the moment its time began to run.
@@ -1495,10 +1842,11 @@ class FrameTimer {
 // spent on (the Night Ops performance pass, 20 Nov 2026).
 class SectionTimers {
  public:
-  enum Id { kSky, kCloudsOver, kFog, kLens, kWet, kGrass, kGtao, kSsgi, kAa, kUpscale, kMotionBlur, kDof,
+  enum Id { kSky, kCloudsOver, kFog, kLens, kWet, kGroundProbe, kGtao, kSsgi, kAa, kUpscale, kMotionBlur, kDof,
             kSkyMarch, kSkyResolve, kSkyDraw, kGiDepth, kAoDepth, kGiGather, kGiBlur, kAoMain, kGiCopy, kGiComposite, kAoRest, kSkin, kSkinBloom, kMainView, kWholeFrame,
-            kSkyCube, kCloudLight, kBlocker, kChristmas, kXmasPalms, kXmasModels, kXmasRecolour, kXmasBoss, kXmasBossFx, kCount };
-  static constexpr const char* kNames[kCount] = {"sky",  "clouds over", "fog and rain", "lens", "wet copies", "grass",
+            kSkyCube, kCloudLight, kBlocker, kChristmas, kXmasPalms, kXmasModels, kXmasRecolour, kXmasBoss, kXmasBossFx,
+            kParticles, kSurfaceMask, kCount };
+  static constexpr const char* kNames[kCount] = {"sky",  "clouds over", "fog and rain", "lens", "wet copies", "ground probe",
                                                  "GTAO", "SSGI",        "AA",           "upscaler", "motion blur",
                                                  "DOF",  "(sky: the clouds' march", "the clouds' blend", "the sky drawn)",
                                                  "(SSGI's depth and normals)", "(GTAO's depth and normals)",
@@ -1518,7 +1866,9 @@ class SectionTimers {
                                                  "Christmas models",  // D417
                                                  "Christmas recolours",  // D420
                                                  "Christmas boss",  // D426 (the tree, its things, its storm)
-                                                 "Christmas boss effects"};  // D426 (its see-through ones, after the sea)
+                                                 "Christmas boss effects",  // D426 (its see-through ones, after the sea)
+                                                 "weather particles",  // D434 (the parity plan's pass)
+                                                 "surface weather mask"};  // D447 to D450
   void Begin(IRenderDevice* device, IDeviceContext* context, Id id) {
     if (FaultLabels() && context && !labelled_[id]) {
       context->BeginDebugGroup(kNames[id]);
@@ -2091,6 +2441,9 @@ void ExecuteDraw(const Command& c) {
     draw->SetParamGenTexelCentre(g_profile->param_gen_texel_centre &&
                                  REXCVAR_GET(native_x_renderer_param_gen_texel_centre));
     draw->SetSoftShadowFetchConstant(g_profile->soft_shadow_fetch_constant);  // D197
+    draw->SetAoKeepOutShaders(g_profile->ao_keep_out_vertex_shaders,
+                              std::size(g_profile->ao_keep_out_vertex_shaders));  // D432
+    draw->SetSurfaceMaskShaders(g_profile->surface_mask_shaders, std::size(g_profile->surface_mask_shaders));  // D447
     if (!kernel || !kernel->memory() ||
         !draw->Initialize(*g_device, *g_registers, *kernel->memory(), g_resolved, g_scale,
                           StoragePath(kernel->title_id()))) {
@@ -2113,6 +2466,11 @@ void ExecuteDraw(const Command& c) {
     }();
     const bool on = (REXCVAR_GET(native_x_renderer_wetness) || tint >= 0) && g_sky_state == 1;
     g_own_sky.whole_colour_ = tint == 98;
+    g_own_sky.SetWeaponWetPlain(REXCVAR_GET(native_x_renderer_weapon_wet_plain));  // D458
+    // D470 (off by default since D477), else D477: both from the mesh's bake.
+    const bool surface_model =
+        (REXCVAR_GET(native_x_renderer_wet_surface_model) || REXCVAR_GET(native_x_renderer_wet_beads_metric)) && tint < 0;
+    g_draw->SetWetSurfaceModel(surface_model);
     static const auto wet_start = std::chrono::steady_clock::now();
     g_draw->SetWeaponWet(on ? g_own_sky.weapon_wet_count() : 0.0f, on ? g_own_sky.weapon_wet_show() : 0.0f, on ? tint : -1,
                          std::chrono::duration<double>(std::chrono::steady_clock::now() - wet_start).count());
@@ -2149,10 +2507,24 @@ void ExecuteDraw(const Command& c) {
         plain.TextureDim = RESOURCE_DIM_TEX_2D;
         RefCntAutoPtr<ITextureView> from;
         w.original->GetTexture()->CreateView(plain, &from);
+        // D470: the mesh's frame baked into this texture's space, when there is one yet (beads only until then).
+        Sky::WetSurface surface;
+        if (surface_model) {
+          ITextureView *a = nullptr, *b = nullptr;
+          if (WetBakeGet(g_device->device(), w.original, &a, &b, surface.down, &surface.uv_per_metre, surface.eye))
+            surface.a = a, surface.b = b;
+          // D482: a vehicle's controls (the texels its bake marks, by the model's parts) kept clear of beads.
+          surface.eye[3] = REXCVAR_GET(native_x_renderer_wet_controls_clear) && w.vehicle ? 1.0f : 0.0f;
+          surface.weapon = !w.vehicle;
+          surface.layers[0] = g_draw->wet_count();
+          surface.mode = !REXCVAR_GET(native_x_renderer_wet_surface_model) ? 3
+                         : REXCVAR_GET(native_x_renderer_wet_beads_3d)    ? 2
+                                                                           : 1;  // D477, D473, D470
+        }
         if (from && Timed(SectionTimers::kWet, [&] {
               return g_own_sky.WetCopy(g_device->context(), from, copy->GetTexture(), g_draw->wet_count(),
                                        g_draw->wet_show(), g_draw->wet_tint() >= 0, g_draw->wet_seconds(), w.skin,
-                                       w.vehicle, w.relief_only);
+                                       w.vehicle, w.relief_only, surface_model ? &surface : nullptr);
             })) {
           g_draw->SetWetCopy(w.original, copy);
         } else {
@@ -2178,6 +2550,15 @@ void ExecuteDraw(const Command& c) {
       return drew;
     });
     if (drew) g_draw->TargetsChanged();
+  }
+  // D428: the grass's white, followed once a frame from the sky's "snowing on the map" (none when the fog pass has not
+  // said for 3 s).
+  static uint64_t snow_grass_frame = ~0ull;
+  if (snow_grass_frame != g_device->frames_presented()) {
+    snow_grass_frame = g_device->frames_presented();
+    SetSnowFoliageDust(REXCVAR_GET(native_x_renderer_snow_foliage));  // D449
+    SnowGrassStep(REXCVAR_GET(native_x_renderer_snow_grass) ? g_own_sky.SnowGrassTarget() : 0.0f,
+                  std::chrono::steady_clock::now() - g_own_sky.SnowGrassAt() < std::chrono::seconds(3));
   }
   // D420: the Christmas event's recoloured copies of the game's textures, made between draws as the skin's are.
   static uint64_t xmas_recolour_frame = ~0ull;
@@ -2295,8 +2676,19 @@ void ExecuteDraw(const Command& c) {
       const WorldState world = World();
       const int sky_debug = REXCVAR_GET(native_x_renderer_sky_debug);
       SetSkyLightning(REXCVAR_GET(native_x_renderer_lightning));
+      SetParityLightning(REXCVAR_GET(native_x_renderer_parity_lightning));  // D440
+      SetSnowNoLightning(REXCVAR_GET(native_x_renderer_snow_no_lightning));  // D457
+      SetSkyLightningStep(REXCVAR_GET(native_x_renderer_lightning_step));  // D521
       SetCloudShadows(REXCVAR_GET(native_x_renderer_cloud_shadows));  // D214
       SetStormSway(REXCVAR_GET(native_x_renderer_storm_sway));
+      SetWindShake(REXCVAR_GET(native_x_renderer_wind_shake));  // D515
+      g_own_sky.SetStormEdgeSoft(REXCVAR_GET(native_x_renderer_storm_edge_soft));  // D460
+      g_own_sky.SetFrostSpec(REXCVAR_GET(native_x_renderer_lens_frost_spec));  // D464
+      g_own_sky.SetFrostMeasured(REXCVAR_GET(native_x_renderer_lens_frost_measured),
+                                 REXCVAR_GET(native_x_renderer_lens_frost_bend));  // D505
+      g_own_sky.SetLensLooks(REXCVAR_GET(native_x_renderer_lens_textured), REXCVAR_GET(native_x_renderer_lens_frost),
+                             REXCVAR_GET(native_x_renderer_lens_frost_layer),
+                             REXCVAR_GET(native_x_renderer_lens_sparse));  // D451, D452, D455, D458
       SetCloudBuffet(REXCVAR_GET(native_x_renderer_cloud_buffet));  // D269
       SetPhysicalSky(REXCVAR_GET(native_x_renderer_physical_sky));  // D277
       SetCloudSize(float(REXCVAR_GET(native_x_renderer_cloud_width)), float(REXCVAR_GET(native_x_renderer_cloud_depth)),
@@ -2314,6 +2706,7 @@ void ExecuteDraw(const Command& c) {
       SetFogGlow(float(REXCVAR_GET(native_x_renderer_fog_glow)));  // D301
       SetSnow(temperature, snow_cover);  // D302
       SetAirHaze(float(REXCVAR_GET(native_x_renderer_air_haze)));  // D296
+      SetHaze(float(REXCVAR_GET(native_x_renderer_haze)), float(REXCVAR_GET(native_x_renderer_haze_blur)));  // D444
       // D252: Off / SSR / Planar (native_x_renderer_reflection_mode; -1, from before it, as the old switch says).
       // D253: planar in place of SSR too (the user, 28 Nov 2026: "New planar reflections replace regular SSR as
       // well"): any reflection setting on (1, saved before as SSR, or the old switch) is planar.
@@ -2456,12 +2849,12 @@ void ExecuteDraw(const Command& c) {
     }
   }
   g_draw->SetProjectionVote((g_gtao_on || g_ssgi_on) && g_scene_view && !g_gtao_done);
-  // The terrain's draws: the grass's, and the night's lights' camera (D163).
-  g_draw->SetTerrainCapture(g_scene_view && !g_gtao_done && (GrassOn() || NightLightsWanted() || SkyOn() || FogOn()) ? &g_terrain : nullptr);
+  // The terrain's draws: the ground probe's (terrain.h), and the night's lights' camera (D163).
+  g_draw->SetTerrainCapture(g_scene_view && !g_gtao_done && (g_opaque_moment || NightLightsWanted() || SkyOn() || FogOn()) ? &g_terrain : nullptr);
   // D427: the main view's camera in every depth partition, for the Christmas pieces (ChristmasView).
   g_draw->SetXmasViewCapture(g_scene_view && !g_gtao_done && ChristmasOn());
   // D217: the same models' bodies wet in the rain, by day or night.
-  g_draw->SetWetModels(g_scene_view && !g_night_model_counts.empty() ? &g_night_model_counts : nullptr);
+  g_draw->SetWetModels(g_scene_view && !g_night_model_counts.empty() ? &g_night_model_counts : nullptr, &g_wet_model_clears);
   // D163: the models with lamps (a jeep's headlights), at night.
   g_draw->SetModelLamps(g_scene_view && !g_night_model_counts.empty() && NightPassOn() &&
                                 REXCVAR_GET(native_x_renderer_night_lamps) > 0.0
@@ -2900,6 +3293,54 @@ uint32_t ResolveGuestBytes(uint32_t fetch0, uint32_t fetch5, uint32_t format, ui
       height, cube ? 6 : slices, (fetch0 >> 31) != 0, rg::xenos::TextureFormat(format), ((fetch5 >> 11) & 1) != 0,
       true, 0);
   return layout.base.level_data_extent_bytes;
+}
+
+// D430: a resolve the game reads on the CPU (Battlefield 1943's undergrowth cell masks, 64 x 64 k_8_8_8_8): its
+// texels packed in the guest's layout on the GPU (Blitter::ReadBack, which waits for it) and written to guest memory
+// where they differ. The endian is the copy's (RB_COPY_DEST_INFO bits 0-2, the 32-bit ones), else the fetch constant's.
+void ReadBackResolve(const Command& c, ResolvedTexture* target, uint32_t address, uint32_t format, uint32_t width,
+                     uint32_t height, uint32_t slices) {
+  const uint32_t bytes = ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, false);
+  GuestMemory* memory = g_resolved.memory();
+  uint8_t* guest = memory && bytes && bytes <= (1u << 20) ? memory->memory().TranslatePhysical<uint8_t*>(address) : nullptr;
+  if (!guest || !target || !target->ArrayView()) return;
+  Blitter::MirrorWrite layout;
+  layout.width = width, layout.height = height;
+  layout.pitch = ((c.fetch[0] >> 22) & 0x1FF) << 5;
+  if (!layout.pitch) layout.pitch = width;
+  layout.guest_format = format;
+  layout.tiled = (c.fetch[0] >> 31) != 0;
+  const uint32_t copy_endian = c.dest_info & 7;
+  layout.endian = c.dest_info && copy_endian <= 3 ? copy_endian : (c.fetch[1] >> 6) & 3;
+  layout.scale_x = target->scale.x, layout.scale_y = target->scale.y;
+  static std::vector<uint8_t> texels;
+  texels.resize(bytes);
+  const auto start = std::chrono::steady_clock::now();
+  if (!g_blit.ReadBack(g_device->context(), target->ArrayView(), layout, bytes, texels.data())) {
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      REXLOG_WARN("[native_x_renderer] D430: a resolve the game reads on the CPU ({}x{} guest format {}) could not be "
+                  "read back: the game reads zeros there (D165)", width, height, format);
+    }
+    return;
+  }
+  // Written only where it differs: the memory is watched (a resolve's, D70), and a write there invalidates it.
+  const bool changed = std::memcmp(guest, texels.data(), bytes) != 0;
+  if (changed) std::memcpy(guest, texels.data(), bytes);
+  static uint64_t count = 0, written = 0, set = 0;
+  static double ms = 0.0, slowest = 0.0;
+  const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  ++count, written += changed, ms += took, slowest = std::max(slowest, took);
+  size_t not_zero = 0;
+  for (uint32_t i = 0; i < bytes; ++i) not_zero += texels[i] != 0;
+  set += not_zero != 0;
+  if (count == 1 || count % 100 == 0)
+    REXLOG_INFO("[native_x_renderer] D430: {} resolves the game reads on the CPU read back into guest memory ({} changed "
+                "it, {} held something; the last {}x{} guest format {} endian {}{}: {} of {} bytes not zero), {:.2f} ms "
+                "each on average, {:.2f} the slowest",
+                count, written, set, width, height, format, layout.endian, layout.tiled ? " tiled" : "", not_zero, bytes,
+                ms / double(count), slowest);
 }
 
 // The clears a resolve does after its copy (D80), over the rectangle it copied (guest pixels of the source):
@@ -3538,34 +3979,16 @@ const TerrainFrame* ChristmasView(uint64_t frame) {
 // colour, then the global illumination (SSGI) added to it, both King Kong Recompiled's, with one camera.
 void ApplyOpaqueEffects() {
   if (!g_scene_color || !g_scene_depth || !g_draw || !g_scene_color->view) return;
-  // The grass prototype (grass.h), before the AO darkens the ground under it.
-  if (GrassOn() && g_scene_depth->view) {
-    RendererTime time(&g_phase.effects);
-    // Host MSAA: it reads the one-sample textures and draws its tufts into the twins, as the game's draws do (a
-    // one-sample depth written here would flatten the twin's, and what the game draws next, the sky, would then
-    // cover every edge's samples: run msaa4u).
-    const bool twins = g_scene_color->msaa_view && g_scene_depth->msaa_view &&
-                       g_scene_color->msaa_samples == g_scene_depth->msaa_samples;
-    MsaaRead(g_scene_color);
-    MsaaRead(g_scene_depth);
-    if (twins) {
-      MsaaUp(g_scene_color);
-      MsaaUp(g_scene_depth);
-    } else {
-      MsaaWrite(g_scene_color);
-      MsaaWrite(g_scene_depth);
-    }
-    if (!AbOff("grass") && Timed(SectionTimers::kGrass, [&] {
-          return g_grass.Apply(g_device->context(), g_terrain, g_scene_color->texture,
-                               twins ? g_scene_color->msaa_view : g_scene_color->view, g_scene_depth->texture,
-                               twins ? g_scene_depth->msaa_view : g_scene_depth->view, g_device->frames_presented());
-        })) {
-      if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
+  // The ground's height asked at a point (terrain.h), from this frame's terrain.
+  if (g_opaque_moment && g_terrain.valid && g_terrain_probe_state >= 0) {
+    if (g_terrain_probe_state == 0) g_terrain_probe_state = g_terrain_probe.Initialize(g_device->device()) ? 1 : -1;
+    if (g_terrain_probe_state > 0 && Timed(SectionTimers::kGroundProbe, [&] {
+          return g_terrain_probe.Run(g_device->context(), g_terrain, g_device->frames_presented());
+        }))
       g_draw->TargetsChanged();
-    }
   }
-  // D316: the Christmas event's snowmen and trees (christmas.h), into the scene as the grass is; only while it is on.
-  if (g_grass_allowed && ChristmasOn() && g_scene_depth->view) {
+  // D316: the Christmas event's snowmen and trees (christmas.h), into the scene; only while it is on.
+  if (g_opaque_moment && ChristmasOn() && g_scene_depth->view) {
     RendererTime time(&g_phase.effects);
     const bool twins = g_scene_color->msaa_view && g_scene_depth->msaa_view &&
                        g_scene_color->msaa_samples == g_scene_depth->msaa_samples;
@@ -3607,7 +4030,7 @@ void ApplyOpaqueEffects() {
   }
   // D417: the Christmas models (christmas_models.h): what the event's pieces added this frame (the presents under the
   // trees), into the scene as the decorations are; only while the event is on.
-  if (g_grass_allowed && ChristmasOn() && g_scene_depth->view) {
+  if (g_opaque_moment && ChristmasOn() && g_scene_depth->view) {
     g_christmas.AddPresents(XmasModels());
     g_christmas.AddSweets(XmasModels(), g_night_rooms_render, g_room_seen, g_room_frame);  // D422
     ChristmasHatsAdd(g_device->frames_presented());  // D421
@@ -3772,6 +4195,46 @@ void ApplyOpaqueEffects() {
   if (g_terrain.valid && g_terrain.height && g_terrain.height_size) g_fog_terrain = g_terrain;  // D231
   if (g_terrain.partition_count > 0) g_planar_terrain = g_terrain;  // D252 (the fog's pass comes after this)
   g_terrain.Reset();
+  // D447 to D450: the surface weather's mask, where the kept draws are the nearest thing, for the fog pass.
+  g_fog_in.surface_mask = nullptr;
+  if (g_draw->HasSurfaceMask() && g_scene_depth && g_scene_depth->view) {
+    MsaaRead(g_scene_depth);
+    const TextureDesc& dd = g_scene_depth->texture->GetDesc();
+    if (!g_surface_mask || g_surface_mask->GetDesc().Width != dd.Width || g_surface_mask->GetDesc().Height != dd.Height) {
+      g_surface_mask.Release();
+      TextureDesc desc;
+      desc.Name = "NativeXRenderer surface weather mask";
+      desc.Type = RESOURCE_DIM_TEX_2D;
+      desc.Width = dd.Width;
+      desc.Height = dd.Height;
+      desc.Format = TEX_FORMAT_RGBA8_UNORM;
+      desc.Usage = USAGE_DEFAULT;
+      desc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
+      desc.MipLevels = 0;  // (D456: its whole chain, made each frame for the roads' smooth look)
+      desc.MiscFlags = MISC_TEXTURE_FLAG_GENERATE_MIPS;
+      g_device->device()->CreateTexture(desc, nullptr, &g_surface_mask);
+    }
+    if (g_surface_mask) {
+      ITextureView* mask = g_surface_mask->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+      const float zero[4] = {};
+      g_device->context()->ClearRenderTarget(mask, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      if (Timed(SectionTimers::kSurfaceMask, [&] {
+            if (g_draw->DrawSurfaceMask(mask, g_scene_depth->view) == 0) return false;
+            // D456: the mask's mips for the roads' smooth look (the fog pass reads them by a B-spline).
+            if (REXCVAR_GET(native_x_renderer_snow_roads_smooth) && REXCVAR_GET(native_x_renderer_snow_roads))
+              g_device->context()->GenerateMips(g_surface_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+            return true;
+          }))
+        g_fog_in.surface_mask = g_surface_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+      g_draw->TargetsChanged();
+    }
+  }
+  g_fog_in.grass_neutral = REXCVAR_GET(native_x_renderer_snow_grass_neutral);
+  g_fog_in.grass_match = REXCVAR_GET(native_x_renderer_snow_grass_match);
+  g_fog_in.foliage_dust = REXCVAR_GET(native_x_renderer_snow_foliage);
+  g_fog_in.snow_roads = REXCVAR_GET(native_x_renderer_snow_roads);
+  g_fog_in.roads_smooth = REXCVAR_GET(native_x_renderer_snow_roads_smooth);  // D456
+  g_fog_in.grass_white = SnowGrassWhite();
   GtaoSettings ao = GtaoSettings::FromCvars();
   ao.temporal_upscaler = g_temporal;
   SsgiSettings gi = SsgiSettings::FromCvars();
@@ -3833,6 +4296,31 @@ void ApplyOpaqueEffects() {
       in.reprojection = &vote;
       in.votes = votes;
       in.offers = offers;
+    }
+    // D432: where the draws kept out of the occlusion (the undergrowth) are the nearest, marked in a mask of the
+    // targets' size against the one-sample depth; the occlusion is not multiplied in there.
+    if (g_draw->HasAoKeepOut() && g_scene_depth->view) {
+      const TextureDesc& dd = g_scene_depth->texture->GetDesc();
+      if (!g_ao_keep_out || g_ao_keep_out->GetDesc().Width != dd.Width || g_ao_keep_out->GetDesc().Height != dd.Height) {
+        g_ao_keep_out.Release();
+        TextureDesc desc;
+        desc.Name = "NativeXRenderer AO keep-out mask";
+        desc.Type = RESOURCE_DIM_TEX_2D;
+        desc.Width = dd.Width;
+        desc.Height = dd.Height;
+        desc.Format = TEX_FORMAT_R8_UNORM;
+        desc.Usage = USAGE_DEFAULT;
+        desc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
+        g_device->device()->CreateTexture(desc, nullptr, &g_ao_keep_out);
+      }
+      if (g_ao_keep_out) {
+        ITextureView* mask = g_ao_keep_out->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+        const float zero[4] = {};
+        g_device->context()->ClearRenderTarget(mask, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        if (Timed(SectionTimers::kGtao, [&] { return g_draw->DrawAoKeepOut(mask, g_scene_depth->view) > 0; }))
+          in.keep_out = g_ao_keep_out->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        g_draw->TargetsChanged();
+      }
     }
     if (g_scene_color) g_device->DumpStage("preao", g_scene_color->texture);  // NXR_STAGE_DUMP (horizon-0486)
     const bool ao_applied = !AbOff("ao") && Timed(SectionTimers::kGtao, [&] { return g_gtao.Apply(g_device->context(), in); });
@@ -4168,7 +4656,7 @@ void StepGroundFog(IDeviceContext* context) {
   g_fog_in.terrain = nullptr, g_fog_in.terrain_size = 0.0f;
   float terrain_decode = 0.0f;
   if (g_fog_terrain.valid && g_fog_terrain.height) {
-    // (How the heightmap's texels are read: grass.cpp's rule.)
+    // (How the heightmap's texels are read: terrain.cpp's rule.)
     const TEXTURE_FORMAT f = g_fog_terrain.height->GetDesc().Format;
     terrain_decode = !g_fog_terrain.height_unorm ? 0.0f : f == TEX_FORMAT_R16_FLOAT ? 1.0f : f == TEX_FORMAT_R16_SNORM ? 2.0f : 0.0f;
     g_fog_in.terrain = g_fog_terrain.height;
@@ -4178,8 +4666,15 @@ void StepGroundFog(IDeviceContext* context) {
     g_fog_in.terrain_size = float(g_fog_terrain.height_size), g_fog_in.terrain_decode = terrain_decode;
   }
   if (!REXCVAR_GET(native_x_renderer_fog_push) || !g_device || !context) return;
-  // (Only while there is a ground fog: the fog pass's sheet reads it.)
-  if (g_fog_in.ground_fog <= 0.001f) return;
+  // (Only while there is a ground fog: the fog pass's sheet reads it. D503: or the wind fog, made from the same fluid
+  // by the fog pass, while the weather has a term for it: rain or snow falling, or a wind.)
+  const bool ground_on = g_fog_in.ground_fog > 0.001f;
+  float real_wind[3] = {};
+  const bool wind_fog_on = REXCVAR_GET(native_x_renderer_wind_fog) && g_own_sky.WindNow(real_wind) &&
+                           (g_fog_in.weather > 0.01f || g_fog_in.wind > 0.01f);
+  static double wind_fog_shift[2] = {};
+  g_fog_in.wind_fog_shift[0] = float(wind_fog_shift[0]), g_fog_in.wind_fog_shift[1] = float(wind_fog_shift[1]);
+  if (!ground_on && !wind_fog_on) return;
   static bool tried = false, made = false;
   if (!tried) tried = true, made = g_ground_fog.Initialize(g_device->device());
   static bool said_terrain = false;
@@ -4273,6 +4768,17 @@ void StepGroundFog(IDeviceContext* context) {
     // four times that in a gale (D267, third step: the wind is now in the air's motion, and carries the billows).
     const float carried = 0.05f + 0.15f * gale;
     step.wind[0] = -6.0f * carried, step.wind[1] = -3.0f * carried;
+    // D503: with no ground fog the fluid is the wind fog's alone: carried by the real wind (the original's offset grows
+    // at a rate not measured; the wind itself settles it). With a ground fog its wind stays the ground fog's, and the
+    // wind fog's billows take the rest of the real wind's drift by themselves (wind_fog_shift).
+    if (!ground_on) step.wind[0] = real_wind[0], step.wind[1] = real_wind[2];
+    if (wind_fog_on) {
+      double* shift = wind_fog_shift;
+      const double dx = (real_wind[0] - step.wind[0]) * kStep, dz = (real_wind[2] - step.wind[1]) * kStep;
+      // (In the billows' turned frame, fog_ps.glsl's kTurnB, wrapped at their 8.75 m tile.)
+      shift[0] = std::fmod(shift[0] + 0.8 * dx - 0.6 * dz, 8.75), shift[1] = std::fmod(shift[1] + 0.6 * dx + 0.8 * dz, 8.75);
+      g_fog_in.wind_fog_shift[0] = float(shift[0]), g_fog_in.wind_fog_shift[1] = float(shift[1]);
+    }
     step.gust = 0.2f + 1.2f * std::clamp(g_fog_in.wind, 0.0f, 1.0f);
     step.rain = mist;
     // (The sheet lies on the ground wherever that is, which is not known here: nothing is left out by its height.)
@@ -4347,6 +4853,708 @@ void StepGroundFog(IDeviceContext* context) {
     g_fog_in.ground_size = GroundFog::kSize;
   }
 }
+// The parity plan's strikes: each strike's heading latched when it is first seen (keyed by its start), so it stays where
+// it struck as the camera turns; its place on the cloud base. (sky.cpp's flash reads it too: ParityStrikePlace.)
+struct ParityPlace {
+  double start = -1.0;
+  float xyz[3] = {};
+};
+ParityPlace g_parity_places[4];
+std::mutex g_parity_places_mutex;
+// D440: the eye, its heading and the clouds' base the weather's particles last saw (under g_parity_places_mutex), so
+// the sky's flash and the thunder can place a strike before its bolt is drawn.
+struct ParityView {
+  bool known = false;
+  float eye[3] = {}, forward[3] = {}, base = 0.0f;
+} g_parity_view;
+
+bool ParityStrikePlace(double start, float out[3]) {
+  std::lock_guard lock(g_parity_places_mutex);
+  for (const ParityPlace& p : g_parity_places)
+    if (p.start == start) {
+      std::copy(p.xyz, p.xyz + 3, out);
+      return true;
+    }
+  return false;
+}
+
+// The thunder value of the measured strikes (0 to 10) from the world's: the storm's strength (lightning.rs's
+// storm_strength: 0.6 to 0.95 of the weather) times 10.
+float ParityThunder(const WorldState& w) { return ParityThunderFor(std::max(w.storm, w.weather)); }
+
+// D439: the clouds' base in the world, as the sky draws it (its height over the sea); with
+// native_x_renderer_bolt_cloud_base off, the cloud height's number alone, as before.
+float ParityCloudBase(const WorldState& w, const float eye[3]) {
+  if (!REXCVAR_GET(native_x_renderer_bolt_cloud_base)) return w.cloud_height;
+  float sea = 0.0f;
+  if (!g_own_sky.SeaLevel(&sea)) sea = eye[1] - 30.0f;
+  return sea + std::clamp(w.cloud_height, 100.0f, 3000.0f);
+}
+
+// The latched place of a strike seen now (from the eye and its heading this frame) or as first seen.
+void LatchParityPlace(const WsParityStrike& st, const float eye[3], const float forward[3], float cloud_base, float out[3]) {
+  std::lock_guard lock(g_parity_places_mutex);
+  for (const ParityPlace& p : g_parity_places)
+    if (p.start == st.start) {
+      std::copy(p.xyz, p.xyz + 3, out);
+      return;
+    }
+  const float heading = std::atan2(forward[0], forward[2]) + st.bearing * 3.14159265f / 180.0f;
+  out[0] = eye[0] + std::sin(heading) * st.distance;
+  out[1] = cloud_base;
+  out[2] = eye[2] + std::cos(heading) * st.distance;
+  ParityPlace* oldest = &g_parity_places[0];
+  for (ParityPlace& p : g_parity_places)
+    if (p.start < oldest->start) oldest = &p;
+  oldest->start = st.start;
+  std::copy(out, out + 3, oldest->xyz);
+}
+
+// The weather's GPU particles over the finished view, before the lens: the measured lightning's bolts (one emitter a
+// strike, alternating, as a new strike never cuts off the last). False when nothing was drawn.
+// NXR_SNOW_COMPARE=<seconds>[,<seconds>...] (a developer's, D502's check): at those seconds the view before the weather's
+// particles (the scene's copy D492 takes while it snows) and after them, read back and compared as the original's
+// capture 364390 was measured (linear HDR, the luminance): the share of pixels made more than 3% brighter, those
+// pixels' median, p90 and p99 brightening, and the whole frame's. Logged as "[native_x_renderer] D502 compare".
+void SnowCompare(Diligent::ITextureView* before_view, double seconds) {
+  using namespace Diligent;
+  static const std::vector<double> at = [] {
+    std::vector<double> v;
+    if (const char* e = std::getenv("NXR_SNOW_COMPARE"))
+      for (const char* q = e; *q;) {
+        char* end = nullptr;
+        const double x = std::strtod(q, &end);
+        if (end == q) { ++q; continue; }
+        v.push_back(x), q = end;
+      }
+    return v;
+  }();
+  static size_t next = 0;
+  if (next >= at.size() || seconds < at[next] || !before_view || !g_scene_color || !g_device) return;
+  ++next;
+  ITexture* before = before_view->GetTexture();
+  ITexture* after = g_scene_color->texture;
+  const TextureDesc& d = after->GetDesc();
+  if (before->GetDesc().Format != d.Format || before->GetDesc().Width != d.Width) return;
+  RefCntAutoPtr<ITexture> st[2];
+  for (auto& t : st) {
+    TextureDesc sd;
+    sd.Name = "NativeXRenderer D502 compare";
+    sd.Type = RESOURCE_DIM_TEX_2D, sd.Width = d.Width, sd.Height = d.Height, sd.Format = d.Format;
+    sd.Usage = USAGE_STAGING, sd.CPUAccessFlags = CPU_ACCESS_READ;
+    g_device->device()->CreateTexture(sd, nullptr, &t);
+    if (!t) return;
+  }
+  IDeviceContext* ctx = g_device->context();
+  ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  CopyTextureAttribs c0(before, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, st[0], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  ctx->CopyTexture(c0);
+  CopyTextureAttribs c1(after, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, st[1], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  ctx->CopyTexture(c1);
+  ctx->WaitForIdle();
+  MappedTextureSubresource m[2];
+  ctx->MapTextureSubresource(st[0], 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, m[0]);
+  ctx->MapTextureSubresource(st[1], 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, m[1]);
+  auto half = [](uint16_t h) {
+    const uint32_t sign = uint32_t(h >> 15) << 31, ex = (h >> 10) & 31, man = h & 1023;
+    if (ex == 0) return float(man) / 1024.0f / 16384.0f;
+    const uint32_t bits = ex == 31 ? (sign | 0x7F800000u | (man << 13)) : (sign | ((ex + 112) << 23) | (man << 13));
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+  };
+  auto small = [](uint32_t v, uint32_t mb) {
+    const uint32_t ex = v >> mb, man = v & ((1u << mb) - 1);
+    if (ex == 0) return float(man) / float(1u << mb) / 16384.0f;
+    return std::ldexp(1.0f + float(man) / float(1u << mb), int(ex) - 15);
+  };
+  auto lum = [&](const uint8_t* row, uint32_t x) -> float {
+    float r = 0, g = 0, b = 0;
+    if (d.Format == TEX_FORMAT_RGBA16_FLOAT) {
+      const uint16_t* p = reinterpret_cast<const uint16_t*>(row) + x * 4;
+      r = half(p[0]), g = half(p[1]), b = half(p[2]);
+    } else if (d.Format == TEX_FORMAT_R11G11B10_FLOAT) {
+      uint32_t v;
+      std::memcpy(&v, row + x * 4, 4);
+      r = small(v & 2047u, 6), g = small((v >> 11) & 2047u, 6), b = small(v >> 22, 5);
+    } else if (d.Format == TEX_FORMAT_RGBA32_FLOAT) {
+      const float* p = reinterpret_cast<const float*>(row) + x * 4;
+      r = p[0], g = p[1], b = p[2];
+    } else {
+      const uint8_t* p = row + x * 4;
+      r = p[0] / 255.0f, g = p[1] / 255.0f, b = p[2] / 255.0f;
+    }
+    return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+  };
+  if (m[0].pData && m[1].pData) {
+    std::vector<float> up;
+    double sum0 = 0.0, sum1 = 0.0;
+    uint64_t all = 0;
+    // (The view's own pixels: the game's view within the target.)
+    const uint32_t w = std::min<uint32_t>(d.Width, g_fog_in.width ? g_fog_in.width : d.Width);
+    const uint32_t h = std::min<uint32_t>(d.Height, g_fog_in.height ? g_fog_in.height : d.Height);
+    for (uint32_t y = 0; y < h; ++y) {
+      const uint8_t* r0 = static_cast<const uint8_t*>(m[0].pData) + uint64_t(m[0].Stride) * y;
+      const uint8_t* r1 = static_cast<const uint8_t*>(m[1].pData) + uint64_t(m[1].Stride) * y;
+      for (uint32_t x = 0; x < w; ++x) {
+        const float a = lum(r0, x), b = lum(r1, x);
+        if (!std::isfinite(a) || !std::isfinite(b)) continue;
+        sum0 += a, sum1 += b, ++all;
+        if (a > 1e-5f && b > a * 1.03f) up.push_back(b / a - 1.0f);
+      }
+    }
+    std::sort(up.begin(), up.end());
+    auto pct = [&](double q) { return up.empty() ? 0.0 : double(up[size_t(q * double(up.size() - 1))]); };
+    REXLOG_INFO("[native_x_renderer] D502 compare at {:.1f} s ({} x {}, format {}): {:.2f}% of pixels brighter by over 3%, "
+                "those median +{:.1f}% p90 +{:.1f}% p99 +{:.1f}%; the frame +{:.2f}%",
+                seconds, w, h, int(d.Format), all ? 100.0 * double(up.size()) / double(all) : 0.0, 100.0 * pct(0.5),
+                100.0 * pct(0.9), 100.0 * pct(0.99), sum0 > 0.0 ? 100.0 * (sum1 / sum0 - 1.0) : 0.0);
+    // D511's check: each flake as the reference data's were measured (weather-spec-package.md, "per-flake screen
+    // stats"): the brightened pixels' 8-connected blobs, each one's peak ratio over the scene behind, its mean over its
+    // peak brightening, its area and its box's long side; and the scene's luminance under them.
+    std::vector<float> L0(size_t(w) * h, 0.0f), L1(size_t(w) * h, 0.0f);
+    for (uint32_t y = 0; y < h; ++y) {
+      const uint8_t* r0 = static_cast<const uint8_t*>(m[0].pData) + uint64_t(m[0].Stride) * y;
+      const uint8_t* r1 = static_cast<const uint8_t*>(m[1].pData) + uint64_t(m[1].Stride) * y;
+      for (uint32_t x = 0; x < w; ++x) {
+        const float a = lum(r0, x), b = lum(r1, x);
+        L0[size_t(y) * w + x] = std::isfinite(a) ? a : 0.0f, L1[size_t(y) * w + x] = std::isfinite(b) ? b : 0.0f;
+      }
+    }
+    auto lit = [&](size_t k) { return L0[k] > 1e-5f && L1[k] > L0[k] * 1.03f; };
+    std::vector<uint8_t> seen(L0.size(), 0);
+    std::vector<float> peaks, means, areas, sides, behind;
+    std::vector<size_t> stack;
+    uint32_t two_px = 0;
+    for (size_t k0 = 0; k0 < L0.size(); ++k0) {
+      if (seen[k0] || !lit(k0)) continue;
+      seen[k0] = 1, stack.assign(1, k0);
+      float peak = 0.0f;
+      double sum = 0.0;
+      uint32_t n = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
+      while (!stack.empty()) {
+        const size_t k = stack.back();
+        stack.pop_back();
+        const uint32_t x = uint32_t(k % w), y = uint32_t(k / w);
+        const float r = L1[k] / L0[k] - 1.0f;
+        peak = std::max(peak, r), sum += r, ++n, behind.push_back(L0[k]);
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int xx = int(x) + dx, yy = int(y) + dy;
+            if (xx < 0 || yy < 0 || xx >= int(w) || yy >= int(h)) continue;
+            const size_t q = size_t(yy) * w + size_t(xx);
+            if (!seen[q] && lit(q)) seen[q] = 1, stack.push_back(q);
+          }
+      }
+      peaks.push_back(1.0f + peak), means.push_back(peak > 0.0f ? float(sum / n) / peak : 0.0f);
+      areas.push_back(float(n)), sides.push_back(float(std::max(x1 - x0, y1 - y0) + 1));
+      if (n >= 2) ++two_px;
+    }
+    auto q = [](std::vector<float>& v, double p) {
+      if (v.empty()) return 0.0;
+      std::sort(v.begin(), v.end());
+      return double(v[size_t(p * double(v.size() - 1))]);
+    };
+    // (The reference's figures at its 1440 lines scaled to this view's: areas by the lines' square, lengths by them.)
+    const double to_ref = 1440.0 / double(std::max<uint32_t>(h, 1));
+    REXLOG_INFO("[native_x_renderer] D511 flakes at {:.1f} s: {} blobs ({} of 2 px or more); peak x{:.2f} (p10 x{:.2f}, "
+                "p90 x{:.2f}, p99 x{:.2f}); mean/peak {:.2f}; area {:.0f} px ({:.0f} at 1440 lines), long side {:.0f} px "
+                "({:.0f} at 1440); the scene under them {:.3f}",
+                seconds, peaks.size(), two_px, q(peaks, 0.5), q(peaks, 0.1), q(peaks, 0.9), q(peaks, 0.99), q(means, 0.5),
+                q(areas, 0.5), q(areas, 0.5) * to_ref * to_ref, q(sides, 0.5), q(sides, 0.5) * to_ref, q(behind, 0.5));
+    // NXR_SNOW_COMPARE_DUMP=<folder>: the view's luminance before and after the particles, as float PFM files (the
+    // per-flake crop sheets).
+    if (const char* dir = std::getenv("NXR_SNOW_COMPARE_DUMP"); dir && *dir) {
+      for (int k = 0; k < 2; ++k) {
+        const std::string path = fmt::format("{}/snow_{}_{:.0f}.pfm", dir, k ? "after" : "before", seconds);
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+          std::fprintf(f, "Pf\n%u %u\n-1.0\n", w, h);
+          const std::vector<float>& L = k ? L1 : L0;
+          for (uint32_t y = h; y-- > 0;) std::fwrite(L.data() + size_t(y) * w, 4, w, f);  // (PFM: bottom row first)
+          std::fclose(f);
+        }
+      }
+    }
+  }
+  ctx->UnmapTextureSubresource(st[0], 0, 0);
+  ctx->UnmapTextureSubresource(st[1], 0, 0);
+}
+
+bool ApplyWeatherParticles() {
+  g_weather_drawn.store(0, std::memory_order_relaxed);
+  if (!REXCVAR_GET(native_x_renderer_weather_particles) || !g_device || !g_scene_color || !g_scene_color->texture ||
+      !g_scene_depth || !g_scene_depth->srv || !g_scene_depth->texture || g_weather_particles_state < 0 ||
+      g_view_camera.frame != g_device->frames_presented())
+    return false;
+  const NightCamera& cam = g_view_camera;
+  double inv[3][3];
+  if (!InverseXYW(cam.wvp, inv)) return false;
+  float to_ndc[4];
+  if (!NightToNdc(to_ndc, 1.0f, 1.0f, cam.view_width, cam.view_height, cam.viewport, cam.ndc_scale, cam.ndc_offset) ||
+      to_ndc[0] == 0.0f || to_ndc[1] == 0.0f)
+    return false;
+  const WorldState world = World();
+  static double last_seconds = -1.0;
+  const double seconds = world.cloud_seconds;
+  const float dt = last_seconds < 0.0 || seconds < last_seconds ? 0.0f : float(std::min(seconds - last_seconds, 0.1));
+  last_seconds = seconds;
+  WeatherParticles::Inputs in;
+  const double t[3] = {cam.wvp[0][3], cam.wvp[1][3], cam.wvp[3][3]};
+  for (int r = 0; r < 3; ++r) in.eye[r] = float(-(inv[r][0] * t[0] + inv[r][1] * t[1] + inv[r][2] * t[2]));
+  WetBakeSetEye(in.eye);  // D482
+  // The view's right and up in the world: where clip x and y grow; forward: where clip w grows.
+  float fwd[3];
+  for (int r = 0; r < 3; ++r) in.right[r] = float(inv[r][0]), in.up[r] = float(inv[r][1]), fwd[r] = float(inv[r][2]);
+  auto unit = [](float* v) {
+    const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (l > 1e-12f) v[0] /= l, v[1] /= l, v[2] /= l;
+  };
+  unit(in.right), unit(in.up), unit(fwd);
+  // The game's clip to the view's NDC (as the sun's rays place the sun): x = 2 u - 1, y = 1 - 2 v, the depth unused.
+  const float(*m)[4] = cam.wvp;
+  float rows[4][4];
+  for (int c = 0; c < 4; ++c) {
+    rows[0][c] = 2.0f / to_ndc[0] * m[0][c] - (2.0f * to_ndc[2] / to_ndc[0] + 1.0f) * m[3][c];
+    rows[1][c] = -2.0f / to_ndc[1] * m[1][c] + (2.0f * to_ndc[3] / to_ndc[1] + 1.0f) * m[3][c];
+    rows[2][c] = 0.5f * m[3][c];
+    rows[3][c] = m[3][c];
+  }
+  for (int c = 0; c < 4; ++c)
+    for (int r = 0; r < 4; ++r) in.view_proj[c * 4 + r] = rows[r][c];
+  // The emitters: two bolts (points 0 and 1); D434 to D437: the weather's after them (kinds 3 to 14), while it rains,
+  // snows or the surfaces are wet and their switches are on.
+  Sky::ParticleWorldNow sky_world;
+  const bool have_world = g_own_sky.ParticleWorld(sky_world);
+  const bool rain_on = REXCVAR_GET(native_x_renderer_particle_rain);
+  const bool splash_on = rain_on && REXCVAR_GET(native_x_renderer_particle_splashes);
+  const bool drips_on = REXCVAR_GET(native_x_renderer_particle_drips);
+  const bool snow_on = REXCVAR_GET(native_x_renderer_particle_snow);
+  const bool sleet_on = REXCVAR_GET(native_x_renderer_particle_sleet);
+  const bool weather_wanted = have_world && (rain_on || drips_on || snow_on || sleet_on) &&
+                              (sky_world.rain > 0.001f || sky_world.snow > 0.001f || sky_world.wet > 0.01f);
+  static int next_bolt = 0;
+  static double bolt_start[2] = {-1.0, -1.0};
+  constexpr int kWeatherKinds = 14;  // 3 .. 16 (D467: 15 the openings' drips; D496: 16 the stuck snow)
+  WeatherParticles::Emitter emitters[2 + kWeatherKinds];
+  for (int k = 0; k < 2; ++k) {
+    const WsEmitter e = ws_particle_emitter(2, uint32_t(k), 1, 0.0f);
+    std::memcpy(emitters[k].numbers, e.numbers, sizeof(e.numbers));
+    emitters[k].slots = 64;
+  }
+  int count = 2;
+  float rates[2 + kWeatherKinds] = {};
+  static float carries[2 + kWeatherKinds] = {};
+  if (weather_wanted) {
+    // The gusts (AtmosphereKit runtime.md 12, measured: 0.25, 0.5) on the match's wind; its drift (13).
+    const float gust = ws_particle_gust(seconds, 0.25f, 0.5f);
+    const float speed = sky_world.wind_speed * gust;
+    const float share = ws_particle_drift_share(speed);
+    float way[2] = {sky_world.wind_way[0], sky_world.wind_way[1]};
+    const float wl = std::sqrt(way[0] * way[0] + way[1] * way[1]);
+    if (wl > 1e-4f) way[0] /= wl, way[1] /= wl;
+    WsWeatherNow now;
+    now.rain = sky_world.rain, now.snow = sky_world.snow, now.wet = sky_world.wet;
+    now.wind_mps = speed;
+    now.quality = float(std::clamp(REXCVAR_GET(native_x_renderer_particle_quality), 0.1, 1.5));
+    for (int k = 0; k < kWeatherKinds; ++k) {
+      const int kind = 3 + k;
+      uint32_t slots = 64;
+      WsEmitter e = ws_particle_weather_emitter(kind, now, &rates[count], &slots);
+      const bool on = kind == 3    ? rain_on
+                      : kind <= 7  ? splash_on
+                      : kind <= 10 ? drips_on
+                      : kind <= 12 ? snow_on
+                      : kind == 13 ? snow_on && REXCVAR_GET(native_x_renderer_snow_blowing)  // D502
+                      : kind == 14 ? sleet_on
+                      : kind == 16 ? snow_on && REXCVAR_GET(native_x_renderer_snow_stuck)
+                                   : drips_on && REXCVAR_GET(native_x_renderer_opening_drips);
+      // (A developer's check: NXR_PT_OFF="6,7" turns those kinds off, to find which one draws a thing.)
+      static const uint32_t dev_off = [] {
+        uint32_t bits = 0;
+        if (const char* v = std::getenv("NXR_PT_OFF"))
+          for (const char* q = v; *q;) {
+            char* end = nullptr;
+            const long k = std::strtol(q, &end, 10);
+            if (end == q) { ++q; continue; }
+            if (k >= 0 && k < 32) bits |= 1u << k;
+            q = end;
+          }
+        return bits;
+      }();
+      if (!on || (dev_off >> kind & 1u)) rates[count] = 0.0f, e.numbers[12][0] = 0.0f;  // (its ring kept: no other's moves)
+      // D459: the crowns throw their own droplets (WeatherSphere leaves the droplets' emitter off, the crowns' look 3).
+      // Off (or D454 or D446 off): the droplets' emitter on again at its rate (the crowns' times its 8 m^2 x 4.5 over
+      // their radius^2), the crowns' look 2.
+      static float crown_rate = 0.0f, crown_r = 1.0f;
+      const bool one_event = REXCVAR_GET(native_x_renderer_splash_one_event) &&
+                             REXCVAR_GET(native_x_renderer_splash_crisp) && REXCVAR_GET(native_x_renderer_splash_dense);
+      // D463 off: D454's quick, more opaque splashes (crowns 0.06 to 0.12 s, droplets 0.08 to 0.12, alpha 0.4 to 0.6).
+      if ((kind == 4 || kind == 5) && !REXCVAR_GET(native_x_renderer_splash_soft) && e.numbers[10][3] > 1.5f) {
+        e.numbers[0][0] = kind == 4 ? 0.06f : 0.08f, e.numbers[0][1] = 0.12f;
+        e.numbers[1][2] = 0.4f, e.numbers[1][3] = 0.6f;
+      }
+      // D465 off: D463's crisp splashes (their sizes back by WeatherSphere's SPLASH_PRESENCE, 1.25; no fuller rim).
+      if ((kind == 4 || kind == 5 || kind == 7) && !REXCVAR_GET(native_x_renderer_splash_presence) &&
+          e.numbers[10][3] - std::floor(e.numbers[10][3]) > 0.1f) {
+        e.numbers[10][3] = std::floor(e.numbers[10][3]);
+        e.numbers[1][0] /= 1.25f, e.numbers[1][1] /= 1.25f;
+      }
+      // D466 off: D436's eave drips (within 20 m, 12 looks, the edge's middle, 6 to 12.5% alpha, 1.5 sizes wide, not
+      // sky-lit, 4000 a second; their splashes within 20 m; the streams' 25 m as they were).
+      if (kind >= 8 && kind <= 10 && !REXCVAR_GET(native_x_renderer_eave_drips_seen)) {
+        float(&n)[13][4] = e.numbers;
+        n[11][2] = 0.0f, n[10][3] = 0.0f;
+        if (kind == 8) {
+          n[1][2] = 0.06f, n[1][3] = 0.125f, n[7][1] = 20.0f, n[9][2] = 1.5f;
+          rates[count] *= 4000.0f / 3000.0f;
+        } else if (kind == 9) {
+          n[7][1] = 20.0f;
+        }
+      }
+      // D480: the drips as the measured (runtime.md 16: 1.5 sizes wide), a little fainter: their clear water shows them.
+      if ((kind == 8 || kind == 15 || kind == 10) && REXCVAR_GET(native_x_renderer_particle_clear_water) &&
+          REXCVAR_GET(native_x_renderer_eave_drips_seen)) {
+        float(&n)[13][4] = e.numbers;
+        if (kind != 10) n[9][2] = 1.5f;
+        n[1][2] *= 0.7f, n[1][3] *= 0.7f;
+      }
+      if (kind == 4) {
+        crown_rate = rates[count], crown_r = std::max(e.numbers[7][1], 0.1f);
+        if (!one_event && e.numbers[10][3] > 2.5f) e.numbers[10][3] = 2.0f;
+      } else if (kind == 5 && !one_event && rates[count] <= 0.0f && on) {
+        rates[count] = crown_rate * (e.numbers[7][1] * e.numbers[7][1] * 4.5f) / (crown_r * crown_r);
+      }
+      // D454 off (or D446 off): the crowns, droplets and puddle splashes as D446 had them (WeatherSphere's crowns 0.1
+      // to 0.2 s, 3 to 12 cm grown 0.6 to 1.583 times, alpha 0.55 to 0.9; droplets 0.12 to 0.16 s, 0.75 to 1.8 cm,
+      // alpha 0.25 to 0.75, up at 1.2 to 2 m/s (1.3 aside), streaks 1.5 + 2 to 4 sizes, 1.8 a landing within 20 m;
+      // puddle splashes 0.15 to 0.3 s, 4 to 10 cm, alpha 0.4 to 0.7, not sky-lit; lit white by the sky, soft).
+      if ((kind == 4 || kind == 5 || kind == 7) &&
+          (!REXCVAR_GET(native_x_renderer_splash_crisp) || !REXCVAR_GET(native_x_renderer_splash_dense))) {
+        float(&n)[13][4] = e.numbers;
+        if (kind == 4) {
+          n[0][0] = 0.1f, n[0][1] = 0.2f;
+          n[1][0] = 0.03f, n[1][1] = 0.12f, n[1][2] = 0.55f, n[1][3] = 0.9f;
+          n[5][0] = 0.6f, n[5][1] = 1.583f, n[5][2] = 0.0f, n[5][3] = 1.0f;
+        } else if (kind == 5) {
+          // (D454's 4.5 a landing within 8 m back to 1.8 within 20: 20^2 x 1.8 / (8^2 x 4.5) = 2.5 times the rate.)
+          if (n[10][3] > 1.5f) rates[count] *= (20.0f * 20.0f * 1.8f) / (n[7][1] * n[7][1] * 4.5f);
+          n[0][0] = 0.12f, n[0][1] = 0.16f;
+          n[1][0] = 0.0075f, n[1][1] = 0.018f, n[1][2] = 0.25f, n[1][3] = 0.75f;
+          n[2][0] = 1.2f, n[2][1] = 2.0f, n[2][2] = 1.3f;
+          n[4][0] = 1.5f, n[4][1] = 2.0f, n[4][2] = 4.0f, n[4][3] = 3.0f;
+          n[7][1] = 20.0f, n[9][0] = 40.0f;
+        } else {
+          n[0][0] = 0.15f, n[0][1] = 0.3f;
+          n[1][0] = 0.04f, n[1][1] = 0.1f, n[1][2] = 0.4f, n[1][3] = 0.7f;
+          n[10][3] = 0.0f;
+        }
+        if (n[10][3] > 1.5f) n[10][3] = 1.0f;
+      }
+      // D446 off: the splashes as D435 had them (600 a second within 10 m, not lit by the sky). (Their rings as now.)
+      if (kind >= 4 && kind <= 7 && !REXCVAR_GET(native_x_renderer_splash_dense)) {
+        const float r = e.numbers[7][1];
+        rates[count] *= 600.0f / (30000.0f / (25.0f * 25.0f) * r * r * (kind <= 5 ? 4.0f : 1.0f));  // (SPLASH_SHOWN)
+        e.numbers[7][1] = 10.0f, e.numbers[10][3] = 0.0f;
+        if (kind == 4) e.numbers[1][2] = 0.26f, e.numbers[1][3] = 0.55f;  // (the crowns' measured alpha)
+        e.numbers[10][2] = 0.0f;  // (no rings of their own)
+      }
+      // D488 (the owner: "The rain impact effects still look a bit too blob-like, as if all the layers (crown, splash,
+      // bounce, etc) are all directly on top of each other"): D459 drew the droplets inside the crown's own quad, with
+      // its centre, life and a fifth of its size, so they rose 1 to 4 cm and never left it; D454 and D465 scaled every
+      // layer by 0.4 x 1.25. Now the kit's impact_splash (v1.3.0) for each layer, the droplets their own emitter.
+      // (The crown stays upright on the surface, D483: the owner's choice, the kit's faces the camera.)
+      static float kit_crown_rate = 0.0f, kit_crown_r = 1.0f;
+      if (kind >= 4 && kind <= 7 && on && REXCVAR_GET(native_x_renderer_splash_kit) &&
+          REXCVAR_GET(native_x_renderer_splash_dense)) {
+        float(&n)[13][4] = e.numbers;
+        if (kind == 4) {
+          n[0][0] = 0.1f, n[0][1] = 0.2f;
+          n[1][0] = 0.075f * 0.4f, n[1][1] = 0.075f * 1.6f, n[1][2] = n[1][3] = 0.4f;
+          n[5][0] = 0.6f, n[5][1] = 1.583f, n[5][2] = 0.0f, n[5][3] = 1.0f;
+          n[8][1] = 0.01f;
+          n[10][3] = 2.0f;  // (crisp clear water; no droplets of its own, no D465 rim)
+          kit_crown_rate = rates[count], kit_crown_r = std::max(n[7][1], 0.1f);
+        } else if (kind == 5) {
+          n[0][0] = 0.12f, n[0][1] = 0.16f;
+          n[1][0] = 0.01275f * 0.59f, n[1][1] = 0.01275f * 1.41f, n[1][2] = n[1][3] = 0.5f;
+          n[2][0] = 1.2f, n[2][1] = 2.0f, n[2][2] = 1.3f;  // (1.6 +-0.4 m/s up the normal, a 50 degree cone)
+          n[3][0] = 9.81f, n[3][1] = 0.0f, n[3][3] = 10.0f;
+          n[5][0] = n[5][1] = 1.0f, n[5][2] = 0.0f, n[5][3] = 0.3f;
+          n[8][1] = 0.0f;
+          n[10][3] = 2.0f;
+          // Three a landing, within the 8 m they are drawn (past it a centimetre is under a pixel).
+          const float r = n[7][1] = n[9][0] = 8.0f;
+          rates[count] = kit_crown_rate * 3.0f * (r * r) / (kit_crown_r * kit_crown_r);
+        } else if (kind == 6) {
+          n[1][2] = n[1][3];  // (alpha 0.45 x the amount, not 0.3 to 0.45)
+          n[8][1] = 0.004f;
+        } else {
+          rates[count] = 0.0f;
+        }
+      }
+      // D490 (the owner, of the deck: "rain now looks like larger white streaks"): the near streaks at the measured
+      // drop's width; WeatherSphere drew them 2.5 times as wide (D434), 1 cm bars near the eye. Past a few metres the
+      // pixel floor keeps them a pixel wide and fades them by their share of it (draw_vs.glsl).
+      if (kind == 3 && REXCVAR_GET(native_x_renderer_rain_width_measured)) e.numbers[9][2] = 1.0f;
+      // D491 (the owner: "Let's try using the kit's own method to compare"): the kit's rain_fall volume and its impact
+      // probes' splashes (presets/effects/rain_fall.json v1.3.0; forward_bias as its behaviours and Godot adapter
+      // define it, core.behaviors.json and ak_effect.gd).
+      if (REXCVAR_GET(native_x_renderer_rain_kit_volume) && on) {
+        float(&n)[13][4] = e.numbers;
+        const float intensity = std::clamp(sky_world.rain, 0.0f, 1.0f);
+        if (kind == 3) {
+          n[0][0] = 1.5f, n[0][1] = 2.5f;
+          n[1][2] = n[1][3] = 0.5f;
+          n[2][0] = 7.0f * 0.85f, n[2][1] = 7.0f * 1.15f;
+          n[10][0] = 25.0f, n[10][1] = 15.0f, n[10][2] = -2.0f, n[10][3] = 18.0f;
+          n[7][3] = 1.0f;  // (the kit's cylinder: sim_cs.glsl)
+          slots = uint32_t(double(slots) * 60000.0 / 64000.0);  // (its max_particles: 30000 a second of ~2 s)
+        } else if (kind == 4 || kind == 6) {
+          n[7][1] = 10.0f;
+          rates[count] = 600.0f * intensity;
+          if (kind == 4) kit_crown_rate = rates[count], kit_crown_r = 10.0f;
+        } else if (kind == 5 && REXCVAR_GET(native_x_renderer_splash_kit)) {
+          const float r = n[7][1];
+          rates[count] = kit_crown_rate * 3.0f * (r * r) / (kit_crown_r * kit_crown_r);
+        }
+      }
+      // D492 (the owner: "Let's focus on getting the snow done right now", the measured numbers first): the near and far
+      // snow as the captures measured them (weather-spec-package.md, SNOW and its refinements).
+      // D502 (the owner: "I don't recall the massive horizontal particles blasting across the ground", and "let's
+      // definitely turn off those horizontal particles blowing across the ground though"): the original runs GPU_Snow,
+      // GPU_Stuck_Snow and Wind_Debris only; no ground-hugging blowing snow (captures 297513, 364390). Kind 13 is off
+      // (above) unless native_x_renderer_snow_blowing, its slots too.
+      if (kind == 13 && !on) slots = 64;
+      if ((kind == 11 || kind == 12) && REXCVAR_GET(native_x_renderer_snow_measured)) {
+        float(&n)[13][4] = e.numbers;
+        const float s = std::clamp(sky_world.snow, 0.0f, 1.0f);
+        // (Light snow 2 m/s at 45 degrees: 1.41 down. A blizzard: AtmosphereKit runtime.md's drift, 6.5 m/s sideways at
+        // W 10, at the measured 58 to 64 degrees from vertical (61 on the mean): 3.6 down, 7.4 m/s in all, the measured
+        // 7.3. D492 first had 3.0 with a 6.0 drift: 63 degrees.)
+        const float fall = 1.41f + (3.6f - 1.41f) * s;
+        n[2][0] = fall * 0.85f, n[2][1] = fall * 1.15f;
+        n[1][0] = 0.015f, n[1][1] = 0.036f;
+        n[1][2] = n[1][3] = 0.26f + (0.19f - 0.26f) * s;  // (the median at some 10 m; D492's ramp in draw_vs.glsl)
+        // D502: the particle's alpha the measured ramp itself (0.108 within 2 m to 0.292 at 20-30 m: draw_vs.glsl's
+        // ramp over 0.2), times Snow Sprite Alpha 0.5 (PS 76e8ac55): 0.05 near to 0.15 far before the flake's mask.
+        if (REXCVAR_GET(native_x_renderer_snow_look_measured)) n[1][2] = n[1][3] = 0.5f * 0.2f;
+        n[4][0] = 1.0f, n[4][1] = 1.0f, n[4][2] = 12.0f, n[4][3] = 7.0f;  // (1 + 1 to 12 sizes at 7 m/s)
+        n[9][2] = 1.0f;          // (the measured width; the pixel floor beyond)
+        n[10][3] = 6.5f;         // (the drift's full speed: runtime.md's snow 6.5 m/s at W 10, not the actor's 15)
+        if (kind == 11) {        // (13 to 15 a cubic metre within 1 m, 10 at 1 to 2 m, 5 to 7 at 2 to 5 m)
+          n[10][0] = 4.0f, n[10][1] = 4.0f, n[10][2] = 3.0f;
+          slots = uint32_t(4500.0 * std::clamp(REXCVAR_GET(native_x_renderer_particle_quality), 0.1, 1.5));
+        } else {                 // (about 1 a cubic metre at 5 to 10 m and on, within 25 m)
+          n[10][0] = 25.0f, n[10][1] = 12.0f, n[10][2] = 5.0f;
+          slots = uint32_t(42500.0 * std::clamp(REXCVAR_GET(native_x_renderer_particle_quality), 0.1, 1.5));
+        }
+        // D511 (the owner: "Snow still looks see-through transparent and bright"): the reference data's flakes on the
+        // screen by distance in an open blizzard view (weather-spec-package.md, "per-flake screen stats": 170 within
+        // 2 m, 2550 at 2-5 m, 4400 at 5-10 m, 3940 at 10-30 m, in its 120 x 71.8 degree view): as densities with the
+        // ground 1.7 m under the eye, about 36 a cubic metre within 4 m, 13 to 15 at 6 to 8.4 m, 0.4 past 9.6 m to 30 m
+        // (draw_vs.glsl thins each box to that by distance). The near box holds the first 9.6 m at 36 a cubic metre
+        // (19.2 x 19.2 m, 6 m over the eye to 3 m under: 102000 slots with flat ground 1.7 m down), the far one 0.45 a
+        // cubic metre in its 50 x 50 m, 12 m over to 5 m under (15400). The medium snow (6.5 of 10) and the blizzard
+        // draw about the same count (11000 each), so the count is whole from 0.65 of the snow and less below it in
+        // proportion (Light Snow, 3.5, has no measured count: a choice). Off: D492's boxes, their count the snow's.
+        if (REXCVAR_GET(native_x_renderer_snow_count_measured) && REXCVAR_GET(native_x_renderer_snow_look_measured)) {
+          const double q = std::clamp(REXCVAR_GET(native_x_renderer_particle_quality), 0.1, 1.5);
+          if (kind == 11) n[10][0] = 9.6f, n[10][1] = 6.0f, n[10][2] = 3.0f, slots = uint32_t(102000.0 * q);
+          else n[10][0] = 25.0f, n[10][1] = 12.0f, n[10][2] = 5.0f, slots = uint32_t(15400.0 * q);
+          if (n[12][0] > 0.0f) n[12][0] = std::clamp(s / 0.65f, 0.0f, 1.0f);
+        }
+      }
+      // NXR_RINGS_EVERYWHERE=1 (a developer's, D446, with NXR_SKY_DEFINES=RING_VIEW): every crown leaves its ring,
+      // puddle or not, to see the rings grow out of the splashes on any wet ground.
+      static const bool rings_everywhere = [] {
+        const char* v = std::getenv("NXR_RINGS_EVERYWHERE");
+        return v && *v == '1';
+      }();
+      if (rings_everywhere && kind == 4 && e.numbers[10][2] > 0.5f) e.numbers[10][2] = 1.0f;
+      // NXR_PARTICLE_WIDTH=<x>, NXR_PARTICLE_KILL=<bits> (a developer's, D434's checks): the widths that many times;
+      // what ends a bubble's drop or flake (1 the terrain, 2 cover) as given.
+      static const float dev_width = [] {
+        const char* v = std::getenv("NXR_PARTICLE_WIDTH");
+        return v && *v ? float(std::atof(v)) : 1.0f;
+      }();
+      static const int dev_kill = [] {
+        const char* v = std::getenv("NXR_PARTICLE_KILL");
+        return v && *v ? std::atoi(v) : -1;
+      }();
+      if (dev_width > 0.0f) e.numbers[9][2] *= dev_width;
+      if (dev_kill >= 0 && e.numbers[7][0] > 1.5f && e.numbers[7][0] < 2.5f) e.numbers[11][2] = float(dev_kill);
+      std::memcpy(emitters[count].numbers, e.numbers, sizeof(e.numbers));
+      emitters[count].slots = slots;
+      ++count;
+    }
+    WeatherParticles::Inputs::World& w = in.world;
+    std::memcpy(w.block, sky_world.block, sizeof(w.block));
+    w.block[2][2] = sky_world.puddles ? 1.0f : 0.0f;
+    w.blocker = sky_world.blocker;
+    w.puddle_noise = sky_world.puddle_noise;
+    if (g_fog_in.terrain && g_fog_in.terrain_size > 0.0f) {
+      w.terrain = g_fog_in.terrain;
+      std::memcpy(w.terr[0], g_fog_in.terrain_scale, 16), std::memcpy(w.terr[1], g_fog_in.terrain_offset, 16);
+      std::memcpy(w.terr[2], g_fog_in.terrain_uv, 16);
+      w.terr[3][0] = g_fog_in.terrain_size, w.terr[3][1] = g_fog_in.terrain_decode, w.terr[3][2] = 1.0f;
+    }
+    w.weather[0] = sky_world.rain, w.weather[1] = sky_world.snow, w.weather[2] = sky_world.wet, w.weather[3] = gust;
+    w.drift[0] = way[0] * share, w.drift[1] = 0.0f, w.drift[2] = way[1] * share, w.drift[3] = speed;
+    std::copy(sky_world.ambient, sky_world.ambient + 3, in.ambient);
+    std::copy(sky_world.sun, sky_world.sun + 3, in.sun_color);
+    // D466: the sea's height (it is not in the blocker map: what drips off the carrier's deck lands on it).
+    float sea = 0.0f;
+    if (g_own_sky.SeaLevel(&sea)) in.sea_level = sea;
+    in.depth_hits = REXCVAR_GET(native_x_renderer_particle_depth_hits);  // D468
+    in.projected_streaks = REXCVAR_GET(native_x_renderer_particle_streaks_projected);  // D469
+    in.eave_lips = REXCVAR_GET(native_x_renderer_eave_lips);  // D471
+    in.bolt_world = REXCVAR_GET(native_x_renderer_bolt_world);  // D472
+    in.runoff_keep_out = REXCVAR_GET(native_x_renderer_runoff_keep_out);  // D475 (its mask: the fog pass's, this frame)
+    in.surface_mask = g_fog_in.surface_mask;
+    in.eave_edge = REXCVAR_GET(native_x_renderer_eave_edge);  // D476
+    in.sprite_cells = REXCVAR_GET(native_x_renderer_sprite_cells);  // D478
+    in.crown_up = REXCVAR_GET(native_x_renderer_crown_upright);  // D483
+    in.clear_splashes = REXCVAR_GET(native_x_renderer_particle_clear_splashes);  // D484
+    in.clear_unbent = REXCVAR_GET(native_x_renderer_particle_clear_unbent);  // D487
+  }
+  if (g_weather_particles_state == 0) {
+    g_weather_particles_state = g_weather_particles.Load(g_device->device(), 1u << 18, 1u << 12) ? 1 : -1;
+    if (g_weather_particles_state != 1) return false;
+  }
+  g_weather_particles.SetEmitters(emitters, count);
+  {
+    // (The slots asked for in all, said when it changes: D511's boxes against the ring's 262144.)
+    static uint64_t said = 0;
+    uint64_t all = 0;
+    for (int k = 0; k < count; ++k) all += emitters[k].slots;
+    if (all != said) {
+      said = all;
+      REXLOG_INFO("[native_x_renderer] weather particles: {} slots asked for (the near snow {}, the far {})", all,
+                  count > 10 ? emitters[10].slots : 0u, count > 11 ? emitters[11].slots : 0u);
+    }
+  }
+  for (int k = 2; k < count; ++k) in.spawn[k] = ws_spawn_count(rates[k], dt, &carries[k]);
+  bool any = false;
+  {
+    std::lock_guard lock(g_parity_places_mutex);
+    g_parity_view.known = true, g_parity_view.base = ParityCloudBase(world, in.eye);
+    std::copy(in.eye, in.eye + 3, g_parity_view.eye), std::copy(fwd, fwd + 3, g_parity_view.forward);
+  }
+  if (REXCVAR_GET(native_x_renderer_parity_lightning) && REXCVAR_GET(native_x_renderer_lightning)) {
+    WsParityStrike strikes[2];
+    uint32_t n = ws_parity_strikes(seconds, ParityThunder(world), strikes);
+    // NXR_PARITY_BOLT=<m>,<degrees> (a developer's check, D439): a strike every 1.2 s, that far, straight ahead, its bolt
+    // leaning that many degrees across the view (0: straight down), in place of the measured ones.
+    // D472: a third number, a heading in degrees (0 +z, 90 +x), holds the strikes there in the world, so the view can
+    // turn while the bolt stays.
+    static const std::array<float, 3> dev_bolt = [] {
+      std::array<float, 3> v{0.0f, 0.0f, -999.0f};
+      if (const char* e = std::getenv("NXR_PARITY_BOLT"); e && *e) std::sscanf(e, "%f,%f,%f", &v[0], &v[1], &v[2]);
+      return v;
+    }();
+    const float dev_h = dev_bolt[2] * 3.14159265f / 180.0f;
+    const float dev_way[3] = {dev_bolt[2] > -998.0f ? std::sin(dev_h) : fwd[0], 0.0f,
+                              dev_bolt[2] > -998.0f ? std::cos(dev_h) : fwd[2]};
+    if (dev_bolt[0] > 0.0f) {
+      WsParityStrike st{};
+      st.start = std::floor(seconds / 1.2) * 1.2, st.flash_length = 2.0f, st.distance = dev_bolt[0];
+      const float lean = dev_bolt[1] * 3.14159265f / 180.0f, side_x = dev_way[2], side_z = -dev_way[0];
+      const float sl = std::max(std::sqrt(side_x * side_x + side_z * side_z), 1e-4f);
+      st.down[0] = std::sin(lean) * side_x / sl, st.down[1] = -std::cos(lean), st.down[2] = std::sin(lean) * side_z / sl;
+      st.seed = uint32_t(st.start * 10.0), st.light_at_distance = 1.0f, st.thunder_volume = 1.0f;
+      strikes[0] = st, n = 1;
+    }
+    float points[2][8] = {};
+    for (uint32_t i = n; i-- > 0;) {
+      const WsParityStrike& st = strikes[i];
+      if (st.start == bolt_start[0] || st.start == bolt_start[1]) continue;
+      if (dev_bolt[0] <= 0.0f && !LightningKept(st.start)) continue;  // (D457: none in snow)
+      if (seconds - st.start > 0.25) continue;  // (one seen late, as on joining: its bolt is gone)
+      const int k = next_bolt;
+      next_bolt ^= 1;
+      bolt_start[k] = st.start;
+      float place[3];
+      LatchParityPlace(st, in.eye, dev_bolt[0] > 0.0f ? dev_way : fwd, ParityCloudBase(world, in.eye), place);
+      float point[8] = {place[0], place[1], place[2], -1e30f, st.down[0], st.down[1], st.down[2], 0.0f};
+      std::memcpy(points[k], point, sizeof(point));
+      in.spawn[k] = 1;
+      any = true;
+    }
+    if (any) g_weather_particles.SetPoints(g_device->context(), &points[0][0], 2);
+  }
+  MsaaWrite(g_scene_color);
+  MsaaRead(g_scene_depth);
+  const TextureDesc& depth = g_scene_depth->texture->GetDesc();
+  in.target = g_scene_color->texture->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  in.width = g_scene_color->scale.HostWidth(g_profile->output_width);
+  in.height = g_scene_color->scale.HostHeight(g_profile->output_height);
+  in.depth = g_scene_depth->srv;
+  // D489: the world's depth before the first person weapon's draws cleared the view's (D162's copy, this frame's).
+  in.world_depth = nullptr;
+  if (REXCVAR_GET(native_x_renderer_particle_world_depth) && g_night_world &&
+      g_night_world_frame == g_device->frames_presented() &&
+      g_night_world->GetDesc().Width == depth.Width && g_night_world->GetDesc().Height == depth.Height)
+    in.world_depth = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+  in.depth_uv[0] = float(g_scene_depth->scale.HostWidth(g_profile->output_width)) / float(depth.Width);
+  in.depth_uv[1] = float(g_scene_depth->scale.HostHeight(g_profile->output_height)) / float(depth.Height);
+  in.seconds = seconds;
+  in.dt = dt;
+  in.cloud_base = ParityCloudBase(world, in.eye);
+  // D480: the view's colour as it is, for the rain's, drips' and droplets' clear water to bend (only while it rains or
+  // the surfaces drip: one copy of the view a frame).
+  if (REXCVAR_GET(native_x_renderer_particle_clear_water) && weather_wanted && (sky_world.rain > 0.001f || sky_world.wet > 0.01f)) {
+    // D487: with no bending the copy is not drawn from (with D484 every sprite that read it is clear water); only D454's
+    // white splashes, when D484 is off, still read it.
+    const bool unbent = REXCVAR_GET(native_x_renderer_particle_clear_unbent);
+    if (!unbent || !REXCVAR_GET(native_x_renderer_particle_clear_splashes)) {
+      const TextureDesc& cd = g_scene_color->texture->GetDesc();
+      in.scene = g_own_sky.SceneCopyNow(g_device->context(), g_scene_color->texture);
+      in.scene_uv[0] = float(in.width) / float(cd.Width), in.scene_uv[1] = float(in.height) / float(cd.Height);
+    }
+    in.clear_water = in.scene != nullptr || unbent;
+  }
+  // D492: the snow's flakes lit by the scene behind them (5.5 c^4): its copy while it snows.
+  in.snow_measured = REXCVAR_GET(native_x_renderer_snow_measured);
+  in.snow_look = REXCVAR_GET(native_x_renderer_snow_look_measured);  // D502
+  in.snow_lit = REXCVAR_GET(native_x_renderer_snow_lit_part);  // D510
+  in.snow_count = REXCVAR_GET(native_x_renderer_snow_count_measured) && in.snow_measured && in.snow_look;  // D511
+  in.under_weapon = REXCVAR_GET(native_x_renderer_particles_under_weapon) && in.world_depth;  // D506
+  std::copy(sky_world.snow_fog, sky_world.snow_fog + 3, in.snow_fog);
+  if (in.snow_measured && !in.scene && weather_wanted && sky_world.snow > 0.001f) {
+    const TextureDesc& cd = g_scene_color->texture->GetDesc();
+    in.scene = g_own_sky.SceneCopyNow(g_device->context(), g_scene_color->texture);
+    in.scene_uv[0] = float(in.width) / float(cd.Width), in.scene_uv[1] = float(in.height) / float(cd.Height);
+  }
+  const bool drawn = Timed(SectionTimers::kParticles, [&] { return g_weather_particles.Apply(g_device->context(), in); });
+  SnowCompare(in.scene, seconds);  // D502's check (NXR_SNOW_COMPARE)
+  if (drawn && count > 2) g_weather_drawn.store((rain_on ? 1 : 0) | (snow_on ? 2 : 0), std::memory_order_relaxed);
+  // NXR_PARTICLES_LOG=1 (a developer's, D434): what the weather's particles were given, every 10 s.
+  static const bool say = [] {
+    const char* v = std::getenv("NXR_PARTICLES_LOG");
+    return v && *v == '1';
+  }();
+  static double said_at = -1e9;
+  if (say && seconds - said_at >= 10.0) {
+    said_at = seconds;
+    REXLOG_INFO("[native_x_renderer] weather particles: world {} rain {:.2f} snow {:.2f} wet {:.2f} wind {:.1f} m/s, "
+                "blocker {} terrain {} puddles {}, ambient {:.3f} {:.3f} {:.3f} sun {:.3f} {:.3f} {:.3f}, emitters {}, drawn {}, "
+                "rain slots {} snow slots {} {}, all {}; the eye at {:.1f} {:.1f} {:.1f} facing {:.2f} {:.2f} {:.2f}; "
+                "the world's depth {} ({}x{}, frame {}, now {}), the view's {}x{}",
+                have_world, sky_world.rain, sky_world.snow, sky_world.wet, sky_world.wind_speed, in.world.blocker != nullptr,
+                in.world.terrain != nullptr, sky_world.puddles, in.ambient[0], in.ambient[1], in.ambient[2],
+                in.sun_color[0], in.sun_color[1], in.sun_color[2], count, drawn, count > 2 ? emitters[2].slots : 0u,
+                count > 10 ? emitters[10].slots : 0u, count > 11 ? emitters[11].slots : 0u, [&] {
+                  uint32_t all = 0;
+                  for (int k = 0; k < count; ++k) all += emitters[k].slots;
+                  return all;
+                }(), in.eye[0], in.eye[1], in.eye[2], fwd[0], fwd[1], fwd[2], in.world_depth != nullptr,
+                g_night_world ? g_night_world->GetDesc().Width : 0u, g_night_world ? g_night_world->GetDesc().Height : 0u,
+                g_night_world_frame, g_device->frames_presented(), depth.Width, depth.Height);
+  }
+  return drawn;
+}
+
 void ApplyFog() {
   if (!g_fog_ready) return;
   const bool dome = g_fog_dome;  // (D426: the fog at the sky dome's moment, the world's depth in the view)
@@ -4543,6 +5751,32 @@ void ApplyFog() {
     }();
     g_fog_in.fog_parts_off |= fog_off;
     g_fog_in.checker_clouds = CloudCheckerNow();  // Fast clouds: the rain shafts' march halved too (ally-0486)
+    g_fog_in.wet_gloss = REXCVAR_GET(native_x_renderer_wet_gloss);  // D433
+    g_fog_in.particles_drawn = g_weather_drawn.load(std::memory_order_relaxed);  // D434, D437
+    g_fog_in.wall_runoff = REXCVAR_GET(native_x_renderer_wall_runoff);  // D436
+    g_fog_in.snow_buildup = REXCVAR_GET(native_x_renderer_snow_buildup);  // D438
+    g_fog_in.rain_rings = REXCVAR_GET(native_x_renderer_rain_rings);  // D435
+    g_fog_in.smooth_ground = REXCVAR_GET(native_x_renderer_smooth_ground);  // D442
+    g_fog_in.soft_cover = REXCVAR_GET(native_x_renderer_soft_cover);  // D445
+    // D446: the drops' own rings, with the particles' splashes and the dense splashes on.
+    g_fog_in.ring_cells = g_weather_particles_state == 1 ? g_weather_particles.RingsView() : nullptr;
+    g_fog_in.impact_rings = REXCVAR_GET(native_x_renderer_splash_dense) && REXCVAR_GET(native_x_renderer_particle_rain) &&
+                            REXCVAR_GET(native_x_renderer_particle_splashes);
+    g_fog_in.wall_beads = REXCVAR_GET(native_x_renderer_window_rain);  // D453
+    g_fog_in.opening_runoff = REXCVAR_GET(native_x_renderer_opening_runoff);  // D467
+    g_fog_in.runoff_keep_out = REXCVAR_GET(native_x_renderer_runoff_keep_out);  // D475
+    g_fog_in.kit_only = REXCVAR_GET(native_x_renderer_kit_only);  // D479
+    g_fog_in.puddle_ground_only = REXCVAR_GET(native_x_renderer_puddle_ground_only);  // D481
+    g_fog_in.darken_only_cloth = REXCVAR_GET(native_x_renderer_wet_darken_only_cloth);  // D485
+    g_fog_in.snow_kit_textures = REXCVAR_GET(native_x_renderer_snow_kit_textures);  // D494
+    g_fog_in.snow_shelter = REXCVAR_GET(native_x_renderer_snow_shelter);  // D495
+    g_fog_in.snow_shelter_soft = REXCVAR_GET(native_x_renderer_snow_shelter_soft);  // D498
+    g_fog_in.snow_brighter = REXCVAR_GET(native_x_renderer_snow_brighter);  // D499
+    g_fog_in.snow_even = REXCVAR_GET(native_x_renderer_snow_even);  // D500
+    g_fog_in.snow_off_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles);  // D504
+    g_fog_in.snow_tops_soft = REXCVAR_GET(native_x_renderer_snow_tops_soft);  // D508
+    g_fog_in.snow_march = REXCVAR_GET(native_x_renderer_snow_march);  // D501
+    g_fog_in.wind_fog = REXCVAR_GET(native_x_renderer_wind_fog);  // D503
   }
   {  // NXR_GROUND_FOG_HEIGHT=<metres> (a developer's, D231): the ground fog's top, whatever the match says
     static const float height = [] {
@@ -4693,7 +5927,7 @@ void ApplyFog() {
   // D426: the Christmas boss's see-through effects (spray, foam, the storm's wisps, lightning's glow), over the sea and
   // its fog (the sea, drawn after the boss's solid parts, would cover them before). Only at the sky dome's moment: at
   // the frame's end the view's depth may hold only the weapon.
-  if (dome && g_grass_allowed && ChristmasOn() && g_scene_color->view && g_scene_depth->view &&
+  if (dome && g_opaque_moment && ChristmasOn() && g_scene_color->view && g_scene_depth->view &&
       Timed(SectionTimers::kXmasBossFx, [&] {
         return g_xmas_boss.DrawFx(g_device->device(), g_device->context(), g_device->frames_presented(),
                                   g_scene_color->view, g_scene_depth->view);
@@ -4729,6 +5963,7 @@ void ExecuteResolve(const Command& c) {
       surface.width == g_profile->output_width && surface.height == g_profile->output_height) {
     if (g_sky_late) ApplyLateSky();
     if (g_fog_ready) ApplyFog();
+    if (ApplyWeatherParticles()) g_draw->TargetsChanged();  // the parity plan: the weather's particles, before the lens
     // Rain on the lens, over the finished view (once a frame: the fog's pass of this frame keeps how wet it is).
     const bool drops = REXCVAR_GET(native_x_renderer_rain_lens);
     // D191: the window glass's mask, drawn from this frame's kept glass draws, for its reflection with the lens.
@@ -4782,7 +6017,8 @@ void ExecuteResolve(const Command& c) {
     }
     glass.cockpit = g_night_vehicle_seated.load(std::memory_order_relaxed);
     if (g_lens_due && g_scene_color && g_scene_color->texture && g_draw &&
-        ((drops && g_own_sky.lens_wet() >= 0.01f) || g_own_sky.sway() >= 0.005f || glassy || g_own_sky.shoving())) {
+        ((drops && g_own_sky.lens_wet() >= 0.01f) || g_own_sky.sway() >= 0.005f || glassy || g_own_sky.shoving() ||
+         (drops && g_own_sky.frost() >= 0.005f))) {
       g_lens_due = false;
       RendererTime time(&g_phase.effects);
       MsaaWrite(g_scene_color);
@@ -4933,7 +6169,8 @@ void ExecuteResolve(const Command& c) {
   // draws clear the depth after it, so on foot the view's depth at its end held only the weapon and the night took
   // everything else for the far sky (run nightzip1). Copied into a float texture's red channel.
   // D267, fourth step: the fog too (the fog pass's depth is the nearer of this and the view's: see ApplyFog).
-  if ((NightPassOn() || SeaReflection() || FogOn() || SunRaysOn()) && c.caller == g_profile->ao_resolve_caller && surface.depth &&
+  if ((NightPassOn() || SeaReflection() || FogOn() || SunRaysOn() || REXCVAR_GET(native_x_renderer_particle_world_depth)) &&
+      c.caller == g_profile->ao_resolve_caller && surface.depth &&
       source &&
       source->srv && source->texture && surface.width == g_profile->output_width &&
       surface.height == g_profile->output_height && g_night_world_frame != g_device->frames_presented()) {
@@ -5241,11 +6478,11 @@ void ExecuteResolve(const Command& c) {
     float r[3], u[3], b[3], t, zoom;
     g_scope_pending = ScopeView(r, u, b, t, zoom);
   }
-  // The grass's water picture (grass.h): the finished scene, the water in it, against the grass's snapshot.
-  if (c.scene_caller && slice == 0 && g_grass_ready && Grass::On() &&
-      target->guest_width == g_profile->output_width && target->guest_height == g_profile->output_height) {
-    g_grass.MarkWater(g_device->context(), target->texture, nullptr);
-  }
+  // D430: a destination the game reads on the CPU (the profile's cpu_read_resolves, marked at the capture): its texels
+  // in the guest's layout, read back and written to guest memory now, before the memory is marked the resolve's
+  // (Touch, which hashes what it holds). The command processor's next signal waits for this command (commands.h), so
+  // the game's jobs, which wait for the GPU's signal as on the console, read the picture the console's resolve wrote.
+  if (c.read_back && !cube && slice == 0 && g_resolved.memory()) ReadBackResolve(c, target, address, format, width, height, slices);
   if (g_draw) g_draw->TargetsChanged();
   g_resolved.Touch(target, ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, cube));
   // D140: memory a draw reads as vertices gets the resolve's texels too, as the guest's resolve writes them. The first
@@ -6153,6 +7390,31 @@ void ExecutePresent(const Command& c) {
   if (g_draw) g_draw->EndHudFrame();
   g_scene_copied_last_frame = g_scene_copied_this_frame;
   g_scene_copied_this_frame = false;
+  // D432: the draws kept out of the ambient occlusion, kept in the next frame while it is on (and the switch).
+  if (g_draw) {
+    g_draw->ClearAoKeepOut();
+    g_draw->SetAoKeepOut(g_gtao_on && GtaoKeepOutOn());
+    // D447 to D450: the surface weather's mask, while snow lies at the eye and any of its users is on.
+    // D475: and its alpha alone (fences, trees, palms, the undergrowth: no run-off) while it rains or the ground is
+    // wet without snow.
+    const bool snow_mask = SurfaceMaskWanted() && g_own_sky.SnowGrassTarget() > 0.001f;
+    // D481: and the vehicles' draws in that alpha too (no puddles on them).
+    const bool wet_here = g_own_sky.RainOrWetHere() > 0.001f;
+    const bool puddle_mask = REXCVAR_GET(native_x_renderer_puddle_ground_only) && wet_here;
+    // D485: and the cloth's half alpha (the sandbags: the wet's darkening only).
+    const bool cloth_mask = REXCVAR_GET(native_x_renderer_wet_darken_only_cloth) && wet_here;
+    const bool runoff_mask = (REXCVAR_GET(native_x_renderer_runoff_keep_out) && wet_here) || puddle_mask;
+    // D504: and the vehicles' bodies at 0.8 in its alpha while snow lies (no lying snow on them).
+    const bool snow_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles) && g_own_sky.SnowGrassTarget() > 0.001f;
+    g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles,
+                           uint8_t((snow_mask ? 7 : 0) | (runoff_mask ? 8 : 0) | (cloth_mask ? 16 : 0) |
+                                   (snow_vehicles ? 32 : 0)));
+    g_draw->SetSurfaceMaskVehicles(puddle_mask);
+    g_draw->SetSurfaceMaskSnowVehicles(snow_vehicles);
+    // D507: no vehicle in the blocker map while snow falls or lies (no bare lee behind a tank, no flakes ended in it).
+    g_draw->SetBlockerSkipVehicles(REXCVAR_GET(native_x_renderer_snow_no_vehicle_lee) &&
+                                   (g_own_sky.SnowGrassTarget() > 0.001f || g_own_sky.SnowFallingHere() > 0.001f));
+  }
   PromoteReduced(nullptr);  // a view without EndViewGeometry (D49)
   g_scene_view = false;
   g_auto_upscaled_last_frame = g_auto_view_done;
@@ -6197,9 +7459,16 @@ void ExecutePresent(const Command& c) {
       g_night_models_render_version = g_night_models_version;
       g_night_models_render = g_night_models;
       g_night_model_counts.clear();
+      g_wet_model_clears.clear();
       for (const NightModelLamps& m : g_night_models_render) {
+        // D486: the models listed with no lamps (the landing boat, the planes) only with the switch.
+        if (!m.lamp_count && !REXCVAR_GET(native_x_renderer_wet_unlit_models)) continue;
         g_night_model_counts.push_back(m.index_count);
         g_night_model_counts.push_back(m.matrix_register);
+        WetModelClear clear;
+        clear.parts = m.clear_parts, clear.box_part = m.box_part;
+        std::copy(m.clear_box, m.clear_box + 6, clear.box);
+        g_wet_model_clears.push_back(clear);
       }
     }
     // D222: the rooms, and their buildings' standing parts for the draw path.
@@ -6547,19 +7816,23 @@ void CaptureResolve(const uint8_t* base, const Arguments& a, const PacketScan& s
                    (!g_profile->scene_resolve_outer_caller || a.outer_lr == g_profile->scene_resolve_outer_caller);
   c.caller = a.lr;
   // D165: a destination the game reads on the CPU gets defined guest bytes (zeros) now, on the game's thread, before
-  // the game can read them. NXR_RESOLVE_LOG (a diagnosis aid): each caller's resolves by destination size and format,
+  // the game can read them; D430 writes the resolve's texels there when it runs. NXR_RESOLVE_LOG (a diagnosis aid): each caller's resolves by destination size and format,
   // once, and for the small ones how many found guest bytes that were not zero (what a CPU reader would have got).
   if (texture) {
     const uint32_t fetch1 = c.fetch[1], fetch2 = c.fetch[2];
     const uint32_t format = fetch1 & 0x3F, width = (fetch2 & 0x1FFF) + 1, height = ((fetch2 >> 13) & 0x1FFF) + 1;
     bool zero = false;
-    for (const Profile::ZeroedResolve& z : g_profile->zeroed_resolves) {
+    for (const Profile::CpuReadResolve& z : g_profile->cpu_read_resolves) {
       zero |= z.caller && z.caller == a.lr && (!z.outer_caller || z.outer_caller == a.outer_lr) &&
               (!z.width || z.width == width) && (!z.height || z.height == height) &&
               (z.format < 0 || uint32_t(z.format) == format);
     }
     static const bool log = std::getenv("NXR_RESOLVE_LOG") != nullptr;
     static const bool off = std::getenv("NXR_D165_OFF") != nullptr;  // a diagnosis aid: the game reads what is there
+    // D430: the renderer's thread writes the texels there as it runs the resolve. NXR_D430_OFF (a diagnosis aid): it
+    // does not, and the game reads the zeros (no game undergrowth, as before D430).
+    static const bool no_read_back = std::getenv("NXR_D430_OFF") != nullptr;
+    c.read_back = zero && !no_read_back;
     if (off) zero = false;
     if (zero || log) {
       const uint32_t dimension = (c.fetch[5] >> 9) & 3;
@@ -6655,6 +7928,20 @@ void CapturePresent(StateTracker& tracker, const uint8_t* base) {
 }
 
 }  // namespace
+
+// D440 (sky.h): a measured strike's place in the world (latched as its bolt's) and the eye it was placed from; false
+// while no view has been seen.
+bool ParityStrikeAt(const WsParityStrike& st, float place[3], float eye[3]) {
+  ParityView v;
+  {
+    std::lock_guard lock(g_parity_places_mutex);
+    v = g_parity_view;
+  }
+  if (!v.known) return false;
+  if (!ParityStrikePlace(st.start, place)) LatchParityPlace(st, v.eye, v.forward, v.base, place);
+  std::copy(v.eye, v.eye + 3, eye);
+  return true;
+}
 
 #if !defined(_WIN32)
 namespace {
@@ -7060,7 +8347,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   if (profile.ao_resolve_caller && profile.upscale_resolve_caller && !profile.view_hooks) {
     g_gtao_on = g_gtao.Initialize(device->device());
     g_ssgi_on = g_ssgi.Initialize(device->device());
-    g_grass_allowed = g_gtao_on || g_ssgi_on;
+    g_opaque_moment = g_gtao_on || g_ssgi_on;
     // The view is found from the draws (D119) with the camera vote's registers, as with an upscaler.
     if (g_gtao_on || g_ssgi_on) g_auto_views = true, g_camera_vote = true;
     REXLOG_INFO("[native_x_renderer] ambient occlusion (GTAO, D132): {}", g_gtao_on ? "on" : "could not start");
@@ -7180,7 +8467,7 @@ void OnEnter(Call call, PPCContext& ctx, uint8_t* base, bool nested) {
   g_call.lr = uint32_t(ctx.lr);
   static const bool resolve_log = std::getenv("NXR_RESOLVE_LOG") != nullptr;
   bool outer = g_profile->scene_resolve_outer_caller != 0 || resolve_log;
-  for (const Profile::ZeroedResolve& z : g_profile->zeroed_resolves) outer |= z.caller && z.outer_caller;  // D165
+  for (const Profile::CpuReadResolve& z : g_profile->cpu_read_resolves) outer |= z.caller && z.outer_caller;  // D165, D430
   g_call.outer_lr = call == Call::kResolve && outer ? OuterReturnAddress(base, ctx.r1.u32) : 0;
   if (call == Call::kPresent) g_front_buffer = ctx.r4.u32;
 }

@@ -448,13 +448,11 @@ void Bf1943App::ExtractArt(const std::filesystem::path& game) const {
   const auto cache = CacheRoot();
   // Pictures and the menu music for our menus from the player's game files, once (shader_prep.cpp, game_music.cpp).
   bf1943::ExtractGameArt(game, cache / "extracted");
-  bf1943::SetLevelGameRoot(game);  // the level's water height for the grass
+  bf1943::SetLevelGameRoot(game);  // the level's water height and lamps
   bf1943::HdExport(game);          // developer: BF_DEV_HD_EXPORT, the HD pack's source pictures
   bf1943::HdExportUi(game);        // BF_HD_EXPORT_UI: the menu and HUD pictures for the pack
   // NXR_SHADER_TEST=1 (a developer's check): the renderer's CMAA shaders compiled, the failures the exit code, no game.
   if (const char* v = std::getenv("NXR_SHADER_TEST"); v && *v == '1') std::_Exit(native_x_renderer::TestUtilityShaders());
-  // The grass's plants from the game's own textures (made there, NativeXRenderer grass.cpp loads them).
-  rex::cvar::SetFlagByName("native_grass_textures", (cache / "extracted" / "vegetation-2.bin").string());
 }
 
 // The first start's setup (no game installed), the player's name and the launcher, before the game: true when one of

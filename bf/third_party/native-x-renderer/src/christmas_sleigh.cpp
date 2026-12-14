@@ -26,7 +26,7 @@
 #include "DeviceContext.h"
 #include "christmas_look.h"
 #include "christmas_models.h"
-#include "grass.h"
+#include "terrain.h"
 
 namespace native_x_renderer {
 

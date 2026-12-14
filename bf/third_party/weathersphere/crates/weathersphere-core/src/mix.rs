@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The weather's sound mix: rain in three strengths cross-faded with the weather, the wind with its wind, a far rumble
 //! under a storm, and each lightning strike's thunder after the time its sound takes to come (343 m/s), placed round
@@ -22,6 +22,13 @@
 // FRAC_PI_2 and FRAC_1_SQRT_2: the same samples need the same constants).
 // The loops index as the C++ did (several arrays at the same place).
 #![allow(clippy::approx_constant, clippy::needless_range_loop)]
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::mix) - see NOTICE"
+);
 
 use std::io::Write;
 

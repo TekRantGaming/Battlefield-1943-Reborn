@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/cloud_mass/move_cs.glsl: BF1943 NativeXRenderer cloud_mass.cpp's kMoveCS (with vulkan/cloud_mass/move_cs.head.glsl, lib/cloud_mass/move.glsl):
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.
 

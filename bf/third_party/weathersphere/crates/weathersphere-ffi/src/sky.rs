@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The sky's CPU maths (`weathersphere_core::sky`) through the C interface: the physical sky and its palette, the
 //! time of day's light, the world's light under the clouds, the cover's curves, sRGB.
 
-use weathersphere_core::sky::{self, CloudCover, PhysPalette, SkyLight, V3, WorldLight, WorldTune};
+use weathersphere_core::sky::{self, CloudCover, DistanceFog, PhysPalette, SkyLight, V3, WorldLight, WorldTune};
 
 use crate::guarded;
 
@@ -14,6 +14,7 @@ pub type WsSkyLight = SkyLight;
 pub type WsWorldTune = WorldTune;
 pub type WsWorldLight = WorldLight;
 pub type WsCloudCover = CloudCover;
+pub type WsDistanceFog = DistanceFog;
 
 /// sRGB to linear light (`sky::to_linear`).
 #[unsafe(no_mangle)]
@@ -137,4 +138,16 @@ pub extern "C" fn ws_cloud_cover(
     guarded(WsCloudCover::default(), || {
         sky::cloud_cover(cover_set, outside, deck_set, old_types)
     })
+}
+
+/// D444: the distance fog's haze (`sky::distance_fog`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_distance_fog(fog: f32, mist: f32, old: bool) -> WsDistanceFog {
+    guarded(WsDistanceFog::default(), || sky::distance_fog(fog, mist, old))
+}
+
+/// D444: the air's haze in the world with the haze setting (`sky::air_haze`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_air_haze(density: f32, haze: f32, old: bool) -> f32 {
+    guarded(density, || sky::air_haze(density, haze, old))
 }

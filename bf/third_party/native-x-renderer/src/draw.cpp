@@ -23,6 +23,7 @@
 #include "targets.h"
 #include "textures.h"
 #include "weapon_export.h"
+#include "wet_bake.h"
 #include "weapon_skin.h"
 
 #include <rex/bit.h>
@@ -63,7 +64,8 @@ REXCVAR_DEFINE_INT32(native_x_renderer_draw_log, 0, "NativeXRenderer",
                      "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
 REXCVAR_DECLARE(int32_t, anisotropic_override);  // the SDK's: forced anisotropic filtering (textures.cpp)
 REXCVAR_DECLARE(bool, native_x_renderer_soft_shadows_alpha_tested);  // shadows.cpp (D258)
-REXCVAR_DECLARE(int32_t, native_x_renderer_msaa);  // renderer.cpp's MsaaSetting (D265's load filter)
+REXCVAR_DECLARE(int32_t, native_x_renderer_msaa);
+REXCVAR_DECLARE(bool, native_x_renderer_wet_item_sizes);  // renderer.cpp (D474)  // renderer.cpp's MsaaSetting (D265's load filter)
 REXCVAR_DEFINE_STRING(native_x_renderer_alpha_to_coverage, "blend", "NativeXRenderer",
                       "Alpha to coverage on targets without MSAA (D69, D114): auto (blend on surfaces the game draws "
                       "with MSAA, dither on those it draws at 1x), blend (the color blended by its alpha, depth written "
@@ -1225,6 +1227,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   Recorder& recorder = device_->recorder();
   const uint64_t copies_at_start = memory_->copies();  // D98
   xmas_on_ = ChristmasOn();  // D416
+  snow_grass_on_ = SnowGrassOn();  // D428
   xmas_kind_now_ = 0;
   xmas_head_now_ = 0;  // D421
   xmas_at_hut_ = -1;  // D422
@@ -2474,11 +2477,18 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       // D217: a vehicle's body in the rain (the user, 19 Nov 2026: "I though we applied weapon the wetness shader to
       // vehicle externals too", then "just vehicles"): known by its draw's index count (the night lamps' models: the
       // jeeps' and the tanks' bodies, the landing boat's), drawn with the weapon's wet copies of its colour texture.
-      vehicle_draw_ = false;
-      if (wet_models_ && !weapon_draw_ && wet_count_ * wet_show_ >= 0.01f) {
+      vehicle_draw_ = snow_vehicle_draw_ = false;  // (D504: the latter known with snow lying, wet or not)
+      wet_bake_view_ = nullptr, vehicle_world_register_ = ~0u, vehicle_clear_ = nullptr;  // D470, D482
+      const bool wet_now = wet_count_ * wet_show_ >= 0.01f;
+      if (wet_models_ && !weapon_draw_ && (wet_now || surface_mask_snow_vehicles_ || blocker_skip_vehicles_)) {
         const uint32_t n = primitives.guest_draw_vertex_count;
         for (size_t k = 0; k + 1 < wet_models_->size(); k += 2)
-          if ((*wet_models_)[k] == n) vehicle_draw_ = true;
+          if ((*wet_models_)[k] == n) {
+            snow_vehicle_draw_ = true;
+            if (!wet_now) continue;
+            vehicle_draw_ = true, vehicle_world_register_ = (*wet_models_)[k + 1];
+            if (wet_model_clears_ && k / 2 < wet_model_clears_->size()) vehicle_clear_ = &(*wet_model_clears_)[k / 2];
+          }
       }
     }
     ApplyOutdoorLight(shader->GetUcodeDataHash(), stage, reinterpret_cast<const uint32_t*>(&regs[0]), first,
@@ -2620,6 +2630,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         view = WetView(stage, binding.fetch_constant, view, *shader, regs);
         view = SeaSkyView(stage, binding.fetch_constant, view, *shader,
                           binding.dimension == rg::xenos::FetchOpDimension::kCube);
+        if (stage == 1 && snow_grass_on_) {  // D428: the grass white while it snows (event or not)
+          const uint8_t kind = guest_textures_->ChristmasKind(binding.fetch_constant);
+          if (SnowGrassKind(kind)) view = ChristmasRecolourView(view, kind, device_->frames_presented());
+        }
         if (stage == 1 && xmas_on_) {
           XmasNote(binding.fetch_constant, *shader);
           uint8_t kind = guest_textures_->ChristmasKind(binding.fetch_constant);  // D420
@@ -2695,6 +2709,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         view = WetView(stage, binding.fetch_constant, view, *shader, regs);
         view = SeaSkyView(stage, binding.fetch_constant, view, *shader,
                           binding.dimension == rg::xenos::FetchOpDimension::kCube);
+        if (stage == 1 && snow_grass_on_) {  // D428: the grass white while it snows (event or not)
+          const uint8_t kind = guest_textures_->ChristmasKind(binding.fetch_constant);
+          if (SnowGrassKind(kind)) view = ChristmasRecolourView(view, kind, device_->frames_presented());
+        }
         if (stage == 1 && xmas_on_) {
           XmasNote(binding.fetch_constant, *shader);
           uint8_t kind = guest_textures_->ChristmasKind(binding.fetch_constant);  // D420
@@ -3252,7 +3270,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                           xmas_bomber_now_ ? 17 : 16, device_->frames_presented());
     return false;
   }
-  // The grass prototype (grass.h): the main view's terrain draws.
+  // The main view's terrain draws (terrain.h).
   terrain_patch_ = false;  // D252 (CaptureTerrain sets it)
   if (terrain_ && output_sized && pixel_shader && render_target_count && state.depth_enable) {
     CaptureTerrain(regs, *vertex_shader, viewport, scissor_rect, state);
@@ -3432,6 +3450,54 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         WeaponExportDrawNow(d);
     }
   }
+  // D470: the mesh of a draw whose colour texture has a wet copy, baked into that texture's space (wet_bake.h): its
+  // vertices and indices from the game's memory (as the weapon export's), the weapon's bones from its constants, a
+  // vehicle's world matrix from its register (D217's pairs).
+  if (wet_bake_view_ && output_sized && state.depth_write) {
+    auto* kernel = rex::system::kernel_state();
+    const auto& bindings = vertex_shader->GetVertexBindings();
+    if (kernel && kernel->memory() && !bindings.empty()) {
+      const auto& binding = bindings[0];
+      const xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(binding.fetch_constant);
+      WetBakeDraw d;
+      d.texture = wet_bake_view_;
+      d.weapon = weapon_draw_;
+      d.vs_constants = reinterpret_cast<const float*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]);
+      d.world_register = vehicle_world_register_;
+      d.vertex_address = fetch.address << 2;
+      d.vertices = kernel->memory()->TranslatePhysical<const uint8_t*>(d.vertex_address);
+      d.vertex_bytes = fetch.size << 2;
+      d.stride_bytes = binding.stride_words * 4;
+      for (const auto& attribute : binding.attributes) {
+        const auto& a = attribute.fetch_instr.attributes;
+        const int at = a.offset * 4;
+        if (a.data_format == xenos::VertexFormat::k_32_32_32_FLOAT && d.position < 0) d.position = at;
+        // (D486: a vehicle's place in four halves: the landing boat's, the planes'. Not a weapon's, as before.)
+        else if (a.data_format == xenos::VertexFormat::k_16_16_16_16_FLOAT && !weapon_draw_ && d.position < 0)
+          d.position = at, d.position_half = true;
+        else if (a.data_format == xenos::VertexFormat::k_16_16_FLOAT && d.uv < 0) d.uv = at;
+        else if (a.data_format == xenos::VertexFormat::k_32_32_FLOAT && d.uv < 0) d.uv = at, d.uv_32 = true;
+        else if (a.data_format == xenos::VertexFormat::k_8_8_8_8 && a.is_integer && d.bone < 0) d.bone = at;
+      }
+      if (!weapon_draw_ && vehicle_world_register_ > 253) d.bone = -1;  // (D482: a listed vehicle's parts by their bones)
+      d.index_count = primitives.guest_draw_vertex_count;
+      d.index_32 = primitives.host_index_format != xenos::IndexFormat::kInt16;
+      d.primitive = uint32_t(primitives.guest_primitive_type);
+      if (primitives.index_buffer_type == rg::PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA) {
+        d.index_address = primitives.guest_index_base;
+        d.indices = kernel->memory()->TranslatePhysical<const uint8_t*>(d.index_address);
+      }
+      d.sized = REXCVAR_GET(native_x_renderer_wet_item_sizes);  // D474
+      d.clear = vehicle_clear_;  // D482
+      if (d.indices || primitives.index_buffer_type == rg::PrimitiveProcessor::ProcessedIndexBufferType::kNone)
+        WetBakeFeed(d);
+      else {
+        static int said = 0;
+        if (said++ < 4) REXLOG_INFO("[native_x_renderer] wet bake (D470): a draw's indices not in the game's memory: not baked");
+      }
+    }
+    wet_bake_view_ = nullptr;
+  }
   // The player's weapon skin (weapon_skin.h): a draw that took a skinned copy is kept, to be drawn again with the
   // skin's light (DrawSkinOver). Not with MSAA (its target would have to be multisampled as the depth is).
   if (skin_tex_now_ && output_sized && state.depth_enable && state.samples <= 1 && !vertex_registers_.empty()) {
@@ -3443,6 +3509,29 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       state.render_target_count >= 1 && state.rtv_formats[0] && !vertex_registers_.empty()) {
     KeepXmasDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer, index_offset,
                  index_type, primitives.host_draw_vertex_count);
+  }
+  // D432: a draw kept out of the ambient occlusion (Battlefield 1943's undergrowth): kept, to mark where it is nearest.
+  if (ao_keep_out_on_ && output_sized && state.depth_enable && !weapon_draw_ && !vertex_registers_.empty() &&
+      ao_keep_out_vs_[0]) {
+    const uint64_t vs = vertex_shader->GetUcodeDataHash();
+    if (std::find(std::begin(ao_keep_out_vs_), std::end(ao_keep_out_vs_), vs) != std::end(ao_keep_out_vs_))
+      KeepAoKeepOutDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
+                        index_offset, index_type, primitives.host_draw_vertex_count);
+  }
+  // D447, D448: a draw the surface weather's mask marks (foliage, roads, the white grass): kept, to mark where it is.
+  if (surface_mask_on_ && output_sized && state.depth_enable && !weapon_draw_ && !vertex_registers_.empty() &&
+      surface_mask_[0].hash) {
+    const uint64_t vs = vertex_shader->GetUcodeDataHash();
+    const uint64_t ps = pixel_shader ? pixel_shader->GetUcodeDataHash() : 0;
+    uint8_t channels = 0;
+    for (const auto& e : surface_mask_)
+      if (e.hash && (e.by_pixel ? ps == e.hash : vs == e.hash)) channels |= e.channels;
+    if (surface_mask_vehicles_ && vehicle_draw_) channels |= 8;  // (D481: a vehicle is not the ground)
+    channels &= surface_mask_channels_;  // (D475; D485's 16, the cloth's)
+    if (surface_mask_snow_vehicles_ && snow_vehicle_draw_) channels |= 32;  // (D504: a vehicle, no lying snow on it)
+    if (channels)
+      KeepSurfaceMaskDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
+                          index_offset, index_type, primitives.host_draw_vertex_count, channels);
   }
   // D421: a soldier's head or kit drawn into the picture (with depth, not the first person's): where a hat sits on
   // it, from its own vertices (read as the weapon export reads them).
@@ -3663,7 +3752,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   if (blocker_keep_ && output_sized && state.depth_enable && state.depth_write && !weapon_draw_ && binding_sets &&
       !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
     if (terrain_patch_) ++blocker_terrain_;
-    else
+    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_))  // (D507: no vehicle in it while it snows)
       KeepBlockerDraw(*vertex_shader, pixel_shader, state, scissor_rect, index_buffer, index_offset, index_type,
                       primitives.host_draw_vertex_count, blend_factors);
   }
@@ -4993,6 +5082,298 @@ void DrawPath::KeepXmasDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modi
 
 bool DrawPath::HasXmasPalms() const { return !xmas_draws_.empty(); }
 
+// D432: the keep-out mask's pixel shader: 1 wherever the draw is drawn (its depth tested equal to what it wrote).
+static const char* const kKeepOutPs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0, 0.0, 0.0, 1.0) + k[0] * 0.0; }
+)";
+
+void DrawPath::KeepAoKeepOutDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification,
+                                 const PipelineState& state, const Viewport& viewport, const Rect& scissor,
+                                 IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
+                                 uint32_t vertex_count) {
+  if (keep_out_failed_ || keep_out_draws_.size() >= 4096) return;
+  if (!keep_out_ps_) {
+    std::vector<uint32_t> spirv = CompileGlsl(GlslStage::kPixel, kKeepOutPs, "NativeXRenderer AO keep-out PS");
+    if (!spirv.empty()) {
+      ShaderCreateInfo info;
+      info.Desc.Name = "NativeXRenderer AO keep-out PS";
+      info.Desc.ShaderType = SHADER_TYPE_PIXEL;
+      info.Desc.UseCombinedTextureSamplers = true;
+      info.ByteCode = spirv.data();
+      info.ByteCodeSize = spirv.size() * sizeof(uint32_t);
+      device_->device()->CreateShader(info, &keep_out_ps_);
+    }
+    if (!keep_out_ps_) {
+      keep_out_failed_ = true;
+      REXLOG_ERROR("[native_x_renderer] ambient occlusion: the keep-out shader could not be created (D432 off)");
+      return;
+    }
+  }
+  // The draw's own vertex shader (the motion pass's copy), the mask's pixel shader; one sample, depth tested equal to
+  // what the draw wrote (the main view's one-sample depth), not written; no stencil; red written.
+  bool pending = false;
+  IShader* own_vertex_shader = shaders_->GetMotionShader(vertex_shader, vertex_modification, pending);
+  if (!own_vertex_shader) return;
+  PipelineState over = state;
+  over.vertex_shader = own_vertex_shader;
+  over.pixel_shader = keep_out_ps_.RawPtr();
+  std::fill(std::begin(over.rtv_formats), std::end(over.rtv_formats), uint16_t(0));
+  over.rtv_formats[0] = uint16_t(TEX_FORMAT_R8_UNORM);
+  over.render_target_count = 1;
+  over.samples = 1;
+  over.depth_write = 0;
+  over.depth_func = uint8_t(COMPARISON_FUNC_EQUAL);
+  over.stencil_enable = 0;
+  over.stencil_read_mask = over.stencil_write_mask = 0;
+  std::memset(over.stencil_front, 0, sizeof(over.stencil_front));
+  std::memset(over.stencil_back, 0, sizeof(over.stencil_back));
+  std::memset(over.targets, 0, sizeof(over.targets));
+  over.targets[0].write_mask = uint8_t(COLOR_MASK_RED);
+  bool created = false;
+  Pipeline* pipeline = pipelines_->Get(over, vertex_shader, nullptr, &created, true);
+  if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
+  if (!pipeline || !pipelines_->Ready(*pipeline)) return;
+  XmasDraw draw{pipeline, keep_out_data_.size(), uint32_t(vertex_constants_.size()), viewport, scissor, index_buffer,
+                index_offset, index_type, vertex_count, uint16_t(TEX_FORMAT_R8_UNORM), 1, {}};
+  const rg::RegisterFile& regs = *registers_;
+  const auto* system = reinterpret_cast<const uint8_t*>(&system_constants_);
+  const auto* bool_loop = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]);
+  const auto* fetch = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]);
+  keep_out_data_.insert(keep_out_data_.end(), vertex_constants_.begin(), vertex_constants_.end());
+  keep_out_data_.insert(keep_out_data_.end(), system, system + sizeof(system_constants_));
+  keep_out_data_.insert(keep_out_data_.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
+  keep_out_data_.insert(keep_out_data_.end(), fetch, fetch + kFetchConstantsSize);
+  keep_out_draws_.push_back(draw);
+  static std::atomic<bool> said{false};
+  if (!said.exchange(true))
+    REXLOG_INFO("[native_x_renderer] ambient occlusion: draws of VS {:016X} kept out of it (D432; depth write {}, "
+                "function {}, {} samples)",
+                vertex_shader.GetUcodeDataHash(), state.depth_write, state.depth_func, state.samples);
+}
+
+bool DrawPath::HasAoKeepOut() const { return !keep_out_draws_.empty(); }
+
+void DrawPath::ClearAoKeepOut() {
+  keep_out_draws_.clear();
+  keep_out_data_.clear();
+}
+
+uint32_t DrawPath::DrawAoKeepOut(ITextureView* mask, ITextureView* depth) {
+  uint32_t drawn = 0;
+  if (mask && depth && !keep_out_draws_.empty()) {
+    Recorder& recorder = device_->recorder();
+    const TextureDesc& md = mask->GetTexture()->GetDesc();
+    const TextureDesc& dd = depth->GetTexture()->GetDesc();
+    if (md.Width == dd.Width && md.Height == dd.Height && dd.SampleCount <= 1) {
+      recorder.Do([mask, depth](IDeviceContext* context) mutable {
+        context->SetRenderTargets(1, &mask, depth, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      });
+      TargetsChanged();
+      uploaded_frame_ = UINT64_MAX;  // its own bool/loop and fetch constants go into the draws' buffers (D81)
+      memory_->PrepareForRead();
+      for (const XmasDraw& draw : keep_out_draws_) {
+        const uint8_t* data = keep_out_data_.data() + draw.data;
+        Pipeline& pipeline = *draw.pipeline;
+        auto upload = [&](IBuffer* buffer, size_t size) {
+          MappedBuffer map(recorder, buffer);
+          std::memcpy(map.data(), data, size);
+          data += size;
+        };
+        {
+          MappedBuffer map(recorder, pipeline.previous_float_constants);  // (the motion copy's: not used here)
+          std::memcpy(map.data(), data, draw.constants_size);
+        }
+        upload(pipeline.float_constants[0], draw.constants_size);
+        upload(system_constants_buffer_, sizeof(system_constants_));
+        upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
+        upload(fetch_constants_buffer_, kFetchConstantsSize);
+        recorder.Do([pso = pipeline.pso.RawPtr(), srb = pipeline.srb.RawPtr(), viewport = draw.viewport,
+                     scissor = draw.scissor, index_buffer = draw.index_buffer, index_offset = draw.index_offset,
+                     index_type = draw.index_type, vertex_count = draw.vertex_count](IDeviceContext* context) {
+          context->SetPipelineState(pso);
+          context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+          context->SetViewports(1, &viewport, 0, 0);
+          context->SetScissorRects(1, &scissor, 0, 0);
+          if (index_buffer) {
+            context->SetIndexBuffer(index_buffer, index_offset, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            DrawIndexedAttribs attribs{vertex_count, index_type, DRAW_FLAG_NONE};
+            context->DrawIndexed(attribs);
+          } else {
+            DrawAttribs attribs{vertex_count, DRAW_FLAG_NONE};
+            context->Draw(attribs);
+          }
+        });
+        ++drawn;
+      }
+      recorder.Do([](IDeviceContext* context) { context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE); });
+    }
+  }
+  ClearAoKeepOut();
+  return drawn;
+}
+
+// D447, D448: the surface weather's mask's pixel shader: 1 in every channel (the pipeline's write mask picks them).
+constexpr const char* kSurfaceMaskPs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0) + k[0] * 0.0; }
+)";
+// D504: a vehicle's (channel 32): 0.8 in alpha (not the ground, as D481's 1; and a vehicle, for the snow).
+constexpr const char* kSurfaceMaskVehiclePs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0, 1.0, 1.0, 0.8) + k[0] * 0.0; }
+)";
+// D485: the cloth's (channel 16): a half in alpha (the wet's darkening only, no run-off or puddle), 1 elsewhere.
+constexpr const char* kSurfaceMaskClothPs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5) + k[0] * 0.0; }
+)";
+
+void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification,
+                                   const PipelineState& state, const Viewport& viewport, const Rect& scissor,
+                                   IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
+                                   uint32_t vertex_count, uint8_t channels) {
+  if (surface_failed_ || surface_draws_.size() >= 8192) return;
+  const bool vehicle = (channels & 32) != 0;  // D504 (before the cloth's: a vehicle is not cloth)
+  const bool cloth = !vehicle && (channels & 16) != 0;  // D485
+  const uint8_t asked = channels;
+  if (cloth || vehicle) channels = uint8_t((channels | 8) & 15);
+  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_ : surface_ps_;
+  if (!ps) {
+    const char* name = vehicle ? "NativeXRenderer surface mask vehicle PS"
+                       : cloth ? "NativeXRenderer surface mask cloth PS"
+                               : "NativeXRenderer surface mask PS";
+    std::vector<uint32_t> spirv = CompileGlsl(
+        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs : kSurfaceMaskPs, name);
+    if (!spirv.empty()) {
+      ShaderCreateInfo info;
+      info.Desc.Name = name;
+      info.Desc.ShaderType = SHADER_TYPE_PIXEL;
+      info.Desc.UseCombinedTextureSamplers = true;
+      info.ByteCode = spirv.data();
+      info.ByteCodeSize = spirv.size() * sizeof(uint32_t);
+      device_->device()->CreateShader(info, &ps);
+    }
+    if (!ps) {
+      surface_failed_ = true;
+      REXLOG_ERROR("[native_x_renderer] surface weather mask: its shader could not be created (D447, D448 off)");
+      return;
+    }
+  }
+  // The draw's own vertex shader (the motion pass's copy), the mask's pixel shader; one sample; a draw that wrote
+  // depth tested equal to it (its alpha cut out as the game cut it), one that did not (a decal) by its own test; depth
+  // not written, no stencil; its channels written.
+  bool pending = false;
+  IShader* own_vertex_shader = shaders_->GetMotionShader(vertex_shader, vertex_modification, pending);
+  if (!own_vertex_shader) return;
+  PipelineState over = state;
+  over.vertex_shader = own_vertex_shader;
+  over.pixel_shader = ps.RawPtr();
+  std::fill(std::begin(over.rtv_formats), std::end(over.rtv_formats), uint16_t(0));
+  over.rtv_formats[0] = uint16_t(TEX_FORMAT_RGBA8_UNORM);
+  over.render_target_count = 1;
+  over.samples = 1;
+  if (state.depth_write) over.depth_func = uint8_t(COMPARISON_FUNC_EQUAL);
+  over.depth_write = 0;
+  over.stencil_enable = 0;
+  over.stencil_read_mask = over.stencil_write_mask = 0;
+  std::memset(over.stencil_front, 0, sizeof(over.stencil_front));
+  std::memset(over.stencil_back, 0, sizeof(over.stencil_back));
+  std::memset(over.targets, 0, sizeof(over.targets));
+  over.targets[0].write_mask = uint8_t(channels & 15);
+  bool created = false;
+  Pipeline* pipeline = pipelines_->Get(over, vertex_shader, nullptr, &created, true);
+  if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
+  if (!pipeline || !pipelines_->Ready(*pipeline)) return;
+  XmasDraw draw{pipeline, surface_data_.size(), uint32_t(vertex_constants_.size()), viewport, scissor, index_buffer,
+                index_offset, index_type, vertex_count, uint16_t(TEX_FORMAT_RGBA8_UNORM), 1, {}};
+  const rg::RegisterFile& regs = *registers_;
+  const auto* system = reinterpret_cast<const uint8_t*>(&system_constants_);
+  const auto* bool_loop = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]);
+  const auto* fetch = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]);
+  surface_data_.insert(surface_data_.end(), vertex_constants_.begin(), vertex_constants_.end());
+  surface_data_.insert(surface_data_.end(), system, system + sizeof(system_constants_));
+  surface_data_.insert(surface_data_.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
+  surface_data_.insert(surface_data_.end(), fetch, fetch + kFetchConstantsSize);
+  surface_draws_.push_back(draw);
+  static std::atomic<uint32_t> said{0};
+  if ((said.fetch_or(asked) & asked) != asked)
+    REXLOG_INFO("[native_x_renderer] surface weather mask: draws of VS {:016X} into channels {} (D447, D448; depth "
+                "write {}, function {})",
+                vertex_shader.GetUcodeDataHash(), asked, state.depth_write, state.depth_func);
+}
+
+uint32_t DrawPath::DrawSurfaceMask(ITextureView* mask, ITextureView* depth) {
+  uint32_t drawn = 0;
+  if (mask && depth && !surface_draws_.empty()) {
+    Recorder& recorder = device_->recorder();
+    const TextureDesc& md = mask->GetTexture()->GetDesc();
+    const TextureDesc& dd = depth->GetTexture()->GetDesc();
+    if (md.Width == dd.Width && md.Height == dd.Height && dd.SampleCount <= 1) {
+      recorder.Do([mask, depth](IDeviceContext* context) mutable {
+        context->SetRenderTargets(1, &mask, depth, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      });
+      TargetsChanged();
+      uploaded_frame_ = UINT64_MAX;  // its own bool/loop and fetch constants go into the draws' buffers (D81)
+      memory_->PrepareForRead();
+      for (const XmasDraw& draw : surface_draws_) {
+        const uint8_t* data = surface_data_.data() + draw.data;
+        Pipeline& pipeline = *draw.pipeline;
+        auto upload = [&](IBuffer* buffer, size_t size) {
+          MappedBuffer map(recorder, buffer);
+          std::memcpy(map.data(), data, size);
+          data += size;
+        };
+        {
+          MappedBuffer map(recorder, pipeline.previous_float_constants);  // (the motion copy's: not used here)
+          std::memcpy(map.data(), data, draw.constants_size);
+        }
+        upload(pipeline.float_constants[0], draw.constants_size);
+        upload(system_constants_buffer_, sizeof(system_constants_));
+        upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
+        upload(fetch_constants_buffer_, kFetchConstantsSize);
+        recorder.Do([pso = pipeline.pso.RawPtr(), srb = pipeline.srb.RawPtr(), viewport = draw.viewport,
+                     scissor = draw.scissor, index_buffer = draw.index_buffer, index_offset = draw.index_offset,
+                     index_type = draw.index_type, vertex_count = draw.vertex_count](IDeviceContext* context) {
+          context->SetPipelineState(pso);
+          context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+          context->SetViewports(1, &viewport, 0, 0);
+          context->SetScissorRects(1, &scissor, 0, 0);
+          if (index_buffer) {
+            context->SetIndexBuffer(index_buffer, index_offset, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            DrawIndexedAttribs attribs{vertex_count, index_type, DRAW_FLAG_NONE};
+            context->DrawIndexed(attribs);
+          } else {
+            DrawAttribs attribs{vertex_count, DRAW_FLAG_NONE};
+            context->Draw(attribs);
+          }
+        });
+        ++drawn;
+      }
+      recorder.Do([](IDeviceContext* context) { context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE); });
+    }
+  }
+  surface_draws_.clear();
+  surface_data_.clear();
+  return drawn;
+}
+
 uint32_t DrawPath::DrawXmasPalms(ITextureView* color, ITextureView* depth) {
   uint32_t drawn = 0;
   if (color && depth && !xmas_draws_.empty()) {
@@ -5531,7 +5912,7 @@ void DrawPath::LatchShadowTurn() {
     double keep = 1.0;
     if (!std::isnan(sea_level_)) {
       float floor_height = sea_level_, ground_here = 0.0f;
-      if (native_x_renderer::GrassCameraGround(seen_camera_[0], seen_camera_[2], &ground_here))
+      if (native_x_renderer::CameraGround(seen_camera_[0], seen_camera_[2], &ground_here))
         floor_height = std::max(floor_height, ground_here);
       const double t = std::clamp((double(seen_camera_[1] - floor_height) - 60.0) / 90.0, 0.0, 1.0);
       keep = 1.0 - t * t * (3.0 - 2.0 * t);
@@ -5558,15 +5939,15 @@ void DrawPath::LatchShadowTurn() {
     for (int c = 0; c < 3; ++c)
       rotation[r][c] = game_basis[r][0] * new_basis[c][0] + game_basis[r][1] * new_basis[c][1] + game_basis[r][2] * new_basis[c][2];
   const double d[3] = {0.5, -0.5, 1.0};
-  // D205: the ground under the camera (the grass's height map, asked a few frames ago): the pivot a metre over it,
-  // never above the camera. Without an answer (no grass, a level loading) the camera's depth as before.
+  // D205: the ground under the camera (the terrain's height map, asked a few frames ago, terrain.h): the pivot a metre
+  // over it, never above the camera. Without an answer (no terrain seen, a level loading) the camera's depth as before.
   // NXR_SHADOW_PIVOT_CAMERA=1 (a diagnosis aid): the camera's depth, as before.
   static const bool pivot_camera = std::getenv("NXR_SHADOW_PIVOT_CAMERA") != nullptr;
   float ground = 0.0f;
   // Never under the sea (the height map is the terrain's, the sea floor too: 187.7 m under the US carrier's deck at
   // 230, run sh_dusk_ground), so a sea level must be known.
   const bool have_ground = !pivot_camera && !std::isnan(sea_level_) &&
-                           native_x_renderer::GrassCameraGround(seen_camera_[0], seen_camera_[2], &ground);
+                           native_x_renderer::CameraGround(seen_camera_[0], seen_camera_[2], &ground);
   // Within 20 m of the ground (on foot, on a deck or a roof, the ground under a deck being the sea 17 m down) the
   // camera's depth as before; from 20 to 40 m up it moves to the ground.
   const float floor_height = std::max(ground, sea_level_);
@@ -6979,6 +7360,8 @@ IDeviceObject* DrawPath::WetView(uint32_t stage, uint32_t fetch_constant, IDevic
                   "shader takes {} constants", pixel_shader, fetch_constant, d.Width, d.Height, skin_shader ? ", skin" : "",
                   weapon_constants_);
   }
+  // D470: its colour (not the hands', not a vehicle's other maps) is baked with this draw's mesh after it.
+  if (wet_surface_model_ && !tint && !skin_shader && !vehicle_relief_) wet_bake_view_ = original;
   for (WetCopy& w : wet_copies_) {
     if (w.original != original) continue;
     w.used = device_->frames_presented();
@@ -7070,7 +7453,7 @@ bool DrawPath::TakeProjection(GtaoProjection& out, float& z_min, float& z_max) {
   return best >= 3;
 }
 
-// The grass prototype (grass.h): a terrain draw is one whose vertex shader's only texture is a 2D k_16_FLOAT texture
+// The frame's terrain (terrain.h): a terrain draw is one whose vertex shader's only texture is a 2D k_16_FLOAT texture
 // of at least 1024 texels across (Battlefield 1943's heightmap, 2048 x 2048). The first one a frame is kept.
 // A terrain draw: its vertex shader's only texture is a 2D k_16_FLOAT or k_16 texture of at least 1024 texels across
 // (Battlefield 1943's heightmap, 2048 x 2048). The texture's binding, or null.
@@ -7322,7 +7705,7 @@ void DrawPath::CaptureTerrain(const rg::RegisterFile& regs, const rg::SpirvShade
   }
   static uint32_t logged = 0;
   if (logged++ < 3)
-    REXLOG_INFO("[native_x_renderer] grass prototype: terrain draw VS {:016X}, heightmap fetch {} ({} texels, view {})",
+    REXLOG_INFO("[native_x_renderer] terrain: terrain draw VS {:016X}, heightmap fetch {} ({} texels, view {})",
                 t.vertex_shader, binding.fetch_constant, t.height_size, t.valid ? "found" : "missing");
 }
 

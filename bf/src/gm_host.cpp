@@ -39,7 +39,9 @@
 #include "custom_maps.h"    // a custom map's own world (map_file.h World)
 #include "server_stats.h"   // each player's counts, sent with the status
 #include "squads.h"         // the players' squad requests (docs/SQUADS.md)
-#include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere, MIT OR Apache-2.0)
+#include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere: LICENSE-WeatherSphere.md)
+#include "port/weather_presets.h"      // the weather's presets by category, and the climate part (WeatherSphere)
+#include "port/storm_wander.h"         // D522: a dynamic storm's intensity on a timer (WeatherSphere)
 
 #if defined(_WIN32)
 #include <natupnp.h>
@@ -93,6 +95,35 @@ REXCVAR_DEFINE_BOOL(bf_world_dynamic_storm, false, "BF1943/World",
 // regular storm"): the storm's type, NativeXRenderer's storm.h StormType.
 REXCVAR_DEFINE_INT32(bf_world_storm_type, 0, "BF1943/World",
                      "The match's storm: 0 a thunderstorm (the default), 1 a hurricane; both local to where they are");
+// The weather by category (the user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dust; and then
+// their own storm selection"; WeatherSphere's port/weather_presets.h): the preset the match's weather came from (its
+// quantities are set in the cvars above by whoever started the match), and the two quantities the presets add, the
+// temperature (snow) and the dust. Sent to every player's game after the answer's other parts (bf_weather_categories).
+REXCVAR_DEFINE_BOOL(bf_weather_categories, true, "BF1943/World",
+                    "The weather chosen by category and preset (Clear, Rain, Snow, Dust; their storms) in Custom Match "
+                    "and F9, and the match's temperature and dust sent to every player's game; off, the weather "
+                    "percentage and storm type alone as before");
+REXCVAR_DEFINE_STRING(bf_world_weather_preset, "", "BF1943/World",
+                      "The preset the match's weather came from: clear, rain, snow or dust (Fair), or a storm and its "
+                      "intensity (thunderstorm, hurricane, blizzard, sandstorm, each _light, _medium, _heavy or _full), "
+                      "or <line>_custom once moved by hand; empty or none: none");
+// D522 (the user, 14 Dec 2026: "when dynamic storm is enabled, this should follow the atmospherekit's measured weather
+// changes, so it can randomly curve between light, medium, heavy, and full based on the same timer"): with the dynamic
+// storm on and a storm chosen (bf_weather_categories), its intensity wanders among Storm - Light to Full on
+// AtmosphereKit's timer (WeatherSphere port/storm_wander.h) instead of the one build over the round.
+REXCVAR_DEFINE_BOOL(bf_world_storm_wander, true, "BF1943/World",
+                    "D522: a dynamic storm with a storm type chosen wanders between Storm - Light, Medium, Heavy and "
+                    "Full on a timer (AtmosphereKit's weather changes); off, it builds over the round as before");
+REXCVAR_DEFINE_DOUBLE(bf_world_storm_wander_min, 200.0, "BF1943/World",
+                      "D522: the shortest time between a wandering storm's changes, seconds (the reference data's: 200)");
+REXCVAR_DEFINE_DOUBLE(bf_world_storm_wander_max, 300.0, "BF1943/World",
+                      "D522: the longest time between a wandering storm's changes, seconds (the reference data's: 300)");
+REXCVAR_DEFINE_DOUBLE(bf_world_storm_wander_blend, 0.35, "BF1943/World",
+                      "D522: how long a wandering storm's change takes, as a share of its interval (measured: 0.35)");
+REXCVAR_DEFINE_DOUBLE(bf_world_temperature, 15.0, "BF1943/World",
+                      "The match's air temperature, degrees C: under about 2 what falls is snow (all of it under -1)");
+REXCVAR_DEFINE_DOUBLE(bf_world_dust, 0.0, "BF1943/World",
+                      "The match's dust in the air, 0 none to 1 a sandstorm (kept and sent; not drawn yet)");
 // Night Ops and Daybreak in a Custom Match (TekRantGaming, 27 Nov 2026: "custom match screen parity in settings ... a
 // toggle for daybreak and nightops presets like the servers have"): the match runs the event's schedule as the server
 // package's host does (server/gmhost.py World: NIGHT_OPS_STAGES, DAYBREAK_STAGES), and says so to every player's game.
@@ -556,7 +587,9 @@ class Host {
            evolve = 0, cloud_height = 250, ground_fog_height = 0.5, ground_fog_sparse = 0.7;
     bool storm = false;
     int storm_type = 0;  // D224
+    ::weathersphere::Climate climate;  // the preset, the temperature and the dust (bf_weather_categories)
     double storm_base = 0, storm_t = 0;
+    ::weathersphere::StormWander wander;  // D522
     uint32_t round = 0;
     Clock::time_point at;
     // Night Ops and Daybreak (bf_world_event): the event, what an admin set this round (kHeld*), how far the round has
@@ -716,6 +749,13 @@ class Host {
     const std::string list = HeldList();
     return list.empty() ? list : "; held by an admin this round: " + list;
   }
+  std::string ClimateSaid() const {
+    const auto& c = world.climate;
+    return fmt::format("weather preset {}, temperature {:.1f} C, dust {:.0f}%",
+                       c.line == ::weathersphere::kLineCustom ? std::string("none")
+                                                               : ::weathersphere::PresetId(c.line, c.level),
+                       c.temperature, c.dust * 100);
+  }
   std::string WorldSaid() const {
     return fmt::format("day and night {}, {:.1f} h, a day in {:.0f} min, clouds {:.0f}% at rate {:.0f}%, weather {:.0f}%, "
                        "fog {:.0f}%, ground fog {:.0f}%, wind {:.0f}%, cloud height {:.0f} m",
@@ -809,7 +849,11 @@ class Host {
         Note(fmt::format("world: a new round, the storm starts again from weather {:.0f}%", world.storm_base * 100));
       }
     }
-    if (!world.storm) return;
+    if (!world.storm) {
+      if (world.wander.started()) world.wander = {};
+      return;
+    }
+    if (WanderStep(dt)) return;  // D522
     world.storm_t += dt;
     const double period = clock.time_limit > 0 ? clock.time_limit * 60.0 : 30 * 60.0;
     const double phase = std::fmod(world.storm_t, period) / period;
@@ -824,6 +868,59 @@ class Host {
       Note(fmt::format("world: the storm at {:.0f} s of {:.0f}: weather {:.0f}%, wind {:.0f}%", world.storm_t, period,
                        world.weather * 100, world.wind * 100));
     }
+  }
+  // D522: a dynamic storm with a storm line chosen wanders between its Light to Full on AtmosphereKit's timer. It
+  // starts from the weather as it is; an admin choosing another line, or a level it is not between, starts it again
+  // from there. False: not wandering (the round's build runs).
+  bool WanderStep(double dt) {
+    namespace ws = ::weathersphere;
+    auto& w = world.wander;
+    const auto& c = world.climate;
+    if (!REXCVAR_GET(bf_world_storm_wander) || !REXCVAR_GET(bf_weather_categories) || !ws::IsStormLine(c.line) ||
+        world.event) {
+      if (w.started()) w = {};
+      return false;
+    }
+    ws::PresetValues now{float(world.cover), float(world.weather), float(world.wind), float(world.fog), c.temperature,
+                         c.dust};
+    if (!w.started() || w.Line() != c.line || (c.level != w.From() && c.level != w.To())) {
+      ws::WanderConfig config;
+      config.interval_min = REXCVAR_GET(bf_world_storm_wander_min);
+      config.interval_max = REXCVAR_GET(bf_world_storm_wander_max);
+      config.transition = REXCVAR_GET(bf_world_storm_wander_blend);
+#if defined(BF_DEV_TOOLS)
+      // BF_DEV_STORM_WANDER=min,max,blend (tests): a short timer (the match's server gets no test cvars).
+      if (const char* v = std::getenv("BF_DEV_STORM_WANDER"))
+        std::sscanf(v, "%lf,%lf,%lf", &config.interval_min, &config.interval_max, &config.transition);
+#endif
+      w.Start(c.line, c.level, now, uint64_t(Clock::now().time_since_epoch().count()), config);
+      Note(fmt::format("world: the storm wanders (D522) from {}: the next change in {:.0f} s",
+                       ws::PresetId(c.line, c.level), w.Interval()));
+    }
+    if (w.Step(dt))
+      Note(fmt::format("world: the storm turns from {} to {} over {:.0f} s; the next change in {:.0f} s",
+                       ws::LevelName(w.From()), ws::LevelName(w.To()), w.Duration(), w.Interval()));
+    if (w.Duration() > 0) {
+      const auto& v = w.Now();
+      world.cover = v.cloud_cover, world.fog = v.fog;
+      StormSet(v.weather);
+      world.wind = v.wind;
+      world.climate.temperature = v.temperature, world.climate.dust = v.dust;
+    }
+    const int level = w.Level();
+    if (level != world.climate.level) {
+      world.climate.level = level;
+      Note(fmt::format("world: the storm is now {} ({})", ws::LevelName(level), ClimateSaid()));
+    }
+    // Said every 10 s while a change runs (the logs show it move).
+    static double said = 0;
+    said += dt;
+    if (w.Duration() > 0 && w.Alpha() < 1.0 && said >= 10.0) {
+      said = 0;
+      Note(fmt::format("world: the storm's change {:.0f}%: clouds {:.0f}%, weather {:.1f}%, wind {:.0f}%, fog {:.0f}%",
+                       w.Alpha() * 100, world.cover * 100, world.weather * 100, world.wind * 100, world.fog * 100));
+    }
+    return true;
   }
   void WorldAdvance() {
     const auto now = Clock::now();
@@ -843,6 +940,10 @@ class Host {
       world.cloud_height = std::clamp(REXCVAR_GET(bf_world_cloud_height), 100.0, 1500.0);
       world.storm = REXCVAR_GET(bf_world_dynamic_storm);
       world.storm_type = std::clamp(REXCVAR_GET(bf_world_storm_type), 0, 1);
+      world.climate.line = ::weathersphere::kLineCustom, world.climate.level = ::weathersphere::kLevelCustom;
+      ::weathersphere::PresetFromId(REXCVAR_GET(bf_world_weather_preset), world.climate.line, world.climate.level);
+      world.climate.temperature = float(std::clamp(REXCVAR_GET(bf_world_temperature), -60.0, 60.0));
+      world.climate.dust = float(std::clamp(REXCVAR_GET(bf_world_dust), 0.0, 1.0));
       world.event = std::clamp(REXCVAR_GET(bf_world_event), 0, 3);
       world.weather_system = world.base_weather_system = REXCVAR_GET(bf_world_weather_system);
       world.base_wind = world.wind, world.base_rate = world.rate, world.base_cloud_height = world.cloud_height;
@@ -898,6 +999,7 @@ class Host {
       if (world.event && !world.reborn)
         Note(fmt::format("world: a {} match: its schedule drives the clock, clouds, weather and fog", EventName()));
       if (!world.reborn) world.weather_system = world.event != 0 || world.base_weather_system;
+      if (REXCVAR_GET(bf_weather_categories)) Note("world: " + ClimateSaid());
     }
     // A custom map with a world of its own (the map editor's Environment tab, map_file.h World): taken when the
     // server loads it, in place of the server's own settings; the next level of another map keeps it as it is.
@@ -1008,6 +1110,18 @@ class Host {
       // Last (24 Nov 2026, as gmhost.py reads it): which settings the admin moved, a u16; -1 from a game without it.
       int touched = -1;
       if (at != Bytes::npos && at + 2 <= data.size()) touched = int(Get16(data, at)), at += 2;
+      // Then the climate (bf_weather_categories, 13 Dec 2026; a game from before sends none): the preset, the
+      // temperature and the dust, taken as sent. An event's build leaves them be.
+      if (at != Bytes::npos && REXCVAR_GET(bf_weather_categories)) {
+        ::weathersphere::Climate climate = world.climate;
+        if (::weathersphere::DecodeClimate(reinterpret_cast<const uint8_t*>(data.data()), data.size(), at, climate)) {
+          const bool changed = climate.line != world.climate.line || climate.level != world.climate.level ||
+                               std::abs(climate.temperature - world.climate.temperature) > 0.05f ||
+                               std::abs(climate.dust - world.climate.dust) > 0.005f;
+          world.climate = climate;
+          if (changed) Note(fmt::format("world: {} set {}", name.empty() ? "an admin" : name, ClimateSaid()));
+        }
+      }
       if (at != Bytes::npos && world.event) {
         // An event: each setting the admin moved takes their value, and those the build drives are held for the rest
         // of the round; the rest stay as they are (gmhost.py night_ops_set). Its storm is the build's (no dynamic one).
@@ -1105,6 +1219,8 @@ class Host {
       w.storm = world.storm, w.storm_type = world.storm_type;
       w.tickets = clock.tickets, w.time_limit = clock.time_limit, w.seconds_left = clock.seconds_left;
       ::weathersphere::EncodeAnswerBody(reply, w);
+      // The climate last (bf_weather_categories; a game from before reads none of it).
+      if (REXCVAR_GET(bf_weather_categories)) ::weathersphere::EncodeClimate(reply, world.climate);
     }
     sendto(sock, reply.data(), int(reply.size()), 0, reinterpret_cast<const sockaddr*>(&from), sizeof(from));
     if (flags & 4) {

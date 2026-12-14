@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// MIT OR Apache-2.0 (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors stay under LICENSE (the Community Night show and the night rooms:
+// all rights reserved (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors stay under LICENSE (the Community Night show and the night rooms:
 // community_show.cpp, night_rooms.cpp).
 //
 // NativeXRenderer - a sky of its own (sky.h).
@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 #include "glsl.h"
@@ -40,7 +41,19 @@
 // The sky's constant block (WeatherSphere's WsSkyConstants, its extension slots the extensions' fields): sky_block.h.
 #include "sky_block.h"
 
-REXCVAR_DECLARE(double, native_grass_water_level);  // the level's water mesh height (grass.cpp; D242)
+// D242: the level's water mesh height, set by the game when a level loads (shader_prep.cpp); below -10000: not known.
+// D431: it was the grass prototype's (native_grass_water_level), which grew nothing below it.
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_rates_measured, true, "NativeXRenderer",
+                    "D493: the snow cover's rates as measured in the game (1 Hz logs): it builds up linearly at "
+                    "0.0075 a second in full snowfall (bare to full in about 133 s) and melts in rain at 0.011 a second "
+                    "(about 91 s). Off: D302's (600 s to build; melting by the degrees and the sun alone)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_lean_measured, true, "NativeXRenderer",
+                    "D497: the snow's cover seen along its measured lean (AtmosphereKit's drift, 6.5 m/s sideways at full "
+                    "wind over 3.6 m/s down: 1.8 m a metre at most, growing as (wind / 16.5 m/s)^1.5). Off: D304's "
+                    "(the wind's speed over 6 m/s, at most 4 m a metre)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_water_level, -100000.0, "NativeXRenderer",
+                      "The level's water height (its water mesh's, set by the game when a level loads): the sea's height "
+                      "the sky takes (D242). Below -10000: not known");
 
 namespace native_x_renderer {
 namespace renderer {
@@ -237,6 +250,10 @@ constexpr const char* kRainMapCS = ::weathersphere::glsl::sky::kRainMapCS;
 // The sea counts as ground at its height. Nothing that is not a number is kept.
 constexpr const char* kWindMapBindings = ::weathersphere::glsl::sky::kWindMapBindings;
 constexpr const char* kWindMapCS = ::weathersphere::glsl::sky::kWindMapCS;
+// D495: the snow's shelter map (Sky::DrawSnowShelter).
+constexpr const char* kSnowShelterBindings = ::weathersphere::glsl::sky::kSnowShelterBindings;
+constexpr const char* kSnowShelterCS = ::weathersphere::glsl::sky::kSnowShelterCS;
+constexpr const char* kSnowTrailCS = ::weathersphere::glsl::sky::kSnowTrailCS;  // D501
 // The view's lowest heights, for the sea's (Sky::ReadSea): each pixel of the small target the lowest of 4 x 4 places of
 // its part of the view, 6 m to 150 m away (not what is held in the hand; further away the heights found drift by
 // metres: run fog5).
@@ -387,7 +404,7 @@ float CoverCycle(float set) {
 }  // namespace
 
 // The block (sky_block.h): WeatherSphere's, the extensions' fields in its slots 2 and 3 (their files assert theirs).
-static_assert(sizeof(SkyConstantBlock) == 7792 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
+static_assert(sizeof(SkyConstantBlock) == 7872 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
 static_assert(sizeof(SkyConstantBlock::wake_seg) == Sky::Inputs::kWakeSegments * 2 * 16, "wake_seg holds two vec4 a piece");
 static_assert(offsetof(::WsSkyConstants, bolt) == 592, "the bolt (WeatherSphere's slot 1 default) at its place");
 
@@ -414,7 +431,7 @@ bool Sky::SeaSkyColours(float zenith[3], float horizon[3]) const {
 }
 
 bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, float count, float show, bool tint,
-                  double seconds, bool skin, bool vehicle, bool relief_only) {
+                  double seconds, bool skin, bool vehicle, bool relief_only, const WetSurface* surface) {
   if (!from || !to || !Ready()) return false;
   const TextureDesc& desc = to->GetDesc();
   // A float copy: the wetness over the player's weapon skin (weapon_skin.h), whose arcs are brighter than white; its
@@ -426,7 +443,15 @@ bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, flo
     SamplerDesc linear;
     linear.MinFilter = linear.MagFilter = linear.MipFilter = FILTER_TYPE_LINEAR;
     linear.AddressU = linear.AddressV = linear.AddressW = TEXTURE_ADDRESS_CLAMP;
-    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "srcTex", linear}};
+    // (D470: the mesh's frame read texel by texel; the drops' and drips' textures repeated.)
+    SamplerDesc point, wrap;
+    point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+    point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+    wrap.MinFilter = wrap.MagFilter = wrap.MipFilter = FILTER_TYPE_LINEAR;
+    wrap.AddressU = wrap.AddressV = wrap.AddressW = TEXTURE_ADDRESS_WRAP;
+    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "srcTex", linear}, {SHADER_TYPE_PIXEL, "meshA", point},
+                                       {SHADER_TYPE_PIXEL, "meshB", point},   {SHADER_TYPE_PIXEL, "beadTex", wrap},
+                                       {SHADER_TYPE_PIXEL, "dripTex", wrap}};
     GraphicsPipelineStateCreateInfo info;
     info.PSODesc.Name = "NativeXRenderer sky wet copy";
     info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
@@ -440,7 +465,7 @@ bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, flo
     info.pPS = wet_ps_;
     info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
     info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
-    info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 5;
     device_->CreateGraphicsPipelineState(info, &pso);
     if (pso) pso->CreateShaderResourceBinding(&srb, true);
     if (!srb) return false;
@@ -457,7 +482,25 @@ bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, flo
   SkyConstantBlock k{};
   k.view[0] = float(desc.Width), k.view[1] = float(desc.Height), k.view[2] = show, k.view[3] = tint ? (whole_colour_ ? 2.0f : 1.0f) : 0.0f;
   k.rain[2] = count;
-  k.rain[3] = skin ? 1.0f : 0.0f;
+  k.rain[3] = skin ? 1.0f
+              : weapon_plain_ && (!surface || surface->mode == 3) && !vehicle && !relief_only ? 2.0f
+                                                                                              : 0.0f;  // (D458: 2, no beads)
+  // D470: the surface weather in the mesh's own space (wet.glsl's MeshPlaceAt and the layers): misc x on, y the frame
+  // baked, z a weapon; wind_b the world's down in the mesh's frame and the texture's coordinates a metre; wind_c the
+  // layers' amounts (wet, frost, dust, snow).
+  if (surface) {
+    k.misc[0] = float(surface->mode), k.misc[1] = surface->a && surface->b ? 1.0f : 0.0f, k.misc[2] = surface->weapon ? 1.0f : 0.0f;
+    // (NXR_WET_BAKE_SHOW=1, a developer's check: the copy shows the mesh's facing, red where none; 2 its place's grid.)
+    static const float show = [] {
+      const char* v = std::getenv("NXR_WET_BAKE_SHOW");
+      return v && *v ? float(std::atoi(v)) : 0.0f;
+    }();
+    k.misc[3] = show;
+    std::copy(surface->down, surface->down + 3, k.wind_b);
+    k.wind_b[3] = surface->uv_per_metre;
+    std::copy(surface->layers, surface->layers + 4, k.wind_c);
+    std::copy(surface->eye, surface->eye + 4, k.eye_world);  // D482
+  }
   k.rain[0] = relief_only ? 2.0f : vehicle ? 1.0f : 0.0f;  // D217 (2: a vehicle's texture that is not its colour)
   k.rain[1] = std::clamp(lens_rain_, 0.0f, 1.0f);  // D217: how hard it rains here (the runs' number)
   // D217: the runs' own clock (the user, 19 Nov 2026: "The droplet runs should be a lot more frequent and faster when
@@ -481,6 +524,29 @@ bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, flo
   }
   if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "SkyConstants")) v->Set(constants_);
   if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "srcTex")) v->Set(from);
+  {  // D470 (a black texel where there is none: the shader reads them only with misc.x, and the frame only with misc.y)
+    if (!wet_none_) {
+      TextureDesc d;
+      d.Name = "NativeXRenderer wet copy none";
+      d.Type = RESOURCE_DIM_TEX_2D;
+      d.Width = d.Height = 1;
+      d.Format = TEX_FORMAT_RGBA8_UNORM;
+      d.Usage = USAGE_IMMUTABLE;
+      d.BindFlags = BIND_SHADER_RESOURCE;
+      const uint32_t black = 0;
+      TextureSubResData texel{&black, 4};
+      TextureData data(&texel, 1);
+      device_->CreateTexture(d, &data, &wet_none_);
+    }
+    ITextureView* none = wet_none_ ? wet_none_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
+    puddles_.Load(device_);
+    ITextureView* views[4] = {surface && surface->a ? surface->a : none, surface && surface->b ? surface->b : none,
+                              puddles_.Lens(0) ? puddles_.Lens(0) : none, puddles_.Drips() ? puddles_.Drips() : none};
+    const char* names[4] = {"meshA", "meshB", "beadTex", "dripTex"};
+    for (int i = 0; i < 4; ++i)
+      if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, names[i]))
+        if (views[i]) v->Set(views[i]);
+  }
   ITextureView* rtv = target;
   context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   Viewport viewport;
@@ -503,12 +569,34 @@ static double WallSeconds() {
 }
 constexpr double kShoveLength = 1.6;  // D222: a shove's length, seconds
 
+ITextureView* Sky::SceneCopyNow(IDeviceContext* context, ITexture* color) {
+  if (!context || !color || !device_) return nullptr;
+  const TextureDesc& desc = color->GetDesc();
+  if (!lens_copy_ || lens_copy_->GetDesc().Width != desc.Width || lens_copy_->GetDesc().Height != desc.Height ||
+      lens_copy_->GetDesc().Format != desc.Format) {
+    lens_copy_.Release();
+    TextureDesc copy;
+    copy.Name = "NativeXRenderer sky lens, the view behind";
+    copy.Type = RESOURCE_DIM_TEX_2D;
+    copy.Width = desc.Width, copy.Height = desc.Height;
+    copy.Format = desc.Format;
+    copy.BindFlags = BIND_SHADER_RESOURCE;
+    device_->CreateTexture(copy, nullptr, &lens_copy_);
+    if (!lens_copy_) return nullptr;
+  }
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  CopyTextureAttribs copy(color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, lens_copy_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->CopyTexture(copy);
+  return lens_copy_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+}
+
 bool Sky::Lens(IDeviceContext* context, ITexture* color, uint32_t width, uint32_t height, bool drops,
                const GlassInputs* glass) {
   if (!color || !width || !height || !Ready()) return false;
   const bool glassy = glass && glass->mask && glass->world_depth && glass->view_depth &&
                       last_fill_.size() == sizeof(SkyConstantBlock);
-  if ((!drops || lens_wet() < 0.01f) && sway_ < 0.005f && edge_ < 0.005f && cloud_buffet_ < 0.005f && !glassy && !shoving())
+  if ((!drops || lens_wet() < 0.01f) && sway_ < 0.005f && edge_ < 0.005f && cloud_buffet_ < 0.005f && !glassy && !shoving() &&
+      (!drops || frost_ < 0.005f))
     return false;
   const bool depthy = glass && glass->world_depth && glass->view_depth;  // D195
   const TextureDesc& desc = color->GetDesc();
@@ -604,24 +692,53 @@ bool Sky::Lens(IDeviceContext* context, ITexture* color, uint32_t width, uint32_
   k.view[2] = lens_peak_ > 0.0f ? std::clamp(lens_wet_ / lens_peak_, 0.0f, 1.0f) : 0.0f;
   k.view[3] = splash_peak_ > 0.0f ? std::clamp(splash_wet_ / splash_peak_, 0.0f, 1.0f) : 0.0f;
   if (!drops) k.view[2] = k.view[3] = 0.0f;
-  // D193: the storm's shake (the user, 18 Nov 2026: "The screen wobble is incorrect. It should be lightly shaking the
-  // player camera when outside and not in a vehicle"; D189's was a slow lean of up to 0.6 degrees): how strong
-  // (drift.x), the picture's roll now (drift.y, radians, to about 0.09 degrees) and its offset (drift.zw, to about 0.16%
-  // of the view's height: 2 pixels at 1440): a quick jitter of 6 to 18 Hz, in buffets that come and go over a few
-  // seconds. On the wall clock, smooth whatever the world's clock does.
+  // D451, D452: the lens's textures' looks (none without the textures).
+  const bool lens_tex = puddles_.Load(device_) && puddles_.Lens(0) && puddles_.Lens(1) && puddles_.Lens(2) && puddles_.Lens(3);
+  k.precip_b[1] = (lens_textured_ && lens_tex ? 1.0f : 0.0f) + (frost_layer_ ? 2.0f : 0.0f) + (lens_sparse_ ? 4.0f : 0.0f) +
+                   (edge_soft_ ? 8.0f : 0.0f) + (frost_spec_ ? 16.0f : 0.0f) + (frost_measured_ ? 32.0f : 0.0f) +
+                   (frost_measured_ && frost_bend_ ? 64.0f : 0.0f);  // (D455: +2, D458: +4, D460: +8, D464: +16, D505: +32, +64)
+  {
+    const float f = drops && lens_tex ? frost_ : 0.0f;
+    k.precip_b[2] = f * f * (3.0f - 2.0f * f);  // (eased in and out)
+  }
+  k.precip_b[3] = lens_exposure_;  // D451
+  k.precip_c[1] = lens_drips_;     // D451
+  // D515: the wind's camera shake as the reference data measured it (AtmosphereKit docs/runtime.md section 13): a slow
+  // smooth-noise sway per unit amount (sway_: Sky::Fill's), pitch 0.3 degrees at 0.8 Hz, yaw 0.3 at 1.2 Hz, roll 0.09
+  // at 1 Hz; nothing above 2 Hz. It moves the picture, not the game's camera (the aim and the crosshair stay): the
+  // pitch and yaw as the picture's offset (drift.zw, of the view's height: tan(angle) / (2 tan(half the vertical field
+  // of view))), the roll as its turn (drift.y, radians). Its 1 cm sway of position is left out (no parallax to draw at
+  // a picture's scale). It replaces D193's quick jitter of 6 to 18 Hz (removed). On the wall clock.
   {
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    const float buffet = float(0.65 + 0.35 * (0.6 * std::sin(t * 0.43) + 0.4 * std::sin(t * 1.07 + 1.3)));
-    const float jx = float(0.5 * std::sin(t * 41.0) + 0.3 * std::sin(t * 67.0 + 1.1) + 0.2 * std::sin(t * 109.0 + 2.3));
-    const float jy = float(0.5 * std::sin(t * 37.0 + 0.7) + 0.3 * std::sin(t * 73.0 + 2.9) + 0.2 * std::sin(t * 97.0 + 0.4));
-    const float jr = float(0.6 * std::sin(t * 47.0 + 1.9) + 0.4 * std::sin(t * 83.0 + 0.2));
-    const float s = sway_ * buffet;
-    // drift.x: above 0 while the picture is shaken (D251: no longer a zoom; the edges mirrored instead).
     k.drift[0] = std::max(sway_, cloud_buffet_);
     k.misc[3] = edge_;  // D194
-    k.drift[1] = s * 0.0016f * jr;
-    k.drift[2] = s * 0.0016f * jx;
-    k.drift[3] = s * 0.0016f * jy;
+    k.drift[1] = k.drift[2] = k.drift[3] = 0.0f;
+    if (sway_ > 0.0f) {
+      // A smooth noise of `hz` knots a second (each knot -1 to 1, smoothstep between): its own seed per axis.
+      auto noise = [t](double hz, uint32_t seed) {
+        const double x = t * hz;
+        const double i = std::floor(x);
+        const float f = float(x - i);
+        auto knot = [seed](int64_t n) {
+          uint32_t h = uint32_t(n) * 0x9E3779B1u ^ seed * 0x85EBCA77u;
+          h ^= h >> 15, h *= 0x2C1B3C6Du, h ^= h >> 12, h *= 0x297A2D39u, h ^= h >> 15;
+          return float(h >> 8) / 8388608.0f - 1.0f;
+        };
+        const float a = knot(int64_t(i)), b = knot(int64_t(i) + 1);
+        return a + (b - a) * f * f * (3.0f - 2.0f * f);
+      };
+      const float* ry = last_forward_[1];
+      const float* rw = last_forward_[2];
+      const float ly = std::sqrt(ry[0] * ry[0] + ry[1] * ry[1] + ry[2] * ry[2]);
+      const float lw = std::sqrt(rw[0] * rw[0] + rw[1] * rw[1] + rw[2] * rw[2]);
+      const float tan_half = ly > 1e-6f && lw > 1e-6f ? std::clamp(lw / ly, 0.1f, 3.0f) : 0.7f;  // (71 degrees: 0.72)
+      const float deg = 0.017453293f;
+      const float pitch = sway_ * 0.3f * noise(0.8, 1u), yaw = sway_ * 0.3f * noise(1.2, 2u), roll = sway_ * 0.09f * noise(1.0, 3u);
+      k.drift[1] = roll * deg;
+      k.drift[2] = std::tan(yaw * deg) / (2.0f * tan_half);
+      k.drift[3] = std::tan(pitch * deg) / (2.0f * tan_half);
+    }
     // D269 (the user, 30 Nov 2026: "We can even add turbulence when flying directly through a cloud"): seated in a
     // vehicle inside a cloud (cloud_buffet_: the cloud's density at the eye, ProbeCloudAtEye), the air's bumps on the
     // view: slower and larger than the storm's shake on foot (2 to 9 Hz; to 0.45% of the view's height, 6 pixels at
@@ -688,6 +805,8 @@ bool Sky::Lens(IDeviceContext* context, ITexture* color, uint32_t width, uint32_
     set("glassTex", glassy ? glass->mask : none);
     set("worldDepthTex", depthy ? glass->world_depth : none);
     set("viewDepthTex", depthy ? glass->view_depth : none);
+    const char* lens_names[4] = {"lensDropTex", "lensDripTex", "frostNormalTex", "frostScatterTex"};  // D451, D452
+    for (int i = 0; i < 4; ++i) set(lens_names[i], puddles_.Lens(i) ? puddles_.Lens(i) : none);
   }
   context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   Viewport viewport;
@@ -710,6 +829,36 @@ namespace {
 std::atomic<bool> g_lightning{true};
 }
 void SetSkyLightning(bool on) { g_lightning.store(on, std::memory_order_relaxed); }
+namespace {
+// D521: the lightning by the match's storm intensity (native_x_renderer_lightning_step): -1 by the weather (as before),
+// 0 none, 1 to 4 Light to Full (WeatherSphere lightning.rs step_stream). The player's own switch still turns it off.
+std::atomic<int> g_lightning_step{-1};
+}  // namespace
+void SetSkyLightningStep(int step) { g_lightning_step.store(std::clamp(step, -1, 4), std::memory_order_relaxed); }
+namespace {
+std::atomic<bool> g_parity_lightning{true};  // D440
+}
+void SetParityLightning(bool on) { g_parity_lightning.store(on, std::memory_order_relaxed); }
+// D521: a storm's intensity set, its steps light the sky (the slots' path, as D521 was made on); else D440.
+bool ParityLightning() {
+  return g_parity_lightning.load(std::memory_order_relaxed) && g_lightning_step.load(std::memory_order_relaxed) < 0;
+}
+namespace {
+std::atomic<bool> g_snow_no_lightning{true};   // D457
+std::atomic<float> g_lightning_snow_share{0.0f};
+float LightningSnowShare() {
+  return g_snow_no_lightning.load(std::memory_order_relaxed) ? g_lightning_snow_share.load(std::memory_order_relaxed) : 0.0f;
+}
+}  // namespace
+void SetSnowNoLightning(bool on) { g_snow_no_lightning.store(on, std::memory_order_relaxed); }
+void SetLightningSnowShare(float share) {
+  g_lightning_snow_share.store(std::isfinite(share) ? std::clamp(share, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+}
+bool LightningKept(double at) { return ws_lightning_kept_in_snow(at, LightningSnowShare()); }
+float ParityThunderFor(float weather) {
+  const float x = std::clamp((weather - 0.6f) / 0.35f, 0.0f, 1.0f);
+  return 10.0f * x * x * (3.0f - 2.0f * x);
+}
 namespace {
 std::atomic<bool> g_cloud_shadows{true};  // D214
 }  // namespace
@@ -758,6 +907,9 @@ namespace {
 std::atomic<bool> g_storm_sway{true};
 }
 void SetStormSway(bool on) { g_storm_sway.store(on, std::memory_order_relaxed); }
+// D515: the wind's measured camera shake (native_x_renderer_wind_shake).
+std::atomic<bool> g_wind_shake{false};
+void SetWindShake(bool on) { g_wind_shake.store(on, std::memory_order_relaxed); }
 // D269: a plane buffeted in cloud (native_x_renderer_cloud_buffet), and how strongly now (0 to 1).
 std::atomic<bool> g_cloud_buffet_on{true};
 std::atomic<float> g_cloud_buffet{0.0f};
@@ -891,6 +1043,13 @@ namespace {
 std::atomic<float> g_air_haze_set{-1.0f};  // D296
 }  // namespace
 void SetAirHaze(float amount) { g_air_haze_set.store(amount, std::memory_order_relaxed); }
+namespace {
+std::atomic<float> g_haze_set{0.0f}, g_haze_blur{0.0f};  // D444
+}  // namespace
+void SetHaze(float amount, float blur) {
+  g_haze_set.store(std::isfinite(amount) ? std::clamp(amount, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+  g_haze_blur.store(std::isfinite(blur) ? std::clamp(blur, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+}
 // SkyLight is WsSkyLight's layout (the time of day's light is the Rust core's, sky.rs).
 static_assert(sizeof(SkyLight) == sizeof(WsSkyLight) && offsetof(SkyLight, painted) == offsetof(WsSkyLight, painted) &&
                   offsetof(SkyLight, sea) == offsetof(WsSkyLight, sea),
@@ -958,7 +1117,8 @@ WsStrikeWorld StrikeContext() {
 std::atomic<bool> g_strike_by_mass{false};
 bool FlashInSlot(int64_t s, double period, float storm, SlotFlash& f) {
   const WsStrikeWorld w = StrikeContext();
-  return ws_flash_in_slot(s, period, storm, &w, g_strike_by_mass.load(std::memory_order_relaxed), &f);
+  return ws_flash_in_slot(s, period, storm, &w, g_strike_by_mass.load(std::memory_order_relaxed), &f) &&
+         LightningKept(f.at);  // D457
 }
 
 // D192: a bolt's channel (Beachhead's _build_bolt, _jag), and D211's in the clouds: each piece its two ends (world),
@@ -977,6 +1137,33 @@ std::vector<BoltPiece> CrawlerShape(uint64_t seed, const float start[3], float d
 }
 // How bright the bolt is dt seconds into its flash (0: no bolt now).
 float BoltLight(const SlotFlash& f, double dt) { return ws_bolt_light(&f, dt); }
+
+// The flashes that may be lit at `seconds` (this slot's and the one before), newest first: by the weather's slots, or
+// D521's step's streams (a distant flash is only heard: never drawn or felt). At most four.
+int RecentFlashes(double seconds, float weather, SlotFlash out[4]) {
+  if (seconds < 0.0) return 0;
+  int n = 0;
+  if (const int step = g_lightning_step.load(std::memory_order_relaxed); step >= 0) {
+    const WsStrikeWorld w = StrikeContext();
+    const bool by_mass = g_strike_by_mass.load(std::memory_order_relaxed);
+    for (int i = 0; i < 2; ++i) {
+      double period = 0.0;
+      const int kind = ws_step_stream(step, i, &period);
+      if (kind == WS_STREAM_OFF || kind == WS_STREAM_DISTANT) continue;
+      const int64_t slot = int64_t(seconds / period);
+      for (int64_t s = slot; s >= slot - 1 && s >= 0; --s)
+        if (ws_flash_in_step_slot(step, i, s, &w, by_mass, &out[n])) ++n;
+    }
+    return n;
+  }
+  const float storm = Smooth(0.6f, 0.95f, weather);
+  if (storm <= 0.0f) return 0;
+  const double period = Lerp(16.0f, 5.0f, storm);
+  const int64_t slot = int64_t(seconds / period);
+  for (int64_t s = slot; s >= slot - 1 && s >= 0; --s)
+    if (FlashInSlot(s, period, storm, out[n])) ++n;
+  return n;
+}
 }  // namespace
 
 void SetStrikeWorld(const storm::Storm& storm, float square_x, float square_z) {
@@ -990,15 +1177,65 @@ void SetStrikeGroups(const float* xz, uint32_t count) {
   for (int i = 0; i < g_strike.count * 2; ++i) g_strike.groups[i] = xz[i];
 }
 
+namespace {
+// D441: the measured strikes given to the thunder lately (their start and thunder volume), for ParityThunderOf.
+std::mutex g_parity_thunder_mutex;
+std::pair<double, float> g_parity_thunder[8] = {};
+int g_parity_thunder_next = 0;
+}  // namespace
+bool ParityThunderOf(double at, float* volume) {
+  std::lock_guard lock(g_parity_thunder_mutex);
+  for (const auto& t : g_parity_thunder)
+    if (t.first == at && at != 0.0) {
+      if (volume) *volume = t.second;
+      return true;
+    }
+  return false;
+}
+
+// D512 (native_x_renderer.h): the weather's sounds' thunder driver, the measured thunder value over 10, none with the
+// player's lightning off, thinned with D457 as the strikes are (a share of them kept: the rate's square root).
+float ThunderDriver(float weather) {
+  if (!g_lightning.load(std::memory_order_relaxed)) return 0.0f;
+  if (g_lightning_step.load(std::memory_order_relaxed) == 0) return 0.0f;  // D521: no lightning step, no rumble
+  const float share = std::clamp(LightningSnowShare(), 0.0f, 1.0f);
+  return std::clamp(ParityThunderFor(weather) / 10.0f, 0.0f, 1.0f) * std::sqrt(1.0f - share);
+}
 uint32_t LightningStrikes(double from, double to, float weather, LightningStrike* out, uint32_t max) {
   if (!g_lightning.load(std::memory_order_relaxed) || !out || max == 0) return 0;
+  // D440: the measured strikes that start after `from` and by `to` (each lives some two seconds, so those alive at
+  // `to` hold every one since a look a frame or so before), where their bolts are drawn; bolts to the ground.
+  if (ParityLightning()) {
+    WsParityStrike st[2];
+    const uint32_t n = ws_parity_strikes(to, ParityThunderFor(weather), st);
+    uint32_t written = 0;
+    for (uint32_t i = n; i-- > 0 && written < max;) {
+      if (!(st[i].start > from && st[i].start <= to) || !LightningKept(st[i].start)) continue;  // (D457)
+      float place[3], eye[3];
+      if (!renderer::ParityStrikeAt(st[i], place, eye)) continue;
+      LightningStrike& o = out[written++];
+      o.at = st[i].start, o.strokes = 1, o.strength = 1.0f, o.bolt = true;
+      o.x = place[0] - std::round(eye[0] / 4000.0f) * 4000.0f, o.z = place[2] - std::round(eye[2] / 4000.0f) * 4000.0f;
+      std::lock_guard lock(g_parity_thunder_mutex);
+      g_parity_thunder[g_parity_thunder_next] = {st[i].start, st[i].thunder_volume};
+      g_parity_thunder_next = (g_parity_thunder_next + 1) % 8;
+    }
+    return written;
+  }
   static_assert(sizeof(LightningStrike) == sizeof(WsLightningStrike) &&
                     offsetof(LightningStrike, strokes) == offsetof(WsLightningStrike, strokes) &&
                     offsetof(LightningStrike, bolt) == offsetof(WsLightningStrike, bolt),
                 "LightningStrike is WsLightningStrike's layout");
   const WsStrikeWorld w = StrikeContext();
-  return ws_lightning_strikes(from, to, weather, &w, g_strike_by_mass.load(std::memory_order_relaxed),
-                              reinterpret_cast<WsLightningStrike*>(out), max);
+  const int step = g_lightning_step.load(std::memory_order_relaxed);  // D521
+  const uint32_t n = step >= 0 ? ws_step_strikes(step, from, to, &w, g_strike_by_mass.load(std::memory_order_relaxed),
+                                                 reinterpret_cast<WsLightningStrike*>(out), max)
+                               : ws_lightning_strikes(from, to, weather, &w, g_strike_by_mass.load(std::memory_order_relaxed),
+                                                      reinterpret_cast<WsLightningStrike*>(out), max);
+  uint32_t kept = 0;  // (D457: those kept in the snow)
+  for (uint32_t i = 0; i < n; ++i)
+    if (LightningKept(out[i].at)) out[kept++] = out[i];
+  return kept;
 }
 
 SkyFlash SkyFlashAt(double seconds, float weather) {
@@ -1010,8 +1247,26 @@ SkyFlash SkyFlashAt(double seconds, float weather) {
     return v && *v == '1';
   }();
   if (held) return {1.0f, 3500.0f, 3500.0f};
+  // D440: the measured strikes' flash (strikes.rs flash_light), where their bolts are drawn; the brighter of the two.
+  if (ParityLightning()) {
+    WsParityStrike st[2];
+    const uint32_t n = ws_parity_strikes(seconds, ParityThunderFor(weather), st);
+    for (uint32_t i = 0; i < n; ++i) {
+      if (!LightningKept(st[i].start)) continue;  // (D457)
+      const float light = ws_parity_flash_light(&st[i], seconds);
+      float place[3], eye[3];
+      if (light <= out.light || !renderer::ParityStrikeAt(st[i], place, eye)) continue;
+      out.light = light;
+      out.x = place[0] - std::round(eye[0] / 4000.0f) * 4000.0f, out.z = place[2] - std::round(eye[2] / 4000.0f) * 4000.0f;
+    }
+    return out;
+  }
   const WsStrikeWorld w = StrikeContext();
-  const WsSkyFlash f = ws_sky_flash_at(seconds, weather, &w, g_strike_by_mass.load(std::memory_order_relaxed));
+  const int step = g_lightning_step.load(std::memory_order_relaxed);  // D521
+  const WsSkyFlash f =
+      step >= 0 ? ws_step_sky_flash_at(step, seconds, &w, g_strike_by_mass.load(std::memory_order_relaxed))
+                : ws_sky_flash_at_snow(seconds, weather, &w, g_strike_by_mass.load(std::memory_order_relaxed),
+                                       LightningSnowShare());  // (D457)
   out.light = f.light, out.x = f.x, out.z = f.z;
   return out;
 }
@@ -1031,6 +1286,9 @@ static std::string RainMapSource() {
 static std::string WindMapSource() {
   return std::string(kCommonBlock) + kWindMapBindings + kTerrainRead + kWindMapCS;
 }
+static std::string SnowShelterSource() {  // D495
+  return std::string(kCommonBlock) + kSnowShelterBindings + kTerrainRead + kSnowShelterCS;
+}
 
 int TestSkyShaders() {
   return int(CompileGlsl(GlslStage::kVertex, kVS, "sky VS").empty()) +
@@ -1043,6 +1301,7 @@ int TestSkyShaders() {
          int(CompileGlsl(GlslStage::kCompute, CloudLightSource(), "sky clouds' light CS").empty()) +  // D292
          int(CompileGlsl(GlslStage::kCompute, RainMapSource(), "sky rain map CS").empty()) +  // D298
          int(CompileGlsl(GlslStage::kCompute, WindMapSource(), "sky wind map CS").empty()) +  // D299
+         int(CompileGlsl(GlslStage::kCompute, SnowShelterSource(), "sky snow shelter CS").empty()) +  // D495
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kFogShared + kSeaPS), "sky sea PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kLensPS), "sky lens PS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + kWetPS), "sky wet PS").empty()) +
@@ -1073,6 +1332,8 @@ bool Sky::Load(IRenderDevice* device) {
   rain_map_cs_ = MakeShader(device, SHADER_TYPE_COMPUTE, RainMapSource(), "NativeXRenderer sky rain map CS");
   // D299 (without it the wind is the match's alike everywhere, with its gusts: PrepareWindMap)
   wind_map_cs_ = MakeShader(device, SHADER_TYPE_COMPUTE, WindMapSource(), "NativeXRenderer sky wind map CS");
+  shelter_cs_ = MakeShader(device, SHADER_TYPE_COMPUTE, SnowShelterSource(), "NativeXRenderer sky snow shelter CS");  // D495
+  trail_cs_ = MakeShader(device, SHADER_TYPE_COMPUTE, kSnowTrailCS, "NativeXRenderer sky snow trail CS");  // D501
   sea_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kFogShared + kSeaPS, "NativeXRenderer sky sea PS");
   lens_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kLensPS, "NativeXRenderer sky lens PS");
   wet_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kWetPS, "NativeXRenderer sky wet PS");
@@ -1186,6 +1447,9 @@ static_assert(kBoltPieces * 2 == 144, "the fog shader's bolt_seg");
 // (a developer's check): a bolt held on that far straight ahead of the camera.
 void Sky::FillBolt(const Inputs& in, SkyConstantBlock& k, float weather, float sea, float scale) {
   k.bolt[0] = 0.0f;
+  // D440: with the measured lightning its bolt is the particles' (renderer.cpp ApplyWeatherParticles); this one is not
+  // drawn. (bolt.w, the fog pass's switches, is left as it is.)
+  if (ParityLightning()) return;
   static const float held = [] {
     const char* v = std::getenv("NXR_BOLT");
     return v ? float(std::atof(v)) : 0.0f;
@@ -1211,13 +1475,10 @@ void Sky::FillBolt(const Inputs& in, SkyConstantBlock& k, float weather, float s
   } else if (ExtensionBolt(in, &x, &z, &light, &seed)) {
     // An extension's bolt (Community Night 1's bar's bolt, in its colour: community_show.cpp)
   } else if (g_lightning.load(std::memory_order_relaxed)) {
-    const float storm = Smooth(0.6f, 0.95f, weather);
-    if (storm <= 0.0f || in.seconds < 0.0) return;
-    const double period = Lerp(16.0f, 5.0f, storm);
-    const int64_t slot = int64_t(in.seconds / period);
-    for (int64_t s = slot; s >= slot - 1 && s >= 0; --s) {
-      SlotFlash f;
-      if (!FlashInSlot(s, period, storm, f)) continue;
+    SlotFlash flashes[4];
+    const int count = RecentFlashes(in.seconds, weather, flashes);  // (D521: or the step's streams)
+    for (int j = 0; j < count; ++j) {
+      const SlotFlash& f = flashes[j];
       // D211: a flash inside the clouds within 9 km shows its channel crawling along the cloud base.
       if (!f.bolt && f.far > 9000.0f) continue;
       light = BoltLight(f, in.seconds - f.at) * (f.bolt ? 1.0f : 0.9f);  // (D212: 0.9, 0.7 before)
@@ -1301,14 +1562,13 @@ bool Sky::shoving() const {
 void Sky::WatchShove(const Inputs& in) {
   if (!g_lightning.load(std::memory_order_relaxed) || !g_storm_sway.load(std::memory_order_relaxed) || in.seconds < 0.0)
     return;
+  if (ParityLightning()) return;  // (D440: the measured strikes fall 1.55 km off or more, never within the shove's 600 m)
   const float weather = std::max(in.match_weather, std::clamp(in.weather, 0.0f, 1.0f));  // (as Fill's strikes)
-  const float storm = Smooth(0.6f, 0.95f, weather);
-  if (storm <= 0.0f) return;
-  const double period = Lerp(16.0f, 5.0f, storm);
-  const int64_t slot = int64_t(in.seconds / period);
-  for (int64_t s = slot; s >= slot - 1 && s >= 0; --s) {
-    SlotFlash f;
-    if (!FlashInSlot(s, period, storm, f) || !f.bolt) continue;
+  SlotFlash flashes[4];
+  const int count = RecentFlashes(in.seconds, weather, flashes);  // (D521: or the step's streams)
+  for (int j = 0; j < count; ++j) {
+    const SlotFlash& f = flashes[j];
+    if (!f.bolt) continue;
     const double since = in.seconds - f.at;
     if (since < 0.0 || since > 2.5 || f.at == shove_strike_) continue;
     const float x = std::round(in.eye[0] / 4000.0f) * 4000.0f + std::sin(f.angle) * f.far;
@@ -1329,7 +1589,37 @@ void Sky::WatchShove(const Inputs& in) {
   }
 }
 
+// D444 (tests): NXR_DIST_FOG_SWEEP or NXR_HAZE_SWEEP=<start>,<step>: from `start` seconds after the first frame, the
+// distance fog's setting or the haze's stepped once through 0.2, 0.5, 0.8 and 1, each held 2 x `step`
+// seconds, as before D444 for its first `step` and as now for its second (each step logged), so one run shows both
+// from one place. Otherwise `set`, and `old` as the switch says.
+static float SweepSet(const char* env, const char* what, float set, bool& old) {
+  float a = -1.0f, b = 0.0f;
+  const char* v = std::getenv(env);
+  if (!(v && std::sscanf(v, "%f,%f", &a, &b) == 2 && std::isfinite(a) && std::isfinite(b) && a >= 0.0f && b > 0.0f))
+    return set;
+  static const auto start = std::chrono::steady_clock::now();
+  const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() - a;
+  if (t < 0.0 || t >= 8.0 * b) return set;  // (once through)
+  const int at = int(t / b);
+  static const float kLevels[4] = {0.2f, 0.5f, 0.8f, 1.0f};
+  old = at % 2 == 0;
+  static std::atomic<int> said_fog{-1}, said_haze{-1};
+  if ((what[0] == 'h' ? said_haze : said_fog).exchange(at) != at)
+    REXLOG_INFO("[native_x_renderer] sky: the {} sweep (D444): {:.1f} {}", what, kLevels[at / 2], old ? "as before" : "as now");
+  return kLevels[at / 2];
+}
+// D444: the distance fog's setting as Fill takes it, and whether its haze is as before D444 (NXR_SKY_DEFINES=OLD_DIST_FOG:
+// the setting squared times 0.0035/m; now WeatherSphere's ws_distance_fog, AtmosphereKit's measured response).
+static float DistFogSet(float set, bool& old) {
+  static const bool old_set = SkyDefined("OLD_DIST_FOG");
+  old = old_set;
+  return SweepSet("NXR_DIST_FOG_SWEEP", "distance fog", set, old);
+}
+
 void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
+  bool old_dist_fog = false;
+  const float fog_set = DistFogSet(in.fog, old_dist_fog);
   const float hour = float(std::fmod(std::fmod(in.hour, 24.0) + 24.0, 24.0));
   const float kPi = 3.14159265f;
   const float el = 70.0f * std::sin(kPi * (hour - 6.0f) / 12.0f);  // the sun's elevation, degrees
@@ -1356,7 +1646,7 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   // sky a quarter turn round from the sun at 70, 22, 6 and 1.5 degrees up. So the clouds' shade, the fog, the haze and
   // the sea take the colours of the sky that is drawn. The painted dusk's mixes are not used then; the night's are.
   const bool physical = g_physical_sky.load(std::memory_order_relaxed);
-  const float haze = 1.0f + 5.0f * std::clamp(in.fog, 0.0f, 1.0f) + 2.0f * Smooth(0.3f, 1.0f, std::clamp(in.weather, 0.0f, 1.0f));
+  const float haze = 1.0f + 5.0f * std::clamp(fog_set, 0.0f, 1.0f) + 2.0f * Smooth(0.3f, 1.0f, std::clamp(in.weather, 0.0f, 1.0f));
   // The air's depth toward a low sun, more than it is (to 2.6 times under 3 degrees, none from 26): at its true
   // depth the sun at 15 degrees, an hour before it sets on this clock, is a pale straw and its light on the world
   // nearly white, and the gold lasts some twenty minutes (run cl_q_new17: 17:12 looked like early afternoon; the
@@ -1629,15 +1919,17 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   k.drift[2] = float(std::fmod(in.evolve, 1000.0)), k.drift[3] = 1.0f + 0.8f * outside;
   cloud_coverage_ = CoverAmount(k.cloud[0]), cloud_evolve_ = k.drift[2];  // D234 (D294: the amount, as the clouds have it)
 
-  // The fog. The distance fog's setting squared, to a sight of about 1 km at its most; the storm's mist adds to it
-  // and brings a low layer of its own. The ground fog: to 28 m over the sea, a sight of about 60 m in its patches
-  // at its most.
+  // The fog. D444: the distance fog's haze from WeatherSphere (ws_distance_fog): AtmosphereKit's measured response, the
+  // setting squared times 0.022/m, to a sight of some 140 m at its most and lower the thicker (before, 0.0035/m: a
+  // sight of about 860 m at its most, the fog only thickened toward the map's edge); the storm's mist adds to it and
+  // brings a low layer of its own. The ground fog: to 28 m over the sea, a sight of about 60 m in its patches at its
+  // most.
   const float mist = Smooth(0.45f, 1.0f, weather);
-  const float fog = std::clamp(in.fog, 0.0f, 1.0f), ground = std::clamp(in.ground_fog, 0.0f, 1.0f);
+  const float fog = std::clamp(fog_set, 0.0f, 1.0f), ground = std::clamp(in.ground_fog, 0.0f, 1.0f);
   k.eye_world[0] = in.eye[0], k.eye_world[1] = in.eye[1], k.eye_world[2] = in.eye[2], k.eye_world[3] = sea;
   // (The mist stays low, 300 m: thicker or higher it hid the storm's clouds whole, run fog6.)
-  k.fog_a[0] = fog * fog * 0.0035f + mist * 0.0006f;
-  k.fog_a[1] = Lerp(500.0f, 300.0f, mist * (1.0f - fog));
+  const WsDistanceFog dist_fog = ws_distance_fog(fog, mist, old_dist_fog);
+  k.fog_a[0] = dist_fog.density, k.fog_a[1] = dist_fog.height;
   // D194: the storm's mist (the user, 18 Nov 2026: "low but thick Ground fog should be all over the map being kicked
   // up by that 100% storm weather"): from 75% of the weather, the ground fog thicker (to a sight of about 60 m in it
   // at the eye's height), lower (to 12 m) and everywhere (the shader fills its patches in and lays it on the ground).
@@ -2206,7 +2498,14 @@ bool Sky::PrepareFroxels(const Inputs& in, SkyConstantBlock& k) {
     static const float haze_h = EnvFloat("NXR_AIR_HAZE_H", 1000.0f, 50.0f, 8000.0f);
     const float set = g_air_haze_set.load(std::memory_order_relaxed);
     const float haze = std::isfinite(set) && set >= 0.0f ? std::min(set, 20.0f) : std::max(k.phys[1], 1.0f);
-    k.air_a[0] = 1.0f, k.air_a[1] = haze_base * (1.0f + 0.5f * (haze - 1.0f)), k.air_a[2] = haze_h;
+    // D444: the weather menu's Haze (native_x_renderer_haze, 0 none) on top, by WeatherSphere's ws_air_haze: a haze's
+    // own range, to a sight of about a kilometre (NXR_SKY_DEFINES=OLD_AIR_HAZE: as the fog's setting feeds the sky's
+    // haze, at most 5e-4/m more, which touched only the map's far edge). NXR_HAZE_SWEEP (tests): see SweepSet.
+    static const bool old_haze_set = SkyDefined("OLD_AIR_HAZE");
+    bool old_haze = old_haze_set;
+    const float haze_more = SweepSet("NXR_HAZE_SWEEP", "haze", g_haze_set.load(std::memory_order_relaxed), old_haze);
+    k.air_a[0] = 1.0f, k.air_a[1] = ws_air_haze(haze_base * (1.0f + 0.5f * (haze - 1.0f)), haze_more, old_haze),
+    k.air_a[2] = haze_h;
     const WorldLight w = WorldLightFor(90.0f - std::acos(std::clamp(sun_y, -1.0f, 1.0f)) * 57.29578f);
     // (As Fill greys the palette by the clouds: none taken to the most, NXR_WORLD_LIGHT's `least`.)
     k.air_b[0] = w.on ? std::clamp((1.0f - w.key) / std::max(1.0f - Tune().least, 1e-3f), 0.0f, 1.0f) : 0.0f;
@@ -2214,7 +2513,22 @@ bool Sky::PrepareFroxels(const Inputs& in, SkyConstantBlock& k) {
     const float set_o = g_overcast_set.load(std::memory_order_relaxed);
     k.air_b[1] = !w.on ? 1.0f : std::isfinite(set_o) && set_o >= 0.0f ? 1.0f - std::min(set_o, 1.0f)
                                                                        : Smooth(0.03f, 0.35f, g_world_sun.load(std::memory_order_relaxed));
-    k.air_b[2] = 0.0f;
+    // D444: the distant blur (native_x_renderer_haze_blur, 0 none: the default), far detail softened as the haze hides it.
+    // NXR_HAZE_BLUR_AB=<seconds> (tests): on and off by turns of that many seconds (each turn logged).
+    k.air_b[2] = g_haze_blur.load(std::memory_order_relaxed);
+    static const double blur_ab = [] {
+      const char* v = std::getenv("NXR_HAZE_BLUR_AB");
+      const double t = v ? std::atof(v) : 0.0;
+      return std::isfinite(t) && t > 0.0 ? t : 0.0;
+    }();
+    if (blur_ab > 0.0) {
+      static const auto start = std::chrono::steady_clock::now();
+      const int turn = int(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() / blur_ab);
+      static std::atomic<int> said{-1};
+      if (said.exchange(turn) != turn)
+        REXLOG_INFO("[native_x_renderer] sky: the distant blur's A/B (D444): {}", turn % 2 == 0 ? "on" : "off");
+      if (turn % 2 != 0) k.air_b[2] = 0.0f;
+    }
     // (The sky's and the air's tables: drawn by the sky's pass with the physical sky in a 16 bit float view, D288.)
     k.air_b[3] = k.phys[0] > 0.5f && sky_table_[table_now_[2]] && air_through_[table_now_[0]] && air_many_[table_now_[1]] &&
                  air_drawn_ > 0 && !SkyDefined("OLD_AIR")
@@ -2647,6 +2961,22 @@ bool Sky::PrepareRainMap(IDeviceContext* context, const Inputs& in, SkyConstantB
   }
   k.rain_map_b[1] = std::isfinite(rain_set) && rain_set >= 0.0f ? std::min(rain_set, 1.0f) : -1.0f;
   k.rain_map_b[2] = std::isfinite(wet_set) && wet_set >= 0.0f ? std::min(wet_set, 1.0f) : -1.0f;
+  {
+    // D428: whether it snows on this map, for the grass's white: the snow's share of what falls (the temperature's,
+    // D302) times whether anything falls on the map: the rain set everywhere (the Christmas preset's, D317), the rain
+    // cells' state (D293: rain from 40% of the weather outside a storm), a storm, or the rain at the eye.
+    const bool fresh_here = rain_here_known_ && now - rain_here_at_ < std::chrono::seconds(2);
+    float falls = std::max(k.rain_map_b[1], 0.0f);
+    falls = std::max(falls, std::clamp(k.rain_cloud[0], 0.0f, 1.0f));
+    falls = std::max(falls, Smooth(0.55f, 0.95f, std::clamp(in.weather, 0.0f, 1.0f)));
+    if (fresh_here) falls = std::max(falls, rain_here_);
+    // (12 Dec 2026, the owner: the grass and the ground white "during snow build-up too". The white follows the snow
+    // that lies at the eye (D302's cover, read back from the rain map): it whitens as the snow builds, from a trace to
+    // 60% cover, and goes back to green as it melts. Falling snow alone, with none lying yet, no longer whitens it.)
+    (void)falls;
+    snow_grass_ = Smooth(0.02f, 0.6f, std::clamp(snow_here_, 0.0f, 1.0f));
+    snow_grass_at_ = now;
+  }
   // Whether any rain may fall in sight (the far shafts are marched only then): rain cells, a storm, or the rain set.
   k.rain_map_d[3] = k.cloud_kinds[1] < 1.5f || k.rain_cloud[0] > 0.001f || k.storm_b[2] > 0.5f || k.rain_map_b[1] > 0.0f ||
                             k.fog_b[1] > 0.0f
@@ -2749,6 +3079,7 @@ void Sky::PrepareSnow(const Inputs& in, SkyConstantBlock& k, float sunshine, boo
   std::fill(k.snow_b, k.snow_b + 4, 0.0f);
   k.snow[1] = -1.0f;
   snow_share_now_ = 0.0f;
+  SetLightningSnowShare(0.0f);  // (D457)
   if (old) return;
   float t = g_temperature.load(std::memory_order_relaxed);
   {
@@ -2772,8 +3103,20 @@ void Sky::PrepareSnow(const Inputs& in, SkyConstantBlock& k, float sunshine, boo
   const float share = 1.0f - Smooth(-1.0f, 2.0f, t);
   const float set = g_snow_cover_set.load(std::memory_order_relaxed);
   const float cover_set = std::isfinite(set) && set >= 0.0f ? std::min(set, 1.0f) : -1.0f;
-  snow_grow_rate_ = 1.0f / 600.0f;
-  snow_melt_rate_ = std::max(t, 0.0f) / 4500.0f + std::clamp(sunshine, 0.0f, 1.0f) * Smooth(-6.0f, 0.0f, t) / 2400.0f;
+  // NXR_SNOW_RATE_SCALE=<x> (a developer's, D438: the build-up and its melt in a short run): both rates that many times.
+  static const float rate_scale = [] {
+    const char* v = std::getenv("NXR_SNOW_RATE_SCALE");
+    const float x = v ? float(std::atof(v)) : 1.0f;
+    return std::isfinite(x) && x > 0.0f ? std::min(x, 100.0f) : 1.0f;
+  }();
+  snow_grow_rate_ = rate_scale / 600.0f;
+  snow_melt_rate_ = rate_scale * (std::max(t, 0.0f) / 4500.0f + std::clamp(sunshine, 0.0f, 1.0f) * Smooth(-6.0f, 0.0f, t) / 2400.0f);
+  // D493 (the owner: "Let's focus on getting the snow done right now", the measured rates first): build-up +0.0075/s at
+  // the heaviest snowfall, melt in the rain over freezing -0.011/s (weather-spec-package.md, Surface rates).
+  if (REXCVAR_GET(native_x_renderer_snow_rates_measured)) {
+    snow_grow_rate_ = rate_scale * 0.0075f;
+    if (rain_here_ * (1.0f - share) > 0.02f) snow_melt_rate_ = std::max(snow_melt_rate_, rate_scale * 0.011f * Smooth(0.0f, 1.0f, t));
+  }
   k.snow[0] = share, k.snow[1] = cover_set, k.snow[2] = 1.0f, k.snow[3] = t;
   k.snow_b[0] = snow_grow_rate_, k.snow_b[1] = snow_melt_rate_;
   if (share > 0.0f || cover_set > 0.0f) snow_ever_ = true, g_snow_ever.store(true, std::memory_order_relaxed);
@@ -2790,6 +3133,7 @@ void Sky::PrepareSnow(const Inputs& in, SkyConstantBlock& k, float sunshine, boo
     k.snow_b[3] = on ? 2.0f : 1.0f;
   }
   snow_share_now_ = k.snow[2] > 0.5f ? share : 0.0f;
+  SetLightningSnowShare(snow_share_now_);  // D457
   (void)due;
   static auto said = std::chrono::steady_clock::time_point{};
   const auto now = std::chrono::steady_clock::now();
@@ -2797,9 +3141,9 @@ void Sky::PrepareSnow(const Inputs& in, SkyConstantBlock& k, float sunshine, boo
     said = now;
     REXLOG_INFO("[native_x_renderer] sky: the snow (D302): {}; the temperature {:.1f} C, the snow's share of what falls "
                 "{:.2f}; falling here {:.3f}; lying here {:.3f} (set {:.2f}); it grows {:.5f}/s at the heaviest, melts "
-                "{:.5f}/s (sunshine {:.2f}); the wind's setting {:.2f}",
+                "{:.5f}/s (sunshine {:.2f}); the wind's setting {:.2f}; the grass's white (D428) {:.2f}",
                 snow_ever_ ? "on" : "none yet", t, share, rain_here_ * share, snow_here_, cover_set, snow_grow_rate_,
-                snow_melt_rate_, sunshine, std::clamp(in.wind, 0.0f, 1.0f));
+                snow_melt_rate_, sunshine, std::clamp(in.wind, 0.0f, 1.0f), snow_grass_);
   }
 }
 
@@ -2950,6 +3294,42 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   return *color && *depth;
 }
 
+// D502, D503: the original's Ambient Fog Color, the dark MPC value its snowflakes (x Snow Ambient 3.51) and its wind fog
+// (x 1.3) are lit by (weather-spec-package.md, UPDATE 2026-12-13; captures 364390 at midday, 63333 at night): midday
+// 0.084 0.032 0.021, night 0.0030 0.0039 0.0070. Between the two (unmeasured) by the sky's night share, geometrically.
+// Times the exposure (the scene's units). The fog pass's AmbientFogColor (fog_ps.glsl) is the same.
+static void AmbientFogColor(float night, float exposure, float out[3]) {
+  static constexpr float kDay[3] = {0.084f, 0.032f, 0.021f}, kNight[3] = {0.0030f, 0.0039f, 0.0070f};
+  const float n = std::clamp(night, 0.0f, 1.0f);
+  for (int c = 0; c < 3; ++c) out[c] = std::exp(std::log(kDay[c]) * (1.0f - n) + std::log(kNight[c]) * n) * exposure;
+}
+
+bool Sky::ParticleWorld(ParticleWorldNow& out) const {
+  if (last_fog_.size() != sizeof(SkyConstantBlock)) return false;
+  SkyConstantBlock k;
+  std::memcpy(&k, last_fog_.data(), sizeof(k));
+  std::memcpy(out.block[0], k.block_a, 16), std::memcpy(out.block[1], k.block_b, 16), std::memcpy(out.block[2], k.block_c, 16);
+  out.blocker = nullptr;
+  if (blocker_made_ && blocker_depth_[blocker_now_] && std::fmod(k.block_a[3], 2.0f) > 0.5f)
+    out.blocker = blocker_depth_[blocker_now_]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+  const float falling = std::clamp(k.fog_b[3], 0.0f, 1.0f);
+  const float share = k.snow[2] > 0.5f ? std::clamp(snow_share_now_, 0.0f, 1.0f) : 0.0f;
+  out.rain = falling * (1.0f - share), out.snow = falling * share;
+  out.wet = std::clamp(wet_here_, 0.0f, 1.0f);
+  out.wind_way[0] = k.wind_b[0], out.wind_way[1] = k.wind_b[1], out.wind_speed = std::max(k.wind_b[2], 0.0f);
+  const float x = k.view[2];
+  for (int c = 0; c < 3; ++c) {
+    out.ambient[c] = (k.fog[c] + 2.0f * k.moon_light[c]) * x;
+    out.sun[c] = k.sun_color[c] * k.sun_dir[3] * (1.0f - k.sun_color[3]) * std::clamp(k.world_light[0], 0.0f, 1.0f) * x;
+  }
+  std::memcpy(out.fog, k.fog, 12);
+  out.fog[3] = 0.0f;
+  AmbientFogColor(k.sun_color[3], x, out.snow_fog);  // D502
+  out.puddle_noise = puddles_.Noise();
+  out.puddles = (int(k.bolt[3] + 0.5f) & 1024) != 0 && out.puddle_noise;
+  return true;
+}
+
 void Sky::BlockerDrawn(uint32_t drawn) {
   // D306: read once all its slices are in (BlockerSlices).
   blocker_cycle_drawn_ += drawn;
@@ -2990,6 +3370,13 @@ void Sky::BlockerConstants(const Inputs& in, SkyConstantBlock& k) {
     float sl[2] = {k.wind_b[0] * std::max(k.wind_b[2], 0.0f) / 6.0f, k.wind_b[1] * std::max(k.wind_b[2], 0.0f) / 6.0f};
     const float sll = std::sqrt(sl[0] * sl[0] + sl[1] * sl[1]);
     if (sll > 4.0f) sl[0] *= 4.0f / sll, sl[1] *= 4.0f / sll;
+    if (REXCVAR_GET(native_x_renderer_snow_lean_measured)) {
+      // D497: the flakes' own lean (D492 as amended: 6.5 m/s sideways at full wind, by (W/10)^1.5, over 3.6 m/s down
+      // in a blizzard): at most 1.8 m a metre, not 4. The longer lean drew a tank's lee in a blizzard as a long bare
+      // patch with the hull's stepped outline (runs ro46 to ro50).
+      const float share = std::pow(std::clamp(std::max(k.wind_b[2], 0.0f) / 16.5f, 0.0f, 1.0f), 1.5f);
+      sl[0] = k.wind_b[0] * 1.8f * share, sl[1] = k.wind_b[1] * 1.8f * share;
+    }
     const float share = std::clamp(snow_share_now_, 0.0f, 1.0f);
     for (int a = 0; a < 2; ++a) {
       const float l = rl[a] + (sl[a] - rl[a]) * share;
@@ -3533,6 +3920,143 @@ bool Sky::PrepareWindMap(IDeviceContext* context, const Inputs& in, SkyConstantB
                 in.eye[0], in.eye[1], in.eye[2], ground_here);
   }
   return wind_map_this_;
+}
+
+// D495 (the owner, 13 Dec 2026, of the snow: "Interiors under destroyed roofs build up over time; intact ones stay
+// clear"): the snow's shelter map, 512 x 512 texels of 0.5 m round the eye (kSnowShelterCS), made every 8th fog pass
+// while snow may lie, from the blocker map (D304) and the terrain's heightmap; the fog pass holds the lying snow under
+// where a cover stood to what has fallen since it went. Off (native_x_renderer_snow_shelter false) or without the
+// blocker map or the terrain: none (snow_d.w 0), as before.
+constexpr uint32_t kShelterSize = 512;
+constexpr float kShelterCell = 0.5f;
+void Sky::PrepareSnowShelter(const Inputs& in, SkyConstantBlock& k) {
+  std::fill(k.snow_d, k.snow_d + 4, 0.0f);
+  std::fill(k.snow_e, k.snow_e + 4, 0.0f);
+  shelter_this_ = false;
+  if (!in.snow_shelter || shelter_failed_ || !shelter_cs_ || !device_ || !in.terrain || k.snow_b[2] < 0.5f) {
+    shelter_made_ = false;
+    return;
+  }
+  if (!shelter_[0] || !shelter_[1]) {
+    for (int i = 0; i < 2; ++i) {
+      TextureDesc d;
+      d.Name = "NativeXRenderer sky snow shelter map";
+      d.Type = RESOURCE_DIM_TEX_2D;
+      d.Width = d.Height = kShelterSize;
+      d.Format = TEX_FORMAT_RGBA16_FLOAT;
+      d.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS;
+      device_->CreateTexture(d, nullptr, &shelter_[i]);
+    }
+    ComputePipelineStateCreateInfo info;
+    info.PSODesc.Name = "NativeXRenderer sky snow shelter map";
+    info.PSODesc.PipelineType = PIPELINE_TYPE_COMPUTE;
+    info.pCS = shelter_cs_;
+    SamplerDesc point;
+    point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+    point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_COMPUTE, "heightTex", point},
+                                       {SHADER_TYPE_COMPUTE, "blockTex", point},
+                                       {SHADER_TYPE_COMPUTE, "shelterLastTex", point}};
+    info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
+    info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 3;
+    if (shelter_[0] && shelter_[1]) device_->CreateComputePipelineState(info, &shelter_pso_);
+    if (shelter_pso_) shelter_pso_->CreateShaderResourceBinding(&shelter_srb_, true);
+    if (!shelter_srb_) {
+      REXLOG_ERROR("[native_x_renderer] sky: no snow shelter map (D495)");
+      shelter_failed_ = true;
+      return;
+    }
+    shelter_made_ = false;
+    REXLOG_INFO("[native_x_renderer] sky: the snow's shelter map (D495): {}x{} texels of {:.1f} m round the eye",
+                kShelterSize, kShelterSize, kShelterCell);
+  }
+  const auto now = std::chrono::steady_clock::now();
+  const bool due = !shelter_made_ || shelter_frames_ % 8 == 0;
+  ++shelter_frames_;
+  if (due) {
+    const float ex = in.eye[0] / kShelterCell, ez = in.eye[2] / kShelterCell;
+    if (!std::isfinite(ex) || !std::isfinite(ez) || std::abs(ex) > 1e7f || std::abs(ez) > 1e7f) return;
+    double dt = shelter_made_ ? std::chrono::duration<double>(now - shelter_time_).count() : 0.0;
+    dt = std::clamp(std::isfinite(dt) ? dt : 0.0, 0.0, 2.0);
+    shelter_time_ = now;
+    // (The snow that grew on open ground this step: the rain map's rate at the eye's snowfall.)
+    const float falls = std::max(rain_here_, std::max(k.rain_map_b[1], 0.0f));
+    const float grew = std::max(k.snow_b[0], 0.0f) * std::clamp(falls, 0.0f, 1.0f) * std::clamp(k.snow[0], 0.0f, 1.0f) * float(dt);
+    k.snow_e[0] = shelter_at_[0], k.snow_e[1] = shelter_at_[1];
+    k.snow_e[2] = std::isfinite(grew) ? grew : 0.0f;
+    k.snow_e[3] = shelter_made_ ? std::max(float(dt), 1e-4f) : 0.0f;
+    // NXR_SHELTER_TEST=<from>,<to> (a developer's, D495's check): every place in the map taken as under a roof 5 m up
+    // from `from` to `to` seconds after the first map (+1000 on the step's seconds), so the snow rebuilds after it
+    // everywhere, as under a roof destroyed at `to`.
+    static const std::array<double, 2> test = [] {
+      std::array<double, 2> s{-1.0, -1.0};
+      if (const char* v = std::getenv("NXR_SHELTER_TEST"))
+        if (std::sscanf(v, "%lf,%lf", &s[0], &s[1]) != 2) s = {-1.0, -1.0};
+      return s;
+    }();
+    static const auto first = now;
+    const double since = std::chrono::duration<double>(now - first).count();
+    if (test[1] > test[0] && test[0] >= 0.0 && since >= test[0] && since < test[1] && shelter_made_) k.snow_e[3] += 1000.0f;
+    // (Moved by whole texels, and only once the eye is a sixteenth of the map from its middle.)
+    const float half = float(kShelterSize / 2);
+    if (!shelter_made_ || std::abs(ex - (shelter_at_[0] + half)) > half / 8.0f || std::abs(ez - (shelter_at_[1] + half)) > half / 8.0f)
+      shelter_at_[0] = std::floor(ex) - half, shelter_at_[1] = std::floor(ez) - half;
+    shelter_this_ = true;
+  }
+  if (shelter_made_ || shelter_this_) {
+    k.snow_d[0] = shelter_at_[0], k.snow_d[1] = shelter_at_[1], k.snow_d[2] = kShelterCell, k.snow_d[3] = float(kShelterSize);
+  }
+}
+
+// D503 (the owner: "There's also a storm fog that's part of the measurements too", and "For the wind fog that gets
+// blown, we could use our existing fluid fog system and tune it to look like blowing snow"): the original's wind fog
+// (Post_Process_Wind_Fog; weather-spec-package.md, UPDATE 2026-12-13), its own effect on the ground fog's fluid (D267:
+// the fog pass reads the fluid's field, fog_ps.glsl), alongside the ground fog. Its intensity the measured rule, the
+// weather's largest term / 5 (our terms 0 to 1 are the original's 0 to 10 / 10: the rain or snow falling at the eye,
+// the wind): light snow 0.845, rain 1.2, a blizzard 2. Its light the original's Ambient Fog Color x 1.3. D302's
+// blowing snow gives way to it while it is switched on.
+void Sky::PrepareWindFog(const Inputs& in, SkyConstantBlock& k) {
+  std::fill(k.wind_fog, k.wind_fog + 4, 0.0f);
+  std::fill(k.wind_fog_b, k.wind_fog_b + 4, 0.0f);
+  if (!in.wind_fog) return;
+  k.wind_fog[1] = 1.0f;
+  if (!in.ground || !in.ground_amount || in.ground_size <= 0.0f) return;  // (the fluid not running: none)
+  const float term = std::max(std::clamp(k.fog_b[3], 0.0f, 1.0f), std::clamp(k.ssr[1], 0.0f, 1.0f));
+  k.wind_fog[0] = 10.0f * term / 5.0f;
+  k.wind_fog[2] = in.wind_fog_shift[0], k.wind_fog[3] = in.wind_fog_shift[1];
+  AmbientFogColor(k.sun_color[3], k.view[2], k.wind_fog_b);
+  for (int c = 0; c < 3; ++c) k.wind_fog_b[c] *= 1.3f;
+}
+
+bool Sky::WindNow(float out[3]) const {
+  if (last_fog_.size() != sizeof(SkyConstantBlock)) return false;
+  SkyConstantBlock k;
+  std::memcpy(&k, last_fog_.data(), sizeof(k));
+  const float speed = std::max(k.wind_b[2], 0.0f);
+  out[0] = k.wind_b[0] * speed, out[1] = 0.0f, out[2] = k.wind_b[1] * speed;
+  return std::isfinite(out[0]) && std::isfinite(out[2]);
+}
+
+void Sky::DrawSnowShelter(IDeviceContext* context, const Inputs& in) {
+  if (!shelter_this_ || !shelter_srb_ || !in.terrain) return;
+  ITextureView* block = blocker_made_ && blocker_depth_[blocker_now_]
+                            ? blocker_depth_[blocker_now_]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)
+                            : (no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr);
+  if (!block) return;
+  const int next = shelter_made_ ? 1 - shelter_now_ : shelter_now_;
+  auto set = [&](const char* name, IDeviceObject* object) {
+    if (auto* v = shelter_srb_->GetVariableByName(SHADER_TYPE_COMPUTE, name)) v->Set(object);
+  };
+  set("SkyConstants", constants_);
+  set("heightTex", in.terrain);
+  set("blockTex", block);
+  set("shelterLastTex", shelter_[1 - next]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  set("shelterOut", shelter_[next]->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS));
+  context->SetPipelineState(shelter_pso_);
+  context->CommitShaderResources(shelter_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->DispatchCompute(DispatchComputeAttribs(kShelterSize / 8, kShelterSize / 8, 1));
+  shelter_now_ = next, shelter_made_ = true;
 }
 
 void Sky::DrawWindMap(IDeviceContext* context, const Inputs& in) {
@@ -4171,7 +4695,7 @@ void Sky::ReadSea(IDeviceContext* context) {
   // D242: the level's own water height (its water mesh, read when the level loads) when it is known: the lowest flat
   // ground in sight was the sea only where the sea is in sight (Wake Island's flag C: 233.4 m, the airfield, for a sea
   // at 213.7), and on Iwo Jima 4.4 m for the game's water drawn at 5.3, which kept the horizon's fade off the sea.
-  if (const double water = REXCVAR_GET(native_grass_water_level); water > -10000.0) {
+  if (const double water = REXCVAR_GET(native_x_renderer_water_level); water > -10000.0) {
     if (!sea_known_ || std::abs(float(water) - sea_) > 0.01f)
       REXLOG_INFO("[native_x_renderer] sky: the sea's height is the level's water, {:.2f} m (D242)", water);
     sea_ = float(water), sea_known_ = true;
@@ -4387,6 +4911,20 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   k.bolt[3] = (in.old_rain_order ? 4.0f : 0.0f) + float(in.fog_parts_off);  // BF_FOG_AB, BF_FOG_PARTS (tests)
   if (!HorizonHaze() && (in.fog_parts_off & 128) == 0) k.bolt[3] += 128.0f;  // D238 off
   if (in.checker_clouds) k.bolt[3] += 8192.0f;  // Fast clouds: the rain shafts' march halved too (ally-0486)
+  if (in.wet_gloss) k.bolt[3] += 1024.0f;  // D433: the wet ground's gloss
+  if (in.particles_drawn & 1) k.bolt[3] += 2048.0f;   // D434: the near rain drawn as particles
+  if (in.particles_drawn & 2) k.bolt[3] += 4096.0f;   // D437: the near snow drawn as particles
+  if (in.wall_runoff) k.bolt[3] += 32768.0f;          // D436: the walls' run-off
+  if (in.snow_buildup) k.bolt[3] += 65536.0f;         // D438: the snow's build-up
+  if (in.smooth_ground) k.bolt[3] += 262144.0f;     // D442: the ground's maps read smoothly
+  if (in.soft_cover) k.bolt[3] += 524288.0f;        // D445: the cover's edges soft on walls and under the snow
+  if (in.surface_mask) {                             // D447 to D450: what reads the surface weather's mask
+    if (in.grass_neutral) k.bolt[3] += 1048576.0f;
+    if (in.grass_match) k.bolt[3] += 2097152.0f;
+    if (in.foliage_dust) k.bolt[3] += 4194304.0f;
+    if (in.snow_roads) k.bolt[3] += 8388608.0f;
+  }
+  if (in.rain_rings) k.bolt[3] += 131072.0f;          // D435: the rain's rings on wet ground
   if (planar && planar_depth) {  // D252
     k.bolt[3] += 256.0f;
     static const bool shown = [] {
@@ -4446,7 +4984,35 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   PrepareRainMap(context, in, k);  // D298 (before the lens's: the rain here, fog_b.w, from the map)
   PrepareWindMap(context, in, k);  // D299
   PrecipClocks(in, k);             // D305 (after the rain map's, the snow's and the wind's: the rain here, the wind here)
+  k.precip_b[1] = std::clamp(in.grass_white, 0.0f, 1.0f);  // D447, D448: the grass's white now (after PrecipClocks)
+  // D446: the particles' clock (their p_eye.w, the same world.cloud_seconds) for the drops' rings, and whether to draw them.
+  k.precip_b[2] = float(std::fmod(std::max(in.seconds, 0.0), 4096.0));
+  k.precip_b[3] = in.impact_rings && in.ring_cells ? 1.0f : 0.0f;
+  k.precip_c[0] = (in.wall_beads && puddles_.Lens(0) ? 1.0f : 0.0f) + (in.roads_smooth ? 2.0f : 0.0f) +
+                   (lens_sparse_ ? 4.0f : 0.0f) + (in.opening_runoff ? 8.0f : 0.0f) +
+                   (in.runoff_keep_out ? 16.0f : 0.0f) + (in.kit_only ? 32.0f : 0.0f) +
+                   (in.puddle_ground_only ? 64.0f : 0.0f) +
+                   (in.darken_only_cloth ? 128.0f : 0.0f) +
+                   (in.snow_kit_textures && puddles_.SnowNormal(0) ? 256.0f : 0.0f) +
+                   (in.snow_shelter_soft ? 512.0f : 0.0f) + (in.snow_brighter ? 1024.0f : 0.0f) +
+                   (in.snow_even ? 2048.0f : 0.0f) + (in.snow_march ? 4096.0f : 0.0f) +
+                   (in.snow_off_vehicles && in.surface_mask ? 8192.0f : 0.0f) +
+                   (in.snow_tops_soft ? 16384.0f : 0.0f);  // D453, D456, D458, D467, D475, D479, D481, D485, D494, D498, D499, D500, D501, D504, D508 (after PrecipClocks)
   BlockerConstants(in, k);         // D304 (after the rain map's and the snow's: the rain here, the snow's share)
+  PrepareSnowShelter(in, k);       // D495 (after the blocker map's constants: it reads the map as the fog pass does)
+  PrepareWindFog(in, k);           // D503 (likewise)
+  {
+    // D501: the snow's trail field: made once snow may lie, moved with the eye, its prints stamped and faded; the fog
+    // pass marches through it only while a print is in it (snow_f.w 0 otherwise: no cost on untouched snow).
+    std::fill(k.snow_f, k.snow_f + 4, 0.0f);
+    if (in.snow_march && k.snow_b[2] > 0.5f && trail_.Init(device_, trail_cs_)) {
+      trail_.Update(context, in.eye, SnowFallingHere(), k.snow_b[2] > 0.5f);
+      if (trail_.Touched()) {
+        const auto place = trail_.Place();
+        std::copy(place.begin(), place.end(), k.snow_f);
+      }
+    }
+  }
   {
     // How wet the lens is: it builds up in two seconds of rain on the eye, and dries in four under cover or once
     // the rain stops.
@@ -4457,15 +5023,31 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     lens_rain_ = k.fog_b[3] * (1.0f - snow_share_now_);
     lens_seconds_ = in.seconds;
     const float aim = eye_open_ ? lens_rain_ : 0.0f;
-    // D189: a strong storm's sway (the user, 17 Nov 2026: "a minor screen wobble/lean and slight vignette blur on edges
-    // of player camera that sells the effect of a strong storm"): from 80% of the weather and a fresh wind up. D193:
-    // only on foot (SetEyeOnFoot) and in the open, none under cover or in a vehicle; two seconds to come, half a
-    // second to go.
+    // D189: a strong storm's blurred edges (the user, 17 Nov 2026: "a minor screen wobble/lean and slight vignette blur
+    // on edges of player camera that sells the effect of a strong storm"): from 80% of the weather and a fresh wind up.
+    // D515 (the user, 14 Dec 2026: "the camera shake from atmospherekit is intended to also replace our old camera shake
+    // during storm, but following the atmospherekit measured states and values. no 1st-person camera shake for tanks
+    // though", and "no camera shake for 3rd-person cameras"): the shake is the reference data's (AtmosphereKit
+    // docs/runtime.md section 13), shared by every storm that blows (rain, snow, dust): amount = max(0, (W - 8) / 2) x
+    // exposure x 1.5 (the measured level's scale), W the wind on its 0 to 10 scale ((speed - 0.5) / 1.6, the speed in
+    // m/s where the eye is, with its gusts), exposure 1 - shelter (faded over 0.55 s, so it tapers under a roof). Only
+    // in the soldier's own first-person view on foot: none in any vehicle (a tank's first-person view included; the
+    // jeeps', boats' and planes' were not measured), none in a third-person camera (a vehicle's chase camera, the kill
+    // camera, the deploy screen's and the spectator's). D193's jitter and its 80% weather threshold are gone; the edges
+    // keep D189's rule under native_x_renderer_storm_sway.
     {
       const float storm = Smooth(0.8f, 1.0f, in.weather) * Smooth(0.35f, 1.0f, in.wind);
-      const bool out_on_foot = eye_open_ && g_eye_on_foot.load(std::memory_order_relaxed);
-      const float sway_aim = g_storm_sway.load(std::memory_order_relaxed) && out_on_foot ? storm : 0.0f;
-      sway_ += std::clamp(sway_aim - sway_, -dt / 0.5f, dt / 2.0f);
+      const float wind01 = std::isfinite(in.wind) ? std::clamp(in.wind, 0.0f, 1.0f) : 0.0f;
+      const float here = wind_here_now_ ? std::sqrt(wind_here_[0] * wind_here_[0] + wind_here_[1] * wind_here_[1]) : 1.0f;
+      const float w10 = ((1.0f + 19.0f * wind01) * (std::isfinite(here) ? here : 1.0f) - 0.5f) / 1.6f;
+      shake_exposure_ += std::clamp((eye_open_ ? 1.0f : 0.0f) - shake_exposure_, -dt / 0.55f, dt / 0.55f);
+      const bool first_person_on_foot = g_eye_on_foot.load(std::memory_order_relaxed) &&
+                                        g_eye_in_world.load(std::memory_order_relaxed);
+      const float amount = g_wind_shake.load(std::memory_order_relaxed) && first_person_on_foot
+                               ? std::max(0.0f, (w10 - 8.0f) / 2.0f) * shake_exposure_ * 1.5f
+                               : 0.0f;
+      // (Eased over a quarter second, so a step into a vehicle or out of the world does not jump the picture.)
+      sway_ += std::clamp(amount - sway_, -dt / 0.25f, dt / 0.25f);
       // D194: the blurred edges in the open whether on foot or in a vehicle; none under a roof.
       const float edge_aim = g_storm_sway.load(std::memory_order_relaxed) && eye_open_ ? storm : 0.0f;
       edge_ += std::clamp(edge_aim - edge_, -dt / 0.5f, dt / 2.0f);
@@ -4473,11 +5055,39 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
       WatchShove(in);  // D222
       if ((sway_ > 0.5f) != shaking) {
         shaking = !shaking;
-        REXLOG_INFO("[native_x_renderer] sky: the storm's shake {} (on foot {}, in the open {})", shaking ? "on" : "off",
-                    g_eye_on_foot.load(std::memory_order_relaxed), eye_open_);
+        REXLOG_INFO("[native_x_renderer] sky: the wind's shake {} (D515: amount {:.2f}, the wind {:.1f} of 10; on foot {}, "
+                    "in the open {})", shaking ? "on" : "off", amount, w10, g_eye_on_foot.load(std::memory_order_relaxed),
+                    eye_open_);
       }
     }
     lens_wet_ = aim > lens_wet_ ? std::min(aim, lens_wet_ + dt / 2.0f) : std::max(aim, lens_wet_ - dt / 4.0f);
+    // D451: how much the lens faces into the rain (AtmosphereKit's measured rule, the rain from overhead): toward
+    // ((dot(up, forward) + 1) / 2)^2 under the open sky (0 under cover), rising at 3 a second, clearing at 0.035 (some
+    // 28 s); the runs toward clamp(exposure x 5 x (1 - |forward's up|)), at 0.6 a second.
+    {
+      const float* f = in.forward[2];
+      const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+      const float fy = fl > 1e-6f ? std::clamp(f[1] / fl, -1.0f, 1.0f) : 0.0f;
+      const float face = eye_open_ ? (fy + 1.0f) * 0.5f * (fy + 1.0f) * 0.5f : 0.0f;
+      lens_exposure_ += std::clamp(face - lens_exposure_, -dt * 0.035f, dt * 3.0f);
+      const float drips_aim = std::clamp(lens_exposure_ * 5.0f * (1.0f - std::abs(fy)), 0.0f, 1.0f);
+      lens_drips_ += std::clamp(drips_aim - lens_drips_, -dt * 0.6f, dt * 0.6f);
+    }
+    // D452: frost on the lens (AtmosphereKit's measured rule, its snow on a 0 to 10 scale): toward clamp((snow - 1) / 4)
+    // of the snow falling on the eye, none under cover; it forms over 8 s and clears over 12.
+    {
+      const float snow10 = 10.0f * k.fog_b[3] * snow_share_now_;
+      float frost_aim = lens_frost_on_ && eye_open_ ? std::clamp((snow10 - 1.0f) / 4.0f, 0.0f, 1.0f) : 0.0f;
+      // D455 (the owner: "The edges of the screen being frosted during a full snow storm/blizzard would look nice"):
+      // only in heavy snow, from 45% of the snow falling on the eye to all of it at 85%, and more in wind (55% of it
+      // with none, all from 80% of the wind up): none in light snow, its full in a blizzard.
+      if (frost_layer_ && frost_aim > 0.0f) {
+        const float wind = std::isfinite(in.wind) ? std::clamp(in.wind, 0.0f, 1.0f) : 0.0f;
+        frost_aim = Smooth(0.45f, 0.85f, snow10 / 10.0f) * (0.55f + 0.45f * Smooth(0.2f, 0.8f, wind));
+      }
+      frost_ = std::clamp(frost_ + std::clamp(frost_aim - frost_, -dt / 12.0f, dt / 8.0f), 0.0f, 1.0f);
+      if (!lens_frost_on_) frost_ = 0.0f;
+    }
     // (While it gets wetter the drops come one by one; drying, all there are fade together.)
     if (lens_wet_ >= lens_peak_ || lens_wet_ <= 0.0f || (aim > 0.0f && lens_wet_ == aim)) lens_peak_ = lens_wet_;
     // Water splashed on it (sky.h): by the eye's height over the sea and how fast it moves along the ground.
@@ -4559,8 +5169,10 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     std::memcpy(data, &k, sizeof(k));
     context->UnmapBuffer(constants_, MAP_WRITE);
   }
+  last_fog_.assign(reinterpret_cast<const uint8_t*>(&k), reinterpret_cast<const uint8_t*>(&k) + sizeof(k));  // D434
   DrawRainMap(context, in);  // D298 (made whether the fog is drawn or not: the wetness goes on)
   DrawWindMap(context, in);  // D299 (before the fog's draw reads it)
+  DrawSnowShelter(context, in);  // D495 (likewise)
   auto draw = [&](ITextureView* target, uint32_t width, uint32_t height, IPipelineState* pso, IShaderResourceBinding* srb) {
     if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "SkyConstants")) v->Set(constants_);
     if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "weatherTex")) v->Set(weather_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
@@ -4659,6 +5271,32 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     if (sea_mask) v->Set(sea_mask);
     else if (none) v->Set(none);
   }
+  if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "RainRings")) {  // D446 (zeros without them)
+    if (!in.ring_cells && !no_rings_) {
+      BufferDesc d;
+      d.Name = "NativeXRenderer no rain rings";
+      d.Size = 256 * 256 * 16;
+      d.BindFlags = BIND_SHADER_RESOURCE;
+      d.Mode = BUFFER_MODE_STRUCTURED;
+      d.ElementByteStride = 16;
+      d.Usage = USAGE_IMMUTABLE;
+      std::vector<float> zeros(256 * 256 * 4, 0.0f);
+      BufferData data(zeros.data(), d.Size);
+      device_->CreateBuffer(d, &data, &no_rings_);
+    }
+    if (in.ring_cells) v->Set(in.ring_cells);
+    else if (no_rings_) v->Set(no_rings_->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE));
+  }
+  if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "beadTex")) {  // D453 (black without it)
+    ITextureView* none = no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
+    if (puddles_.Lens(0)) v->Set(puddles_.Lens(0));
+    else if (none) v->Set(none);
+  }
+  if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "surfaceMaskTex")) {  // D447 to D450 (black without it)
+    ITextureView* none = no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
+    if (in.surface_mask) v->Set(in.surface_mask);
+    else if (none) v->Set(none);
+  }
   if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "sceneTex")) {
     ITexture* scene = fog_scene_ ? fog_scene_.RawPtr() : no_scene_.RawPtr();
     if (scene) v->Set(scene->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
@@ -4716,6 +5354,36 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "skyCubeTex")) {
     ITexture* t = sky_cube_ok_ && sky_cube_ ? sky_cube_.RawPtr() : sky_cube_none_.RawPtr();
     if (t) v->Set(t->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  }
+  // D433, D436, D438, D494, D495: the fog pass's data textures (their own samplers, linear and repeated, on their
+  // views), held to WeatherSphere's shaders/texture_spec.txt (D498): one missing or not of the spec's format gets the
+  // spec's neutral 1 x 1 texel (the shader leaves a 1 x 1 texture's effect out; flat normals, never a debug colour),
+  // and one bound wrong is logged as an error, once.
+  puddles_.Load(device_);
+  for (const auto& f : kFogTextureSpec) {
+    auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, f.name);
+    if (!v) continue;
+    const std::string_view n = f.name;
+    ITextureView* t = n == "puddleNoiseTex"    ? puddles_.Noise()
+                      : n == "puddleRippleTex" ? puddles_.Ripples()
+                      : n == "dripTex"         ? puddles_.Drips()
+                      : n == "snowScatterTex"  ? puddles_.SnowScatter()
+                      : n == "snowNormalTex"   ? puddles_.SnowNormal(0)
+                      : n == "snowSweptTex"    ? puddles_.SnowNormal(1)
+                      : n == "snowShelterTex" && shelter_made_ && shelter_[shelter_now_]
+                          ? shelter_[shelter_now_]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)
+                      : n == "snowTrailTex" ? trail_.View()  // D501
+                          : nullptr;
+    const TEXTURE_FORMAT got = t && t->GetTexture() ? t->GetTexture()->GetDesc().Format : TEX_FORMAT_UNKNOWN;
+    if (t && got != f.format) {
+      if (!fog_texture_warned_) REXLOG_ERROR("[native_x_renderer] D498: the fog pass's {} is format {}, the spec's (texture_spec.txt) {}: its neutral texel bound instead",
+                                             f.name, int(got), int(f.format));
+      fog_texture_warned_ = true;
+      t = nullptr;
+    }
+    if (!t) t = puddles_.Neutral(f.name);
+    if (!t && no_scene_) t = no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);  // (the shelter's: not read then, snow_d.w 0)
+    if (t) v->Set(t);
   }
   if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "windMapTex")) {  // D299 (a texel of the match's way without one)
     ITexture* t = WindMapForFog();

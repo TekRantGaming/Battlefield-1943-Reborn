@@ -78,11 +78,15 @@ sets"). They left the graphics settings.
   for it and draws the same sky (`bf/src/world_sync.cpp`). Lightning is timed by the world's clock alone, so every
   player sees the same flashes.
 - **Custom Match** sets it on its **Weather and time** page: Time passes, Time of day, A day lasts, Cloud cover,
-  Cloud change rate, Weather, Storm type, Dynamic storm, Distance fog, Ground fog, Wind and Cloud height.
+  Cloud change rate, Weather, Storm type, Dynamic storm, Distance fog, Ground fog, Wind and Cloud height. Since D520 the
+  weather is chosen by **Weather type** (Clear sky, Rain, Snow, Dust), **Storm type** and a storm's **Intensity**, in
+  place of the old Storm type row (`bf_weather_categories`, on; off, the rows as before): see
+  [The weather by category](#the-weather-by-category-d520).
 - **The F9 panel** lets the match's admin change it while the match runs (the host's game in a Custom Match; on a
   server, the players in its admin list). Its rows: Time passes, Time of day, A day lasts, Cloud cover, Cloud change
   rate, Weather, Distance fog, Ground fog, Wind, Cloud height, Dynamic storm and Storm type. The mouse works on every slider, a
-  value can be typed in and the arrows step it.
+  value can be typed in and the arrows step it. With a host that sends the climate (D520), Storm type is Weather type,
+  and the two rows under it Storm type and Intensity.
 - **Changes ease in** (D211): the weather, cloud cover, fogs, wind and cloud base move toward what is set over about
   25 seconds for a whole change of the weather, instead of jumping.
 - **The wind follows the weather** (D207) until its own row is set apart from it; set back to the weather's value, it
@@ -140,11 +144,102 @@ sets"). They left the graphics settings.
 | `bf_world_cloud_height` | 250 | The cloud base over the sea, metres (100 to 1500; 450 before D293). |
 | `bf_world_dynamic_storm` | false | The storm builds and eases over each round. |
 | `bf_world_storm_type` | 0 | The storm's type: 0 a thunderstorm, 1 a hurricane (D224). |
+| `bf_weather_categories` | true | D520: the weather chosen by category and preset in Custom Match and F9, and the match's temperature and dust sent to every player's game; off, the weather percentage and storm type alone. |
+| `bf_world_weather_preset` | "" | D520: the preset the match's weather came from: `clear`, `rain`, `snow`, `dust` (Soft), or a storm (`thunderstorm`, `hurricane`, `blizzard`, `sandstorm`) with `_light`, `_medium`, `_heavy` or `_full` (bare: Full); `<line>_custom` once moved by hand; empty or `none`: none. |
+| `bf_world_temperature` | 15 | D520: the match's air temperature, degrees C (snow under about 2). |
+| `bf_world_dust` | 0 | D520: the match's dust, 0 to 1 (kept and sent; not drawn yet). |
 | `bf_world_weather_system` | false | Weather (D254): the weather system in players' games; off, the game's own sky, and no rain, fog or storm. An event always has it. |
 | `bf_world_admins` | "" | Player IDs (comma separated) allowed to change the world while it runs. |
 
 Developers: `native_x_renderer_world_own` (off) makes a game use its own `native_x_renderer_*` world settings even in a
 match whose server keeps them.
+
+### The weather by category (D520)
+
+The user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dust; and then their own storm selection,
+such as Thunderstorm or Hurricane for Rain, Blizzard for Snow, and Sandstorm for Dust"; then "have 'Intensity' be 'Storm
+Type', and have Intensity as it's own presets below Storm Type ... (which automatically sets the Intensity setting to
+'Custom')", and "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the default weather
+without a storm type". Custom Match, the F9 panel and the server manager choose three rows:
+
+| Weather type | Storm type | Intensity |
+|---|---|---|
+| Clear sky | (none) | (none) |
+| Rain | Soft, Thunderstorm, Hurricane | a storm's Storm - Light, Medium, Heavy, Full |
+| Snow | Soft, Blizzard | the same |
+| Dust | Soft, Sandstorm | the same |
+
+Choosing sets the clouds, weather, wind and fog rows (and the storm's type) to the measured values; moving any of those
+four after makes Intensity **Custom** (the weather type, storm, temperature and dust stay). A new weather type starts at
+its Soft; a new storm at its Full.
+
+The values are the measured reference data, as the AtmosphereKit notes read AtmosphereKit's weather pack on 13 Dec
+2026 (the pack's 13 preset assets, each setting seven 0-10 knobs): Clear sky is the reference data's Clear Skies, Storm - Full its Thunderstorm, Blizzard and Sand/Dust Storm. **The reference data has
+only full storms and no hurricane**: Storm - Light, Medium and Heavy are a straight line in the knobs from Fair to Full
+(1/4, 2/4, 3/4; the way of deriving them, not in the reference data), and the hurricane is the thunderstorm's values
+with D224's hurricane. The knobs map as: cover = clouds/10; weather from the precipitation/10 through the rain's ramp
+(0.55 + 0.4x, smoothstep(x) = precipitation); wind = (W/10)^1.5 (the reference data's wind force 20 (W/10)^1.5 m/s over a
+20 m/s gale); fog = the fog knob/10 (it maps to no one density in the reference data; our fog curve stays); dust = the dust
+knob/10. The temperature is the reference data's maps': -1.1 C for snow, 39 C to 49 C for dust, 15 C (the renderer's
+default) for rain. The tables: WeatherSphere's `cpp/port/weather_presets.cpp` and the server's copy in
+`server/gmhost.py` (WEATHER_LINES, WEATHER_VALUES), checked by `tools/test_weather_presets.py`.
+
+While the match sends a preset, a player's game also sets two of its renderer settings (and puts the player's own back
+after, as the temperature):
+- **The rain everywhere** (`native_x_renderer_rain_here`) for rain and snow, from the weather through the rain's ramp
+  (the precipitation). The renderer's weather alone rains only under the storm's rain clouds, which cover the map at
+  100%: a Fair rain at 80% fell somewhere else (the user: "Fair is no rain, what?").
+- **The lightning by the storm's intensity** (D521, `native_x_renderer_lightning_step`; the player's own Lightning
+  switch still turns it all off). The user: "Distant thunder on light, only in the clouds at Medium, clouds and strikes
+  at Heavy, and increased frequency at Full". A thunderstorm or hurricane takes its intensity's step; Fair rain, snow,
+  a blizzard and dust have none; a Custom intensity or no preset leaves the lightning by the weather, as before.
+
+  | Step | What comes (WeatherSphere `lightning.rs` `step_stream`) |
+  |---|---|
+  | Storm - Light | Distant thunder only: an unseen flash 5 to 8 km off once in 20 s, heard 15 to 23 s later as the clouds' rumble |
+  | Storm - Medium | Flashes inside the clouds, one in 4 s; no bolts |
+  | Storm - Heavy | Those, and bolts to the ground, one in 5.5 s (about 11 a minute: derived, half of Full's) |
+  | Storm - Full | Those, the bolts one in 2.75 s (about 21 a minute: the reference data's measured rate) |
+
+  The original's in-cloud flashes (AtmosphereKit `runtime.md` section 17: 2.5 clamp((thunder - 2) / 6) a second, 2.3
+  to 2.5 from Medium to Full) are faint cards that add no light. Ours light the clouds, so they come one in 4 s at
+  every step from Medium. The original's first ground strike is at its thunder knob 6.6, below Medium's 7.5: Medium
+  with none is the user's rule. Every player of a match sees the same strikes (each stream from the world's clock and
+  its own seed).
+
+**The dynamic storm's wander** (D522, `bf_world_storm_wander`): with the dynamic storm on and a storm type chosen, the
+host moves the intensity at random among Soft (the calm between storms; the user: "Yes, include Soft") and Storm -
+Light to Full on the reference data's timer. Each change picks a step with even weights [chosen] (repeats allowed), waits 200 to 300 s, and blends from where the weather is over 0.35 of that
+time. Clouds, wind and fog ease by quad_in_out; rain and thunder by its 3.1 power, so they lag. The lightning takes
+each step once the thunder has gone halfway (WeatherSphere `cpp/port/storm_wander.h`).
+
+**Soft** (D523; the user, 14 Dec 2026: "Correction on the 'None' option earlier for weather intensity. This should be
+measured as 'Soft', and such as rain, is the state where it's wet and dripping, but no raining. For snow, this would
+be snow covering the ground, but vary rare amount of snow particles falling down"): a category's weather with no
+storm, in place of 13 Dec's None/Fair (the same `rain`, `snow`, `dust` ids; `rain_soft` reads too).
+
+| Soft | Sky, wind, fog | What falls | Held on the ground (each player's game) |
+|---|---|---|---|
+| Rain | clouds 75%, wind 16% (the reference data's Overcast), fog 30% [chosen] | nothing (weather 50%, under the rain's 55%) [chosen] | wet 0.55 (the reference data's Wet in Foggy) |
+| Snow | clouds 70%, wind 9%, fog 50% (the reference data's Light Snow); -1.1 C | a very rare few flakes (precipitation 0.02) [chosen: unmeasured] | snow cover 0.5 (Light Snow's) [held: the user's design] |
+| Dust | clouds 70%, wind 3%, fog 10% (the reference data's Sand/Dust); 39 C | none in the air: the dust knob at 3 (airborne clamp((dust - 3) / 7) = 0) | (dust is not drawn) |
+
+The reference data has no Soft presets (the weather-spec-package.md, "UPDATE 2026-12-14: Soft states"): its
+measured pieces are used where they exist, the rest chosen. Dust: the user, "You're correct on Dust". A storm's Soft
+(D522's calm between storms) is its category's. Not built (no such controls yet): puddles at 0.35 coverage and
+sharpness 40, roof drips at the wet-only rate (about 4.4 a second on a 1.9 m line), the wetting (50 s) and drying
+(333 s) into and out of Soft, the snow cover's build (0.0075 a second) and melt (about 90 s), the dust cover's.
+
+**Dust is not drawn yet**: its quantity is kept, sent and logged, for the dust's rendering still to come.
+
+The match's world carries the line and intensity, the temperature and the dust after everything else in both messages
+(two bytes and two floats; a game or host from before reads none). A player's game takes the temperature into
+`native_x_renderer_temperature` while the match sends one and its weather system is on, and puts the player's own back
+after. Old settings and server configs keep working: without a preset, the nearest by weather of the thunderstorm's
+(or, with the hurricane's type, the hurricane's) steps is named for them, Storm - Light at least since a Soft rain
+rains no more (D523; clear under 55%), their values unchanged; 13 Dec's first names (`rain_moderate`, `thunderstorm`,
+`blizzard` ...) and None/Fair are read as their line's Soft or Full. Servers: `gmhost.py --weather-preset <id> [--storm-type 0|1] [--temperature C] [--dust 0-1]`; the manager's
+server page has Weather type, Storm type and Intensity above the Weather row.
 
 ## The sky
 
@@ -276,25 +371,27 @@ From about 60% of the weather (strongest by 95%), only under the storm (D184, D1
 - **Near the players** (D208): three in ten strikes go to one of the players' groups, 60 to 400 m from it, as a bolt.
   The rest fall within the storm's rain shield, kept by the storm's strength there.
 - `native_x_renderer_lightning` turns it all off.
+- D521: a match's storm intensity steps the lightning instead of the weather (see the weather by type, storm and
+  intensity above).
 
 ## The weather's sound
 
-`bf/src/weather_audio.cpp`, from the project's own recordings in `bf/data/sounds/weather/` (CC0, see its
-`LICENSE.txt`): rain in three strengths, wind, a distant rumble, and three kinds of thunder.
+`bf/src/weather_audio.cpp` (D512), the measured sound set as WeatherSphere's `sound_set.rs` plays it (AtmosphereKit's
+weather_sounds_sample.json and its docs/runtime.md sections 8 and 8.1), over the measured CC0 set of recordings in
+WeatherSphere's `data/sounds/weather/` (CC0, see its `NOTICE.md`; copied next to the exe on every build).
 
-- **Mixed into the game's own 5.1 output** (D187), at Master x Effects x Weather volume, silent outside a match.
-- **Rain** in three strengths cross-faded with the weather where you are; **wind** with the match's wind; a low
-  **rumble** under a storm.
-- **Thunder for each strike** (D184, D185, D225): the same strikes the sky draws, after the time the sound takes to
-  come at 343 m/s. A bolt within 350 m is a startling close crack (D208); a bolt further off the distant strike; a
-  flash inside the clouds their rumble. It comes from where the sky flashed: panned round the speakers by its bearing,
-  quieter and duller behind you, following the camera's turn. (Until D225 every strike played the close crack: the
-  storm the level's size put them all within the old 1.5 km threshold.)
-- **Under the game's sounds** (D207): the rain and the wind 18 dB down and the thunder 6 dB down, so gunfire and
-  explosions stand over the rain and a close strike over the gunfire. In the game's loud moments the rain and the wind
-  are turned down further (until the game stands 12 dB over them, 18 dB at most); the thunder at most 3 dB.
-- **Under cover** (D187): the rain quieter and muffled, the wind and rumble less so, the thunder a little duller.
-- **Above the clouds** (D212): the rain falls to 15% from near the cloud base up; the thunder and the rumble stay.
+- **Mixed into the game's own 5.1 output**, at Master x Weather volume (the Weather slider alone, heard at once; not
+  Effects), silent outside a match.
+- **Rain** beds on four world axes (light and medium cross-faded by the rain where you are, and a close rain loop),
+  single drops in light rain; **wind** beds on the four axes, leaning toward the side the wind comes from, wobbling and
+  wandering in pitch, low-passed less as it rises, and a whistle in a gale; a far **rumble** by the thunder.
+- **Thunder for each strike**: the same strikes the sky draws, 0.15 s a km after them, louder near (1.3 at 1.55 km to
+  0.4 at 6.5 km), one of six recordings never the same as the last five, at most three at once, from where the sky
+  flashed (panned round the speakers as you turn). None past 25 km.
+- **No ducking**: the game's own loudness never turns the weather down (until D512 it did, D187 and D207).
+- **Under cover**: the whole at 0.2 and low-passed to 600 Hz, over 0.55 s.
+- **Dead or on the deploy screen** it fades out over 2.5 s and back in over 2.5 s; out of a match, between rounds or
+  under our menus out over 1 s.
 
 ## The storm's shake and blurred edges
 

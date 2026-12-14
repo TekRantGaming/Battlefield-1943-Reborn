@@ -8,9 +8,9 @@
 // through the game's comms. ChristmasOn() is the one place the whole event asks; SetChristmas logs each change.
 //
 // The decorations are our own procedural meshes (spheres, cones, cylinders made here; no art from the game or from
-// anywhere else), drawn at the end of the main view's opaque draws (where the grass prototype is drawn, before the
-// AO), once per depth partition of the terrain's draws, into the scene's colour and depth. The snowmen stand on the
-// terrain's own heightmap (read in the vertex shader, as the grass reads it); the trees on the rooms' floors (the
+// anywhere else), drawn at the end of the main view's opaque draws (before the AO), once per depth partition of the
+// terrain's draws, into the scene's colour and depth. The snowmen stand on the terrain's own heightmap (read in the
+// vertex shader, as terrain.cpp reads it); the trees on the rooms' floors (the
 // night rooms of D222, night_lamps.cpp). Their light: the sky's sun and ambient multipliers (SkyLightUnderClouds),
 // the baubles and the star emissive only (no light source). With the switch off nothing here runs.
 #pragma once

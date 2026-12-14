@@ -40,6 +40,10 @@ struct PrivateMatchOptions {
   float cloud_height = 250.0f;  // metres (D293: 450 before)
   bool dynamic_storm = false;  // the weather builds to a storm over each round and eases again
   int storm_type = 0;          // D224: 0 a thunderstorm, 1 a hurricane
+  // The weather by category (13 Dec 2026; WeatherSphere's port/weather_presets.h): the preset's id (empty: none), and
+  // the quantities the presets add: the temperature (degrees C; snow under about 2) and the dust (0 to 1).
+  std::string weather_preset;
+  float temperature = 15.0f, dust = 0.0f;
   // The weather system (D254; the user, 28 Nov 2026): on, the renderer's sky, volumetric clouds, rain and storm in
   // every player's game; off, the game's own sky, graded for the hour. Weather and time's switch, or an event's.
   bool weather_system = false;
