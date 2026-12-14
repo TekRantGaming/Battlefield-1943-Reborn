@@ -73,6 +73,11 @@ void main() {
     half_l = 0.5 * size * (e_shape[e].x + clamp(speed / e_shape[e].w, 0.0, 1.0) * d.y);
     // D511: the measured stretch, its width plus 0.020 s of its speed (a blizzard's 2.5 cm + 0.02 x 6.6 m/s: 16 cm).
     if (snow_count) half_l = 0.5 * (2.0 * half_w + 0.020 * speed);
+    // D538 (p_snow_fog.w +4): the same measured stretch with the measured look, the counts as they are. D492's 1 + 1 to
+    // 12 sizes at 7 m/s drew some flakes 13 times as long as wide: long streaks that showed only against the sky.
+    if (mod(floor(p_snow_fog.w * 0.25), 2.0) > 0.5 && abs(e_look[e].w - 4.0) < 0.5 && e_spawn[e].x > 1.5 &&
+        e_spawn[e].x < 2.5)
+      half_l = 0.5 * (2.0 * half_w + 0.020 * speed);
   } else {
     side = p_right.xyz; along = p_up.xyz; half_l = half_w;
   }

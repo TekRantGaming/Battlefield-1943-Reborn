@@ -653,6 +653,12 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze, true, "NativeXRenderer",
                     "D530: where the snow lies thin (by rocks, on slopes) the bare ground's yellow to lime (the terrain's "
                     "grass layer drawn white through its colour map) goes grey, no brighter than the lying snow. Off: "
                     "D447's ground test alone (lime on ground facing up)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_one_look, true, "NativeXRenderer",
+                    "D538: the falling snow one look everywhere (the owner: \"snow particles still look different "
+                    "against the sky vs in front of terrain and objects\"): with the measured look (D502) each flake "
+                    "the measured 1.5 to 4 times the luminance of what is behind it, white, its width plus 0.020 s of its "
+                    "speed long, and the fog pass's own flakes left out beside the particles. Off: D502 and D510's terms "
+                    "(bright against the sky, faint over the ground), D492's stretch, the fog pass's far flakes");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_own, true, "NativeXRenderer",
                     "D531: the terrain's grass layers keep their own texture in snow (not D428's white copy): the "
                     "terrain multiplies them by its colour map (lime), so the white glowed yellow wherever the lying "
@@ -4433,6 +4439,8 @@ void ApplyOpaqueEffects() {
   g_fog_in.grass_white = SnowGrassWhite();
   g_fog_in.grass_blades = REXCVAR_GET(native_x_renderer_snow_grass_blades);  // D526
   g_fog_in.ground_haze = REXCVAR_GET(native_x_renderer_snow_ground_haze);  // D530
+  g_fog_in.snow_one_look = REXCVAR_GET(native_x_renderer_snow_one_look) && REXCVAR_GET(native_x_renderer_snow_measured) &&
+                           REXCVAR_GET(native_x_renderer_snow_look_measured);  // D538
   g_fog_in.grass_lift = REXCVAR_GET(native_x_renderer_snow_grass_lift);  // D529
   GtaoSettings ao = GtaoSettings::FromCvars();
   ao.temporal_upscaler = g_temporal;
@@ -5188,7 +5196,8 @@ void SnowCompare(Diligent::ITextureView* before_view, double seconds) {
   if (m[0].pData && m[1].pData) {
     std::vector<float> up;
     double sum0 = 0.0, sum1 = 0.0;
-    uint64_t all = 0;
+    uint64_t all = 0, band_all[2] = {};
+    std::vector<float> band_up[2];
     // (The view's own pixels: the game's view within the target.)
     const uint32_t w = std::min<uint32_t>(d.Width, g_fog_in.width ? g_fog_in.width : d.Width);
     const uint32_t h = std::min<uint32_t>(d.Height, g_fog_in.height ? g_fog_in.height : d.Height);
@@ -5200,7 +5209,21 @@ void SnowCompare(Diligent::ITextureView* before_view, double seconds) {
         if (!std::isfinite(a) || !std::isfinite(b)) continue;
         sum0 += a, sum1 += b, ++all;
         if (a > 1e-5f && b > a * 1.03f) up.push_back(b / a - 1.0f);
+        const int band = y < h / 3 ? 0 : y >= h - h / 3 ? 1 : -1;
+        if (band >= 0) {
+          ++band_all[band];
+          if (a > 1e-5f && b > a * 1.03f) band_up[band].push_back(b / a - 1.0f);
+        }
       }
+    }
+    // D538's check: the view's top third (the sky, in its views) and bottom third (the ground) apart.
+    for (int k = 0; k < 2; ++k) {
+      std::vector<float>& u = band_up[k];
+      std::sort(u.begin(), u.end());
+      auto q = [&](double f) { return u.empty() ? 0.0 : 100.0 * double(u[size_t(f * double(u.size() - 1))]); };
+      REXLOG_INFO("[native_x_renderer] D538 compare at {:.1f} s, the view's {} third: {:.2f}% of pixels brighter by over "
+                  "3%, those median +{:.1f}% p90 +{:.1f}%", seconds, k == 0 ? "top" : "bottom",
+                  band_all[k] ? 100.0 * double(u.size()) / double(band_all[k]) : 0.0, q(0.5), q(0.9));
     }
     std::sort(up.begin(), up.end());
     auto pct = [&](double q) { return up.empty() ? 0.0 : double(up[size_t(q * double(up.size() - 1))]); };
@@ -5718,6 +5741,7 @@ bool ApplyWeatherParticles() {
   in.snow_look = REXCVAR_GET(native_x_renderer_snow_look_measured);  // D502
   in.snow_lit = REXCVAR_GET(native_x_renderer_snow_lit_part);  // D510
   in.snow_count = REXCVAR_GET(native_x_renderer_snow_count_measured) && in.snow_measured && in.snow_look;  // D511
+  in.snow_one_look = REXCVAR_GET(native_x_renderer_snow_one_look) && in.snow_measured && in.snow_look;  // D538
   in.under_weapon = REXCVAR_GET(native_x_renderer_particles_under_weapon) && in.world_depth;  // D506
   std::copy(sky_world.snow_fog, sky_world.snow_fog + 3, in.snow_fog);
   if (in.snow_measured && !in.scene && weather_wanted && sky_world.snow > 0.001f) {

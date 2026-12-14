@@ -226,6 +226,16 @@ void main() {
     // direct sun), added to the emissive terms above. Without it a flake over darker ground or a wall was the dark
     // Ambient Fog Color and the scene's c^4 alone, so it showed against the sky only.
     if (look && mod(floor(p_sun_color.w / 8192.0), 2.0) > 0.5) col += sprite.rgb * p_ambient.rgb;
+    // D538 (p_snow_fog.w +4; the owner: "snow particles still look different against the sky vs in front of terrain and
+    // objects"): a flake the measured 1.5 to 4 times the luminance of the scene behind it at full opacity (the reference
+    // data, PS 76e8ac55 on its captures), white (Snow Color 1, particle colour 1), from its sprite's dim edge to its
+    // bright middle. The terms above, on this view's own values, came to some 5.5 c^3 times the scene against a bright
+    // sky and next to nothing over the ground at dusk: long bright streaks against the sky, faint dots over the land.
+    if (look && mod(floor(p_snow_fog.w * 0.25), 2.0) > 0.5) {
+      const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+      float k = mix(1.5, 4.0, clamp(sprite.a, 0.0, 1.0));  // (its coverage: dim edge to full middle)
+      col = vec3(min(k * dot(behind_c, kLum), 16.0));
+    }
     // D496: a flake stuck where it landed (a landing's, spawn shape 3): the measured grey 0.8 to 1.0, by its own number.
     if (e_spawn[e].x > 2.5) col *= 0.8 + 0.2 * fract(v_look.z * 7.31 + 0.37);
   } else if (e_draw[e].w > 0.5) {

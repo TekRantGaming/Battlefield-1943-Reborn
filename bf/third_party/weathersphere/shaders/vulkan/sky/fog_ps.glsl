@@ -1818,6 +1818,10 @@ void main() {
       float fi = float(i);
       // D437: the near snow drawn as particles (flag 4096, within 22 m of the eye): the cylinders within it left out.
       if (i < 5 && (fog_off & 4096) != 0) continue;
+      // D538 (precip_c.x's 65536): none of its own beside them. Its last cylinder (26 m) showed only where the view
+      // reaches past it, the sky and far land: round dots there and nowhere nearer. The reference data runs its snow
+      // particles alone (to 25 m), no pass of this kind.
+      if ((fog_off & 4096) != 0 && mod(floor(precip_c.x / 65536.0), 2.0) > 0.5) continue;
       float R = 1.6 * pow(1.75, fi);
       float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
       if (t > seen || flat_len < 0.05) continue;

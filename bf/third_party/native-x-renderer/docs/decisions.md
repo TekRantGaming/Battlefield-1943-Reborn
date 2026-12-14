@@ -14174,3 +14174,34 @@ with colorScale, as the undergrowth's), 119, 32 and 28 draws in the dump. Guadal
 acacias by the radar, on, then `native_x_renderer_snow_foliage` off at 83 s): on, the acacias' crowns are speckled
 white on their upper leaves near and far; off, green. The yellow specks on the acacia's leaf edges (seen before with
 every switch off) were not looked into further.
+
+## D538: The falling snow one look against the sky and the ground (the owner, 14 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_one_look` (on; with D502's measured look): each flake is the measured 1.5 to 4
+times the luminance of the scene behind it at full opacity (the reference data's snow shader on its captures), white
+(Snow Color 1, particle colour 1), from its sprite's soft edge to its full middle; its length its width plus 0.020 s of
+its speed (D511's stretch, without D511's counts); and the fog pass draws no flakes of its own beside the particles
+(precip_c.x's 65536). Opacity stays D502's (0.05 near to 0.15 far before the mask). Off: D502 and D510's terms, D492's
+stretch and the fog pass's 26 m cylinder of flakes.
+
+**Why:** the owner: "snow particles still look different against the sky vs in front of terrain and objects". Three
+causes, one particle system and one leftover:
+- the flake's colour was the measured shader's 5.5 c^4 of the scene behind (plus the dark Ambient Fog Color and D510's
+  sky light), on this view's own values: against the bright dusk sky some 5.5 c^3 times the scene, over the darker
+  ground next to nothing. So the same flake was a bright streak against the sky and all but unseen over the land;
+- D492's stretch, 1 + 1 to 12 widths at 7 m/s, drew some flakes 13 times as long as wide (the measured aspect is about
+  6 in a blizzard), and only the bright ones against the sky showed it;
+- the fog pass's own flakes (D302) kept their last cylinder, 26 m out, beside the particles (D437 drops the nearer
+  five). It shows only where the view reaches past 26 m: round dots in the sky and on far land, none on near ground.
+  The reference data runs its snow as particles alone, to 25 m.
+
+**Run:** xmas_snowlook2 (the Christmas event, Wake at dusk, snow falling; the radar hill view with the sky and the
+ground in one frame, then the switch off live). `NXR_SNOW_COMPARE` now also logs the view's top third (the sky here)
+and bottom third (the ground) apart:
+- on: the brightened pixels' median +6.8 to +9.3% in the top third and +6.4 to +6.6% in the bottom third (p90 12 to 20%
+  and 12 to 14%): one look;
+- off: +11 to +16.6% in the top third (p90 28 to 42%) against +7.6 to +8.4% in the bottom third (p90 14 to 18%).
+The shots show it: off, bright streaks and dots against the sky; on, short faint flakes alike over both. Still under
+the reference data's screen measure (7.9% of pixels brightened over 3%, median +14%): 1 to 2% of pixels here, median
++7 to +9%. That is the flakes' count by distance (D511, off) and their brightness on this view's values; not changed
+here. The look-up view did not turn the camera up (the tour's point held it level), so it adds nothing.
