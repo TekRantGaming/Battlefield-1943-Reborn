@@ -444,6 +444,17 @@ A new lesson is added here whenever a fix comes from user feedback.
   - Measure what is left: the scene's own light can still tint the result, and a screen pass may still be needed.
 - **Detail:** D428, D447, D528.
 
+### Whitening a texture that the shader multiplies by a colour map
+- **Symptom:** ground and plants drawn white for snow glowed yellow wherever the lying snow was thin, and in a band all
+  along the snow's edge.
+- **Cause:** the engine multiplies the ground's grass layer by a lime colour map. White times lime is a bright yellow,
+  brighter than the snow.
+- **Rule:**
+  - Do not whiten one input of a multiply; change the product, or leave the input as it is.
+  - Let the lying snow cover the ground; do not repaint what it does not cover.
+  - Check the moment the snow starts to build, not only full cover.
+- **Detail:** D428, D530, D531.
+
 ## Sky and cover
 
 ### Lightning in snow

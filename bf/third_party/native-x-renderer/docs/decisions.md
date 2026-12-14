@@ -14097,3 +14097,53 @@ the white x lime afterwards through the surface weather's mask, and every pixel 
   so the colour map's swap changes little there; making them white needs those passes changed (D447's grey and
   D448's cap), not the tint. The rocks' haze (stop 1) the same on and off.
 
+**After (xmas_white528b, the same stops; stops 1 to 4 all on, D529 off at 83 s, D528 off as well at 116 s):** the
+tint's fetch constant is format 6 (k_8_8_8_8), sign 0, not gamma (logged), so the target is given as it is (linear;
+the draw path encodes it if a gamma fetch is ever seen). Leaving D447's grey off the white grass (b) while D528 was on,
+tried in this run, left the blades olive to tan (the scene's light, and draws the swap does not reach), so D447's grass
+part stays on.
+
+## D529: D448 two ways: the white grass lifted to the lying snow's brightness (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_grass_lift` (on; precip_c.x's 131072) where the mask marks the white grass
+(b), its brightness goes toward the lying snow's under the same light both ways: what is over it held at it, what is
+darker lifted on D448's knee width (a blade with no light of its own reaches 0.63 of it), with D428's white; the
+texture's own light and shade kept as a ratio. Off: as D448 (only eased down).
+
+**Why:** after D528 the blades were grey-brown and darker than the snow round them, not white.
+
+**Run:** xmas_white528b stop 2 against stop 7 (D529 off), with D447's grass part left out then: barely changed (the
+crop's mean 112, 104, 96 against 110, 102, 94; the blades olive to tan). xmas_white530 stop 3 (all on, D447's grass
+part back): light grey blades near the snow's brightness.
+
+## D530: The yellow haze where the snow lies thin taken off (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_ground_haze` (on; precip_c.x's 262144) D447's ground test also takes ground
+that is yellow to lime (the light divided out: chroma over 0.12 to 0.3, blue the lowest, green over 0.55 to 0.8 of red,
+a reflectance over 0.1 to 0.25), facing any way, where snow lies, to the same grey, and holds it no brighter than the
+lying snow (0.92 of it). Off: D447's ground test alone (lime on ground facing up).
+
+**Why:** the owner: "Something else is still brightening up the grass ground texture and the foliage edges when in
+front of snow", a bright yellow band all along the lying snow's edge and round rocks. Its colour, run xmas_white528b
+stop 3: about sRGB 149, 132, 95 next to the snow's 110, 106, 109: yellow (red over green), so D447's lime test (green
+over 0.9 of red, ground facing up) missed it.
+
+**Run:** xmas_white530 (stops 1 to 4 on, D530 off at 83 s, stops 6 to 9 off). Bright yellow pixels (red over blue by
+35, green over blue by 25, a sum over 300): stop 1 1185 against 63949 off; stop 3 8397 against 23193; the far view 447
+against 8960. The bands and the rocks' haloes are gone. It reaches the rocks' warm faces too, which turn a cool grey.
+The yellow specks on the acacia's leaf edges are not D530's (not ground) and stay.
+
+## D531: The terrain's grass layers keep their own texture in snow (the owner, 14 Dec 2026)
+
+**Decision:** with `native_x_renderer_snow_ground_own` (on) D428's white copies are no longer drawn for the terrain's
+grass layers (its kind kSnowGrassGround: WI/GC/IJ_grass_leaf_01_C, CS_grass_01_C, GC_ and IJ_sand_grass_01_C); the
+lying snow alone whitens the ground. The grass and scrub plants keep D428 (and D528). Off: as D428.
+
+**Why:** the owner, from an older sheet whose second row (the snow starting to build) shows all the grassy ground and
+foliage glowing yellow-lime: "I think the glow issue is from earlier work when we were texturing the ground. The
+second row in this photo shows it". The terrain multiplies the grass layer by its colour map (lime), as the undergrowth
+does (D528), so a white grass layer drew a glowing yellow wherever the lying snow is thin.
+- **Not D528's swap:** the terrain's 296 pixel shaders name their samplers generically (sampler_Texture2,
+  sampler_ColorDetail at registers 1 to 9; their constant tables), so the colour map's fetch constant is not known
+  for each; patching them would need each shader's microcode read. Not drawing the white copy takes the cause away.
+- **Not yet run:** this came after the last launch (xmas_white530). D530 still greys what yellow is left.

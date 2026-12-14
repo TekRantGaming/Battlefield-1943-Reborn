@@ -603,6 +603,7 @@ class DrawPath {
   bool ao_keep_out_on_ = false;
   native_x_renderer::Profile::GrassTintShader grass_tint_shaders_[4] = {};  // D528
   float grass_tint_[4] = {};
+  float grass_tint_row_[4] = {};  // this draw's (gamma encoded for a gamma fetch)
   bool grass_tint_foliage_dust_ = true;
   bool grass_tint_draw_ = false;  // this draw's pixel shader is D528's (FillSystemConstants fills soft_shadow[3])
   bool keep_out_failed_ = false;
