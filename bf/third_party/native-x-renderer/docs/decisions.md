@@ -14295,3 +14295,27 @@ in place of grey, and held at the snow's brightness rather than 0.92 of it (prec
 **Run:** xmas_grassnear2, mean luminance (0 to 255) with D530 grey, then white: on foot by the hut, the frame 106.9 to
 109.6 and its bottom third 93.1 to 95.7; the wide view 112.9 to 116.1 and 86.9 to 90.0. About 3% brighter, near the
 run's own drift (the same settings 3 to 4% apart over the run). Off by default until the owner has seen it.
+
+## D545: the Christmas event's weather a dynamic storm (the blizzard)
+
+**The user:** "Christmas event snow weather have dynamic storm enabled following our new dynamic storm rules."
+
+**What:** the Christmas event runs on official servers, whose host is `server/gmhost.py`, and that host had no dynamic
+storm (D522 is gm_host.cpp's, the private matches'). So gmhost.py now has D522's wander ported (`StormWander`, the
+same timer, blend, curves and level rule). While events.json has the event on (and the server is not Night Ops or
+Daybreak), the host's world is the blizzard line wandering Storm - Light to Full with even weights, from a first random
+pick of them, with the weather system on. When the event ends, the world goes back to what it was. Every player's game
+takes it by D520's climate sync. `--no-christmas-storm` turns it off on the host; `--storm-wander min,max,blend` sets
+the timer for tests (by default 200, 300, 0.35).
+
+In the game (`native_x_renderer_christmas_storm`, on), ChristmasWorld no longer pins the cloud cover (0.75), weather
+(0.3) and storm (0) when the host sends falling snow (weather 0.55 or more). It keeps the hour (17.17), the cold (-3 C)
+and the event's lying snow (0.75), and the snow falls where the storm's clouds are (rain_here as the player set it).
+The boss's hurricane (D426) still raises the clouds, weather and snowfall to at least its own. A host that sends no
+falling snow, or the switch off, gives the event's own overcast as before.
+
+**Run:** xmas_storm (a 20 to 30 s test timer at 0.35). The host went Full, Heavy, Medium, Light, Full, Heavy, Medium,
+one change every 20 to 26 s over 7 to 9 s, and the game took each preset (blizzard_heavy, _medium, _light, _full).
+At the wide view the frame's mean luminance (0 to 255) was 107.5 at Medium, 109.8 at Light and 102.7 at Full.
+Switched off in the game alone, it read 101.7: the clouds and weather go back to the event's, but the fog, wind and
+the preset's own settings are still the host's blizzard, so the old look needs the host's `--no-christmas-storm`.

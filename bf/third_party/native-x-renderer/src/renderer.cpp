@@ -654,6 +654,11 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_undergrowth_white, true, "NativeXRend
                     "(D428, with D528's tint swap) while it snows (the owner: \"Grass looks neon green, not painted "
                     "white\", \"Yes, grass next\"): with D449's dusting on it was a foliage plant, so the close tufts "
                     "kept their own tan beside the white snow. Off: as D449 (dusted, not white)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_storm, true, "NativeXRenderer",
+                    "D545: the Christmas event's weather the host's dynamic storm (the blizzard wandering Storm - Light "
+                    "to Full; the owner: \"Christmas event snow weather have dynamic storm enabled following our new "
+                    "dynamic storm rules\"), the hour, cold and lying snow still the event's. Off, or a host sending no "
+                    "falling snow: the event's own overcast (cover 0.75, weather 0.3)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze_white, false, "NativeXRenderer",
                     "D543 (a variant; the owner: \"for D530, if we whitened it instead of grey, would the scene look "
                     "brighter?\"): D530's yellow to lime ground under the snow taken toward the lying snow's own lit "
@@ -2648,6 +2653,7 @@ void ExecuteDraw(const Command& c) {
   if (snow_grass_frame != g_device->frames_presented()) {
     snow_grass_frame = g_device->frames_presented();
     SetSnowFoliageDust(REXCVAR_GET(native_x_renderer_snow_foliage));  // D449
+    SetChristmasStorm(REXCVAR_GET(native_x_renderer_christmas_storm));  // D545
     SetSnowUndergrowthWhite(REXCVAR_GET(native_x_renderer_snow_undergrowth_white));  // D542
     SetSnowGroundWhite(!REXCVAR_GET(native_x_renderer_snow_ground_own));  // D531
     SnowGrassStep(REXCVAR_GET(native_x_renderer_snow_grass) ? g_own_sky.SnowGrassTarget() : 0.0f,
