@@ -14243,3 +14243,26 @@ eye, which end 3 m (near) and 5 m (far) under it. From a raised view (the dev ca
 7 m up) there are no flakes between that and the ground: the ground and the hut below show none in front of them, the
 sky does. On foot (the eye 1.7 m up) the boxes reach under the ground. Not changed here: the boxes to reach the ground
 under a raised eye (their slots grown in proportion) is the next step.
+
+## D541: The falling snow down to the ground under a raised eye (the owner, 14 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_to_ground` (on, with D540): each flake box reaches down to the ground under the
+eye (CameraGround, the terrain probe's answer a few frames late, plus 1 m), not 3 m (near) and 5 m (far) under it; at
+most each box's own reach (the near box's 9.6 m, the far's 30 m: D511's counts draw no flake past those). The slots
+are fixed for the deepest box (a change of slots lays every particle out again) and D540's share applied to them; the
+share shown is the box's height over the deepest's, so a cubic metre holds as many flakes at any depth. Off: D540's
+boxes.
+
+**Why:** the owner: "Yes, extend it". D540 found the flakes missing in front of the lower ground from a raised view.
+
+**Cost:** the slots for the deepest boxes at D540's share: 88,000 near and 19,000 far (107,000) against D540's 117,400
+(its share hid half of them). Run xmas_snowground: the weather particles' GPU time 0.141 to 0.159 ms a frame on and
+0.140 to 0.149 ms off (RTX 4070 Ti, 720 lines).
+
+**Run:** xmas_snowground (the Christmas event, Wake at dusk; the radar hill, over the hut 7 m up, on foot by the hut;
+on, then off). `NXR_SNOW_COMPARE`, the view's bottom third, the share of pixels over 3% brighter:
+- the radar hill: on 7.2 to 8.1%, off 4.2 to 5.1%;
+- over the hut: on 4.5 to 9.9%, off 1.7 to 3.2%;
+- on foot by the hut: on 2.2 to 3.8%, off 3.1 to 6.6% (the box already reached the ground; the views differ by the
+  flakes in them).
+The shots show flakes over the lower ground and the hut from above with it on, fewer off.

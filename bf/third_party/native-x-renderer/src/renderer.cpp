@@ -666,6 +666,11 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_dense, true, "NativeXRenderer",
                     "least as the sky's light makes it; faint only as far as it is under a pixel. Off: D538 alone");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_snow_count_scale, 0.5, "NativeXRenderer",
                       "D540: the share of D511's measured flake counts drawn, every distance band alike (0.5: run xmas_snowdense, the view's gain +2.2 to +2.9% against the measured +1.5%; 1: +9 to +20%)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_to_ground, true, "NativeXRenderer",
+                    "D541: with D540, the falling snow's boxes reach down to the ground under the eye (the owner: "
+                    "\"Yes, extend it\"), not 3 m (near) and 5 m (far) under it, as dense there: from a raised view the "
+                    "lower ground and what stands on it had no flakes in front of them. At most each box's own reach "
+                    "down (9.6 m near, 30 m far: past those no flake is drawn). Off: D540's boxes");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_own, true, "NativeXRenderer",
                     "D531: the terrain's grass layers keep their own texture in snow (not D428's white copy): the "
                     "terrain multiplies them by its colour map (lime), so the white glowed yellow wherever the lying "
@@ -5594,7 +5599,22 @@ bool ApplyWeatherParticles() {
           if (kind == 11) n[10][0] = 9.6f, n[10][1] = 6.0f, n[10][2] = 3.0f, slots = uint32_t(102000.0 * q);
           else n[10][0] = 25.0f, n[10][1] = 12.0f, n[10][2] = 5.0f, slots = uint32_t(15400.0 * q);
           if (n[12][0] > 0.0f) n[12][0] = std::clamp(s / 0.65f, 0.0f, 1.0f);
-          if (dense) n[12][0] *= float(std::clamp(REXCVAR_GET(native_x_renderer_snow_count_scale), 0.0, 1.0));
+          const float count_scale = float(std::clamp(REXCVAR_GET(native_x_renderer_snow_count_scale), 0.0, 1.0));
+          if (dense && REXCVAR_GET(native_x_renderer_snow_to_ground)) {
+            // D541: the box down to the ground under the eye (CameraGround, a few frames late), at most its own reach
+            // (the near box's 9.6 m, the far's 30 m: no flake past them is drawn). Its slots for the deepest box,
+            // fixed (a change of slots lays the particles out again: every flake would start over), times D540's
+            // share; the share shown the box's height over the deepest's, so a cubic metre holds as many at any depth.
+            const float top = n[10][1], least = n[10][2], reach = kind == 11 ? 9.6f : 30.0f;
+            float ground = 0.0f, bottom = least;
+            if (CameraGround(g_fog_in.eye[0], g_fog_in.eye[2], &ground))
+              bottom = std::clamp(g_fog_in.eye[1] - ground + 1.0f, least, reach);
+            n[10][2] = bottom;
+            slots = uint32_t(double(slots) * count_scale * (top + reach) / (top + least));
+            n[12][0] *= (top + bottom) / (top + reach);
+          } else if (dense) {
+            n[12][0] *= count_scale;
+          }
         }
       }
       // NXR_RINGS_EVERYWHERE=1 (a developer's, D446, with NXR_SKY_DEFINES=RING_VIEW): every crown leaves its ring,
