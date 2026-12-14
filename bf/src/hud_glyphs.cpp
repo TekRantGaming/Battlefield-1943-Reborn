@@ -20,6 +20,7 @@
 // drawn again before the next draw.
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -476,6 +477,36 @@ bool Patch(uint32_t width, uint32_t height, const uint8_t* guest, std::vector<ui
 }
 
 }  // namespace
+
+std::string PromptKeyName(const char* row, const char* button) {
+  auto upper = [](std::string t) {
+    for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    return t;
+  };
+  const std::string set = StyleSet();
+  if (set == "keyboard") {
+    // The infantry's row (native keyboard and mouse), else the keys the game's layout puts on the button.
+    std::string keys = mnk::Enabled() ? rex::cvar::GetFlagByName(std::string("bf_keys_infantry_") + row) : std::string();
+    if (keys.empty()) mnk::KeysForPadButton(button, keys);
+    for (size_t at = 0; at < keys.size();) {
+      size_t comma = keys.find(',', at);
+      if (comma == std::string::npos) comma = keys.size();
+      std::string key = keys.substr(at, comma - at);
+      at = comma + 1;
+      while (!key.empty() && key.front() == ' ') key.erase(key.begin());
+      while (!key.empty() && key.back() == ' ') key.pop_back();
+      if (!key.empty() && key.find('+') == std::string::npos) return upper(key);  // a combination's name is too long
+    }
+  }
+  if (set == "ps5" || set == "ps2") {  // the shapes' names
+    const std::string_view b = button;
+    if (b == "a") return "CROSS";
+    if (b == "b") return "CIRCLE";
+    if (b == "x") return "SQUARE";
+    if (b == "y") return "TRIANGLE";
+  }
+  return upper(button);
+}
 
 bool LocalSeatedNow() { return g_seated.load(std::memory_order_relaxed); }  // fov.cpp: the vehicle's own field of view
 

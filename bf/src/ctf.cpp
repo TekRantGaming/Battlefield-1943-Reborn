@@ -178,6 +178,7 @@ struct Server {
   double step_at = 0;
   std::map<uint32_t, std::string> names;  // last seen names by player (a carrier who left)
   std::map<std::string, double> drop_asks;  // (under the mutex) the players' drop keys, by plain name, and when
+  std::map<std::string, double> take_asks;  // (under the mutex) the players' use keys at a flag (kind 22), the same way
 #if defined(BF_DEV_TOOLS)
   bool near_done = false;
 #endif
@@ -501,6 +502,17 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
         }
       it = used ? s.drop_asks.erase(it) : std::next(it);
     }
+    // The players' use keys at a flag (the user, 14 Dec 2026: "we need a prompt with the use key to take or pickup
+    // the flag"): an ask holds for a second, so a player still stepping into reach takes it (a game asks twice).
+    for (auto it = s.take_asks.begin(); it != s.take_asks.end();) {
+      if (now - it->second > 1.0) {
+        it = s.take_asks.erase(it);
+        continue;
+      }
+      for (Who& w : players)
+        if (comms::PlainName(w.name) == it->first) w.wants_take = true;
+      ++it;
+    }
   }
   static std::map<uint32_t, int> was_seat;  // 0 on foot, 1 a gunner's or passenger's seat, 2 driving
   for (const Who& w : players) {
@@ -566,9 +578,12 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
   }
   for (const Event& e : events) {
     switch (e.kind) {
-      case kTaken:
-        REXLOG_INFO("BF ctf: {} ({}) took {}", e.name, TeamName(e.team), FlagName(e.flag_team));
+      case kTaken: {
+        REXLOG_INFO("BF ctf: {} ({}) took {} (the use key)", e.name, TeamName(e.team), FlagName(e.flag_team));
+        std::lock_guard lock(s.mutex);
+        s.take_asks.erase(comms::PlainName(e.name));  // used
         break;
+      }
       case kDrop:
         REXLOG_INFO("BF ctf: {} ({}) dropped {} at {:.1f} {:.1f} {:.1f}", e.name, TeamName(e.team), FlagName(e.flag_team),
                     s.rules.Of(e.flag_team).pos[0], s.rules.Of(e.flag_team).pos[1], s.rules.Of(e.flag_team).pos[2]);
@@ -603,6 +618,12 @@ void AskedToDrop(const std::string& name) {
   s.drop_asks[comms::PlainName(name)] = NowS();
 }
 
+void AskedToTake(const std::string& name) {
+  if (!On()) return;
+  std::lock_guard lock(s.mutex);
+  s.take_asks[comms::PlainName(name)] = NowS();
+}
+
 std::string HostBody(uint32_t* version) {
   if (!On()) return {};
   std::lock_guard lock(s.mutex);
@@ -619,6 +640,9 @@ struct Client {
   double at = -100;
 } c;
 std::atomic<int> g_drop_asks{0};  // the drop key's asks for comms.cpp to send
+std::atomic<int> g_take_asks{0};  // the use key's asks at a flag, the same way
+std::atomic<double> g_prompt_at{-10.0};  // when the HUD last showed the take prompt (TakePromptShown)
+std::atomic<bool> g_on_foot{false};      // the local player was on foot at the last input tick (OnFoot)
 }  // namespace
 
 bool Carrying() {
@@ -637,8 +661,9 @@ bool Carrying() {
 // back (the user, 14 Dec 2026: "players with the flag can get in passenger or gunner seats ... When in a gunner seat,
 // the flag is placed on the player models back, like in Halo"); the driver's seat drops the flag at the host. The concepts: docs/input-concepts.md (the analog fire 7 at +8+4c, the digital bits in the u64 at +120).
 void CarrierInput(uint8_t* base, uint32_t state, bool on_foot) {
-  static bool was = false, switch_was = false, swallow = false;
-  static double asked_at = -10;
+  static bool was = false, switch_was = false, swallow = false, use_was = false, use_swallow = false;
+  static double asked_at = -10, take_at = -10;
+  g_on_foot.store(on_foot, std::memory_order_relaxed);
   const bool carrying = Carrying();
   if (carrying != was) {
     was = carrying;
@@ -657,6 +682,23 @@ void CarrierInput(uint8_t* base, uint32_t state, bool on_foot) {
   // the next weapon): kept from it until released.
   if (!switch_down) swallow = false;
   if (swallow) clear(17);
+  // The use key at a flag (the user, 14 Dec 2026: "we need a prompt with the use key to take or pickup the flag"):
+  // while the HUD shows the prompt (TakePromptShown), on foot and not carrying, Interact's press (16) asks the host to
+  // take it. That press, and the vehicle key on the same button (ChangeVehicle, 13: no jeep entered beside the flag),
+  // are kept from the game until released.
+  const bool use_down = (digital(16) >> (16 % 8)) & 1;
+  const bool use_pressed = use_down && !use_was;
+  use_was = use_down;
+  if (!use_down) use_swallow = false;
+  if (use_pressed && on_foot && !carrying && NowS() - g_prompt_at.load() < 0.25) {
+    use_swallow = true;
+    if (NowS() - take_at > 0.3) {
+      take_at = NowS();
+      g_take_asks.fetch_add(1);
+      REXLOG_INFO("BF ctf: the use key at a flag: take asked of the host");
+    }
+  }
+  if (use_swallow) clear(16), clear(13);
   if (!carrying || !on_foot) return;
   std::memset(base + state + 8 + 4 * 7, 0, 4);  // fire (analog, one-sided)
   base[state + 40 + 14] = base[state + 40 + 15] = 0;
@@ -672,6 +714,9 @@ void CarrierInput(uint8_t* base, uint32_t state, bool on_foot) {
 }
 
 bool TakeDropAsk() { return g_drop_asks.exchange(0) > 0; }
+bool TakeTakeAsk() { return g_take_asks.exchange(0) > 0; }
+void TakePromptShown() { g_prompt_at.store(NowS()); }
+bool OnFoot() { return g_on_foot.load(std::memory_order_relaxed); }
 
 void NoteFromHost(const uint8_t* p, size_t n) {
   size_t at = 0;

@@ -3,7 +3,9 @@
 // on their own (tools/ctf_rules_test.cpp).
 //
 // BF1942's mode (its manual and the community's wikis; behaviour only, nothing of its code or data):
-//   - a team's flag stands at its base; a player takes the other team's flag by running over it;
+//   - a team's flag stands at its base; a player takes the other team's flag by running over it. Here, as the user
+//     chose (14 Dec 2026: "we need a prompt with the use key to take or pickup the flag"), he takes it, at its base or
+//     where it lies, by pressing the use key (Interact) within reach of it, as his game's prompt says (take_by_key);
 //   - he scores by carrying it to his own team's flag, which must be at home;
 //   - a carrier who dies (or leaves, or changes team) drops it where he was; his team mates may take it up again by
 //     running over it. Here, as the user chose (12 Dec 2026: "the flag returns automatically in 1min instead of 30sec,
@@ -43,6 +45,7 @@ struct Who {
   bool driving = false;     // in a vehicle's first seat (the driver's or pilot's; not a stationary gun's)
   bool seated = false;      // in any seat of a vehicle or a gun
   bool wants_drop = false;  // his game asked to drop the flag he carries (the drop key)
+  bool wants_take = false;  // his game asked to take a flag within reach (the use key, Interact), a moment ago
 };
 
 struct Flag {
@@ -77,6 +80,7 @@ struct Event {
 struct Rules {
   float reach = 3.0f;          // metres across the ground a player must come to a flag
   float reach_up = 4.0f;       // and up or down
+  bool take_by_key = true;     // a flag is taken only by a player whose game asked (the use key); false: by a touch
   float jump = 40.0f;          // a carrier's place moving farther in a tick: a respawn, not a run
   double return_seconds = 30;  // a dropped flag left alone goes home after this
   float return_reach = 2.0f;   // the zone around a dropped flag where its own team returns it (metres from it; the
@@ -173,6 +177,7 @@ struct Rules {
         if (in_zone > 0) break;  // held by its team
         if (!w.alive || (w.team != 1 && w.team != 2) || w.team == f.team) continue;
         if (!Near(w.pos, at, reach, reach_up) || w.driving) continue;
+        if (take_by_key && !w.wants_take) continue;  // within reach, but no use key pressed
         if (w.id == f.dropped_by && now < f.retake_after) continue;
         bool carrying = false;  // one flag a player (the only other one is his own team's)
         for (const Flag& g : flags) carrying = carrying || (g.state == kCarried && g.carrier == w.id);
