@@ -84,6 +84,8 @@ void InArmsView(float m[16], bool whole);
 // D528: the held pole's and flag's world matrices (as AwayMatrices sets them, InArmsView's included) to the renderer, which
 // draws their draws again in the first person weapon's pass (the matrices name their draws).
 void PublishHeld(const float pole[16], const float flag[16]);
+// Where the soldier carrying team `team`'s flag is now (ctf_world.cpp, his soldier's own place), for the pose.
+void NoteCarrierBody(int team, const float pos[3]);
 #if defined(BF_DEV_TOOLS)
 void DevNote(const char* what, const float at[3]);  // BF_DEV_CTF_BONES: a point in the camera's axes
 void DevComposed(uint8_t* base, uint32_t bone, const float pos[4], const float rot[4], const float parent[16]);

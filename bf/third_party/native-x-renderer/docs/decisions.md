@@ -14868,3 +14868,27 @@ the fit's own resting pose both close alike (runs ctfgus, ctfgjp). The first per
 times (InArmsView), so 0.79 put the cloth out of sight and the square base in the fist, and 1.08 left the cloth down the
 right side (runs ctffp1 to ctffp3). Bots do not carry flags yet (the owner: a task for the bots' work later), so the
 third person hold was seen on the local soldier only, both sides and two kits.
+
+## D550: The held flag's sway, and a running carrier kept in his pose (the owner, 14 Dec 2026)
+
+**Decision:** the flag carrier's hold moves (ctf_pose.cpp, Sway). Standing, a slow breath: the right hand a few
+millimetres up and down and from side to side (0.22 and 0.11 cycles a second), the pole's lean rocking about 0.7
+degrees. Walking, as far as his speed over the ground (eased over 0.15 s, full at 3 m/s): a bob of 1.2 cm at each step
+and 1 cm from side to side at each stride (a stride about 1.6 m, longer as he goes faster), the pole swaying 2 degrees
+to the side and 1 forward. Third person moves the hands half as far (his body's own walk moves his shoulders). First
+person, the hands lag behind the view's turns, 2 cm at a radian a second and 3.5 at most, eased back over 0.1 s, and
+the pole leans with them. The left hand follows on the pole. `BF_DEV_CTF_SWAY=<scale>` (tests) scales it all.
+A carrier is matched to a body by his soldier's own place (ctf_world.cpp's CarrierSoldier, NoteCarrierBody) when
+known within 0.3 s, else by the host's place for him; a body already posed as a carrier seen keeps its pose within 3 m
+(a new one is taken within 1.3), and the pole in the hands is found within 3 m of him. While the admin's free camera
+flies, the local carrier is posed as another carrier is (the game draws his whole body) and nothing within 2.5 m of
+the camera is posed (the first person arms): this replaces D549's `BF_DEV_CTF_SELF_3P`. The pose's log says only its
+changes. `BF_DEV_HUMANS_TEAM` reaches the host process (a test soldier on Japan's side from the start).
+
+**Why:** the owner: "let's continue with idle sway and what it looks like in movement for both first and 3rd
+person", and of a walking carrier: "One of your shots doesn't have the pole in the hands". The host's place for a
+running carrier trails him by up to about 3 m: past 1.3 m the pose let go for 0.2 s at a time (run ctfsway4); matched
+by his soldier's place it did not let go (runs kit_jp_lsr, kit_jp_lsl, kit_us_lsr, kit_us_lsl). With the free camera
+the first person flag hung before the camera (runs ctfsway2, ctfsway3). All six soldiers, both sides' Infantry,
+Rifleman and Scout, hold it alike (runs ctfsway2, ctfsway6 and the four above; a kit's stick press must come after the
+loading screen's A).
