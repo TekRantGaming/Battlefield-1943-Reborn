@@ -14448,3 +14448,27 @@ fog should draw at all (the reference data's intensity has a wind term, but what
 daytime brightness the snow's colour should take (no measured value).
 
 **D548, the user (14 Dec 2026):** "Leave it off". The wind fog (D503) stays off by default; D548's colour fix stays in for whoever turns it on.
+
+## D528: The held flag drawn in the first person weapon's pass (the owner, 14 Dec 2026)
+
+**Decision:** while the local player carries a Capture the Flag flag in first person, the game gives the renderer the
+pole's and the flag's world matrices as it sets them (`SetHeldFlagMatrices`). A draw with one of them among its vertex
+constants (three consecutive registers, its columns, the place in the fourth) is the held flag's; those in the nearest
+depth range are kept (pipeline, constants, textures, viewport) and drawn again just before the next first person weapon
+draw that is not one of them, into its targets: the hands then test their depth against the pole's. A kept draw whose
+targets' formats differ from the weapon's is not drawn (counted in the log, every 10 s). Diagnosis aids:
+`NXR_HELD_LOG=1` (the weapon pass's depth state and the depth clears after it), `NXR_HELD_TRACE=<s>` (one frame's draws
+and depth clears in order, that long after the flag is taken).
+
+**Why:** the owner: "The pole still isn't in the hands, it's in the world", then "The pole and flag asset needs to be
+in the actual hand and weapon projection space". The game draws a frame so (run ctfreach6's trace): a depth clear, the
+arms, the world's nearest range with the held pole in it (tested against the arms), the farther ranges, the
+transparent draws with the flag's cloth, a depth clear, then the arms again, which are what is seen. The pole's own draw
+is under the second arms whatever their depths: in run ctfreach2 the knuckles were 3 to 4.5 cm behind the pole's line
+and drawn over it. Drawn again after that clear, the pole hides the hand where it is nearer (run ctfreach7: the fingers
+over it, the pole over the palm). The pole is in the arms' projection already: ctf_pose.cpp's InArmsView spreads it
+across the view by the two fields of view's ratio about the eye, depth left alone, which is the same as the weapon's
+projection. (ClassifyWeapon takes the pole's draws for the weapon's, why is not known: the replay waits for a weapon draw
+that is not the flag's.) The world's nearest range has the weapon's depth range (1 to about 0.013), so the kept draws keep their own
+viewport. Matching by the eye in the model's space (as D154 finds its models) found nothing: these draws'
+world-view-projection is the camera's alone, the world matrix apart (run ctfreach3).

@@ -751,6 +751,9 @@ REX_EXTERN(sub_8297DD10);  // dev probe: look a path up
 REX_EXTERN(sub_8295C470);  // dev probe: release an APT string
 REX_EXTERN(sub_82954348);  // the Flash player's loadMovie(player, url, target)
 REX_EXTERN(sub_824253A0);  // resolve a call (ui, text, &flag, &target): marks the message valid
+REX_EXTERN(sub_82958700);  // the script heap's allocation (the "call:" form's text values)
+REX_EXTERN(sub_8295CA08);  // a text value made in place
+REX_EXTERN(sub_8295B1A0);  // a number value (the "call:" form's arguments)
 REX_EXTERN(sub_82986450);  // call a script function (name, &result, scope: `this`, argc, argv)
 
 // The game's calls into its Flash menu by function name (sub_8243BB70(ui, name)), e.g. presenceConnected. Our own
@@ -1146,6 +1149,114 @@ void FlashCalls(PPCContext& ctx, uint8_t* base) {
       REXLOG_INFO("BF menu driver: method {} on {} ({:08X}, class {:08X}; the root {:08X}, class {:08X}): {}", function,
                   object, found, found >= 0x10000 && found < 0xF0000000 ? load(found) : 0, root,
                   root >= 0x10000 ? load(root) : 0, ok ? "called" : "not called, not a clip of the root's kind");
+    }
+    store(0x82D135E8, was_e8);
+    store(0x82D135EC, was_ec);
+    return;
+  }
+  if (path.rfind("call:", 0) == 0) {
+    // A method of one of the movie's clips with arguments ("call:<clip path>|<function>|<arg>|..."), run on that clip
+    // as "method:" does. Each argument is made a script value, held for the call, which sub_82986450(name, no result,
+    // the clip, count, the array) pushes (last first; a value's retain is at its vtable +0, its release at +4): a
+    // whole number a number value (sub_8295B1A0, as SetClipMembers makes them), anything else a text value as the
+    // interpreter makes one (sub_8295CA08 on 16 bytes of its heap, sub_82958700(*0x82D13940): type 1, the string data
+    // at +8). (A bare APT string, sub_82958C20's, is string data with no vtable: pushing one crashed the game, run
+    // ctfprompt1.) Capture the Flag's take prompt shows the HUD's own interaction prompt with it
+    // (_root.interactives).
+    std::vector<std::string> parts;
+    for (size_t at = 5; at <= path.size();) {
+      size_t bar = path.find('|', at);
+      if (bar == std::string::npos) bar = path.size();
+      parts.push_back(path.substr(at, bar - at));
+      at = bar + 1;
+    }
+    if (parts.size() < 2 || parts.size() > 6) return;
+    static uint32_t big = 0;  // the clip's and function's names, the arguments' texts and their values
+    if (!big) big = REX_KERNEL_MEMORY()->SystemHeapAlloc(1024);
+    if (!big) return;
+    auto load = [&](uint32_t a) { return uint32_t(base[a]) << 24 | base[a + 1] << 16 | base[a + 2] << 8 | base[a + 3]; };
+    auto store = [&](uint32_t a, uint32_t v) { for (int i = 0; i < 4; ++i) base[a + i] = uint8_t(v >> (24 - 8 * i)); };
+    const uint32_t holder = load(ui + 0x14);
+    if (!holder) return;
+    std::memset(base + big, 0, 1024);
+    std::memcpy(base + big + 64, parts[0].c_str(), std::min<size_t>(parts[0].size(), 95));
+    std::memcpy(base + big + 160, parts[1].c_str(), std::min<size_t>(parts[1].size(), 63));
+    const uint32_t player = load(holder + 4), was_e8 = load(0x82D135E8), was_ec = load(0x82D135EC);
+    store(0x82D135E8, player);
+    store(0x82D135EC, player);
+    call.r3.u64 = big;  // the clip's path as an APT string
+    call.r4.u64 = big + 64;
+    sub_82958C20(call, base);
+    call = ctx;
+    call.r3.u64 = 0;
+    sub_82986340(call, base);
+    const uint32_t root = call.r3.u32;
+    call = ctx;
+    call.r3.u64 = 0x82D13BB8;
+    call.r4.u64 = root;
+    call.r5.u64 = 0;
+    call.r6.u64 = big;
+    call.r7.u64 = 1;
+    call.r8.u64 = 1;
+    call.r9.u64 = 0;
+    sub_8297DD10(call, base);
+    const uint32_t found = call.r3.u32;
+    call = ctx;
+    call.r3.u64 = load(big);
+    sub_8295C470(call, base);
+    const bool ok = root >= 0x10000 && found >= 0x10000 && found < 0xF0000000 && load(found) == load(root);
+    const int argc = int(parts.size()) - 2;
+    if (ok) {
+      // The values at big + 32 + 4i, each held (its vtable's retain) until the call is done.
+      auto reference = [&](uint32_t value, uint32_t slot) {
+        if (value < 0x10000 || value >= 0xF0000000) return false;
+        auto* function = REX_KERNEL_STATE()->function_dispatcher()->GetFunction(load(load(value) + slot));
+        if (!function) return false;
+        call = ctx;
+        call.r3.u64 = value;
+        (*function)(call, base);
+        return true;
+      };
+      bool held = true;
+      for (int i = 0; i < argc; ++i) {
+        const std::string& a = parts[2 + i];
+        const bool number = !a.empty() && a.size() < 10 && a.find_first_not_of("-0123456789") == std::string::npos;
+        call = ctx;
+        if (number) {
+          call.r3.u64 = uint32_t(std::atoi(a.c_str()));
+          sub_8295B1A0(call, base);
+        } else {
+          std::memcpy(base + big + 224 + 128 * i, a.c_str(), std::min<size_t>(a.size(), 127));  // (zeroed above)
+          call.r3.u64 = load(0x82D13940);
+          call.r4.u64 = 16;
+          sub_82958700(call, base);
+          const uint32_t object = call.r3.u32;
+          if (object) {
+            call = ctx;
+            call.r3.u64 = object;
+            call.r4.u64 = big + 224 + 128 * i;
+            sub_8295CA08(call, base);
+          }
+        }
+        store(big + 32 + 4 * i, call.r3.u32);
+        held = reference(call.r3.u32, 0) && held;
+      }
+      if (held) {
+        call = ctx;
+        call.r3.u64 = big + 160;  // the function's name
+        call.r4.u64 = 0;
+        call.r5.u64 = found;
+        call.r6.u64 = uint64_t(argc);
+        call.r7.u64 = argc ? big + 32 : 0;
+        sub_82986450(call, base);
+      }
+      for (int i = 0; i < argc; ++i) reference(load(big + 32 + 4 * i), 4);
+    }
+    static int logged = 0;
+    if (!ok || logged < 8) {
+      ++logged;
+      REXLOG_INFO("BF menu driver: call {} on {} with {} argument(s): {}", parts[1], parts[0], argc,
+                  ok ? "called" : "not called, not a clip of the root's kind");
     }
     store(0x82D135E8, was_e8);
     store(0x82D135EC, was_ec);
