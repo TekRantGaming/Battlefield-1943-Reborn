@@ -656,9 +656,9 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_undergrowth_white, true, "NativeXRend
                     "kept their own tan beside the white snow. Off: as D449 (dusted, not white)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_storm, true, "NativeXRenderer",
                     "D545: the Christmas event's weather the host's dynamic storm (the blizzard wandering Storm - Light "
-                    "to Full; the owner: \"Christmas event snow weather have dynamic storm enabled following our new "
-                    "dynamic storm rules\"), the hour, cold and lying snow still the event's. Off, or a host sending no "
-                    "falling snow: the event's own overcast (cover 0.75, weather 0.3)");
+                    "to Medium by default; the owner: \"Christmas event snow weather have dynamic storm enabled "
+                    "following our new dynamic storm rules\"), the hour, cold and lying snow still the event's. Off, or a "
+                    "host sending no falling snow: the event's own overcast (cover 0.75, weather 0.3)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze_white, false, "NativeXRenderer",
                     "D543 (a variant; the owner: \"for D530, if we whitened it instead of grey, would the scene look "
                     "brighter?\"): D530's yellow to lime ground under the snow taken toward the lying snow's own lit "

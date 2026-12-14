@@ -14319,3 +14319,14 @@ one change every 20 to 26 s over 7 to 9 s, and the game took each preset (blizza
 At the wide view the frame's mean luminance (0 to 255) was 107.5 at Medium, 109.8 at Light and 102.7 at Full.
 Switched off in the game alone, it read 101.7: the clouds and weather go back to the event's, but the fog, wind and
 the preset's own settings are still the host's blizzard, so the old look needs the host's `--no-christmas-storm`.
+
+**D545, update (14 Dec 2026).** The user: "Light to Medium only". The event's storm now wanders between Storm - Light
+and Medium, evenly, from a random one of the two. `--christmas-storm-max light|medium|heavy|full` sets the top (by
+default medium). Why Light was already close to a whiteout: nothing is stacked on it. The host sends the blizzard's
+Light row as it is (clouds 88.7 %, weather 81.6 %, wind 49.4 %, fog 70 %). That row is the straight line a quarter of
+the way from the snow's Soft (fog 50 %) to the measured Blizzard (fog 100 %), not a measured value of its own. Its
+weather is already about 74 % of the full snowfall (D522's precipitation curve). The event's 0.75 cover applies only
+to the lying snow, the ground fog stays at the server's 0, and the game uses the host's fog as it does for any
+preset. Run xmas_storm2 (the same wide view, a 20 to 30 s test timer): Light, Medium, Light, Medium, Light, with no
+level above Medium. At Light (clouds 89 %, weather 82.9 %, fog 72 %) the frame's mean luminance was 103.7 to 106.8 and
+its bottom third 88.4 to 93.9; at Medium (clouds 92 %, weather 83.0 %, fog 78 %) 102.2 to 104.5 and 90.4 to 92.9.
