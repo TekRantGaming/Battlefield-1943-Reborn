@@ -557,6 +557,10 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_count_measured, false, "NativeXRender
                     "36 a cubic metre within 4 m, 13 to 15 at 6 to 8 m, 0.4 past 10 m to 30 m), the same count from the "
                     "medium snow up, each flake its width plus 0.020 s of its speed long, and under a pixel wide fainter by "
                     "its share of it (not its square root). Off: D492's two even boxes");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_dust, 0.0, "NativeXRenderer",
+                      "D548: the dust in the air, 0 to 1 (set by the match's climate: a dust or sandstorm preset's); "
+                      "only the wind fog's and the flakes' fog colour read it yet (the dust's measured reddish against "
+                      "the snow's)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_wind_fog, false, "NativeXRenderer",
                     "D503: the original's wind fog (Post_Process_Wind_Fog) as its own effect on the ground fog's fluid: "
                     "a view-ray volume within 8 m of the eye of the fluid's billows carried by the wind, its density by "
@@ -6054,6 +6058,7 @@ void ApplyFog() {
     g_fog_in.snow_tops_soft = REXCVAR_GET(native_x_renderer_snow_tops_soft);  // D508
     g_fog_in.snow_march = REXCVAR_GET(native_x_renderer_snow_march);  // D501
     g_fog_in.wind_fog = REXCVAR_GET(native_x_renderer_wind_fog);  // D503
+    g_fog_in.dust = float(std::max(REXCVAR_GET(native_x_renderer_dust), 0.0));  // D548
   }
   {  // NXR_GROUND_FOG_HEIGHT=<metres> (a developer's, D231): the ground fog's top, whatever the match says
     static const float height = [] {

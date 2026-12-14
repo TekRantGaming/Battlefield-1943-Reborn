@@ -3304,6 +3304,20 @@ static void AmbientFogColor(float night, float exposure, float out[3]) {
   for (int c = 0; c < 3; ++c) out[c] = std::exp(std::log(kDay[c]) * (1.0f - n) + std::log(kNight[c]) * n) * exposure;
 }
 
+// D548 (the owner: "the reddish color is from the dust measurement, not the blizzard"): the colour of what the wind
+// carries, for the wind fog (D503) and the flakes' Ambient Fog Color (D502). The reddish midday value above is the
+// dust's; the reference data has no daytime value of the snow's own (only the night blizzard's, which is the fog the
+// sky lights). So the snow's is the fog the scene shows (k.fog, as AtmosphereKit's wind fog takes it: "the added
+// colour is the fog the scene shows"), the dust's the measured one, mixed by the dust's share of what is carried.
+// `snow_scale` turns the scene's fog into the measured value's terms (1 for the wind fog, 1 / 3.51 for the flakes,
+// whose shader multiplies it by Snow Ambient 3.51).
+static void FogTintFor(const SkyConstantBlock& k, float dust_share, float exposure, float snow_scale, float out[3]) {
+  float dust[3];
+  AmbientFogColor(k.sun_color[3], exposure, dust);
+  const float d = std::clamp(dust_share, 0.0f, 1.0f);
+  for (int c = 0; c < 3; ++c) out[c] = k.fog[c] * exposure * snow_scale * (1.0f - d) + dust[c] * d;
+}
+
 bool Sky::ParticleWorld(ParticleWorldNow& out) const {
   if (last_fog_.size() != sizeof(SkyConstantBlock)) return false;
   SkyConstantBlock k;
@@ -3324,7 +3338,7 @@ bool Sky::ParticleWorld(ParticleWorldNow& out) const {
   }
   std::memcpy(out.fog, k.fog, 12);
   out.fog[3] = 0.0f;
-  AmbientFogColor(k.sun_color[3], x, out.snow_fog);  // D502
+  FogTintFor(k, dust_share_now_, x, 1.0f / 3.51f, out.snow_fog);  // D502, D548
   out.puddle_noise = puddles_.Noise();
   out.puddles = (int(k.bolt[3] + 0.5f) & 1024) != 0 && out.puddle_noise;
   return true;
@@ -4019,13 +4033,17 @@ void Sky::PrepareSnowShelter(const Inputs& in, SkyConstantBlock& k) {
 void Sky::PrepareWindFog(const Inputs& in, SkyConstantBlock& k) {
   std::fill(k.wind_fog, k.wind_fog + 4, 0.0f);
   std::fill(k.wind_fog_b, k.wind_fog_b + 4, 0.0f);
+  // D548: the dust's share of what the wind carries (the snow falling here against the dust in the air).
+  const float carried_snow = std::clamp(k.fog_b[3], 0.0f, 1.0f) * (k.snow[2] > 0.5f ? snow_share_now_ : 0.0f);
+  const float dust = std::clamp(in.dust, 0.0f, 1.0f);
+  dust_share_now_ = dust > 0.0f ? dust / (dust + carried_snow) : 0.0f;
   if (!in.wind_fog) return;
   k.wind_fog[1] = 1.0f;
   if (!in.ground || !in.ground_amount || in.ground_size <= 0.0f) return;  // (the fluid not running: none)
   const float term = std::max(std::clamp(k.fog_b[3], 0.0f, 1.0f), std::clamp(k.ssr[1], 0.0f, 1.0f));
   k.wind_fog[0] = 10.0f * term / 5.0f;
   k.wind_fog[2] = in.wind_fog_shift[0], k.wind_fog[3] = in.wind_fog_shift[1];
-  AmbientFogColor(k.sun_color[3], k.view[2], k.wind_fog_b);
+  FogTintFor(k, dust_share_now_, k.view[2], 1.0f, k.wind_fog_b);
   for (int c = 0; c < 3; ++c) k.wind_fog_b[c] *= 1.3f;
 }
 
