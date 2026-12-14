@@ -1553,6 +1553,7 @@ class World:
         # the event on); what the world was before it, put back when the event ends. configure() sets the switch.
         self.xmas_storm, self.xmas_wander, self.xmas_saved, self.xmas_at = True, None, None, None
         self.xmas_timer = (200.0, 300.0, 0.35)
+        self.xmas_max = 2  # the highest level it wanders to (--christmas-storm-max; the user: "Light to Medium only")
         # Classic (1 Dec 2026, CLASSIC_WORLD): the original game's world, locked (an admin's change refused); custom: the
         # host's own world, listed as Reborn Operations. An event server is neither. configure() sets them.
         self.classic = self.custom = False
@@ -1871,6 +1872,8 @@ class World:
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
         self.xmas_storm = not getattr(args, 'no_christmas_storm', False)  # D545
+        top = getattr(args, 'christmas_storm_max', 'medium') or 'medium'
+        self.xmas_max = WEATHER_LEVELS.index(top) if top in WEATHER_LEVELS[1:] else 2
         timer = getattr(args, 'storm_wander', '') or ''
         try:
             if timer:
@@ -2118,7 +2121,7 @@ class World:
     def christmas_storm(self, now):
         """D545 (the user: "Christmas event snow weather have dynamic storm enabled following our new dynamic storm
         rules"): while the server's Christmas event is on (events.json), the world is D522's dynamic storm on the
-        blizzard line, wandering Storm - Light to Full on its timer; every player's game takes it (its own hour, cold
+        blizzard line, wandering Storm - Light to Medium on its timer; every player's game takes it (its own hour, cold
         and lying snow are the event's). Not on an event server (Night Ops, Daybreak: their schedules drive the world).
         When the event ends, the world as it was before."""
         on = (self.xmas_storm and not getattr(self, 'scheduled', False) and
@@ -2137,10 +2140,11 @@ class World:
             self.xmas_saved = (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust, self.line,
                                self.level, self.storm_type, self.weather_system)
             lo, hi, blend = self.xmas_timer
-            # Storm - Light to Full, even (the coordinator's brief: "wandering Light..Full"), from a first pick of them.
-            weights = (0, 1, 1, 1, 1)
+            # Storm - Light to --christmas-storm-max (Medium by default; the user: "Light to Medium only"), even, from a
+            # first pick of them.
+            weights = tuple(1 if 1 <= level <= self.xmas_max else 0 for level in range(len(WEATHER_LEVELS)))
             seed = int(time.time() * 1000) & 0xFFFFFFFF
-            first = 1 + random.Random(seed ^ 0x5A5A).randrange(4)
+            first = 1 + random.Random(seed ^ 0x5A5A).randrange(self.xmas_max)
             w = self.xmas_wander = StormWander(BLIZZARD, first, preset_values(BLIZZARD, first), seed, lo, hi, blend,
                                                weights)
             self.line, self.level, self.storm_type, self.weather_system = BLIZZARD, first, 0, True
@@ -3498,6 +3502,9 @@ def main():
     ap.add_argument('--no-christmas-storm', action='store_true',
                     help="D545: the Christmas event's world as before (no dynamic storm of its own: every player's "
                          "game holds its overcast); by default the event runs the blizzard's dynamic storm")
+    ap.add_argument('--christmas-storm-max', default='medium', choices=['light', 'medium', 'heavy', 'full'],
+                    help="D545: the Christmas storm's highest level (it wanders Storm - Light to this, evenly); by "
+                         "default medium (the user: \"Light to Medium only\")")
     ap.add_argument('--storm-wander', default='',
                     help='D545 (tests): the Christmas storm\'s timer, "min,max,blend" (seconds, seconds, share); by '
                          'default 200,300,0.35 (D522\'s)')
