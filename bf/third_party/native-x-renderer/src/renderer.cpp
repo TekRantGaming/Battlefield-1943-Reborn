@@ -2235,7 +2235,7 @@ enum class Binding { kUnknown, kDepthOnly, kWithColor };
 namespace native_x_renderer {
 void DumpNextDraws(int count);  // draw.cpp
 bool MainCameraEyeNow(double eye[3]);  // native_x_renderer.cpp: SetMainCameraEye within a quarter second (D605)
-void NoteDepthClear();  // draw.cpp (D528: the held flag's diagnosis)
+void NoteDepthClear();  // draw.cpp (D551: the held flag's diagnosis)
 bool ObjectMotionBlurPaused();  // native_x_renderer.cpp: SetObjectMotionBlurPaused within a quarter second
 }
 namespace native_x_renderer::renderer {

@@ -81,7 +81,7 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
 bool HeldPole(const float near[3], float foot[3], float axis[3], bool* first_person);
 // A first person pole's matrix stretched into the arms' projection; `whole`: its axes too, else only its place.
 void InArmsView(float m[16], bool whole);
-// D528: the held pole's and flag's world matrices (as AwayMatrices sets them, InArmsView's included) to the renderer, which
+// D551: the held pole's and flag's world matrices (as AwayMatrices sets them, InArmsView's included) to the renderer, which
 // draws their draws again in the first person weapon's pass (the matrices name their draws).
 void PublishHeld(const float pole[16], const float flag[16]);
 // Where the soldier carrying team `team`'s flag is now (ctf_world.cpp, his soldier's own place), for the pose.
