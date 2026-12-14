@@ -79,7 +79,7 @@ sets"). They left the graphics settings.
   player sees the same flashes.
 - **Custom Match** sets it on its **Weather and time** page: Time passes, Time of day, A day lasts, Cloud cover,
   Cloud change rate, Weather, Storm type, Dynamic storm, Distance fog, Ground fog, Wind and Cloud height. Since D520 the
-  weather is chosen by **Weather type** (Clear sky, Rain, Snow, Dust), **Storm type** and a storm's **Intensity**, in
+  weather is chosen by **Weather type** (Fair, Rain, Snow, Dust), **Storm type** and a storm's **Intensity**, in
   place of the old Storm type row (`bf_weather_categories`, on; off, the rows as before): see
   [The weather by category](#the-weather-by-category-d520).
 - **The F9 panel** lets the match's admin change it while the match runs (the host's game in a Custom Match; on a
@@ -160,14 +160,15 @@ The user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dus
 such as Thunderstorm or Hurricane for Rain, Blizzard for Snow, and Sandstorm for Dust"; then "have 'Intensity' be 'Storm
 Type', and have Intensity as it's own presets below Storm Type ... (which automatically sets the Intensity setting to
 'Custom')", and "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the default weather
-without a storm type". Custom Match, the F9 panel and the server manager choose three rows:
+without a storm type" (D525, 14 Dec 2026: the first weather type is named Fair and a weather with no storm reads Off
+under Storm type). Custom Match, the F9 panel and the server manager choose three rows:
 
 | Weather type | Storm type | Intensity |
 |---|---|---|
-| Clear sky | (none) | (none) |
-| Rain | Soft, Thunderstorm, Hurricane | a storm's Storm - Light, Medium, Heavy, Full |
-| Snow | Soft, Blizzard | the same |
-| Dust | Soft, Sandstorm | the same |
+| Fair | Off | (none) |
+| Rain | Off (Soft), Thunderstorm, Hurricane | a storm's Storm - Light, Medium, Heavy, Full |
+| Snow | Off (Soft), Blizzard | the same |
+| Dust | Off (Soft), Sandstorm | the same |
 
 Choosing sets the clouds, weather, wind and fog rows (and the storm's type) to the measured values; moving any of those
 four after makes Intensity **Custom** (the weather type, storm, temperature and dust stay). A new weather type starts at

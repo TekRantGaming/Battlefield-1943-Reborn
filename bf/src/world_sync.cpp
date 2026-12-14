@@ -686,8 +686,8 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     float storm = edit_.dynamic_storm ? 1.0f : 0.0f;
     float storm_type = float(edit_.storm_type);  // D224: a choice, last
     // The weather by category (13 Dec 2026): with bf_weather_categories and a host that sends the climate, the storm
-    // type's row is the category (Clear sky, Rain, Snow, Dust); the next, Storm type, its storms (None, the plain
-    // weather, Fair; Rain: Thunderstorm, Hurricane; Snow: Blizzard; Dust: Sandstorm); the next a storm's Intensity
+    // type's row is the category (Fair, Rain, Snow, Dust); the next, Storm type, its storms (Off, the plain
+    // weather; Rain: Thunderstorm, Hurricane; Snow: Blizzard; Dust: Sandstorm); the next a storm's Intensity
     // (Storm - Light, Medium, Heavy, Full). The user: "have 'Intensity' be 'Storm Type', and have Intensity as it's
     // own presets below Storm Type ... (which automatically sets the Intensity setting to 'Custom')", then "just Storm -
     // Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the default weather without a storm type".
@@ -760,11 +760,11 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
         {N_("Dynamic storm"), &storm, 0, 1, 1,
          N_("On, the weather builds to a storm over the match and eases again (shown live above). Weather moved: off.")},
         cat_on ? Row{N_("Weather type"), &category, 0, float(ws::kCategoryCount - 1), 1,
-                     N_("Clear sky, Rain, Snow or Dust: sets the clouds, weather, wind and fog for it. Dust is not drawn yet.")}
+                     N_("Fair, Rain, Snow or Dust: sets the clouds, weather, wind and fog for it. Dust is not drawn yet.")}
                : Row{N_("Storm type"), &storm_type, 0, 1, 1,
                      N_("What the weather builds: a thunderstorm, or a hurricane with its eye and spiral rain bands.")},
         {cat_on ? N_("Storm type") : N_("Weather type"), &line_pick, 0, float(std::max(line_n - 1, 1)), 1,
-         N_("Soft (wet and dripping, a rare few flakes or settled dust), or the weather's storm: Thunderstorm or Hurricane for "
+         N_("Off (no storm: wet and dripping, a rare few flakes or settled dust), or the weather's storm: Thunderstorm or Hurricane for "
             "rain, Blizzard for snow, Sandstorm for dust.")},
         {N_("Intensity"), &level, 0, float(ws::kLevelFull - 1), 1,
          N_("The storm's measured steps, Light to Full. Moving the clouds, weather, wind or fog makes it Custom.")},
@@ -890,15 +890,15 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
       d->AddText(f.ui, 15 * u, ImVec2(a.x + 10 * u, yy + 2 * u), fixed(i) ? grey : kit::kCream, TR(r.label));
       char value[128];  // (a translated word is longer, Japanese three bytes a character)
       if (i == kTypeRow && cat_on) {
-        static constexpr const char* kNames[] = {N_("Clear sky"), N_("Rain"), N_("Snow"), N_("Dust")};
+        static constexpr const char* kNames[] = {N_("Fair"), N_("Rain"), N_("Snow"), N_("Dust")};
         std::snprintf(value, sizeof(value), "%s",
                       line_before == ws::kLineCustom
                           ? TR("Custom")
                           : TR(kNames[std::clamp(int(std::lround(*r.value)), 0, ws::kCategoryCount - 1)]));
       } else if (i == kLineRow) {
         // (ws::LineTable's English names, translated here.)
-        static constexpr const char* kNames[] = {N_("Clear sky"), N_("SOFT"),     N_("Thunderstorm"), N_("Hurricane"),
-                                                 N_("SOFT"),      N_("Blizzard"), N_("SOFT"),         N_("Sandstorm")};  // D523
+        static constexpr const char* kNames[] = {N_("Off"),       N_("Off"),      N_("Thunderstorm"), N_("Hurricane"),
+                                                 N_("Off"),       N_("Blizzard"), N_("Off"),          N_("Sandstorm")};  // D523
         const int at = std::clamp(int(std::lround(*r.value)), 0, std::max(line_n - 1, 0));
         std::snprintf(value, sizeof(value), "%s",
                       !cat_on || line_n <= 0 || line_before == ws::kLineCustom ? "-" : Shown(kNames[cat_lines[at]]).c_str());

@@ -2486,10 +2486,11 @@
   // to the measured values; moving any of those after makes the level Custom (the user, 13 Dec 2026: "still allows
   // users to customize them by change any one of them (which automatically sets the Intensity setting to 'Custom')").
   int pm_line_ = ::weathersphere::kLineCustom, pm_level_ = ::weathersphere::kLevelCustom;
-  static constexpr const char* kPmCategoryNames[] = {N_("CLEAR SKY"), N_("RAIN"), N_("SNOW"), N_("DUST")};
-  // D523: a category's weather with no storm is Soft (wet and dripping, a rare few flakes, settled dust).
-  static constexpr const char* kPmLineNames[] = {N_("CLEAR SKY"), N_("SOFT"),     N_("THUNDERSTORM"), N_("HURRICANE"),
-                                                 N_("SOFT"),      N_("BLIZZARD"), N_("SOFT"),         N_("SANDSTORM")};
+  static constexpr const char* kPmCategoryNames[] = {N_("FAIR"), N_("RAIN"), N_("SNOW"), N_("DUST")};
+  // D523: a category's weather with no storm is Soft (wet and dripping, a rare few flakes, settled dust): its Storm type
+  // shows Off and its Intensity Soft; the first category is Fair (the user, 14 Dec 2026).
+  static constexpr const char* kPmLineNames[] = {N_("OFF"),       N_("OFF"),      N_("THUNDERSTORM"), N_("HURRICANE"),
+                                                 N_("OFF"),       N_("BLIZZARD"), N_("OFF"),          N_("SANDSTORM")};
   static constexpr const char* kPmLevelNames[] = {N_("SOFT"), N_("STORM - LIGHT"), N_("STORM - MEDIUM"), N_("STORM - HEAVY"),
                                                   N_("STORM - FULL")};
   static bool PmCategoriesOn() { return REXCVAR_GET(bf_weather_categories); }
@@ -3277,10 +3278,10 @@
                   "stretch of the map), or a hurricane (a calm eye, its wall and spiral rain bands). Both come in from the sea as the "
                   "weather rises and cover the map at 100%.");
       case kPmCategory:
-        return TR("Clear sky, Rain, Snow or Dust. Choosing one sets the clouds, weather, wind and fog below to its Soft weather; "
+        return TR("Fair, Rain, Snow or Dust. Choosing one sets the clouds, weather, wind and fog below to its Soft weather; "
                   "move them after to fine tune. Dust is kept and sent to every player but not drawn yet.");
       case kPmLine:
-        return TR("Soft (wet and dripping, a rare few flakes or settled dust, no storm), or the weather's storm: a thunderstorm "
+        return TR("Off (no storm: wet and dripping, a rare few flakes or settled dust), or the weather's storm: a thunderstorm "
                   "or a hurricane for rain, a blizzard for snow, a sandstorm for dust.");
       case kPmLevel:
         return TR("The storm's strength, Light to Full, from the measured reference data. Moving the clouds, weather, wind or fog "
