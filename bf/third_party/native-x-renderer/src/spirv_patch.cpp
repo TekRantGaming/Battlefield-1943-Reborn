@@ -546,11 +546,6 @@ std::vector<uint32_t> MakeTintPixelShader(const uint32_t* words, size_t word_cou
     return {};
 
   std::vector<uint32_t> declarations;
-  auto float_bits = [](float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, 4);
-    return u;
-  };
   if (!type_vec3) {
     type_vec3 = bound++;
     declarations.insert(declarations.end(), {(4u << 16) | kOpTypeVector, type_vec3, type_float, 3});
@@ -559,14 +554,7 @@ std::vector<uint32_t> MakeTintPixelShader(const uint32_t* words, size_t word_cou
     type_uint = bound++;
     declarations.insert(declarations.end(), {(4u << 16) | kOpTypeInt, type_uint, 32, 0});
   }
-  auto constant = [&](float f) {
-    const uint32_t id = bound++;
-    declarations.insert(declarations.end(), {(4u << 16) | kOpConstant, type_float, id, float_bits(f)});
-    return id;
-  };
-  const uint32_t l0 = constant(0.2126f), l1 = constant(0.7152f), l2 = constant(0.0722f);
-  const uint32_t luma_vec = bound++, member_id = bound++, row_id = bound++, pointer_vec4 = bound++;
-  declarations.insert(declarations.end(), {(6u << 16) | kOpConstantComposite, type_vec3, luma_vec, l0, l1, l2});
+  const uint32_t member_id = bound++, row_id = bound++, pointer_vec4 = bound++;
   declarations.insert(declarations.end(), {(4u << 16) | kOpConstant, type_uint, member_id, uint32_t(soft_shadow_member)});
   declarations.insert(declarations.end(), {(4u << 16) | kOpConstant, type_uint, row_id, 3u});
   declarations.insert(declarations.end(), {(4u << 16) | kOpTypePointer, pointer_vec4, kStorageClassUniform, type_vec4});
@@ -589,20 +577,19 @@ std::vector<uint32_t> MakeTintPixelShader(const uint32_t* words, size_t word_cou
     const bool fetch = opcode == kOpImageFetch && count >= 5 && images.count(op[2]);
     if ((sample || fetch) && op[0] == type_vec4) {
       const uint32_t result = op[1];
-      const uint32_t raw = bound++, pointer = bound++, row = bound++, rgb = bound++, luma = bound++, hue = bound++,
-                     amount = bound++, target = bound++, amount3 = bound++, mixed = bound++;
+      const uint32_t raw = bound++, pointer = bound++, row = bound++, rgb = bound++, hue = bound++, amount = bound++,
+                     amount3 = bound++, mixed = bound++;
       const size_t at = module.size();
       module.insert(module.end(), words + i, words + i + count);
       module[at + 2] = raw;
       module.insert(module.end(), {(6u << 16) | kOpAccessChain, pointer_vec4, pointer, system, member_id, row_id});
       module.insert(module.end(), {(4u << 16) | kOpLoad, type_vec4, row, pointer});
       module.insert(module.end(), {(8u << 16) | kOpVectorShuffle, type_vec3, rgb, raw, raw, 0, 1, 2});
-      module.insert(module.end(), {(5u << 16) | kOpDot, type_float, luma, rgb, luma_vec});
+      // (D528: the target is the row's colour itself, a fixed snow colour in the tint's space.)
       module.insert(module.end(), {(8u << 16) | kOpVectorShuffle, type_vec3, hue, row, row, 0, 1, 2});
       module.insert(module.end(), {(5u << 16) | kOpCompositeExtract, type_float, amount, row, 3});
-      module.insert(module.end(), {(5u << 16) | kOpVectorTimesScalar, type_vec3, target, hue, luma});
       module.insert(module.end(), {(6u << 16) | kOpCompositeConstruct, type_vec3, amount3, amount, amount, amount});
-      module.insert(module.end(), {(8u << 16) | kOpExtInst, type_vec3, mixed, glsl, kGlslFMix, rgb, target, amount3});
+      module.insert(module.end(), {(8u << 16) | kOpExtInst, type_vec3, mixed, glsl, kGlslFMix, rgb, hue, amount3});
       module.insert(module.end(), {(9u << 16) | kOpVectorShuffle, type_vec4, result, mixed, raw, 0, 1, 2, 6});
       ++patched;
       i += count;
