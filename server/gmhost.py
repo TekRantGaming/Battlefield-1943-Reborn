@@ -1342,7 +1342,7 @@ WEATHER_VALUES = (
     _THUNDER,                                       # thunderstorm (Full: Thunderstorm)
     _THUNDER,                                       # hurricane: the thunderstorm's, storm type 1
     ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000),),  # snow (Soft: Light Snow's sky, a rare few flakes)
-    # D547: Light to Heavy from the blizzard's Soft, not the original's Snow (weather_presets.cpp).
+    # D547: Light to Heavy from the blizzard's Soft, not the Snow preset (weather_presets.cpp).
     ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000), (0.775, 0.685, 0.253, 0.625, -1.1, 0.000),
      (0.850, 0.753, 0.464, 0.750, -1.1, 0.000), (0.925, 0.821, 0.715, 0.875, -1.1, 0.000),
      (1.000, 0.950, 1.000, 1.000, -1.1, 0.000)),   # blizzard (Full: Blizzard)
