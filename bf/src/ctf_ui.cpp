@@ -412,17 +412,6 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
           TR("You have the flag!"));
     break;
   }
-  // The carrier's own rules, while he carries a flag (ctf.cpp CarrierInput).
-  bool seated = false;  // his own flag's carrier (he) sits in a vehicle or a gun: none of these rules there
-  for (const Flag& fl : v.flags) seated = seated || (fl.state == kCarried && comms::IsMe(fl.carrier_name) && fl.carrier_seated);
-  if (Carrying() && !seated) {
-    const std::string line = TR("You carry the flag: no weapon, no sprint. Switch weapon to drop it.");
-    const float w = kit::TextWidth(f.ui_bold, st(12), line) + st(24);
-    const float y = st.P(0, 600).y;
-    const ImVec2 a(st.P(640, 0).x - w * 0.5f, y), b(a.x + w, y + st(22));
-    d->AddRectFilled(a, b, kit::kStrip);
-    d->AddText(f.ui_bold, st(12), ImVec2(a.x + st(12), a.y + st(4)), IM_COL32(255, 210, 90, 255), line.c_str());
-  }
   // The last event, 4 s.
   if (!g_event_line.empty() && now - g_event_at < 4.0) {
     const float w = kit::TextWidth(f.ui_bold, st(13), g_event_line) + st(28);

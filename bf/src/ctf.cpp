@@ -531,10 +531,19 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
   }
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_CTF_NEAR=<m> (tests): the first human player seen alive has his team's flag moved to his feet and the
-  // other's that far ahead of him, so a scripted walk takes, carries and captures.
+  // other's that far ahead of him, so a scripted walk takes, carries and captures. BF_DEV_CTF_NEAR_TEAM=<1|2>: only once
+  // he is on that team and at its base (after the pause's Change Team: Japan's soldier with the US flag).
   if (static const char* near_m = std::getenv("BF_DEV_CTF_NEAR"); near_m && *near_m && !s.near_done) {
+    static const char* near_team = std::getenv("BF_DEV_CTF_NEAR_TEAM");
     for (const Who& w : players) {
       if (!w.alive || IsBotPlayer(w.id) || (w.team != 1 && w.team != 2)) continue;
+      if (near_team && (*near_team == '1' || *near_team == '2')) {
+        if (w.team != *near_team - '0') continue;
+        // (Spawned at that team's base: the switch comes while he still stands at the other's, run ctfjp2.)
+        const float* home = s.rules.Of(w.team).home;
+        const float hx = w.pos[0] - home[0], hz = w.pos[2] - home[2];
+        if (hx * hx + hz * hz > 120.0f * 120.0f) continue;
+      }
       PPCContext call = ctx;
       const uint32_t soldier = Load32(base, w.id + 288);
       call.r3.u64 = soldier;

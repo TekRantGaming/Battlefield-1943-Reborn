@@ -14472,3 +14472,36 @@ projection. (ClassifyWeapon takes the pole's draws for the weapon's, why is not 
 that is not the flag's.) The world's nearest range has the weapon's depth range (1 to about 0.013), so the kept draws keep their own
 viewport. Matching by the eye in the model's space (as D154 finds its models) found nothing: these draws'
 world-view-projection is the camera's alone, the world matrix apart (run ctfreach3).
+
+## D549: The flag carrier's hold in third person, and fists that do not depend on the game's fingers (the owner, 14 Dec 2026)
+
+**Decision:** a flag carrier seen from outside (ctf_pose.cpp, mode 2) holds the pole two-handed across his chest, as the
+owner's reference shots of another game's carrier do: the right upper arm hangs from a relaxed shoulder (kThirdUpperArm)
+and the elbow bends square, the forearm forward and up to the fist; the pole leans 55 degrees right of up (kThirdLeanRight)
+turned square to that forearm, over the right shoulder and down to the left hip; the left upper arm hangs a little out
+and back (kThirdLeftUpperArm) to a fist 0.5 m down the pole, just above its square base; the pole's foot 0.4 m below
+the right fist (kThirdAlong). The hold's axes come from the line between his shoulders, not his feet. Each hand is a fist
+round the pole with a straight wrist: the hand's length (its joint to the middle knuckle) along the forearm, the
+knuckles' line (little finger to index) along the pole, the index toward the flag. The left hand in third person is the
+right's mirrored: the two hands' axes are each other's with z turned over (their knuckles' places), so a finger's turn
+x, y, z, w becomes -x, -y, z, w, and its grip point the right's with z negated. Every finger joint, in both views, is
+the fit's resting turn (kFingerRest, from its skeleton dump) and then kFingerTurn's turns, blended in with the pose,
+in place of the game's own finger turn and then those turns. In the hands the flag's cloth hangs 0.7 m lower on the
+pole (ctf_world.cpp kHeldFlagDrop), its top at the pole's tip; in first person the pole's foot is 0.93 m below the fist
+(kHoldAlong, was 1.29), so the cloth's foot shows at the top right and the fist is not in it. The HUD's "You carry the
+flag: no weapon, no sprint" line is gone (the "You have the flag!" badge stays). Tests: `BF_DEV_CTF_SELF_3P` (the local
+carrier posed as another's, seen with the free camera), `BF_DEV_CTF_NEAR_TEAM=<1|2>` (the flags' test set once he is
+on that team at its base, after the pause's Change Team; passed to the host process), `BF_DEV_CTF_FINGERS` (each
+finger joint's turn, in and out).
+
+**Why:** the owner, of the carrier seen gripping a pole planted on the ground: "lift it and fix the hands and arms",
+then "the pole is also tilted the wrong way", "Flag pole should run over the right shoulder", "shift the hand hold
+further down, just above the square base", "the arm is bent 90 degrees at the elbow, squaring the forearm with the
+flag pole", "The standing character has a bladed-stance", and "Just mirror the grip from the right hand and ensure it's
+around the pole". The root's first row is the soldier's left (the pole leaned to his left, run ctf3p9), so his right
+is taken from forward and up as the camera's is. The game's finger turns under ours differ between the sides and over
+time (runs ctffus and ctffjp: Japan's first person hand stood open, and the US one had opened since D528's commit); from
+the fit's own resting pose both close alike (runs ctfgus, ctfgjp). The first person view spreads the pole about 1.9
+times (InArmsView), so 0.79 put the cloth out of sight and the square base in the fist, and 1.08 left the cloth down the
+right side (runs ctffp1 to ctffp3). Bots do not carry flags yet (the owner: a task for the bots' work later), so the
+third person hold was seen on the local soldier only, both sides and two kits.
