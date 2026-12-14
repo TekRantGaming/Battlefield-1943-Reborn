@@ -199,15 +199,15 @@ bool SnowTopsSoft() { return mod(floor(precip_c.x / 16384.0), 2.0) > 0.5; }
 // (within 6 to 15 cm, 2 to 4 cm more a metre off) took whole blades for the ground past a few metres, so D447 and
 // D448 never reached them; the foliage's dusting (r) keeps it.
 bool SnowGrassBlades() { return mod(floor(precip_c.x / 32768.0), 2.0) > 0.5; }
-// D530 (precip_c.x's 262144): the ground's haze where the snow thins. D428 draws the terrain's grass layer white,
+// D535 (precip_c.x's 262144): the ground's haze where the snow thins. D428 draws the terrain's grass layer white,
 // times the terrain's colour map (lime to yellow), so where the snow lies thin by rocks and on slopes the bare ground
 // shows a bright yellow band. D447's ground test took only lime on ground facing up; with this, ground that is yellow to
 // lime (any facing) where snow lies goes to the same grey, no brighter than the lying snow.
 bool GroundHaze() { return mod(floor(precip_c.x / 262144.0), 2.0) > 0.5; }
-// D543 (precip_c.x's 524288, a variant): D530's ground taken toward the lying snow's own lit colour (D428's albedo), by
+// D543 (precip_c.x's 524288, a variant): D535's ground taken toward the lying snow's own lit colour (D428's albedo), by
 // the snow's cover there, in place of grey, and held at the snow's brightness, not under it.
 bool GroundHazeWhite() { return mod(floor(precip_c.x / 524288.0), 2.0) > 0.5; }
-// D529 (precip_c.x's 131072): D448 two ways: white grass darker than the lying snow under the same light lifted toward
+// D534 (precip_c.x's 131072): D448 two ways: white grass darker than the lying snow under the same light lifted toward
 // it, as what is brighter is eased down.
 bool GrassLift() { return mod(floor(precip_c.x / 131072.0), 2.0) > 0.5; }
 #ifndef SNOW_TRAIL_DEPTH
@@ -2454,7 +2454,7 @@ void main() {
         bool haze_white = haze > 0.0 && GroundHazeWhite();
         if (haze_white) grey = mix(grey, light_s * vec3(0.76, 0.79, 0.84), clamp(lie_here, 0.0, 1.0));  // D543
         adj = mix(adj, grey, k);
-        // (D530: and the haze no brighter than the lying snow here.)
+        // (D535: and the haze no brighter than the lying snow here.)
         float lg = dot(adj, kL), cap = snow_lum * (haze_white ? 1.0 : 0.92);
         if (haze > 0.0 && lg > cap) adj *= mix(1.0, cap / lg, haze);
         adj_w = max(adj_w, 1.0);
@@ -2465,7 +2465,7 @@ void main() {
     if (SurfaceFlag(2097152) && white_now > 0.0 && sm.b > 0.5) {
       float la = dot(adj, kL), top = snow_lum * mix(1.0, 0.92, white_now);
       if (GrassLift()) {
-        // D529: two ways, toward the snow's brightness: what is over it held at it, what is darker lifted on the knee
+        // D534: two ways, toward the snow's brightness: what is over it held at it, what is darker lifted on the knee
         // (a blade with no light of its own at 0.63 of it, the texture's light and shade kept between), with the white.
         float to = top - 0.4 * top * (1.0 - exp(-max(top - la, 0.0) / (0.4 * top)));
         float lv = mix(la, to, white_now);

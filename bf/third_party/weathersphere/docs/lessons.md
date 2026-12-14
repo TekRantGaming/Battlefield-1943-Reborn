@@ -463,7 +463,7 @@ terrain's grass layer seen through the gaps in the lying snow, so whitening ever
   - Before recolouring a surface, read the shader's sampler names and how it combines them.
   - Change the colour where the shader takes it (that sample, in that draw), not afterwards through a mask.
   - Measure what is left: the scene's own light can still tint the result, and a screen pass may still be needed.
-- **Detail:** D428, D447, D528.
+- **Detail:** D428, D447, D533.
 
 ### Whitening a texture that the shader multiplies by a colour map
 - **Symptom:** ground and plants drawn white for snow glowed yellow wherever the lying snow was thin, and in a band all
@@ -474,7 +474,7 @@ terrain's grass layer seen through the gaps in the lying snow, so whitening ever
   - Do not whiten one input of a multiply; change the product, or leave the input as it is.
   - Let the lying snow cover the ground; do not repaint what it does not cover.
   - Check the moment the snow starts to build, not only full cover.
-- **Detail:** D428, D530, D531.
+- **Detail:** D428, D535, D536.
 
 ## Sky and cover
 

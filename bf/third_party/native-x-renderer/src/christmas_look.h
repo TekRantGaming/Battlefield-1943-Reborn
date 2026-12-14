@@ -60,7 +60,7 @@ enum XmasTexture : uint8_t {
   kSnowFoliagePlant,
   // D542: the undergrowth's own atlas of grass tufts, weeds and ferns (UG_Set_01, the undergrowth's Smallplant_01, its
   // pixel shader FCA2AAACEE8BA471): a foliage plant (D449's dusting) unless SetSnowUndergrowthWhite, then white as the
-  // grass (kSnowGrassPlant), with D528's tint swap.
+  // grass (kSnowGrassPlant), with D533's tint swap.
   kSnowUndergrowth,
   kXmasTextureCount
 };
@@ -120,7 +120,7 @@ inline bool SnowGrassKind(uint8_t kind) {
 void SetSnowUndergrowthWhite(bool on);
 bool SnowUndergrowthWhite();
 void SetSnowFoliageDust(bool on);  // D449: native_x_renderer_snow_foliage, once a frame
-// D531: whether the terrain's grass layers are drawn white (D428's kSnowGrassGround): off with
+// D536: whether the terrain's grass layers are drawn white (D428's kSnowGrassGround): off with
 // native_x_renderer_snow_ground_colour_map (the terrain multiplies them by its colour map, so white glowed yellow).
 void SetSnowGroundWhite(bool on);
 void SnowGrassStep(float target, bool fresh);

@@ -1071,7 +1071,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_CVAR_AT=<seconds>:<cvar>=<value>[;...] (rendering plan stage 3 A2's test): a setting changed that many
     // seconds after the menu came up, as a player's change in play (the MSAA setting's stored pipelines, D406). Several
-    // changes separated by ';' (D529's test).
+    // changes separated by ';' (D534's test).
     {
       struct At {
         double seconds = 0;

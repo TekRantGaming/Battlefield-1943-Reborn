@@ -646,16 +646,16 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_blades, true, "NativeXRenderer"
                     "D526: D447 and D448 on the white grass's blades however far off (they were taken for the ground "
                     "under them past a few metres, and drew neon lime and brighter than the snow). Off: as D448");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_tint, true, "NativeXRenderer",
-                    "D528: the grass drawn white takes the game's own tint (the undergrowth's colour map, lime) toward "
+                    "D533: the grass drawn white takes the game's own tint (the undergrowth's colour map, lime) toward "
                     "snow white (D428's albedo) in its own draw as the snow builds up, so it is white, not white times "
                     "lime. Off: as D527");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_lift, true, "NativeXRenderer",
-                    "D529: D448 two ways: the white grass darker than the lying snow under the same light lifted toward "
+                    "D534: D448 two ways: the white grass darker than the lying snow under the same light lifted toward "
                     "it, what is brighter held at it, the texture's light and shade kept. Off: as D448 (only eased "
                     "down)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_undergrowth_white, true, "NativeXRenderer",
                     "D542: the undergrowth's atlas of grass tufts, weeds and ferns (UG_Set_01) drawn white as the grass "
-                    "(D428, with D528's tint swap) while it snows (the owner: \"Grass looks neon green, not painted "
+                    "(D428, with D533's tint swap) while it snows (the owner: \"Grass looks neon green, not painted "
                     "white\", \"Yes, grass next\"): with D449's dusting on it was a foliage plant, so the close tufts "
                     "kept their own tan beside the white snow. Off: as D449 (dusted, not white)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_storm, true, "NativeXRenderer",
@@ -664,11 +664,11 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_storm, true, "NativeXRenderer",
                     "following our new dynamic storm rules\"), the hour, cold and lying snow still the event's. Off, or a "
                     "host sending no falling snow: the event's own overcast (cover 0.75, weather 0.3)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze_white, false, "NativeXRenderer",
-                    "D543 (a variant; the owner: \"for D530, if we whitened it instead of grey, would the scene look "
-                    "brighter?\"): D530's yellow to lime ground under the snow taken toward the lying snow's own lit "
-                    "colour (D428's albedo), by the snow's cover there, in place of grey. Off: D530's grey");
+                    "D543 (a variant; the owner: \"for D535, if we whitened it instead of grey, would the scene look "
+                    "brighter?\"): D535's yellow to lime ground under the snow taken toward the lying snow's own lit "
+                    "colour (D428's albedo), by the snow's cover there, in place of grey. Off: D535's grey");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze, true, "NativeXRenderer",
-                    "D530: where the snow lies thin (by rocks, on slopes) the bare ground's yellow to lime (the terrain's "
+                    "D535: where the snow lies thin (by rocks, on slopes) the bare ground's yellow to lime (the terrain's "
                     "grass layer drawn white through its colour map) goes grey, no brighter than the lying snow. Off: "
                     "D447's ground test alone (lime on ground facing up)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_one_look, true, "NativeXRenderer",
@@ -694,7 +694,7 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_to_ground, true, "NativeXRenderer",
                     "lower ground and what stands on it had no flakes in front of them. At most each box's own reach "
                     "down (9.6 m near, 30 m far: past those no flake is drawn). Off: D540's boxes");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_own, true, "NativeXRenderer",
-                    "D531: the terrain's grass layers keep their own texture in snow (not D428's white copy): the "
+                    "D536: the terrain's grass layers keep their own texture in snow (not D428's white copy): the "
                     "terrain multiplies them by its colour map (lime), so the white glowed yellow wherever the lying "
                     "snow was thin. The lying snow alone whitens the ground. Off: as D428 (white)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_surface_mask_near, true, "NativeXRenderer",
@@ -2547,7 +2547,7 @@ void ExecuteDraw(const Command& c) {
     draw->SetAoKeepOutShaders(g_profile->ao_keep_out_vertex_shaders,
                               std::size(g_profile->ao_keep_out_vertex_shaders));  // D432
     draw->SetSurfaceMaskShaders(g_profile->surface_mask_shaders, std::size(g_profile->surface_mask_shaders));  // D447
-    draw->SetGrassTintShaders(g_profile->grass_tint_shaders, std::size(g_profile->grass_tint_shaders));  // D528
+    draw->SetGrassTintShaders(g_profile->grass_tint_shaders, std::size(g_profile->grass_tint_shaders));  // D533
     if (!kernel || !kernel->memory() ||
         !draw->Initialize(*g_device, *g_registers, *kernel->memory(), g_resolved, g_scale,
                           StoragePath(kernel->title_id()))) {
@@ -2663,10 +2663,10 @@ void ExecuteDraw(const Command& c) {
     SetSnowFoliageDust(REXCVAR_GET(native_x_renderer_snow_foliage));  // D449
     SetChristmasStorm(REXCVAR_GET(native_x_renderer_christmas_storm));  // D545
     SetSnowUndergrowthWhite(REXCVAR_GET(native_x_renderer_snow_undergrowth_white));  // D542
-    SetSnowGroundWhite(!REXCVAR_GET(native_x_renderer_snow_ground_own));  // D531
+    SetSnowGroundWhite(!REXCVAR_GET(native_x_renderer_snow_ground_own));  // D536
     SnowGrassStep(REXCVAR_GET(native_x_renderer_snow_grass) ? g_own_sky.SnowGrassTarget() : 0.0f,
                   std::chrono::steady_clock::now() - g_own_sky.SnowGrassAt() < std::chrono::seconds(3));
-    // D528: the grass's tint (the undergrowth's colour map) swapped in its draws, in step with D428's white: toward
+    // D533: the grass's tint (the undergrowth's colour map) swapped in its draws, in step with D428's white: toward
     // D428's snow albedo (a slightly blue white, 0.76 to 0.84) halved, as the grass's shader doubles the colour map
     // (cm x 2, scaled about it by the grass texture's alpha: its own light and shade). D448 still caps what is
     // brighter than the lying snow. Dust: no dust cover builds up in the renderer yet; when one does, its build-up and
@@ -4474,11 +4474,11 @@ void ApplyOpaqueEffects() {
   g_fog_in.roads_smooth = REXCVAR_GET(native_x_renderer_snow_roads_smooth);  // D456
   g_fog_in.grass_white = SnowGrassWhite();
   g_fog_in.grass_blades = REXCVAR_GET(native_x_renderer_snow_grass_blades);  // D526
-  g_fog_in.ground_haze = REXCVAR_GET(native_x_renderer_snow_ground_haze);  // D530
+  g_fog_in.ground_haze = REXCVAR_GET(native_x_renderer_snow_ground_haze);  // D535
   g_fog_in.ground_haze_white = REXCVAR_GET(native_x_renderer_snow_ground_haze_white);  // D543
   g_fog_in.snow_one_look = REXCVAR_GET(native_x_renderer_snow_one_look) && REXCVAR_GET(native_x_renderer_snow_measured) &&
                            REXCVAR_GET(native_x_renderer_snow_look_measured);  // D538
-  g_fog_in.grass_lift = REXCVAR_GET(native_x_renderer_snow_grass_lift);  // D529
+  g_fog_in.grass_lift = REXCVAR_GET(native_x_renderer_snow_grass_lift);  // D534
   GtaoSettings ao = GtaoSettings::FromCvars();
   ao.temporal_upscaler = g_temporal;
   SsgiSettings gi = SsgiSettings::FromCvars();

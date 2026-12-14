@@ -48,7 +48,7 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     // film or beads, no drips from their edges): the undergrowth, the palms, the fences and the trees.
     p.surface_mask_shaders[0] = {0x1D287E9327272A17ull, false, 1 | 4 | 8};
     p.surface_mask_shaders[1] = {0x7F9C4510A49E9322ull, false, 1 | 8};
-    // D528 (the owner: "Yeah that tint should be swapped when snow or dust is built up."): the undergrowth's two pixel
+    // D533 (the owner: "Yeah that tint should be swapped when snow or dust is built up."): the undergrowth's two pixel
     // shaders multiply its texture by the undergrowth's colour map (their constant tables: sampler_Texture and
     // sampler_ugCacheColormap, s1 and s2 in FCA2AAACEE8BA471, s2 and s1 in CE3B31894DF18360; a sampler's register is
     // its fetch constant, as the shadow map's s0 is D197's fetch constant 0). The colour map's fetch constant each.
@@ -67,10 +67,10 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     p.surface_mask_shaders[4] = {0x6C93E93EE74CD4EBull, false, 8};
     p.surface_mask_shaders[5] = {0x7B9E5DB50D267D72ull, false, 8};
     p.surface_mask_shaders[6] = {0xFE66BEA49B1163B5ull, false, 8};
-    // D532: Wake Island's palm and acacia trunks and branches (run xmas_leafskip: with vertex shader 0964981094716FD4
+    // D537: Wake Island's palm and acacia trunks and branches (run xmas_leafskip: with vertex shader 0964981094716FD4
     // skipped they were gone and nothing else; it shares FE66BEA49B1163B5's pixel shaders): no run-off, as D475's.
     p.surface_mask_shaders[8] = {0x0964981094716FD4ull, false, 8};
-    // D532 (the owner: "What about trees leaves getting snow on them?", "So let's fix it then"): the broadleaf trees'
+    // D537 (the owner: "What about trees leaves getting snow on them?", "So let's fix it then"): the broadleaf trees'
     // leaves, foliage the snow dusts (D449) and no run-off. Run xmas_leafdump (NXR_DRAWS_AFTER_S at the acacia by the
     // hut): the alpha-tested draws of the main view not yet listed were these three vertex shaders, one family (bones,
     // the hemisphere's top and bottom light in the vertex shader, pixel shaders with colorScale as the undergrowth's);
