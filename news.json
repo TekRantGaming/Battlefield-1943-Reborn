@@ -1,140 +1,128 @@
 {
-  "edition": "0.4.8.8 edition",
+  "edition": "0.4.8.10 Christmas edition",
   "status": "",
   "items": [
     {
-      "id": "community-night-1",
+      "id": "xmas-event-2026-open",
       "kind": "event",
-      "kicker": "Coming soon · Community Night",
-      "title": "Community Night starts soon",
-      "text": "Our first Community Night is about to start on an official 1943 Reborn server. Update to 0.4.8.8 so you are ready, and join the Discord for the start time. What the night holds stays a surprise until then.",
-      "date": "2026-12-04",
-      "link": "https://discord.gg/8eakYSvBZS",
-      "button": "Join the Discord",
-      "until": "2026-12-05",
-      "priority": 80,
+      "kicker": "Open now · Christmas Event",
+      "title": "The Christmas Event is open",
+      "text": "Join 1943 Reborn: Christmas Event on the Reborn tab: up to 64 players with bots, and four Christmas rounds in turn. Wake Island Frozen with a boss fight, Santa's Air Raid on Coral Sea, Capture the Flag on Guadalcanal and Present Run on Iwo Jima.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#the-christmas-event",
+      "button": "Read more",
+      "priority": 90,
       "lead": true
     },
     {
-      "id": "release-0488",
+      "id": "release-04810",
       "kind": "update",
-      "kicker": "Out now · Update 0.4.8.8",
-      "title": "Update 0.4.8.8 is out",
-      "text": "Rifles aimed down the sights kick with every shot again, server owners get a bots_total setting, plus general bug fixes. Your game updates itself.",
-      "date": "2026-12-04",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.8.md",
+      "kicker": "Out now · Update 0.4.8.10",
+      "title": "The Christmas update is out",
+      "text": "The Christmas Event, Capture the Flag, a new weather and sky with snow, Christmas menus, smoother frames and rendering fixes. Your game updates itself.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md",
       "button": "Read the notes",
+      "priority": 80
+    },
+    {
+      "id": "04810-wake-frozen",
+      "kind": "event",
+      "kicker": "Event · Wake Island",
+      "title": "Wake Island Frozen",
+      "text": "The lagoon is frozen over: fight, slide and drive on the ice. Later both teams join forces against a giant Christmas tree risen from the sea, with a light show.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#the-christmas-event",
+      "button": "Read more",
+      "priority": 75
+    },
+    {
+      "id": "04810-air-raid",
+      "kind": "event",
+      "kicker": "Event · Coral Sea",
+      "title": "Santa's Air Raid",
+      "text": "Gifts under balloons, Christmas crackers, Krampus's coal depots and Santa's sleigh over Coral Sea. Every hit scores for your team.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#the-christmas-event",
+      "button": "Read more",
+      "priority": 74
+    },
+    {
+      "id": "04810-present-run",
+      "kind": "event",
+      "kicker": "Event · Iwo Jima",
+      "title": "Present Run",
+      "text": "Every flag is a Christmas tree. Carry presents to a tree your team holds, and stop the other team stealing them.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#the-christmas-event",
+      "button": "Read more",
+      "priority": 73
+    },
+    {
+      "id": "04810-ctf",
+      "kind": "update",
+      "kicker": "0.4.8.10 · New game mode",
+      "title": "Capture the Flag",
+      "text": "A new Custom Match mode on Guadalcanal: take the other team's flag from its airfield and bring it home. By ThatZaliaSGuy.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#capture-the-flag",
+      "button": "Read more",
       "priority": 70
     },
     {
-      "id": "0488-ads",
+      "id": "04810-weather",
       "kind": "update",
-      "kicker": "0.4.8.8 · Gameplay",
-      "title": "Aim down the sights",
-      "text": "Each shot's kick plays as the game animates it again, instead of being smoothed away. The steady gun now steadies your weapon only while the view turns.",
-      "date": "2026-12-04",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.8.md#gameplay",
+      "kicker": "0.4.8.10 · Weather",
+      "title": "Snow, rain and a new sky",
+      "text": "Snow, rain and wet surfaces, weather sounds, and storms from Light to Full. At night, broken lampposts go dark and lights glow in the fog. By ThatZaliaSGuy.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#weather-and-sky",
       "button": "Read more",
-      "priority": 65
+      "priority": 69
     },
     {
-      "id": "0488-bots-total",
+      "id": "04810-menus",
       "kind": "update",
-      "kicker": "0.4.8.8 · Server owners",
-      "title": "Players and bots together",
-      "text": "A new bots_total setting in server.json holds players and bots at that many while bots play: 32 on a 64 player server gives 16 players 16 bots.",
-      "date": "2026-12-04",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.8.md#server-owners",
+      "kicker": "0.4.8.10 · Menus",
+      "title": "Christmas menus",
+      "text": "The menus are dressed for Christmas, with Holiday Mayhem by ThatZaliaSGuy as the main menu music.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#christmas-menus",
       "button": "Read more",
-      "priority": 64
+      "priority": 68
     },
     {
-      "id": "0487-bots-focus",
-      "kind": "news",
-      "kicker": "What's next · Bots",
-      "title": "Our focus now: better bots",
-      "text": "We are building navigation meshes for every map and tuning how bots behave. Coming: kick a bot out of a vehicle, as in earlier Battlefield games, so bots don't hog them.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#whats-next",
+      "id": "04810-kbm-squads",
+      "kind": "update",
+      "kicker": "0.4.8.10 · Controls",
+      "title": "Keyboard, mouse and squads",
+      "text": "A native keyboard and mouse path, squad management, the round's time on every server, and boats' wakes and waves on the beach. By ThatZaliaSGuy.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#keyboard-mouse-and-squads",
       "button": "Read more",
+      "priority": 67
+    },
+    {
+      "id": "04810-performance",
+      "kind": "update",
+      "kicker": "0.4.8.10 · Performance",
+      "title": "Smoother frames",
+      "text": "No more short and long frames in turn when your graphics card is the limit, storm clouds at 43% less cost, and no more black models or band on the horizon.",
+      "date": "2026-12-14",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.10.md#performance-and-graphics",
+      "button": "Read more",
+      "priority": 66
+    },
+    {
+      "id": "04810-0489",
+      "kind": "update",
+      "kicker": "0.4.8.9 · Servers",
+      "title": "Steadier full servers",
+      "text": "Fixes for crashes on full and busy servers, a bot's place for you on a full server, and Reborn Operations rounds in Custom Match.",
+      "date": "2026-12-06",
+      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/releases/tag/v0.4.8.9",
+      "button": "Read the notes",
       "priority": 60
-    },
-    {
-      "id": "0487-bots",
-      "kind": "update",
-      "kicker": "0.4.8.7 · Bots",
-      "title": "Bots find their way",
-      "text": "Navigation meshes on Wake Island, Iwo Jima and Guadalcanal. Bots get themselves unstuck, break fences in their path and stay in a damaged vehicle while you hit it, so you get the kill.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#bots",
-      "button": "Read more",
-      "priority": 59
-    },
-    {
-      "id": "0487-gun",
-      "kind": "update",
-      "kicker": "0.4.8.7 · First person",
-      "title": "A steady gun",
-      "text": "Your gun no longer trails and snaps back on very fast turns, no longer shakes below 60 FPS, and its sway is smooth on every frame.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#gameplay",
-      "button": "Read more",
-      "priority": 58
-    },
-    {
-      "id": "0487-performance",
-      "kind": "update",
-      "kicker": "0.4.8.7 · Performance",
-      "title": "More frames, cleaner sound",
-      "text": "The game's code runs leaner on the CPU (about 9% more FPS in our tests), drawing is cheaper, and sound runs at high priority so a busy PC no longer crackles.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#performance",
-      "button": "Read more",
-      "priority": 57
-    },
-    {
-      "id": "0487-weather",
-      "kind": "update",
-      "kicker": "0.4.8.7 · Weather",
-      "title": "Rain and Night Ops fixes",
-      "text": "Rain always falls down and blows with the clouds, a destroyed house's room goes dark at night, and the seams in the ground are gone.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#graphics-and-weather",
-      "button": "Read more",
-      "priority": 56
-    },
-    {
-      "id": "0487-reports",
-      "kind": "update",
-      "kicker": "0.4.8.7 · Bug reports",
-      "title": "Report an issue in game",
-      "text": "Report an issue is now in the pause menu too, and a new logs folder keeps your last few runs, so a log you send us shows the match, not only the menu.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#logs-and-bug-reports",
-      "button": "Read more",
-      "priority": 55
-    },
-    {
-      "id": "0487-fixes",
-      "kind": "update",
-      "kicker": "0.4.8.7 · Fixes",
-      "title": "Controls, HUD and menus",
-      "text": "Diagonal mouse aim in a tank, HUD markers below 100% scale, name tags on ultrawide screens, a deploy screen crash, and backends you can switch without a restart.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#fixes",
-      "button": "Read more",
-      "priority": 54
-    },
-    {
-      "id": "0487-macos",
-      "kind": "news",
-      "kicker": "0.4.8.7 · macOS",
-      "title": "Running on Apple Silicon",
-      "text": "1943 Reborn now runs on Apple Silicon Macs through Metal, thanks to HollywoodExplorer. There is no Mac download yet.",
-      "date": "2026-12-02",
-      "link": "https://github.com/TekRantGaming/Battlefield-1943-Reborn/blob/news/notes/0.4.8.7.md#macos",
-      "button": "Read more",
-      "priority": 53
     },
     {
       "id": "discord-community",
@@ -150,12 +138,12 @@
   ],
   "upcoming": [
     {
-      "date": "2026-12-04",
-      "text": "Community Night"
+      "label": "Now",
+      "text": "Christmas Event server open"
     },
     {
       "label": "Now",
-      "text": "Update 0.4.8.8 out for everyone"
+      "text": "Update 0.4.8.10 out for everyone"
     },
     {
       "label": "Next",
