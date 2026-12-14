@@ -9,7 +9,7 @@
 // automatically sets the Intensity setting to 'Custom')".
 //
 // So there are three choices:
-//   category   Clear sky, Rain, Snow, Dust;
+//   category   Fair, Rain, Snow, Dust;
 //   line       the category's storm: None (plain rain, snow or dust), then its storms (Rain: Thunderstorm, Hurricane;
 //              Snow: Blizzard; Dust: Sandstorm);
 //   level      a storm's Storm - Light, Medium, Heavy or Full; a category's plain weather (no storm) is Fair (the user:

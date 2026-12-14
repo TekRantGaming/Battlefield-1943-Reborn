@@ -14,7 +14,7 @@ namespace weathersphere {
 
 namespace {
 constexpr LineInfo kLines[kLineCount] = {
-    {"clear", "Clear sky", kCategoryClear, 0},      {"rain", "Soft", kCategoryRain, 0},
+    {"clear", "Fair", kCategoryClear, 0},      {"rain", "Soft", kCategoryRain, 0},
     {"thunderstorm", "Thunderstorm", kCategoryRain, 0}, {"hurricane", "Hurricane", kCategoryRain, 1},
     {"snow", "Soft", kCategorySnow, 0},             {"blizzard", "Blizzard", kCategorySnow, 0},
     {"dust", "Soft", kCategoryDust, 0},             {"sandstorm", "Sandstorm", kCategoryDust, 0},

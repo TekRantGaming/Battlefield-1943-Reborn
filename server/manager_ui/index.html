@@ -421,7 +421,7 @@ header { background: url(logo) right center / contain no-repeat, #111; }
     <label class="field"><span>A day lasts, minutes (0: time stands still)</span><input type="number" id="e-dayminutes" min="0" max="1440" step="1"></label>
     <label class="field"><span>Cloud cover, %</span><input type="number" id="e-cloud" min="0" max="100" step="1"></label>
     <label class="field"><span>Cloud change rate, %</span><input type="number" id="e-cloudrate" min="0" max="100" step="1"></label>
-    <label class="field"><span>Weather type (sets the clouds, weather, wind and fog below; change them after to fine tune)</span><select id="e-wcat"><option value="clear">Clear</option><option value="rain">Rain</option><option value="snow">Snow</option><option value="dust">Dust (not drawn in the game yet)</option><option value="custom">Custom: as set below</option></select></label>
+    <label class="field"><span>Weather type (sets the clouds, weather, wind and fog below; change them after to fine tune)</span><select id="e-wcat"><option value="clear">Fair</option><option value="rain">Rain</option><option value="snow">Snow</option><option value="dust">Dust (not drawn in the game yet)</option><option value="custom">Custom: as set below</option></select></label>
     <label class="field"><span>Storm type (Soft: no storm)</span><select id="e-wstorm"></select></label>
     <label class="field"><span>Intensity (a storm's; moving the clouds, weather, wind or fog below makes it Custom)</span><select id="e-wpreset"></select></label>
     <label class="field"><span>Weather, % (0 fair, 100 a storm: mist, far rain, lightning)</span><input type="number" id="e-weather" min="0" max="100" step="1"></label>
@@ -917,13 +917,13 @@ $('e-rotation').addEventListener('change', worldLock);
 // leave cloud height, wind and cloud change rate to the owner; Your own world opens every setting.
 // The weather by category (the user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dust; and then
 // their own storm selection"; then "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full, since Fair is the
-// default weather without a storm type"): Weather type, Storm type (Soft: wet and dripping, a rare few flakes or settled dust, no storm) and a storm's Intensity, from
+// default weather without a storm type"): Weather type, Storm type (Off: no storm, wet and dripping, a rare few flakes or settled dust) and a storm's Intensity, from
 // the manager's state (gmhost.py WEATHER_LINES, the original game's measured weather). Choosing one fills in the
 // world's rows; moving one of those after makes the intensity Custom. The preset's name, storm type, temperature and
 // dust go with the server (gmhost.py --weather-preset). A server saved before has its weather's preset named by the
 // manager.
-const LINE_NAMES = { clear: 'Clear', rain: 'Soft', thunderstorm: 'Thunderstorm', hurricane: 'Hurricane', snow: 'Soft',
-  blizzard: 'Blizzard', dust: 'Soft', sandstorm: 'Sandstorm' };  // D523: Soft, a category's weather with no storm
+const LINE_NAMES = { clear: 'Off', rain: 'Off', thunderstorm: 'Thunderstorm', hurricane: 'Hurricane', snow: 'Off',
+  blizzard: 'Blizzard', dust: 'Off', sandstorm: 'Sandstorm' };  // D523, D525: Off, a category's weather with no storm (its Intensity Soft)
 const LEVEL_NAMES = { fair: 'Soft', light: 'Storm - Light', medium: 'Storm - Medium', heavy: 'Storm - Heavy',
   full: 'Storm - Full', custom: 'Custom' };
 let weatherStorm = 0, weatherFilling = false;

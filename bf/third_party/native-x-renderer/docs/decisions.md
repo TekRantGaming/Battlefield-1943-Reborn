@@ -13751,3 +13751,13 @@ WeatherSphere's test: Full under a 6 km storm gives its 200 to 219 bolts in 10 m
 With D512's measured sound set (14 Dec 2026) each strike's thunder still comes from these strikes (LightningStrikes),
 so the steps drive it; its distant-thunder bed follows the weather (ThunderDriver), which rises with the steps, and is
 silent at step 0 (no storm, Soft).
+
+## D525 — The weather menus' labels: Fair, and Off for no storm
+
+**The user, 14 Dec 2026:** "Weather type (Clear sky, Rain, Snow, Dust) wasn't supposed to replace "Fair" with "Clear
+sky". and Storm type (None/Fair, Thunderstorm, Hurricane, Blizzard, Sandstorm) was supposed to use just "Off" not
+"None/Fair"". So in Custom Match and F9 the Weather type row reads Fair, Rain, Snow, Dust, and the Storm type row
+reads Off for a category's weather with no storm (D523's Soft, which the Intensity row still shows), then
+Thunderstorm, Hurricane, Blizzard or Sandstorm. Only the names change: the preset ids sent to servers ("clear",
+"rain", "snow", "dust", ...) and every value stay as they were. WeatherSphere's LineTable names its first line Fair.
+The five translations follow (Beau temps, Heiter, Sereno, Despejado, 晴れ; the game's own word for Off).
