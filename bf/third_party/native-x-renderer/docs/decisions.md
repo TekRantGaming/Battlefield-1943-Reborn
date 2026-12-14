@@ -10725,6 +10725,11 @@ What:
 The Sketchfab models were not downloaded: their site needs a signed-in account, which a session cannot use. The
 loader reads them as they are, should TekRantGaming download them (credits then in THIRD_PARTY_NOTICES.md).
 
+Tested: run xl4, Wake Island, `{"christmas": true}`, a camera at the tree in the village's house: "gift_box.glb read
+in 13 ms: 2 parts, 836 triangles, 4 textures"; a green present with its gold ribbon at the tree's foot, in the room's
+own dim light, behind the tree's lowest branches as it should be (runs\evidence\presents_wake_xl4.png). "Christmas
+models": 0.006 to 0.013 ms a frame (90 presents on the map, 3200 x 1800).
+
 ## D322 — Capture the Flag, first slice: the rules and the HUD, on Guadalcanal (2026-12-12, Claude for Battlefield 1943 Reborn)
 
 **Why:** the user, 12 Dec 2026: "BF1942 had a native CTF game mode. Could we add that to 1943? I would test it on
@@ -10937,13 +10942,6 @@ Reach's official editing kit used as a reference only); bots playing CTF; other 
 to 19 for the official server's events, the boss and Santa's Air Raid (they were 17 and 18 on the SDK v0.12 line).
 The ticket hold is in xmas_boss.cpp's hook of sub_82335388 (Krampus has no editor_rules.cpp), and the ring pass runs
 at g_opaque_moment (the grass prototype's moment, renamed).
-
-## D480 — A level lamp on a lamppost goes out once its pole is broken (2026-12-13, Claude for Battlefield 1943 Reborn)
-
-Tested: run xl4, Wake Island, `{"christmas": true}`, a camera at the tree in the village's house: "gift_box.glb read
-in 13 ms: 2 parts, 836 triangles, 4 textures"; a green present with its gold ribbon at the tree's foot, in the room's
-own dim light, behind the tree's lowest branches as it should be (runs\evidence\presents_wake_xl4.png). "Christmas
-models": 0.006 to 0.013 ms a frame (90 presents on the map, 3200 x 1800).
 
 ## D418: Christmas sounds: carols, sleigh bells and the air raid's "Ho, ho, ho!" (docs/CHRISTMAS-EVENT.md piece 3)
 
