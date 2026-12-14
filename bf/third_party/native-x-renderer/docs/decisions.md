@@ -14414,3 +14414,30 @@ with the wind at 90 %; the wind fog off, then on, in each):
 Off. Next, a decision for the owner: whether the kit's quarter-resolution pass is worth building. It would take the
 same measured colour, so it would have the same brown cast unless the colour is chosen otherwise. Or whether D302's
 blowing snow (white, visible) stays as the wind's look.
+
+## D548: the wind fog's and the flakes' fog colour by what the wind carries (D502, D503 amended)
+
+**The user:** "the reddish color is from the dust measurement, not the blizzard".
+
+**What:** D502 took the original's Ambient Fog Color from two captures: the reddish midday value (0.084, 0.032, 0.021)
+and the night blizzard's (0.0030, 0.0039, 0.0070), mixed by the night's share. That gave both the flakes'
+p_snow_fog and D503's wind fog the reddish value by day. Per the user, that midday value is the dust's. The reference
+data has no daytime value of the snow's own. AtmosphereKit's wind fog takes "the fog the scene shows", so the
+snow's colour is now the scene's lit fog colour (k.fog). The measured reddish is kept for dust alone, mixed by the
+dust's share of what the wind carries: the dust in the air (`native_x_renderer_dust`, new, set by the match's
+climate) against the snow falling here. Without dust it is the snow's. For the flakes it is scaled by 1 / 3.51 (their
+shader multiplies by Snow Ambient). With D538 on, a flake's colour no longer reads p_snow_fog at all, so the falling
+snow was not tinted in practice; D548 corrects the value either way.
+
+**Run:** xmas_windfog2 (the radar hill; the storm held at Light, wind fog off then on; then the event off, clear at
+16.0 h with the wind at 90 %, off then on). Mean luminance (frame / bottom third, bottom-third RGB):
+- the storm at Light: off 107.5 to 108.6 / 90.8 to 91.4 (95, 90, 89); on 122.1 to 124.0 / 105.8 to 108.4
+  (109 to 112, 105 to 108, 103 to 106). The brown cast is gone: it adds a neutral grey of the snow's fog.
+- the clear wind: off 160.8 to 161.5 / 131.7 to 134.9 (D302's blowing snow over the ground); on 229.7 to 233.2 /
+  207.5 to 210.4: a whiteout over the whole view. The clear sky's bright fog x 1.3 x the wind's intensity (1.8) washes
+  it out. In the original the colour is the dark MPC value, which is far dimmer by day.
+
+**D503, update:** still off. It passes in the storm, but in a clear wind it washes the view out, and it takes the
+place of D302's blowing snow there. Open for the owner: in a wind with nothing falling and no dust, whether the wind
+fog should draw at all (the original's intensity has a wind term, but what it would carry is then nothing), and what
+daytime brightness the snow's colour should take (no measured value).
