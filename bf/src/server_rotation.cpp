@@ -1396,6 +1396,10 @@ void ServerFramePace(PPCContext& ctx, uint8_t* base, uint32_t timer, uint32_t ca
 // up to 76 ticks a tick late per 30 s at 62 bots, the case the pace's A/B called "off"). The hook lives here now;
 // developer builds still get their timer trace and call rates from dev_call_rate.cpp after it. The pace returns at once
 // for anything but a dedicated server's main loop, so a player's game pays one compare a frame.
+// Before the step, tick_rate.cpp keeps a main timer's most ticks a frame and its rate after a switch (D319, D320).
+namespace bf1943 {
+void TimerBeforeStep(uint8_t* base, uint32_t timer);  // tick_rate.cpp
+}
 #if defined(BF_DEV_TOOLS)
 namespace bf1943 {
 void DevFrameTimerStep(uint8_t* base, uint32_t timer, uint32_t caller,
@@ -1409,6 +1413,7 @@ REX_HOOK_RAW(sub_822C7388) {
 #if defined(BF_DEV_TOOLS)
   const auto in = std::chrono::steady_clock::now();
 #endif
+  bf1943::TimerBeforeStep(base, timer);
   __imp__sub_822C7388(ctx, base);
   bf1943::ServerFramePace(ctx, base, timer, caller);
 #if defined(BF_DEV_TOOLS)

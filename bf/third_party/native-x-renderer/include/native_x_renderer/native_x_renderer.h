@@ -791,6 +791,14 @@ void SetMainCameraEye(const float* eye);
 // to its weapon view this frame: the world's camera has another); null: none. From the game's thread, each frame it
 // applies.
 void SetWeaponLayerMove(const float* move, float fov_degrees);
+// D551: the flag the local player holds in first person drawn in the first person weapon's pass, so the hands and it
+// hide each other as one model (the user, 14 Dec 2026: "The pole and flag asset needs to be in the actual hand and
+// weapon projection space"). The game draws the world, clears the depth and then draws the weapon and the hands, so a
+// world draw is always behind them. `pole` and `flag`: each model's world matrix as the game sets it (4 x 4, rows: its
+// three axes then its place, metres); null: not held. The world's draws in the nearest depth range with that matrix
+// among their vertex constants (three registers, its columns: the place in the fourth) are kept and drawn again before
+// the weapon's first draw. From the game's thread, each frame it applies (a quarter second without ends it).
+void SetHeldFlagMatrices(const float* pole, const float* flag);
 // The game's crosshair not drawn for the next quarter second (Battlefield 1943: aiming down an SMG's own sights, as
 // its rifles and pistols hide it): HUD draws (no depth test) from the crosshair sheet (256 x 256, 8_8_8_8) are left
 // out. From the game's thread, each frame it applies.

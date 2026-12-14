@@ -14,6 +14,9 @@
 //   kMusicDuckDb, where it is silent, and brought back over kDuckUp once the voice ends or is cut (MusicDuck).
 // - Its volume: Settings > Audio > Voice-over volume (bf_voiceover_volume) times the master volume; at 0 nothing
 //   plays and the music is not lowered.
+// - On or off (bf_voiceover; the user, 12 Dec 2026: "Have a way to disable the dumb voice over"): Settings > Audio >
+//   Voice-over, or the VOICE-OVER chip at the top right of every page that speaks (VoiceOverChip). Off stops the line
+//   at once; on again plays the screen's line from its start.
 //
 // The files: data/voice/<code>/<line>.mp3 (en, fr, de, it, es, ja), each with the .txt of what it says.
 
@@ -36,6 +39,7 @@
       if (v.empty()) v = rex::cvar::GetFlagByName(name);
       return v.empty() ? std::string(fallback) : v;
     };
+    if (value("bf_voiceover", "true") == "false") return 0.0f;  // turned off (Settings > Audio, or the chip)
     const float master = float(std::atof(value("bf_master_volume", "100").c_str()));
     const float voice = float(std::atof(value("bf_voiceover_volume", "100").c_str()));
     return std::clamp(master / 100.0f, 0.0f, 1.0f) * std::clamp(voice / 100.0f, 0.0f, 1.0f);
@@ -106,7 +110,7 @@
         std::error_code ec;
         if (gain <= 0 && !VoiceSilentTest()) {
           // Muted (master or voice-over volume 0): no line is read, and the music is never lowered for it.
-          REXLOG_INFO("BF voice: {} not played (the voice-over volume or the master volume is 0)", tag);
+          REXLOG_INFO("BF voice: {} not played (the voice-over is off, or its volume or the master volume is 0)", tag);
           voiceover::Stop("muted");
         } else if (fs::exists(file, ec)) {
           REXLOG_INFO("BF voice: the screen asks for {} (page {}, step {})", tag, int(page_), SetupStep());
@@ -123,7 +127,54 @@
       vo_held_ = true;
       voiceover::Stop("the video tutorial plays");
     }
-    if (gain != vo_gain_) vo_gain_ = gain, voiceover::SetGain(gain);
+    if (gain != vo_gain_) {
+      const bool was_off = vo_gain_ <= 0;
+      vo_gain_ = gain;
+      if (gain <= 0 && !VoiceSilentTest()) voiceover::Stop("turned off or muted");  // at once, the music back with it
+      else if (was_off && !vo_key_.empty()) vo_key_.clear();  // on again: the screen's line from its start next frame
+      else voiceover::SetGain(gain);
+    }
+  }
+
+  // ---- the VOICE-OVER chip (the user, 12 Dec 2026): at the top right of every page that speaks (the language page,
+  // the first start's steps, Two ways to play), a click turns the narrator off or on. The click is the chip's alone:
+  // taken before the page is drawn (VoiceOverChipClick), the chip drawn over it after (VoiceOverChip).
+  bool VoiceOverOn() { return Cvar("bf_voiceover") != "false"; }
+  bool VoiceOverChipShown() {
+    if (!open_ || bf1943::EditorApp()) return false;
+    return page_ == Page::kLanguage || page_ == Page::kBriefing || !VoiceLineOfScreen().empty();
+  }
+  void VoiceOverChipRect(const Stage& st, ImVec2& a, ImVec2& b) {
+    const kit::Fonts& f = kit::GetFonts();
+    const std::string label = VoiceOverOn() ? TR("VOICE-OVER: ON") : TR("VOICE-OVER: OFF");
+    const float w = kit::SpacedWidth(f.typed, st(10), label, st(1.5f)) + st(24);
+    b = st.P(1240, 82), a = ImVec2(b.x - w, b.y - st(24));
+  }
+  bool VoiceOverChipClick(ImGuiIO& io) {
+    if (!VoiceOverChipShown() || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return false;
+    ImVec2 a, b;
+    VoiceOverChipRect(StageOf(io), a, b);
+    if (!ImGui::IsMouseHoveringRect(a, b)) return false;
+    io.MouseDown[0] = false;  // the page under it never sees this click (put back after the page, game_menu.cpp)
+    const bool on = !VoiceOverOn();
+    SetCvar("bf_voiceover", on ? "true" : "false");
+    settings_.Save();
+    REXLOG_INFO("BF voice: the voice-over turned {} (the chip)", on ? "on" : "off");
+    // Two ways to play's narration follows at once: from where it is, by the clock when off (BriefingPlayFrom).
+    if (page_ == Page::kBriefing && briefing_started_) BriefingPlayFrom(briefing_t_);
+    return true;
+  }
+  void VoiceOverChip(ImDrawList* d, ImGuiIO& io) {
+    if (!VoiceOverChipShown()) return;
+    const Stage st = StageOf(io);
+    const kit::Fonts& f = kit::GetFonts();
+    ImVec2 a, b;
+    VoiceOverChipRect(st, a, b);
+    const bool on = VoiceOverOn(), hover = ImGui::IsMouseHoveringRect(a, b);
+    d->AddRectFilled(a, b, hover ? IM_COL32(40, 44, 32, 235) : IM_COL32(13, 15, 11, 204));
+    d->AddRect(a, b, on ? IM_COL32(241, 234, 211, 60) : kit::kStamp, 0, 0, 1.0f);
+    kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(12), a.y + st(6.5f)), on ? kit::kCream : kit::kKhakiDim,
+                on ? TR("VOICE-OVER: ON") : TR("VOICE-OVER: OFF"), st(1.5f));
   }
 
   // The menu music's gain under a voice (the onboarding's lines, the briefing's narration): 1, or kMusicDuckDb,

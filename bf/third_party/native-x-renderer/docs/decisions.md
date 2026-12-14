@@ -13840,6 +13840,10 @@ project". Its findings were read; the code here is our own, and none of its comm
 - A release server's frame pace (tick_rate.cpp): ServerFramePace (server_rotation.cpp, bf_server_frame_pace) was called
   only from the developer build's timer hook (dev_call_rate.cpp), so release servers never paced their frames. The
   step's hook is now in all builds, the developer trace a function it calls.
+  Merged with 0.4.8.10 (14 Dec 2026): TekRantGaming's release moved the same hook to server_rotation.cpp on its own
+  (in every build since 14 Dec, the pace after the step), without this note's code. The hook stays his, the one hook
+  on the step; tick_rate.cpp's work before the step (the most ticks a frame, a switched rate) is TimerBeforeStep,
+  which his hook calls first.
 - The inputs a packet repeats and the server's input queue (net_rate.cpp, bf_net_input_scale, on): a player's game
   repeats each input in 4 packets (connection+1712+56) and the server's queue keeps counts of 3, 6, 6 and 3 (queue+24,
   +32, +40, +44), all in ticks; scaled by rate / 30 so they cover the same time (8 and 6/12/12/6 at 60). BC2's player
@@ -14811,3 +14815,87 @@ taken more often loses (captures are the tickets), equal captures end both teams
 `christmas_storm`: while a CTF round's state is fresh the world holds `CTF_CALM` (cover 0.60, weather 0.35, wind
 0.089, fog 0.12: less than the blizzard's Soft) instead of the storm's Light to Medium; the storm wanders on underneath
 and takes over again from the next round. Not tested in game, at his word ("dont test it").
+
+## D549: The flag carrier's hold in third person, and fists that do not depend on the game's fingers (the owner, 14 Dec 2026)
+
+**Decision:** a flag carrier seen from outside (ctf_pose.cpp, mode 2) holds the pole two-handed across his chest, as the
+owner's reference shots of another game's carrier do: the right upper arm hangs from a relaxed shoulder (kThirdUpperArm)
+and the elbow bends square, the forearm forward and up to the fist; the pole leans 55 degrees right of up (kThirdLeanRight)
+turned square to that forearm, over the right shoulder and down to the left hip; the left upper arm hangs a little out
+and back (kThirdLeftUpperArm) to a fist 0.5 m down the pole, just above its square base; the pole's foot 0.4 m below
+the right fist (kThirdAlong). The hold's axes come from the line between his shoulders, not his feet. Each hand is a fist
+round the pole with a straight wrist: the hand's length (its joint to the middle knuckle) along the forearm, the
+knuckles' line (little finger to index) along the pole, the index toward the flag. The left hand in third person is the
+right's mirrored: the two hands' axes are each other's with z turned over (their knuckles' places), so a finger's turn
+x, y, z, w becomes -x, -y, z, w, and its grip point the right's with z negated. Every finger joint, in both views, is
+the fit's resting turn (kFingerRest, from its skeleton dump) and then kFingerTurn's turns, blended in with the pose,
+in place of the game's own finger turn and then those turns. In the hands the flag's cloth hangs 0.7 m lower on the
+pole (ctf_world.cpp kHeldFlagDrop), its top at the pole's tip; in first person the pole's foot is 0.93 m below the fist
+(kHoldAlong, was 1.29), so the cloth's foot shows at the top right and the fist is not in it. The HUD's "You carry the
+flag: no weapon, no sprint" line is gone (the "You have the flag!" badge stays). Tests: `BF_DEV_CTF_SELF_3P` (the local
+carrier posed as another's, seen with the free camera), `BF_DEV_CTF_NEAR_TEAM=<1|2>` (the flags' test set once he is
+on that team at its base, after the pause's Change Team; passed to the host process), `BF_DEV_CTF_FINGERS` (each
+finger joint's turn, in and out).
+
+**Why:** the owner, of the carrier seen gripping a pole planted on the ground: "lift it and fix the hands and arms",
+then "the pole is also tilted the wrong way", "Flag pole should run over the right shoulder", "shift the hand hold
+further down, just above the square base", "the arm is bent 90 degrees at the elbow, squaring the forearm with the
+flag pole", "The standing character has a bladed-stance", and "Just mirror the grip from the right hand and ensure it's
+around the pole". The root's first row is the soldier's left (the pole leaned to his left, run ctf3p9), so his right
+is taken from forward and up as the camera's is. The game's finger turns under ours differ between the sides and over
+time (runs ctffus and ctffjp: Japan's first person hand stood open, and the US one had opened since D551's commit); from
+the fit's own resting pose both close alike (runs ctfgus, ctfgjp). The first person view spreads the pole about 1.9
+times (InArmsView), so 0.79 put the cloth out of sight and the square base in the fist, and 1.08 left the cloth down the
+right side (runs ctffp1 to ctffp3). Bots do not carry flags yet (the owner: a task for the bots' work later), so the
+third person hold was seen on the local soldier only, both sides and two kits.
+
+## D550: The held flag's sway, and a running carrier kept in his pose (the owner, 14 Dec 2026)
+
+**Decision:** the flag carrier's hold moves (ctf_pose.cpp, Sway). Standing, a slow breath: the right hand a few
+millimetres up and down and from side to side (0.22 and 0.11 cycles a second), the pole's lean rocking about 0.7
+degrees. Walking, as far as his speed over the ground (eased over 0.15 s, full at 3 m/s): a bob of 1.2 cm at each step
+and 1 cm from side to side at each stride (a stride about 1.6 m, longer as he goes faster), the pole swaying 2 degrees
+to the side and 1 forward. Third person moves the hands half as far (his body's own walk moves his shoulders). First
+person, the hands lag behind the view's turns, 2 cm at a radian a second and 3.5 at most, eased back over 0.1 s, and
+the pole leans with them. The left hand follows on the pole. `BF_DEV_CTF_SWAY=<scale>` (tests) scales it all.
+A carrier is matched to a body by his soldier's own place (ctf_world.cpp's CarrierSoldier, NoteCarrierBody) when
+known within 0.3 s, else by the host's place for him; a body already posed as a carrier seen keeps its pose within 3 m
+(a new one is taken within 1.3), and the pole in the hands is found within 3 m of him. While the admin's free camera
+flies, the local carrier is posed as another carrier is (the game draws his whole body) and nothing within 2.5 m of
+the camera is posed (the first person arms): this replaces D549's `BF_DEV_CTF_SELF_3P`. The pose's log says only its
+changes. `BF_DEV_HUMANS_TEAM` reaches the host process (a test soldier on Japan's side from the start).
+
+**Why:** the owner: "let's continue with idle sway and what it looks like in movement for both first and 3rd
+person", and of a walking carrier: "One of your shots doesn't have the pole in the hands". The host's place for a
+running carrier trails him by up to about 3 m: past 1.3 m the pose let go for 0.2 s at a time (run ctfsway4); matched
+by his soldier's place it did not let go (runs kit_jp_lsr, kit_jp_lsl, kit_us_lsr, kit_us_lsl). With the free camera
+the first person flag hung before the camera (runs ctfsway2, ctfsway3). All six soldiers, both sides' Infantry,
+Rifleman and Scout, hold it alike (runs ctfsway2, ctfsway6 and the four above; a kit's stick press must come after the
+loading screen's A).
+
+> **Numbering (14 Dec 2026):** D551 below was D528 when written, a number Krampus had already given to the level
+> lamps on broken lampposts (PR #163); its code comments and logs say D551.
+
+## D551: The held flag drawn in the first person weapon's pass (the owner, 14 Dec 2026)
+
+**Decision:** while the local player carries a Capture the Flag flag in first person, the game gives the renderer the
+pole's and the flag's world matrices as it sets them (`SetHeldFlagMatrices`). A draw with one of them among its vertex
+constants (three consecutive registers, its columns, the place in the fourth) is the held flag's; those in the nearest
+depth range are kept (pipeline, constants, textures, viewport) and drawn again just before the next first person weapon
+draw that is not one of them, into its targets: the hands then test their depth against the pole's. A kept draw whose
+targets' formats differ from the weapon's is not drawn (counted in the log, every 10 s). Diagnosis aids:
+`NXR_HELD_LOG=1` (the weapon pass's depth state and the depth clears after it), `NXR_HELD_TRACE=<s>` (one frame's draws
+and depth clears in order, that long after the flag is taken).
+
+**Why:** the owner: "The pole still isn't in the hands, it's in the world", then "The pole and flag asset needs to be
+in the actual hand and weapon projection space". The game draws a frame so (run ctfreach6's trace): a depth clear, the
+arms, the world's nearest range with the held pole in it (tested against the arms), the farther ranges, the
+transparent draws with the flag's cloth, a depth clear, then the arms again, which are what is seen. The pole's own draw
+is under the second arms whatever their depths: in run ctfreach2 the knuckles were 3 to 4.5 cm behind the pole's line
+and drawn over it. Drawn again after that clear, the pole hides the hand where it is nearer (run ctfreach7: the fingers
+over it, the pole over the palm). The pole is in the arms' projection already: ctf_pose.cpp's InArmsView spreads it
+across the view by the two fields of view's ratio about the eye, depth left alone, which is the same as the weapon's
+projection. (ClassifyWeapon takes the pole's draws for the weapon's, why is not known: the replay waits for a weapon draw
+that is not the flag's.) The world's nearest range has the weapon's depth range (1 to about 0.013), so the kept draws keep their own
+viewport. Matching by the eye in the model's space (as D154 finds its models) found nothing: these draws'
+world-view-projection is the camera's alone, the world matrix apart (run ctfreach3).

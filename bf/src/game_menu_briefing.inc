@@ -5,8 +5,9 @@
 // voice-over) is drawn here as it was: the same scenes, timed to the words of data\briefing\two_ways_to_play.wav.
 //
 // Two places show it:
-// - the first start, step 8 of 9, before Ready: Continue opens only once the voice-over has played to its end (his
-//   words: "It can't be skipped until its voice-over audio has finished playing");
+// - the first start, step 8 of 9, before Ready. Continue works at any time (the user, 12 Dec 2026: "don't make any of
+//   the pages timed. A player should be able to click through all steps manually as fast as they wish"); until then
+//   it opened only once the voice-over had played to its end (TekRantGaming's first rule);
 // - Quick Play and Server Browser, for a player whose setup was done before this page existed: once, before the
 //   server type page, with Skip ("when the user clicks server browser or quick play ... it will remember if it's been
 //   played before and won't play the next time ... on that version, be a skip option").
@@ -73,7 +74,7 @@
   bool briefing_setup_ = true;     // the first start's step (no Skip), or Quick Play's and Server Browser's (Skip)
   bool briefing_quick_ = false;    // from Quick Play (else Server Browser): where it goes on to
   bool briefing_started_ = false;  // the voice (or the clock) runs from briefing_from_
-  bool briefing_done_ = false;     // heard to the end once: Continue opens
+  bool briefing_done_ = false;     // heard to the end once (Continue works before it too)
   bool briefing_sound_ = false;    // the voice-over plays (else the clock keeps its time)
   double briefing_from_ = 0;       // where the voice (or the clock) started, seconds into the recording
   double briefing_clock_at_ = 0;   // FamilyClock() when the clock started
@@ -82,7 +83,6 @@
   bool briefing_wipe_held_ = false;  // the player moved the same-spot slider (this beat)
   float briefing_wipe_ = 100;       // where they left it: 0 all Reborn Operations, 100 all Classic
   int briefing_wipe_beat_ = -1;
-  double briefing_locked_said_ = -100;
 
   fs::path BriefingDir() const { return ExecutableDir() / "data" / "briefing"; }
   fs::path BriefingWav() const { return BriefingDir() / "two_ways_to_play.wav"; }
@@ -577,7 +577,7 @@
     briefing_max_ = std::max(briefing_max_, briefing_t_);
     if (!briefing_done_ && briefing_max_ >= length - 0.05) {
       briefing_done_ = true;
-      REXLOG_INFO("BF briefing: heard to the end ({:.1f} s): Continue opens", length);
+      REXLOG_INFO("BF briefing: heard to the end ({:.1f} s)", length);
     }
     const double t = briefing_t_;
     // ---- the frame: the setup's (its rail, step 8 of 9), or the menu's with the paper in the middle
@@ -594,10 +594,8 @@
       MenuFoot(d, st);
     }
     // ---- the prompts (first: a click on one is that button's press this frame)
-    const int left = int(std::ceil(std::max(0.0, length - briefing_max_)));
     std::vector<Cue> cues;
-    cues.push_back({kit::Button::kA, briefing_done_ ? std::string(TR("CONTINUE")) : TRF("CONTINUE IN {}", fmt::format("{}:{:02}", left / 60, left % 60)), "",
-                    briefing_done_});
+    cues.push_back({kit::Button::kA, TR("CONTINUE"), "", true});
     if (!briefing_setup_) cues.push_back({kit::Button::kX, TR("SKIP")});
     cues.push_back({kit::Button::kY, TR("REPLAY")});
     int beat = 0, cue = 0;
@@ -674,7 +672,7 @@
         const std::string label = TR(kBriefChapters[b]);
         kit::Spaced(d, f.typed, st(8), ImVec2(x + st(5), b0.y + st(16)), col, label, st(1.2f));
         const ImVec2 h0(x - st(4), b0.y - st(6)), h1(x + st(5) + kit::SpacedWidth(f.typed, st(8), label, st(1.2f)), b0.y + st(30));
-        if (heard && ImGui::IsMouseHoveringRect(h0, h1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked_chapter = b;
+        if (ImGui::IsMouseHoveringRect(h0, h1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked_chapter = b;
       }
       const std::string tl = briefing_done_ ? "" : fmt::format("{}:{:02}", int(std::ceil(length - t)) / 60, int(std::ceil(length - t)) % 60);
       const float tw = kit::SpacedWidth(f.typed, st(11), tl, st(1.6f));
@@ -682,26 +680,19 @@
     }
     // ---- the buttons
     auto go_chapter = [&](int b, const char* why) {
-      const double s0 = start_of(b);
-      if (s0 > briefing_max_ + 0.01) return;
+      const double s0 = start_of(b);  // any chapter, heard or not (nothing on this page waits)
       REXLOG_INFO("BF briefing: {} ({}, {:.1f} s)", why, kBriefChapters[b], s0);
       BriefingPlayFrom(s0);
     };
     if (clicked_chapter >= 0) go_chapter(clicked_chapter, "a chapter heard again");
     else if (in.left) go_chapter(std::max(0, t - start_of(beat) > 2.0 ? beat : beat - 1), "back a chapter");
-    else if (in.right && beat + 1 < kBriefBeats) go_chapter(beat + 1, "on a chapter (heard already)");
+    else if (in.right && beat + 1 < kBriefBeats) go_chapter(beat + 1, "on a chapter");
     if (in.y) {
       REXLOG_INFO("BF briefing: replay from the start");
       BriefingPlayFrom(0);
       return;
     }
-    if (in.accept) {
-      if (briefing_done_) return BriefingFinish("heard to the end");
-      if (FamilyClock() - briefing_locked_said_ > 2) {
-        briefing_locked_said_ = FamilyClock();
-        REXLOG_INFO("BF briefing: A while the voice-over plays ({:.0f} s left): Continue opens at its end", length - briefing_max_);
-      }
-    }
+    if (in.accept) return BriefingFinish(briefing_done_ ? "heard to the end" : "continued before the end");
     if (in.x && !briefing_setup_) return BriefingFinish("skipped");
     if (in.back) {
       BriefingStop();

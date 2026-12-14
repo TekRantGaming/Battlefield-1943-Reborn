@@ -208,9 +208,11 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_DEV_SQUAD_AS=", 16) == 0 ||  // squads' tests (squads.cpp)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_STORM_WANDER=", 20) == 0 ||  // D522's timer, short
                               _wcsnicmp(entry.c_str(), L"BF_DEV_CTF_NEAR=", 16) == 0 ||  // Capture the Flag's (ctf.cpp)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_CTF_NEAR_TEAM=", 21) == 0 ||  // (for one team's soldier)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_CTF_OWN_DROPPED=", 23) == 0 ||  // its return's test
                               _wcsnicmp(entry.c_str(), L"BF_BENCH_EXPLODE=", 17) == 0 ||  // the props blown up on cue
                               _wcsnicmp(entry.c_str(), L"BF_BENCH_DIR=", 13) == 0 ||      // (bench_explode.cpp, D528)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_HUMANS_TEAM=", 19) == 0 ||  // the player's side (team_balance.cpp)
                               _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0;
 #else
       const bool for_server = false;

@@ -190,22 +190,48 @@
         page_ = Page::kAllSet, allset_row_ = 0;
         break;
       case Page::kBriefing: page_ = Page::kAllSet, allset_row_ = 0; break;
-      case Page::kAllSet:
-        settings_.values["launcher_setup"] = "done";
-        settings_.values["last_version"] = BfVersion();  // a first install has nothing new to be told (What's new)
-        settings_.Save();
-        setup_active_ = false;
-        whats_new_pending_ = false;
-        REXLOG_INFO("BF launcher: setup finished");
-        page_ = Page::kHome, home_row_ = 0;
-        // Settings the game takes only at the start were chosen: it starts again now, so the first match already
-        // runs with them (and its frame rate is the one the player will keep). Before the game runs (the launcher
-        // first) they apply at Play: only the window's own (monitor, size, VSync) would need it.
-        if (RestartPending()) RestartForSettings("the setup's end");
-        break;
+      case Page::kAllSet: FinishSetupPages("finished"); break;
       default: break;
     }
     row_ = 0, scroll_ = 0, sub_ = kSubNone;
+  }
+  // The setup done (Ready's A, or skipped after the name): remembered, then Home.
+  void FinishSetupPages(const char* how) {
+    settings_.values["launcher_setup"] = "done";
+    settings_.values["last_version"] = BfVersion();  // a first install has nothing new to be told (What's new)
+    settings_.Save();
+    setup_active_ = false, setup_skip_ask_ = false;
+    whats_new_pending_ = false;
+    REXLOG_INFO("BF launcher: setup {}", how);
+    page_ = Page::kHome, home_row_ = 0;
+    // Settings the game takes only at the start were chosen: it starts again now, so the first match already
+    // runs with them (and its frame rate is the one the player will keep). Before the game runs (the launcher
+    // first) they apply at Play: only the window's own (monitor, size, VSync) would need it.
+    if (RestartPending()) RestartForSettings("the setup's end");
+  }
+  // Once the name is saved in the setup (the user, 12 Dec 2026: "after inputing their name, skip straight to the
+  // game"; never skipped by itself): the rest of the setup, or the main menu with the settings Auto detect picks for
+  // this PC (the settings pages' Start) and open mic, the voice chat page's own default. Everything is in Settings.
+  void SetupSkipPage(ImDrawList* d, ImGuiIO& io, Input in) {
+    NotePage("setup skip question");
+    const Stage st = StageOf(io);
+    Chrome(d, io, st, 2, SceneBehind() ? 0.82f : 0);
+    if (!Settled()) in = {};
+    bool skip = false;
+    if (!Question(d, io, st, TR("NAME SAVED"),
+                  TR("Go on with the setup, or skip to the main menu with settings picked for your PC and open mic "
+                     "voice chat. All of it is in Settings."),
+                  TR("Keep setting up"), TR("Skip to the menu"), in, skip))
+      return;
+    setup_skip_ask_ = false;
+    if (!skip) {
+      REXLOG_INFO("BF launcher: the setup goes on after the name");
+      SetupNext();
+      return;
+    }
+    AutoDetect();
+    if (settings_.Get("cvar.bf_voice_mode", "").empty()) SetCvar("bf_voice_mode", "open");
+    FinishSetupPages("skipped after the name (auto detect, open mic)");
   }
   void SetupBack() {
     switch (page_) {
@@ -1048,6 +1074,7 @@
   // The name from Settings or Home (done empty) or in the setup (setup true).
   void BeginAccount(bool setup) {
     name_setup_ = setup;
+    setup_skip_ask_ = false;
     name_text_ = settings_.Get("player_name", "");
     // The name made up at an earlier start (Soldier and four digits): the player types their own.
     if (name_text_.size() == 11 && name_text_.rfind("Soldier", 0) == 0 && settings_.Get("player_name_chosen", "") != "1")
@@ -2827,7 +2854,14 @@
       else
         ::weathersphere::PresetFromId(id, pm_line_, pm_level_);
     }
-    if (std::find(std::begin(kPmTicks), std::end(kPmTicks), pm_tick_) == std::end(kPmTicks)) pm_tick_ = 60;
+    // (A developer build keeps the experimental 75 and 100 from the settings file, for tools/tick_check.py's runs; the
+    // menu still offers 30 and 60 only.)
+#if defined(BF_DEV_TOOLS)
+    const bool dev_rate = pm_tick_ == 75 || pm_tick_ == 100;
+#else
+    constexpr bool dev_rate = false;
+#endif
+    if (!dev_rate && std::find(std::begin(kPmTicks), std::end(kPmTicks), pm_tick_) == std::end(kPmTicks)) pm_tick_ = 60;
     pm_edit_ = -1;  // the on screen keys never left open from an earlier visit
     pm_dn_ = settings_.Get("private_match_day_night", "0") == "1";
     pm_time_ = std::clamp(float(std::atof(settings_.Get("private_match_time", "16").c_str())), 0.0f, 23.5f);

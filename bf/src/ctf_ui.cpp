@@ -56,9 +56,7 @@ REXCVAR_DECLARE(double, bf_fov);  // fov.cpp: the angle across at 16:9 (0: the g
 
 namespace bf1943 {
 extern std::atomic<float> g_view_fov;  // fov.cpp: the main camera's vertical field of view as rendered (radians)
-// hud_glyphs.cpp: a button's name for a prompt in words: the keyboard's key for the infantry's `row` while the keyboard
-// was used last, else the controller's `button` in the chosen style ("B", PlayStation's "CIRCLE").
-std::string PromptKeyName(const char* row, const char* button);
+void FlashCall(const std::string& path);  // auto_join.cpp: a call queued into the game's Flash (its "call:" form)
 }  // namespace bf1943
 
 namespace bf1943::ctf {
@@ -255,8 +253,12 @@ std::string g_event_line;
 
 }  // namespace
 
+// The use key's prompt DrawOverlay finds (0 none, 1 "to take the flag", 2 "to pick up the flag"); HudTick shows it.
+std::atomic<int> g_game_prompt{0};
+
 void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
   const View v = Current();
+  g_game_prompt.store(0, std::memory_order_relaxed);  // (until the prompt below says)
   if (!v.on || io.DisplaySize.x < 16 || io.DisplaySize.y < 16) return native_x_renderer::SetGroundRings(nullptr, 0);
   const double now = ImGui::GetTime();
   if (v.event_id && v.event_id != g_event_seen) {
@@ -268,6 +270,10 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
     return native_x_renderer::SetGroundRings(nullptr, 0);  // (no rings on the ground either)
   ImDrawList* d = ImGui::GetForegroundDrawList();
   const Stage st = StageOf(io);
+  struct Prompt {  // the take prompt HudTick shows (0 none, 1 take, 2 pick up), set once as this returns
+    int value = 0;
+    ~Prompt() { g_game_prompt.store(value, std::memory_order_relaxed); }
+  } prompt;
   const kit::Fonts& f = kit::GetFonts();
   // The ticket bars, one segment for each capture that wins: the marks between the segments, over each bar's channel
   // (the bars themselves its tickets left, the hook below). The player's team's bar is the left one.
@@ -377,10 +383,11 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
       }
     }
   }
-  // The use key's prompt (the user, 14 Dec 2026: "we need a prompt with the use key to take or pickup the flag"): on
-  // foot, carrying none, within reach of the other team's flag at its base or lying (2.8 m across from the camera,
-  // inside the host's 3 m; not while its own team holds its zone): "[B] TAKE THE FLAG" or "[B] PICK UP THE FLAG", the
-  // button in the player's prompt style (hud_glyphs.cpp). While it shows, his use key asks the host (CarrierInput).
+  // The use key's prompt (the user, 14 Dec 2026: "we need a prompt with the use key to take or pickup the flag"; and
+  // "Use the existing interaction prompts we have in the game"): on foot, carrying none, within reach of the other
+  // team's flag at its base or lying (2.8 m across from the camera, inside the host's 3 m; not while its own team
+  // holds its zone). HudTick shows it as the HUD's own interaction prompt; while it shows, his use key asks the host
+  // (CarrierInput).
   if (Cam cam; !Carrying() && OnFoot() && MakeCam(cam, io)) {
     const int mine = comms::Team();
     for (int t = 0; t < 2 && (mine == 1 || mine == 2); ++t) {
@@ -390,29 +397,20 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
       const float dx = fl.pos[0] - cam.pos[0], dz = fl.pos[2] - cam.pos[2], dy = fl.pos[1] - cam.pos[1];
       if (dx * dx + dz * dz > 2.8f * 2.8f || dy < -5.5f || dy > 2.5f) continue;
       TakePromptShown();
-      const std::string key = PromptKeyName("interact", "b");
-      const std::string line = fl.state == kHome ? TR("TAKE THE FLAG") : TR("PICK UP THE FLAG");
-      const float kw = kit::TextWidth(f.ui_bold, st(14), key) + st(14), lw = kit::TextWidth(f.ui_bold, st(14), line);
-      const float w = kw + st(10) + lw + st(28), y = st.P(0, 470).y;
-      const ImVec2 a(st.P(640, 0).x - w * 0.5f, y), b(a.x + w, y + st(28));
-      d->AddRectFilled(a, b, kit::kStrip);
-      const ImVec2 k0(a.x + st(10), a.y + st(4)), k1(k0.x + kw, b.y - st(4));
-      d->AddRectFilled(k0, k1, kit::kStripText, st(3));
-      d->AddText(f.ui_bold, st(14), ImVec2(k0.x + st(7), a.y + st(6)), kit::kStrip, key.c_str());
-      d->AddText(f.ui_bold, st(14), ImVec2(k1.x + st(10), a.y + st(6)), kit::kStripText, line.c_str());
+      prompt.value = fl.state == kHome ? 1 : 2;
       break;
     }
   }
-  // The carrier's own rules, while he carries a flag (ctf.cpp CarrierInput).
-  bool seated = false;  // his own flag's carrier (he) sits in a vehicle or a gun: none of these rules there
-  for (const Flag& fl : v.flags) seated = seated || (fl.state == kCarried && comms::IsMe(fl.carrier_name) && fl.carrier_seated);
-  if (Carrying() && !seated) {
-    const std::string line = TR("You carry the flag: no weapon, no sprint. Switch weapon to drop it.");
-    const float w = kit::TextWidth(f.ui_bold, st(12), line) + st(24);
-    const float y = st.P(0, 600).y;
-    const ImVec2 a(st.P(640, 0).x - w * 0.5f, y), b(a.x + w, y + st(22));
-    d->AddRectFilled(a, b, kit::kStrip);
-    d->AddText(f.ui_bold, st(12), ImVec2(a.x + st(12), a.y + st(4)), IM_COL32(255, 210, 90, 255), line.c_str());
+  // The carrier's badge (the user, 14 Dec 2026: "put a flag icon above the ammo counter that also says \"You have the
+  // flag!\" on the player's HUD"): the flag he carries, its national flag, and the line under it, just above the
+  // game's ammo counter (its top at about 1147, 560 on the stage, measured from run ctfpose8's shots); seated too.
+  for (const Flag& fl : v.flags) {
+    if (fl.state != kCarried || !comms::IsMe(fl.carrier_name)) continue;
+    const float cx = 1147, bottom = 522, w = 48, h = 30;
+    FlagPicture(d, fl.team, st.P(cx - w * 0.5f, bottom - h), st.P(cx + w * 0.5f, bottom));
+    Label(d, f.ui_bold, st(15), st.P(cx, 0).x, st.P(0, bottom + 5).y, IM_COL32(255, 210, 90, 255),
+          TR("You have the flag!"));
+    break;
   }
   // The last event, 4 s.
   if (!g_event_line.empty() && now - g_event_at < 4.0) {
@@ -424,8 +422,8 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
   }
 }
 
-// The national flag in each ticket bar (the HUD movie's _root.fCap.home.flag and .away.flag) blinks while its team's
-// flag is taken, four times a second as the game's own flags do; set when that changes, and again four times a second
+// The national flag in each ticket bar (the HUD movie's _root.fCap.home.flag and .away.flag) blinks (fades to a
+// quarter) while its team's flag is taken, four times a second as the game's own flags do; set when that changes, and again four times a second
 // (the HUD movie is made again with each level; the bars go while the player is dead): whether the bars are there is
 // what DrawOverlay goes by.
 void HudTick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool level_loaded) {
@@ -447,13 +445,56 @@ void HudTick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool level_loaded) {
       const int team = k == 0 ? mine : 3 - mine;
       if (v.flags[team - 1].state == kCarried && blink) want[k] = 0;
     }
-  } else {
+  }
+  // The ammo counter greyed out while the player carries a flag on foot (the user, 14 Dec 2026: "grey-out the ammo
+  // counter on the HUD when the player has the flag"): the HUD movie's two ammo clips (the game shows and hides them
+  // by these names: gameEventListener.ammoC, ammoHide) at a third of their opacity, the white counter grey over the
+  // picture; whole again when he lets it go. Set again four times a second (the movie is made again with each level).
+  {
+    static const std::vector<std::string> kAmmoClips = {"_root.ammoBar", "_root.ammoClipBar"};
+    static int ammo_shown = 100;
+    const int alpha = on && Carrying() && OnFoot() ? 35 : 100;
+    if (alpha != ammo_shown || (again && alpha != 100)) {
+      const int set = SetClipMembers(ctx, base, ui, kAmmoClips, "_alpha", alpha);
+      if (set >= 0) ammo_shown = alpha;
+    }
+  }
+  // The take prompt as the HUD's own interaction prompt (the user, 14 Dec 2026: "Use the existing interaction prompts
+  // we have in the game"): its kit pick-up frame (_root.interactives.types frame 8, "kitInteraction": "PRESS [B]"
+  // and a message laid out by their widths, as the game's own prompts are), our line set in its message (the HUD's
+  // text component shows a text that is no string key as it is: TR() has translated it), the frame's kit icons
+  // hidden. Shown again each second while it applies (the game may hide its prompt for its own); hidden as the
+  // game's own are (startHide). (Its frame "flag" is unfinished art in the game's HUD: not used.)
+  {
+    static int prompt_shown = 0;
+    static auto prompt_again = std::chrono::steady_clock::time_point{};
+    const int prompt = on ? g_game_prompt.load(std::memory_order_relaxed) : 0;
+    if (prompt != prompt_shown || (prompt && now >= prompt_again)) {
+      if (prompt) {
+        FlashCall("call:_root.interactives|gotoAndStop|2");  // its "delay" frame: shown
+        FlashCall("call:_root.interactives|setInteraction|8");
+        FlashCall(std::string("call:_root.interactives.types.message|setValue|") +
+                  (prompt == 1 ? TR("TO TAKE THE FLAG") : TR("TO PICK UP THE FLAG")));
+        prompt_again = now + std::chrono::seconds(1);
+      } else {
+        FlashCall("call:_root.interactives|startHide");
+      }
+      prompt_shown = prompt;
+    }
+    if (prompt_shown) {
+      static const std::vector<std::string> kIcons = {"_root.interactives.types.icons"};
+      SetClipMembers(ctx, base, ui, kIcons, "_visible", 0);
+    }
+  }
+  if (!on) {
     g_bars_up.store(false, std::memory_order_relaxed);
     if (shown[0] == 1 && shown[1] == 1) return;  // nothing of ours to undo
   }
   for (int k = 0; k < 2; ++k) {
     if (want[k] == shown[k] && !again) continue;
-    const int set = SetClipMembers(ctx, base, ui, kFlagClip[k], "_visible", want[k]);
+    // Faded, not hidden, in the blink's off quarters: hidden, the bar's white plate under it showed (the user, 14 Dec
+    // 2026: "the JP flag is missing from the top bar").
+    const int set = SetClipMembers(ctx, base, ui, kFlagClip[k], "_alpha", want[k] ? 100 : 25);
     shown[k] = set > 0 ? want[k] : -1;
     if (on && again) found[k] = set > 0;
   }
