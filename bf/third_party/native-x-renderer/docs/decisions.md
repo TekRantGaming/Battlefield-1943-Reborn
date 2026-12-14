@@ -14146,4 +14146,8 @@ does (D528), so a white grass layer drew a glowing yellow wherever the lying sno
 - **Not D528's swap:** the terrain's 296 pixel shaders name their samplers generically (sampler_Texture2,
   sampler_ColorDetail at registers 1 to 9; their constant tables), so the colour map's fetch constant is not known
   for each; patching them would need each shader's microcode read. Not drawing the white copy takes the cause away.
-- **Not yet run:** this came after the last launch (xmas_white530). D530 still greys what yellow is left.
+**Run:** xmas_d531 (the same stops; 1 to 4 on, D531 off at 83 s, 6 to 9 off; D528 to D530 on throughout). On, the
+snow's edges meet the rock and ground with no band: off, D530's grey shows as cool blue-grey bands along them (stop 1)
+and as peach-tan bands round the rocks in the far view (stop 4 against 9). Stop 3's rock halo, pale off, is gone on.
+The close blades' colour is the same on and off (stop 2's crop 105, 98, 97 against 109, 102, 101): D528 to D530 set
+it.
