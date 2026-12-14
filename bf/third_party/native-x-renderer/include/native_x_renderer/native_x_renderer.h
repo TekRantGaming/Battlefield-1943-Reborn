@@ -759,7 +759,7 @@ void SetAttachedCameraMove(const float* position, const float* move, const float
 // to its weapon view this frame: the world's camera has another); null: none. From the game's thread, each frame it
 // applies.
 void SetWeaponLayerMove(const float* move, float fov_degrees);
-// D528: the flag the local player holds in first person drawn in the first person weapon's pass, so the hands and it
+// D551: the flag the local player holds in first person drawn in the first person weapon's pass, so the hands and it
 // hide each other as one model (the user, 14 Dec 2026: "The pole and flag asset needs to be in the actual hand and
 // weapon projection space"). The game draws the world, clears the depth and then draws the weapon and the hands, so a
 // world draw is always behind them. `pole` and `flag`: each model's world matrix as the game sets it (4 x 4, rows: its

@@ -315,7 +315,7 @@ bool AwayMatrices(const uint8_t* base, int team, float pole[16], float flag[16])
   for (int k = 0; k < 3; ++k) flag[12 + k] += along * m[4 + k];
   if (first_person) {
     InArmsView(pole, true), InArmsView(flag, false);
-    PublishHeld(pole, flag);  // D528: drawn with the hands, not behind them
+    PublishHeld(pole, flag);  // D551: drawn with the hands, not behind them
   }
   return true;
 }

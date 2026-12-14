@@ -2231,7 +2231,7 @@ enum class Binding { kUnknown, kDepthOnly, kWithColor };
 }  // namespace native_x_renderer::renderer
 namespace native_x_renderer {
 void DumpNextDraws(int count);  // draw.cpp
-void NoteDepthClear();  // draw.cpp (D528: the held flag's diagnosis)
+void NoteDepthClear();  // draw.cpp (D551: the held flag's diagnosis)
 bool ObjectMotionBlurPaused();  // native_x_renderer.cpp: SetObjectMotionBlurPaused within a quarter second
 }
 namespace native_x_renderer::renderer {
