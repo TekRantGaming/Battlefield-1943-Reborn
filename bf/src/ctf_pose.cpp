@@ -320,7 +320,9 @@ Quat Nlerp(Quat a, Quat b, float t) {
 constexpr int kRightArm = 17, kRightForeArm = 21, kRightHand = 25, kLeftArm = 16, kLeftForeArm = 20, kLeftHand = 24;
 // The twist bones between them (each turns only about its own bone's line): arm, roll, forearm, roll, hand.
 constexpr int kRightArmRoll = 19, kRightForeArmRoll = 23, kLeftArmRoll = 18, kLeftForeArmRoll = 22;
-constexpr int kSpine4 = 13, kWeaponRoot0 = 8, kWeaponRoot1 = 9, kRightIndex1 = 99, kRightPinky1 = 106;
+// The knuckles' joints (the hand's own axes from them: third person's grip).
+constexpr int kRightMiddle1 = 97, kLeftMiddle1 = 98;
+constexpr int kWeaponRoot0 = 8, kWeaponRoot1 = 9, kRightIndex1 = 99, kRightPinky1 = 106;
 // The left hand's knuckles: in first person it holds the pole below the right (the user, 14 Dec 2026, of the
 // reference: "Left hand is also around the flag, lower just partially off screen").
 constexpr int kLeftIndex1 = 100, kLeftPinky1 = 105;
@@ -349,6 +351,43 @@ constexpr FingerTurn kFingerTurn[] = {
     {101, 0, true, false, -77.4f, 6.9f, 17.5f}, {111, 1, true, false, 5.5f, 0.6f, -0.3f}, {128, 2, true, false, -6.2f, -0.4f, 0.0f},  // left ring
     {105, 0, true, false, -55.8f, 5.5f, 19.1f}, {116, 1, true, false, 3.1f, 0.0f, 0.3f}, {133, 2, true, false, -28.8f, 0.4f, 0.0f},  // left little
     {91, 0, true, true, -17.7f, -18.5f, 46.1f}, {103, 1, true, true, -20.6f, 4.8f, 3.2f}, {118, 2, true, true, -96.6f, 3.5f, 0.0f}};  // left thumb
+// Each finger joint's resting turn (local, rows), in kFingerTurn's order: the pose its turns were fitted on (the fit's
+// skeleton dump). The fist is this and kFingerTurn's turns, whatever the game's animation holds the fingers in (the
+// user, 14 Dec 2026, of a first person hand gone open and Japan's never closed: the game's own finger turns differ
+// between the sides and over time, runs ctffus and ctffjp).
+constexpr float kFingerRest[][9] = {
+    {0.44216f, -0.22186f, 0.86906f, -0.01114f, 0.96749f, 0.25266f, -0.89687f, -0.12139f, 0.42532f},  // RightHandIndex1
+    {0.81627f, -0.57366f, -0.06790f, 0.57701f, 0.81530f, 0.04849f, 0.02754f, -0.07876f, 0.99651f},  // RightHandIndex2
+    {0.84208f, -0.53923f, 0.01177f, 0.53867f, 0.84190f, 0.03237f, -0.02736f, -0.02092f, 0.99941f},  // RightHandIndex3
+    {0.14972f, -0.75253f, 0.64132f, -0.37120f, 0.55840f, 0.74189f, -0.91640f, -0.34913f, -0.19573f},  // RightHandMiddle1
+    {0.39416f, -0.91901f, 0.00820f, 0.91856f, 0.39422f, 0.02890f, -0.02979f, -0.00386f, 0.99955f},  // RightHandMiddle2
+    {0.80770f, -0.58839f, -0.03770f, 0.58898f, 0.80813f, 0.00585f, 0.02702f, -0.02693f, 0.99927f},  // RightHandMiddle3
+    {0.21664f, -0.82790f, 0.51734f, -0.42970f, 0.39497f, 0.81201f, -0.87660f, -0.39822f, -0.27018f},  // RightHandRing1
+    {0.32969f, -0.94076f, 0.07923f, 0.94400f, 0.32967f, -0.01370f, -0.01323f, 0.07931f, 0.99676f},  // RightHandRing2
+    {0.83256f, -0.53480f, -0.14435f, 0.53644f, 0.84338f, -0.03062f, 0.13812f, -0.05194f, 0.98905f},  // RightHandRing3
+    {0.34821f, -0.82011f, 0.45406f, -0.36869f, 0.32552f, 0.87069f, -0.86187f, -0.47060f, -0.18902f},  // RightHandPinky1
+    {0.51138f, -0.85597f, 0.07616f, 0.85934f, 0.50991f, -0.03907f, -0.00539f, 0.08543f, 0.99633f},  // RightHandPinky2
+    {0.69911f, -0.70869f, -0.09495f, 0.70555f, 0.70528f, -0.06917f, 0.11598f, -0.01863f, 0.99308f},  // RightHandPinky3
+    {0.58827f, -0.56435f, 0.57919f, 0.71466f, 0.69797f, -0.04577f, -0.37842f, 0.44085f, 0.81391f},  // RightHandThumb1
+    {0.70324f, -0.04085f, 0.70978f, 0.14088f, 0.98656f, -0.08280f, -0.69685f, 0.15822f, 0.69954f},  // RightHandThumb2
+    {0.99886f, -0.04722f, -0.00736f, 0.04778f, 0.98289f, 0.17786f, -0.00116f, -0.17801f, 0.98403f},  // RightHandThumb3
+    {0.15657f, 0.05199f, -0.98630f, -0.50092f, 0.86483f, -0.03393f, 0.85121f, 0.49937f, 0.16145f},  // LeftHandIndex1
+    {0.97147f, -0.22737f, -0.06737f, 0.22517f, 0.97355f, -0.03879f, 0.07441f, 0.02251f, 0.99697f},  // LeftHandIndex2
+    {0.98069f, -0.16491f, -0.10516f, 0.16476f, 0.98628f, -0.01015f, 0.10539f, -0.00738f, 0.99440f},  // LeftHandIndex3
+    {0.06891f, 0.02230f, -0.99737f, -0.51995f, 0.85403f, -0.01683f, 0.85141f, 0.51974f, 0.07045f},  // LeftHandMiddle1
+    {0.70805f, -0.70616f, -0.00108f, 0.70616f, 0.70805f, -0.00197f, 0.00215f, 0.00063f, 1.00000f},  // LeftHandMiddle2
+    {0.75547f, -0.65518f, -0.00230f, 0.65518f, 0.75547f, -0.00229f, 0.00324f, 0.00022f, 0.99999f},  // LeftHandMiddle3
+    {0.15004f, -0.18677f, -0.97088f, -0.62550f, 0.74255f, -0.23952f, 0.76566f, 0.64322f, -0.00541f},  // LeftHandRing1
+    {0.63010f, -0.77646f, 0.00933f, 0.77548f, 0.62984f, 0.04408f, -0.04010f, -0.02054f, 0.99898f},  // LeftHandRing2
+    {0.63889f, -0.76783f, 0.04751f, 0.76561f, 0.64066f, 0.05832f, -0.07522f, -0.00089f, 0.99717f},  // LeftHandRing3
+    {0.37746f, -0.40421f, -0.83315f, -0.55178f, 0.62436f, -0.55291f, 0.74368f, 0.66842f, 0.01264f},  // LeftHandPinky1
+    {0.55924f, -0.82898f, 0.00673f, 0.82648f, 0.55815f, 0.07350f, -0.06469f, -0.03554f, 0.99727f},  // LeftHandPinky2
+    {0.92472f, -0.35754f, 0.13060f, 0.36143f, 0.93237f, -0.00665f, -0.11939f, 0.05335f, 0.99141f},  // LeftHandPinky3
+    {0.48190f, -0.17165f, -0.85925f, 0.22831f, 0.97135f, -0.06600f, 0.84596f, -0.16437f, 0.50728f},  // LeftHandThumb1
+    {0.99401f, 0.01526f, -0.10823f, -0.01254f, 0.99959f, 0.02577f, 0.10857f, -0.02426f, 0.99379f},  // LeftHandThumb2
+    {0.89341f, 0.26960f, 0.35936f, -0.32545f, 0.93982f, 0.10402f, -0.30969f, -0.20989f, 0.92738f},  // LeftHandThumb3
+};
+static_assert(sizeof(kFingerRest) / sizeof(kFingerRest[0]) == sizeof(kFingerTurn) / sizeof(kFingerTurn[0]));
 // Where the pole's line runs through each closed hand, in the hand's own axes (the same fit): placed so the four
 // fingers lie on a 2.5 cm pole, beside the knuckles.
 constexpr float kRightGrip[3] = {0.0286f, -0.0109f, 0.0614f}, kLeftGrip[3] = {0.0261f, -0.0110f, -0.0573f};
@@ -373,7 +412,29 @@ enum HoldValue {
 // The reference grip's places (the same fit), our hand at its size and place on screen: the reference's view is
 // about 70 degrees across (its pole lay on frame 13's at that) and our arms' 43.5 high, and the fist 0.44 m from the
 // eye matched frame 13's size (run ctfreach1: at 0.34 m it came out 1.3 times as big). The pole leans 44 degrees right of up, square to the view.
-constexpr float kHoldDefault[kHoldCount] = {0.118f, -0.087f, 0.416f, 0.964f, 0.014f, 0.0f, 0.246f, 1.29f, 0, 0, 0};
+// Third person (the user, 14 Dec 2026: "it should match closely to the holding position of the first person view"):
+// the same hold from his eyes in his own axes (the pole 44 degrees right of up, its foot off the ground); the left
+// elbow pushed out from the body (it clipped into his chest, run ctf3p5).
+constexpr int kEyes = 29;
+// The left upper arm the same way: hanging, a little out and back (its elbow's hint, from the shoulder; from the eyes
+// it came out contorted, run ctf3p18).
+constexpr float kThirdLeftUpperArm[3] = {-0.25f, -0.95f, -0.10f};
+// The right arm (the user, 14 Dec 2026: "the shoulder is relaxed and the arm is bent 90 degrees at the elbow, squaring
+// the forearm with the flag pole"): the upper arm hanging at his side, a little forward and out, the forearm square
+// to it, forward and up to the fist (directions: right, up, forward); the pole then turned square to the forearm.
+constexpr float kThirdUpperArm[3] = {0.12f, -0.95f, 0.22f};
+constexpr float kThirdForeArm[3] = {-0.25f, 0.40f, 0.85f};
+// The pole's foot this far below the fist (first person kHoldAlong, 1.29 m): its model reaches 0.65 m past it, which
+// first person leaves off screen and third person put on the ground (run ctf3p9). Then (the user, 14 Dec 2026, with
+// reference shots of a two-handed carry: "shift the hand hold further down, just above the square base"): the right
+// fist at his right shoulder, the left lower across the belly just above the pole's square base, its foot at the hip.
+constexpr float kThirdAlong = 0.40f;  // (at 0.05 the left hand held the square base itself: run ctf3p16)
+// (The pole flatter than first person's 44 degrees: 55 from up, past his right shoulder, not across his face: run ctf3p13.)
+constexpr float kThirdLeanRight = 1.43f;
+constexpr float kThirdLeftBelow = 0.50f;                 // the left hand this far down the pole from the right (m)
+// (kHoldAlong: 1.29 put the flag's cloth over the fist once it hung lower on the pole, kHeldFlagDrop; the user, 14 Dec
+// 2026: "fix the pole grip position down", the cloth's foot partly in view at the top right.)
+constexpr float kHoldDefault[kHoldCount] = {0.118f, -0.087f, 0.416f, 0.964f, 0.014f, 0.0f, 0.246f, 0.93f, 0, 0, 0};
 std::mutex g_hold_mutex;
 float g_hold[kHoldCount];
 bool g_hold_read = false;
@@ -446,6 +507,7 @@ struct Learnt {
   // First person: the left hand's target moved so its fist closes on the pole (in the eye's axes: right, up, forward),
   // learnt frame by frame from where the fist came out.
   V3 left_fix{};
+  V3 left_fix3{};  // third person: the same
 };
 Learnt g_learnt;
 
@@ -457,6 +519,7 @@ struct Posing {
   V3 elbow[2], hand[2];       // the targets: [0] right, [1] left
   V3 pole;                    // the pole's direction
   V3 root;                    // the skeleton's root (the soldier's place)
+  V3 moved;                   // how far the root moved since this skeleton's last update (its bones are still there)
   float hold[kHoldCount];     // the hold's values (HoldNow)
   M3 game_world[kSoldierBones];  // the game's own world turn of the bones we swing (for their children's)
 };
@@ -466,6 +529,8 @@ thread_local Posing t_pose;
 struct Ease {
   float weight = 0;
   std::chrono::steady_clock::time_point at{};
+  V3 root{};          // the root at its last update (its bones still hold that update's places)
+  bool have_root = false;
 };
 std::mutex g_ease_mutex;
 std::unordered_map<uint32_t, Ease> g_ease;
@@ -511,7 +576,13 @@ void RefreshCarriers() {
       if (f.state != kCarried || f.carrier_seated) continue;
       if (comms::IsMe(f.carrier_name)) {
         local = true;
-        continue;
+#if defined(BF_DEV_TOOLS)
+        // BF_DEV_CTF_SELF_3P (tests, with the free camera, BF_DEV_FREE_CAM: the game draws his whole body then): the local
+        // carrier's soldier posed as another carrier's is, to see the third person hold without a second player.
+        static const bool self_3p = std::getenv("BF_DEV_CTF_SELF_3P") != nullptr;
+        if (!self_3p)
+#endif
+          continue;
       }
       pos[n++] = {f.pos[0], f.pos[1], f.pos[2]};
     }
@@ -523,28 +594,45 @@ void RefreshCarriers() {
 // The targets in the skeleton's frame (metres along right, up, forward from its origin).
 void SetTargets(Posing& p, uint8_t* base, uint32_t first) {
   HoldNow(p.hold);
+  auto bone = [&](int k) { return LoadV3(base, first + k * 64 + 48) + p.moved; };
+  if (p.mode == 2) {
+    // Third person: square to his chest, not his feet (the user, 14 Dec 2026: "The standing character has a
+    // bladed-stance, so the flag would be held a bit more in line with the chest"): right along his shoulders.
+    V3 r = bone(kRightArm) - bone(kLeftArm);
+    r = r - p.up * Dot(r, p.up);
+    if (Len(r) > 0.05f) p.right = Norm(r), p.fwd = Cross(p.up, p.right);
+  }
   auto at = [&](V3 o, float r, float u, float f) { return o + p.right * r + p.up * u + p.fwd * f; };
-  if (p.mode == 1) {  // first person: from the eye
-    p.hand[0] = at(p.origin, p.hold[kHoldHandRight], p.hold[kHoldHandUp], p.hold[kHoldHandForward]);  // kHoldDefault
-    p.elbow[0] = at(p.origin, 0.45f, -0.70f, 0.0f);  // a hint: which way the elbow bends
-    p.pole = Norm(p.up + p.right * p.hold[kHoldLeanRight] + p.fwd * p.hold[kHoldLeanForward]);
-    // The left hand on the pole below the right, closed on it (Learnt::left_fix).
-    V3 fix;
-    {
-      std::lock_guard lock(g_learnt.mutex);
-      fix = g_learnt.left_fix;
-    }
-    const V3 across = Norm(Cross(p.fwd, p.pole)), third = Cross(p.pole, across);  // the pole's frame (kRightTurn)
-    p.hand[1] = p.hand[0] - p.pole * p.hold[kHoldLeftBelow] + across * kLeftAcross[0] + third * kLeftAcross[1] +
-                p.right * fix.x + p.up * fix.y + p.fwd * fix.z;
-    p.elbow[1] = at(p.origin, -0.10f, -0.80f, 0.10f);
-  } else {  // third person: from the chest
-    const V3 chest = LoadV3(base, first + kSpine4 * 64 + 48);
-    p.hand[0] = at(chest, 0.12f, -0.02f, 0.30f);
-    p.elbow[0] = at(chest, 0.60f, -0.80f, -0.10f);
-    p.hand[1] = at(chest, -0.26f, -0.55f, 0.04f);  // hanging at his side
-    p.elbow[1] = at(chest, -0.30f, -0.40f, -0.60f);
-    p.pole = Norm(p.up - p.fwd * 0.36f + p.right * 0.08f);
+  // From the eye: first person the camera, third person his eyes (as the last update left them, moved on with the root).
+  const V3 eye = p.mode == 1 ? p.origin : LoadV3(base, first + kEyes * 64 + 48) + p.moved;
+  p.pole = Norm(p.up + p.right * (p.mode == 1 ? p.hold[kHoldLeanRight] : kThirdLeanRight) + p.fwd * p.hold[kHoldLeanForward]);
+  if (p.mode == 1) {
+    p.hand[0] = at(eye, p.hold[kHoldHandRight], p.hold[kHoldHandUp], p.hold[kHoldHandForward]);  // kHoldDefault
+    p.elbow[0] = at(eye, 0.45f, -0.70f, 0.0f);  // a hint: which way the elbow bends
+  } else {  // third person: the right arm bent square from a relaxed shoulder (kThirdUpperArm)
+    const float upper = Len(bone(kRightForeArm) - bone(kRightArm)), lower = Len(bone(kRightHand) - bone(kRightForeArm));
+    const V3 u = Norm(p.right * kThirdUpperArm[0] + p.up * kThirdUpperArm[1] + p.fwd * kThirdUpperArm[2]);
+    V3 w = p.right * kThirdForeArm[0] + p.up * kThirdForeArm[1] + p.fwd * kThirdForeArm[2];
+    w = Norm(w - u * Dot(w, u));
+    p.elbow[0] = bone(kRightArm) + u * upper;
+    p.hand[0] = p.elbow[0] + w * lower;
+    p.pole = Norm(p.pole - w * Dot(p.pole, w));
+  }
+  // The left hand on the pole below the right, closed on it (Learnt::left_fix, left_fix3).
+  V3 fix;
+  {
+    std::lock_guard lock(g_learnt.mutex);
+    fix = p.mode == 1 ? g_learnt.left_fix : g_learnt.left_fix3;
+  }
+  const V3 across = Norm(Cross(p.fwd, p.pole)), third = Cross(p.pole, across);  // the pole's frame (kRightTurn)
+  p.hand[1] = p.hand[0] - p.pole * (p.mode == 1 ? p.hold[kHoldLeftBelow] : kThirdLeftBelow) + across * kLeftAcross[0] + third * kLeftAcross[1] +
+              p.right * fix.x + p.up * fix.y + p.fwd * fix.z;
+  if (p.mode == 1) {
+    p.elbow[1] = at(eye, -0.10f, -0.80f, 0.10f);
+  } else {
+    const float upper = Len(bone(kLeftForeArm) - bone(kLeftArm));
+    p.elbow[1] = bone(kLeftArm) + Norm(p.right * kThirdLeftUpperArm[0] + p.up * kThirdLeftUpperArm[1] +
+                                       p.fwd * kThirdLeftUpperArm[2]) * upper;
   }
 }
 
@@ -606,10 +694,13 @@ void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t 
   }
   // Eased in over 0.25 s, out over 0.2.
   float weight = 0;
+  V3 moved{};
   {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard lock(g_ease_mutex);
     Ease& e = g_ease[first_bone];
+    if (e.have_root && Len(root_pos - e.root) < 2.0f) moved = root_pos - e.root;
+    e.root = root_pos, e.have_root = true;
     const float dt = e.at == std::chrono::steady_clock::time_point{}
                          ? 0.0f
                          : std::min(0.1f, std::chrono::duration<float>(now - e.at).count());
@@ -624,13 +715,16 @@ void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t 
   }
   if (!mode && weight <= 0) return;
   Posing& p = t_pose;
-  p.mode = mode ? mode : 2, p.weight = weight, p.root = root_pos;
+  p.mode = mode ? mode : 2, p.weight = weight, p.root = root_pos, p.moved = moved;
   if (p.mode == 1) {
     p.origin = cam, p.right = Norm(right), p.fwd = Norm(back * -1.0f), p.up = Norm(Cross(back, right));
   } else {
     const M3 r = Orthonormal(LoadM3(base, root));  // rows right, up, forward (Frostbite's)
     p.origin = root_pos, p.right = r.r[0], p.up = {0, 1, 0}, p.fwd = Norm(Cross(r.r[0], p.up) * -1.0f);
     if (Dot(p.fwd, r.r[2]) < 0) p.fwd = p.fwd * -1.0f;
+    // His right as the camera's is to its forward and up (the root's first row can be his left: the pole leaned to
+    // his left while first person it leans right, run ctf3p9).
+    p.right = Norm(Cross(p.fwd, p.up));
   }
   SetTargets(p, base, first_bone);
 }
@@ -660,9 +754,10 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
     }
   }
 #endif
-  // Learn the arm bones' offsets (the same in every soldier).
+  // Learn the arm bones' offsets (the same in every soldier), and the knuckles' (third person's grip).
   if (i == kRightForeArm || i == kRightHand || i == kLeftForeArm || i == kLeftHand || i == kRightArmRoll ||
-      i == kRightForeArmRoll || i == kLeftArmRoll || i == kLeftForeArmRoll) {
+      i == kRightForeArmRoll || i == kLeftArmRoll || i == kLeftForeArmRoll || i == kRightMiddle1 || i == kLeftMiddle1 ||
+      i == kRightIndex1 || i == kLeftIndex1 || i == kRightPinky1 || i == kLeftPinky1) {
     std::lock_guard lock(g_learnt.mutex);
     if (!g_learnt.have[i]) g_learnt.child[i] = LoadV3(base, position), g_learnt.have[i] = true;
   }
@@ -681,14 +776,41 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
   // model"): each finger's three joints bent about their own z, toward the palm (-z: run ctffing1, where -70 folded
   // the ring and little fingers back over the palm and +70 bent the others away), loosely, about a pole a few
   // centimetres thick; eased in with the pose.
-  for (const FingerTurn& c : kFingerTurn) {
+  constexpr int kFingerJoints = int(sizeof(kFingerTurn) / sizeof(kFingerTurn[0]));
+  for (int k = 0; k < kFingerJoints; ++k) {
+    const FingerTurn& c = kFingerTurn[k];
     if (c.bone != i) continue;
-    if (c.left && p.mode != 1) return false;
     const uint32_t slot = Slot();
     if (!slot) return false;
     Quat q{BeF(base + rotation), BeF(base + rotation + 4), BeF(base + rotation + 8), BeF(base + rotation + 12)};
-    const float curl = c.z + (c.thumb ? 0.0f : p.hold[kHoldCurl1 + c.joint]);
-    q = Mul(Mul(Mul(q, AxisAngle(2, curl * p.weight)), AxisAngle(1, c.y * p.weight)), AxisAngle(0, c.x * p.weight));
+#if defined(BF_DEV_TOOLS)
+    const Quat q_in = q;
+#endif
+    // The fist: the resting turn and the fitted turns. Third person's left hand is the right's, mirrored (the user,
+    // 14 Dec 2026: "Just mirror the grip from the right hand and ensure it's around the pole"): the two hands' axes are
+    // each other's with z turned over (their knuckles' places, the fit's dump), so a turn x, y, z, w is -x, -y, z, w.
+    const bool mirrored = c.left && p.mode != 1;
+    const int from = mirrored ? k - kFingerJoints / 2 : k;  // the right's same joint (kFingerTurn: the right's first)
+    const FingerTurn& t = kFingerTurn[from];
+    M3 rest;
+    for (int r = 0; r < 3; ++r) rest.r[r] = {kFingerRest[from][3 * r], kFingerRest[from][3 * r + 1], kFingerRest[from][3 * r + 2]};
+    const float curl = t.z + (t.thumb ? 0.0f : p.hold[kHoldCurl1 + t.joint]);
+    Quat fist = Mul(Mul(Mul(ToQuat(rest), AxisAngle(2, curl)), AxisAngle(1, t.y)), AxisAngle(0, t.x));
+    if (mirrored) fist = {-fist.x, -fist.y, fist.z, fist.w};
+    q = Nlerp(q, fist, p.weight);
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_CTF_FINGERS (the grip on another soldier's arms): each finger joint's local turn, as the game gave it and
+    // as we leave it, every 4 s in each view.
+    if (static const bool fingers = std::getenv("BF_DEV_CTF_FINGERS") != nullptr; fingers && p.weight >= 0.99f) {
+      static std::chrono::steady_clock::time_point said[2][kSoldierBones];
+      auto& at = said[p.mode == 1 ? 0 : 1][i];
+      if (std::chrono::steady_clock::now() - at > std::chrono::seconds(4)) {
+        at = std::chrono::steady_clock::now();
+        REXLOG_INFO("BF ctf pose: finger {} {} in {:.4f} {:.4f} {:.4f} {:.4f} out {:.4f} {:.4f} {:.4f} {:.4f}",
+                    p.mode == 1 ? "fp" : "3p", i, q_in.x, q_in.y, q_in.z, q_in.w, q.x, q.y, q.z, q.w);
+      }
+    }
+#endif
     StoreF(base + slot, q.x), StoreF(base + slot + 4, q.y), StoreF(base + slot + 8, q.z), StoreF(base + slot + 12, q.w);
     rotation = slot;
     return true;
@@ -699,8 +821,7 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
   const int side = right_side ? 0 : 1;
   const int fore = right_side ? kRightForeArm : kLeftForeArm, hand = right_side ? kRightHand : kLeftHand;
   const int arm_roll = right_side ? kRightArmRoll : kLeftArmRoll, fore_roll = right_side ? kRightForeArmRoll : kLeftForeArmRoll;
-  V3 fore_off, hand_off, grip;
-  bool have_grip;
+  V3 fore_off, hand_off;
   {
     std::lock_guard lock(g_learnt.mutex);
     if (!g_learnt.have[fore] || !g_learnt.have[hand] || !g_learnt.have[arm_roll] || !g_learnt.have[fore_roll])
@@ -709,7 +830,6 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
     // the arm counted half its length, so it reached out straight for any target past 0.28 m).
     fore_off = g_learnt.child[arm_roll] + g_learnt.child[fore];
     hand_off = g_learnt.child[fore_roll] + g_learnt.child[hand];
-    grip = g_learnt.grip, have_grip = g_learnt.have_grip;
   }
   if (!parent_at) return false;  // the parent's transform, as the composer was given it (r5)
   const M3 parent_full = LoadM3(base, parent_at);
@@ -726,7 +846,31 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
     ours = Aimed(q, parent_full, Norm(fore_off), t_elbow[side] - here, nullptr);
   } else if (i == fore) {
     ours = Aimed(q, parent_full, Norm(hand_off), p.hand[side] - here, nullptr);
-  } else if (p.mode == 1) {  // the hand, first person: turned as the reference's in the pole's frame
+  } else if (p.mode == 2) {
+    // Third person (the user, 14 Dec 2026, with reference shots of a two-handed carry: "fix the wrists arms to match
+    // closer"): a fist round the pole, the wrist straight: the hand's length (its joint to the middle knuckle) on
+    // the forearm's line, its knuckles' line (little finger to index) along the pole, the index toward the flag.
+    V3 len, row;
+    {
+      std::lock_guard lock(g_learnt.mutex);
+      const int mid = right_side ? kRightMiddle1 : kLeftMiddle1, ix = right_side ? kRightIndex1 : kLeftIndex1,
+                pk = right_side ? kRightPinky1 : kLeftPinky1;
+      if (!g_learnt.have[mid] || !g_learnt.have[ix] || !g_learnt.have[pk]) return false;
+      len = g_learnt.child[mid], row = g_learnt.child[ix] - g_learnt.child[pk];
+    }
+    const V3 k = Norm(row), l = Norm(len - k * Dot(len, k)), n = Cross(k, l);  // the hand's own
+    const V3 fore = here - t_elbow[side];
+    const V3 wk = p.pole, wl = Norm(fore - wk * Dot(fore, wk)), wn = Cross(wk, wl);  // the same in the world
+    M3 world;
+    for (int r = 0; r < 3; ++r) {
+      const float kr = r == 0 ? k.x : r == 1 ? k.y : k.z, lr = r == 0 ? l.x : r == 1 ? l.y : l.z,
+                  nr = r == 0 ? n.x : r == 1 ? n.y : n.z;
+      world.r[r] = wk * kr + wl * lr + wn * nr;
+    }
+    M3 inv;
+    if (!Inverse(parent_full, inv)) return false;
+    ours = ToQuat(Orthonormal(Mul(world, inv)));
+  } else {  // the hand, first person: turned as the reference's in the pole's frame
     const V3 across = Norm(Cross(p.fwd, p.pole)), third = Cross(p.pole, across);
     const float(&t)[3][3] = right_side ? kRightTurn : kLeftTurn;
     M3 world;
@@ -738,20 +882,6 @@ bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotati
     M3 inv;
     if (!Inverse(parent_full, inv)) return false;
     ours = ToQuat(Orthonormal(Mul(world, inv)));
-  } else {  // the hand, third person
-    if (right_side) {
-      if (!have_grip) return false;
-      ours = Aimed(q, parent_full, grip, p.pole, nullptr);
-      if (p.hold[kHoldRoll] != 0) {  // turned about the pole (the knuckles toward the eye or away)
-        const float h = p.hold[kHoldRoll] * 3.14159265f / 360.0f, sn = std::sin(h);
-        const M3 turn = FromQuat(Quat{p.pole.x * sn, p.pole.y * sn, p.pole.z * sn, std::cos(h)});
-        M3 inv;
-        if (Inverse(parent_full, inv))
-          ours = ToQuat(Orthonormal(Mul(Mul(Mul(FromQuat(ours), parent_full), turn), inv)));
-      }
-    } else {
-      ours = Aimed(q, parent_full, {1, 0, 0}, p.hand[1] - p.elbow[1] + p.up * -0.5f, nullptr);  // hanging on
-    }
   }
   if (p.weight < 1.0f) ours = Nlerp(q, ours, p.weight);
   const uint32_t slot = Slot();
@@ -940,14 +1070,16 @@ void SkeletonPosed(uint8_t* base, uint32_t first_bone, uint32_t count) {
         DevNote("the right hand", &hand_at.x);
       }
 #endif
-      // First person: the left fist pulled onto the pole's line, a little each frame (its target moved by what it missed).
-      if (p.mode == 1 && p.weight >= 0.99f) {
-        const V3 left = RowMul(V3{kLeftGrip[0], kLeftGrip[1], kLeftGrip[2]}, LoadM3(base, first_bone + kLeftHand * 64)) +
+      // The left fist pulled onto the pole's line, a little each frame (its target moved by what it missed).
+      if (p.weight >= 0.99f) {
+        const V3 grip = p.mode == 1 ? V3{kLeftGrip[0], kLeftGrip[1], kLeftGrip[2]}
+                                    : V3{kRightGrip[0], kRightGrip[1], -kRightGrip[2]};  // (the right's, mirrored)
+        const V3 left = RowMul(grip, LoadM3(base, first_bone + kLeftHand * 64)) +
                         LoadV3(base, first_bone + kLeftHand * 64 + 48);
         const V3 on = fist + p.pole * Dot(left - fist, p.pole);
         const V3 miss = on - left;
         std::lock_guard lock(g_learnt.mutex);
-        V3& fix = g_learnt.left_fix;
+        V3& fix = p.mode == 1 ? g_learnt.left_fix : g_learnt.left_fix3;
         fix = fix + V3{Dot(miss, p.right), Dot(miss, p.up), Dot(miss, p.fwd)} * 0.3f;
         const float most = 0.25f;
         if (Len(fix) > most) fix = Norm(fix) * most;
@@ -1000,7 +1132,8 @@ void SkeletonPosed(uint8_t* base, uint32_t first_bone, uint32_t count) {
       }
 #endif
       // (Its 2.4 m gripped about a third of the way up.)
-      Held h{p.root, fist - p.pole * p.hold[kHoldAlong], p.pole, std::chrono::steady_clock::now(), true};
+      Held h{p.root, fist - p.pole * (p.mode == 1 ? p.hold[kHoldAlong] : kThirdAlong), p.pole, std::chrono::steady_clock::now(),
+             true};
       if (p.mode == 1) {
         g_first_person_posed_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         V3 cam, right, up, back;
