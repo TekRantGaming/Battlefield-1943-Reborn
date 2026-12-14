@@ -58,6 +58,10 @@ enum XmasTexture : uint8_t {
   // D449: the ferns, weeds and scrub (UG_Set_01, MEBushLeaves_01): white as the grass (kSnowGrassPlant) unless the
   // foliage's dusting is on (SetSnowFoliageDust), which lays its snow on their upper parts instead.
   kSnowFoliagePlant,
+  // D542: the undergrowth's own atlas of grass tufts, weeds and ferns (UG_Set_01, the undergrowth's Smallplant_01, its
+  // pixel shader FCA2AAACEE8BA471): a foliage plant (D449's dusting) unless SetSnowUndergrowthWhite, then white as the
+  // grass (kSnowGrassPlant), with D528's tint swap.
+  kSnowUndergrowth,
   kXmasTextureCount
 };
 
@@ -110,8 +114,11 @@ bool ChristmasRecolourMake(Diligent::IRenderDevice* device, Diligent::IDeviceCon
 // the white comes in and goes over 4 s; the copies made again at each 16th of it. SnowGrassOn: any white now (the
 // draws look for the grass's textures only then); with no snow the game's own textures, exactly as before.
 inline bool SnowGrassKind(uint8_t kind) {
-  return kind == kSnowGrassGround || kind == kSnowGrassPlant || kind == kSnowFoliagePlant;
+  return kind == kSnowGrassGround || kind == kSnowGrassPlant || kind == kSnowFoliagePlant || kind == kSnowUndergrowth;
 }
+// D542: native_x_renderer_snow_undergrowth_white, once a frame.
+void SetSnowUndergrowthWhite(bool on);
+bool SnowUndergrowthWhite();
 void SetSnowFoliageDust(bool on);  // D449: native_x_renderer_snow_foliage, once a frame
 // D531: whether the terrain's grass layers are drawn white (D428's kSnowGrassGround): off with
 // native_x_renderer_snow_ground_colour_map (the terrain multiplies them by its colour map, so white glowed yellow).

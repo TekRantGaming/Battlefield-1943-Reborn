@@ -2276,7 +2276,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       bool grass = false, tint_is_albedo = false;
       for (const auto& b : pixel_shader->GetTextureBindingsAfterTranslation()) {
         const uint8_t kind = guest_textures_->ChristmasKind(b.fetch_constant);
-        if (kind == kSnowGrassPlant || (kind == kSnowFoliagePlant && !grass_tint_foliage_dust_)) {
+        if (kind == kSnowGrassPlant || (kind == kSnowUndergrowth && SnowUndergrowthWhite()) ||
+            ((kind == kSnowFoliagePlant || kind == kSnowUndergrowth) && !grass_tint_foliage_dust_)) {
           grass = true;
           if (b.fetch_constant == tint_fetch) tint_is_albedo = true;
         }

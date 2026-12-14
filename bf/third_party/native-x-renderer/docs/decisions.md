@@ -14266,3 +14266,32 @@ on, then off). `NXR_SNOW_COMPARE`, the view's bottom third, the share of pixels 
 - on foot by the hut: on 2.2 to 3.8%, off 3.1 to 6.6% (the box already reached the ground; the views differ by the
   flakes in them).
 The shots show flakes over the lower ground and the hut from above with it on, fewer off.
+
+## D542: the undergrowth's atlas white as the grass
+
+**What:** `native_x_renderer_snow_undergrowth_white` (on): the undergrowth's own atlas of grass tufts, weeds and ferns
+(Textures/Undergrowth/UG_Set_01, the undergrowth's Smallplant_01 material, pixel shader FCA2AAACEE8BA471) is a kind of
+its own (kSnowUndergrowth), drawn white as the grass (D428) with D528's tint swap while it snows, even with D449's
+dusting on. The scrub (MEBushLeaves_01) keeps the dusting. Off: as D449 (UG_Set_01 dusted, not white).
+
+**Why:** the owner: "Grass looks neon green, not painted white", then "Yes, grass next". With the dusting on, UG_Set_01
+was a foliage plant, so D528 never swapped FCA2AAACEE8BA471's tint (run xmas_grassnear: only CE3B31894DF18360 was
+swapped) and D428 never whitened it.
+
+**Run:** xmas_grassnear2 (Wake at dusk, on foot by the hut and the wide view; on, off, then D543): FCA2AAACEE8BA471's
+tint swapped and UG_Set_01's white copy made. The tan streaks in the close snow by the hut did not change (blades
+108,96,90 on, 105,94,90 off, the snow beside them 107,103,105): they are not plants but the terrain's grass layer
+seen through the gaps in the lying snow (D531 keeps that layer the game's own, times the terrain's yellow colour map).
+Still open.
+
+## D543: D530's ground toward the snow's white (a variant)
+
+**What:** `native_x_renderer_snow_ground_haze_white` (off): D530's yellow to lime ground under the snow taken toward
+the lying snow's own lit colour (D428's albedo, 0.76, 0.79, 0.84, under the snow's light), by the snow's cover there,
+in place of grey, and held at the snow's brightness rather than 0.92 of it (precip_c.x's 524288).
+
+**Why:** the owner: "for D530, if we whitened it instead of grey, would the scene look brighter?"
+
+**Run:** xmas_grassnear2, mean luminance (0 to 255) with D530 grey, then white: on foot by the hut, the frame 106.9 to
+109.6 and its bottom third 93.1 to 95.7; the wide view 112.9 to 116.1 and 86.9 to 90.0. About 3% brighter, near the
+run's own drift (the same settings 3 to 4% apart over the run). Off by default until the owner has seen it.
