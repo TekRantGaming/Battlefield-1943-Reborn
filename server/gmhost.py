@@ -1400,6 +1400,97 @@ def preset_from_id(name):
     return None
 
 
+class StormWander:
+    """D522's wander (WeatherSphere cpp/port/storm_wander.cpp, gm_host.cpp's), ported for this host for D545: the
+    Christmas event's blizzard. A timer of interval_min to interval_max seconds; at each, a level picked by weight
+    (repeats allowed), reached over transition x the interval from the weather as it is, the clouds, wind and fog by
+    quad_in_out(alpha), the snow by quad_in_out(alpha)^3.1 in precipitation. The level said is the one the snow has
+    gone past halfway to."""
+
+    def __init__(self, line, level, now, seed, interval_min=200.0, interval_max=300.0, transition=0.35,
+                 weights=(1, 1, 1, 1, 1)):
+        self.line, self.from_level = line, level
+        self.to_level = level
+        self.a = self.b = self.now = tuple(now)
+        self.rng = random.Random(seed)
+        lo, hi = sorted((interval_min, interval_max))
+        self.lo, self.hi = max(1.0, lo), max(1.0, hi)
+        self.transition = min(1.0, max(0.0, transition))
+        self.weights = weights
+        self.timer = self.duration = self.since = 0.0
+        self.interval = self.lo + (self.hi - self.lo) * self.rng.random()
+
+    @staticmethod
+    def quad_in_out(a):
+        a = min(1.0, max(0.0, a))
+        return 2 * a * a if a < 0.5 else 1 - (2 - 2 * a) ** 2 / 2
+
+    @staticmethod
+    def precipitation(weather):
+        x = min(1.0, max(0.0, (weather - 0.55) / 0.4))
+        return x * x * (3 - 2 * x)
+
+    @staticmethod
+    def weather_of(p):
+        p = min(1.0, max(0.0, p))
+        x = 0.5 - math.sin(math.asin(1 - 2 * p) / 3)
+        return 0.55 + 0.4 * min(1.0, max(0.0, x))
+
+    def alpha(self):
+        return min(1.0, max(0.0, self.since / self.duration)) if self.duration > 0 else 1.0
+
+    def level(self):
+        if self.from_level == self.to_level:
+            return self.to_level
+        return self.to_level if self.quad_in_out(self.alpha()) >= 0.5 ** (1 / 3.1) else self.from_level
+
+    def pick(self):
+        total = sum(max(0.0, w) for w in self.weights)
+        if total <= 0:
+            return 4
+        r = self.rng.random() * total
+        for level, w in enumerate(self.weights):
+            r -= max(0.0, w)
+            if r < 0:
+                return level
+        return 4
+
+    def blend(self):
+        a = self.quad_in_out(self.alpha())
+        rain = a ** 3.1
+        mix = lambda x, y, t: x + (y - x) * t
+        cover, weather, wind, fog, temperature, dust = (mix(x, y, a) for x, y in zip(self.a, self.b))
+        if self.a[1] < 0.55 and self.b[1] < 0.55:
+            weather = mix(self.a[1], self.b[1], a)
+        else:
+            weather = self.weather_of(mix(self.precipitation(self.a[1]), self.precipitation(self.b[1]), rain))
+        self.now = (cover, weather, wind, fog, temperature, dust)
+
+    def step(self, dt):
+        """Runs dt seconds; True when a new change began (its pick in to_level)."""
+        if dt <= 0:
+            return False
+        self.timer += dt
+        self.since += dt
+        began = False
+        if self.timer >= self.interval:
+            self.timer = 0.0
+            self.a = self.now
+            self.from_level = self.level()
+            self.to_level = self.pick()
+            self.b = preset_values(self.line, self.to_level)
+            self.interval = self.lo + (self.hi - self.lo) * self.rng.random()
+            self.duration = self.interval * self.transition
+            self.since = 0.0
+            began = True
+        if self.duration > 0:
+            self.blend()
+        return began
+
+
+BLIZZARD = 5  # WEATHER_LINES' blizzard (the snow's storm)
+
+
 def preset_index(name):
     """Kept for the manager: True-ish check of a preset id (its (line, level) or None)."""
     return preset_from_id(name)
@@ -1458,6 +1549,10 @@ class World:
         # The weather's preset, temperature and dust (13 Dec 2026, WEATHER_LINES): sent after the rest.
         self.line, self.level, self.temperature, self.dust = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0
         self.weather_system = False  # D254: configure() sets it
+        # D545: the Christmas event's dynamic storm (the blizzard wandering Storm - Light to Full while events.json has
+        # the event on); what the world was before it, put back when the event ends. configure() sets the switch.
+        self.xmas_storm, self.xmas_wander, self.xmas_saved, self.xmas_at = True, None, None, None
+        self.xmas_timer = (200.0, 300.0, 0.35)
         # Classic (1 Dec 2026, CLASSIC_WORLD): the original game's world, locked (an admin's change refused); custom: the
         # host's own world, listed as Reborn Operations. An event server is neither. configure() sets them.
         self.classic = self.custom = False
@@ -1775,6 +1870,14 @@ class World:
         # D254 (the user, 28 Nov 2026): the weather system (the renderer's sky, volumetric clouds, rain and storm in
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
+        self.xmas_storm = not getattr(args, 'no_christmas_storm', False)  # D545
+        timer = getattr(args, 'storm_wander', '') or ''
+        try:
+            if timer:
+                lo, hi, blend = (float(v) for v in timer.split(','))
+                self.xmas_timer = (lo, hi, blend)
+        except ValueError:
+            self.host.note('world: --storm-wander %r is not min,max,blend: 200,300,0.35' % timer)
         self.base_weather_system = bool(getattr(args, 'weather_system', False))
         self.weather_system = self.base_weather_system or self.scheduled
         if not self.weather_system:
@@ -2011,6 +2114,51 @@ class World:
             self.hour = (self.hour + dt / (self.day_minutes * 60) * 24) % 24
         self.seconds += dt
         self.evolve += dt * self.rate
+
+    def christmas_storm(self, now):
+        """D545 (the user: "Christmas event snow weather have dynamic storm enabled following our new dynamic storm
+        rules"): while the server's Christmas event is on (events.json), the world is D522's dynamic storm on the
+        blizzard line, wandering Storm - Light to Full on its timer; every player's game takes it (its own hour, cold
+        and lying snow are the event's). Not on an event server (Night Ops, Daybreak: their schedules drive the world).
+        When the event ends, the world as it was before."""
+        on = (self.xmas_storm and not getattr(self, 'scheduled', False) and
+              bool(getattr(self.host.comms, 'events_flags', 0) & EVENT_CHRISTMAS))
+        dt = 0.0 if self.xmas_at is None else now - self.xmas_at
+        self.xmas_at = now
+        if not on:
+            if self.xmas_wander is not None:
+                (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust, self.line, self.level,
+                 self.storm_type, self.weather_system) = self.xmas_saved
+                self.xmas_wander = self.xmas_saved = None
+                self.host.note('world: the Christmas event ended, the world back to %s' % self.said())
+            return
+        w = self.xmas_wander
+        if w is None:
+            self.xmas_saved = (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust, self.line,
+                               self.level, self.storm_type, self.weather_system)
+            lo, hi, blend = self.xmas_timer
+            # Storm - Light to Full, even (the coordinator's brief: "wandering Light..Full"), from a first pick of them.
+            weights = (0, 1, 1, 1, 1)
+            seed = int(time.time() * 1000) & 0xFFFFFFFF
+            first = 1 + random.Random(seed ^ 0x5A5A).randrange(4)
+            w = self.xmas_wander = StormWander(BLIZZARD, first, preset_values(BLIZZARD, first), seed, lo, hi, blend,
+                                               weights)
+            self.line, self.level, self.storm_type, self.weather_system = BLIZZARD, first, 0, True
+            (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = w.now
+            self.host.note('world: the Christmas event\'s storm (D545) wanders from %s: the next change in %.0f s' %
+                           (preset_id(BLIZZARD, first), w.interval))
+            return
+        if w.step(dt):
+            self.host.note('world: the storm turns from %s to %s over %.0f s; the next change in %.0f s' %
+                           (WEATHER_LEVELS[w.from_level], WEATHER_LEVELS[w.to_level], w.duration, w.interval))
+        if w.duration > 0:
+            (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = w.now
+        level = w.level()
+        if level != self.level:
+            self.level = level
+            self.host.note('world: the storm is now %s (clouds %.0f%%, weather %.1f%%, wind %.0f%%, fog %.0f%%)' %
+                           (preset_id(BLIZZARD, level), self.cover * 100, self.weather * 100, self.wind * 100,
+                            self.fog * 100))
 
     def admin(self, name, key, addr):
         if key:
@@ -2504,6 +2652,7 @@ class GameHost(asyncio.DatagramProtocol):
                                                             ' (it never linked; its first packet %s)' % (peer.first or b'').hex()))
                     self.drop(addr)
             self.comms.tick(now)
+            self.world.christmas_storm(now)  # D545
             if self.community:
                 self.community.tick(now)
             if self.xmas:
@@ -3346,6 +3495,12 @@ def main():
                     help='the weather preset: clear, rain, snow, dust (Fair), or a storm (thunderstorm, hurricane, '
                          'blizzard, sandstorm) and _light, _medium, _heavy or _full; <line>_custom when moved by hand '
                          '(empty: from --weather)')
+    ap.add_argument('--no-christmas-storm', action='store_true',
+                    help="D545: the Christmas event's world as before (no dynamic storm of its own: every player's "
+                         "game holds its overcast); by default the event runs the blizzard's dynamic storm")
+    ap.add_argument('--storm-wander', default='',
+                    help='D545 (tests): the Christmas storm\'s timer, "min,max,blend" (seconds, seconds, share); by '
+                         'default 200,300,0.35 (D522\'s)')
     ap.add_argument('--storm-type', type=int, default=None, choices=[0, 1],
                     help="the storm: 0 a thunderstorm, 1 a hurricane (default: the preset's)")
     ap.add_argument('--temperature', type=float, default=None,

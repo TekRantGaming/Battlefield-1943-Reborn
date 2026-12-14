@@ -44,6 +44,7 @@ bool ChristmasOn();
 // a held dusk (17.17 h) under a light overcast (cover 0.75, weather 0.3), and the snow's state quantities are a light
 // snowfall (rain_here 0.3 at -3 C) on a lying cover of 0.75, whatever the host or the settings say. Off: untouched.
 void ChristmasWorld(WorldState& w);
+void SetChristmasStorm(bool on);  // D545: native_x_renderer_christmas_storm
 void ChristmasWeather(float* temperature, float* snow_cover, float* rain_here);
 
 // D318: a blast (fog_events' explosions, as FogBlast has them): while the event is on it clears a round patch of the

@@ -86,6 +86,21 @@ void SetEventSnow(float fall, float cover) {
   if (fresh) REXLOG_INFO("[native_x_renderer] Christmas: Santa's Air Raid's weather (the host's world, its own snow)");
 }
 
+// D545 (the user: "Christmas event snow weather have dynamic storm enabled following our new dynamic storm rules"):
+// the host runs the event's blizzard as a dynamic storm (gmhost.py's christmas_storm), so its clouds, weather, wind and
+// fog are taken as the match sends them, the hour, the cold and the lying snow still the event's. A host that sends
+// no falling snow (one from before, or --no-christmas-storm) keeps the event's own overcast. The boss's hurricane
+// (D426) still darkens it at the least to its own. native_x_renderer_christmas_storm, once a frame.
+namespace {
+std::atomic<bool> g_christmas_storm{true};
+bool HostStorm(const WorldState& w) {
+  return g_christmas_storm.load(std::memory_order_relaxed) && w.valid && w.weather >= 0.55f;
+}
+std::atomic<bool> g_host_storm_now{false};  // HostStorm's last answer, for ChristmasWeather
+}  // namespace
+
+void SetChristmasStorm(bool on) { g_christmas_storm.store(on, std::memory_order_relaxed); }
+
 void ChristmasWorld(WorldState& w) {
   if (!ChristmasOn()) return;
   float fall = 0.0f, cover = 0.0f;
@@ -99,6 +114,13 @@ void ChristmasWorld(WorldState& w) {
   // D426: the boss's hurricane (stage 3) darkens it: heavier cloud, more weather (kept under the storm's own lightning,
   // which is the match's: the boss's strikes are its own).
   const float boss = BossStormNow();
+  const bool host = HostStorm(w);
+  g_host_storm_now.store(host, std::memory_order_relaxed);
+  if (host) {  // D545: the host's blizzard
+    if (boss > 0.0f)
+      w.cloud_cover = std::max(w.cloud_cover, 0.75f + 0.2f * boss), w.weather = std::max(w.weather, 0.3f + 0.22f * boss);
+    return;
+  }
   w.cloud_cover = 0.75f + 0.2f * boss, w.weather = 0.3f + 0.22f * boss, w.storm = 0.0f;
 }
 
@@ -112,7 +134,14 @@ void ChristmasWeather(float* temperature, float* snow_cover, float* rain_here) {
     return;
   }
   if (snow_cover) *snow_cover = 0.75f;
-  if (rain_here) *rain_here = 0.3f + 0.35f * BossStormNow();  // D426: the snow driving in the boss's storm
+  // D545: under the host's blizzard the snow falls where its clouds and storm are (rain_here as the player set it,
+  // -1 by default); the boss's storm still drives it at the least to its own.
+  const float boss = BossStormNow();
+  if (g_host_storm_now.load(std::memory_order_relaxed)) {
+    if (rain_here && boss > 0.0f) *rain_here = std::max(*rain_here, 0.3f + 0.35f * boss);
+    return;
+  }
+  if (rain_here) *rain_here = 0.3f + 0.35f * boss;  // D426: the snow driving in the boss's storm
 }
 
 // ---------------------------------------------------------------------------------------------------------------
