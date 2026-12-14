@@ -190,6 +190,7 @@ struct Copy {
 std::atomic<float> g_snow_grass{0.0f};
 std::atomic<int> g_snow_grass_level{0};
 std::atomic<bool> g_snow_foliage_dust{false};  // D449
+std::atomic<bool> g_snow_ground_white{true};    // D531: the terrain's grass layers whitened (D428's ground kind)
 constexpr int kSnowLevels = 16;
 
 struct State {
@@ -346,6 +347,7 @@ IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t
   const int level = snow ? g_snow_grass_level.load(std::memory_order_relaxed) : 0;
   if (snow && level <= 0) return view;  // (D428: no white: the game's own)
   if (kind == kSnowFoliagePlant && g_snow_foliage_dust.load(std::memory_order_relaxed)) return view;  // D449
+  if (kind == kSnowGrassGround && !g_snow_ground_white.load(std::memory_order_relaxed)) return view;  // D531
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);
   auto* original = static_cast<ITextureView*>(view);
@@ -384,6 +386,8 @@ void SnowGrassStep(float target, bool fresh) {
 bool SnowGrassOn() { return g_snow_grass_level.load(std::memory_order_relaxed) > 0; }
 
 void SetSnowFoliageDust(bool on) { g_snow_foliage_dust.store(on, std::memory_order_relaxed); }
+
+void SetSnowGroundWhite(bool on) { g_snow_ground_white.store(on, std::memory_order_relaxed); }
 
 float SnowGrassWhite() { return float(g_snow_grass_level.load(std::memory_order_relaxed)) / float(kSnowLevels); }
 

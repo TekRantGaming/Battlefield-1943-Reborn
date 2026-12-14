@@ -95,6 +95,8 @@ class Sky {
     float grass_white = 0.0f;   // D428's white on the grass now (0 to 1), for D447 and D448
     bool grass_blades = true;   // D526 (native_x_renderer_snow_grass_blades; precip_c.x's 32768): the mask's white grass
                                 // kept at any height over the ground (not taken for the ground seen through a card)
+    bool ground_haze = true;    // D530 (native_x_renderer_snow_ground_haze; precip_c.x's 262144): yellow ground greyed
+    bool grass_lift = true;     // D529 (native_x_renderer_snow_grass_lift; precip_c.x's 131072): D448 two ways
     // D446: the drops' rings where the puddles' splashes were born (WeatherParticles::RingsView; null: none), and
     // whether the fog pass draws them in place of the ripple flipbook near the eye.
     Diligent::IBufferView* ring_cells = nullptr;

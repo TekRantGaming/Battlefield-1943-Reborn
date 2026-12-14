@@ -1069,30 +1069,42 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (!(open_ && page_ == Page::kShaders)) ReportShotTick(ImGui::GetForegroundDrawList(), io);
     UpdateWalk(io);
 #if defined(BF_DEV_TOOLS)
-    // BF_DEV_CVAR_AT=<seconds>:<cvar>=<value> (rendering plan stage 3 A2's test): a setting changed that many seconds
-    // after the menu came up, as a player's change in play (the MSAA setting's stored pipelines, D406).
+    // BF_DEV_CVAR_AT=<seconds>:<cvar>=<value>[;...] (rendering plan stage 3 A2's test): a setting changed that many
+    // seconds after the menu came up, as a player's change in play (the MSAA setting's stored pipelines, D406). Several
+    // changes separated by ';' (D529's test).
     {
       struct At {
         double seconds = 0;
         std::string name, value;
+        bool done = false;
       };
-      static const At at = [] {
-        At a;
+      static std::vector<At> ats = [] {
+        std::vector<At> out;
         const char* v = std::getenv("BF_DEV_CVAR_AT");
-        const std::string s = v ? v : "";
-        const size_t colon = s.find(':'), eq = s.find('=');
-        if (colon != std::string::npos && eq != std::string::npos && eq > colon) {
-          a.seconds = std::atof(s.substr(0, colon).c_str());
-          a.name = s.substr(colon + 1, eq - colon - 1);
-          a.value = s.substr(eq + 1);
+        std::string all = v ? v : "";
+        size_t start = 0;
+        while (start < all.size()) {
+          size_t end = all.find(';', start);
+          if (end == std::string::npos) end = all.size();
+          const std::string s = all.substr(start, end - start);
+          const size_t colon = s.find(':'), eq = s.find('=');
+          if (colon != std::string::npos && eq != std::string::npos && eq > colon) {
+            At a;
+            a.seconds = std::atof(s.substr(0, colon).c_str());
+            a.name = s.substr(colon + 1, eq - colon - 1);
+            a.value = s.substr(eq + 1);
+            out.push_back(a);
+          }
+          start = end + 1;
         }
-        return a;
+        return out;
       }();
-      static bool at_done = false;
-      if (!at_done && at.seconds > 0 && ImGui::GetTime() >= at.seconds) {
-        at_done = true;
-        SetCvar(at.name, at.value);
-        REXLOG_INFO("BF dev: {} = {} at {:.0f} s (BF_DEV_CVAR_AT)", at.name, at.value, ImGui::GetTime());
+      for (At& at : ats) {
+        if (!at.done && at.seconds > 0 && ImGui::GetTime() >= at.seconds) {
+          at.done = true;
+          SetCvar(at.name, at.value);
+          REXLOG_INFO("BF dev: {} = {} at {:.0f} s (BF_DEV_CVAR_AT)", at.name, at.value, ImGui::GetTime());
+        }
       }
     }
 #endif

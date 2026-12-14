@@ -2294,6 +2294,19 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
           if (p && pipelines_->Ready(*p)) {
             pipeline = p;
             grass_tint_draw_ = true;
+            // The translator decodes a gamma fetch after the sample the copy replaces: the target (linear) is then
+            // given gamma encoded, so it is the shader's working value once decoded.
+            const auto fetch = regs.GetTextureFetch(tint_fetch);
+            const bool gamma = fetch.sign_x == xenos::TextureSign::kGamma;
+            for (int i = 0; i < 4; ++i)
+              grass_tint_row_[i] = gamma && i < 3 ? std::pow(std::max(grass_tint_[i], 0.0f), 1.0f / 2.2f) : grass_tint_[i];
+            static bool told = false;
+            if (!told) {
+              told = true;
+              REXLOG_INFO("[native_x_renderer] grass tint (D528): the tint's fetch constant {}: format {}, sign {} ({})",
+                          tint_fetch, int(fetch.format), int(fetch.sign_x),
+                          gamma ? "gamma: the target given encoded" : "not gamma: the target as it is");
+            }
             static std::set<uint64_t> said;
             if (said.size() < 8 && said.insert(pixel_shader->GetUcodeDataHash()).second)
               REXLOG_INFO("[native_x_renderer] grass tint (D528): the white grass's draws with PS {:016X} take its tint "
@@ -5691,7 +5704,7 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
   else
     std::memcpy(c.soft_shadow, soft_shadow_, sizeof(c.soft_shadow));
   // D528: the grass's tint swap (hue, amount) in the reserved row, for its pixel shader only.
-  for (int i = 0; i < 4; ++i) c.soft_shadow[3][i] = grass_tint_draw_ ? grass_tint_[i] : 0.0f;
+  for (int i = 0; i < 4; ++i) c.soft_shadow[3][i] = grass_tint_draw_ ? grass_tint_row_[i] : 0.0f;
 }
 
 uint32_t DrawPath::TakePackedRead() { return textures_->TakePackedRead(); }

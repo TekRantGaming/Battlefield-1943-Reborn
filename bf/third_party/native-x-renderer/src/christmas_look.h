@@ -113,6 +113,9 @@ inline bool SnowGrassKind(uint8_t kind) {
   return kind == kSnowGrassGround || kind == kSnowGrassPlant || kind == kSnowFoliagePlant;
 }
 void SetSnowFoliageDust(bool on);  // D449: native_x_renderer_snow_foliage, once a frame
+// D531: whether the terrain's grass layers are drawn white (D428's kSnowGrassGround): off with
+// native_x_renderer_snow_ground_colour_map (the terrain multiplies them by its colour map, so white glowed yellow).
+void SetSnowGroundWhite(bool on);
 void SnowGrassStep(float target, bool fresh);
 bool SnowGrassOn();
 float SnowGrassWhite();  // D447, D448: the white now (0 to 1), followed as SnowGrassStep has it
