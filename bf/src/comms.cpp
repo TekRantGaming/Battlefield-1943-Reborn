@@ -112,7 +112,8 @@ enum : uint8_t { kHello = 1, kWelcome, kState, kChatRelay, kChat, kRoster, kVoic
                  // server/xmas_coral.py). Only an official server's is taken (JoinedReborn), as kEvents.
                  kCoral,
                  kCtfState,  // kCtfState (20): Capture the Flag's flags and last event (ctf.cpp, D322)
-                 kCtfDrop };  // kCtfDrop (21): the carrier's drop key, to the host (ctf.cpp CarrierInput)
+                 kCtfDrop,  // kCtfDrop (21): the carrier's drop key, to the host (ctf.cpp CarrierInput)
+                 kCtfTake };  // kCtfTake (22): the use key at a flag, to the host (ctf.cpp CarrierInput)
 constexpr uint8_t kProtocol = 1;
 constexpr int kRate = 16000, kFrame = 320;  // 20 ms
 constexpr uint8_t kCodecAdpcm = 1;
@@ -964,6 +965,11 @@ class Engine {
     // Capture the Flag's drop key: twice (UDP may lose one; the host takes one in 2 s).
     if (welcomed_ && ctf::TakeDropAsk()) {
       Writer w(kCtfDrop);
+      udp_.Send(w), udp_.Send(w);
+    }
+    // Its use key at a flag: twice too (the host holds one for a second).
+    if (welcomed_ && ctf::TakeTakeAsk()) {
+      Writer w(kCtfTake);
       udp_.Send(w), udp_.Send(w);
     }
     // Squad requests (squads.cpp Ask): once each (a lost one is asked again by the player).

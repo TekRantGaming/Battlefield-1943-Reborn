@@ -1,5 +1,5 @@
 // Checks Capture the Flag's rules (bf/src/ctf_rules.h, D322) without the game: take, drop, return by the own team
-// staying near it for 10 s, return by time (30 s), capture only with the own flag at home, one flag a player, a respawn read as a drop, the drop key and a driver's seat.
+// staying near it for 10 s, return by time (30 s), taking only with the use key, capture only with the own flag at home, one flag a player, a respawn read as a drop, the drop key and a driver's seat.
 // Build and run: clang++ -std=c++20 -I bf/src tools/ctf_rules_test.cpp -o ctf_rules_test && ./ctf_rules_test
 #include <cstdio>
 #include <cstdlib>
@@ -14,9 +14,11 @@ static void Check(bool ok, const char* what) {
   if (!ok) ++failures;
 }
 
-static Who P(uint32_t id, int team, float x, float z, bool alive = true) {
+// A player; `key`: his game asks to take a flag within reach (the use key), as every step below but the key's own
+// checks has him do.
+static Who P(uint32_t id, int team, float x, float z, bool alive = true, bool key = true) {
   Who w;
-  w.id = id, w.team = team, w.alive = alive, w.name = "p" + std::to_string(id);
+  w.id = id, w.team = team, w.alive = alive, w.name = "p" + std::to_string(id), w.wants_take = key;
   w.pos[0] = x, w.pos[1] = 0, w.pos[2] = z;
   return w;
 }
@@ -36,8 +38,14 @@ int main() {
   r.jump = 1.0e6f;  // these steps jump the players about; the respawn rule is checked on its own below
   r.return_reach = 3.0f;  // the 3 m zone these steps were written for (the 0.5 m one is checked below)
 
-  // A US player (1) walks onto Japan's flag: taken.
-  auto ev = r.Step(0, {P(1, 1, 99, 0)});
+  // The use key (the user, 14 Dec 2026): a US player (1) on Japan's flag without pressing it takes nothing.
+  auto ev = r.Step(0, {P(1, 1, 99, 0, true, false)});
+  Check(!Has(ev, kTaken, 2) && r.flags[1].state == kHome, "standing on the enemy's flag without the use key: not taken");
+  // Pressing it out of reach takes nothing either.
+  ev = r.Step(0, {P(1, 1, 95, 0)});
+  Check(!Has(ev, kTaken, 2) && r.flags[1].state == kHome, "the use key out of reach: not taken");
+  // On it with the key pressed: taken.
+  ev = r.Step(0, {P(1, 1, 99, 0)});
   Check(Has(ev, kTaken, 2) && r.flags[1].state == kCarried && r.flags[1].carrier == 1, "the US takes Japan's flag");
   // His own flag is not his to take.
   ev = r.Step(0.1, {P(1, 1, 0.5f, 0), P(2, 1, 0, 0.5f)});
@@ -53,7 +61,10 @@ int main() {
   // Japan's carrier dies: the US flag drops where he was.
   ev = r.Step(3, {P(1, 1, 0, 0), P(3, 2, 50, 0, false)});
   Check(Has(ev, kDrop, 1) && r.flags[0].state == kDropped && r.flags[0].pos[0] == 50, "the carrier dies: dropped there");
-  // A Japanese team mate runs over it: taken again.
+  // A Japanese team mate runs over it without the use key: it stays where it lies.
+  ev = r.Step(3.5, {P(1, 1, 0, 0), P(4, 2, 50, 1, true, false)});
+  Check(!Has(ev, kTaken, 1) && r.flags[0].state == kDropped, "a lying flag is not picked up without the use key");
+  // With it: taken again.
   ev = r.Step(4, {P(1, 1, 0, 0), P(4, 2, 50, 1)});
   Check(Has(ev, kTaken, 1) && r.flags[0].carrier == 4, "his team mate takes it up again");
   // He drops it (dies) and a US player stands by it: home after 10 s on end in the 3 m zone, not at a touch.

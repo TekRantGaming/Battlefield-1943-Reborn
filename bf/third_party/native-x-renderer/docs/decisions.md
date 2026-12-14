@@ -10876,6 +10876,16 @@ them (behaviour only: nothing of BF1942's code, data or art).
     (nothing cleared) and his flag is shown on his back, its pole's foot 0.45 m up and 0.22 m behind, leaning back 20
     degrees. The host's body (kind 20) is version 4: each flag's carrier seated or not. The carrier's HUD line only
     on foot. Built only, not yet seen in a run.
+  - The use key: "we need a prompt with the use key to take or pickup the flag". A flag, the other team's at its base
+    or lying, is taken only by a player who presses the use key (Interact, concept 16; B on a controller) within reach
+    (ctf_rules.h take_by_key, Who.wants_take). His HUD shows the prompt on foot, carrying none, within 2.8 m across of
+    it (the host's reach is 3 m) and not while its own team holds its zone: "[B] TAKE THE FLAG" at a base, "[B] PICK
+    UP THE FLAG" where it lies, the key named in the player's prompt style (hud_glyphs.cpp PromptKeyName: the bound
+    keyboard key after the keyboard, PlayStation's shape names). While it shows, the press asks the host (comms kind
+    22, twice), which holds the ask for a second; that press, and the vehicle key on the same button (ChangeVehicle,
+    13), are kept from the game until released, so no jeep is entered beside a flag. Run ctfk3: the player stood 2 m
+    from Japan's flag for 26 s and took nothing, with the prompt showing; B took it ("the use key" in the server's
+    log) and, his own flag at his feet, captured it. Not seen: the lying flag's prompt, the keyboard's key in it.
 - Custom Match: a fourth game mode, CAPTURE THE FLAG (Guadalcanal only for now); in it the TICKETS row is CAPTURES TO
   WIN (1, 2, 3, 5, 7, 10). The map list under the game mode tabs shows only the maps that play the chosen mode (the
   user, 13 Dec 2026, asked for "a list to filter by game mode" and chose "Hide other maps"; before, the others were

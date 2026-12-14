@@ -30,6 +30,8 @@ void AllowTicketChange(bool allow);  // around our own call, and the time limit'
 std::string HostBody(uint32_t* version);
 // gm_host.cpp: a player's drop key (comms kind 21), by his name; his flag drops at the next tick where he stands.
 void AskedToDrop(const std::string& name);
+// gm_host.cpp: a player's use key at a flag (comms kind 22), by his name; for a second he takes a flag within reach.
+void AskedToTake(const std::string& name);
 
 // ---- a player's game
 
@@ -62,6 +64,9 @@ void HudTick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool level_loaded);
 void CarrierInput(uint8_t* base, uint32_t state, bool on_foot);
 bool Carrying();      // the local player carries a flag (as the host last said)
 bool TakeDropAsk();   // comms.cpp: the drop key was pressed since the last call (send kind 21)
+bool TakeTakeAsk();   // comms.cpp: the use key was pressed at a flag since the last call (send kind 22)
+void TakePromptShown();  // ctf_ui.cpp, each frame it shows the take prompt: the use key now asks to take the flag
+bool OnFoot();           // the local player was on foot at the last input tick (CarrierInput)
 // Capture the Flag is on in this player's match: the Conquest flags' pictures are hidden (capture_points.cpp).
 bool HideConquestFlags();
 

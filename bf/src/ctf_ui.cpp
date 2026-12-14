@@ -56,6 +56,9 @@ REXCVAR_DECLARE(double, bf_fov);  // fov.cpp: the angle across at 16:9 (0: the g
 
 namespace bf1943 {
 extern std::atomic<float> g_view_fov;  // fov.cpp: the main camera's vertical field of view as rendered (radians)
+// hud_glyphs.cpp: a button's name for a prompt in words: the keyboard's key for the infantry's `row` while the keyboard
+// was used last, else the controller's `button` in the chosen style ("B", PlayStation's "CIRCLE").
+std::string PromptKeyName(const char* row, const char* button);
 }  // namespace bf1943
 
 namespace bf1943::ctf {
@@ -372,6 +375,32 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
             Label(d, f.ui_bold, st(18), b.x + st(18), a.y - st(7), SideColour(fl.team), std::format("x{}", v.returners[t]));
         }
       }
+    }
+  }
+  // The use key's prompt (the user, 14 Dec 2026: "we need a prompt with the use key to take or pickup the flag"): on
+  // foot, carrying none, within reach of the other team's flag at its base or lying (2.8 m across from the camera,
+  // inside the host's 3 m; not while its own team holds its zone): "[B] TAKE THE FLAG" or "[B] PICK UP THE FLAG", the
+  // button in the player's prompt style (hud_glyphs.cpp). While it shows, his use key asks the host (CarrierInput).
+  if (Cam cam; !Carrying() && OnFoot() && MakeCam(cam, io)) {
+    const int mine = comms::Team();
+    for (int t = 0; t < 2 && (mine == 1 || mine == 2); ++t) {
+      const Flag& fl = v.flags[t];
+      if (fl.team == mine || (fl.state != kHome && fl.state != kDropped)) continue;
+      if (fl.state == kDropped && v.returners[t] > 0) continue;  // held by its team
+      const float dx = fl.pos[0] - cam.pos[0], dz = fl.pos[2] - cam.pos[2], dy = fl.pos[1] - cam.pos[1];
+      if (dx * dx + dz * dz > 2.8f * 2.8f || dy < -5.5f || dy > 2.5f) continue;
+      TakePromptShown();
+      const std::string key = PromptKeyName("interact", "b");
+      const std::string line = fl.state == kHome ? TR("TAKE THE FLAG") : TR("PICK UP THE FLAG");
+      const float kw = kit::TextWidth(f.ui_bold, st(14), key) + st(14), lw = kit::TextWidth(f.ui_bold, st(14), line);
+      const float w = kw + st(10) + lw + st(28), y = st.P(0, 470).y;
+      const ImVec2 a(st.P(640, 0).x - w * 0.5f, y), b(a.x + w, y + st(28));
+      d->AddRectFilled(a, b, kit::kStrip);
+      const ImVec2 k0(a.x + st(10), a.y + st(4)), k1(k0.x + kw, b.y - st(4));
+      d->AddRectFilled(k0, k1, kit::kStripText, st(3));
+      d->AddText(f.ui_bold, st(14), ImVec2(k0.x + st(7), a.y + st(6)), kit::kStrip, key.c_str());
+      d->AddText(f.ui_bold, st(14), ImVec2(k1.x + st(10), a.y + st(6)), kit::kStripText, line.c_str());
+      break;
     }
   }
   // The carrier's own rules, while he carries a flag (ctf.cpp CarrierInput).

@@ -366,7 +366,9 @@ enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster,
                  // (17 to 19 are the official server's events, boss and Air Raid: comms.cpp)
                  kCCtf = 20,
                  // A carrier's drop key (ctf.cpp CarrierInput): his flag drops where he stands.
-                 kCCtfDrop = 21 };
+                 kCCtfDrop = 21,
+                 // The use key at a flag (ctf.cpp CarrierInput): he takes a flag within reach.
+                 kCCtfTake = 22 };
 constexpr size_t kChatMax = 200, kVoiceMax = 400;
 constexpr float kVoiceRange = 80.0f;
 
@@ -1493,6 +1495,8 @@ class Host {
       bf1943::squads::Request(client->name, uint8_t(u8(0)), u8(1), body.substr(3, size_t(std::max(n, 0))));
     } else if (kind == kCCtfDrop) {
       bf1943::ctf::AskedToDrop(client->name);
+    } else if (kind == kCCtfTake) {
+      bf1943::ctf::AskedToTake(client->name);
     } else if (kind == kCBye) {
       Note(fmt::format("comms: {} out", client->name));
       const std::string name = client->name;
