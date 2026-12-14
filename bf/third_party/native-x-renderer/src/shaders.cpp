@@ -246,6 +246,29 @@ IShader* ShaderCache::GetSnowShader(rg::SpirvShader& shader, uint64_t modificati
   return state == kReady ? it->second->shader.RawPtr() : nullptr;
 }
 
+IShader* ShaderCache::GetTintShader(rg::SpirvShader& shader, uint64_t modification, uint32_t fetch_constant,
+                                   bool& pending) {
+  pending = false;
+  rg::Shader::Translation* translation = shader.GetOrCreateTranslation(modification);
+  auto host = host_shaders_.find(translation);
+  if (host == host_shaders_.end() || host->second->state.load(std::memory_order_acquire) != kReady) return nullptr;
+  auto it = tint_shaders_.find(translation);
+  if (it == tint_shaders_.end()) {
+    it = tint_shaders_.emplace(translation, std::make_unique<HostShader>()).first;
+    {
+      std::lock_guard<std::mutex> lock(jobs_mutex_);
+      Job job{translation, it->second.get(), false};
+      job.tint = true;
+      job.tint_fetch = fetch_constant;
+      jobs_.push_back(job);
+    }
+    jobs_cv_.notify_one();
+  }
+  uint32_t state = it->second->state.load(std::memory_order_acquire);
+  pending = state == kPending;
+  return state == kReady ? it->second->shader.RawPtr() : nullptr;
+}
+
 void ShaderCache::Worker() {
   rg::SpirvShaderTranslator translator(features_, true, true, false);
   // The scale the shaders revert where they read pixel positions and resolved textures (the SDK's recomp change 30).
@@ -268,7 +291,9 @@ void ShaderCache::Worker() {
       jobs_.pop_front();
     }
     auto start = std::chrono::steady_clock::now();
-    if (job.snow) {
+    if (job.tint) {
+      MakeTintShader(job);
+    } else if (job.snow) {
       MakeSnowShader(job);
     } else if (job.motion) {
       MakeMotionShader(job);
@@ -399,6 +424,37 @@ void ShaderCache::MakeSnowShader(const Job& job) {
     REXLOG_ERROR("[native_x_renderer] {}: DiligentCore did not accept the SPIR-V ({} bytes)", name, spirv.size() * 4);
     return finish(kFailed);
   }
+  finish(kReady);
+}
+
+// On a worker thread: D528's tint pixel shader from a finished translation's SPIR-V.
+void ShaderCache::MakeTintShader(const Job& job) {
+  const rg::Shader::Translation* translation = job.translation;
+  auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
+  const std::vector<uint8_t>& binary = translation->GetTranslatedBinary();
+  std::vector<uint32_t> tint = spirv::MakeTintPixelShader(reinterpret_cast<const uint32_t*>(binary.data()),
+                                                          binary.size() / 4, job.tint_fetch);
+  if (tint.empty()) {
+    REXLOG_INFO("[native_x_renderer] grass tint (D528): PS {:016X} has no sample of fetch constant {} to swap",
+                translation->GetShader().GetUcodeDataHash(), job.tint_fetch);
+    return finish(kFailed);
+  }
+  std::vector<uint32_t> spirv = spirv::PrepareForDiligent(tint.data(), tint.size());
+  std::string name = "Tint PS " + std::to_string(translation->GetShader().GetUcodeDataHash());
+  ShaderCreateInfo create_info;
+  create_info.Desc.Name = name.c_str();
+  create_info.Desc.ShaderType = SHADER_TYPE_PIXEL;
+  create_info.Desc.UseCombinedTextureSamplers = false;
+  create_info.EntryPoint = "main";
+  create_info.ByteCode = spirv.data();
+  create_info.ByteCodeSize = spirv.size() * 4;
+  device_->CreateShader(create_info, &job.host->shader);
+  if (!job.host->shader) {
+    REXLOG_ERROR("[native_x_renderer] {}: DiligentCore did not accept the SPIR-V ({} bytes)", name, spirv.size() * 4);
+    return finish(kFailed);
+  }
+  REXLOG_INFO("[native_x_renderer] grass tint (D528): PS {:016X}'s samples of fetch constant {} swapped",
+              translation->GetShader().GetUcodeDataHash(), job.tint_fetch);
   finish(kReady);
 }
 

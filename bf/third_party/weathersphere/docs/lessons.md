@@ -433,6 +433,17 @@ A new lesson is added here whenever a fix comes from user feedback.
   - Check a look at the distances the player sees it from, not only up close.
 - **Detail:** D447, D448, D526.
 
+### Correcting a colour on screen that a shader multiplies in
+- **Symptom:** grass whitened by swapping its texture stayed lime; every fix on screen left lime pixels where its mask
+  missed.
+- **Cause:** the grass shader's colour came from a second texture, a colour map multiplied in, not from the grass
+  texture that was whitened. Its constant table named both samplers; nobody read it before patching the result.
+- **Rule:**
+  - Before recolouring a surface, read the shader's sampler names and how it combines them.
+  - Change the colour where the shader takes it (that sample, in that draw), not afterwards through a mask.
+  - Measure what is left: the scene's own light can still tint the result, and a screen pass may still be needed.
+- **Detail:** D428, D447, D528.
+
 ## Sky and cover
 
 ### Lightning in snow

@@ -48,6 +48,12 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     // film or beads, no drips from their edges): the undergrowth, the palms, the fences and the trees.
     p.surface_mask_shaders[0] = {0x1D287E9327272A17ull, false, 1 | 4 | 8};
     p.surface_mask_shaders[1] = {0x7F9C4510A49E9322ull, false, 1 | 8};
+    // D528 (the owner: "Yeah that tint should be swapped when snow or dust is built up."): the undergrowth's two pixel
+    // shaders multiply its texture by the undergrowth's colour map (their constant tables: sampler_Texture and
+    // sampler_ugCacheColormap, s1 and s2 in FCA2AAACEE8BA471, s2 and s1 in CE3B31894DF18360; a sampler's register is
+    // its fetch constant, as the shadow map's s0 is D197's fetch constant 0). The colour map's fetch constant each.
+    p.grass_tint_shaders[0] = {0xFCA2AAACEE8BA471ull, 2};
+    p.grass_tint_shaders[1] = {0xCE3B31894DF18360ull, 1};
     // D450: the roads' decals (the dirt roads and their tyre tracks drawn over the terrain; run cy_road on Wake: with
     // vertex shader 96250C119B870C4F's draws left out the tracks were gone and nothing else).
     p.surface_mask_shaders[2] = {0x96250C119B870C4Full, false, 2};

@@ -641,6 +641,10 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_match, true, "NativeXRenderer",
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_blades, true, "NativeXRenderer",
                     "D526: D447 and D448 on the white grass's blades however far off (they were taken for the ground "
                     "under them past a few metres, and drew neon lime and brighter than the snow). Off: as D448");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_tint, true, "NativeXRenderer",
+                    "D528: the grass drawn white takes the game's own tint (the undergrowth's colour map, lime) toward a "
+                    "neutral of its own brightness in its own draw as the snow builds up, so it is not white times lime "
+                    "where D447's correction on screen does not reach. Off: as D527");
 REXCVAR_DEFINE_BOOL(native_x_renderer_surface_mask_near, true, "NativeXRenderer",
                     "D527: the surface weather's mask drawn where its draws are at or a hair nearer than the scene's "
                     "depth (8 of its least steps), not equal alone: far off the grass's and foliage's edges were "
@@ -2491,6 +2495,7 @@ void ExecuteDraw(const Command& c) {
     draw->SetAoKeepOutShaders(g_profile->ao_keep_out_vertex_shaders,
                               std::size(g_profile->ao_keep_out_vertex_shaders));  // D432
     draw->SetSurfaceMaskShaders(g_profile->surface_mask_shaders, std::size(g_profile->surface_mask_shaders));  // D447
+    draw->SetGrassTintShaders(g_profile->grass_tint_shaders, std::size(g_profile->grass_tint_shaders));  // D528
     if (!kernel || !kernel->memory() ||
         !draw->Initialize(*g_device, *g_registers, *kernel->memory(), g_resolved, g_scale,
                           StoragePath(kernel->title_id()))) {
@@ -2606,6 +2611,17 @@ void ExecuteDraw(const Command& c) {
     SetSnowFoliageDust(REXCVAR_GET(native_x_renderer_snow_foliage));  // D449
     SnowGrassStep(REXCVAR_GET(native_x_renderer_snow_grass) ? g_own_sky.SnowGrassTarget() : 0.0f,
                   std::chrono::steady_clock::now() - g_own_sky.SnowGrassAt() < std::chrono::seconds(3));
+    // D528: the grass's tint swapped in its draws, in step with D428's white: toward a slightly blue white (as D447's
+    // grey), a hue at a luminance of 1 that the shader scales by the tint's own brightness. Dust: no dust cover builds
+    // up in the renderer yet; when one does, its build-up and the dust's colour go in this row the same way (the
+    // larger of the two builds-up wins).
+    if (g_draw) {
+      const float white = REXCVAR_GET(native_x_renderer_snow_grass_tint) ? SnowGrassWhite() : 0.0f;
+      const float hue[3] = {0.97f, 0.99f, 1.0f};
+      const float l = 0.2126f * hue[0] + 0.7152f * hue[1] + 0.0722f * hue[2];
+      const float row[4] = {hue[0] / l, hue[1] / l, hue[2] / l, white};
+      g_draw->SetGrassTint(row, REXCVAR_GET(native_x_renderer_snow_foliage));
+    }
   }
   // D420: the Christmas event's recoloured copies of the game's textures, made between draws as the skin's are.
   static uint64_t xmas_recolour_frame = ~0ull;
