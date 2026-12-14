@@ -387,6 +387,9 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_glow, 1.0, "NativeXRenderer",
                       "explosions; 0 none)");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_lamps, 1.0, "NativeXRenderer",
                       "Night's lights (D163): how strongly the level's lamps light their surroundings and glow (0 none)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_xmas_lights, 1.0, "NativeXRenderer",
+                      "The Christmas event's tinsel bulbs light their surroundings in their own colours at any hour "
+                      "(D539): how strongly (0 none, their glass still glows)");
 REXCVAR_DEFINE_INT32(native_x_renderer_sun_rays, 1, "NativeXRenderer",
                      "The sun's rays, and at night the moon's, round what stands before it, trees, buildings, clouds, the "
                      "weapon (D279): 0 off, 1 on (the default since 12 Dec 2026); taken at once");
@@ -1037,6 +1040,15 @@ std::atomic<float> g_cycle_dark{0.0f};
 float NightLightsAmount() { return g_cycle_dark.load(std::memory_order_relaxed); }
 // The night pass runs (its depths, the effects' layer, the lamps' camera): while the cycle is dark enough for them.
 bool NightPassOn() { return NightLightsAmount() > 0.01f; }
+// D539: the Christmas bulbs' light, at any hour while the event is on.
+bool XmasLightsOn() {
+  return ChristmasOn() && REXCVAR_GET(native_x_renderer_xmas_lights) > 0.0 && REXCVAR_GET(native_x_renderer_night_lamps) > 0.0;
+}
+// The night pass's lights run: by night, or for the Christmas bulbs by day too (the lamps' camera, the depths it reads).
+bool NightLightsPass() { return NightPassOn() || XmasLightsOn(); }
+// D539: how much of their light the level's and the models' lamps give in this frame's pass: all of it, except when the
+// pass runs at its full strength for the Christmas bulbs, then the cycle's darkness (0 by day: none).
+float g_level_lamps_share = 1.0f;
 // D279: the sun's rays are asked for (they need the camera and the world's depth, as the night does).
 // (D282: the sun's lens flare is drawn by the same pass, and needs what the rays need.)
 bool SunRaysOn() { return REXCVAR_GET(native_x_renderer_sun_rays) > 0 || REXCVAR_GET(native_x_renderer_sun_flare); }
@@ -2982,7 +2994,11 @@ void ExecuteDraw(const Command& c) {
       // D175: the scene as the cycle drew it, with the lights only, as strong as the hour is dark.
       const float amount = NightLightsAmount();
       night.glow = float(std::clamp(REXCVAR_GET(native_x_renderer_night_glow), 0.0, 8.0)) * amount;
-      night.lamps = float(std::clamp(REXCVAR_GET(native_x_renderer_night_lamps), 0.0, 8.0)) * amount;
+      // D539: with the Christmas bulbs lit the lamps' light at full strength, the level's own lamps given the darkness's
+      // share of it (BuildNightCamera), the bulbs theirs.
+      const bool xmas_lights = XmasLightsOn();
+      g_level_lamps_share = xmas_lights ? amount : 1.0f;
+      night.lamps = float(std::clamp(REXCVAR_GET(native_x_renderer_night_lamps), 0.0, 8.0)) * (xmas_lights ? 1.0f : amount);
       night.debug = REXCVAR_GET(native_x_renderer_night_debug);
       night.bloom = REXCVAR_GET(native_x_renderer_lamp_bloom) ? 1.0f : 0.0f;
       night.flare = REXCVAR_GET(native_x_renderer_lens_flare) ? 1.0f : 0.0f;
@@ -3040,6 +3056,24 @@ void ExecuteDraw(const Command& c) {
           return v && *v ? float(std::atof(v)) : 0.5f;
         }();
         night.air[6] = air_reach;
+        // D539 (the user, 14 Dec 2026: "Make it stronger, with a glow like we did the lamp light in fog"): while the
+        // Christmas bulbs light, the event's falling snow shows them in the air, at least NXR_XMAS_AIR a metre (0.015;
+        // the rain's own at its heaviest is 0.032) wherever the eye is.
+        if (XmasLightsOn()) {
+          static const float xmas_air = [] {
+            const char* v = std::getenv("NXR_XMAS_AIR");
+            return v && *v ? float(std::atof(v)) : 0.015f;
+          }();
+          night.air[5] = std::max(night.air[5], xmas_air);
+          // The glow round each bulb kept close to it (the user, 14 Dec 2026: "I think the bloom radius is what's too
+          // large around each bulb"): its share of the light's range NXR_XMAS_AIR_REACH (0.25: 2.5 m round a tinsel
+          // bulb, 1.75 m round a palm's; a lamp's is half its range). The level's lamps are out by the event's day.
+          static const float xmas_reach = [] {
+            const char* v = std::getenv("NXR_XMAS_AIR_REACH");
+            return v && *v ? float(std::atof(v)) : 0.25f;
+          }();
+          night.air[6] = std::min(night.air[6], xmas_reach);
+        }
         if (night.lamps <= 0.0f && night.glow <= 0.0f) night.air[0] = night.air[2] = night.air[5] = 0.0f;
       }
       NightFrame f;
@@ -3443,15 +3477,16 @@ void UpscaleScene();
 
 // D163: the night's lights need the camera: night on and lamps wanted (asked on every draw: no lock).
 bool NightLightsWanted() {
-  return (g_night_lamps_present.load(std::memory_order_relaxed) || !g_night_model_counts.empty()) &&
-         NightPassOn() && REXCVAR_GET(native_x_renderer_night_lamps) > 0.0;
+  return ((g_night_lamps_present.load(std::memory_order_relaxed) || !g_night_model_counts.empty()) && NightPassOn() &&
+          REXCVAR_GET(native_x_renderer_night_lamps) > 0.0) ||
+         XmasLightsOn();  // D539
 }
 
 // D163: the terrain's camera kept for the night's lights (at the AO's moment, before the terrain's frame is reset): its
 // world-view-projection (the world in the level's own units), viewport and NDC transform, and the view's host size.
 void NoteNightCamera() {
   if (!g_device || !g_terrain.valid || g_night_camera.frame == g_device->frames_presented()) return;
-  if (!NightPassOn()) return;
+  if (!NightLightsPass()) return;
   std::memcpy(g_night_camera.wvp, g_terrain.wvp, sizeof(g_night_camera.wvp));
   g_night_camera.viewport = g_terrain.viewport;
   for (int i = 0; i < 3; ++i) {
@@ -3652,6 +3687,15 @@ bool BuildNightCamera(NightFrame& f, float to_u, float to_v, const NightSettings
     }
   }
   g_night_models_placed += placed_models;
+  // D539: by day with the Christmas bulbs lit, the level's and the models' lamps at the darkness's share (none by day).
+  if (g_level_lamps_share < 0.999f) {
+    if (g_level_lamps_share <= 0.001f) {
+      lamps.clear();
+    } else {
+      for (NightLamp& l : lamps)
+        for (float& c : l.color) c *= g_level_lamps_share;
+    }
+  }
   // D170: this frame's firelight and turning beams (seconds since the renderer started, each lamp its own phase from
   // where it is, so no two fires waver together).
   {
@@ -3705,6 +3749,39 @@ bool BuildNightCamera(NightFrame& f, float to_u, float to_v, const NightSettings
       const float own = std::sqrt(std::max(0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2], 0.05f));
       for (int c = 0; c < 3; ++c) l.color[c] += (col[c] / own * lum * 1.3f * beat - l.color[c]) * t;
     }
+  }
+  // D539: the Christmas tinsel's bulbs (christmas.h BulbLights), in their own colours, twinkling with their glass, at
+  // any hour while the event is on. After the themes above: a bulb keeps its own colour. NXR_XMAS_LIGHT=<strength>,
+  // <range>,<halo> (a tuning aid): the light at the bulb's full twinkle, its reach in metres (they hang 6 to 7 m up)
+  // and its bloom's radius in metres (the glass's own is 0.09; 0 none).
+  if (XmasLightsOn()) {
+    static const std::array<float, 3> tune = [] {
+      std::array<float, 3> v{6.0f, 10.0f, 0.06f};
+      if (const char* e = std::getenv("NXR_XMAS_LIGHT")) std::sscanf(e, "%f,%f,%f", &v[0], &v[1], &v[2]);
+      return v;
+    }();
+    g_christmas.BulbLights(lamps, tune[0] * float(std::clamp(REXCVAR_GET(native_x_renderer_xmas_lights), 0.0, 8.0)),
+                           tune[1], tune[2]);
+    // The palms' (the user, 14 Dec 2026: "Tree christmas lights should also be lit the same way too"): a few lights up
+    // each trunk drawn last frame. NXR_XMAS_PALM_LIGHT=<strength>,<range>,<height>,<count> (a tuning aid).
+    static const std::array<float, 4> palm = [] {
+      std::array<float, 4> v{6.0f, 7.0f, 7.0f, 4.0f};
+      if (const char* e = std::getenv("NXR_XMAS_PALM_LIGHT")) std::sscanf(e, "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]);
+      return v;
+    }();
+    if (g_draw) {
+      static uint64_t said_at = 0;
+      if (g_device->frames_presented() >= said_at + 600) {
+        said_at = g_device->frames_presented();
+        const std::vector<float>& pl = g_draw->XmasPalmPlaces();
+        REXLOG_INFO("[native_x_renderer] Christmas palms (D539): {} palms lit, the first at {:.1f} {:.1f} {:.1f}", pl.size() / 6,
+                    pl.empty() ? 0.0f : pl[0], pl.empty() ? 0.0f : pl[1], pl.empty() ? 0.0f : pl[2]);
+      }
+    }
+    if (g_draw)
+      g_christmas.PalmLights(g_draw->XmasPalmPlaces(), lamps,
+                             palm[0] * float(std::clamp(REXCVAR_GET(native_x_renderer_xmas_lights), 0.0, 8.0)), palm[1],
+                             palm[2], int(palm[3]));
   }
   const float planes[5][4] = {
       {m[3][0] + m[0][0], m[3][1] + m[0][1], m[3][2] + m[0][2], m[3][3] + m[0][3]},
@@ -6261,7 +6338,7 @@ void ExecuteResolve(const Command& c) {
   // draws clear the depth after it, so on foot the view's depth at its end held only the weapon and the night took
   // everything else for the far sky (run nightzip1). Copied into a float texture's red channel.
   // D267, fourth step: the fog too (the fog pass's depth is the nearer of this and the view's: see ApplyFog).
-  if ((NightPassOn() || SeaReflection() || FogOn() || SunRaysOn() || REXCVAR_GET(native_x_renderer_particle_world_depth)) &&
+  if ((NightLightsPass() || SeaReflection() || FogOn() || SunRaysOn() || REXCVAR_GET(native_x_renderer_particle_world_depth)) &&
       c.caller == g_profile->ao_resolve_caller && surface.depth &&
       source &&
       source->srv && source->texture && surface.width == g_profile->output_width &&
@@ -6560,7 +6637,7 @@ void ExecuteResolve(const Command& c) {
   }
   // Night (D162): the scene's copy arms it; it runs after the game's composite (ExecuteDraw). Graded here, before the
   // bloom chain, the game's automatic exposure (its 1x1 luminance) brightened it back (runs night_wake2, night_gc2).
-  if (NightPassOn() && c.scene_caller && slice == 0 &&
+  if (NightLightsPass() && c.scene_caller && slice == 0 &&
       target->guest_width == g_profile->output_width && target->guest_height == g_profile->output_height) {
     g_night_pending = true;
   }
@@ -7108,7 +7185,7 @@ void UpscaleScene() {
   PromoteReduced(upscaled ? g_scene_color : nullptr);
   // D162: the view's depth for the night at the scene's copy, which follows in this frame.
   // D168: the picture in picture scope's too, to leave the first person weapon out of the view it remembers.
-  if ((NightPassOn() || g_scope_watch) && g_scene_depth && g_scene_depth->srv &&
+  if ((NightLightsPass() || g_scope_watch) && g_scene_depth && g_scene_depth->srv &&
       g_scene_depth->texture) {
     const TextureDesc& depth = g_scene_depth->texture->GetDesc();
     MsaaRead(g_scene_depth);
