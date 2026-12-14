@@ -13158,7 +13158,7 @@ by a median +14% (p90 +35%), the frame +1.5%):
 **Cost** (600-frame means): weather particles 0.124 ms against D492's 0.130 (blizzard), 0.115 against 0.119 (light
 snow).
 
-## D503: the wind fog on the fluid fog (13 Dec 2026), off and unverified
+## D503: the wind fog on the fluid fog (13 Dec 2026), off (the user: "Leave it off", 14 Dec 2026; D548)
 
 **Context:** the decode of the original's Post_Process_Wind_Fog (capture 63333): a quarter-resolution density
 pass, 63 cm steps within 8 m of the eye along a ray widened 1.5x horizontally, tiling cell noise at 8.75 m moved by
@@ -14437,7 +14437,9 @@ snow was not tinted in practice; D548 corrects the value either way.
   207.5 to 210.4: a whiteout over the whole view. The clear sky's bright fog x 1.3 x the wind's intensity (1.8) washes
   it out. In the original the colour is the dark MPC value, which is far dimmer by day.
 
-**D503, update:** still off. It passes in the storm, but in a clear wind it washes the view out, and it takes the
+**D503, update:** off, by the user's choice after this run: "Leave it off". It passes in the storm, but in a clear wind it washes the view out, and it takes the
 place of D302's blowing snow there. Open for the owner: in a wind with nothing falling and no dust, whether the wind
 fog should draw at all (the original's intensity has a wind term, but what it would carry is then nothing), and what
 daytime brightness the snow's colour should take (no measured value).
+
+**D548, the user (14 Dec 2026):** "Leave it off". The wind fog (D503) stays off by default; D548's colour fix stays in for whoever turns it on.
