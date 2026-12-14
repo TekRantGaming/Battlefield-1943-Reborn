@@ -71,6 +71,14 @@ class ChristmasDecorations {
   // frame or the last (`seen`: each room's last frame, `frame` this one), so not on a ruin.
   void AddSweets(ChristmasModels& models, const std::vector<NightRoom>& rooms, const std::vector<uint64_t>& seen,
                  uint64_t frame);
+  // D539: the tinsel's bulbs as lights (the user, 14 Dec 2026: "We also need the christmas lights to emit colored
+  // light at all times"): a point light at each bulb of the last Draw's layout, in its own colour, `strength` times its
+  // twinkle (as its glass shows it), reaching `range` metres. Appended to `out`; none before the first layout.
+  void BulbLights(std::vector<NightLamp>& out, float strength, float range, float halo) const;
+  // D539: the palms' strings of bulbs as `count` lights up each trunk to `height` metres, from `places` (DrawPath's
+  // XmasPalmPlaces: origin and up axis, 6 floats each).
+  void PalmLights(const std::vector<float>& places, std::vector<NightLamp>& out, float strength, float range,
+                  float height, int count) const;
 
  private:
   struct Pass {
@@ -92,6 +100,7 @@ class ChristmasDecorations {
     float at[3], x[2], z[2], height;  // its foot, its room's level axes (x and z, unit), its height
   };
   std::vector<TreeSpot> tree_spots_;  // D417
+  std::vector<float> bulbs_;  // D539: the tinsel's bulbs: x, y, z, their kind (colour) and glow (beat), each
   double craters_built_ = -1.0;
   std::map<std::tuple<int, int, int, int, int>, Pass> passes_;
 };

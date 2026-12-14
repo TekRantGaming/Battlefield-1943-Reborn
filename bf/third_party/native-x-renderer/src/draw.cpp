@@ -5048,6 +5048,29 @@ void DrawPath::XmasNote(uint32_t fetch_constant, const rg::SpirvShader& pixel_sh
 void DrawPath::KeepXmasDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
                             const Viewport& viewport, const Rect& scissor, IBuffer* index_buffer, uint64_t index_offset,
                             VALUE_TYPE index_type, uint32_t vertex_count) {
+  // D539: a trunk's place, for its bulbs' light (XmasPalmPlaces): its world matrix's origin and up axis, if the matrix
+  // table names the draw's worldMatrix. The same palm drawn again (another depth partition): once.
+  if (xmas_kind_now_ == kXmasPalmBark && xmas_palm_places_.size() < 6 * 256) {
+    uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+    const bool listed = CameraVote::ListedMatrices(draw_vertex_shader_, camera, kind, world, bones);
+    const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]);
+    if (listed && world <= 252) {
+      const float p[6] = {c[world * 4 + 3], c[(world + 1) * 4 + 3], c[(world + 2) * 4 + 3],
+                          c[world * 4 + 1], c[(world + 1) * 4 + 1], c[(world + 2) * 4 + 1]};
+      bool again = false;
+      for (size_t i = 0; i + 5 < xmas_palm_places_.size() && !again; i += 6)
+        again = std::abs(xmas_palm_places_[i] - p[0]) < 0.3f && std::abs(xmas_palm_places_[i + 2] - p[2]) < 0.3f;
+      if (!again) xmas_palm_places_.insert(xmas_palm_places_.end(), p, p + 6);
+    }
+    static std::atomic<int> said{0};
+    if (said.fetch_add(1) < 6)
+      REXLOG_INFO("[native_x_renderer] Christmas palms (D539): a trunk's draw, VS {:016X} listed {} camera c{} kind {} "
+                  "world c{} bones c{}, {} indices; its world's origin {:.2f} {:.2f} {:.2f} up {:.3f} {:.3f} {:.3f}",
+                  draw_vertex_shader_, listed, camera, kind, world, bones, vertex_count,
+                  listed && world <= 252 ? c[world * 4 + 3] : 0.0f, listed && world <= 252 ? c[(world + 1) * 4 + 3] : 0.0f,
+                  listed && world <= 252 ? c[(world + 2) * 4 + 3] : 0.0f, listed && world <= 252 ? c[world * 4 + 1] : 0.0f,
+                  listed && world <= 252 ? c[(world + 1) * 4 + 1] : 0.0f, listed && world <= 252 ? c[(world + 2) * 4 + 1] : 0.0f);
+  }
   if (xmas_draws_.size() >= 512 || (xmas_palm_failed_ >> xmas_location_) & 1) return;
   RefCntAutoPtr<IShader>& ps = xmas_palm_ps_[xmas_location_];
   if (!ps) {
@@ -7094,6 +7117,8 @@ void DrawPath::EndFrame() {
   skin_data_.clear();
   xmas_draws_.clear();  // D416: not drawn again this frame
   xmas_data_.clear();
+  xmas_palm_places_last_.swap(xmas_palm_places_);  // D539
+  xmas_palm_places_.clear();
   {  // D419: the most particle draws made snow in a frame, every 1800 frames that had any
     static uint32_t most = 0, frames = 0;
     most = std::max(most, xmas_snow_draws_);

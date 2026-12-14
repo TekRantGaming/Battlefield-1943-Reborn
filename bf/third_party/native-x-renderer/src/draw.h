@@ -385,6 +385,9 @@ class DrawPath {
   // The count; clears the kept draws. Binds its own targets.
   uint32_t DrawXmasPalms(Diligent::ITextureView* color, Diligent::ITextureView* depth);
   bool HasXmasPalms() const;
+  // D539: where the last frame's palms with those lights stand, from their trunks' draws (the matrix table's
+  // worldMatrix): the world's origin x y z and its up axis (the matrix's second column, its scale kept), 6 floats each.
+  const std::vector<float>& XmasPalmPlaces() const { return xmas_palm_places_last_; }
   // D432: the draws kept out of the ambient occlusion (Profile::ao_keep_out_vertex_shaders), kept while `on` (set
   // every frame by the renderer: native_ao_keep_out with the occlusion on).
   void SetAoKeepOutShaders(const uint64_t* hashes, size_t count) {
@@ -559,6 +562,7 @@ class DrawPath {
   uint8_t xmas_location_ = 0, xmas_u_ = 0, xmas_v_ = 1;  // the interpolator its place on that texture comes in
   std::vector<XmasDraw> xmas_draws_;
   std::vector<uint8_t> xmas_data_;
+  std::vector<float> xmas_palm_places_, xmas_palm_places_last_;  // D539
   Diligent::RefCntAutoPtr<Diligent::IShader> xmas_palm_ps_[16];
   uint32_t xmas_palm_failed_ = 0;  // a bit per interpolator whose shader did not compile
   // D432: the draws kept out of the ambient occlusion (XmasDraw's record: the same replay).

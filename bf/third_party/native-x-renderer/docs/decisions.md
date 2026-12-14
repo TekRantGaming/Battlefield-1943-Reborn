@@ -14004,3 +14004,51 @@ show the wall steadier, not measured frame by frame). The three buffers' means s
 (0.225, 0.240, 0.224 in boom13) with the same particles: the game's light pass may itself work on a third of the
 particles a frame; it no longer shows. A burning vehicle's smoke, gunfire, the day. One run (boom4) crashed in SDL3
 (SDL3rd.dll, 0xC0000005) while loading, before any blast; its rerun did not.
+
+## D539 — The Christmas bulbs, the tinsel's and the palms', light the world and the snowy air in their own colours, at any hour of the event (2026-12-14, Claude for Battlefield 1943 Reborn)
+
+**Asked:** the user, 14 Dec 2026: "We also need the christmas lights to emit colored light at all times". After the
+first look: "Make it stronger, with a glow like we did the lamp light in fog", then "a little too bright", and "Tree
+christmas lights should also be lit the same way too", and "I think the bloom radius is what's too large around
+each bulb".
+
+**Before:** the tinsel's bulbs (D317) and the palms' (D416) were only their own glass, emissive and twinkling. The
+night pass, which lights the world from lamps, ran only when the day cycle is dark (`NightPassOn`, dark over 0.01).
+The event holds dusk at 17.17 h, where dark is about 0, so the pass never ran while the event was on.
+
+**Now:**
+- **The tinsel.** Each garland bulb is kept where it hangs in the world, with its colour and its twinkle's beat
+  (`ChristmasDecorations::bulbs_`, filled by `Garland`). `BulbLights` turns each into a point light in its own colour
+  (red, gold, blue, green as the glass), twinkling in step with its glass. It also gives each the pass's bloom round
+  the glass (the nearest 64 in view, as every lamp).
+- **The palms.** Their bulbs are drawn on the trunks' own draws (D416), so no list of them exists. Each trunk's draw
+  names its worldMatrix in the matrix table (c16; checked: upright axes, places on the map). `DrawPath` keeps each
+  trunk's origin and up axis (`XmasPalmPlaces`, last frame's, a palm drawn in two depth partitions once).
+  `PalmLights` puts four lights up each trunk, from 1 m to 7 m, each a little off the trunk on another side, each
+  with a colour and a beat of its own.
+- **When.** While the event is on and `native_x_renderer_xmas_lights` (new, 1.0; 0 off, up to 8) and the lamps'
+  setting are above 0, the night pass runs at any hour (`XmasLightsOn`, `NightLightsPass`). The level's own lamps
+  are then scaled by the darkness, as before, so by day they stay out; the bulbs are not.
+- **In the air.** While the bulbs light, the event's falling snow shows them as the fog shows a lamp (D529): the
+  air's scatter at least 0.015 a metre (`NXR_XMAS_AIR`; the heaviest rain's is 0.032). Its glow is kept close to
+  each bulb: a quarter of the light's range (`NXR_XMAS_AIR_REACH`, 0.25: 2.5 m round a tinsel bulb, 1.75 m round a
+  palm's; a lamp's is half its range). The level's lamps are out by the event's day, so only the bulbs have it.
+- **Defaults** (after "a little too bright", about a quarter under the first strong try):
+  - Tinsel: 6 at a bulb's full twinkle, a reach of 10 m (they hang 6 to 7 m up), a bloom of 0.06 m
+    (`NXR_XMAS_LIGHT=<strength>,<range>,<halo>`).
+  - Palms: 6, a reach of 7 m, up to 7 m up the trunk, 4 lights (`NXR_XMAS_PALM_LIGHT=<strength>,<range>,<height>,<count>`).
+  - All are also scaled by `native_x_renderer_xmas_lights`.
+- The lighting is the night pass's on the GPU. The CPU only lists the lights a frame, as it does the level's lamps.
+
+**Checked:** runs xmas_lights3 to 7 (Wake Island, the event from a local event server, 1920 x 1080; lights on, then
+off about 20 s later, the camera still):
+- The pass ran at the event's dusk with 96 lights and 64 glows a frame.
+- At the first strength (1.5, a reach of 4.5 m) nothing reached the ground. At 4 and 12 m a pole's foot below a
+  garland was brighter by 15, 11 and 7 of 255 (red, green, blue): too faint to see.
+- With the air's glow (run 7), a palm casts green and gold light on the wall behind it and stands in a coloured haze;
+  the tinsel's bulbs glow in the snowy air.
+- 25 palms were lit at once; a trunk's draw has 1,564 to 1,646 indices.
+- "Christmas palm lights" (the palms' glass, D416) took 0.055 to 0.077 ms a frame.
+
+**Not checked:** the lights' own GPU cost. The event at real night. Other maps. A weaker GPU. Palms that bend in the
+wind (the draws have bone matrices too, c21): the lights stay on the trunk's upright axis.

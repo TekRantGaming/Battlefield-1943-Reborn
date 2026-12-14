@@ -231,7 +231,8 @@ struct Mesh {
 // D317: a garland of tinsel with bulbs hanging from a to b (offsets from the mesh's anchor): a twisted ribbon 16 cm wide
 // along a sag of 6% of its length, a bulb every 1.5 m a little under it, in four colours, each twinkling slowly on its own
 // beat (glow 3 to 4: its fraction the beat's phase, kPS).
-void Garland(Mesh& m, V3 a, V3 b, uint32_t seed, bool silver) {
+// (D539: each bulb also into `lights`, if given: where it hangs in the world, its colour and its beat, 5 floats.)
+void Garland(Mesh& m, V3 a, V3 b, uint32_t seed, bool silver, std::vector<float>* lights = nullptr) {
   const V3 d = b - a;
   const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
   if (len < 1.0f) return;
@@ -256,6 +257,10 @@ void Garland(Mesh& m, V3 a, V3 b, uint32_t seed, bool silver) {
     const float s = float(i) / float(bulbs);
     const uint32_t h = (seed + uint32_t(i) * 747796405u) * 2891336453u;
     m.Gem(at(s) + V3{0, -0.12f, 0}, 0.09f, colours[(seed + i) % 4], 3.0f + float(h >> 24) / 256.0f);
+    if (lights) {
+      const V3 w = m.anchor + at(s) + V3{0, -0.12f, 0};
+      lights->insert(lights->end(), {w.x, w.y, w.z, float(colours[(seed + i) % 4]), 3.0f + float(h >> 24) / 256.0f});
+    }
   }
 }
 
@@ -450,6 +455,7 @@ void ChristmasDecorations::Layout(IRenderDevice* device, const std::vector<Night
   vertex_count_ = 0;
   std::vector<float> all;
   tree_spots_.clear();
+  bulbs_.clear();
   // D317: tinsel on the telegraph poles' lines. The poles from the level's lamps (night_lamps.cpp: Wake Island's 92
   // lampposts, each two lamps either side of its pole at 6.35 m): lamps within 1.6 m of each other are one pole. Each
   // pole to its two nearest within 8 to 70 m (and within 6 m of its height): the lines run pole to pole along the roads.
@@ -497,7 +503,7 @@ void ChristmasDecorations::Layout(IRenderDevice* device, const std::vector<Night
       if (garlands >= 160) break;
       Mesh m;
       m.anchor = tops[i];
-      Garland(m, {0, 0, 0}, tops[j] - tops[i], uint32_t(i * 31 + j), garlands % 3 == 2);
+      Garland(m, {0, 0, 0}, tops[j] - tops[i], uint32_t(i * 31 + j), garlands % 3 == 2, &bulbs_);
       all.insert(all.end(), m.data.begin(), m.data.end());
       if (garlands < 4)
         first += fmt::format(" ({:.0f}, {:.0f}, {:.0f} to {:.0f}, {:.0f}, {:.0f})", tops[i].x, tops[i].y, tops[i].z, tops[j].x,
@@ -834,6 +840,74 @@ void ChristmasDecorations::AddPresents(ChristmasModels& models) {
 // D318: the cleared patches: each a disc of 4 rings and 20 sectors, every vertex 1.6 m over the terrain under it (the
 // fog pass's snow is kept off what has a cover over 0.9 m above it, D304), its radius shrinking as it fills in (its area
 // by the time left: the edge creeping in), its edge ragged (kCraterPS). Built again every half second while any is left.
+namespace {
+// D539: a bulb's colour (the glass's: kPS's kAlbedo, christmas_look.cpp's palm lights) and its twinkle at `t` seconds
+// for its beat `glow` (kPS: the same clock, k_gain.w), so its light beats with its glass.
+void BulbColour(int kind, float* c) {
+  switch (kind) {
+    case kRed: c[0] = 1.0f, c[1] = 0.10f, c[2] = 0.07f; break;
+    case kGold: c[0] = 1.0f, c[1] = 0.70f, c[2] = 0.16f; break;
+    case kBlue: c[0] = 0.18f, c[1] = 0.38f, c[2] = 1.0f; break;
+    default: c[0] = 0.12f, c[1] = 1.0f, c[2] = 0.22f; break;  // kGreen
+  }
+}
+float BulbTwinkle(float t, float glow) {
+  auto fract = [](float x) { return x - std::floor(x); };
+  const float beat = fract(glow) * 6.2831853f;
+  const float x = std::clamp((std::sin(t * (0.8f + 0.5f * fract(glow * 7.0f)) + beat) + 0.4f) / 1.3f, 0.0f, 1.0f);
+  return 0.25f + 0.75f * x * x * (3.0f - 2.0f * x);  // (kPS: 2.6 times this, its glass at full)
+}
+}  // namespace
+
+void ChristmasDecorations::BulbLights(std::vector<NightLamp>& out, float strength, float range, float halo) const {
+  if (bulbs_.empty() || !(strength > 0.0f)) return;
+  const float t = float(std::fmod(Seconds(), 3600.0));
+  for (size_t i = 0; i + 4 < bulbs_.size(); i += 5) {
+    const float twinkle = BulbTwinkle(t, bulbs_[i + 4]);
+    NightLamp l;
+    l.position[0] = bulbs_[i], l.position[1] = bulbs_[i + 1], l.position[2] = bulbs_[i + 2];
+    BulbColour(int(bulbs_[i + 3]), l.color);
+    for (float& c : l.color) c *= strength * twinkle;
+    l.range = range;
+    l.glow = halo;  // the night pass's bloom round its glass (the nearest 64 in view): at dusk its spill is faint
+    out.push_back(l);
+  }
+}
+
+// D539: the palms' strings of bulbs (christmas_look.cpp, drawn on the trunks' own draws) as `count` lights up each
+// trunk, from a metre up to `height` metres along its up axis, each a little off the trunk on another side, a colour
+// and a beat of its own (from where the palm stands), as the tinsel's (BulbLights).
+void ChristmasDecorations::PalmLights(const std::vector<float>& places, std::vector<NightLamp>& out, float strength,
+                                      float range, float height, int count) const {
+  if (places.empty() || !(strength > 0.0f) || count < 1) return;
+  const float t = float(std::fmod(Seconds(), 3600.0));
+  for (size_t p = 0; p + 5 < places.size(); p += 6) {
+    const float* o = &places[p];
+    float up[3] = {o[3], o[4], o[5]};
+    const float n = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+    if (!(n > 1e-4f)) continue;
+    for (float& v : up) v /= n;
+    if (up[1] < 0.5f) up[0] = 0.0f, up[1] = 1.0f, up[2] = 0.0f;  // (a palm stands; a matrix that says not is not one)
+    const uint32_t seed = uint32_t(int32_t(std::floor(o[0] * 3.0f)) * 73856093) ^ uint32_t(int32_t(std::floor(o[2] * 3.0f)) * 19349663);
+    for (int k = 0; k < count; ++k) {
+      const uint32_t h = (seed + uint32_t(k) * 2654435761u) * 2246822519u;
+      const float along = 1.0f + (height - 1.0f) * (count > 1 ? float(k) / float(count - 1) : 1.0f);
+      const float a = float(seed % 628) * 0.01f + 2.4f * float(k), side = 0.45f;
+      NightLamp l;
+      l.position[0] = o[0] + up[0] * along + std::cos(a) * side;
+      l.position[1] = o[1] + up[1] * along;
+      l.position[2] = o[2] + up[2] * along + std::sin(a) * side;
+      BulbColour(int((h >> 8) % 4) == 3 ? kGreen : int((h >> 8) % 4) == 2 ? kBlue : int((h >> 8) % 4) == 1 ? kGold : kRed,
+                 l.color);
+      const float twinkle = BulbTwinkle(t, 3.0f + float(h >> 24) / 256.0f);
+      for (float& c : l.color) c *= strength * twinkle;
+      l.range = range;
+      l.glow = 0.0f;  // (its glass and halo are the palm lights' own)
+      out.push_back(l);
+    }
+  }
+}
+
 bool ChristmasDecorations::DrawCraters(IRenderDevice* device, IDeviceContext* context, const TerrainFrame& t,
                                        ITextureView* color_rtv, ITextureView* depth_dsv, const double to_map[16],
                                        uint32_t size) {
