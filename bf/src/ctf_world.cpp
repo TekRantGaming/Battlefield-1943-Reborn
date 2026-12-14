@@ -142,6 +142,10 @@ struct LoosePole {
 LoosePole g_loose[2];
 constexpr float kLooseScale = 0.3f;  // the loose pole against a base's
 constexpr float kHandHeight = 0.9f;  // the pole's foot above a carrier's feet
+// In the hands, the flag this much lower down the pole (m): its top at the pole's top (the user, 14 Dec 2026: "Shift
+// the flag mesh down so the top meets the top of the pole"; it rose about 1 m past the tip, run ctf3p10; at 1 m it
+// sat 0.3 m below it, run ctf3p12).
+constexpr float kHeldFlagDrop = 0.7f;
 constexpr float kBackHeight = 0.45f, kBackBehind = 0.22f;  // seated: the pole's foot on his back (over his origin, behind)
 constexpr uint32_t kOwner = 0x78, kHeights = 0xCC;
 uint32_t FloatBits(float f) {
@@ -235,6 +239,7 @@ bool AwayMatrices(const uint8_t* base, int team, float pole[16], float flag[16])
   if (!v.on || !f || f->state == State::kHome) return false;
   float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, f->pos[0], f->pos[1], f->pos[2], 1};
   bool first_person = false;  // the local carrier's pole in his fist (drawn as the arms are: InArmsView)
+  bool in_hands = false;
   LoosePole& l = g_loose[team - 1];
   if (f->state == State::kCarried) {
     float s[16];
@@ -254,6 +259,7 @@ bool AwayMatrices(const uint8_t* base, int team, float pole[16], float flag[16])
       float foot[3], axis[3];
       const float* close_to = l.soldier ? s + 12 : f->pos;
       if (HeldPole(close_to, foot, axis, &first_person)) {
+        in_hands = true;
         // In his fist (ctf_pose.cpp, the holding pose; the user, 12 Dec 2026: new animations for the mode): the pole
         // along the direction the pose holds it, his own axes turned onto it.
         float r[3] = {1, 0, 0}, fw[3] = {0, 0, 1};
@@ -304,7 +310,8 @@ bool AwayMatrices(const uint8_t* base, int team, float pole[16], float flag[16])
   if (!(height > 0.5f && height < 50.0f)) height = 8.0f;
   for (int i = 0; i < 16; ++i) pole[i] = flag[i] = m[i];
   for (int i = 0; i < 12; ++i) pole[i] *= (i % 4 == 3) ? 1.0f : kLooseScale;
-  for (int k = 0; k < 3; ++k) flag[12 + k] += height * kLooseScale * m[4 + k];
+  const float along = height * kLooseScale - (in_hands ? kHeldFlagDrop : 0.0f);
+  for (int k = 0; k < 3; ++k) flag[12 + k] += along * m[4 + k];
   if (first_person) {
     InArmsView(pole, true), InArmsView(flag, false);
     PublishHeld(pole, flag);  // D528: drawn with the hands, not behind them
