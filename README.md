@@ -19,7 +19,7 @@
 
 <a href="https://recomplauncher.com/game/battlefield-1943-reborn"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="44"></picture></a>
 
-**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-048)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
+**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04810)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
 
 </div>
 
@@ -37,7 +37,7 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 <tr>
 <td width="33%" valign="top"><img src="docs/images/readme/icons/map.png" width="40" alt=""><br><b>All four maps</b><br>Wake Island, Guadalcanal, Iwo Jima and Coral Sea, with the air raid, as in the original.</td>
 <td width="33%" valign="top"><img src="docs/images/readme/icons/people.png" width="40" alt=""><br><b>Online play is back</b><br>Reborn servers and anyone's own, at 60 Hz, twice the console's tick rate, for up to 64 players.</td>
-<td width="33%" valign="top"><img src="docs/images/readme/icons/moon.png" width="40" alt=""><br><b>Night Ops and Daybreak</b><br>Night battles under a building storm, and rounds that start at sunrise in the mist. New in 0.4.8.</td>
+<td width="33%" valign="top"><img src="docs/images/readme/icons/moon.png" width="40" alt=""><br><b>Night Ops and Daybreak</b><br>Night battles under a building storm, and rounds that start at sunrise in the mist.</td>
 </tr>
 <tr>
 <td valign="top"><img src="docs/images/readme/icons/screen.png" width="40" alt=""><br><b>A modern PC release</b><br>Your resolution and refresh rate, ultrawide, any frame rate, ambient occlusion, global illumination and the original grass and foliage.</td>
@@ -51,13 +51,58 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 </tr>
 </table>
 
+<a name="new-in-04810"></a>
+
+## New in 0.4.8.10: the Christmas update
+
+Released on **14 December 2026**. Your game updates itself to it at its next start.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<img src="docs/images/readme/icons/star.png" width="40" alt="" align="left">
+
+### The Christmas Event
+A Reborn server of its own, **1943 Reborn: Christmas Event**, for up to 64 players with bots, plays four Christmas
+rounds in turn:
+- **Wake Island Frozen**: the lagoon frozen over to fight on, and a boss fight that ends with both teams against a
+  giant Christmas tree risen from the sea, with a Christmas light show
+- **Santa's Air Raid** on Coral Sea: shoot gifts, crackers, coal depots and Santa's sleigh for your team's points
+- **Capture the Flag** on Guadalcanal: 15 minutes or 3 captures
+- **Present Run** on Iwo Jima: carry presents to the Christmas trees your team holds
+
+Snow, lights, Santa hats, elves and carols come with it. Every other server plays exactly as before.
+
+</td>
+<td width="50%" valign="top">
+
+<img src="docs/images/readme/icons/map.png" width="40" alt="" align="left">
+
+### Capture the Flag
+A new Custom Match game mode on Guadalcanal, by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy). Take the other
+team's flag from its airfield and bring it home while your own flag is there; the first team to the chosen number of
+captures wins. The rules: [docs/CAPTURE-THE-FLAG.md](docs/CAPTURE-THE-FLAG.md).
+
+</td>
+</tr>
+</table>
+
+| | | |
+| :--- | :--- | :--- |
+| <img src="docs/images/readme/icons/storm.png" width="36" alt=""><br>**A new weather and sky**<br>Snow, rain and wet surfaces, weather sounds, and weather in categories with storms from Light to Full. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy). | <img src="docs/images/readme/icons/keyboard.png" width="36" alt=""><br>**Keyboard, mouse and squads**<br>A native keyboard and mouse path for every keyboard and mouse player, squad management, the round's time on every server, and boats' wakes and waves on the beach. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy). | <img src="docs/images/readme/icons/screen.png" width="36" alt=""><br>**Smoother and sharper**<br>Smoother frames when your graphics card is the limit, storm clouds at 43 % less cost, fast clouds on Potato and Low, and no more black models or band on the horizon. |
+| <img src="docs/images/readme/icons/news.png" width="36" alt=""><br>**Christmas menus**<br>The menus dressed for Christmas, with **Holiday Mayhem** by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) as the main menu music. | <img src="docs/images/readme/icons/moon.png" width="36" alt=""><br>**Night**<br>Broken lampposts go dark, and lights glow in the fog. | <img src="docs/images/readme/icons/bot.png" width="36" alt=""><br>**Servers**<br>Bots told to leave go within 45 seconds, and servers keep a steadier frame pace. |
+
+Every change is in the [CHANGELOG](CHANGELOG.md).
+
 <a name="new-in-048"></a>
 
-<img src="docs/images/readme/chapter-1.png" alt="Dispatch, the latest update, out now: New in 0.4.8" width="100%">
+### New in 0.4.8
 
-**0.4.8 is the biggest update to 1943 Reborn yet**, released on **27 November 2026**: night battles, battles from
-sunrise, weather, bigger servers with bots, a new Custom Match and tools for the people who run servers. Your game
-updates itself to it at its next start, and server managers with Automatic updates on update by themselves.
+<img src="docs/images/readme/chapter-1.png" alt="Dispatch: New in 0.4.8" width="100%">
+
+**0.4.8 was the biggest update to 1943 Reborn yet**, released on **27 November 2026**: night battles, battles from
+sunrise, weather, bigger servers with bots, a new Custom Match and tools for the people who run servers.
 
 <img src="docs/images/readme/board-048.jpg" alt="Our own drawing of an island at dusk with a storm coming in; Custom Match's Weather tab; the Server Browser with NIGHT marks, bots and servers of 24, 32 and 64" width="100%">
 
@@ -226,9 +271,11 @@ Run by TekRantGaming at 60 Hz in Europe (EU Central), on Wake Island, Guadalcana
 | **1943 Reborn: Classic** | 24 | Yes |
 | **1943 Reborn: Classic (No Bots)** | 24 | No |
 | **1943 Reborn: Reborn Operations** | 24 | Yes |
-| **1943 Reborn: Reborn Operations 32** | 32 | Yes |
+| **1943 Reborn: Reborn Operations (No Bots)** | 24 | No |
+| **1943 Reborn: Christmas Event** | 64 | Yes |
 
-Reborn Operations servers play Night Ops and Daybreak rounds in a shuffled rotation.
+Reborn Operations servers play Night Ops and Daybreak rounds in a shuffled rotation. The Christmas Event server plays
+the four Christmas rounds, Coral Sea's among them, for the holidays.
 
 Community servers sit beside them under **Community**.
 
@@ -240,7 +287,7 @@ Community servers sit beside them under **Community**.
 
 ### Play with friends
 **Custom Match** hosts a match on your own PC while you play in it, online through the main backend or on your LAN,
-with an optional password: game mode, an ordered map rotation, tickets, match time, bots, the time of day and the
+with an optional password: game mode (Conquest, Air Superiority, or Capture the Flag on Guadalcanal), an ordered map rotation, tickets, match time, bots, the time of day and the
 weather. The host gets **F9** for the time and weather while the match runs. In detail:
 [docs/BOTS-AND-CUSTOM-MATCH.md](docs/BOTS-AND-CUSTOM-MATCH.md).
 
@@ -293,7 +340,7 @@ mouse.
 - **Ambient occlusion** (Intel's XeGTAO) and **global illumination**
 - **Shadows** up to four times the original, with **soft shadows** and **SSR reflections** on High and Ultra
 - **The original grass and foliage**: the game's own undergrowth, placed as on the Xbox 360
-- **Weather**: Lightning and Storm shake; **motion blur** and animation smoothing
+- **Weather**: snow, rain and wet surfaces, Lightning and Storm shake; **motion blur** and animation smoothing
 - In detail: [docs/GRAPHICS-UPGRADES.md](docs/GRAPHICS-UPGRADES.md) and [docs/WEATHER-AND-SKY.md](docs/WEATHER-AND-SKY.md)
 
 </td>
@@ -554,7 +601,11 @@ builds on a Mac with Apple silicon, with the Vulkan SDK. All the steps: [BUILDIN
   ([pull request 16](../../pull/16)); Custom Match passwords, Iron Sight, motion blur and menu work
   ([pull request 20](../../pull/20)); the server stall diagnostics ([pull request 22](../../pull/22)); the sky, weather
   and wetness ([pull request 32](../../pull/32)); the hurricane, bots and Custom Match rules, 60 ticks as 30, vehicle
-  key bindings and wetness, soft sun shadows and night lights ([pull request 62](../../pull/62)).
+  key bindings and wetness, soft sun shadows and night lights ([pull request 62](../../pull/62)); the new weather and
+  sky with snow and WeatherSphere ([pull requests 153](../../pull/153), [159](../../pull/159) and
+  [161](../../pull/161)); the native keyboard and mouse path and squad management ([pull request 154](../../pull/154));
+  Capture the Flag ([pull requests 160](../../pull/160) and [162](../../pull/162)); the Christmas lights
+  ([pull request 164](../../pull/164)); and Holiday Mayhem, the Christmas menus' music.
 - **[@DiXN](https://github.com/DiXN)**: the big performance work, the renderer's own drawing thread, Future frame
   rendering, the audio crackling fix, the leaner Linux build and Wayland ([pull request 28](../../pull/28)).
 - **[@SmokeDoggy044](https://github.com/SmokeDoggy044)**: Custom Match on Linux ([pull request 48](../../pull/48)) and
@@ -578,6 +629,9 @@ builds on a Mac with Apple silicon, with the Vulkan SDK. All the steps: [BUILDIN
   (MIT): the ambient occlusion, global illumination and camera work, and much of what we learned.
 - **DiligentCore** (Apache 2.0), **SPIRV Cross** (Apache 2.0), **volk** (MIT): the renderer's foundations.
 - **XeGTAO** by Intel (MIT), **AMD FidelityFX** (MIT), **NVIDIA Image Scaling** (MIT) and **SMAA** (MIT style).
+- The Christmas event's textures from [**ambientCG**](https://ambientcg.com) and its sound effects from
+  [**Freesound**](https://freesound.org)'s recordings, all CC0; every author is named in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **FFmpeg** (its decoders only) and **libmspack**, both LGPL 2.1, in the runtime. **vgmstream** (ISC): the layout of
   the game's menu music. **Oswald** (SIL Open Font Licence): the menus' font.
 - Button prompts: **Input Prompts** by [Kenney](https://kenney.nl/assets/input-prompts) (CC0); our controller

@@ -1,5 +1,86 @@
 # Changelog
 
+## 0.4.8.10 (14 December 2026): the Christmas update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Christmas**
+- **The Christmas event** comes to its own official server, **Christmas Event**, opening soon: Wake Island Frozen with
+  the boss fight and a Christmas light show, Santa's Air Raid on Coral Sea, Capture the Flag on Guadalcanal and Present
+  Run on Iwo Jima, with snow, lights, Santa hats, elves, carols and more. Every other server plays exactly as before. The Christmas lights by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy)
+  ([pull request 164](../../pull/164)).
+- **Christmas menus**, with **Holiday Mayhem** by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) as the main menu music.
+
+**New**
+- **Capture the Flag on Guadalcanal:** a new Custom Match game mode. Take the other team's flag from its airfield and
+  bring it home. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) ([pull request 160](../../pull/160), [pull request 162](../../pull/162)).
+- **A new weather and sky:** snow, rain and wet surfaces, weather sounds, and weather in categories with storms from
+  Light to Full. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) ([pull request 153](../../pull/153), [pull request 159](../../pull/159),
+  [pull request 161](../../pull/161)).
+- **Keyboard and mouse:** a native keyboard and mouse path for every keyboard and mouse player, squad management, the
+  round's time on every server, and boats' wakes and waves on the beach. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy)
+  ([pull request 154](../../pull/154)).
+- **Night:** broken lampposts go dark and lights glow in the fog.
+
+**Performance and graphics**
+- **Smoother frames when your graphics card is the limit** (no more short and long frames in turn).
+- **Storm clouds** take 43 % less of your graphics card's time.
+- **Fast clouds** on the Potato and Low presets.
+- **Auto detect** sets slower NVIDIA graphics cards lower again, and Ultra uses FXAA antialiasing.
+- **Rendering fixes:** no more black soldiers and models, the band on the horizon is gone, and fixes for missing or
+  broken shaders on some cards.
+
+**Servers**
+- Bots told to leave go within 45 seconds, and servers keep a steadier frame pace.
+- General bug fixes.
+
+## 0.4.8.9 (6 December 2026): an update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Servers**
+- **More stable servers:** fixes for the server crashes seen on full and busy servers during Community Night.
+- **Joining a full server with bots:** you take a bot's place straight away.
+- **Players get back in first after a restart:** bots join 75 seconds after a server starts.
+- **A server that has recovered from a problem restarts itself at the end of the round** (at once when nobody is on),
+  and tells its players first.
+- **Server browser:** the official servers without bots are always listed beside the ones with bots.
+
+**Server owners: the server manager**
+- **Trusted Community Servers:** Classic stays the original game exactly as it was, so its world stays locked.
+  Reborn Operations keeps the trusted mark however you set it up.
+- **Your own world is now part of Reborn Operations:** choose Reborn Operations, then **World: Your own world**, for
+  day and night, storms, light weather or none, fog, clouds, wind or the original game's sky. (It was Classic's
+  Customise the world.)
+- **Reborn Operations rounds:** set the cloud height, wind and cloud change rate yourself, or put ours back with one
+  button.
+- **Daytime (Classic) rounds:** the original game's daytime look, with no storm, beside Night Ops and Daybreak.
+- **Pick every round yourself:** the In order rotation takes your own list of rounds, each a map and its time, and a
+  map can come more than once.
+- **Saving a server on the manager page keeps the round list** set in server.json (it was lost before).
+
+**Custom Match**
+- **Everything the servers got is in Custom Match too:** bots join at once, and a match that has recovered from a
+  problem restarts itself at the end of the round, tells its players first, and your game joins it again.
+- **Reborn Operations in Custom Match:** Night Ops, Daybreak and Daytime (Classic) rounds, shuffled, in turn or in your
+  own order on every map of your rotation, Coral Sea included. Cloud height, wind and cloud change rate stay as you set
+  them on the Weather tab, and each round is announced in chat with the one after it.
+- General bug fixes.
+
+## 0.4.8.8 (4 December 2026): an update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Fixed and improved**
+- **Rifles aimed down the sights:** each shot's kick plays as the game animates it again, instead of being smoothed
+  away (the steady gun now works only while the view turns).
+- **Server owners:** a new `bots_total` setting in server.json holds players and bots together at that many while bots
+  play. For example 32 on a 64 player server: 16 players get 16 bots, and 32 players or more get none.
+- General bug fixes.
+
 ## 0.4.8.7 (2 December 2026): an update
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
