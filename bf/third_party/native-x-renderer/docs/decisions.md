@@ -14365,7 +14365,7 @@ first level and for the changes) and the event's world on and off.
 **The user:** "I thought light storm was barely any snowflakes falling".
 
 **Why Light snowed hard:** the preset, not the game. Blizzard Light was 1/4 of the way along the straight line in the
-knobs from the original's Snow preset to its Blizzard. That Snow already falls at 0.65 of the full snowfall, so Light
+knobs from the Snow preset to its Blizzard. That Snow already falls at 0.65 of the full snowfall, so Light
 fell at 0.74 (weather 0.816), Medium at 0.82 and Heavy at 0.91. D523 changed the category's Soft but left these rows on
 the old base. Run xmas_storm2: the host sent the Light row unchanged (clouds 89 %, weather 82.9 %, wind 52 %, fog 72 %).
 In the game nothing multiplied it further:
@@ -14388,7 +14388,7 @@ test passes):
 | Heavy, now | 0.925 | 0.821 (0.76) | 0.715 | 0.875 |
 
 Soft and Full are the measured ones; the three between are derived. The thunderstorm's and the sandstorm's middle
-rows are derived the same way from the original's Rain and Sand/Dust presets, not from D523's Soft; they are not
+rows are derived the same way from the Rain and Sand/Dust presets, not from D523's Soft; they are not
 changed here.
 
 **Run:** xmas_storm3 (the radar hill; Medium's share at 0.5 for the test, so both levels showed). The host's log read
@@ -14401,11 +14401,11 @@ Light at clouds 79 %, weather 71.9 %, wind 29 %, fog 65 %, and Medium at 84 %, 7
 PR"). Run xmas_windfog (the radar hill; the Christmas storm at Light and Medium, then the event off: clear at 16.0 h
 with the wind at 90 %; the wind fog off, then on, in each):
 - **How it looks.** In the storm, on gives the view a warm brown cast: the frame's mean luminance 109 to 113 with it on
-  (Light into Medium) against 99 to 105 off. The colour is the original's Ambient Fog Color x 1.3. Its measured dark
+  (Light into Medium) against 99 to 105 off. The colour is the reference data's Ambient Fog Color x 1.3. Its measured dark
   value is reddish (midday 0.084, 0.032, 0.021), so what it adds reads brown, not as blowing white. In the clear
   windy view, on takes away D302's blowing snow (it gives way to the wind fog by design) and adds almost nothing of
   its own: the bottom third 106 to 109 on against 130 to 132 off. So it does not look like blowing snow.
-- **Against the original's densities** (0.10 at 2 to 4 m, 0.14 at 4 to 8 m, 0.42 beyond): from the code, with the
+- **Against the reference data's densities** (0.10 at 2 to 4 m, 0.14 at 4 to 8 m, 0.42 beyond): from the code, with the
   fluid's billows near their mean (0.45) and the fluid's amount full, the march gives about 0.05 to 0.11 x the
   intensity by 4 m, 0.11 to 0.21 x by 8 m, and at most 0.21 x past it. The intensity is the largest term / 5: 2 in a
   blizzard, about 1.8 at the wind's 90 %. So the densities are near the measured ones. The look fails on the colour and
@@ -14413,7 +14413,7 @@ with the wind at 90 %; the wind fog off, then on, in each):
 - **Cost:** the fog pass 0.85 to 0.89 ms on against 0.81 to 0.84 off in the storm, and 0.74 to 0.79 against 0.70 in
   the clear. The fluid it needs (no ground fog here) adds 0.066 to 0.072 ms a step at 60 steps a second. About 0.1 to
   0.16 ms a frame in all, which is cheap.
-- **Order:** it is added in the fog pass, which runs before the weather particles, as the original adds it before its
+- **Order:** it is added in the fog pass, which runs before the weather particles, as the reference data adds it before its
   particles. Right.
 
 Off. Next, a decision for the owner: whether the kit's quarter-resolution pass is worth building. It would take the
@@ -14424,7 +14424,7 @@ blowing snow (white, visible) stays as the wind's look.
 
 **The user:** "the reddish color is from the dust measurement, not the blizzard".
 
-**What:** D502 took the original's Ambient Fog Color from two captures: the reddish midday value (0.084, 0.032, 0.021)
+**What:** D502 took the reference data's Ambient Fog Color from two captures: the reddish midday value (0.084, 0.032, 0.021)
 and the night blizzard's (0.0030, 0.0039, 0.0070), mixed by the night's share. That gave both the flakes'
 p_snow_fog and D503's wind fog the reddish value by day. Per the user, that midday value is the dust's. The reference
 data has no daytime value of the snow's own. AtmosphereKit's wind fog takes "the fog the scene shows", so the
@@ -14440,11 +14440,11 @@ snow was not tinted in practice; D548 corrects the value either way.
   (109 to 112, 105 to 108, 103 to 106). The brown cast is gone: it adds a neutral grey of the snow's fog.
 - the clear wind: off 160.8 to 161.5 / 131.7 to 134.9 (D302's blowing snow over the ground); on 229.7 to 233.2 /
   207.5 to 210.4: a whiteout over the whole view. The clear sky's bright fog x 1.3 x the wind's intensity (1.8) washes
-  it out. In the original the colour is the dark MPC value, which is far dimmer by day.
+  it out. In the reference data the colour is the dark value, which is far dimmer by day.
 
 **D503, update:** off, by the user's choice after this run: "Leave it off". It passes in the storm, but in a clear wind it washes the view out, and it takes the
 place of D302's blowing snow there. Open for the owner: in a wind with nothing falling and no dust, whether the wind
-fog should draw at all (the original's intensity has a wind term, but what it would carry is then nothing), and what
+fog should draw at all (the reference data's intensity has a wind term, but what it would carry is then nothing), and what
 daytime brightness the snow's colour should take (no measured value).
 
 **D548, the user (14 Dec 2026):** "Leave it off". The wind fog (D503) stays off by default; D548's colour fix stays in for whoever turns it on.

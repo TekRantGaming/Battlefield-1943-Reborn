@@ -60,7 +60,7 @@ constexpr PresetValues kValues[kLineCount][5] = {
     // precipitation of 0.02) [chosen: the reference data's flake rate is unmeasured at low snowfall].
     {{0.700f, 0.583f, 0.089f, 0.500f, -1.1f, 0.000f}},  // snow (Soft)
     // D547 (the user: "I thought light storm was barely any snowflakes falling"): the blizzard's Light to Heavy on the
-    // straight line in the knobs from its Soft (above), not from the original's Snow (which already falls at 0.65 of
+    // straight line in the knobs from its Soft (above), not from the Snow preset (which already falls at 0.65 of
     // the full snowfall, so Light snowed at 0.74). Light now falls at 0.26, Medium 0.51, Heavy 0.76.
     {{0.700f, 0.583f, 0.089f, 0.500f, -1.1f, 0.000f},   // blizzard (Soft: the snow's)
      {0.775f, 0.685f, 0.253f, 0.625f, -1.1f, 0.000f},
