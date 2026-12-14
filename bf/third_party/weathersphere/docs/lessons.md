@@ -489,3 +489,16 @@ terrain's grass layer seen through the gaps in the lying snow, so whitening ever
 - **Cause:** cover was read from the sun's shadow map, which looks along the sun, not along the fall.
 - **Rule:** read cover from a blocker map drawn from above along the precipitation's lean (top heights only).
 - **Detail:** D304.
+
+## A dust colour taken as the snow's
+
+**What went wrong:** the wind fog and the flakes' ambient term took a measured "ambient fog colour" mixed from two
+captures, a reddish midday value and a bluish night blizzard value. The midday value was the dust's, not the snow's,
+so by day the snow's wind fog added a brown cast.
+
+**Fix:** colour the wind fog and the flakes by what the wind carries. Use the measured reddish for dust only. For snow,
+use the fog the scene shows. Mix the two by the dust's share of what is carried.
+
+**Lesson:** a measured colour belongs to the weather it was captured in. Before reusing one, check which weather the
+capture showed, not only the time of day. Also: an additive fog layer taking a bright daytime fog colour washes the
+view out in a clear wind, so a daytime value needs its own check.
