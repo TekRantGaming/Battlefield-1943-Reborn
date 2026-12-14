@@ -14205,3 +14205,41 @@ The shots show it: off, bright streaks and dots against the sky; on, short faint
 the reference data's screen measure (7.9% of pixels brightened over 3%, median +14%): 1 to 2% of pixels here, median
 +7 to +9%. That is the flakes' count by distance (D511, off) and their brightness on this view's values; not changed
 here. The look-up view did not turn the camera up (the tour's point held it level), so it adds nothing.
+
+## D540: The falling snow dense and solid (the owner, 14 Dec 2026)
+
+**Decision:** `native_x_renderer_snow_dense` (on, with D538): D511's flake counts by distance (0 to 2 m about 170, 2 to
+5 m 2,550, 5 to 10 m 4,400, 10 to 30 m 3,940 on the reference data's screen, as densities) drawn at
+`native_x_renderer_snow_count_scale` 0.5 of them, every band alike; each falling flake's own alpha 1 and its core
+solid (opaque where its mask is over half, soft to its edge: WeatherSphere `snow_fog.w` +8); its colour D538's 1.5 to 4
+times the luminance behind it, but no darker than the measured shader's lit part (base colour 1 x the sky's light).
+Still faint by its share of a pixel when it is under one, and within 10 cm of a surface behind it (the measured depth
+fade). Off: D538 alone.
+
+**Why:** the owner: "Yes, match density, but the snow particles still look transparent", and "As soon as flakes get in
+front of the terrain or an object, they almost look faded out of existence."
+- **Held** from the reference data: the counts by distance (as one share), the stretch (width + 0.020 s x speed), the
+  10 cm depth fade, the 1.5 to 4 times brightness, the lit part.
+- **Changed** for the owner's feedback: the per-flake opacity. The measured opacity was Snow Sprite Alpha 0.5 x the
+  particle alpha (0.108 near to 0.292 far) x the soft mask: 0.05 near to 0.15 far at the mask's peak, and the mask's
+  falloff (mean over peak 0.41) leaves no pixel of a flake near solid. So the per-flake peak (measured x1.33 over the
+  scene) and the brightened pixels' median (+14%) are not kept: a solid flake brightens its core by 50 to 300%.
+
+**Run:** xmas_snowdense (the Christmas event, Wake at dusk; the radar hill, the hut at 20 m below the eye, and a view
+45 degrees up (`BF_DEV_CAMERA_PITCH=1`, new: the dev camera tilted to its point's height); on at counts x1, the radar
+view at x0.5, then off). `NXR_SNOW_COMPARE` (720 lines), against the reference data's 7.9% of pixels over 3% brighter,
+their median +14%, the frame +1.5%:
+- on, x1: 8 to 22% of pixels, median +50 to +90%, the frame +9 to +20% (radar and hut);
+- on, x0.5 (radar): 2.0 to 2.4% (top third 3.5 to 6%), median +58 to +60%, the frame +2.2 to +2.9%;
+- off (D538): 0.4 to 1.1%, median +7%, the frame +0.05 to +0.1%;
+- the hut's view, bottom third (the ground and the hut): on 12.8 to 15.6% at x1, off 0.13 to 0.2%.
+0.5 is the share nearest the frame's measured gain; the share of pixels is then under the measured 7.9% (a solid flake
+covers its few pixels fully, where the measured faint ones spread over more). The look-up view logged no compare
+(none fell in it) and shows only a few flakes overhead.
+
+**Faded in front of what stands:** not a depth fade (10 cm, the flake's own depth, scene depth as the fog pass reads
+it), nor the fog (by the flake's own distance). Two causes: the old opacity (above), and the flakes' boxes round the
+eye, which end 3 m (near) and 5 m (far) under it. From a raised view (the dev camera over the radar hill, over the hut
+7 m up) there are no flakes between that and the ground: the ground and the hut below show none in front of them, the
+sky does. On foot (the eye 1.7 m up) the boxes reach under the ground. Not changed here: the boxes to reach the ground
+under a raised eye (their slots grown in proportion) is the next step.

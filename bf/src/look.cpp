@@ -1594,6 +1594,17 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
         const float d = std::hypot(t.look_at[0] - t.x, t.look_at[2] - t.z);
         StoreF(base, out + 48, t.look_at[0] + fx * d);  // row 2 is the view's back (run nlight2)
         StoreF(base, out + 56, t.look_at[2] + fz * d);
+        // BF_DEV_CAMERA_PITCH=1 (tests, 14 Dec 2026: a look up into the falling snow): the view also tilted to the
+        // point's height (the soldier's aim keeps it level): the back and up rows turned about the right row.
+        static const bool pitch = [] {
+          const char* v = std::getenv("BF_DEV_CAMERA_PITCH");
+          return v && *v == '1';
+        }();
+        if (pitch && d > 1e-3f) {
+          const float a = std::atan2(t.look_at[1] - t.y, d), c = std::cos(a), s = std::sin(a);
+          StoreF(base, out + 16, fx * s), StoreF(base, out + 20, c), StoreF(base, out + 24, fz * s);
+          StoreF(base, out + 32, fx * c), StoreF(base, out + 36, -s), StoreF(base, out + 40, fz * c);
+        }
       }
     }
   }

@@ -143,6 +143,10 @@ void main() {
   if (SkyLitSplash(e)) behind += 0.25;
   float soft = e_draw[e].y > 0.0 ? clamp(behind / e_draw[e].y, 0.0, 1.0) : step(0.0, behind);
   float cover = sprite.a;
+  // D540 (p_snow_fog.w +8): a falling flake solid where its mask is over half (its core), soft to its edge.
+  bool snow_dense = mod(floor(p_snow_fog.w * 0.125), 2.0) > 0.5 && abs(e_look[e].w - 4.0) < 0.5 && e_spawn[e].x > 1.5 &&
+                    e_spawn[e].x < 2.5;
+  if (snow_dense) cover = clamp(2.0 * sprite.a, 0.0, 1.0);
   // D446: a sky-lit crown's blobs solid (the CC0 flipbook's alpha within them some 0.2 to 0.5, its edges soft): the
   // reference's heavy rain shows them as near-solid white specks.
   bool crisp = CrispSplash(e);
@@ -235,6 +239,9 @@ void main() {
       const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
       float k = mix(1.5, 4.0, clamp(sprite.a, 0.0, 1.0));  // (its coverage: dim edge to full middle)
       col = vec3(min(k * dot(behind_c, kLum), 16.0));
+      // D540: and no darker than the measured shader's lit part (base colour 1 x the sky's light): a solid flake over
+      // dark ground is white snow under the sky, not the ground's grey made 4 times brighter.
+      if (snow_dense) col = max(col, vec3(dot(p_ambient.rgb, kLum)));
     }
     // D496: a flake stuck where it landed (a landing's, spawn shape 3): the measured grey 0.8 to 1.0, by its own number.
     if (e_spawn[e].x > 2.5) col *= 0.8 + 0.2 * fract(v_look.z * 7.31 + 0.37);
