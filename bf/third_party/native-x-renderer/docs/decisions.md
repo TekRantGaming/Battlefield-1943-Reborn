@@ -13902,3 +13902,107 @@ Linux are what we support).
   thunder, and is shown even when no video plays in the window.
 
 **Not checked:** the early hello (it needs the backend's notice delayed); the news window's Mute on screen.
+
+## D528 — A level lamp on a lamppost goes out once its pole is broken (2026-12-13, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026: "when a light pole is destroyed along with it's light source model, a ghost
+projection of light still remains on the ground from the emitter". The night lamps (D163) are placed from the level
+file once and knew nothing of what the match broke.
+
+**What:**
+- The lampposts (Lamppost_01) carry, in night_lamps.cpp, the index counts of the draws of their top part (the lamp's
+  glass at both levels of detail, 12 indices, and the top's metal at the far one, 330) and of their ruin's wood (498
+  near, 351 far), which is drawn while any of the post stands. Each lamp keeps its object's placed position.
+- The renderer's D222 part reports (draw.cpp: the rigid matrices' translations of a listed draw that writes depth,
+  output sized, in the scene's view) now also mark each lamp's top and base as seen this frame when drawn within
+  0.75 m of the lamp's object (NoteIntactPart).
+- Positive evidence only: a lamp counts a frame as missing only when its base is drawn there and its top is not;
+  after 20 such frames it goes out (fading over 15 frames), and it comes back if its top is drawn again. Out of view,
+  hidden or too far, neither is drawn and nothing changes: a lamp broken far off stays lit until its post is next
+  seen. Logged: "night lamps (D528)" (each lamp going out or on, and a summary every 3,600 frames at night).
+
+**Checked:** run lamps480d (Wake Island hosted LAN at 22:00, the dev camera at the lamppost at (-21.2, 123.5), the
+oil drum beside it set off by the bench tool at 95 s): its two lamps went out 0.25 s after the blast, no other lamp
+went out (184 lamps on breakable objects, 102 seen standing in that view); the ground's warm pool under it is gone
+in the shots after. The bench tool's settings now reach a hosted match's server (private_match.cpp's
+ServerEnvironment: BF_BENCH_EXPLODE and BF_BENCH_DIR, developer builds only). No firewall rule added.
+
+**Not done:** the other breakable lamp objects (radio and water towers, antennas: swapped for their wreck when
+destroyed; houses' lamps on their many parts); only the lampposts are covered.
+
+## D529 — The lights seen in the fog: lamps, headlights, flashes and explosions glow in the air (2026-12-13, Claude for Battlefield 1943 Reborn)
+
+**Why:** the user, 13 Dec 2026, with a picture of street lamps in a thick mist: "Does our fog illuminate from the
+cone of light too", then "our fog should be able to take light from all sources that can give it (explosions,
+gunfire, lamps, headlights, etc)". Only the lighthouse's turning beams were seen in the air (D195).
+
+**What:** the night pass (night.h, after the beams' shaft) adds, per pixel, the light each lamp in its screen tile
+(TileLights; the beams left to D195) scatters toward the eye from the air between the eye and what the pixel shows (to the sky's 100 km on sky pixels; the first
+person weapon in front cuts it short):
+- The air's scatter is the fog pass's own (sky.cpp's Fill: the distance fog's haze thinning with the height over the
+  sea, the storm's low mist) plus the rain's, times 8 (NXR_AIR_LIGHT: 0 none, a number the gain), at most 0.15 a
+  metre. No fog, mist or rain: nothing drawn and the loop skipped.
+- The glow in the air reaches half of each light's range (NXR_AIR_REACH, a share): the user, 13 Dec 2026, after the
+  first try (gain 8, the whole range): "Reduce the cone length and amount of light dispersed through the fog"; then,
+  of gain 4 with half the reach: "I like the previous glow amount, but I like the more limited reach".
+- The effects' own light (fire, muzzle flashes, explosions) in the fog: their layer's coarse mips (3 and 5) spread
+  round them on screen, as much as the air at the eye scatters. Not from the effects' four lights (D163's places,
+  the nearest surface round each bright spot of their layer): those jump from frame to frame, and one picked near
+  the eye lit the whole view's air orange on some frames (the user, 13 Dec 2026: "lights are flickering like crazy",
+  "explosion effects and smoke also flicker").
+- Each light's falloff (as on the surfaces: 1 / (1 + k d^2), to nothing at its range) is integrated exactly along
+  the ray's chord through its reach; the rest (the spot's cone, the air's height, a forward leaning scatter, Henyey-
+  Greenstein g 0.6 mixed with an even one) is its mean over six places spread as the falloff is, so a bulb's bright
+  core needs no fine steps and nothing flickers. A lamppost's cone shows under it; the glow is strongest looking at
+  the lamp. Rolled off like the lamps' light (x / (1 + 0.8 x)).
+
+**Checked:** Wake Island at 22:00, fog 80, the camera at the D528 lamppost: air481a (NXR_AIR_LIGHT=0, as before),
+air481b (gain 20: the near yard washed amber, too strong), air481c (gain 8: the far lamps on the hill in soft halos,
+the near post's cone and its glow over the yard; the user found the cone too long and the glow too much), air481d
+(gain 4, half the reach: the glow kept close to each lamp), air481e (gain 8, half the reach: flickering, the whole
+view orange and blocky on some frames, from the effects' lights; air481f with NXR_AIR_LIGHT=0: twelve frames in a
+row the same), air481h and air481i (the effects' glow on screen, gain 8, half the reach, the default: twelve frames
+in a row the same, four shots over 30 s the same). The whole frame 3.53 ms without and 3.79 ms with
+(gain 20, the same work as any gain) in that view of some twenty lamps; air481c's own times (7.4 to 10 ms) were taken with
+other work on the machine and are not the pass's. No compile error in the night shader. No firewall rule added.
+
+**Not checked:** the storm's mist and rain (weather 0 in these runs), a vehicle's headlights and the effects' lights
+in the fog on screen (no gunfire or explosion in the fog runs: the effects' wide glow in the fog is unseen), the surface ground fog's thin sheet (it is not in the
+air's sum: its height follows the terrain, which the night pass does not read), lights through walls (no shadowing:
+the glow of a lamp behind a thin wall shows through it within its reach).
+
+## D530 — The particles' light kept as one chain over the game's three buffers; the effects' lights eased from frame to frame (2026-12-13, Claude for Battlefield 1943)
+
+**Decision:**
+- **The particles' light (D140's stream).** Each resolve read as vertices is also copied into the other buffers of
+  its ring: their textures (CopyTexture) and their memory in the guest memory mirror (`Blitter::WriteToMirror` at
+  each one's address). The ring: the resolves read as vertices of the same size and format, resolved in the last 8
+  frames (`renderer.cpp`, after D140's mirror write; up to 6 addresses). `NXR_D140_RING=0` (a diagnosis aid): as before.
+- **The effects' four lights (D163's compute search).** Last frame's four are kept (a second 4 x 2 texture, copied in
+  before the search when the search ran on the pass before). Each new light within its reach of one of last frame's
+  eases from it: its place and range a third of the way a frame, its light rising at once and falling by a third. A
+  slot empty now keeps last frame's light there, fading by a third a frame, unless one of this frame's took it up.
+
+**Why:** the user, 13 Dec 2026: "explosion effects and smoke also flicker", "The explosions were flickering even before
+we just did todays fog light work", then "I think it's mostly the smoke from explosion that is flickering".
+- **The smoke.** Every frame dumped across two oil drums blown up at night (runs boom7 and boom8, Wake Island): the
+  smoke over the blast lighter and darker in a three-frame beat (over the burning drum the mean went 18, 20, 20, 18,
+  20, 20). With NXR_D140_LOG the beat followed the buffer each frame's draws read: the game steps each particle's
+  light on the GPU from the values in the buffer it is about to write, read as vertices, so its three buffers were
+  three chains of the same particles. With NXR_D140_VALUES (a diagnosis aid added here: each resolve's texels read
+  back), run boom11: 875, 868 and 874 particles, means 0.237, 0.229 and 0.234, each buffer going on from its own
+  values of three frames before. A texture copy alone (boom12) left three chains: the pass reads the mirror.
+- **The effects' lights.** Window grabs across a blast (run boom3): the hut's wall beside the drum lit yellow in one
+  grab, not in the next, in turn. Each frame's lights are found anew and each placed on the nearest surface round a
+  bright spot, so a light hopped between the wall and the blast, its strength with it.
+
+**Checked:** run boom13 (every frame dumped, 640 x 360): the three buffers hold the same 754 particles. Over the
+blast's smoke, pixels whose brightness differs with the buffer read, by more than 3 levels: 2,350 in boom8, 8 in
+boom13; by more than 6: 591 and 0. Nine frames in a row of the smoke: the puffs no longer go light, light, dark.
+No compile error. No firewall rule added.
+
+**Not checked:** the effects' easing on its own (the window grabs are 15 frames apart at 240 FPS; boom4/boom5's grabs
+show the wall steadier, not measured frame by frame). The three buffers' means still differ a little per buffer
+(0.225, 0.240, 0.224 in boom13) with the same particles: the game's light pass may itself work on a third of the
+particles a frame; it no longer shows. A burning vehicle's smoke, gunfire, the day. One run (boom4) crashed in SDL3
+(SDL3rd.dll, 0xC0000005) while loading, before any blast; its rerun did not.

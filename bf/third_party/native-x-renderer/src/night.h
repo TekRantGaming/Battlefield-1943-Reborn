@@ -52,6 +52,11 @@ struct NightSettings {
   bool tiles = true;  // each pixel loops over its screen tile's lights (false: over all of them, for comparisons)
   bool timing = false;  // the night pass's GPU time (native_x_renderer_gpu_sections)
   int debug = 0;            // D163, tests: 1 each pixel's place in the world, 2 the lights alone
+  // D529: the air that shows the lights (the fog pass's own, times the night's gain): per metre, the haze at the sea
+  // [0] thinning with height over [1] metres, the storm's low mist [2] over [3]; the sea's height [4], the rain's
+  // scatter [5]; how far into each light's range its glow in the air reaches [6] (a share, 0 to 1). All 0: none,
+  // and nothing is drawn in the air.
+  float air[7] = {};
 };
 
 // D163: a light chosen for this frame (Night::Apply takes kMaxLights): a point light, or a spot when `direction` is set.
@@ -116,6 +121,10 @@ class Night {
              Diligent::ITextureView* target, const NightFrame& f, const NightSettings& s) {
     using namespace Diligent;
     if (!device || !context || !texture || !target) return;
+    ++night_passes_;
+    // D530: last frame's effects' lights kept for this frame's search (their texture holds them still) when that
+    // search ran on the pass before this one.
+    const bool lights_history = effect_lights_prev_ && last_lights_pass_ + 1 == night_passes_;
     const TextureDesc& desc = texture->GetDesc();
     if (!EnsureCopy(device, desc)) return;
     const uint32_t lights = f.camera && s.lamps > 0.0f ? std::min(f.light_count, kMaxLights) : 0;
@@ -145,6 +154,13 @@ class Night {
       k.counts[3] = float(s.debug);
       k.night[1] = std::clamp(s.bloom, 0.0f, 2.0f);  // D183
       k.extra[0] = seen_pass ? 1.0f : 0.0f;
+      k.extra[1] = lights_history ? 1.0f : 0.0f;  // D530
+      // D529: the air's scatter (the height scales kept off 0 for the shader's divisions).
+      k.air[0] = std::max(s.air[0], 0.0f), k.air[1] = std::max(s.air[1], 1.0f);
+      k.air[2] = std::max(s.air[2], 0.0f), k.air[3] = std::max(s.air[3], 1.0f);
+      k.air2[0] = s.air[4], k.air2[1] = std::max(s.air[5], 0.0f);
+      k.air2[2] = k.air[0] + k.air[2] + k.air2[1] > 1e-5f && s.air[6] > 0.01f ? 1.0f : 0.0f;
+      k.air2[3] = std::clamp(s.air[6], 0.01f, 1.0f);
       k.glow2[3] = std::clamp(s.flare, 0.0f, 2.0f);   // D183
       // The effects' lights: found in the effects' layer's mip about 48 texels wide.
       const bool effect_lights = glow && f.camera;
@@ -239,7 +255,12 @@ class Night {
       set("depthTex", f.depth ? f.depth : any);
       set("worldDepthTex", f.world ? f.world : any);
       set("colorTex", any);
-      set("effectLightsTex", any);
+      if (lights_history) {  // D530: last frame's lights, read by the search
+        CopyTextureAttribs last{effect_lights_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, effect_lights_prev_,
+                                RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+        context->CopyTexture(last);
+      }
+      set("effectLightsTex", lights_history ? effect_lights_prev_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : any);
       set("effectLightsOut", effect_lights_->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS));
       context->SetPipelineState(compute_lights_.pso);
       context->CommitShaderResources(compute_lights_.srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -247,6 +268,7 @@ class Night {
       context->DispatchCompute(DispatchComputeAttribs(1, 1, 1));
       lights_timer_.End(context);
       ++applied_effect_lights_, ++applied_compute_lights_;
+      last_lights_pass_ = night_passes_;
       if (check) {
         CopyTextureAttribs keep{effect_lights_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, staging_[1],
                                 RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
@@ -432,7 +454,11 @@ layout(set = 0, binding = 0) uniform NightConstants {
   vec4 counts;  // x: lights, y: glows, z: the target's aspect, w: tests (1 the world's place, 2 the lights alone)
   vec4 glow2;   // x: the coarse mip the effects' lights are found in, y: their strength, z: 1 with them, w: the lens
                 // flare (D183)
-  vec4 extra;   // x: 1 with each lamp's visibility found once a frame (spriteSeenTex: LampSeen, GlassAt)
+  vec4 extra;   // x: 1 with each lamp's visibility found once a frame (spriteSeenTex: LampSeen, GlassAt); y: 1 with last
+                // frame's effects' lights in effectLightsTex for their search (D530)
+  vec4 air;     // D529: the air's scatter per metre: x the haze at the sea, y its height scale, z the storm's low mist, w its
+  vec4 air2;    // D529: x the sea's height, y the rain's scatter, z 1 with any (the lights seen in the air), w
+                // the share of a light's range its glow in the air reaches
   uvec4 beams;  // the lights that are turning beams: bits 0 to 95 in x, y, z (TileLights)
   uvec4 tiles[144];  // 16 x 9 screen tiles: each its lights, bits 0 to 95 in x, y, z (TileLights)
   uvec4 sprite_tiles[72];  // the same tiles' lamp glows: tile 2k in xy, 2k + 1 in zw, bits 0 to 63 (TileLights)
@@ -494,6 +520,45 @@ float Hot(vec3 e) {
   float saturation = hi > 1e-4 ? (hi - lo) / hi : 0.0;
   float lum = dot(e, vec3(0.2126, 0.7152, 0.0722));
   return max(smoothstep(0.12, 0.45, saturation), smoothstep(1.5, 6.0, lum));
+}
+// D529: how much air scatters light per metre at a height (air: the haze at the sea and its height scale, the storm's
+// low mist and its; air2: the sea, the rain's own), the night's gain in.
+float AirAt(float y) {
+  float h = max(y - air2.x, 0.0);
+  return min(air.x * exp(-h / air.y) + air.z * exp(-h / air.w) + air2.y, 0.15);
+}
+// D529: a light's glow in the air along the view's ray from E (rd, to Lv: what the pixel shows) through its reach: the
+// light falling off as on the surfaces (1 / (1 + k d^2), to 0 at its range), times the air there, the spot's cone
+// (cos_outer under -0.5: a point light) and a forward leaning scatter (the glow strongest looking toward the light).
+// The falloff's integral along the chord is exact; its other factors are its mean over six places spread as the
+// light is (the falloff's own inverse), so a bulb's bright core needs no fine steps.
+float AirLight(vec3 E, vec3 rd, float Lv, vec4 l0, float k, float cos_outer, vec4 l2) {
+  vec3 w = l0.xyz - E;
+  float tc = dot(w, rd);
+  float reach = l0.w * air2.w;  // the glow ends sooner than the light on the surfaces (the cone kept short)
+  float h2 = max(dot(w, w) - tc * tc, 0.0), r2 = reach * reach;
+  if (h2 >= r2) return 0.0;
+  float c = sqrt(r2 - h2);
+  float a = max(0.0, tc - c) - tc, b = min(Lv, tc + c) - tc;
+  if (b <= a) return 0.0;
+  float A = sqrt(1.0 + k * h2), q = sqrt(k) / A;
+  float t0 = atan(q * a), t1 = atan(q * b);
+  float total = (t1 - t0) / (sqrt(k) * A);
+  bool spot = cos_outer > -0.5 && dot(l2.xyz, l2.xyz) > 0.5;
+  float mean = 0.0;
+  for (int j = 0; j < 6; ++j) {
+    float s = tan(mix(t0, t1, (float(j) + 0.5) / 6.0)) / q;
+    vec3 X = E + rd * (tc + s);
+    vec3 L = X - l0.xyz;
+    float d2 = dot(L, L);
+    vec3 l = L * inversesqrt(max(d2, 1e-6));
+    float fall = max(1.0 - d2 / r2, 0.0);
+    float cone = spot ? smoothstep(cos_outer, l2.w, dot(l, l2.xyz)) : 1.0;
+    float mu = dot(l, -rd);  // 1: the light comes straight on toward the eye
+    float phase = 0.35 + 0.65 * (1.0 - 0.36) / pow(1.36 - 1.2 * mu, 1.5) * 0.25;  // Henyey-Greenstein, g 0.6, mixed
+    mean += fall * fall * cone * phase * AirAt(X.y);
+  }
+  return total * mean / 6.0;
 }
 )";
 
@@ -562,6 +627,7 @@ shared float s_best[256];
 shared int s_at[256];
 shared ivec2 s_picked[4];
 shared float s_energy[4];
+shared vec4 s_row0[4], s_row1[4];
 void main() {
   int me = int(gl_LocalInvocationIndex);
   if (glowp.x < 0.5 || inv_t.w < 0.5) {
@@ -603,11 +669,10 @@ void main() {
     }
     barrier();
   }
-  if (me >= 4) return;
-  ivec2 at = s_picked[me];
-  float energy = s_energy[me];
   vec4 row0 = vec4(0.0), row1 = vec4(0.0);
-  if (at.x >= 0 && energy >= 0.004) {
+  ivec2 at = me < 4 ? s_picked[me] : ivec2(-1);
+  float energy = me < 4 ? s_energy[me] : 0.0;
+  if (me < 4 && at.x >= 0 && energy >= 0.004) {
     vec2 euv = (vec2(at) + 0.5) / vec2(size);
     vec2 cell = 1.0 / vec2(size);
     float depth = 0.0;
@@ -624,6 +689,40 @@ void main() {
       float range = clamp(3.5 + sqrt(power) * 5.0, 3.5, 16.0);
       row0 = vec4(P, range);
       row1 = vec4(colour * power * glow2.y, 0.0);
+    }
+  }
+  // D530: the lights held steady from frame to frame (the user, 13 Dec 2026: "explosion effects and smoke also
+  // flicker", from before the fog's light): each frame's bright spots are found anew and each placed on the nearest
+  // surface round it, so a light jumped between the wall beside a blast and the blast itself, and its strength with
+  // it, from one frame to the next. With last frame's four (effectLightsTex, extra.y 1), each new light eases from the
+  // nearest of them within its reach (its place a third of the way a frame, its light rising at once and falling by
+  // a third), and a light of last frame's that none of this frame's takes up fades out in its slot over a few frames
+  // when that slot is empty now.
+  if (me < 4) s_row0[me] = row0, s_row1[me] = row1;
+  barrier();
+  if (me >= 4) return;
+  if (extra.y > 0.5) {
+    int best = -1;
+    float best_d = 1e9;
+    for (int j = 0; j < 4 && row0.w > 0.0; ++j) {
+      vec4 p0 = texelFetch(effectLightsTex, ivec2(j, 0), 0);
+      if (p0.w <= 0.0) continue;
+      float d = distance(p0.xyz, row0.xyz);
+      if (d < max(1.5, 0.5 * row0.w) && d < best_d) best_d = d, best = j;
+    }
+    if (best >= 0) {
+      vec4 p0 = texelFetch(effectLightsTex, ivec2(best, 0), 0), p1 = texelFetch(effectLightsTex, ivec2(best, 1), 0);
+      row0 = vec4(mix(p0.xyz, row0.xyz, 0.35), mix(p0.w, row0.w, 0.35));
+      float now = max(row1.r, max(row1.g, row1.b)), was = max(p1.r, max(p1.g, p1.b));
+      row1.rgb = now >= was ? row1.rgb : mix(p1.rgb, row1.rgb, 0.35);
+    } else if (row0.w <= 0.0) {
+      // This slot is empty now: last frame's light here, if none of this frame's is it, fades.
+      vec4 p0 = texelFetch(effectLightsTex, ivec2(me, 0), 0), p1 = texelFetch(effectLightsTex, ivec2(me, 1), 0);
+      bool taken = false;
+      for (int k = 0; k < 4; ++k) {
+        if (s_row0[k].w > 0.0 && distance(s_row0[k].xyz, p0.xyz) < max(1.5, 0.5 * s_row0[k].w)) taken = true;
+      }
+      if (p0.w > 0.0 && !taken && max(p1.r, max(p1.g, p1.b)) * 0.65 > 0.02) row0 = p0, row1 = vec4(p1.rgb * 0.65, 0.0);
     }
   }
   imageStore(effectLightsOut, ivec2(me, 0), row0);
@@ -780,6 +879,38 @@ void main() {
     }
     result += shaft * min(eye.w, 1.0);
   }
+  // D529: the lights seen in the air (the user, 13 Dec 2026: the fog should take light from all sources that can give
+  // it: explosions, gunfire, lamps, headlights): what the fog, the storm's mist and the rain
+  // between the eye and what the pixel shows scatter toward the eye from each light (its cone kept, a spot's), so a
+  // lamp in the mist stands in a glow and a lamppost's cone shows under it. Nothing without them (air2.z).
+  if (air2.z > 0.5 && inv_t.w > 0.5) {
+    vec3 E = eye.xyz;
+    bool sky_px = depth <= 2e-5;
+    vec3 Pv = WorldAt(v_texcoord, sky_px ? 1e-5 : depth);
+    vec3 rd = normalize(Pv - E);
+    float Lv = sky_px ? 1e5 : length(Pv - E);
+    vec3 glow_air = vec3(0.0);
+    if (nl > 0) {
+      ivec2 tile = clamp(ivec2(v_texcoord * vec2(16.0, 9.0)), ivec2(0), ivec2(15, 8));
+      uvec4 mine = tiles[tile.y * 16 + tile.x];
+      for (int word = 0; word < 3; ++word) {
+       uint bits = mine[word] & ~beams[word];  // the lighthouse's beams: their own shaft (D195)
+       while (bits != 0u) {
+        int i = word * 32 + findLSB(bits);
+        bits &= bits - 1u;
+        vec4 l0 = lights[i * 3], l1 = lights[i * 3 + 1], l2 = lights[i * 3 + 2];
+        float k = l0.w > 60.0 ? 100.0 / (l0.w * l0.w) : 0.25;  // as on the surfaces
+        glow_air += l1.rgb * AirLight(E, rd, Lv, l0, k, l1.w, l2);
+       }
+      }
+      glow_air *= eye.w;
+    }
+    // (The effects' four lights are not used here: their places are the nearest surface round each bright spot of the
+    // effects' layer, which jumps from frame to frame, and one picked near the eye lit the whole view's air: the
+    // user, 13 Dec 2026, "lights are flickering like crazy". The effects' glow in the fog is drawn from their layer
+    // on screen, below.)
+    result += glow_air / (1.0 + 0.8 * max(glow_air.r, max(glow_air.g, glow_air.b)));
+  }
   // D163, D183 (the user, 17 Nov 2026: "illuminate without that floating light ball ... color the mesh the light is
   // coming from when lit and give it a bloom with a clean and subtle camera lens flare"): each lamp lights its own
   // glass, the surface within the bulb's radius of it (where no mesh is, nothing glows), with a soft bloom round it
@@ -866,6 +997,14 @@ void main() {
     vec3 halo = max(textureLod(glowTex, guv, 2.0).rgb * 0.3 + textureLod(glowTex, guv, 4.0).rgb * 0.2, vec3(0.0));
     float weapon = flags.x > 0.5 && flags.y > 0.5 && view_depth > 0.0333 && view_depth > world_depth * 1.02 ? 1.0 : 0.0;
     vec3 add = (e * Hot(e) * (1.0 - weapon) + halo * Hot(halo) * (1.0 - 0.7 * weapon)) * glowp.y;
+    // D529: in fog, mist or rain the effects' own light (fire, muzzle flashes, explosions) spreads wide in the air
+    // round them: their layer's coarse mips, as much as the air at the eye scatters (the lamps' glow in the air is
+    // worked out in the world, above; here, on screen, nothing hangs on a place found for them).
+    if (air2.z > 0.5) {
+      float thick = clamp(AirAt(eye.y) * 10.0, 0.0, 1.0);
+      vec3 wide = max(textureLod(glowTex, guv, 3.0).rgb * 0.5 + textureLod(glowTex, guv, 5.0).rgb * 0.5, vec3(0.0));
+      add += wide * Hot(wide) * thick * glowp.y;
+    }
     result += vec3(1.0) - exp(-add);
   }
   out_color = vec4(pow(max(result, vec3(0.0)), vec3(1.0 / 2.2)), src.a);
@@ -877,6 +1016,7 @@ void main() {
     float inverse[3][4];
     float inverse_t[4], eye[4], counts[4], glow2[4];
     float extra[4];  // x: 1 with the lamps' visibility found once each (spriteSeenTex)
+    float air[4], air2[4];  // D529: the air's scatter (NightSettings::air)
     uint32_t beams[4];  // the lights that are turning beams (bits 0 to 95 in x, y, z)
     uint32_t tiles[kTilesX * kTilesY][4];  // each screen tile's lights (bits 0 to 95 in x, y, z)
     uint32_t sprite_tiles[kTilesX * kTilesY / 2][4];  // each tile's lamp glows: two tiles a row, 64 bits each
@@ -988,6 +1128,10 @@ void main() {
     t.Usage = USAGE_DEFAULT;
     t.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET | BIND_UNORDERED_ACCESS;
     device->CreateTexture(t, nullptr, &effect_lights_);
+    // D530: last frame's, for the search to ease from (copied in before it runs).
+    t.Name = "NativeXRenderer night effects' lights, last frame's";
+    t.BindFlags = BIND_SHADER_RESOURCE;
+    device->CreateTexture(t, nullptr, &effect_lights_prev_);
     RefCntAutoPtr<IShader> vs = Shader(device, SHADER_TYPE_VERTEX, kVertex, "NativeXRenderer night lights VS");
     RefCntAutoPtr<IShader> ps = Shader(device, SHADER_TYPE_PIXEL, (std::string(kCommon) + kPixelLights).c_str(),
                                        "NativeXRenderer night lights PS");
@@ -1502,6 +1646,8 @@ void main() {
   Pass subtract_pass_;  // D179
   bool subtract_tried_ = false;
   Diligent::RefCntAutoPtr<Diligent::ITexture> effect_lights_;
+  Diligent::RefCntAutoPtr<Diligent::ITexture> effect_lights_prev_;  // D530
+  uint64_t night_passes_ = 0, last_lights_pass_ = ~0ull - 1;  // D530: Apply's calls; the last with the compute search
   bool lights_tried_ = false;
   uint64_t applied_effect_lights_ = 0;
   uint64_t applied_ = 0, applied_world_ = 0, applied_glow_ = 0, lights_ = 0, sprites_ = 0;

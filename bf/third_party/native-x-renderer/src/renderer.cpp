@@ -895,6 +895,17 @@ uint32_t g_view_camera_notes = 0;
 std::mutex g_night_lamps_mutex;
 std::vector<NightLamp> g_night_lamps;
 std::atomic<bool> g_night_lamps_present{false};
+// D528: the level's lamps' version (NightLamps, under the lock), the render thread's copy, and for each lamp on a
+// breakable object the frames its standing part and its base were last drawn at the object, the frames its standing
+// part has been missing while its base was drawn, and its light (0 to 1: going out over a quarter of a second, back over
+// an eighth).
+uint64_t g_night_lamps_version = 0;
+std::vector<NightLamp> g_night_lamps_render;
+uint64_t g_night_lamps_render_version = 0;
+std::vector<uint64_t> g_lamp_intact_seen, g_lamp_base_seen;
+std::vector<uint32_t> g_lamp_missing;
+std::vector<float> g_lamp_weight;
+constexpr uint32_t kLampMissing = 20;
 // D163: the models with lamps (NightModels, under the lamps' lock, and its version), the render thread's copy and their
 // index counts for the draw path, and this frame's draws of them (index count, world-view-projection).
 std::vector<NightModelLamps> g_night_models;
@@ -946,6 +957,21 @@ void NoteIntactPart(uint32_t index_count, const float* places, uint32_t n) {
       if (dx * dx + dy * dy + dz * dz < 0.75f * 0.75f) {
         g_room_seen[i] = g_room_frame;
         ++g_room_matches;
+        break;
+      }
+    }
+  }
+  // D528: the lamps' standing parts and bases, drawn at their objects.
+  for (size_t i = 0; i < g_night_lamps_render.size() && i < g_lamp_intact_seen.size(); ++i) {
+    const NightLamp& l = g_night_lamps_render[i];
+    const bool intact = l.intact[0] == index_count || l.intact[1] == index_count;
+    const bool base = l.base[0] == index_count || l.base[1] == index_count;
+    if (!intact && !base) continue;
+    for (uint32_t k = 0; k < n; ++k) {
+      const float dx = places[k * 3] - l.object[0], dy = places[k * 3 + 1] - l.object[1], dz = places[k * 3 + 2] - l.object[2];
+      if (dx * dx + dy * dy + dz * dz < 0.75f * 0.75f) {
+        if (intact) g_lamp_intact_seen[i] = g_room_frame;
+        if (base) g_lamp_base_seen[i] = g_room_frame;
         break;
       }
     }
@@ -2983,6 +3009,39 @@ void ExecuteDraw(const Command& c) {
       if (tiles_ab) night.tiles = AbPhase() == 0;
       // D177: the cycle's midnight draws the scene about a twelfth as bright as the game's day.
       night.scene_gain = 1.0f + 11.0f * g_cycle_dark.load(std::memory_order_relaxed);
+      // D529: the air that shows the lights, from this frame's fog (sky.cpp's Fill: the distance fog's haze, the
+      // storm's low mist) and the rain, its scatter times 8 (NXR_AIR_LIGHT): the fog pass's air at its thickest hides at about
+      // a kilometre, where a lamp's glow would barely show, and a lamp in a mist is seen to glow far nearer than that.
+      // NXR_AIR_LIGHT=0: none; a number: the gain instead.
+      {
+        static const float air_gain = [] {
+          const char* v = std::getenv("NXR_AIR_LIGHT");
+          return v && *v ? float(std::atof(v)) : 8.0f;
+        }();
+        const Sky::Inputs& fi = g_fog_in;
+        auto smooth = [](float a, float b, float x) {
+          const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+          return t * t * (3.0f - 2.0f * t);
+        };
+        const float weather = std::clamp(fi.weather, 0.0f, 1.0f), fog = std::clamp(fi.fog, 0.0f, 1.0f);
+        const float mist = smooth(0.45f, 1.0f, weather), gale = smooth(0.75f, 1.0f, weather);
+        float sea = 0.0f;
+        g_own_sky.SeaLevel(&sea);
+        night.air[0] = air_gain * (fog * fog * 0.0035f + mist * 0.0006f);
+        night.air[1] = 500.0f + (300.0f - 500.0f) * mist * (1.0f - fog);
+        night.air[2] = air_gain * (mist * 0.0035f + gale * 0.022f);
+        night.air[3] = 0.3f * (28.0f + (60.0f - 28.0f) * mist + (12.0f - (28.0f + (60.0f - 28.0f) * mist)) * gale);
+        night.air[4] = sea;
+        night.air[5] = air_gain * 0.004f * smooth(0.55f, 0.95f, weather);
+        // How far into a light's range its glow in the air reaches (NXR_AIR_REACH; the user, 13 Dec 2026: "Reduce the
+        // cone length and amount of light dispersed through the fog").
+        static const float air_reach = [] {
+          const char* v = std::getenv("NXR_AIR_REACH");
+          return v && *v ? float(std::atof(v)) : 0.5f;
+        }();
+        night.air[6] = air_reach;
+        if (night.lamps <= 0.0f && night.glow <= 0.0f) night.air[0] = night.air[2] = night.air[5] = 0.0f;
+      }
       NightFrame f;
       f.depth = depth ? g_night_depth.RawPtr() : nullptr;
       f.depth_uv[0] = to_u * g_night_depth_uv[0], f.depth_uv[1] = to_v * g_night_depth_uv[1];
@@ -3481,11 +3540,16 @@ bool BuildNightCamera(NightFrame& f, float to_u, float to_v, const NightSettings
   };
   static std::vector<Near> lit, shown;
   lit.clear(), shown.clear();
-  // The level's lamps, and the models' placed from this frame's draws of them (their world matrices).
+  // The level's lamps, and the models' placed from this frame's draws of them (their world matrices). D528: the render
+  // thread's copy of the level's, less those whose objects were broken (their light going out, then none).
   static std::vector<NightLamp> lamps;
-  {
-    std::lock_guard lock(g_night_lamps_mutex);
-    lamps = g_night_lamps;
+  lamps.clear();
+  for (size_t i = 0; i < g_night_lamps_render.size(); ++i) {
+    const float w = i < g_lamp_weight.size() ? g_lamp_weight[i] : 1.0f;
+    if (!(w > 0.0f)) continue;
+    lamps.push_back(g_night_lamps_render[i]);
+    if (w < 1.0f)
+      for (float& c : lamps.back().color) c *= w;
   }
   uint32_t placed_models = 0;
   for (size_t d = 0; d < g_night_model_draws.size(); ++d) {
@@ -6543,6 +6607,114 @@ void ExecuteResolve(const Command& c) {
       ++g_stats.mirror_writes;
       static const bool log = std::getenv("NXR_D140_LOG") != nullptr;  // a diagnosis aid: each one
       if (log) REXLOG_INFO("[native_x_renderer] D140: resolve at {:#x} written to the mirror", address);
+      // D530: the particles' light kept as one (the user, 13 Dec 2026: "I think it's mostly the smoke from explosion
+      // that is flickering", from before that day's work). The game resolves it into three buffers in turn, and each
+      // frame's light pass reads the buffer it is about to write (written three frames before) and steps each
+      // particle's value from there: three chains of the same particles, apart by their spawning and stepping (run
+      // boom11, NXR_D140_VALUES: means 0.237, 0.229 and 0.234 over 875, 868 and 874 particles in three frames in a
+      // row), and the smoke's light took each in turn (an every-frame dump, boom8: the smoke's puffs lighter and
+      // darker by which buffer the frame read, a three-frame beat). Each resolve is now copied into the other buffers
+      // of the ring too (the same size and format, read as vertices, resolved in the last 8 frames), so that the next
+      // frame's pass steps on from the newest: one chain (the pass reads the old values as vertices, from the
+      // mirror, so they are written there as well as into the textures). NXR_D140_RING=0 (a diagnosis aid): as before.
+      {
+        struct RingBuffer {
+          uint32_t address, width, height, format;
+          uint64_t frame;
+        };
+        static std::array<RingBuffer, 6> ring{};
+        static const bool ring_on = [] {
+          const char* v = std::getenv("NXR_D140_RING");
+          return !(v && *v == '0');
+        }();
+        const uint64_t now = g_device->frames_presented();
+        RingBuffer* mine = nullptr;
+        for (RingBuffer& r : ring)
+          if (r.address == address) mine = &r;
+        if (!mine) {
+          mine = &ring[0];
+          for (RingBuffer& r : ring)
+            if (r.frame < mine->frame) mine = &r;
+        }
+        *mine = {address, width, height, format, now};
+        using namespace Diligent;
+        const TextureDesc& from = target->texture->GetDesc();
+        for (const RingBuffer& r : ring) {
+          if (!ring_on || &r == mine || !r.address || now - r.frame > 8 || r.width != width || r.height != height ||
+              r.format != format)
+            continue;
+          ResolvedTexture* other = g_resolved.FindNewest(r.address, false);
+          if (!other || other == target || !other->texture || !other->vertex_data) continue;
+          const TextureDesc& to = other->texture->GetDesc();
+          if (to.Width != from.Width || to.Height != from.Height || to.Format != from.Format) continue;
+          CopyTextureAttribs copy{target->texture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, other->texture,
+                                  RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+          g_device->context()->CopyTexture(copy);
+          // And into its memory in the mirror: the light pass reads the old values as vertices from there.
+          Blitter::MirrorWrite also = write;
+          also.address = r.address;
+          memory->EnsureMirror(also.address, uint32_t(std::min<uint64_t>(uint64_t((also.pitch + 31) & ~31u) * ((also.height + 31) & ~31u) * 16, 0x20000000u)));
+          uint32_t also_base = 0;
+          IBufferView* also_view = memory->WriteView(also.address, &also_base);
+          also.address -= also_base;
+          g_blit.WriteToMirror(g_device->context(), target->ArrayView(), memory->buffer(), also_view, also);
+          static bool said = false;
+          if (!said) {
+            said = true;
+            REXLOG_INFO("[native_x_renderer] D530: a resolve read as vertices ({:#x}, {}x{}) copied into the other "
+                        "buffers of its ring too ({:#x} first): one chain of the particles' light", address, width,
+                        height, r.address);
+          }
+          if (g_draw) g_draw->TargetsChanged();  // (the compute pass bound its own)
+        }
+      }
+      // NXR_D140_VALUES (a diagnosis aid, D530): each resolve's texels read back (waits for the GPU): how many are
+      // not zero and their mean, by component.
+      static const bool values = std::getenv("NXR_D140_VALUES") != nullptr;
+      if (values && target->texture) {
+        using namespace Diligent;
+        static RefCntAutoPtr<ITexture> staging;
+        const TextureDesc& have = target->texture->GetDesc();
+        if (!staging || staging->GetDesc().Width != have.Width || staging->GetDesc().Height != have.Height ||
+            staging->GetDesc().Format != have.Format) {
+          staging.Release();
+          TextureDesc t;
+          t.Name = "NativeXRenderer D140 values";
+          t.Type = RESOURCE_DIM_TEX_2D;
+          t.Width = have.Width, t.Height = have.Height, t.Format = have.Format;
+          t.Usage = USAGE_STAGING;
+          t.CPUAccessFlags = CPU_ACCESS_READ;
+          g_device->device()->CreateTexture(t, nullptr, &staging);
+        }
+        if (staging && have.Format == TEX_FORMAT_RGBA32_FLOAT) {
+          CopyTextureAttribs copy{target->texture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, staging,
+                                  RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+          copy.SrcSlice = 0;
+          g_device->context()->CopyTexture(copy);
+          g_device->context()->WaitForIdle();
+          MappedTextureSubresource m;
+          g_device->context()->MapTextureSubresource(staging, 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, m);
+          if (m.pData) {
+            double sum[4] = {}, lo = 1e30, hi = -1e30;
+            uint32_t set = 0;
+            for (uint32_t y = 0; y < have.Height; ++y) {
+              const float* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(m.pData) + size_t(y) * m.Stride);
+              for (uint32_t x = 0; x < have.Width; ++x) {
+                const float* p = row + x * 4;
+                if (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f && p[3] == 0.0f) continue;
+                ++set;
+                for (int c = 0; c < 4; ++c) sum[c] += p[c];
+                lo = std::min<double>(lo, p[0]), hi = std::max<double>(hi, p[0]);
+              }
+            }
+            g_device->context()->UnmapTextureSubresource(staging, 0, 0);
+            const double n = set ? double(set) : 1.0;
+            REXLOG_INFO("[native_x_renderer] D140 values: frame {} resolve {:#x}: {} set, mean {:.4f} {:.4f} {:.4f} "
+                        "{:.4f}, x {:.4f} to {:.4f}", g_device->frames_presented(), address, set, sum[0] / n,
+                        sum[1] / n, sum[2] / n, sum[3] / n, set ? lo : 0.0, set ? hi : 0.0);
+          }
+        }
+      }
     } else {
       static bool logged = false;
       if (!logged) {
@@ -7500,16 +7672,32 @@ void ExecutePresent(const Command& c) {
         g_wet_model_clears.push_back(clear);
       }
     }
-    // D222: the rooms, and their buildings' standing parts for the draw path.
-    if (g_night_rooms_render_version != g_night_rooms_version) {
+    // D222: the rooms, and their buildings' standing parts for the draw path (D528: and the lamps' standing parts and
+    // bases).
+    const bool rooms_new = g_night_rooms_render_version != g_night_rooms_version;
+    const bool lamps_new = g_night_lamps_render_version != g_night_lamps_version;
+    if (rooms_new) {
       g_night_rooms_render_version = g_night_rooms_version;
       g_night_rooms_render = g_night_rooms;
       g_room_seen.assign(g_night_rooms_render.size(), 0);
       g_room_weight.assign(g_night_rooms_render.size(), 0.0f);
       g_room_missing.assign(g_night_rooms_render.size(), kRoomMissing);
+    }
+    if (lamps_new) {
+      g_night_lamps_render_version = g_night_lamps_version;
+      g_night_lamps_render = g_night_lamps;
+      g_lamp_intact_seen.assign(g_night_lamps_render.size(), 0);
+      g_lamp_base_seen.assign(g_night_lamps_render.size(), 0);
+      g_lamp_missing.assign(g_night_lamps_render.size(), 0);  // lit until seen broken (one far off is never seen)
+      g_lamp_weight.assign(g_night_lamps_render.size(), 1.0f);
+    }
+    if (rooms_new || lamps_new) {
       g_room_intact_counts.clear();
       for (const NightRoom& r : g_night_rooms_render)
         for (uint32_t c : r.intact)
+          if (c) g_room_intact_counts.push_back(c);
+      for (const NightLamp& l : g_night_lamps_render)
+        for (uint32_t c : {l.intact[0], l.intact[1], l.base[0], l.base[1]})
           if (c) g_room_intact_counts.push_back(c);
       std::sort(g_room_intact_counts.begin(), g_room_intact_counts.end());
       g_room_intact_counts.erase(std::unique(g_room_intact_counts.begin(), g_room_intact_counts.end()), g_room_intact_counts.end());
@@ -7521,6 +7709,44 @@ void ExecutePresent(const Command& c) {
                   g_xmas_hut_places[i + 2] == r.building[2];
         if (!known) g_xmas_hut_places.insert(g_xmas_hut_places.end(), r.building, r.building + 3);
       }
+    }
+  }
+  // D528: a lamp on a breakable object goes out once its standing part has been missing on kLampMissing frames on which
+  // its object's base was drawn there (the game draws the whole object or none of it: out of view, hidden or too far,
+  // neither is drawn and nothing is counted); seen standing again, it comes back.
+  for (size_t i = 0; i < g_night_lamps_render.size() && i < g_lamp_weight.size(); ++i) {
+    const NightLamp& l = g_night_lamps_render[i];
+    if (!l.intact[0] && !l.intact[1]) continue;
+    uint32_t& missing = g_lamp_missing[i];
+    const uint32_t before = missing;
+    if (g_lamp_intact_seen[i] == g_room_frame) missing = 0;
+    else if (g_lamp_base_seen[i] == g_room_frame && missing < kLampMissing) ++missing;
+    const bool live = missing < kLampMissing;
+    if ((before < kLampMissing) != live) {
+      static uint32_t said = 0;
+      if (said++ < 200)
+        REXLOG_INFO("[native_x_renderer] night lamps (D528): lamp {} at {:.1f} {:.1f} {:.1f} {} (its standing part {})", i,
+                    l.object[0], l.object[1], l.object[2], live ? "on again" : "out", live ? "drawn again" : "gone");
+    }
+    float& w = g_lamp_weight[i];
+    w = std::clamp(w + (live ? 1.0f / 8.0f : -1.0f / 15.0f), 0.0f, 1.0f);
+  }
+  {  // (a line every 3600 frames while any is checked: how many were seen standing, their bases seen, out)
+    static uint64_t said_at = 0;
+    if (g_room_frame >= said_at + 3600 && !g_lamp_weight.empty() && g_cycle_dark.load(std::memory_order_relaxed) > 0.0f) {
+      said_at = g_room_frame;
+      uint32_t checked = 0, standing = 0, bases = 0, out = 0;
+      for (size_t i = 0; i < g_night_lamps_render.size() && i < g_lamp_weight.size(); ++i) {
+        const NightLamp& l = g_night_lamps_render[i];
+        if (!l.intact[0] && !l.intact[1]) continue;
+        ++checked;
+        standing += g_lamp_intact_seen[i] && g_room_frame - g_lamp_intact_seen[i] <= 3600;
+        bases += g_lamp_base_seen[i] && g_room_frame - g_lamp_base_seen[i] <= 3600;
+        out += g_lamp_missing[i] >= kLampMissing;
+      }
+      if (checked)
+        REXLOG_INFO("[native_x_renderer] night lamps (D528): {} on breakable objects, in the last 3600 frames {} seen "
+                    "standing and {} bases seen; {} out", checked, standing, bases, out);
     }
   }
   g_room_frame = g_device->frames_presented() + 1;  // (the next frame's draws come with this number)
@@ -8667,6 +8893,7 @@ void NightLamps(const NightLamp* lamps, uint32_t count) {
   std::lock_guard lock(g_night_lamps_mutex);
   if (lamps && count) g_night_lamps.assign(lamps, lamps + count);
   else g_night_lamps.clear();
+  ++g_night_lamps_version;
   g_night_lamps_present.store(!g_night_lamps.empty());
   REXLOG_INFO("[native_x_renderer] night: {} lamps of the level (D163)", g_night_lamps.size());
 }

@@ -449,6 +449,15 @@ struct NightLamp {
   // the world's up axis (radians a second, 0 still: a lighthouse's beam).
   float flicker = 0.0f;
   float spin = 0.0f;
+  // D528 (the user, 13 Dec 2026: "when a light pole is destroyed along with it's light source model, a ghost projection
+  // of light still remains on the ground"): a level lamp on a breakable object. `intact`: the index counts of the draws
+  // of the part that carries the lamp (gone once that part is destroyed); `base`: of a part drawn while any of the
+  // object stands (its ruin); two levels of detail each, 0 none; both drawn at the object's placed position `object`.
+  // The lamp goes out once the first has been missing on a few frames on which the second was drawn there, and comes
+  // back if it is drawn again. All 0: always lit.
+  uint32_t intact[2] = {};
+  uint32_t base[2] = {};
+  float object[3] = {};
 };
 // The level's lamps, copied (count 0: none). Lit only at night.
 void NightLamps(const NightLamp* lamps, uint32_t count);
