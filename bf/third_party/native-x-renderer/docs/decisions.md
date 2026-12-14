@@ -14391,3 +14391,26 @@ Light at clouds 79 %, weather 71.9 %, wind 29 %, fog 65 %, and Medium at 84 %, 7
 `NXR_SNOW_COMPARE` at Light: 3.5 to 4 % of pixels brightened, the frame +0.7 to +0.8 % (xmas_snowbright's old Light:
 8 to 24 % and +1.4 to +5.7 %). At Medium: 7 to 14 %, the frame +1.3 to +3.3 %. The frame's mean luminance was 106 to
 109 at Light, against 102 to 107 at the old Light.
+
+**D503, update (14 Dec 2026): measured, kept off.** The user wants the wind fog in before the PR ("Yes, before the
+PR"). Run xmas_windfog (the radar hill; the Christmas storm at Light and Medium, then the event off: clear at 16.0 h
+with the wind at 90 %; the wind fog off, then on, in each):
+- **How it looks.** In the storm, on gives the view a warm brown cast: the frame's mean luminance 109 to 113 with it on
+  (Light into Medium) against 99 to 105 off. The colour is the original's Ambient Fog Color x 1.3. Its measured dark
+  value is reddish (midday 0.084, 0.032, 0.021), so what it adds reads brown, not as blowing white. In the clear
+  windy view, on takes away D302's blowing snow (it gives way to the wind fog by design) and adds almost nothing of
+  its own: the bottom third 106 to 109 on against 130 to 132 off. So it does not look like blowing snow.
+- **Against the original's densities** (0.10 at 2 to 4 m, 0.14 at 4 to 8 m, 0.42 beyond): from the code, with the
+  fluid's billows near their mean (0.45) and the fluid's amount full, the march gives about 0.05 to 0.11 x the
+  intensity by 4 m, 0.11 to 0.21 x by 8 m, and at most 0.21 x past it. The intensity is the largest term / 5: 2 in a
+  blizzard, about 1.8 at the wind's 90 %. So the densities are near the measured ones. The look fails on the colour and
+  on what it replaces, not the amount. These densities are worked out from the code, not read back from the GPU.
+- **Cost:** the fog pass 0.85 to 0.89 ms on against 0.81 to 0.84 off in the storm, and 0.74 to 0.79 against 0.70 in
+  the clear. The fluid it needs (no ground fog here) adds 0.066 to 0.072 ms a step at 60 steps a second. About 0.1 to
+  0.16 ms a frame in all, which is cheap.
+- **Order:** it is added in the fog pass, which runs before the weather particles, as the original adds it before its
+  particles. Right.
+
+Off. Next, a decision for the owner: whether the kit's quarter-resolution pass is worth building. It would take the
+same measured colour, so it would have the same brown cast unless the colour is chosen otherwise. Or whether D302's
+blowing snow (white, visible) stays as the wind's look.
