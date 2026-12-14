@@ -14257,7 +14257,7 @@ boxes.
 
 **Cost:** the slots for the deepest boxes at D540's share: 88,000 near and 19,000 far (107,000) against D540's 117,400
 (its share hid half of them). Run xmas_snowground: the weather particles' GPU time 0.141 to 0.159 ms a frame on and
-0.140 to 0.149 ms off (RTX 4070 Ti, 720 lines).
+0.140 to 0.149 ms off (720 lines).
 
 **Run:** xmas_snowground (the Christmas event, Wake at dusk; the radar hill, over the hut 7 m up, on foot by the hut;
 on, then off). `NXR_SNOW_COMPARE`, the view's bottom third, the share of pixels over 3% brighter:
