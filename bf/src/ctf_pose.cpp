@@ -31,6 +31,7 @@
 
 #include "comms.h"
 #include "ctf.h"
+#include "free_cam.h"
 
 #if defined(BF_INTERNAL_TOOLS)
 // The pause menu's flag hold sliders (an internal build's only): the eleven values, comma separated; empty: the
@@ -521,6 +522,8 @@ struct Posing {
   V3 root;                    // the skeleton's root (the soldier's place)
   V3 moved;                   // how far the root moved since this skeleton's last update (its bones are still there)
   float hold[kHoldCount];     // the hold's values (HoldNow)
+  V3 sway;                    // the hands' sway now (Sway): along right, up, forward (m)
+  float tilt_right = 0, tilt_fwd = 0;  // and the pole's, added to its lean
   M3 game_world[kSoldierBones];  // the game's own world turn of the bones we swing (for their children's)
 };
 thread_local Posing t_pose;
@@ -531,6 +534,13 @@ struct Ease {
   std::chrono::steady_clock::time_point at{};
   V3 root{};          // the root at its last update (its bones still hold that update's places)
   bool have_root = false;
+  // The sway's (Sway): his speed over the ground (eased), the stride's phase, the clock, the hands' lag behind the
+  // view's turns and the view's last forward.
+  int mode = 0;  // its last pose's (1 first person, 2 a carrier seen)
+  bool said = false;  // (its log: posed or let go)
+  float speed = 0, phase = 0, clock = 0;
+  V3 lag{}, last_fwd{};
+  bool have_fwd = false;
 };
 std::mutex g_ease_mutex;
 std::unordered_map<uint32_t, Ease> g_ease;
@@ -543,6 +553,10 @@ struct Carriers {
   V3 pos[2];
   bool local = false;
   bool on = false;  // the host plays Capture the Flag (its view, as the HUD has it)
+  // Each flag's carrier's soldier, where he is now (NoteCarrierBody): the host's place for him trails him by up to 3 m
+  // while he runs, and the pose let go of him for a moment (run ctfsway4).
+  V3 body[2];
+  std::chrono::steady_clock::time_point body_at[2]{};
 };
 Carriers g_carriers;
 
@@ -560,6 +574,17 @@ std::mutex g_held_mutex;
 Held g_held[4];  // the last few skeletons posed, in turn
 int g_held_next = 0;
 
+}  // namespace
+
+void NoteCarrierBody(int team, const float pos[3]) {
+  if (team < 1 || team > 2) return;
+  std::lock_guard lock(g_carriers.mutex);
+  g_carriers.body[team - 1] = {pos[0], pos[1], pos[2]};
+  g_carriers.body_at[team - 1] = std::chrono::steady_clock::now();
+}
+
+namespace {
+
 void RefreshCarriers() {
   const auto now = std::chrono::steady_clock::now();
   {
@@ -570,25 +595,29 @@ void RefreshCarriers() {
   const View v = Current();
   int n = 0;
   V3 pos[2];
+  int team[2] = {0, 0};
   bool local = false;
   if (v.on)
     for (const Flag& f : v.flags) {
       if (f.state != kCarried || f.carrier_seated) continue;
-      if (comms::IsMe(f.carrier_name)) {
+      // The local carrier: first person, but while the admin's free camera flies (free_cam.cpp) the game draws his whole
+      // body and the view is not his, so he is posed as another carrier is (a first person flag hung before the free
+      // camera, run ctfsway2).
+      if (comms::IsMe(f.carrier_name) && !freecam::Active()) {
         local = true;
-#if defined(BF_DEV_TOOLS)
-        // BF_DEV_CTF_SELF_3P (tests, with the free camera, BF_DEV_FREE_CAM: the game draws his whole body then): the local
-        // carrier's soldier posed as another carrier's is, to see the third person hold without a second player.
-        static const bool self_3p = std::getenv("BF_DEV_CTF_SELF_3P") != nullptr;
-        if (!self_3p)
-#endif
-          continue;
+        continue;
       }
-      pos[n++] = {f.pos[0], f.pos[1], f.pos[2]};
+      team[n] = f.team, pos[n++] = {f.pos[0], f.pos[1], f.pos[2]};
     }
   std::lock_guard lock(g_carriers.mutex);
   g_carriers.n = n, g_carriers.local = local, g_carriers.on = v.on;
-  for (int i = 0; i < n; ++i) g_carriers.pos[i] = pos[i];
+  for (int i = 0; i < n; ++i) {
+    g_carriers.pos[i] = pos[i];
+    const int t = team[i] - 1;
+    if (t >= 0 && t < 2 && now - g_carriers.body_at[t] < std::chrono::milliseconds(300) &&
+        Len(g_carriers.body[t] - pos[i]) < 6.0f)
+      g_carriers.pos[i] = g_carriers.body[t];
+  }
 }
 
 // The targets in the skeleton's frame (metres along right, up, forward from its origin).
@@ -618,6 +647,9 @@ void SetTargets(Posing& p, uint8_t* base, uint32_t first) {
     p.hand[0] = p.elbow[0] + w * lower;
     p.pole = Norm(p.pole - w * Dot(p.pole, w));
   }
+  // The sway (Sway): the right hand moved, the pole rocked; the left hand follows on the pole.
+  p.hand[0] = p.hand[0] + p.right * p.sway.x + p.up * p.sway.y + p.fwd * p.sway.z;
+  p.pole = Norm(p.pole + p.right * p.tilt_right + p.fwd * p.tilt_fwd);
   // The left hand on the pole below the right, closed on it (Learnt::left_fix, left_fix3).
   V3 fix;
   {
@@ -661,6 +693,51 @@ V3 Elbow(V3 s, V3 t, float a, float b, V3 hint) {
 
 thread_local V3 t_elbow[2];  // the elbows worked out at each upper arm, for its forearm
 
+// The hold's motion (the user, 14 Dec 2026: "idle sway and what it looks like in movement"): standing, a slow breath
+// (the hands up and down a few millimetres, the pole rocking a little); walking, a bob at each step and a sway from
+// side to side at each stride, as far as his speed, the pole swaying with it; first person, the hands also lag a little
+// behind the view's turns and come back. In right, up, forward and the pole's lean; e is the skeleton's state, dt the
+// time since its last update, moved how far its root went. BF_DEV_CTF_SWAY=<scale> (tests: 0 none, 1 as here).
+void Sway(Posing& p, Ease& e, float dt, V3 moved) {
+  constexpr float kTau = 6.2831853f;
+  const V3 flat{moved.x, 0, moved.z};
+  const float speed = dt > 1e-3f ? std::min(8.0f, Len(flat) / dt) : e.speed;
+  e.speed += (speed - e.speed) * std::min(1.0f, dt / 0.15f);
+  e.clock = std::fmod(e.clock + dt, 1000.0f);
+  // A stride (two steps) about 1.6 m at a walk, longer as he goes faster; the bob is at each step.
+  const float stride_hz = std::min(2.2f, e.speed / (1.3f + 0.12f * e.speed));
+  e.phase = std::fmod(e.phase + kTau * stride_hz * dt, kTau);
+  float walk = std::clamp(e.speed / 3.0f, 0.0f, 1.0f);
+  walk = walk * walk * (3 - 2 * walk);
+  const float t = e.clock, f = e.phase, idle = 1 - walk;
+  const float third = p.mode == 1 ? 1.0f : 0.5f;  // (third person: his body's own walk moves the shoulders already)
+  V3 s{idle * 0.003f * std::sin(kTau * 0.11f * t + 0.7f) + walk * 0.010f * std::sin(f),
+       idle * 0.004f * std::sin(kTau * 0.22f * t) + walk * 0.012f * std::sin(2 * f),
+       idle * 0.002f * std::sin(kTau * 0.22f * t + 1.3f) + walk * 0.004f * std::sin(2 * f + 0.5f)};
+  s = s * third;
+  float tilt_right = idle * 0.012f * std::sin(kTau * 0.11f * t) + walk * 0.035f * std::sin(f);
+  float tilt_fwd = idle * 0.006f * std::sin(kTau * 0.22f * t + 0.4f) + walk * 0.020f * std::sin(2 * f);
+  // First person: the hands behind the view's turn (2 cm at a turn of a radian a second, 3.5 at most), eased.
+  V3 lag_to{};
+  if (p.mode == 1 && e.have_fwd && dt > 1e-3f) {
+    const V3 d = p.fwd - e.last_fwd;
+    lag_to = {std::clamp(-Dot(d, p.right) / dt * 0.02f, -0.035f, 0.035f),
+              std::clamp(-Dot(d, p.up) / dt * 0.02f, -0.035f, 0.035f), 0};
+  }
+  e.last_fwd = p.fwd, e.have_fwd = p.mode == 1;
+  e.lag = e.lag + (lag_to - e.lag) * std::min(1.0f, dt / 0.10f);
+  s = s + e.lag;
+  tilt_right += e.lag.x * 0.8f;
+  static const float scale = [] {
+#if defined(BF_DEV_TOOLS)
+    const char* v = std::getenv("BF_DEV_CTF_SWAY");
+    if (v && *v) return float(std::atof(v));
+#endif
+    return 1.0f;
+  }();
+  p.sway = s * scale, p.tilt_right = tilt_right * scale, p.tilt_fwd = tilt_fwd * scale;
+}
+
 }  // namespace
 
 void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t root) {
@@ -683,17 +760,30 @@ void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t 
   int mode = 0;
   V3 cam, right, back;
   const bool have_cam = comms::Camera(&cam.x, &right.x, &back.x);
+  // A carrier's place is the host's, a little behind his body while he runs (about a metre: the pole was left standing
+  // by him, the user, 14 Dec 2026: "One of your shots doesn't have the pole in the hands"). A body already posed keeps
+  // its pose within 3 m; a new one is taken within 1.3 m.
+  bool was_posed = false;
+  {
+    std::lock_guard lock(g_ease_mutex);
+    const auto it = g_ease.find(first_bone);
+    was_posed = it != g_ease.end() && it->second.weight > 0 && it->second.mode == 2 && it->second.have_root &&
+                Len(it->second.root - root_pos) < 2.0f;
+  }
+  const float reach = was_posed ? 3.0f : 1.3f;
   if (on) {
     std::lock_guard lock(g_carriers.mutex);
     // The local carrier on foot: his first person skeleton (its root within 2.5 m of the eye).
     if (g_carriers.local && OnFoot() && have_cam && Len(root_pos - cam) < 2.5f) mode = 1;
-    for (int i = 0; i < g_carriers.n && !mode; ++i) {
+    // (While the free camera flies the first person arms still follow the view: never a carrier seen, run ctfsway3.)
+    const bool arms = freecam::Active() && have_cam && Len(root_pos - cam) < 2.5f;
+    for (int i = 0; i < g_carriers.n && !mode && !arms; ++i) {
       const V3 d = root_pos - g_carriers.pos[i];
-      if (d.x * d.x + d.z * d.z < 1.3f * 1.3f && std::abs(d.y) < 2.5f) mode = 2;
+      if (d.x * d.x + d.z * d.z < reach * reach && std::abs(d.y) < 2.5f) mode = 2;
     }
   }
   // Eased in over 0.25 s, out over 0.2.
-  float weight = 0;
+  float weight = 0, dt = 0;
   V3 moved{};
   {
     const auto now = std::chrono::steady_clock::now();
@@ -701,14 +791,14 @@ void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t 
     Ease& e = g_ease[first_bone];
     if (e.have_root && Len(root_pos - e.root) < 2.0f) moved = root_pos - e.root;
     e.root = root_pos, e.have_root = true;
-    const float dt = e.at == std::chrono::steady_clock::time_point{}
-                         ? 0.0f
-                         : std::min(0.1f, std::chrono::duration<float>(now - e.at).count());
+    if (mode) e.mode = mode;
+    dt = e.at == std::chrono::steady_clock::time_point{}
+             ? 0.0f
+             : std::min(0.1f, std::chrono::duration<float>(now - e.at).count());
     e.at = now;
-    const bool was = e.weight > 0;
     e.weight = mode ? std::min(1.0f, e.weight + dt / 0.25f) : std::max(0.0f, e.weight - dt / 0.2f);
     weight = e.weight;
-    if (was != (mode != 0))
+    if (e.said != (mode != 0) && (e.said = mode != 0, true))
       REXLOG_INFO("BF ctf pose: skeleton {:08X} {} ({})", first_bone, mode ? "posed: holding the flag" : "let go",
                   mode == 1 ? "the local carrier, first person" : mode == 2 ? "a carrier seen" : "no carrier");
     if (g_ease.size() > 256) g_ease.clear();  // (skeletons come and go)
@@ -725,6 +815,10 @@ void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t 
     // His right as the camera's is to its forward and up (the root's first row can be his left: the pole leaned to
     // his left while first person it leans right, run ctf3p9).
     p.right = Norm(Cross(p.fwd, p.up));
+  }
+  {
+    std::lock_guard lock(g_ease_mutex);
+    Sway(p, g_ease[first_bone], dt, moved);
   }
   SetTargets(p, base, first_bone);
 }
@@ -972,7 +1066,7 @@ bool HeldPole(const float near[3], float foot[3], float axis[3], bool* first_per
   const V3 at{near[0], near[1], near[2]};
   std::lock_guard lock(g_held_mutex);
   const Held* best = nullptr;
-  float best_d = 1.6f;
+  float best_d = 3.0f;  // (only posed bodies hold one; the host's place trails a runner, SkeletonBegin)
   for (const Held& h : g_held) {
     if (!h.have || now - h.at > std::chrono::milliseconds(300)) continue;
     const V3 d = h.root - at;

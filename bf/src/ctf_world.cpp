@@ -244,6 +244,7 @@ bool AwayMatrices(const uint8_t* base, int team, float pole[16], float flag[16])
   if (f->state == State::kCarried) {
     float s[16];
     l.soldier = CarrierSoldier(base, team == 1 ? 2 : 1, f->pos, l.soldier, s);
+    if (l.soldier) NoteCarrierBody(team, s + 12);
     if (l.soldier && f->carrier_seated) {
       // In a vehicle's or a gun's seat, on his back (the user, 14 Dec 2026: "When in a gunner seat, the flag is
       // placed on the player models back, like in Halo"): the pole's foot behind his waist, leaning back 20 degrees.
