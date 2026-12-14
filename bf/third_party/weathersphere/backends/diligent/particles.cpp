@@ -266,7 +266,8 @@ bool WeatherParticles::Apply(IDeviceContext* context, const Inputs& in) {
                       (in.snow_look && in.snow_measured && in.snow_lit ? 8192.0f : 0.0f);  // D468 to D487, D492, D502, D510
     for (int k = 0; k < 3; ++k) c->snow_fog[k] = in.snow_fog[k];  // D502
     c->snow_fog[3] = (in.under_weapon && in.world_depth ? 1.0f : 0.0f) +
-                     (in.snow_count && in.snow_look && in.snow_measured ? 2.0f : 0.0f);  // D506 (bit 1), D511 (bit 2)
+                     (in.snow_count && in.snow_look && in.snow_measured ? 2.0f : 0.0f) +
+                     (in.snow_one_look && in.snow_look && in.snow_measured ? 4.0f : 0.0f);  // D506 (bit 1), D511 (bit 2), D538 (bit 4)
     c->wind[3] = t * 0.2f;
     c->screen[0] = float(in.width), c->screen[1] = float(in.height), c->screen[2] = in.depth_scale;
     c->screen[3] = float(count_);

@@ -227,6 +227,20 @@ A new lesson is added here whenever a fix comes from user feedback.
     in the same view (an open view and a partly blocked one differ several-fold).
 - **Detail:** D511.
 
+### Snowflakes that looked different against the sky and the ground
+- **Symptom:** "snow particles still look different against the sky vs in front of terrain and objects": long bright
+  diagonal streaks against the sky, faint dots over the land.
+- **Cause:** three things at once. A flake's colour took a measured shader's 5.5 c^4 of the scene behind on this
+  view's own values: against a bright sky some 5.5 c^3 times the scene, over darker ground next to nothing. A random
+  stretch of up to 13 widths made the bright ones long. And a second, older flake layer in the fog pass (a cylinder
+  26 m out) showed only where the view reached past it: the sky and far land.
+- **Rule:**
+  - Take a measured look as its measured outcome on the screen (here a flake at full opacity 1.5 to 4 times the
+    luminance behind it), not as a formula whose inputs are another renderer's values.
+  - Check it per region: the share of pixels brightened and their median, in the sky and on the ground of one view.
+  - One system per effect: a fallback layer that is only seen past a distance is seen against the sky alone.
+- **Detail:** D538.
+
 ## Lens
 
 ### Refraction in lens frost
