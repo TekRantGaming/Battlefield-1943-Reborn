@@ -659,6 +659,13 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_one_look, true, "NativeXRenderer",
                     "the measured 1.5 to 4 times the luminance of what is behind it, white, its width plus 0.020 s of its "
                     "speed long, and the fog pass's own flakes left out beside the particles. Off: D502 and D510's terms "
                     "(bright against the sky, faint over the ground), D492's stretch, the fog pass's far flakes");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_dense, true, "NativeXRenderer",
+                    "D540: with D538, the falling snow as dense as the reference data counts it (D511's counts by "
+                    "distance, times native_x_renderer_snow_count_scale) and each flake solid (the owner: \"Yes, match "
+                    "density, but the snow particles still look transparent\"): its core opaque, its edge soft, white at "
+                    "least as the sky's light makes it; faint only as far as it is under a pixel. Off: D538 alone");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_snow_count_scale, 0.5, "NativeXRenderer",
+                      "D540: the share of D511's measured flake counts drawn, every distance band alike (0.5: run xmas_snowdense, the view's gain +2.2 to +2.9% against the measured +1.5%; 1: +9 to +20%)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_own, true, "NativeXRenderer",
                     "D531: the terrain's grass layers keep their own texture in snow (not D428's white copy): the "
                     "terrain multiplies them by its colour map (lime), so the white glowed yellow wherever the lying "
@@ -5580,11 +5587,14 @@ bool ApplyWeatherParticles() {
         // cubic metre in its 50 x 50 m, 12 m over to 5 m under (15400). The medium snow (6.5 of 10) and the blizzard
         // draw about the same count (11000 each), so the count is whole from 0.65 of the snow and less below it in
         // proportion (Light Snow, 3.5, has no measured count: a choice). Off: D492's boxes, their count the snow's.
-        if (REXCVAR_GET(native_x_renderer_snow_count_measured) && REXCVAR_GET(native_x_renderer_snow_look_measured)) {
+        // D540: with D538 and native_x_renderer_snow_dense, these counts too, times its share.
+        const bool dense = REXCVAR_GET(native_x_renderer_snow_dense) && REXCVAR_GET(native_x_renderer_snow_one_look);
+        if ((REXCVAR_GET(native_x_renderer_snow_count_measured) || dense) && REXCVAR_GET(native_x_renderer_snow_look_measured)) {
           const double q = std::clamp(REXCVAR_GET(native_x_renderer_particle_quality), 0.1, 1.5);
           if (kind == 11) n[10][0] = 9.6f, n[10][1] = 6.0f, n[10][2] = 3.0f, slots = uint32_t(102000.0 * q);
           else n[10][0] = 25.0f, n[10][1] = 12.0f, n[10][2] = 5.0f, slots = uint32_t(15400.0 * q);
           if (n[12][0] > 0.0f) n[12][0] = std::clamp(s / 0.65f, 0.0f, 1.0f);
+          if (dense) n[12][0] *= float(std::clamp(REXCVAR_GET(native_x_renderer_snow_count_scale), 0.0, 1.0));
         }
       }
       // NXR_RINGS_EVERYWHERE=1 (a developer's, D446, with NXR_SKY_DEFINES=RING_VIEW): every crown leaves its ring,
@@ -5742,6 +5752,8 @@ bool ApplyWeatherParticles() {
   in.snow_lit = REXCVAR_GET(native_x_renderer_snow_lit_part);  // D510
   in.snow_count = REXCVAR_GET(native_x_renderer_snow_count_measured) && in.snow_measured && in.snow_look;  // D511
   in.snow_one_look = REXCVAR_GET(native_x_renderer_snow_one_look) && in.snow_measured && in.snow_look;  // D538
+  in.snow_dense = REXCVAR_GET(native_x_renderer_snow_dense) && in.snow_one_look;  // D540
+  if (in.snow_dense) in.snow_count = true;
   in.under_weapon = REXCVAR_GET(native_x_renderer_particles_under_weapon) && in.world_depth;  // D506
   std::copy(sky_world.snow_fog, sky_world.snow_fog + 3, in.snow_fog);
   if (in.snow_measured && !in.scene && weather_wanted && sky_world.snow > 0.001f) {

@@ -27,6 +27,12 @@ void main() {
   if (mod(floor(p_sun_color.w / 2048.0), 2.0) > 0.5 && abs(e_look[e].w - 4.0) < 0.5 && e_spawn[e].x > 1.5 &&
       e_spawn[e].x < 2.5)
     alpha *= (0.108 + 0.184 * smoothstep(1.0, 25.0, dist)) / 0.2;
+  // D540 (p_snow_fog.w +8; the owner: "the snow particles still look transparent"): a falling flake's own alpha 1, not
+  // the measured 0.05 near to 0.15 far (Snow Sprite Alpha 0.5 x the ramp): its core opaque (draw_ps.glsl); fainter only
+  // by its share of a pixel and the counts' thinning below.
+  if (mod(floor(p_snow_fog.w * 0.125), 2.0) > 0.5 && abs(e_look[e].w - 4.0) < 0.5 && e_spawn[e].x > 1.5 &&
+      e_spawn[e].x < 2.5)
+    alpha = 1.0;
   // D511 (p_snow_fog.w +2; the owner: "Snow still looks see-through transparent and bright"): a flake shown by its
   // distance as the reference data's counts on the screen say (renderer.cpp: about 29 to 36 a cubic metre within 4.2 m,
   // 15 to 13.5 at 6 to 8.4 m, 0.4 past 9.6 m to 30 m), the near box's 36 and the far box's 0.45 a cubic metre thinned
