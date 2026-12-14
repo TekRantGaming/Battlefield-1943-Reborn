@@ -75,7 +75,7 @@ constexpr KnownTexture kKnown[] = {
     {0x25065caff441128dull, 512, 512, 18, kSnowGrassGround},  // Terrains/Iwo_Jima_s/Textures/IJ_sand_grass_01_C
     // The grass and scrub drawn as plants (not the trees' leaves, the jungle's, the bamboo or the grass's dust cloud):
     {0x2c86450cf7f11c49ull, 1024, 512, 20, kSnowGrassPlant},  // Objects/Beach_Objects/Vegetation/Textures/Beach_Grass_01_C
-    {0xdc962679db15e48cull, 256, 256, 20, kSnowFoliagePlant},   // Textures/Undergrowth/UG_Set_01
+    {0xdc962679db15e48cull, 256, 256, 20, kSnowUndergrowth},    // Textures/Undergrowth/UG_Set_01 (D542)
     {0x5dd3181572893d94ull, 256, 1024, 20, kSnowFoliagePlant},  // Textures/Trees/MEBushLeaves_01 (the scrub)
 };
 
@@ -88,7 +88,7 @@ constexpr const char* kNames[kXmasTextureCount] = {"none", "palm trunk", "palm c
                                                      "US head", "Japanese head",
                                                      "US kit", "Japanese scout's cap", "air raid's bomb",
                                                      "grass (terrain)", "grass (plants)",
-                                                     "ferns and scrub (plants)"};
+                                                     "ferns and scrub (plants)", "undergrowth (plants)"};
 
 double Clock() {
   static const auto start = std::chrono::steady_clock::now();

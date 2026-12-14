@@ -204,6 +204,9 @@ bool SnowGrassBlades() { return mod(floor(precip_c.x / 32768.0), 2.0) > 0.5; }
 // shows a bright yellow band. D447's ground test took only lime on ground facing up; with this, ground that is yellow to
 // lime (any facing) where snow lies goes to the same grey, no brighter than the lying snow.
 bool GroundHaze() { return mod(floor(precip_c.x / 262144.0), 2.0) > 0.5; }
+// D543 (precip_c.x's 524288, a variant): D530's ground taken toward the lying snow's own lit colour (D428's albedo), by
+// the snow's cover there, in place of grey, and held at the snow's brightness, not under it.
+bool GroundHazeWhite() { return mod(floor(precip_c.x / 524288.0), 2.0) > 0.5; }
 // D529 (precip_c.x's 131072): D448 two ways: white grass darker than the lying snow under the same light lifted toward
 // it, as what is brighter is eased down.
 bool GrassLift() { return mod(floor(precip_c.x / 131072.0), 2.0) > 0.5; }
@@ -2448,9 +2451,11 @@ void main() {
       float k = white_now * max(sm.b, max(lime * ground_here * smoothstep(0.3, 0.6, facing.y), haze));
       if (k > 0.0) {
         vec3 grey = light_s * le * vec3(0.97, 0.99, 1.0);
+        bool haze_white = haze > 0.0 && GroundHazeWhite();
+        if (haze_white) grey = mix(grey, light_s * vec3(0.76, 0.79, 0.84), clamp(lie_here, 0.0, 1.0));  // D543
         adj = mix(adj, grey, k);
         // (D530: and the haze no brighter than the lying snow here.)
-        float lg = dot(adj, kL), cap = snow_lum * 0.92;
+        float lg = dot(adj, kL), cap = snow_lum * (haze_white ? 1.0 : 0.92);
         if (haze > 0.0 && lg > cap) adj *= mix(1.0, cap / lg, haze);
         adj_w = max(adj_w, 1.0);
       }

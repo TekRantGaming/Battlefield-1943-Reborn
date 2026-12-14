@@ -649,6 +649,15 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_lift, true, "NativeXRenderer",
                     "D529: D448 two ways: the white grass darker than the lying snow under the same light lifted toward "
                     "it, what is brighter held at it, the texture's light and shade kept. Off: as D448 (only eased "
                     "down)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_undergrowth_white, true, "NativeXRenderer",
+                    "D542: the undergrowth's atlas of grass tufts, weeds and ferns (UG_Set_01) drawn white as the grass "
+                    "(D428, with D528's tint swap) while it snows (the owner: \"Grass looks neon green, not painted "
+                    "white\", \"Yes, grass next\"): with D449's dusting on it was a foliage plant, so the close tufts "
+                    "kept their own tan beside the white snow. Off: as D449 (dusted, not white)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze_white, false, "NativeXRenderer",
+                    "D543 (a variant; the owner: \"for D530, if we whitened it instead of grey, would the scene look "
+                    "brighter?\"): D530's yellow to lime ground under the snow taken toward the lying snow's own lit "
+                    "colour (D428's albedo), by the snow's cover there, in place of grey. Off: D530's grey");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_ground_haze, true, "NativeXRenderer",
                     "D530: where the snow lies thin (by rocks, on slopes) the bare ground's yellow to lime (the terrain's "
                     "grass layer drawn white through its colour map) goes grey, no brighter than the lying snow. Off: "
@@ -2639,6 +2648,7 @@ void ExecuteDraw(const Command& c) {
   if (snow_grass_frame != g_device->frames_presented()) {
     snow_grass_frame = g_device->frames_presented();
     SetSnowFoliageDust(REXCVAR_GET(native_x_renderer_snow_foliage));  // D449
+    SetSnowUndergrowthWhite(REXCVAR_GET(native_x_renderer_snow_undergrowth_white));  // D542
     SetSnowGroundWhite(!REXCVAR_GET(native_x_renderer_snow_ground_own));  // D531
     SnowGrassStep(REXCVAR_GET(native_x_renderer_snow_grass) ? g_own_sky.SnowGrassTarget() : 0.0f,
                   std::chrono::steady_clock::now() - g_own_sky.SnowGrassAt() < std::chrono::seconds(3));
@@ -4451,6 +4461,7 @@ void ApplyOpaqueEffects() {
   g_fog_in.grass_white = SnowGrassWhite();
   g_fog_in.grass_blades = REXCVAR_GET(native_x_renderer_snow_grass_blades);  // D526
   g_fog_in.ground_haze = REXCVAR_GET(native_x_renderer_snow_ground_haze);  // D530
+  g_fog_in.ground_haze_white = REXCVAR_GET(native_x_renderer_snow_ground_haze_white);  // D543
   g_fog_in.snow_one_look = REXCVAR_GET(native_x_renderer_snow_one_look) && REXCVAR_GET(native_x_renderer_snow_measured) &&
                            REXCVAR_GET(native_x_renderer_snow_look_measured);  // D538
   g_fog_in.grass_lift = REXCVAR_GET(native_x_renderer_snow_grass_lift);  // D529

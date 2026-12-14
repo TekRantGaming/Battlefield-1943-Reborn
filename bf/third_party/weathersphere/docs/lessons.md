@@ -241,6 +241,13 @@ A new lesson is added here whenever a fix comes from user feedback.
   - One system per effect: a fallback layer that is only seen past a distance is seen against the sky alone.
 - **Detail:** D538.
 
+### Grass that stayed tan under the snow
+
+A recolour keyed by texture missed a second plant material: the undergrowth drew from two atlases, and the one tagged
+as foliage (for a dusting of snow) was skipped by both the white and the tint swap. Log which shaders a swap actually
+reached before tuning colours. Then check what the tan pixels are: by the hut they were not plants at all but the
+terrain's grass layer seen through the gaps in the lying snow, so whitening every plant did not change them.
+
 ## Lens
 
 ### Refraction in lens frost

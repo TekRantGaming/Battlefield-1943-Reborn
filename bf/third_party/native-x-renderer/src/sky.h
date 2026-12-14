@@ -97,6 +97,7 @@ class Sky {
                                 // kept at any height over the ground (not taken for the ground seen through a card)
     bool snow_one_look = true;  // D538 (native_x_renderer_snow_one_look; precip_c.x's 65536): no flakes of the fog pass's own beside the particles
     bool ground_haze = true;    // D530 (native_x_renderer_snow_ground_haze; precip_c.x's 262144): yellow ground greyed
+    bool ground_haze_white = false;  // D543 (native_x_renderer_snow_ground_haze_white; precip_c.x's 524288): D530 toward the snow's white
     bool grass_lift = true;     // D529 (native_x_renderer_snow_grass_lift; precip_c.x's 131072): D448 two ways
     // D446: the drops' rings where the puddles' splashes were born (WeatherParticles::RingsView; null: none), and
     // whether the fog pass draws them in place of the ripple flipbook near the eye.

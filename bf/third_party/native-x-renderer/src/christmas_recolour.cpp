@@ -190,6 +190,7 @@ struct Copy {
 std::atomic<float> g_snow_grass{0.0f};
 std::atomic<int> g_snow_grass_level{0};
 std::atomic<bool> g_snow_foliage_dust{false};  // D449
+std::atomic<bool> g_snow_undergrowth_white{true};  // D542
 std::atomic<bool> g_snow_ground_white{true};    // D531: the terrain's grass layers whitened (D428's ground kind)
 constexpr int kSnowLevels = 16;
 
@@ -306,7 +307,8 @@ bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
   {
     if (SnowGrassKind(c.kind)) c.level = g_snow_grass_level.load(std::memory_order_relaxed);
     // (D449: the ferns and scrub made white as the grass is.)
-    const uint8_t shown = c.kind == kSnowFoliagePlant ? uint8_t(kSnowGrassPlant) : c.kind;
+    const uint8_t shown =
+        c.kind == kSnowFoliagePlant || c.kind == kSnowUndergrowth ? uint8_t(kSnowGrassPlant) : c.kind;
     const float k[4] = {float(d.Width), float(d.Height), float(shown + (srgb ? 0 : 256)),
                         float(c.level) / float(kSnowLevels)};
     void* data = nullptr;
@@ -346,7 +348,9 @@ IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t
   if (!view || !(ChristmasRecolourKind(kind) || snow)) return view;
   const int level = snow ? g_snow_grass_level.load(std::memory_order_relaxed) : 0;
   if (snow && level <= 0) return view;  // (D428: no white: the game's own)
-  if (kind == kSnowFoliagePlant && g_snow_foliage_dust.load(std::memory_order_relaxed)) return view;  // D449
+  if ((kind == kSnowFoliagePlant || (kind == kSnowUndergrowth && !SnowUndergrowthWhite())) &&
+      g_snow_foliage_dust.load(std::memory_order_relaxed))
+    return view;  // D449 (D542: the undergrowth white as the grass)
   if (kind == kSnowGrassGround && !g_snow_ground_white.load(std::memory_order_relaxed)) return view;  // D531
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);
@@ -386,6 +390,8 @@ void SnowGrassStep(float target, bool fresh) {
 bool SnowGrassOn() { return g_snow_grass_level.load(std::memory_order_relaxed) > 0; }
 
 void SetSnowFoliageDust(bool on) { g_snow_foliage_dust.store(on, std::memory_order_relaxed); }
+void SetSnowUndergrowthWhite(bool on) { g_snow_undergrowth_white.store(on, std::memory_order_relaxed); }
+bool SnowUndergrowthWhite() { return g_snow_undergrowth_white.load(std::memory_order_relaxed); }
 
 void SetSnowGroundWhite(bool on) { g_snow_ground_white.store(on, std::memory_order_relaxed); }
 
