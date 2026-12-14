@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // The game port's C++ face (cpp/port) over the core: its types' defaults are the core's, and each module answers
 // through it. Built and run by CMake when WeatherSphere is the top-level project (ctest). (That the core gives the same

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The clouds' noise: tiling volumes and a map from fixed seeds (Beachhead's `cloudnoise.rs`, as the renderer had it
 //! in C++ until the layout plan's step 6, ported back operation for operation so every byte is the same):
@@ -16,6 +16,13 @@
 
 // The loops index as the C++ did (several arrays at the same place).
 #![allow(clippy::needless_range_loop)]
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::noise) - see NOTICE"
+);
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // The weather's sound mix: rain in three strengths cross-faded with the weather, the wind with its wind, a far rumble
 // under a storm, and each lightning strike's thunder after the time its sound takes to come (343 m/s), placed round

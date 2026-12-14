@@ -122,6 +122,14 @@ class Blitter {
   bool WriteToMirror(Diligent::IDeviceContext* context, Diligent::ITextureView* source_array,
                      Diligent::IBuffer* mirror, Diligent::IBufferView* mirror_uav, const MirrorWrite& write);
 
+  // D430: a resolved texture's texels in the guest's layout, as the guest's resolve writes them to memory, read back to
+  // the CPU: `bytes` bytes from the texture's start (`write.address` unused) into `out`. k_8_8_8_8 only (the texture
+  // holds what the copy wrote, its red and blue swap and exponent bias done: packed red in the low byte, then the
+  // endian), for memory a game reads on the CPU (Battlefield 1943's undergrowth cell masks). Waits for the GPU. False
+  // for another format, or when the pass or its buffers could not be made.
+  bool ReadBack(Diligent::IDeviceContext* context, Diligent::ITextureView* source_array, const MirrorWrite& write,
+                uint32_t bytes, uint8_t* out);
+
  private:
   struct Pipeline {
     Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
@@ -142,6 +150,13 @@ class Blitter {
   Pipeline mirror_;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> mirror_constants_;
   bool mirror_tried_ = false;
+  // D430's pass, made on first use, and its buffers (grown to the largest read back): the packed words, their copy the
+  // CPU reads.
+  Pipeline read_back_;
+  Diligent::RefCntAutoPtr<Diligent::IBuffer> read_back_constants_, read_back_words_, read_back_cpu_;
+  Diligent::IBufferView* read_back_uav_ = nullptr;
+  uint32_t read_back_size_ = 0;
+  bool read_back_tried_ = false;
 };
 
 }  // namespace native_x_renderer

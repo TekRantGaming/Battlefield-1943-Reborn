@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
-# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 # WeatherSphere's shader programs as Battlefield 1943 Reborn's NativeXRenderer composes them from the constants of
 # manifest.txt (sky.cpp, sun_rays.cpp, fluid.cpp, ground_fog.cpp, cloud_mass.cpp), for tools/ws_glsl.py's standalone
 # check: <stage> <name> <part>... (a part <namespace>.<constant>, or version450 for "#version 450\n").
@@ -13,6 +13,8 @@ comp sky_froxel_cs sky.kCommonBlock sky.kCloudShadowRead sky.kFroxelCS
 comp sky_cloud_light_cs sky.kCommonBlock sky.kCommonNoise storm.kGlsl sky.kCloudLightBindings sky.kCloudShared sky.kCloudLightCS
 comp sky_rain_map_cs sky.kCommonBlock sky.kCommonNoise storm.kGlsl sky.kRainMapBindings sky.kCloudShared sky.kRainMapCS
 comp sky_wind_map_cs sky.kCommonBlock sky.kWindMapBindings sky.kTerrainRead sky.kWindMapCS
+comp sky_snow_shelter_cs sky.kCommonBlock sky.kSnowShelterBindings sky.kTerrainRead sky.kSnowShelterCS
+comp sky_snow_trail_cs sky.kSnowTrailCS
 frag sky_sea_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kFogShared sky.kSeaPS
 frag sky_lens_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kLensPS
 frag sky_wet_ps sky.kCommonBlock sky.kCommonNoise sky.kCommonRest sky.kWetPS
@@ -51,3 +53,6 @@ comp ground_fog_mark_cs ground_fog.kMarkCS
 comp cloud_mass_clear_cs cloud_mass.kCommon cloud_mass.kClearCS
 comp cloud_mass_move_cs cloud_mass.kCommon cloud_mass.kMoveCS
 comp cloud_mass_resolve_cs cloud_mass.kCommon cloud_mass.kResolveCS
+comp particles_sim_cs particles.kSimCS
+vert particles_draw_vs particles.kDrawVS
+frag particles_draw_ps particles.kDrawPS

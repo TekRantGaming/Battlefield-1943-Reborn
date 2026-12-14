@@ -185,24 +185,40 @@ struct Profile {
   // out from the depth and multiplied into the scene's colour just before it. Needs the view found from the draws
   // (upscale_resolve_caller). 0: no ambient occlusion.
   uint32_t ao_resolve_caller = 0;
+  // D432: the vertex shaders (their microcode's XXH3 hash; 0: none) of draws kept out of the ambient occlusion: where
+  // such a draw is the nearest thing in the picture, the occlusion is not multiplied in. Battlefield 1943: its
+  // undergrowth (grass, ferns), which the Xbox 360 drew with no occlusion. native_ao_keep_out off: as everything else.
+  uint64_t ao_keep_out_vertex_shaders[4] = {};
+  // D447, D448: the draws marked in the surface weather's mask (an RGBA8 target of the scene's size, drawn where such a
+  // draw is the nearest thing, as D432's): each a shader's hash (its vertex shader's, or its pixel shader's with
+  // `by_pixel`) and the mask's channels it sets (1 red: foliage the snow dusts; 2 green: roads the snow keeps off; 4
+  // blue: the grass drawn white in snow; 8 alpha: not the ground, no run-off, D475; 16: cloth, a half in alpha, the
+  // wet's darkening only, D485). The fog pass reads it. 0: none.
+  struct SurfaceMaskShader {
+    uint64_t hash = 0;
+    bool by_pixel = false;
+    uint8_t channels = 0;
+  };
+  SurfaceMaskShader surface_mask_shaders[24] = {};
   // D197: the pixel shaders' texture fetch constant of the game's sun shadow map, a stacked depth texture with a
   // cascade a layer, which they filter themselves with point taps at half texel offsets (Battlefield 1943: 0, its
   // outdoorLightShadowmapTexture). The translator then gives their compares a softer filter whose penumbra widens
   // with the blocker's distance (native_x_renderer_soft_shadows). UINT32_MAX: none.
   uint32_t soft_shadow_fetch_constant = UINT32_MAX;
-  // Resolves whose destination the game then reads on the CPU (D165). A resolve stays on the host (D70): its texels
-  // reach guest memory only where a draw reads them as vertices (D140). A CPU reader would get what that memory held
-  // before: zeros in a fresh process, another level's leftovers once the heap has been used again. For a resolve
+  // Resolves whose destination the game then reads on the CPU (D165, D430). A resolve stays on the host (D70): its
+  // texels reach guest memory only where a draw reads them as vertices (D140). A CPU reader would get what that memory
+  // held before: zeros in a fresh process, another level's leftovers once the heap has been used again. For a resolve
   // that matches an entry here (the return address of the Resolve call; its caller's too when the game resolves
   // through one function of its own, 0: any; the destination's size, 0: any; its guest format, -1: any) the
-  // destination's guest bytes are set to zero as the game makes the call, on its own thread, so the reader finds an
-  // empty picture every time (Battlefield 1943's undergrowth cell masks: its jobs place the game's own undergrowth
-  // from them, and placed plants on roads from a second level on). caller 0: an unused entry.
-  struct ZeroedResolve {
+  // destination's guest bytes are set to zero as the game makes the call, on its own thread (D165), and the renderer's
+  // thread then writes the resolve's texels there in the guest's layout as it runs the resolve (D430), before the
+  // command processor's next signal lets the game see the GPU past it. Battlefield 1943's undergrowth cell masks: its
+  // jobs place the game's own undergrowth (grass, ferns, bushes) from them. caller 0: an unused entry.
+  struct CpuReadResolve {
     uint32_t caller = 0, outer_caller = 0, width = 0, height = 0;
     int32_t format = -1;
   };
-  ZeroedResolve zeroed_resolves[4];
+  CpuReadResolve cpu_read_resolves[4];
   // The game draws its 2D layer after the main 3D view (its HUD; GH Metallica's note highway and notes) with inline
   // vertices whose first two floats are their position in pixels of the output canvas (output_width x output_height).
   // With frame generation those draws' motion comes from their vertices, each draw matched with the last frame's
@@ -409,23 +425,16 @@ bool NisSupport(bool* runs, std::string* gpu);
 // them for the GPU, XeSS as Intel's library answers, DLSS on an NVIDIA GeForce RTX. False until the renderer has started.
 bool TemporalSupport(bool* fsr4, bool* fsr3, bool* xess, bool* dlss);
 
-// Developer tests (a camera tour): the terrain's ground height at world x, z, as the grass reads it, asked for with a
-// number and answered a few frames later (GrassProbeResult true once it is, with that number). Grass must be on.
-void GrassProbe(float x, float z, uint32_t id);
-bool GrassProbeResult(uint32_t* id, float* ground);
+// Developer tests (a camera tour): the terrain's ground height at world x, z, read from its heightmap (terrain.h), asked
+// for with a number and answered a few frames later (GroundProbeResult true once it is, with that number).
+void GroundProbe(float x, float z, uint32_t id);
+bool GroundProbeResult(uint32_t* id, float* ground);
 // D205: the ground's height under (x, z) for the renderer's own use (the turned shadows' pivot): asked through the
-// probe whenever it is free, the last answer within 40 m returned (false before one, or with grass off).
-bool GrassCameraGround(float x, float z, float* ground);
+// probe whenever it is free, the last answer within 40 m returned (false before one).
+bool CameraGround(float x, float z, float* ground);
 // D239: the shadow ray (from the sun to the ground) the game's own shadow setup should build its cascades from, given
 // the one it was about to use: the sky's sun's while the day and night cycle moves it; false to leave the game's.
 bool ShadowSourceDirection(const float game_ray[3], float out_ray[3]);
-
-// D151: where grass may grow on the level, from the game's own map of its ground (TekRantGaming, 9 Nov 2026: grass decided
-// from the screen flickered at the edges of the ground's grass, moved about, and faded in as he turned): each cell's
-// distance to ground that is not grass (m x 16, at most 255; 0 not grass), `width` x `height` cells of `cell` m, the
-// first cell's corner at world (x0, z0), its columns along x and rows along z; copied. Width 0 with cell 0: the level's
-// map is being read (no grass until it comes); width 0 with cell < 0: none known (grass decides from the screen).
-void GrassMap(const uint8_t* distance, uint32_t width, uint32_t height, float x0, float z0, float cell);
 
 // D163: a lamp of the level, for the night (Battlefield 1943 Reborn: lit while its day and night cycle is dark: the
 // level's lampposts, from its own files): where its light comes from, where it points, how far it reaches, its colour.
@@ -491,6 +500,13 @@ struct LightningStrike {
   bool bolt = false;  // D225: a bolt to the ground (else a flash inside the clouds)
 };
 uint32_t LightningStrikes(double from, double to, float weather, LightningStrike* out, uint32_t max);
+// D440, D441: the measured lightning on (native_x_renderer_parity_lightning): LightningStrikes gives its strikes, and
+// a strike's thunder is the measured (ParityThunderOf: its volume, 1.3 near to 0.4 far; its delay 0.15 s a km).
+bool ParityLightning();
+// D512: the weather's sounds' thunder driver (0 to 1): the measured thunder value at `weather` (as the measured strikes
+// take it) over 10; 0 with the player's lightning off; thinned as the snow's share thins the strikes (D457).
+float ThunderDriver(float weather);
+bool ParityThunderOf(double at, float* volume);
 // What is drawn now: the server's (run on to this moment) or the player's own settings.
 WorldState CurrentWorldState();
 // D221: a new round or level is coming in (the game's round end, its next level's load): for `seconds` from now the
@@ -626,6 +642,12 @@ struct NightModelLamps {
   uint32_t matrix_register = 17;
   NightLamp lamps[4];
   uint32_t lamp_count = 0;
+  // D482: the model's controls (a steering wheel, a stick, a dashboard and gauges, a cockpit's inside), kept clear of
+  // the rain's beads and runs: its parts so (bit n: the vertices on bone n, the vertex's part byte), and a box in the
+  // frame of the part `box_part` (its own vertices' places: min x, y, z, max x, y, z; ~0: none).
+  uint64_t clear_parts = 0;
+  uint32_t box_part = ~0u;
+  float clear_box[6] = {};
 };
 void NightModels(const NightModelLamps* models, uint32_t count);
 // D222: the rooms of the level's buildings (TekRantGaming, 23 Nov 2026: at night "the insides of buildings are far too
@@ -832,7 +854,7 @@ struct VideoMemory {
 };
 bool QueryVideoMemory(VideoMemory* out);
 
-// The GPU time of the renderer's own passes (sky, fog, grass, GTAO, SSGI, upscaler, ...) in one frame, as the duration
+// The GPU time of the renderer's own passes (sky, fog, GTAO, SSGI, upscaler, ...) in one frame, as the duration
 // queries measured it (native_x_renderer_gpu_sections; read a few frames later, so a recent frame may have none yet):
 // up to `max` (name, ms) pairs, the largest first. The frame is FrameDiagnostics::frame's. Any thread.
 struct GpuSection {

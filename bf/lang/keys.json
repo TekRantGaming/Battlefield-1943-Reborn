@@ -1992,6 +1992,9 @@
   "f8_panel.cpp:92",
   "game_menu.cpp:5458"
  ],
+ "Far things soften and pale into the sky's colour: at 100% the sight is about a kilometre. Only yours.": [
+  "world_sync.cpp:587"
+ ],
  "Fast clouds": [
   "game_menu.cpp:4606"
  ],
@@ -2473,6 +2476,9 @@
  ],
  "Have a blast, soldier. See you on the islands.": [
   "game_menu_briefing.inc:47"
+ ],
+ "Haze": [
+  "world_sync.cpp:586"
  ],
  "Headshots": [
   "game_menu_progress.inc:910"

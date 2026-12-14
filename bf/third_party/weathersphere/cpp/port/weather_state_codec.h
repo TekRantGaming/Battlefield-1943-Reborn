@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // The weather state, and its encoding for the sync between a match's host and every player's game. A thin C++ face over
 // WeatherSphere's Rust core (crates/weathersphere-core/src/codec.rs; C: ws_encode_change, ws_decode_world_answer,

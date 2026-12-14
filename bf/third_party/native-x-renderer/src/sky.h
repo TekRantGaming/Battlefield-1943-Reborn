@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// MIT OR Apache-2.0 (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors (among them the Community Night show) stay under LICENSE.
+// all rights reserved (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors (among them the Community Night show) stay under LICENSE.
 //
 // NativeXRenderer - a sky of its own: time of day, sun, moon, stars and volumetric clouds (internal; 14 Nov 2026).
 //
@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "Buffer.h"
+#include "weathersphere.h"
 #include "DeviceContext.h"
 #include "PipelineState.h"
 #include "RefCntAutoPtr.hpp"
@@ -55,6 +56,8 @@
 #include "ShaderResourceBinding.h"
 #include "Texture.h"
 
+#include "snow_trail.h"  // D501: the snow's trail field
+#include "puddle_textures.h"  // D433: the puddles' textures (WeatherSphere's Diligent backend)
 #include "storm.h"
 #include <native_x_renderer/native_x_renderer.h>
 
@@ -74,6 +77,44 @@ class Sky {
     int fog_parts_off = 0;  // BF_FOG_PARTS (tests): parts of the fog pass off (8, 16, 32, 64: sky.cpp's kFogPS)
     bool old_rain_order = false;  // BF_FOG_AB (tests): the rain's cover looked up for every pixel, as before
     bool checker_clouds = false;  // half the cloud texels marched a frame (native_x_renderer_cloud_checkerboard)
+    bool wet_gloss = true;  // D433: the wet ground's gloss (native_x_renderer_wet_gloss; kFogPS's flag 1024)
+    // D434, D437: what the weather's particles drew last frame (1 the near rain, 2 the near snow): kFogPS's flags 2048
+    // and 4096, its own near streaks and flakes left out.
+    int particles_drawn = 0;
+    bool wall_runoff = true;   // D436: the walls' run-off (native_x_renderer_wall_runoff; kFogPS's flag 32768)
+    bool snow_buildup = true;  // D438: the snow's build-up (native_x_renderer_snow_buildup; kFogPS's flag 65536)
+    bool smooth_ground = true;  // D442: the ground's maps read smoothly (native_x_renderer_smooth_ground; flag 262144)
+    // D447 to D450: the surface weather's mask (DrawPath::DrawSurfaceMask, the scene's size; null: none this frame):
+    // r foliage the snow dusts, g roads it keeps off, b the grass drawn white; and the switches that read it.
+    Diligent::ITextureView* surface_mask = nullptr;
+    bool grass_neutral = true;  // D447 (native_x_renderer_snow_grass_neutral; flag 1048576)
+    bool grass_match = true;    // D448 (native_x_renderer_snow_grass_match; flag 2097152)
+    bool foliage_dust = true;   // D449 (native_x_renderer_snow_foliage; flag 4194304)
+    bool snow_roads = true;     // D450 (native_x_renderer_snow_roads; flag 8388608)
+    bool roads_smooth = true;   // D456 (native_x_renderer_snow_roads_smooth; precip_c.x's 2): the mask's mips made, read smoothly
+    float grass_white = 0.0f;   // D428's white on the grass now (0 to 1), for D447 and D448
+    // D446: the drops' rings where the puddles' splashes were born (WeatherParticles::RingsView; null: none), and
+    // whether the fog pass draws them in place of the ripple flipbook near the eye.
+    Diligent::IBufferView* ring_cells = nullptr;
+    bool impact_rings = false;
+    bool wall_beads = true;  // D453: rain's beads on wet walls, windows and the sides of things (native_x_renderer_window_rain)
+    bool runoff_keep_out = true;  // D475: none of the walls' film or beads where the surface mask's alpha is set
+    bool kit_only = true;  // D479: one implementation per effect: the older rain rings off where the kit's draw
+    bool puddle_ground_only = true;  // D481: no puddles where the surface mask's alpha is set (vehicles, fences, foliage)
+    bool darken_only_cloth = true;  // D485: where the surface mask's alpha is a half (the sandbags), the darkening only
+    bool snow_kit_textures = true;  // D494: the lying snow from the kit's CC0 snow textures (native_x_renderer_snow_kit_textures)
+    bool snow_brighter = false;  // D499 (off: not yet an improvement looking down): full cover lit by the sky's hemisphere, its cap with the sky's light; the kit's tiles without repeats (native_x_renderer_snow_brighter)
+    bool snow_even = true;  // D500: full cover lit by its sky through the snowfall's veil, none of the ground's texture; the kit's cover alone (native_x_renderer_snow_even)
+    bool wind_fog = false;   // D503: the original's wind fog (native_x_renderer_wind_fog), from the ground fog's fluid
+    float wind_fog_shift[2] = {};  // D503: its billows' shift beyond the fluid's drift (m; the real wind's, wrapped)
+    bool snow_off_vehicles = false;  // D504: no lying snow where the surface mask's alpha marks a vehicle (0.8)
+    bool snow_tops_soft = false;     // D508: the snow on what stands found from the blocker map's four texels, blended
+    bool snow_march = false;  // D501: the lying snow's parallax through the trail field, its trodden normal and rims (native_x_renderer_snow_march)
+    bool snow_shelter_soft = true;  // D498: the shelter map read softly, open-now left to the fog pass (native_x_renderer_snow_shelter_soft)
+    bool snow_shelter = true;  // D495: the snow's shelter map: it builds up again where a roof went (native_x_renderer_snow_shelter)
+    bool opening_runoff = true;  // D467: more run-off down a wet wall under an opening (native_x_renderer_opening_runoff)
+    bool soft_cover = true;  // D445: the cover's edges soft on walls and under the snow (native_x_renderer_soft_cover; flag 524288)
+    bool rain_rings = true;    // D435: the rain's rings on the puddles and the sea (D446) (native_x_renderer_rain_rings; kFogPS's flag 131072)
     bool skip_hidden_clouds = true;  // the clouds' march passes over the rays the scene hides (false: all, for comparisons)
     uint32_t width = 0, height = 0;           // the view's part of the colour, in its pixels
     // The camera, as night.h's: the view's 0 to 1 coordinate to NDC (uv * xy + zw), the world from clip x, y and w
@@ -120,7 +161,7 @@ class Sky {
     float ground_fog_height = 0.5f;  // D231: the surface fog's depth, metres
     float ground_fog_sparse = 0.7f;  // D231: how sparse its patches are, 0 everywhere to 1 a few
     float ground_fog_reach = 14.0f;  // D231: how high over the sea it reaches, metres (low ground only)
-    // D231: the level's terrain (grass.h's TerrainFrame: its heightmap, how the world lies on it, its size and how
+    // D231: the level's terrain (terrain.h's TerrainFrame: its heightmap, how the world lies on it, its size and how
     // its texels are read), for the ground under what is seen; null: not known, no surface fog.
     Diligent::ITextureView* terrain = nullptr;
     float terrain_scale[4] = {}, terrain_offset[4] = {}, terrain_uv[4] = {};
@@ -179,6 +220,9 @@ class Sky {
     float world_uv[2] = {1.0f, 1.0f}, view_uv[2] = {1.0f, 1.0f};
     bool cockpit = false;  // D195: the player sits in a vehicle: the drops on its glass only (the depths, no mask)
   };
+  // D480: a copy of the view's colour as it is now (the lens pass's own copy, reused: the lens copies again after), for
+  // the weather particles' clear water to bend; null when it cannot be made.
+  Diligent::ITextureView* SceneCopyNow(Diligent::IDeviceContext* context, Diligent::ITexture* color);
   bool Lens(Diligent::IDeviceContext* context, Diligent::ITexture* color, uint32_t width, uint32_t height, bool drops = true,
             const GlassInputs* glass = nullptr);
   // Water on the lens without rain too ("when running across or jumping into the water", 14 Nov 2026): running with
@@ -186,6 +230,18 @@ class Sky {
   // under) soaks it, drying in 5.
   float lens_wet() const { return std::max(lens_wet_, splash_wet_); }
   float sway() const { return sway_; }
+  // D451: the drops and runs on the lens from its CC0 textures (native_x_renderer_lens_textured); D452: frost on the
+  // lens in snow (native_x_renderer_lens_frost). frost(): how frosted it is now (0 to 1).
+  // D455: the frost as a frosted layer, unbent, only in heavy snow and more in wind (native_x_renderer_lens_frost_layer).
+  // D458: the lens's drops sparse and larger (native_x_renderer_lens_sparse).
+  void SetWeaponWetPlain(bool on) { weapon_plain_ = on; }
+  void SetStormEdgeSoft(bool on) { edge_soft_ = on; }
+  void SetFrostSpec(bool on) { frost_spec_ = on; }
+  void SetFrostMeasured(bool on, bool bend) { frost_measured_ = on, frost_bend_ = bend; }  // D505
+  void SetLensLooks(bool textured, bool frost, bool frost_layer, bool sparse) {
+    lens_textured_ = textured, lens_frost_on_ = frost, frost_layer_ = frost_layer, lens_sparse_ = sparse;
+  }
+  float frost() const { return frost_; }
   // D222: a close strike's shove on the view, from its thunder's arrival for about a second and a half.
   bool shoving() const;
   // D190: the sky's zenith and horizon as the view shows them (exposure in), greyed by the clouds' cover, from the
@@ -199,15 +255,36 @@ class Sky {
   // A wet copy of a texture of the first person weapon's (DrawPath::WetRequest), into `to` (RGBA8, the same size; RGBA16F
   // over the player's weapon skin, weapon_skin.h):
   // darker, with beads of water, `count` of them showing by `show`; tint: drawn red instead (a developer's check).
+  // D470: the weather on the weapon's or a vehicle's surface in its mesh's own space (native_x_renderer_wet_surface_model):
+  // the mesh's frame baked into the texture's space (wet_bake.h; null views: none, beads only), the world's down in it,
+  // the texture's coordinates a metre of the mesh, a weapon's or a vehicle's, and the layers' amounts (wet, frost,
+  // dust, snow: only the wet one drawn now).
+  struct WetSurface {
+    Diligent::ITextureView* a = nullptr;
+    Diligent::ITextureView* b = nullptr;
+    float down[3] = {0.0f, -1.0f, 0.0f};
+    float uv_per_metre = 1.0f;
+    bool weapon = true;
+    float layers[4] = {};
+    float eye[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // D482: the eye in the mesh's frame, w the reach kept clear (0: none)
+    int mode = 3;  // misc.x: 1 D470's flat layer, 2 D473's raised one, 3 D477's (D217's beads and runs in metres)
+  };
   bool WetCopy(Diligent::IDeviceContext* context, Diligent::ITextureView* from, Diligent::ITexture* to, float count,
-               float show, bool tint, double seconds, bool skin, bool vehicle = false, bool relief_only = false);
+               float show, bool tint, double seconds, bool skin, bool vehicle = false, bool relief_only = false,
+               const WetSurface* surface = nullptr);
   // How wet what is held in the hand is: it builds up in twelve seconds of rain on the eye (at once when the eye
   // goes under the sea) and dries in thirty. How many beads (the most there were), and how strongly they show.
   float weapon_wet_count() const { return weapon_peak_; }
   // D302: how much snow lies where the eye is (0 to 1, the rain map's cover read back; 0 before any).
   float SnowHere() const { return snow_here_; }
+  // D428: whether it snows on this map (0 to 1: the snow's share of what falls, from the temperature, times whether
+  // anything falls on the map: the rain set, the rain cells' state, a storm, or the rain at the eye), as the last fog
+  // pass found it, and when (the renderer fades the grass's white to it, and to none when it is old).
+  float SnowGrassTarget() const { return snow_grass_; }
+  std::chrono::steady_clock::time_point SnowGrassAt() const { return snow_grass_at_; }
   // D302: how hard snow falls where the eye is (0 to 1: the rain map's at the eye read back, times the snow's share).
   float SnowFallingHere() const { return rain_here_ * snow_share_now_; }
+  float RainOrWetHere() const { return std::max(rain_here_, wet_here_); }  // D475
   float weapon_wet_show() const { return weapon_peak_ > 0.0f ? std::clamp(weapon_wet_ / weapon_peak_, 0.0f, 1.0f) : 0.0f; }
   // D229: the clouds' weather map and where it was last drawn: its view, the sky's drift (its units) and the world's
   // metres a unit of the sky's (the clouds' scale); false before the clouds have been drawn.
@@ -234,6 +311,23 @@ class Sky {
   // read, read once whole: BlockerTarget's `fresh` true on a map's first slice (the caller clears it then), the same
   // place and targets for the rest; BlockerDrawn after each slice (even of none). NXR_BLOCKER_SPREAD=0: as D304 (all
   // its draws on one frame in NXR_BLOCKER_EVERY).
+  // D434: what the weather's GPU particles read of the world round the eye, from the fog pass's last constants: the
+  // blocker map's place (block_a to block_c) and its depth (null: none), the rain and the snow falling at the eye,
+  // the ground's soaking there, the wind (its way, its speed), the light for drops and flakes (the haze's, the sun's:
+  // exposed as the scene is). False before the fog pass has run.
+  struct ParticleWorldNow {
+    float block[3][4] = {};
+    Diligent::ITextureView* blocker = nullptr;
+    float rain = 0.0f, snow = 0.0f, wet = 0.0f;
+    float wind_way[2] = {}, wind_speed = 0.0f;
+    float ambient[3] = {}, sun[3] = {}, fog[4] = {};
+    float snow_fog[3] = {};  // D502: the original's Ambient Fog Color (AmbientFogColor), exposed as the scene is
+    Diligent::ITextureView* puddle_noise = nullptr;  // D433's puddles' noise (null: none)
+    bool puddles = false;                            // the fog pass draws D433's puddles
+  };
+  bool ParticleWorld(ParticleWorldNow& out) const;
+  // D503: the wind at the eye as the fog pass last had it (m/s, x y z); false before the first pass.
+  bool WindNow(float out[3]) const;
   bool BlockerDue(uint64_t frame) const;
   uint32_t BlockerSlice() const { return blocker_slice_; }
   uint32_t BlockerSlices() const;
@@ -264,6 +358,7 @@ class Sky {
   void DrawSkyCubeClouds(Diligent::IDeviceContext* context, const struct SkyConstantBlock& k);
   void ComposeSkyCube(Diligent::IDeviceContext* context, const struct SkyConstantBlock& k, Diligent::TEXTURE_FORMAT format);
   Diligent::RefCntAutoPtr<Diligent::ITexture> sky_cube_, sky_cube_atlas_, sky_cube_clouds_, sky_cube_aux_, sky_cube_none_;
+  PuddleTextures puddles_;  // D433: the puddles' noise and ripples (data/puddles, CC0), made on the fog pass's first use
   uint32_t sky_cube_face_ = 0;
   bool sky_cube_ok_ = false;  // the cube holds a whole sky (its six faces composed once at least)
   std::chrono::steady_clock::time_point sky_cube_at_{};  // when it was last composed
@@ -311,6 +406,9 @@ class Sky {
   bool snow_ever_ = false;
   float snow_share_now_ = 0.0f;
   float snow_grow_rate_ = 0.0f, snow_melt_rate_ = 0.0f;
+  // D428: how white the grass is to be (SnowGrassTarget) and when that was found.
+  float snow_grass_ = 0.0f;
+  std::chrono::steady_clock::time_point snow_grass_at_{};
   void PrepareSnow(const Inputs& in, struct SkyConstantBlock& k, float sunshine, bool due);
   // D304: the blocker map (BlockerTarget): two by turns (the one being drawn and the last one drawn, read), each with
   // where it lies: the rain's lean (x, z a metre of fall), the height its lean is from, its middle (the leaned x, z),
@@ -358,6 +456,25 @@ class Sky {
   bool PrepareWindMap(Diligent::IDeviceContext* context, const Inputs& in, struct SkyConstantBlock& k);
   void DrawWindMap(Diligent::IDeviceContext* context, const Inputs& in);
   Diligent::ITexture* WindMapForFog();
+  // D495: the snow's shelter map round the eye (kSnowShelterCS): 512 x 512 texels of 0.5 m, the snow that has fallen
+  // on each place since it was last under cover (a destroyed roof's floor builds up again), made every 8th fog pass.
+  void PrepareSnowShelter(const Inputs& in, struct SkyConstantBlock& k);
+  void DrawSnowShelter(Diligent::IDeviceContext* context, const Inputs& in);
+  Diligent::RefCntAutoPtr<Diligent::IShader> shelter_cs_;
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> shelter_pso_;
+  Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> shelter_srb_;
+  Diligent::RefCntAutoPtr<Diligent::ITexture> shelter_[2];
+  bool shelter_made_ = false, shelter_this_ = false, shelter_failed_ = false;
+  bool fog_texture_warned_ = false;  // D498 (a fog pass's texture not as WeatherSphere's texture_spec.txt says: logged once)
+  int shelter_now_ = 0;
+  // D503: the wind fog's constants (the fog pass draws it from the ground fog's fluid).
+  void PrepareWindFog(const Inputs& in, struct SkyConstantBlock& k);
+  // D501: the snow's trail field (SnowTrail, kSnowTrailCS): what the fog pass marches through.
+  SnowTrail trail_;
+  Diligent::RefCntAutoPtr<Diligent::IShader> trail_cs_;
+  uint64_t shelter_frames_ = 0;
+  float shelter_at_[2] = {};
+  std::chrono::steady_clock::time_point shelter_time_{};
   Diligent::RefCntAutoPtr<Diligent::IShader> wind_map_cs_;
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> wind_map_pso_;
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wind_map_srb_;
@@ -406,14 +523,24 @@ class Sky {
   Diligent::RefCntAutoPtr<Diligent::ITexture> lens_copy_;
   Diligent::TEXTURE_FORMAT lens_format_ = Diligent::TEX_FORMAT_UNKNOWN;
   float lens_wet_ = 0.0f, lens_rain_ = 0.0f, splash_wet_ = 0.0f, splash_dry_ = 3.0f;
-  float sway_ = 0.0f;
+  float sway_ = 0.0f;            // D515: the wind's camera shake's amount now (0 none; 1.5 at wind 10 in the open)
+  float shake_exposure_ = 1.0f;  // D515: 1 - shelter, faded over 0.55 s
   float edge_ = 0.0f;  // D194: the storm's blurred edges, apart from the shake
+  bool lens_textured_ = true, lens_frost_on_ = true, frost_layer_ = true, lens_sparse_ = true;
+  bool frost_spec_ = true;    // D464 (native_x_renderer_lens_frost_spec)
+  bool frost_measured_ = false, frost_bend_ = false;  // D505 (native_x_renderer_lens_frost_measured, _bend)
+  bool edge_soft_ = true;     // D460 (native_x_renderer_storm_edge_soft)
+  Diligent::RefCntAutoPtr<Diligent::ITexture> wet_none_;  // D470: a black texel for the wet copy's textures it has not
+  bool weapon_plain_ = true;  // D458 (native_x_renderer_weapon_wet_plain): the weapon's wet copy without beads  // D451, D452, D455, D458
+  float frost_ = 0.0f;  // D452: the frost on the lens (forms in 8 s of snow on the eye, clears in 12)
+  float lens_exposure_ = 0.0f, lens_drips_ = 0.0f;  // D451: how much the lens faces the rain; its runs (facing level)
   // D222: the close strike's shove: when it starts (the wall clock, seconds), how strong (0 to 1), which way across
   // the view the eye is pushed (+1 right), and the strike it came from (its time on the clouds' clock).
   double shove_start_ = -1e9, shove_strike_ = -1.0;
   double cloud_flash_at_ = -1e9;  // D223: when lightning last lit the clouds (the clouds' clock)
   float shove_amp_ = 0.0f, shove_side_ = 1.0f;
   void WatchShove(const Inputs& in);
+  Diligent::RefCntAutoPtr<Diligent::IBuffer> no_rings_;  // D446: zeros, when the particles give none
   Diligent::RefCntAutoPtr<Diligent::ITexture> fog_scene_, no_scene_;  // D190: the scene before the fog
   Diligent::RefCntAutoPtr<Diligent::ITexture> no_storm_cloud_;  // D229: a texel of nothing while the fluid has none
   Diligent::ITextureView* StormCloudView(const Inputs& in, bool conv = false);
@@ -476,6 +603,7 @@ class Sky {
   float cloud_at_eye_ = 0.0f, cloud_buffet_ = 0.0f;
   uint64_t fog_check_count_ = 0;
   std::vector<uint8_t> last_fill_;
+  std::vector<uint8_t> last_fog_;  // D434: the fog pass's last constants (Sky::ParticleWorld)
  public:
   // D190: the sea's draws drawn again (DrawPath::DrawGlassMask, sea), for the fog pass's reflection: where the sea
   // is (its depth; 0 elsewhere), with its share of its texture. Null: the sea's plane alone.
@@ -591,6 +719,9 @@ void SetOvercastLight(float amount);
 // D296: how hazy the air in the world is, in the sky's measure (phys.y: 1 a clear day's); below 0 (the default) the
 // sky's own, from the fog setting and the weather (native_x_renderer_air_haze). Not synced to the match.
 void SetAirHaze(float amount);
+// D444: the weather menu's Haze, 0 none to 1 a thick haze (a sight of about a kilometre), on top of the air's own, and
+// the distant blur, 0 none to 1 (native_x_renderer_haze, native_x_renderer_haze_blur). Not synced to the match.
+void SetHaze(float amount, float blur);
 
 // The storm's lightning at this moment of the world's clock (the clouds' drift seconds): its light now (0: none), and
 // where it is from the middle of the 4 km square the eye is in, metres.
@@ -606,10 +737,30 @@ void SetStrikeGroups(const float* xz, uint32_t count);
 void SetStrikeByMass(bool on);  // D232: the strikes where a storm's gathered cloud is (cloud_mass.h)
 // The player's own choice: no lightning at all (the storm's other weather stays).
 void SetSkyLightning(bool on);
+// D440: the measured strikes (native_x_renderer_parity_lightning) light the sky's flash and give the thunder's strikes;
+// the fog pass's own bolt is not drawn. Off: the old lightning's slots, as before.
+void SetParityLightning(bool on);
+// The measured strikes' thunder value (0 to 10) for a weather (the storm's strength: 0.6 to 0.95 of it).
+float ParityThunderFor(float weather);
+// D457 (native_x_renderer_snow_no_lightning): the lightning (the old slots' flashes and bolts, the measured strikes,
+// the sky's flash and the thunder) thins out as what falls at the eye turns to snow, none in snow. The snow's share
+// now (Sky's, set each pass); whether a strike starting at `at` is kept at it.
+void SetSnowNoLightning(bool on);
+void SetLightningSnowShare(float share);
+bool LightningKept(double at);
+namespace renderer {
+// D440 (renderer.cpp): a measured strike's place (as its bolt's) and the eye it was placed from; false while no view
+// has been seen.
+bool ParityStrikeAt(const WsParityStrike& st, float place[3], float eye[3]);
+}  // namespace renderer
+// D521: the lightning by the match's storm intensity: -1 by the weather, 0 none, 1 to 4 Light to Full.
+void SetSkyLightningStep(int step);
 void SetCloudShadows(bool on);  // D214: the clouds' shadows on the ground
 void SetSkyDisco(const Disco& disco);  // Community Night 1 (native_x_renderer.h SetDisco)
 // D189: a strong storm's sway and blurred edges on the view (native_x_renderer_storm_sway).
 void SetStormSway(bool on);
+// D515: the wind's camera shake as measured (native_x_renderer_wind_shake), in place of D193's.
+void SetWindShake(bool on);
 // D269: a plane buffeted in cloud (native_x_renderer_cloud_buffet): the view shaken, and how strongly now (0 to 1; the
 // game's pad hook nudges the stick by it).
 void SetCloudBuffet(bool on);

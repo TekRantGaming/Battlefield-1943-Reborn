@@ -1318,6 +1318,112 @@ CLASSIC_WORLD = {'day_night': False, 'hour': 16.0, 'day_minutes': 0.0, 'cover': 
                  'fog': 0.0, 'ground_fog': 0.0, 'wind': 0.3, 'cloud_height': 450.0}
 
 
+# The weather by category (the user, 13 Dec 2026: "separate our weather into categories ... Rain, Snow, Dust; and then
+# their own storm selection, such as Thunderstorm or Hurricane for Rain, Blizzard for Snow, and Sandstorm for Dust";
+# then Storm type and Intensity rows of their own: "just Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full,
+# since Fair is the default weather without a storm type"). WeatherSphere's lines and their measured values
+# (bf/third_party/weathersphere/cpp/port/weather_presets.cpp, the same rows in the same order: their numbers are on the
+# wire; tools/test_weather_presets.py compares the two). A line: id, category, storm type (0 a thunderstorm, 1 a
+# hurricane). Its values, Fair then Storm - Light, Medium, Heavy, Full (a line with no storm has its Fair only): cloud
+# cover, weather, wind, distance fog, temperature (degrees C) and dust (0 to 1, not drawn yet).
+WEATHER_CATEGORIES = ('clear', 'rain', 'snow', 'dust')
+WEATHER_LEVELS = ('fair', 'light', 'medium', 'heavy', 'full')
+WEATHER_LINES = (
+    ('clear', 'clear', 0), ('rain', 'rain', 0), ('thunderstorm', 'rain', 0), ('hurricane', 'rain', 1),
+    ('snow', 'snow', 0), ('blizzard', 'snow', 0), ('dust', 'dust', 0), ('sandstorm', 'dust', 0),
+)
+_THUNDER = ((0.750, 0.500, 0.164, 0.300, 15.0, 0.000), (0.850, 0.827, 0.327, 0.775, 15.0, 0.000),
+            (0.900, 0.852, 0.524, 0.850, 15.0, 0.000), (0.950, 0.883, 0.749, 0.925, 15.0, 0.000),
+            (1.000, 0.950, 1.000, 1.000, 15.0, 0.000))
+WEATHER_VALUES = (
+    ((0.000, 0.000, 0.089, 0.000, 15.0, 0.000),),  # clear (the original's Clear Skies)
+    # D523: a category's Soft (its weather with no storm: wet and dripping, a rare few flakes, settled dust).
+    ((0.750, 0.500, 0.164, 0.300, 15.0, 0.000),),  # rain (Soft: no rain falling)
+    _THUNDER,                                       # thunderstorm (Full: Thunderstorm)
+    _THUNDER,                                       # hurricane: the thunderstorm's, storm type 1
+    ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000),),  # snow (Soft: Light Snow's sky, a rare few flakes)
+    ((0.700, 0.583, 0.089, 0.500, -1.1, 0.000), (0.887, 0.816, 0.494, 0.700, -1.1, 0.000),
+     (0.925, 0.843, 0.650, 0.800, -1.1, 0.000), (0.963, 0.877, 0.818, 0.900, -1.1, 0.000),
+     (1.000, 0.950, 1.000, 1.000, -1.1, 0.000)),   # blizzard (Full: Blizzard)
+    ((0.700, 0.000, 0.032, 0.100, 39.0, 0.300),),  # dust (Soft: settled dust, none in the air)
+    ((0.700, 0.000, 0.032, 0.100, 39.0, 0.300), (0.737, 0.000, 0.164, 0.325, 41.5, 0.962),
+     (0.775, 0.000, 0.354, 0.550, 44.0, 0.975), (0.812, 0.000, 0.586, 0.775, 46.5, 0.988),
+     (0.850, 0.000, 0.854, 1.000, 49.0, 1.000)),   # sandstorm (Full: Sand/Dust Storm)
+)
+LINE_CUSTOM = LEVEL_CUSTOM = 255  # none named / moved by hand
+# 13 Dec's first table's names, read as the nearest of this one.
+_OLD_PRESETS = {'rain_light': (1, 0), 'rain_moderate': (1, 0), 'rain_heavy': (1, 0), 'thunderstorm': (2, 4),
+                'hurricane': (3, 4), 'snow_light': (4, 0), 'snow_moderate': (4, 0), 'blizzard': (5, 4),
+                'dust_light': (6, 0), 'sandstorm': (7, 4)}
+
+
+def is_storm(line):
+    return 0 <= line < len(WEATHER_LINES) and len(WEATHER_VALUES[line]) > 1
+
+
+def default_level(line):
+    return 4 if is_storm(line) else 0
+
+
+def preset_values(line, level):
+    """A line's values at a level (its default for Custom; Fair for a line with no storm)."""
+    rows = WEATHER_VALUES[line if 0 <= line < len(WEATHER_LINES) else 0]
+    if not 0 <= level < len(WEATHER_LEVELS):
+        level = default_level(line)
+    return rows[level if len(rows) > 1 else 0]
+
+
+def preset_id(line, level):
+    """'clear', 'rain' (a line's Fair), 'thunderstorm_heavy', 'rain_custom'; 'custom' with no line."""
+    if not 0 <= line < len(WEATHER_LINES):
+        return 'custom'
+    if level != LEVEL_CUSTOM and not is_storm(line):  # (a storm's bare id is its Full)
+        return WEATHER_LINES[line][0]
+    return '%s_%s' % (WEATHER_LINES[line][0], WEATHER_LEVELS[level] if 0 <= level < len(WEATHER_LEVELS) else 'custom')
+
+
+def preset_from_id(name):
+    """(line, level) for a preset's id (a storm's bare id: its Full), or None."""
+    if name in _OLD_PRESETS:
+        return _OLD_PRESETS[name]
+    for i, row in enumerate(WEATHER_LINES):
+        if name == row[0]:
+            return i, default_level(i)
+        if name.startswith(row[0] + '_'):
+            lv = name[len(row[0]) + 1:]
+            if lv == 'custom':
+                return i, LEVEL_CUSTOM
+            if lv == 'soft':  # D523: Soft is the plain weather's level
+                lv = 'fair'
+            if lv in WEATHER_LEVELS and (is_storm(i) or lv == 'fair'):
+                return i, WEATHER_LEVELS.index(lv)
+    return None
+
+
+def preset_index(name):
+    """Kept for the manager: True-ish check of a preset id (its (line, level) or None)."""
+    return preset_from_id(name)
+
+
+def preset_from_old(weather, storm_type=0):
+    """An old setting's preset id (before categories: the weather 0 to 1 and the storm's type), as WeatherSphere's
+    PresetFromOld: clear under the rain's start, then the nearest by weather of the rain's Fair and the thunderstorm's
+    steps (the hurricane's with its type)."""
+    if not weather >= 0.55:
+        return 'clear'
+    storm = 3 if storm_type == 1 else 2
+    # D523: the rain's Soft rains no more, so an old rain nearest the reference data's Rain (0.805) is its storm's Light.
+    line, level = storm, 1
+    best = abs(weather - 0.805)
+    for v in range(1, 5):
+        d = abs(weather - WEATHER_VALUES[storm][v][1])
+        if d < best:
+            best, line, level = d, storm, v
+    if weather > WEATHER_VALUES[storm][4][1]:
+        line, level = storm, 4
+    return preset_id(line, level)
+
+
 def custom_world(args):
     """A host's command line: True when its world is customised (listed as Reborn Operations), False when Classic. An
     event server (Reborn Operations, an old Night Ops or Daybreak) is neither: it says its event itself."""
@@ -1348,6 +1454,9 @@ class World:
         self.fog = self.ground_fog = 0.0
         self.wind = 0.3
         self.cloud_height = 450.0
+        self.storm_type = 0  # D224: 0 a thunderstorm, 1 a hurricane (sent since 13 Dec 2026; 0 before)
+        # The weather's preset, temperature and dust (13 Dec 2026, WEATHER_LINES): sent after the rest.
+        self.line, self.level, self.temperature, self.dust = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0
         self.weather_system = False  # D254: configure() sets it
         # Classic (1 Dec 2026, CLASSIC_WORLD): the original game's world, locked (an admin's change refused); custom: the
         # host's own world, listed as Reborn Operations. An event server is neither. configure() sets them.
@@ -1644,6 +1753,25 @@ class World:
         self.wind = self.base_wind = clamp(args.wind, 0, 1)
         self.cloud_height = clamp(args.cloud_height, 100, 1500)
         self.base_rate, self.base_cloud_height = self.rate, self.cloud_height
+        # The weather by category (13 Dec 2026): --weather-preset names the preset and brings its storm type,
+        # temperature and dust (each still set apart by --storm-type, --temperature, --dust); the clouds, weather, wind
+        # and fog are the ones given (the manager writes the preset's into them). Without it (a config from before), the
+        # preset its weather falls in, and the temperature and dust as they were (15, 0).
+        name = getattr(args, 'weather_preset', '') or ''
+        found = preset_from_id(name) if name else None
+        if name and found is None and name not in ('custom', 'none'):
+            self.host.note('world: unknown weather preset %r: none' % name)
+        if not name:
+            found = preset_from_id(preset_from_old(self.weather, getattr(args, 'storm_type', None) or 0))
+        self.line, self.level = found if found else (LINE_CUSTOM, LEVEL_CUSTOM)
+        row = preset_values(self.line, self.level) if found else None
+        given_type = getattr(args, 'storm_type', None)
+        self.storm_type = (1 if given_type == 1 else 0) if given_type is not None else (
+            WEATHER_LINES[self.line][2] if found else 0)
+        given = getattr(args, 'temperature', None)
+        self.temperature = clamp(given if given is not None else (row[4] if row else 15.0), -60, 60)
+        given = getattr(args, 'dust', None)
+        self.dust = clamp(given if given is not None else (row[5] if row else 0.0), 0, 1)
         # D254 (the user, 28 Nov 2026): the weather system (the renderer's sky, volumetric clouds, rain and storm in
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
@@ -1658,6 +1786,7 @@ class World:
             for key, value in CLASSIC_WORLD.items():
                 if not (self.plain and key in self.OWNER_KEEPS):  # a first Daytime round keeps the owner's three
                     setattr(self, key, value)
+            self.line, self.level, self.temperature, self.dust, self.storm_type = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0, 0
             self.base_wind = self.wind
         self.round, self.progress, self.stage = None, 0.0, -1
         self.held = set()
@@ -1669,11 +1798,34 @@ class World:
                        if a.strip()}
         self.key = args.admin_key
         self.host.note('world: %s' % self.said())
+        self.host.note('world: %s' % self.climate_said())
         if self.classic:
             self.host.note("world: Classic: the original game's world, locked (an admin's F9 change is refused); "
                            'listed as Classic')
         elif self.custom:
             self.host.note("world: customised (the host's own world): listed as Reborn Operations")
+
+    def climate_said(self):
+        return 'weather preset %s, storm type %s, temperature %.1f C, dust %.0f%%' % (
+            preset_id(self.line, self.level) if self.line != LINE_CUSTOM else 'none',
+            'hurricane' if self.storm_type == 1 else 'storm', self.temperature, self.dust * 100)
+
+    def read_climate(self, name, data, at):
+        """An admin's change, after its touched mask (at + 49): the storm's type (at + 38) and, from a game since 13 Dec
+        2026, the weather's line and level, temperature and dust (two bytes and two floats). A game from before sends
+        neither."""
+        before = self.climate_said()
+        if len(data) >= at + 39:
+            self.storm_type = 1 if data[at + 38] == 1 else 0
+        if len(data) >= at + 59:
+            line, level = data[at + 49], data[at + 50]
+            temperature, dust = struct.unpack_from('>2f', data, at + 51)
+            self.line = line if line < len(WEATHER_LINES) else LINE_CUSTOM
+            self.level = level if level < len(WEATHER_LEVELS) else LEVEL_CUSTOM
+            self.temperature = max(-60.0, min(60.0, temperature if math.isfinite(temperature) else 15.0))
+            self.dust = max(0.0, min(1.0, dust if math.isfinite(dust) else 0.0))
+        if self.climate_said() != before:
+            self.host.note('world: %s set %s' % (name or 'an admin', self.climate_said()))
 
     def said(self):
         return ('day and night %s, %.1f h, a day in %.0f min, clouds %.0f%% at rate %.0f%%, weather %.0f%%, fog %.0f%%, '
@@ -1969,6 +2121,7 @@ class World:
                                    "Operations)" % (name or 'an admin'))
             elif flags & 1 and admin and len(data) >= at + 33 and self.scheduled:
                 self.night_ops_set(name, data, at)
+                self.read_climate(name, data, at)
             elif flags & 1 and admin and len(data) >= at + 33:
                 day_night = data[at] != 0
                 values = [v if math.isfinite(v) else 0.0 for v in struct.unpack_from('>8f', data, at + 1)]
@@ -1986,6 +2139,7 @@ class World:
                         self.cloud_height = max(100.0, min(1500.0, height))
                 if self.said() != before:
                     self.host.note('world: %s set %s' % (name or 'an admin', self.said()))
+                self.read_climate(name, data, at)
             # The asker's ping (flag 4, an ask without a change; a game from before 20 Nov 2026 sends none): kept for
             # a joined player, by the name it plays under.
             if flags & 4 and not flags & 1 and len(data) >= at + 2:
@@ -2019,7 +2173,10 @@ class World:
             # Then (26 Nov 2026, as gm_host.cpp sends them since D224 and 21 Nov; a game from before reads none): the
             # storm's type (0 a thunderstorm: what every game drew from this host before, which sent none), and the
             # surface fog's depth and sparseness (the games' own defaults, 0.5 m and 0.7, but on Daybreak).
-            reply += struct.pack('>Bff', 0, self.ground_fog_height, self.ground_fog_sparse)
+            reply += struct.pack('>Bff', self.storm_type, self.ground_fog_height, self.ground_fog_sparse)
+            # Then (13 Dec 2026; a game from before reads none): the weather's line and level, the temperature and the
+            # dust.
+            reply += struct.pack('>BBff', self.line, self.level, self.temperature, self.dust)
             self.host.transport.sendto(reply, addr)
             if flags & 4:
                 self.host.transport.sendto(self.ping_list(), addr)
@@ -3183,6 +3340,18 @@ def main():
     ap.add_argument('--cloud-rate', type=float, default=0.33, help='how fast the clouds form and change, 0 to 1')
     ap.add_argument('--weather', type=float, default=0.0,
                     help='the weather, 0 fair to 1 a storm (overcast, mist, far rain shafts, lightning)')
+    # The weather by category (13 Dec 2026, WEATHER_LINES): the preset's id; its storm type, temperature and dust
+    # unless given apart. Configs from before have none: their weather's preset is named for them.
+    ap.add_argument('--weather-preset', default='',
+                    help='the weather preset: clear, rain, snow, dust (Fair), or a storm (thunderstorm, hurricane, '
+                         'blizzard, sandstorm) and _light, _medium, _heavy or _full; <line>_custom when moved by hand '
+                         '(empty: from --weather)')
+    ap.add_argument('--storm-type', type=int, default=None, choices=[0, 1],
+                    help="the storm: 0 a thunderstorm, 1 a hurricane (default: the preset's)")
+    ap.add_argument('--temperature', type=float, default=None,
+                    help="the air's temperature, degrees C: under about 2 what falls is snow (default: the preset's, else 15)")
+    ap.add_argument('--dust', type=float, default=None,
+                    help="the dust in the air, 0 to 1 (kept and sent; not drawn yet; default: the preset's, else 0)")
     ap.add_argument('--fog', type=float, default=0.0, help='the distance fog, 0 to 1')
     ap.add_argument('--ground-fog', type=float, default=0.0, help='the ground fog, 0 to 1')
     ap.add_argument('--wind', type=float, default=0.3, help='the wind, 0 calm to 1 a gale: how far the rain leans')

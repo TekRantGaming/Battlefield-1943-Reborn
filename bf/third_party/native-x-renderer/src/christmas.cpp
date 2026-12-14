@@ -22,7 +22,7 @@
 
 #include <native_x_renderer/native_x_renderer.h>  // NightRoom
 #include "glsl.h"
-#include "grass.h"  // TerrainFrame
+#include "terrain.h"  // TerrainFrame
 #include "sky.h"    // SkyLightUnderClouds
 #include "christmas_models.h"  // D417
 
@@ -306,7 +306,7 @@ struct Constants {
   float wvp[4][4];
   float ndc_scale[4], ndc_offset[4];
   float scale[4], offset[4], uv[4];
-  float height[4];  // how the heightmap's view holds the guest's 16 bits (as grass.cpp), its size
+  float height[4];  // how the heightmap's view holds the guest's 16 bits (as terrain.cpp), its size
   float to_sun[4];
   float key[4], sky[4];
   float gain[4];  // the sun's, the sky's, the glow's
@@ -669,7 +669,7 @@ void HeightConstants(const TerrainFrame& t, Constants& k) {
   std::memcpy(k.scale, t.scale, sizeof(k.scale));
   std::memcpy(k.offset, t.offset, sizeof(k.offset));
   std::memcpy(k.uv, t.uv, sizeof(k.uv));
-  const TEXTURE_FORMAT f = t.height->GetDesc().Format;  // (as grass.cpp: a guest k_16 heightmap's 16 bits)
+  const TEXTURE_FORMAT f = t.height->GetDesc().Format;  // (as terrain.cpp: a guest k_16 heightmap's 16 bits)
   k.height[0] = !t.height_unorm ? 0.0f : f == TEX_FORMAT_R16_FLOAT ? 1.0f : f == TEX_FORMAT_R16_SNORM ? 2.0f : 0.0f;
   k.height[1] = float(std::max(t.height_size, 1u));
 }

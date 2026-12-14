@@ -131,7 +131,7 @@ the gift box's check is not needed.
 
 - `bf/third_party/native-x-renderer/src/christmas.cpp`, `christmas.h`: the switch, placement, meshes, weather
   override, blasts.
-- `renderer.cpp`: the decorations' draw after the grass in the opaque effects, its GPU section ("Christmas
+- `renderer.cpp`: the decorations' draw in the opaque effects, its GPU section ("Christmas
   decorations"), and the calls into `ChristmasWorld`/`ChristmasWeather`/`ChristmasBlast`.
 - Phase 2 (D416 to D425): `christmas_look.cpp` (the game's textures known by content key), `christmas_recolour.cpp`,
   `christmas_models.cpp` and `glb.cpp`, `christmas_hats.cpp`, `christmas_sleigh.cpp`, the draw hooks in `draw.cpp`;

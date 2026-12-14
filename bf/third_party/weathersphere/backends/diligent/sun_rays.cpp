@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // NativeXRenderer - see sun_rays.h.
 
@@ -16,6 +16,7 @@
 
 #include "glsl.h"
 #include "weathersphere_glsl.h"  // the GLSL, embedded from WeatherSphere's shaders/ at build time
+#include "weathersphere_notice.h"  // the NOTICE's ID and marks (generated from NOTICE at configure time)
 #include "weathersphere/blocks/sun_rays_constants.h"  // the constant block (WeatherSphere's spec/blocks)
 
 namespace native_x_renderer {
@@ -113,6 +114,7 @@ int TestSunRaysShaders() {
 }
 
 bool SunRays::Load(IRenderDevice* device) {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("diligent sun rays"));  // (see NOTICE)
   device_ = device;
   vs_ = Shader(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer sun rays VS");
   RefCntAutoPtr<IShader> mask = Shader(device, SHADER_TYPE_PIXEL, Source(kMaskPS), "NativeXRenderer sun rays mask PS");

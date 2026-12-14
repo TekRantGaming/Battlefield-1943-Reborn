@@ -31,7 +31,7 @@
 
 #include "DeviceContext.h"
 #include "christmas_models.h"
-#include "grass.h"
+#include "terrain.h"
 
 REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_hats, false, "NativeXRenderer",
                     "D421/D427: Santa hats on the soldiers while the Christmas event is on (off by default since the "

@@ -51,6 +51,9 @@
 namespace native_x_renderer {
 
 // The settings, as KK names them (gtao.cpp defines them as cvars; FromCvars reads them).
+// D432: native_ao_keep_out with the occlusion on (native_ao_mode 1, or 2: shown, the kept-out draws white).
+bool GtaoKeepOutOn();
+
 struct GtaoSettings {
   int mode = 1;              // ao_mode: 0 off, 1 on, 2 the occlusion only
   int strength = 3;          // ao_strength 1 to 3: XeGTAO's final power 1.6, 2.2, 3.0; radius 6, 8, 12 near planes
@@ -126,6 +129,9 @@ class Gtao {
     // local temporal filter; used when at least 3 draws and half of the offers agreed (KK's rule).
     const Mat4d* reprojection = nullptr;
     uint32_t votes = 0, offers = 0;
+    // D432: a shader resource view of an R8 texture the targets' size (one sample), set where draws kept out of the
+    // occlusion are the nearest (DrawPath::DrawAoKeepOut): no occlusion is multiplied in there. Null: none.
+    Diligent::ITextureView* keep_out = nullptr;
   };
   // Works the occlusion out from in.depth and multiplies it into in.color (or shows it, ao_mode 2). Ends the render
   // pass and leaves no target bound: the renderer binds its targets again afterwards (DrawPath::TargetsChanged). False
@@ -184,6 +190,9 @@ class Gtao {
                          std::initializer_list<const char*> textures, std::initializer_list<const char*> images);
   // The apply pass for a colour format (mode 2: no blend).
   Pass* ApplyPass(Diligent::TEXTURE_FORMAT format, bool show, uint32_t samples);
+  // D432: an R8 texel of 0, bound as the keep-out mask when there is none.
+  Diligent::ITextureView* NoKeepOut();
+  Diligent::RefCntAutoPtr<Diligent::ITexture> no_keep_out_;
   bool EnsureImages(uint32_t padded_w, uint32_t padded_h, uint32_t out_w, uint32_t out_h, bool temporal);
   // Binds `bindings` to the pass's SRB (made again after ForgetTargets) and dispatches groups_x x groups_y groups.
   bool Dispatch(Diligent::IDeviceContext* context, Pass& pass, std::initializer_list<Binding> bindings,

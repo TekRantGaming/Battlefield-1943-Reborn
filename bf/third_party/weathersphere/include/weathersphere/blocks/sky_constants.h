@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // Generated from spec/blocks/sky_constants.toml by tools/ws_spec.py: do not edit.
 //
 // WsSkyConstants - The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky.
-// It fills the GLSL block SkyConstants (std140, 7792 bytes: shaders/vulkan/blocks/sky_constants.glsl). C or C++.
+// It fills the GLSL block SkyConstants (std140, 7872 bytes: shaders/vulkan/blocks/sky_constants.glsl). C or C++.
 //
 // Extension slots: a program may define each macro below before including this header, to its own fields
 // of exactly the slot's size (the offsets asserted after the slot fail otherwise).
@@ -50,8 +50,8 @@ struct WsSkyConstants {
   float drift[4];               // @256: xy the clouds' drift, m; z their slow change; w their density
   float last[3][4];             // @272, GLSL last0, last1, last2: the last frame's clip x, y and w from a world direction, rows
   float last_to_ndc[4];         // @320: and its view coordinate to NDC
-  float misc[4];                // @336: x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes
-  float eye_world[4];           // @352: xyz the camera in the world; w the sea's height there
+  float misc[4];                // @336: x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes; in the wet copy (D470): x 1 the surface weather in the mesh's space (2: D473's raised beads and runs; 3: D477's, D217's beads and runs in metres from the bake), y 1 with the mesh baked, z 1 a weapon (0 a vehicle), w a developer's check (1 the mesh's facing, 2 its place's grid)
+  float eye_world[4];           // @352: xyz the camera in the world; w the sea's height there; in the wet copy (D482): w 1 a vehicle's controls (its bake's facing w 2) get no beads or runs (0: they do)
   float fog_a[4];               // @368: x the haze's density at the sea, 1/m; y its scale height; z the ground fog's density; w its top over the sea
   float fog_b[4];               // @384: x the stored depth's numerator; y the rain shafts, 0 to 1; z 1 with the sea's height known; w the rain here, 0 to 1
   float flash[4];               // @400: xyz the lightning's place (x, the height over the sea, z); w its light now
@@ -96,7 +96,7 @@ struct WsSkyConstants {
   float rain_cloud[4];          // @7312: D293: the rain cloud's dark foot: x the rain's state (0 none to 1 heavy), y how dark its foot at the most (0 to 1), z the A/B's mark (NXR_RAIN_BASE_AB: 2 on, 1 off)
   float world_light[4];         // @7328: D295: the world's light under the clouds: x the direct sun they leave it (1 clear), y 1: the sea's mirrored sky in their shade too, z the A/B's mark (NXR_WORLD_LIGHT_AB: 2 new, 1 old), w 1 while the clouds' shader draws the light's probe (Sky::ProbeWorldLight)
   float air_a[4];               // @7344: D296: the air in the world: x 1 with it this frame (the volume's light laid over the world); y the haze's density at the sea (1/m); z its scale height (m); w the A/B's mark (NXR_AIR_AB: 2 new, 1 old)
-  float air_b[4];               // @7360: x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); w 1: the sky's and the air's tables are bound for the volume
+  float air_b[4];               // @7360: x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); z D444: the distant blur (0 none, 1 the most); w 1: the sky's and the air's tables are bound for the volume
   float cloud_deck[4];          // @7376: D297: the broken deck (stratocumulus): x its cover (0: none), y its base, z its depth (the layer's units), w the weather map's r its sheet begins at
   float cloud_kinds[4];         // @7392: D297: x how far the clouds lean downwind a unit up (0: upright); y the weather map's g the rain cells begin at (2: none); z the A/B's mark (NXR_CLOUD_TYPES_AB: 2 new, 1 old); w 1: the rain's dark foot by the columns' depth, as D293 had it
   float rain_map[4];            // @7408: D298: the rain map round the eye (Sky::DrawRainMap): xy its first texel's corner (whole texels, the world's x and z over z), z a texel's width (m), w 1: the fog pass reads it (+2: the A/B's mark, NXR_RAIN_MAP_AB; +4: rain cells or the rain set, read along the far shafts)
@@ -104,8 +104,8 @@ struct WsSkyConstants {
   float rain_map_c[4];          // @7440: the wetness's step (kRainMapCS): x seconds since the last; y how fast the rain wets (1/s at full rain); z how fast it dries (1/s with no rain); w 1: none kept (start again)
   float rain_map_d[4];          // @7456: xy the last map's first texel's corner (whole texels); z 1 with a last map to carry the wetness from; w 1 while any rain may fall (the far shafts are marched)
   float wind_map[4];            // @7472: D299: the wind map round the eye (Sky::DrawWindMap): xy its first texel's corner (whole texels, the world's x and z over z), z a texel's width (m), w 1: made, read (+2: the A/B's mark, NXR_WIND_FIELD_AB)
-  float wind_b[4];              // @7488: xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local)
-  float wind_c[4];              // @7504: the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256)
+  float wind_b[4];              // @7488: xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local); in the wet copy (D470): xyz the world's down in the mesh's frame, w the texture's coordinates a metre of the mesh (D473: a bead's width in texels)
+  float wind_c[4];              // @7504: the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256); in the wet copy (D470): the surface weather's layers, x wet, y frost, z dust, w snow (only the wet one drawn now)
   float glow[4];                // @7520: D301: the fog's glow (Sky::DrawGlow): x how much of the light the fog scatters comes back spread (0: none, the pass as before); y the A/B's mark (NXR_FOG_GLOW_AB: 2 on, 1 off); w the pyramid's last level
   float glow_b[4];              // @7536: D301, the pyramid's passes (kGlowPS): x 0 the first downsample, 1 a downsample, 2 an upsample; y the upsample's share of this level; zw the source's share of its texture (the view's)
   float glow_c[4];              // @7552: D301, likewise: xy the level drawn (texels); zw a texel of the source (0 to 1)
@@ -116,11 +116,16 @@ struct WsSkyConstants {
   float block_c[4];             // @7632: x its lowest height, y its height range (m)
   WS_SKY_CONSTANTS_EXT_3  // @7648: extension slot sky.common_block.3, 96 bytes
   float precip_a[4];            // @7744: D305: the precipitation's fall (Sky::PrecipClocks): x its clock (s: only counting on, at most 0.025 a pass, wrapped at 3600), y the height the streaks are counted from (the eye's, followed), zw the wind at the eye for the lean (world x, z; the match's of 1), followed over a moment
-  float precip_b[4];            // @7760: x the height the snow's flakes are counted from (the eye's, followed); yzw unused
-  float precip_c[4];            // @7776: xy unused; z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)
+  float precip_b[4];            // @7760: x the height the snow's flakes are counted from (the eye's, followed); y D447, D448: the white on the grass now (D428's, 0 to 1); z D446: the particles' clock (s, mod 4096: the drops' rings'), w 1 with the drops' own rings (RainRings); in the lens pass (D451, D452): y 1 with the drops and runs from the lens's textures (+2 D455: the frost as a layer, unbent; +4 D458: the drops sparse and larger; +8 D460: the storm's edges a soft blur; +16 D464: the frost's front and colour as measured), z the frost on the lens (0 to 1, eased), w how much the lens faces the rain
+  float precip_c[4];            // @7776: x D453: 1 with the rain's beads on wet walls (the fog pass; +2 D456: the roads' look from the mask's mips, smoothly; +4 D458: no beads within 1.5 m, on the weapon; +8 D467: more run-off under an opening; +16 D475: none of the run-off or beads where the surface mask's alpha is set: fences, trees, palms, undergrowth; +32 D479: one implementation per effect, the older rain rings off where the AtmosphereKit ones draw; +64 D481: no puddles where the surface mask's alpha marks what is not the ground, vehicles too; +128 D485: where that alpha is a half (the sandbags) only the wet darkening, no puddle, sheen, rings, film or beads); y the lens's runs as it faces level (the lens's pass, D451); z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)
+  float snow_d[4];              // @7792: D495: the snow's shelter map (Sky::DrawSnowShelter): xy its corner (world x and z over a texel's width: texel 0's), z a texel's width (m), w its size (texels; 0: none, not read)
+  float snow_e[4];              // @7808: D495: the shelter map's step (its compute pass only): xy the corner the last map had (texels), z the cover that grew this step on open ground, w the step's seconds (0: the last map not carried over)
+  float snow_f[4];              // @7824: D501: the snow's trail field (SnowTrail, kSnowTrailCS): xy its corner (world x and z over a texel's width: texel 0's), z a texel's width (m), w its size (texels; 0: none or no print in it, not marched)
+  float wind_fog[4];            // @7840: D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0 to f2): x its intensity (the weather's largest term / 5; 0: none), y 1 with it switched on (D302's blowing snow then gives way to it), zw the shift of its billows beyond the fluid's own drift (m, in the billows' turned frame, wrapped at their 8.75 m tile: the real wind's, where the fluid carries the ground fog's)
+  float wind_fog_b[4];          // @7856: D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused
 };
 
-WS_BLOCK_ASSERT(sizeof(WsSkyConstants) == 7792, "WsSkyConstants: 7792 bytes (std140)");
+WS_BLOCK_ASSERT(sizeof(WsSkyConstants) == 7872, "WsSkyConstants: 7872 bytes (std140)");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, inv) == 0, "WsSkyConstants.inv at 0");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, eye) == 48, "WsSkyConstants.eye at 48");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, to_ndc) == 64, "WsSkyConstants.to_ndc at 64");
@@ -203,5 +208,10 @@ WS_BLOCK_ASSERT(offsetof(WsSkyConstants, block_c) == 7632, "WsSkyConstants.block
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, precip_a) == 7744, "WsSkyConstants.precip_a at 7744");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, precip_b) == 7760, "WsSkyConstants.precip_b at 7760");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, precip_c) == 7776, "WsSkyConstants.precip_c at 7776");
+WS_BLOCK_ASSERT(offsetof(WsSkyConstants, snow_d) == 7792, "WsSkyConstants.snow_d at 7792");
+WS_BLOCK_ASSERT(offsetof(WsSkyConstants, snow_e) == 7808, "WsSkyConstants.snow_e at 7808");
+WS_BLOCK_ASSERT(offsetof(WsSkyConstants, snow_f) == 7824, "WsSkyConstants.snow_f at 7824");
+WS_BLOCK_ASSERT(offsetof(WsSkyConstants, wind_fog) == 7840, "WsSkyConstants.wind_fog at 7840");
+WS_BLOCK_ASSERT(offsetof(WsSkyConstants, wind_fog_b) == 7856, "WsSkyConstants.wind_fog_b at 7856");
 
 #endif  // WEATHERSPHERE_BLOCKS_SKY_CONSTANTS_H

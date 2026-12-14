@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The storm over a level (D208, D213, D224, D226, D234): the match's weather as a storm's stage, where it is and how
 //! strong at each place. Ported from the renderer's storm.h (layout plan step 6), operation for operation; the GLSL's
@@ -14,6 +14,13 @@
 //!
 //! Two types: a thunderstorm (one cell, strongest over its middle, with heavier cells in it that drift round; the
 //! default) and a hurricane (a calm eye, the eyewall, two spiral rain bands).
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::storm) - see NOTICE"
+);
 
 use crate::cpp;
 pub use crate::maths::smooth;

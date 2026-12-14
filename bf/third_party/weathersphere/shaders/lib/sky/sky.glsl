@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // lib/sky/sky.glsl: BF1943 NativeXRenderer sky.cpp's kSkyPS (with vulkan/sky/sky_ps.head.glsl, vulkan/sky/sky_ps.glsl):
 // functions only (no bindings, no main); they read the constant block's fields and the textures the
 // entry binds by name.

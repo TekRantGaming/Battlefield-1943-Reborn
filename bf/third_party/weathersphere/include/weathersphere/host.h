@@ -1,5 +1,5 @@
-/* SPDX-License-Identifier: MIT OR Apache-2.0 */
-/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE. */
+/* SPDX-License-Identifier: LicenseRef-WeatherSphere */
+/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE. */
 /* The host: what WeatherSphere's renderer side asks of the engine it draws in (layout plan step 7). Engine-agnostic:
    no graphics API's types, textures by opaque handles the engine's own adapter gives and takes back. The engine
    implements it once (BF1943's is native-x-renderer's src/weathersphere_host.cpp, over Diligent).
@@ -11,6 +11,8 @@
 #define WEATHERSPHERE_HOST_H
 
 #include <stdint.h>
+
+#include "weathersphere_notice.h" /* the NOTICE's ID and marks (weathersphere::notice, generated from NOTICE) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -129,7 +131,10 @@ inline Host*& CurrentHost() {
   static Host* host = nullptr;
   return host;
 }
-inline void SetHost(Host* host) { CurrentHost() = host; }
+inline void SetHost(Host* host) {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("host"));  // (see NOTICE)
+  CurrentHost() = host;
+}
 inline Host* GetHost() { return CurrentHost(); }
 
 }  // namespace ws

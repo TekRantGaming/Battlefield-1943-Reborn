@@ -17,6 +17,7 @@ reasons, measurements and test runs behind each step are in the decision log,
 - [Night](#night)
 - [Reflections](#reflections)
 - [The ground fog as a fluid](#the-ground-fog-as-a-fluid)
+- [Distance fog and haze](#distance-fog-and-haze)
 - [Textures and detail](#textures-and-detail)
 - [The first person view](#the-first-person-view)
 - [Smooth at 60 ticks and at any frame rate](#smooth-at-60-ticks-and-at-any-frame-rate)
@@ -53,6 +54,8 @@ each join (off on a regular server, on for Night Ops, on in a Custom Match or on
 | Camera > ADS depth of field, its strength, quality | `native_x_renderer_ads_dof`, `native_x_renderer_ads_dof_strength`, `native_x_renderer_dof_quality` | off, default, medium | Low, Default, Strong; low, medium, high |
 | Field of view > Custom FOV, Weapon FOV, ADS FOV, Vehicle FOV | `bf_weapon_fov_custom`, `bf_weapon_fov`, `bf_ads_fov`, `bf_fov_vehicle` | off, 86, 86, game's | 86 to 120 degrees |
 | Image > Animation smoothing | `bf_smooth_bones` | off (experimental) | |
+| (Weather, F9) Haze | `native_x_renderer_haze` | 0 | 0 to 100%; only yours (D444) |
+| (cvar only) Distant blur | `native_x_renderer_haze_blur` | 0 (off) | 0 to 1 (D444) |
 
 ## Wider screens and the HUD
 
@@ -194,6 +197,25 @@ the layout plan's step 8; NativeXRenderer's `src/` before):
 - **Not yet:** walls not in a room turn the air only where the view has seen them; bullets in flight part the fog only where they strike (and
   along the player's own line of fire).
 
+## Distance fog and haze
+
+The distance fog (Weather: Distance fog) and the haze (Weather: Haze) hide what is seen by its distance, by real
+extinction, so more of either closes in round the eye instead of thickening a band at the map's edge (D444, 12 Dec
+2026; the curves are WeatherSphere's, `ws_distance_fog` and `ws_air_haze`).
+
+| Setting | Distance fog: sight (5% contrast) | Haze: sight |
+|---|---|---|
+| 0.2 | about 3.4 km | about 6.7 km |
+| 0.5 | about 550 m | about 2.5 km |
+| 0.8 | about 210 m | about 1.4 km |
+| 1.0 | about 140 m (half hidden at 31 m) | about 1 km |
+
+- The fog follows AtmosphereKit's measured response and lies on the ground: it thins with height, more so the
+  thicker it is. Before, its most was a sight of about 860 m.
+- The haze is the air's own light (D296's volume): far things soften and pale into the sky's colour, and the sky stays
+  blue. It is this game's own setting, not the match's.
+- An optional distant blur softens far detail as the haze hides it (`native_x_renderer_haze_blur`, off).
+
 ## Textures and detail
 
 - **Detail distance** (D202, Enhancements > Distance): how far models keep their full mesh, and small things stay drawn
@@ -272,6 +294,9 @@ And at any frame rate:
 | `NXR_GROUND_FOG_FLOWMAP=0` | The ground fog's billows read once each, drifting with the wind, instead of carried by the air (to compare). |
 | `NXR_GROUND_FOG_PROBE=1`, `2`, `3` | The ground fog as its pass reads it: the fluid at the eye (a corner); rooms and distances over the view; the depth in bands. |
 | `BF_GROUND_FOG_FLOW_AB=1` | The above on and off by turns, 600 frames each (with `native_x_renderer_gpu_sections` for the cost). |
+| `NXR_SKY_DEFINES=OLD_DIST_FOG`, `OLD_AIR_HAZE` | The distance fog, or the Haze row, as before D444. |
+| `NXR_DIST_FOG_SWEEP=<start>,<step>`, `NXR_HAZE_SWEEP=<start>,<step>` | The fog's or the haze's setting stepped once through 0.2, 0.5, 0.8 and 1, each as before and then as now (logged). |
+| `NXR_HAZE_BLUR_AB=<seconds>` | The distant blur on and off by turns (logged). |
 | `NXR_GROUND_FOG_HEIGHT`, `NXR_GROUND_FOG_SPARSE`, `NXR_GROUND_FOG_REACH` | The ground fog's depth, sparseness and how high over the sea it lies (14 m), whatever the match says. |
 
 ## Known gaps and work in progress

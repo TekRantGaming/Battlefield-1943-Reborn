@@ -1,9 +1,16 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The wind's gust noise on the CPU (D299): the fog pass's `h21` and the wind map's `WindNoise` (shaders/lib), in
 //! floats as the shader works them, for the gusts at the eye. Ported from the renderer's C++ (layout plan step 6),
 //! operation for operation.
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::wind) - see NOTICE"
+);
 
 use crate::cpp;
 use crate::maths::lerp;

@@ -57,7 +57,7 @@ void RaiseTimerResolution();  // frame_rate.cpp
 void SetPacingWindow(void* native_window);  // frame_rate.cpp: the frame limit while minimised
 void NoteWindowMinimized(bool minimized);   // frame_rate.cpp (not Windows: from the window's events)
 void ExtractGameArt(const std::filesystem::path& game, const std::filesystem::path& out_dir);  // shader_prep.cpp
-void SetLevelGameRoot(const std::filesystem::path& game);  // shader_prep.cpp: the level's water height for the grass
+void SetLevelGameRoot(const std::filesystem::path& game);  // shader_prep.cpp: the level's water height and lamps
 void SetLevelVariantRoots(const std::filesystem::path& game, const std::filesystem::path& user);  // level_variants.cpp
 void HdExport(const std::filesystem::path& game);          // shader_prep.cpp: developer, the HD pack's source
 void HdExportUi(const std::filesystem::path& game);        // shader_prep.cpp: BF_HD_EXPORT_UI, the menus' and HUD's

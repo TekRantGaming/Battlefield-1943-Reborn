@@ -21,8 +21,8 @@ holding the game to two or four of its cores. You also need your own copy of the
   Vulkan has; everything else it uses is optional.
 - **Graphics memory:** about 1 GB at the Potato and Low presets (the game drawn at 1600x900 for a 3200x1800 screen),
   about 1.5 to 1.7 GB with every setting up at 3200x1800.
-- **Presets:** Potato and Low turn off ambient occlusion, global illumination and shadows, shorten the grass to 45 m
-  and draw fewer pixels (AMD FSR 1 brings the picture up to the screen's size).
+- **Presets:** Potato and Low turn off ambient occlusion, global illumination and shadows, and draw fewer pixels
+  (AMD FSR 1 brings the picture up to the screen's size).
 
 ## Memory
 

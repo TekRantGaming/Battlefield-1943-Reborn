@@ -68,6 +68,15 @@ constexpr KnownTexture kKnown[] = {
     {0x7f2e3ea7d96991ffull, 2048, 1024, 59, kXmasEmitters},  // Levels/Wake_island_s, Guadal_Canal: emittertexturealpha
     {0x7f2e32a7d56991ffull, 1024, 2048, 59, kXmasEmitters},  // Levels/Iwo_Jima_s: emittertexturealpha
     {0x5034b024c2ff9e12ull, 2048, 1024, 59, kXmasEmitters},  // Levels/Coral_sea, Wake_island_tutorial: emittertexturealpha
+    // D428: the grass, white while it snows (christmas_look.h SnowGrassKind; not only in the event). The terrain's
+    // layers (Wake, Guadalcanal and Iwo Jima's grass_leaf_01_C and Coral Sea's grass_01_C are the one texture):
+    {0x3204281b5a4e6dcbull, 512, 512, 18, kSnowGrassGround},  // Terrains/<level>/Textures: WI/GC/IJ_grass_leaf_01_C, CS_grass_01_C
+    {0x3518fc1cb5c71373ull, 512, 512, 18, kSnowGrassGround},  // Terrains/Guadal_Canal/Textures/GC_sand_grass_01_C
+    {0x25065caff441128dull, 512, 512, 18, kSnowGrassGround},  // Terrains/Iwo_Jima_s/Textures/IJ_sand_grass_01_C
+    // The grass and scrub drawn as plants (not the trees' leaves, the jungle's, the bamboo or the grass's dust cloud):
+    {0x2c86450cf7f11c49ull, 1024, 512, 20, kSnowGrassPlant},  // Objects/Beach_Objects/Vegetation/Textures/Beach_Grass_01_C
+    {0xdc962679db15e48cull, 256, 256, 20, kSnowFoliagePlant},   // Textures/Undergrowth/UG_Set_01
+    {0x5dd3181572893d94ull, 256, 1024, 20, kSnowFoliagePlant},  // Textures/Trees/MEBushLeaves_01 (the scrub)
 };
 
 constexpr const char* kNames[kXmasTextureCount] = {"none", "palm trunk", "palm crown", "US bomber",
@@ -77,7 +86,9 @@ constexpr const char* kNames[kXmasTextureCount] = {"none", "palm trunk", "palm c
                                                      "beach house walls", "beach house frames", "beach house roof",
                                                      "beach house frames' wood", "grey (houses)", "houses' roof tiles",
                                                      "US head", "Japanese head",
-                                                     "US kit", "Japanese scout's cap", "air raid's bomb"};
+                                                     "US kit", "Japanese scout's cap", "air raid's bomb",
+                                                     "grass (terrain)", "grass (plants)",
+                                                     "ferns and scrub (plants)"};
 
 double Clock() {
   static const auto start = std::chrono::steady_clock::now();

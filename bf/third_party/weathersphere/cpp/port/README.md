@@ -1,7 +1,7 @@
 # WeatherSphere: the game port's C++ face over the core
 
-WeatherSphere is Bryan J. Amrein's (ZALIAS™) weather, cloud, atmosphere and lighting work, licensed under MIT OR
-Apache-2.0 (either, at your option); see `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE` at the root of this repository.
+WeatherSphere is Bryan J. Amrein's (ZALIAS™) weather, cloud, atmosphere and lighting work, all rights reserved (permission
+granted to Battlefield 1943 Reborn); see `LICENSE` and `NOTICE` at the root of this repository.
 Everything in this folder is WeatherSphere throughout.
 
 These files are the C++ types and functions Battlefield 1943 Reborn's port calls (they were its own C++ modules, in

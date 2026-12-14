@@ -1425,8 +1425,8 @@ namespace {
 // BF_DEV_CAMERA_TOUR=<spots>[:<seconds at each>[:<seed>]] (tests; TekRantGaming, 9 Nov: test all over each map, not only at
 // the spawn): the local camera (only: the soldier stays where it is, nothing reaches the server) moved to random spots
 // of the level by turns, two inland (ground 2 m or more above the water) for each at the coast (ground from 4 m below
-// the water to 1.5 m above it), at eye height over the ground or 2.5 m over the water. The ground from the grass's
-// height probe (NativeXRenderer GrassProbe), so grass must be on. It starts 8 s after the first camera in the level;
+// the water to 1.5 m above it), at eye height over the ground or 2.5 m over the water. The ground from the renderer's
+// height probe (NativeXRenderer GroundProbe, terrain.h). It starts 8 s after the first camera in the level;
 // each spot is logged ("BF dev camera: spot") for the run's screenshots to be matched by time. Turning is the match
 // script's (BF_MATCH_SCRIPT, e.g. rsr held).
 struct Tour {
@@ -1540,7 +1540,7 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
       if (!t.watch && t.points.empty() && (!t.at_spot || t.asked)) {
         uint32_t id = 0;
         float ground = 0;
-        if (t.asked && native_x_renderer::GrassProbeResult(&id, &ground) && id == t.probe) {
+        if (t.asked && native_x_renderer::GroundProbeResult(&id, &ground) && id == t.probe) {
           t.asked = false;
           ++t.tries;
           const bool coast_wanted = t.index % 3 == 2 && t.tries < 400;
@@ -1556,7 +1556,7 @@ void DevCameraTour(uint8_t* base, uint32_t out, uint64_t frame) {
         if (!t.at_spot && !t.asked) {
           t.probe_x = -900.0f + 1800.0f * TourRand();
           t.probe_z = -900.0f + 1800.0f * TourRand();
-          native_x_renderer::GrassProbe(t.probe_x, t.probe_z, ++t.probe);
+          native_x_renderer::GroundProbe(t.probe_x, t.probe_z, ++t.probe);
           t.asked = true;
         }
       }

@@ -6,11 +6,15 @@
 // once from it: the game's own picture (its wear, its light and shade, its shapes) kept as the copy's brightness, its
 // colour the event's. Made between draws (renderer.cpp), at most two a frame, half size above 1024 texels; dropped
 // when not drawn with for 1800 frames. Nothing is drawn more: the game's draws take the copy in the texture's place.
+// D428: the grass's white while it snows (christmas_look.h SnowGrassKind), event or not, by the same copies: made again,
+// into the same texture, at each 16th of the snow's white as it comes in and goes.
 
 #include "christmas_look.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -42,7 +46,8 @@ void main() {
 }
 )";
 
-// The recolours. Values as the game's textures hold them (gamma encoded). `k`: the copy's size, the kind.
+// The recolours. Values as the game's textures hold them (gamma encoded). `k`: the copy's size, the kind, and (D428)
+// how white the grass is (0 to 1).
 constexpr const char* kPS = R"(#version 450
 layout(set = 0, binding = 0) uniform RecolourConstants {
   vec4 k;
@@ -67,6 +72,8 @@ void main() {
   vec2 uv = gl_FragCoord.xy / k.xy;
   vec4 c = textureLod(srcTex, uv, 0.0);  // (half size: the four texels under the copy's one, averaged)
   int kind = int(k.z + 0.5);
+  bool gamma = kind >= 256;  // (D428: a copy of a texture not sampled as sRGB: its values gamma encoded)
+  kind &= 255;
   float l = Lum(c.rgb);
   vec3 r = c.rgb;
   if (kind == KIND_BAZOOKA_US || kind == KIND_BAZOOKA_JP) {
@@ -139,6 +146,17 @@ void main() {
     vec3 candy = h < 0.57 ? vec3(0.80, 0.06, 0.07) : h < 0.79 ? vec3(0.08, 0.55, 0.16) : vec3(0.95, 0.94, 0.92);
     candy *= 0.85 + 0.6 * (1.0 - smoothstep(0.0, 0.07, length(fract(cell) - at + vec2(0.03))));
     r = mix(dough, candy, sweet);
+  } else if (kind == KIND_SNOW_GROUND || kind == KIND_SNOW_PLANT) {
+    // D428: the grass white while it snows: a slightly blue white, the texture's own light and shade kept about its
+    // average (16 places on a coarse level: the whole texture's), eased a little so it reads as snow and not grey;
+    // its alpha (the plants' cut-out) as it was. k.w: how white, the fade in and out.
+    float avg = 0.0;
+    for (int y = 0; y < 4; ++y)
+      for (int x = 0; x < 4; ++x) avg += Lum(textureLod(srcTex, (vec2(x, y) + 0.5) / 4.0, 4.0).rgb);
+    avg = max(avg / 16.0, 0.02);
+    vec3 snow = vec3(0.76, 0.79, 0.84) * clamp(mix(1.0, l / avg, 0.5), 0.86, 1.04);
+    if (gamma) snow = pow(snow, vec3(1.0 / 2.2));
+    r = mix(c.rgb, snow, clamp(k.w, 0.0, 1.0));
   }
   out_color = vec4(r, c.a);
 }
@@ -163,8 +181,16 @@ struct Copy {
   RefCntAutoPtr<ITexture> copy;
   uint8_t kind = 0;
   bool made = false, failed = false;
+  bool stale = false;  // D428: made, at another 16th of the grass's white than now (asked for again)
+  int level = 0;       // D428: the 16th of the white it was made at
   uint64_t used = 0;
 };
+
+// D428: the grass's white now, followed (SnowGrassStep), and in 16ths (0: none, the game's own textures).
+std::atomic<float> g_snow_grass{0.0f};
+std::atomic<int> g_snow_grass_level{0};
+std::atomic<bool> g_snow_foliage_dust{false};  // D449
+constexpr int kSnowLevels = 16;
 
 struct State {
   std::mutex mutex;
@@ -190,9 +216,11 @@ bool Setup(IRenderDevice* device) {
   const std::string ps_source = fmt::format(
       "#version 450\n#define KIND_BAZOOKA_US {}\n#define KIND_BAZOOKA_JP {}\n#define KIND_UNIFORM_US {}\n"
       "#define KIND_UNIFORM_JP {}\n#define KIND_UNIFORM_1P_US {}\n#define KIND_TNT {}\n#define KIND_GINGERBREAD {}\n"
-      "#define KIND_HUT_WALL {}\n#define KIND_HUT_TRIM {}\n#define KIND_HUT_ROOF {}\n#define KIND_HUT_WOOD {}\n{}",
+      "#define KIND_HUT_WALL {}\n#define KIND_HUT_TRIM {}\n#define KIND_HUT_ROOF {}\n#define KIND_HUT_WOOD {}\n"
+      "#define KIND_SNOW_GROUND {}\n#define KIND_SNOW_PLANT {}\n{}",
       int(kXmasBazookaUS), int(kXmasBazookaJP), int(kXmasUniformUS), int(kXmasUniformJP), int(kXmasUniform1pUS),
-      int(kXmasTnt), int(kXmasGingerbread), int(kXmasHutWall), int(kXmasHutTrim), int(kXmasHutRoof), int(kXmasHutWoodDf), std::string(kPS).substr(std::strlen("#version 450\n")));
+      int(kXmasTnt), int(kXmasGingerbread), int(kXmasHutWall), int(kXmasHutTrim), int(kXmasHutRoof), int(kXmasHutWoodDf),
+      int(kSnowGrassGround), int(kSnowGrassPlant), std::string(kPS).substr(std::strlen("#version 450\n")));
   RefCntAutoPtr<IShader> vs = Compile(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer Christmas recolour VS");
   RefCntAutoPtr<IShader> ps = Compile(device, SHADER_TYPE_PIXEL, ps_source, "NativeXRenderer Christmas recolour PS");
   if (!vs || !ps) {
@@ -258,7 +286,8 @@ bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
   d.CPUAccessFlags = CPU_ACCESS_NONE;
   if (d.Type == RESOURCE_DIM_TEX_2D_ARRAY) d.ArraySize = 1;
   if (d.Type != RESOURCE_DIM_TEX_2D && d.Type != RESOURCE_DIM_TEX_2D_ARRAY) return false;
-  device->CreateTexture(d, nullptr, &c.copy);
+  const bool again = c.copy != nullptr;  // (D428: the grass's, made again at another 16th of its white)
+  if (!again) device->CreateTexture(d, nullptr, &c.copy);
   if (!c.copy) return false;
   TextureViewDesc plain;
   plain.ViewType = TEXTURE_VIEW_SHADER_RESOURCE;
@@ -274,7 +303,11 @@ bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
   c.copy->CreateView(first, &target);
   if (!from || !target) return false;
   {
-    const float k[4] = {float(d.Width), float(d.Height), float(c.kind), 0.0f};
+    if (SnowGrassKind(c.kind)) c.level = g_snow_grass_level.load(std::memory_order_relaxed);
+    // (D449: the ferns and scrub made white as the grass is.)
+    const uint8_t shown = c.kind == kSnowFoliagePlant ? uint8_t(kSnowGrassPlant) : c.kind;
+    const float k[4] = {float(d.Width), float(d.Height), float(shown + (srgb ? 0 : 256)),
+                        float(c.level) / float(kSnowLevels)};
     void* data = nullptr;
     context->MapBuffer(s.constants, MAP_WRITE, MAP_FLAG_DISCARD, data);
     std::memcpy(data, k, sizeof(k));
@@ -299,6 +332,7 @@ bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
   context->Draw(attribs);
   context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
   context->GenerateMips(c.copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  if (again) return true;
   REXLOG_INFO("[native_x_renderer] Christmas recolours (D420): the game's {} texture ({}x{} format {}) made into a "
               "{}x{} copy", ChristmasTextureName(c.kind), od.Width, od.Height, int(od.Format), d.Width, d.Height);
   return true;
@@ -307,7 +341,11 @@ bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
 }  // namespace
 
 IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t frame) {
-  if (!view || !ChristmasRecolourKind(kind)) return view;
+  const bool snow = SnowGrassKind(kind);
+  if (!view || !(ChristmasRecolourKind(kind) || snow)) return view;
+  const int level = snow ? g_snow_grass_level.load(std::memory_order_relaxed) : 0;
+  if (snow && level <= 0) return view;  // (D428: no white: the game's own)
+  if (kind == kSnowFoliagePlant && g_snow_foliage_dust.load(std::memory_order_relaxed)) return view;  // D449
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);
   auto* original = static_cast<ITextureView*>(view);
@@ -318,9 +356,36 @@ IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t
     s.waiting.fetch_add(1, std::memory_order_relaxed);
   }
   c.used = frame;
+  if (snow && c.made && !c.stale && !c.failed && c.level != level) {  // D428: made again at this 16th
+    c.stale = true;
+    s.waiting.fetch_add(1, std::memory_order_relaxed);
+  }
   if (c.made) return c.copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
   return view;
 }
+
+void SnowGrassStep(float target, bool fresh) {
+  static auto last = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  const float dt = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0f, 0.25f);
+  last = now;
+  const float want = fresh && std::isfinite(target) ? std::clamp(target, 0.0f, 1.0f) : 0.0f;
+  float a = g_snow_grass.load(std::memory_order_relaxed);
+  const float step = dt / 4.0f;  // (in or out over 4 s)
+  a = want > a ? std::min(want, a + step) : std::max(want, a - step);
+  g_snow_grass.store(a, std::memory_order_relaxed);
+  const int level = int(std::ceil(a * float(kSnowLevels) - 0.001f));
+  const int was = g_snow_grass_level.exchange(level, std::memory_order_relaxed);
+  if ((was == 0) != (level == 0))
+    REXLOG_INFO("[native_x_renderer] snow grass (D428): {} (snowing on the map {:.2f})",
+                level ? "the grass turning white" : "the grass its own colour again", want);
+}
+
+bool SnowGrassOn() { return g_snow_grass_level.load(std::memory_order_relaxed) > 0; }
+
+void SetSnowFoliageDust(bool on) { g_snow_foliage_dust.store(on, std::memory_order_relaxed); }
+
+float SnowGrassWhite() { return float(g_snow_grass_level.load(std::memory_order_relaxed)) / float(kSnowLevels); }
 
 bool ChristmasRecolourWaiting() { return S().waiting.load(std::memory_order_relaxed) != 0; }
 
@@ -330,7 +395,7 @@ bool ChristmasRecolourMake(IRenderDevice* device, IDeviceContext* context, uint6
   if (frame % 600 == 0) {  // the copies not drawn with for 1800 frames let go of
     for (auto it = s.copies.begin(); it != s.copies.end();) {
       if (frame - it->second.used > 1800) {
-        if (!it->second.made && !it->second.failed) s.waiting.fetch_sub(1, std::memory_order_relaxed);
+        if ((!it->second.made || it->second.stale) && !it->second.failed) s.waiting.fetch_sub(1, std::memory_order_relaxed);
         it = s.copies.erase(it);
       } else {
         ++it;
@@ -339,17 +404,17 @@ bool ChristmasRecolourMake(IRenderDevice* device, IDeviceContext* context, uint6
   }
   if (!s.waiting.load(std::memory_order_relaxed)) return false;
   if (!Setup(device)) {
-    for (auto& [view, c] : s.copies) c.failed = !c.made;
+    for (auto& [view, c] : s.copies) c.failed = !c.made, c.stale = false;
     s.waiting.store(0, std::memory_order_relaxed);
     return false;
   }
   bool drew = false;
   int now = 0;
   for (auto& [view, c] : s.copies) {
-    if (c.made || c.failed) continue;
+    if ((c.made && !c.stale) || c.failed) continue;
     if (now++ >= 2) break;  // at most two a frame
     c.made = Make(device, context, c);
-    c.failed = !c.made;
+    c.failed = !c.made, c.stale = false;
     if (c.failed) c.copy.Release();
     s.waiting.fetch_sub(1, std::memory_order_relaxed);
     drew = true;

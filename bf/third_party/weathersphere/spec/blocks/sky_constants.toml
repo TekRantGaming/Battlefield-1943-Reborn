@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
-# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # The sky's constant block (BF1943 NativeXRenderer: sky.cpp's SkyConstantBlock, kCommonBlock).
 # The format: tools/ws_spec.py. Fields in the block's order (std140: each field one or more vec4, at the next 16
@@ -12,7 +12,7 @@ c = "WsSkyConstants"
 rust = "SkyConstants"
 set = 0
 binding = 0
-size = 7792
+size = 7872
 doc = "The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky."
 glsl_comments = true
 comment_column = 29
@@ -106,11 +106,11 @@ doc = "and its view coordinate to NDC"
 
 [[field]]
 name = "misc"
-doc = "x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes"
+doc = "x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes; in the wet copy (D470): x 1 the surface weather in the mesh's space (2: D473's raised beads and runs; 3: D477's, D217's beads and runs in metres from the bake), y 1 with the mesh baked, z 1 a weapon (0 a vehicle), w a developer's check (1 the mesh's facing, 2 its place's grid)"
 
 [[field]]
 name = "eye_world"
-doc = "xyz the camera in the world; w the sea's height there"
+doc = "xyz the camera in the world; w the sea's height there; in the wet copy (D482): w 1 a vehicle's controls (its bake's facing w 2) get no beads or runs (0: they do)"
 
 [[field]]
 name = "fog_a"
@@ -303,7 +303,7 @@ doc = "D296: the air in the world: x 1 with it this frame (the volume's light la
 
 [[field]]
 name = "air_b"
-doc = "x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); w 1: the sky's and the air's tables are bound for the volume"
+doc = "x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); z D444: the distant blur (0 none, 1 the most); w 1: the sky's and the air's tables are bound for the volume"
 
 [[field]]
 name = "cloud_deck"
@@ -335,11 +335,11 @@ doc = "D299: the wind map round the eye (Sky::DrawWindMap): xy its first texel's
 
 [[field]]
 name = "wind_b"
-doc = "xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local)"
+doc = "xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local); in the wet copy (D470): xyz the world's down in the mesh's frame, w the texture's coordinates a metre of the mesh (D473: a bead's width in texels)"
 
 [[field]]
 name = "wind_c"
-doc = "the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256)"
+doc = "the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256); in the wet copy (D470): the surface weather's layers, x wet, y frost, z dust, w snow (only the wet one drawn now)"
 
 [[field]]
 name = "glow"
@@ -386,8 +386,28 @@ doc = "D305: the precipitation's fall (Sky::PrecipClocks): x its clock (s: only 
 
 [[field]]
 name = "precip_b"
-doc = "x the height the snow's flakes are counted from (the eye's, followed); yzw unused"
+doc = "x the height the snow's flakes are counted from (the eye's, followed); y D447, D448: the white on the grass now (D428's, 0 to 1); z D446: the particles' clock (s, mod 4096: the drops' rings'), w 1 with the drops' own rings (RainRings); in the lens pass (D451, D452): y 1 with the drops and runs from the lens's textures (+2 D455: the frost as a layer, unbent; +4 D458: the drops sparse and larger; +8 D460: the storm's edges a soft blur; +16 D464: the frost's front and colour as measured), z the frost on the lens (0 to 1, eased), w how much the lens faces the rain"
 
 [[field]]
 name = "precip_c"
-doc = "xy unused; z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)"
+doc = "x D453: 1 with the rain's beads on wet walls (the fog pass; +2 D456: the roads' look from the mask's mips, smoothly; +4 D458: no beads within 1.5 m, on the weapon; +8 D467: more run-off under an opening; +16 D475: none of the run-off or beads where the surface mask's alpha is set: fences, trees, palms, undergrowth; +32 D479: one implementation per effect, the older rain rings off where the AtmosphereKit ones draw; +64 D481: no puddles where the surface mask's alpha marks what is not the ground, vehicles too; +128 D485: where that alpha is a half (the sandbags) only the wet darkening, no puddle, sheen, rings, film or beads); y the lens's runs as it faces level (the lens's pass, D451); z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)"
+
+[[field]]
+name = "snow_d"
+doc = "D495: the snow's shelter map (Sky::DrawSnowShelter): xy its corner (world x and z over a texel's width: texel 0's), z a texel's width (m), w its size (texels; 0: none, not read)"
+
+[[field]]
+name = "snow_e"
+doc = "D495: the shelter map's step (its compute pass only): xy the corner the last map had (texels), z the cover that grew this step on open ground, w the step's seconds (0: the last map not carried over)"
+
+[[field]]
+name = "snow_f"
+doc = "D501: the snow's trail field (SnowTrail, kSnowTrailCS): xy its corner (world x and z over a texel's width: texel 0's), z a texel's width (m), w its size (texels; 0: none or no print in it, not marched)"
+
+[[field]]
+name = "wind_fog"
+doc = "D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0 to f2): x its intensity (the weather's largest term / 5; 0: none), y 1 with it switched on (D302's blowing snow then gives way to it), zw the shift of its billows beyond the fluid's own drift (m, in the billows' turned frame, wrapped at their 8.75 m tile: the real wind's, where the fluid carries the ground fog's)"
+
+[[field]]
+name = "wind_fog_b"
+doc = "D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused"

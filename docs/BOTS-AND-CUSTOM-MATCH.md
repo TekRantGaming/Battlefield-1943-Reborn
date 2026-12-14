@@ -696,6 +696,9 @@ time; the game mode and the rotation are in the page's middle and right columns.
 | Bots | 0 to the server size, in steps of 1, shown as "8 - 4 A SIDE" | none |
 | Dynamic storm (in Weather and time) | on or off | off |
 | Storm type (in Weather and time, D224) | Storm (a thunderstorm), Hurricane | Storm |
+| Weather type (in Weather and time, D520; in place of Storm type) | Clear sky, Rain, Snow, Dust (Custom: rows set by hand) | from the weather set before |
+| Storm type (D520) | Soft (no storm: wet and dripping, a rare few flakes, settled dust; D523); Rain: Thunderstorm, Hurricane; Snow: Blizzard; Dust: Sandstorm | Soft |
+| Intensity (D520; a storm's only) | Storm - Light, Storm - Medium, Storm - Heavy, Storm - Full; Custom once the clouds, weather, wind or fog are moved | Storm - Full |
 
 ### Game mode
 

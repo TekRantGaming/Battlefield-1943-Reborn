@@ -102,10 +102,6 @@ const std::vector<Row>& Rows() {
         {N_("Unlimited"), "unlimited"}}},
       {N_("SHOW"), N_("Performance metrics"), "bf_performance_metrics",
        {{N_("Off"), "off"}, {N_("FPS only"), "fps"}, {N_("Full"), "full"}}},
-      {N_("EXPERIMENTAL"), N_("Grass and shrubs"), "native_grass", {{N_("Off"), "false"}, {N_("On"), "true"}}},
-      {N_("EXPERIMENTAL"), N_("Grass distance"), "native_grass_radius",
-       {{N_("Low"), "45.000000"}, {N_("Medium"), "90.000000"}, {N_("High"), "180.000000"},
-        {N_("Extreme"), "360.000000"}, {N_("Full map"), "1440.000000"}}},
   };
   return rows;
 }

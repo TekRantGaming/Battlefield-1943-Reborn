@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The lightning: the world's clock in slots (16 s in a storm's first stage down to 5 s in its worst), most of them
 //! with one flash of one to four strokes; where each strikes (D208: under the storm only, now and then near the
@@ -10,6 +10,13 @@
 
 // The C++'s literals and comparisons are kept as written (6.2831853f; `since >= 0 && since < 1.5`).
 #![allow(clippy::approx_constant, clippy::manual_range_contains)]
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::lightning) - see NOTICE"
+);
 
 use crate::cpp;
 use crate::maths::{lerp, smooth};
@@ -57,8 +64,20 @@ pub fn flash_in_slot(
     world: &StrikeWorld,
     by_mass: bool,
 ) -> Option<SlotFlash> {
+    flash_seeded(s, 0x1943, period, storm_strength, world, by_mass)
+}
+
+/// `flash_in_slot` with its own seed (D521: each of a step's streams draws its own).
+fn flash_seeded(
+    s: i64,
+    seed: u64,
+    period: f64,
+    storm_strength: f32,
+    world: &StrikeWorld,
+    by_mass: bool,
+) -> Option<SlotFlash> {
     let mut f = SlotFlash::default();
-    let mut state = 0x1943u64 ^ (s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut state = seed ^ (s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     if uniform(&mut state) > 0.65 + 0.35 * storm_strength {
         return None;
     }
@@ -132,6 +151,112 @@ pub fn storm_strength(weather: f32) -> f32 {
 #[inline]
 pub fn slot_period(storm_strength: f32) -> f64 {
     f64::from(lerp(16.0, 5.0, storm_strength))
+}
+
+/// D521: the lightning by a storm's intensity (the match's climate, weather_presets.h): the user, 13 Dec 2026,
+/// "Distant thunder on light, only in the clouds at Medium, clouds and strikes at Heavy, and increased frequency at
+/// Full". A step is -1 (none: the lightning by the weather, as before), 0 (no lightning) or 1 to 4 (Light, Medium,
+/// Heavy, Full). Each step runs up to two streams of slots, each with its own seed, so every player of a match still
+/// sees the same strikes:
+/// - Light: distant thunder only, one flash in 20 s, 5 to 8 km off, inside the clouds and never drawn or lit (only
+///   heard);
+/// - Medium: flashes inside the clouds, one in 4 s;
+/// - Heavy: those, and bolts to the ground, one in 5.5 s (about 11 a minute: derived, half of Full's);
+/// - Full: those, the bolts one in 2.75 s (about 21 a minute: the original's measured rate and period, AtmosphereKit's
+///   runtime.md section 17).
+///
+/// The original's in-cloud flashes (2.5 clamp((thunder - 2) / 6) a second, 2.3 to 2.5 from Medium to Full) are faint
+/// cards that add no light; ours light the clouds, so they come one in 4 s at every step from Medium (as the measured
+/// rate, nearly the same from Medium to Full).
+pub const STEPS: i32 = 4;
+pub const STEP_STREAMS: i32 = 2;
+/// What a stream's flashes are.
+pub const STREAM_OFF: i32 = 0;
+pub const STREAM_DISTANT: i32 = 1;
+pub const STREAM_IN_CLOUD: i32 = 2;
+pub const STREAM_GROUND: i32 = 3;
+
+/// A step's stream `i` (0 or 1): what its flashes are and its slots' length (seconds).
+pub fn step_stream(step: i32, i: i32) -> (i32, f64) {
+    match (step, i) {
+        (1, 0) => (STREAM_DISTANT, 20.0),
+        (2..=4, 0) => (STREAM_IN_CLOUD, 4.0),
+        (3, 1) => (STREAM_GROUND, 5.5),
+        (4, 1) => (STREAM_GROUND, 2.75),
+        _ => (STREAM_OFF, 0.0),
+    }
+}
+
+/// A step's strike is put again this many times at most where the storm would not let it fall (D521).
+pub const STEP_TRIES: u32 = 8;
+
+/// Slot `s`'s flash in a step's stream `i`, if it has one: every slot of a stream has one (drawn at the storm's full
+/// strength), made what the stream's flashes are. A strike the storm would not let fall where it was put is put again
+/// (up to `STEP_TRIES` times), so a match under a storm sees the step's full rate, each strike still where the storm is
+/// strong (the user, 14 Dec 2026, on the bolts a match saw at Heavy and Full being fewer than meant: "Yes, match it").
+pub fn flash_in_step_slot(step: i32, i: i32, s: i64, world: &StrikeWorld, by_mass: bool) -> Option<SlotFlash> {
+    let (kind, period) = step_stream(step, i);
+    if kind == STREAM_OFF || s < 0 {
+        return None;
+    }
+    let mut f = (0..STEP_TRIES).find_map(|t| {
+        flash_seeded(s, 0x1943_0521 + i as u64 * 0x51ed + t as u64 * 0x9e37_79b9, period, 1.0, world, by_mass)
+    })?;
+    match kind {
+        STREAM_DISTANT => {
+            // Far off: 5 to 8 km, the thunder 15 to 23 s after its unseen flash.
+            f.bolt = false;
+            f.far = 5000.0 + 3000.0 * ((f.shape >> 40) as f32 / (1u64 << 24) as f32);
+        }
+        STREAM_IN_CLOUD => f.bolt = false,
+        _ => f.bolt = true,
+    }
+    Some(f)
+}
+
+/// The strikes of a step's streams that start after `from` and by `to`, into `out` (as many as it holds); how many.
+pub fn step_strikes(
+    step: i32,
+    from: f64,
+    to: f64,
+    world: &StrikeWorld,
+    by_mass: bool,
+    out: &mut [Strike],
+) -> usize {
+    let mut n = 0usize;
+    if to <= from || to < 0.0 {
+        return 0;
+    }
+    for i in 0..STEP_STREAMS {
+        let (kind, period) = step_stream(step, i);
+        if kind == STREAM_OFF {
+            continue;
+        }
+        let mut s = cpp::max(0i64, cpp::trunc_i64(from / period).wrapping_sub(1));
+        let last = cpp::trunc_i64(to / period);
+        while s <= last && n < out.len() {
+            let flash = flash_in_step_slot(step, i, s, world, by_mass);
+            s = s.wrapping_add(1);
+            let Some(f) = flash else { continue };
+            if f.at <= from || f.at > to {
+                continue;
+            }
+            let mut sum = 0.0f32;
+            for k in 0..f.strokes as usize {
+                sum += f.amp[k];
+            }
+            out[n] = Strike {
+                at: f.at,
+                x: f.angle.sin() * f.far,
+                z: f.angle.cos() * f.far,
+                strokes: f.strokes,
+                strength: cpp::min(1.0, sum / 2.0),
+                bolt: f.bolt,
+            };
+            n += 1;
+        }
+    }
+    n
 }
 
 /// A strike for the game's sounds and the like (`#[repr(C)]`: the renderer's `LightningStrike`).
@@ -219,9 +344,34 @@ pub struct SkyFlash {
     pub z: f32,
 }
 
+/// D457: the share of the strikes gone as what falls turns to snow (`snow_share`: the snow's share of it, 0 rain to 1
+/// snow): none up to 15% snow, all from 85% (the owner: "We don't have lightning during a blizzard, do we? I don't
+/// think that exists.").
+#[inline]
+pub fn snow_quiet(snow_share: f32) -> f32 {
+    smooth(0.15, 0.85, snow_share)
+}
+
+/// D457: whether the strike (or flash) starting at `at` on the world's clock is kept at that snow share: each by its
+/// own fixed number against `snow_quiet`, so as the snow's share grows the strikes thin out one by one, every player
+/// alike, none cut short or brought back in a jump while the share moves slowly.
+pub fn kept_in_snow(at: f64, snow_share: f32) -> bool {
+    let gone = snow_quiet(snow_share);
+    if !(gone > 0.0) {
+        return true;
+    }
+    let mut state = at.to_bits() ^ 0x5a0e_1943_d457_0001;
+    uniform(&mut state) > gone
+}
+
 /// The sky's flash at `seconds` of the world's clock at the weather `weather`: each stroke swells in a few hundredths of
 /// a second and dies away over half a second; a strike far off lights the scene less (a quarter at 9 km).
 pub fn sky_flash_at(seconds: f64, weather: f32, world: &StrikeWorld, by_mass: bool) -> SkyFlash {
+    sky_flash_at_snow(seconds, weather, world, by_mass, 0.0)
+}
+
+/// `sky_flash_at` with the flashes `kept_in_snow` at the snow's share `snow_share` only (D457).
+pub fn sky_flash_at_snow(seconds: f64, weather: f32, world: &StrikeWorld, by_mass: bool, snow_share: f32) -> SkyFlash {
     let out = SkyFlash::default();
     let storm = storm_strength(weather);
     if storm <= 0.0 || seconds < 0.0 {
@@ -231,7 +381,7 @@ pub fn sky_flash_at(seconds: f64, weather: f32, world: &StrikeWorld, by_mass: bo
     let slot = cpp::trunc_i64(seconds / period);
     let mut s = slot;
     while s >= slot.wrapping_sub(1) && s >= 0 {
-        if let Some(f) = flash_in_slot(s, period, storm, world, by_mass) {
+        if let Some(f) = flash_in_slot(s, period, storm, world, by_mass).filter(|f| kept_in_snow(f.at, snow_share)) {
             let dt = seconds - f.at;
             let mut light = 0.0f32;
             for k in 0..f.strokes {
@@ -255,6 +405,51 @@ pub fn sky_flash_at(seconds: f64, weather: f32, world: &StrikeWorld, by_mass: bo
         s -= 1;
     }
     out
+}
+
+/// The sky's flash at `seconds` at a step (D521): the brightest of its streams' seen flashes (a distant flash is only
+/// heard).
+pub fn step_sky_flash_at(step: i32, seconds: f64, world: &StrikeWorld, by_mass: bool) -> SkyFlash {
+    let mut out = SkyFlash::default();
+    if seconds < 0.0 {
+        return out;
+    }
+    for i in 0..STEP_STREAMS {
+        let (kind, period) = step_stream(step, i);
+        if kind == STREAM_OFF || kind == STREAM_DISTANT {
+            continue;
+        }
+        let slot = cpp::trunc_i64(seconds / period);
+        let mut s = slot;
+        while s >= slot.wrapping_sub(1) && s >= 0 {
+            if let Some(f) = flash_in_step_slot(step, i, s, world, by_mass) {
+                let light = flash_light(&f, seconds);
+                if light > 0.004 && light > out.light {
+                    out = SkyFlash {
+                        light,
+                        x: f.angle.sin() * f.far,
+                        z: f.angle.cos() * f.far,
+                    };
+                }
+            }
+            s -= 1;
+        }
+    }
+    out
+}
+
+/// A flash's light on the scene at `seconds` (sky_flash_at's: each stroke's swell and fall, less far off).
+fn flash_light(f: &SlotFlash, seconds: f64) -> f32 {
+    let dt = seconds - f.at;
+    let mut light = 0.0f32;
+    for k in 0..f.strokes {
+        let amp = f.amp[k as usize];
+        let since = dt - f64::from(k) * 0.12;
+        if since >= 0.0 && since < 1.5 {
+            light += amp * 0.6 * ((1.0 - (-since * 45.0).exp()) * (-since * 6.0).exp()) as f32;
+        }
+    }
+    light * (1.0 - 0.75 * smooth(1500.0, 9000.0, f.far))
 }
 
 /// How bright the bolt is `dt` seconds into its flash: each stroke a sharp light (it flickers), and faint between them
@@ -490,6 +685,75 @@ mod tests {
             .filter(|i| sky_flash_at(f64::from(*i) * 0.1, 1.0, &w, false).light > 0.0)
             .count();
         assert!(lit > 100, "{lit}");
+    }
+
+    #[test]
+    fn steps_follow_the_users_rule() {
+        let w = StrikeWorld::default();
+        let mut out = [Strike::default(); 512];
+        let count = |step: i32, out: &mut [Strike]| {
+            let n = step_strikes(step, 0.0, 600.0, &w, false, out);
+            let bolts = out[..n].iter().filter(|s| s.bolt).count();
+            (n, bolts)
+        };
+        // None at 0; Light: heard only, none seen, none a bolt, all 5 to 8 km off.
+        assert_eq!(count(0, &mut out), (0, 0));
+        let (n, bolts) = count(1, &mut out);
+        assert!(n >= 20 && bolts == 0, "light {n} {bolts}");
+        for s in &out[..n] {
+            let d = s.x.hypot(s.z);
+            assert!((5000.0..=8000.0).contains(&d), "light far {d}");
+        }
+        for t in 0..6000 {
+            assert_eq!(step_sky_flash_at(1, f64::from(t) * 0.1, &w, false).light, 0.0);
+        }
+        // Medium: in the clouds only; Heavy: bolts too, about 11 a minute; Full: about 21.
+        let (n, bolts) = count(2, &mut out);
+        assert!(n >= 140 && bolts == 0, "medium {n} {bolts}");
+        let (_, heavy) = count(3, &mut out);
+        let (_, full) = count(4, &mut out);
+        assert!((100..=110).contains(&heavy), "heavy {heavy}");
+        assert!((210..=219).contains(&full), "full {full}");
+        assert!((0..600).any(|t| step_sky_flash_at(2, f64::from(t), &w, false).light > 0.1));
+        // Under a storm (placed in it, kept where it is strong): the step's full rate still, put again where needed.
+        let mut ws = StrikeWorld::default();
+        ws.storm.on = true;
+        ws.storm.radius = 6000.0;
+        ws.storm.gain = 1.0;
+        let n = step_strikes(4, 0.0, 600.0, &ws, false, &mut out);
+        let bolts = out[..n].iter().filter(|s| s.bolt).count();
+        assert!((200..=219).contains(&bolts), "full under a storm {bolts}");
+    }
+
+    #[test]
+    fn snow_fades_the_lightning_out() {
+        // D457: all in rain, none in snow, fewer in between, each strike kept or not as the share moves (no jumps).
+        let w = StrikeWorld::default();
+        let mut out = [Strike::default(); 128];
+        let n = strikes(0.0, 1200.0, 1.0, &w, false, &mut out);
+        let kept = |share: f32| out[..n].iter().filter(|s| kept_in_snow(s.at, share)).count();
+        assert_eq!(kept(0.0), n);
+        assert_eq!(kept(0.15), n);
+        assert_eq!(kept(1.0), 0);
+        assert_eq!(kept(0.85), 0);
+        let half = kept(0.5);
+        assert!(half > n / 4 && half < 3 * n / 4, "{half} of {n}");
+        // Monotone: a strike gone at a share is gone at every greater share.
+        for s in &out[..n] {
+            let mut was = true;
+            for i in 0..=20 {
+                let k = kept_in_snow(s.at, i as f32 / 20.0);
+                assert!(was || !k);
+                was = k;
+            }
+        }
+        let lit = |share: f32| {
+            (0..6000).filter(|i| sky_flash_at_snow(f64::from(*i) * 0.1, 1.0, &w, false, share).light > 0.0).count()
+        };
+        assert_eq!(lit(0.0), (0..6000).filter(|i| sky_flash_at(f64::from(*i) * 0.1, 1.0, &w, false).light > 0.0).count());
+        assert!(lit(0.0) > 100);
+        assert_eq!(lit(1.0), 0);
+        assert!(lit(0.5) < lit(0.0) && lit(0.5) > 0);
     }
 
     #[test]

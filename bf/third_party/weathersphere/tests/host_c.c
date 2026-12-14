@@ -1,5 +1,5 @@
-/* SPDX-License-Identifier: MIT OR Apache-2.0 */
-/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE. */
+/* SPDX-License-Identifier: LicenseRef-WeatherSphere */
+/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE. */
 /* The host's C table (weathersphere/host.h) compiled as C and filled: built and run by CMake when WeatherSphere is the
    top-level project (ctest). */
 #include <stdio.h>

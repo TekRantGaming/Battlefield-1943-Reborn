@@ -92,7 +92,7 @@ namespace {
 //   <x>,<z>[,<radius>[,<step>[,<lines>]]]: the ground along <lines> straight lines out from x, z (16, from +x toward
 //     +z), every <step> m (2) to <radius> m (60);
 //   grid,<x0>,<z0>,<x1>,<z1>,<step>: a grid of the ground, one line per row of z;
-// from the grass's height probe (grass must be on), each line logged as heights over the water.
+// from the renderer's height probe (NativeXRenderer GroundProbe), each line logged as heights over the water.
 struct ShoreLine {
   std::string label;
   std::vector<std::pair<float, float>> points;
@@ -205,7 +205,7 @@ void ShoreScanFrame() {
   if (s.asked) {
     uint32_t id = 0;
     float ground = 0;
-    if (!native_x_renderer::GrassProbeResult(&id, &ground) || id != s.probe) return;
+    if (!native_x_renderer::GroundProbeResult(&id, &ground) || id != s.probe) return;
     s.asked = false;
     s.text += fmt::format(" {:+.1f}", ground - sea);
     if (++s.sample >= s.lines[s.line].points.size()) {
@@ -219,7 +219,7 @@ void ShoreScanFrame() {
     }
   }
   const auto& p = s.lines[s.line].points[s.sample];
-  native_x_renderer::GrassProbe(p.first, p.second, ++s.probe);
+  native_x_renderer::GroundProbe(p.first, p.second, ++s.probe);
   s.asked = true;
 }
 }  // namespace

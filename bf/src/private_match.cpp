@@ -206,6 +206,7 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_DEV_MOVE_LOW_PORTS=", 22) == 0 ||  // under Wine (0.4.8.6)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_DEADOBJ_TEST=", 20) == 0 ||  // a fault: the restart test
                               _wcsnicmp(entry.c_str(), L"BF_DEV_SQUAD_AS=", 16) == 0 ||  // squads' tests (squads.cpp)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_STORM_WANDER=", 20) == 0 ||  // D522's timer, short
                               _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0;
 #else
       const bool for_server = false;
@@ -439,7 +440,9 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   };
   if (o.lan) args.push_back({"--bf_lan_backend", "true"});
   // The map editor app's match: its backend answers this PC only, on ports of its own (lan_backend.cpp).
-  if (o.lan && o.local) args.push_back({"--bf_lan_backend_local", "true"});
+  // Test runs and the map editor (BF_LOOPBACK_ONLY, bf1943-editor.exe sets it) too: its LAN backend listened on every
+  // address (TCP 18241, UDP 18250) and made Windows add a firewall rule pair for each new program path (slice 16).
+  if (o.lan && (o.local || LoopbackOnly())) args.push_back({"--bf_lan_backend_local", "true"});
   if (o.lan && o.lan_port > 0) args.push_back({"--bf_lan_backend_port", std::to_string(o.lan_port)});
   // The map editor's match (map_editor.cpp): this game's maps folder and the editor's reload requests.
   if (!o.maps_dir.empty()) args.push_back({"--bf_maps_dir", o.maps_dir, true});
@@ -470,6 +473,9 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
            {"--bf_world_dynamic_storm", o.dynamic_storm ? "true" : "false"},
            {"--bf_world_storm_type", std::to_string(std::clamp(o.storm_type, 0, 1))},  // D224
            {"--bf_world_weather_system", o.weather_system ? "true" : "false"},        // D254
+           {"--bf_world_weather_preset", o.weather_preset.empty() ? "none" : o.weather_preset},  // by category (13 Dec 2026)
+           {"--bf_world_temperature", number(o.temperature)},
+           {"--bf_world_dust", number(o.dust)},
            // As the server manager's: 0 automatic (the map's own scaled to the size), -1 the map's own (match_rules.cpp).
            {"--bf_match_tickets", o.tickets > 0 ? std::to_string(std::min(o.tickets, 9999)) : o.tickets < 0 ? "-1" : "0"},
            {"--bf_match_time_limit", std::to_string(std::clamp(o.time_limit, 0, 600))},

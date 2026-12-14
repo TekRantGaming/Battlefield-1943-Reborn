@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // NativeXRenderer - the clouds' mass as particles (cloud_mass.h; D232).
 
@@ -16,6 +16,7 @@
 
 #include "glsl.h"
 #include "weathersphere_glsl.h"  // the GLSL, embedded from WeatherSphere's shaders/ at build time
+#include "weathersphere_notice.h"  // the NOTICE's ID and marks (generated from NOTICE at configure time)
 #include "weathersphere/blocks/cloud_mass_constants.h"  // the constant block (WeatherSphere's spec/blocks)
 
 using namespace Diligent;
@@ -53,6 +54,7 @@ int TestCloudMassShaders() {
 }
 
 bool CloudMass::Initialize(IRenderDevice* device) {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("diligent cloud mass"));  // (see NOTICE)
   if (ready_) return true;
   BufferDesc cb;
   cb.Name = "NativeXRenderer cloud mass constants";

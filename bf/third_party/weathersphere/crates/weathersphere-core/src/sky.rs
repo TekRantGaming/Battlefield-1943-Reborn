@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The sky's CPU maths (the layout plan's step 6, ported from the renderer's sky.cpp operation for operation, so every
 //! float is the same):
@@ -22,6 +22,13 @@
     clippy::neg_multiply,
     clippy::needless_range_loop
 )]
+
+/// WeatherSphere's notice mark for this module (see NOTICE), kept in the library by `crate::NOTICE_MARKS`.
+pub(crate) const NOTICE_MARK: &str = concat!(
+    "WeatherSphere ",
+    env!("WEATHERSPHERE_NOTICE_ID"),
+    " (core::sky) - see NOTICE"
+);
 
 use crate::cpp;
 use crate::maths::{lerp, smooth};
@@ -531,6 +538,67 @@ pub fn cloud_cover(cover_set: f32, outside: f32, deck_set: f32, old_types: bool)
     }
 }
 
+// ---- the distance fog
+
+/// D444: the distance fog's haze as the fog pass has it (`fog_a.x`, `fog_a.y`): a density at the sea thinning upward.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DistanceFog {
+    /// The density at the sea, 1/m (what is `d` metres off shows by `exp(-density * d)` near the sea).
+    pub density: f32,
+    /// How high it thins to 1/e, m.
+    pub height: f32,
+}
+
+/// D444: the distance fog for the fog's setting `fog` (0 to 1) and the storm's mist `mist` (0 to 1).
+///
+/// Before (`old`): the setting squared times 0.0035/m, to a sight of about 860 m at its most (to a 5% contrast,
+/// 3 / density): the fog only ever thickened toward the map's edge (the user, 12 Dec 2026: "For distant fog, it never
+/// gets closer to the player camera like it should, it only increases it's density at the edge of the map").
+///
+/// Now AtmosphereKit's measured fog response (its runtime.md, the weather controls: a distance fog of `0.012 f^2` and
+/// a volumetric one of `0.01 f^2` per metre, here as one): `0.022 f^2`, a sight of about 3.4 km at 0.2, 550 m at 0.5,
+/// 210 m at 0.8 and 136 m at 1 (half of what stands 31 m off hidden). And the thicker the lower (a fog lies on the
+/// ground: thinning to 1/e over 200 m at its most, 500 m with none), so over a light one the sky still shows, and from
+/// high up the ground. The storm's mist as before (with no fog set the same, whatever `old`).
+pub fn distance_fog(fog: f32, mist: f32, old: bool) -> DistanceFog {
+    let fog = cpp::clamp(fog, 0.0, 1.0);
+    let height = lerp(500.0, 300.0, mist * (1.0 - fog));
+    if old {
+        return DistanceFog {
+            density: fog * fog * 0.0035 + mist * 0.0006,
+            height,
+        };
+    }
+    DistanceFog {
+        density: fog * fog * 0.022 + mist * 0.0006,
+        height: lerp(height, 200.0, fog),
+    }
+}
+
+/// D444: the air's haze in the world (D296's `air_a.y`, 1/m at the sea) with the haze setting `haze` (0 to 1, the
+/// weather menu's Haze, not the match's) over `density`, the air's own (D296: from the sky's haze, the fog's setting and
+/// the weather). The haze is the air's light and colour laid over all the world by its distance, as D296's volume
+/// does: far things soften and pale into the sky's colour at the horizon, nearer ones less.
+///
+/// Before (`old`): the setting as the fog's setting feeds the sky's haze (5 a whole setting, D296's half of it: 2.5 x
+/// 2e-4/m on top), at most 7e-4/m, a sight of over 4 km: on a map a kilometre or two across it touched only the far
+/// edge (the user, 12 Dec 2026: "the Atmospheric Haze should work the same way too, giving a distant blur in the world,
+/// not just a band near the map edge"). Now a haze's own range, from the air's alone to a thick haze's sight of about
+/// a kilometre (to a 5% contrast, 3 / density): `0.0028 haze^1.5` more, so 6.7 km at 0.2, 2.5 km at 0.5, 1.4 km at
+/// 0.8 and 1 km at 1 (what stands 500 m off shows by 55% at 0.5, 22% at 1). None set: the air's own, whatever `old`.
+pub fn air_haze(density: f32, haze: f32, old: bool) -> f32 {
+    let haze = if haze.is_nan() { 0.0 } else { cpp::clamp(haze, 0.0, 1.0) };
+    if haze <= 0.0 {
+        return density;
+    }
+    if old {
+        density + 5e-4 * haze
+    } else {
+        density + 0.0028 * haze * haze.sqrt()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,5 +659,40 @@ mod tests {
         assert!(d.deck > 0.999);
         assert_eq!(cloud_cover(0.95, 0.0, 0.5, false).deck, 0.5);
         assert_eq!(cloud_cover(0.95, 0.0, 0.5, true).deck, 0.0);
+    }
+
+    #[test]
+    fn distance_fog_closes_in() {
+        // None set: nothing, or the storm's mist alone, old or new alike.
+        for old in [false, true] {
+            assert_eq!(distance_fog(0.0, 0.0, old).density, 0.0);
+            assert_eq!(distance_fog(0.0, 0.5, old), distance_fog(0.0, 0.5, !old));
+        }
+        // As before with `old`.
+        let o = distance_fog(1.0, 0.0, true);
+        assert_eq!((o.density, o.height), (0.0035, 500.0));
+        // A sight (to 5%: 3 / density) of some 140 m at the most, some 550 m at half.
+        let n = distance_fog(1.0, 0.0, false);
+        assert!((3.0 / n.density - 136.0).abs() < 2.0 && n.height == 200.0);
+        assert!((3.0 / distance_fog(0.5, 0.0, false).density - 545.0).abs() < 5.0);
+        // Ever thicker with the setting.
+        let mut was = 0.0;
+        for i in 1..=20 {
+            let d = distance_fog(i as f32 / 20.0, 0.3, false).density;
+            assert!(d > was);
+            was = d;
+        }
+    }
+
+    #[test]
+    fn air_haze_reaches_in() {
+        for old in [false, true] {
+            assert_eq!(air_haze(2e-4, 0.0, old), 2e-4);
+            assert_eq!(air_haze(2e-4, f32::NAN, old), 2e-4);
+        }
+        assert!((air_haze(0.0, 1.0, true) - 5e-4).abs() < 1e-9);
+        // A sight of about a kilometre at the most, 2.5 km at half.
+        assert!((3.0 / air_haze(2e-4, 1.0, false) - 1000.0).abs() < 10.0);
+        assert!((3.0 / air_haze(2e-4, 0.5, false) - 2500.0).abs() < 100.0);
     }
 }

@@ -1,5 +1,5 @@
-/* SPDX-License-Identifier: MIT OR Apache-2.0 */
-/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE. */
+/* SPDX-License-Identifier: LicenseRef-WeatherSphere */
+/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE. */
 /*
  * The C interface of WeatherSphere's core (crates/weathersphere-ffi, a static library). Written by hand and kept in
  * step with crates/weathersphere-ffi/src/lib.rs (a test there checks that every name is declared here).
@@ -42,6 +42,12 @@ typedef struct WsWeatherState {
 
 /* The core's version, e.g. "0.1.0": a static string, never null, not to be freed. */
 const char* ws_version(void);
+
+/* WeatherSphere's NOTICE (UTF-8; LICENSE's condition: it goes, unchanged, with every copy) and its ID
+ * ("WS-NOTICE-BF1943-" and 8 hex digits of its permission line's SHA-256): static strings, never null, not to be
+ * freed. The library is not built without the NOTICE. */
+const char* ws_notice(void);
+const char* ws_notice_id(void);
 
 /* The default weather state (a fair afternoon: cover 0.35, wind 0.3, cloud base 250 m). */
 WsWeatherState ws_weather_state_default(void);
@@ -203,6 +209,62 @@ bool ws_mix_map_area(const double* xz, size_t count, float* x, float* z, float* 
  * the first `capacity` (x, z pairs) to `groups`. */
 size_t ws_mix_player_groups(const float* xz, size_t count, float* groups, size_t capacity);
 
+/* ==== The weather's sounds as the reference data plays them (crates/weathersphere-core/src/sound_set.rs) ====
+ * AtmosphereKit's measured sound set (its weather_sounds_sample.json; docs/runtime.md sections 8 and 8.1) over the
+ * measured CC0 set of recordings (data/sounds/weather): beds by the rain, wind and thunder drivers on four world axes,
+ * rain hits, each strike's thunder 0.15 s a km after it, the shelter's volume and low pass; no ducking. The caller owns
+ * the decoded clips (48 kHz interleaved 16-bit stereo), the threads and the locking. */
+
+#define WS_SOUND_SET_CLIPS 20
+#define WS_SOUND_SET_BEDS 15
+
+/* What the host says (ws_sound_set_inputs). The drivers 0 to 1: rain and snow the share of what falls, wind
+ * (speed m/s - 0.5) / 16, thunder sqrt(strikes a minute / the most). shelter 0 open to 1 inside. right and forward:
+ * the listener's (world, y up) when view_known. upwind: where the wind comes from (world x, z). volume: the player's
+ * weather volume 0 to 1. audible false: the whole faded out over fade_out_s, true: in over fade_in_s (seconds). */
+typedef struct WsSoundSetInputs {
+  float rain, snow, wind, thunder;
+  float shelter;
+  bool view_known;
+  float right[3], forward[3];
+  float upwind[2];
+  float volume;
+  bool audible;
+  float fade_out_s, fade_in_s;
+} WsSoundSetInputs;
+/* What it plays now: each bed's gain heard (before its volume and the master), the rain hits and thunders sounding,
+ * the thunders on their way, the shelter, the whole's volume (the player's times the fade), the fade, the drivers. */
+typedef struct WsSoundSetStats {
+  float beds[WS_SOUND_SET_BEDS];
+  uint32_t hits, thunders, thunders_coming;
+  float shelter, volume, fade;
+  float rain, wind, thunder;
+} WsSoundSetStats;
+WS_STATIC_ASSERT(sizeof(WsSoundSetInputs) == 72, "WsSoundSetInputs' layout");
+WS_STATIC_ASSERT(sizeof(WsSoundSetStats) == 96, "WsSoundSetStats' layout");
+typedef struct WsSoundSet WsSoundSet;
+
+/* Clip `clip`'s file under the sounds' folder ("rain/LightRain_1.ogg", ...); null for a number that is not a clip. */
+const char* ws_sound_set_clip_file(int32_t clip);
+/* Whether clip `clip` is a bed (played round and round) rather than a one-shot. */
+bool ws_sound_set_clip_loops(int32_t clip);
+/* Bed `bed`'s name, for logs; null for a number that is not a bed. */
+const char* ws_sound_set_bed_name(int32_t bed);
+WsSoundSetInputs ws_sound_set_inputs_default(void);
+/* A new silent set (free it with ws_sound_set_free); its random numbers from `seed`. */
+WsSoundSet* ws_sound_set_new(uint64_t seed);
+void ws_sound_set_free(WsSoundSet* s);
+void ws_sound_set_inputs(WsSoundSet* s, const WsSoundSetInputs* inputs);
+/* A strike `km` away; `placed`: from the world way (x, z) from the listener. Its thunder 0.15 s a km later; none past
+ * 25 km. */
+void ws_sound_set_thunder(WsSoundSet* s, float km, bool placed, float x, float z);
+/* Drops the one-shots sounding and the thunder on its way. */
+void ws_sound_set_hush(WsSoundSet* s);
+WsSoundSetStats ws_sound_set_stats(const WsSoundSet* s);
+/* One block: `n` samples (at most WS_BLOCK) added into `add` (5.1; the centre and LFE untouched); `clips`
+ * WS_SOUND_SET_CLIPS pointers, each null while not decoded. Returns the samples mixed. */
+int32_t ws_sound_set_mix(WsSoundSet* s, const WsWave* const* clips, int32_t n, float add[][WS_BLOCK]);
+
 /* ==== The weather state's wire encoding (crates/weathersphere-core/src/codec.rs) ====
  * For the sync between a match's host and every player's game; big endian; each part added later stands last, so a
  * peer from before it sends and reads none. The caller owns the sockets and the framing it shares with other
@@ -312,6 +374,66 @@ WS_STATIC_ASSERT(sizeof(WsSticks) == 8, "WsSticks' layout");
  * wander of up to a tenth of its travel and, every second or two, a bump of up to a third of it. The right stick: the
  * same kind at its own pace; on a stick at rest the nudge starts from the edge of a game's dead zone (0.265). */
 WsSticks ws_buffet_sticks(WsSticks sticks, double t, float rough);
+
+/* ==== The weather particles (backends/diligent/particles.h; the parity plan) ====
+ * An emitter's numbers: the particle block's e_life, e_size, e_vel, e_force, e_shape, e_grow, e_look, e_spawn,
+ * e_spawn2, e_draw, e_bubble, e_fade and e_motion entries in that order (spec/blocks/particle_constants.toml). */
+typedef struct WsEmitter {
+  float numbers[13][4];
+} WsEmitter;
+WS_STATIC_ASSERT(sizeof(WsEmitter) == 208, "WsEmitter's layout");
+
+/* Emitter `kind` (0 roof drips, 1 their splashes, 2 a lightning bolt: its point the strike, its normal the bolt's
+ * way down; 3 to 14 the weather's, D434 to D437, at full rain and snow; others all zero) at the host's points
+ * first .. first + count, its sprites the array texture's `layer`. */
+WsEmitter ws_particle_emitter(int32_t kind, uint32_t first, uint32_t count, float layer);
+/* D434 to D437: the weather we spawn by (each 0 to 1 but the wind). */
+typedef struct WsWeatherNow {
+  float rain, snow, wet;  /* falling at the eye; how wet the surfaces are */
+  float wind_mps;         /* the wind's speed, its gusts in */
+  float quality;          /* the counts' scale: 0.2, 0.3, 0.6, 1.0, 1.1 low to highest */
+} WsWeatherNow;
+/* The weather's emitters, kind 3 rain streaks (a bubble round the eye that stands in the world), 4 their splash
+ * crowns, 5 the droplets, 6 wet spots, 7 puddle splashes, 8 eave drips, 9 their splashes, 10 run-off streams, 11 near
+ * snow, 12 far snow, 13 blowing snow, 14 sleet, 15 (D467) the openings' drips, 16 (D496) the stuck snow: the numbers for the weather now, the
+ * host's spawn rate a second in *rate (0 for a bubble: it keeps its own) and the ring's size in *slots (from the
+ * quality alone). Null rate or slots: not set. */
+WsEmitter ws_particle_weather_emitter(int32_t kind, WsWeatherNow weather, float* rate, uint32_t* slots);
+/* The gusts' factor on the wind at t seconds (measured: intensity 0.25, pace 0.5): about 0.85 to 1.2. */
+float ws_particle_gust(double t, float intensity, float pace);
+/* The measured drift's share of an emitter's full speed (rain 18, snow 15 m/s): (W / 10)^1.5, W = (speed - 0.5) / 1.6. */
+float ws_particle_drift_share(float speed_mps);
+/* A roof drip line's drips a second: 250 a metre raining, 1 % of that wet, plus `constant`, times `quality` (0.2,
+ * 0.3, 0.6, 1.0, 1.1 low to highest). */
+float ws_drip_rate(float length_m, float raining, float wet, float constant, float quality);
+/* Its splashes a second: the drip rate times splash_points / points. */
+float ws_splash_rate(float drip_rate, uint32_t splash_points, uint32_t points);
+/* How many to spawn this step; *carry keeps the fraction between steps (start at 0). */
+uint32_t ws_spawn_count(float rate, float dt, float* carry);
+/* An emitter's ring size for `rate` a second and its longest life (s). */
+uint32_t ws_particle_slots(float rate, float longest_life);
+
+/* A cloud-to-ground strike as measured (weathersphere_core::strikes): rolls every 2.14-6.43 s on the world's clock,
+ * striking when the thunder value (0-10) beats a draw from 5 to 10. The bolt, the flash's light and the thunder all
+ * follow this one event. The strike's place: `distance` metres from the eye on the cloud base, along the eye's
+ * heading turned by `bearing` degrees (the host latches the heading when the strike starts). */
+typedef struct WsParityStrike {
+  double start;             /* on the world's clock (s) */
+  float flash_length;       /* s, 1.75-2.2; the bolt lives 1.1 times it */
+  float distance, bearing;  /* m (1550-6500); degrees (-100-100) */
+  float down[3];            /* the bolt's way down (unit, y up), within 55 degrees of straight down */
+  uint32_t seed;
+  float light_at_distance;  /* 0.15-1 */
+  float thunder_volume;     /* 1.3 near to 0.4 far */
+  float thunder_delay;      /* s: 0.15 a km */
+} WsParityStrike;
+WS_STATIC_ASSERT(sizeof(WsParityStrike) == 48, "WsParityStrike's layout");
+
+/* The strikes alive at `seconds` (at most two, the newest first) into out[2]; how many. */
+uint32_t ws_parity_strikes(double seconds, float thunder, WsParityStrike* out);
+/* A strike's light at `seconds`, 0 to about 2: (b (1 + flicker))^3 at distance, b peaking at 0.177 of the flash.
+ * The host's light is 5 times this times its scene brightness. */
+float ws_parity_flash_light(const WsParityStrike* strike, double seconds);
 
 /* ==== The renderer's CPU maths (layout plan, step 6) ====
  * Ported from Battlefield 1943 Reborn's renderer (native-x-renderer sky.cpp and storm.h), operation for operation:
@@ -442,6 +564,19 @@ typedef struct WsCloudCover {
   float cumulus, deck, cover;
 } WsCloudCover;
 WsCloudCover ws_cloud_cover(float cover_set, float outside, float deck_set, bool old_types);
+/* D444: the distance fog's haze (the fog pass's fog_a.x, fog_a.y) for the fog's setting and the storm's mist (0 to 1):
+ * its density at the sea (1/m) and how high it thins to 1/e (m). AtmosphereKit's measured response, 0.022 per metre
+ * times the setting squared (a sight of some 140 m at the most), the thicker the lower; `old`: as before D444 (0.0035,
+ * a sight of some 860 m at the most). */
+typedef struct WsDistanceFog {
+  float density, height;
+} WsDistanceFog;
+WS_STATIC_ASSERT(sizeof(WsDistanceFog) == 8, "WsDistanceFog's layout");
+WsDistanceFog ws_distance_fog(float fog, float mist, bool old);
+/* D444: the air's haze in the world (D296's air_a.y, 1/m at the sea) with the weather menu's Haze (0 to 1) over the
+ * air's own `density`: up to 0.0028 more (a sight of about a kilometre); `old`: as the fog's setting feeds the sky's
+ * haze (5e-4 more at the most). 0: `density`. */
+float ws_air_haze(float density, float haze, bool old);
 
 /* ---- The lightning (lightning.rs; D192, D208, D211, D212, D213, D225, D232). All from the world's clock and fixed
  * seeds: every player of a match sees the same strikes. A null WsStrikeWorld: no storm, no players' groups. */
@@ -496,6 +631,11 @@ uint32_t ws_lightning_strikes(double from, double to, float weather, const WsStr
                               WsLightningStrike* out, uint32_t max);
 /* The sky's flash at `seconds` of the world's clock at the weather `weather`. */
 WsSkyFlash ws_sky_flash_at(double seconds, float weather, const WsStrikeWorld* world, bool by_mass);
+/* D457: ws_sky_flash_at with only the flashes kept at the snow's share `snow_share` of what falls (0 rain, 1 snow). */
+WsSkyFlash ws_sky_flash_at_snow(double seconds, float weather, const WsStrikeWorld* world, bool by_mass, float snow_share);
+/* D457: whether the strike or flash starting at `at` (the world's clock) is kept at the snow's share `snow_share`: all
+ * up to 0.15, none from 0.85, each by its own fixed number between, so they thin out one by one. */
+bool ws_lightning_kept_in_snow(double at, float snow_share);
 /* How bright a flash's bolt is `dt` seconds into it (0: none now). */
 float ws_bolt_light(const WsSlotFlash* f, double dt);
 /* D192: the bolt of a strike `dist` metres off, its foot at `foot` (x, the sea's height, z), its top at the cloud base
@@ -503,6 +643,20 @@ float ws_bolt_light(const WsSlotFlash* f, double dt);
 uint32_t ws_bolt_shape(uint64_t seed, const float* foot, float base, float dist, WsBoltPiece* out, uint32_t max);
 /* D211: an in-cloud strike's channel crawling under the cloud base from `start`, into `out`; how many. */
 uint32_t ws_crawler_shape(uint64_t seed, const float* start, float dist, WsBoltPiece* out, uint32_t max);
+/* D521: the lightning by a storm's intensity step (-1 by the weather, 0 none, 1 to 4 Light to Full; lightning.rs
+ * step_stream). A step's stream `i` (0 or 1): what its flashes are, its slots' length into `period`. */
+#define WS_STREAM_OFF 0
+#define WS_STREAM_DISTANT 1  /* heard only */
+#define WS_STREAM_IN_CLOUD 2
+#define WS_STREAM_GROUND 3
+int32_t ws_step_stream(int32_t step, int32_t i, double* period);
+/* Slot `s`'s flash in a step's stream `i` into `out`: false if it has none. */
+bool ws_flash_in_step_slot(int32_t step, int32_t i, int64_t s, const WsStrikeWorld* world, bool by_mass, WsSlotFlash* out);
+/* A step's strikes that start after `from` and by `to` into `out`, at most `max`; how many. */
+uint32_t ws_step_strikes(int32_t step, double from, double to, const WsStrikeWorld* world, bool by_mass,
+                         WsLightningStrike* out, uint32_t max);
+/* The sky's flash at `seconds` at a step (a distant flash is only heard). */
+WsSkyFlash ws_step_sky_flash_at(int32_t step, double seconds, const WsStrikeWorld* world, bool by_mass);
 
 #ifdef __cplusplus
 }

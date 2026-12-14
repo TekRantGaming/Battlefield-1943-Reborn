@@ -92,6 +92,13 @@ function Copy-Licences([string]$dest) {
     Copy-Item (Join-Path $root "LICENSE-MIT-EARLIER.md") (Join-Path $l "Battlefield 1943 Reborn (MIT, before 25 Nov 2026).md")
     Copy-Item (Join-Path $nxr "LICENSE") (Join-Path $l "NativeXRenderer.txt")
     Copy-Item (Join-Path $nxr "THIRD_PARTY_NOTICES.md") (Join-Path $l "NativeXRenderer third party notices.md")
+    # WeatherSphere (bf\third_party\weathersphere; D509, D524): all rights reserved, used with its author's permission,
+    # on the condition that its NOTICE goes, unchanged, with every copy.
+    $ws = Join-Path $root "bf\third_party\weathersphere"
+    Copy-Item (Join-Path $ws "NOTICE") (Join-Path $l "WeatherSphere NOTICE.txt")
+    Copy-Item (Join-Path $ws "LICENSE") (Join-Path $l "WeatherSphere.txt")
+    Copy-Item (Join-Path $ws "LICENSE-EARLIER.md") (Join-Path $l "WeatherSphere (MIT or Apache 2.0, before 13 Dec 2026).md")
+    Copy-Item (Join-Path $nxr "LICENSE-WeatherSphere.md") (Join-Path $l "WeatherSphere in NativeXRenderer.md")
     foreach ($p in @(@("diligent-core\License.txt", "DiligentCore.txt"), @("diligent-core\ThirdParty\SPIRV-Cross\LICENSE", "SPIRV-Cross.txt"),
                      @("diligent-core\ThirdParty\volk\LICENSE.md", "volk.txt"), @("fsr1\LICENSE.txt", "AMD FSR 1.txt"),
                      @("cas\LICENSE.txt", "AMD CAS.txt"), @("ffx_api\LICENSE.txt", "AMD FidelityFX SDK.txt"),
@@ -166,13 +173,17 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
     if ($Shaders) {
         # The launcher's button glyphs (Kenney's CC0 Input Prompts, glyphs\LICENSE.txt): the player's only.
         Copy-Item (Join-Path $build "glyphs") (Join-Path $bin "glyphs") -Recurse
-        # The weather's sounds (bf\src\weather_audio.cpp: rain, wind, thunder; the project's own recordings, 17 Nov
-        # 2026): the player's only. A build without them plays no weather sounds.
+        # The weather's sounds (bf\src\weather_audio.cpp, D512: the measured CC0 set's Ogg Vorbis recordings in their
+        # folders, and their NOTICE.md): the player's only. A build without them plays no weather sounds.
         $weather = Join-Path $build "data\sounds\weather"
         if (Test-Path $weather) {
             $to = Join-Path $bin "data\sounds\weather"
             New-Item -ItemType Directory -Force $to | Out-Null
-            Get-ChildItem $weather -File -Filter *.mp3 | ForEach-Object { Copy-Item $_.FullName $to }
+            foreach ($sub in 'rain', 'wind', 'distant_thunder', 'close_thunder') {
+                New-Item -ItemType Directory -Force (Join-Path $to $sub) | Out-Null
+                Get-ChildItem (Join-Path $weather $sub) -File -Filter *.ogg | ForEach-Object { Copy-Item $_.FullName (Join-Path $to $sub) }
+            }
+            Copy-Item (Join-Path $weather "NOTICE.md") $to
         } else {
             Write-Warning "no weather sounds in the build ($weather): the package has none"
         }

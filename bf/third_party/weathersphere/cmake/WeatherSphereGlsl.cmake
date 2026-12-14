@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: MIT OR Apache-2.0
-# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # WeatherSphere's GLSL embedded in a C++ program at build time.
 #
@@ -38,7 +38,16 @@ function(weathersphere_embed_glsl target)
     get_filename_component(_dir "${A_MANIFEST}" DIRECTORY)
 
     # What the header is made from (the files the manifest names), so it is made again when one changes.
-    set(_deps "${A_MANIFEST}" "${_WEATHERSPHERE_GLSL_SCRIPT}")
+    # (and the NOTICE, checked by the script, whose ID marks each of WeatherSphere's own shaders: see embed_glsl.cmake)
+    set(_notice "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../NOTICE")
+    cmake_path(NORMAL_PATH _notice)
+    set(_deps "${A_MANIFEST}" "${_WEATHERSPHERE_GLSL_SCRIPT}" "${_notice}"
+              "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/WeatherSphereNotice.cmake")
+    # A program's own manifest (its shaders, not WeatherSphere's) is embedded without WeatherSphere's mark.
+    set(_watermark 1)
+    if(NOT A_MANIFEST STREQUAL _WEATHERSPHERE_GLSL_MANIFEST)
+        set(_watermark 0)
+    endif()
     file(STRINGS "${A_MANIFEST}" _lines)
     foreach(_l IN LISTS _lines)
         string(REGEX REPLACE "#.*$" "" _l "${_l}")
@@ -66,7 +75,7 @@ function(weathersphere_embed_glsl target)
     set(_out "${_out_dir}/${A_HEADER}")
     add_custom_command(OUTPUT "${_out}"
         COMMAND "${CMAKE_COMMAND}" "-DMANIFEST=${A_MANIFEST}" "-DOUTPUT=${_out}" "-DNAMESPACE=${A_NAMESPACE}"
-                "-DINSERTS=${_inserts}" -P "${_WEATHERSPHERE_GLSL_SCRIPT}"
+                "-DINSERTS=${_inserts}" "-DWATERMARK=${_watermark}" -P "${_WEATHERSPHERE_GLSL_SCRIPT}"
         DEPENDS ${_deps}
         COMMENT "WeatherSphere: GLSL into ${A_HEADER}"
         VERBATIM)

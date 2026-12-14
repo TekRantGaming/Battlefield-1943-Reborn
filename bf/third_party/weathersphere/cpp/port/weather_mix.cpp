@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // The weather's sound mix (weather_mix.h): a thin C++ face over the Rust core (crates/weathersphere-core/src/mix.rs,
 // through weathersphere.h), which has the levels and their reasons: D185, D187, D207, D208, D212, D225, D298, D299.
@@ -9,6 +9,7 @@
 #include <cstddef>
 
 #include "weathersphere.h"
+#include "weathersphere_notice.h"  // the NOTICE's ID and marks (generated from NOTICE at configure time)
 
 namespace weathersphere {
 
@@ -52,6 +53,7 @@ Shot FromC(const WsShot& c) {
 }  // namespace
 
 void Resample(const std::vector<float>& lr, int rate, Wave& out) {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("port weather_mix"));  // (see NOTICE)
   out.lr.resize(ws_mix_resampled_frames(lr.size() / 2, rate) * 2);
   ws_mix_resample(lr.data(), lr.size(), rate, out.lr.data(), out.lr.size());
 }

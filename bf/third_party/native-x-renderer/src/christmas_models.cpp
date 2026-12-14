@@ -15,7 +15,7 @@
 
 #include "glb.h"
 #include "glsl.h"
-#include "grass.h"  // TerrainFrame
+#include "terrain.h"  // TerrainFrame
 #include "sky.h"    // SkyLightUnderClouds
 
 // (After the renderer's headers: windows.h defines `far` and `near`, which WeatherSphere's header uses as names.)

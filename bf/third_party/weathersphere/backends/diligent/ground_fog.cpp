@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // NativeXRenderer - the ground fog pushed about (ground_fog.h; D231), a fluid since D267.
 
@@ -16,6 +16,7 @@
 
 #include "glsl.h"
 #include "weathersphere_glsl.h"  // the GLSL, embedded from WeatherSphere's shaders/ at build time
+#include "weathersphere_notice.h"  // the NOTICE's ID and marks (generated from NOTICE at configure time)
 
 using namespace Diligent;
 
@@ -168,6 +169,7 @@ int TestGroundFogShader() {
 }
 
 bool GroundFog::Initialize(IRenderDevice* device) {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("diligent ground fog"));  // (see NOTICE)
   if (ready_) return true;
   device_ = device;
   // (A developer's knobs: the Jacobi iterations a step, the vorticity confinement.)

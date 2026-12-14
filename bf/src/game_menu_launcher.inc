@@ -255,15 +255,14 @@
   // defaults): fast (2) up to 4 times an RTX 4070 Ti's time (an RTX 2060, 2070 or 3060 and up), middle (1) up to 10 (a
   // GTX 1060, 1660 or an RX 580: about 5 to 6), slow (0) past it (integrated graphics). Not known: fast.
   static int TierOf(double slowness) { return slowness <= 4.0 ? 2 : slowness <= 10.0 ? 1 : 0; }
-  // A tier's runtime settings. The middle tier also draws the grass to 180 m (the whole map's every tuft, D152, is
-  // the fast tier's default).
+  // A tier's runtime settings.
   // The upscaler's mode as King Kong's hardware tiers have it (hardware_recommendation.h: low Performance, mid and high
   // Quality; TekRantGaming, 11 Nov 2026, v0.2.1), with the upscaler at its default, AMD FSR 1 (King Kong's presets put it back to
   // its default). No render resolution any more (TekRantGaming, 11 Nov 2026): the game draws the display's, or with the
   // upscaler the mode's share of it, so a slow GPU's lighter picture is FSR 1 at Performance.
   // Since 12 Nov 2026 the tiers are the Graphics presets (GraphicsPresets): slow Low, middle Medium, fast High, so the
-  // Graphics preset row names what the auto detect chose. Their texture filtering (2x, 8x, 16x) and the fast tier's
-  // grass to the whole map (its default before) are the presets'; the sharpness and AO strength as before.
+  // Graphics preset row names what the auto detect chose. Their texture filtering (2x, 8x, 16x) is the presets'; the
+  // sharpness and AO strength as before.
   static constexpr const char* kTierPresets[] = {"Low", "Medium", "High"};
   static std::vector<std::pair<const char*, const char*>> TierSettings(int tier) {
     std::vector<std::pair<const char*, const char*>> s = {{"native_x_renderer_sharpness", "0.250000"}};
@@ -291,10 +290,10 @@
     settings_.Save();
     ApplyFrameRate();
     for (const auto& [name, value] : TierSettings(tier)) SetCvar(name, value);
-    static const char* kTiers[] = {"slow: the Low preset (FSR 1 Quality, AO and GI off, grass to 45 m)",
-                                   "middle: the Medium preset (FSR 1 Quality, shadows Original, AO and GI Low, grass to 180 m)",
+    static const char* kTiers[] = {"slow: the Low preset (FSR 1 Quality, AO and GI off)",
+                                   "middle: the Medium preset (FSR 1 Quality, shadows Original, AO and GI Low)",
                                    "fast: the High preset (FSR 1 Quality, shadows High, soft shadows and SSR, AO and GI at "
-                                   "Medium, grass to the whole map)"};
+                                   "Medium)"};
     REXLOG_INFO("BF launcher: auto detect{}: {} FPS for a {} Hz screen, FXAA; the GPU {} ({:.1f} times an RTX 4070 Ti's "
                 "time), so {}",
                 when, fps, refresh, slowness > 0 ? "timed" : "not timed yet", slowness, kTiers[tier]);
@@ -2419,7 +2418,11 @@
                        // 0.4.8.9 (TekRantGaming, 6 Dec 2026: "all of the benefits of the server also are included in the
                        // client"): Reborn Operations as the server manager runs it, its round times and how its rounds
                        // are dealt (server_rotation.cpp).
-                       kPmRoundTimes = 39, kPmRoundOrder = 40, kPmRows = 41;
+                       kPmRoundTimes = 39, kPmRoundOrder = 40,
+                       // 13 Dec 2026 (the user: "separate our weather into categories ... Rain, Snow, Dust; and then
+                       // their own storm selection"; then Storm type and Intensity rows of their own): the weather's
+                       // category, its storm and the storm's intensity (bf_weather_categories).
+                       kPmCategory = 41, kPmLine = 42, kPmLevel = 43, kPmRows = 44;
   static constexpr const char* kPmTypeNames[] = {"CLASSIC", "NIGHT OPS", "DAYBREAK", "REBORN OPERATIONS"};
   // Reborn Operations' times, a bit each (1 Night Ops, 2 Daybreak, 4 Daytime (Classic)), in the order the row steps
   // through them; and how its rounds are dealt (bf_rotation_style: deck, alternate, list).
@@ -2477,6 +2480,71 @@
   bool pm_storm_ = false;      // the dynamic storm
   int pm_storm_type_ = 0;      // D224: kPmStormTypeNames
   static constexpr const char* kPmStormTypeNames[] = {N_("STORM"), N_("HURRICANE")};
+  // The weather by category (WeatherSphere's port/weather_presets.h; gm_host.cpp bf_weather_categories): the line (the
+  // category's plain weather or one of its storms; kLineCustom: none, the rows as set one by one) and its level (Fair,
+  // a storm's Storm - Light to Full, or Custom). Choosing one sets the clouds, weather, wind, fog and storm type rows
+  // to the measured values; moving any of those after makes the level Custom (the user, 13 Dec 2026: "still allows
+  // users to customize them by change any one of them (which automatically sets the Intensity setting to 'Custom')").
+  int pm_line_ = ::weathersphere::kLineCustom, pm_level_ = ::weathersphere::kLevelCustom;
+  static constexpr const char* kPmCategoryNames[] = {N_("CLEAR SKY"), N_("RAIN"), N_("SNOW"), N_("DUST")};
+  // D523: a category's weather with no storm is Soft (wet and dripping, a rare few flakes, settled dust).
+  static constexpr const char* kPmLineNames[] = {N_("CLEAR SKY"), N_("SOFT"),     N_("THUNDERSTORM"), N_("HURRICANE"),
+                                                 N_("SOFT"),      N_("BLIZZARD"), N_("SOFT"),         N_("SANDSTORM")};
+  static constexpr const char* kPmLevelNames[] = {N_("SOFT"), N_("STORM - LIGHT"), N_("STORM - MEDIUM"), N_("STORM - HEAVY"),
+                                                  N_("STORM - FULL")};
+  static bool PmCategoriesOn() { return REXCVAR_GET(bf_weather_categories); }
+  int PmCategory() const { return ::weathersphere::CategoryOf(pm_line_); }
+  bool PmStormLine() const { return ::weathersphere::IsStormLine(pm_line_); }
+  std::string PmPresetId() const {
+    return pm_line_ == ::weathersphere::kLineCustom ? std::string("custom") : ::weathersphere::PresetId(pm_line_, pm_level_);
+  }
+  void PmApplyPreset(int line, int level) {
+    if (line < 0 || line >= ::weathersphere::kLineCount) return;
+    ::weathersphere::WeatherSettings w;
+    ::weathersphere::Climate c;
+    ::weathersphere::ApplyPreset(line, level, w, c);
+    pm_line_ = c.line, pm_level_ = c.level;
+    pm_cloud_ = int(std::lround(w.cloud_cover * 100)), pm_weather_ = int(std::lround(w.weather * 100));
+    pm_wind_ = int(std::lround(w.wind * 100)), pm_fog_ = int(std::lround(w.fog * 100)), pm_storm_type_ = w.storm_type;
+    pm_wind_manual_ = pm_wind_ != pm_weather_;
+    REXLOG_INFO("BF private match: weather preset {} (clouds {}%, weather {}%, wind {}%, fog {}%, {}, {:.1f} C, dust {:.0f}%)",
+                PmPresetId(), pm_cloud_, pm_weather_, pm_wind_, pm_fog_, w.storm_type == 1 ? "hurricane" : "storm",
+                c.temperature, c.dust * 100);
+  }
+  // A row the preset sets moved by hand: the intensity becomes Custom (the line, its temperature and dust kept).
+  void PmPresetRowMoved(int row) {
+    if ((row == kPmCloud || row == kPmWeather || row == kPmWind || row == kPmFog) &&
+        pm_line_ != ::weathersphere::kLineCustom && pm_level_ != ::weathersphere::kLevelCustom) {
+      pm_level_ = ::weathersphere::kLevelCustom;
+      REXLOG_INFO("BF private match: the weather moved by hand: {}", PmPresetId());
+    }
+  }
+  // The weather type's row: the category's plain weather (Fair); the storm type's: the category's next line (a storm at
+  // its Full, the reference data's measured one); the intensity's: the storm's next step, round.
+  void PmStepCategory(int step) {
+    const int n = ::weathersphere::kCategoryCount;
+    int lines[3];
+    if (::weathersphere::CategoryLines(((PmCategory() + step) % n + n) % n, lines) > 0)
+      PmApplyPreset(lines[0], ::weathersphere::kLevelFair);
+  }
+  void PmStepLine(int step) {
+    int lines[3];
+    const int n = ::weathersphere::CategoryLines(PmCategory(), lines);
+    if (n <= 0) return;
+    int at = 0;
+    for (int k = 0; k < n; ++k)
+      if (lines[k] == pm_line_) at = k;
+    const int line = lines[((at + step) % n + n) % n];
+    PmApplyPreset(line, ::weathersphere::DefaultLevel(line));
+  }
+  void PmStepLevel(int step) {
+    if (!PmStormLine()) return;
+    const int n = ::weathersphere::kLevelFull;  // Light to Full: 1..4
+    const int at = pm_level_ >= ::weathersphere::kLevelLight && pm_level_ <= ::weathersphere::kLevelFull
+                       ? pm_level_ - 1
+                       : (step > 0 ? -1 : n);  // Custom: right goes to Light, left to Full
+    PmApplyPreset(pm_line_, ((at + step) % n + n) % n + 1);
+  }
   bool pm_maps_view_ = false;  // the rail shows the rotation's rows
   // The rail scrolls when its rows are more than it holds: the selection kept in view, the wheel over it.
   float pm_scroll_ = 0;
@@ -2673,6 +2741,7 @@
       case kPmWind: pm_wind_ = n, PmWindChanged(); break;
       case kPmCloudHeight: pm_cloud_height_ = n; break;
     }
+    PmPresetRowMoved(row);
   }
   std::string PmSlideText(int row) const {
     switch (row) {
@@ -2716,6 +2785,18 @@
     pm_storm_ = settings_.Get("private_match_dynamic_storm", "0") == "1";
     pm_storm_type_ = std::clamp(std::atoi(settings_.Get("private_match_storm_type", "0").c_str()), 0, 1);
     pm_maps_view_ = false;
+    // The weather's preset (13 Dec 2026); settings from before it: the preset its weather and storm type fall in (the
+    // rows keep their own values).
+    {
+      const std::string id = settings_.Get("private_match_weather_preset", "");
+      pm_line_ = ::weathersphere::kLineCustom, pm_level_ = ::weathersphere::kLevelCustom;
+      if (id.empty())
+        ::weathersphere::PresetFromOld(
+            std::clamp(std::atoi(settings_.Get("private_match_weather", "0").c_str()), 0, 100) / 100.0f, pm_storm_type_,
+            pm_line_, pm_level_);
+      else
+        ::weathersphere::PresetFromId(id, pm_line_, pm_level_);
+    }
     if (std::find(std::begin(kPmTicks), std::end(kPmTicks), pm_tick_) == std::end(kPmTicks)) pm_tick_ = 60;
     pm_edit_ = -1;  // the on screen keys never left open from an earlier visit
     pm_dn_ = settings_.Get("private_match_day_night", "0") == "1";
@@ -2769,6 +2850,7 @@
     settings_.values["private_match_time_limit"] = std::to_string(pm_time_limit_);
     settings_.values["private_match_dynamic_storm"] = pm_storm_ ? "1" : "0";
     settings_.values["private_match_storm_type"] = std::to_string(pm_storm_type_);
+    settings_.values["private_match_weather_preset"] = PmPresetId();
     settings_.values["private_match_password_on"] = pm_pass_on_ ? "1" : "0";
     settings_.values["private_match_password"] = pm_pass_;
     settings_.values["private_match_day_night"] = pm_dn_ ? "1" : "0";
@@ -2849,6 +2931,11 @@
     o.cloud_cover = pm_cloud_ / 100.0f, o.cloud_rate = pm_rate_ / 100.0f, o.weather = pm_weather_ / 100.0f;
     o.fog = pm_fog_ / 100.0f, o.ground_fog = pm_ground_fog_ / 100.0f, o.wind = pm_wind_ / 100.0f;
     o.cloud_height = float(pm_cloud_height_);
+    // The preset's own quantities (the temperature, the dust) go with its name; none chosen, the defaults.
+    if (PmCategoriesOn() && PmOwnWorld() && pm_line_ != ::weathersphere::kLineCustom) {
+      const auto& p = ::weathersphere::Values(pm_line_, pm_level_);  // (Custom: the line's own temperature and dust)
+      o.weather_preset = PmPresetId(), o.temperature = p.temperature, o.dust = p.dust;
+    }
     if (!PmOwnWorld()) {  // Weather and time off (or an event's): the map's usual afternoon (the page's starting values)
       o.time = 16.0f, o.day_minutes = 0, o.cloud_cover = 0.35f, o.cloud_rate = 0.33f, o.weather = 0, o.fog = 0, o.ground_fog = 0;
       o.wind = 0, o.cloud_height = 250.0f;  // the wind with the weather, as the page's starting values
@@ -2895,10 +2982,11 @@
                   o.rotation_times, o.rotation_style, rounds, o.weather_system ? "on" : "off");
     }
     REXLOG_INFO("BF private match: hosting ({}, {}, {}, size {}, {} bots; tickets {}, time limit {} min, dynamic storm {}, "
-                "storm type {})",
+                "storm type {}, weather preset {})",
                 PmHeadline(), kPmModeNames[pm_mode_], kPmTypeNames[pm_event_], pm_size_, o.bots,
                 pm_tickets_ > 0 ? std::to_string(pm_tickets_) : pm_tickets_ == 0 ? std::string("auto") : std::string("the map's own"),
-                pm_time_limit_, o.dynamic_storm ? "on" : "off", kPmStormTypeNames[pm_storm_type_]);
+                pm_time_limit_, o.dynamic_storm ? "on" : "off", kPmStormTypeNames[pm_storm_type_],
+                o.weather_preset.empty() ? std::string("none") : o.weather_preset);
   }
 
   bool lan_switch_ = false;  // the game is to sign in to the LAN match's backend once its server is up
@@ -3098,6 +3186,9 @@
       case kPmWeather: return TR("WEATHER");
       case kPmStorm: return TR("DYNAMIC STORM");
       case kPmStormType: return TR("STORM TYPE");
+      case kPmCategory: return TR("WEATHER TYPE");
+      case kPmLine: return TR("STORM TYPE");
+      case kPmLevel: return TR("INTENSITY");
       case kPmWind: return TR("WIND");
       case kPmFog: return TR("DISTANCE FOG");
       case kPmGroundFog: return TR("GROUND FOG");
@@ -3185,6 +3276,15 @@
         return TR("What the weather builds where it is strong: a thunderstorm (towering clouds, heavy rain and lightning over one "
                   "stretch of the map), or a hurricane (a calm eye, its wall and spiral rain bands). Both come in from the sea as the "
                   "weather rises and cover the map at 100%.");
+      case kPmCategory:
+        return TR("Clear sky, Rain, Snow or Dust. Choosing one sets the clouds, weather, wind and fog below to its Soft weather; "
+                  "move them after to fine tune. Dust is kept and sent to every player but not drawn yet.");
+      case kPmLine:
+        return TR("Soft (wet and dripping, a rare few flakes or settled dust, no storm), or the weather's storm: a thunderstorm "
+                  "or a hurricane for rain, a blizzard for snow, a sandstorm for dust.");
+      case kPmLevel:
+        return TR("The storm's strength, Light to Full, from the measured reference data. Moving the clouds, weather, wind or fog "
+                  "below makes it Custom.");
       case kPmWind: return TR("From calm to a gale: the stronger the wind, the further the rain leans. Follows the weather until set apart.");
       case kPmFog: return TR("A haze that hides what is far: at 100% the sight is about a kilometre.");
       case kPmGroundFog: return TR("A low layer of fog over the sea and the shore, in patches that drift.");
@@ -3336,7 +3436,14 @@
     } else if (pm_event_) {
       order = {kPmRate, kPmCloudHeight, kPmWind};  // an event's rounds set the rest
     } else {
-      order = {kPmTime, kPmDayNight, kPmDayLen, kPmCloud, kPmRate, kPmCloudHeight, kPmWeather, kPmStormType, kPmStorm, kPmWind, kPmFog, kPmGroundFog};
+      if (PmCategoriesOn()) {  // the category, its storm and the storm's intensity first; the storm's type is the storm's
+        order = {kPmTime, kPmDayNight, kPmDayLen, kPmCategory};
+        if (pm_line_ != ::weathersphere::kLineCustom && PmCategory() != ::weathersphere::kCategoryClear) order.push_back(kPmLine);
+        if (PmStormLine()) order.push_back(kPmLevel);
+        for (const int r : {kPmCloud, kPmRate, kPmCloudHeight, kPmWeather, kPmStorm, kPmWind, kPmFog, kPmGroundFog}) order.push_back(r);
+      } else {
+        order = {kPmTime, kPmDayNight, kPmDayLen, kPmCloud, kPmRate, kPmCloudHeight, kPmWeather, kPmStormType, kPmStorm, kPmWind, kPmFog, kPmGroundFog};
+      }
     }
     if (std::find(order.begin(), order.end(), pm_row_) == order.end()) pm_row_ = pm_tab_ == 0 && pm_row_ == kPmPort ? kPmUpnp : order.front();
     const int at_row = int(std::find(order.begin(), order.end(), pm_row_) - order.begin());
@@ -3476,18 +3583,21 @@
       }
       if (row == kPmStorm) pm_storm_ = !pm_storm_;
       if (row == kPmStormType) pm_storm_type_ = (pm_storm_type_ + 2 + step) % 2;
+      if (row == kPmCategory) PmStepCategory(step);
+      if (row == kPmLine) PmStepLine(step);
+      if (row == kPmLevel) PmStepLevel(step);
       if (row == kPmDayNight) {
         pm_dn_ = !pm_dn_;
         if (pm_dn_ && pm_daylen_ == 0) pm_daylen_ = 24;  // the time passes: a day of 24 minutes unless set
       }
       if (row == kPmTime) pm_time_ = std::fmod(std::round(pm_time_ * 4.0f) / 4.0f + 24.0f + 0.25f * step, 24.0f);
       if (row == kPmDayLen && pm_dn_) pm_daylen_ = std::clamp(pm_daylen_ + 5 * step, 5, 240);
-      if (row == kPmCloud) pm_cloud_ = std::clamp(pm_cloud_ + 5 * step, 0, 100);
+      if (row == kPmCloud) pm_cloud_ = std::clamp(pm_cloud_ + 5 * step, 0, 100), PmPresetRowMoved(row);
       if (row == kPmRate) pm_rate_ = std::clamp(pm_rate_ <= 5 && step < 0 ? pm_rate_ - 1 : pm_rate_ < 5 ? pm_rate_ + 1 : pm_rate_ + 5 * step, 0, 100);
-      if (row == kPmWeather) pm_weather_ = std::clamp(pm_weather_ + 5 * step, 0, 100), PmWeatherChanged();
-      if (row == kPmFog) pm_fog_ = std::clamp(pm_fog_ + 5 * step, 0, 100);
+      if (row == kPmWeather) pm_weather_ = std::clamp(pm_weather_ + 5 * step, 0, 100), PmWeatherChanged(), PmPresetRowMoved(row);
+      if (row == kPmFog) pm_fog_ = std::clamp(pm_fog_ + 5 * step, 0, 100), PmPresetRowMoved(row);
       if (row == kPmGroundFog) pm_ground_fog_ = std::clamp(pm_ground_fog_ + 5 * step, 0, 100);
-      if (row == kPmWind) pm_wind_ = std::clamp(pm_wind_ + 5 * step, 0, 100), PmWindChanged();
+      if (row == kPmWind) pm_wind_ = std::clamp(pm_wind_ + 5 * step, 0, 100), PmWindChanged(), PmPresetRowMoved(row);
       if (row == kPmCloudHeight) pm_cloud_height_ = std::clamp(pm_cloud_height_ + 50 * step, 100, 1500);
       SavePrivateMatchChoices();
     };
@@ -3913,14 +4023,23 @@
       number = 1;
       for (const int i : order) {
         if (i == kPmTime || i == kPmDayNight || i == kPmDayLen) continue;
-        const float h = st(31);  // (nine rows under the dial since the storm's type, D224: 35 each ran past the column)
+        // (nine rows under the dial since the storm's type, D224: 35 each ran past the column; up to eleven with the
+        // weather's type, storm and intensity, 13 Dec 2026: the nine's 279 shared)
+        const float h = std::min(st(31), st(279.0f / float(std::max<size_t>(order.size() - 3, 1))));
         const bool sel = row_frame(i, h);
         const float mid = y + h * 0.5f;
         number_title(i, mid, sel, st(14));
         if (i == kPmStorm) {
           draw_switch(pm_storm_, mid, sel, right);
-        } else if (i == kPmStormType) {
-          std::string v = TR(kPmStormTypeNames[pm_storm_type_]);
+        } else if (i == kPmStormType || i == kPmCategory || i == kPmLine || i == kPmLevel) {
+          const bool none = pm_line_ == ::weathersphere::kLineCustom;
+          std::string v = i == kPmStormType ? TR(kPmStormTypeNames[pm_storm_type_])
+                          : none            ? TR("CUSTOM")
+                          : i == kPmCategory ? TR(kPmCategoryNames[PmCategory()])
+                          : i == kPmLine     ? TR(kPmLineNames[std::clamp(pm_line_, 0, ::weathersphere::kLineCount - 1)])
+                          : pm_level_ == ::weathersphere::kLevelCustom
+                              ? TR("CUSTOM")
+                              : TR(kPmLevelNames[std::clamp(pm_level_, 0, ::weathersphere::kLevelCount - 1)]);
           if (sel) v = "<  " + v + "  >";
           const float vw = kit::SpacedWidth(f.typed, st(7.5f), v, st(1.5f));
           kit::Spaced(d, f.typed, st(7.5f), ImVec2(right - vw, mid - st(5)), sel ? kit::kInk : kit::kKhaki, v, st(1.5f));

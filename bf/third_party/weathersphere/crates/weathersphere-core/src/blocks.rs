@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // Generated from spec/blocks/*.toml by tools/ws_spec.py: do not edit.
 
 //! The renderer's constant blocks (std140), as the shaders read them: generated from `spec/blocks`, with the
@@ -65,9 +65,163 @@ impl Default for CloudMassConstants {
     }
 }
 
+/// The weather particles' constants (the simulation and the draw).
+///
+/// The GLSL block `ParticleConstants` (std140, 3968 bytes; `spec/blocks/particle_constants.toml`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleConstants {
+    /// the view projection, column by column
+    ///
+    /// GLSL: `p_view_proj`.
+    pub view_proj: [[f32; 4]; 4],
+    /// the eye (xyz, world), the world's clock (w, s)
+    ///
+    /// GLSL: `p_eye`.
+    pub eye: [f32; 4],
+    /// the view's right (xyz), the step (w, s)
+    ///
+    /// GLSL: `p_right`.
+    pub right: [f32; 4],
+    /// the view's up (xyz), how many slots in all (w)
+    ///
+    /// GLSL: `p_up`.
+    pub up: [f32; 4],
+    /// toward the sun (xyz), the cloud base's height (w, m; a bolt is hidden above it)
+    ///
+    /// GLSL: `p_sun`.
+    pub sun: [f32; 4],
+    /// the sun's light (rgb), D468: the scene depth's collisions (w: +1 the bubbles' drops and flakes end where they cross what the view shows near the eye; +2 D469: a streak drawn between its two ends as the view shows them, a round drop end on; +4 D471: an eave's drips from its lip as the view shows it, none off a tall side; +8 D472: a bolt turned about its own world axis at each end, hidden by the scene each pixel, dimmed by the fog; +16 D475: no drips from fences, trees, palms or the undergrowth, the surface mask's alpha; +32 D476: an eave's drip from the edge the view shows, 5 cm out past it, under its lip; +64 D478: each sprite only its own cell, a wet spot not fogged grey; +128 D480: rain, drips, streams and droplets as clear water bending the scene copy; +256 D483: a crown stands on the surface, up the world's, turned to the eye about it only; +512 D484: the crowns, eave splashes and puddle jets as clear water too; +1024 D487: that clear water with no bending, the scene copy not sampled; +2048 D492: the snow's flakes lit and faded as measured)
+    ///
+    /// GLSL: `p_sun_color`.
+    pub sun_color: [f32; 4],
+    /// the sky's light (rgb), D466: the sea's height (w, m; -1e9 none: what drips over it lands there)
+    ///
+    /// GLSL: `p_ambient`.
+    pub ambient: [f32; 4],
+    /// the fog's colour (rgb), its density (w, 1/m)
+    ///
+    /// GLSL: `p_fog`.
+    pub fog: [f32; 4],
+    /// the wind (xyz, m/s), the curl field's clock (w)
+    ///
+    /// GLSL: `p_wind`.
+    pub wind: [f32; 4],
+    /// the view's width and height (px), the depth's scale (metres = z / depth), emitters
+    ///
+    /// GLSL: `p_screen`.
+    pub screen: [f32; 4],
+    /// the view's share of the depth texture (xy) and of the scene copy (zw)
+    ///
+    /// GLSL: `p_screen_uv`.
+    pub screen_uv: [f32; 4],
+    /// each emitter's first slot, its slots, where this step's spawns start, how many
+    pub e_slots: [[u32; 4]; 16],
+    /// life min, max (s; 0 no age limit), mass min, max
+    pub e_life: [[f32; 4]; 16],
+    /// size min, max (m), alpha min, max
+    pub e_size: [[f32; 4]; 16],
+    /// upward speed min, max (m/s), sideways spread (m/s), the share of the wind it drifts with
+    pub e_vel: [[f32; 4]; 16],
+    /// gravity (m/s^2, down), drag (1/s), curl noise (m/s^2), top speed (m/s; 0 none)
+    pub e_force: [[f32; 4]; 16],
+    /// streak: length base, random min, max (in sizes), the speed of full stretch (m/s; 0 a billboard)
+    pub e_shape: [[f32; 4]; 16],
+    /// size at birth, at death (times), fade in, fade out (shares of life)
+    pub e_grow: [[f32; 4]; 16],
+    /// flipbook columns, rows, frames (0 a random cell), texture layer; a bolt: its colour (rgb)
+    pub e_look: [[f32; 4]; 16],
+    /// spawn shape (0 a box round the eye, 1 points); box: half width, top, depth below the eye;
+    /// points: first, count, the hot share of them (half the spawns pick from that share; 0 none)
+    pub e_spawn: [[f32; 4]; 16],
+    /// spawn jitter (m), offset along the point's normal (m), kill (0 age, 1 height, 2 either), blend (0 alpha, 1 add, 2 refraction, 3 a lightning bolt: added,
+    /// hanging from its point along the point's normal, its brightness the measured curve cubed)
+    pub e_spawn2: [[f32; 4]; 16],
+    /// cull distance (m), soft depth fade (m), width (sizes), lit (0 unlit, 1 sun and sky)
+    pub e_draw: [[f32; 4]; 16],
+    /// the blocker map: xy the lean it is seen along (x, z a metre of fall), z the height the lean is from, w 1: read
+    pub w_block_a: [f32; 4],
+    /// the blocker map: xy its middle (the leaned world x and z), z a texel's width (m), w its size (texels)
+    pub w_block_b: [f32; 4],
+    /// the blocker map: x its lowest height, y its height range (m); z 1 with the puddles' mask; w unused
+    pub w_block_c: [f32; 4],
+    /// the terrain: world = (grid.x, height, grid.y) * scale + offset (xyz), unused (w)
+    pub w_terr_scale: [f32; 4],
+    /// the terrain's offset (xyz), unused (w)
+    pub w_terr_offset: [f32; 4],
+    /// the terrain: uv = grid * uv.xy + uv.zw
+    pub w_terr_uv: [f32; 4],
+    /// the terrain: x its heightmap's size, y how its texels are read, z 1 with one; w unused
+    pub w_terr: [f32; 4],
+    /// the weather here: x the rain falling (0 to 1), y the snow falling (0 to 1), z the ground's soaking (0 to 1), w the gust's factor on the wind (1 steady)
+    pub w_weather: [f32; 4],
+    /// the measured drift (AtmosphereKit runtime.md 13): xyz the wind's way times (W / 10)^1.5 (W the 0 to 10 wind, gusts in), w the wind's speed (m/s, gusts in)
+    pub w_drift: [f32; 4],
+    /// a bubble emitter (e_spawn.x 2 or 4): the box's half width round the eye (m), its top over the eye, its bottom under it (m), the drift's full speed (m/s: times w_drift); D446: on a landing emitter (e_spawn.x 3) w 1 lights its splashes white by the sky (2: D454, small, hard-edged and white under the scene's light); x its ring's final diameter at most (m; from half that), y its life at most (s; from 0.6 of that), z 1 a ring where it lands (2 only on a puddle; 0 none)
+    pub e_bubble: [[f32; 4]; 16],
+    /// near fade start, end (m from the eye; 0 0 none), what it dies on (1 the terrain, +2 cover: the blocker map), the quad (0 facing the eye or a streak, 1 lying flat, facing up)
+    pub e_fade: [[f32; 4]; 16],
+    /// the share of its slots shown (0 to 1), flutter (m/s), flutter's rate (Hz), the curl noise's scale (1/m; 0: 0.5)
+    pub e_motion: [[f32; 4]; 16],
+    /// D502: the original's Ambient Fog Color (its dark MPC value, measured: midday 0.084 0.032 0.021, night 0.0030 0.0039 0.0070; between them by the night's share), exposed as the scene is (rgb); w: +1 D506 no particle over the first person weapon, +2 D511 the flakes thinned to the measured counts by distance and stretched 0.020 s
+    ///
+    /// GLSL: `p_snow_fog`.
+    pub snow_fog: [f32; 4],
+}
+
+impl ParticleConstants {
+    /// Its size in bytes (std140).
+    pub const SIZE: usize = 3968;
+
+    /// All zero.
+    pub const ZERO: Self = Self {
+        view_proj: [[0.0; 4]; 4],
+        eye: [0.0; 4],
+        right: [0.0; 4],
+        up: [0.0; 4],
+        sun: [0.0; 4],
+        sun_color: [0.0; 4],
+        ambient: [0.0; 4],
+        fog: [0.0; 4],
+        wind: [0.0; 4],
+        screen: [0.0; 4],
+        screen_uv: [0.0; 4],
+        e_slots: [[0; 4]; 16],
+        e_life: [[0.0; 4]; 16],
+        e_size: [[0.0; 4]; 16],
+        e_vel: [[0.0; 4]; 16],
+        e_force: [[0.0; 4]; 16],
+        e_shape: [[0.0; 4]; 16],
+        e_grow: [[0.0; 4]; 16],
+        e_look: [[0.0; 4]; 16],
+        e_spawn: [[0.0; 4]; 16],
+        e_spawn2: [[0.0; 4]; 16],
+        e_draw: [[0.0; 4]; 16],
+        w_block_a: [0.0; 4],
+        w_block_b: [0.0; 4],
+        w_block_c: [0.0; 4],
+        w_terr_scale: [0.0; 4],
+        w_terr_offset: [0.0; 4],
+        w_terr_uv: [0.0; 4],
+        w_terr: [0.0; 4],
+        w_weather: [0.0; 4],
+        w_drift: [0.0; 4],
+        e_bubble: [[0.0; 4]; 16],
+        e_fade: [[0.0; 4]; 16],
+        e_motion: [[0.0; 4]; 16],
+        snow_fog: [0.0; 4],
+    };
+}
+
+impl Default for ParticleConstants {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 /// The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky.
 ///
-/// The GLSL block `SkyConstants` (std140, 7792 bytes; `spec/blocks/sky_constants.toml`).
+/// The GLSL block `SkyConstants` (std140, 7872 bytes; `spec/blocks/sky_constants.toml`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyConstants {
@@ -114,9 +268,9 @@ pub struct SkyConstants {
     pub last: [[f32; 4]; 3],
     /// and its view coordinate to NDC
     pub last_to_ndc: [f32; 4],
-    /// x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes
+    /// x this frame's number (the march's start in each pixel); y 1 with a last frame to blend; z the cloud layer's scale in the world; w how much of this frame the blend takes; in the wet copy (D470): x 1 the surface weather in the mesh's space (2: D473's raised beads and runs; 3: D477's, D217's beads and runs in metres from the bake), y 1 with the mesh baked, z 1 a weapon (0 a vehicle), w a developer's check (1 the mesh's facing, 2 its place's grid)
     pub misc: [f32; 4],
-    /// xyz the camera in the world; w the sea's height there
+    /// xyz the camera in the world; w the sea's height there; in the wet copy (D482): w 1 a vehicle's controls (its bake's facing w 2) get no beads or runs (0: they do)
     pub eye_world: [f32; 4],
     /// x the haze's density at the sea, 1/m; y its scale height; z the ground fog's density; w its top over the sea
     pub fog_a: [f32; 4],
@@ -208,7 +362,7 @@ pub struct SkyConstants {
     pub world_light: [f32; 4],
     /// D296: the air in the world: x 1 with it this frame (the volume's light laid over the world); y the haze's density at the sea (1/m); z its scale height (m); w the A/B's mark (NXR_AIR_AB: 2 new, 1 old)
     pub air_a: [f32; 4],
-    /// x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); w 1: the sky's and the air's tables are bound for the volume
+    /// x how overcast the clouds round the eye leave the light (D295's measure, as the palette is greyed: 0 clear or broken, 1 a whole overcast); y what they let through of the sun (D295's probe, 1 clear); z D444: the distant blur (0 none, 1 the most); w 1: the sky's and the air's tables are bound for the volume
     pub air_b: [f32; 4],
     /// D297: the broken deck (stratocumulus): x its cover (0: none), y its base, z its depth (the layer's units), w the weather map's r its sheet begins at
     pub cloud_deck: [f32; 4],
@@ -224,9 +378,9 @@ pub struct SkyConstants {
     pub rain_map_d: [f32; 4],
     /// D299: the wind map round the eye (Sky::DrawWindMap): xy its first texel's corner (whole texels, the world's x and z over z), z a texel's width (m), w 1: made, read (+2: the A/B's mark, NXR_WIND_FIELD_AB)
     pub wind_map: [f32; 4],
-    /// xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local)
+    /// xy the match's wind's way (where it blows to, the clouds' drift's and the rain's lean's, D300: -(6, 3) unit; world x and z); z its speed (m/s); w how much of the local wind (0: the match's alike everywhere, as before; 1 as derived; native_x_renderer_wind_local); in the wet copy (D470): xyz the world's down in the mesh's frame, w the texture's coordinates a metre of the mesh (D473: a bead's width in texels)
     pub wind_b: [f32; 4],
-    /// the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256)
+    /// the gusts carried with the wind: xyz the three sizes' offsets along it, in their own cells (wrapped at 256); in the wet copy (D470): the surface weather's layers, x wet, y frost, z dust, w snow (only the wet one drawn now)
     pub wind_c: [f32; 4],
     /// D301: the fog's glow (Sky::DrawGlow): x how much of the light the fog scatters comes back spread (0: none, the pass as before); y the A/B's mark (NXR_FOG_GLOW_AB: 2 on, 1 off); w the pyramid's last level
     pub glow: [f32; 4],
@@ -248,15 +402,25 @@ pub struct SkyConstants {
     pub ext_3: [[f32; 4]; 6],
     /// D305: the precipitation's fall (Sky::PrecipClocks): x its clock (s: only counting on, at most 0.025 a pass, wrapped at 3600), y the height the streaks are counted from (the eye's, followed), zw the wind at the eye for the lean (world x, z; the match's of 1), followed over a moment
     pub precip_a: [f32; 4],
-    /// x the height the snow's flakes are counted from (the eye's, followed); yzw unused
+    /// x the height the snow's flakes are counted from (the eye's, followed); y D447, D448: the white on the grass now (D428's, 0 to 1); z D446: the particles' clock (s, mod 4096: the drops' rings'), w 1 with the drops' own rings (RainRings); in the lens pass (D451, D452): y 1 with the drops and runs from the lens's textures (+2 D455: the frost as a layer, unbent; +4 D458: the drops sparse and larger; +8 D460: the storm's edges a soft blur; +16 D464: the frost's front and colour as measured), z the frost on the lens (0 to 1, eased), w how much the lens faces the rain
     pub precip_b: [f32; 4],
-    /// xy unused; z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)
+    /// x D453: 1 with the rain's beads on wet walls (the fog pass; +2 D456: the roads' look from the mask's mips, smoothly; +4 D458: no beads within 1.5 m, on the weapon; +8 D467: more run-off under an opening; +16 D475: none of the run-off or beads where the surface mask's alpha is set: fences, trees, palms, undergrowth; +32 D479: one implementation per effect, the older rain rings off where the AtmosphereKit ones draw; +64 D481: no puddles where the surface mask's alpha marks what is not the ground, vehicles too; +128 D485: where that alpha is a half (the sandbags) only the wet darkening, no puddle, sheen, rings, film or beads); y the lens's runs as it faces level (the lens's pass, D451); z 1: the new fall (0: as before, NXR_SKY_DEFINES=OLD_PRECIP_FALL and the A/B's off turns; +2: the A/B's mark); w the lens's runs' clock (the lens's pass only)
     pub precip_c: [f32; 4],
+    /// D495: the snow's shelter map (Sky::DrawSnowShelter): xy its corner (world x and z over a texel's width: texel 0's), z a texel's width (m), w its size (texels; 0: none, not read)
+    pub snow_d: [f32; 4],
+    /// D495: the shelter map's step (its compute pass only): xy the corner the last map had (texels), z the cover that grew this step on open ground, w the step's seconds (0: the last map not carried over)
+    pub snow_e: [f32; 4],
+    /// D501: the snow's trail field (SnowTrail, kSnowTrailCS): xy its corner (world x and z over a texel's width: texel 0's), z a texel's width (m), w its size (texels; 0: none or no print in it, not marched)
+    pub snow_f: [f32; 4],
+    /// D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0 to f2): x its intensity (the weather's largest term / 5; 0: none), y 1 with it switched on (D302's blowing snow then gives way to it), zw the shift of its billows beyond the fluid's own drift (m, in the billows' turned frame, wrapped at their 8.75 m tile: the real wind's, where the fluid carries the ground fog's)
+    pub wind_fog: [f32; 4],
+    /// D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused
+    pub wind_fog_b: [f32; 4],
 }
 
 impl SkyConstants {
     /// Its size in bytes (std140).
-    pub const SIZE: usize = 7792;
+    pub const SIZE: usize = 7872;
 
     /// All zero.
     pub const ZERO: Self = Self {
@@ -345,6 +509,11 @@ impl SkyConstants {
         precip_a: [0.0; 4],
         precip_b: [0.0; 4],
         precip_c: [0.0; 4],
+        snow_d: [0.0; 4],
+        snow_e: [0.0; 4],
+        snow_f: [0.0; 4],
+        wind_fog: [0.0; 4],
+        wind_fog_b: [0.0; 4],
     };
 }
 
@@ -421,8 +590,48 @@ mod tests {
     }
 
     #[test]
+    fn particle_constants_layout() {
+        assert_eq!(size_of::<ParticleConstants>(), 3968);
+        assert_eq!(offset_of!(ParticleConstants, view_proj), 0);
+        assert_eq!(offset_of!(ParticleConstants, eye), 64);
+        assert_eq!(offset_of!(ParticleConstants, right), 80);
+        assert_eq!(offset_of!(ParticleConstants, up), 96);
+        assert_eq!(offset_of!(ParticleConstants, sun), 112);
+        assert_eq!(offset_of!(ParticleConstants, sun_color), 128);
+        assert_eq!(offset_of!(ParticleConstants, ambient), 144);
+        assert_eq!(offset_of!(ParticleConstants, fog), 160);
+        assert_eq!(offset_of!(ParticleConstants, wind), 176);
+        assert_eq!(offset_of!(ParticleConstants, screen), 192);
+        assert_eq!(offset_of!(ParticleConstants, screen_uv), 208);
+        assert_eq!(offset_of!(ParticleConstants, e_slots), 224);
+        assert_eq!(offset_of!(ParticleConstants, e_life), 480);
+        assert_eq!(offset_of!(ParticleConstants, e_size), 736);
+        assert_eq!(offset_of!(ParticleConstants, e_vel), 992);
+        assert_eq!(offset_of!(ParticleConstants, e_force), 1248);
+        assert_eq!(offset_of!(ParticleConstants, e_shape), 1504);
+        assert_eq!(offset_of!(ParticleConstants, e_grow), 1760);
+        assert_eq!(offset_of!(ParticleConstants, e_look), 2016);
+        assert_eq!(offset_of!(ParticleConstants, e_spawn), 2272);
+        assert_eq!(offset_of!(ParticleConstants, e_spawn2), 2528);
+        assert_eq!(offset_of!(ParticleConstants, e_draw), 2784);
+        assert_eq!(offset_of!(ParticleConstants, w_block_a), 3040);
+        assert_eq!(offset_of!(ParticleConstants, w_block_b), 3056);
+        assert_eq!(offset_of!(ParticleConstants, w_block_c), 3072);
+        assert_eq!(offset_of!(ParticleConstants, w_terr_scale), 3088);
+        assert_eq!(offset_of!(ParticleConstants, w_terr_offset), 3104);
+        assert_eq!(offset_of!(ParticleConstants, w_terr_uv), 3120);
+        assert_eq!(offset_of!(ParticleConstants, w_terr), 3136);
+        assert_eq!(offset_of!(ParticleConstants, w_weather), 3152);
+        assert_eq!(offset_of!(ParticleConstants, w_drift), 3168);
+        assert_eq!(offset_of!(ParticleConstants, e_bubble), 3184);
+        assert_eq!(offset_of!(ParticleConstants, e_fade), 3440);
+        assert_eq!(offset_of!(ParticleConstants, e_motion), 3696);
+        assert_eq!(offset_of!(ParticleConstants, snow_fog), 3952);
+    }
+
+    #[test]
     fn sky_constants_layout() {
-        assert_eq!(size_of::<SkyConstants>(), 7792);
+        assert_eq!(size_of::<SkyConstants>(), 7872);
         assert_eq!(offset_of!(SkyConstants, inv), 0);
         assert_eq!(offset_of!(SkyConstants, eye), 48);
         assert_eq!(offset_of!(SkyConstants, to_ndc), 64);
@@ -508,6 +717,11 @@ mod tests {
         assert_eq!(offset_of!(SkyConstants, precip_a), 7744);
         assert_eq!(offset_of!(SkyConstants, precip_b), 7760);
         assert_eq!(offset_of!(SkyConstants, precip_c), 7776);
+        assert_eq!(offset_of!(SkyConstants, snow_d), 7792);
+        assert_eq!(offset_of!(SkyConstants, snow_e), 7808);
+        assert_eq!(offset_of!(SkyConstants, snow_f), 7824);
+        assert_eq!(offset_of!(SkyConstants, wind_fog), 7840);
+        assert_eq!(offset_of!(SkyConstants, wind_fog_b), 7856);
     }
 
     #[test]

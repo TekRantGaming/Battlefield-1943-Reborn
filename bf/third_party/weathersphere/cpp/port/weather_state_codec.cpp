@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // The weather state's wire encoding (weather_state_codec.h): a thin C++ face over the Rust core
 // (crates/weathersphere-core/src/codec.rs, through weathersphere.h). The parts and when they came: the world (15 Nov
@@ -8,6 +8,7 @@
 #include "weather_state_codec.h"
 
 #include "weathersphere.h"
+#include "weathersphere_notice.h"  // the NOTICE's ID and marks (generated from NOTICE at configure time)
 
 namespace weathersphere {
 
@@ -44,6 +45,7 @@ float GetF32(const uint8_t* p) { return ws_get_f32(p); }
 double GetF64(const uint8_t* p) { return ws_get_f64(p); }
 
 void EncodeChange(std::string& ask, const WeatherSettings& s) {
+  weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("port weather_state_codec"));  // (see NOTICE)
   const WsWeatherSettings c = ToC(s);
   uint8_t out[WS_CHANGE_BYTES];
   const size_t n = ws_encode_change(&c, out);

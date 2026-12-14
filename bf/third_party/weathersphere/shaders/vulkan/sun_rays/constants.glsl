@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-MIT, LICENSE-APACHE and NOTICE.
+// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/sun_rays/constants.glsl: BF1943 NativeXRenderer sun_rays.cpp's kConstants:
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.
 // Before it in the constant: vulkan/version.glsl and the block, vulkan/blocks/sun_rays_constants.glsl (generated from
