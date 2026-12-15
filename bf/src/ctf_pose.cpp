@@ -24,9 +24,9 @@
 #include <fmt/format.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
+#include <native_x_renderer/native_x_renderer.h>  // PublishHeld, every build
 #if defined(BF_INTERNAL_TOOLS)
 #include <rex/cvar.h>
-#include <native_x_renderer/native_x_renderer.h>
 #endif
 
 #include "comms.h"
