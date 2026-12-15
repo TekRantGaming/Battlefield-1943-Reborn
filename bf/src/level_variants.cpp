@@ -48,6 +48,8 @@
 
 #include "custom_maps.h"
 #include "level_variants.h"
+#include "xmas_frozen.h"
+#include "xmas_frozen_shared.h"
 
 namespace fs = std::filesystem;
 
@@ -261,7 +263,12 @@ void RestoreLevelOpen(uint8_t* base, const LevelOpenRedirect& r) {
 }
 
 const std::vector<LevelVariant>& LevelVariants() {
-  static const std::vector<LevelVariant> variants;  // none of their own in this source (custom maps: custom_maps.cpp)
+  static const std::vector<LevelVariant> variants = {
+      // Wake Island Frozen (xmas_frozen.cpp): in every build, so every player's game can load it when an event server
+      // plays it; only the event's switch ever loads it. (0.4.8.11: this list was empty in the public source, so a
+      // build from it had no Wake Island Frozen and its servers crashed loading the event's first round.)
+      {frozen::kFolder, frozen::kBaseFolder, frozen::kLevel, frozen::kTitle, frozen::BuildLevel},
+  };
   return variants;
 }
 }  // namespace bf1943
