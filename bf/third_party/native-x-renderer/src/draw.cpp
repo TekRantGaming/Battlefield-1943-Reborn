@@ -4726,11 +4726,21 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
     if (at != 255 && at + 3u <= 256u) {
       const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
       auto q = [](float v, float step) { return int64_t(std::llround(double(v) / step)); };
-      uint64_t key = draw_vertex_shader_ * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
-      key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
-            0xBF58476D1CE4E5B9ull;
-      for (int64_t v : {q(c[3], 0.05f), q(c[7], 0.05f), q(c[11], 0.05f), q(c[0], 0.02f), q(c[2], 0.02f), q(c[8], 0.02f)})
-        key = (key ^ uint64_t(v)) * 0x94D049BB133111EBull, key ^= key >> 29;
+      // D641: by its mesh and its place, not by its shaders: a muzzle flash or an explosion lights what is near it with
+      // the game's other shaders for that frame, and the carrier's deck was a new model to this list, "moving" for half
+      // a second: gone from the map, and its snow with it (snow off the terrain lies only where the map has a top).
+      // (Indices made on the host have no place of their own: told apart by the shaders, as before.)
+      auto still_key = [&](bool by_place) {
+        uint64_t key = by_place && index_buffer == memory_->buffer()
+                           ? 0x9E3779B97F4A7C15ull
+                           : draw_vertex_shader_ * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+        key = (key ^ (uint64_t(vertex_count) << 32 |
+                      (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) * 0xBF58476D1CE4E5B9ull;
+        for (int64_t v : {q(c[3], 0.05f), q(c[7], 0.05f), q(c[11], 0.05f), q(c[0], 0.02f), q(c[2], 0.02f), q(c[8], 0.02f)})
+          key = (key ^ uint64_t(v)) * 0x94D049BB133111EBull, key ^= key >> 29;
+        return key;
+      };
+      const uint64_t key = still_key(blocker_by_place_);
       const uint64_t frame = device_->frames_presented();
       if (blocker_still_.size() > 32768) {
         for (auto it = blocker_still_.begin(); it != blocker_still_.end();)
@@ -4740,7 +4750,24 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
       BlockerStill& s = blocker_still_[key];
       if (!s.last || s.last + 3 < frame) s.first = frame;  // (new here, or back after a while)
       s.last = frame;
-      if (frame - s.first < 30) {
+      const bool moving = frame - s.first < 30;
+      // NXR_SNOW_STILL_TRACE=1 (a diagnosis aid): what D641 is about: a model at rest by its place and left out by its
+      // shaders, one line for each pair of shaders it comes with.
+      static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
+      if (trace) {
+        static std::unordered_map<uint64_t, BlockerStill> places;
+        static std::unordered_set<uint64_t> said;
+        if (places.size() > 65536) places.clear();
+        BlockerStill& p = places[still_key(true)];
+        if (!p.last || p.last + 3 < frame) p.first = frame;
+        p.last = frame;
+        if (moving && frame - p.first >= 30 && said.size() < 4096 &&
+            said.insert(draw_vertex_shader_ * 31 ^ pixel_shader->GetUcodeDataHash() ^ (uint64_t(vertex_count) << 40)).second)
+          REXLOG_INFO("[native_x_renderer] blocker map: frame {}: at rest for {} frames at {:.1f} {:.1f} {:.1f}, but left out "
+                      "as moving: VS {:016X} PS {:016X}, {} vertices", frame, frame - p.first, c[3], c[7], c[11],
+                      draw_vertex_shader_, pixel_shader->GetUcodeDataHash(), vertex_count);
+      }
+      if (moving) {
         ++blocker_moving_;
         return;
       }
@@ -4750,7 +4777,10 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
   // in the guest's memory (the same every frame; indices made on the host have no such place, and models alike share a
   // slice); it keeps the slice it was given when first seen, the one with the fewest draws the frame before.
   if (blocker_slices_ > 1) {
-    uint64_t key = vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+    // (D641: by its mesh alone, so a frame lit by a flash does not move it to another slice, past or still to come.)
+    uint64_t key = blocker_by_place_ && index_buffer == memory_->buffer()
+                       ? 0x9E3779B97F4A7C15ull
+                       : vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
     key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
           0xBF58476D1CE4E5B9ull;
     key ^= key >> 31;

@@ -555,6 +555,10 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_tops_soft, true, "NativeXRenderer",
                     "D508: the snow lying on the tops of what stands (fence rails, sandbag walls, a tank's tracks) found "
                     "softly: the blocker map's four texels round the point blended, its lookup pushed by the world's "
                     "noise, so no white 0.5 m blocks and stairs on the far fences. Off: the nearest texel's top");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_steady_tops, true, "NativeXRenderer",
+                    "D641: what stands in the snow's blocker map is known by its mesh and place, not its shaders: a muzzle "
+                    "flash's or an explosion's light swaps those, and the snow on a carrier's deck or a bridge went with "
+                    "every shot. Off: as before");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_no_vehicle_lee, true, "NativeXRenderer",
                     "D507: while it snows the vehicles' bodies (the jeeps', tanks' and landing boat's) are left out of "
                     "the snow's blocker map (the owner: \"The snow particles look like they are drawing behind the "
@@ -8274,6 +8278,7 @@ void ExecutePresent(const Command& c) {
     g_draw->SetSurfaceMaskVehicles(puddle_mask);
     g_draw->SetSurfaceMaskSnowVehicles(snow_vehicles);
     g_draw->SetSurfaceMaskNear(REXCVAR_GET(native_x_renderer_surface_mask_near));  // D527
+    g_draw->SetBlockerByPlace(REXCVAR_GET(native_x_renderer_snow_steady_tops));  // D641
     // D507: no vehicle in the blocker map while snow falls or lies (no bare lee behind a tank, no flakes ended in it).
     g_draw->SetBlockerSkipVehicles(REXCVAR_GET(native_x_renderer_snow_no_vehicle_lee) &&
                                    (g_own_sky.SnowGrassTarget() > 0.001f || g_own_sky.SnowFallingHere() > 0.001f));

@@ -15307,3 +15307,25 @@ sends on no change of map within a match) and when the Christmas event goes off 
 **Checked.** Guadalcanal with the event, then the event off on the host mid-run (its events.json, run c_flip): the clear
 at the load, the event's snow lying 0.75 as before; at the event's end the clear, the grass its own colour 4 s later, the
 lying snow 0.000 from the next line on (before: 0.75 melting over minutes).
+
+## D641: the snow on a deck or a bridge stays while shots are fired (2026-12-15)
+
+**Reported:** the owner, 15 Dec 2026: "there's a bug with the snow on carrier and bridges. Shooting while on the carrier
+deck or on a bridge make's it's snow disappear, similar to our old sky bug."
+
+**Cause.** Off the terrain the snow lies only where the blocker map (D304) has a top at that height. D427 keeps a model
+in that map only once it has stood still half a second, and knew a model by its shaders, its mesh and its place. On a
+frame with a muzzle flash the game draws the world with other shaders (the same variants that hid the sky, D201 and D608),
+so every model was a new one, "moving", and was left out: the deck was gone from the map for as long as shots were fired.
+On the first shot's frame 174 kinds of models at rest for up to 983 frames were left out, the carrier's hull with them.
+The map's slices (D306) were chosen by the shaders too. Cover under roofs went the same way, so it was not only decks.
+
+**Decision.** `native_x_renderer_snow_steady_tops` (on): a model is known by its mesh (its vertex count and its indices'
+place in the guest's memory) and its place, for D427's rest and D306's slice; not by its shaders. Models whose indices are
+made on the host have no such place and are told apart by their shaders, as before. Off: as before.
+`NXR_SNOW_STILL_TRACE=1` (a diagnosis aid) logs what is at rest by its place and left out by its shaders.
+
+**Result** (run deck641, Wake Island's carrier in the Christmas snow, a Thompson fired with it off, then on, in one run):
+off, the deck bare while firing (its mean brightness 34 of 255 against 86 at rest); on, 86 to 88 in every shot taken, and
+28,000 draws left out as moving in 1800 frames against 501,000. Not tested: a bridge, and explosions (the same cause is
+expected).

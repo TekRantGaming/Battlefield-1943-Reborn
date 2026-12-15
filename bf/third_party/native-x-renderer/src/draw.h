@@ -437,6 +437,8 @@ class DrawPath {
   }
   // D507: the vehicles' bodies (the D217 list) left out of the blocker map while it snows (no lee behind them).
   void SetBlockerSkipVehicles(bool on) { blocker_skip_vehicles_ = on; }
+  // D641: the map's models known by their mesh and place, not their shaders (a muzzle flash's light swaps those).
+  void SetBlockerByPlace(bool on) { blocker_by_place_ = on; }
   bool HasSurfaceMask() const { return !surface_draws_.empty(); }
   uint32_t DrawSurfaceMask(Diligent::ITextureView* mask, Diligent::ITextureView* depth);
   // D191: the window glass's draws of this frame drawn again into `mask` (R32 float, cleared to 0 by the caller): each
@@ -606,6 +608,7 @@ class DrawPath {
   bool surface_mask_snow_vehicles_ = false;  // D504
   bool surface_mask_near_ = true;  // D527
   bool blocker_skip_vehicles_ = false;  // D507
+  bool blocker_by_place_ = true;        // D641
   bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
   bool surface_failed_ = false;
   std::vector<XmasDraw> surface_draws_;

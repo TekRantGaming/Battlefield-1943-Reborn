@@ -502,3 +502,14 @@ use the fog the scene shows. Mix the two by the dust's share of what is carried.
 **Lesson:** a measured colour belongs to the weather it was captured in. Before reusing one, check which weather the
 capture showed, not only the time of day. Also: an additive fog layer taking a bright daytime fog colour washes the
 view out in a clear wind, so a daytime value needs its own check.
+
+## The snow on decks and bridges went with every shot
+
+**What went wrong:** the cover map left out models that had not stood still for a while, and knew a model by its shaders
+as well as its mesh and place. A muzzle flash makes the game light the world with other shaders for a few frames. Every
+model then looked new, so the map lost it, and the snow that lay on it.
+
+**Fix:** know a model by its mesh and place only.
+
+**Lesson:** never use a shader as part of an object's identity over time. Games swap shaders by the lights near an object,
+by distance and by effects. Test anything cached per object while firing and during explosions.
