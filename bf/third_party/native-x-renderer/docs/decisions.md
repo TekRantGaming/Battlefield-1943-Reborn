@@ -15369,6 +15369,24 @@ The last two are under D641's `native_x_renderer_snow_steady_tops`; the first un
 missing in any of the 17 shots taken in the match. Not seen in play: the grass near a flash (its two new shaders were not
 drawn: the shooter stood too far off), and the frames just after a turn (the shots are seconds apart).
 
+## D644 — The held flag's draws looked for in the nearest depth range only (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** The frame rate fell when the player picked a flag up in Capture the Flag (the user, 15 Dec 2026), and came
+back when he let it go. D551 finds the held flag's draws by their world matrix among the draw's vertex constants
+(HeldMatch), and did so for every draw of the frame, some 3000, with both stages' constants kept for each: HeldMatch alone
+was about 39% of the render thread's time while the flag was held (25% of a 10 s profile, the flag held for 6.3 s of it;
+BF_DEV_PROFILE, run flagfps1). The GPU's time went from 3.5 to 4.4 ms, the passes nearly all alike, and was not the limit;
+nothing of the HUD's (the flag over the ammo counter, the blinking flags, the map's) was among the profile's costs.
+
+**Decision.** Only a draw whose depth range is the weapon's (1 to about 0.013) is looked at, and only its constants kept.
+KeepHeldDraw took no other draw, and the weapon's pass they are drawn again in is of that range too, so the same draws
+are kept as before.
+
+**Checked.** Guadalcanal, the same standing view before the pickup and with the flag held, no frame limit: 5.5 ms a
+frame without the flag and 9.4 with it before (run flagfps1), 5.6 and 5.7 now (run flagfps2).
+In first person the hand, the pole and the flag as before, turning too; all the flag's draws kept were drawn again in the
+weapon's pass (3892 of 3892, run flagfps3).
+
 ## D645: a heavier speckle on the decks, and the bridges the same (2026-12-15)
 
 **Why:** the owner, on D642's deck: "Actually, make the speckle heavier, just not fully covered." and "Bridges should have

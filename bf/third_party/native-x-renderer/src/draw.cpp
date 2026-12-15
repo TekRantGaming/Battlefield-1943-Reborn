@@ -2580,6 +2580,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   vertex_constants_.clear();
   vertex_registers_.clear();
   draw_vertex_shader_ = vertex_shader ? vertex_shader->GetUcodeDataHash() : 0;  // D310
+  // D551, D644: only a draw of the nearest depth range (the weapon's, 1 to about 0.013) can be one of the held flag's
+  // kept below: its constants kept and searched (HeldMatch), no other's. Every draw's were, some 3000 a frame, and
+  // holding the flag cost the render thread 4 ms a frame.
+  const bool held_range = held_on_ && viewport_info.z_min > 0.99f && viewport_info.z_max < 0.05f;
   pixel_constants_.clear();
   for (uint32_t stage = 0; stage < 2; ++stage) {
     profile.Mark(kStepConstCheck);
@@ -2591,7 +2595,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = (!stage && (object_motion_on_ || camera_vote_on_ || tick_interpolation_ || model_lamp_counts_ ||
                             (hud_classify_ && aspect_box_))) ||
-                planar_on_ || blocker_keep_ || held_on_ ||  // (D304: the blocker map's as the planar's; D551)
+                planar_on_ || blocker_keep_ || held_range ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
     std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
     uint8_t* const mapped_start = out;
@@ -3121,7 +3125,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   }
   // D551: the held flag's draws, kept from the world's pass, drawn before the first person weapon's first draw (after
   // the game cleared the depth for it), so the hands and the flag hide each other.
-  held_match_ = HeldMatch();
+  held_match_ = held_range ? HeldMatch() : -1;
   if (weapon_draw_ && held_on_) {
     // NXR_HELD_LOG=1: the weapon pass's draws on a few frames: depth state and target (whether the hands test against
     // the flag's depth).
