@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.8.11 (15 December 2026): the Christmas hotfix
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Christmas**
+- **A Christmas Event card** on the server type page, beside Classic and Reborn Operations: the Christmas event's
+  servers are listed there, and its Quick Play joins one.
+- **The Christmas event's rounds:** Wake Island Frozen with the boss fight from a server's very first round, Santa's
+  Air Raid on Coral Sea in 10 minutes and without snow, and Present Run on Iwo Jima. Capture the Flag has left the
+  event's rotation; it stays a Custom Match game mode.
+- **The boss fight's music** is louder before the boss's rage, so you hear it through the whole fight.
+- **Snow stays on the Christmas event:** its snow no longer lies on the ground of the next server you join.
+- **A faster Christmas event:** its snow, fog, clouds and lights cost less, for up to 15 % more frames on its maps in
+  our tests, and fewer hitches from the undergrowth.
+
+**Server owners**
+- **Run the Christmas event on your own server:** in the server manager, **Kind of server: Christmas Event** plays the
+  event's rounds on your maps, and your server is listed under the Christmas Event card. It stays an option after the
+  official event ends.
+- **Capture the Flag (early access)** for Reborn Operations servers: Guadalcanal's rounds play Capture the Flag.
+  Windows servers only for now, and bots don't play it properly yet.
+
+**Fixes**
+- **Custom Match offline with bots** no longer sticks on Starting Match, and a LAN match whose ports are taken says so.
+- **Capture the Flag:** the flag carrier holds the flag in his fists in first and third person, with sway and a held
+  pose while running. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) ([pull request 167](../../pull/167)).
+- **First start:** skip to the main menu once your name is saved, and a switch for the voice-over. By
+  [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) ([pull request 167](../../pull/167)).
+- **Tick rates:** fixes for servers above 60 ticks a second (late frames, input, turning, bots). By
+  [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy) ([pull request 167](../../pull/167)).
+- **Servers:** a server that ends itself now says why and starts again at once.
+- General bug fixes.
+
 ## 0.4.8.10 (14 December 2026): the Christmas update
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
