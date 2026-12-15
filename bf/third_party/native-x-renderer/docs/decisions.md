@@ -15384,3 +15384,6 @@ The same switch, `native_x_renderer_snow_deck_light`.
 **Result** (runs deck645, bridge645, stone645, bridge645b; the Christmas snow, the player firing on the carrier): the
 deck, both of Wake's bridges and Coral Sea's arch speckled in every shot. Not seen: Iwo Jima's bridge (the same model),
 a bridge's broken parts, and shots fired on a bridge itself.
+
+**Changed the same day:** Coral Sea's arch is rock, not a built bridge; the owner, asked: "Full snow". It is off the list
+(it was vertex shader 525504C30796F98B, 2262 and 1176 vertices) and takes the snow as any rock does.
