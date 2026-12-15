@@ -3819,6 +3819,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     if (surface_mask_vehicles_ && vehicle_draw_) channels |= 8;  // (D481: a vehicle is not the ground)
     channels &= surface_mask_channels_;  // (D475; D485's 16, the cloth's)
     if (surface_mask_snow_vehicles_ && snow_vehicle_draw_) channels |= 32;  // (D504: a vehicle, no lying snow on it)
+    if (surface_mask_snow_light_ && SnowLightDraw(vs, primitives.host_draw_vertex_count)) channels |= 64;  // D642
     if (channels)
       KeepSurfaceMaskDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
                           index_offset, index_type, primitives.host_draw_vertex_count, channels);
@@ -4750,7 +4751,10 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
       BlockerStill& s = blocker_still_[key];
       if (!s.last || s.last + 3 < frame) s.first = frame;  // (new here, or back after a while)
       s.last = frame;
-      const bool moving = frame - s.first < 30;
+      // D643: a model back in view at the very place it stood at rest (the view turned away from it and back) is at rest
+      // at once: its snow was missing half a second.
+      const bool moving = frame - s.first < 30 && !(blocker_by_place_ && s.rested);
+      if (!moving) s.rested = true;
       // NXR_SNOW_STILL_TRACE=1 (a diagnosis aid): what D641 is about: a model at rest by its place and left out by its
       // shaders, one line for each pair of shaders it comes with.
       static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
@@ -4842,7 +4846,7 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
   Pipeline* pipeline = pipelines_->Get(map, vertex_shader, pixel_shader, &created);
   if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
   if (!pipeline || !pipelines_->Ready(*pipeline) || !pipeline->binding_sets_on) {
-    ++blocker_not_ready_;
+    ++blocker_not_ready_, ++blocker_missing_;
     return;
   }
   PlanarDraw draw{pipeline, blocker_data_.size(), uint32_t(vertex_constants_.size()), uint32_t(pixel_constants_.size()),
@@ -5820,6 +5824,15 @@ layout(set = 0, binding = 0) uniform XeMotionConstants {
 layout(location = 0) out vec4 out_color;
 void main() { out_color = vec4(1.0, 1.0, 1.0, 0.8) + k[0] * 0.0; }
 )";
+// D642: what the snow only speckles (channel 64): 0.2 in alpha (under what D481 and D485 read as not the ground or cloth).
+constexpr const char* kSurfaceMaskSnowLightPs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0, 1.0, 1.0, 0.2) + k[0] * 0.0; }
+)";
 // D485: the cloth's (channel 16): a half in alpha (the wet's darkening only, no run-off or puddle), 1 elsewhere.
 constexpr const char* kSurfaceMaskClothPs = R"(#version 450
 layout(set = 0, binding = 0) uniform XeMotionConstants {
@@ -5830,6 +5843,32 @@ layout(location = 0) out vec4 out_color;
 void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5) + k[0] * 0.0; }
 )";
 
+// D642: whether this draw is a part of a model the snow only speckles: one drawn at the place of a listed model (the
+// carrier's hull; its deck and its other parts are small draws of their own with the hull's world matrix, whose counts
+// alone could be another thing's). The places are the last two frames' (a part may be drawn before the hull).
+bool DrawPath::SnowLightDraw(uint64_t vs, uint32_t vertex_count) {
+  uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones) || world == 255 || world + 3u > 256u) return false;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + world * 4;
+  const uint64_t frame = device_->frames_presented();
+  for (const auto& e : snow_light_models_) {
+    if (!vs || e.vertex_shader != vs || e.vertex_count != vertex_count) continue;
+    SnowLightPlace* place = nullptr;
+    for (auto& p : snow_light_places_)
+      if (p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) place = &p;
+    if (!place)
+      place = std::min_element(std::begin(snow_light_places_), std::end(snow_light_places_),
+                               [](const SnowLightPlace& a, const SnowLightPlace& b) { return a.frame < b.frame; });
+    *place = {{c[3], c[7], c[11]}, frame + 1};
+    return true;
+  }
+  for (const auto& p : snow_light_places_)
+    if (p.frame && p.frame + 2 >= frame && std::abs(p.at[0] - c[3]) < 0.01f && std::abs(p.at[1] - c[7]) < 0.01f &&
+        std::abs(p.at[2] - c[11]) < 0.01f)
+      return true;
+  return false;
+}
+
 void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification,
                                    const PipelineState& state, const Viewport& viewport, const Rect& scissor,
                                    IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
@@ -5837,15 +5876,19 @@ void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vert
   if (surface_failed_ || surface_draws_.size() >= 8192) return;
   const bool vehicle = (channels & 32) != 0;  // D504 (before the cloth's: a vehicle is not cloth)
   const bool cloth = !vehicle && (channels & 16) != 0;  // D485
+  const bool snow_light = !vehicle && !cloth && (channels & 64) != 0;  // D642
   const uint8_t asked = channels;
-  if (cloth || vehicle) channels = uint8_t((channels | 8) & 15);
-  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_ : surface_ps_;
+  if (cloth || vehicle || snow_light) channels = uint8_t((channels | 8) & 15);
+  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_
+                               : snow_light ? surface_snow_light_ps_ : surface_ps_;
   if (!ps) {
     const char* name = vehicle ? "NativeXRenderer surface mask vehicle PS"
                        : cloth ? "NativeXRenderer surface mask cloth PS"
+                       : snow_light ? "NativeXRenderer surface mask light snow PS"
                                : "NativeXRenderer surface mask PS";
     std::vector<uint32_t> spirv = CompileGlsl(
-        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs : kSurfaceMaskPs, name);
+        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs
+                            : snow_light ? kSurfaceMaskSnowLightPs : kSurfaceMaskPs, name);
     if (!spirv.empty()) {
       ShaderCreateInfo info;
       info.Desc.Name = name;

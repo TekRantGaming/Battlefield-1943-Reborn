@@ -188,6 +188,13 @@ vec3 SnowSkyAbove(vec3 p, vec3 haze, float snowing) {
 bool SnowMarch() { return mod(floor(precip_c.x / 4096.0), 2.0) > 0.5; }
 // D504: the surface weather's mask marks the vehicles' bodies at 0.8 in its alpha while snow lies; no lying snow there
 // (the cover map's 0.5 m texels, read on a moving tank's own faces, drew blocky white patches over its hull and tracks).
+// D642 (precip_c.x's 1048576; the owner: "keep snow build-up off of the carrier deck, and just give it a light
+// splattering instead"): where the surface mask's alpha is 0.2 the snow is a light broken speckle, no build-up.
+// SNOW_DECK: how white its specks are (0 to 1).
+#ifndef SNOW_DECK
+#define SNOW_DECK 0.8
+#endif
+bool SnowDeckLight() { return mod(floor(precip_c.x / 1048576.0), 2.0) > 0.5; }
 bool SnowOffVehicles() { return mod(floor(precip_c.x / 8192.0), 2.0) > 0.5; }
 // D508 (precip_c.x's 16384): the snow on the tops of what stands (a fence's rail, a sandbag wall, a tank's track) found
 // softly: the blocker map's four texels round the point, each as close as its top lies to the point's height, blended
@@ -2455,6 +2462,20 @@ void main() {
         road_wet = 1.0 - 0.3 * clear * smoothstep(0.02, 0.4, lie_here), road_wet_set = true;  // (D622: wet = min(wet, road_wet), below)
       }
     }
+  }
+  if (FV_SNOW_LYING && snow_c > 0.0 && SnowDeckLight() && abs(SurfaceMaskAt(gl_FragCoord.xy).a - 0.2) < 0.04) {
+    // D642: the CC0 scatter's finer patches (a tile every 1.2 m, as the roads' dusting, D450), more of them in some
+    // places than others (the world's noise at 3 m), thinning out as the snow there does.
+    float foot_d = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+    float sn_d = float(textureSize(snowScatterTex, 0).x);
+    vec2 td = SoftCoverTurn(P.xz);
+    float fd = sn_d > 1.0 ? textureLod(snowScatterTex, td / 1.2 + 0.37, max(log2(foot_d * sn_d / 1.2), 0.0)).r : 0.5;
+    // (The scatter's red is 0.45 in the middle, 0.6 at its 95th hundredth and 0.51 at its 75th: from a twentieth of the
+    // deck under specks to a quarter. Far off, where a pixel spans the specks, their mean share in their place.)
+    float pd = smoothstep(0.2, 0.8, vnoise(td / 3.1 + vec2(4.2, 1.6)));
+    float th_d = mix(0.59, 0.5, pd);
+    float specks = smoothstep(th_d, th_d + 0.05, fd);
+    snow_c *= mix(specks, mix(0.03, 0.2, pd), smoothstep(0.03, 0.15, foot_d)) * SNOW_DECK;
   }
   vec3 snow_mix = vec3(0.0);  // (D637: FV_SNOW_READ's: what the snow and the white grass lay over the scene)
   if (FV_SNOW_OUT) {

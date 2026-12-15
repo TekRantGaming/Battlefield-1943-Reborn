@@ -3423,7 +3423,7 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   // D306: a map's later slices go into the same map at the same place (begun again if the slices stopped coming for a
   // moment: the eye may be far off by then).
   const auto now = std::chrono::steady_clock::now();
-  if (blocker_slice_ > 0 && now - blocker_slice_at_ > std::chrono::milliseconds(250)) blocker_slice_ = 0, blocker_cycle_drawn_ = 0;
+  if (blocker_slice_ > 0 && now - blocker_slice_at_ > std::chrono::milliseconds(250)) blocker_slice_ = 0, blocker_cycle_drawn_ = blocker_cycle_missing_ = 0;
   blocker_slice_at_ = now;
   *fresh = blocker_slice_ == 0;
   if (!*fresh) {
@@ -3520,15 +3520,27 @@ bool Sky::ParticleWorld(ParticleWorldNow& out) const {
   return true;
 }
 
-void Sky::BlockerDrawn(uint32_t drawn) {
+void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing) {
   // D306: read once all its slices are in (BlockerSlices).
   blocker_cycle_drawn_ += drawn;
+  blocker_cycle_missing_ += missing;
   if (++blocker_slice_ < BlockerSlices()) return;
   blocker_slice_ = 0;
   const uint32_t all = blocker_cycle_drawn_;
   blocker_cycle_drawn_ = 0;
   blocker_drawn_ = all;
+  const uint32_t lacking = std::exchange(blocker_cycle_missing_, 0u);
   if (!all) return;  // (the last one stays: nothing was ready to draw)
+  // D643: a map some models are missing from, their pipelines still being made (the first flash of a session lights
+  // everything with shaders not drawn into it before), is not read: the last one stays until a whole one is made, a
+  // second at most (a pipeline that cannot be made does not stop the map).
+  if (lacking && blocker_made_) {
+    const auto held_now = std::chrono::steady_clock::now();
+    if (!blocker_held_from_.time_since_epoch().count()) blocker_held_from_ = held_now;
+    if (held_now - blocker_held_from_ < std::chrono::seconds(1)) return;
+  } else {
+    blocker_held_from_ = {};
+  }
   blocker_now_ = blocker_made_ ? 1 - blocker_now_ : blocker_now_;
   blocker_made_ = true;
   blocker_at_ = std::chrono::steady_clock::now();
@@ -5202,6 +5214,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
                    (in.grass_blades && in.surface_mask ? 32768.0f : 0.0f) +
                    (in.grass_lift ? 131072.0f : 0.0f) + (in.ground_haze ? 262144.0f : 0.0f) +
                    (in.snow_one_look ? 65536.0f : 0.0f) +
+                   (in.snow_deck_light && in.surface_mask ? 1048576.0f : 0.0f) +  // D642
                    (in.ground_haze && in.ground_haze_white ? 524288.0f : 0.0f);  // D543, D538, D534, D535, D526; D453, D456, D458, D467, D475, D479, D481, D485, D494, D498, D499, D500, D501, D504, D508 (after PrecipClocks)
   BlockerConstants(in, k);         // D304 (after the rain map's and the snow's: the rain here, the snow's share)
   PrepareSnowShelter(in, k);       // D495 (after the blocker map's constants: it reads the map as the fog pass does)

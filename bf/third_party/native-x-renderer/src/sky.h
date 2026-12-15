@@ -124,6 +124,7 @@ class Sky {
     bool wind_fog = false;   // D503: the original's wind fog (native_x_renderer_wind_fog), from the ground fog's fluid
     float wind_fog_shift[2] = {};  // D503: its billows' shift beyond the fluid's drift (m; the real wind's, wrapped)
     float dust = 0.0f;  // D548: the dust in the air, 0 to 1 (the match's climate: native_x_renderer_dust)
+    bool snow_deck_light = false;  // D642: the snow only a speckle where the surface mask's alpha is 0.2 (carriers' decks)
     bool snow_off_vehicles = false;  // D504: no lying snow where the surface mask's alpha marks a vehicle (0.8)
     bool snow_tops_soft = false;     // D508: the snow on what stands found from the blocker map's four texels, blended
     bool snow_march = false;  // D501: the lying snow's parallax through the trail field, its trodden normal and rims (native_x_renderer_snow_march)
@@ -351,7 +352,9 @@ class Sky {
   uint32_t BlockerSlices() const;
   bool BlockerTarget(const Inputs& in, Diligent::ITextureView** color, Diligent::ITextureView** depth, double to_map[16],
                      uint32_t* size, bool* fresh);
-  void BlockerDrawn(uint32_t drawn);
+  // (D643: `missing` the draws it should have had whose pipelines were not ready: such a map is not read, the last one
+  // kept, for a second at most.)
+  void BlockerDrawn(uint32_t drawn, uint32_t missing = 0);
 
  private:
   bool MakeTextures();
@@ -446,6 +449,8 @@ class Sky {
   // D306: the map being made a slice a frame: the next slice, the draws so far, its matrix, when its last slice was.
   uint32_t blocker_slice_ = 0, blocker_cycle_drawn_ = 0;
   double blocker_to_map_[16] = {};
+  uint32_t blocker_cycle_missing_ = 0;                          // D643
+  std::chrono::steady_clock::time_point blocker_held_from_{};  // D643: since when the last map is kept (none: not)
   std::chrono::steady_clock::time_point blocker_slice_at_{};
   std::chrono::steady_clock::time_point blocker_at_{}, blocker_wet_at_{};  // when it was last drawn; when it last rained or snowed
   void BlockerConstants(const Inputs& in, struct SkyConstantBlock& k);  // the fog pass's (block_a to block_c), and what is wanted next

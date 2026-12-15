@@ -423,6 +423,12 @@ class DrawPath {
   void SetSurfaceMaskVehicles(bool on) { surface_mask_vehicles_ = on; }  // D481: the vehicles' draws in its alpha
   // D504: the vehicles' draws marked in its alpha at 0.8 (no lying snow on them), with snow lying.
   void SetSurfaceMaskSnowVehicles(bool on) { surface_mask_snow_vehicles_ = on; }
+  // D642: the models the snow only speckles (Profile::snow_light_models), marked in its alpha at 0.2 with snow lying.
+  void SetSnowLightModels(const native_x_renderer::Profile::SnowLightModel* models, size_t count) {
+    for (size_t i = 0; i < std::size(snow_light_models_); ++i)
+      snow_light_models_[i] = i < count ? models[i] : native_x_renderer::Profile::SnowLightModel{};
+  }
+  void SetSurfaceMaskSnowLight(bool on) { surface_mask_snow_light_ = on; }
   void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
   // D533: the profile's grass tint shaders (Profile::grass_tint_shaders), and once a frame the tint's swap: (hue, amount)
   // for the system constants' soft_shadow[3] of the white grass's draws (amount 0: the game's own tint), and whether
@@ -465,6 +471,8 @@ class DrawPath {
     blocker_keep_ = on, blocker_slice_ = slice, blocker_slices_ = slices < 1 ? 1 : slices > 16 ? 16 : slices;
   }
   bool blocker_keeping() const { return blocker_keep_; }
+  // D643: the draws left out of the map since the last call because their pipelines were still being made.
+  uint32_t TakeBlockerMissing() { return std::exchange(blocker_missing_, 0u); }
   uint32_t blocker_draw_count() const { return uint32_t(blocker_draws_.size()); }
   // Draws the kept draws into `depth` (D32_FLOAT, `size` texels square, cleared to 0 by the caller: larger is higher) with
   // `color` (R8, written and not read: their own pixel shaders cut out what they cut out, a palm's fronds), through
@@ -609,6 +617,14 @@ class DrawPath {
   bool surface_mask_near_ = true;  // D527
   bool blocker_skip_vehicles_ = false;  // D507
   bool blocker_by_place_ = true;        // D641
+  bool surface_mask_snow_light_ = false;  // D642
+  native_x_renderer::Profile::SnowLightModel snow_light_models_[8];  // D642
+  struct SnowLightPlace {
+    float at[3] = {};
+    uint64_t frame = 0;  // the frame it was last drawn in, and one (0: never)
+  };
+  SnowLightPlace snow_light_places_[4];
+  bool SnowLightDraw(uint64_t vs, uint32_t vertex_count);
   bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
   bool surface_failed_ = false;
   std::vector<XmasDraw> surface_draws_;
@@ -616,6 +632,7 @@ class DrawPath {
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_ps_;
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_cloth_ps_;  // D485
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_vehicle_ps_;  // D504
+  Diligent::RefCntAutoPtr<Diligent::IShader> surface_snow_light_ps_;  // D642
   uint64_t ao_keep_out_vs_[4] = {};
   bool ao_keep_out_on_ = false;
   native_x_renderer::Profile::GrassTintShader grass_tint_shaders_[4] = {};  // D533
@@ -957,8 +974,10 @@ class DrawPath {
   // seen there unbroken. Only what has stood still half a second is kept for the map.
   struct BlockerStill {
     uint64_t first = 0, last = 0;
+    bool rested = false;  // D643: it stood still half a second at this place once
   };
   std::unordered_map<uint64_t, BlockerStill> blocker_still_;
+  uint32_t blocker_missing_ = 0;  // D643
   uint32_t blocker_moving_ = 0;  // draws left out as moving, since the last line
   void KeepBlockerDraw(rex::graphics::SpirvShader& vertex_shader, const rex::graphics::SpirvShader* pixel_shader,
                        const PipelineState& state, const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer,

@@ -200,6 +200,13 @@ struct Profile {
     uint8_t channels = 0;
   };
   SurfaceMaskShader surface_mask_shaders[24] = {};
+  // D642: models the lying snow only speckles, no build-up (Battlefield 1943's carriers): a draw's vertex shader (its
+  // ucode hash) and its count of vertices (indices); every part drawn at such a draw's place is the model's. 0 hash: none.
+  struct SnowLightModel {
+    uint64_t vertex_shader = 0;
+    uint32_t vertex_count = 0;
+  };
+  SnowLightModel snow_light_models[8] = {};
   // D533: the pixel shaders that multiply the grass's texture by a tint of their own (Battlefield 1943's undergrowth:
   // its colour map, sampler_ugCacheColormap), and the texture fetch constant of that tint. In the draws of the grass
   // drawn white (D428), that tint goes toward a neutral of its own brightness as the snow builds up

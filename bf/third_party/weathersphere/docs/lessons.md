@@ -513,3 +513,14 @@ model then looked new, so the map lost it, and the snow that lay on it.
 
 **Lesson:** never use a shader as part of an object's identity over time. Games swap shaders by the lights near an object,
 by distance and by effects. Test anything cached per object while firing and during explosions.
+
+## An object out of view, or not ready to draw, is not an object gone
+
+**What went wrong:** the cover map is made from the frame's own draws. An object that left the view and came back was
+treated as new and left out for half a second. An object drawn with a shader for the first time was left out until its
+pipeline was built. The snow on both went missing for that time.
+
+**Fix:** remember an object that has been at rest at a place, and accept it at once when it is back there. Do not read a
+map that some objects are missing from because they were not ready; keep the last whole one for a short, limited time.
+
+**Lesson:** a missing draw means "unknown", not "gone". Decide for each cache what happens when a draw is not seen.

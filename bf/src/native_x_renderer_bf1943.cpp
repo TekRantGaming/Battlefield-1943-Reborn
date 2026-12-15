@@ -54,6 +54,10 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     // its fetch constant, as the shadow map's s0 is D197's fetch constant 0). The colour map's fetch constant each.
     p.grass_tint_shaders[0] = {0xFCA2AAACEE8BA471ull, 2};
     p.grass_tint_shaders[1] = {0xCE3B31894DF18360ull, 1};
+    // D643: the same two with a point light (pointLightColor0, pointLightPos0 in their constant tables, the rest alike):
+    // the undergrowth near a muzzle flash or an explosion, its lime back for the frame. All four the game has.
+    p.grass_tint_shaders[2] = {0x09205C8411A3A138ull, 2};
+    p.grass_tint_shaders[3] = {0x5EF04B9976C9F523ull, 1};
     // D450: the roads' decals (the dirt roads and their tyre tracks drawn over the terrain; run cy_road on Wake: with
     // vertex shader 96250C119B870C4F's draws left out the tracks were gone and nothing else).
     p.surface_mask_shaders[2] = {0x96250C119B870C4Full, false, 2};
@@ -78,6 +82,9 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     p.surface_mask_shaders[9] = {0xC942FBC6EF02E2D5ull, false, 1 | 8};
     p.surface_mask_shaders[10] = {0x6581E327BA6721BFull, false, 1 | 8};
     p.surface_mask_shaders[11] = {0x97727DA4C171BA92ull, false, 1 | 8};
+    // D642: the aircraft carriers (both teams', one model): the largest draw at the carrier's place on Wake Island (run
+    // deck641's trace), the same from a kilometre off. Its deck's planks are a smaller draw at the same place.
+    p.snow_light_models[0] = {0x236DDCFC49AEF3FBull, 36354};
     // D485 (the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep their dark tint when
     // wet."): the sandbags, cloth (16): the wet's darkening only, no puddle on their flat tops, no sheen, film or
     // beads. Their one vertex shader (run ro20 at Guadalcanal's jeep spawn: with E3AD39B45EE2220E skipped every

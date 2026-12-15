@@ -15329,3 +15329,42 @@ made on the host have no such place and are told apart by their shaders, as befo
 off, the deck bare while firing (its mean brightness 34 of 255 against 86 at rest); on, 86 to 88 in every shot taken, and
 28,000 draws left out as moving in 1800 frames against 501,000. Not tested: a bridge, and explosions (the same cause is
 expected).
+
+## D642: a light speckle of snow on the carriers' decks, no build-up (2026-12-15)
+
+**Why:** the owner: "Let's also keep snow build-up off of the carrier deck, and just give it a light splattering instead".
+
+**Decision.** `native_x_renderer_snow_deck_light` (on; `precip_c.x` +1048576): while snow lies, the carrier's draws go into
+the surface weather mask's alpha at 0.2 (under what D481 and D485 read as not the ground or cloth), and where the mask
+reads 0.2 the fog pass cuts the lying snow down to specks: the CC0 scatter (a tile every 1.2 m, as the roads' dusting,
+D450) over a threshold that lets from about a twentieth to a quarter of the deck through, more in some places than others
+(noise at 3 m), at SNOW_DECK (0.8) of the snow; far off their mean share. Off: the build-up there too.
+The carrier is known by its largest draw (Profile::snow_light_models: vertex shader 236DDCFC49AEF3FB, 36354 vertices; both
+teams' carriers are one model), and every draw at that draw's place is the carrier's: the deck's planks are a small draw
+whose count alone could be another thing's (run deck642: with the two largest draws listed, only the cranes cleared).
+
+**Result** (runs deck642b, deck643, Wake Island's carrier, the Christmas snow): planks and painted lines clear, with a light
+broken speckle; off, the solid cover as before. The first amount (thresholds 0.55 to 0.98, over nearly all of the scatter,
+whose red runs 0.31 to 0.67) showed nothing. Not seen: the Japanese carrier, the deck from the air, rain.
+
+## D643: the other ways a flash or a turn of the view took the snow (2026-12-15)
+
+**Why:** the owner, after D641: "Let's do a quick scan for any other similar instances that might cause snow to disappear on
+anything this same way."
+
+**Scanned:** every place the snow depends on knowing a draw. Safe: the foliage, road, tree, sandbag and deck marks (vertex
+shaders, which a flash leaves as they are), the vehicles (index counts), the terrain (its heightmap), the sea (its eight
+pixel shaders are four and the same four with a point light: the game has no others, by the constant tables of all its
+1098 pixel shaders). Three were not, and are fixed:
+- The white grass's tint swap (D533) listed two pixel shaders; the game has two more, the same with `pointLightColor0` and
+  `pointLightPos0` (09205C8411A3A138, 5EF04B9976C9F523), for the undergrowth lit by a flash: its lime back for that frame.
+- The first flash of a session draws with shaders whose pipelines for the blocker map are not made yet: those models were
+  missing from the map meanwhile (run deck642b: 339 draws in the first shots' interval). Now a map with such a gap is not
+  read; the last whole one stays, a second at most.
+- A model out of view for more than 3 frames was "new" when the view came back to it (D427), its snow missing for 30
+  frames. Now one that has stood at rest at that very place is at rest at once.
+The last two are under D641's `native_x_renderer_snow_steady_tops`; the first under D533's own switch.
+
+**Tested** (run deck643): firing on the deck, turning away and back, firing with the camera over the island's grass: no snow
+missing in any of the 17 shots taken in the match. Not seen in play: the grass near a flash (its two new shaders were not
+drawn: the shooter stood too far off), and the frames just after a turn (the shots are seconds apart).
