@@ -1,6 +1,7 @@
 // The graphics panel (F8), King Kong's (kk/src/debug_overlay.cpp) with Battlefield's settings only (docs/LAUNCHER-PLAN.md
 // section 6.2; TekRantGaming, 8 Nov 2026): a translucent panel over the running game for trying settings while playing.
-//   F8          the panel on and off (L3 and R3 together on a controller)
+//   F8          the panel on and off (the keyboard only: L3 with R3 opened it in the middle of a match when a
+//               player sprinted and crouched together; the user, 12 Dec 2026, had the controller's way removed)
 //   F7 (held)   the saved settings while held, the trial ones again when let go: an A/B comparison (LB on a pad)
 //   F6          a capture: a PNG of the game's picture without the panel and a text file of the settings, in
 //               <user>\captures (RB on a pad)
@@ -136,9 +137,9 @@ class Panel final : public rex::ui::ImGuiDialog {
 
  protected:
   void OnDraw(ImGuiIO& io) override {
-    // F8 (and L3 with R3) toggles while the game's own picture is up (not on the launcher's pages).
+    // F8 toggles while the game's own picture is up (not on the launcher's pages); a controller does not open it.
     const uint16_t presses = pad_presses.exchange(0);
-    const bool toggle = (ImGui::IsKeyPressed(ImGuiKey_F8, false) || (presses & 0x00C0) == 0x00C0) && !LauncherShowing();
+    const bool toggle = ImGui::IsKeyPressed(ImGuiKey_F8, false) && !LauncherShowing();
     if (toggle) {
       open = !open;
       REXLOG_INFO("BF graphics panel: {}", open ? "open" : "closed");

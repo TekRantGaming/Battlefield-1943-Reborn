@@ -224,6 +224,83 @@
     return true;
   }
 
+  // The flag hold's sliders (an internal build's only): while the player carries the flag in first person, the arms'
+  // and pole's pose (ctf_pose.cpp kHoldDefault) changed live, kept in bf_ctf_hold until copied into the defaults.
+  int hold_drag_ = -1;
+  bool HoldTuning() {
+#if defined(BF_INTERNAL_TOOLS)
+    return CtfHoldTuneShown();
+#else
+    return false;
+#endif
+  }
+  bool HoldSliders(ImDrawList* d, ImGuiIO& io, const Stage& st) {
+#if defined(BF_INTERNAL_TOOLS)
+    if (!HoldTuning()) {
+      hold_drag_ = -1;
+      return false;
+    }
+    struct Row {
+      const char* name;
+      double lo, hi;
+      const char* unit;
+      int digits;
+    };
+    static const Row kRows[] = {{"Hand left / right", -0.05, 0.30, "m", 3},     {"Hand down / up", -0.30, 0.10, "m", 3},
+                                {"Hand near / far", 0.15, 0.60, "m", 3},        {"Pole lean left / right", -1.0, 1.5, "", 2},
+                                {"Pole lean back / forward", -1.0, 1.0, "", 2}, {"Hand roll about the pole", -90, 90, "deg", 1},
+                                {"Left hand down the pole", 0.10, 0.60, "m", 2},    {"Held this far up the pole", 0.2, 1.6, "m", 2},
+                                {"More knuckle curl", -60, 60, "deg", 0},           {"More middle joint curl", -60, 60, "deg", 0},
+                                {"More last joint curl", -60, 60, "deg", 0}};
+    constexpr int n = int(std::size(kRows));
+    if (CtfHoldTuneCount() != n) return false;
+    double v[n];
+    CtfHoldTuneGet(v);
+    const kit::Fonts& f = kit::GetFonts();
+    const ImVec2 a = st.P(880, 60), b = st.P(1232, 668);
+    kit::PaperArt(d, a, b);
+    const float x = a.x + st(18), x1 = b.x - st(18);
+    float y = a.y + st(14);
+    kit::Spaced(d, f.typed, st(8), ImVec2(x, y), kit::kInkSection, "FLAG HOLD \xC2\xB7 FIRST PERSON", st(2));
+    y += st(18);
+    y += kit::Wrapped(d, f.ui, st(10), ImVec2(x, y), kit::kInk,
+                      "Drag a slider and watch the hand and pole behind. Kept for this build; when it looks right the "
+                      "values become the defaults.", x1 - x) + st(6);
+    if (!io.MouseDown[0]) hold_drag_ = -1;
+    bool changed = false;
+    for (int i = 0; i < n; ++i) {
+      const Row& r = kRows[i];
+      const std::string value = fmt::format("{:+.{}f} {}", v[i], r.digits, r.unit);
+      d->AddText(f.ui_bold, st(10.5f), ImVec2(x, y), kit::kInk, r.name);
+      d->AddText(f.ui_bold, st(10.5f), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(10.5f), value), y), kit::kInk, value.c_str());
+      const float ty = y + st(22);
+      const ImVec2 t0(x, ty - st(8)), t1(x1, ty + st(8));
+      if (ImGui::IsMouseHoveringRect(t0, t1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) hold_drag_ = i;
+      if (hold_drag_ == i) {
+        const double at = std::clamp(double((io.MousePos.x - x) / (x1 - x)), 0.0, 1.0);
+        const double next = r.lo + (r.hi - r.lo) * at;
+        if (std::abs(next - v[i]) > 1e-6) v[i] = next, changed = true;
+      }
+      const float fx = x + (x1 - x) * float(std::clamp((v[i] - r.lo) / (r.hi - r.lo), 0.0, 1.0));
+      d->AddRectFilled(ImVec2(x, ty - st(1.5f)), ImVec2(x1, ty + st(1.5f)), kit::kRule);
+      d->AddRectFilled(ImVec2(fx - st(3), ty - st(7)), ImVec2(fx + st(3), ty + st(7)), hold_drag_ == i ? kit::kStamp : kit::kInk);
+      y += st(38);
+    }
+    const ImVec2 r0(x, y + st(4)), r1(x + st(140), y + st(28));
+    const bool over = ImGui::IsMouseHoveringRect(r0, r1);
+    d->AddRectFilled(r0, r1, over ? kit::kPaperLight : kit::kPaperDim);
+    d->AddRect(r0, r1, kit::kBorder, 0, 0, 1.0f);
+    d->AddText(f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk,
+               "Reset to the defaults");
+    const bool reset = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (changed || reset) CtfHoldTuneSet(v, reset);
+    return true;
+#else
+    (void)d, (void)io, (void)st;
+    return false;
+#endif
+  }
+
   // The Squads card (docs/SQUADS.md), My Squad's on a server that manages squads: the side's squads, the player's own
   // with the leader's tools, the players to invite, an ask or invitation to answer, and Start a new squad. Up and down
   // choose a row, A (or a click) does its first action, X its second (remove, decline, private), B closes it.
@@ -310,7 +387,7 @@
     const int count = int(std::size(kPauseRows));
     // The match behind, darkened; the column at the left darker, with a thin rule at its edge.
     double tune_values[6];
-    const bool tuning = SightTuning() && !SmgSightTuneGun(tune_values).empty();
+    const bool tuning = (SightTuning() && !SmgSightTuneGun(tune_values).empty()) || HoldTuning();
     if (!tuning) d->AddRectFilled(ImVec2(0, 0), sz, IM_COL32(6, 7, 5, 120));
     if (!tuning) kit::ChristmasSnow(d, sz, st.u, 160);  // the season's snow over the match (nothing out of season)
     // 0.4.2 (a screen wider than 16:9): the column stands at the screen's left edge and the report at its right edge
@@ -389,7 +466,7 @@
     // should be the first one"): MAP and FIELD REPORT under LB and RB (Q and E), each on the whole right side, the map
     // first whenever the pause opens (ShowPause).
     // (Our internal SMG sight sliders, when shown, take the right side instead: SightSliders.)
-    if (SightSliders(d, io, rst)) {
+    if (SightSliders(d, io, rst) || HoldSliders(d, io, rst)) {
     } else {
       const float px0 = lst.P(436, 0).x, px1 = rst.P(1232, 0).x;
       const float tab_y = st.P(0, 70).y, top = st.P(0, 100).y, bottom = st.P(0, 640).y;

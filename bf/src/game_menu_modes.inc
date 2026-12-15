@@ -6,6 +6,12 @@
 // browser as before; the other three the browser with only that kind of server (browser_event_), or Quick Play into
 // the busiest server of that kind with room. Back from the browser comes back here. A controller, the keyboard and
 // the mouse all work: left and right (or LB and RB) choose, A or Enter or a click opens, B or Esc goes back.
+// Since 15 Dec 2026 a third card, the CHRISTMAS EVENT (TekRantGaming: "can we add a third option? ... specifically for the
+// Christmas event. That way we're taking the Christmas event outside of Reborn operations and hosting it within its own
+// category here ... I want our Christmas event to live solely in there. And any community servers that are running the
+// event to also show there"): the servers whose host says it runs the event (ServerInfo::christmas), which the other
+// two cards leave out. It shows through the Christmas update (launcher_kit.h kChristmasMenus) and whenever a server
+// runs the event; with no event server it says NOT RUNNING RIGHT NOW. Last, so the other two keep their places.
 
   // The kinds, in the cards' order; `event` is the browser's type filter (browser_event_) for each.
   // Since 1 Dec 2026 two (TekRantGaming: "I want it just to say classic and reborn operations. Classic, the description
@@ -30,7 +36,23 @@
        N_("The Reborn experience: advanced new graphics, weather systems and storms, time of day changes and much "
           "more, in Night Ops and Daybreak rounds."),
        "reborn_night", "daybreak", kEventReborn},
+      // (15 Dec 2026; its picture TekRantGaming's, christmas_event.jpg: "use this image as the christmas event image on
+      // the listing". Without the file, our own drawing, kit::ChristmasCardArt.)
+      {N_("CHRISTMAS EVENT"), N_("LIMITED TIME \xC2\xB7 FOUR CHRISTMAS MODES"),
+       // (Its words TekRantGaming's, 15 Dec 2026.)
+       N_("Experience the 1943 Reborn Christmas Event until December 31st. Unique game modes and experiences inside."),
+       "christmas_event", "", kEventChristmas},
   };
+  // The cards shown now: the first two always, the Christmas Event's while ChristmasCardShown().
+  int ModeCount() { return ChristmasCardShown() ? int(std::size(kModeCards)) : int(std::size(kModeCards)) - 1; }
+  // Through the Christmas update (kit::Christmas(), launcher_kit.h kChristmasMenus; false again after the event), or
+  // while a listed server runs the event (a community one, once they may).
+  bool ChristmasCardShown() {
+    if (kit::Christmas()) return true;
+    for (const ServerInfo& sv : list_.servers())
+      if (sv.christmas) return true;
+    return false;
+  }
   int modes_row_ = 0;           // the chosen card (kept: the page opens on the kind chosen last)
   bool modes_quick_ = false;    // opened by Quick Play (a card joins) or by Server Browser (a card opens the list)
   bool browser_from_modes_ = false;  // the browser was opened from this page: Back comes back here
@@ -45,7 +67,7 @@
     // "Two ways to play" first, once, for a player whose first start came before it (game_menu_briefing.inc).
     if (!BriefingHeard() && BriefingOnEntry()) return OpenBriefing(false, quick);
     page_ = Page::kModes, modes_quick_ = quick, modes_error_.clear(), modes_error_seen_ = menu_error_at_;
-    modes_row_ = std::clamp(modes_row_, 0, int(std::size(kModeCards)) - 1);
+    modes_row_ = std::clamp(modes_row_, 0, ModeCount() - 1);
     if (!list_.asked() || list_.servers().empty()) list_.RefreshNow();  // the counts on the cards
     REXLOG_INFO("BF menu: server type page ({})", quick ? "Quick Play" : "Server Browser");
   }
@@ -85,7 +107,7 @@
     bool online_ok = false;
     const std::string status = OnlineStatus(online_ok);
     const bool edit = MenuChrome(d, io, st, status, online_ok);
-    const int n = int(std::size(kModeCards));
+    const int n = ModeCount();
     // ---- the players and servers of each kind, from the live list
     int players[std::size(kModeCards)] = {}, servers[std::size(kModeCards)] = {};
     for (const ServerInfo& sv : list_.servers())
@@ -110,8 +132,11 @@
     if (in.right || in.next_tab) modes_row_ = (modes_row_ + 1) % n;
     modes_row_ = std::clamp(modes_row_, 0, n - 1);
     int clicked = -1;
-    // Two cards, 450 wide and 36 apart, in the middle of the page's 1184 (four were 282 wide across it).
-    const float gap = st(36), cw = st(450), left = st.P(48, 0).x + (st(1184) - cw * float(n) - gap * float(n - 1)) * 0.5f;
+    // Two cards, 450 wide and 36 apart, in the middle of the page's 1184 (four were 282 wide across it); three (the
+    // Christmas Event's) 372 wide and 34 apart across it, their pictures 20 shorter for the narrower lines.
+    const bool three = n == 3;
+    const float gap = st(three ? 34 : 36), cw = st(three ? 372 : 450);
+    const float left = st.P(48, 0).x + (st(1184) - cw * float(n) - gap * float(n - 1)) * 0.5f;
     for (int i = 0; i < n; ++i) {
       const ModeCard& m = kModeCards[i];
       const bool sel = modes_row_ == i;
@@ -127,13 +152,16 @@
       d->AddRect(a, b, kit::kBorder, 0, 0, 1.0f);
       // The picture (the title under it on the paper since 1 Dec 2026, TekRantGaming: "move the classic and reborn
       // operations text out of the image ... just below it"; the picture 44 shorter for it).
-      const ImVec2 p0(a.x + st(8), a.y + st(8)), p1(b.x - st(8), p0.y + st(sel ? 233 : 225));
+      const ImVec2 p0(a.x + st(8), a.y + st(8)), p1(b.x - st(8), p0.y + st((sel ? 233 : 225) - (three ? 20 : 0)));
       const ImU32 tint = sel ? IM_COL32(255, 255, 255, 255) : IM_COL32(228, 228, 228, 255);
       const auto picture = [&](const char* name, ImVec2 q0, ImVec2 q1) {
         if (!kit::DrawImageFile(d, ExecutableDir() / "data" / "modes" / (std::string(name) + ".jpg"), q0, q1, false, false, 800, tint))
           d->AddRectFilled(q0, q1, IM_COL32(40, 46, 42, 255));  // (a missing file: a dark plate, the title still on it)
       };
-      if (*m.picture2) {  // Reborn Operations: the night on the left, the sunrise on the right, a cream seam between
+      if (m.event == kEventChristmas) {  // the Christmas Event: its picture, or our own drawing without the file
+        if (!kit::DrawImageFile(d, ExecutableDir() / "data" / "modes" / (std::string(m.picture) + ".jpg"), p0, p1, false, false, 800, tint))
+          kit::ChristmasCardArt(d, p0, p1, st(1), sel);
+      } else if (*m.picture2) {  // Reborn Operations: the night on the left, the sunrise on the right, a cream seam between
         const float mid = std::round((p0.x + p1.x) * 0.5f);
         picture(m.picture, p0, ImVec2(mid, p1.y));
         picture(m.picture2, ImVec2(mid, p0.y), p1);
@@ -144,7 +172,12 @@
       d->AddRect(p0, p1, IM_COL32(0, 0, 0, 90), 0, 0, 1.0f);
       // The title in the game's headline lettering on the paper, then the typed tag and the lines.
       const float tcap = st(28);  // (GameText sizes by the capitals)
-      kit::GameText(d, kit::GameFont::kHeadline, tcap, ImVec2(a.x + st(15), p1.y + st(12)), kit::kInk, TR(m.title));
+      {  // narrower on a narrow card when the title is wider (REBORN OPERATIONS across three, a longer translation)
+        float cap = tcap;
+        if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, TR(m.title)), room = b.x - a.x - st(28); w > room && w > 0)
+          cap *= room / w;
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(a.x + st(15), p1.y + st(12) + (tcap - cap)), kit::kInk, TR(m.title));
+      }
       const float ty = p1.y + st(12) + tcap;
       kit::Spaced(d, f.typed, st(8.5f), ImVec2(a.x + st(16), ty + st(10)), kit::kInkSection, TR(m.tag), st(2.3f));
       const float lcap = st(12.5f);
@@ -199,13 +232,24 @@
       d->AddCircleFilled(ImVec2(fx + st(3.3f), fy), st(5.3f), sel ? IM_COL32(241, 234, 211, 64) : IM_COL32(93, 138, 50, 64), 16);
       d->AddCircleFilled(ImVec2(fx + st(3.3f), fy), st(3.3f), sel ? kit::kCream : kit::kGreen, 16);
       fx += st(16);
-      const std::string count = online_ok || list_.asked() ? std::to_string(players[i]) : "-";
-      const float csz = st(26);
-      d->AddText(f.ui_bold, csz, ImVec2(fx, fy - csz * 0.72f), ink, count.c_str());
-      fx += kit::TextWidth(f.ui_bold, csz, count) + st(8);
-      kit::Spaced(d, f.typed, st(8.33f), ImVec2(fx, fy - st(9.5f)), faint, players[i] == 1 ? TR("PLAYER") : TR("PLAYERS"), st(2));
-      kit::Spaced(d, f.typed, st(8.33f), ImVec2(fx, fy + st(1)), faint,
-                  servers[i] == 1 ? TRF("{} SERVER", servers[i]) : TRF("{} SERVERS", servers[i]), st(2));
+      // The Christmas Event with no server running it (the list answered): said in place of the counts.
+      if (m.event == kEventChristmas && !servers[i] && (online_ok || list_.asked())) {
+        // (smaller when a translation would run under the chosen card's PLAY or OPEN)
+        const char* go = modes_quick_ ? TR("PLAY") : TR("OPEN");
+        const float room = f1.x - st(15) - fx - (sel ? kit::SpacedWidth(f.typed, st(9.33f), go, st(1.7f)) + st(40) : 0);
+        float sz = st(9.33f), track = st(2);
+        if (const float w = kit::SpacedWidth(f.typed, sz, TR("NOT RUNNING RIGHT NOW"), track); w > room && w > 0)
+          sz *= room / w, track *= room / w;
+        kit::Spaced(d, f.typed, sz, ImVec2(fx, fy - sz * 0.55f), faint, TR("NOT RUNNING RIGHT NOW"), track);
+      } else {
+        const std::string count = online_ok || list_.asked() ? std::to_string(players[i]) : "-";
+        const float csz = st(26);
+        d->AddText(f.ui_bold, csz, ImVec2(fx, fy - csz * 0.72f), ink, count.c_str());
+        fx += kit::TextWidth(f.ui_bold, csz, count) + st(8);
+        kit::Spaced(d, f.typed, st(8.33f), ImVec2(fx, fy - st(9.5f)), faint, players[i] == 1 ? TR("PLAYER") : TR("PLAYERS"), st(2));
+        kit::Spaced(d, f.typed, st(8.33f), ImVec2(fx, fy + st(1)), faint,
+                    servers[i] == 1 ? TRF("{} SERVER", servers[i]) : TRF("{} SERVERS", servers[i]), st(2));
+      }
       if (sel) {
         const char* go = modes_quick_ ? TR("PLAY") : TR("OPEN");
         const float gw = kit::SpacedWidth(f.typed, st(9.33f), go, st(1.7f));

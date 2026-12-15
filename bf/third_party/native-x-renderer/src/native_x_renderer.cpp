@@ -154,6 +154,7 @@ void NightLamps(const NightLamp* lamps, uint32_t count) { renderer::NightLamps(l
 void SetWorldState(const WorldState& state) { renderer::SetWorldState(state); }
 WorldState CurrentWorldState() { return renderer::CurrentWorldState(); }
 void SnapWorld(double seconds) { renderer::SnapWorld(seconds); }
+void ClearGroundWeather(const char* why) { renderer::ClearGroundWeather(why); }
 void SetSkyDisco(const Disco& disco);  // sky.cpp
 void SetDisco(const Disco& disco) { SetSkyDisco(disco); }  // Community Night 1 (sky.cpp)
 void NightModels(const NightModelLamps* models, uint32_t count) { renderer::NightModels(models, count); }
@@ -368,6 +369,8 @@ void RecordHideCrosshair();  // draw.cpp
 void HideCrosshair() { RecordHideCrosshair(); }
 void RecordWeaponLayerMove(const float* move, float fov_degrees);  // draw.cpp
 void SetWeaponLayerMove(const float* move, float fov_degrees) { RecordWeaponLayerMove(move, fov_degrees); }
+void RecordHeldFlagMatrices(const float* pole, const float* flag);  // draw.cpp (D551)
+void SetHeldFlagMatrices(const float* pole, const float* flag) { RecordHeldFlagMatrices(pole, flag); }
 void SetAttachedCameraMove(const float* position, const float* move, const float* placed) {
   RecordAttachedCameraMove(position, move, placed);
 }

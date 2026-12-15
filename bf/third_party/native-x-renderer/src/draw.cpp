@@ -115,6 +115,14 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_tick_interpolation, false, "NativeXRendere
                     "with the tick's camera while its neighbours are blended, and gaps show (run vcam5)");
 
 namespace native_x_renderer {
+
+// D551: the depth clears of the guest's (renderer.cpp), counted for the held flag's diagnosis.
+std::atomic<uint64_t> g_depth_clears{0};
+std::atomic<bool> g_held_trace{false};  // NXR_HELD_TRACE: this frame's draws and clears in order
+void NoteDepthClear() {
+  g_depth_clears.fetch_add(1, std::memory_order_relaxed);
+  if (g_held_trace.load(std::memory_order_relaxed)) REXLOG_INFO("[native_x_renderer] held trace: DEPTH CLEAR");
+}
 bool WeaponLayerMoveNow(double out[16]);  // (below, with RecordWeaponLayerMove)
 float AdsBlendNow();                      // dof.cpp: how far the zoom is in (0 to 1)
 void NoteFirstPersonWeaponDrawn();        // sky.cpp: the sea splashes only on a view that holds a weapon
@@ -2561,6 +2569,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                    state.depth_enable && state.depth_write, terrain_overlap, flag_cloth != 0};
   profile.Mark(kStepConstSystem);
   FillSystemConstants(draw);
+  HeldFrame();  // D551
   uploads_.count = 0;
   {
     MappedBuffer map(recorder, system_constants_buffer_, &uploads_);
@@ -2582,7 +2591,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = (!stage && (object_motion_on_ || camera_vote_on_ || tick_interpolation_ || model_lamp_counts_ ||
                             (hud_classify_ && aspect_box_))) ||
-                planar_on_ || blocker_keep_ ||  // (D304: the blocker map's as the planar's)
+                planar_on_ || blocker_keep_ || held_on_ ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
     std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
     uint8_t* const mapped_start = out;
@@ -3110,6 +3119,32 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     viewport_valid_ = false;  // DiligentCore sets the viewport to the targets' size (D81)
     committed_ = nullptr;     // and the shader resources are committed again, transitioning what was a target (D82)
   }
+  // D551: the held flag's draws, kept from the world's pass, drawn before the first person weapon's first draw (after
+  // the game cleared the depth for it), so the hands and the flag hide each other.
+  held_match_ = HeldMatch();
+  if (weapon_draw_ && held_on_) {
+    // NXR_HELD_LOG=1: the weapon pass's draws on a few frames: depth state and target (whether the hands test against
+    // the flag's depth).
+    static const bool held_log = std::getenv("NXR_HELD_LOG") != nullptr;
+    static uint64_t log_frame = 0;
+    static int frames = 0, in_frame = 0;
+    static const void* replay_depth = nullptr;
+    const uint64_t f = device_->frames_presented();
+    if (!held_draws_.empty()) replay_depth = bound_[4];
+    if (held_log && frames < 3) {
+      if (f != log_frame) log_frame = f, in_frame = 0, ++frames;
+      if (in_frame++ < 24)
+        REXLOG_INFO("[native_x_renderer] held flag (D551): weapon draw {} of frame {}: {} vertices, depth {} (write {}, "
+                    "test {}), range {:.4f} to {:.4f}, {} depth target{}", in_frame, f, primitives.host_draw_vertex_count,
+                    state.depth_enable ? "on" : "off", state.depth_write ? 1 : 0, int(state.depth_func), weapon_z_[0],
+                    weapon_z_[1], bound_[4] == replay_depth ? "the replay's" : "another",
+                    held_draws_.empty() ? "" : " (the flag drawn before it)");
+    }
+  }
+  // (Not before one of its own draws: drawn with the arms' spread, they have the weapon's projection. The game draws
+  // the arms first, then the world with the held pole, and the arms again after the depth is cleared: that is the
+  // pass they are drawn again before. Run ctfreach6's trace.)
+  if (weapon_draw_ && held_match_ < 0 && !held_draws_.empty()) DrawHeld(state);
   recorder.Do([pso = pipeline->pso.RawPtr(), uploads = uploads_](IDeviceContext* context) {
     for (uint32_t i = 0; i < uploads.count; ++i) Upload(context, uploads.list[i].buffer, uploads.list[i].size, uploads.list[i].data);
     context->SetPipelineState(pso);
@@ -3997,6 +4032,33 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       }
     }
   }
+  // D551: the held flag's draws (any that test depth: the depth pre-pass's too, in order), drawn again in the weapon's pass.
+  // NXR_HELD_TRACE=<seconds> (a diagnosis aid): one frame's draws of the view's size, that long after the flag is
+  // first held, in order with the depth clears.
+  if (held_on_) {
+    static const double trace_at = [] {
+      const char* v = std::getenv("NXR_HELD_TRACE");
+      return v && *v ? std::atof(v) : -1.0;
+    }();
+    static std::chrono::steady_clock::time_point held_since{};
+    static uint64_t trace_frame = 0;
+    const uint64_t f = device_->frames_presented();
+    if (trace_at >= 0) {
+      if (held_since == std::chrono::steady_clock::time_point{}) held_since = std::chrono::steady_clock::now();
+      if (!trace_frame && std::chrono::steady_clock::now() - held_since > std::chrono::duration<double>(trace_at))
+        trace_frame = f;
+      g_held_trace.store(trace_frame == f, std::memory_order_relaxed);
+      if (trace_frame == f && output_sized)
+        REXLOG_INFO("[native_x_renderer] held trace: {} vertices, depth {:.4f} to {:.4f} (test {} {}, write {}), {}, "
+                    "VS {:016X}, depth target {}", primitives.host_draw_vertex_count, viewport.MinDepth,
+                    viewport.MaxDepth, state.depth_enable ? "on" : "off", int(state.depth_func), state.depth_write ? 1 : 0,
+                    weapon_draw_ ? "WEAPON" : "world", draw_vertex_shader_, static_cast<const void*>(bound_[4]));
+    }
+  }
+  // (Only the nearest of the world's ranges, the weapon's own: its depth range is the weapon's, 1 to about 0.013.)
+  if (held_match_ >= 0 && output_sized && state.depth_enable && viewport.MinDepth > 0.99f && viewport.MaxDepth < 0.05f)
+    KeepHeldDraw(pipeline, binding_sets, state, viewport, scissor_rect, index_buffer, index_offset, index_type,
+                 primitives.host_draw_vertex_count, blend_factors, state.stencil_enable, stencil_reference);
   // D252: the planar reflection's draws: the main view's that write depth, but the first person weapon's and the sea's.
   if (planar_on_ && output_sized && state.depth_enable && state.depth_write && !weapon_draw_ && binding_sets &&
       !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
@@ -4144,6 +4206,209 @@ void DrawPath::KeepGlassDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_mod
   kept.insert(kept.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
   kept.insert(kept.end(), fetch, fetch + kFetchConstantsSize);
   draws.push_back(draw);
+}
+
+// D551: the held flag's world matrices (SetHeldFlagMatrices), from the game's thread.
+namespace {
+std::mutex g_held_mutex;
+float g_held_matrix[2][16];
+bool g_held_have[2] = {};
+std::chrono::steady_clock::time_point g_held_until{};
+std::atomic<bool> g_held_any{false};
+}  // namespace
+void RecordHeldFlagMatrices(const float* pole, const float* flag) {
+  std::lock_guard lock(g_held_mutex);
+  g_held_have[0] = pole != nullptr, g_held_have[1] = flag != nullptr;
+  if (pole) std::memcpy(g_held_matrix[0], pole, sizeof(g_held_matrix[0]));
+  if (flag) std::memcpy(g_held_matrix[1], flag, sizeof(g_held_matrix[1]));
+  g_held_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  g_held_any.store(pole || flag, std::memory_order_relaxed);
+}
+
+// D551: once a frame, whether the flag is held (SetHeldFlagMatrices) and its models' matrices; last frame's kept
+// draws not drawn (no weapon pass) are dropped.
+void DrawPath::HeldFrame() {
+  const uint64_t frame = device_->frames_presented();
+  if (frame == held_frame_) return;
+  held_frame_ = frame;
+  static const bool held_log = std::getenv("NXR_HELD_LOG") != nullptr;
+  if (held_log && held_clears_at_) {
+    static int said = 0;
+    const uint64_t after = g_depth_clears.load(std::memory_order_relaxed) - held_clears_at_;
+    if (said < 20 && after) {
+      ++said;
+      REXLOG_INFO("[native_x_renderer] held flag (D551): {} depth clear(s) after its draws last frame", after);
+    }
+    held_clears_at_ = 0;
+  }
+  held_draws_.clear(), held_data_.clear(), held_objects_.clear();
+  held_on_ = false;
+  if (!g_held_any.load(std::memory_order_relaxed)) return;
+  std::lock_guard lock(g_held_mutex);
+  if (std::chrono::steady_clock::now() > g_held_until) return;
+  for (int i = 0; i < 2; ++i) {
+    held_have_[i] = g_held_have[i];
+    std::memcpy(held_matrix_[i], g_held_matrix[i], sizeof(held_matrix_[i]));
+  }
+  held_on_ = held_have_[0] || held_have_[1];
+}
+
+// D551: whether this draw is one of the held flag's: its world matrix (SetHeldFlagMatrices) among its vertex constants.
+// 0 the pole's, 1 the flag's, -1 neither.
+int DrawPath::HeldMatch() {
+  if (!held_on_ || vertex_registers_.empty()) return -1;
+  // Its world matrix among the packed vertex constants: three consecutive registers, the matrix's columns (each
+  // register an axis' components across, the place fourth), within a millimetre-sized share.
+  int which = -1;
+  double best = 1e30;
+  const uint32_t n = uint32_t(vertex_registers_.size());
+  for (uint32_t i = 0; i + 3 <= n && which < 0; ++i) {
+    if (vertex_registers_[i + 2] != vertex_registers_[i] + 2) continue;
+    float r[3][4];
+    std::memcpy(r, vertex_constants_.data() + size_t(i) * 16, sizeof(r));
+    for (int k = 0; k < 2 && which < 0; ++k) {
+      if (!held_have_[k]) continue;
+      const float* m = held_matrix_[k];
+      double off = 0;
+      for (int row = 0; row < 3; ++row)
+        for (int c = 0; c < 4; ++c) {
+          const double want = m[c * 4 + row];
+          off = std::max(off, std::abs(double(r[row][c]) - want) / (c == 3 ? 1.0 + 0.001 * std::abs(want) : 1.0));
+        }
+      best = std::min(best, off);
+      if (off < 0.005) which = k;
+    }
+  }
+  // NXR_HELD_LOG=1 (a diagnosis aid): each second, the nearest miss among the nearest range's draws.
+  static const bool held_log = std::getenv("NXR_HELD_LOG") != nullptr;
+  if (held_log && which < 0) {
+    static auto said = std::chrono::steady_clock::time_point{};
+    static double nearest = 1e30;
+    nearest = std::min(nearest, best);
+    if (std::chrono::steady_clock::now() - said > std::chrono::seconds(1)) {
+      said = std::chrono::steady_clock::now();
+      REXLOG_INFO("[native_x_renderer] held flag (D551): no draw with its matrix; the nearest {:.4f} off; the pole's "
+                  "place {:.3f} {:.3f} {:.3f}", nearest, held_matrix_[0][12], held_matrix_[0][13], held_matrix_[0][14]);
+      nearest = 1e30;
+    }
+  }
+  return which;
+}
+
+// D551: a world draw of the held flag's (its world matrix as SetHeldFlagMatrices gave it among its constants), kept.
+void DrawPath::KeepHeldDraw(Pipeline* pipeline, bool binding_sets, const PipelineState& state, const Viewport& viewport,
+                            const Rect& scissor, IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
+                            uint32_t vertex_count, const float blend[4], bool stencil, uint32_t stencil_reference) {
+  const int which = held_match_;
+  if (!pipeline || !binding_sets || held_draws_.size() >= 32) return;
+  if (which < 0) return;
+  HeldDraw draw{pipeline, held_data_.size(), uint32_t(vertex_constants_.size()), uint32_t(pixel_constants_.size()),
+                uint32_t(held_objects_.size()), uint32_t(binding_objects_.size()), viewport, scissor, index_buffer,
+                index_offset, index_type, vertex_count, {blend[0], blend[1], blend[2], blend[3]}, stencil_reference,
+                stencil, {state.rtv_formats[0], state.rtv_formats[1], state.rtv_formats[2], state.rtv_formats[3]},
+                state.dsv_format, state.render_target_count, state.samples, bound_[4], which};
+  const rg::RegisterFile& regs = *registers_;
+  const auto* system = reinterpret_cast<const uint8_t*>(&system_constants_);
+  const auto* bool_loop = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]);
+  const auto* fetch = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]);
+  held_data_.insert(held_data_.end(), vertex_constants_.begin(), vertex_constants_.end());
+  held_data_.insert(held_data_.end(), pixel_constants_.begin(), pixel_constants_.end());
+  held_data_.insert(held_data_.end(), system, system + sizeof(system_constants_));
+  held_data_.insert(held_data_.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
+  held_data_.insert(held_data_.end(), fetch, fetch + kFetchConstantsSize);
+  held_objects_.insert(held_objects_.end(), binding_objects_.begin(), binding_objects_.end());
+  held_draws_.push_back(draw);
+  ++held_kept_total_;
+  static int said = 0;
+  if (said < 4) {
+    ++said;
+    REXLOG_INFO("[native_x_renderer] held flag (D551): the {}'s draw kept for the weapon's pass ({} vertices, depth {:.4f} "
+                "to {:.4f}, {} write)", which ? "flag" : "pole", vertex_count, viewport.MinDepth, viewport.MaxDepth,
+                state.depth_write ? "depth" : "no depth");
+  }
+}
+
+// D551: the kept draws, drawn now into the weapon's targets (bound for its first draw), each with its own pipeline,
+// constants and textures; then the weapon's draw goes on as it was recorded (its own pipeline, viewport and resources
+// set again, its bool/loop constants uploaded again).
+void DrawPath::DrawHeld(const PipelineState& now) {
+  Recorder& recorder = device_->recorder();
+  const uint64_t frame = device_->frames_presented();
+  const uint8_t* bool_loop_used = nullptr;
+  static const bool held_log = std::getenv("NXR_HELD_LOG") != nullptr;
+  if (held_log) {
+    held_clears_at_ = g_depth_clears.load(std::memory_order_relaxed);
+    static int said = 0;
+    if (said < 12) {
+      ++said;
+      REXLOG_INFO("[native_x_renderer] held flag (D551): drawn before a weapon draw with depth {} (write {}, test {}), "
+                  "range {:.4f} to {:.4f}, {} depth target as its own ({} draws), {} targets",
+                  now.depth_enable ? "on" : "off", now.depth_write ? 1 : 0, int(now.depth_func), weapon_z_[0],
+                  weapon_z_[1], held_draws_.front().depth_view == bound_[4] ? "the same" : "ANOTHER", held_draws_.size(),
+                  int(now.render_target_count));
+    }
+  }
+  for (const HeldDraw& draw : held_draws_) {
+    bool same = draw.dsv_format == now.dsv_format && draw.render_target_count == now.render_target_count &&
+                draw.samples == now.samples;
+    for (int i = 0; i < 4 && same; ++i) same = draw.rtv_formats[i] == now.rtv_formats[i];
+    if (!same) {
+      ++held_mismatch_;
+      continue;
+    }
+    Pipeline& pipeline = *draw.pipeline;
+    const uint8_t* data = held_data_.data() + draw.data;
+    auto upload = [&](IBuffer* buffer, size_t size) {
+      if (buffer && size) {
+        MappedBuffer map(recorder, buffer);
+        std::memcpy(map.data(), data, size);
+      }
+      data += size;
+    };
+    upload(pipeline.float_constants[0], draw.vs_size);
+    upload(pipeline.float_constants[1], draw.ps_size);
+    upload(system_constants_buffer_, sizeof(system_constants_));
+    bool_loop_used = data;
+    upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
+    upload(fetch_constants_buffer_, kFetchConstantsSize);
+    held_set_objects_.assign(held_objects_.begin() + draw.objects, held_objects_.begin() + draw.objects + draw.object_count);
+    bool created = false;
+    BindingSet* set = pipelines_->FindSet(pipeline, held_set_objects_, frame, &created);
+    if (!set) continue;
+    recorder.Do([pso = pipeline.pso.RawPtr(), srb = set->srb.RawPtr(), draw](IDeviceContext* context) {
+      context->SetPipelineState(pso);
+      context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      context->SetViewports(1, &draw.viewport, 0, 0);
+      context->SetScissorRects(1, &draw.scissor, 0, 0);
+      context->SetBlendFactors(draw.blend);
+      if (draw.stencil) context->SetStencilRef(draw.stencil_reference);
+      if (draw.index_buffer) {
+        context->SetIndexBuffer(draw.index_buffer, draw.index_offset, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        DrawIndexedAttribs attribs{draw.vertex_count, draw.index_type, DRAW_FLAG_NONE};
+        context->DrawIndexed(attribs);
+      } else {
+        DrawAttribs attribs{draw.vertex_count, DRAW_FLAG_NONE};
+        context->Draw(attribs);
+      }
+    });
+    ++held_drawn_;
+  }
+  // The weapon's draw: its own bool/loop constants again where ours were left (it uploads them only when they change).
+  if (bool_loop_used && std::memcmp(bool_loop_used, uploaded_bool_loop_.data(), kBoolLoopConstantsSize) &&
+      uploads_.count < uploads_.list.size()) {
+    MappedBuffer map(recorder, bool_loop_constants_buffer_, &uploads_);
+    std::memcpy(map.data(), uploaded_bool_loop_.data(), kBoolLoopConstantsSize);
+  }
+  committed_ = nullptr;
+  viewport_valid_ = false;
+  static auto said = std::chrono::steady_clock::now();
+  if (std::chrono::steady_clock::now() - said > std::chrono::seconds(10)) {
+    said = std::chrono::steady_clock::now();
+    REXLOG_INFO("[native_x_renderer] held flag (D551): {} draws kept, {} drawn in the weapon's pass, {} with other "
+                "targets' formats (not drawn) since the last line", held_kept_total_, held_drawn_, held_mismatch_);
+    held_kept_total_ = held_drawn_ = held_mismatch_ = 0;
+  }
+  held_draws_.clear(), held_data_.clear(), held_objects_.clear();
 }
 
 // D252: one of the main view's world draws, kept for the planar reflection: the mirrored pipeline (the draw's own
@@ -5299,7 +5564,19 @@ void DrawPath::KeepXmasDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modi
                   listed && world <= 252 ? c[(world + 2) * 4 + 3] : 0.0f, listed && world <= 252 ? c[world * 4 + 1] : 0.0f,
                   listed && world <= 252 ? c[(world + 1) * 4 + 1] : 0.0f, listed && world <= 252 ? c[(world + 2) * 4 + 1] : 0.0f);
   }
-  if (xmas_draws_.size() >= 512 || (xmas_palm_failed_ >> xmas_location_) & 1) return;
+  // NXR_XMAS_PALM_REDRAW=0 (tests, hotfix 0.4.8.11): the palms' bulbs not drawn again on their trunks (their lights
+  // in the night pass stay), to time what keeping and drawing them costs.
+  static const bool redraw = [] {
+    const char* v = std::getenv("NXR_XMAS_PALM_REDRAW");
+    return !(v && *v == '0');
+  }();
+  if (!redraw || xmas_draws_.size() >= 512 || (xmas_palm_failed_ >> xmas_location_) & 1) return;
+  const auto kept_start = std::chrono::steady_clock::now();
+  struct KeptTime {
+    std::chrono::steady_clock::time_point start;
+    double& into;
+    ~KeptTime() { into += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
+  } kept_time{kept_start, xmas_keep_ms_};
   RefCntAutoPtr<IShader>& ps = xmas_palm_ps_[xmas_location_];
   if (!ps) {
     ps = CreateChristmasPalmShader(device_->device(), xmas_location_);
@@ -5663,6 +5940,8 @@ uint32_t DrawPath::DrawSurfaceMask(ITextureView* mask, ITextureView* depth) {
 
 uint32_t DrawPath::DrawXmasPalms(ITextureView* color, ITextureView* depth) {
   uint32_t drawn = 0;
+  const auto draw_start = std::chrono::steady_clock::now();
+  const size_t kept_bytes = xmas_data_.size(), kept_draws = xmas_draws_.size();
   if (color && depth && !xmas_draws_.empty()) {
     Recorder& recorder = device_->recorder();
     const TextureDesc& cd = color->GetTexture()->GetDesc();
@@ -5721,6 +6000,20 @@ uint32_t DrawPath::DrawXmasPalms(ITextureView* color, ITextureView* depth) {
   }
   xmas_draws_.clear();
   xmas_data_.clear();
+  // Hotfix 0.4.8.11: what the palms' bulbs cost the render thread, every 600 frames they are drawn: the draws kept
+  // and drawn a frame, the constants copied for them, and the CPU time keeping (KeepXmasDraw) and drawing them took.
+  xmas_stat_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_start).count();
+  xmas_stat_kept_ += kept_draws, xmas_stat_drawn_ += drawn, xmas_stat_bytes_ += kept_bytes;
+  if (++xmas_stat_frames_ >= 600) {
+    const double n = double(xmas_stat_frames_);
+    REXLOG_INFO("[native_x_renderer] Christmas palm lights: {:.1f} draws kept and {:.1f} drawn a frame, {:.0f} KB of "
+                "their constants copied a frame; the render thread's time {:.3f} ms a frame keeping them, {:.3f} ms "
+                "drawing them (over {} frames)",
+                double(xmas_stat_kept_) / n, double(xmas_stat_drawn_) / n, double(xmas_stat_bytes_) / n / 1024.0,
+                xmas_keep_ms_ / n, xmas_stat_ms_ / n, xmas_stat_frames_);
+    xmas_stat_frames_ = 0, xmas_stat_kept_ = xmas_stat_drawn_ = xmas_stat_bytes_ = 0;
+    xmas_stat_ms_ = xmas_keep_ms_ = 0.0;
+  }
   return drawn;
 }
 
@@ -6744,7 +7037,9 @@ void DrawPath::ClassifyWeapon(const uint32_t* regs, uint32_t first, const uint64
   skin_tex_now_ = nullptr;
   skin_3p_hit_ = false;
   export_textures_.clear();
-  if (wet_tint_ < 0 && wet_count_ * wet_show_ < 0.01f && WeaponDumpAt() < 0.0 && !WeaponSkinNow() && !WeaponExportOn()) return;  // nothing to be wet, skinned or exported
+  if (wet_tint_ < 0 && wet_count_ * wet_show_ < 0.01f && WeaponDumpAt() < 0.0 && !WeaponSkinNow() && !WeaponExportOn() &&
+      !held_on_)
+    return;  // nothing to be wet, skinned or exported, and no flag held (D551)
   const bool nearest = z_min > 0.99f && z_max > 0.005f && z_max < 0.05f;
   const uint64_t frame = device_->frames_presented();
   const bool farther = !nearest && z_max < z_min && z_min < 0.05f && world_py_frame_ != frame;
@@ -6790,6 +7085,7 @@ void DrawPath::ClassifyWeapon(const uint32_t* regs, uint32_t first, const uint64
     return;
   }
   weapon_draw_ = world_py_ > 0.0f && std::abs(p.py - world_py_) > 0.02f * world_py_;
+  weapon_z_[0] = z_min, weapon_z_[1] = z_max;
   say_aim(weapon_draw_ ? "nearest: the weapon's" : "nearest: as the world's (not taken)", p.py);
   weapon_constants_ = n;
   if (weapon_draw_) weapon_px_ = std::abs(p.px), weapon_py_ = std::abs(p.py), NoteFirstPersonWeaponDrawn();

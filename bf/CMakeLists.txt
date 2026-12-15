@@ -61,6 +61,7 @@ set(BF1943_SOURCES
     # src/kernel_fixes.cpp: v0.10 only. v0.11's ObDereferenceObject finds the object by its guest address and
     # dereferences that object, which is what this fix did (SDK v0.11+ port, phase 4).
     src/game_fixes.cpp
+    src/guest_exit.cpp  # the game ending itself (exit, abort, a Lua panic): a report of why, with its stack
     src/shader_prep.cpp
     src/frame_stats.cpp
     src/frame_rate.cpp
@@ -200,6 +201,7 @@ set(BF1943_SOURCES
     src/squads_ui.cpp
     src/ctf.cpp
     src/ctf_ui.cpp
+    src/ctf_pose.cpp
     src/ctf_world.cpp
     src/gm_host.cpp
     src/private_match.cpp

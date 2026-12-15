@@ -13,9 +13,11 @@
 #include <cstdint>
 #include <map>
 #include <tuple>
+#include <vector>
 
 #include "Buffer.h"
 #include "DeviceContext.h"
+#include "Fence.h"
 #include "PipelineState.h"
 #include "RefCntAutoPtr.hpp"
 #include "RenderDevice.h"
@@ -129,6 +131,15 @@ class Blitter {
   // for another format, or when the pass or its buffers could not be made.
   bool ReadBack(Diligent::IDeviceContext* context, Diligent::ITextureView* source_array, const MirrorWrite& write,
                 uint32_t bytes, uint8_t* out);
+  // Hotfix 0.4.8.11: the same without waiting for the GPU (which drained every frame queued before it, 30 to 100 ms in
+  // the Christmas storm): the copy queued into a staging buffer of its own and the GPU started on it; the fence value
+  // it is done at (0: could not, read back as above). ReadBackTake copies it out once ReadBackDone (or after
+  // ReadBackWait), on the context's thread.
+  uint64_t ReadBackStart(Diligent::IDeviceContext* context, Diligent::ITextureView* source_array, const MirrorWrite& write,
+                         uint32_t bytes, uint32_t* slot);
+  bool ReadBackDone(uint64_t value) const;
+  void ReadBackWait(uint64_t value);
+  bool ReadBackTake(Diligent::IDeviceContext* context, uint32_t slot, uint32_t bytes, uint8_t* out);
 
  private:
   struct Pipeline {
@@ -157,6 +168,16 @@ class Blitter {
   Diligent::IBufferView* read_back_uav_ = nullptr;
   uint32_t read_back_size_ = 0;
   bool read_back_tried_ = false;
+  bool ReadBackEncode(Diligent::IDeviceContext* context, Diligent::ITextureView* source_array, const MirrorWrite& write,
+                      uint32_t bytes, Diligent::IBuffer* into);
+  struct ReadBackSlot {
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> cpu;
+    uint32_t size = 0;
+    bool busy = false;
+  };
+  std::vector<ReadBackSlot> read_back_slots_;
+  Diligent::RefCntAutoPtr<Diligent::IFence> read_back_fence_;
+  uint64_t read_back_value_ = 0;
 };
 
 }  // namespace native_x_renderer

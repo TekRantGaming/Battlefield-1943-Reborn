@@ -584,6 +584,9 @@ class DrawPath {
   uint8_t xmas_location_ = 0, xmas_u_ = 0, xmas_v_ = 1;  // the interpolator its place on that texture comes in
   std::vector<XmasDraw> xmas_draws_;
   std::vector<uint8_t> xmas_data_;
+  // Hotfix 0.4.8.11: the palms' bulbs' cost on the render thread (DrawXmasPalms logs it every 600 frames).
+  uint64_t xmas_stat_frames_ = 0, xmas_stat_kept_ = 0, xmas_stat_drawn_ = 0, xmas_stat_bytes_ = 0;
+  double xmas_stat_ms_ = 0.0, xmas_keep_ms_ = 0.0;
   std::vector<float> xmas_palm_places_, xmas_palm_places_last_;  // D539
   Diligent::RefCntAutoPtr<Diligent::IShader> xmas_palm_ps_[16];
   uint32_t xmas_palm_failed_ = 0;  // a bit per interpolator whose shader did not compile
@@ -624,6 +627,47 @@ class DrawPath {
   void KeepSkinDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
                     const Diligent::Viewport& viewport, const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer,
                     uint64_t index_offset, Diligent::VALUE_TYPE index_type, uint32_t vertex_count);
+  // D551: the held flag's draws (SetHeldFlagMatrices), kept from the world's pass with their own pipeline, and drawn again
+  // before the first person weapon's first draw after it (DrawHeld, into the weapon's targets: the same formats).
+  struct HeldDraw {
+    Pipeline* pipeline;
+    size_t data;
+    uint32_t vs_size, ps_size;
+    uint32_t objects, object_count;
+    Diligent::Viewport viewport;
+    Diligent::Rect scissor;
+    Diligent::IBuffer* index_buffer;
+    uint64_t index_offset;
+    Diligent::VALUE_TYPE index_type;
+    uint32_t vertex_count;
+    float blend[4];
+    uint32_t stencil_reference;
+    bool stencil;
+    uint16_t rtv_formats[4];
+    uint16_t dsv_format;
+    uint8_t render_target_count, samples;
+    const void* depth_view;  // the depth target it was drawn into
+    int which;  // 0 the pole, 1 the flag
+  };
+  std::vector<HeldDraw> held_draws_;
+  std::vector<uint8_t> held_data_;
+  std::vector<Diligent::IDeviceObject*> held_objects_;
+  std::vector<Diligent::IDeviceObject*> held_set_objects_;
+  uint64_t held_frame_ = ~0ull;   // the frame held_on_ and the list are for
+  bool held_on_ = false;          // the flag is held this frame (its draws are looked for)
+  float held_matrix_[2][16] = {};
+  bool held_have_[2] = {};
+  uint32_t held_drawn_ = 0, held_kept_total_ = 0, held_mismatch_ = 0;
+  uint64_t held_clears_at_ = 0;  // the depth clears counted when it was last drawn (NXR_HELD_LOG)
+  float weapon_z_[2] = {};     // the weapon draw's depth range (ClassifyWeapon)
+  void HeldFrame();
+  int HeldMatch();
+  int held_match_ = -1;  // this draw's (HeldMatch)
+  void KeepHeldDraw(Pipeline* pipeline, bool binding_sets, const PipelineState& state, const Diligent::Viewport& viewport,
+                    const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer, uint64_t index_offset,
+                    Diligent::VALUE_TYPE index_type, uint32_t vertex_count, const float blend[4], bool stencil,
+                    uint32_t stencil_reference);
+  void DrawHeld(const PipelineState& state);
   void KeepPlanarDraw(rex::graphics::SpirvShader& vertex_shader, const rex::graphics::SpirvShader* pixel_shader,
                       const PipelineState& state, const Diligent::Viewport& viewport, const Diligent::Rect& scissor,
                       Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,

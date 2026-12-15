@@ -7,14 +7,15 @@ Switched on by the event server's events.json (the file gmhost.py --events-file 
 
 or with its tuning:
 
-    {"coral": {"minutes": 20, "santa_scale": 1.0, "cracker_scale": 1.0, "depot_scale": 1.0, "kill_points": 2}}
+    {"coral": {"minutes": 10, "santa_scale": 1.0, "cracker_scale": 1.0, "depot_scale": 1.0, "kill_points": 2}}
 
 - The dedicated server is told through coral_mode.txt in its user data folder (next to match.txt): "coral 1" and the
   tuning, one "key value" a line. It starts the mode with the next Coral Sea round (bf/src/xmas_coral.cpp).
 - The server writes its state to coral_state.bin there every 100 ms; this sends it to every player as comms kind 19
   (C_CORAL), as it is, while it is fresh (3 s). Games from before the mode ignore the kind.
 - The mode turns the Christmas look on, as "christmas": true does. Best run with --custom-world --weather-system
-  --daybreak: Daybreak's dawn for the match, and the snow the players' games add from 10:00 to 15:00.
+  --daybreak: Daybreak's dawn for the match. No snow in the mode since 15 Dec 2026 (TekRantGaming's word): the players'
+  games keep it off the whole round.
 """
 import os
 import time

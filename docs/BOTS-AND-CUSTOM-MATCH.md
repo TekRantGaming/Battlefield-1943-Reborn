@@ -779,6 +779,24 @@ In the game's settings file, as `private_match_bots`, `private_match_size`, `pri
 `private_match_rotation_maps` (one bit a map), `private_match_tickets`, `private_match_time_limit` and
 `private_match_dynamic_storm`. Hosting passes them to the match's server as command-line flags.
 
+### Offline LAN matches and the game's sign in (0.4.8.11)
+
+A LAN match (Host on LAN, or Host online with no internet, which falls back to LAN) has its own backend inside the
+match's server, and the running game moves to it with `SwitchOnlineBackend` (`bf/src/online_services.cpp`). That switch
+makes the game sign in again only by ending its live connections to EA. With no internet the game was not signed in
+(its main backend never answered), or after a LAN match it had just failed to sign in again to the main backend, so
+there was nothing to end, nothing told it to sign in, and the page waited on "Joining your match" until its 150 s limit:
+players' "stuck on Starting Match" (15 Dec 2026), every offline match after the first (the first one is met by the sign
+in notice's own A, which the driver presses again and again before the game reaches its menu). Since 0.4.8.11 the
+menu driver (`bf/src/auto_join.cpp`) asks the game itself, with its own sign in notice's commands
+(`presenceRequestOnline 1`, `presenceRestartLogin`), when a switch has had no sign in for 8 s, at the game's main menu
+only (before it, the notice's A asks again by itself; two asks at once signed in twice and froze the join's load), and
+never within 16 s of another ask, up to 6 times a switch. Also since then, a LAN match whose own backend cannot take its
+ports (TCP 18241, 18246, 18250) says so on the page at once (`gm_host.cpp` writes "no backend") instead of waiting.
+Tests: the player package with `--bf_online_host=127.0.0.9` (no backend there), `BF_HOST_LAN_AT_START=1` (the page),
+`BF_MENU_STEPS` clicks on Host on LAN, `BF_PAUSE_TEST` to leave the match, and `BF_DEV_CMDLOG=1` for the game's
+commands.
+
 ## Dedicated servers
 
 A dedicated server takes the same things as command-line flags of the game (`bin\bf1943.exe --server`):

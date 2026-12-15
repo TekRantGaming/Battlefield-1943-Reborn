@@ -521,10 +521,15 @@
 
   // ---- actions
 
-  void NpFinish() {  // the page done: the setup's next step, or back where it was opened from
+  void NpFinish() {  // the page done: the setup's question (the rest of it, or the menu), or back where it was opened from
     np_pending_save_ = false;
-    if (name_setup_) SetupNext();
-    else page_ = name_from_;
+    if (name_setup_) {
+      setup_skip_ask_ = true, popup_row_ = 0;
+      settle_until_ = ImGui::GetTime() + 0.25;  // the press that saved does not answer the question
+      REXLOG_INFO("BF launcher: the name saved: the rest of the setup, or the main menu?");
+    } else {
+      page_ = name_from_;
+    }
   }
   void NpSave() {
     if (code_mode_) return RecoverAccount();

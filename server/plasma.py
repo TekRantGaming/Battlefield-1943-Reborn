@@ -1795,6 +1795,9 @@ class Registry:
                time of day and weather) or Classic (the original game's, locked); see world_is_custom. A customised
                server is listed as Reborn Operations ("event" "reborn_ops", "custom_world" true), never as Classic;
                a "status" with custom_world true makes it one from then on (a Custom Match's host changing its world)
+               christmas (15 Dec 2026): the server runs the Christmas event now (gmhost.py christmas_listed, from its
+               events.json); its "status" says it again each time. Listed as "christmas" true (the game's Christmas
+               Event card, never Reborn Operations) for an official server only while COMMUNITY_EVENTS is off
                the address: the one the registration came from (a loopback one: this backend's --theater-host);
                "address" [host, port] only from older packages and tests (SERVERS-PLAN.md section 6)
                listed false: not in the list, joined by Direct connect ("find") only
@@ -2282,6 +2285,8 @@ class Registry:
                                   'next_time': '',
                                   # A customised world (world_is_custom): listed as Reborn Operations.
                                   'custom_world': world_is_custom(m),
+                                  # The Christmas event now (christmas_said): the Christmas Event card's server.
+                                  'christmas': bool(christmas_said(m, official)),
                                   # The preset it runs (world_preset): a trusted host's server is listed as trusted
                                   # only while it runs one (refresh_promoted).
                                   'preset': world_preset(m)[0], 'preset_why': world_preset(m)[1],
@@ -2381,6 +2386,12 @@ class Registry:
                         GAMES[gid]['preset'], GAMES[gid]['preset_why'] = 'reborn_ops', ''
                         self.note('game %s: its world is customised now: listed as Reborn Operations' % gid)
                         self.refresh_promoted()
+                    # The Christmas event switched on or off on the server (its events.json): the card follows it.
+                    xmas = christmas_said(m, GAMES[gid].get('official'))
+                    if xmas is not None and xmas != bool(GAMES[gid].get('christmas')):
+                        GAMES[gid]['christmas'] = xmas
+                        self.note('game %s: the Christmas event is %s: listed %s' % (
+                            gid, 'on' if xmas else 'off', 'as the Christmas Event' if xmas else 'by its kind again'))
                     names = m.get('names', [])
                     GAMES[gid]['names'] = [str(n)[:15] for n in names][:MOST_PLAYERS] if isinstance(names, list) else []
                 elif op == 'players':
@@ -3093,6 +3104,23 @@ def tick_of(value):
     return tick if 10 <= tick <= 240 else 0
 
 
+# The Christmas Event card (TekRantGaming, 15 Dec 2026): a server running the Christmas event is listed under its own
+# card, from what its host says (gmhost.py christmas_listed), never from its name. Community servers run it too since
+# 0.4.8.11 (TekRantGaming, 15 Dec 2026: "the ability for the Christmas event to be an option for community servers to
+# run ... make sure ... community server's running the Christmas event, show in the server browser under the Christmas
+# event"): theirs list under the card as well, once their build passes the check (never a hidden one: the listing's
+# "christmas" is what lets a game take the event's look and music from a community server, comms.cpp).
+# BF_COMMUNITY_EVENTS=0 takes community servers' word away again (official servers' only, as 0.4.8.10).
+COMMUNITY_EVENTS = os.environ.get('BF_COMMUNITY_EVENTS', '1') == '1'
+
+
+def christmas_said(m, official):
+    """A registration's or status's "christmas": True, False, or None (not said: a host from before 15 Dec 2026)."""
+    if not isinstance(m.get('christmas'), bool):
+        return None
+    return m['christmas'] and bool(official or COMMUNITY_EVENTS)
+
+
 FILL_FIRST_SHARE = 0.75  # an official server this full lets the next empty one of its kind and region be listed
 
 
@@ -3143,7 +3171,8 @@ def fill_first(rows):
     groups = {}
     for r in rows:
         if r.get('official') and not r.get('promoted') and 'gid' in r:
-            kind = 'reborn' if r.get('event') or r.get('night') or r.get('daybreak') else 'classic'
+            kind = 'christmas' if r.get('christmas') else \
+                'reborn' if r.get('event') or r.get('night') or r.get('daybreak') else 'classic'
             bots = bool(r.get('bots') or (GAMES.get(r['gid']) or {}).get('has_bots'))
             groups.setdefault((kind, bots, r.get('region', '')), []).append(r)
     hide = set()
@@ -3186,6 +3215,9 @@ def _listing_row(g):
             # Reborn Operations (1 Dec 2026): the kind, its times and the next round's time ('' on other servers)
             'event': g.get('event', ''), 'times': ','.join(g.get('times', [])), 'next_time': g.get('next_time', ''),
             'region': g.get('region', ''), 'tick': g.get('tick', 0),
+            # The Christmas event now (15 Dec 2026): a game from then lists it under the Christmas Event card only; an
+            # older game takes it by "event" as before (the event server is a Reborn Operations one).
+            'christmas': bool(g.get('christmas')) and not g.get('hidden'),
             'queue': len(queue_line(g['GID']))}  # players waiting for a place (0.4.7.4)
 
 

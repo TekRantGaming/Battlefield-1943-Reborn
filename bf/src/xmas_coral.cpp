@@ -1,13 +1,13 @@
 // Santa's Air Raid: the Christmas event's second custom mode, on Coral Sea (TekRantGaming's idea, 9 Dec 2026;
-// docs/CHRISTMAS-CORAL.md). A 20 minute team points race in the air: gifts hanging under balloons (1 point), seven
+// docs/CHRISTMAS-CORAL.md). A 10 minute team points race in the air: gifts hanging under balloons (1 point), seven
 // Christmas crackers flying their loops (5), Krampus's coal depots on the islands, three at a time (20), and Santa's
 // sleigh crossing the map at 5:00 and 12:30 (50; his sack spills five golden gifts at half his health, 3 each). The
-// team with more points when the match's 20 minutes are up wins; equal points are a draw.
+// team with more points when the match's 10 minutes are up wins; equal points are a draw.
 //
 // Only on the event server's word: gmhost.py (server/xmas_coral.py) writes <user data>/coral_mode.txt ("coral 1") from
 // its events.json, and the mode starts with the next Coral Sea round (known by its carriers' spawn points), never by a
 // date or in normal play. Its state goes to <user data>/coral_state.bin every 100 ms, which gmhost.py sends to every
-// player as comms kind 19. Games without the mode see a normal round of 20 minutes whose winner the server decides.
+// player as comms kind 19. Games without the mode see a normal round of 10 minutes whose winner the server decides.
 //
 // The game's hooks it uses: the match's time limit (match_rules.cpp: LimitSeconds, TimeUp), the ticket setter
 // (xmas_boss.cpp's hook: the tickets stand still while the mode runs, until it ends the round itself: the losing team's
@@ -60,7 +60,7 @@ double EnvDouble(const char* name, double fallback) {
 
 struct Config {
   bool on = false;
-  double minutes = 20.0;      // the match's length
+  double minutes = 10.0;      // the match's length (TekRantGaming, 15 Dec 2026: 10 minutes, was 20)
   double santa_scale = 1.0;   // Santa's health times this
   double cracker_scale = 1.0;
   double depot_scale = 1.0;
@@ -109,7 +109,7 @@ struct Mode {
   double gift_down[kGiftCount] = {};     // when each gift was popped (the clock)
   double santa_hp_logged = 0;
   int santa_runs_done = 0;
-  bool snow_said = false, snow_end_said = false, final_said = false;
+  bool final_said = false;
   uint16_t next_event = 1, next_golden = 1;
   std::map<uint32_t, Shooter> shooters;
   std::vector<Bomb> bombs;
@@ -318,7 +318,7 @@ void RoundStarts(PPCContext& ctx, uint8_t* base) {
   m.round_on = false, m.ended = false, m.allow_end = false;
   m.running = false, m.holding = false, m.length = 0.0;
   m.shooters.clear(), m.bombs.clear(), m.goals.clear();
-  m.santa_runs_done = 0, m.snow_said = m.snow_end_said = m.final_said = false;
+  m.santa_runs_done = 0, m.final_said = false;
   std::fill(std::begin(m.gift_down), std::end(m.gift_down), 0.0);
   for (auto& t : m.scores) std::fill(std::begin(t), std::end(t), 0);
   m.round_at = Clock::now();
@@ -770,15 +770,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   SantaTick(dt, int(players.size()) - bots, bots);
   Shooting(players);
   // The schedule's moments.
-  const double k = Scale();
-  if (!m.snow_said && m.clock >= kSnowFrom * k) {
-    m.snow_said = true, AddEvent(kEvSnow, 0, 0, nullptr);
-    REXLOG_INFO("BF xmas coral: the snow begins ({:.0f} s)", m.clock);
-  }
-  if (!m.snow_end_said && m.clock >= kSnowTo * k) {
-    m.snow_end_said = true, AddEvent(kEvSnowEnd, 0, 0, nullptr);
-    REXLOG_INFO("BF xmas coral: the snow stops ({:.0f} s)", m.clock);
-  }
+  // (No snow any more: TekRantGaming, 15 Dec 2026, "Not interested in snow starting us at all now during that
+  // particular map". kEvSnow and kEvSnowEnd are no longer sent.)
   if (!m.final_said && m.clock >= s.length - kFinalMinute) {
     m.final_said = true, s.flags |= 1;
     AddEvent(kEvFinalMinute, 0, 0, nullptr);

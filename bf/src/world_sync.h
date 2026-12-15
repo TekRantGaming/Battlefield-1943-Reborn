@@ -26,6 +26,16 @@ std::string JoinedHost();  // the joined match's host ("ip:port"), empty: none
 // host (custom_maps.cpp). game_menu.cpp JoinReserved sets it; NoteJoined clears it.
 void SetJoinedReborn(bool reborn);
 bool JoinedReborn();
+// The joined server runs the Christmas event as the main backend lists it (ServerInfo::christmas; 0.4.8.11, TekRantGaming,
+// 15 Dec 2026: community servers may run the event): an official one, or a community server whose build passed the
+// backend's check (a hidden one is never said to run it), so its host can only stream the event's own music (gmhost.py
+// music_allowed). Never a Custom Match, a LAN match or a server on another backend. Then the game takes the event's
+// look, its modes' states and its music from the server's host as from an official one (comms.cpp). game_menu.cpp
+// JoinReserved sets it; NoteJoined clears it.
+void SetJoinedEvent(bool event);
+bool JoinedEvent();
+// The event's packets are taken from the joined server's host: a Reborn (official) server, or an event server above.
+inline bool EventsTaken() { return JoinedReborn() || JoinedEvent(); }
 // The key of the private match this game started (private_match.cpp makes it): shown to the host, it makes this
 // game an admin there. "": none.
 void SetAdminKey(const std::string& key);

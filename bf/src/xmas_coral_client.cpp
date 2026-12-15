@@ -3,13 +3,14 @@
 // The server's state (xmas_coral_shared.h, comms kind 19, ten times a second, from an official Reborn server only) is
 // all there is: the match's clock and points, which gifts hang, the crackers' and Santa's clocks on their paths (their
 // places worked out here from the same sums, so they fly smoothly between messages), the golden gifts, Krampus's
-// depots and the events (a score with who made it, Santa coming, the snow, the final minute, the end).
+// depots and the events (a score with who made it, Santa coming, the final minute, the end).
 //
-// Each frame (the overlay's draw): the things to the renderer (SetBoss, its tree off), the snow by the match's clock
-// (SetEventSnow: Daybreak's dawn kept, snow from 10:00 to 15:00), the sounds (made here from sines and noise when first
-// wanted: no files; the sleigh's bells heard as it nears), and the HUD: the two teams' points where the tickets are,
-// the clock, "+N" pop ups and the score feed with who scored, health bars over what is hurt, the depots' markers,
-// Santa's arrow when he is off screen, the banners, and on a draw a ribbon over the game's end of round screen.
+// Each frame (the overlay's draw): the things to the renderer (SetBoss, its tree off), no snow (SetEventSnow(0, 0):
+// Daybreak's dawn kept, and none of the Christmas event's snow falling or lying), the sounds (made here from sines and
+// noise when first wanted: no files; the sleigh's bells heard as it nears), and the HUD: the two teams' points where
+// the tickets are, the clock, "+N" pop ups and the score feed with who scored, health bars over what is hurt, the
+// depots' markers, Santa's arrow when he is off screen, the banners, and on a draw a ribbon over the game's end of
+// round screen.
 //
 // Nothing here runs without the server's messages: old servers never send kind 19, and a game that is not on an
 // official server never takes them (comms.cpp).
@@ -700,8 +701,11 @@ class Overlay final : public rex::ui::ImGuiDialog {
 
     Effects(s, events, now, clock);
     Scene(s, clock, dt, now);
-    // The snow by the match's clock (on Daybreak's own dawn): 10:00 to 15:00 of a 20 minute match.
-    native_x_renderer::SetEventSnow(s.phase == kMatch ? SnowFall(clock, s.length) : 0.0f, SnowCover(clock, s.length));
+    // No snow at any point of the round (TekRantGaming, 15 Dec 2026: "Not interested in snow starting us at all now during
+    // that particular map"; it fell from 5:00 to 7:30 of a 10 minute match and lay after it). Told every frame all the
+    // same: while it is told, christmas.cpp keeps Daybreak's own dawn and none of the event's snow (without it, the
+    // event's light snowfall and its lying cover 0.75, on every other event map).
+    native_x_renderer::SetEventSnow(0.0f, 0.0f);
     Bells(s, dt, now, v);
 
     // The mode's points take the game's ticket bars' place (13 Dec 2026, xmas_hud.h): its bars (clips of its Flash HUD
@@ -778,10 +782,7 @@ class Overlay final : public rex::ui::ImGuiDialog {
         case kEvHoHo: Play(kSndHoHo, e.pos, 1.0f, 1400.0f); break;
         case kEvDepotNext: Play(kSndTick, e.pos, 0.7f, 700.0f); break;
         case kEvDepotUp: Play(kSndBoom, e.pos, 0.5f, 900.0f); break;
-        case kEvSnow:
-          Play(kSndBell, nullptr, 0.5f);
-          Show(TR("SNOW IS FALLING"), TR("Five minutes of snow over the Coral Sea"), IM_COL32(200, 230, 255, 255), now, 4.0, 1);
-          break;
+        case kEvSnow: break;  // (no snow since 15 Dec 2026: a server from before says nothing)
         case kEvFinalMinute:
           Play(kSndBell, nullptr, 0.9f);
           Show(TR("FINAL MINUTE"), TR("Every point counts now"), IM_COL32(255, 120, 90, 255), now, 4.0, 2);
@@ -789,7 +790,7 @@ class Overlay final : public rex::ui::ImGuiDialog {
         case kEvStart:
           Play(kSndFanfare, nullptr, 0.6f);
           Show(TR("SANTA'S AIR RAID"),
-               TR("Shoot the gifts, crackers, Krampus's depots and Santa's sleigh: the most points in 20 minutes wins"),
+               TR("Shoot the gifts, crackers, Krampus's depots and Santa's sleigh: the most points in 10 minutes wins"),
                kGoldCol, now, 8.0, 1);
           break;
         case kEvEnd: {
@@ -1056,15 +1057,15 @@ class Overlay final : public rex::ui::ImGuiDialog {
         if (mine) hud::Right(d, hud::Face::kNumbers, tcap, xl - off, y - tcap * 0.5f - rise, hud::WithAlpha(hud::kBlue, alpha), t, 0.4f * u);
         else hud::Text(d, hud::Face::kNumbers, tcap, ImVec2(xr + off, y - tcap * 0.5f - rise), hud::WithAlpha(hud::kRed, alpha), t, 0.4f * u);
       }
-      // Right of the game's flag row, where the boss fight's "THE TREE WAKES IN" is: what is next (Santa's run, the
-      // snow), in the HUD's lettering. (Under the row the game's "... CAPTURED" lines ran into it, run u6pres.)
+      // Right of the game's flag row, where the boss fight's "THE TREE WAKES IN" is: what is next (Santa's run; the
+      // snow too until 15 Dec 2026), in the HUD's lettering. (Under the row the game's "... CAPTURED" lines ran into it,
+      // run u6pres.)
       std::string next;
       const float k = s.length / kMatchSeconds;
       for (float run : kSantaRuns) {
         const float in = run * k - clock;
         if (in > 0 && in < 60.0f && s.santa.state == kSantaNone) { next = TRF("SANTA IN {}", ClockText(in)); break; }
       }
-      if (next.empty() && SnowFall(clock, s.length) > 0.0f) next = TR("SNOW");
       if (!next.empty()) hud::Text(d, hud::Face::kText, 11 * u, st.At(727, 84), hud::kInk, next, 0.6f * u);
     }
 

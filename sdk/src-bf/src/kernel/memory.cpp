@@ -177,6 +177,7 @@ PageEntry LoadPageEntry(PageEntry& slot) {
 
 void StorePageEntry(PageEntry& slot, PageEntry entry) {
   std::atomic_ref<u64>(slot.qword).store(entry.qword, std::memory_order_release);
+  rex::memory::NoteHostPageChange();  // D634: game_fixes.cpp GuestLive keeps a page's answer until this moves
 }
 
 }  // namespace

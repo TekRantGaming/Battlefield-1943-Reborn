@@ -94,3 +94,64 @@ REX_HOOK_RAW(sub_82744610) {
               lifted ? fmt::format(" (lifted to {:.0f})", want) : "", F32(base, sender + 276),
               F32(base, sender + 280), U32(base, sender + 268), F32(base, sender + 244) * 1000.0);
 }
+
+// The player's input in step with the tick rate (12 Dec 2026; a finding of upstream pull request 149, done here our own
+// way). bf_net_input_scale off: the game's counts at any rate.
+REXCVAR_DEFINE_BOOL(bf_net_input_scale, true, "BF1943",
+                    "Above 30 ticks a second: the inputs a player's packet repeats and the server's input queue kept "
+                    "the same time as at 30, so a long frame loses no input");
+namespace bf1943 {
+int TickRate();                // tick_rate.cpp
+int TicksAt(int ticks_at_30);  // tick_rate.cpp
+}  // namespace bf1943
+
+// A player's side: one input is queued a tick (sub_82378138 -> sub_82371D00(connection r3), the connection's input
+// channel at +1712) and each packet repeats the newest of them, as many as the channel's +56 says: 4, 133 ms of input
+// at the Xbox's 30 ticks, so a lost or late packet cost nothing. At 100 ticks the same 4 are 40 ms, and a packet after
+// a long frame left inputs out for good (the server skips the missing ticks: the soldier walked 3.4 to 3.7 m/s, not
+// 4.0). Here the 4 kept as 133 ms: TicksAt(4), 8 at 60, 13 at 100. Written only over the game's 4 or our own last
+// value.
+REX_EXTERN(__imp__sub_82371D00);
+REX_HOOK_RAW(sub_82371D00) {
+  constexpr uint32_t kRepeated = 1712 + 56;
+  static std::atomic<uint32_t> written{0};
+  const uint32_t connection = ctx.r3.u32;
+  if (connection >= 0x10000 && !REXCVAR_GET(server)) {
+    const uint32_t now = U32(base, connection + kRepeated);
+    const uint32_t want = REXCVAR_GET(bf_net_input_scale) ? uint32_t(bf1943::TicksAt(4)) : 4u;
+    if (now != want && (now == 4 || now == written.load(std::memory_order_relaxed))) {
+      StoreU32(base, connection + kRepeated, want);
+      written.store(want, std::memory_order_relaxed);
+      REXLOG_INFO("BF net input: a packet repeats the newest {} inputs ({} ticks a second; the game's 4 at 30)", want,
+                  bf1943::TickRate());
+    }
+  }
+  __imp__sub_82371D00(ctx, base);
+}
+
+// The server's side: each player's input queue, stepped once a server tick (sub_823AF4A0(queue r3)), holds counts in
+// ticks made for 30 a second (+24: 3, +32: 6, +40: 6, the most it holds before dropping the oldest to catch up, +44:
+// 3). At 100 ticks the larger packets above came in bunches after long frames, the queue passed 6 and the server
+// jumped its player 3 to 11 ticks ahead. Here each is kept the same time (TicksAt), on a dedicated or a listen server;
+// written only over the game's value or our own last one.
+REX_EXTERN(__imp__sub_823AF4A0);
+REX_HOOK_RAW(sub_823AF4A0) {
+  struct Count {
+    uint32_t at, game;
+  };
+  static constexpr Count kCounts[] = {{24, 3}, {32, 6}, {40, 6}, {44, 3}};
+  static std::atomic<uint32_t> written[4]{};
+  const uint32_t queue = ctx.r3.u32;
+  if (queue >= 0x10000) {
+    for (size_t i = 0; i < std::size(kCounts); ++i) {
+      const uint32_t now = U32(base, queue + kCounts[i].at);
+      const uint32_t want =
+          REXCVAR_GET(bf_net_input_scale) ? uint32_t(bf1943::TicksAt(int(kCounts[i].game))) : kCounts[i].game;
+      if (now != want && (now == kCounts[i].game || now == written[i].load(std::memory_order_relaxed))) {
+        StoreU32(base, queue + kCounts[i].at, want);
+        written[i].store(want, std::memory_order_relaxed);
+      }
+    }
+  }
+  __imp__sub_823AF4A0(ctx, base);
+}

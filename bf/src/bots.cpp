@@ -5192,7 +5192,9 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     if (lead != g.leaders.end()) {
       const uint32_t leader = lead->second;
       float lp[3] = {};
-      const uint32_t lso = Load32(base, leader + 288);
+      // (The leader's player read only while its memory is there: a leader who left to even the teams was freed, and
+      // reading it took a server down, a finding of upstream pull request 149.)
+      const uint32_t lso = Readable(leader, 292) ? Load32(base, leader + 288) : 0;
       const bool alive = lso && Readable(lso, 0x140) && Position(ctx, base, lso, lp);
       if (!IsBot(leader)) {
         if (alive) {

@@ -71,6 +71,8 @@
 
 #include <native_x_renderer/native_x_renderer.h>
 
+#include "ctf.h"
+
 REXCVAR_DECLARE(bool, bf_debug_vehicle_mouse);  // vehicle_mouse.cpp
 REXCVAR_DEFINE_BOOL(bf_smooth_motion, true, "BF1943",
                     "Vehicles, soldiers and everything animated move on every frame above 30 FPS (the game moves them "
@@ -2716,6 +2718,15 @@ bool RootUnderEye(const uint8_t* base, uint32_t entity, const Xf& root, bool wor
 REX_EXTERN(__imp__sub_826D41B8);
 REX_HOOK_RAW(sub_826D41B8) {
   const uint32_t root = ctx.r9.u32;
+  // Capture the Flag's holding pose (ctf_pose.cpp) sees each skeleton once it is placed, whichever way below.
+  struct Posed {
+    uint8_t* base;
+    uint32_t first, count;
+    Posed(uint8_t* b, uint32_t f, uint32_t c, uint32_t r) : base(b), first(f), count(c) {
+      bf1943::ctf::SkeletonBegin(base, first, count, r);
+    }
+    ~Posed() { bf1943::ctf::SkeletonPosed(base, first, count); }
+  } posed{base, ctx.r10.u32 ? Load32(base + ctx.r10.u32 + 4) + ctx.r4.u32 * 64 : 0, ctx.r5.u32, root};
 #if defined(BF_DEV_TOOLS) && defined(_WIN32)
   // BF_DEV_SHAKE_FINDPOS with bf_smooth_motion off: the game's own root (no blend of ours in it), a remote one moving
   // over 3 cm since its last update.
@@ -3099,6 +3110,11 @@ Pose MatrixPose(const uint8_t* base, uint32_t local) {
 REX_EXTERN(__imp__sub_826E24E8);
 REX_HOOK_RAW(sub_826E24E8) {
   const uint32_t bone = ctx.r5.u32;
+  if (const uint32_t ours = bf1943::ctf::PoseMatrix(base, bone, ctx.r4.u32)) {  // Capture the Flag's carrier
+    ctx.r4.u64 = ours;
+    __imp__sub_826E24E8(ctx, base);
+    return;
+  }
 #if defined(BF_DEV_TOOLS)
   static const bool dev_log = std::getenv("BF_DEV_BONELOG") != nullptr;
   const Pose game = dev_log && t_in_skeleton && ctx.r4.u32 ? MatrixPose(base, ctx.r4.u32) : Pose{};
@@ -3115,6 +3131,11 @@ REX_HOOK_RAW(sub_826E24E8) {
 REX_EXTERN(__imp__sub_826E2378);
 REX_HOOK_RAW(sub_826E2378) {
   const uint32_t bone = ctx.r6.u32;
+  if (const uint32_t ours = bf1943::ctf::PoseMatrix(base, bone, ctx.r5.u32)) {  // Capture the Flag's carrier
+    ctx.r5.u64 = ours;
+    __imp__sub_826E2378(ctx, base);
+    return;
+  }
 #if defined(BF_DEV_TOOLS)
   static const bool dev_log = std::getenv("BF_DEV_BONELOG") != nullptr;
   const Pose game = dev_log && t_in_skeleton && ctx.r5.u32 ? MatrixPose(base, ctx.r5.u32) : Pose{};
@@ -3131,6 +3152,26 @@ REX_HOOK_RAW(sub_826E2378) {
 // A bone placed (sub_826E2220): its local position (r3) and rotation (r4) blended between the game's ticks.
 REX_EXTERN(__imp__sub_826E2220);
 REX_HOOK_RAW(sub_826E2220) {
+  {  // Capture the Flag's carrier (ctf_pose.cpp): our own position or rotation for the bone
+    uint32_t position = ctx.r3.u32, rotation = ctx.r4.u32;
+    if (bf1943::ctf::PoseBone(base, ctx.r8.u32, position, rotation, ctx.r5.u32)) {
+      ctx.r3.u64 = position, ctx.r4.u64 = rotation;
+      __imp__sub_826E2220(ctx, base);
+      return;
+    }
+  }
+#if defined(BF_DEV_TOOLS)
+  static const bool dev_composed = std::getenv("BF_DEV_CTF_BONES") != nullptr;
+  if (dev_composed && ctx.r3.u32 && ctx.r4.u32 && ctx.r5.u32 && ctx.r8.u32) {
+    float pos[4], rot[4], parent[16];
+    for (int k = 0; k < 4; ++k) pos[k] = BeF(base + ctx.r3.u32 + k * 4), rot[k] = BeF(base + ctx.r4.u32 + k * 4);
+    for (int k = 0; k < 16; ++k) parent[k] = BeF(base + ctx.r5.u32 + k * 4);
+    const uint32_t bone = ctx.r8.u32;
+    __imp__sub_826E2220(ctx, base);
+    bf1943::ctf::DevComposed(base, bone, pos, rot, parent);
+    return;
+  }
+#endif
 #if defined(BF_DEV_TOOLS)
   static const bool dev_log = std::getenv("BF_DEV_BONELOG") != nullptr;
   if (dev_log && t_in_skeleton && ctx.r3.u32 && ctx.r4.u32 && !REXCVAR_GET(bf_smooth_bones)) {

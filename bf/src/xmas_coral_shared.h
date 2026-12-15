@@ -132,21 +132,12 @@ constexpr float kBeamHeight = 120.0f;
 constexpr float kMatchSeconds = 1200.0f;
 constexpr float kSantaRuns[2] = {300.0f, 750.0f};
 constexpr float kSantaWarn = 10.0f;  // "Santa is coming" this long before (not scaled)
-constexpr float kSnowFrom = 600.0f, kSnowTo = 900.0f, kSnowFade = 40.0f;
 constexpr float kFinalMinute = 60.0f;  // (seconds before the end; not scaled)
 constexpr float kRespawn = 10.0f;      // gifts, crackers, depots (not scaled)
 
-// How much snow falls `clock` seconds into a match of `length` seconds (0 to 1), and the lying cover (0 to 0.75):
-// the fall fades in over its first 40 s and out over its last 40; the cover builds while it falls, and stays.
-inline float SnowFall(float clock, float length) {
-  const float k = length / kMatchSeconds, a = kSnowFrom * k, b = kSnowTo * k, f = std::min(kSnowFade * k, 0.25f * (b - a));
-  if (clock <= a || clock >= b) return 0.0f;
-  return std::clamp(std::min((clock - a) / f, (b - clock) / f), 0.0f, 1.0f);
-}
-inline float SnowCover(float clock, float length) {
-  const float k = length / kMatchSeconds, a = kSnowFrom * k, b = kSnowTo * k;
-  return 0.75f * std::clamp((clock - a) / std::max(1.0f, 0.55f * (b - a)), 0.0f, 1.0f);
-}
+// No snow (TekRantGaming, 15 Dec 2026: "Not interested in snow starting us at all now during that particular map"):
+// until then snow fell from 10:00 to 15:00 of a 20 minute match and lay after it. The players' games tell the renderer
+// "none" all round (xmas_coral_client.cpp), which also keeps the Christmas event's own lying snow and snowfall away.
 
 // ---- points
 constexpr int kPointsGift = 1, kPointsCracker = 5, kPointsDepot = 20, kPointsSanta = 50, kPointsGolden = 3;
@@ -160,7 +151,9 @@ enum DepotState : uint8_t { kDepotComing = 0, kDepotStanding = 1, kDepotWrecked 
 enum EventType : uint8_t {
   kEvGift = 1, kEvCracker = 2, kEvDepot = 3, kEvSanta = 4, kEvGolden = 5,  // scored: team, points, the scorer's name
   kEvSantaComing = 6, kEvSantaSpotted = 7, kEvSantaAway = 8, kEvSack = 9, kEvHoHo = 10,
-  kEvDepotNext = 11, kEvDepotUp = 12, kEvSnow = 13, kEvSnowEnd = 14, kEvFinalMinute = 15, kEvEnd = 16,
+  kEvDepotNext = 11, kEvDepotUp = 12,
+  kEvSnow = 13, kEvSnowEnd = 14,  // (no longer sent since 15 Dec 2026: no snow in the mode; a game shows nothing for them)
+  kEvFinalMinute = 15, kEvEnd = 16,
   kEvBomb = 17,  // a bomb landed by a depot (its place)
   kEvStart = 18,
   kEvKill = 19,  // scored: an enemy player killed (team, points, the killer's name)

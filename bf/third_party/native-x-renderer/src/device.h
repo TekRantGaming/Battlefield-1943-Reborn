@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -105,6 +106,13 @@ class Device {
   void ReleaseSwapChain();
 
   static constexpr uint64_t kMaxFramesInFlight = 2;
+  // D630: a read back the game waits for (D430's undergrowth masks) was queued in this frame. For `frames` frames after
+  // one, Present keeps the GPU at most `depth` frames behind instead of kMaxFramesInFlight: the read back then has less
+  // GPU work ahead of it, and the game's wait for it (its fence) is shorter. depth 0: off. The renderer's thread.
+  void NoteReadBack() { last_read_back_frame_.store(frame_ + 1, std::memory_order_relaxed); }
+  void SetReadBackDepth(uint64_t depth, uint64_t frames) { read_back_depth_ = depth, read_back_frames_ = frames; }
+  // The frames presented at the read backs' depth since the last call (the log's).
+  uint64_t TakeReadBackDepthFrames() { return read_back_depth_frames_.exchange(0, std::memory_order_relaxed); }
   // V-Sync whatever native_x_renderer_present_mode says (frame generation, D123: FIFO shows the generated frame and
   // the game's a refresh apart; without it the game's would take the generated one's place).
   void ForceVsync(bool on) {
@@ -148,6 +156,9 @@ class Device {
   Diligent::RefCntAutoPtr<Diligent::ISwapChain> swap_chain_;
   Diligent::RefCntAutoPtr<Diligent::IFence> frame_fence_;
   uint64_t frame_ = 0;
+  std::atomic<uint64_t> last_read_back_frame_{0};  // D630
+  uint64_t read_back_depth_ = 0, read_back_frames_ = 0;
+  std::atomic<uint64_t> read_back_depth_frames_{0};
   std::chrono::steady_clock::time_point present_start_{};  // opt-linux: NXR_PRESENT_PARTS (Present)
   // native_x_renderer_present_mode as the swap chain was last given it.
   void ApplyPresentMode();

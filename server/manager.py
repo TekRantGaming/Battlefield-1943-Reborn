@@ -590,7 +590,41 @@ def new_server(name, port):
             # anymore"): off, a Classic server keeps the original game's world (CLASSIC_WORLD below; gmhost.py refuses
             # an admin's F9 change); on, the world above is the host's and the server is listed as Reborn Operations
             # (the page's Reborn Operations "Your own world" since 6 Dec 2026; a trusted host keeps its mark on it).
-            'custom_world': False}
+            'custom_world': False,
+            # The Christmas event (0.4.8.11; TekRantGaming, 15 Dec 2026: "the ability for the Christmas event to be an
+            # option for community servers to run ... a permanent option for people to choose in the community package"):
+            # the page's third kind of server. A Reborn Operations server running the official event's modes on its own
+            # maps (christmas_rounds, event_files): Wake Island Frozen with the boss fight and its light show, Santa's
+            # Air Raid on Coral Sea at dawn, Present Run on Iwo Jima, Guadalcanal with the Christmas look. Listed under
+            # the browser's Christmas Event card (gmhost.py christmas_listed, plasma.py).
+            'christmas': False,
+            # Capture the Flag (0.4.8.11, early access; TekRantGaming, 15 Dec 2026: "only available on Reborn operations,
+            # and it's only available for now on Guadalcanal ... It's in early access and is planned to be a full
+            # feature soon. Bots are not working correctly on this mode yet"): a Reborn Operations server's Guadalcanal
+            # rounds play CTF (server/xmas_ctf.py); its other maps play as before.
+            'ctf': False}
+
+
+# The event's own files in the package (server/event; 0.4.8.11): the boss fight's music and the Wake Island light show.
+EVENT_DIR = os.path.join(HERE, 'event')
+
+
+def christmas_rounds(maps):
+    """A Christmas event server's rounds, in its maps' order: Coral Sea at dawn (Santa's Air Raid's own light), every
+    other map in the original game's daytime with the event's look, as the official event server plays them."""
+    return [m + (':dawn' if m == 'coral' else ':plain') for m in maps]
+
+
+def event_files(s):
+    """The events file a server's settings call for (gmhost.py --events-file), or None: the Christmas event's modes,
+    or Capture the Flag on a Reborn Operations server's Guadalcanal rounds."""
+    if s.get('christmas'):
+        return {'christmas': True, 'boss': {'music': os.path.join(EVENT_DIR, 'xmas_boss_music.json')},
+                'coral': True, 'presents': True, 'frozen': True, 'ctf': False}
+    # (Windows servers only for now: the Linux server's game has no CTF rules yet, bf/src/ctf.cpp.)
+    if s.get('ctf') and WINDOWS and s.get('event') == 'reborn_ops' and 'guadalcanal' in (s.get('maps') or []):
+        return {'ctf': True}
+    return None
 
 
 def weather_presets():
@@ -746,6 +780,12 @@ def clean_config(raw):
                 rounds.append(key + (':' + when if when else ''))
         entry['rounds'] = rounds  # played only on a Reborn Operations server with the list rotation (commands)
         entry['event_coral'] = s.get('event_coral') is True
+        # The Christmas event (0.4.8.11): a Reborn Operations server of the event's own (new_server); Capture the Flag
+        # (early access) on a Reborn Operations server's Guadalcanal rounds.
+        entry['christmas'] = s.get('christmas') is True
+        entry['ctf'] = s.get('ctf') is True and not entry['christmas']
+        if entry['christmas']:
+            entry['event'] = 'reborn_ops'
         entry['night'] = entry['event'] == 'reborn_ops' and entry['times'] == ['night']
         entry['daybreak'] = entry['event'] == 'reborn_ops' and entry['times'] == ['dawn']
         entry['day_night'] = s.get('day_night') is True
@@ -1395,6 +1435,12 @@ class Manager:
 
     def commands(self, n):
         s = self.cfg['servers'][n - 1]
+        if s.get('christmas'):
+            # The Christmas event (0.4.8.11): played as the official event server plays it, on the owner's own maps
+            # (christmas_rounds): its rounds in their order, Coral Sea at dawn, the weather system, the event's world.
+            own = [m for m in s['maps'] if m in MAP_LEVEL] or ['wake']
+            s = dict(s, event='reborn_ops', times=['plain', 'dawn'], rotation='list', rounds=christmas_rounds(own),
+                     event_coral=True, weather_system=True, custom_world=False, day_night=False)
         maps = [m for m in s['maps'] if m in MAP_LEVEL] or ['wake']
         # A list rotation's own rounds (clean_config): the game plays them in order; it starts on the first's map.
         listed = s.get('event') == 'reborn_ops' and s.get('rotation') == 'list'
@@ -1497,6 +1543,20 @@ class Manager:
             host.append('--day-night')
         if s.get('weather_system'):  # D254
             host.append('--weather-system')
+        # The Christmas event, or Capture the Flag (0.4.8.11): the events file the manager writes for them (event_files),
+        # and for the event its light show on Wake Island (server/event/christmas_show.json). Neither: no flag, so the
+        # host reads events.json and community_night.json in the server's own folder as before (an official event
+        # server's hand-made ones).
+        events = event_files(s)
+        if events is not None:
+            path = os.path.join(directory, 'server_events.json')
+            os.makedirs(directory, exist_ok=True)
+            with open(path + '.new', 'w', encoding='utf-8') as f:
+                json.dump(events, f, indent=1)
+            os.replace(path + '.new', path)
+            host += ['--events-file', path]
+            if events.get('christmas'):
+                host += ['--community-night', os.path.join(EVENT_DIR, 'christmas_show.json')]
         if s.get('custom_world') and not reborn:  # the host's own world: listed as Reborn Operations
             host.append('--custom-world')
         if s['admins']:

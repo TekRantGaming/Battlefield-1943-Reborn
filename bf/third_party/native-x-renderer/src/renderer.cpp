@@ -94,6 +94,8 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <deque>
+#include <condition_variable>
 #include <set>
 #include <span>
 #include <string>
@@ -388,6 +390,19 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_glow, 1.0, "NativeXRenderer",
                       "explosions; 0 none)");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_night_lamps, 1.0, "NativeXRenderer",
                       "Night's lights (D163): how strongly the level's lamps light their surroundings and glow (0 none)");
+REXCVAR_DEFINE_INT32(native_x_renderer_read_back_frames_in_flight, 1, "NativeXRenderer",
+                     "While the game's read backs come (D430's undergrowth masks, one in the last 120 frames): the GPU "
+                     "kept at most this many frames behind, instead of 2 (read at startup, D630). The game waits for "
+                     "each read back's fence, and the frames queued ahead of it made that wait 1.5 to 2 frames long "
+                     "(the ROG Ally's 80 to 110 ms frames). 0: off");
+REXCVAR_DEFINE_BOOL(native_x_renderer_read_back_queued, true, "NativeXRenderer",
+                    "Hotfix 0.4.8.11: the game's undergrowth masks (D430) read back without the renderer's thread waiting "
+                    "for the GPU (false: waiting, as before: a hitch of one to three frames each in a GPU-bound storm)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_night_tiles_exact, true, "NativeXRenderer",
+                    "Hotfix 0.4.8.11: the night pass gives each light the screen tiles of its sphere's own box, wherever "
+                    "the sphere is in front of the eye, and its glow in the air the tiles of its reach's (false: its "
+                    "cube's for both, only beyond 1.73 ranges, as before; the picture is the same, the pass slower near "
+                    "many lights)");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_xmas_lights, 1.0, "NativeXRenderer",
                       "The Christmas event's tinsel bulbs light their surroundings in their own colours at any hour "
                       "(D539): how strongly (0 none, their glass still glows)");
@@ -1102,6 +1117,17 @@ bool XmasLightsOn() {
   return ChristmasOn() && REXCVAR_GET(native_x_renderer_xmas_lights) > 0.0 && REXCVAR_GET(native_x_renderer_night_lamps) > 0.0;
 }
 // The night pass's lights run: by night, or for the Christmas bulbs by day too (the lamps' camera, the depths it reads).
+// D639: the Christmas event's look as before D639 (its far curtains, the bulbs' lens flare by day): NXR_XMAS_LOOK_OLD=1,
+// or BF_XMAS_LOOK_AB=1 by turns of 600 frames (tests).
+uint64_t AbPhase();
+bool XmasLookOld() {
+  static const int mode = [] {
+    if (const char* v = std::getenv("NXR_XMAS_LOOK_OLD"); v && *v == '1') return 1;
+    if (const char* v = std::getenv("BF_XMAS_LOOK_AB"); v && *v == '1') return 2;
+    return 0;
+  }();
+  return mode == 1 || (mode == 2 && g_device && AbPhase() == 1);
+}
 bool NightLightsPass() { return NightPassOn() || XmasLightsOn(); }
 // D539: how much of their light the level's and the models' lamps give in this frame's pass: all of it, except when the
 // pass runs at its full strength for the Christmas bulbs, then the cycle's darkness (0 by day: none).
@@ -1207,6 +1233,21 @@ bool CloudOld() {
     return v && *v == '1';
   }();
   return old;
+}
+// BF_CLOUD_REF_AB=1 (tests, D622): the clouds' march by the reference shader (BF_CLOUD_CHECK_REF) and by this one, by turns.
+bool CloudFullNow() {  // BF_CLOUD_VARIANT_AB=1 (tests, D624): the whole clouds' march in AbPhase's other turns
+  static const bool ab = [] {
+    const char* v = std::getenv("BF_CLOUD_VARIANT_AB");
+    return v && *v == '1';
+  }();
+  return ab && g_device && AbPhase() == 1;
+}
+bool CloudRefNow() {
+  static const bool ab = [] {
+    const char* v = std::getenv("BF_CLOUD_REF_AB");
+    return v && *v == '1';
+  }();
+  return ab && g_device && AbPhase() == 1;
 }
 bool CloudCheckerNow() {
   static const bool ab = [] {
@@ -1398,6 +1439,29 @@ std::chrono::steady_clock::time_point g_world_set_at{};
 // eased; and a count of the jumps so taken, by which the sky dries what the last round's rain left (Sky::Inputs).
 std::atomic<int64_t> g_world_snap_until{0};
 std::atomic<uint32_t> g_world_snaps{0};
+// D640: a count of the clears of what the weather left on the ground (ClearGroundWeather): each wipes the rain map's
+// wetness and lying snow (Sky::Inputs::ground_clears).
+std::atomic<uint32_t> g_ground_clears{0};
+// D636: the storm of the world as drawn: the match's weather's (storm::Of), none where the weather set has no storm
+// (WorldState::storm_none: the Christmas event's own weather), its weather outside kept (what the eye's weather is).
+// NXR_XMAS_STORM_OLD=1 (tests): the storm made from the weather as before.
+static storm::Storm WorldStorm(const WorldState& w) {
+  storm::Storm s = storm::Of(w.storm, w.cloud_seconds, g_map_x.load(std::memory_order_relaxed),
+                             g_map_z.load(std::memory_order_relaxed), g_map_reach.load(std::memory_order_relaxed),
+                             w.storm_type);
+  static const bool old = [] {
+    const char* v = std::getenv("NXR_XMAS_STORM_OLD");
+    return v && *v == '1';
+  }();
+  if (w.storm_none && !old) {
+    s.on = false, s.gain = 0.0f;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+      REXLOG_INFO("[native_x_renderer] storm (D636): the weather set has no storm: none made off the map (the weather "
+                  "outside it {:.0f}%)", s.outside * 100.0f);
+  }
+  return s;
+}
 WorldState World() {
   static const auto start = std::chrono::steady_clock::now();
   static auto last = start;
@@ -1518,9 +1582,7 @@ WorldState World() {
   // (the weather outside it while no camera is known yet). The lightning's strikes are told where they may fall.
   w.storm = w.weather;
   {
-    const storm::Storm s = storm::Of(w.storm, w.cloud_seconds, g_map_x.load(std::memory_order_relaxed),
-                                     g_map_z.load(std::memory_order_relaxed), g_map_reach.load(std::memory_order_relaxed),
-                                     w.storm_type);
+    const storm::Storm s = WorldStorm(w);
     float eye[3], right[3], forward[3];
     double age = 1e9;
     if (ListenerView(eye, right, forward, &age) && age < 5.0) {
@@ -1590,9 +1652,7 @@ ITexture* StormPatternTexture();
 void StepStormClouds(IDeviceContext* context) {
   StormClouds& sc = g_storm_clouds;
   const WorldState w = World();
-  const storm::Storm s = storm::Of(w.storm, w.cloud_seconds, g_map_x.load(std::memory_order_relaxed),
-                                   g_map_z.load(std::memory_order_relaxed), g_map_reach.load(std::memory_order_relaxed),
-                                   w.storm_type);
+  const storm::Storm s = WorldStorm(w);
   sc.on = s.on && SkyOn() && REXCVAR_GET(native_x_renderer_fluid_storm);
   if (!sc.on) {
     sc.c[0] = 0.0f;
@@ -1727,11 +1787,10 @@ void StepStormClouds(IDeviceContext* context) {
 
 // D208: the sky's view of the hurricane: the weather outside it and its two vectors for the clouds (storm::kGlsl).
 void StormInputs(const WorldState& world, Sky::Inputs& in) {
-  const storm::Storm s = storm::Of(world.storm, world.cloud_seconds, g_map_x.load(std::memory_order_relaxed),
-                                   g_map_z.load(std::memory_order_relaxed), g_map_reach.load(std::memory_order_relaxed),
-                                   world.storm_type);
+  const storm::Storm s = WorldStorm(world);
   in.match_weather = world.storm;
   in.world_snaps = g_world_snaps.load(std::memory_order_relaxed);  // D221
+  in.ground_clears = g_ground_clears.load(std::memory_order_relaxed);  // D640
   in.weather_outside = s.outside;
   in.storm_a[0] = s.cx, in.storm_a[1] = s.cz, in.storm_a[2] = s.eye, in.storm_a[3] = s.radius;
   in.storm_b[0] = s.gain, in.storm_b[1] = s.spin, in.storm_b[2] = s.on ? 1.0f + float(s.type) : 0.0f;  // (D224: its type)
@@ -1950,7 +2009,7 @@ class SectionTimers {
   enum Id { kSky, kCloudsOver, kFog, kLens, kWet, kGroundProbe, kGtao, kSsgi, kAa, kUpscale, kMotionBlur, kDof,
             kSkyMarch, kSkyResolve, kSkyDraw, kGiDepth, kAoDepth, kGiGather, kGiBlur, kAoMain, kGiCopy, kGiComposite, kAoRest, kSkin, kSkinBloom, kMainView, kWholeFrame,
             kSkyCube, kCloudLight, kBlocker, kChristmas, kXmasPalms, kXmasModels, kXmasRecolour, kXmasBoss, kXmasBossFx, kXmasIce,
-            kParticles, kSurfaceMask, kCount };
+            kParticles, kSurfaceMask, kFogRef, kSkyMarchRef, kCloudShadow, kCount };
   static constexpr const char* kNames[kCount] = {"sky",  "clouds over", "fog and rain", "lens", "wet copies", "ground probe",
                                                  "GTAO", "SSGI",        "AA",           "upscaler", "motion blur",
                                                  "DOF",  "(sky: the clouds' march", "the clouds' blend", "the sky drawn)",
@@ -1974,7 +2033,11 @@ class SectionTimers {
                                                  "Christmas boss effects",  // D426 (its see-through ones, after the sea)
                                                  "Wake Island Frozen's ice",  // D602
                                                  "weather particles",  // D434 (the parity plan's pass)
-                                                 "surface weather mask"};  // D447 to D450
+                                                 "surface weather mask",  // D447 to D450
+                                                 // D622 (tests, BF_FOG_REF_AB / BF_CLOUD_REF_AB): the turns drawn by the
+                                                 // reference shaders, timed apart from this build's.
+                                                 "fog and rain (reference)", "(sky: the clouds' march, reference)",
+                                                 "(sky: the clouds' shadow map)"};  // D625 (SkySectionBegin's 14: inside the march's)
   void Begin(IRenderDevice* device, IDeviceContext* context, Id id) {
     if (FaultLabels() && context && !labelled_[id]) {
       context->BeginDebugGroup(kNames[id]);
@@ -2079,13 +2142,15 @@ bool AoDiscardOldNow() {
 }
 // (D291: 11 the sky-light cube; D292: 12 the clouds' light cache.)
 static SectionTimers::Id SkySection(int part) {
-  return part == 11 ? SectionTimers::kSkyCube : part == 12 ? SectionTimers::kCloudLight : SectionTimers::Id(SectionTimers::kSkyMarch + part);
+  return part == 11 ? SectionTimers::kSkyCube : part == 12 ? SectionTimers::kCloudLight : part == 13 ? SectionTimers::kSkyMarchRef
+         : part == 14 ? SectionTimers::kCloudShadow
+         : SectionTimers::Id(SectionTimers::kSkyMarch + part);
 }
 void SkySectionBegin(int part) {
-  if (g_device && part >= 0 && part < 13) g_sections.Begin(g_device->device(), g_device->context(), SkySection(part));
+  if (g_device && part >= 0 && part < 15) g_sections.Begin(g_device->device(), g_device->context(), SkySection(part));
 }
 void SkySectionEnd(int part) {
-  if (g_device && part >= 0 && part < 13) g_sections.End(g_device->context(), SkySection(part));
+  if (g_device && part >= 0 && part < 15) g_sections.End(g_device->context(), SkySection(part));
 }
 namespace {
 // A GPU section around `work` (a call returning what it returns).
@@ -2235,6 +2300,7 @@ enum class Binding { kUnknown, kDepthOnly, kWithColor };
 namespace native_x_renderer {
 void DumpNextDraws(int count);  // draw.cpp
 bool MainCameraEyeNow(double eye[3]);  // native_x_renderer.cpp: SetMainCameraEye within a quarter second (D605)
+void NoteDepthClear();  // draw.cpp (D551: the held flag's diagnosis)
 bool ObjectMotionBlurPaused();  // native_x_renderer.cpp: SetObjectMotionBlurPaused within a quarter second
 }
 namespace native_x_renderer::renderer {
@@ -3076,8 +3142,12 @@ void ExecuteDraw(const Command& c) {
       night.debug = REXCVAR_GET(native_x_renderer_night_debug);
       night.bloom = REXCVAR_GET(native_x_renderer_lamp_bloom) ? 1.0f : 0.0f;
       night.flare = REXCVAR_GET(native_x_renderer_lens_flare) ? 1.0f : 0.0f;
+      // D639 (the user, 15 Dec 2026: "Yes, take both off", for FPS): no lens flare while the pass runs for the
+      // Christmas bulbs alone (the event by day); the night's lamps keep theirs.
+      if (XmasLightsOn() && !NightPassOn() && !XmasLookOld()) night.flare = 0.0f;
       night.seen_pass = REXCVAR_GET(native_x_renderer_night_lamp_visibility_pass);
       night.timing = REXCVAR_GET(native_x_renderer_gpu_sections);
+      night.sphere_tiles = REXCVAR_GET(native_x_renderer_night_tiles_exact);  // hotfix 0.4.8.11
       // BF_NIGHT_AB=1 (tests): the lamps' visibility pass on and off by turns, 600 frames each (a stats line's span),
       // so both ways are timed in one run over the same scene.
       static const bool night_ab = [] {
@@ -3369,6 +3439,7 @@ void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, floa
     CLEAR_DEPTH_STENCIL_FLAGS clear_flags = CLEAR_DEPTH_FLAG_NONE;
     if (depth) clear_flags |= CLEAR_DEPTH_FLAG;
     if (stencil) clear_flags |= CLEAR_STENCIL_FLAG;
+    if (depth) NoteDepthClear();
     g_device->recorder().Do([view = target->view, msaa = target->msaa_view, clear_flags, z, s](IDeviceContext* context) {
       context->SetRenderTargets(0, nullptr, view, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
       context->ClearDepthStencil(view, clear_flags, z, s, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -3474,6 +3545,108 @@ uint32_t ResolveGuestBytes(uint32_t fetch0, uint32_t fetch5, uint32_t format, ui
 // D430: a resolve the game reads on the CPU (Battlefield 1943's undergrowth cell masks, 64 x 64 k_8_8_8_8): its
 // texels packed in the guest's layout on the GPU (Blitter::ReadBack, which waits for it) and written to guest memory
 // where they differ. The endian is the copy's (RB_COPY_DEST_INFO bits 0-2, the 32-bit ones), else the fetch constant's.
+// D430's count and times (logged at the first and every 100th): `took` the renderer's thread's time for one.
+void NoteReadBack(const uint8_t* texels, uint32_t bytes, bool changed, double took, const Blitter::MirrorWrite& layout,
+                  uint32_t width, uint32_t height, uint32_t format, double gpu_ms) {
+  static uint64_t count = 0, written = 0, set = 0, queued = 0;
+  static double ms = 0.0, slowest = 0.0, gpu = 0.0, gpu_slowest = 0.0;
+  ++count, written += changed, ms += took, slowest = std::max(slowest, took);
+  if (gpu_ms >= 0.0) ++queued, gpu += gpu_ms, gpu_slowest = std::max(gpu_slowest, gpu_ms);
+  size_t not_zero = 0;
+  for (uint32_t i = 0; i < bytes; ++i) not_zero += texels[i] != 0;
+  set += not_zero != 0;
+  if (count == 1 || count % 100 == 0)
+    REXLOG_INFO("[native_x_renderer] D430: {} resolves the game reads on the CPU read back into guest memory ({} changed "
+                "it, {} held something; the last {}x{} guest format {} endian {}{}: {} of {} bytes not zero), {:.2f} ms "
+                "each on average, {:.2f} the slowest; {} queued (hotfix 0.4.8.11), the GPU done with them {:.2f} ms after "
+                "on average, {:.2f} the latest",
+                count, written, set, width, height, format, layout.endian, layout.tiled ? " tiled" : "", not_zero, bytes,
+                ms / double(count), slowest, queued, queued ? gpu / double(queued) : 0.0, gpu_slowest);
+}
+
+// Hotfix 0.4.8.11 (TekRantGaming, 15 Dec 2026: the Christmas event's frame rate): D430's read backs queued. Waiting for
+// the GPU at each (WaitForIdle) drained every frame queued before it: in the event's storm, a GPU-bound 16 ms a frame,
+// 30 to 100 ms on the renderer's thread each time the camera crossed into new undergrowth (runs ev_iwo1, ev_iwo2: the
+// slowest 1 % of frames 55 to 64 ms on low passes; 27 ms without the read backs, ev_iwo_nord). Now the copy is queued
+// and the renderer's thread goes on; it writes the texels to guest memory when the GPU is done with them (after a later
+// command, or while it has none), then marks the memory the resolve's again (Touch: the write was the renderer's).
+// The command processor's next signal waits for that as it waited for the command (WaitReadBacks), so the game's
+// jobs, which wait for the GPU's signal, read the same picture as before. native_x_renderer_read_back_queued false: as
+// before.
+struct PendingReadBack {
+  uint64_t value = 0, command = 0, resolve = 0;
+  uint32_t slot = 0, bytes = 0, guest_bytes = 0, width = 0, height = 0, format = 0, slices = 1;
+  uint32_t t_address = 0, t_format = 0, t_width = 0, t_height = 0, t_slices = 1;
+  bool t_shadow = false;
+  uint8_t* guest = nullptr;
+  Blitter::MirrorWrite layout;
+  std::chrono::steady_clock::time_point queued;
+  double took = 0.0;
+};
+std::deque<PendingReadBack> g_read_backs;  // the renderer's thread's
+std::atomic<uint64_t> g_read_back_oldest{UINT64_MAX};  // the command index of the oldest queued (the gate's)
+std::mutex g_read_back_mutex;
+std::condition_variable g_read_back_cv;
+bool g_read_back_queued = false;  // set at start: the renderer on its own thread, and the switch on
+
+// The renderer's thread: the queued read backs the GPU is done with written (all of them with `wait`); true while some
+// are still queued.
+bool CompleteReadBacks(bool wait) {
+  if (g_read_backs.empty()) return false;
+  static std::vector<uint8_t> texels;
+  bool any = false;
+  while (!g_read_backs.empty()) {
+    PendingReadBack& p = g_read_backs.front();
+    if (!g_blit.ReadBackDone(p.value)) {
+      if (!wait) break;
+      g_blit.ReadBackWait(p.value);
+    }
+    texels.resize(p.bytes);
+    const double gpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p.queued).count();
+    const auto start = std::chrono::steady_clock::now();
+    if (g_blit.ReadBackTake(g_device->context(), p.slot, p.bytes, texels.data())) {
+      const bool changed = std::memcmp(p.guest, texels.data(), p.bytes) != 0;
+      if (changed) {
+        std::memcpy(p.guest, texels.data(), p.bytes);
+        // The renderer's own write: the memory the resolve's again, if nothing was resolved into the texture since.
+        ResolvedTexture* t = g_resolved.Find(p.t_address, p.t_format, p.t_width, p.t_height, p.t_slices, false, p.t_shadow);
+        if (t && t->last_resolve == p.resolve) g_resolved.Touch(t, p.guest_bytes);
+      }
+      const double took =
+          p.took + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      NoteReadBack(texels.data(), p.bytes, changed, took, p.layout, p.width, p.height, p.format, gpu_ms);
+    }
+    g_read_backs.pop_front();
+    any = true;
+  }
+  g_read_back_oldest.store(g_read_backs.empty() ? UINT64_MAX : g_read_backs.front().command, std::memory_order_seq_cst);
+  if (any) {
+    std::lock_guard lock(g_read_back_mutex);
+    g_read_back_cv.notify_all();
+  }
+  return !g_read_backs.empty();
+}
+
+// The command processor's thread, at a signal (after the queue's commands before it ran): until the read backs queued
+// by those commands are in guest memory.
+void WaitReadBacks(uint64_t tag) {
+  if (g_read_back_oldest.load(std::memory_order_seq_cst) >= tag) return;
+  // (At most 2 s: a GPU that never gets there, a lost device, leaves the game the bytes there, as D165's zeros.)
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  std::unique_lock lock(g_read_back_mutex);
+  while (g_read_back_oldest.load(std::memory_order_seq_cst) < tag && g_queue.Running()) {
+    if (std::chrono::steady_clock::now() >= until) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        REXLOG_WARN("[native_x_renderer] D430: a signal waited 2 s for queued read backs; going on");
+      }
+      return;
+    }
+    g_read_back_cv.wait_for(lock, std::chrono::milliseconds(2));
+  }
+}
+
 void ReadBackResolve(const Command& c, ResolvedTexture* target, uint32_t address, uint32_t format, uint32_t width,
                      uint32_t height, uint32_t slices) {
   const uint32_t bytes = ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, false);
@@ -3489,9 +3662,29 @@ void ReadBackResolve(const Command& c, ResolvedTexture* target, uint32_t address
   const uint32_t copy_endian = c.dest_info & 7;
   layout.endian = c.dest_info && copy_endian <= 3 ? copy_endian : (c.fetch[1] >> 6) & 3;
   layout.scale_x = target->scale.x, layout.scale_y = target->scale.y;
+  const auto start = std::chrono::steady_clock::now();
+  if (g_read_back_queued) {
+    PendingReadBack p;
+    p.value = g_blit.ReadBackStart(g_device->context(), target->ArrayView(), layout, bytes, &p.slot);
+    if (p.value) {
+      p.command = g_queue.running_index();
+      p.bytes = bytes, p.width = width, p.height = height, p.format = format, p.slices = slices;
+      p.guest = guest, p.layout = layout, p.queued = start;
+      // (Touch comes after this, in ExecuteResolve: its counter then is the resolve's.)
+      p.resolve = 0;
+      // (The texture's key as ExecuteResolve's GetOrCreate has it, to find it again when the GPU is done.)
+      p.t_address = address, p.t_format = format, p.t_width = width, p.t_height = height, p.t_slices = slices;
+      p.t_shadow = target->shadow;
+      p.guest_bytes = ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, false);
+      p.took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      if (g_read_backs.empty()) g_read_back_oldest.store(p.command, std::memory_order_seq_cst);
+      g_read_backs.push_back(p);
+      g_device->NoteReadBack();  // D630: the GPU kept closer behind while they come
+      return;
+    }
+  }
   static std::vector<uint8_t> texels;
   texels.resize(bytes);
-  const auto start = std::chrono::steady_clock::now();
   if (!g_blit.ReadBack(g_device->context(), target->ArrayView(), layout, bytes, texels.data())) {
     static bool logged = false;
     if (!logged) {
@@ -3504,19 +3697,8 @@ void ReadBackResolve(const Command& c, ResolvedTexture* target, uint32_t address
   // Written only where it differs: the memory is watched (a resolve's, D70), and a write there invalidates it.
   const bool changed = std::memcmp(guest, texels.data(), bytes) != 0;
   if (changed) std::memcpy(guest, texels.data(), bytes);
-  static uint64_t count = 0, written = 0, set = 0;
-  static double ms = 0.0, slowest = 0.0;
   const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-  ++count, written += changed, ms += took, slowest = std::max(slowest, took);
-  size_t not_zero = 0;
-  for (uint32_t i = 0; i < bytes; ++i) not_zero += texels[i] != 0;
-  set += not_zero != 0;
-  if (count == 1 || count % 100 == 0)
-    REXLOG_INFO("[native_x_renderer] D430: {} resolves the game reads on the CPU read back into guest memory ({} changed "
-                "it, {} held something; the last {}x{} guest format {} endian {}{}: {} of {} bytes not zero), {:.2f} ms "
-                "each on average, {:.2f} the slowest",
-                count, written, set, width, height, format, layout.endian, layout.tiled ? " tiled" : "", not_zero, bytes,
-                ms / double(count), slowest);
+  NoteReadBack(texels.data(), bytes, changed, took, layout, width, height, format, -1.0);
 }
 
 // The clears a resolve does after its copy (D80), over the rectangle it copied (guest pixels of the source):
@@ -4660,7 +4842,7 @@ void ApplyOpaqueEffects() {
         in.color = g_scene_color->texture;
         in.depth_srv = g_scene_depth->srv;
         g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
       }
       g_last_sky_in = in, g_last_sky_valid = true;
       // The fog waits for the game's water (ApplyFog).
@@ -4933,7 +5115,7 @@ void ApplyLateSky() {
     in.color = g_scene_color->texture;
     in.depth_srv = g_scene_depth->srv;
     g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
   }
   static bool said = false;
   if (!said) {
@@ -6265,14 +6447,51 @@ void ApplyFog() {
       return v && *v == '1';
     }();
     g_fog_in.old_rain_order = fog_ab && AbPhase() == 1;
+    // BF_FOG_REF_AB=1 (tests, D622): the fog pass by the reference shader (BF_FOG_CHECK_REF) and by this one, by turns.
+    static const bool fog_ref_ab = [] {
+      const char* v = std::getenv("BF_FOG_REF_AB");
+      return v && *v == '1';
+    }();
+    g_fog_in.fog_ref = fog_ref_ab && AbPhase() == 1;
+    static const bool cloud_ref_ab = [] {  // BF_CLOUD_REF_AB=1 (tests, D622): the clouds' march so too
+      const char* v = std::getenv("BF_CLOUD_REF_AB");
+      return v && *v == '1';
+    }();
+    g_fog_in.cloud_ref = cloud_ref_ab && AbPhase() == 1;
+    static const bool fog_variant_ab = [] {  // BF_FOG_VARIANT_AB=1 (tests, D623): the fog pass's variants and the whole pass
+      const char* v = std::getenv("BF_FOG_VARIANT_AB");
+      return v && *v == '1';
+    }();
+    g_fog_in.fog_full = fog_variant_ab && AbPhase() == 1;
+    // D637: the lying snow in its own pass. NXR_SNOW_SPLIT=0 (tests): in the pass as before; BF_SNOW_SPLIT_AB=1 (tests):
+    // the split and the one pass by turns of 600 frames.
+    static const int snow_split = [] {
+      const char* v = std::getenv("NXR_SNOW_SPLIT");
+      const char* ab = std::getenv("BF_SNOW_SPLIT_AB");
+      return v && *v == '0' ? 0 : ab && *ab == '1' ? 2 : 1;
+    }();
+    g_fog_in.snow_split = snow_split == 1 || (snow_split == 2 && AbPhase() == 0);
+    // D639 (the user, 15 Dec 2026: "Yes, take both off", for FPS): in the Christmas event the snow's far curtains (the
+    // fog pass's rain shafts) are left out. NXR_XMAS_LOOK_OLD=1 keeps them; BF_XMAS_LOOK_AB=1 by turns (tests).
+    g_fog_in.curtains_off = ChristmasOn() && !XmasLookOld();
     // BF_FOG_PARTS=1 (tests): by turns of 600 frames, all of the fog pass, then without its ground fog, its rain
     // shafts, the rain here (streaks, rings, splashes), the sea's reflection: what each costs.
     static const bool fog_parts = [] {
       const char* v = std::getenv("BF_FOG_PARTS");
       return v && *v == '1';
     }();
-    static const int kOff[5] = {0, 8, 16, 32, 64};
-    g_fog_in.fog_parts_off = fog_parts ? kOff[(g_device->frames_presented() / 600) % 5] : 0;
+    // BF_FOG_PARTS_LIST=<bits>,<bits>,... (tests, hotfix 0.4.8.11): those turns instead (e.g. 0,8,16,32,64,128).
+    static const std::vector<int> kOff = [] {
+      std::vector<int> out;
+      const char* v = std::getenv("BF_FOG_PARTS_LIST");
+      for (std::string rest = v ? v : "0,8,16,32,64"; !rest.empty();) {
+        const size_t comma = rest.find(',');
+        out.push_back(std::atoi(rest.substr(0, comma).c_str()));
+        rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+      }
+      return out;
+    }();
+    g_fog_in.fog_parts_off = fog_parts && !kOff.empty() ? kOff[(g_device->frames_presented() / 600) % kOff.size()] : 0;
     // NXR_FOG_OFF=<bits> (a developer's, D229): those parts off all the time (8 the ground fog, 16 the shafts, 32 the
     // rain here, 64 the sea's reflection).
     static const int fog_off = [] {
@@ -6454,7 +6673,7 @@ void ApplyFog() {
     g_fog_in.rooms = g_night_rooms_frame.data();
     g_fog_in.room_count = uint32_t(g_night_rooms_frame.size());
   }
-  const bool drawn = !AbOff("fog") && Timed(SectionTimers::kFog, [&] { return g_own_sky.Fog(g_device->context(), g_fog_in); });
+  const bool drawn = !AbOff("fog") && Timed(g_fog_in.fog_ref ? SectionTimers::kFogRef : SectionTimers::kFog, [&] { return g_own_sky.Fog(g_device->context(), g_fog_in); });
   // D426: the Christmas boss's see-through effects (spray, foam, the storm's wisps, lightning's glow), over the sea and
   // its fog (the sea, drawn after the boss's solid parts, would cover them before). Only at the sky dome's moment: at
   // the frame's end the view's depth may hold only the weapon.
@@ -7016,6 +7235,10 @@ void ExecuteResolve(const Command& c) {
   if (c.read_back && !cube && slice == 0 && g_resolved.memory()) ReadBackResolve(c, target, address, format, width, height, slices);
   if (g_draw) g_draw->TargetsChanged();
   g_resolved.Touch(target, ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, cube));
+  // (Hotfix 0.4.8.11: a read back queued just now belongs to this resolve of the texture.)
+  if (c.read_back && !g_read_backs.empty() && g_read_backs.back().command == g_queue.running_index() &&
+      !g_read_backs.back().resolve)
+    g_read_backs.back().resolve = target->last_resolve, g_read_backs.back().guest_bytes = target->guest_bytes;
   // D140: memory a draw reads as vertices gets the resolve's texels too, as the guest's resolve writes them. The first
   // slice only (a stacked texture's others would need their slice's place in memory).
   if (!cube && slice == 0) {  // D155: kept for a first draw that reads it as vertices
@@ -9093,6 +9316,16 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     REXLOG_INFO("[native_x_renderer] recorder thread {} ({} cores, at least {} for it); waits {}",
                 cores >= need ? "on" : "off", cores, need, SpinWaitsAllowed() ? "spin, then sleep" : "sleep at once");
   }
+  // Hotfix 0.4.8.11: D430's read backs queued (with the renderer on its own thread, whose signals wait for them).
+  g_read_back_queued = threaded && REXCVAR_GET(native_x_renderer_read_back_queued);
+  if (g_read_back_queued) g_queue.SetIdleWork([] { return CompleteReadBacks(false); });
+  // D630: with the read backs queued, the GPU kept at most this many frames behind while they come.
+  if (g_read_back_queued) {
+    const int32_t depth = REXCVAR_GET(native_x_renderer_read_back_frames_in_flight);
+    if (depth > 0) g_device->SetReadBackDepth(uint64_t(depth), 120);
+    REXLOG_INFO("[native_x_renderer] D430 read backs queued; while they come the GPU at most {} (D630)",
+                depth > 0 ? std::to_string(depth) + " frames behind" : std::string("2 frames behind, as always (off)"));
+  }
   g_queue.Start(threaded, &Execute, poller);
   if (threaded) {
     // The gate is called on the command processor's thread: its priority raised there, the first time (D136).
@@ -9103,6 +9336,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
           static thread_local bool raised = false;
           if (raise_gate && !raised) raised = true, RaiseCurrentThreadPriority();
           g_queue.WaitIdle(tag);
+          WaitReadBacks(tag);  // hotfix 0.4.8.11
         },
         nullptr, [](void*) {
           WaitReplays();
@@ -9325,6 +9559,10 @@ void SnapWorld(double seconds) {
                                                              std::chrono::duration<double>(std::max(seconds, 0.0)));
   g_world_snap_until.store(until.time_since_epoch().count(), std::memory_order_relaxed);
   g_world_snaps.fetch_add(1, std::memory_order_relaxed);
+}
+void ClearGroundWeather(const char* why) {
+  g_ground_clears.fetch_add(1, std::memory_order_relaxed);
+  REXLOG_INFO("[native_x_renderer] weather (D640): what it left on the ground cleared ({})", why ? why : "");
 }
 WorldState CurrentWorldState() { return World(); }
 
@@ -9605,6 +9843,37 @@ void ExecuteFrameEnd(const Command& c) {
       test_from = g_frames_presented;
     }
   }
+  // NXR_AB_STEPS (tests, hotfix 0.4.8.11: the Christmas look's costs in one run, one scene): settings set by turns,
+  // a step every 600 frames, so each of these 600-frame lines is one step's: "name=value,name=value;name=value;..."
+  // (step k sets the k-th list). Each step starts the frame after those lines and is logged then; the lines at the next
+  // 600th frame are its.
+  {
+    static const std::vector<std::vector<std::pair<std::string, std::string>>> steps = [] {
+      std::vector<std::vector<std::pair<std::string, std::string>>> out;
+      const char* v = std::getenv("NXR_AB_STEPS");
+      std::string all = v ? v : "";
+      for (size_t at = 0; at < all.size();) {
+        const size_t end = std::min(all.find(';', at), all.size());
+        std::vector<std::pair<std::string, std::string>> step;
+        const std::string one = all.substr(at, end - at);
+        for (size_t p = 0; p < one.size();) {
+          const size_t e = std::min(one.find(',', p), one.size());
+          const std::string kv = one.substr(p, e - p);
+          if (const size_t eq = kv.find('='); eq != std::string::npos) step.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+          p = e + 1;
+        }
+        out.push_back(std::move(step));
+        at = end + 1;
+      }
+      return out;
+    }();
+    if (!steps.empty() && g_frames_presented % 600 == 1) {
+      const size_t k = size_t(g_frames_presented / 600) % steps.size();
+      for (const auto& [name, value] : steps[k]) rex::cvar::SetFlagByName(name, value);
+      REXLOG_INFO("[native_x_renderer] renderer: frame {}: A/B step {} of {} from here (NXR_AB_STEPS)", frame, k,
+                  steps.size());
+    }
+  }
   if (g_frames_presented == 1 || g_frames_presented % 600 == 0) {
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} clears, {} resolves ({} skipped, {} also written to the guest "
                 "memory mirror for vertex reads, D140); {} render targets, {} "
@@ -9640,7 +9909,7 @@ void ExecuteFrameEnd(const Command& c) {
                   frame, scoped, g_uploads.frames, g_scope_unzoomed);
       g_scope_unzoomed = 0;
     }
-    if (NightPassOn()) {
+    if (NightLightsPass()) {  // (hotfix 0.4.8.11: also by day for the Christmas bulbs, whose pass this times)
       uint64_t world = 0, glow = 0, lights = 0, sprites = 0;
       const uint64_t applied = g_night.TakeApplied();
       g_night.TakeCounts(world, glow, lights, sprites);
@@ -9743,9 +10012,10 @@ void ExecuteFrameEnd(const Command& c) {
     if (g_pacing.frames) {
       double n = g_pacing.frames;
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: frame interval {:.2f} ms average, {:.2f} ms max; renderer "
-                  "CPU {:.2f} ms per frame; waiting for the GPU {:.2f} ms per frame, {:.2f} ms max",
+                  "CPU {:.2f} ms per frame; waiting for the GPU {:.2f} ms per frame, {:.2f} ms max; {} frames with "
+                  "the GPU kept closer behind for the game's read backs (D630)",
                   frame, g_pacing.interval_ms / n, g_pacing.max_interval_ms, g_pacing.renderer_ms / n,
-                  g_pacing.wait_ms / n, g_pacing.max_wait_ms);
+                  g_pacing.wait_ms / n, g_pacing.max_wait_ms, g_device ? g_device->TakeReadBackDepthFrames() : 0);
       if (g_present_with_swaps) {
         REXLOG_INFO("[native_x_renderer] renderer: frame {}: shown with the guest's swaps (D86): {} at their swap, {} "
                     "before it (two newer frames waiting), {} after waiting {} ms for it; {} skipped (a newer one's "
@@ -9880,6 +10150,7 @@ void Execute(Command& c) {
     diag::ScopedSlice slice(SliceOf(type));
     ExecuteRecorded(c);
   }
+  if (!g_read_backs.empty()) CompleteReadBacks(false);  // hotfix 0.4.8.11
   // The frame's record goes out after its frame end ran (its time in it too).
   if (type == Command::Type::kFrameEnd) diag::FlushFrame();
 }

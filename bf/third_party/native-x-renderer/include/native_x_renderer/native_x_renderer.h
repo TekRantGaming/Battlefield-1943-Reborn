@@ -496,6 +496,8 @@ struct WorldState {
   double cloud_evolve = 0.0;  // the clouds' forming clock now (seconds times the rate, summed)
   bool admin_held = false;    // D609: the match's admin set the world (not Night Ops' or Daybreak's hold): an event's
                               // own look (the Christmas dusk and overcast) takes the host's hour and weather instead
+  bool storm_none = false;    // D636: the weather set here has no storm in it (the Christmas event's own weather, its
+                              // boss and Present Run rounds): storm (the match's weather) makes none off the map
 };
 void SetWorldState(const WorldState& state);
 // D228: a storm's radar pattern, baked by tools/storm_bake.py from real radar (Hurricane Michael's, 10 Oct 2018):
@@ -534,6 +536,10 @@ WorldState CurrentWorldState();
 // not clear on screen in the next; and what its rain left (the wet lens and what is held, the storm's sway, the clouds'
 // frames) is dried at once. Each such jump in that time dries them again.
 void SnapWorld(double seconds);
+// D640 (the user, 15 Dec 2026: snow on the Reborn Operations servers' maps after the Christmas event's): what the weather
+// left on the ground (the rain map's wetness and its lying snow, the grass's white with it) cleared at once: called
+// when another server is joined (its load's start) and when the Christmas event goes off. `why` for the log.
+void ClearGroundWeather(const char* why);
 
 // Community Night 1 (TekRantGaming, 3 Dec 2026; an event): the sky as a disco to the beat of the song the server streams
 // (the game's event_music.cpp): the clouds, the horizon, the distance and ground fog, the storm and the lightning in the
@@ -791,6 +797,14 @@ void SetMainCameraEye(const float* eye);
 // to its weapon view this frame: the world's camera has another); null: none. From the game's thread, each frame it
 // applies.
 void SetWeaponLayerMove(const float* move, float fov_degrees);
+// D551: the flag the local player holds in first person drawn in the first person weapon's pass, so the hands and it
+// hide each other as one model (the user, 14 Dec 2026: "The pole and flag asset needs to be in the actual hand and
+// weapon projection space"). The game draws the world, clears the depth and then draws the weapon and the hands, so a
+// world draw is always behind them. `pole` and `flag`: each model's world matrix as the game sets it (4 x 4, rows: its
+// three axes then its place, metres); null: not held. The world's draws in the nearest depth range with that matrix
+// among their vertex constants (three registers, its columns: the place in the fourth) are kept and drawn again before
+// the weapon's first draw. From the game's thread, each frame it applies (a quarter second without ends it).
+void SetHeldFlagMatrices(const float* pole, const float* flag);
 // The game's crosshair not drawn for the next quarter second (Battlefield 1943: aiming down an SMG's own sights, as
 // its rifles and pistols hide it): HUD draws (no depth test) from the crosshair sheet (256 x 256, 8_8_8_8) are left
 // out. From the game's thread, each frame it applies.

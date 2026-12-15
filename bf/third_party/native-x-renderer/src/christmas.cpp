@@ -47,9 +47,12 @@ namespace {
 std::atomic<bool> g_server_on{false};
 }  // namespace
 
+void ClearGroundWeather(const char* why);  // (native_x_renderer.h, D640)
 void SetChristmas(bool on) {
-  if (g_server_on.exchange(on) != on)
+  if (g_server_on.exchange(on) != on) {
     REXLOG_INFO("[native_x_renderer] Christmas event (D316): {} (the event server)", on ? "on" : "off");
+    if (!on) ClearGroundWeather("the Christmas event is off: its snow goes with it");  // D640
+  }
 }
 
 bool ChristmasOn() {
@@ -163,7 +166,7 @@ void ChristmasWorld(WorldState& w) {
   if (present_round) {
     g_host_storm_now.store(false, std::memory_order_relaxed);
     w.day_night = true, w.day_minutes = 0.0, w.hour = 15.75;
-    w.cloud_cover = 0.32f, w.weather = 0.05f, w.storm = 0.0f, w.fog = 0.0f, w.ground_fog = 0.0f;
+    w.cloud_cover = 0.32f, w.weather = 0.05f, w.storm = 0.0f, w.storm_none = true, w.fog = 0.0f, w.ground_fog = 0.0f;
     w.wind = std::min(w.wind, 0.3f);
     return;
   }
@@ -176,7 +179,7 @@ void ChristmasWorld(WorldState& w) {
     // before its first note).
     const float dusk = ShowDusk(), e = dusk * dusk * dusk * (dusk * (dusk * 6.0f - 15.0f) + 10.0f);
     w.day_night = true, w.day_minutes = 0.0, w.hour = 13.0 + (18.6 - 13.0) * e;
-    w.cloud_cover = 0.2f, w.weather = 0.0f, w.storm = 0.0f, w.fog = 0.0f, w.ground_fog = 0.0f;
+    w.cloud_cover = 0.2f, w.weather = 0.0f, w.storm = 0.0f, w.storm_none = true, w.fog = 0.0f, w.ground_fog = 0.0f;
     w.wind = std::min(w.wind, 0.25f);
     return;
   }
@@ -191,7 +194,13 @@ void ChristmasWorld(WorldState& w) {
       w.cloud_cover = std::max(w.cloud_cover, 0.75f + 0.2f * boss), w.weather = std::max(w.weather, 0.3f + 0.22f * boss);
     return;
   }
-  w.cloud_cover = 0.75f + 0.2f * boss, w.weather = 0.3f + 0.22f * boss, w.storm = 0.0f;
+  // D636 (15 Dec 2026, the Guadalcanal CTF round on the test server: 76 FPS against 108 on Wake): the event's own weather
+  // has no storm (as its storm = 0 here always meant), but renderer.cpp's World() made the storm from the weather after
+  // this, so its 30% (a storm's from 25%) put a thunderstorm 3 to 4 km off the map every round that was neither boss nor
+  // Present Run nor the host's blizzard: its far snow curtains marched at 20 steps instead of 12 with a weather texture
+  // look each, its fluid clouds stepped, its field in the clouds' march. storm_none keeps it off; the weather at the
+  // eye is the same (the storm's "outside", 15%, as before: the storm never reached the map).
+  w.cloud_cover = 0.75f + 0.2f * boss, w.weather = 0.3f + 0.22f * boss, w.storm = 0.0f, w.storm_none = true;
 }
 
 void ChristmasWeather(float* temperature, float* snow_cover, float* rain_here) {

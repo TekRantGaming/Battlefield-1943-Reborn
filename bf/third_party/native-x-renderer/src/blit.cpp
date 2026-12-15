@@ -439,8 +439,82 @@ bool Blitter::WriteToMirror(IDeviceContext* context, ITextureView* source_array,
 
 bool Blitter::ReadBack(IDeviceContext* context, ITextureView* source_array, const MirrorWrite& write, uint32_t bytes,
                        uint8_t* out) {
+  if (!out || !ReadBackEncode(context, source_array, write, bytes, nullptr)) return false;
+  context->WaitForIdle();
+  void* data = nullptr;
+  // (DO_NOT_WAIT: synchronised by WaitForIdle above. Without it DiligentCore logged a warning at each, 6,500 lines a
+  // pan in the Christmas event, hotfix 0.4.8.11.)
+  context->MapBuffer(read_back_cpu_, MAP_READ, MAP_FLAG_DO_NOT_WAIT, data);
+  if (!data) return false;
+  std::memcpy(out, data, bytes);
+  context->UnmapBuffer(read_back_cpu_, MAP_READ);
+  return true;
+}
+
+uint64_t Blitter::ReadBackStart(IDeviceContext* context, ITextureView* source_array, const MirrorWrite& write,
+                                uint32_t bytes, uint32_t* slot) {
+  if (!slot || !context) return 0;
+  if (!read_back_fence_) {
+    FenceDesc fence;
+    fence.Name = "NativeXRenderer read backs";
+    fence.Type = FENCE_TYPE_CPU_WAIT_ONLY;
+    device_->CreateFence(fence, &read_back_fence_);
+    if (!read_back_fence_) return 0;
+  }
+  uint32_t free = uint32_t(read_back_slots_.size());
+  for (uint32_t i = 0; i < read_back_slots_.size() && free == read_back_slots_.size(); ++i)
+    if (!read_back_slots_[i].busy) free = i;
+  if (free == read_back_slots_.size()) {
+    if (read_back_slots_.size() >= 256) return 0;  // (the caller waits for the GPU then, as before)
+    read_back_slots_.emplace_back();
+  }
+  ReadBackSlot& s = read_back_slots_[free];
+  const uint32_t size = (bytes + 255u) & ~255u;
+  if (size > s.size) {
+    s.cpu.Release();
+    s.size = 0;
+    BufferDesc cpu;
+    cpu.Name = "NativeXRenderer read back for the CPU (queued)";
+    cpu.Size = size;
+    cpu.Usage = USAGE_STAGING;
+    cpu.CPUAccessFlags = CPU_ACCESS_READ;
+    device_->CreateBuffer(cpu, nullptr, &s.cpu);
+    if (!s.cpu) return 0;
+    s.size = size;
+  }
+  if (!ReadBackEncode(context, source_array, write, bytes, s.cpu)) return 0;
+  context->EnqueueSignal(read_back_fence_, ++read_back_value_);
+  context->Flush();  // (the GPU starts on it now; WaitForIdle flushed too)
+  s.busy = true;
+  *slot = free;
+  return read_back_value_;
+}
+
+bool Blitter::ReadBackDone(uint64_t value) const {
+  return read_back_fence_ && read_back_fence_->GetCompletedValue() >= value;
+}
+
+void Blitter::ReadBackWait(uint64_t value) {
+  if (read_back_fence_) read_back_fence_->Wait(value);
+}
+
+bool Blitter::ReadBackTake(IDeviceContext* context, uint32_t slot, uint32_t bytes, uint8_t* out) {
+  if (slot >= read_back_slots_.size()) return false;
+  ReadBackSlot& s = read_back_slots_[slot];
+  s.busy = false;
+  if (!s.cpu || !out || bytes > s.size) return false;
+  void* data = nullptr;
+  context->MapBuffer(s.cpu, MAP_READ, MAP_FLAG_DO_NOT_WAIT, data);  // (synchronised by the fence)
+  if (!data) return false;
+  std::memcpy(out, data, bytes);
+  context->UnmapBuffer(s.cpu, MAP_READ);
+  return true;
+}
+
+bool Blitter::ReadBackEncode(IDeviceContext* context, ITextureView* source_array, const MirrorWrite& write,
+                             uint32_t bytes, IBuffer* into) {
   if (write.guest_format != 6) return false;  // k_8_8_8_8
-  if (!context || !source_array || !out || !write.width || !write.height || !bytes) return false;
+  if (!context || !source_array || !write.width || !write.height || !bytes) return false;
   if (!read_back_tried_) {
     read_back_tried_ = true;
     RefCntAutoPtr<IShader> shader =
@@ -522,14 +596,8 @@ bool Blitter::ReadBack(IDeviceContext* context, ITextureView* source_array, cons
   context->SetPipelineState(read_back_.pso);
   context->CommitShaderResources(read_back_.srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   context->DispatchCompute(DispatchComputeAttribs((write.width + 7) / 8, (write.height + 7) / 8, 1));
-  context->CopyBuffer(read_back_words_, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, read_back_cpu_, 0, bytes,
-                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-  context->WaitForIdle();
-  void* data = nullptr;
-  context->MapBuffer(read_back_cpu_, MAP_READ, MAP_FLAG_NONE, data);
-  if (!data) return false;
-  std::memcpy(out, data, bytes);
-  context->UnmapBuffer(read_back_cpu_, MAP_READ);
+  context->CopyBuffer(read_back_words_, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, into ? into : read_back_cpu_.RawPtr(), 0,
+                      bytes, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   return true;
 }
 

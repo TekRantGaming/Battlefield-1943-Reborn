@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -95,6 +96,14 @@ REX_API bool DeallocFixed(void* base_address, size_t length, DeallocationType de
  */
 REX_API bool Protect(void* base_address, size_t length, PageAccess access,
                      PageAccess* out_old_access = nullptr);
+
+/**
+ * D634 (1943 Reborn): counts every change that can take memory away: host decommits, releases and protection changes
+ * (DeallocFixed, Protect) and every write of a guest page table entry (kernel/memory.cpp). Each change counts after it
+ * is made, so a check that found guest pages readable can keep its answer while this has not moved.
+ */
+REX_API uint64_t HostPageChanges();
+REX_API void NoteHostPageChange();
 
 /**
  * Returns the access rights of the region that holds an address.

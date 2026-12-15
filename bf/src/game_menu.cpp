@@ -575,6 +575,12 @@ std::string SmgSightTuneGun(double v[6]);                       // fov.cpp: the 
 void SmgSightTuneSet(const double v[6], bool reset);            // fov.cpp: its values set
 extern std::atomic<bool> g_smg_tune_hold;                       // fov.cpp: the aim held for the pause menu's sliders
 bool SmgSightTakeSave(std::string& name, std::string& value);  // fov.cpp: a tuned value to save
+#if defined(BF_INTERNAL_TOOLS)
+bool CtfHoldTuneShown();                                       // ctf_pose.cpp: the flag hold sliders' values
+int CtfHoldTuneCount();
+void CtfHoldTuneGet(double* v);
+void CtfHoldTuneSet(const double* v, bool reset);
+#endif
 void GameCommand(const std::string& name, const std::string& args);  // auto_join.cpp: a command as the game's menu sends it
 std::map<std::string, std::pair<int, double>> TakeScoreEvents();  // auto_join.cpp: the HUD's score events
 bool LevelLoaded();
@@ -1506,7 +1512,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kCredits: CreditsPage(d, io, in); break;
         case Page::kLanguage: LanguagePage(d, io, in); break;
         case Page::kSetup: FilesPage(d, io, in); break;
-        case Page::kName: AccountPage(d, io, in); break;
+        case Page::kName:
+          if (setup_skip_ask_) SetupSkipPage(d, io, in);  // the name saved: the rest of the setup, or the menu
+          else AccountPage(d, io, in);
+          break;
         case Page::kShaders: ShadersPage(d, io, in); break;
         case Page::kSetupSettings: SetupSettingsA1Page(d, io, in); break;
         case Page::kPrompts: PromptsA1Page(d, io, in); break;
@@ -1532,7 +1541,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // The shader page done in this frame (it draws nothing then, AfterShaders): the page after it is drawn in the
     // same frame, so no frame shows the game's own picture between the two (its LOADING screen, run shC_t3).
     if (shader_page && page_ != Page::kShaders && LauncherPage(page_)) draw_page(Input{});
+    const bool chip_click = !over_popup && VoiceOverChipClick(io);  // the VOICE-OVER chip's click, before the page
     if (over_popup) {
+    if (chip_click) io.MouseDown[0] = true;
+    if (!over_popup) VoiceOverChip(d, io);
       io.MouseDown[0] = popup_down, io.MouseDelta = popup_delta, io.MouseWheel = popup_wheel;
       if (update_popup_) UpdatePopup(d, io, popup_in);
       else if (notice_popup_) NoticePopup(d, io, popup_in);
@@ -3104,6 +3116,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     world::NoteJoined(sv.address);  // and the match's clock and weather come from it (world_sync.cpp)
     // Community Night's music and look, and custom maps from its host, only on a Reborn (official) server (world_sync.h).
     world::SetJoinedReborn(sv.Reborn() && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
+    // A server running the Christmas event as the main backend lists it, a community one too (0.4.8.11): its event.
+    world::SetJoinedEvent(sv.christmas && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
     // The server's look (TekRantGaming, 20 Nov 2026): a regular server plays as the released game, with the server's
     // look settings off; a Night Ops server turns them on (none is one in a build without Night Ops, night_ops.h), and
     // since 26 Nov 2026 a Daybreak server too (its sunrise, lamps, lens flare, rain and wet hands are the same look). A
@@ -4897,7 +4911,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     rows.push_back(Slider(N_("Menu"), N_("Menu sound volume"), TR("How loud the menu sounds are (with the master volume). Applies at once."),
                           "bf_menu_sounds_volume", 0, 100, 5, Percent, 100));
     // The first start's narrator and the "Two ways to play" narration (game_menu_voiceover.inc; TekRantGaming's recorded
-    // lines, 1 Dec 2026). 0 is off: nothing plays and the music is not lowered.
+    // lines, 1 Dec 2026). Off (or a volume of 0): nothing plays and the music is not lowered. The on/off row is the
+    // user's (12 Dec 2026), the same switch as the VOICE-OVER chip on the pages that speak.
+    rows.push_back(Toggle(N_("Menu"), N_("Voice-over"),
+                          TR("The narrator on the first start's pages and on Two ways to play. Off: none of it "
+                          "plays. Applies at once."),
+                          "bf_voiceover"));
     rows.push_back(Slider(N_("Menu"), N_("Voice-over volume"),
                           TR("How loud the narrator is on the first start's pages and on Two ways to play (with the "
                           "master volume). 0 turns it off. Applies at once."),
@@ -7126,6 +7145,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   std::atomic<bool> send_game_settings_{false};  // Show: the game's own options to send (SendGameSettings)
   int setup_tab_ = 0, prompts_row_ = 0, popup_row_ = 0, home_row_ = 0, project_ = 0, files_card_ = 0, allset_row_ = 0;
   double settle_until_ = 0, next_page_at_ = 0, starting_at_ = 0, shader_started_ = -1, name_ready_at_ = 0;
+  bool setup_skip_ask_ = false;  // the setup's name saved: the rest of the setup, or straight to the menu (SetupSkipPage)
   uint32_t shader_started_done_ = 0;
   double update_checked_at_ = 0;  // the start's check is CreateGameMenu's
   double menu_shown_at_ = -100;   // the main menu's last frame: a gap is an arrival (UpdateOnMenu)
@@ -8084,7 +8104,7 @@ void GameMenuPadRaw(const uint8_t* gamepad) {
   g_menu->PadRaw(p);
 }
 void GameMenuPad(uint16_t buttons, int16_t lx, int16_t ly) {
-  GraphicsPanelPad(buttons);  // L3 with R3 toggles it; open, the controller is its own
+  GraphicsPanelPad(buttons);  // open (F8 only), the controller is its own
   if (GraphicsPanelOpen()) return;
   if (g_menu) g_menu->Pad(buttons, lx, ly, true);  // closed: it only watches for the way back from BF's pause screens
 }

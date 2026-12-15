@@ -69,6 +69,28 @@ bool TakeDropAsk();   // comms.cpp: the drop key was pressed since the last call
 bool TakeTakeAsk();   // comms.cpp: the use key was pressed at a flag since the last call (send kind 23)
 void TakePromptShown();  // ctf_ui.cpp, each frame it shows the take prompt: the use key now asks to take the flag
 bool OnFoot();           // the local player was on foot at the last input tick (CarrierInput)
+// tick_blend.cpp, after each skeleton update: its bone transforms (count of them, 64 bytes each from first_bone), placed
+// (ctf_pose.cpp: the carrier's holding pose).
+void SkeletonPosed(uint8_t* base, uint32_t first_bone, uint32_t count);
+void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t root);  // before it (root: r9)
+// tick_blend.cpp's bone composers, inside a skeleton update: a bone's local rotation (a quaternion) or local transform
+// (a matrix) of ours in place of the game's, in our guest memory; 0 to keep the game's.
+bool PoseBone(uint8_t* base, uint32_t bone, uint32_t& position, uint32_t& rotation, uint32_t parent);
+// ctf_world.cpp: the pole held in the fist of the posed carrier nearest `near` (within 1.6 m, posed in the last
+// 0.3 s): its foot and its direction (the world's); `first_person`: the local carrier's, rebuilt from the camera now.
+bool HeldPole(const float near[3], float foot[3], float axis[3], bool* first_person);
+// A first person pole's matrix stretched into the arms' projection; `whole`: its axes too, else only its place.
+void InArmsView(float m[16], bool whole);
+// D551: the held pole's and flag's world matrices (as AwayMatrices sets them, InArmsView's included) to the renderer, which
+// draws their draws again in the first person weapon's pass (the matrices name their draws).
+void PublishHeld(const float pole[16], const float flag[16]);
+// Where the soldier carrying team `team`'s flag is now (ctf_world.cpp, his soldier's own place), for the pose.
+void NoteCarrierBody(int team, const float pos[3]);
+#if defined(BF_DEV_TOOLS)
+void DevNote(const char* what, const float at[3]);  // BF_DEV_CTF_BONES: a point in the camera's axes
+void DevComposed(uint8_t* base, uint32_t bone, const float pos[4], const float rot[4], const float parent[16]);
+#endif
+uint32_t PoseMatrix(uint8_t* base, uint32_t bone, uint32_t local);
 // Capture the Flag is on in this player's match: the Conquest flags' pictures are hidden (capture_points.cpp).
 bool HideConquestFlags();
 
