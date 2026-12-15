@@ -85,6 +85,16 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     // D642: the aircraft carriers (both teams', one model): the largest draw at the carrier's place on Wake Island (run
     // deck641's trace), the same from a kilometre off. Its deck's planks are a smaller draw at the same place.
     p.snow_light_models[0] = {0x236DDCFC49AEF3FBull, 36354};
+    // D645 (the owner: "Bridges should have the same amount of speckling too"): the game's two bridges, by the index
+    // counts in their meshes' own tables (three a triangle), near and far: the wooden one (COM_Bridge_t07: two on Wake
+    // Island, one on Iwo Jima), its two wood draws, and the stone one (StoneBridge: two on Coral Sea), its one draw.
+    // The shaders too: a propane tank and an antenna on the other maps have the stone one's counts.
+    p.snow_light_models[1] = {0x4B8B6B4BD0495C2Full, 4407};
+    p.snow_light_models[2] = {0xEEC19BA05F3EBE75ull, 1767};
+    p.snow_light_models[3] = {0x4B8B6B4BD0495C2Full, 2574};
+    p.snow_light_models[4] = {0xEEC19BA05F3EBE75ull, 951};
+    p.snow_light_models[5] = {0x525504C30796F98Bull, 2262};
+    p.snow_light_models[6] = {0x525504C30796F98Bull, 1176};
     // D485 (the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep their dark tint when
     // wet."): the sandbags, cloth (16): the wet's darkening only, no puddle on their flat tops, no sheen, film or
     // beads. Their one vertex shader (run ro20 at Guadalcanal's jeep spawn: with E3AD39B45EE2220E skipped every

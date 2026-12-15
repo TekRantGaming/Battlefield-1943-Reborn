@@ -2470,12 +2470,12 @@ void main() {
     float sn_d = float(textureSize(snowScatterTex, 0).x);
     vec2 td = SoftCoverTurn(P.xz);
     float fd = sn_d > 1.0 ? textureLod(snowScatterTex, td / 1.2 + 0.37, max(log2(foot_d * sn_d / 1.2), 0.0)).r : 0.5;
-    // (The scatter's red is 0.45 in the middle, 0.6 at its 95th hundredth and 0.51 at its 75th: from a twentieth of the
-    // deck under specks to a quarter. Far off, where a pixel spans the specks, their mean share in their place.)
+    // (The scatter's red is 0.45 in the middle, 0.6 at its 95th hundredth and 0.51 at its 75th: from a fifth of the
+    // deck under specks to six tenths, never whole. Far off, where a pixel spans the specks, their mean share in their place.)
     float pd = smoothstep(0.2, 0.8, vnoise(td / 3.1 + vec2(4.2, 1.6)));
-    float th_d = mix(0.59, 0.5, pd);
+    float th_d = mix(0.505, 0.41, pd);
     float specks = smoothstep(th_d, th_d + 0.05, fd);
-    snow_c *= mix(specks, mix(0.03, 0.2, pd), smoothstep(0.03, 0.15, foot_d)) * SNOW_DECK;
+    snow_c *= mix(specks, mix(0.2, 0.58, pd), smoothstep(0.03, 0.15, foot_d)) * SNOW_DECK;
   }
   vec3 snow_mix = vec3(0.0);  // (D637: FV_SNOW_READ's: what the snow and the white grass lay over the scene)
   if (FV_SNOW_OUT) {

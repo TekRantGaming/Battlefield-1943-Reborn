@@ -5848,11 +5848,17 @@ void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5) + k[0] * 0.0; }
 // alone could be another thing's). The places are the last two frames' (a part may be drawn before the hull).
 bool DrawPath::SnowLightDraw(uint64_t vs, uint32_t vertex_count) {
   uint8_t camera = 255, kind = 0, world = 255, bones = 255;
-  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones) || world == 255 || world + 3u > 256u) return false;
-  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + world * 4;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones)) return false;
+  const uint8_t at = world != 255 ? world : bones;  // (its first bone's, as the blocker map's, D427)
+  if (at == 255 || at + 3u > 256u) return false;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
   const uint64_t frame = device_->frames_presented();
   for (const auto& e : snow_light_models_) {
-    if (!vs || e.vertex_shader != vs || e.vertex_count != vertex_count) continue;
+    if (!e.vertex_count || e.vertex_count != vertex_count || (e.vertex_shader && e.vertex_shader != vs)) continue;
+    static std::set<std::pair<uint64_t, uint32_t>> said;
+    if (said.size() < 32 && said.insert({vs, vertex_count}).second)
+      REXLOG_INFO("[native_x_renderer] light snow (D642): a listed model: VS {:016X}, {} vertices, at {:.2f} {:.2f} {:.2f}",
+                  vs, vertex_count, c[3], c[7], c[11]);
     SnowLightPlace* place = nullptr;
     for (auto& p : snow_light_places_)
       if (p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) place = &p;

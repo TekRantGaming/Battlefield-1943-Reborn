@@ -623,7 +623,7 @@ class DrawPath {
     float at[3] = {};
     uint64_t frame = 0;  // the frame it was last drawn in, and one (0: never)
   };
-  SnowLightPlace snow_light_places_[4];
+  SnowLightPlace snow_light_places_[8];
   bool SnowLightDraw(uint64_t vs, uint32_t vertex_count);
   bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
   bool surface_failed_ = false;

@@ -15368,3 +15368,19 @@ The last two are under D641's `native_x_renderer_snow_steady_tops`; the first un
 **Tested** (run deck643): firing on the deck, turning away and back, firing with the camera over the island's grass: no snow
 missing in any of the 17 shots taken in the match. Not seen in play: the grass near a flash (its two new shaders were not
 drawn: the shooter stood too far off), and the frames just after a turn (the shots are seconds apart).
+
+## D645: a heavier speckle on the decks, and the bridges the same (2026-12-15)
+
+**Why:** the owner, on D642's deck: "Actually, make the speckle heavier, just not fully covered." and "Bridges should have
+the same amount of speckling too".
+
+**Decision.** The scatter's thresholds 0.505 to 0.41 (were 0.59 to 0.5): from a fifth to six tenths of the deck under snow,
+counted over the CC0 scatter's own texture. The bridges join Profile::snow_light_models, by vertex shader and the index
+counts in their meshes' own tables, near and far: the wooden one (COM_Bridge_t07: two on Wake Island, one on Iwo Jima) and
+StoneBridge (two on Coral Sea: a natural arch of rock). The shader is needed: by the count alone a propane tank (2262)
+was marked on Wake Island (run bridge645). A model with no place of its own is placed by its first bone, as D427 does.
+The same switch, `native_x_renderer_snow_deck_light`.
+
+**Result** (runs deck645, bridge645, stone645, bridge645b; the Christmas snow, the player firing on the carrier): the
+deck, both of Wake's bridges and Coral Sea's arch speckled in every shot. Not seen: Iwo Jima's bridge (the same model),
+a bridge's broken parts, and shots fired on a bridge itself.

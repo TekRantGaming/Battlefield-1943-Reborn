@@ -200,8 +200,9 @@ struct Profile {
     uint8_t channels = 0;
   };
   SurfaceMaskShader surface_mask_shaders[24] = {};
-  // D642: models the lying snow only speckles, no build-up (Battlefield 1943's carriers): a draw's vertex shader (its
-  // ucode hash) and its count of vertices (indices); every part drawn at such a draw's place is the model's. 0 hash: none.
+  // D642: models the lying snow only speckles, no build-up (Battlefield 1943's carriers and bridges): a draw's vertex
+  // shader (its ucode hash; 0: any) and its count of vertices (indices); every part drawn at such a draw's place is the
+  // model's. 0 vertices: none.
   struct SnowLightModel {
     uint64_t vertex_shader = 0;
     uint32_t vertex_count = 0;
