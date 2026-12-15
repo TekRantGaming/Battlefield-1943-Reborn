@@ -19,7 +19,7 @@
 
 <a href="https://recomplauncher.com/game/battlefield-1943-reborn"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="44"></picture></a>
 
-**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04810)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
+**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04811)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
 
 </div>
 
@@ -50,6 +50,19 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 <td valign="top"><img src="docs/images/readme/icons/update.png" width="40" alt=""><br><b>Updates itself</b><br>At every start, checked against the release's checksums. Add it to Steam with one click.</td>
 </tr>
 </table>
+
+<a name="new-in-04811"></a>
+
+## New in 0.4.8.11: the Christmas hotfix
+
+Released on **15 December 2026**. Your game updates itself to it at its next start.
+
+| | | |
+| :--- | :--- | :--- |
+| <img src="docs/images/readme/icons/star.png" width="36" alt=""><br>**A Christmas Event card**<br>The server type page has a third card, **Christmas Event**, where the event's servers are listed and its Quick Play joins one. | <img src="docs/images/readme/icons/map.png" width="36" alt=""><br>**The event's rounds**<br>Wake Island Frozen with the boss fight from the very first round, Santa's Air Raid in 10 minutes without snow, and Present Run. Capture the Flag stays a Custom Match mode. | <img src="docs/images/readme/icons/screen.png" width="36" alt=""><br>**A faster event**<br>The event's snow, fog, clouds and lights cost less: up to 15 % more frames on its maps in our tests. Its snow no longer follows you to other servers. |
+| <img src="docs/images/readme/icons/bot.png" width="36" alt=""><br>**Christmas on your server**<br>Server owners can pick **Kind of server: Christmas Event** in the server manager, and **Capture the Flag (early access)** for Reborn Operations servers on Guadalcanal. | <img src="docs/images/readme/icons/keyboard.png" width="36" alt=""><br>**Flag carrier, first start, tick rates**<br>The flag held in both fists, a quicker first start with a voice-over switch, and fixes for servers above 60 ticks. By [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy). | <img src="docs/images/readme/icons/news.png" width="36" alt=""><br>**Fixes**<br>Offline Custom Match with bots no longer sticks on Starting Match, the boss fight's music is heard all fight, and general bug fixes. |
+
+The full list: [CHANGELOG.md](CHANGELOG.md).
 
 <a name="new-in-04810"></a>
 
@@ -275,7 +288,7 @@ Run by TekRantGaming at 60 Hz in Europe (EU Central), on Wake Island, Guadalcana
 | **1943 Reborn: Christmas Event** | 64 | Yes |
 
 Reborn Operations servers play Night Ops and Daybreak rounds in a shuffled rotation. The Christmas Event server plays
-the four Christmas rounds, Coral Sea's among them, for the holidays.
+Wake Island Frozen with the boss fight, Santa's Air Raid on Coral Sea and Present Run on Iwo Jima, for the holidays.
 
 Community servers sit beside them under **Community**.
 
