@@ -3,7 +3,7 @@
 1943 Reborn's second Christmas event mode (TekRantGaming's idea, 9 Dec 2026): a 20-minute team points race on
 **Coral Sea**, in the air and over the islands. Gifts hang under balloons, Christmas crackers fly their loops, Krampus's
 coal depots stand on the islands and Santa's sleigh crosses the sea twice. Every hit target scores for the shooter's
-team; the team with more points when the 20 minutes are up wins, and equal points are a draw.
+team; the team with more points when the 10 minutes are up wins, and equal points are a draw.
 
 Switched on only by the event server (as the Christmas look and the boss mode are): never by a date, never by a
 player's setting, never on in normal play. Games older than the mode ignore it and see a normal 20-minute round whose
@@ -39,7 +39,7 @@ winner the server decides.
   his bells louder as he nears, "HO HO HO" now and then. At half health his sack spills the five golden gifts. The
   **last hit** scores the 50 points: the sleigh tumbles into the sea and Santa floats down under a red and white
   parachute (nobody is hurt). Not downed in time: "SANTA GOT AWAY".
-- **The clock**: the round is 20 minutes (the server's time limit forced for the mode; the round timer above the
+- **The clock**: the round is 10 minutes (TekRantGaming, 15 Dec 2026; 20 until 0.4.8.11) (the server's time limit forced for the mode; the round timer above the
   ticket bars shows it, and the mode's own panel does). The tickets stand still: they do not count. "FINAL MINUTE" at
   19:00 (the clock pulses red; a tick each of the last ten seconds). At 20:00 the round ends by points: the losing
   team's tickets go to 0 (the game's own end of round); on a draw both teams' at once. The game has no draw: its end
@@ -47,8 +47,11 @@ winner the server decides.
   cover that headline with a slanted black plate of the same kind, "IT'S A DRAW!", and lay a ribbon across the
   screen's foot: "A DRAW: CHRISTMAS IS SHARED".
 - **Weather**: Daybreak's dawn for the whole match (the event server runs `--daybreak`; with the tickets held it
-  stays at first light). From 10:00 snow fades in, falls until 15:00 and stops; the lying snow builds while it falls
-  and stays.
+  stays at first light). **No snow at any point** (TekRantGaming, 15 Dec 2026: "Not interested in snow starting us at
+  all now during that particular map"): nothing falls, nothing lies, the grass stays green. Until 0.4.8.11 snow fell
+  from 10:00 to 15:00 of the 20 minute match (5:00 to 7:30 of the 10 minute one) and lay after it. The players' games
+  tell the renderer "no snow" every frame of the round (`SetEventSnow(0, 0)`), which also keeps away the snowfall and
+  lying cover the Christmas event has on its other maps; the snowball explosions (D419) and the decorations stay.
 - **Bots** play: in the mode they do not sit Coral Sea out, they take planes and fly at the targets (the nearest by a
   weighting that favours Santa, then depots and crackers), firing and bombing as players do.
 - **Planes for a full server** (D427, TekRantGaming's playtest of 10 Dec 2026: with 62 bots and players, half
@@ -109,7 +112,7 @@ arrow, name tag bar and black brush plate, all cut from the player's own game fi
   rising beside them as a team scores. No bars.
 - **The clock** between the two teams' points, in the lettering of world_sync.cpp's match clock (that clock is not
   drawn while the mode runs), red and pulsing in the final minute. Right of the game's flag row: "SANTA IN 0:42" in
-  the minute before a run, "SNOW" while it falls.
+  the minute before a run (until 0.4.8.11 also "SNOW" while it fell).
 - **The score feed** on the right, no boxes: the side's small conquest flag, the name in its HUD colour, "+5 CRACKER",
   fading after 7 s.
 - **Your own points**: a gold "+N" over the crosshair in the game's figures, with a chime.
@@ -120,8 +123,9 @@ arrow, name tag bar and black brush plate, all cut from the player's own game fi
   corners, its count down), Santa (the game's gold objective diamond; the game's arrow at the screen's edge, turned to
   him, when he is off screen).
 - **Banners** in the game's capture message manner (an Artbrush title, its line in Eurostile, no box): the start,
-  Santa coming / spotted / down / got away, the sack spilling, a depot destroyed (who scored), the snow, the final
-  minute, the result.
+  Santa coming / spotted / down / got away, the sack spilling, a depot destroyed (who scored), the final minute, the
+  result. (The snow's banner went with the snow, 15 Dec 2026: the server no longer sends kEvSnow / kEvSnowEnd, and a
+  game shows nothing for them.)
 - **A draw**: the game's black brush plate over its end of round headline, "IT'S A DRAW!", and another across the foot.
   The plate reaches the page's right edge: the game's headline is longer in some languages (Italian's reaches it).
 - **Languages**: text with a letter the game's font lacks is drawn whole in ours. The game's Artbrush atlases hold a
@@ -162,11 +166,11 @@ louder as he nears), a glockenspiel chime (golden gifts, your own points), a han
 or with its tuning (each scale 1 the default; `minutes` 20, `kill_points` 2):
 
 ```json
-{"christmas": true, "coral": {"minutes": 20, "santa_scale": 1.0, "cracker_scale": 1.0, "depot_scale": 1.0, "kill_points": 2}}
+{"christmas": true, "coral": {"minutes": 10, "santa_scale": 1.0, "cracker_scale": 1.0, "depot_scale": 1.0, "kill_points": 2}}
 ```
 
-The event server is best run with `--custom-world --weather-system --daybreak`: Daybreak's dawn for the match, the
-snow the players' games add on the match clock. A Classic server keeps the original world (its players still get the
+The event server is best run with `--custom-world --weather-system --daybreak`: Daybreak's dawn for the match, with no
+snow (since 15 Dec 2026). A Classic server keeps the original world (its players still get the
 targets, the HUD and the Christmas look). The mode turns the Christmas look on, as `"christmas": true` does.
 
 - gmhost.py (`server/xmas_coral.py`) writes `coral_mode.txt` (`coral 1` and the tuning) into the dedicated server's
@@ -186,9 +190,9 @@ targets, the HUD and the Christmas look). The mode turns the Christmas look on, 
 | World access | `bf/src/bots.cpp` (`xmas_boss::WorldPlayers`: planes' noses, the bomb button), `bf/src/match_rules.cpp` (the time limit, time up, the round's clock), `bf/src/xmas_boss.cpp` (the ticket hold, shared), `bf/src/server_stats.cpp` (the game's kills: NoteKill) | |
 | Bots | `bf/src/bots.cpp` | in the mode: no sitting out, planes taken, flown at the mode's targets and at the other team's planes they spot (always within 400 m, a third of them within 900 m, led by the bullets' time); the hits on a vehicle's driver noted for a crash's kill (LastEnemyHitOn); a bot that passes within 230 m of its target pointing well away flies straight on for 5 s before it turns back (it circled its target before) |
 | Host | `server/xmas_coral.py` (with `server/gmhost.py`) | the switch, `coral_mode.txt`, kind 19 |
-| Players' game | `bf/src/xmas_coral_client.cpp` | kind 19, the scene, the snow, the sounds, the HUD |
+| Players' game | `bf/src/xmas_coral_client.cpp` | kind 19, the scene, no snow (`SetEventSnow(0, 0)`), the sounds, the HUD |
 | Drawing | `native-x-renderer/src/xmas_boss.cpp` | the new things (gift, cracker, sleigh and reindeer, depot, beam, confetti, crown, parachute, coal) in BossScene, its tree off (`tree = false`); their materials (Mesh::mat and Frame: the kind's float carries kind + 32 x material, the vertex's second vec4 its place on its thing; kPS's Surface) and the camera's place for the highlights (worked out from the projection) |
-| Weather | `native-x-renderer/src/christmas.cpp` | `SetEventSnow(fall, cover)`: the Christmas weather keeps the host's own world (Daybreak) and snows by amount |
+| Weather | `native-x-renderer/src/christmas.cpp` | `SetEventSnow(fall, cover)`: the Christmas weather keeps the host's own world (Daybreak) and snows by amount (Santa's Air Raid sends 0, 0 since 15 Dec 2026: no snow) |
 | Text | `bf/lang/*.json`, `bf/src/lang_strings.inc` | the mode's lines in six languages |
 
 ### The server (xmas_coral.cpp)

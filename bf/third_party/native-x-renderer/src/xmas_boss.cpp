@@ -12,6 +12,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <rex/logging.h>
 
@@ -114,6 +115,29 @@ V3 Norm(V3 a) {
 }
 V3 Of(const float p[3]) { return {p[0], p[1], p[2]}; }
 
+// D631: the world's things built by the meshes of before (NXR_XMAS_MESH_CHECK compares the two).
+bool g_mesh_reference = false;
+
+// D631: a sphere's (or a dome's: its top half) grid of unit normals, (stacks + 1) x (slices + 1), made once a size by
+// the same expressions Sphere and Dome had (so the same floats). The render thread's alone.
+const std::vector<V3>& UnitGrid(int stacks, int slices, bool dome) {
+  static std::vector<std::pair<int, std::vector<V3>>> grids;
+  const int key = (dome ? 1 << 24 : 0) | (stacks << 12) | slices;
+  for (const auto& g : grids)
+    if (g.first == key) return g.second;
+  const float pi = 3.14159265f;
+  std::vector<V3> g(size_t(stacks + 1) * size_t(slices + 1));
+  for (int i = 0; i <= stacks; ++i)
+    for (int j = 0; j <= slices; ++j) {
+      const float th = dome ? 0.5f * pi * float(i) / float(stacks) : pi * float(i) / float(stacks),
+                  ph = 2 * pi * float(j) / float(slices);
+      g[size_t(i) * size_t(slices + 1) + size_t(j)] = {std::sin(th) * std::cos(ph), std::cos(th),
+                                                       std::sin(th) * std::sin(ph)};
+    }
+  grids.emplace_back(key, std::move(g));
+  return grids.back().second;
+}
+
 // A vertex: 12 floats (three vec4: the place and colour, the part, the normal and glow).
 struct Mesh {
   std::vector<float> data;
@@ -139,6 +163,25 @@ struct Mesh {
   }
   void Quad(V3 a, V3 b, V3 c, V3 d, int kind, float glow) { Tri(a, b, c, kind, glow), Tri(a, c, d, kind, glow); }
   void Sphere(V3 c, float r, int slices, int stacks, int kind, float glow = 0, float sy = 1) {
+    if (g_mesh_reference) return SphereReference(c, r, slices, stacks, kind, glow, sy);
+    // D631: the grid's normals from a table made once a size (the same expressions: the same floats), each point's
+    // place worked out once, not for each of its four quads.
+    const std::vector<V3>& g = UnitGrid(stacks, slices, false);
+    Points(g, c, r, sy);
+    for (int i = 0; i < stacks; ++i)
+      for (int j = 0; j < slices; ++j) {
+        const int at[4] = {i * (slices + 1) + j, (i + 1) * (slices + 1) + j, (i + 1) * (slices + 1) + j + 1,
+                           i * (slices + 1) + j + 1};
+        for (int k : {0, 1, 2, 0, 2, 3}) Vert(points_[at[k]], g[at[k]], kind, glow);
+      }
+  }
+  // The grid's points about c (radius r, its height times sy) into points_.
+  void Points(const std::vector<V3>& g, V3 c, float r, float sy) {
+    points_.resize(g.size());
+    for (size_t k = 0; k < g.size(); ++k) points_[k] = c + V3{g[k].x * r, g[k].y * r * sy, g[k].z * r};
+  }
+  std::vector<V3> points_;
+  void SphereReference(V3 c, float r, int slices, int stacks, int kind, float glow = 0, float sy = 1) {
     const float pi = 3.14159265f;
     auto at = [&](int i, int j, V3& p, V3& n) {
       const float th = pi * float(i) / float(stacks), ph = 2 * pi * float(j) / float(slices);
@@ -180,6 +223,17 @@ struct Mesh {
   }
   // A dome (a sphere's top half) over c, its gores alternately kind and kind2.
   void Dome(V3 c, float r, int slices, int stacks, int kind, int kind2, float glow = 0, float sy = 1) {
+    if (!g_mesh_reference) {  // D631, as Sphere
+      const std::vector<V3>& g = UnitGrid(stacks, slices, true);
+      Points(g, c, r, sy);
+      for (int i = 0; i < stacks; ++i)
+        for (int j = 0; j < slices; ++j) {
+          const int at[4] = {i * (slices + 1) + j, (i + 1) * (slices + 1) + j, (i + 1) * (slices + 1) + j + 1,
+                             i * (slices + 1) + j + 1};
+          for (int k : {0, 1, 2, 0, 2, 3}) Vert(points_[at[k]], g[at[k]], (j & 1) ? kind2 : kind, glow);
+        }
+      return;
+    }
     const float pi = 3.14159265f;
     auto at = [&](int i, int j, V3& p, V3& n) {
       const float th = 0.5f * pi * float(i) / float(stacks), ph = 2 * pi * float(j) / float(slices);
@@ -2303,7 +2357,44 @@ bool XmasBossDraw::Draw(IRenderDevice* device, IDeviceContext* context, const Te
   static std::vector<float> world;
   float eye[3] = {};
   if (!EyeOf(t.partitions[0].wvp, eye)) eye[0] = eye[1] = eye[2] = 0.0f;
+  // (NXR_XMAS_MESH_OLD=1: the meshes of before, to time them: D631's A/B.)
+  static const bool mesh_old = [] {
+    const char* v = std::getenv("NXR_XMAS_MESH_OLD");
+    return v && *v == '1';
+  }();
+  g_mesh_reference = mesh_old;
+  const auto build_start = std::chrono::steady_clock::now();
   BuildWorld(s, now, {eye[0], eye[1], eye[2]}, world, g_fx.verts);
+  {
+    // D631: the world's build timed (the render thread's), and with NXR_XMAS_MESH_CHECK=1 built again by the meshes
+    // of before and compared byte for byte, every 60th frame.
+    static double build_ms = 0, build_max = 0;
+    static uint32_t builds = 0, checks = 0, differing = 0;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - build_start).count();
+    build_ms += ms, build_max = std::max(build_max, ms), ++builds;
+    static const bool check = [] {
+      const char* v = std::getenv("NXR_XMAS_MESH_CHECK");
+      return v && *v == '1';
+    }();
+    if (check && builds % 60 == 0) {
+      static std::vector<float> ref_world, ref_fx;
+      g_mesh_reference = true;
+      BuildWorld(s, now, {eye[0], eye[1], eye[2]}, ref_world, ref_fx);
+      g_mesh_reference = mesh_old;
+      ++checks;
+      if (ref_world.size() != world.size() ||
+          std::memcmp(ref_world.data(), world.data(), world.size() * sizeof(float)) != 0)
+        ++differing;
+    }
+    if (builds == 600) {
+      REXLOG_INFO("[native_x_renderer] Christmas boss: its things built in {:.3f} ms a frame on the render thread "
+                  "({:.3f} at most, {} vertices, D631){}",
+                  build_ms / builds, build_max, world.size() / 12,
+                  check ? fmt::format("; checked against the meshes of before {} times, {} differing", checks, differing)
+                        : std::string());
+      build_ms = build_max = 0, builds = checks = differing = 0;
+    }
+  }
   const uint32_t world_count = uint32_t(world.size() / 12);
   const bool things = Upload(device, context, world_, world_capacity_, world, "NativeXRenderer Christmas boss's things");
 

@@ -113,8 +113,9 @@ void GameMenuPadRaw(const uint8_t* gamepad);  // game_menu.cpp: the controller's
 void ShowGameMenu();
 void ShowPauseMenu();
 void PressBf(const std::vector<uint16_t>& presses);
-bool OnlineBackendSwitchedLately();  // online_services.cpp: a backend switch in the last 20 s
+bool OnlineBackendSwitchedLately();  // online_services.cpp: a backend switch (or its sign in) in the last 20 s
 bool OnlineBackendReady();           // online_services.cpp: signed in again since the last switch
+double OnlineBackendSignInWait(int64_t* mark);  // online_services.cpp: seconds a switch has waited for its sign in
 bool GameDialogsOpen();              // below: one of the game's dialogs is up (its numDialogs)
 bool GameMenuPassing();
 void NoteMatchDevice(bool keyboard);  // game_menu.cpp: the device used in the match, for the HUD's prompts
@@ -170,6 +171,10 @@ struct Driver {
   Clock::time_point dialog_at{};      // when the first of them opened
   int notice_presses = 0;             // our A presses on the autosave notice in this start
   Clock::time_point notice_at{};      // the last of them
+  int64_t login_switch = 0;           // the backend switch whose sign in we asked the game for (its mark)
+  int login_asks = 0;                 // how many times, for that switch
+  Clock::time_point login_at{};       // the last time
+  Clock::time_point login_cmd_at{};   // the last presenceRestartLogin the game's menu sent (its own, or ours)
   Clock::time_point ended_at;
   std::deque<std::string> flash_calls;  // ActionScript calls to make, from the next pad read
   uint32_t ui = 0;                      // the UI object, from the game's own calls
@@ -367,6 +372,32 @@ uint16_t Step() {
       g.stage != Stage::kBoot && g.dialogs > 0 && now >= g.next_press) {
     Press(kA), g.next_press = now + std::chrono::seconds(1);
     REXLOG_INFO("BF menu driver: the backend switch's lost connection notice taken away ({} dialog(s) open)", g.dialogs);
+  }
+  // A backend switch that found no connection to end (online_services.cpp OnlineBackendSignInWait: the game was not
+  // signed in, offline or after a LAN match): 8 s on with no Theater (a switch that ended live connections has it in
+  // about 3 s), the game is asked to sign in as its own sign in notice's A asks it (presenceRequestOnline 1, then
+  // presenceRestartLogin: run r0410h's command log), again every 16 s (an offline sign in gives up in about that), at
+  // most 6 times a switch. Without it a Custom Match hosted on LAN with no internet waited on "Joining your match"
+  // until its 150 s limit every time after the first (15 Dec 2026, players' "stuck on Starting Match"): the first
+  // match's switch is met by the sign in notice's own A, pressed again and again before the game's menu (kTitleDone),
+  // but once a match was played the game is at its menu, its sign in to the unreachable main backend failed, and
+  // nothing asked again (runs r0410f and t7a: 0.4.8.10 and 0.4.8.11-test7).
+  {
+    int64_t mark = 0;
+    const double waited = bf1943::OnlineBackendSignInWait(&mark);
+    if (mark != g.login_switch) g.login_switch = mark, g.login_asks = 0;
+    // Only at the game's own menu (kAtMenu, or after a failed join): before it (kTitleDone) the sign in notice's A
+    // asks again by itself, and a second ask while one sign in ran signed in twice and froze the join's load (run fix1:
+    // "CmTest" in, out, "CmTest2" in, then no frame for 21 s). Never within 16 s of any sign in asked (ours or the
+    // game's menu's own).
+    if (waited > 8 && g.login_asks < 6 && (g.stage == Stage::kAtMenu || g.stage == Stage::kFailed) &&
+        Since(g.login_cmd_at) > 16 && Since(g.notice_at) > 16 && (g.login_asks == 0 || Since(g.login_at) > 16)) {
+      ++g.login_asks, g.login_at = now;
+      g.flash_calls.push_back("cmd:presenceRequestOnline|1");
+      g.flash_calls.push_back("cmd:presenceRestartLogin|undefined");  // (its argument as the menu sends it)
+      REXLOG_INFO("BF menu driver: no sign in {:.0f} s after the backend switch (the game was not signed in): the "
+                  "game asked to sign in (try {} of 6)", waited, g.login_asks);
+    }
   }
   switch (g.stage) {
     case Stage::kReturning:
@@ -777,6 +808,11 @@ REX_HOOK_RAW(sub_826B6628) {
     if (open > 0 && bf1943::g.dialogs == 0) bf1943::g.dialog_at = std::chrono::steady_clock::now();
     bf1943::g.dialogs = open;
   }
+  // A sign in asked (the notice's A, or the driver's own ask after a backend switch): the next ask waits for it.
+  if (const uint32_t n = ctx.r3.u32; n && std::memcmp(base + n, "presenceRestartLogin", 21) == 0) {
+    std::lock_guard<std::mutex> lock(bf1943::g.mutex);
+    bf1943::g.login_cmd_at = std::chrono::steady_clock::now();
+  }
   if (log) {
     auto text = [&](uint32_t p) {
       std::string out;
@@ -931,7 +967,12 @@ REX_HOOK_RAW(sub_8243BB70) {
     if (name == "settingsLoaded") bf1943::g.seen_settings = true;
     if (name == "presenceConnected") bf1943::g.seen_presence = true;
     if (name == "queryBegin") bf1943::g.seen_query = true;
-    if (name == "onStartLoading") bf1943::g.seen_loading = true, bf1943::diagnostics::NoteRoundOver(false);
+    if (name == "onStartLoading") {
+      bf1943::g.seen_loading = true, bf1943::diagnostics::NoteRoundOver(false);
+      // D640: a join's load (BF sends none on a server's own change of map): what the last server's weather left on
+      // the ground (its wetness, its lying snow) is not carried into this one.
+      native_x_renderer::ClearGroundWeather("another server's map is loading");
+    }
     // Between two rounds (weather_audio.cpp): the round's end (the game's WinningTeamIsSet, the end of round screen's
     // winner) and, in a match, the next level's load (playerRoleReady, as on a join's load: runs endnames10, sb_round3,
     // m0472b, the last a change of map with no round's end).

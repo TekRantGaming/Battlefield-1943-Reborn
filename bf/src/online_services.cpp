@@ -236,10 +236,26 @@ bool OnlineBackendReady() {
   return theater > switched &&
          Now() - theater > std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(2)).count();
 }
+// A switch in the last 20 s, or a sign in after one in the last 20 s (a sign in the driver asked for again, below,
+// can come later than 20 s after its switch: its lost connection notice must still be taken away for the join).
 bool OnlineBackendSwitchedLately() {
-  const int64_t switched = g_switched_at.load();
+  const int64_t switched = g_switched_at.load(), theater = g_theater_at.load();
+  const auto two_minutes = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::minutes(2)).count();
+  const int64_t last = theater > switched && theater - switched < two_minutes ? theater : switched;
   return switched &&
-         Now() - switched < std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(20)).count();
+         Now() - last < std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(20)).count();
+}
+// Seconds since the last switch while the game has not reached Theater since it; -1 when none waits (no switch yet, or
+// signed in again). `mark` is that switch's own (a caller counts its tries per switch). The switch signs the game in
+// again only by ending its live connections to EA; a game that was not signed in (offline: its main backend never
+// answered, its sign in given up; or after a LAN match, whose backend went away with its server) has none, so nothing
+// tells it to sign in to the new backend, and a join that waits for it waits for ever (15 Dec 2026, "stuck on Starting
+// Match": a LAN Custom Match offline; the menu driver asks the game itself then, auto_join.cpp).
+double OnlineBackendSignInWait(int64_t* mark) {
+  const int64_t switched = g_switched_at.load(), theater = g_theater_at.load();
+  if (mark) *mark = switched;
+  if (!switched || theater > switched) return -1;
+  return std::chrono::duration<double>(std::chrono::steady_clock::duration(Now() - switched)).count();
 }
 // On a guest thread (live_layers.cpp's XNotifyGetNext, which the game calls all the time): the cut, once asked.
 void PollOnlineBackendSwitch(PPCContext& ctx, uint8_t* base) {

@@ -155,7 +155,7 @@ layout(set = 0, binding = 7) uniform sampler2D cloudDepthTex;  // the view's dep
 
 //@insert sky.fog_ps.5  (sky.cpp.kFogPS, line 2927 at 063ccf5a; class 2; 82cc841e 0.4.8.6 testing, 2c553afc Night Ops performance: the storm's fog and rain look up only where it )
   int fog_off = int(bolt.w + 0.5);  // BF_FOG_PARTS (tests): 8 the ground fog off, 16 the shafts, 32 the rain here, 64 the sea, 128 the horizon's haze (D238); 256: the planar reflection is there (D252); 8192: Fast clouds (the shafts' march halved)
-  if (fog_a.z > 0.0 && fog_b.z > 0.5 && (fog_off & 8) == 0) {
+  if (!FV_SNOW_OUT && fog_a.z > 0.0 && fog_b.z > 0.5 && (fog_off & 8) == 0) {  // (D637: not in the lying snow's own pass)
 //@end
 
 //@insert sky.fog_ps.6  (sky.cpp.kFogPS, line 3147 at 063ccf5a; class 2; 82cc841e 0.4.8.6 testing)
@@ -222,7 +222,7 @@ layout(set = 0, binding = 7) uniform sampler2D cloudDepthTex;  // the view's dep
 //@end
 
 //@insert sky.fog_ps.17  (sky.cpp.kFogPS, line 3765 at 063ccf5a; class 2; 2c553afc Night Ops performance: the storm's fog and rain look up only where it )
-  if (ssr.x > 0.0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05 && (fog_off & 64) == 0) {
+  if (FV_SEA && ssr.x > 0.0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05 && (fog_off & 64) == 0) {
 //@end
 
 //@insert sky.lens_ps.1  (sky.cpp.kLensPS, line 5037 at 063ccf5a; class 2; 2c553afc Night Ops performance: the storm's fog and rain look up only where it ) + sky.lens_ps.2  (sky.cpp.kLensPS, line 5041 at 063ccf5a; class 2; 2c553afc Night Ops performance: the storm's fog and rain look up only where it ), with the lines between them (layout plan step 7: one block)

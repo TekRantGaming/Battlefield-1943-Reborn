@@ -127,6 +127,31 @@ float deck_density(vec2 wp, float alt, float evolve, bool cheap) {
   }
   return c;
 }
+// D624: the clouds' march's variants (Sky::CloudVariant): each switch true here (the whole program, and every other
+// pass that reads the clouds), false in a variant where the frame's constants leave its part out for every texel.
+// (Not the storm field's: its block compiled out moves the march's rounding, some hundreds of texels a frame on
+// NVIDIA, though it runs for none of them.)
+#ifndef CV_MASS
+#define CV_MASS true
+#endif
+#ifndef CV_HURRICANE
+#define CV_HURRICANE true
+#endif
+#ifndef CV_RAIN_CELL
+#define CV_RAIN_CELL true
+#endif
+#ifndef CV_WAKES
+#define CV_WAKES true
+#endif
+#ifndef CV_FLASH
+#define CV_FLASH true
+#endif
+#ifndef CV_MAPS
+#define CV_MAPS true
+#endif
+#ifndef CV_CUBE
+#define CV_CUBE true
+#endif
 float cloud_density(vec3 p, vec3 cam, bool cheap) {
   float coverage = cover_amount(cloud.x), cloud_type = cloud.y, base_altitude = cloud.z, thickness = cloud.w;  // (D294)
   float evolve = drift.z;
@@ -194,7 +219,7 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
   // sky; where the mass is well over what the sky has at rest, that is the storm's cloud (a whole deck, towering),
   // and its eye is where the tracers do not go, not a drawn one.
   float in_mass = 0.0;
-  if (mass_w.w > 0.5) {
+  if (CV_MASS && mass_w.w > 0.5) {
     vec2 muv = (storm_p - mass_w.xy) * mass_w.z;
     vec2 medge = min(muv, 1.0 - muv);
     in_mass = smoothstep(0.0, 0.06, min(medge.x, medge.y));
@@ -268,7 +293,7 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
   // beside them the fair cumulus are as they were. None in the storm's own cloud (it rains by its strength).
 #ifndef OLD_CLOUD_TYPES
   float rain_cell = 0.0;
-  if (cloud_kinds.y < 1.5) {
+  if (CV_RAIN_CELL && cloud_kinds.y < 1.5) {
     // (Read at 4 km of the world to a tile: at the cumulus's 13 km a cell was some 7 km across, one or none in sight,
     // run d290_a_rain.)
     float rf = textureLod(weatherTex, wp / 12000.0 + vec2(0.71, 0.37), 0.0).g;
@@ -282,7 +307,7 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
   // further out than the eye clears the sky's own, so a ring of the ordinary low clouds, on their own base 400 m under
   // the storm's, hung under the deck round the eye, sunlit down it: from outside a bright lump under the storm's middle
   // (the user, 23 Nov 2026: "The underside of the center of the storm protrudes like a nipple"; runs rp_a, d234v3).)
-  float round_eye = storm_b.z > 1.5 && storm_b.z < 2.5
+  float round_eye = CV_HURRICANE && storm_b.z > 1.5 && storm_b.z < 2.5
       ? 1.0 - smoothstep(1.2, 1.8, length(storm_p - storm_a.xy) / max(storm_a.z, 1.0)) : 0.0;
   local_type = mix(local_type, 1.0, max(storm_type, round_eye));
   // D271 (the user, 30 Nov 2026: "those clouds look indented upward, or almost curved like an umbrella"): the base
@@ -302,7 +327,7 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
   // giant cylinder vs a swirling hurricane"): a level-sized storm a kilometre or two across filled the layer's whole
   // depth, 2.8 km, taller than it was wide. Its cloud is no deeper than three tenths of its rain shield's radius at
   // the eye's wall, and under half of that at its edge: a disc that rises to the wall, as the real one's deck does.
-  float hurricane = storm_b.z > 1.5 && storm_b.z < 2.5 ? 1.0 : 0.0;
+  float hurricane = CV_HURRICANE && storm_b.z > 1.5 && storm_b.z < 2.5 ? 1.0 : 0.0;
   if (hurricane > 0.5 && (storm > 0.0 || round_eye > 0.0)) {  // (D234: round its eye as well: no taller than the wall)
     float flat_h = clamp(0.30 * storm_a.w / max(misc.z, 1e-3), 220.0, thickness);
     flat_h *= mix(1.0, 0.45, smoothstep(0.25, 0.95, length(storm_p - storm_a.xy) / max(storm_a.w, 1.0)));

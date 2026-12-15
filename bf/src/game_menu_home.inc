@@ -190,12 +190,15 @@
       if (EventPasses(quick_event_, sv)) ++(sv.needs_update ? waiting : others);
     if (waiting && !others)
       return TR("The community servers have not updated to the new version yet. Play on the official Reborn servers instead.");
+    if (quick_event_ == kEventChristmas && !others)  // (the server type page's Christmas Event card, 15 Dec 2026)
+      return TR("The Christmas Event is not running right now. Try again later, or choose another kind.");
     return quick_event_ == kEventAll
                ? std::string(TR("No server has room right now. Try again in a moment, or open the server browser."))
                : TRF("No {} server has room right now. Try again in a moment, or choose another kind.",
                      quick_event_ == kEventNight      ? TR("Night Ops")
                      : quick_event_ == kEventDaybreak ? TR("Daybreak")
                      : quick_event_ == kEventReborn   ? TR("Reborn Operations")
+                     : quick_event_ == kEventChristmas ? TR("Christmas Event")
                                                       : TR("Classic"));
   }
   // The server browser, at once (until v0.4.0 a playstyle question came first: Modern is gone, TekRantGaming, 13 Nov

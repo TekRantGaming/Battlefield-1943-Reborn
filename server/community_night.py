@@ -115,6 +115,7 @@ class CommunityNight:
         self.map_name, self.map_looked = default_map or '', -10.0
         self.cfg, self.cfg_stamp, self.looked = {}, None, 0.0
         self.songs, self.song_errors = {}, {}  # path -> Song, path -> (its time, the error said)
+        self.refused = set()  # music a community server may not stream (gmhost.py music_check), said once each
         self.song = None  # the song playing
         self.cur = None   # what plays: (path, theme, flags)
         self.playing, self.play, self.t0, self.sent = False, 0, 0.0, 0
@@ -164,6 +165,13 @@ class CommunityNight:
             return None
         if not os.path.isabs(music):
             music = os.path.join(self.folder, music)
+        allowed = getattr(self.host, 'music_allowed', None)  # (gmhost.py music_check: a community server's own event music)
+        if allowed and not allowed(music):
+            if music not in self.refused:
+                self.refused.add(music)
+                self.host.note('community night: %s is not the package\'s own event music (server/event): a community '
+                               'server plays only that' % music)
+            return None
         song = self.songs.get(music)
         try:
             stamp = os.path.getmtime(music)

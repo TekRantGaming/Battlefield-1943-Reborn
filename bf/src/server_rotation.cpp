@@ -46,6 +46,7 @@
 #include "ctf.h"
 #include "xmas_frozen.h"
 #include "xmas_frozen_shared.h"
+#include "level_variants.h"  // LastLevelFolder: the server's first level, Wake Island Frozen in its place
 #include "rotation_deck.h"
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -519,6 +520,12 @@ uint32_t ServerDamageSeen(std::string* what);  // game_fixes.cpp: damage its gua
                "({}; bf_server_restart_when_damaged)",
                when, what);
   rex::log::Flush();
+  // (Windows: TerminateProcess, not _Exit, as bots.cpp's navbuild exit. _Exit still unloads the DLLs: the null GPU's
+  // teardown aborted in one, and the crash report it set off hung under the loader lock, the process left standing with
+  // its port and its manager waiting: xmas-crash soak2, 14 Dec 2026, 6 minutes until it was closed by hand.)
+#if defined(_WIN32)
+  TerminateProcess(GetCurrentProcess(), 3u);
+#endif
   std::_Exit(3);
 }
 // Each tick: a damaged server with nobody on ends at once (checked once a second).
@@ -1241,6 +1248,7 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::xmas_presents::ServerTick(ctx, base);  // xmas_presents.cpp: Present Run (the event server's)
   EditorReload(ctx, base);
   std::string next;
+  bool refreeze = false;  // the server's first level again, as Wake Island Frozen (below)
   {
     std::lock_guard lock(g.mutex);
     Parse();
@@ -1250,6 +1258,30 @@ REX_HOOK_RAW(sub_824123F0) {
       g.started_logged = true, g.first_tick = now;
       WriteCurrent(g.levels[0]);
       StartEventsLocked(g.levels[0]);  // Reborn Operations: the first round's time
+    }
+    // Wake Island Frozen for the server's first round too (TekRantGaming, 15 Dec 2026: "the frozen ice lagoon is missing
+    // from wake island"): the first level is the server's -level, never asked through frozen::LevelFor, so a server
+    // that starts on Wake Island played its first round unfrozen. In the first 60 s (the host writes the switch file
+    // once it starts), a plain Wake Island with the switch on loads again as Wake Island Frozen, the same round: the
+    // rotation does not move on.
+    static bool first_checked = false;
+    if (!first_checked && !g.pending && now - g.first_tick < std::chrono::seconds(60)) {
+      const std::string here = g.levels[g.index % g.levels.size()];
+      const std::string folder = bf1943::LastLevelFolder();
+      if (folder.empty()) {
+        // (the level's archive not opened yet: the rotation's first tick can come before it; asked again next tick)
+      } else if (folder != bf1943::frozen::kBaseFolder) {
+        first_checked = true;  // not Wake Island: nothing to do
+        REXLOG_INFO("BF rotation: the first level's folder is {}: no Wake Island Frozen to put in its place", folder);
+      } else if (const std::string want = bf1943::frozen::LevelFor(here); !SameLevel(want, here)) {
+        first_checked = true, refreeze = true, next = want;
+        g.changed_from = here, g.changed_at = now;  // the game's own restart of plain Wake Island is dropped
+      }
+    } else if (!first_checked) {
+      first_checked = true;
+      if (now - g.first_tick >= std::chrono::seconds(60))
+        REXLOG_INFO("BF rotation: 60 s after the first tick: the first level stays as it is (folder {}, Frozen {})",
+                    bf1943::LastLevelFolder(), bf1943::frozen::ModeOn() ? "on" : "off");
     }
     // Reborn Operations: once a second, whether a player is on (bots.cpp counts them; a server without bots says not
     // known, and its rounds count as played), for the rounds nobody played.
@@ -1289,8 +1321,25 @@ REX_HOOK_RAW(sub_824123F0) {
       }
     }
 #endif
-    if (!g.pending || now < g.due) return;
-    next = bf1943::frozen::LevelFor(NextLevelLocked());  // Wake Island Frozen in Wake Island's place when it is on
+    if (!refreeze) {
+      if (!g.pending || now < g.due) return;
+      next = bf1943::frozen::LevelFor(NextLevelLocked());  // Wake Island Frozen in Wake Island's place when it is on
+    }
+  }
+  if (refreeze) {
+    const uint32_t name = LevelNameString(base, next);
+    if (!name) return;
+    PPCContext call = ctx;
+    call.r3.u64 = name;
+    call.r4.u64 = 1;
+    __imp__sub_823F7168(call, base);
+    bf1943::NoteLevelChange();
+    bf1943::TeamBalanceLevelChange();
+    bf1943::BotsLevelChange();
+    REXLOG_INFO("BF rotation: the server started on Wake Island with Wake Island Frozen on: its first round loads again "
+                "as {} ({})", TitleOf(next), next);
+    WriteCurrent(next);
+    return;
   }
   // The name first: the game's own restart was held, so without this change the server would stay on the end of
   // round screen (no guest memory: tried again on the next tick).

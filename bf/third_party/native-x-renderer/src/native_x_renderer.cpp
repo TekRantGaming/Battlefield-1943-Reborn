@@ -154,6 +154,7 @@ void NightLamps(const NightLamp* lamps, uint32_t count) { renderer::NightLamps(l
 void SetWorldState(const WorldState& state) { renderer::SetWorldState(state); }
 WorldState CurrentWorldState() { return renderer::CurrentWorldState(); }
 void SnapWorld(double seconds) { renderer::SnapWorld(seconds); }
+void ClearGroundWeather(const char* why) { renderer::ClearGroundWeather(why); }
 void SetSkyDisco(const Disco& disco);  // sky.cpp
 void SetDisco(const Disco& disco) { SetSkyDisco(disco); }  // Community Night 1 (sky.cpp)
 void NightModels(const NightModelLamps* models, uint32_t count) { renderer::NightModels(models, count); }

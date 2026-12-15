@@ -339,12 +339,18 @@ function New-ServerPackage([string]$sname, [bool]$official) {
     $sv = Join-Path $s "server"
     New-Item -ItemType Directory -Force (Join-Path $sv "manager_ui") | Out-Null
     Copy-Item (Join-Path $root "server\plasma.py"), (Join-Path $root "server\ed25519.py"), (Join-Path $root "server\stats.py"), (Join-Path $root "server\player_stats.py"), (Join-Path $root "server\text_filter.py"), (Join-Path $root "server\gmhost.py"), (Join-Path $root "server\manager.py"), (Join-Path $root "server\bans.py"), (Join-Path $root "server\dashboard.py"), (Join-Path $root "server\botdata.py") $sv
-    # Community Night 1 (server\community_night.py, an event): the official servers only; a host without it runs none.
     # The Christmas event's modes (server\xmas_boss.py, the Wake Island boss; server\xmas_coral.py, Santa's Air Raid;
-    # server\xmas_presents.py, Present Run on Iwo Jima; server\xmas_frozen.py, Wake Island Frozen's switch):
-    # the same, official servers only (gmhost.py runs neither without them; 10 Dec 2026: the first test package lacked them).
-    if ($official) {
-        Copy-Item (Join-Path $root "server\community_night.py"), (Join-Path $root "server\xmas_boss.py"), (Join-Path $root "server\xmas_coral.py"), (Join-Path $root "server\xmas_presents.py"), (Join-Path $root "server\xmas_frozen.py"), (Join-Path $root "server\xmas_ctf.py") $sv
+    # server\xmas_presents.py, Present Run on Iwo Jima; server\xmas_frozen.py, Wake Island Frozen's switch), Capture
+    # the Flag (server\xmas_ctf.py) and Community Night (server\community_night.py, the Wake Island light show), with
+    # the event's music (server\event): in every server package since 0.4.8.11 (TekRantGaming, 15 Dec 2026: the
+    # Christmas event and Capture the Flag are community servers' options too; the music is copyright free and ours to
+    # share). Before, the official package's only (gmhost.py runs none of them without their files).
+    Copy-Item (Join-Path $root "server\community_night.py"), (Join-Path $root "server\xmas_boss.py"), (Join-Path $root "server\xmas_coral.py"), (Join-Path $root "server\xmas_presents.py"), (Join-Path $root "server\xmas_frozen.py"), (Join-Path $root "server\xmas_ctf.py") $sv
+    New-Item -ItemType Directory -Force (Join-Path $sv "event") | Out-Null
+    foreach ($f in 'xmas_boss_fight.bfmusic', 'xmas_boss_win.bfmusic', 'xmas_boss_lose.bfmusic', 'xmas_boss_music.json', 'kinetic_krampus.bfmusic', 'christmas_show.json') {
+        $from = Join-Path $root "server\event\$f"
+        if (-not (Test-Path $from)) { throw "the Christmas event's file $from is missing" }
+        Copy-Item $from (Join-Path $sv "event")
     }
     Copy-Item (Join-Path $root "server\manager_ui\index.html"), (Join-Path $root "server\manager_ui\dash.js"), (Join-Path $root "server\manager_ui\public.html") (Join-Path $sv "manager_ui")
     Copy-Item (Join-Path $root "tools\server_package\open_firewall.ps1") $s

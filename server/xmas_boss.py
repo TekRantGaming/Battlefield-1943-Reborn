@@ -8,7 +8,7 @@ Switched on by the event server's events.json (the file gmhost.py --events-file 
 or with its tuning and music:
 
     {"christmas": true, "boss": {"hp_scale": 1.0, "carrier_scale": 1.0, "attack_scale": 1.0,
-                                 "match_seconds": 900, "music": "xmas_boss_music.json", "volume": 1.0}}
+                                 "match_seconds": 900, "music": "xmas_boss_music.json", "volume": 1.0, "calm_db": 4}}
 
 (match_seconds: the normal match before the fight, 900 (15 minutes) by default (xmas_boss_shared.h's kMatchLimit;
 TekRantGaming, 14 Dec 2026), 60 to 3600.)
@@ -23,8 +23,14 @@ TekRantGaming, 14 Dec 2026), 60 to 3600.)
   points in xmas_boss_music.json, a path absolute or from the events file's folder) streamed on the Community Night
   link (comms kind 13): the fight file from the tree's rise (its slow opening; the roar on the first hit at 0:26), its
   loop for as long as the fight lasts, into its rage section at the third stage (the hurricane; flags bit 1), then the
-  win or lose ending (lose for a sunk carrier and for the fight's 10 minutes running out, ending 4). The track stays
-  on the event server: no game ships it.
+  win or lose ending (lose for a sunk carrier and for the fight's 10 minutes running out, ending 4). No game ships
+  it; since 0.4.8.11 every server package does (server/event: the music is copyright free and ours to share,
+  TekRantGaming, 15 Dec 2026), so community servers run the event too; a community host streams only those files
+  (gmhost.py music_check).
+- The fight's music before its rage plays calm_db louder (4 dB by default, 0 to 10; TekRantGaming, 15 Dec 2026: "the
+  music only played on the 3rd stage"): the track was taken to -28 dB RMS as a whole, its rage the loudest part, so in
+  a full server's fight the rise and the loop went under the guns and only the rage was heard. The level eases (about
+  a third of a second) into the rage's own as it enters, and the endings play as they are.
 """
 import asyncio
 import json
@@ -38,6 +44,7 @@ MUSIC_VERSION = 2
 LOOK = 6
 STATE_FRESH = 3.0
 STATE_VERSIONS = (1, 2)
+CALM_DB = 4.0
 # The phases (bf/src/xmas_boss_shared.h).
 OFF, MATCH, AWAKEN, FIGHT, SAVED, LOST, OVER = range(7)
 
@@ -79,6 +86,7 @@ class XmasBoss:
         self.raging = self.in_rage = False
         self.task = None
         self.volume = 1.0
+        self.level, self.calm = 1.0, 1.0  # the music's level now and before the rage (calm_db), times its gain
 
     # ---- the switch (gmhost.Comms.read_events_file)
     def set_config(self, value, events_file):
@@ -179,6 +187,11 @@ class XmasBoss:
             return self.fight is not None
         self.music_key = path
         self.fight = self.win = self.lose = None
+        allowed = getattr(self.host, 'music_allowed', None)  # (gmhost.py music_check: a community server's own event music)
+        if allowed and not allowed(path):
+            self.host.note('xmas boss: no music (%s is not the package\'s own event music, server/event: a community '
+                           'server plays only that)' % path)
+            return False
         try:
             with open(path, encoding='utf-8') as f:
                 self.cues = json.load(f)
@@ -217,6 +230,12 @@ class XmasBoss:
             return
         self.song = {'fight': self.fight, 'win': self.win, 'lose': self.lose}[want]
         self.volume = float((self.cfg or {}).get('volume', 1.0))
+        try:
+            calm_db = min(10.0, max(0.0, float((self.cfg or {}).get('calm_db', CALM_DB))))
+        except (TypeError, ValueError):
+            calm_db = CALM_DB
+        self.calm = 10 ** (calm_db / 20.0)
+        self.level = self.calm if want == 'fight' else 1.0
         self.raging = self.in_rage = False
         self.pos, self.sent, self.ended = 0, 0, False
         self.playing, self.play = True, self.play % 0xFFFF + 1
@@ -271,13 +290,15 @@ class XmasBoss:
             if time.monotonic() < self.t0:
                 continue
             due = int((time.monotonic() - self.t0) / self.song.seconds) + 1
-            gain = self.song.gain * max(0.0, min(2.0, self.volume))
             while self.sent < due and self.playing:
                 data = self.next_frame()
                 if data is None:
                     self.playing = False
                     self.host.note('xmas boss: the %s ending played' % self.cue)
                     break
+                target = self.calm if self.song is self.fight and not self.in_rage else 1.0
+                self.level += (target - self.level) * 0.07  # (each 24 ms frame: about a third of a second)
+                gain = min(4.0, self.song.gain * max(0.0, min(2.0, self.volume)) * self.level)
                 cur = struct.pack('>IH', self.sent, len(data) - LOOK) + data
                 parts = [p for p in (last, cur) if p]
                 body = struct.pack('>BBHfBBB', MUSIC_VERSION, 1, self.play, gain, len(parts), 0, 0) + b''.join(parts)

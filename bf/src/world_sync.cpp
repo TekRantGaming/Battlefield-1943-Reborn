@@ -129,6 +129,7 @@ int g_back_sends = 0;  // Night Ops' "Back to Night Ops": asked until an answer 
 std::atomic<bool> g_started{false};
 std::atomic<bool> g_classic_world{false};  // SetClassicWorld: the joined server was listed as Classic
 std::atomic<bool> g_joined_reborn{false};  // SetJoinedReborn: the joined server is a Reborn (official) one
+std::atomic<bool> g_joined_event{false};   // SetJoinedEvent: the joined server runs the Christmas event (0.4.8.11)
 
 // The pings (g_mutex): this game's own, and the host's list of every player's (names lower case, without a clan tag).
 std::atomic<int> g_own_ping{-1};
@@ -1063,7 +1064,7 @@ void NoteJoined(const std::string& address) {
     g_status.classic = false;
   }
   if (address.empty()) g_classic_world = false;
-  g_joined_reborn = false;  // (the join's SetJoinedReborn follows)
+  g_joined_reborn = false, g_joined_event = false;  // (the join's SetJoinedReborn and SetJoinedEvent follow)
   if (!address.empty()) StartOnce();
 }
 
@@ -1080,6 +1081,14 @@ void SetJoinedReborn(bool reborn) {
 }
 
 bool JoinedReborn() { return g_joined_reborn.load(); }
+
+void SetJoinedEvent(bool event) {
+  g_joined_event = event;
+  if (event)
+    REXLOG_INFO("BF world: the joined server runs the Christmas event (listed so by the main backend): its event taken");
+}
+
+bool JoinedEvent() { return g_joined_event.load(); }
 
 std::string JoinedHost() {
   std::lock_guard lock(g_mutex);

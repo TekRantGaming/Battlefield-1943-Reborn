@@ -5564,7 +5564,19 @@ void DrawPath::KeepXmasDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modi
                   listed && world <= 252 ? c[(world + 2) * 4 + 3] : 0.0f, listed && world <= 252 ? c[world * 4 + 1] : 0.0f,
                   listed && world <= 252 ? c[(world + 1) * 4 + 1] : 0.0f, listed && world <= 252 ? c[(world + 2) * 4 + 1] : 0.0f);
   }
-  if (xmas_draws_.size() >= 512 || (xmas_palm_failed_ >> xmas_location_) & 1) return;
+  // NXR_XMAS_PALM_REDRAW=0 (tests, hotfix 0.4.8.11): the palms' bulbs not drawn again on their trunks (their lights
+  // in the night pass stay), to time what keeping and drawing them costs.
+  static const bool redraw = [] {
+    const char* v = std::getenv("NXR_XMAS_PALM_REDRAW");
+    return !(v && *v == '0');
+  }();
+  if (!redraw || xmas_draws_.size() >= 512 || (xmas_palm_failed_ >> xmas_location_) & 1) return;
+  const auto kept_start = std::chrono::steady_clock::now();
+  struct KeptTime {
+    std::chrono::steady_clock::time_point start;
+    double& into;
+    ~KeptTime() { into += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
+  } kept_time{kept_start, xmas_keep_ms_};
   RefCntAutoPtr<IShader>& ps = xmas_palm_ps_[xmas_location_];
   if (!ps) {
     ps = CreateChristmasPalmShader(device_->device(), xmas_location_);
@@ -5928,6 +5940,8 @@ uint32_t DrawPath::DrawSurfaceMask(ITextureView* mask, ITextureView* depth) {
 
 uint32_t DrawPath::DrawXmasPalms(ITextureView* color, ITextureView* depth) {
   uint32_t drawn = 0;
+  const auto draw_start = std::chrono::steady_clock::now();
+  const size_t kept_bytes = xmas_data_.size(), kept_draws = xmas_draws_.size();
   if (color && depth && !xmas_draws_.empty()) {
     Recorder& recorder = device_->recorder();
     const TextureDesc& cd = color->GetTexture()->GetDesc();
@@ -5986,6 +6000,20 @@ uint32_t DrawPath::DrawXmasPalms(ITextureView* color, ITextureView* depth) {
   }
   xmas_draws_.clear();
   xmas_data_.clear();
+  // Hotfix 0.4.8.11: what the palms' bulbs cost the render thread, every 600 frames they are drawn: the draws kept
+  // and drawn a frame, the constants copied for them, and the CPU time keeping (KeepXmasDraw) and drawing them took.
+  xmas_stat_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_start).count();
+  xmas_stat_kept_ += kept_draws, xmas_stat_drawn_ += drawn, xmas_stat_bytes_ += kept_bytes;
+  if (++xmas_stat_frames_ >= 600) {
+    const double n = double(xmas_stat_frames_);
+    REXLOG_INFO("[native_x_renderer] Christmas palm lights: {:.1f} draws kept and {:.1f} drawn a frame, {:.0f} KB of "
+                "their constants copied a frame; the render thread's time {:.3f} ms a frame keeping them, {:.3f} ms "
+                "drawing them (over {} frames)",
+                double(xmas_stat_kept_) / n, double(xmas_stat_drawn_) / n, double(xmas_stat_bytes_) / n / 1024.0,
+                xmas_keep_ms_ / n, xmas_stat_ms_ / n, xmas_stat_frames_);
+    xmas_stat_frames_ = 0, xmas_stat_kept_ = xmas_stat_drawn_ = xmas_stat_bytes_ = 0;
+    xmas_stat_ms_ = xmas_keep_ms_ = 0.0;
+  }
   return drawn;
 }
 

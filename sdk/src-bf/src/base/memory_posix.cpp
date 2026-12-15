@@ -11,6 +11,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <array>
 #include <cerrno>
 #include <cstddef>
@@ -228,10 +229,18 @@ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_ty
   return result != MAP_FAILED ? result : nullptr;
 }
 
+namespace {
+std::atomic<uint64_t> g_host_page_changes{0};
+}  // namespace
+uint64_t HostPageChanges() { return g_host_page_changes.load(std::memory_order_acquire); }
+void NoteHostPageChange() { g_host_page_changes.fetch_add(1, std::memory_order_acq_rel); }
+
 bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocation_type) {
   switch (deallocation_type) {
     case DeallocationType::kDecommit: {
-      if (mprotect(base_address, length, PROT_NONE) != 0) {
+      const bool taken = mprotect(base_address, length, PROT_NONE) == 0;
+      NoteHostPageChange();
+      if (!taken) {
         return false;
       }
 #if defined(MADV_DONTNEED)
@@ -240,7 +249,9 @@ bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocati
       return true;
     }
     case DeallocationType::kRelease: {
-      return munmap(base_address, length) == 0;
+      const bool released = munmap(base_address, length) == 0;
+      NoteHostPageChange();
+      return released;
     }
     default:
       REX_ASSERT_ALWAYS();
@@ -271,6 +282,7 @@ bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* o
 
   const int prot = ToPosixProtectFlags(access);
   int ret = mprotect(base_address, length, prot);
+  NoteHostPageChange();
   if (ret != 0) {
     REXSYS_ERROR("mprotect({}, 0x{:X}, {}) failed with {} ({})", base_address, length, prot,
                  strerror(errno), errno);
