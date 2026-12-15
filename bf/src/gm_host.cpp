@@ -2303,6 +2303,12 @@ void GmHostStart() {
     // to, whatever else holds those ports on this PC (on the Hetzner box, the live official backend: 25 Nov 2026).
     if (!StartLanBackend()) {
       REXLOG_ERROR("BF GM host: not started: this LAN match's own backend could not start");
+      // Said to the host's game (private_match.cpp status.json): its Custom Match page shows why at once. Without it
+      // the page waited on "Loading the map" with no word until its 150 s limit (15 Dec 2026, a test's LAN match
+      // started while another held TCP 18241).
+      Status st;
+      st.state = "no backend", st.why = "the LAN match's own backend: a port is taken";
+      WriteStatus(st);
       return;
     }
     std::thread(Serve).detach();

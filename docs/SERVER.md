@@ -65,9 +65,10 @@ starts its servers by itself. The page answers only on the PC itself, unless you
 other machines. On the PC itself it opens as it is. Through an SSH tunnel with no password set, sign in with the code
 that `manager.py code` (Linux: `bf1943-server code`) prints on the server.
 
-## Classic or Reborn Operations
+## Classic, Reborn Operations or Christmas Event
 
-Each server is one of two kinds, the **Kind of server** choice in its settings (0.4.8.6):
+Each server is one of three kinds, the **Kind of server** choice in its settings (0.4.8.6; Christmas Event since
+0.4.8.11):
 
 - **Classic**: the original game as it was in 2009. Its world is locked: no day and night, no weather system, the
   original sky and afternoon, and admins can't change it with F9. That is what players pick a Classic server for.
@@ -78,6 +79,24 @@ Each server is one of two kinds, the **Kind of server** choice in its settings (
   - **Your own world**: every setting under [Time of day and weather](#time-of-day-and-weather) is yours: day and night
     or a fixed hour, storms, light weather or none, the original game's sky (Weather off), fog, clouds and wind. The
     browser lists it under Reborn Operations. (Before 0.4.8.9 this was Classic's **Customise the world**.)
+  - **Capture the Flag on Guadalcanal (early access, 0.4.8.11)**: tick it and Guadalcanal rounds play Capture the
+    Flag instead of Conquest: 15 minutes, or the first team to 3 captures; equal captures at the end is a draw. Your
+    other maps play as before. **It is in early access**: only on Reborn Operations servers, only on Guadalcanal for
+    now, only on Windows servers (the Linux server package doesn't have it yet), and planned to be a full feature soon. **Bots don't play it properly yet**, so it is best with players. With
+    Guadalcanal not in your maps it does nothing.
+- **Christmas Event** (0.4.8.11): the same Christmas event as our official event server, on your own maps, in their
+  order. A permanent option: the official event runs until 31 December 2026, and community servers can run it for
+  as long as they like after that.
+  - **Wake Island**: Wake Island Frozen, with the boss fight and its Christmas light show.
+  - **Coral Sea**: Santa's Air Raid, a 10 minute points race in the air, at dawn.
+  - **Iwo Jima**: Present Run.
+  - **Guadalcanal**: Conquest with the Christmas look.
+
+  Players see the snow, the lights, the trees and the Christmas look and hear the event's music; the browser lists the
+  server under the **Christmas Event** card, not under Reborn Operations. The time of day and the weather are the
+  event's own. The event's files are in the package (`server/event`: the boss fight's music and the light show's);
+  a community server streams only those, never other music. The browser lists a community server as running the
+  event only when its files pass the main backend's build check, as every listed server must.
 
 Reborn Operations rounds are played as **Night Ops** (18:30, a storm building as the tickets fall), **Daybreak**
 (06:10, just after sunrise, the same storm) and **Daytime (Classic)** (the original game's daytime look and sky, as on a Classic server, no storm). Each round's map and time are dealt by
@@ -164,12 +183,15 @@ decides every move; a game only asks. The whole design is in [SQUADS.md](SQUADS.
 - The manager and `gmhost.py` must be updated together: a new manager starts an older `gmhost.py` with
   `--squad-inbox`, which it does not know, and the host stops at once.
 
-## Events: Christmas (official servers, from 0.4.8.10)
+## Events: Christmas (official servers from 0.4.8.10, every server from 0.4.8.11)
 
 The Christmas event (snowy dusk, snow, trees, snowmen, tinsel) is turned on and off by the server, never by players'
-own clocks. Write `{"christmas": true}` to `events.json` next to the server's broadcast file (or the file
-`gmhost.py --events-file` names); `false`, or no file, turns it off. The host reads it every 2 s and tells every
-player in the match. Games take it only from official Reborn servers, so on a community server it does nothing.
+own clocks. On a community server, choose **Christmas Event** as the kind of server (above): the manager writes the
+events file (`server_events.json` in the server's log folder) and starts the host with it. By hand: write
+`{"christmas": true}` to `events.json` next to the server's broadcast file (or the file `gmhost.py --events-file`
+names); `false`, or no file, turns it off. The host reads it every 2 s and tells every player in the match. Games
+take it from official Reborn servers, and since 0.4.8.11 from community servers the main backend lists as running
+the event (joined from the browser, Quick Play or Direct Connect through the main backend; never a LAN match).
 Details: [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md).
 
 ## Dashboard

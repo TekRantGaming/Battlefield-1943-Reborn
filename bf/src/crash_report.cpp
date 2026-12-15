@@ -249,7 +249,7 @@ std::string ReportText(const char* kind, EXCEPTION_POINTERS* ep, const std::stri
   return out + calls + "\n";
 }
 
-void WriteReport(const char* kind, EXCEPTION_POINTERS* ep, const std::string& reason) {
+void WriteReport(const char* kind, EXCEPTION_POINTERS* ep, const std::string& reason, const std::string* body = nullptr) {
   if (g_dir.empty() || g_writing.exchange(true)) return;
   std::error_code ec;
   std::filesystem::create_directories(g_dir, ec);
@@ -258,7 +258,7 @@ void WriteReport(const char* kind, EXCEPTION_POINTERS* ep, const std::string& re
   // The text first (the minidump can take seconds, and the log is what players send).
   // This run's log in the logs folder (run_logs.h): the report and its log tied by name.
   const char* log = run_logs::ThisRunName();
-  const std::string text = ReportText(kind, ep, reason) + "Minidump: " + dmp.filename().string() + "\n" +
+  const std::string text = (body ? *body : ReportText(kind, ep, reason)) + "Minidump: " + dmp.filename().string() + "\n" +
                            (*log ? std::string("Log: logs\\") + log + "\n" : std::string());
   if (FILE* f = _wfopen(txt.wstring().c_str(), L"w")) {
     std::fputs(text.c_str(), f);
@@ -346,6 +346,9 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
   REXLOG_INFO("BF crash reports: on (crashes folder in the user data)");
   LogOverlays("", false);  // the hooks in already; later ones: the poll above and the first game frame
 }
+
+// The game ending itself (guest_exit.cpp): the report it built, as a crash's (the text, the log lines, a minidump).
+void WriteGuestExitReport(const std::string& text) { WriteReport("exit", nullptr, "", &text); }
 
 // The guest's null page (guest 0x0 to 0xFFFF; the runtime keeps it without access, protect_zero): a read there gives
 // zeros instead of a crash, each one logged (the first 16 with the game function, then a count). 12 Nov 2026: a
@@ -835,6 +838,13 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
 }
 
 void NoteGuestFrame() { g_last_frame_ms = NowMs(); }
+
+// The game ending itself (guest_exit.cpp): the report it built, written as a crash report's text.
+void WriteGuestExitReport(const std::string& text) {
+  if (g_dir.empty() || g_writing.exchange(true)) return;
+  WriteText("exit", text);
+  g_writing = false;
+}
 // Linux: reserved guest memory already reads as zeros, so the Windows stray read guard gives no pages here.
 bool StrayReadPage(uint32_t) { return false; }
 // Linux: null page reads are not counted (the page is readable, no trap).

@@ -2458,11 +2458,18 @@ void Device::ReleaseSwapChain() {
 
 double Device::WaitForFramesInFlight() {
   // NXR_FRAMES_IN_FLIGHT=1..4 (opt-linux pacing tests, 14 Dec 2026): another depth than kMaxFramesInFlight.
-  static const uint64_t in_flight = [] {
+  static const uint64_t forced = [] {
     const char* v = std::getenv("NXR_FRAMES_IN_FLIGHT");
     const int n = v ? std::atoi(v) : 0;
-    return n >= 1 && n <= 4 ? uint64_t(n) : kMaxFramesInFlight;
+    return n >= 1 && n <= 4 ? uint64_t(n) : uint64_t(0);
   }();
+  uint64_t in_flight = forced ? forced : kMaxFramesInFlight;
+  // D630: shallower while the game's read backs come (one queued in the last read_back_frames_ frames).
+  if (!forced && read_back_depth_ && read_back_depth_ < in_flight &&
+      last_read_back_frame_.load(std::memory_order_relaxed) + read_back_frames_ >= frame_) {
+    in_flight = read_back_depth_;
+    read_back_depth_frames_.fetch_add(1, std::memory_order_relaxed);
+  }
   if (frame_ <= in_flight) return 0.0;
   auto start = std::chrono::steady_clock::now();
   frame_fence_->Wait(frame_ - in_flight);

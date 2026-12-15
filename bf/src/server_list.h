@@ -120,6 +120,11 @@ struct ServerInfo {
   // The browser's two kinds: Classic, or Reborn Operations (one of these servers, or a Night Ops or Daybreak server of
   // before, which lists with them).
   bool RebornOperations() const { return reborn_ops || night || daybreak; }
+  // Running the Christmas event now (15 Dec 2026, the backend's "christmas": what its host says, gmhost.py
+  // christmas_listed; official servers only until community ones may run it): listed under the server type page's
+  // Christmas Event card alone (TekRantGaming: "I want our Christmas event to live solely in there"), never under Classic
+  // or Reborn Operations, though it is a Reborn Operations server too. An older backend never says it.
+  bool christmas = false;
   std::string region;  // where it is, a region code (regions.h); empty: not said (an older server)
   int tick_hz = 0;     // its tick rate; 0: not said
   // 0.4.1: a server is only listed, found and joined by a game simulating at its rate (a server that says none runs
@@ -657,6 +662,7 @@ class ServerList {
     s.reborn_ops = kNightOps && JsonField(obj, "event") == "reborn_ops";
     if (s.reborn_ops) s.times = JsonField(obj, "times"), s.next_time = JsonField(obj, "next_time");
     s.custom_world = s.reborn_ops && JsonField(obj, "custom_world") == "true";
+    s.christmas = JsonField(obj, "christmas") == "true";
     s.region = JsonField(obj, "region");
     s.tick_hz = std::atoi(JsonField(obj, "tick").c_str());
     s.version = JsonField(obj, "version");

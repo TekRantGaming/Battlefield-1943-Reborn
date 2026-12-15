@@ -43,6 +43,10 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <future>
+#include <map>
+#include <string>
+#include <utility>
 #include <thread>
 #include <vector>
 
@@ -76,6 +80,12 @@ class Sky {
     bool old_cloud_density = false;  // BF_CLOUD_DENSITY_AB (tests): the cloud's shape looked up for every sample
     int fog_parts_off = 0;  // BF_FOG_PARTS (tests): parts of the fog pass off (8, 16, 32, 64: sky.cpp's kFogPS)
     bool old_rain_order = false;  // BF_FOG_AB (tests): the rain's cover looked up for every pixel, as before
+    bool fog_ref = false;  // BF_FOG_REF_AB (tests, D622): this pass drawn by the reference shader (BF_FOG_CHECK_REF)
+    bool cloud_ref = false;  // BF_CLOUD_REF_AB (tests, D622): the clouds' march by the reference shader (BF_CLOUD_CHECK_REF)
+    bool fog_full = false;  // BF_FOG_VARIANT_AB (tests, D623): the whole fog pass this frame, not its variant
+    bool curtains_off = false;  // D639: the rain's far shafts (the snow's far curtains) left out (the Christmas event)
+    bool snow_split = true;  // D637: the lying snow in its own pass (NXR_SNOW_SPLIT=0 not; BF_SNOW_SPLIT_AB by turns)
+    bool cloud_full = false;  // BF_CLOUD_VARIANT_AB (tests, D624): the whole clouds' march this frame, not its variant
     bool checker_clouds = false;  // half the cloud texels marched a frame (native_x_renderer_cloud_checkerboard)
     bool wet_gloss = true;  // D433: the wet ground's gloss (native_x_renderer_wet_gloss; kFogPS's flag 1024)
     // D434, D437: what the weather's particles drew last frame (1 the near rain, 2 the near snow): kFogPS's flags 2048
@@ -144,6 +154,7 @@ class Sky {
     // the clouds (storm::kGlsl's a and b). `weather` is the weather where the eye is.
     float weather_outside = 0.0f;
     float match_weather = 0.0f;  // the match's own weather (the hurricane's stage): the lightning
+    uint32_t ground_clears = 0;  // D640: counts ClearGroundWeather: each wipes the rain map's wetness and lying snow
     uint32_t world_snaps = 0;    // D221: counts the world's jumps to a new round (SnapWorld): each dries the last one's rain
     float storm_a[4] = {}, storm_b[4] = {};
     // D229: the storm made of the sky's clouds by the fluid: x 1 while it is, y the flow map's phase a's share (b's
@@ -558,6 +569,20 @@ class Sky {
   bool cloud_known_ = false;
   // BF_FOG_CHECK (tests): the picture before the fog, the two ways' results read back, and the passes counted.
   Diligent::RefCntAutoPtr<Diligent::ITexture> fog_before_, fog_staging_[2];
+  // D637: the lying snow's own pass's two targets (sky.cpp's kSnowOutFormat), at the view's size.
+  Diligent::RefCntAutoPtr<Diligent::ITexture> snow_out_[2];
+  uint32_t snow_out_w_ = 0, snow_out_h_ = 0;
+  bool snow_split_said_ = false;
+  bool SnowOutTargets(uint32_t width, uint32_t height);
+  // BF_FOG_CHECK=2 (tests, D622): the fog pass as it was (BF_FOG_CHECK_REF, a file of its whole source as
+  // BF_FOG_DUMP_SRC wrote it) drawn after this one from the same picture and constants, the two compared as floats.
+  Diligent::RefCntAutoPtr<Diligent::IShader> fog_ref_ps_;
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> fog_ref_pso_;
+  Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> fog_ref_srb_;
+  // BF_CLOUD_CHECK=2 (tests, D622): the clouds' march likewise (BF_CLOUD_CHECK_REF, BF_CLOUD_DUMP_SRC).
+  Diligent::RefCntAutoPtr<Diligent::IShader> cloud_ref_ps_;
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> cloud_ref_pso_;
+  Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> cloud_ref_srb_;
   // BF_CLOUD_CHECK (tests): the march's two outputs read back, this way and the old.
   Diligent::RefCntAutoPtr<Diligent::ITexture> cloud_staging_[4];
   uint64_t cloud_check_count_ = 0;
@@ -633,6 +658,7 @@ class Sky {
   // (the peaks) while what is left of the wetness against it is how strongly they show.
   float lens_peak_ = 0.0f, splash_peak_ = 0.0f;
   float weapon_wet_ = 0.0f, weapon_peak_ = 0.0f;
+  uint32_t ground_clears_ = 0;  // D640: the last Inputs::ground_clears seen (DryForNewRound)
   uint32_t world_snaps_ = 0;  // D221: the last Inputs::world_snaps seen (DryForNewRound)
   void DryForNewRound(const Inputs& in);
  public:
@@ -702,6 +728,22 @@ class Sky {
   bool weather_levels_ = false;
   float WeatherLevel(int channel, float share_under) const;
   bool failed_ = false, said_ = false, textures_made_ = false;
+  // D623: the fog pass's variants (sky.cpp's FogVariantKey: the parts the frame's constants leave out for every pixel,
+  // compiled out), each made on a worker thread the first time it is wanted; the whole pass is drawn until then. Kept
+  // last: destroyed first, so a variant still being made is waited for while the device and the shaders are there.
+  struct FogVariant {
+    std::future<std::pair<Diligent::RefCntAutoPtr<Diligent::IPipelineState>,
+                          Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding>>> making;
+    Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
+    Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
+    std::chrono::steady_clock::time_point started;
+    bool done = false;
+  };
+  std::string fog_src_;
+  std::map<uint32_t, FogVariant> fog_variants_;
+  // D624: the clouds' march's variants (sky.cpp's CloudVariantKey), the same way (the view's march only).
+  std::string cloud_src_;
+  std::map<uint32_t, FogVariant> cloud_variants_;
 };
 
 // What the sky's time of day does to the light on the ground: what the game's own daylight (its sun's colour, its

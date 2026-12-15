@@ -189,6 +189,25 @@ def build_files(root):
     return files
 
 
+def music_check(official, root=None):
+    """What music this host may stream to its players (the Christmas event's, Community Night's; 0.4.8.11): an official
+    server any; a community server only the package's own event music (server/event: the boss fight's and the Wake
+    Island light show's), which the backend's build check counts (BUILD_FOLDERS), so a community host can never push
+    other audio to players. The game takes a community server's event at all only when the main backend lists it as
+    running the event, which a server that fails the check never is (plasma.py, comms.cpp JoinedEvent)."""
+    if official:
+        return lambda path: True
+    folder = os.path.normcase(os.path.realpath(os.path.join(root or package_root(), 'server', 'event')))
+
+    def allowed(path):
+        try:
+            real = os.path.normcase(os.path.realpath(path))
+        except (OSError, ValueError):
+            return False
+        return os.path.dirname(real) == folder
+    return allowed
+
+
 def build_digest(files):
     """One SHA-256 over every file's path and hash, in path order: the same from the package and from its manifest."""
     import hashlib
@@ -492,11 +511,21 @@ SQUAD_REQUESTS_PER, SQUAD_REQUESTS_OVER = 5, 5.0  # as chat's 5 in 5 s (squads.c
 SQUAD_INBOX_MAX = 512  # requests waiting for the server: past this (no server reading them) new ones are dropped
 # The server's events (0.4.8.10): every 2 s to every player, version 1 and the flags (bit 0 the Christmas event), from
 # --events-file (events.json next to broadcast.json: {"christmas": true}), read again when it changes. The event server
-# alone switches an event on (TekRantGaming, 9 Dec 2026); a game takes it only from an official server, as the
-# Community Night show. A game older than 0.4.8.10 ignores it.
+# alone switches an event on (TekRantGaming, 9 Dec 2026); a game takes it from an official server, as the Community
+# Night show, and since 0.4.8.11 from a community server the main backend lists as running it (world::EventsTaken). A game older than 0.4.8.10 ignores it.
 C_EVENTS = 17
 EVENTS_VERSION = 1
 EVENT_CHRISTMAS = 1
+
+
+def christmas_listed(host):
+    """Whether this server runs the Christmas event now (events.json's switches, Comms.read_events_file), said to the
+    backend in the registration and every status: the server list shows such a server only under its own card, the
+    Christmas Event (TekRantGaming, 15 Dec 2026: "I want our Christmas event to live solely in there. And any community
+    servers that are running the event to also show there"), never under Reborn Operations. From what the server runs,
+    never from its name. A backend from before ignores it."""
+    comms = getattr(host, 'comms', None) if host is not None else None
+    return bool(getattr(comms, 'events_flags', 0) & EVENT_CHRISTMAS)
 BROADCAST_KINDS = {'custom': 0, 'update': 1, 'restart': 2, 'maintenance': 3}
 COMMS_PROTOCOL = 1
 CHAT_ALL, CHAT_TEAM, CHAT_SQUAD = 0, 1, 2
@@ -2235,14 +2264,19 @@ class World:
         calm = ctf is not None and getattr(ctf, 'phase', 0) != 0
         stepped = w.step(dt)
         if calm:
-            if not getattr(self, 'ctf_calm', False):
-                self.ctf_calm = True
-                self.host.note('world: a Capture the Flag round: a calm snowy day (D617), not the storm')
+            # Snow only with the Christmas event (TekRantGaming, 15 Dec 2026: snow is the event's alone): a community
+            # Reborn Operations server's CTF round (0.4.8.11) is the same calm day, its storm's own temperature.
+            snowy = christmas_listed(self.host)
+            if getattr(self, 'ctf_calm', None) != snowy:
+                self.host.note('world: a Capture the Flag round: a calm %s day (D617), not the storm' % ('snowy' if snowy else 'overcast'))
+            self.ctf_calm = snowy
             (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = CTF_CALM
+            if not snowy:
+                self.temperature = max(w.now[4], 5.0)
             self.level = 0
             return
-        if getattr(self, 'ctf_calm', False):
-            self.ctf_calm = False
+        if getattr(self, 'ctf_calm', None) is not None:
+            self.ctf_calm = None
             (self.cover, self.weather, self.wind, self.fog, self.temperature, self.dust) = w.now
             self.host.note('world: the Capture the Flag round is over: the storm again')
         if stepped:
@@ -3047,6 +3081,8 @@ async def serve(args):
         # backend checks it against the world's two switches, said too (plasma.py world_is_custom).
         reg.update({'custom_world': custom_world(args), 'day_night': bool(args.day_night),
                     'weather_system': bool(getattr(args, 'weather_system', False)),
+                    # The Christmas event (christmas_listed): its own card in the server list.
+                    'christmas': christmas_listed(host),
                     # The world settings an event leaves the host's (1 Dec 2026): a trusted Reborn Operations server
                     # keeps them as shipped (plasma.py world_preset).
                     'world': {'cloud_rate': round(float(args.cloud_rate), 4), 'wind': round(float(args.wind), 4),
@@ -3121,6 +3157,8 @@ async def serve(args):
             host = await start(listen, parse_address(args.game_server), reply['uid'], reply['pid'], args.name, log,
                                public, sock)
             host.comms.broadcast_file = args.broadcast_file
+            # The music it may stream (music_check): any on an official server, the package's own on a community one.
+            host.music_allowed = music_check(bool(args.official_key_file))
             # The server's events (the Christmas event): events.json next to broadcast.json, or the file given.
             host.comms.events_file = args.events_file or (os.path.join(os.path.dirname(args.broadcast_file),
                                                                        'events.json') if args.broadcast_file else '')
@@ -3138,7 +3176,7 @@ async def serve(args):
             # The Christmas boss mode (server/xmas_boss.py): its switch and state files in the server's user data folder
             # (match.txt's), its music next to the events file.
             try:
-                import xmas_boss  # (the official servers' package only)
+                import xmas_boss  # (every server package since 0.4.8.11)
                 host.xmas = xmas_boss.XmasBoss(host)
                 data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
                 host.xmas.mode_file = os.path.join(data_dir, 'event_mode.txt') if data_dir else ''
@@ -3147,7 +3185,7 @@ async def serve(args):
                 pass
             # Santa's Air Raid (server/xmas_coral.py): its switch and state files in the same folder.
             try:
-                import xmas_coral  # (the official servers' package only)
+                import xmas_coral  # (every server package since 0.4.8.11)
                 host.coral = xmas_coral.XmasCoral(host)
                 data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
                 host.coral.mode_file = os.path.join(data_dir, 'coral_mode.txt') if data_dir else ''
@@ -3156,7 +3194,7 @@ async def serve(args):
                 pass
             # Present Run (server/xmas_presents.py): its switch and state files in the same folder.
             try:
-                import xmas_presents  # (the official servers' package only)
+                import xmas_presents  # (every server package since 0.4.8.11)
                 host.presents = xmas_presents.XmasPresents(host)
                 data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
                 host.presents.mode_file = os.path.join(data_dir, 'presents_mode.txt') if data_dir else ''
@@ -3165,7 +3203,7 @@ async def serve(args):
                 pass
             # Wake Island Frozen (server/xmas_frozen.py): its switch file in the same folder.
             try:
-                import xmas_frozen  # (the official servers' package only)
+                import xmas_frozen  # (every server package since 0.4.8.11)
                 host.frozen = xmas_frozen.XmasFrozen(host)
                 data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
                 host.frozen.mode_file = os.path.join(data_dir, 'frozen_mode.txt') if data_dir else ''
@@ -3173,7 +3211,7 @@ async def serve(args):
                 pass
             # Capture the Flag on Guadalcanal (server/xmas_ctf.py): its switch, state and asks in the same folder.
             try:
-                import xmas_ctf  # (the official servers' package only)
+                import xmas_ctf  # (every server package since 0.4.8.11)
                 host.ctf = xmas_ctf.XmasCtf(host)
                 data_dir = os.path.dirname(os.path.abspath(args.match_file)) if args.match_file else ''
                 host.ctf.mode_file = os.path.join(data_dir, 'ctf_mode.txt') if data_dir else ''
@@ -3297,6 +3335,8 @@ async def serve(args):
                         status['next_map'] = upcoming = world.next_map
                 if world.custom:  # a customised world (CLASSIC_WORLD): listed as Reborn Operations
                     status['custom_world'] = True
+                # The Christmas event on or off (events.json, read again when it changes): the list's card follows it.
+                status['christmas'] = christmas_listed(host)
                 send(status)
                 write_status(args, dict(state, players=host.player_count(), bots=bots, map=current, next_map=upcoming,
                                         round_time=world.round_time, next_time=world.next_time,
@@ -3606,7 +3646,8 @@ def main():
                          "default community_night.json next to --broadcast-file")
     ap.add_argument('--events-file', default='',
                     help='the event server switches, a JSON file read every 2 s when it changes: {"christmas": true} '
-                         'turns the Christmas event on for every player here (official servers only); by default '
+                         'turns the Christmas event on for every player here (official servers, and community servers '
+                         'the main backend lists as running it, 0.4.8.11); by default '
                          'events.json next to --broadcast-file')
     ap.add_argument('--stats-file', default='',
                     help="each player's stats from the game (its --bf_stats_file): every new line goes to the backend")

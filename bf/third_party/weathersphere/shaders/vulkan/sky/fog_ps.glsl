@@ -577,8 +577,11 @@ float SnowCoverSoftR(vec3 q0, float radius) {
   for (int k = 0; k < 12; ++k) {
     float a = a0 + 2.3999632 * float(k), r = radius * sqrt((float(k) + 0.5) / 12.0);
     vec3 qk = q + vec3(cos(a), 0.0, sin(a)) * r;
-    float rk = CoverHeight(qk), tk;
-    float lk = BlockTop(qk, tk) ? 1e8 : SNOW_ROOF;
+    // (D625: CoverHeight's own BlockTop and the limit's, one look: the same texel.)
+    float tk;
+    bool in_map = BlockTop(qk, tk);
+    float rk = in_map ? (tk > qk.y + 0.4 ? tk - qk.y : 1e9) : ShadowCoverHeight(qk);
+    float lk = in_map ? 1e8 : SNOW_ROOF;
     kept += rk > 0.9 && rk < lk ? 0.0 : 1.0;
   }
   float edge = 0.5 + 0.25 * (vnoise(t / 0.45 + vec2(4.4, 9.9)) - 0.5);
@@ -673,7 +676,16 @@ vec2 ImpactRings(vec2 xz, float now, float foot) {
     }
   return slope;
 }
-bool WetTerrain(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
+// (D625: the height where the pixel's place is, asked by the snow's facing, WetTerrain and the plants' gate: its last
+// look kept, the same function of the same place.)
+bool thp_has = false;
+vec2 thp_at = vec2(0.0);
+float thp_v = 0.0;
+float TerrainHeightAtP(vec2 xz) {
+  if (!(thp_has && all(equal(xz, thp_at)))) thp_v = TerrainHeightGather(xz), thp_at = xz, thp_has = true;
+  return thp_v;
+}
+bool WetTerrainCalc(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
   nt = vec3(0.0, 1.0, 0.0);
   on_ground = 0.0;
   hollow = 0.0;
@@ -685,7 +697,7 @@ bool WetTerrain(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
     float hs, lap;
     vec2 grad;
     TerrainSmooth(P.xz, hs, grad, lap);
-    float h0 = TerrainHeightGather(P.xz);
+    float h0 = TerrainHeightAtP(P.xz);
     vec3 n = normalize(vec3(-grad.x, 1.0, -grad.y));
     if (any(isnan(n)) || isnan(h0) || isnan(lap)) return false;
     nt = n;
@@ -696,7 +708,7 @@ bool WetTerrain(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
   }
   float hx0 = TerrainHeightGather(P.xz - vec2(e.x, 0.0)), hx1 = TerrainHeightGather(P.xz + vec2(e.x, 0.0));
   float hz0 = TerrainHeightGather(P.xz - vec2(0.0, e.y)), hz1 = TerrainHeightGather(P.xz + vec2(0.0, e.y));
-  float h0 = TerrainHeightGather(P.xz);
+  float h0 = TerrainHeightAtP(P.xz);
   float avg = 0.25 * (hx0 + hx1 + hz0 + hz1);
   vec3 n = normalize(vec3(-(hx1 - hx0) / (2.0 * max(e.x, 1e-3)), 1.0, -(hz1 - hz0) / (2.0 * max(e.y, 1e-3))));
   if (any(isnan(n)) || isnan(avg) || isnan(h0)) return false;
@@ -704,6 +716,19 @@ bool WetTerrain(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
   on_ground = 1.0 - smoothstep(0.3, 0.9, abs(P.y - h0));
   hollow = avg - h0;
   return true;
+}
+// (D625: WetTerrain's last answer kept: the lying snow's facing, the surface weather's plants and lime, the puddles ask
+// it at the same place.)
+bool wt_has = false, wt_ok = false;
+vec3 wt_at = vec3(0.0), wt_nt = vec3(0.0, 1.0, 0.0);
+float wt_on = 0.0, wt_hol = 0.0;
+bool WetTerrain(vec3 P, out vec3 nt, out float on_ground, out float hollow) {
+  if (!(wt_has && all(equal(P, wt_at)))) {
+    wt_ok = WetTerrainCalc(P, wt_nt, wt_on, wt_hol);
+    wt_at = P, wt_has = true;
+  }
+  nt = wt_nt, on_ground = wt_on, hollow = wt_hol;
+  return wt_ok;
 }
 // How green the picture is at px (its green over the brighter of its red and blue): grass and leaves, whose blades hold
 // drops and no film.
@@ -813,7 +838,7 @@ vec3 SnowSmoothFacing(vec3 P, float up, out float on) {
   // (How far the drawn ground may lie off the heightmap grows with the distance: far off the game draws coarser
   // terrain, metres off it, and the snow left the far hills bare, run pp_tri.)
   if (WetTerrain(P, nt, on_ground, hollow)) {
-    float h0 = TerrainHeightGather(P.xz), d = abs(P.y - h0), seen_here = length(P - eye_world.xyz);
+    float h0 = TerrainHeightAtP(P.xz), d = abs(P.y - h0), seen_here = length(P - eye_world.xyz);
     // (D442: with the smooth maps, wider: the drawn terrain's coarse triangles stand off the heightmap by a metre or
     // more from some 30 m, and the snow was cut along their straight edges, run pp_blk2.)
     float lo = SmoothGround() ? 1.0 + 0.03 * seen_here : 0.3 + 0.02 * seen_here;
@@ -1096,7 +1121,67 @@ vec4 WetGloss(vec3 P, vec3 rd, vec3 facing, float seen, float sea, float puddle,
   return vec4(sky_way * f * k, f * k);
 }
 #endif
+// D623: the pass's variants (Sky::FogVariant). Each FV_ switch is true here; a variant defines it false where the
+// frame's constants (the same ones read below, worked out on the CPU the same way) leave its part out for every pixel,
+// so that part's code is compiled out of it: the same picture from fewer instructions and registers. The program
+// draws with the whole pass until a variant is made (on a worker thread). NXR_FOG_VARIANTS=0: never.
+#ifndef FV_SURF
+#define FV_SURF true  // the surface fog's march (D231, D267): surf.w and terr.z
+#endif
+#ifndef FV_SHAFTS
+#define FV_SHAFTS true  // the rain's far shafts: shafts_now, flag 16
+#endif
+#ifndef FV_RAIN
+#define FV_RAIN true  // the rain here (streaks, rings, kick-up): rain_now after the snow's share, flag 32
+#endif
+#ifndef FV_FLAKES
+#define FV_FLAKES true  // the falling snow's flakes: snow_now, flag 32, D437 with D538
+#endif
+#ifndef FV_SNOW_LYING
+#define FV_SNOW_LYING true  // the lying snow and the surface weather's mask under it: snow.z, snow_b.z, the rain map
+#endif
+#ifndef FV_WET
+#define FV_WET true  // the wet look: the rain map
+#endif
+#ifndef FV_SEA
+#define FV_SEA true  // the sea's reflection: ssr.x, fog_b.z, flag 64
+#endif
+#ifndef FV_BOLT
+#define FV_BOLT true  // the lightning's bolt: bolt.x
+#endif
+#ifndef FV_WIND_FOG
+#define FV_WIND_FOG true  // the wind fog (D503): wind_fog.x, ground_w.w
+#endif
+#ifndef FV_DEBUG
+#define FV_DEBUG true  // the debug views (view.w) and the ground fog's probes (ground_f2.z)
+#endif
+// D637 (hotfix 0.4.8.11): the lying snow in a pass of its own. In one program with the fog's marches, the rain, the wet
+// look and the sea, the lying snow's many looks and values (its cover, facing, light and the surface weather's mask)
+// held so many registers that the GPU ran few pixels at once and every part of the pass slowed: on the Christmas
+// event's Guadalcanal, 3200x1800, the pass 5.25 ms with it and 1.46 without, the snow alone 1.79 ms in a program of its
+// own. So (Sky::Fog, the snow split): FV_SNOW_OUT, a variant of this program with the other parts compiled out, works
+// out the lying snow alone and writes it (out_color and out_snow1, below) and ends; FV_SNOW_READ, the pass's variant
+// with the lying snow compiled out, reads it there. The same code and the same values, kept at half precision between.
+#ifndef FV_SNOW_OUT
+#define FV_SNOW_OUT false
+#endif
+#ifndef FV_SNOW_READ
+#define FV_SNOW_READ false
+#endif
+#ifdef FV_SNOW_OUT_DECL
+// rgb what the lying snow and the white grass lay over the scene, a the snow's cover (snow_c); the wet look's: r the
+// snow's wet (snow_wet, -1 not set), g the road's (road_wet, -1 not set), b the foliage's (1 set), a the white grass's
+// share (surf_w, 0 or 1).
+layout(location = 1) out vec4 out_snow1;
+#endif
+#ifdef FV_SNOW_READ_DECL
+layout(set = 0, binding = 41) uniform sampler2D snowOut0Tex;  // D637: the snow pass's out_color
+layout(set = 0, binding = 42) uniform sampler2D snowOut1Tex;  // D637: its out_snow1
+#endif
 void main() {
+#ifdef FV_SNOW_OUT_DECL
+  out_color = vec4(0.0), out_snow1 = vec4(-1.0, -1.0, 0.0, 0.0);  // (D637: no lying snow, where it is not reached)
+#endif
   float depth = texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r;
   // D267, fourth step: the nearer of the view's depth and the world's before the first person weapon cleared it (the
   // stored depth grows nearer the eye): indoors, where the fog comes at the frame's end, the view's held only the weapon.
@@ -1128,7 +1213,7 @@ void main() {
   float seen = L;
   float sea = eye_world.w;
   float eye_h = eye_world.y - sea;
-  int debug = int(view.w + 0.5);
+  int debug = FV_DEBUG ? int(view.w + 0.5) : 0;
   // D232: the rain is the clouds' (the user, 21 Nov 2026: "Could we do this for the rain, lightning and the wetness
   // shaders too? I want weather to feel as real as possible"): with the clouds' mass, it rains here as much as the
   // mass is gathered over the eye (none under the sky at rest, all of the match's rain under a storm's cloud), and the
@@ -1245,7 +1330,7 @@ void main() {
   // low enough to be in the layer is marched (under the reach over the sea and the layer's depth), in 16 steps that
   // lengthen with the distance.
   float surf_through = 1.0, surf_lit = 0.0;  // what shows through it, and its own light (of the haze's)
-  if (surf.w > 0.5 && terr.z > 0.5) {
+  if (FV_SURF && surf.w > 0.5 && terr.z > 0.5) {
     const float far_end = 150.0;
     float deep = surf.y * 2.0;
     vec3 eye_p = eye_world.xyz;
@@ -1359,18 +1444,18 @@ void main() {
   }
   // D267, third step (NXR_GROUND_FOG_PROBE=1, a developer's): the field as the fog pass reads it at the eye, in the top
   // left corner: red inside a room, green 1 with the field, blue how much fog; beside it its 0 to 1 place there.
-  if (ground_f2.z > 2.5) {  // (NXR_GROUND_FOG_PROBE=3: the stored depth in bands: red over 0.02, green over 0.004, blue over 1e-5)
+  if (FV_DEBUG && ground_f2.z > 2.5) {  // (NXR_GROUND_FOG_PROBE=3: the stored depth in bands: red over 0.02, green over 0.004, blue over 1e-5)
     out_color = vec4(depth > 0.02 ? 1.0 : 0.0, depth > 0.004 ? 1.0 : 0.0, depth > 1e-5 ? 1.0 : 0.0, 0.0) * view.z;
     return;
   }
-  if (ground_f2.z > 1.5) {  // (NXR_GROUND_FOG_PROBE=2: the whole view: red the room 3 m along each ray, blue our fog)
+  if (FV_DEBUG && ground_f2.z > 1.5) {  // (NXR_GROUND_FOG_PROBE=2: the whole view: red the room 3 m along each ray, blue our fog)
     vec3 X3 = eye_world.xyz + rd * min(seen, 3.0);
     vec4 ga3 = textureLod(groundAmountTex, (X3.xz - ground_w.xy) * ground_w.z, 0.0);
     out_color = vec4(clamp(ga3.b, 0.0, 1.0), clamp(seen / 20.0, 0.0, 1.0), 1.0 - surf_through, 0.0);
     out_color.rgb *= view.z;
     return;
   }
-  if (ground_f2.z > 0.5 && gl_FragCoord.y < 160.0 && gl_FragCoord.x < 320.0) {
+  if (FV_DEBUG && ground_f2.z > 0.5 && gl_FragCoord.y < 160.0 && gl_FragCoord.x < 320.0) {
     vec2 guv_e = (eye_world.xz - ground_w.xy) * ground_w.z;
     vec4 ga_e = textureLod(groundAmountTex, guv_e, 0.0);
     out_color = gl_FragCoord.x < 160.0 ? vec4(clamp(ga_e.b, 0.0, 1.0), ground_w.w, clamp(ga_e.r, 0.0, 1.0), 0.0)
@@ -1383,7 +1468,7 @@ void main() {
 #ifndef CELL_SHAFTS
 #define CELL_SHAFTS 0.5
 #endif
-  if (shafts_now > 0.0 && (fog_off & 16) == 0) {
+  if (FV_SHAFTS && shafts_now > 0.0 && (fog_off & 16) == 0) {
     // (D293: the base in the world's metres, as the eye's height is: it was the layer's units, 1,500, the shafts' tops
     // three times as high as the base at the old scale. NXR_SKY_DEFINES=OLD_CLOUD_SCALE: as before.)
 #ifndef OLD_CLOUD_SCALE
@@ -1422,10 +1507,15 @@ void main() {
       float t = t_from + dt * dither;
       float edge = mix(0.74, 0.44, shafts_now);
       vec2 along = wind_b.xy;  // (D300: the match's wind's way, as the clouds drift; +(6, 3) before, OLD_WIND_WAY)
+      // (D625: the weather map's patches read only where they can show, the same for every pixel: under the clouds'
+      // mass the cell is the mass's, and under the rain map with no storm its rain (which the patches go times) is
+      // smoothstep(0.55, 0.95, rain_map_b.x), 0 to 0.55.)
+      bool patches = mass_w.w > 0.5 ? false : !(rain_map_on && storm_b.z < 0.5 && rain_map_b.x <= 0.55);
       for (int i = 0; i < n; ++i) {
         float a = eye_h + rd.y * t;
         vec2 wp = eye.xz + rd.xz * t + drift.xy - along * (base - a) * (0.1 + rain.x);
-        float cell = smoothstep(edge, edge + 0.1, texture(weatherTex, wp / 40000.0).r), cell_part = 0.0;
+        float patch_tex = patches ? texture(weatherTex, wp / 40000.0).r : 0.0;
+        float cell = smoothstep(edge, edge + 0.1, patch_tex), cell_part = 0.0;
         // D232: with the clouds' mass, the shafts hang under where it is gathered (the rain is the clouds').
         if (mass_w.w > 0.5) cell = smoothstep(0.74, 0.96, MassAt(eye_world.xz + rd.xz * t));
         // D298: under the cloud that rains there (the rain map; past it the storm's own rain), the cloud it falls from
@@ -1437,15 +1527,20 @@ void main() {
           float r_storm = RainOfStorm(from);
           float r_all = rain_map.w > 3.5 ? mix(r_storm, RainMapAt(from, inside).r, inside) : r_storm;
           float e2 = mix(0.74, 0.44, r_storm);
-          float patchy = r_storm * smoothstep(e2, e2 + 0.1, texture(weatherTex, wp / 40000.0).r);
+          float patchy = r_storm * smoothstep(e2, e2 + 0.1, patch_tex);
           // (A rain cell's curtains at half the storm's density and lit greyer (rain_far below): at its full one a
           // kilometre or two of a cell's rain round the eye made a dark flat band of the horizon, run d291_a_glide55.)
           cell_part = r_all > r_storm + 0.02 ? r_all * CELL_SHAFTS : 0.0;
           cell = max(patchy, cell_part);
           cell_part = cell_part > patchy ? cell_part : 0.0;
         }
-        float streak = 0.5 + 0.5 * texture(weatherTex, wp / 1700.0).r;
-        if (snow_share > 0.0) streak = mix(streak, 0.75, snow_share);  // (D302: snow's curtains a soft veil, not streaked)
+        // (D622: in snow alone (snow_share 1, the same for every pixel: no look up in a branch of its own) the veil is
+        // 0.75 whatever the streaks' texel, so it is not read.)
+        float streak = 0.75;
+        if (snow_share < 1.0) {
+          streak = 0.5 + 0.5 * texture(weatherTex, wp / 1700.0).r;
+          if (snow_share > 0.0) streak = mix(streak, 0.75, snow_share);  // (D302: snow's curtains a soft veil, not streaked)
+        }
 #ifndef OLD_CLOUD_SCALE
         float under = 1.0 - smoothstep(base * 0.77, base * 1.1, a);  // (D293: as 350 m under to 150 over a 1,500 base)
 #else
@@ -1484,7 +1579,7 @@ void main() {
   // The beams are the lit air between the shaded: from any side, the sun in view or not. Beyond the volume's reach
   // the air is lit, as before. OFF by default (Sky::PrepareFroxels): only with NXR_SKY_DEFINES=FROXEL_ON; without
   // the volume all here is as before (D280's eye in shade included).
-  vec2 frox_shade = night_amount < 0.5 ? FroxelShade(L / rl) : vec2(0.0);
+  vec2 frox_shade = night_amount < 0.5 && !FV_SNOW_OUT ? FroxelShade(L / rl) : vec2(0.0);  // (D637: not in the snow's pass)
   vec3 haze_shade = frox_shade.x > 0.0 && !(air_a.x > 0.5 && nothing) ? SunInHaze(fog_color.rgb, haze_glow, sun_cos) * frox_shade.x : vec3(0.0);
 #ifdef FROXEL_VIEW
   // (A developer's: the volume's sums in place of the scene, red this haze's, green the horizon's (times 4), blue the
@@ -1539,7 +1634,7 @@ void main() {
 #else
   bool fall_new = false;
 #endif
-  if (rain_now > 0.0 && (fog_off & 32) == 0) {
+  if (FV_RAIN && rain_now > 0.0 && (fog_off & 32) == 0) {
 //@ext sky.fog_ps.9 begin
     // The rain's clock: the precipitation's own (precip_a.x, D305's Sky::PrecipClocks: only ever counting on, at most
     // 0.025 s a pass, wrapped at 3600 s), not the world's (eye.w): the world's is eased toward the server's and set
@@ -1770,7 +1865,10 @@ void main() {
   float flakes = 0.0;
   vec3 flake_light = vec3(0.0);
 #ifndef OLD_SNOW
-  if (snow_now > 0.0 && (fog_off & 32) == 0) {
+  // (D622: not with the near snow drawn as particles and none of this pass's own (D437 with D538): every cylinder
+  // below is left out then, so nothing is drawn; its light was worked out for every pixel all the same.)
+  bool flakes_none = (fog_off & 4096) != 0 && mod(floor(precip_c.x / 65536.0), 2.0) > 0.5;
+  if (FV_FLAKES && snow_now > 0.0 && (fog_off & 32) == 0 && !flakes_none) {
     float tsec = rain.z;
     vec2 wv = wind_b.xy * max(wind_b.z, 0.0);  // (m/s, the way it blows)
 #ifndef OLD_WIND_FIELD
@@ -1896,186 +1994,10 @@ void main() {
 #ifndef WET_LIGHT
 #define WET_LIGHT 2.0
 #endif
-  if (rain_map_on && !nothing && seen > 1.2) {
-    float inside;
-    vec2 rm = RainMapAt(P.xz, inside);
-    // (The sea where its draws are (the mask, as the sea's reflection takes it) and what is seen there is them; the
-    // plane's height alone took the beach's flat sand within half a metre of it for the sea, run d291_d_wetclear.)
-    bool water;
-    if (mod(ssr.z, 10.0) > 0.5) {
-      float sea_d = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
-      water = sea_d > 0.0 && abs(sea_d - depth) <= 0.002 * depth;
-    } else {
-      water = fog_b.z > 0.5 && facing.y > 0.96 && P.y < sea + 0.1;
-    }
-    float soaked = water ? rm.r : (rain_map_b.z >= 0.0 ? clamp(rain_map_b.z, 0.0, 1.0) : rm.g);
-    if (soaked > 0.002) {
-      if (open_here < 0.0) open_here = facing.y < -0.5 ? 0.0 : 1.0 - Covered(P + vec3(0.0, 0.3, 0.0));
-#ifdef OLD_WET_DARK
-      wet = 1.0 - (water ? 0.12 : WET_DARK) * soaked * open_here;
-#else
-      // D315: the ground by OpenPBR's coat darkening, the film of water a coat on it (lib/sky/wet_darkening.glsl): by
-      // its own reflectance, per colour channel, in place of WET_DARK's one number. Its reflectance is the scene's
-      // colour over the light that falls here, the sky's and the sun's as the snow is lit (SnowLight: one look at the
-      // game's shadow map) times WET_LIGHT, held to 0.03 to 0.85 where that light is not the game's (dusk, a lamp).
-      // WET_LIGHT: the game lights its world brighter than our sky's own measure (as SNOW_SCENE found for the snow):
-      // without it Wake Island's sunlit sand came out at 0.6 to over 1 (NXR_SKY_DEFINES=WET_ALBEDO_VIEW, run
-      // d315_view), with 2 at 0.3 to 0.5, about what such sand is. Soaked sand (about 0.4) keeps some 65% of its
-      // light, dark earth 55%, and the weaker channels go first, so it deepens in colour. The sea as before.
-      if (water) {
-        wet = 1.0 - 0.12 * soaked * open_here;
-      } else {
-#ifdef OLD_WET_GLOSS
-        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
-        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
-        float hc = ShadowCoverHeight(P + facing * 0.3);
-        vec3 white = SnowLight(facing, hc > 0.9 && hc < 1e8 ? 0.0 : 1.0) / SNOW_ALBEDO * WET_LIGHT;
-        const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
-        vec3 e = clamp(here / max(dot(white, kL), 1e-4), vec3(0.03), vec3(0.85));
-        wet_e = dot(here, kL) / max(dot(white, kL), 1e-4);
-        vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), soaked * open_here);
-        wet = dot(wet_rgb, kL);
-        wet_tint = wet_rgb - wet;
-#else
-        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
-        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
-        vec3 lit_facing = facing;
-        // D442: how open the place is, softly (CoveredSoft: no square texels of the cover's map at a roof's dry edge).
-        // Ground only: on a wall half the disc falls in the wall's own footprint, and the old single look is kept
-        // there (run pp_r5: light and dark squares on the fences).
-        if (SmoothGround() && facing.y > 0.3)
-          open_here = mix(open_here, 1.0 - CoveredSoft(P + vec3(0.0, 0.3, 0.0)), smoothstep(0.3, 0.6, facing.y));
-        // D445: a wall's own soft look, in the air in front of it along the face (flag 524288): no rectangles of
-        // the cover's texels on it.
-        if (SoftCover() && facing.y < 0.6 && facing.y > -0.5)
-          open_here = mix(WallOpenSoft(P, facing, rd), open_here, smoothstep(0.3, 0.6, facing.y));
-        float wet_amt = soaked * open_here;
-        // D433: with the puddles (flag 1024), the ground's smooth facing (on the terrain its heightmap's, not the view's
-        // depth's flat triangles: by those the ground's light, and so its darkening, changed from one triangle to the
-        // next) for its light, its slope and the water's; the puddles' mask (WetPuddle) and the damp round them.
-        vec2 pud = vec2(0.0);
-        vec3 wet_nt = vec3(0.0, 1.0, 0.0);
-        float wet_on = 0.0;
-        float hollow = 0.0;
-        bool puddles = (fog_off & 1024) != 0 && open_here > 0.0;
-        // D481 (precip_c.x's 64; the owner: "Puddles should not be able to form on vehicles"): none where the surface
-        // weather mask's alpha marks what is not the ground (the vehicles' draws, as the wet copy knows them; fences,
-        // trees and the undergrowth): no puddle, its reflection, ripples or the drops' rings there.
-        if (puddles && mod(floor(precip_c.x / 64.0), 2.0) > 0.5 && SurfaceMaskAt(gl_FragCoord.xy).a > 0.5) puddles = false;
-        // D485 (precip_c.x's 128; the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep
-        // their dark tint when wet."): where the mask's alpha is a half (the profile's porous, cloth things: the
-        // sandbags), only the wet darkening: no puddle (the white patches on the bags' flat tops were D433's puddles
-        // mirroring the sky), no sheen, rings, film or beads.
-        float mask_a = SurfaceMaskAt(gl_FragCoord.xy).a;
-        bool darken_only = mod(floor(precip_c.x / 128.0), 2.0) > 0.5 && mask_a > 0.25 && mask_a < 0.75;
-        if (darken_only) puddles = false;
-        if (puddles && WetTerrain(P, wet_nt, wet_on, hollow)) {
-          // (D442: not a wall's foot: the terrain's wider reach (WetTerrain) took the lowest metres of the fences for
-          // ground, rings and all, in blocks, run pp_r4. The view's facing only tells a wall from the ground here.)
-          if (SmoothGround()) wet_on *= smoothstep(0.3, 0.6, facing.y);
-          lit_facing = normalize(mix(facing, wet_nt, wet_on));
-        }
-        float hc = ShadowCoverHeight(P + lit_facing * 0.3);
-        vec3 white = SnowLight(lit_facing, hc > 0.9 && hc < 1e8 ? 0.0 : 1.0) / SNOW_ALBEDO * WET_LIGHT;
-        const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
-        vec3 e = clamp(here / max(dot(white, kL), 1e-4), vec3(0.03), vec3(0.85));
-        wet_e = dot(here, kL) / max(dot(white, kL), 1e-4);
-        if (puddles) {
-          // (What is green by its own colour, the light's taken off channel by channel: at dusk the grass under an
-          // orange light is not green in the picture, and puddles lay on it, run wp4_dusk_true.)
-          float leafy = WetLeafy(here / max(white, vec3(1e-4)));
-          pud = WetPuddle(P, lit_facing, seen, wet_amt, hollow * wet_on, leafy) * smoothstep(0.5, 0.9, open_here);
-          wet_amt = max(wet_amt, pud.y);
-#ifdef WET_PUDDLE_VIEW
-          puddle_view = vec4(pud, open_here, lit_facing.y);
-#endif
-        }
-        vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), wet_amt);
-        // (In the water its colour toward water's measured by 0.35 of it.)
-        if (pud.x > 0.0) wet_rgb = mix(wet_rgb, vec3(0.0208, 0.0186, 0.0162) / e, 0.35 * pud.x);
-        // D433: the water's gloss on the puddles, the sheen round them, as wet as it is here.
-        if ((fog_off & 1024) != 0 && open_here > 0.0 && (pud.x > 0.0 || WET_SHEEN > 0.0) && !darken_only) {
-          gloss = WetGloss(P, rd, facing, seen, sea, pud.x, rain_now, precip_a.x, wet_nt, wet_on, gloss_lit) * wet_amt;
-          gloss_lit *= wet_amt;
-        }
-        // D446: only on water: the puddles (fading in with their mask) and the sea, not on wet ground, grass or sand
-        // (the owner, 12 Dec 2026: "Rings should only be on water and puddles"; there the splashes only).
-        // D435: the rain's rings on wet ground that faces up, out of the puddles too (flag 131072; AtmosphereKit's
-        // wet_overlay: "up-facing ground gets animated raindrop ripples", its ring the ripple's tilt times its
-        // highlight 6, saturated): the CC0 ripple flipbook's rain rings (WetRipple, a tile every 2.5 m at 30 frames a
-        // second, its mip by what a pixel spans), catching the sky's light where they tilt; up by the smooth facing
-        // (lit_facing: the heightmap's on the terrain), not under cover, within 30 m.
-        if ((fog_off & 131072) != 0 && open_here > 0.0 && rain_now > 0.01 && seen < 30.0 && !darken_only) {
-          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(1.0, 0.0))) - rd) / max(abs(rd.y), 0.15);
-          float rip_lod = log2(max(foot, 1e-4) / (2.5 / 128.0));
-          float up = smoothstep(0.85, 0.97, lit_facing.y) * smoothstep(0.3, 0.6, facing.y);
-          if (rip_lod < 4.5 && up > 0.0) {
-            // (The rain's own strength, at least 0.6: the rings are the drops', and a light rain's are as deep.)
-            vec2 rs = WetRipple(P.xz, max(rain_now, 0.6), 0.0, precip_a.x, clamp(rip_lod, 0.0, 4.0)) *
-                      (1.0 - smoothstep(3.0, 4.5, rip_lod));
-            // D446: with the drops' own rings (precip_b.w 1), those within 10 m, where the puddles' splashes are born;
-            // the flipbook's only past that, faint (0.35), where each drop's ring is under a pixel.
-            if (precip_b.w > 0.5) {
-              float near_r = 1.0 - smoothstep(9.0, 12.0, seen);
-              rs = mix(rs * 0.35, ImpactRings(P.xz, precip_b.z, foot), near_r);
-            }
-            // A ring's two sides: its crest, tilted toward the eye, mirrors the higher, brighter sky; its trough,
-            // tilted away, the dark ground (the water as the original's: a mirror of reflectance 0.04 rising to
-            // all of it at grazing, Schlick). Its slope toward the eye, worked out on the level, times that light.
-            vec2 to_eye = normalize(-rd.xz + vec2(1e-5));
-            float tilt = dot(rs, to_eye);
-            float graze = clamp(1.0 - abs(rd.y), 0.0, 1.0);
-            float fres = 0.04 + 0.96 * pow(graze, 5.0);
-            vec3 sky_hi = mix(horizon_color.rgb, zenith_color.rgb, 0.8) * view.z;
-            float fade = wet_amt * up * open_here * (1.0 - smoothstep(20.0, 30.0, seen));
-#ifndef RING_VIEW
-            fade *= water ? 1.0 : smoothstep(0.05, 0.5, pud.x);  // (D446: water only)
-#else
-            fade = 1.0;  // (NXR_SKY_DEFINES=RING_VIEW, a developer's: the drops' rings on any wet ground, to see them)
-#endif
-            // (Ring strength: the flipbook's slope is about 0.2 to 0.5 at a ring; 4 times it a crest's mirror of the
-            // sky, more as the view grazes; a trough as much darker.)
-            // (4 times it left them faint at 1080p, run pp_r3: 12 times, the crest at most the sky's whole light.)
-            float k = 12.0 * (0.35 + fres);
-            gloss.rgb += clamp(max(tilt, 0.0) * k, 0.0, 1.0) * max(sky_hi, 2.0 * here) * fade;
-            wet_rgb *= 1.0 - clamp(max(-tilt, 0.0) * k * 0.8, 0.0, 0.7) * fade;
-          }
-        }
-        // D475 (precip_c.x's 16; the owner: "I'm thinking fences and trees shouldn't get the run-offs"): none of the
-        // run-off's film nor the beads where the surface weather's mask's alpha is set (fences, trees, palms, the
-        // undergrowth: the profile's list); their darkening and gloss as before.
-        float runs_here = mod(floor(precip_c.x / 16.0), 2.0) > 0.5 ? 1.0 - SurfaceMaskAt(gl_FragCoord.xy).a : 1.0;
-        if (darken_only) runs_here = 0.0;  // (D485)
-        // D436: the run-off down wet walls and steep faces (flag 32768): darker where the film runs (a sheen on it
-        // sparkled as noise, run pp_hut: left out).
-        if ((fog_off & 32768) != 0 && open_here > 0.0 && seen < 80.0 && runs_here > 0.0) {
-          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
-          // D467 (precip_c.x's 8): more under an opening the view shows, within 25 m (the owner: windows "without
-          // glass (such as when glass is destroyed), the run-offs apply to those if there is no overhang above them").
-          float more = 0.0;
-          if (mod(floor(precip_c.x / 8.0), 2.0) > 0.5 && seen < 25.0 && abs(facing.y) < 0.5)
-            more = OpeningAbove(P, facing) * (1.0 - smoothstep(18.0, 25.0, seen));
-          float film = WallRunoff(P, facing, max(wet_amt, 0.8 * more * open_here), max(rain_now, more * rain_now), precip_a.x, foot, more) *
-                       (1.0 - smoothstep(40.0, 80.0, seen));
-          wet_rgb *= 1.0 - 0.4 * film * runs_here;
-        }
-        // D453: beads of rain on wet walls, windows and the sides of things (precip_c.x 1): each bead a little darker
-        // on its lower side and catching the light on its upper, as rain falls on it now, within 30 m.
-        // (D458, precip_c.x's 4: none within 1.5 m of the eye, on what is held: the first person weapon.)
-        if (mod(precip_c.x, 2.0) > 0.5 && (mod(precip_c.x, 8.0) < 3.5 || seen > 1.5) && open_here > 0.0 && rain_now > 0.01 &&
-            seen < 30.0 && runs_here > 0.0) {
-          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
-          vec2 bead = WallBeads(P, facing, rain_now * open_here, precip_a.x, foot) * (1.0 - smoothstep(20.0, 30.0, seen)) * runs_here;
-          wet_rgb *= 1.0 - 0.3 * clamp(-bead.x, 0.0, 1.0) - 0.1 * bead.y;
-          gloss.rgb += clamp(bead.x, 0.0, 1.0) * 0.5 * here;
-        }
-        wet = dot(wet_rgb, kL);
-        wet_tint = wet_rgb - wet;
-#endif
-      }
-#endif
-    }
-  }
+  // D622: the wet look is worked out after the lying snow (below): where the snow covers all of a pixel it hides it.
+  // The snow's own changes to it are kept here and done after it, in the same order (snow_wet, foliage_wet, road_wet).
+  float snow_wet = 0.0, road_wet = 1.0;
+  bool snow_wet_set = false, foliage_wet = false, road_wet_set = false;
   // D302: the snow lying on what the view holds (the weather model's "snow cover from snowfall and melting"): the rain
   // map's cover where each pixel is (it grows with the snow that falls there and melts, Sky::PrepareRainMap; or as set
   // everywhere), laid over the scene in its place as white snow lit as snow is (SnowLight) - a layer in this pass, not
@@ -2097,7 +2019,7 @@ void main() {
   float snow_c = 0.0;
   vec3 snow_rgb = vec3(0.0);
 #ifndef OLD_SNOW
-  if (snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2) {
+  if (FV_SNOW_LYING && snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2) {
     float lie = snow.y >= 0.0 ? clamp(snow.y, 0.0, 1.0) : SnowMapAt(P.xz);
     bool on_sea = false;
     if (mod(ssr.z, 10.0) > 0.5) {
@@ -2139,7 +2061,7 @@ void main() {
         float trail_fade = 0.0, trail_cover = 0.0, trail_hit = 0.749;
         // (Hollows and rises: on the terrain only, within half a metre of its heightmap.)
         if (terr.z > 0.5) {
-          float g0 = TerrainHeightGather(P.xz);
+          float g0 = TerrainHeightAtP(P.xz);
           float on_ground = 1.0 - smoothstep(0.3, 0.9, abs(P.y - g0));  // (faded: an airfield's pad over it showed its edge)
           if (on_ground > 0.0) {
             float ring = 0.25 * (TerrainHeightGather(P.xz + vec2(6.0, 0.0)) + TerrainHeightGather(P.xz - vec2(6.0, 0.0)) +
@@ -2378,8 +2300,7 @@ void main() {
                         max(dot(N, normalize(sun_dir.xyz)), 0.0) * (1.0 - smoothstep(5.0, 12.0, seen));
           }
           if (!any(isnan(under)) && !any(isinf(under))) snow_rgb = max(snow_rgb, under * 1.25 * clamp(sun_color.w, 0.0, 1.0));
-          wet = mix(wet, 1.0, snow_c);
-          wet_tint *= 1.0 - snow_c;
+          snow_wet = snow_c, snow_wet_set = true;  // (D622: wet = mix(wet, 1.0, snow_c), wet_tint *= 1.0 - snow_c, below)
         }
       }
     }
@@ -2388,7 +2309,7 @@ void main() {
   // native_x_renderer_snow_grass_neutral, _snow_grass_match, _snow_foliage, _snow_roads; none without the mask).
   vec3 surf_rgb = vec3(0.0);
   float surf_w = 0.0;
-  if (snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2 &&
+  if (FV_SNOW_LYING && snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2 &&
       (int(bolt.w + 0.5) & (1048576 | 2097152 | 4194304 | 8388608)) != 0) {
     vec4 sm = SurfaceMaskAt(gl_FragCoord.xy);
     float lie_here = snow.y >= 0.0 ? clamp(snow.y, 0.0, 1.0) : SnowMapAt(P.xz);
@@ -2422,7 +2343,7 @@ void main() {
       vec3 ntp;
       float on_p, hol_p;
       if (WetTerrain(P, ntp, on_p, hol_p))
-        plant = smoothstep(0.06 + 0.02 * seen, 0.15 + 0.04 * seen, abs(P.y - TerrainHeightGather(P.xz)));
+        plant = smoothstep(0.06 + 0.02 * seen, 0.15 + 0.04 * seen, abs(P.y - TerrainHeightAtP(P.xz)));
     }
     sm.r *= plant;
     if (!SnowGrassBlades()) sm.b *= plant;  // (D526: the white grass's blades are not the ground)
@@ -2501,7 +2422,7 @@ void main() {
       float ld = max(dot(dl, kL), 1e-4);
       snow_rgb = dl / ld * max(ld, min(snow_lum, 0.95));
       snow_c = dust;
-      wet = 1.0, wet_tint = vec3(0.0);
+      foliage_wet = true;  // (D622: wet = 1.0, wet_tint = vec3(0.0), below)
     }
     // D450: roads under snow (the owner's: roads stay mostly clear, a thin broken dusting with slush and wet
     // darkening; along both edges a grey-brown band of dirty pushed snow with a soft, noisy edge, then white snow
@@ -2531,10 +2452,224 @@ void main() {
         float bl = band * (0.25 + 0.2 * smoothstep(0.3, 0.55, mn));
         snow_rgb = mix(snow_rgb, snow_rgb * mix(vec3(1.0), g_e / max(dot(g_e, kL), 0.05) * 0.55, 0.7), bl);
         // Slush and wet on the cleared road: darker as the snow on it melts into it.
-        wet = min(wet, 1.0 - 0.3 * clear * smoothstep(0.02, 0.4, lie_here));
+        road_wet = 1.0 - 0.3 * clear * smoothstep(0.02, 0.4, lie_here), road_wet_set = true;  // (D622: wet = min(wet, road_wet), below)
       }
     }
   }
+  vec3 snow_mix = vec3(0.0);  // (D637: FV_SNOW_READ's: what the snow and the white grass lay over the scene)
+  if (FV_SNOW_OUT) {
+#ifdef FV_SNOW_OUT_DECL
+    // (D637: as the composite below lays them: the snow over the scene by its cover, then the white grass over what
+    // shows through it.)
+    out_color = vec4(snow_rgb * snow_c + (1.0 - snow_c) * surf_rgb * surf_w, snow_c);
+    out_snow1 = vec4(snow_wet_set ? snow_wet : -1.0, road_wet_set ? road_wet : -1.0, foliage_wet ? 1.0 : 0.0, surf_w);
+#endif
+    return;
+  }
+#ifdef FV_SNOW_READ_DECL
+  if (FV_SNOW_READ && snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2) {
+    vec4 s0 = texelFetch(snowOut0Tex, ivec2(gl_FragCoord.xy), 0), s1 = texelFetch(snowOut1Tex, ivec2(gl_FragCoord.xy), 0);
+    snow_mix = s0.rgb, snow_c = s0.a, surf_w = s1.a;
+    if (s1.r >= 0.0) snow_wet = s1.r, snow_wet_set = true;
+    if (s1.g >= 0.0) road_wet = s1.g, road_wet_set = true;
+    foliage_wet = s1.b > 0.5;
+  }
+#endif
+  // D298, D315, D433 to D485: the wet look (moved here by D622). Not where the lying snow covers all of the pixel
+  // (snow_c 1): there the snow's wet (mix(wet, 1.0, 1.0)) and the gloss's share (1 - snow_c) leave nothing of it.
+  bool wet_hidden = snow_c >= 1.0;
+#if defined(WET_ALBEDO_VIEW) || defined(WET_PUDDLE_VIEW)
+  wet_hidden = false;  // (the developers' views show it everywhere)
+#endif
+  if (!wet_hidden) {
+  if (FV_WET && rain_map_on && !nothing && seen > 1.2) {
+    float inside;
+    vec2 rm = RainMapAt(P.xz, inside);
+    // (The sea where its draws are (the mask, as the sea's reflection takes it) and what is seen there is them; the
+    // plane's height alone took the beach's flat sand within half a metre of it for the sea, run d291_d_wetclear.)
+    bool water;
+    if (mod(ssr.z, 10.0) > 0.5) {
+      float sea_d = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
+      water = sea_d > 0.0 && abs(sea_d - depth) <= 0.002 * depth;
+    } else {
+      water = fog_b.z > 0.5 && facing.y > 0.96 && P.y < sea + 0.1;
+    }
+    float soaked = water ? rm.r : (rain_map_b.z >= 0.0 ? clamp(rain_map_b.z, 0.0, 1.0) : rm.g);
+    if (soaked > 0.002) {
+      if (open_here < 0.0) open_here = facing.y < -0.5 ? 0.0 : 1.0 - Covered(P + vec3(0.0, 0.3, 0.0));
+#ifdef OLD_WET_DARK
+      wet = 1.0 - (water ? 0.12 : WET_DARK) * soaked * open_here;
+#else
+      // D315: the ground by OpenPBR's coat darkening, the film of water a coat on it (lib/sky/wet_darkening.glsl): by
+      // its own reflectance, per colour channel, in place of WET_DARK's one number. Its reflectance is the scene's
+      // colour over the light that falls here, the sky's and the sun's as the snow is lit (SnowLight: one look at the
+      // game's shadow map) times WET_LIGHT, held to 0.03 to 0.85 where that light is not the game's (dusk, a lamp).
+      // WET_LIGHT: the game lights its world brighter than our sky's own measure (as SNOW_SCENE found for the snow):
+      // without it Wake Island's sunlit sand came out at 0.6 to over 1 (NXR_SKY_DEFINES=WET_ALBEDO_VIEW, run
+      // d315_view), with 2 at 0.3 to 0.5, about what such sand is. Soaked sand (about 0.4) keeps some 65% of its
+      // light, dark earth 55%, and the weaker channels go first, so it deepens in colour. The sea as before.
+      if (water) {
+        wet = 1.0 - 0.12 * soaked * open_here;
+      } else {
+#ifdef OLD_WET_GLOSS
+        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+        float hc = ShadowCoverHeight(P + facing * 0.3);
+        vec3 white = SnowLight(facing, hc > 0.9 && hc < 1e8 ? 0.0 : 1.0) / SNOW_ALBEDO * WET_LIGHT;
+        const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+        vec3 e = clamp(here / max(dot(white, kL), 1e-4), vec3(0.03), vec3(0.85));
+        wet_e = dot(here, kL) / max(dot(white, kL), 1e-4);
+        vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), soaked * open_here);
+        wet = dot(wet_rgb, kL);
+        wet_tint = wet_rgb - wet;
+#else
+        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+        vec3 lit_facing = facing;
+        // D442: how open the place is, softly (CoveredSoft: no square texels of the cover's map at a roof's dry edge).
+        // Ground only: on a wall half the disc falls in the wall's own footprint, and the old single look is kept
+        // there (run pp_r5: light and dark squares on the fences).
+        if (SmoothGround() && facing.y > 0.3)
+          open_here = mix(open_here, 1.0 - CoveredSoft(P + vec3(0.0, 0.3, 0.0)), smoothstep(0.3, 0.6, facing.y));
+        // D445: a wall's own soft look, in the air in front of it along the face (flag 524288): no rectangles of
+        // the cover's texels on it.
+        if (SoftCover() && facing.y < 0.6 && facing.y > -0.5)
+          open_here = mix(WallOpenSoft(P, facing, rd), open_here, smoothstep(0.3, 0.6, facing.y));
+        float wet_amt = soaked * open_here;
+        // D433: with the puddles (flag 1024), the ground's smooth facing (on the terrain its heightmap's, not the view's
+        // depth's flat triangles: by those the ground's light, and so its darkening, changed from one triangle to the
+        // next) for its light, its slope and the water's; the puddles' mask (WetPuddle) and the damp round them.
+        vec2 pud = vec2(0.0);
+        vec3 wet_nt = vec3(0.0, 1.0, 0.0);
+        float wet_on = 0.0;
+        float hollow = 0.0;
+        bool puddles = (fog_off & 1024) != 0 && open_here > 0.0;
+        // D481 (precip_c.x's 64; the owner: "Puddles should not be able to form on vehicles"): none where the surface
+        // weather mask's alpha marks what is not the ground (the vehicles' draws, as the wet copy knows them; fences,
+        // trees and the undergrowth): no puddle, its reflection, ripples or the drops' rings there.
+        if (puddles && mod(floor(precip_c.x / 64.0), 2.0) > 0.5 && SurfaceMaskAt(gl_FragCoord.xy).a > 0.5) puddles = false;
+        // D485 (precip_c.x's 128; the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep
+        // their dark tint when wet."): where the mask's alpha is a half (the profile's porous, cloth things: the
+        // sandbags), only the wet darkening: no puddle (the white patches on the bags' flat tops were D433's puddles
+        // mirroring the sky), no sheen, rings, film or beads.
+        float mask_a = SurfaceMaskAt(gl_FragCoord.xy).a;
+        bool darken_only = mod(floor(precip_c.x / 128.0), 2.0) > 0.5 && mask_a > 0.25 && mask_a < 0.75;
+        if (darken_only) puddles = false;
+        if (puddles && WetTerrain(P, wet_nt, wet_on, hollow)) {
+          // (D442: not a wall's foot: the terrain's wider reach (WetTerrain) took the lowest metres of the fences for
+          // ground, rings and all, in blocks, run pp_r4. The view's facing only tells a wall from the ground here.)
+          if (SmoothGround()) wet_on *= smoothstep(0.3, 0.6, facing.y);
+          lit_facing = normalize(mix(facing, wet_nt, wet_on));
+        }
+        float hc = ShadowCoverHeight(P + lit_facing * 0.3);
+        vec3 white = SnowLight(lit_facing, hc > 0.9 && hc < 1e8 ? 0.0 : 1.0) / SNOW_ALBEDO * WET_LIGHT;
+        const vec3 kL = vec3(0.2126, 0.7152, 0.0722);
+        vec3 e = clamp(here / max(dot(white, kL), 1e-4), vec3(0.03), vec3(0.85));
+        wet_e = dot(here, kL) / max(dot(white, kL), 1e-4);
+        if (puddles) {
+          // (What is green by its own colour, the light's taken off channel by channel: at dusk the grass under an
+          // orange light is not green in the picture, and puddles lay on it, run wp4_dusk_true.)
+          float leafy = WetLeafy(here / max(white, vec3(1e-4)));
+          pud = WetPuddle(P, lit_facing, seen, wet_amt, hollow * wet_on, leafy) * smoothstep(0.5, 0.9, open_here);
+          wet_amt = max(wet_amt, pud.y);
+#ifdef WET_PUDDLE_VIEW
+          puddle_view = vec4(pud, open_here, lit_facing.y);
+#endif
+        }
+        vec3 wet_rgb = mix(vec3(1.0), WetKeep(e), wet_amt);
+        // (In the water its colour toward water's measured by 0.35 of it.)
+        if (pud.x > 0.0) wet_rgb = mix(wet_rgb, vec3(0.0208, 0.0186, 0.0162) / e, 0.35 * pud.x);
+        // D433: the water's gloss on the puddles, the sheen round them, as wet as it is here.
+        if ((fog_off & 1024) != 0 && open_here > 0.0 && (pud.x > 0.0 || WET_SHEEN > 0.0) && !darken_only) {
+          gloss = WetGloss(P, rd, facing, seen, sea, pud.x, rain_now, precip_a.x, wet_nt, wet_on, gloss_lit) * wet_amt;
+          gloss_lit *= wet_amt;
+        }
+        // D446: only on water: the puddles (fading in with their mask) and the sea, not on wet ground, grass or sand
+        // (the owner, 12 Dec 2026: "Rings should only be on water and puddles"; there the splashes only).
+        // D435: the rain's rings on wet ground that faces up, out of the puddles too (flag 131072; AtmosphereKit's
+        // wet_overlay: "up-facing ground gets animated raindrop ripples", its ring the ripple's tilt times its
+        // highlight 6, saturated): the CC0 ripple flipbook's rain rings (WetRipple, a tile every 2.5 m at 30 frames a
+        // second, its mip by what a pixel spans), catching the sky's light where they tilt; up by the smooth facing
+        // (lit_facing: the heightmap's on the terrain), not under cover, within 30 m.
+        if ((fog_off & 131072) != 0 && open_here > 0.0 && rain_now > 0.01 && seen < 30.0 && !darken_only) {
+          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(1.0, 0.0))) - rd) / max(abs(rd.y), 0.15);
+          float rip_lod = log2(max(foot, 1e-4) / (2.5 / 128.0));
+          float up = smoothstep(0.85, 0.97, lit_facing.y) * smoothstep(0.3, 0.6, facing.y);
+          if (rip_lod < 4.5 && up > 0.0) {
+            // (The rain's own strength, at least 0.6: the rings are the drops', and a light rain's are as deep.)
+            vec2 rs = WetRipple(P.xz, max(rain_now, 0.6), 0.0, precip_a.x, clamp(rip_lod, 0.0, 4.0)) *
+                      (1.0 - smoothstep(3.0, 4.5, rip_lod));
+            // D446: with the drops' own rings (precip_b.w 1), those within 10 m, where the puddles' splashes are born;
+            // the flipbook's only past that, faint (0.35), where each drop's ring is under a pixel.
+            if (precip_b.w > 0.5) {
+              float near_r = 1.0 - smoothstep(9.0, 12.0, seen);
+              rs = mix(rs * 0.35, ImpactRings(P.xz, precip_b.z, foot), near_r);
+            }
+            // A ring's two sides: its crest, tilted toward the eye, mirrors the higher, brighter sky; its trough,
+            // tilted away, the dark ground (the water as the original's: a mirror of reflectance 0.04 rising to
+            // all of it at grazing, Schlick). Its slope toward the eye, worked out on the level, times that light.
+            vec2 to_eye = normalize(-rd.xz + vec2(1e-5));
+            float tilt = dot(rs, to_eye);
+            float graze = clamp(1.0 - abs(rd.y), 0.0, 1.0);
+            float fres = 0.04 + 0.96 * pow(graze, 5.0);
+            vec3 sky_hi = mix(horizon_color.rgb, zenith_color.rgb, 0.8) * view.z;
+            float fade = wet_amt * up * open_here * (1.0 - smoothstep(20.0, 30.0, seen));
+#ifndef RING_VIEW
+            fade *= water ? 1.0 : smoothstep(0.05, 0.5, pud.x);  // (D446: water only)
+#else
+            fade = 1.0;  // (NXR_SKY_DEFINES=RING_VIEW, a developer's: the drops' rings on any wet ground, to see them)
+#endif
+            // (Ring strength: the flipbook's slope is about 0.2 to 0.5 at a ring; 4 times it a crest's mirror of the
+            // sky, more as the view grazes; a trough as much darker.)
+            // (4 times it left them faint at 1080p, run pp_r3: 12 times, the crest at most the sky's whole light.)
+            float k = 12.0 * (0.35 + fres);
+            gloss.rgb += clamp(max(tilt, 0.0) * k, 0.0, 1.0) * max(sky_hi, 2.0 * here) * fade;
+            wet_rgb *= 1.0 - clamp(max(-tilt, 0.0) * k * 0.8, 0.0, 0.7) * fade;
+          }
+        }
+        // D475 (precip_c.x's 16; the owner: "I'm thinking fences and trees shouldn't get the run-offs"): none of the
+        // run-off's film nor the beads where the surface weather's mask's alpha is set (fences, trees, palms, the
+        // undergrowth: the profile's list); their darkening and gloss as before.
+        float runs_here = mod(floor(precip_c.x / 16.0), 2.0) > 0.5 ? 1.0 - SurfaceMaskAt(gl_FragCoord.xy).a : 1.0;
+        if (darken_only) runs_here = 0.0;  // (D485)
+        // D436: the run-off down wet walls and steep faces (flag 32768): darker where the film runs (a sheen on it
+        // sparkled as noise, run pp_hut: left out).
+        if ((fog_off & 32768) != 0 && open_here > 0.0 && seen < 80.0 && runs_here > 0.0) {
+          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+          // D467 (precip_c.x's 8): more under an opening the view shows, within 25 m (the owner: windows "without
+          // glass (such as when glass is destroyed), the run-offs apply to those if there is no overhang above them").
+          float more = 0.0;
+          if (mod(floor(precip_c.x / 8.0), 2.0) > 0.5 && seen < 25.0 && abs(facing.y) < 0.5)
+            more = OpeningAbove(P, facing) * (1.0 - smoothstep(18.0, 25.0, seen));
+          float film = WallRunoff(P, facing, max(wet_amt, 0.8 * more * open_here), max(rain_now, more * rain_now), precip_a.x, foot, more) *
+                       (1.0 - smoothstep(40.0, 80.0, seen));
+          wet_rgb *= 1.0 - 0.4 * film * runs_here;
+        }
+        // D453: beads of rain on wet walls, windows and the sides of things (precip_c.x 1): each bead a little darker
+        // on its lower side and catching the light on its upper, as rain falls on it now, within 30 m.
+        // (D458, precip_c.x's 4: none within 1.5 m of the eye, on what is held: the first person weapon.)
+        if (mod(precip_c.x, 2.0) > 0.5 && (mod(precip_c.x, 8.0) < 3.5 || seen > 1.5) && open_here > 0.0 && rain_now > 0.01 &&
+            seen < 30.0 && runs_here > 0.0) {
+          float foot = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+          vec2 bead = WallBeads(P, facing, rain_now * open_here, precip_a.x, foot) * (1.0 - smoothstep(20.0, 30.0, seen)) * runs_here;
+          wet_rgb *= 1.0 - 0.3 * clamp(-bead.x, 0.0, 1.0) - 0.1 * bead.y;
+          gloss.rgb += clamp(bead.x, 0.0, 1.0) * 0.5 * here;
+        }
+        wet = dot(wet_rgb, kL);
+        wet_tint = wet_rgb - wet;
+#endif
+      }
+#endif
+    }
+  }
+  }
+  // (D622: the lying snow's changes to the wet look, as they were made inside it.)
+  if (snow_wet_set) {
+    wet = mix(wet, 1.0, snow_wet);
+    wet_tint *= 1.0 - snow_wet;
+  }
+  if (foliage_wet) wet = 1.0, wet_tint = vec3(0.0);
+  if (road_wet_set) wet = min(wet, road_wet);
 #ifdef SNOW_VIEW
   // (A developer's: red the snow laid, green how much faces up, blue where it is held off by cover.)
   if (!nothing) {
@@ -2558,7 +2693,7 @@ void main() {
   vec3 dbg_add = vec3(0.0);
   float dbg_self = 0.0, dbg_f0 = 0.0, dbg_got = 0.0;
 //@ext sky.fog_ps.17 begin
-  if (ssr.x > 0.0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05) {
+  if (FV_SEA && ssr.x > 0.0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05) {
 //@ext end
     float ts = eye_h / -rd.y;
     // (Where the sea's draws are, when they could be drawn again (ssr.z); flat ground at the sea's height is not it.
@@ -2851,7 +2986,7 @@ void main() {
   // D192: the bolt (Sky::FillBolt lays its pieces out in the view's pixels): a white-hot core in a blue glow (Beachhead's
   // bolt shader), hidden where the view's depth is nearer, seen through the haze between.
   vec3 bolt_light = vec3(0.0);
-  if (bolt.x > 0.5 && all(greaterThanEqual(gl_FragCoord.xy, bolt_box.xy)) && all(lessThanEqual(gl_FragCoord.xy, bolt_box.zw))) {
+  if (FV_BOLT && bolt.x > 0.5 && all(greaterThanEqual(gl_FragCoord.xy, bolt_box.xy)) && all(lessThanEqual(gl_FragCoord.xy, bolt_box.zw))) {
     float scene_w = nothing ? 1e9 : fog_b.x / depth;
     float core = 0.0, glow = 0.0, at_w = 0.0;
     int bn = int(bolt.x + 0.5);
@@ -3022,13 +3157,19 @@ void main() {
 //@ext end
   // D302: the lying snow in place of the scene there, by how much of it is covered (behind the same fog, rain and
   // cloud shade as the scene).
+  if (FV_SNOW_READ) {  // (D637: the two below at once, as the snow's pass laid them)
+    if (snow_c > 0.0 || surf_w > 0.0) {
+      out_color.rgb += snow_mix * out_color.a;
+      out_color.a *= (1.0 - snow_c) * (1.0 - surf_w);
+    }
+  } else
   if (snow_c > 0.0) {
     out_color.rgb += snow_rgb * snow_c * out_color.a;
     out_color.a *= 1.0 - snow_c;
   }
   // D447, D448: the white grass's own colour, adjusted, in place of the scene's there: behind the lying snow (in
   // front of it the adjusted ground hid the snow wherever it was taken for lime, run sg1_17_08_on).
-  if (surf_w > 0.0) {
+  if (!FV_SNOW_READ && surf_w > 0.0) {
     out_color.rgb += surf_rgb * surf_w * out_color.a;
     out_color.a *= 1.0 - surf_w;
   }
@@ -3307,7 +3448,7 @@ void main() {
   // (thinned by blasts, none in a room), none under cover (the blocker map), faded over the last 63 cm before the scene;
   // the sum x 0.039375 x the intensity (wind_fog.x). None with the eye in a room or under cover.
   float wind_fog_density = 0.0;
-  if (wind_fog.x > 0.0 && ground_w.w > 0.5) {
+  if (FV_WIND_FOG && wind_fog.x > 0.0 && ground_w.w > 0.5) {
     vec2 ge = (eye_world.xz - ground_w.xy) * ground_w.z;
     vec4 ga_eye = textureLod(groundAmountTex, ge, 0.0);
     float etop;

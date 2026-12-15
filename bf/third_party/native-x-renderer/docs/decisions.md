@@ -14899,3 +14899,411 @@ projection. (ClassifyWeapon takes the pole's draws for the weapon's, why is not 
 that is not the flag's.) The world's nearest range has the weapon's depth range (1 to about 0.013), so the kept draws keep their own
 viewport. Matching by the eye in the model's space (as D154 finds its models) found nothing: these draws'
 world-view-projection is the camera's alone, the world matrix apart (run ctfreach3).
+## D618
+
+The Christmas Event server's stop (14 Dec 2026, 20:22:26 UTC): 8 minutes into a Present Run round on Iwo Jima with 62
+players, its log ended at the kernel's `*** STOP: 0x00000000 (0x00000000, ...)` on the server thread, with no crash
+report and no dump, and the server manager started it again (the one restart since the event began). That line is the
+guest ending itself: the Xbox C runtime's `doexit` (`sub_827C43B0`) ends in `KeBugCheck(0)`, and the runtime ends the
+title quietly for a bug check. The game has several ways there (an error in Lua outside any `lua_pcall`, a pure
+virtual function call, `abort` from a catch block or `terminate`, the Spread toolkit's `Alarm(EXIT)`), and the log
+cannot say which. `bf/src/guest_exit.cpp` hooks each one to note what it was (a Lua error with its message), and
+`doexit` writes `crashes\exit-<time>.txt` (and a minidump on Windows; text on Linux) with that reason, the guest
+registers and the guest call stack, before the process ends as before. On dedicated servers a pure virtual function
+call (an object used while it is being destroyed: the likeliest of the ways out in a busy round, with no sign of a
+script error before it) is logged as "BF guest exit guard" and passed over with 0 back instead of ending the match for
+everyone (`bf_server_purecall_skip`, on by default; false gives the game's abort). Players' games are unchanged.
+Proven locally: `BF_DEV_GUEST_EXIT_TEST=lua` writes the report with "a Lua error (status 2) with no handler", then the
+same STOP line as the live server; `=purecall` (before the guard) wrote "a pure virtual function call" with the same
+STOP; with the guard the server logged the pass-over, "the server goes on", and kept 60 ticks a second.
+The 2-hour soak of the event rotation (62 bots) found a second fault: a damaged server with nobody on
+(`bf_server_restart_when_damaged`, here after 901 null page reads on Coral Sea) ended itself with `std::_Exit`, which
+still unloads the DLLs; the null GPU's teardown aborted in one, and the crash report that set off hung, the process left
+standing with its port (6 minutes, until closed by hand) while its manager waited. `server_rotation.cpp`
+`EndDamagedServer` now ends the process with `TerminateProcess` on Windows, as `bots.cpp`'s navbuild exit (2 Dec).
+Proven locally with `BF_DEV_DEADOBJ_TEST=1` and bots alone: the old build wrote the SIGABRT report and hung until the
+run ended; the new one ended within a second, code 3, no report.
+
+## D619 — Hotfix 0.4.8.11: the Christmas look's cost measured, and the bulbs' light pass made cheaper (2026-12-14, Claude for Battlefield 1943 Reborn)
+
+**Asked:** TekRantGaming, 14 Dec 2026: "identify the drop in performance we're getting with snow on the ground, the
+snow effect that looks like rain but it comes down, the Christmas tree lights that we've added to all the palm trees
+around the map. According to Zalius, they're checking for, because they're on a destructible object, they might be
+checking things constantly. We need to optimize that the best we can." And: "you will need to do flybys with the
+camera through the map".
+
+**Measured** (RTX 4070 Ti, 3200 x 1800, Wake Island's event round, the camera held in its densest grove, 30 palms
+within 40 m; each piece switched by turns in one run, `NXR_AB_STEPS`, 22 samples of 600 frames each; GPU ms a frame):
+- The palms' bulbs (D416, the destructible palms' redraw): 56 draws kept and drawn a frame, 306 KB of their constants
+  copied, 0.015 ms of the render thread keeping them and 0.046 ms drawing them, 0.02 ms of the GPU. The palms' being
+  destructible costs nothing more: the redraw follows the game's own draws of the trunks and crowns, frame by frame, and
+  nothing searches or checks them. ZALIAS's guess does not hold.
+- The falling snow (the WeatherSphere particles): 0.06 ms.
+- The lying snow's details (build-up, foliage, grass, shelter, stuck, roads): 0.17 ms.
+- The bulbs' light on the world and in the snowy air (D539): 0.87 ms, nearly all of it the night pass, which the
+  bulbs keep running all day during the event (`NightLightsPass`). The largest of the three by far.
+- The renderer's thread, which sets this PC's pace (8.9 of each 9.1 ms), is the same with all of it off: the cost is
+  the GPU's, and shows on players whose GPU sets their pace.
+
+**Decision:**
+- **Each light's tiles from its sphere's own box** (night.h `TileLights`): the screen box of a light's reach was
+  its cube's, found only with the eye beyond the cube's corners (1.73 ranges: 12 m from a palm's bulb), and every
+  nearer light was put in all 144 screen tiles, so in a grove every pixel ran most of the lights. It is now the
+  sphere's own, exact, wherever the whole sphere is in front of the eye (the plane through the eye touching the ball,
+  a quadratic for each axis of the picture). Checked against points sampled on spheres (1115 cases, none outside).
+- **The glow in the air gets tiles of its own** (`air_tiles`): the second loop over a pixel's lights (AirLight) went
+  through every light in its tile, though a bulb's glow reaches only a quarter of its range (NXR_XMAS_AIR_REACH); it
+  now goes through those whose glow's reach touches the tile.
+- `native_x_renderer_night_tiles_exact` (on): off gives the old boxes for both, for comparisons.
+- Test aids kept: `NXR_AB_STEPS` (settings by turns every 600 frames, in one run), the palms' bulbs' cost line every
+  600 frames, the night pass's GPU line by day too, `NXR_XMAS_PALM_REDRAW=0` (no redraw, tests only).
+
+**Result:** the night pass in the grove 0.78 ms to 0.53 ms (the bulbs' whole cost 0.87 to 0.63 ms). The picture is
+the same: `BF_NIGHT_TILES_CHECK=1` compares the tiled pass with every light in every tile every 60th pass, and found
+0 pixels different in 476 comparisons over two flybys through the groves (runs tcheck1, tcheck2).
+Flybys through Wake Island's ten densest groves, the camera gliding between them (`BF_DEV_CAMERA_GLIDE`), two runs
+each, by turns: the night pass 0.84 ms before, 0.59 ms after; the whole frame's GPU time 8.12, 7.93, and 7.67 with the
+bulbs off, so the bulbs' share 0.46 ms before and 0.26 ms after; the slowest 1 % of frames 13.95 ms before, 13.35 ms
+after.
+
+## D620 — Hotfix 0.4.8.11: the undergrowth's read backs queued, not waited for (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Asked:** TekRantGaming, 14 and 15 Dec 2026: rerun the tests "specifically on the Christmas event maps", panning
+across the whole of each; then "a hotfix that addresses the most impactful to the frame rate on the Christmas event".
+
+**Measured** (RTX 4070 Ti, 3200 x 1800, the event as the Christmas server runs it: its six event switches, the weather
+system and its storm, 62 bots; Iwo Jima, the camera panned over the whole map in 24 stops, high and low): 60 FPS, the
+GPU 16.4 ms a frame (the WeatherSphere fog and rain 6.0, the sky 4.3 of it the clouds' march 3.5). Two separate costs:
+- **Hitches**: D430's read backs of the undergrowth's cell masks waited for the GPU (`WaitForIdle`), which drained
+  every frame queued before them: 2.1 ms each on average, up to 104 ms, 6,500 in a pan, in bursts wherever the camera
+  came on new ground. The slowest 1 % of frames 47 ms (62 ms on the low passes over the ground); 25 ms with the read
+  backs off (`NXR_D430_OFF=1`, a test: the undergrowth is then wrong). Without the storm the GPU's queue is short and
+  they cost 0.4 ms (D430's own measurements).
+- **The GPU's frame**, mostly the weather's full-screen passes (below; a look decision, not taken here).
+- The storm's own setting on the server hardly matters: no storm 16.0 ms, a light one 16.5, the event's 16.4.
+
+**Decision:** the read back is queued (blit.cpp `ReadBackStart`: its own staging buffer and a fence value) and the
+renderer's thread goes on; after each later command, and while the queue is empty (`CommandQueue::SetIdleWork`, a
+quarter-millisecond nap while some wait), it writes the texels into guest memory once the GPU is done with them, then
+marks the memory the resolve's again (`Touch`, only if the texture was not resolved again since). The command
+processor's next signal waits for those queued before it (`WaitReadBacks`, at most 2 s), so the game reads the same
+masks at the same point as before. `native_x_renderer_read_back_queued` (on): off waits as before. With the renderer
+on the game's thread (`native_x_renderer_thread` off) it waits as before. Test aid kept: `BF_FOG_PARTS_LIST` (the fog
+pass's parts by turns, with `BF_FOG_PARTS`).
+
+**Result** (the same pan, by turns): FPS 61.3 and 61.9 queued, 56.9 waiting; the slowest 1 % of frames 38.2 and 37.5
+ms, 47.2 waiting (low passes 49 and 48, 62 waiting); the renderer's thread 6.4 ms a frame, 8.2 waiting; each read back
+0.13 ms of it, 2.24 waiting. The GPU is done with one 30 ms after it was queued on average, and the game's signal still
+waits for that (the rest of the low passes' hitches). The same masks written (5,100 of 6,500 changed the memory in
+each run). No exit reports.
+
+**D620 addendum (15 Dec):** the read backs' staging buffers are mapped with `MAP_FLAG_DO_NOT_WAIT` (both the queued
+path, synchronised by its fence, and the waiting one, by `WaitForIdle`). Without it DiligentCore logged "Vulkan backend
+never waits for GPU when mapping staging buffers for reading" at every read back: 6,565 of the 9,000 lines of an event
+pan's log, already in 0.4.8.10. Run ev_iwo_quiet1: none, the log 2,568 lines; each read back 0.04 ms of the renderer's
+thread (0.13 before). The same 5,100 of 6,500 changed memory. Also seen: one run (ev_iwo_fastcl) had a GPU frame of
+1.77 s (another session starting up beside it); the signal then waited its 2 s cap once and the game went on, as
+designed.
+
+## D622 — The event's fog pass and clouds' march cheaper, the picture the same (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Asked:** TekRantGaming, 15 Dec 2026 (the overnight run): cut the Windows GPU cost of the Christmas event as deployed
+without changing the picture ("Fast clouds for all" and the shafts off refused; the snow may change in cost if it looks
+the same).
+
+**Proof of "the same"** (tests only, kept): `BF_FOG_CHECK=2` with `BF_FOG_CHECK_REF=<file>` draws the fog pass a second
+time from the same picture, constants and textures with a reference source (the deployed build's, dumped by
+`BF_FOG_DUMP_SRC`), reads both back and compares them as floats (largest and mean difference, pixels over 1e-3 and over
+1/255, new NaNs; `BF_FOG_CHECK_DIR` keeps the first eight pairs). `BF_CLOUD_CHECK=2` / `BF_CLOUD_CHECK_REF` /
+`BF_CLOUD_DUMP_SRC` the same for the clouds' march. `BF_FOG_REF_AB=1` / `BF_CLOUD_REF_AB=1` draw by the reference in
+AbPhase's other turns (with `BF_AB_EVERY_FRAME=1`, every other frame), timed under their own GPU sections ("fog and rain
+(reference)", "(sky: the clouds' march, reference)"), so one run times both on the same frames. A negative control (the
+shafts' density 1.4 % higher in the reference) shows as a difference of 0.001 to 0.002: the check sees half-float steps.
+
+**Decision** (each the same picture by construction, then checked):
+- The wet look (D298, D315, D433 to D485) is worked out after the lying snow, and not where the snow covers all of the
+  pixel (snow_c 1): there the snow's own `wet = mix(wet, 1, snow_c)` made it 1, its tint 0, and the gloss is times
+  1 - snow_c. The snow's, the foliage's and the roads' changes to it are kept and made after it in the same order.
+- The falling snow's flakes (D302) are not worked out with the near snow drawn as particles and none of the pass's own
+  (D437 with D538): every cylinder was left out, but the flakes' light (two sky looks, an atan) was made for every pixel.
+- The rain shafts' streak texture is not read in snow alone (snow_share 1, the same for every pixel: no look up in a
+  branch of its own, so no texture level changes): the veil is 0.75 whatever the texel.
+- The clouds' march: the multiple scattering's three phase functions (six Henyey-Greenstein terms, the same for every
+  step of a pixel) made once a pixel, not at every step.
+
+**Result** (RTX 4070 Ti, 3200 x 1800, the event with its modes (`--match-file`): Iwo Jima's Present Run, the camera
+held; both shaders every other frame, run g_pr_deployed): the fog pass 5.16 ms -> 4.48 ms, the whole frame 14.18 ->
+13.47 ms. Under the event's storm (Iwo without its modes, run g_ab1, by 600-frame turns): the fog pass 0.6 ms less.
+The fog check: largest difference 0 over 23 checks (3200 x 1800, run g_chk2), bit for bit; the clouds: at most 2 of
+1.44 million texels differ, by at most 0.0005 (half-float rounding of the reordered sums). The clouds' march on the same
+frames (run g_v1ab_iwo): 2.31 to 2.62 ms against the deployed 2.35 to 2.68, 0.04 to 0.05 ms less;
+Guadalcanal's CTF (run g_v1ab_guadal): 2.66 to 2.86 against 2.75 to 2.95, 0.09 ms (3 %) less.
+
+## D623 — The fog pass's variants: what a frame's constants leave out, compiled out (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Asked:** as D622 (the event's GPU cost, the picture the same). The ROG Ally session's shader statistics (RADV,
+Radeon 780M): the fog pass's pixel shader at the register limit, 256 VGPRs and 2,370 spilled SGPRs, 57,837
+instructions, 4 waves a SIMD, whatever the weather: one program holds every part of the pass (the surface fog's march,
+the rain's streaks and splashes, the flakes, the lying snow, the wet look, the sea's reflection, the bolt, the wind fog,
+the debug views), most of them off in any one round.
+
+**Decision:** `fog_ps.glsl`'s FV_ switches (`FV_SURF`, `FV_SHAFTS`, `FV_RAIN`, `FV_FLAKES`, `FV_SNOW_LYING`, `FV_WET`,
+`FV_SEA`, `FV_BOLT`, `FV_WIND_FOG`, `FV_DEBUG`), each true in the pass as it was and gating its part's test. Each frame
+`FogVariantKey` (sky.cpp) works out from the constants the pass reads, the same way it reads them, which parts are off
+for every pixel (only where certain: a NaN or an edge case keeps the part); a variant with those switches false is
+compiled on a worker thread (`std::async`, glslang then the pipeline) the first time it is wanted, at most 32, and the
+whole pass is drawn until it is made. Its binding takes the whole pass's resources each frame (CopyBindings). Not with
+`NXR_SKY_DEFINES` (a developer's switches the variants would not know), off with `NXR_FOG_VARIANTS=0`;
+`BF_FOG_VARIANT_AB=1` (tests) draws the whole pass in AbPhase's other turns.
+
+**Result** (RTX 4070 Ti, 3200 x 1800, the event with its modes, the camera held): the check against the deployed
+source (`BF_FOG_CHECK=2`): largest difference 0 in all 30 checks on Iwo's Present Run and 28 on Guadalcanal's CTF
+(runs g_v1chk_iwo, g_v1chk_guadal; the variant both times 0x3cd: the surface fog, the rain here, the flakes, the sea,
+the bolt, the wind fog and the debug views out), made 0.1 to 2.5 s after the round began, no hitch with it. The pass
+on alternate frames (`BF_FOG_VARIANT_AB`, run g_v1ab_iwo): 4.14 to 4.18 ms with the variant, 4.46 to 4.50 whole (0.32
+ms, 7 %, less); Guadalcanal's CTF (run g_v1ab_guadal): 5.03 against 5.37 to 5.39 (0.35 ms, 6.5 %, less).
+On the ROG Ally (RADV, Radeon 780M, 15 W, its Medium, Wake's event; the ROG Ally session, 9ba9ba85f, whole pass
+`NXR_FOG_VARIANTS=0` then the variants): the fog and rain 10.60 -> 7.64 ms (28 % less), the GPU frame 30.47 -> 29.04
+ms, 31.7 -> 33.2 FPS; Guadalcanal's storm: 14.11 -> 10.41 ms (26 % less), 26.6 -> 28.3 FPS. RADV's statistics:
+the whole pass 256 VGPRs, 58,164 instructions, 4 waves a SIMD; variants 0x3c5 and 0x3cd 168 VGPRs, 50,088 and 48,084
+instructions, 6 waves. (At its 15 W the GPU's clock then falls, 1324 -> 1169 MHz on Wake: the other passes a little
+slower, the frame still faster.)
+
+## D630 — Hotfix 0.4.8.11: the GPU kept one frame behind while the undergrowth's read backs come (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** Players with weaker hardware had 80 to 110 ms frames in the Christmas event. On the ROG Ally (the
+event's Wake Island, the Medium preset, 15 W) 765 to 832 frames in a 4-minute pan were over 50 ms, and with D430's
+read backs off (`NXR_D430_OFF`) half as many. A trace of every read back, every signal the command processor waited
+at and every present on one clock (the Ally session's `NXR_READBACK_TRACE`, test-only) lined them up: all 241 gaps of
+over 50 ms between presents held over 10 ms of waits for a read back's fence (78 % of their time). A read back is
+written 59 ms after it is queued (median; 75 at most): Present keeps the GPU up to kMaxFramesInFlight (2) frames
+behind, and the mask's copy waits behind them. The game waits for that fence (its undergrowth job reads the mask on
+the CPU), so D620's queueing alone could not shorten it. Holding the guest's other signals instead of waiting at them
+(tried first as D630's first form: the command processor going on past them) changed nothing (Iwo, 3200 x 1800: the
+slowest 1 % 29.9 ms with it, 29.2 without), and was taken back.
+
+**Decision.** For 120 frames after a read back is queued (`Device::NoteReadBack`, called where D620 queues one),
+Present keeps the GPU at most `native_x_renderer_read_back_frames_in_flight` frames behind (default 1; 0: off, the 2
+of before). Outside them (a camera held still, no new masks) it is 2 as before. `NXR_FRAMES_IN_FLIGHT` still forces
+a depth over both. The picture is the same: only when the CPU waits changes. The renderer's pacing line says how many
+frames of each 600 ran at the shallower depth.
+
+**Result.**
+- RTX 4070 Ti, the event's Iwo Jima Present Run, 3200 x 1800, a 4-minute pan, the same build on and off:
+  80.6 FPS, slowest 1 % 21.9 ms, worst 38.3 ms with it; 79.4 FPS, 28.4 ms, 53.5 ms without. A read back written
+  13.4 ms after it is queued (average) instead of 22.7. In use for 0 to 600 of each 600 frames while the camera moves.
+- The Medium preset (FSR, GPU not behind): 107.5 / 16.3 ms with it, 107.4 / 16.6 without: no cost.
+- 3 cores and the Low preset (a weak CPU, `lowcpu.py`): 103.9 / 18.1 ms with it, 103.8 / 17.7 without: no cost.
+- ROG Ally, Wake event, Medium, 15 W, a fixed depth of 1 (two pairs): the same FPS (31.2 / 30.8 against 30.8 / 30.9),
+  1 % low 7.9 -> 10.6 FPS, p99 77.5 -> 57.6 ms, the worst frame 112 -> 74 ms, presents over 50 ms apart 241 -> 2;
+  a read back written 31 ms after it is queued (median) instead of 59.
+
+## D631 — Hotfix 0.4.8.11: the Christmas things' spheres from a table, the same vertices (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** The game's own sampling profiler (`BF_DEV_PROFILE=110,60`, 3 cores and the Low preset, Iwo Jima's Present
+Run, the event off and on) put the render thread's extra work with the event in `XmasBossDraw::Draw`'s BuildWorld: every
+frame it builds the boss scene's things (the Present Run's fir trees, presents and baubles: 37,716 vertices) on the CPU,
+and `Mesh::Sphere` with its `sinf` / `cosf` was 6 % of the render thread's samples. Each grid point's normal was worked
+out four times (once for each quad that has it), each by three sines and cosines.
+
+**Decision.** Sphere and Dome take their unit normals from a grid made once for each (stacks, slices) by the same
+expressions (`UnitGrid`: the same floats), and place each point once for the call. Every vertex is the same, byte for
+byte. `NXR_XMAS_MESH_CHECK=1` builds the things again by the meshes of before every 60th frame and compares the two;
+`NXR_XMAS_MESH_OLD=1` builds by them (the A/B). The build's time on the render thread is logged every 600 frames.
+
+**Result.** The check: 180 comparisons in a pan, 0 differing. 3 cores, Low, Iwo Present Run, the same build: the things
+built in 0.444 ms a frame instead of 0.643; the render thread's CPU 9.73 ms a frame instead of 9.96; 103.7 FPS instead
+of 103.3 (slowest 1 % 17.8 ms instead of 18.2).
+
+## D625 — The fog pass: the ground's height and facing worked out once a pixel, two dead texture reads gone (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Asked:** as D622 (the event's GPU cost, the picture the same). Cost probes of the lying snow (`optim-1215\gpu\probes`,
+the Iwo Present Run hold, every other frame): the surface weather's part (D447 to D450) 0.96 ms of the pass's 4.5, the
+snow's cover disc 0.38, its facing 0.21, the sun-shade disc 0.12, the sky's hemisphere 0.03.
+
+**Decision** (`fog_ps.glsl`): `WetTerrain` (the heightmap's B-spline, sixteen reads, and a gather) and the height at the
+pixel's place were asked by the lying snow's facing, the surface weather's plants and lime, the puddles: each now keeps
+its last answer (`WetTerrainCalc`, `TerrainHeightAtP`: a per-pixel cache keyed on its argument, the same function of
+the same input). The shafts' weather-map patches read once a step, and not at all where they cannot show (no storm and
+no cloud mass under the rain map, the rain at 0.55 or less: a uniform test, the frame's constants). The snow's cover
+disc reads each sample's blocker texel once (`CoverHeight`'s own look and the limit's were the same texel). Also a GPU
+section "(sky: the clouds' shadow map)", within the march's: 0.087 ms a frame on the Present Run hold (the light cache
+0.04, the sky cube 0.11): not the march's part that stays as the render size falls (main's lead).
+
+**Not taken:** the sun-shade disc only where its result counts (bit-identical, but 0.03 ms slower: the test costs more
+than the looks it saves on a sunny afternoon).
+
+**Result** (RTX 4070 Ti, 3200 x 1800, the event with its modes): the check against the deployed source, with D623's
+variants as shipped: max 0 in 24 checks on Iwo's Present Run and 24 on Guadalcanal's CTF (runs g_d625chk_iwo,
+g_d625chk_guadal). The whole pass against D623's on alternate frames (`NXR_FOG_VARIANTS=0`, reference
+`fog_src_v1.glsl`; runs g_d625ab_iwo, g_d625ab_guadal): Iwo 4.53 -> 4.05 ms (10 %), Guadalcanal 5.34 -> 4.96 ms (7 %).
+On the ROG Ally (RADV 780M, 15 W, its Medium; the ROG Ally session, builds by turns against D623): fog and rain on
+Wake 7.03 -> 6.16 ms (12 %), 35.3 -> 36.8 FPS; Iwo 7.74 -> 6.88 ms, 32.9 -> 33.5 FPS; Guadalcanal's storm 10.28 -> 9.84
+ms (the FPS within noise). There the caches add SGPR spills (the whole pass 2465 -> 2708, a variant 1971 -> 2159) and
+some 800 instructions; the fewer texture reads win. The clouds' shadow map there: 0.65 (Wake), 0.82 (Iwo), 1.20 ms
+(the storm) a frame, against 0.087 on the RTX 4070 Ti.
+
+## D624 — The clouds' march's variants: what the view's constants leave out, compiled out (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Asked:** as D622 (the event's GPU cost, the picture the same). On the ROG Ally the clouds' march is some 8.5 to 9 ms
+of a 28 ms GPU frame at every preset (the ROG Ally session); its program carries every mode the march has (the cloud
+mass, the hurricane's eye, the rain cells, the ships' wakes, the lightning's light, the world-light and the at-eye
+probes, the shadow map, the sky cube's faces), most off in any one round.
+
+**Decision:** D623's way for the march: `CV_` switches (`cloud_shared.glsl`'s `cloud_density`, `cloud_ps.glsl`), each
+true in the program as it was and gating its part's test; `CloudVariantKey` (sky.cpp) works out from the view's march
+constants which are off for every texel, as the shader reads them; a variant with those false is compiled on a worker
+thread the first time it is wanted (the whole march until then, at most 32). The view's march only: the shadow map's,
+the probes' and the sky cube's draws keep the whole program. `NXR_CLOUD_VARIANTS=0` off; `BF_CLOUD_VARIANT_AB=1` (tests)
+the whole march in AbPhase's other turns.
+
+**Not taken:** the storm field's switch (`storm_c.x`). With its block compiled out the march's results moved by float
+rounding (some 700 of 1.44 million texels a check, by up to 0.09; now and then a whole frame by a mean of 0.001), though
+the block runs for none of them (`BF_CLOUD_CHECK=2` against the whole march with the probe's source: the switch alone
+does it, the rest is exact, runs g_cchk_c_storm, g_cchk_c_rest). It was most of the saving on NVIDIA (Iwo 2.47 -> 2.27
+ms) and half of it on the Ally.
+
+**Result** (RTX 4070 Ti, 3200 x 1800, the event with its modes, the camera held): `BF_CLOUD_CHECK=2` against D622's
+whole march (`cloud_new_src_h2.glsl`): 0 texels differ in all 114 checks on Iwo's Present Run and 106 on Guadalcanal's
+CTF (runs g_d624bchk_iwo, g_d624bchk_guadal; the variant 0x7f both times: everything but the storm field out, made 0.2
+to 3.5 s into the round). On alternate frames (`BF_CLOUD_VARIANT_AB`, runs g_d624bab_iwo, g_d624bab_guadal): Iwo 2.31
+to 2.46 -> 2.29 to 2.43 ms, Guadalcanal 2.74 to 2.92 -> 2.71 to 2.89 ms: 0.03 ms (1 %) here. On the ROG Ally (RADV
+780M, 15 W, its Medium, Wake; the ROG Ally session, the same variant as a probe source, c_rest): the march 9.10 -> 8.47
+ms (7 %), the same 96 VGPRs and 10 waves (the work removed, not the registers).
+
+## D634 — Hotfix 0.4.8.11: the crash guards keep a live page's answer until memory changes (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** On the Christmas event's Coral Sea (the Air Raid: 62 bots, 55 planes up) the dedicated server's tick cost
+about 11.5 ms of game work on this PC, against 4-5 ms on the other event maps. The server's profile
+(`BF_DEV_PROFILE=150,60`) put 12 % of its game thread in our own crash guards' memory check (`GuestLive` in
+game_fixes.cpp and its `ReadProcessMemory`). The guards make about 1.1 million checks a second (client and server
+alike), and the check's answer for a page was kept 5 ms: shorter than the server's 16.7 ms tick, so every page was asked
+the host again, by a system call, every tick.
+
+**Decision.** `rex::memory::HostPageChanges()` (sdk/src-bf) counts every change that can take memory away: each host
+decommit, release and protection change (`DeallocFixed`, `Protect`, Windows and POSIX) and each write of a guest page
+table entry (`StorePageEntry`), each counted after it is made. A page that `GuestLive` found live keeps that answer on
+its thread (1024 slots) while the count has not moved; a page found not live is asked again every time. This is as
+strict as asking every time (a change during a check leaves the answer marked older than it). The full check is
+unchanged and still keeps its own 5 ms window. `BF_GUEST_LIVE_OLD=1` (dev builds) checks as before (the A/B). A line
+every 16384 checks asked again gives how many came from memory.
+
+**Evidence.** Coral Sea, the event as deployed, 62 bots, the same build by turns (5 min each): the server's tick work
+over the last 3 minutes 11.34 ms (before) and 10.29 ms (D634); 99.6 % of the server's checks came from memory and the
+server made no memory change at all in that time. The client's renderer CPU 6.02 to 5.60 ms a frame (full
+resolution, where this PC's GPU sets the frame rate).
+
+**Proof (addendum, 08:10).** `BF_GUEST_READABLE_CHECK=1` (dev builds) asks the full check again for every answer kept
+and logs any page kept live that is not live now. Coral Sea's Air Raid, 5 minutes: 335,544,320 kept answers asked again
+on the server and 301,989,888 on the client, none not live. (D635, the same cache for `dev::GuestReadable`, the bots',
+map markers' and capture points' checker, was also exact, with 1,048,576 checked and none wrong, but gave no measurable
+gain: server tick 10.52 ms against D634's 10.29, within the runs' noise. The client's remaining `ReadProcessMemory` time
+is the renderer's guest memory reads. Taken back; the patch is kept outside git.)
+
+## D636 — Hotfix 0.4.8.11: no storm off the map under the Christmas event's own weather (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** TekRantGaming on the second EU test server (0.4.8.11-test1, the event's Guadalcanal Capture the Flag
+round, Ultra, 2560x1440 drawn for 4K): 76 FPS there against 108 on Wake and Coral Sea, the GPU the limit (12.5 ms a
+frame against 8.4). His log by pass, Wake / Coral Sea / Guadalcanal: fog and rain 1.98 / 1.69 / 3.89 ms, SSGI 0.54 /
+0.28 / 1.06, the weapon's wet copies 0 / 0 / 0.28, the game's own 3D view 7.44 / 7.01 / 10.36. The CTF round's calm day
+(D617, the host's weather 35%) is under the 55% from which the client takes the host's blizzard (HostStorm), so the
+client draws the event's own weather: 75% cloud, 30% weather, snow falling at 0.3. `ChristmasWorld` sets `storm = 0`
+for it (the event's own weather has no storm), but `World()` then set the storm from the weather (`w.storm =
+w.weather`, D208), and from 25% a thunderstorm is made: 3 to 4 km off the map (3.75 times the map's reach at 30%),
+strength 0.08 to 0.14. It never reached the map (the weather at the eye was its outside, 15%), yet it cost: the fog
+pass's far snow curtains march 20 steps with a weather texture look each (12 and none under the rain map without a
+storm), the storm's fluid clouds stepped (D227) and its field in the clouds' march. The data fly over the round
+(3200x1800, the hold by turns of the fog's parts): the curtains alone 0.65 ms of the fog pass's 4.95.
+
+**Decision.** `WorldState::storm_none` (set by `ChristmasWorld` wherever it sets `storm = 0`: its own weather, the
+boss and Present Run rounds); `WorldStorm()` makes the storm as before and, with it, keeps it off (`on` false, gain 0)
+with its weather outside unchanged, so the weather at the eye, the clouds and the snow are what they were. Used at all
+three places the storm is made (`World()`, the fluid clouds, the sky's inputs). `NXR_XMAS_STORM_OLD=1` (tests) makes it
+from the weather as before. The host's blizzard (weather 55% and over) and every other match are unchanged.
+
+**Evidence.** Not measured after the change (his word, 15 Dec: "dont test them just make all the fixes and i will
+test them"). Expected: the far curtains' 20 steps to 12 with no weather texture look, no fluid storm step (0.14 to 0.22
+ms a step in his log), the clouds' storm field off. Look: the same at the eye; the storm's far darker clouds and
+curtains 3 to 4 km out, beyond the map, are gone, as `storm = 0` always meant.
+
+## D637 — Hotfix 0.4.8.11: the lying snow in a pass of its own (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** TekRantGaming on 0.4.8.11-test2: 60 to 80 FPS in the Christmas event where every other mode (day, night,
+Classic) holds his steady 110, so weaker PCs will suffer more. The same Guadalcanal pan in the data harness (bf-dev,
+3200x1800, 62 bots), the event off and on: 108.7 and 80.2 FPS, the GPU's frame 8.55 and 12.30 ms; of the 3.75 ms the
+event adds, 3.23 are the fog pass (0.69 to 3.92). In the fog pass, the lying snow by turns (NXR_SNOW_AB): with it 4.3 to
+4.7 ms, without 1.6 to 1.9. Its sections each left out by turns (variants compiled with them out, a developer's switch
+not kept) cost more one by one than all of them together (about 3.9 ms against 2.6), the sign of a program too large
+for the GPU to run many pixels at once. Measured directly, the variants at a hold: the whole pass 5.25 ms, the pass
+without the lying snow 1.46, the lying snow and the base fog alone 2.93, the base fog alone 1.14. The lying snow costs
+1.79 ms in a program of its own and 3.79 in the pass; the far curtains, the wet ground and the sea cost 0.32 without it
+and 2.32 beside it.
+
+**Decision.** The lying snow drawn in a pass of its own before the fog pass, when the frame's variant has it
+(Sky::Fog; FogVariantKey's kFvSnowOut and kFvSnowRead, kFvAllButSnow): (1) the same program compiled with every other
+part out and FV_SNOW_OUT (fog_ps.glsl) works out the lying snow and the surface weather's mask under it exactly as
+before and writes, at half precision, what the snow and the white grass lay over the scene with the snow's cover
+(target 0) and the wet look's four values (the snow's, the road's, the foliage's and the white grass's share, target 1),
+then ends (the ground fog's march and the froxels' shade skipped there: the snow does not read them); (2) the pass's
+variant with the lying snow compiled out and FV_SNOW_READ reads the two targets at the pixel and lays them over the
+scene as the two steps did (the snow by its cover, then the white grass over what shows through). Both are variants:
+made on a worker thread, the variant as before drawn until both are made. NXR_SNOW_SPLIT=0 (tests): as before;
+BF_SNOW_SPLIT_AB=1: the two ways by turns of 600 frames. The renderer's own insert for the ground fog's test
+(weathersphere_ext.glsl sky.fog_ps.5) carries FV_SNOW_OUT. The targets: two RGBA16F at the view's size.
+
+**Evidence.** Guadalcanal's event (the CTF round), the hold, BF_SNOW_SPLIT_AB by turns, 8 turns each: the fog pass
+5.22 ms (one pass) and 2.92 to 3.10 (the split); the whole frame 14.0 to 14.1 and 11.7 to 12.1. The picture:
+BF_FOG_CHECK=2 against the whole pass's own source (BF_FOG_DUMP_SRC), 10 checks over 600 frames at 3200x1800: mean
+difference 0.00007 to 0.00018, at most 0.0156 in a handful of pixels (0 to 6 of 5.76 million over 1/255, the half
+precision between the passes), no new NaNs.
+
+## D638 — Hotfix 0.4.8.11: the Christmas bulbs' glow in the air worked out with less (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** In the Christmas event the night pass runs all day for the bulbs (D539, D619): about 1.05 ms of the GPU a
+frame at 3200 x 1800 (Guadalcanal's CTF round, the camera held at the same place each run, its parts left out by turns
+of 1200 passes in one run): the bulbs' glow in the air 0.36, their light on the surfaces 0.30, the lens flare 0.22, the
+glass and the effects' layer under 0.03, the pass's own copy and draw about 0.15. The air's glow (`AirLight`) takes each
+light's six places along the ray with a tan() each and a power of 1.5.
+
+**Decision.** The six tangents from the first and the step's by the sum's formula (one more tan in all, not six), and
+the scatter's power 1.5 as x times its root; a lens flare's ghost disc left out where the pixel is outside it (its
+smoothstep's 0 there). The same values to the float's rounding (the places' angles within 5e-7 rad over 200,000 random
+chords, checked offline).
+
+**Result.** The night pass 1.053 to 0.995 ms at the same hold (three spans each). Also measured and kept as they are:
+leaving out the lying snow's scene lookups where D500's even snow does not use them made no difference (2.79 against
+2.75 ms, noise), so that was taken back; the fog pass's rain shafts in the snow cost 0.24 ms there and its flakes nothing
+(the near snow is particles). The pan (24 stops, 144 s): the event 80.2 FPS before D637, 92.3 with D637 and this; the
+same map without the event 108.7.
+
+## D639 — Hotfix 0.4.8.11: the Christmas event without its far curtains and the bulbs' lens flare by day (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Asked:** TekRantGaming, 15 Dec 2026, after D637 and D638, offered the look's two cheapest trades for FPS (the bulbs'
+lens flare by day and the snow's far curtains): "Yes, take both off".
+
+**Decision.** While the Christmas event is on, the fog pass leaves out its rain shafts (the snow's far curtains: fog_off's
+16, so its variant compiles them out), and the night pass has no lens flare while it runs for the bulbs alone (the
+event by day; with the night's lamps lit they keep theirs). `NXR_XMAS_LOOK_OLD=1` gives the look before;
+`BF_XMAS_LOOK_AB=1` both by turns of 600 frames (tests).
+
+**Result.** The event's Guadalcanal pan, 3200 x 1800, both by turns in one run (12 spans each): the GPU's whole frame
+10.58 to 10.29 ms; the fog pass 2.54 to 2.28; the night pass 0.41 to 0.30.
+
+## D640 — Hotfix 0.4.8.11: no snow carried off the Christmas event onto other servers (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Reported:** TekRantGaming, 15 Dec 2026: "when I join our Reborn Operations server ... snow is currently being used on
+those maps. That shouldn't be happening. Snow is one of the Christmas event things" (in 0.4.8.10 and the 0.4.8.11 tests).
+
+**Cause.** The Reborn Operations servers send no snow. His log (0.4.8.11-test4): he left the event's Guadalcanal, played a
+regular server (no sky pass) and joined Night Ops on Wake Island at 15 C with nothing falling; the lying snow there was
+0.75 and the grass white ("snowing on the map 1.00"), melting at 0.003 a second (some 4 minutes). The rain map (the
+ground's wetness and lying snow, D298 and D302) is made again only on SnapWorld's new round, which the game sends on a
+server's own change of map; a join to another server never cleared it, and the Christmas event going off neither.
+
+**Decision.** `ClearGroundWeather` (native_x_renderer.h): the rain map made again from nothing, the snow's and the rain's
+state at the eye with it (the grass's white follows, D428). Called at a join's load (the game's onStartLoading, which it
+sends on no change of map within a match) and when the Christmas event goes off (SetChristmas).
+
+**Checked.** Guadalcanal with the event, then the event off on the host mid-run (its events.json, run c_flip): the clear
+at the load, the event's snow lying 0.75 as before; at the event's end the clear, the grass its own colour 4 s later, the
+lying snow 0.000 from the next line on (before: 0.75 melting over minutes).

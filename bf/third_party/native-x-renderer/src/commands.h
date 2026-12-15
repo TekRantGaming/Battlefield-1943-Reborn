@@ -146,6 +146,7 @@ class CommandQueue {
   // thread did not stop in that time (left running, stuck in the driver); true if it stopped, or none ran.
   bool Stop();
   bool threaded() const { return threaded_; }
+  bool Running() const { return running_.load(std::memory_order_acquire); }  // (the thread is up)
 
   // The producer, the game's render thread: the next command to fill (reset), then Publish. Waits while the
   // queue is full.
@@ -160,6 +161,9 @@ class CommandQueue {
   const Command* Peek(uint32_t ahead) const;
   // On the renderer's thread: the position of the command it runs, counted from the start.
   uint64_t running_index() const { return running_index_; }
+  // Hotfix 0.4.8.11: work the renderer's thread does while the queue is empty (the queued read backs, D430): true while
+  // more is waiting, and the thread then looks again every quarter millisecond instead of sleeping.
+  void SetIdleWork(bool (*work)()) { idle_work_ = work; }
 
   struct Waits {
     uint64_t count = 0;
@@ -191,6 +195,7 @@ class CommandQueue {
   alignas(64) std::atomic<uint64_t> produced_{0};
   alignas(64) std::atomic<uint64_t> consumed_{0};
   alignas(64) uint64_t consumed_seen_ = 0;  // the producer's last reading of consumed_
+  bool (*idle_work_)() = nullptr;
   uint64_t running_index_ = 0;              // the renderer's thread only: the command it runs (D98)
   // Waking: the renderer's thread when it sleeps on an empty queue; the waiters for `wake_at_` commands run.
   alignas(64) std::atomic<bool> consumer_sleeping_{false};

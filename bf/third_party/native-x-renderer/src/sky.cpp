@@ -1290,6 +1290,132 @@ static std::string SnowShelterSource() {  // D495
   return std::string(kCommonBlock) + kSnowShelterBindings + kTerrainRead + kSnowShelterCS;
 }
 
+// D622 (tests): a file's whole text ("" without one).
+static std::string ReadTextFile(const char* path) {
+  std::string out;
+  if (FILE* f = path && *path ? std::fopen(path, "rb") : nullptr) {
+    char buf[65536];
+    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
+    std::fclose(f);
+  }
+  return out;
+}
+static void WriteTextFile(const char* path, const std::string& text) {
+  if (FILE* f = path && *path ? std::fopen(path, "wb") : nullptr) {
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+  }
+}
+// D622 (tests): each of `from`'s pixel shader resources set on `to` by name (a reference shader's binding).
+static void CopyBindings(IShaderResourceBinding* from, IShaderResourceBinding* to) {
+  const Uint32 nv = from->GetVariableCount(SHADER_TYPE_PIXEL);
+  for (Uint32 i = 0; i < nv; ++i) {
+    IShaderResourceVariable* v = from->GetVariableByIndex(SHADER_TYPE_PIXEL, i);
+    if (!v) continue;
+    ShaderResourceDesc rd;
+    v->GetResourceDesc(rd);
+    IShaderResourceVariable* r = to->GetVariableByName(SHADER_TYPE_PIXEL, rd.Name);
+    if (!r) continue;
+    for (Uint32 e = 0; e < rd.ArraySize; ++e)
+      if (IDeviceObject* o = v->Get(e)) r->SetArray(&o, e, 1);
+  }
+}
+
+// D623: the fog pass's variants. Which of kFogPS's parts this frame's constants leave out for every pixel (its FV_
+// switches, fog_ps.glsl), worked out from the same constants as the pass reads them, the same way; only where it is
+// certain (a NaN or an edge case: the part is kept). 0: none, the whole pass.
+enum : uint32_t {
+  kFvSurf = 1u << 0, kFvShafts = 1u << 1, kFvRain = 1u << 2, kFvFlakes = 1u << 3, kFvSnowLying = 1u << 4,
+  kFvWet = 1u << 5, kFvSea = 1u << 6, kFvBolt = 1u << 7, kFvWindFog = 1u << 8, kFvDebug = 1u << 9, kFvCount = 10
+};
+// D637: the snow split's two programs (not of the frame's constants: Sky::Fog asks for them): the lying snow's own pass
+// (the other parts all out) and the pass that reads it (the lying snow out).
+constexpr uint32_t kFvSnowOut = 1u << 10, kFvSnowRead = 1u << 11;
+constexpr uint32_t kFvAllButSnow = kFvSurf | kFvShafts | kFvRain | kFvFlakes | kFvWet | kFvSea | kFvBolt | kFvWindFog | kFvDebug;
+static const char* const kFvNames[kFvCount] = {"FV_SURF", "FV_SHAFTS", "FV_RAIN", "FV_FLAKES", "FV_SNOW_LYING",
+                                               "FV_WET", "FV_SEA", "FV_BOLT", "FV_WIND_FOG", "FV_DEBUG"};
+constexpr TEXTURE_FORMAT kSnowOutFormat = TEX_FORMAT_RGBA16_FLOAT;  // D637: the snow pass's two targets
+static uint32_t FogVariantKey(const SkyConstantBlock& k) {
+  auto glsl_mod = [](float x, float y) { return x - y * std::floor(x / y); };
+  const int fog_off = int(k.bolt[3] + 0.5f);  // (fog_ps.glsl's fog_off)
+  const bool mass = k.mass_w[3] > 0.5f;
+  const bool rain_map_on = glsl_mod(k.rain_map[3], 2.0f) > 0.5f && k.mass_w[3] < 0.5f;
+  // rain_now before the snow's share is taken from it: none for certain (0, or not over 0) where
+  const bool no_rain = mass ? k.mass_b[0] == 0.0f : rain_map_on ? k.rain_map_b[3] == 0.0f : k.fog_b[3] <= 0.0f;
+  const bool share_known = !std::isnan(k.snow[0]);
+  const float snow_share = k.snow[2] > 0.5f ? std::clamp(k.snow[0], 0.0f, 1.0f) : 0.0f;
+  const float shafts_now = mass ? k.mass_b[0] : rain_map_on ? k.rain_map_d[3] : k.fog_b[1];
+  const bool flakes_none = (fog_off & 4096) != 0 && glsl_mod(std::floor(k.precip_c[0] / 65536.0f), 2.0f) > 0.5f;
+  uint32_t key = 0;
+  if (!(k.surf[3] > 0.5f && k.terr[2] > 0.5f)) key |= kFvSurf;
+  if ((fog_off & 16) != 0 || shafts_now <= 0.0f) key |= kFvShafts;
+  // (All of it snow: rain_now - rain_now x 1 is 0.)
+  if ((fog_off & 32) != 0 || no_rain || (share_known && snow_share == 1.0f)) key |= kFvRain;
+  if ((fog_off & 32) != 0 || no_rain || (share_known && snow_share == 0.0f) || flakes_none) key |= kFvFlakes;
+  if (!(k.snow[2] > 0.5f && k.snow_b[2] > 0.5f && rain_map_on)) key |= kFvSnowLying;
+  if (!rain_map_on) key |= kFvWet;
+  if (!(k.ssr[0] > 0.0f && k.fog_b[2] > 0.5f) || (fog_off & 64) != 0) key |= kFvSea;
+  if (!(k.bolt[0] > 0.5f)) key |= kFvBolt;
+  if (!(k.wind_fog[0] > 0.0f && k.ground_w[3] > 0.5f)) key |= kFvWindFog;
+  const float debug_at = k.view[3] + 0.5f;  // (int() of it 0)
+  if (debug_at > -1.0f && debug_at < 1.0f && !(k.ground_f2[2] > 0.5f)) key |= kFvDebug;
+  return key;
+}
+static std::string FogVariantDefines(uint32_t key) {
+  std::string out;
+  for (uint32_t i = 0; i < kFvCount; ++i)
+    if (key & (1u << i)) out += std::string("#define ") + kFvNames[i] + " false\n";
+  if (key & kFvSnowOut) out += "#define FV_SNOW_OUT true\n#define FV_SNOW_OUT_DECL 1\n";  // D637
+  if (key & kFvSnowRead) out += "#define FV_SNOW_READ true\n#define FV_SNOW_READ_DECL 1\n";
+  return out;
+}
+static std::string FogVariantNames(uint32_t key) {
+  std::string out;
+  for (uint32_t i = 0; i < kFvCount; ++i)
+    if (key & (1u << i)) out += (out.empty() ? "" : " ") + std::string(kFvNames[i] + 3);
+  if (key & kFvSnowOut) out += " | the lying snow's own pass";  // D637
+  if (key & kFvSnowRead) out += " | the lying snow read from its pass";
+  return out;
+}
+
+// D624: the clouds' march's variants. Which of its parts (its CV_ switches: cloud_shared.glsl's cloud_density and
+// cloud_ps.glsl) the constants of the view's march leave out for every texel, worked out as the shader reads them
+// (a NaN: the comparison false there and here, so the part is off in both). 0: none, the whole march. The view's
+// march only: the shadow map's, the probes' and the sky cube's draws keep the whole program (their modes are among
+// the parts a variant leaves out).
+// (Not the storm field (storm_c.x): its block compiled out moves the march's rounding, some hundreds of texels a frame
+// on NVIDIA, though it runs for none of them; with it kept every variant checked bit-identical.)
+enum : uint32_t {
+  kCvMass = 1u << 0, kCvHurricane = 1u << 1, kCvRainCell = 1u << 2, kCvWakes = 1u << 3,
+  kCvFlash = 1u << 4, kCvMaps = 1u << 5, kCvCube = 1u << 6, kCvCount = 7
+};
+static const char* const kCvNames[kCvCount] = {"CV_MASS", "CV_HURRICANE", "CV_RAIN_CELL",
+                                               "CV_WAKES", "CV_FLASH", "CV_MAPS", "CV_CUBE"};
+static uint32_t CloudVariantKey(const SkyConstantBlock& k) {
+  const int modes = int(k.bolt[3] + 0.5f);
+  uint32_t key = 0;
+  if (!(k.mass_w[3] > 0.5f)) key |= kCvMass;
+  if (!(k.storm_b[2] > 1.5f && k.storm_b[2] < 2.5f)) key |= kCvHurricane;
+  if (!(k.cloud_kinds[1] < 1.5f)) key |= kCvRainCell;
+  if (!(k.wake_n[0] > 0.5f)) key |= kCvWakes;
+  if (!(k.flash[3] > 0.0f)) key |= kCvFlash;
+  if (!(k.world_light[3] > 0.5f) && (modes & (8 | 16)) == 0) key |= kCvMaps;
+  if (!(k.sky_cube[0] > 0.5f)) key |= kCvCube;
+  return key;
+}
+static std::string CloudVariantDefines(uint32_t key) {
+  std::string out;
+  for (uint32_t i = 0; i < kCvCount; ++i)
+    if (key & (1u << i)) out += std::string("#define ") + kCvNames[i] + " false\n";
+  return out;
+}
+static std::string CloudVariantNames(uint32_t key) {
+  std::string out;
+  for (uint32_t i = 0; i < kCvCount; ++i)
+    if (key & (1u << i)) out += (out.empty() ? "" : " ") + std::string(kCvNames[i] + 3);
+  return out;
+}
+
 int TestSkyShaders() {
   return int(CompileGlsl(GlslStage::kVertex, kVS, "sky VS").empty()) +
          int(CompileGlsl(GlslStage::kPixel, WithSafeFetch(std::string(kCommon) + storm::kGlsl + kCloudBindings + kCloudShared + kCloudPS), "sky clouds PS").empty()) +
@@ -1316,14 +1442,37 @@ Sky::~Sky() {
 bool Sky::Load(IRenderDevice* device) {
   device_ = device;
   vs_ = MakeShader(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer sky VS");
-  cloud_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + storm::kGlsl + kCloudBindings + kCloudShared + kCloudPS,
-                         "NativeXRenderer sky clouds PS");
+  {
+    const std::string cloud_src = std::string(kCommon) + storm::kGlsl + kCloudBindings + kCloudShared + kCloudPS;
+    cloud_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, cloud_src, "NativeXRenderer sky clouds PS");
+    cloud_variants_.clear();  // D624 (each waited for while it is made)
+    cloud_src_ = cloud_src;
+    // D622 (tests): BF_CLOUD_DUMP_SRC=<file> writes the march's whole source; BF_CLOUD_CHECK_REF=<file> compiles one.
+    WriteTextFile(std::getenv("BF_CLOUD_DUMP_SRC"), cloud_src);
+    if (const char* v = std::getenv("BF_CLOUD_CHECK_REF"); v && *v) {
+      const std::string ref = ReadTextFile(v);
+      if (!ref.empty()) cloud_ref_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, ref, "NativeXRenderer sky clouds PS (reference)");
+      REXLOG_INFO("[native_x_renderer] sky: clouds check's reference {} ({} bytes): {}", v, ref.size(), cloud_ref_ps_ ? "made" : "NOT made");
+    }
+  }
   resolve_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kResolvePS, "NativeXRenderer sky clouds resolve PS");
   sky_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kSkyPS, "NativeXRenderer sky PS");
   over_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, std::string(kCommon) + kOverPS, "NativeXRenderer sky clouds over PS");
-  fog_ps_ = MakeShader(device, SHADER_TYPE_PIXEL,
-                       std::string(kCommon) + kFogShared + kFogClouds + kCloudShadowRead + kFogTerrain + kTerrainRead + kWindRead + storm::kGlsl + kCloudShared + ExtensionGlsl("sky.fog_ps.functions") + kFogPS,
-                       "NativeXRenderer sky fog PS");
+  {
+    const std::string fog_src = std::string(kCommon) + kFogShared + kFogClouds + kCloudShadowRead + kFogTerrain + kTerrainRead + kWindRead +
+                                storm::kGlsl + kCloudShared + ExtensionGlsl("sky.fog_ps.functions") + kFogPS;
+    fog_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, fog_src, "NativeXRenderer sky fog PS");
+    fog_variants_.clear();  // D623 (each waited for while it is made)
+    fog_src_ = fog_src;
+    // D622 (tests): BF_FOG_DUMP_SRC=<file> writes the fog pass's whole source; BF_FOG_CHECK_REF=<file> (with
+    // BF_FOG_CHECK=2) compiles such a file as the reference the check draws after this one.
+    WriteTextFile(std::getenv("BF_FOG_DUMP_SRC"), fog_src);
+    if (const char* v = std::getenv("BF_FOG_CHECK_REF"); v && *v) {
+      const std::string ref = ReadTextFile(v);
+      if (!ref.empty()) fog_ref_ps_ = MakeShader(device, SHADER_TYPE_PIXEL, ref, "NativeXRenderer sky fog PS (reference)");
+      REXLOG_INFO("[native_x_renderer] sky: fog check's reference {} ({} bytes): {}", v, ref.size(), fog_ref_ps_ ? "made" : "NOT made");
+    }
+  }
   // D290 (without it the fog pass draws the haze as before: DrawFroxels)
   froxel_cs_ = MakeShader(device, SHADER_TYPE_COMPUTE, std::string(kCommonBlock) + kCloudShadowRead + kFroxelCS, "NativeXRenderer sky froxel CS");
   // D292 (without it the march takes its own light steps as before: PrepareCloudLight)
@@ -2021,12 +2170,39 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
 // D221: the world jumped to a new round (renderer SnapWorld): the lens, what is held and the storm's sway and blurred
 // edges dry at once, and the clouds' frames start again (their blend would show the last round's clouds for a moment).
 void Sky::DryForNewRound(const Inputs& in) {
+  // D640: what the weather left on the ground cleared (another server joined, the Christmas event off): the rain map
+  // made again from nothing (its wetness and its lying snow), the snow's own state with it, so no snow lies where the
+  // world now has none (the grass's white follows the map's, D428).
+  if (in.ground_clears != ground_clears_) {
+    ground_clears_ = in.ground_clears;
+    rain_map_reset_ = true;
+    snow_here_ = 0.0f, wet_here_ = 0.0f, rain_here_ = 0.0f;
+    snow_ever_ = false, g_snow_ever.store(false, std::memory_order_relaxed);
+  }
   if (in.world_snaps == world_snaps_) return;
   world_snaps_ = in.world_snaps;
   lens_wet_ = lens_peak_ = splash_wet_ = splash_peak_ = weapon_wet_ = weapon_peak_ = 0.0f;
   rain_map_reset_ = true;  // D298: the last round's wetness not carried into this one
   sway_ = edge_ = 0.0f;
   history_valid_ = false;
+}
+
+// D637: the snow pass's two targets at the view's size (made again when it changes).
+bool Sky::SnowOutTargets(uint32_t width, uint32_t height) {
+  if (width == 0 || height == 0) return false;
+  if (snow_out_[0] && snow_out_[1] && snow_out_w_ == width && snow_out_h_ == height) return true;
+  snow_out_[0].Release(), snow_out_[1].Release();
+  TextureDesc desc;
+  desc.Type = RESOURCE_DIM_TEX_2D;
+  desc.Width = width, desc.Height = height;
+  desc.Format = kSnowOutFormat;
+  desc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
+  for (int i = 0; i < 2; ++i) {
+    desc.Name = i == 0 ? "NativeXRenderer sky the lying snow (D637)" : "NativeXRenderer sky the lying snow's wet (D637)";
+    device_->CreateTexture(desc, nullptr, &snow_out_[i]);
+  }
+  snow_out_w_ = width, snow_out_h_ = height;
+  return snow_out_[0] && snow_out_[1];
 }
 
 bool Sky::FogWanted(const Inputs& in) {
@@ -4817,8 +4993,9 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   repeat.AddressU = repeat.AddressV = repeat.AddressW = TEXTURE_ADDRESS_WRAP;
   point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
   point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
-  auto pipeline = [&](const char* name, IShader* ps, TEXTURE_FORMAT format, bool blend, RefCntAutoPtr<IPipelineState>& pso,
-                      RefCntAutoPtr<IShaderResourceBinding>& srb) {
+  // (By value: D623's fog variants are made with it on a worker thread.)
+  auto pipeline = [this, repeat, point](const char* name, IShader* ps, TEXTURE_FORMAT format, bool blend, RefCntAutoPtr<IPipelineState>& pso,
+                                       RefCntAutoPtr<IShaderResourceBinding>& srb, bool snow_targets = false) {
     SamplerDesc clamp_linear;
     clamp_linear.MinFilter = clamp_linear.MagFilter = clamp_linear.MipFilter = FILTER_TYPE_LINEAR;
     clamp_linear.AddressU = clamp_linear.AddressV = clamp_linear.AddressW = TEXTURE_ADDRESS_CLAMP;
@@ -4849,11 +5026,13 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
     info.GraphicsPipeline.NumRenderTargets = 1;
     info.GraphicsPipeline.RTVFormats[0] = format;
+    if (snow_targets)  // D637: the lying snow's own pass: its two targets (kSnowOutFormat), nothing blended
+      info.GraphicsPipeline.NumRenderTargets = 2, info.GraphicsPipeline.RTVFormats[0] = info.GraphicsPipeline.RTVFormats[1] = kSnowOutFormat;
     info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
     info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
     info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
-    if (blend) {  // the fog's light added, what is there kept by what shows through; its alpha left alone
+    if (blend && !snow_targets) {  // the fog's light added, what is there kept by what shows through; its alpha left alone
       auto& rt = info.GraphicsPipeline.BlendDesc.RenderTargets[0];
       rt.BlendEnable = True;
       rt.SrcBlend = BLEND_FACTOR_ONE, rt.DestBlend = BLEND_FACTOR_SRC_ALPHA, rt.BlendOp = BLEND_OPERATION_ADD;
@@ -4899,8 +5078,11 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     device_->CreateTexture(desc, &data, &no_scene_);
   }
   if (!fog_pso_ || fog_format_ != color.Format) {
+    fog_variants_.clear();  // D623 (for the format they were made for)
     fog_pso_.Release(), fog_srb_.Release();
     pipeline("NativeXRenderer sky fog", fog_ps_, color.Format, true, fog_pso_, fog_srb_);
+    fog_ref_pso_.Release(), fog_ref_srb_.Release();
+    if (fog_ref_ps_) pipeline("NativeXRenderer sky fog (reference)", fog_ref_ps_, color.Format, true, fog_ref_pso_, fog_ref_srb_);
     fog_format_ = color.Format;
   }
   if (!sea_pso_) {
@@ -4928,6 +5110,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   Fill(in, k);
   k.bolt[3] = (in.old_rain_order ? 4.0f : 0.0f) + float(in.fog_parts_off);  // BF_FOG_AB, BF_FOG_PARTS (tests)
   if (!HorizonHaze() && (in.fog_parts_off & 128) == 0) k.bolt[3] += 128.0f;  // D238 off
+  if (in.curtains_off && (int(k.bolt[3] + 0.5f) & 16) == 0) k.bolt[3] += 16.0f;  // D639: no far shafts (curtains)
   if (in.checker_clouds) k.bolt[3] += 8192.0f;  // Fast clouds: the rain shafts' march halved too (ally-0486)
   if (in.wet_gloss) k.bolt[3] += 1024.0f;  // D433: the wet ground's gloss
   if (in.particles_drawn & 1) k.bolt[3] += 2048.0f;   // D434: the near rain drawn as particles
@@ -5195,7 +5378,8 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   DrawRainMap(context, in);  // D298 (made whether the fog is drawn or not: the wetness goes on)
   DrawWindMap(context, in);  // D299 (before the fog's draw reads it)
   DrawSnowShelter(context, in);  // D495 (likewise)
-  auto draw = [&](ITextureView* target, uint32_t width, uint32_t height, IPipelineState* pso, IShaderResourceBinding* srb) {
+  auto draw = [&](ITextureView* target, uint32_t width, uint32_t height, IPipelineState* pso, IShaderResourceBinding* srb,
+                  ITextureView* second = nullptr) {
     if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "SkyConstants")) v->Set(constants_);
     if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "weatherTex")) v->Set(weather_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
     if (auto* v = srb->GetVariableByName(SHADER_TYPE_PIXEL, "depthTex")) v->Set(in.depth_srv);
@@ -5205,7 +5389,8 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
       ITexture* t = blocker_made_ && blocker_depth_[blocker_now_] ? blocker_depth_[blocker_now_].RawPtr() : no_scene_.RawPtr();
       if (t) v->Set(t->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
     }
-    context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    ITextureView* targets[2] = {target, second};  // (D637: the snow pass's two)
+    context->SetRenderTargets(second ? 2 : 1, targets, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     Viewport viewport;
     viewport.Width = float(width);
     viewport.Height = float(height);
@@ -5443,12 +5628,22 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   // BF_FOG_CHECK=1 (tests): every 60th fog pass drawn twice from the same picture, this way and the old way (bolt.w's
   // 4: the rain's cover, the shafts' streaks and the ground fog's patches looked up for every pixel and step), the
   // two read back and compared: the pixels that differ and by how much.
-  static const bool fog_check = [] {
+  // D622: BF_FOG_CHECK=2 (with BF_FOG_CHECK_REF): drawn this way and then by the reference shader (the pass as it
+  // was), the same constants and inputs, compared as floats (max and mean of each channel's difference, the pixels
+  // over 1e-3 and over 1/255 of it); BF_FOG_CHECK_EVERY=<passes> (60); BF_FOG_CHECK_DIR=<folder>: the first 8 checks'
+  // two pictures as raw floats (fogchk_<n>_new.f32, _ref.f32: width, height, then RGBA floats a pixel).
+  static const int fog_check = [] {
     const char* v = std::getenv("BF_FOG_CHECK");
-    return v && *v == '1';
+    return v && *v == '1' ? 1 : v && *v == '2' ? 2 : 0;
+  }();
+  static const uint64_t fog_check_every = [] {
+    const char* v = std::getenv("BF_FOG_CHECK_EVERY");
+    const long n = v ? std::strtol(v, nullptr, 10) : 0;
+    return uint64_t(n > 0 ? n : 60);
   }();
   const TextureDesc& cd = in.color->GetDesc();
-  bool check = fog_check && (fog_check_count_++ % 60) == 0;
+  const bool ref_mode = fog_check == 2 && fog_ref_pso_ && fog_ref_srb_;
+  bool check = (fog_check == 1 || ref_mode) && (fog_check_count_++ % fog_check_every) == 0;
   if (check) {
     for (RefCntAutoPtr<ITexture>* t : {std::addressof(fog_before_), std::addressof(fog_staging_[0]), std::addressof(fog_staging_[1])}) {
       if (*t && (*t)->GetDesc().Width == cd.Width && (*t)->GetDesc().Height == cd.Height && (*t)->GetDesc().Format == cd.Format)
@@ -5472,20 +5667,106 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     CopyTextureAttribs keep(in.color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, fog_before_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     context->CopyTexture(keep);
   }
-  draw(target, in.width, in.height, fog_pso_, fog_srb_);
+  // D622 (tests): the reference's own binding, each of this one's resources set on it by name (the constants as they are).
+  auto sync_ref = [&] { CopyBindings(fog_srb_, fog_ref_srb_); };
+  // D623: the pass's variant for this frame's constants (FogVariantKey), once made; the whole pass until then, with
+  // NXR_FOG_VARIANTS=0, with NXR_SKY_DEFINES (a developer's: the variants would not know its switches) and in
+  // BF_FOG_VARIANT_AB's other turns. Made on a worker thread, at most 32 of them (a map and its weathers make a few).
+  static const bool variants_on = [] {
+    const char* v = std::getenv("NXR_FOG_VARIANTS");
+    const char* d = std::getenv("NXR_SKY_DEFINES");
+    return !(v && *v == '0') && !(d && *d);
+  }();
+  // The variant for a key, made (on a worker thread) the first time it is asked for: null until it is made.
+  auto variant = [&](uint32_t key, bool snow_targets) -> FogVariant* {
+    auto it = fog_variants_.find(key);
+    if (it == fog_variants_.end()) {
+      if (fog_variants_.size() < 32) {
+        FogVariant& fv = fog_variants_[key];
+        fv.started = std::chrono::steady_clock::now();
+        std::string src = fog_src_;
+        const size_t eol = src.rfind("#version", 0) == 0 ? src.find('\n') : std::string::npos;
+        if (eol != std::string::npos) {
+          src.insert(eol + 1, FogVariantDefines(key));
+          const TEXTURE_FORMAT format = color.Format;
+          fv.making = std::async(std::launch::async, [this, pipeline, src = std::move(src), format, snow_targets] {
+            std::pair<RefCntAutoPtr<IPipelineState>, RefCntAutoPtr<IShaderResourceBinding>> out;
+            RefCntAutoPtr<IShader> ps = MakeShader(device_, SHADER_TYPE_PIXEL, src, "NativeXRenderer sky fog PS (variant)");
+            if (ps) pipeline("NativeXRenderer sky fog (variant)", ps, format, true, out.first, out.second, snow_targets);
+            return out;
+          });
+        } else {
+          fv.done = true;  // (no #version line to put the switches after: never)
+        }
+      }
+      return nullptr;
+    }
+    FogVariant& fv = it->second;
+    if (!fv.done && fv.making.valid() && fv.making.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      auto made = fv.making.get();
+      fv.pso = made.first, fv.srb = made.second, fv.done = true;
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fv.started).count();
+      REXLOG_INFO("[native_x_renderer] sky: the fog pass's variant {:#x} ({}) {} in {:.0f} ms", key, FogVariantNames(key),
+                  fv.pso && fv.srb ? "made" : "NOT made", ms);
+    }
+    return fv.pso && fv.srb ? &fv : nullptr;
+  };
+  IPipelineState* fog_pso = fog_pso_;
+  IShaderResourceBinding* fog_srb = fog_srb_;
+  FogVariant* snow_pass = nullptr;  // D637
+  if (variants_on && !in.fog_full && !fog_src_.empty()) {
+    if (const uint32_t key = FogVariantKey(k)) {
+      FogVariant* main_v = nullptr;
+      // D637: with the lying snow in this frame's variant, the snow in its own pass (kFvSnowOut) and this pass's variant
+      // reading it (kFvSnowRead), once both are made; the variant as before until then.
+      if (in.snow_split && !(key & kFvSnowLying)) {
+        FogVariant* s = variant((key | kFvAllButSnow | kFvSnowOut) & ~kFvSnowRead, true);
+        FogVariant* m = variant(key | kFvSnowLying | kFvSnowRead, false);
+        if (s && m && SnowOutTargets(in.width, in.height)) snow_pass = s, main_v = m;
+      }
+      if (!main_v) main_v = variant(key, false);
+      if (main_v) {
+        CopyBindings(fog_srb_, main_v->srb);
+        fog_pso = main_v->pso, fog_srb = main_v->srb;
+      }
+    }
+  }
+  if (snow_pass) {  // D637: the lying snow first, into its two targets; the pass then reads them
+    CopyBindings(fog_srb_, snow_pass->srb);
+    draw(snow_out_[0]->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), in.width, in.height, snow_pass->pso, snow_pass->srb,
+         snow_out_[1]->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET));
+    context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+    if (auto* v = fog_srb->GetVariableByName(SHADER_TYPE_PIXEL, "snowOut0Tex")) v->Set(snow_out_[0]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+    if (auto* v = fog_srb->GetVariableByName(SHADER_TYPE_PIXEL, "snowOut1Tex")) v->Set(snow_out_[1]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+    if (!snow_split_said_) {
+      snow_split_said_ = true;
+      REXLOG_INFO("[native_x_renderer] sky: the lying snow drawn in its own pass (D637), {}x{}", in.width, in.height);
+    }
+  }
+  if (in.fog_ref && fog_ref_pso_ && fog_ref_srb_ && !check) {
+    sync_ref();
+    draw(target, in.width, in.height, fog_ref_pso_, fog_ref_srb_);
+  } else {
+    draw(target, in.width, in.height, fog_pso, fog_srb);
+  }
   context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
   if (check) {
     CopyTextureAttribs first(in.color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, fog_staging_[0], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     context->CopyTexture(first);
     CopyTextureAttribs back(fog_before_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, in.color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     context->CopyTexture(back);
-    SkyConstantBlock old = k;
-    old.bolt[3] = 4.0f + float(in.fog_parts_off);
-    void* data = nullptr;
-    context->MapBuffer(constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
-    std::memcpy(data, &old, sizeof(old));
-    context->UnmapBuffer(constants_, MAP_WRITE);
-    draw(target, in.width, in.height, fog_pso_, fog_srb_);
+    if (ref_mode) {
+      sync_ref();
+      draw(target, in.width, in.height, fog_ref_pso_, fog_ref_srb_);
+    } else {
+      SkyConstantBlock old = k;
+      old.bolt[3] = 4.0f + float(in.fog_parts_off);
+      void* data = nullptr;
+      context->MapBuffer(constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+      std::memcpy(data, &old, sizeof(old));
+      context->UnmapBuffer(constants_, MAP_WRITE);
+      draw(target, in.width, in.height, fog_pso_, fog_srb_);
+    }
     context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
     CopyTextureAttribs second(in.color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, fog_staging_[1], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     context->CopyTexture(second);
@@ -5495,7 +5776,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     context->MapTextureSubresource(fog_staging_[1], 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, mb);
     uint64_t differ = 0;
     int most = 0;
-    if (ma.pData && mb.pData) {
+    if (ma.pData && mb.pData && !ref_mode) {
       const uint32_t bytes = uint32_t(std::min<uint64_t>(std::min<uint64_t>(ma.Stride, mb.Stride), uint64_t(in.width) * 4));
       for (uint32_t y = 0; y < in.height; ++y) {
         const uint8_t* pa = static_cast<const uint8_t*>(ma.pData) + size_t(y) * ma.Stride;
@@ -5508,10 +5789,92 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
         }
       }
     }
+    if (ma.pData && mb.pData && ref_mode) {
+      // A texel as four floats, from the formats the view is drawn in.
+      auto half = [](uint16_t h) {
+        const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+        const float v = e == 0 ? std::ldexp(float(m), -24) : e == 31 ? 65504.0f : std::ldexp(float(m | 1024u), int(e) - 25);
+        return (h & 0x8000u) ? -v : v;
+      };
+      auto small = [](uint32_t bits, int mbits) {  // an unsigned float of 5 exponent bits and mbits of mantissa
+        const uint32_t e = bits >> mbits, m = bits & ((1u << mbits) - 1u);
+        return e == 0 ? std::ldexp(float(m), -14 - mbits) : e == 31 ? 65000.0f : std::ldexp(float(m | (1u << mbits)), int(e) - 15 - mbits);
+      };
+      const TEXTURE_FORMAT fmt = cd.Format;
+      const uint32_t px_bytes = fmt == TEX_FORMAT_RGBA16_FLOAT ? 8 : fmt == TEX_FORMAT_RGBA32_FLOAT ? 16 : 4;
+      auto texel = [&](const uint8_t* p, float o[4]) {
+        if (fmt == TEX_FORMAT_RGBA16_FLOAT) {
+          uint16_t h[4];
+          std::memcpy(h, p, 8);
+          for (int c = 0; c < 4; ++c) o[c] = half(h[c]);
+        } else if (fmt == TEX_FORMAT_RGBA32_FLOAT) {
+          std::memcpy(o, p, 16);
+        } else if (fmt == TEX_FORMAT_R11G11B10_FLOAT) {
+          uint32_t w;
+          std::memcpy(&w, p, 4);
+          o[0] = small(w & 0x7FFu, 6), o[1] = small((w >> 11) & 0x7FFu, 6), o[2] = small(w >> 22, 5), o[3] = 1.0f;
+        } else {
+          for (int c = 0; c < 4; ++c) o[c] = float(p[c]) / 255.0f;
+        }
+      };
+      static const std::string dir = [] {
+        const char* v = std::getenv("BF_FOG_CHECK_DIR");
+        return std::string(v ? v : "");
+      }();
+      static int dumped = 0;
+      FILE* fa = nullptr;
+      FILE* fb = nullptr;
+      if (!dir.empty() && dumped < 8) {
+        const std::string base = dir + "/fogchk_" + std::to_string(dumped);
+        fa = std::fopen((base + "_new.f32").c_str(), "wb"), fb = std::fopen((base + "_ref.f32").c_str(), "wb");
+        const uint32_t wh[2] = {in.width, in.height};
+        if (FILE* fk = std::fopen((base + "_k.bin").c_str(), "wb")) {  // (the pass's constants, as filled)
+          std::fwrite(&k, 1, sizeof(k), fk);
+          std::fclose(fk);
+        }
+        if (fa) std::fwrite(wh, 4, 2, fa);
+        if (fb) std::fwrite(wh, 4, 2, fb);
+        ++dumped;
+      }
+      double sum = 0.0, sum_rel = 0.0;
+      float max_d = 0.0f, max_rel = 0.0f;
+      uint64_t over3 = 0, over255 = 0, nan_new = 0;
+      std::vector<float> row_a(size_t(in.width) * 4), row_b(size_t(in.width) * 4);
+      for (uint32_t y = 0; y < in.height; ++y) {
+        const uint8_t* pa = static_cast<const uint8_t*>(ma.pData) + size_t(y) * ma.Stride;
+        const uint8_t* pb = static_cast<const uint8_t*>(mb.pData) + size_t(y) * mb.Stride;
+        for (uint32_t x = 0; x < in.width; ++x) {
+          float* A = &row_a[size_t(x) * 4];
+          float* B = &row_b[size_t(x) * 4];
+          texel(pa + size_t(x) * px_bytes, A), texel(pb + size_t(x) * px_bytes, B);
+          float d = 0.0f, rel = 0.0f;
+          for (int c = 0; c < 3; ++c) {
+            if (std::isnan(A[c]) && !std::isnan(B[c])) ++nan_new;
+            const float dc = std::fabs(A[c] - B[c]);
+            d = std::max(d, dc);
+            rel = std::max(rel, dc / std::max(std::fabs(B[c]), 1e-2f));
+          }
+          sum += d, sum_rel += rel;
+          max_d = std::max(max_d, d), max_rel = std::max(max_rel, rel);
+          if (d > 1e-3f) ++over3;
+          if (d > 1.0f / 255.0f) ++over255, ++differ;
+        }
+        if (fa) std::fwrite(row_a.data(), 4, row_a.size(), fa);
+        if (fb) std::fwrite(row_b.data(), 4, row_b.size(), fb);
+      }
+      if (fa) std::fclose(fa);
+      if (fb) std::fclose(fb);
+      const double n = double(in.width) * double(in.height);
+      REXLOG_INFO("[native_x_renderer] sky: fog ref check {}: {}x{} format {}, rain {:.2f}: max {:.6f} mean {:.8f} (relative max {:.5f} "
+                  "mean {:.8f}), {} pixels over 1e-3, {} over 1/255, {} new NaNs",
+                  fog_check_count_ - 1, in.width, in.height, int(cd.Format), k.fog_b[3], max_d, sum / n, max_rel, sum_rel / n, over3,
+                  over255, nan_new);
+    }
     if (ma.pData) context->UnmapTextureSubresource(fog_staging_[0], 0, 0);
     if (mb.pData) context->UnmapTextureSubresource(fog_staging_[1], 0, 0);
-    REXLOG_INFO("[native_x_renderer] sky: fog check: {}x{} format {}, rain {:.2f}: {} pixels differ, by {} at most (a byte)",
-                in.width, in.height, int(cd.Format), k.fog_b[3], differ, most);
+    if (!ref_mode)
+      REXLOG_INFO("[native_x_renderer] sky: fog check: {}x{} format {}, rain {:.2f}: {} pixels differ, by {} at most (a byte)",
+                  in.width, in.height, int(cd.Format), k.fog_b[3], differ, most);
   }
   return true;
 }
@@ -5694,6 +6057,8 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
                                        {SHADER_TYPE_PIXEL, "cloudLightFarTex", across}};
     targets = 2;
     pipeline("NativeXRenderer sky clouds", cloud_ps_, TEX_FORMAT_RGBA16_FLOAT, samplers, 10, cloud_pso_, cloud_srb_);
+    if (cloud_ref_ps_)  // D622 (tests)
+      pipeline("NativeXRenderer sky clouds (reference)", cloud_ref_ps_, TEX_FORMAT_RGBA16_FLOAT, samplers, 10, cloud_ref_pso_, cloud_ref_srb_);
   }
   if (!resolve_pso_) {
     ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "weatherTex", repeat},
@@ -5873,19 +6238,107 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
     ITexture* light_far = cloud_light_this_ && cloud_light_far_ ? cloud_light_far_.RawPtr() : cloud_light_none_.RawPtr();
     if (light) set(cloud_srb_, "cloudLightTex", light->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
     if (light_far) set(cloud_srb_, "cloudLightFarTex", light_far->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
-    renderer::SkySectionBegin(0);
+    const int march_section = in.cloud_ref && cloud_ref_pso_ && cloud_ref_srb_ ? 13 : 0;  // D622 (tests: the reference's turns timed apart)
+    renderer::SkySectionBegin(march_section);
+    renderer::SkySectionBegin(14);  // D625: the shadow map's own time too (still within the march's)
     DrawCloudShadow(context, k);  // D275 (inside the march's section: its time is the clouds')
+    renderer::SkySectionEnd(14);
     ProbeWorldLight(context, k);  // D295 (so too)
-    draw2(clouds_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), where_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET),
-          in.checker_clouds ? (cw + 1) / 2 : cw, ch, cloud_pso_, cloud_srb_);
-    renderer::SkySectionEnd(0);
+    static const int cloud_check = [] {
+      const char* v = std::getenv("BF_CLOUD_CHECK");
+      return v && *v == '1' ? 1 : v && *v == '2' ? 2 : 0;
+    }();
+    const bool cloud_ref_ok = cloud_ref_pso_ && cloud_ref_srb_;
+    const bool cloud_checking = (cloud_check == 1 || (cloud_check == 2 && cloud_ref_ok)) && (cloud_check_count_++ % 60) == 0;
+    if (in.cloud_ref && cloud_ref_ok && !cloud_checking) {  // D622 (tests, BF_CLOUD_REF_AB)
+      CopyBindings(cloud_srb_, cloud_ref_srb_);
+      draw2(clouds_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), where_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET),
+            in.checker_clouds ? (cw + 1) / 2 : cw, ch, cloud_ref_pso_, cloud_ref_srb_);
+    } else {
+      // D624: the march's variant for these constants (CloudVariantKey), once made; the whole march until then, with
+      // NXR_CLOUD_VARIANTS=0, with NXR_SKY_DEFINES and in BF_CLOUD_VARIANT_AB's other turns. Made on a worker thread,
+      // at most 32.
+      static const bool variants_on = [] {
+        const char* v = std::getenv("NXR_CLOUD_VARIANTS");
+        const char* d = std::getenv("NXR_SKY_DEFINES");
+        return !(v && *v == '0') && !(d && *d);
+      }();
+      IPipelineState* march_pso = cloud_pso_;
+      IShaderResourceBinding* march_srb = cloud_srb_;
+      if (variants_on && !in.cloud_full && !cloud_src_.empty()) {
+        if (const uint32_t key = CloudVariantKey(k)) {
+          auto it = cloud_variants_.find(key);
+          if (it == cloud_variants_.end()) {
+            if (cloud_variants_.size() < 32) {
+              FogVariant& cv = cloud_variants_[key];
+              cv.started = std::chrono::steady_clock::now();
+              std::string src = cloud_src_;
+              const size_t eol = src.rfind("#version", 0) == 0 ? src.find('\n') : std::string::npos;
+              if (eol != std::string::npos) {
+                src.insert(eol + 1, CloudVariantDefines(key));
+                ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "shapeTex", repeat},
+                                                   {SHADER_TYPE_PIXEL, "detailTex", repeat},
+                                                   {SHADER_TYPE_PIXEL, "weatherTex", repeat},
+                                                   {SHADER_TYPE_PIXEL, "cloudDepthTex", point},
+                                                   {SHADER_TYPE_PIXEL, "stormCloudTex", clamp},
+                                                   {SHADER_TYPE_PIXEL, "stormConvTex", clamp},
+                                                   {SHADER_TYPE_PIXEL, "cloudMassTex", clamp},
+                                                   {SHADER_TYPE_PIXEL, "cloudShadowTex", clamp},
+                                                   {SHADER_TYPE_PIXEL, "cloudLightTex", across},
+                                                   {SHADER_TYPE_PIXEL, "cloudLightFarTex", across}};
+                std::vector<ImmutableSamplerDesc> kept(std::begin(samplers), std::end(samplers));
+                cv.making = std::async(std::launch::async, [this, kept, src = std::move(src)] {
+                  std::pair<RefCntAutoPtr<IPipelineState>, RefCntAutoPtr<IShaderResourceBinding>> out;
+                  RefCntAutoPtr<IShader> ps = MakeShader(device_, SHADER_TYPE_PIXEL, src, "NativeXRenderer sky clouds PS (variant)");
+                  if (!ps) return out;
+                  GraphicsPipelineStateCreateInfo info;  // (as Apply's pipeline makes the march's: two targets)
+                  info.PSODesc.Name = "NativeXRenderer sky clouds (variant)";
+                  info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+                  info.GraphicsPipeline.NumRenderTargets = 2;
+                  info.GraphicsPipeline.RTVFormats[0] = info.GraphicsPipeline.RTVFormats[1] = TEX_FORMAT_RGBA16_FLOAT;
+                  info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
+                  info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+                  info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+                  info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
+                  info.pVS = vs_;
+                  info.pPS = ps;
+                  info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
+                  info.PSODesc.ResourceLayout.ImmutableSamplers = kept.data();
+                  info.PSODesc.ResourceLayout.NumImmutableSamplers = uint32_t(kept.size());
+                  device_->CreateGraphicsPipelineState(info, &out.first);
+                  if (out.first) out.first->CreateShaderResourceBinding(&out.second, true);
+                  return out;
+                });
+              } else {
+                cv.done = true;  // (no #version line to put the switches after: never)
+              }
+            }
+          } else {
+            FogVariant& cv = it->second;
+            if (!cv.done && cv.making.valid() && cv.making.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+              auto made = cv.making.get();
+              cv.pso = made.first, cv.srb = made.second, cv.done = true;
+              const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cv.started).count();
+              REXLOG_INFO("[native_x_renderer] sky: the clouds' march's variant {:#x} ({}) {} in {:.0f} ms", key,
+                          CloudVariantNames(key), cv.pso && cv.srb ? "made" : "NOT made", ms);
+            }
+            if (cv.pso && cv.srb) {
+              CopyBindings(cloud_srb_, cv.srb);
+              march_pso = cv.pso, march_srb = cv.srb;
+            }
+          }
+        }
+      }
+      draw2(clouds_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), where_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET),
+            in.checker_clouds ? (cw + 1) / 2 : cw, ch, march_pso, march_srb);
+    }
+    renderer::SkySectionEnd(march_section);
     // BF_CLOUD_CHECK=1 (tests): every 60th march made again the old way (gale.y, z and w 1: the shape, the column's depth and the bands' noises for every
     // sample) from the same constants, both read back and compared (the march's two outputs, 16 bit floats).
-    static const bool cloud_check = [] {
-      const char* v = std::getenv("BF_CLOUD_CHECK");
-      return v && *v == '1';
-    }();
-    if (cloud_check && (cloud_check_count_++ % 60) == 0) {
+    // BF_CLOUD_CHECK=2 (D622): made again by the reference shader (BF_CLOUD_CHECK_REF), the same constants; compared as
+    // floats (each output's largest and mean difference).
+    if (cloud_checking) {
+      const bool ref_mode = cloud_check == 2;
       bool ok = true;
       for (RefCntAutoPtr<ITexture>* t : {std::addressof(cloud_staging_[0]), std::addressof(cloud_staging_[1]),
                                           std::addressof(cloud_staging_[2]), std::addressof(cloud_staging_[3])}) {
@@ -5905,13 +6358,18 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
         CopyTextureAttribs w0(where_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, cloud_staging_[1], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         context->CopyTexture(c0), context->CopyTexture(w0);
         SkyConstantBlock old = k;
-        old.gale[1] = 1.0f, old.gale[2] = 1.0f, old.gale[3] = 1.0f;
+        if (!ref_mode) old.gale[1] = 1.0f, old.gale[2] = 1.0f, old.gale[3] = 1.0f;
         void* data = nullptr;
         context->MapBuffer(constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
         std::memcpy(data, &old, sizeof(old));
         context->UnmapBuffer(constants_, MAP_WRITE);
+        if (ref_mode) {
+          CopyBindings(cloud_srb_, cloud_ref_srb_);
+          set(cloud_ref_srb_, "SkyConstants", constants_);
+        }
         draw2(clouds_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), where_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET),
-              in.checker_clouds ? (cw + 1) / 2 : cw, ch, cloud_pso_, cloud_srb_);
+              in.checker_clouds ? (cw + 1) / 2 : cw, ch, ref_mode ? cloud_ref_pso_.RawPtr() : cloud_pso_.RawPtr(),
+              ref_mode ? cloud_ref_srb_.RawPtr() : cloud_srb_.RawPtr());
         context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
         CopyTextureAttribs c1(clouds_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, cloud_staging_[2], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         CopyTextureAttribs w1(where_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, cloud_staging_[3], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -5921,11 +6379,32 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
         context->UnmapBuffer(constants_, MAP_WRITE);
         context->WaitForIdle();
         uint64_t differ[2] = {0, 0};
+        float most[2] = {0.0f, 0.0f};
+        double mean[2] = {0.0, 0.0};
+        auto half = [](uint16_t h) {
+          const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
+          const float v = e == 0 ? std::ldexp(float(m), -24) : e == 31 ? 65504.0f : std::ldexp(float(m | 1024u), int(e) - 25);
+          return (h & 0x8000u) ? -v : v;
+        };
         for (int pair = 0; pair < 2; ++pair) {
           MappedTextureSubresource ma, mb;
           context->MapTextureSubresource(cloud_staging_[pair], 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, ma);
           context->MapTextureSubresource(cloud_staging_[pair + 2], 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, mb);
-          if (ma.pData && mb.pData) {
+          if (ma.pData && mb.pData && ref_mode) {
+            const uint32_t w = in.checker_clouds ? (cw + 1) / 2 : cw;
+            for (uint32_t y = 0; y < ch; ++y) {
+              const uint16_t* pa = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(ma.pData) + size_t(y) * ma.Stride);
+              const uint16_t* pb = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mb.pData) + size_t(y) * mb.Stride);
+              for (uint32_t x = 0; x < w; ++x) {
+                float d = 0.0f;
+                for (int c = 0; c < 4; ++c) d = std::max(d, std::fabs(half(pa[x * 4 + c]) - half(pb[x * 4 + c])));
+                if (std::isnan(d)) d = 1e9f;
+                most[pair] = std::max(most[pair], d), mean[pair] += d;
+                if (d > 0.0f) ++differ[pair];
+              }
+            }
+            mean[pair] /= double(w) * double(ch);
+          } else if (ma.pData && mb.pData) {
             const uint32_t bytes = std::min<uint32_t>(uint32_t(std::min<uint64_t>(ma.Stride, mb.Stride)), cw * 8);
             for (uint32_t y = 0; y < ch; ++y) {
               const uint8_t* pa = static_cast<const uint8_t*>(ma.pData) + size_t(y) * ma.Stride;
@@ -5937,9 +6416,14 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
           if (ma.pData) context->UnmapTextureSubresource(cloud_staging_[pair], 0, 0);
           if (mb.pData) context->UnmapTextureSubresource(cloud_staging_[pair + 2], 0, 0);
         }
-        REXLOG_INFO("[native_x_renderer] sky: clouds check: {}x{}, coverage {:.2f}: {} texels of the clouds and {} of "
-                    "where they are differ",
-                    cw, ch, k.cloud[0], differ[0], differ[1]);
+        if (ref_mode)
+          REXLOG_INFO("[native_x_renderer] sky: clouds ref check {}: {}x{}, coverage {:.2f}: the clouds differ in {} texels, by "
+                      "{:.6f} at most, {:.8f} on average; where they are in {}, by {:.6f} at most, {:.8f} on average",
+                      cloud_check_count_ - 1, cw, ch, k.cloud[0], differ[0], most[0], mean[0], differ[1], most[1], mean[1]);
+        else
+          REXLOG_INFO("[native_x_renderer] sky: clouds check: {}x{}, coverage {:.2f}: {} texels of the clouds and {} of "
+                      "where they are differ",
+                      cw, ch, k.cloud[0], differ[0], differ[1]);
       }
     }
     ProbeCloudAtEye(context, k);  // D269

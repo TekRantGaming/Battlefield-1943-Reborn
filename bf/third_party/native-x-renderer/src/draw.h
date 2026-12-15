@@ -584,6 +584,9 @@ class DrawPath {
   uint8_t xmas_location_ = 0, xmas_u_ = 0, xmas_v_ = 1;  // the interpolator its place on that texture comes in
   std::vector<XmasDraw> xmas_draws_;
   std::vector<uint8_t> xmas_data_;
+  // Hotfix 0.4.8.11: the palms' bulbs' cost on the render thread (DrawXmasPalms logs it every 600 frames).
+  uint64_t xmas_stat_frames_ = 0, xmas_stat_kept_ = 0, xmas_stat_drawn_ = 0, xmas_stat_bytes_ = 0;
+  double xmas_stat_ms_ = 0.0, xmas_keep_ms_ = 0.0;
   std::vector<float> xmas_palm_places_, xmas_palm_places_last_;  // D539
   Diligent::RefCntAutoPtr<Diligent::IShader> xmas_palm_ps_[16];
   uint32_t xmas_palm_failed_ = 0;  // a bit per interpolator whose shader did not compile

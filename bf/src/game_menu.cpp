@@ -3116,6 +3116,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     world::NoteJoined(sv.address);  // and the match's clock and weather come from it (world_sync.cpp)
     // Community Night's music and look, and custom maps from its host, only on a Reborn (official) server (world_sync.h).
     world::SetJoinedReborn(sv.Reborn() && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
+    // A server running the Christmas event as the main backend lists it, a community one too (0.4.8.11): its event.
+    world::SetJoinedEvent(sv.christmas && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
     // The server's look (TekRantGaming, 20 Nov 2026): a regular server plays as the released game, with the server's
     // look settings off; a Night Ops server turns them on (none is one in a build without Night Ops, night_ops.h), and
     // since 26 Nov 2026 a Daybreak server too (its sunrise, lamps, lens flare, rain and wet hands are the same look). A

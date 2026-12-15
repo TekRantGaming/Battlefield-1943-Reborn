@@ -24,6 +24,7 @@
 
 #include <rex/cvar.h>  // (v0.10's generated precompiled header brought these)
 #include <rex/logging.h>
+#include <rex/memory/virtual_memory.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
@@ -539,7 +540,75 @@ bool HostReads(const uint8_t* at) {
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == 1;
 #endif
 }
+// D634 (15 Dec 2026): a page found live keeps that answer on its thread while nothing that can take memory away has
+// happened since (rex::memory::HostPageChanges: every host decommit, release and protection change and every guest
+// page table write, each counted after it is made). As strict as asking every time; the 5 ms window before it re-read
+// every page each 16.7 ms server tick, a system call each, 12 % of the Coral Sea event server's game thread with its
+// 55 planes up (BF_DEV_PROFILE, 15 Dec). A page found not live is asked again every time.
+struct LiveSeen {
+  uint32_t page = 0;
+  uint64_t changes = ~uint64_t(0);
+};
+thread_local LiveSeen g_live_seen[1024];
+std::atomic<uint64_t> g_live_fast{0}, g_live_slow{0};
+bool GuestLiveOld() {
+#if defined(BF_DEV_TOOLS)
+  static const bool old = [] {  // BF_GUEST_LIVE_OLD=1 (dev): the 5 ms window, as before D634 (the A/B)
+    const char* v = std::getenv("BF_GUEST_LIVE_OLD");
+    return v && *v == '1';
+  }();
+  return old;
+#else
+  return false;
+#endif
+}
+bool GuestLiveFull(uint32_t address, uint32_t size);
 bool GuestLive(uint32_t address, uint32_t size) {
+  if (address < 0x10000) return false;
+  if (GuestLiveOld()) return GuestLiveFull(address, size);
+  const uint64_t changes = rex::memory::HostPageChanges();
+  bool known = true;
+  for (uint32_t page = address & ~0xFFFu; page < address + size; page += 0x1000) {
+    const LiveSeen& s = g_live_seen[(page >> 12) & 1023];
+    if (s.page != page || s.changes != changes) {
+      known = false;
+      break;
+    }
+  }
+  if (known) {
+    const uint64_t fast = g_live_fast.fetch_add(1, std::memory_order_relaxed) + 1;
+#if defined(BF_DEV_TOOLS)
+    static const bool check = [] {  // BF_GUEST_READABLE_CHECK=1: every kept answer asked again too (D634's proof)
+      const char* v = std::getenv("BF_GUEST_READABLE_CHECK");
+      return v && *v == '1';
+    }();
+    if (check) {
+      static std::atomic<uint64_t> missed{0};
+      if (!GuestLiveFull(address, size)) {
+        missed.fetch_add(1, std::memory_order_relaxed);
+        REXLOG_WARN("BF game fix: D634 check: guest {:08X} ({} bytes) kept live but not live now", address, size);
+      }
+      if ((fast & 0xFFFFFF) == 0)
+        REXLOG_INFO("BF game fix: D634 check: {} kept answers asked again, {} not live now", fast, missed.load());
+    }
+#endif
+    return true;
+  }
+  const uint64_t slow = g_live_slow.fetch_add(1, std::memory_order_relaxed) + 1;
+  if ((slow & 0x3FFF) == 0) {  // a line every 16384 checks asked again: how often the answer came from memory
+    static std::atomic<uint64_t> changes_before{0};
+    const uint64_t fast = g_live_fast.load(std::memory_order_relaxed);
+    REXLOG_INFO("BF game fix: the guards' memory checks: {} answered from memory, {} asked again (D634); {} memory "
+                "changes since the last line",
+                fast, slow, changes - changes_before.exchange(changes, std::memory_order_relaxed));
+  }
+  // The count read before the check: a change during it leaves the answer marked as older than the change.
+  if (!GuestLiveFull(address, size)) return false;
+  for (uint32_t page = address & ~0xFFFu; page < address + size; page += 0x1000)
+    g_live_seen[(page >> 12) & 1023] = LiveSeen{page, changes};
+  return true;
+}
+bool GuestLiveFull(uint32_t address, uint32_t size) {
   if (address < 0x10000) return false;
   auto* state = rex::system::kernel_state();
   rex::memory::Memory* memory = state ? state->memory() : nullptr;
@@ -1269,7 +1338,10 @@ void RunBadWriteTest(uint8_t* base) {
   REXLOG_INFO("BF game fix test: the unguarded write came back, which it never should");
 }
 
+void RunGuestExitTest(PPCContext& ctx, uint8_t* base);  // guest_exit.cpp
+
 void RunGameFixTest(PPCContext& ctx, uint8_t* base) {
+  RunGuestExitTest(ctx, base);
   RunBadWriteTest(base);
   RunBadCallTest(ctx, base);
   RunDeadObjectTest(ctx, base);

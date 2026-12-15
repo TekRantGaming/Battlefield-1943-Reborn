@@ -207,6 +207,34 @@ class MusicTest(unittest.TestCase):
             self.assertTrue(any(b[1] == 0 for b in music))   # the stop
             self.assertTrue(any('music win starts' in n for n in host.notes))
 
+    def test_calm_louder_until_the_rage(self):
+        """The fight's music before its rage goes out calm_db louder; in the rage it eases back to the track's gain."""
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('fight', 'win', 'lose'):
+                write_song(os.path.join(d, 'xmas_boss_%s.bfmusic' % name), 60)
+            with open(os.path.join(d, 'xmas_boss_music.json'), 'w', encoding='utf-8') as f:
+                f.write('{"loop": [0.24, 0.72], "rage_branch": 0.48, "rage": [0.72, 1.44], "rage_loop_start": 0.96}')
+            host = Host()
+            x = xmas_boss.XmasBoss(host)
+            x.set_config({}, os.path.join(d, 'events.json'))
+
+            async def run():
+                x.phase = xmas_boss.FIGHT
+                x.music(time.monotonic())
+                await asyncio.sleep(0.4)
+                x.raging = True
+                await asyncio.sleep(1.2)
+                x.phase = xmas_boss.OFF
+                x.music(time.monotonic())
+                await asyncio.sleep(0.05)
+
+            asyncio.run(run())
+            gains = [struct.unpack_from('>f', b, 4)[0] for k, b, _ in host.comms.sent if k == xmas_boss.C_MUSIC and b[1] == 1]
+            base = 0.5  # (write_song's gain)
+            self.assertAlmostEqual(gains[0], base * 10 ** (4 / 20.0), places=4)  # 4 dB louder from the start
+            self.assertTrue(x.in_rage)
+            self.assertAlmostEqual(gains[-1], base, delta=0.03)  # the rage eased to the track's own gain
+
 
 if __name__ == '__main__':
     unittest.main()

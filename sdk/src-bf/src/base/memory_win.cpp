@@ -11,6 +11,7 @@
 
 #include "platform_win.h"
 
+#include <atomic>
 #include <format>
 #include <random>
 #include <string_view>
@@ -119,6 +120,12 @@ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_ty
 #endif
 }
 
+namespace {
+std::atomic<uint64_t> g_host_page_changes{0};
+}  // namespace
+uint64_t HostPageChanges() { return g_host_page_changes.load(std::memory_order_acquire); }
+void NoteHostPageChange() { g_host_page_changes.fetch_add(1, std::memory_order_acq_rel); }
+
 bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocation_type) {
   DWORD free_type = 0;
   switch (deallocation_type) {
@@ -133,7 +140,9 @@ bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocati
       REX_UNHANDLED_CASE(deallocation_type);
       break;
   }
-  return VirtualFree(base_address, length, free_type) ? true : false;
+  const bool freed = VirtualFree(base_address, length, free_type) ? true : false;
+  NoteHostPageChange();
+  return freed;
 }
 
 bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* out_old_access) {
@@ -149,6 +158,7 @@ bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* o
   BOOL result =
       VirtualProtectFromApp(base_address, length, static_cast<ULONG>(new_protect), &old_protect);
 #endif
+  NoteHostPageChange();
   if (!result) {
     return false;
   }

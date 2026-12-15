@@ -390,7 +390,17 @@ header { background: url(logo) right center / contain no-repeat, #111; }
   <div class="field"><span style="display:block;font:600 11px var(--body);letter-spacing:.12em;text-transform:uppercase;color:#6b6450;margin-bottom:5px">Maps, in the order they are played</span><div class="maps" id="e-maps"></div></div>
   <label class="check"><input type="checkbox" id="e-listed"><span>Listed in the server browser<br><small>Off: players join only with Direct connect, by the address you give them.</small></span></label>
   <div class="hint trust-note" id="e-trust-note" style="display:none"></div>
-  <label class="field" id="e-night-box"><span>Kind of server</span><select id="e-event"><option value="">Classic: the original game as it was in 2009</option><option value="reborn_ops">Reborn Operations: new graphics, weather and time of day, with our Night Ops, Daybreak and Daytime (Classic) rounds or a world all your own</option></select></label>
+  <label class="field" id="e-night-box"><span>Kind of server</span><select id="e-event"><option value="">Classic: the original game as it was in 2009</option><option value="reborn_ops">Reborn Operations: new graphics, weather and time of day, with our Night Ops, Daybreak and Daytime (Classic) rounds or a world all your own</option><option value="christmas">Christmas Event: the official Christmas event on your maps, with its modes, snow, lights and music</option></select></label>
+  <div id="e-christmas-box" class="hint" style="display:none">
+    <b>Christmas Event.</b> Your server runs the same Christmas event as our official event server, on the maps you pick above, in their order:
+    <ul style="margin:6px 0 6px 18px;padding:0">
+      <li><b>Wake Island:</b> Wake Island Frozen, with the boss fight and its Christmas light show.</li>
+      <li><b>Coral Sea:</b> Santa's Air Raid, a 10 minute points race in the air, at dawn.</li>
+      <li><b>Iwo Jima:</b> Present Run.</li>
+      <li><b>Guadalcanal:</b> Conquest with the Christmas look.</li>
+    </ul>
+    Players see the snow, the lights and the Christmas look, and hear the event's music. The browser lists your server under the Christmas Event, not under Reborn Operations. The time of day and the weather are the event's own.
+  </div>
   <div id="e-reborn-box">
     <label class="field"><span>World</span><select id="e-reborn-world"><option value="rounds">Reborn Operations rounds: Night Ops, Daybreak and Daytime (Classic) rounds, each with its own time and weather</option><option value="own">Your own world: the time of day, day and night, weather, clouds, fog and wind as you set them below</option></select></label>
     <div id="e-rounds-box">
@@ -405,6 +415,12 @@ header { background: url(logo) right center / contain no-repeat, #111; }
         <p class="hint" id="e-roundlist-note"></p>
         <button class="btn small" type="button" id="e-round-add">Add a round</button></div>
       <label class="check"><input type="checkbox" id="e-event-coral"><span>Coral Sea in its rounds<br><small>Off by default: Coral Sea is air only, and bots sit it out.</small></span></label>
+    </div>
+    <label class="check" id="e-ctf-box"><input type="checkbox" id="e-ctf"><span>Capture the Flag on Guadalcanal <b style="color:#a3402a">(early access)</b><br><small>Guadalcanal rounds play Capture the Flag instead of Conquest: 15 minutes, or the first team to 3 captures; equal captures at the end is a draw. Your other maps play as before.</small></span></label>
+    <div class="hint" id="e-ctf-note" style="display:none;border-left:3px solid #a3402a;padding-left:8px">
+      <b>Capture the Flag is in early access.</b> It's only on Reborn Operations servers, and only on Guadalcanal for now, on Windows servers (not yet the Linux server package). It's planned to be a full feature soon.
+      <b>Bots don't play it properly yet,</b> so it's best with players.
+      <span id="e-ctf-map"></span>
     </div>
   </div>
   <p class="hint" id="e-event-note"></p>
@@ -592,7 +608,8 @@ function renderServers() {
   const shown = state.servers.map(sv => [sv.n, sv.name, sv.state, sv.players, sv.names, sv.map, sv.next_map, sv.why, sv.reachable, sv.port, sv.listed, sv.wanted, sv.hidden, sv.trusted, sv.trust_approved, sv.trust_why]);
   const ticks = state.config.servers.map(x => x.tick || 0);
   // How the game's browser lists it (1 Dec 2026): Classic, or Reborn Operations (its rounds, or a customised world).
-  const kinds = state.config.servers.map(x => x.event === 'reborn_ops' ? 'Reborn Operations'
+  const kinds = state.config.servers.map(x => x.christmas ? 'Christmas Event'
+    : x.event === 'reborn_ops' ? 'Reborn Operations' + (x.ctf ? ', Capture the Flag (early access)' : '')
     : x.custom_world ? 'Reborn Operations: your own world' : 'Classic');
   sync(list, [shown, limits, ticks, kinds, state.night_ops, state.tick], () => state.servers.map(sv => {
     const facts = h('div', { class: 'facts' });
@@ -793,7 +810,8 @@ function openEdit(n) {
   // A world of the owner's own (custom_world) is Reborn Operations' "Your own world" on this page (6 Dec 2026).
   const own = !reborn && sv.custom_world === true;
   const times = Array.isArray(sv.times) && sv.times.length ? sv.times : sv.night ? ['night'] : sv.daybreak ? ['dawn'] : ['night', 'dawn'];
-  $('e-event').value = reborn || (own && state.night_ops) ? 'reborn_ops' : ''; $('e-reborn-world').value = own ? 'own' : 'rounds';
+  $('e-event').value = sv.christmas === true && state.night_ops ? 'christmas' : reborn || (own && state.night_ops) ? 'reborn_ops' : ''; $('e-reborn-world').value = own ? 'own' : 'rounds';
+  $('e-ctf').checked = sv.ctf === true;
   for (const t of TIMES) $('e-time-' + t).checked = times.includes(t);
   $('e-rotation').value = ['deck', 'alternate', 'list'].includes(sv.rotation) ? sv.rotation : 'deck'; $('e-event-coral').checked = sv.event_coral === true;
   drawRounds((Array.isArray(sv.rounds) ? sv.rounds : []).map(parseRound));
@@ -862,6 +880,17 @@ function readMaps() { return [...$('e-maps').children].map(d => ({ key: d.datase
 // Coral Sea. Its "Your own world" (6 Dec 2026) is no event: a customised world (custom_world), listed as Reborn Operations.
 const TIMES = ['night', 'dawn', 'plain'], TIME_WORDS = { night: 'Night Ops', dawn: 'Daybreak', plain: 'Daytime (Classic)' };
 function rebornKind() { return state.night_ops && $('e-event').value === 'reborn_ops'; }
+// The Christmas Event (0.4.8.11): a Reborn Operations server of the event's own (manager.py christmas_rounds).
+function christmasKind() { return state.night_ops && $('e-event').value === 'christmas'; }
+// Capture the Flag (0.4.8.11, early access): Reborn Operations only, on Guadalcanal's rounds.
+function ctfNote() {
+  // Windows servers only for now: the Linux server's game has no CTF rules yet (bf/src/ctf.cpp).
+  $('e-ctf-box').style.display = rebornKind() && state.platform !== 'linux' ? '' : 'none';
+  const on = rebornKind() && $('e-ctf').checked && state.platform !== 'linux';
+  $('e-ctf-note').style.display = on ? '' : 'none';
+  const guadal = readMaps().some(r => r.key === 'guadalcanal' && r.on);
+  $('e-ctf-map').textContent = on && !guadal ? ' Guadalcanal is not in your maps above, so no round will play it: tick Guadalcanal.' : '';
+}
 function ownWorld() { return rebornKind() ? $('e-reborn-world').value === 'own' : !state.night_ops && $('e-customworld').checked; }
 function rebornRounds() { return rebornKind() && !ownWorld(); }
 function tickedTimes() { const t = TIMES.filter(x => $('e-time-' + x).checked); return t.length ? t : ['night', 'dawn']; }
@@ -870,7 +899,8 @@ function eventFields() {
   // The rounds and times are kept whatever is picked, so trying Your own world loses nothing (manager.py plays them
   // only on a Reborn Operations server with the list rotation).
   const rounds = readRounds().map(r => r.key + (r.time ? ':' + r.time : ''));
-  return { event: reborn ? 'reborn_ops' : '', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
+  const xmas = christmasKind();
+  return { event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, ctf: rebornKind() && $('e-ctf').checked && state.platform !== 'linux', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
            night: reborn && t.length === 1 && t[0] === 'night', daybreak: reborn && t.length === 1 && t[0] === 'dawn' };
 }
 // A list rotation's own rounds (manager.py clean_config "rounds"; Community Night 1's "wake:night", "custom:tanksonly:plain"):
@@ -993,11 +1023,13 @@ const CLASSIC_WORLD = { 'e-daynight': false, 'e-weathersystem': false, 'e-time':
 // Reborn Operations' rounds as we set them up: the three that stay for every round.
 const REBORN_WORLD = { 'e-cloudrate': 33, 'e-wind': 30, 'e-cloudheight': 450 };
 function worldLock() {
-  const reborn = rebornKind(), own = ownWorld(), rounds = reborn && !own, locked = !reborn && !own;
+  const reborn = rebornKind(), own = ownWorld(), rounds = reborn && !own, xmas = christmasKind(), locked = !reborn && !own;
   $('e-reborn-box').style.display = reborn ? '' : 'none';
+  $('e-christmas-box').style.display = xmas ? '' : 'none';
+  ctfNote();
   $('e-rounds-box').style.display = rounds ? '' : 'none';
   $('e-roundlist-box').style.display = rounds && $('e-rotation').value === 'list' ? '' : 'none';
-  $('e-classic-box').style.display = reborn ? 'none' : '';
+  $('e-classic-box').style.display = reborn || xmas ? 'none' : '';
   $('e-customworld-box').style.display = state.night_ops ? 'none' : '';  // a package without Reborn Operations only
   $('e-event-note').style.display = reborn ? '' : 'none';
   $('e-event-note').textContent = rounds
@@ -1007,9 +1039,11 @@ function worldLock() {
     for (const [id, v] of Object.entries(CLASSIC_WORLD)) { if (typeof v === 'boolean') $(id).checked = v; else $(id).value = v; }
   if (locked) weatherPick('clear', 0, false);
   $('e-world').disabled = locked;
+  $('e-world').style.display = xmas ? 'none' : '';  // the Christmas Event's world is its rounds' own
   for (const el of $('e-world').querySelectorAll('input')) el.disabled = rounds && !(el.id in REBORN_WORLD);
   $('e-world-preset').style.display = rounds ? '' : 'none';
-  $('e-world').title = locked ? 'Locked: Classic keeps the original game\'s world. Choose Reborn Operations to change it.' : '';
+  $('e-world').title = xmas ? 'The Christmas Event sets the time of day and the weather for each of its rounds.'
+    : locked ? 'Locked: Classic keeps the original game\'s world. Choose Reborn Operations to change it.' : '';
   $('e-world-note').classList.toggle('custom', own);
   $('e-world-note').textContent = own
     ? 'This server will be listed as Reborn Operations, not Classic: its world is your own. Admins can change it with F9.'
@@ -1030,12 +1064,14 @@ function trustNote() {
   const paused = sv.trust_approved && !sv.trusted && sv.state === 'running';
   box.classList.toggle('off', !!paused);
   box.replaceChildren(h('b', { text: 'Trusted Community Server' }),
-    rebornKind() || ownWorld()
+    rebornKind() || ownWorld() || christmasKind()
       ? 'Reborn Operations keeps your trusted status however you set it up: our rounds, your own times and weather, or a world all of your own.'
       : 'Classic keeps your trusted status as the original game, exactly as it was in 2009, so its world is locked: players pick a Classic server to play the original. To change the time, the sky or the weather and keep your trusted status, choose Reborn Operations.',
     paused ? ' It is listed as a normal community server now (' + (sv.trust_why || 'the main server list could not tell what it runs') + '): restart it with this package to be listed as trusted again.' : '');
 }
 $('e-customworld').addEventListener('change', worldLock);
+$('e-ctf').addEventListener('change', ctfNote);
+$('e-maps').addEventListener('change', ctfNote);
 for (const t of TIMES)  // one time at least: another is ticked again when all would be off
   $('e-time-' + t).addEventListener('change', () => { if (!TIMES.some(x => $('e-time-' + x).checked)) $('e-time-' + (t === 'night' ? 'dawn' : 'night')).checked = true; drawRounds(readRounds()); });
 async function saveEdit(restart) {

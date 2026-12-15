@@ -39,6 +39,7 @@ void NightLamps(const NightLamp* lamps, uint32_t count);
 void SetWorldState(const WorldState& state);
 WorldState CurrentWorldState();
 void SnapWorld(double seconds);  // D221
+void ClearGroundWeather(const char* why);  // D640
 void NightModels(const NightModelLamps* models, uint32_t count);
 void NightRooms(const NightRoom* rooms, uint32_t count);  // D222
 void NightVehicleSeated(bool seated);

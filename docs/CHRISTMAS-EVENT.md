@@ -301,6 +301,31 @@ game ignores the event from any server that is not an official Reborn one. On a 
 decorations show but the game's own sky stays: the snowy dusk and the snow on the ground need the weather system
 (Night Ops, Daybreak, Reborn Operations or a server with `--weather-system`).
 
+### Its own card in the server list (15 Dec 2026)
+
+TekRantGaming asked for the event to have its own category: "I want our Christmas event to live solely in there. And
+any community servers that are running the event to also show there." The server type page (Quick Play and the
+Server Browser, `game_menu_modes.inc`) has a third card, CHRISTMAS EVENT, after Classic and Reborn Operations:
+
+- **How a server lands there.** From what the server runs, never from its name. `gmhost.py christmas_listed()` reads
+  the same switch as above (the events file, `Comms.events_flags`) and says `"christmas": true/false` in its
+  registration and in every status (every 5 s), so turning the file on or off moves the server within a few seconds.
+  `plasma.py` lists it as `"christmas": true` for an **official** server only while `COMMUNITY_EVENTS` is off (it is
+  now: community servers cannot run the event yet). A later update that lets them only needs `COMMUNITY_EVENTS = True`
+  on the backend (`BF_COMMUNITY_EVENTS=1` for tests); the game needs no change. The listing still says
+  `"event": "reborn_ops"`, so a game from before 15 Dec lists the event server under Reborn Operations as before.
+- **The game.** `ServerInfo::christmas` (server_list.h). `kEventChristmas` passes only those servers; Classic and
+  Reborn Operations (the cards, the browser's TYPE chip, Quick Play) leave them out. Quick Play from the card joins
+  only an event server. `fill_first` treats event servers as a kind of their own.
+- **When it shows.** Through the Christmas update (`kit::Christmas()`, `kChristmasMenus`; dev builds
+  `BF_DEV_MENU_SEASON=off` hide it) and whenever a listed server runs the event. With no event server listed its foot
+  says NOT RUNNING RIGHT NOW, Quick Play says the event is not running, and the browser opened from it says so. Setting
+  `kChristmasMenus` false after the event takes the card away (unless a server still runs the event).
+- **Its picture** is our own drawing (`kit::ChristmasCardArt`, launcher_season.cpp): a frozen lagoon at night, lit
+  palms, a decorated tree and presents. No picture file.
+- Test: `python -I tools/test_christmas_listing.py` (a backend, an official event server, an official one without it
+  and a community one claiming it; the switch off and on again).
+
 ## Hand-off from ThatZaliaSGuy (9 Dec 2026)
 
 ThatZaliaSGuy's hand-off note was meant to ship with pull request 153; its plan, assets, rules and known issues are

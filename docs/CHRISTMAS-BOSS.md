@@ -96,8 +96,12 @@ on in normal play. Games older than the mode ignore it and see a normal round wi
 10. **Music**: TekRantGaming's track, arranged (tools/xmas_boss/arrange_music.py) and streamed by the event server
    as Community Night's songs were: its opening while the tree rises, the hit as it roars, a seamless loop of the
    intense middle while the fight lasts, an extra-intense loop from stage 3, and an ending for each outcome (the lost
-   one for a sunk carrier and for the time running out). The track and its arranged files stay on the event server:
-   never in git, a release or a download.
+   one for a sunk carrier and for the time running out). Since 0.4.8.11 the arranged files are in git and in every
+   server package (`server/event`; TekRantGaming, 15 Dec 2026: copyright free, with full permission to share), so
+   community servers can run the event; never in the game's own download.
+   Since 0.4.8.11 (TekRantGaming, 15 Dec 2026: the music was only heard in stage 3) the music before the rage plays
+   4 dB louder (`calm_db`): the whole track is set to -28 dB RMS and its rage is the loudest part, so in a full
+   server's fight the opening and the loop went under the guns. The level eases into the rage's own as it enters.
 
 ## Balance
 
@@ -164,7 +168,8 @@ game's world locked, so its players get the decorations but not the Christmas we
 
 `"boss": true` is the mode with its defaults and no music. The table's other keys: `hp_scale`, `carrier_scale`,
 `attack_scale` (numbers, 1 the default), `match_seconds` (the normal match before the fight, 900 the default since 14 Dec 2026; 60 to
-3600), `volume` (the music's, 1 the default), `enabled` (false: off). The mode turns
+3600), `volume` (the music's, 1 the default), `calm_db` (how much louder the music is before its rage, 4 the
+default, 0 to 10), `enabled` (false: off). The mode turns
 the Christmas look on for the server's players as `"christmas": true` does.
 
 - gmhost.py writes `event_mode.txt` (`boss 1` and the scales) into the dedicated server's user data folder (match.txt's
@@ -340,5 +345,6 @@ TekRantGaming's Kinetic Krampus plays for every player when the tree's countdown
 light show (warm white and gold searchlights, red, gold and green fans, a mirror ball) moving in step with it; night
 falls over 2.5 s just before it and day comes back as fast after. It ends with the song (3:40, so at 3:20 on the countdown). The
 server's `community_night.json` turns it on: `"boss_show": {"music": "kinetic_krampus.bfmusic", "at_left": 422.5,
-"look": 4, "disco": false}` (server/community_night.py; the .bfmusic starts with 2.5 s of quiet for the night to fall). The song stays out of git and
-every package.
+"look": 4, "disco": false}` (server/community_night.py; the .bfmusic starts with 2.5 s of quiet for the night to fall). Since 0.4.8.11 the song is in
+git and every server package (`server/event/kinetic_krampus.bfmusic`, with `server/event/christmas_show.json`, the file a
+community Christmas Event server's manager starts its host with); never in the game's own download.

@@ -50,6 +50,7 @@ struct NightSettings {
   bool seen_pass = true;  // each lamp's visibility found once a frame (false: per pixel, for comparisons)
   bool compute_lights = true;  // the effects' lights found by the compute search (false: the pixel pass, for comparisons)
   bool tiles = true;  // each pixel loops over its screen tile's lights (false: over all of them, for comparisons)
+  bool sphere_tiles = true;  // hotfix 0.4.8.11: each light's tiles from its sphere's own box (false: its cube's, as before)
   bool timing = false;  // the night pass's GPU time (native_x_renderer_gpu_sections)
   int debug = 0;            // D163, tests: 1 each pixel's place in the world, 2 the lights alone
   // D529: the air that shows the lights (the fog pass's own, times the night's gain): per metre, the haze at the sea
@@ -170,7 +171,7 @@ class Night {
         k.glow2[1] = 1.1f * s.glow;
         k.glow2[2] = 1.0f;
       }
-      TileLights(f, lights, s.tiles, k);
+      TileLights(f, lights, s.tiles, s.sphere_tiles, k);
       TileSprites(f, sprites, s.tiles, k);
       for (uint32_t i = 0; i < lights; ++i) {
         const NightLight& l = f.lights[i];
@@ -202,6 +203,9 @@ class Night {
         std::memset(untiled_->tiles, 0, sizeof(untiled_->tiles));
         for (uint32_t t = 0; t < kTilesX * kTilesY; ++t)
           for (uint32_t i = 0; i < lights; ++i) untiled_->tiles[t][i / 32] |= 1u << (i % 32);
+        std::memset(untiled_->air_tiles, 0, sizeof(untiled_->air_tiles));
+        for (uint32_t t = 0; t < kTilesX * kTilesY; ++t)
+          for (uint32_t i = 0; i < lights; ++i) untiled_->air_tiles[t][i / 32] |= 1u << (i % 32);
         std::memset(untiled_->sprite_tiles, 0, sizeof(untiled_->sprite_tiles));
         for (uint32_t t = 0; t < kTilesX * kTilesY; ++t)
           for (uint32_t i = 0; i < sprites; ++i) untiled_->sprite_tiles[t / 2][(t % 2) * 2 + i / 32] |= 1u << (i % 32);
@@ -462,6 +466,7 @@ layout(set = 0, binding = 0) uniform NightConstants {
   uvec4 beams;  // the lights that are turning beams: bits 0 to 95 in x, y, z (TileLights)
   uvec4 tiles[144];  // 16 x 9 screen tiles: each its lights, bits 0 to 95 in x, y, z (TileLights)
   uvec4 sprite_tiles[72];  // the same tiles' lamp glows: tile 2k in xy, 2k + 1 in zw, bits 0 to 63 (TileLights)
+  uvec4 air_tiles[144];  // hotfix 0.4.8.11: the same tiles' lights whose glow in the air reaches them (TileLights)
   vec4 lights[288];  // 96 x (position, range), (colour, cos outer), (direction, cos inner)
   vec4 sprites[192];  // 64 x (uv, radius), (colour, the bulb's depth), (the bulb in the world, its radius + 2 x 255 x flare)
 };
@@ -546,8 +551,12 @@ float AirLight(vec3 E, vec3 rd, float Lv, vec4 l0, float k, float cos_outer, vec
   float total = (t1 - t0) / (sqrt(k) * A);
   bool spot = cos_outer > -0.5 && dot(l2.xyz, l2.xyz) > 0.5;
   float mean = 0.0;
+  // (D638: the six places' tangents from the first and the step's, by the sum's formula, not six tan()s; the scatter's
+  // power 1.5 as x times its root. The same values to the float's rounding.)
+  float tj = tan(t0 + (t1 - t0) / 12.0), td = tan((t1 - t0) / 6.0);
   for (int j = 0; j < 6; ++j) {
-    float s = tan(mix(t0, t1, (float(j) + 0.5) / 6.0)) / q;
+    if (j > 0) tj = (tj + td) / max(1.0 - tj * td, 1e-6);
+    float s = tj / q;
     vec3 X = E + rd * (tc + s);
     vec3 L = X - l0.xyz;
     float d2 = dot(L, L);
@@ -555,7 +564,8 @@ float AirLight(vec3 E, vec3 rd, float Lv, vec4 l0, float k, float cos_outer, vec
     float fall = max(1.0 - d2 / r2, 0.0);
     float cone = spot ? smoothstep(cos_outer, l2.w, dot(l, l2.xyz)) : 1.0;
     float mu = dot(l, -rd);  // 1: the light comes straight on toward the eye
-    float phase = 0.35 + 0.65 * (1.0 - 0.36) / pow(1.36 - 1.2 * mu, 1.5) * 0.25;  // Henyey-Greenstein, g 0.6, mixed
+    float pb = 1.36 - 1.2 * mu;
+    float phase = 0.35 + 0.65 * (1.0 - 0.36) / (pb * sqrt(pb)) * 0.25;  // Henyey-Greenstein, g 0.6, mixed
     mean += fall * fall * cone * phase * AirAt(X.y);
   }
   return total * mean / 6.0;
@@ -892,7 +902,7 @@ void main() {
     vec3 glow_air = vec3(0.0);
     if (nl > 0) {
       ivec2 tile = clamp(ivec2(v_texcoord * vec2(16.0, 9.0)), ivec2(0), ivec2(15, 8));
-      uvec4 mine = tiles[tile.y * 16 + tile.x];
+      uvec4 mine = air_tiles[tile.y * 16 + tile.x];  // (hotfix 0.4.8.11: those whose glow reaches the tile)
       for (int word = 0; word < 3; ++word) {
        uint bits = mine[word] & ~beams[word];  // the lighthouse's beams: their own shaft (D195)
        while (bits != 0u) {
@@ -982,6 +992,7 @@ void main() {
       for (int g = 0; g < 4; ++g) {
         vec2 at = 0.5 + v * ts[g];
         float dg = length((v_texcoord - at) * A);
+        if (dg >= rs[g]) continue;  // (D638: none outside its disc: the smoothstep's 0)
         float disc = smoothstep(rs[g], rs[g] * 0.6, dg) * (0.7 + 0.3 * smoothstep(rs[g] * 0.5, rs[g] * 0.95, dg));
         add += col * tints[g] * disc * 0.018;
       }
@@ -1020,6 +1031,7 @@ void main() {
     uint32_t beams[4];  // the lights that are turning beams (bits 0 to 95 in x, y, z)
     uint32_t tiles[kTilesX * kTilesY][4];  // each screen tile's lights (bits 0 to 95 in x, y, z)
     uint32_t sprite_tiles[kTilesX * kTilesY / 2][4];  // each tile's lamp glows: two tiles a row, 64 bits each
+    uint32_t air_tiles[kTilesX * kTilesY][4];  // hotfix 0.4.8.11: each tile's lights whose glow in the air reaches it
     float lights[kMaxLights * 3][4];
     float sprites[kMaxSprites * 3][4];
   };
@@ -1275,9 +1287,11 @@ void main() {
   // only points within its range of it, and a point is drawn where it projects: inside the projection of the cube
   // round the light's sphere. So a tile outside that box has none of the light's pixels, and leaving the light out of
   // its list changes nothing; the lists keep the lights' order, so each pixel adds the same lights in the same order.
-  // A light whose cube reaches behind the camera, or holds it, is in every tile; so is every light without a camera
-  // or with `tiled` false (comparisons). The turning beams (seen in the air across the picture) go in their own list.
-  static void TileLights(const NightFrame& f, uint32_t lights, bool tiled, Constants& k) {
+  // Since hotfix 0.4.8.11 the box is the sphere's own (exact), found whenever the whole sphere is in front of the
+  // eye; the cube's is kept for comparisons (native_x_renderer_night_tiles_exact false). A light whose sphere reaches
+  // behind the eye is in every tile; so is every light without a camera or with `tiled` false (comparisons). The
+  // turning beams (seen in the air across the picture) go in their own list.
+  static void TileLights(const NightFrame& f, uint32_t lights, bool tiled, bool sphere_tiles, Constants& k) {
     auto set = [](uint32_t* mask, uint32_t i) { mask[i / 32] |= 1u << (i % 32); };
     for (uint32_t i = 0; i < lights; ++i) {
       const NightLight& l = f.lights[i];
@@ -1303,13 +1317,45 @@ void main() {
       m[2][1] = (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * inv;
       m[2][2] = (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * inv;
     }
-    for (uint32_t i = 0; i < lights; ++i) {
-      const NightLight& l = f.lights[i];
+    // A light's tiles for a reach of `range` round it: into `into` (the lights' own, or their glows' in the air).
+    auto place = [&](const NightLight& l, float range, uint32_t (*into)[4], uint32_t i) {
       // The light's box on the picture, in texture coordinates (0 to 1); all of it when it cannot be found.
       float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
       bool boxed = false;
-      if (camera && l.range > 0.0f) {
-        const float r = l.range;
+      if (camera && range > 0.0f && sphere_tiles) {
+        // Hotfix 0.4.8.11 (TekRantGaming, 14 Dec 2026: the Christmas palms' lights cost frames flying through the
+        // groves): the sphere's own box, exact, wherever the whole sphere is in front of the eye. Along each axis of the
+        // picture, x / w over the ball |p - L| <= r is at its extremes where the plane x - u w = 0 touches the ball:
+        // (A - u C)^2 = r^2 |a - u c|^2 (A, C: x and w at the light; a, c: their rows), a quadratic in u whose two roots
+        // are the least and the most (its first coefficient C^2 - r^2 |c|^2 is above 0 exactly when the ball is in front).
+        // The cube's corners below needed the eye beyond the cube's corners, 1.73 ranges (12 m from a palm's bulb), and
+        // every nearer light was in every tile. Checked against points sampled on spheres (run xperf).
+        const double L[3] = {l.position[0], l.position[1], l.position[2]}, r2 = double(range) * double(range);
+        double row[3][3], at[3];
+        for (int q = 0; q < 3; ++q) {
+          at[q] = f.inverse_t[q];
+          for (int c = 0; c < 3; ++c) row[q][c] = m[q][c], at[q] += m[q][c] * L[c];
+        }
+        const double cc = row[2][0] * row[2][0] + row[2][1] * row[2][1] + row[2][2] * row[2][2];
+        const double C = at[2], qa = C * C - r2 * cc;
+        if (C > 0.0 && qa > 1e-6 * C * C) {
+          double lo[2], hi[2];
+          for (int q = 0; q < 2; ++q) {
+            const double A = at[q];
+            const double aa = row[q][0] * row[q][0] + row[q][1] * row[q][1] + row[q][2] * row[q][2];
+            const double ac = row[q][0] * row[2][0] + row[q][1] * row[2][1] + row[q][2] * row[2][2];
+            const double qb = A * C - r2 * ac, qc = A * A - r2 * aa;
+            const double root = std::sqrt(std::max(qb * qb - qa * qc, 0.0));
+            lo[q] = (qb - root) / qa, hi[q] = (qb + root) / qa;
+          }
+          const float ua = float((lo[0] - f.to_ndc[2]) / f.to_ndc[0]), ub = float((hi[0] - f.to_ndc[2]) / f.to_ndc[0]);
+          const float va = float((lo[1] - f.to_ndc[3]) / f.to_ndc[1]), vb = float((hi[1] - f.to_ndc[3]) / f.to_ndc[1]);
+          u0 = std::min(ua, ub), u1 = std::max(ua, ub), v0 = std::min(va, vb), v1 = std::max(va, vb);
+          boxed = std::isfinite(u0) && std::isfinite(u1) && std::isfinite(v0) && std::isfinite(v1);
+          if (!boxed) u0 = v0 = 0.0f, u1 = v1 = 1.0f;
+        }
+      } else if (camera && range > 0.0f) {
+        const float r = range;
         const float dx = l.position[0] - f.eye[0], dy = l.position[1] - f.eye[1], dz = l.position[2] - f.eye[2];
         if (dx * dx + dy * dy + dz * dz > 3.0f * r * r * 1.0201f) {  // the eye outside the cube (its corners' reach)
           boxed = true;
@@ -1334,14 +1380,24 @@ void main() {
       if (boxed) {
         // A margin of a hundredth of the picture for the rounding of the pixels' own places.
         u0 -= 0.01f, v0 -= 0.01f, u1 += 0.01f, v1 += 0.01f;
-        if (u1 < 0.0f || v1 < 0.0f || u0 > 1.0f || v0 > 1.0f) continue;  // off the picture: in no tile
+        if (u1 < 0.0f || v1 < 0.0f || u0 > 1.0f || v0 > 1.0f) return;  // off the picture: in no tile
       }
       const int tx0 = std::clamp(int(std::floor(u0 * kTilesX)), 0, int(kTilesX) - 1);
       const int tx1 = std::clamp(int(std::floor(u1 * kTilesX)), 0, int(kTilesX) - 1);
       const int ty0 = std::clamp(int(std::floor(v0 * kTilesY)), 0, int(kTilesY) - 1);
       const int ty1 = std::clamp(int(std::floor(v1 * kTilesY)), 0, int(kTilesY) - 1);
       for (int ty = ty0; ty <= ty1; ++ty)
-        for (int tx = tx0; tx <= tx1; ++tx) set(k.tiles[ty * kTilesX + tx], i);
+        for (int tx = tx0; tx <= tx1; ++tx) set(into[ty * kTilesX + tx], i);
+    };
+    // Hotfix 0.4.8.11: the glows in the air (AirLight) have tiles of their own, for the share of each light's range
+    // they reach (air2.w, a quarter for the Christmas bulbs): the second loop over a pixel's lights skipped those whose
+    // glow cannot reach its ray (their AirLight is 0 there). The first person's ray to a pixel passes through a light's
+    // reach only where the pixel is inside the reach's box, so the picture is the same.
+    const bool air = k.air2[2] > 0.5f;
+    for (uint32_t i = 0; i < lights; ++i) {
+      const NightLight& l = f.lights[i];
+      place(l, l.range, k.tiles, i);
+      if (air) place(l, sphere_tiles ? l.range * k.air2[3] * 1.001f : l.range, k.air_tiles, i);  // (false: as before)
     }
   }
 

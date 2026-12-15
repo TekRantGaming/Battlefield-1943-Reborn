@@ -104,16 +104,16 @@ enum : uint8_t { kHello = 1, kWelcome, kState, kChatRelay, kChat, kRoster, kVoic
                  // Squad management (docs/SQUADS.md): our request (14), the squads' state (15), a note to us (16).
                  kSquadAsk, kSquadState, kSquadNote,
                  // kEvents (17, 0.4.8.10): the server's events now, every 2 s: version 1, flags (bit 0 Christmas). The
-                 // event server's events.json decides (gmhost.py); only an official server's is taken (JoinedReborn).
+                 // event server's events.json decides (gmhost.py); only an official or listed event server's is taken (world_sync.h EventsTaken).
                  kEvents,
                  // kBoss (18, the Christmas boss mode): its state, ten times a second while it runs (xmas_boss_shared.h;
-                 // server/xmas_boss.py). Only an official server's is taken (JoinedReborn), as kEvents.
+                 // server/xmas_boss.py). Only an official or listed event server's is taken (EventsTaken), as kEvents.
                  kBoss,
                  // kCoral (19, Santa's Air Raid): its state, ten times a second while it runs (xmas_coral_shared.h;
-                 // server/xmas_coral.py). Only an official server's is taken (JoinedReborn), as kEvents.
+                 // server/xmas_coral.py). Only an official or listed event server's is taken (EventsTaken), as kEvents.
                  kCoral,
                  // kPresents (20, Present Run): its state, ten times a second while it runs (xmas_presents_shared.h;
-                 // server/xmas_presents.py). Only an official server's is taken (JoinedReborn), as kEvents.
+                 // server/xmas_presents.py). Only an official or listed event server's is taken (EventsTaken), as kEvents.
                  kPresents,
                  kCtfState,  // kCtfState (21; 20 is Present Run's): Capture the Flag's flags and last event (ctf.cpp, D322)
                  kCtfDrop,  // kCtfDrop (22): the carrier's drop key, to the host (ctf.cpp CarrierInput)
@@ -671,7 +671,7 @@ class Engine {
     EventMusicPump(now);
     // The Christmas event: on only while an official server's host says so (kEvents every 2 s; 10 s without one, or
     // leaving the server, is off).
-    bool christmas = welcomed_ && world::JoinedReborn() && now - events_at_ < 10.0 && (event_flags_ & 1);
+    bool christmas = welcomed_ && world::EventsTaken() && now - events_at_ < 10.0 && (event_flags_ & 1);
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_CHRISTMAS=1 (tests, opt-win 14 Dec 2026): the event on once welcomed, whatever the host says (a LAN server
     // sends no kEvents): the Christmas look's cost measured against the same scene without it.
@@ -868,41 +868,43 @@ class Engine {
         case kEvents: {
           const uint8_t version = r.u8(), flags = r.u8();
           if (!r.ok || version != 1) break;
-          if (world::JoinedReborn()) {
+          if (world::EventsTaken()) {
             events_at_ = now, event_flags_ = flags;
           } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
-            REXLOG_INFO("BF comms: an event from a server that is not an official Reborn server: ignored");
+            REXLOG_INFO("BF comms: an event from a server that is not an official Reborn server or a listed event server: ignored");
           }
           break;
         }
         case kBoss:
-          if (world::JoinedReborn()) {
+          if (world::EventsTaken()) {
             xmas_boss::ClientPacket(buf + 9, size_t(n - 9));
           } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
-            REXLOG_INFO("BF comms: a boss mode state from a server that is not an official Reborn server: ignored");
+            REXLOG_INFO("BF comms: a boss mode state from a server that is not an official Reborn server or a listed event server: ignored");
           }
           break;
         case kCoral:
-          if (world::JoinedReborn()) {
+          if (world::EventsTaken()) {
             xmas_coral::ClientPacket(buf + 9, size_t(n - 9));
           } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
-            REXLOG_INFO("BF comms: a Santa's Air Raid state from a server that is not an official Reborn server: ignored");
+            REXLOG_INFO("BF comms: a Santa's Air Raid state from a server that is not an official Reborn server or a listed event server: ignored");
           }
           break;
         case kPresents:
-          if (world::JoinedReborn()) {
+          if (world::EventsTaken()) {
             xmas_presents::ClientPacket(buf + 9, size_t(n - 9));
           } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
-            REXLOG_INFO("BF comms: a Present Run state from a server that is not an official Reborn server: ignored");
+            REXLOG_INFO("BF comms: a Present Run state from a server that is not an official Reborn server or a listed event server: ignored");
           }
           break;
         case kMusic:
-          // Community Night: only from a Reborn (official) server (world_sync.h JoinedReborn): any other server's
-          // stream is dropped unplayed, so no community host can push music or the sky's colours to players.
-          if (world::JoinedReborn()) {
+          // Community Night: only from a Reborn (official) server (world_sync.h JoinedReborn), or since 0.4.8.11 a
+          // server running the Christmas event as the main backend lists it (JoinedEvent: its build checked, so its
+          // host streams only the event's own music, gmhost.py music_allowed): any other server's stream is dropped
+          // unplayed, so no other host can push music or the sky's colours to players.
+          if (world::EventsTaken()) {
             EventMusicPacket(buf + 9, size_t(n - 9), now);
           } else if (static std::atomic<bool> told{false}; !told.exchange(true)) {
-            REXLOG_INFO("BF comms: event music from a server that is not an official Reborn server: ignored");
+            REXLOG_INFO("BF comms: event music from a server that is not an official Reborn server or a listed event server: ignored");
           }
           break;
         case kVoiceRelay: {

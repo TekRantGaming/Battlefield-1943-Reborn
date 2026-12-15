@@ -59,6 +59,11 @@ void ChristmasSnow(ImDrawList* d, ImVec2 size, float u, int flakes);
 // Snow along a panel's top edge; with `lights` a string of coloured lights hung under it and holly at its corner. A
 // panel from the top of the screen (a.y at 0) gets the lights alone.
 void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights);
+// The server type page's Christmas Event card picture (15 Dec 2026), drawn into a..b (our own drawing, no game art, so
+// no picture file): a frozen lagoon at night, a snowy island with lit palms, a decorated tree and presents, the snow
+// falling. Drawn whether or not the season's look is on (the card can show for a community event server later);
+// `chosen` brighter, as the other cards' pictures.
+void ChristmasCardArt(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool chosen);
 // The colours of everything drawn into `d` since `start` (its vertex count then) turned to the season's: the field's
 // green (the selection, the progress) to cranberry, the olive darks (the rails, the shades, the ink) to midnight
 // blue. Pictures (the game's art, the map, the button glyphs) and our own season drawings keep theirs.

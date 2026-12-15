@@ -35,8 +35,11 @@ def main():
             pass
         # The server type page's card pictures (27 Nov 2026; reborn_night.jpg, the lighthouse, 1 Dec 2026): stills from TekRantGaming's own 0.4.8 trailer
         # footage, his recordings (no game art files, nothing generated).
+        # christmas_event.jpg (15 Dec 2026): the Christmas Event card's picture, TekRantGaming's own image, used at his
+        # request ("use this image as the christmas event image on the listing"); no game art files.
         elif lower in ('bf/data/modes/all.jpg', 'bf/data/modes/classic.jpg', 'bf/data/modes/night_ops.jpg',
-                       'bf/data/modes/daybreak.jpg', 'bf/data/modes/reborn_night.jpg'):
+                       'bf/data/modes/daybreak.jpg', 'bf/data/modes/reborn_night.jpg',
+                       'bf/data/modes/christmas_event.jpg'):
             pass
         # "Two ways to play" (game_menu_briefing.inc, 1 Dec 2026): the same spot of Guadalcanal on a Classic, a Night
         # Ops, a Daybreak server and in the storm, captured from our own test runs (no game files); shown only after the
@@ -46,6 +49,12 @@ def main():
             pass
         # Its voice-over: TekRantGaming's own text-to-speech recording (24 kHz mono PCM, about 4 MB), this file only.
         elif lower == 'bf/data/briefing/two_ways_to_play.wav':
+            continue
+        # The Christmas event's music (server/event: the boss fight's track and the Wake Island light show's), streamed
+        # by every server that runs the event, community ones too since 0.4.8.11: copyright free, used with full
+        # permission (TekRantGaming, 15 Dec 2026: "all music is copyright free and we have full permissions to use it,
+        # so distributing it won't be a problem"). .bfmusic files there only.
+        elif re.fullmatch(r'server/event/[a-z0-9_]+\.bfmusic', lower):
             continue
         # Microsoft's WebView2 SDK for the news window's video (TekRantGaming, 16 Nov 2026: "Allow it in git"): its
         # header (over 1 MB) and the loader DLL Microsoft signs, these two files only.

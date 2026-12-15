@@ -304,6 +304,137 @@ void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights) {
   }
 }
 
+void ChristmasCardArt(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool chosen) {
+  KeepColours keep(d);
+  d->PushClipRect(a, b, true);
+  const float t = float(ImGui::GetTime());
+  const float W = b.x - a.x, H = b.y - a.y;
+  const auto P = [&](float x, float y) { return ImVec2(a.x + x * W, a.y + y * H); };
+  // The night: deep at the top, lighter at the horizon; the stars; the moon high on the left.
+  d->AddRectFilledMultiColor(a, P(1, 0.6f), IM_COL32(6, 10, 30, 255), IM_COL32(6, 10, 30, 255), IM_COL32(26, 40, 82, 255),
+                             IM_COL32(26, 40, 82, 255));
+  for (uint32_t i = 0; i < 60; ++i) {
+    const float tw = 0.65f + 0.35f * std::sin(t * (0.7f + Hash(i, 54) * 1.4f) + Hash(i, 55) * 6.28f);
+    d->AddCircleFilled(P(Hash(i, 51), Hash(i, 52) * Hash(i, 53) * 0.55f), (0.4f + Hash(i, 56) * 0.8f) * u,
+                       IM_COL32(236, 240, 255, int(70 + 150 * Hash(i, 57) * tw)), 6);
+  }
+  const ImVec2 moon = P(0.16f, 0.2f);
+  const float mr = 11 * u;
+  d->AddCircleFilled(moon, mr * 3.0f, IM_COL32(200, 214, 255, 12), 40);
+  d->AddCircleFilled(moon, mr * 1.7f, IM_COL32(214, 226, 255, 26), 32);
+  d->AddCircleFilled(moon, mr, IM_COL32(246, 242, 226, 255), 32);
+  d->AddCircleFilled(ImVec2(moon.x - mr * 0.3f, moon.y - mr * 0.15f), mr * 0.22f, IM_COL32(228, 224, 206, 255), 12);
+  d->AddCircleFilled(ImVec2(moon.x + mr * 0.32f, moon.y + mr * 0.3f), mr * 0.15f, IM_COL32(230, 226, 208, 255), 10);
+  // The frozen lagoon to the horizon, the moon's light on the ice, a few cracks.
+  const float sea = 0.6f;
+  d->AddRectFilledMultiColor(P(0, sea), b, IM_COL32(120, 146, 190, 255), IM_COL32(120, 146, 190, 255),
+                             IM_COL32(186, 204, 232, 255), IM_COL32(186, 204, 232, 255));
+  d->AddRectFilledMultiColor(P(0.06f, sea), P(0.26f, 1), IM_COL32(236, 240, 255, 70), IM_COL32(236, 240, 255, 70),
+                             IM_COL32(236, 240, 255, 0), IM_COL32(236, 240, 255, 0));
+  for (uint32_t i = 0; i < 7; ++i) {
+    const float y = sea + 0.06f + 0.34f * Hash(i, 61), x = Hash(i, 62) * 0.7f, len = 0.08f + 0.12f * Hash(i, 63);
+    d->AddLine(P(x, y), P(x + len, y + 0.02f * (Hash(i, 64) - 0.5f)), IM_COL32(96, 118, 160, 120), std::max(1.0f, 0.8f * u));
+  }
+  // A far island on the horizon, then the near one: a snowy rise from the right.
+  {
+    std::vector<ImVec2> far;
+    for (int i = 0; i <= 24; ++i) {
+      const float x = 0.3f + 0.32f * i / 24.0f;
+      far.push_back(P(x, sea - 0.035f * std::sin(kPi * (x - 0.3f) / 0.32f)));
+    }
+    d->AddConcavePolyFilled(far.data(), int(far.size()), IM_COL32(62, 78, 118, 255));
+    std::vector<ImVec2> near;
+    for (int i = 0; i <= 48; ++i) {
+      const float x = 0.42f + 0.6f * i / 48.0f;
+      const float q = std::min(1.0f, (x - 0.42f) / 0.3f);
+      near.push_back(P(x, 0.8f - 0.17f * std::sin(q * kPi * 0.5f) + 0.012f * std::sin(x * 40)));
+    }
+    near.push_back(P(1.02f, 1.02f));
+    near.push_back(P(0.42f, 1.02f));
+    d->AddConcavePolyFilled(near.data(), int(near.size()), IM_COL32(214, 224, 244, 255));
+    d->AddRectFilledMultiColor(P(0.42f, 0.86f), P(1, 1), IM_COL32(150, 166, 204, 0), IM_COL32(150, 166, 204, 0),
+                               IM_COL32(150, 166, 204, 160), IM_COL32(150, 166, 204, 160));
+  }
+  static const ImU32 kBulbs[] = {IM_COL32(236, 56, 64, 255), IM_COL32(56, 196, 100, 255), IM_COL32(255, 198, 60, 255),
+                                 IM_COL32(66, 140, 246, 255)};
+  const auto bulb = [&](ImVec2 p, int n, float r) {
+    const ImU32 col = kBulbs[n % 4];
+    const float tw = 0.7f + 0.3f * std::sin(t * 1.9f + n * 1.7f);
+    d->AddCircleFilled(p, r * 3.2f, Alpha(col, 0.18f * tw), 12);
+    d->AddCircleFilled(p, r, col, 8);
+  };
+  // Two palms on the near island, snow on their fronds, lights wound up their trunks.
+  const auto palm = [&](float x, float base, float h, float lean, uint32_t seed) {
+    const ImVec2 root = P(x, base), top(root.x + lean * h, root.y - h);
+    const ImVec2 mid(root.x + lean * h * 0.25f, root.y - h * 0.55f);
+    d->AddBezierQuadratic(root, mid, top, IM_COL32(52, 40, 34, 255), 5.0f * u, 20);
+    for (int k = 0; k < 7; ++k) {
+      const float q = (k + 0.5f) / 7, iq = 1 - q;
+      const ImVec2 p(iq * iq * root.x + 2 * iq * q * mid.x + q * q * top.x, iq * iq * root.y + 2 * iq * q * mid.y + q * q * top.y);
+      bulb(ImVec2(p.x + (k % 2 ? 1.6f : -1.6f) * u, p.y), int(seed) + k, 1.3f * u);
+    }
+    for (int f = 0; f < 7; ++f) {
+      const float ang = -kPi * 0.5f + (f - 3) * 0.48f + 0.2f * (Hash(seed, f) - 0.5f);
+      const float len = h * (0.42f + 0.12f * Hash(seed, f + 9));
+      const ImVec2 end(top.x + std::cos(ang) * len, top.y + std::sin(ang) * len * 0.55f + len * 0.42f);
+      const ImVec2 c(top.x + std::cos(ang) * len * 0.55f, top.y + std::sin(ang) * len * 0.5f - len * 0.08f);
+      d->AddBezierQuadratic(top, c, end, IM_COL32(22, 58, 44, 255), 3.4f * u, 16);
+      d->AddBezierQuadratic(ImVec2(top.x, top.y - 1.2f * u), ImVec2(c.x, c.y - 1.4f * u), ImVec2((c.x + end.x) * 0.5f, (c.y + end.y) * 0.5f - 1.2f * u),
+                            IM_COL32(236, 242, 255, 235), 1.5f * u, 12);
+    }
+  };
+  palm(0.5f, 0.75f, 0.42f * H, -0.22f, 3);  // (leaning apart, as the island's palms do)
+  palm(0.64f, 0.68f, 0.36f * H, 0.12f, 11);
+  // The tree on the rise: snowy tiers, the bulbs, the star; presents at its foot.
+  {
+    const float tx = a.x + 0.84f * W, base = a.y + 0.7f * H, h = 0.5f * H;
+    d->AddRectFilled(ImVec2(tx - 2.2f * u, base - h * 0.08f), ImVec2(tx + 2.2f * u, base), IM_COL32(40, 30, 26, 255));
+    for (int k = 0; k < 4; ++k) {
+      const float yb = base - h * (0.06f + 0.21f * k), yt = yb - h * 0.36f, w = h * (0.66f - 0.13f * k);
+      d->AddTriangleFilled(ImVec2(tx - w * 0.5f, yb), ImVec2(tx + w * 0.5f, yb), ImVec2(tx, yt), IM_COL32(18, 62, 44, 255));
+      d->AddTriangleFilled(ImVec2(tx - w * 0.5f, yb), ImVec2(tx - w * 0.1f, yb - h * 0.04f), ImVec2(tx, yt), IM_COL32(220, 230, 248, 150));
+      d->AddRectFilled(ImVec2(tx - w * 0.46f, yb - h * 0.02f), ImVec2(tx + w * 0.42f, yb), IM_COL32(236, 242, 255, 220));
+      for (int j = 0; j < 4 - k / 2; ++j) {
+        const float q = (j + 0.5f) / (4 - k / 2);
+        bulb(ImVec2(tx - w * 0.4f + w * 0.8f * q, yb - h * (0.05f + 0.05f * float(j % 2))), k * 5 + j, 1.5f * u);
+      }
+    }
+    const ImVec2 star(tx, base - h * 1.02f);
+    const float sr = 5.5f * u, glow = 0.75f + 0.25f * std::sin(t * 1.3f);
+    d->AddCircleFilled(star, sr * 2.6f, IM_COL32(255, 214, 90, int(50 * glow)), 20);
+    ImVec2 pts[10];
+    for (int k = 0; k < 10; ++k) {
+      const float r = k % 2 ? sr * 0.45f : sr, ang = -kPi * 0.5f + k * kPi / 5;
+      pts[k] = ImVec2(star.x + std::cos(ang) * r, star.y + std::sin(ang) * r);
+    }
+    d->AddConcavePolyFilled(pts, 10, IM_COL32(255, 210, 80, 255));
+    const struct {
+      float dx, w, h;
+      ImU32 box, ribbon;
+    } gifts[] = {{-0.17f, 13, 10, IM_COL32(196, 40, 48, 255), IM_COL32(255, 214, 90, 255)},
+                 {-0.02f, 10, 13, IM_COL32(34, 120, 70, 255), IM_COL32(236, 56, 64, 255)},
+                 {0.1f, 12, 8, IM_COL32(230, 190, 70, 255), IM_COL32(196, 40, 48, 255)}};
+    for (const auto& g : gifts) {
+      const float x0 = tx + g.dx * W, y1 = base + 3 * u;
+      const ImVec2 g0(x0, y1 - g.h * u), g1(x0 + g.w * u, y1);
+      d->AddRectFilled(g0, g1, g.box);
+      d->AddRectFilled(ImVec2((g0.x + g1.x) * 0.5f - 1.1f * u, g0.y), ImVec2((g0.x + g1.x) * 0.5f + 1.1f * u, g1.y), g.ribbon);
+      d->AddRectFilled(ImVec2(g0.x, (g0.y + g1.y) * 0.5f - 1.1f * u), ImVec2(g1.x, (g0.y + g1.y) * 0.5f + 1.1f * u), g.ribbon);
+      d->AddRectFilled(ImVec2(g0.x - 0.6f * u, g0.y - 1.4f * u), ImVec2(g1.x + 0.6f * u, g0.y + 0.6f * u), IM_COL32(240, 246, 255, 230));
+    }
+  }
+  // The snow falling over it all.
+  for (uint32_t i = 0; i < 70; ++i) {
+    const float k = Hash(i, 71), speed = (10 + 22 * k) * u, r = (0.6f + 1.4f * k) * u;
+    const float y = std::fmod(Hash(i, 72) * (H + 8 * u) + t * speed, H + 8 * u) - 4 * u;
+    float x = Hash(i, 73) * W + std::sin(t * (0.4f + Hash(i, 74) * 0.6f) + Hash(i, 75) * 6.28f) * (3 + 8 * k) * u + t * 3 * u;
+    x = std::fmod(x, W + 6 * u);
+    d->AddCircleFilled(ImVec2(a.x + x, a.y + y), r, IM_COL32(240, 246, 255, int(110 + 120 * k)), 6);
+  }
+  if (!chosen) d->AddRectFilled(a, b, IM_COL32(0, 0, 0, 28));  // (the other cards' pictures are tinted the same way)
+  d->PopClipRect();
+}
+
 void ChristmasColours(ImDrawList* d, int start) {
   if (!Christmas() || !d) return;
   const int frame = ImGui::GetFrameCount();

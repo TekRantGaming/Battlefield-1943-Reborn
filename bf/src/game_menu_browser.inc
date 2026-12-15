@@ -114,23 +114,28 @@
   // operations"): Classic, and Reborn Operations (its Night Ops and Daybreak rounds, and the Night Ops and Daybreak
   // servers of before); a click goes to the other. kEventAll is the browser before a kind was chosen (opened from the
   // pause); kEventNight and kEventDaybreak are no longer offered.
-  static constexpr int kEventAll = 0, kEventNight = 1, kEventDaybreak = 2, kEventClassic = 3, kEventReborn = 4;
+  // kEventChristmas (15 Dec 2026): the Christmas Event card's servers (ServerInfo::christmas), and only those: Classic and
+  // Reborn Operations leave them out.
+  static constexpr int kEventAll = 0, kEventNight = 1, kEventDaybreak = 2, kEventClassic = 3, kEventReborn = 4,
+                       kEventChristmas = 5;
   int browser_event_ = kEventAll;
   static bool EventPasses(int event, const ServerInfo& sv) {
     switch (event) {
-      case kEventNight: return sv.night;
-      case kEventDaybreak: return sv.daybreak;
-      case kEventClassic: return !sv.RebornOperations();
-      case kEventReborn: return sv.RebornOperations();
+      case kEventNight: return sv.night && !sv.christmas;
+      case kEventDaybreak: return sv.daybreak && !sv.christmas;
+      case kEventClassic: return !sv.RebornOperations() && !sv.christmas;
+      case kEventReborn: return sv.RebornOperations() && !sv.christmas;
+      case kEventChristmas: return sv.christmas;
       default: return true;
     }
   }
   static const char* EventName(int event) {
-    return event == kEventNight      ? N_("NIGHT OPS")
-           : event == kEventDaybreak ? N_("DAYBREAK")
-           : event == kEventClassic  ? N_("CLASSIC")
-           : event == kEventReborn   ? N_("REBORN OPERATIONS")
-                                     : N_("ALL");
+    return event == kEventNight       ? N_("NIGHT OPS")
+           : event == kEventDaybreak  ? N_("DAYBREAK")
+           : event == kEventClassic   ? N_("CLASSIC")
+           : event == kEventReborn    ? N_("REBORN OPERATIONS")
+           : event == kEventChristmas ? N_("CHRISTMAS EVENT")
+                                      : N_("ALL");
   }
   // A Reborn Operations round's name: "Night Ops" for "night", "Daybreak" for "dawn".
   static const char* RoundName(const std::string& time) { return time == "night" ? N_("Night Ops") : time == "dawn" ? N_("Daybreak") : ""; }
@@ -468,8 +473,10 @@
         browser_region_ = browser_region_.empty() ? regions.front() : at + 1 == regions.end() ? std::string() : *(at + 1);
       }
       if (c_sort) sort_by_ping_ = !sort_by_ping_;
-      if (c_night)  // Classic, Reborn Operations, Classic (the server type page's two kinds)
-        browser_event_ = browser_event_ == kEventClassic ? kEventReborn : kEventClassic;
+      if (c_night)  // Classic, Reborn Operations, the Christmas Event while its card is there, Classic (the type page's)
+        browser_event_ = browser_event_ == kEventClassic                       ? kEventReborn
+                         : browser_event_ == kEventReborn && ChristmasCardShown() ? kEventChristmas
+                                                                                : kEventClassic;
       if (c_full) browser_not_full_ = !browser_not_full_;
       if (c_players) browser_has_players_ = !browser_has_players_;
       if (c_sort || c_night || c_full || c_players || c_region || c_size) row_ = 0, scroll_ = 0;
@@ -769,6 +776,9 @@
                   device_ == Device::kKeyboard ? KeyFor(kit::Button::kY) : "Y");
       else if (browser_has_players_ || browser_not_full_ || browser_size_ || !browser_region_.empty())
         why = TR("No server passes the filters. Switch one off.");
+      else if (browser_event_ == kEventChristmas)
+        why = TR("No Christmas Event server on this tab right now. The other tab may have one; the list refreshes every "
+                 "5 seconds.");
       else if (browser_event_ == kEventClassic || browser_event_ == kEventReborn)
         why = TRF("No {} server on this tab right now. The TYPE chip shows the other kind; the list refreshes every 5 "
                   "seconds.",
@@ -841,6 +851,7 @@
       kit::Spaced(d, f.typed, st(9.5f), ImVec2(pa.x + st(18), y), full ? kit::kStamp : kit::kInkSection, line, st(1.5f));
       y += st(20);
       const std::string desc = !sv->description.empty() ? sv->description
+                               : sv->christmas && sv->Reborn() ? TR("The Christmas Event, run by TRG Studios.")
                                : sv->RebornOperations() && sv->Reborn()
                                    ? TR("Reborn Operations, run by TRG Studios.")
                                : sv->promoted              ? TR("A trusted community server, listed with ours by TRG Studios.")

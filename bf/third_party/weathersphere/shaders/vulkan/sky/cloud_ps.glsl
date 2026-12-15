@@ -14,7 +14,7 @@ void main() {
   // the sea round the eye (a grid 4 km of the world across, 500 m apart), and how much of the direct light the clouds
   // let through to it (r, along the light as the shadow map takes it, no lower than 7 degrees) and from straight over
   // it (g): 16 steps through the layer each way, the light's own measure as kShadowBlurPS has it.
-  if (world_light.w > 0.5) {
+  if (CV_MAPS && world_light.w > 0.5) {
     vec2 cell = clamp(floor(gl_FragCoord.xy), vec2(0.0), vec2(7.0));
     vec3 at = eye.xyz / world_scale;
     vec3 q = vec3(at.x, 0.0, at.z) + vec3(cell.x - 3.5, 0.0, cell.y - 3.5) * (500.0 / world_scale);
@@ -38,7 +38,7 @@ void main() {
   }
   // D269: the cloud at the eye (bolt.w's 8; Sky::ProbeCloudAtEye draws one pixel so): its density there and 25 m
   // round it (seven places, the mean), over the clouds' own strength, for the buffeting of a plane in cloud.
-  if ((int(bolt.w + 0.5) & 8) != 0) {
+  if (CV_MAPS && (int(bolt.w + 0.5) & 8) != 0) {
     vec3 at = eye.xyz / world_scale;
     float sum = cloud_density(at, at, false);
     for (int i = 0; i < 6; ++i) {
@@ -54,7 +54,7 @@ void main() {
   // the cloud begins along it (m from the top), its mean density from there to where it ends, and all of it (after
   // three-geospatial's beer shadow maps, Takram, MIT: front depth, mean extinction, optical depth). 24 steps through
   // the shape and its heaps.
-  if ((int(bolt.w + 0.5) & 16) != 0) {
+  if (CV_MAPS && (int(bolt.w + 0.5) & 16) != 0) {
     vec3 at = eye.xyz / world_scale;
     vec3 l0 = normalize(sun_color.w > 0.5 ? moon_dir.xyz : sun_dir.xyz);
     vec3 l2 = normalize(vec3(l0.x, max(l0.y, 0.12), l0.z));
@@ -87,7 +87,7 @@ void main() {
   // faces (its place in the faces laid side by side), marched from the eye as the view's are, more coarsely (fewer
   // steps, two steps toward the light and the shadow map beyond), each texel's start in its step fixed, not moved
   // from frame to frame (a face is marched again only every few frames: its grain would flicker).
-  bool cube = sky_cube.x > 0.5;
+  bool cube = CV_CUBE && sky_cube.x > 0.5;
   vec3 rd = cube ? CubeRay(gl_FragCoord.xy, sky_cube.y) : Ray(uv);
   vec3 cam = eye.xyz / world_scale;
   out_color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -110,7 +110,7 @@ void main() {
   float near_d = max(cloud_density(cam, cam, true), cloud_density(cam + rd * 40.0, cam, true));
   float inside = smoothstep(0.0, 0.08, near_d);
   float extinction = mix(outside_extinction, interior_extinction, inside);
-  uint wakes = wake_n.x > 0.5 ? wake_mask(cam, rd, world_scale) : 0u;  // D234
+  uint wakes = CV_WAKES && wake_n.x > 0.5 ? wake_mask(cam, rd, world_scale) : 0u;  // D234
   // D307 (the user, 7 Dec 2026: "flying up to the clouds makes the clouds render weirdly"): from near the base, in the
   // layer and over it, a ray's way through the layer runs on to the march's end (60,000 of its units, 20 km at the
   // default size), so its even steps were 300 to 420 units long, and clouds a few hundred units off were cut into slices
@@ -142,6 +142,16 @@ void main() {
   vec3 key_col = moon_key ? moon_light.rgb * 4.5 : sun_color.rgb * sun_dir.w;
   float cos_t = dot(rd, ls);
   vec3 ambient_top = mix(fog_color.rgb, mid_color.rgb, 0.6);
+  // D622: the multiple scattering's three phases (below), the ray's own: the same at every sample, worked out once here
+  // (they were for each sample in the cloud, six pow()s each).
+  float ms_phase[3];
+  {
+    float oc = 1.0;
+    for (int o = 0; o < 3; o++) {
+      ms_phase[o] = mix(hg(cos_t, 0.6 * oc), hg(cos_t, -0.25 * oc), 0.3) * 10.0 + 0.5;
+      oc *= 0.5;
+    }
+  }
   vec3 scatter = vec3(0.0);
   float trans = 1.0, w_all = 0.0, w_t = 0.0, w_tt = 0.0, t_first = -1.0;
   for (int i = 0; i < n * 4 + 16 + (aloft ? 128 : 0); i++) {
@@ -249,12 +259,11 @@ void main() {
       vec3 amb = mix(fog_color.rgb * 0.45, ambient_top, h * h) * 1.1;  // (Beachhead: 0.16 and 0.75; seen from the ground the bases were heavy)
 #endif
       // Multiple scattering in three octaves: each sees less extinction and a flatter phase.
-      float ms = 0.0, oa = 1.0, ob = 1.0, oc = 1.0;
+      float ms = 0.0, oa = 1.0, ob = 1.0;
       for (int o = 0; o < 3; o++) {
-        ms += ob * exp(-od_l * oa) * (mix(hg(cos_t, 0.6 * oc), hg(cos_t, -0.25 * oc), 0.3) * 10.0 + 0.5);
+        ms += ob * exp(-od_l * oa) * ms_phase[o];
         oa *= 0.4;
         ob *= 0.5;
-        oc *= 0.5;
       }
 #if !defined(OLD_CLOUDS) && !defined(OLD_LOOK)
       float surface = mix(0.4, 1.55, facing);  // (D272: a billow's lit side against its shaded one)
@@ -322,7 +331,7 @@ void main() {
       // The lightning: a light inside the layer, in the bolt's colour (D223: "Lightning should light up clouds with its
       // color, and illuminate them from inside"): a wide glow and a bright core round where it flashes, stronger in the
       // denser cloud, which it fills. After the storm's darkening, so the dark clouds light up.
-      if (flash.w > 0.0) {
+      if (CV_FLASH && flash.w > 0.0) {
         vec3 dp = p - flash.xyz / world_scale;
         float r2 = dot(dp, dp);
         // (Softer and wider than first tried: a bright core 240 across lit a ball the flat base and top of an even deck
