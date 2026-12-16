@@ -152,6 +152,22 @@ float deck_density(vec2 wp, float alt, float evolve, bool cheap) {
 #ifndef CV_CUBE
 #define CV_CUBE true
 #endif
+// D653 (the user, 16 Dec 2026, of the reference data's clouds: "Our clouds should match that look", and then "We just
+// don't want to loose to much detail, as I think our clouds looked a bit more realistic"): fair-weather cloud keeps its
+// heaps and lumps, but where little cloud is (the shape over the cover, before the heaps are carved from it) it thins
+// out: worn and sharpened alike everywhere, its edges broke into crumbs, each as solid as the cloud. The strength of that
+// field, times BODY_GAIN, fades what is left of it, as the reference data's does; the heaps are carved a little less
+// deep (BODY_CARVE for 0.5), and its cloud is less dense to the view (BODY_EXTINCTION for 0.16, cloud_ps). In a storm
+// as before. Numbers chosen by eye against the reference data's pictures. NXR_SKY_DEFINES=OLD_CLOUD_BODY: as before.
+#ifndef BODY_GAIN
+#define BODY_GAIN 2.0
+#endif
+#ifndef BODY_CARVE
+#define BODY_CARVE 0.3
+#endif
+#ifndef BODY_EXTINCTION
+#define BODY_EXTINCTION 0.07
+#endif
 float cloud_density(vec3 p, vec3 cam, bool cheap) {
   float coverage = cover_amount(cloud.x), cloud_type = cloud.y, base_altitude = cloud.z, thickness = cloud.w;  // (D294)
   float evolve = drift.z;
@@ -426,6 +442,12 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
     }
     float wfbm = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
     float base = remap(s.r, wfbm - 1.0, 1.0, 0.0, 1.0);
+#ifndef OLD_CLOUD_BODY
+    float uncarved = base;  // (D653)
+    float carve = mix(BODY_CARVE, 0.5, storm_type);
+#else
+    const float carve = 0.5;
+#endif
     // D272 (the user, 30 Nov 2026, with a picture of three-geospatial's clouds: heaped, cauliflower cumulus, where ours
     // were large smooth blobs): between the shape's billows (a kilometre, at 4.5 km to its tile) and the detail's
     // there was nothing. The same volume read again twice as fine carves a cloud into heaps of some 500 m, more toward
@@ -439,8 +461,11 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
 #endif
       vec2 fl = mix(flow_a, flow_b, flow_w) / shape_scale;
       float mid = textureLod(shapeTex, (sp + vec3(fl.x, 0.0, fl.y)) * 2.0 + vec3(0.37, 0.11, 0.73), cheap ? 1.0 : 0.0).r;
-      base = remap(base, (1.0 - mid) * (0.26 + 0.5 * smoothstep(0.08, 0.6, h)), 1.0, 0.0, 1.0);
+      base = remap(base, (1.0 - mid) * (0.26 + carve * smoothstep(0.08, 0.6, h)), 1.0, 0.0, 1.0);
     }
+#endif
+#ifndef OLD_CLOUD_BODY
+    float carved = base;  // (D653: what the profile below takes is taken from the uncarved field too)
 #endif
 //@ext sky.cloud_shared.8 begin
     float dome = smoothstep(0.0, 0.05, h) * sqrt(max(1.0 - pow(h, 1.7), 0.0)) * mix(1.0, 0.8, smoothstep(0.55, 1.0, h));
@@ -492,6 +517,9 @@ float cloud_density(vec3 p, vec3 cam, bool cheap) {
       c = remap(c, erode * wear * (1.0 - 0.25 * lay), 1.0, 0.0, 1.0);
     }
     if (detailed) c = clamp(c * mix(2.2, 1.0, lay), 0.0, 1.0);  // crisp silhouettes in fair weather
+#ifndef OLD_CLOUD_BODY
+    c *= mix(clamp(remap(uncarved * (base / max(carved, 1e-4)), 1.0 - cover, 1.0, 0.0, 1.0) * BODY_GAIN, 0.0, 1.0), 1.0, max(storm_type, lay));  // D653
+#endif
     // D217: under the storm a whole deck, its noise only its underside's texture (at 75% between the bands the cover
     // alone left broken cumulus and blue sky, run stormsky1): filled in from 30% of its strength, whole by 70%.
     // Seen from outside (the user, 23 Nov 2026: "Yes, fix its look"; runs cstorm4_in, cstorm4_out): filled so through

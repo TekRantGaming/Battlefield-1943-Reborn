@@ -2580,6 +2580,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   vertex_constants_.clear();
   vertex_registers_.clear();
   draw_vertex_shader_ = vertex_shader ? vertex_shader->GetUcodeDataHash() : 0;  // D310
+  // D551, D644: only a draw of the nearest depth range (the weapon's, 1 to about 0.013) can be one of the held flag's
+  // kept below: its constants kept and searched (HeldMatch), no other's. Every draw's were, some 3000 a frame, and
+  // holding the flag cost the render thread 4 ms a frame.
+  const bool held_range = held_on_ && viewport_info.z_min > 0.99f && viewport_info.z_max < 0.05f;
   pixel_constants_.clear();
   for (uint32_t stage = 0; stage < 2; ++stage) {
     profile.Mark(kStepConstCheck);
@@ -2591,7 +2595,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = (!stage && (object_motion_on_ || camera_vote_on_ || tick_interpolation_ || model_lamp_counts_ ||
                             (hud_classify_ && aspect_box_))) ||
-                planar_on_ || blocker_keep_ || held_on_ ||  // (D304: the blocker map's as the planar's; D551)
+                planar_on_ || blocker_keep_ || held_range ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
     std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
     uint8_t* const mapped_start = out;
@@ -3121,7 +3125,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   }
   // D551: the held flag's draws, kept from the world's pass, drawn before the first person weapon's first draw (after
   // the game cleared the depth for it), so the hands and the flag hide each other.
-  held_match_ = HeldMatch();
+  held_match_ = held_range ? HeldMatch() : -1;
   if (weapon_draw_ && held_on_) {
     // NXR_HELD_LOG=1: the weapon pass's draws on a few frames: depth state and target (whether the hands test against
     // the flag's depth).
@@ -3808,6 +3812,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       KeepAoKeepOutDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
                         index_offset, index_type, primitives.host_draw_vertex_count);
   }
+  // D647: the rest of a vehicle: its treads (a mesh of their own), its tyres and gun (other draws at the body's place).
+  if ((surface_mask_snow_vehicles_ || blocker_skip_vehicles_) && output_sized && !weapon_draw_)
+    snow_vehicle_draw_ = SnowVehicleDraw(vertex_shader->GetUcodeDataHash(), primitives.guest_draw_vertex_count,
+                                         snow_vehicle_draw_);
   // D447, D448: a draw the surface weather's mask marks (foliage, roads, the white grass): kept, to mark where it is.
   if (surface_mask_on_ && output_sized && state.depth_enable && !weapon_draw_ && !vertex_registers_.empty() &&
       surface_mask_[0].hash) {
@@ -3819,6 +3827,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     if (surface_mask_vehicles_ && vehicle_draw_) channels |= 8;  // (D481: a vehicle is not the ground)
     channels &= surface_mask_channels_;  // (D475; D485's 16, the cloth's)
     if (surface_mask_snow_vehicles_ && snow_vehicle_draw_) channels |= 32;  // (D504: a vehicle, no lying snow on it)
+    if (surface_mask_snow_light_ && SnowLightDraw(vs, primitives.host_draw_vertex_count)) channels |= 64;  // D642
     if (channels)
       KeepSurfaceMaskDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
                           index_offset, index_type, primitives.host_draw_vertex_count, channels);
@@ -4069,7 +4078,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   if (blocker_keep_ && output_sized && state.depth_enable && state.depth_write && !weapon_draw_ && binding_sets &&
       !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
     if (terrain_patch_) ++blocker_terrain_;
-    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_))  // (D507: no vehicle in it while it snows)
+    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_) &&  // (D507: no vehicle in it while it snows)
+             !(blocker_skip_grass_ && ao_keep_out_vs_[0] &&       // (D647: nor the undergrowth)
+               std::find(std::begin(ao_keep_out_vs_), std::end(ao_keep_out_vs_), vertex_shader->GetUcodeDataHash()) !=
+                   std::end(ao_keep_out_vs_)))
       KeepBlockerDraw(*vertex_shader, pixel_shader, state, scissor_rect, index_buffer, index_offset, index_type,
                       primitives.host_draw_vertex_count, blend_factors);
   }
@@ -4726,11 +4738,21 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
     if (at != 255 && at + 3u <= 256u) {
       const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
       auto q = [](float v, float step) { return int64_t(std::llround(double(v) / step)); };
-      uint64_t key = draw_vertex_shader_ * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
-      key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
-            0xBF58476D1CE4E5B9ull;
-      for (int64_t v : {q(c[3], 0.05f), q(c[7], 0.05f), q(c[11], 0.05f), q(c[0], 0.02f), q(c[2], 0.02f), q(c[8], 0.02f)})
-        key = (key ^ uint64_t(v)) * 0x94D049BB133111EBull, key ^= key >> 29;
+      // D641: by its mesh and its place, not by its shaders: a muzzle flash or an explosion lights what is near it with
+      // the game's other shaders for that frame, and the carrier's deck was a new model to this list, "moving" for half
+      // a second: gone from the map, and its snow with it (snow off the terrain lies only where the map has a top).
+      // (Indices made on the host have no place of their own: told apart by the shaders, as before.)
+      auto still_key = [&](bool by_place) {
+        uint64_t key = by_place && index_buffer == memory_->buffer()
+                           ? 0x9E3779B97F4A7C15ull
+                           : draw_vertex_shader_ * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+        key = (key ^ (uint64_t(vertex_count) << 32 |
+                      (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) * 0xBF58476D1CE4E5B9ull;
+        for (int64_t v : {q(c[3], 0.05f), q(c[7], 0.05f), q(c[11], 0.05f), q(c[0], 0.02f), q(c[2], 0.02f), q(c[8], 0.02f)})
+          key = (key ^ uint64_t(v)) * 0x94D049BB133111EBull, key ^= key >> 29;
+        return key;
+      };
+      const uint64_t key = still_key(blocker_by_place_);
       const uint64_t frame = device_->frames_presented();
       if (blocker_still_.size() > 32768) {
         for (auto it = blocker_still_.begin(); it != blocker_still_.end();)
@@ -4740,7 +4762,27 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
       BlockerStill& s = blocker_still_[key];
       if (!s.last || s.last + 3 < frame) s.first = frame;  // (new here, or back after a while)
       s.last = frame;
-      if (frame - s.first < 30) {
+      // D643: a model back in view at the very place it stood at rest (the view turned away from it and back) is at rest
+      // at once: its snow was missing half a second.
+      const bool moving = frame - s.first < 30 && !(blocker_by_place_ && s.rested);
+      if (!moving) s.rested = true;
+      // NXR_SNOW_STILL_TRACE=1 (a diagnosis aid): what D641 is about: a model at rest by its place and left out by its
+      // shaders, one line for each pair of shaders it comes with.
+      static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
+      if (trace) {
+        static std::unordered_map<uint64_t, BlockerStill> places;
+        static std::unordered_set<uint64_t> said;
+        if (places.size() > 65536) places.clear();
+        BlockerStill& p = places[still_key(true)];
+        if (!p.last || p.last + 3 < frame) p.first = frame;
+        p.last = frame;
+        if (moving && frame - p.first >= 30 && said.size() < 4096 &&
+            said.insert(draw_vertex_shader_ * 31 ^ pixel_shader->GetUcodeDataHash() ^ (uint64_t(vertex_count) << 40)).second)
+          REXLOG_INFO("[native_x_renderer] blocker map: frame {}: at rest for {} frames at {:.1f} {:.1f} {:.1f}, but left out "
+                      "as moving: VS {:016X} PS {:016X}, {} vertices", frame, frame - p.first, c[3], c[7], c[11],
+                      draw_vertex_shader_, pixel_shader->GetUcodeDataHash(), vertex_count);
+      }
+      if (moving) {
         ++blocker_moving_;
         return;
       }
@@ -4750,7 +4792,10 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
   // in the guest's memory (the same every frame; indices made on the host have no such place, and models alike share a
   // slice); it keeps the slice it was given when first seen, the one with the fewest draws the frame before.
   if (blocker_slices_ > 1) {
-    uint64_t key = vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+    // (D641: by its mesh alone, so a frame lit by a flash does not move it to another slice, past or still to come.)
+    uint64_t key = blocker_by_place_ && index_buffer == memory_->buffer()
+                       ? 0x9E3779B97F4A7C15ull
+                       : vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
     key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
           0xBF58476D1CE4E5B9ull;
     key ^= key >> 31;
@@ -4812,7 +4857,7 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
   Pipeline* pipeline = pipelines_->Get(map, vertex_shader, pixel_shader, &created);
   if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
   if (!pipeline || !pipelines_->Ready(*pipeline) || !pipeline->binding_sets_on) {
-    ++blocker_not_ready_;
+    ++blocker_not_ready_, ++blocker_missing_;
     return;
   }
   PlanarDraw draw{pipeline, blocker_data_.size(), uint32_t(vertex_constants_.size()), uint32_t(pixel_constants_.size()),
@@ -5790,6 +5835,15 @@ layout(set = 0, binding = 0) uniform XeMotionConstants {
 layout(location = 0) out vec4 out_color;
 void main() { out_color = vec4(1.0, 1.0, 1.0, 0.8) + k[0] * 0.0; }
 )";
+// D642: what the snow only speckles (channel 64): 0.2 in alpha (under what D481 and D485 read as not the ground or cloth).
+constexpr const char* kSurfaceMaskSnowLightPs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0, 1.0, 1.0, 0.2) + k[0] * 0.0; }
+)";
 // D485: the cloth's (channel 16): a half in alpha (the wet's darkening only, no run-off or puddle), 1 elsewhere.
 constexpr const char* kSurfaceMaskClothPs = R"(#version 450
 layout(set = 0, binding = 0) uniform XeMotionConstants {
@@ -5800,6 +5854,66 @@ layout(location = 0) out vec4 out_color;
 void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5) + k[0] * 0.0; }
 )";
 
+// D642: whether this draw is a part of a model the snow only speckles: one drawn at the place of a listed model (the
+// carrier's hull; its deck and its other parts are small draws of their own with the hull's world matrix, whose counts
+// alone could be another thing's). The places are the last two frames' (a part may be drawn before the hull).
+bool DrawPath::SnowLightDraw(uint64_t vs, uint32_t vertex_count) {
+  uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones)) return false;
+  const uint8_t at = world != 255 ? world : bones;  // (its first bone's, as the blocker map's, D427)
+  if (at == 255 || at + 3u > 256u) return false;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
+  const uint64_t frame = device_->frames_presented();
+  for (const auto& e : snow_light_models_) {
+    if (!e.vertex_count || e.vertex_count != vertex_count || (e.vertex_shader && e.vertex_shader != vs)) continue;
+    static std::set<std::pair<uint64_t, uint32_t>> said;
+    if (said.size() < 32 && said.insert({vs, vertex_count}).second)
+      REXLOG_INFO("[native_x_renderer] light snow (D642): a listed model: VS {:016X}, {} vertices, at {:.2f} {:.2f} {:.2f}",
+                  vs, vertex_count, c[3], c[7], c[11]);
+    SnowLightPlace* place = nullptr;
+    for (auto& p : snow_light_places_)
+      if (p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) place = &p;
+    if (!place)
+      place = std::min_element(std::begin(snow_light_places_), std::end(snow_light_places_),
+                               [](const SnowLightPlace& a, const SnowLightPlace& b) { return a.frame < b.frame; });
+    *place = {{c[3], c[7], c[11]}, frame + 1};
+    return true;
+  }
+  for (const auto& p : snow_light_places_)
+    if (p.frame && p.frame + 2 >= frame && std::abs(p.at[0] - c[3]) < 0.01f && std::abs(p.at[1] - c[7]) < 0.01f &&
+        std::abs(p.at[2] - c[11]) < 0.01f)
+      return true;
+  return false;
+}
+
+bool DrawPath::SnowVehicleDraw(uint64_t vs, uint32_t vertex_count, bool body) {
+  for (const auto& e : snow_bare_models_)
+    if (e.vertex_count && e.vertex_count == vertex_count && (!e.vertex_shader || e.vertex_shader == vs)) {
+      static std::set<uint32_t> said;
+      if (said.insert(vertex_count).second)
+        REXLOG_INFO("[native_x_renderer] snow off vehicles (D647): a listed part: VS {:016X}, {} vertices", vs, vertex_count);
+      return true;
+    }
+  uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones)) return body;
+  const uint8_t at = world != 255 ? world : bones;
+  if (at == 255 || at + 3u > 256u) return body;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
+  const uint64_t frame = device_->frames_presented() + 1;
+  for (const auto& p : snow_vehicle_places_)
+    if (p.frame == frame && p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) return true;
+  // NXR_SNOW_STILL_TRACE=1: where each vehicle stands, when it is first drawn there (to the metre).
+  static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
+  if (trace && body) {
+    static std::set<std::array<int, 4>> told;
+    if (told.size() < 256 && told.insert({int(vertex_count), int(c[3]), int(c[7]), int(c[11])}).second)
+      REXLOG_INFO("[native_x_renderer] snow off vehicles (D647): a body of {} vertices at {:.1f} {:.1f} {:.1f}", vertex_count,
+                  c[3], c[7], c[11]);
+  }
+  if (body) snow_vehicle_places_[snow_vehicle_place_next_++ % std::size(snow_vehicle_places_)] = {{c[3], c[7], c[11]}, frame};
+  return body;
+}
+
 void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification,
                                    const PipelineState& state, const Viewport& viewport, const Rect& scissor,
                                    IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
@@ -5807,15 +5921,19 @@ void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vert
   if (surface_failed_ || surface_draws_.size() >= 8192) return;
   const bool vehicle = (channels & 32) != 0;  // D504 (before the cloth's: a vehicle is not cloth)
   const bool cloth = !vehicle && (channels & 16) != 0;  // D485
+  const bool snow_light = !vehicle && !cloth && (channels & 64) != 0;  // D642
   const uint8_t asked = channels;
-  if (cloth || vehicle) channels = uint8_t((channels | 8) & 15);
-  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_ : surface_ps_;
+  if (cloth || vehicle || snow_light) channels = uint8_t((channels | 8) & 15);
+  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_
+                               : snow_light ? surface_snow_light_ps_ : surface_ps_;
   if (!ps) {
     const char* name = vehicle ? "NativeXRenderer surface mask vehicle PS"
                        : cloth ? "NativeXRenderer surface mask cloth PS"
+                       : snow_light ? "NativeXRenderer surface mask light snow PS"
                                : "NativeXRenderer surface mask PS";
     std::vector<uint32_t> spirv = CompileGlsl(
-        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs : kSurfaceMaskPs, name);
+        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs
+                            : snow_light ? kSurfaceMaskSnowLightPs : kSurfaceMaskPs, name);
     if (!spirv.empty()) {
       ShaderCreateInfo info;
       info.Desc.Name = name;

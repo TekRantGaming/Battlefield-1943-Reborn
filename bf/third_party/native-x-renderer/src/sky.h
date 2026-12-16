@@ -86,6 +86,7 @@ class Sky {
     bool curtains_off = false;  // D639: the rain's far shafts (the snow's far curtains) left out (the Christmas event)
     bool snow_split = true;  // D637: the lying snow in its own pass (NXR_SNOW_SPLIT=0 not; BF_SNOW_SPLIT_AB by turns)
     bool cloud_full = false;  // BF_CLOUD_VARIANT_AB (tests, D624): the whole clouds' march this frame, not its variant
+    bool cloud_history_depth = true;  // D651 (native_x_renderer_cloud_history_depth)
     bool checker_clouds = false;  // half the cloud texels marched a frame (native_x_renderer_cloud_checkerboard)
     bool wet_gloss = true;  // D433: the wet ground's gloss (native_x_renderer_wet_gloss; kFogPS's flag 1024)
     // D434, D437: what the weather's particles drew last frame (1 the near rain, 2 the near snow): kFogPS's flags 2048
@@ -124,7 +125,10 @@ class Sky {
     bool wind_fog = false;   // D503: the original's wind fog (native_x_renderer_wind_fog), from the ground fog's fluid
     float wind_fog_shift[2] = {};  // D503: its billows' shift beyond the fluid's drift (m; the real wind's, wrapped)
     float dust = 0.0f;  // D548: the dust in the air, 0 to 1 (the match's climate: native_x_renderer_dust)
+    bool snow_deck_light = false;  // D642: the snow only a speckle where the surface mask's alpha is 0.2 (carriers' decks)
     bool snow_off_vehicles = false;  // D504: no lying snow where the surface mask's alpha marks a vehicle (0.8)
+    bool snow_edges_soft = false;   // D646: the snow's edge on coarse models blended over the faces within 0.45 m
+    bool snow_open_above = false;   // D647: no snow on a face with something close over it
     bool snow_tops_soft = false;     // D508: the snow on what stands found from the blocker map's four texels, blended
     bool snow_march = false;  // D501: the lying snow's parallax through the trail field, its trodden normal and rims (native_x_renderer_snow_march)
     bool snow_shelter_soft = true;  // D498: the shelter map read softly, open-now left to the fog pass (native_x_renderer_snow_shelter_soft)
@@ -351,7 +355,9 @@ class Sky {
   uint32_t BlockerSlices() const;
   bool BlockerTarget(const Inputs& in, Diligent::ITextureView** color, Diligent::ITextureView** depth, double to_map[16],
                      uint32_t* size, bool* fresh);
-  void BlockerDrawn(uint32_t drawn);
+  // (D643: `missing` the draws it should have had whose pipelines were not ready: such a map is not read, the last one
+  // kept, for a second at most.)
+  void BlockerDrawn(uint32_t drawn, uint32_t missing = 0);
 
  private:
   bool MakeTextures();
@@ -446,6 +452,8 @@ class Sky {
   // D306: the map being made a slice a frame: the next slice, the draws so far, its matrix, when its last slice was.
   uint32_t blocker_slice_ = 0, blocker_cycle_drawn_ = 0;
   double blocker_to_map_[16] = {};
+  uint32_t blocker_cycle_missing_ = 0;                          // D643
+  std::chrono::steady_clock::time_point blocker_held_from_{};  // D643: since when the last map is kept (none: not)
   std::chrono::steady_clock::time_point blocker_slice_at_{};
   std::chrono::steady_clock::time_point blocker_at_{}, blocker_wet_at_{};  // when it was last drawn; when it last rained or snowed
   void BlockerConstants(const Inputs& in, struct SkyConstantBlock& k);  // the fog pass's (block_a to block_c), and what is wanted next
@@ -708,6 +716,7 @@ class Sky {
   Diligent::RefCntAutoPtr<Diligent::ITexture> over_tex_[2];
   float cloud_eye_[3] = {};
   bool cloud_eye_valid_ = false;
+  float cloud_drift_then_[2] = {};  // D651: the clouds' drift in the last frame they were marched
   int history_now_ = 0;
   bool history_valid_ = false;
   float last_forward_[3][3] = {};
@@ -727,6 +736,12 @@ class Sky {
   float weather_level_[2][65] = {};
   bool weather_levels_ = false;
   float WeatherLevel(int channel, float share_under) const;
+  // D654: the cloud layers now, following the weather's (ws_cloud_layers) over some seconds.
+  WsCloudLayers LayersNow(const Inputs& in, float cover_set, float outside);
+  WsCloudLayers layers_now_ = {};
+  bool layers_known_ = false;
+  uint32_t layers_snaps_ = 0;
+  std::chrono::steady_clock::time_point layers_at_ = {};
   bool failed_ = false, said_ = false, textures_made_ = false;
   // D623: the fog pass's variants (sky.cpp's FogVariantKey: the parts the frame's constants leave out for every pixel,
   // compiled out), each made on a worker thread the first time it is wanted; the whole pass is drawn until then. Kept
@@ -804,6 +819,7 @@ namespace renderer {
 bool ParityStrikeAt(const WsParityStrike& st, float place[3], float eye[3]);
 }  // namespace renderer
 // D521: the lightning by the match's storm intensity: -1 by the weather, 0 none, 1 to 4 Light to Full.
+void SetWeatherFixes(bool strike_place, bool voice_shelter);  // D649: the strikes' place, the thunder's shelter
 void SetSkyLightningStep(int step);
 void SetCloudShadows(bool on);  // D214: the clouds' shadows on the ground
 void SetSkyDisco(const Disco& disco);  // Community Night 1 (native_x_renderer.h SetDisco)
@@ -819,12 +835,15 @@ void SetPhysicalSky(bool on);
 // D293: big, low cumulus: the clouds' size set apart from their base's height (native_x_renderer_cloud_width: the
 // width of the clouds' shape across, metres; native_x_renderer_cloud_depth: the layer's depth, metres), and the rain
 // cloud's state (native_x_renderer_cloud_rain: 0 none to 1 heavy; below 0, from the weather).
-constexpr float kCloudWidthDefault = 1500.0f, kCloudDepthDefault = 1500.0f;
+constexpr float kCloudWidthDefault = 1900.0f, kCloudDepthDefault = 1500.0f;
 void SetCloudSize(float width, float depth, float rain);
 // D297: the cloud types (the upgrade list's sixth step): the broken deck's cover (native_x_renderer_cloud_deck: 0 none to
 // 1 closed; below 0, from the cover setting: none to 55%, closed at 95%), its base and depth (metres; below 0 or 0, half
 // way up the cumulus's layer, and 300 m), and the wind's shear (native_x_renderer_cloud_shear: metres downwind a metre
 // up; below 0, from the wind: none to 30%, 0.45 at a gale). Not synced to the match.
+// D654: the weather the cloud layers are for (native_x_renderer_cloud_weather: WS_CLOUDS_*; below 0, from the weather here
+// and the temperature), and the middle and the high layer's covers (0 to 1; below 0, the weather's).
+void SetCloudLayers(int weather, float mid, float high);
 void SetCloudKinds(float deck, float deck_height, float deck_depth, float shear);
 // D298: the rain where the rain cloud is and the ground's wetness from it (the rain map): the rain everywhere
 // (native_x_renderer_rain_here: 0 none to 1 heavy; below 0, where the rain clouds are) and the ground's wetness

@@ -19,7 +19,11 @@ vec3 stars(vec3 rd) {
   float mag = 0.35 + 0.65 * hash13(id + 3.3);
   float twinkle = 1.0 + 0.25 * sin(eye.w * (2.0 + 3.0 * h) + h * 400.0);
   vec3 tint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.9, 0.75), hash13(id + 91.7));
+#ifndef OLD_STAR_EDGE
+  return tint * (1.0 - smoothstep(0.02, 0.2, d)) * mag * mag * twinkle * 2.2;
+#else
   return tint * smoothstep(0.2, 0.02, d) * mag * mag * twinkle * 2.2;
+#endif
 }
 // The moon's face without a picture of it: a lit sphere with a few dark seas of noise.
 vec3 lunar_surface(vec2 uv) {
@@ -100,6 +104,8 @@ vec3 g_phys_day = vec3(-1.0);
 float g_sun_keep = 1.0;
 // D291: how much of the stars shows (the sky-light cube: none; a star is smaller than its texels and would sparkle).
 float g_star_keep = 1.0;
+// D655: the sky without the high and the middle clouds, as sky_color last made it (what the far low clouds fade into).
+vec3 g_open_sky = vec3(0.0);
 // D291: the direction of a texel of the sky-light cube, its six faces laid side by side in a cube map's order (+x, -x,
 // +y, -y, +z, -z; each face's rows downward, as Vulkan's cube maps are addressed), each `n` texels square; `px` the
 // texel's place in them (gl_FragCoord).
@@ -111,7 +117,112 @@ vec3 CubeRay(vec2 px, float n) {
          : face < 4.5 ? vec3(st.x, -st.y, 1.0) : vec3(-st.x, -st.y, -1.0);
   return normalize(d);
 }
+#ifndef OLD_HIGH_CLOUDS
+// D651: A low sun can still reach the layer after it has set at sea level.
+vec3 high_cloud_light(float height) {
+  vec3 s = normalize(sun_dir.xyz);
+  float low = (1.0 - smoothstep(0.0, 0.35, s.y)) * (1.0 - sun_color.w);
+  if (low <= 0.0) return vec3(1.0);
+  vec3 tint;
+  if (phys.x > 0.5) {
+    vec3 p = vec3(0.0, PS_RG + height, 0.0);
+    tint = ps_to_sun(p, s);
+  } else {
+    tint = mix(horizon_color.rgb, sun_color.rgb, 0.5);
+  }
+  return mix(vec3(1.0), tint, low);
+}
+#endif
+#if !defined(OLD_HIGH_CLOUDS) && !defined(OLD_CLOUD_LAYERS) && !defined(OLD_CIRRUS)
+// D655: the light on a layer by its own height (the user, 16 Dec 2026: "The cirrus look wrong", with photographs of one
+// winter sunset). A layer keeps the sun until it is as far under the horizon as the layer sees past it: 1.3 degrees at
+// 1.5 km, 2.3 at 5 km, 3.2 at 10 km. So the light leaves the lowest clouds first and the highest last, each going
+// from white through gold and peach to pink as it does. The colours are chosen after the photographs, not measured.
+vec3 layer_light(float height, float round_sun) {
+  float el = degrees(asin(clamp(normalize(sun_dir.xyz).y, -1.0, 1.0)));
+  float e = el + degrees(sqrt(2.0 * height / PS_RG));
+  vec3 c = mix(vec3(0.95, 0.36, 0.34), vec3(1.0, 0.50, 0.36), smoothstep(-2.0, 1.2, e));
+  c = mix(c, vec3(1.0, 0.76, 0.50), smoothstep(1.0, 4.2, e));
+  c = mix(c, vec3(1.0, 0.91, 0.76), smoothstep(4.0, 9.5, e));
+  c = mix(c, vec3(1.0, 0.99, 0.97), smoothstep(8.0, 20.0, e));
+  // (Toward the sun yellower, away from it as it is.)
+  c = mix(c, vec3(1.0, 0.82, 0.45), 0.6 * round_sun * smoothstep(-1.0, 2.0, e) * (1.0 - smoothstep(6.0, 16.0, e)));
+  return c * max(smoothstep(-3.5, 2.5, e), 0.0);
+}
+#ifndef OLD_CIRRUS_FIBRES
+// D656: cirrus, to the measure of photographs. Eleven of the user's, with the horizon in view, laid flat as a map at the
+// height the soundings give (10.9 km): soft bands a few km wide, fringed with short fibres 1.75 times as long as wide
+// (D655's came out 5.2), the detail growing with its size by a power of 0.7 (two thirds in the literature). So four
+// sizes of fibre, the smaller the longer for their width; they move the band's edge and shade its inside; here and there
+// a grain. `p` km on the layer, `px` the km a pixel covers (what is finer fades out: no shimmer), `cover` the share of
+// the sky it takes.
+float cirrus_at(vec2 p, float px, float cover) {
+  float level = 0.73 - 0.45 * cover;
+  vec2 q = p + (vec2(vnoise(p / 30.0 + vec2(3.1, 7.7)), vnoise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
+  vec2 u = vec2(dot(q, vec2(0.9689, 0.2474)), dot(q, vec2(-0.2474, 0.9689)));
+  float d = 0.5 * (vnoise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) + vnoise(u / vec2(17.0, 7.0) + vec2(5.2, 2.4))) - level;
+  if (d < -0.33) return 0.0;  // (The fibres reach 0.24 past the edge, the edge 0.09.)
+  vec2 f = q + (vec2(vnoise(p / 7.0 + vec2(21.0, 4.0)), vnoise(p / 7.0 + vec2(2.0, 31.0))) - 0.5) * 3.0;
+  f = vec2(dot(f, vec2(0.2190, 0.9757)), dot(f, vec2(-0.9757, 0.2190)));
+  // (D657: the sizes and their shares after Landsat's cirrus band, six scenes from above; D656's were 1.45 to 0.11 km.)
+  float fine = (vnoise(f / vec2(2.47, 1.90) + vec2(0.1, 0.0)) - 0.5) * 0.57 * (1.0 - smoothstep(0.418, 1.71, px));
+  if (px < 0.72) fine += (vnoise(f / vec2(1.44, 0.80) + vec2(3.2, 5.3)) - 0.5) * 0.39 * (1.0 - smoothstep(0.176, 0.72, px));
+  if (px < 0.306) fine += (vnoise(f / vec2(0.884, 0.34) + vec2(6.3, 10.6)) - 0.5) * 0.25 * (1.0 - smoothstep(0.075, 0.306, px));
+  if (px < 0.126) fine += (vnoise(f / vec2(0.504, 0.14) + vec2(9.4, 15.9)) - 0.5) * 0.17 * (1.0 - smoothstep(0.031, 0.126, px));
+  float body = smoothstep(-0.09, 0.20, d + fine * 0.315);
+  if (body <= 0.0) return 0.0;
+  float grain = 0.0;
+  if (px < 0.45) {
+    float gate = smoothstep(0.35, 0.65, vnoise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.45, px));
+    if (gate > 0.0) grain = (vnoise(q / vec2(0.62, 0.46) + vec2(9.0, 2.0)) - 0.5) * 0.30 * gate;
+  }
+  return body * (0.5 + 0.5 * smoothstep(-0.45, 0.55, fine + grain + (d - 0.1) * 0.5));
+}
+#else
+// D655: cirrus. Wide bands of it with clear sky between; in them short fibres at a slant to the band, four sizes
+// of them, bent by slow swirls, each reaching its own way out of the band's edge, which so looks combed; here and there
+// fine ripples across. `p` km on the layer, `px` the km a pixel covers (what is finer fades out: no shimmer), `cover`
+// the share of the sky it takes. All of it smooth value noise: the weather map's fine octaves, read for the bend
+// (D654), drew the pattern out into smears.
+float cirrus_at(vec2 p, float px, float cover) {
+  float level = 0.71 - 0.45 * cover;
+  vec2 q = p + (vec2(vnoise(p / 30.0 + vec2(3.1, 7.7)), vnoise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
+  vec2 u = vec2(dot(q, vec2(0.9689, 0.2474)), dot(q, vec2(-0.2474, 0.9689)));
+  float big = vnoise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) * 0.55 + vnoise(u / vec2(15.0, 6.0) + vec2(5.2, 2.4)) * 0.45 - level;
+  if (big < -0.31) return 0.0;
+  vec2 h = vec2(vnoise(p / 9.0 + vec2(21.0, 4.0)), vnoise(p / 9.0 + vec2(2.0, 31.0))) - 0.5;
+  vec2 f = q + h * 3.2;
+  f = vec2(dot(f, vec2(0.5403, 0.8415)), dot(f, vec2(-0.8415, 0.5403)));
+  float fine = (vnoise(f / vec2(3.4, 0.62) + vec2(0.1, 0.0)) - 0.5) * 0.40 * (1.0 - smoothstep(0.15, 0.6, px));
+  if (px < 0.3) fine += (vnoise(f / vec2(1.9, 0.27) + vec2(7.0, 3.0)) - 0.5) * 0.30 * (1.0 - smoothstep(0.06, 0.3, px));
+  if (px < 0.13) fine += (vnoise(f / vec2(1.0, 0.12) + vec2(3.0, 9.0)) - 0.5) * 0.20 * (1.0 - smoothstep(0.03, 0.13, px));
+  if (px < 0.06) fine += (vnoise(f / vec2(0.5, 0.055) + vec2(5.0, 1.0)) - 0.5) * 0.12 * (1.0 - smoothstep(0.015, 0.06, px));
+  float body = smoothstep(-0.10, 0.26, big + fine * 0.42);
+  float t = 0.46 + fine * 1.5;
+  float gate = smoothstep(0.42, 0.66, vnoise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.4, px));
+  if (gate > 0.0) {
+    vec2 r = q + h * 4.0;
+    r = vec2(dot(r, vec2(0.3153, 0.9490)), dot(r, vec2(-0.9490, 0.3153)));
+    t += 0.13 * gate * sin(r.x * 6.614 + 9.0 * vnoise(r / vec2(3.4, 1.7))) * (0.4 + 0.6 * vnoise(r / vec2(2.0, 1.3) + vec2(3.0, 0.0)));
+  }
+  float c = body * (0.22 + 0.78 * smoothstep(0.2, 0.8, t));
+  return mix(c, 1.0, 0.30 * smoothstep(-0.30, 0.0, big) * smoothstep(0.10, 0.34, fine));
+}
+#endif
+#endif
+#ifndef OLD_SUNSET
+// D655: with the sun low the tables' three colours lose their green to the ozone, and the sky came out magenta from the
+// horizon up. A real one goes from yellow through a pale green to blue (the user's photographs): the green no less than
+// the mean of the red and the blue, and some blue left in the yellow (it was a mustard without).
+vec3 dusk_green(vec3 c, float sun_up) {
+  float low = 1.0 - smoothstep(0.1, 0.25, sun_up);
+  c.b = mix(c.b, max(c.b, 0.32 * c.r), low);
+  c.g = mix(c.g, max(c.g, 0.52 * (c.r + c.b)), low);
+  return c;
+}
+#endif
 vec3 sky_color(vec3 rd) {
+  float rd_px = length(fwidth(rd));
   float up = clamp(rd.y, 0.0, 1.0);
   vec3 sky = mix(low_haze(), horizon_color.rgb, smoothstep(0.0, 0.1, up));
   sky = mix(sky, mid_color.rgb, smoothstep(0.1, 0.5, up));
@@ -148,6 +259,161 @@ vec3 sky_color(vec3 rd) {
     sky = mix(sky, moon_tex * 1.35, disc * night_amount);
     sky += moon_color.rgb * (0.10 * pow(max(moon_cos, 0.0), 400.0) + 0.035 * pow(max(moon_cos, 0.0), 24.0)) * night_amount;
   }
+  g_open_sky = sky;
+#if !defined(OLD_HIGH_CLOUDS) && !defined(OLD_CLOUD_LAYERS) && !defined(OLD_CIRRUS)
+  // D655: D654's layers drawn anew: the cirrus as cirrus_at's plumes, the middle clouds round again, each lit by its
+  // own height (layer_light).
+  if (rd.y > 0.01 && moon_dir.w > 0.0 && eye.y < 10000.0) {
+    float gap = 10000.0 - eye.y, veil = cloud_high.y, far = gap / rd.y;
+    vec2 hit = eye.xz + rd.xz * far + drift.xy * 0.6;
+    float c = cirrus_at(hit * 0.001, rd_px * far * 0.001 / sqrt(rd.y), moon_dir.w);
+    // (The veil: a thin sheet over the share of the sky, the plumes faint in it.)
+    if (veil > 0.0) {
+      float there = smoothstep(cloud_high.w - 0.05, cloud_high.w + 0.09, texture(weatherTex, hit / 130000.0 + vec2(0.21, 0.67)).r);
+      c = mix(c, there * (0.34 + 0.30 * c), veil);
+    }
+    c *= smoothstep(0.01, 0.15, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      // Ice throws the sun's light forward: bright toward the sun, faint away from it; its thick parts a little grey.
+      float toward = max(sun_cos, 0.0);
+      float broad = pow(toward, 4.0), tight = pow(toward, 24.0);
+      vec3 lit = layer_light(10000.0, broad) * (0.82 + 0.28 * sun_dir.w + (0.25 * broad + 0.55 * tight) * max(sun_dir.w, 0.3));
+      lit *= 1.0 - 0.22 * c * c * (1.0 - tight);
+#ifndef OLD_NIGHT_HIGH_CLOUDS
+      // D659: at night the moon's light on it, as on the low clouds, and forward through the ice round the moon; the
+      // night sky's own without a moon. (A flat neutral grey before: brown beside the moonlit low clouds.)
+      float by_moon = pow(max(dot(rd, normalize(moon_dir.xyz)), 0.0), 8.0);
+      lit = max(lit, (moon_light.rgb * (0.65 + 1.2 * by_moon) + mid_color.rgb * 0.8) * night_amount);
+#else
+      lit = max(lit, vec3(0.07) * night_amount);
+#endif
+      // A sun dog in a plume 22 degrees to either side of a low sun, red toward it; the veil's whole ring, fainter.
+      vec3 s = normalize(sun_dir.xyz);
+      if (sun_dir.w > 0.0 && sun_cos > 0.85 && sun_cos < 0.97) {
+        vec3 ring = (degrees(acos(sun_cos)) - vec3(21.7, 22.3, 23.0)) / vec3(0.6, 0.7, 1.0);
+        ring = exp(-ring * ring);
+        float level_with = degrees(asin(clamp(rd.y, -1.0, 1.0)) - asin(clamp(s.y, -1.0, 1.0))) / 1.6;
+        float dog = exp(-level_with * level_with) * (1.0 - smoothstep(0.5, 0.8, s.y));
+        lit += ring * lit * sun_dir.w * (0.45 * dog + 0.16 * veil);
+      }
+      sky = mix(sky, lit * mix(1.0, layers.y, 0.5), c * 0.86);
+    }
+  }
+  if (rd.y > 0.01 && layers.x > 0.0 && eye.y < 5000.0) {
+    float gap = 5000.0 - eye.y, sheet = cloud_high.x;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.35;
+    float there = smoothstep(cloud_high.z - 0.05, cloud_high.z + 0.07, texture(weatherTex, hit / 60000.0 + vec2(0.13, 0.57)).g);
+    float c = there * smoothstep(0.01, 0.12, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      // (Bent by smooth noise: by the map itself, D654, the heaps were drawn out into streaks.)
+      vec2 at = hit + (vec2(vnoise(hit / 8000.0 + 3.7), vnoise(hit / 8000.0 + 17.3)) - 0.5) * 5000.0;
+      mat2 turn = mat2(0.7986, 0.6018, -0.6018, 0.7986);
+      vec2 near_at = turn * at;
+      // (Far off, where a pixel covers more than the small heaps, their mean: they sparkled low over the horizon.)
+      float soft = smoothstep(40.0, 220.0, rd_px * gap / (rd.y * sqrt(rd.y)));
+      float small = mix(texture(weatherTex, near_at / 2300.0 + 0.41).g, 0.49, soft);
+      float cells = texture(weatherTex, at / 7300.0).r * 0.55 + small * 0.45;
+      vec2 to_sun = normalize(sun_dir.xz + vec2(1e-4));
+      float lit = mix(texture(weatherTex, (near_at - turn * to_sun * 130.0) / 2300.0 + 0.41).g, 0.49, soft);
+      float shade = clamp(0.6 + (small - lit) * 2.5, 0.25, 1.0);
+      float bands = smoothstep(0.3, 0.6, texture(weatherTex, vec2(dot(hit, vec2(0.8, 0.6)) / 34000.0, dot(hit, vec2(-0.6, 0.8)) / 15000.0)).r);
+      c *= mix(smoothstep(0.40, 0.53, cells) * 0.85, 0.74 + 0.22 * bands, sheet);
+      shade = mix(shade, 0.62 - 0.3 * bands, sheet);
+      float round_sun = pow(max(sun_cos, 0.0), 40.0) * sun_dir.w;
+      vec3 grey = mix(fog_color.rgb, mid_color.rgb, 0.5) * 0.9;
+      vec3 top = layer_light(5000.0, pow(max(sun_cos, 0.0), 4.0)) * (0.80 + 0.30 * sun_dir.w + 0.5 * round_sun);
+#ifndef OLD_NIGHT_HIGH_CLOUDS
+      top = max(top, (moon_light.rgb * 0.75 + mid_color.rgb * 0.8) * night_amount);  // D659
+#else
+      top = max(top, vec3(0.08) * night_amount);
+#endif
+      sky = mix(sky, mix(grey, top, shade) * layers.y, c);
+    }
+  }
+#elif !defined(OLD_HIGH_CLOUDS) && !defined(OLD_CLOUD_LAYERS)
+  // D654: the high and the middle clouds, each of two kinds by the weather (sky.cpp, ws_cloud_layers): streaks of cirrus
+  // or a thin veil 10 km up, small heaps in patches or a grey sheet 5 km up. Where a layer is follows the weather map
+  // from the level its cover asks for, so the cover is the share of the sky it takes. The farther first; each fades over
+  // the last 300 m to it.
+  if (rd.y > 0.01 && moon_dir.w > 0.0 && eye.y < 10000.0) {
+    float gap = 10000.0 - eye.y, veil = cloud_high.y;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.6;
+    float there = smoothstep(cloud_high.w - 0.05, cloud_high.w + 0.09, texture(weatherTex, hit / 130000.0 + vec2(0.21, 0.67)).r);
+    float c = there * smoothstep(0.01, 0.15, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      // The streaks lie along the upper wind, bent by a slow swirl, finer ones in them.
+      vec2 bend = texture(weatherTex, hit / 46000.0 + vec2(0.83, 0.11)).rg - 0.45;
+      vec2 at = hit + bend * 9000.0;
+      vec2 along = vec2(-0.97063, -0.24054);
+      vec2 cuv = vec2(dot(at, along) / 52000.0, dot(at, vec2(-along.y, along.x)) / 11000.0);
+      float n = texture(weatherTex, cuv).r * 0.6 + texture(weatherTex, cuv * vec2(2.3, 4.1) + 0.31).r * 0.4;
+      float streaks = smoothstep(0.34, 0.62, n);
+      c *= mix(streaks * 0.65, 0.30 + 0.28 * streaks, veil);
+      // (Ice lets the sun through and gathers its light round it.)
+      float round_sun = pow(max(dot(rd, normalize(sun_dir.xyz)), 0.0), 24.0) * sun_dir.w;
+      vec3 lit = high_cloud_light(10000.0) * (0.8 + 0.3 * sun_dir.w + 0.5 * round_sun) * (1.0 - 0.93 * night_amount);
+      sky = mix(sky, lit * mix(1.0, layers.y, 0.5), c);
+    }
+  }
+  if (rd.y > 0.01 && layers.x > 0.0 && eye.y < 5000.0) {
+    float gap = 5000.0 - eye.y, sheet = cloud_high.x;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.35;
+    float there = smoothstep(cloud_high.z - 0.05, cloud_high.z + 0.07, texture(weatherTex, hit / 60000.0 + vec2(0.13, 0.57)).g);
+    float c = there * smoothstep(0.01, 0.12, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      // (The small heaps' reads turned against each other and bent by a broad one, or the map's tile repeated in rows
+      // toward the horizon, run sky_b.)
+      vec2 at = hit + (texture(weatherTex, hit / 21000.0 + vec2(0.37, 0.91)).rg - 0.45) * 5000.0;
+      mat2 turn = mat2(0.7986, 0.6018, -0.6018, 0.7986);
+      vec2 near_at = turn * at;
+      float small = texture(weatherTex, near_at / 2300.0 + 0.41).g;
+      float cells = texture(weatherTex, at / 7300.0).r * 0.55 + small * 0.45;
+      vec2 to_sun = normalize(sun_dir.xz + vec2(1e-4));
+      float lit = texture(weatherTex, (near_at - turn * to_sun * 130.0) / 2300.0 + 0.41).g;
+      float shade = clamp(0.6 + (small - lit) * 2.5, 0.25, 1.0);
+      // The sheet: nearly whole, thicker and thinner in broad soft bands.
+      float bands = smoothstep(0.3, 0.6, texture(weatherTex, vec2(dot(hit, vec2(0.8, 0.6)) / 34000.0, dot(hit, vec2(-0.6, 0.8)) / 15000.0)).r);
+      c *= mix(smoothstep(0.40, 0.53, cells) * 0.85, 0.74 + 0.22 * bands, sheet);
+      shade = mix(shade, 0.62 - 0.3 * bands, sheet);
+      float round_sun = pow(max(dot(rd, normalize(sun_dir.xyz)), 0.0), 40.0) * sun_dir.w;
+      vec3 grey = mix(fog_color.rgb, mid_color.rgb, 0.5) * 0.9;
+      vec3 top = high_cloud_light(5000.0) * (0.75 + 0.35 * sun_dir.w + 0.5 * round_sun) * (1.0 - 0.92 * night_amount);
+      sky = mix(sky, mix(grey, top, shade) * layers.y, c);
+    }
+  }
+#elif !defined(OLD_HIGH_CLOUDS)
+  // D651: Draw the farther layer first. Fade each away over the last 300 m.
+  float cirrus = moon_dir.w;
+  if (rd.y > 0.01 && cirrus > 0.0 && eye.y < 10000.0) {
+    float gap = 10000.0 - eye.y;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.6;
+    vec2 along = normalize(vec2(-0.97, -0.24));
+    vec2 cuv = vec2(dot(hit, along) / 60000.0, dot(hit, vec2(-along.y, along.x)) / 9000.0);
+    float n = texture(weatherTex, cuv).r * 0.65 + texture(weatherTex, cuv * 3.7 + 0.31).r * 0.35;
+    float c = smoothstep(1.0 - cirrus, 1.0 - cirrus + 0.35, n);
+    c *= smoothstep(0.01, 0.15, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      vec3 lit = high_cloud_light(10000.0) * (0.8 + 0.3 * sun_dir.w) * (1.0 - 0.93 * night_amount);
+      sky = mix(sky, lit, c * 0.55);
+    }
+  }
+  if (rd.y > 0.01 && layers.x > 0.0 && eye.y < 5000.0) {
+    float gap = 5000.0 - eye.y;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.35;
+    float clump = smoothstep(0.35, 0.75, texture(weatherTex, hit / 26000.0 + 0.13).g);
+    float cells = texture(weatherTex, hit / 2400.0).r * 0.55 + texture(weatherTex, hit / 700.0 + 0.41).g * 0.45;
+    float c = smoothstep(1.0 - layers.x, 1.0 - layers.x + 0.18, cells) * clump;
+    vec2 to_sun = normalize(sun_dir.xz + vec2(1e-4));
+    float lit = texture(weatherTex, (hit - to_sun * 60.0) / 700.0 + 0.41).g;
+    float shade = clamp(0.55 + (cells - lit) * 3.0, 0.25, 1.0);
+    c *= smoothstep(0.01, 0.12, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      vec3 grey = mix(fog_color.rgb, mid_color.rgb, 0.5) * 0.9;
+      vec3 top = high_cloud_light(5000.0) * (0.75 + 0.35 * sun_dir.w) * (1.0 - 0.92 * night_amount);
+      sky = mix(sky, mix(grey, top, shade) * layers.y, c * 0.85);
+    }
+  }
+#else
   // D211: altocumulus, a mid-level layer 5 km up (the user, 19 Nov 2026: "Clouds should be able to form on multiple
   // altitude layers, including cirrus high above"): small rounded cells in patches (two of the weather map's scales),
   // drifting slower than the low clouds, their tops lit toward the sun, grey beneath.
@@ -164,6 +430,7 @@ vec3 sky_color(vec3 rd) {
     vec3 top = vec3(1.0) * (0.75 + 0.35 * sun_dir.w) * (1.0 - 0.92 * night_amount);
     sky = mix(sky, mix(grey, top, shade) * layers.y, c * 0.85);
   }
+#endif
   // D212: the hurricane's wall seen from outside it: the low layer's own clouds fade into the horizon's haze a few
   // degrees up, so a storm a few kilometres off did not show. Toward the storm, over the angle its dense part takes,
   // its towers at the eyewall (3 km tall as it forms, 10 km at full strength; the anvil's flat top): dark blue-grey
@@ -207,7 +474,11 @@ vec3 sky_color(vec3 rd) {
           // (D225: its sides fade over 40% of its width, 15% before; and it shows only out from under the storm, from
           // its rain shield's edge: under the shield's deck only a strip of it showed at the horizon, a flat dark slab
           // with hard ends, run stypeb0.)
+#ifndef OLD_STORM_EDGE
+          float amount = storm_b.x * (1.0 - smoothstep(0.6, 1.0, across)) * (1.0 - smoothstep(top * 0.93, max(top, 1e-6), el));
+#else
           float amount = storm_b.x * smoothstep(1.0, 0.6, across) * smoothstep(top, top * 0.93, el);
+#endif
           // (D226: none from near the cloud base up: drawn as from the ground, it stood from a plane over the clouds
           // as a dark slab out of the deck, run hurrup_a; up there the clouds below show the storm themselves.)
           float base_h = cloud.z * max(misc.z, 1e-3);
@@ -218,6 +489,7 @@ vec3 sky_color(vec3 rd) {
       }
     }
   }
+#ifdef OLD_HIGH_CLOUDS  // (D651: drawn before the nearer layers now, above)
   // Cirrus: the ray to a plane 10 km up, the weather map stretched along the upper wind into streaks.
   float cirrus = moon_dir.w;
   if (rd.y > 0.01 && cirrus > 0.0) {
@@ -229,5 +501,6 @@ vec3 sky_color(vec3 rd) {
     c *= smoothstep(0.01, 0.15, rd.y);
     sky = mix(sky, vec3(1.0) * (0.8 + 0.3 * sun_dir.w) * (1.0 - 0.93 * night_amount), c * 0.55);
   }
+#endif
   return sky;
 }

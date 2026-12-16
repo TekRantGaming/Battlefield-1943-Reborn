@@ -14,6 +14,11 @@ pub type WsLightningStrike = Strike;
 pub type WsSkyFlash = SkyFlash;
 pub type WsBoltPiece = BoltPiece;
 
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_set_fixes(bits: u32) {
+    guarded((), || lightning::set_fixes(bits));
+}
+
 /// # Safety
 /// `w` is null or points to a valid `WsStrikeWorld`.
 unsafe fn world_of(w: *const WsStrikeWorld) -> WsStrikeWorld {

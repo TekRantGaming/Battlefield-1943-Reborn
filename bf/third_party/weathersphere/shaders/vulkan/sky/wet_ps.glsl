@@ -153,9 +153,15 @@ void main() {
   // faint dark one along the far; a little shadow beside it.
   vec3 through = textureLod(srcTex, (px - n * m * 8.0 * scale) / view.xy, 0.0).rgb * mix(darker, vec3(1.0), 0.5);
   float toward = clamp(-(n.x + n.y) * 0.7, 0.0, 1.0);
+#ifndef OLD_WET_DROP_EDGES
+  float glint = (1.0 - smoothstep(0.05, 0.34, length(n + vec2(0.4, 0.4)))) * m;
+  float sky = (1.0 - smoothstep(-0.7, 0.25, n.y + n.x * 0.5)) * m;
+  float gathered = (1.0 - smoothstep(0.2, 0.8, length(n - vec2(0.32, 0.32)))) * m;
+#else
   float glint = smoothstep(0.34, 0.05, length(n + vec2(0.4, 0.4))) * m;
   float sky = smoothstep(0.25, -0.7, n.y + n.x * 0.5) * m;
   float gathered = smoothstep(0.8, 0.2, length(n - vec2(0.32, 0.32))) * m;
+#endif
   float rim = 4.0 * m * (1.0 - m);
   vec3 drop = through * (1.0 + 0.45 * gathered - 0.14 * rim * (1.0 - toward)) + vec3(0.55, 0.62, 0.72) * 0.25 * sky +
               vec3(0.8) * rim * toward * 0.35 + vec3(1.0) * glint;

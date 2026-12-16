@@ -45,7 +45,11 @@ void main() {
       const vec2 p = (v - 0.5) * asp, s = (sun.xy - 0.5) * asp;
       const float r = length(p - s);
       float veil = 0.026 / (1.0 + r * r * 28.0) + 0.011 * exp(-r * r * 9.0);  // (0.045 and 0.02 washed the sky round the sun out: run cl_t_flare)
+#ifndef OLD_FLARE_EDGES
+      const float ring = 0.012 * (1.0 - smoothstep(0.0, 0.05, abs(r - 0.34))) * smoothstep(0.0, 0.25, length(s));
+#else
       const float ring = 0.012 * smoothstep(0.05, 0.0, abs(r - 0.34)) * smoothstep(0.0, 0.25, length(s));
+#endif
       vec3 ghosts = vec3(0.0);
       const float where_[5] = float[5](-0.38, -0.72, -1.08, 0.46, -1.55);
       const float size_[5] = float[5](0.035, 0.07, 0.11, 0.022, 0.19);
@@ -53,7 +57,11 @@ void main() {
       for (int i = 0; i < 5; ++i) {
         const float d = length(p - s * where_[i]) / size_[i];
         // (A filled disc with a brighter rim, soft at its edge.)
+#ifndef OLD_FLARE_EDGES
+        ghosts += tint_[i] * ((1.0 - smoothstep(0.82, 1.0, d)) * (0.35 + 0.65 * d * d)) * (i == 4 ? 0.012 : 0.03);
+#else
         ghosts += tint_[i] * (smoothstep(1.0, 0.82, d) * (0.35 + 0.65 * d * d)) * (i == 4 ? 0.012 : 0.03);
+#endif
       }
       ghosts *= smoothstep(0.02, 0.2, length(s));  // none with the sun in the middle: they would all lie on it
       lens = (vec3(veil + ring) + ghosts) * (at_sun / max(lum, 1e-6)) * min(lum, around * 8.0 + 1e-6) * shows * flare.x;

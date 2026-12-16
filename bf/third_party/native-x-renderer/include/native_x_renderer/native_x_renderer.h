@@ -200,6 +200,17 @@ struct Profile {
     uint8_t channels = 0;
   };
   SurfaceMaskShader surface_mask_shaders[24] = {};
+  // D642: models the lying snow only speckles, no build-up (Battlefield 1943's carriers and bridges): a draw's vertex
+  // shader (its ucode hash; 0: any) and its count of vertices (indices); every part drawn at such a draw's place is the
+  // model's. 0 vertices: none.
+  struct SnowLightModel {
+    uint64_t vertex_shader = 0;
+    uint32_t vertex_count = 0;
+  };
+  SnowLightModel snow_light_models[12] = {};
+  // D647: parts of vehicles that are draws of their own (Battlefield 1943's tank treads): no lying snow on them, as on
+  // the bodies (D504). What is drawn at a body's own place is the vehicle's too (its tyres, its gun).
+  SnowLightModel snow_bare_models[4] = {};
   // D533: the pixel shaders that multiply the grass's texture by a tint of their own (Battlefield 1943's undergrowth:
   // its colour map, sampler_ugCacheColormap), and the texture fetch constant of that tint. In the draws of the grass
   // drawn white (D428), that tint goes toward a neutral of its own brightness as the snow builds up

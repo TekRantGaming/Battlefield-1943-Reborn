@@ -404,7 +404,7 @@ float CoverCycle(float set) {
 }  // namespace
 
 // The block (sky_block.h): WeatherSphere's, the extensions' fields in its slots 2 and 3 (their files assert theirs).
-static_assert(sizeof(SkyConstantBlock) == 7872 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
+static_assert(sizeof(SkyConstantBlock) == 7904 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
 static_assert(sizeof(SkyConstantBlock::wake_seg) == Sky::Inputs::kWakeSegments * 2 * 16, "wake_seg holds two vec4 a piece");
 static_assert(offsetof(::WsSkyConstants, bolt) == 592, "the bolt (WeatherSphere's slot 1 default) at its place");
 
@@ -834,6 +834,9 @@ namespace {
 // 0 none, 1 to 4 Light to Full (WeatherSphere lightning.rs step_stream). The player's own switch still turns it off.
 std::atomic<int> g_lightning_step{-1};
 }  // namespace
+void SetWeatherFixes(bool strike_place, bool voice_shelter) {  // D649
+  ws_set_fixes((strike_place ? WS_FIX_STRIKE_PLACE : 0u) | (voice_shelter ? WS_FIX_VOICE_SHELTER : 0u));
+}
 void SetSkyLightningStep(int step) { g_lightning_step.store(std::clamp(step, -1, 4), std::memory_order_relaxed); }
 namespace {
 std::atomic<bool> g_parity_lightning{true};  // D440
@@ -933,6 +936,15 @@ void SetCloudKinds(float deck, float deck_height, float deck_depth, float shear)
   g_cloud_deck.store(deck, std::memory_order_relaxed), g_cloud_deck_height.store(deck_height, std::memory_order_relaxed);
   g_cloud_deck_depth.store(deck_depth, std::memory_order_relaxed), g_cloud_shear.store(shear, std::memory_order_relaxed);
 }
+// D654: the cloud layers by the weather (renderer.cpp's cvars; SetCloudLayers in sky.h).
+namespace {
+std::atomic<int> g_cloud_weather{-1};
+std::atomic<float> g_cloud_mid{-1.0f}, g_cloud_high{-1.0f};
+}
+void SetCloudLayers(int weather, float mid, float high) {
+  g_cloud_weather.store(weather, std::memory_order_relaxed), g_cloud_mid.store(mid, std::memory_order_relaxed);
+  g_cloud_high.store(high, std::memory_order_relaxed);
+}
 // D298: the rain map's overrides (renderer.cpp's cvars; SetRainMap in sky.h).
 namespace {
 std::atomic<float> g_rain_set{-1.0f}, g_wet_set{-1.0f};
@@ -952,6 +964,39 @@ std::atomic<float> g_temperature{15.0f}, g_snow_cover_set{-1.0f};
 std::atomic<bool> g_snow_ever{false};  // (Sky::snow_ever_, for FogWanted)
 void SetSnow(float temperature, float cover) {
   g_temperature.store(temperature, std::memory_order_relaxed), g_snow_cover_set.store(cover, std::memory_order_relaxed);
+}
+WsCloudLayers Sky::LayersNow(const Inputs& in, float cover_set, float outside) {
+  // The weather told, else worked out: snow under -1 degrees (D302, the Christmas event's too), rain from where it
+  // begins to fall, fair under that. Snow lying in the air wins over a rain or a fair sky told.
+  int kind = g_cloud_weather.load(std::memory_order_relaxed);
+  const bool told = kind >= WS_CLOUDS_FAIR && kind <= WS_CLOUDS_DUST;
+  if (!told) kind = in.storm_b[2] > 1.5f ? WS_CLOUDS_HURRICANE : outside >= 0.5f ? WS_CLOUDS_RAIN : WS_CLOUDS_FAIR;
+  if (g_temperature.load(std::memory_order_relaxed) < -1.0f && (told ? kind != WS_CLOUDS_DUST : cover_set > 0.5f || outside >= 0.5f)) kind = WS_CLOUDS_SNOW;
+  if (kind == WS_CLOUDS_FAIR && outside >= 0.55f) kind = WS_CLOUDS_RAIN;  // (a fair sky told, rain set on its own)
+  // How far it has come: the share of the full fall (none at 0.55 of the weather, all at 0.95); the dust, whose weather
+  // is none, by its cover (0.70 to 0.85).
+  const float weather = std::max(in.match_weather, outside);
+  const float amount = kind == WS_CLOUDS_DUST ? (cover_set - 0.70f) / 0.15f : (weather - 0.55f) / 0.40f;
+  const WsCloudLayers want = ws_cloud_layers(kind, std::clamp(amount, 0.0f, 1.0f), cover_set);
+  const auto now = std::chrono::steady_clock::now();
+  const double dt = std::chrono::duration<double>(now - layers_at_).count();
+  // (Whole at once the first time, after a while unseen and as the world jumps to a new round; else two thirds of the way
+  // in 5 s, so a weather chosen in the match comes over the sky.)
+  if (!layers_known_ || dt > 5.0 || layers_snaps_ != in.world_snaps) layers_now_ = want;
+  else layers_now_ = ws_cloud_layers_toward(layers_now_, want, float(1.0 - std::exp(-std::max(dt, 0.0) / 5.0)));
+  layers_known_ = true, layers_at_ = now, layers_snaps_ = in.world_snaps;
+  static auto said = std::chrono::steady_clock::time_point{};
+  if (now - said > std::chrono::seconds(10)) {
+    said = now;
+    static const char* const names[] = {"fair", "rain", "hurricane", "snow", "dust"};
+    const WsCloudLayers& l = layers_now_;
+    REXLOG_INFO("[native_x_renderer] sky: the cloud layers (D654) for {} ({}) at {:.2f}, the cover set {:.2f}: cumulus {:.2f}; "
+                "the low sheet {:.2f}, {:.2f} of the way up, {:.0f} m deep; the middle {:.2f} (sheet {:.2f}); the high "
+                "{:.2f} (veil {:.2f})",
+                names[kind], told ? "told" : "worked out", std::clamp(amount, 0.0f, 1.0f), cover_set, l.cumulus, l.deck,
+                l.deck_base, l.deck_depth, l.mid, l.mid_sheet, l.high, l.high_sheet);
+  }
+  return layers_now_;
 }
 // D295: the world's light under the clouds (the upgrade list, 3 Dec 2026: "the world's light follows the sky"; the
 // user, of a 95% overcast seen from a height: "With this much coverage, the world should be quite darker, no?"). The
@@ -1815,6 +1860,11 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
     auto rgb = [](const float* c) { return Rgb{c[0], c[1], c[2]}; };
     day_zenith = rgb(p.zenith), day_mid = rgb(p.mid), day_horizon = rgb(p.horizon), day_fog = rgb(p.fog);
     sun_color = rgb(p.sun);
+    // D655: the low clouds' last light: a salmon red (the user's photographs of 15 Dec 2026), not the pure red three
+    // colours through so deep an air leave, which came out magenta over the sky's blue. Chosen, not measured.
+    static const bool old_sunset = SkyDefined("OLD_SUNSET");
+    if (!old_sunset) sun_color = Mix(sun_color, Mix({1.0f, 0.68f, 0.63f}, {1.0f, 0.82f, 0.64f}, Smooth(0.0f, 4.0f, el)),
+                                     0.8f * (1.0f - Smooth(3.0f, 10.0f, el)));
   }
   k.phys[0] = physical ? 1.0f : 0.0f, k.phys[1] = haze, k.phys[3] = deep;
   const float moon_up = Smooth(0.0f, 0.2f, -to_sun[1]);
@@ -1958,7 +2008,27 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
     }
   }
   const float cover_set = std::clamp(CoverCycle(in.coverage), 0.0f, 1.0f);
-  const WsCloudCover covers = ws_cloud_cover(cover_set, outside, g_cloud_deck.load(std::memory_order_relaxed), old_types);
+  WsCloudCover covers = ws_cloud_cover(cover_set, outside, g_cloud_deck.load(std::memory_order_relaxed), old_types);
+  // D654 (the user, 16 Dec 2026: "We also need layers of clouds all the way up to cirrus, with cloud types and coverage
+  // that match specific weather, such as Rain, Snow, Storms and their types, etc."): which clouds stand at which height
+  // by the weather, in place of one rule for all. NXR_SKY_DEFINES=OLD_CLOUD_LAYERS: as before.
+  static const bool old_layers = SkyDefined("OLD_CLOUD_LAYERS") || SkyDefined("OLD_HIGH_CLOUDS");
+  const bool by_weather = !old_layers && !old_types;
+  WsCloudLayers layers = {};
+  if (by_weather) {
+    layers = LayersNow(in, cover_set, outside);
+    const float deck_set = g_cloud_deck.load(std::memory_order_relaxed);
+    covers.deck = std::isfinite(deck_set) && deck_set >= 0.0f ? std::min(deck_set, 1.0f) : layers.deck;
+    covers.cumulus = layers.cumulus;
+    covers.cover = std::clamp(layers.cumulus + (1.0f - layers.cumulus) * layers.close * outside, 0.0f, 1.0f);
+    const float mid = g_cloud_mid.load(std::memory_order_relaxed), high = g_cloud_high.load(std::memory_order_relaxed);
+    if (std::isfinite(mid) && mid >= 0.0f) layers.mid = std::min(mid, 1.0f);
+    if (std::isfinite(high) && high >= 0.0f) layers.high = std::min(high, 1.0f);
+    k.layers[0] = layers.mid > 0.004f ? layers.mid : 0.0f, k.moon_dir[3] = layers.high > 0.004f ? layers.high : 0.0f;
+    k.cloud_high[0] = layers.mid_sheet, k.cloud_high[1] = layers.high_sheet;
+    k.cloud_high[2] = layers.mid >= 0.999f ? -1.0f : WeatherLevel(1, 1.0f - layers.mid);
+    k.cloud_high[3] = layers.high >= 0.999f ? -1.0f : WeatherLevel(0, 1.0f - layers.high);
+  }
   const float deck_cover = covers.deck;
   k.cloud[0] = covers.cover;
   for (int i = 0; i < 4; ++i) k.storm_a[i] = in.storm_a[i], k.storm_b[i] = in.storm_b[i];
@@ -2002,9 +2072,9 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
     // map's r its sheet begins at for that cover. And the wind's shear: none to the default's light wind (30%), 0.45 m
     // downwind a metre up at a gale (tops of a 1,500 m cloud 670 m on); native_x_renderer_cloud_shear sets it.
     float depth = g_cloud_deck_depth.load(std::memory_order_relaxed);
-    depth = std::isfinite(depth) && depth > 0.0f ? std::clamp(depth, 50.0f, 1500.0f) : 300.0f;
+    depth = std::isfinite(depth) && depth > 0.0f ? std::clamp(depth, 50.0f, 1500.0f) : by_weather ? layers.deck_depth : 300.0f;
     float base = g_cloud_deck_height.load(std::memory_order_relaxed);
-    if (!(std::isfinite(base) && base > 0.0f)) base = height + 0.5f * k.cloud[3] * scale;
+    if (!(std::isfinite(base) && base > 0.0f)) base = height + (by_weather ? layers.deck_base : 0.5f) * k.cloud[3] * scale;
     const float lowest = height, highest = cloud_top_ - 20.0f * scale;
     depth = std::min(depth, std::max(highest - lowest, 1.0f));
     base = std::clamp(base, lowest, std::max(highest - depth, lowest));
@@ -3423,7 +3493,7 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   // D306: a map's later slices go into the same map at the same place (begun again if the slices stopped coming for a
   // moment: the eye may be far off by then).
   const auto now = std::chrono::steady_clock::now();
-  if (blocker_slice_ > 0 && now - blocker_slice_at_ > std::chrono::milliseconds(250)) blocker_slice_ = 0, blocker_cycle_drawn_ = 0;
+  if (blocker_slice_ > 0 && now - blocker_slice_at_ > std::chrono::milliseconds(250)) blocker_slice_ = 0, blocker_cycle_drawn_ = blocker_cycle_missing_ = 0;
   blocker_slice_at_ = now;
   *fresh = blocker_slice_ == 0;
   if (!*fresh) {
@@ -3520,15 +3590,27 @@ bool Sky::ParticleWorld(ParticleWorldNow& out) const {
   return true;
 }
 
-void Sky::BlockerDrawn(uint32_t drawn) {
+void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing) {
   // D306: read once all its slices are in (BlockerSlices).
   blocker_cycle_drawn_ += drawn;
+  blocker_cycle_missing_ += missing;
   if (++blocker_slice_ < BlockerSlices()) return;
   blocker_slice_ = 0;
   const uint32_t all = blocker_cycle_drawn_;
   blocker_cycle_drawn_ = 0;
   blocker_drawn_ = all;
+  const uint32_t lacking = std::exchange(blocker_cycle_missing_, 0u);
   if (!all) return;  // (the last one stays: nothing was ready to draw)
+  // D643: a map some models are missing from, their pipelines still being made (the first flash of a session lights
+  // everything with shaders not drawn into it before), is not read: the last one stays until a whole one is made, a
+  // second at most (a pipeline that cannot be made does not stop the map).
+  if (lacking && blocker_made_) {
+    const auto held_now = std::chrono::steady_clock::now();
+    if (!blocker_held_from_.time_since_epoch().count()) blocker_held_from_ = held_now;
+    if (held_now - blocker_held_from_ < std::chrono::seconds(1)) return;
+  } else {
+    blocker_held_from_ = {};
+  }
   blocker_now_ = blocker_made_ ? 1 - blocker_now_ : blocker_now_;
   blocker_made_ = true;
   blocker_at_ = std::chrono::steady_clock::now();
@@ -4133,7 +4215,8 @@ void Sky::PrepareSnowShelter(const Inputs& in, SkyConstantBlock& k) {
       d.Name = "NativeXRenderer sky snow shelter map";
       d.Type = RESOURCE_DIM_TEX_2D;
       d.Width = d.Height = kShelterSize;
-      d.Format = TEX_FORMAT_RGBA16_FLOAT;
+      // (D648: whole floats, as the rain map's: halves lost a light snowfall's steps over half a cover.)
+      d.Format = SkyDefined("OLD_SHELTER_HALF") ? TEX_FORMAT_RGBA16_FLOAT : TEX_FORMAT_RGBA32_FLOAT;
       d.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS;
       device_->CreateTexture(d, nullptr, &shelter_[i]);
     }
@@ -5202,6 +5285,8 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
                    (in.grass_blades && in.surface_mask ? 32768.0f : 0.0f) +
                    (in.grass_lift ? 131072.0f : 0.0f) + (in.ground_haze ? 262144.0f : 0.0f) +
                    (in.snow_one_look ? 65536.0f : 0.0f) +
+                   (in.snow_deck_light && in.surface_mask ? 1048576.0f : 0.0f) +  // D642
+                   (in.snow_edges_soft ? 2097152.0f : 0.0f) + (in.snow_open_above ? 4194304.0f : 0.0f) +  // D646, D647
                    (in.ground_haze && in.ground_haze_white ? 524288.0f : 0.0f);  // D543, D538, D534, D535, D526; D453, D456, D458, D467, D475, D479, D481, D485, D494, D498, D499, D500, D501, D504, D508 (after PrecipClocks)
   BlockerConstants(in, k);         // D304 (after the rain map's and the snow's: the rain here, the snow's share)
   PrepareSnowShelter(in, k);       // D495 (after the blocker map's constants: it reads the map as the fog pass does)
@@ -6158,9 +6243,23 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
       const float dx = in.eye[0] - cloud_eye_[0], dy = in.eye[1] - cloud_eye_[1], dz = in.eye[2] - cloud_eye_[2];
       moved = std::sqrt(dx * dx + dy * dy + dz * dz) / std::max(k.misc[2], 1e-3f);
     }
+    // D651: where a cloud was beside the last frame's eye: the eye's own way and the clouds' drift (they go toward
+    // -drift; its wrap, every few hours, leaves one frame without). The history is looked up there (resolve_ps).
+    if (in.cloud_history_depth && cloud_eye_valid_) {
+      const float gx = (k.drift[0] - cloud_drift_then_[0]) * k.misc[2], gz = (k.drift[1] - cloud_drift_then_[1]) * k.misc[2];
+      if (std::fabs(gx) < 100.0f && std::fabs(gz) < 100.0f) {
+        k.cloud_move[0] = in.eye[0] - cloud_eye_[0] + gx;
+        k.cloud_move[1] = in.eye[1] - cloud_eye_[1];
+        k.cloud_move[2] = in.eye[2] - cloud_eye_[2] + gz;
+        k.cloud_move[3] = 1.0f;
+      }
+    }
     std::memcpy(cloud_eye_, in.eye, sizeof(cloud_eye_));
+    cloud_drift_then_[0] = k.drift[0], cloud_drift_then_[1] = k.drift[1];
     cloud_eye_valid_ = true;
-    k.misc[3] = std::clamp(0.1f + moved / 20.0f, 0.1f, 0.6f);
+    // (D651: looked up by distance, the history is good in flight too: a quarter of that rise, so the march's grain is
+    // blended away on near clouds' edges. Chosen, not measured.)
+    k.misc[3] = std::clamp(0.1f + moved / (k.cloud_move[3] > 0.5f ? 80.0f : 20.0f), 0.1f, 0.6f);
     // D223: while lightning lights the clouds and for a little after, most of this frame (with a tenth, a flash of a
     // fifth of a second hardly showed in them before it was gone).
     if (k.flash[3] > 0.003f) cloud_flash_at_ = in.seconds;

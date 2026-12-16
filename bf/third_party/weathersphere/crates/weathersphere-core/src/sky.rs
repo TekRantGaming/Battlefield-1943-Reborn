@@ -538,6 +538,165 @@ pub fn cloud_cover(cover_set: f32, outside: f32, deck_set: f32, old_types: bool)
     }
 }
 
+// ---- D654: the cloud layers by the weather
+
+/// The weather a set of cloud layers is for (`cloud_layers`): which clouds stand at which height.
+pub const CLOUDS_FAIR: i32 = 0;
+/// Rain and the thunderstorm: an overcast, then rain cloud in a thick low sheet, then thunderheads under their anvil.
+pub const CLOUDS_RAIN: i32 = 1;
+/// The hurricane: the rain's overcast, then broken low cloud under streaks of high cloud, then a closed sky.
+pub const CLOUDS_HURRICANE: i32 = 2;
+/// Snow and the blizzard: grey sheets on every level, lower and thicker the harder it snows.
+pub const CLOUDS_SNOW: i32 = 3;
+/// Dust and the sandstorm: little low cloud, a veil high up.
+pub const CLOUDS_DUST: i32 = 4;
+
+/// D654: the sky's clouds, layer by layer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CloudLayers {
+    /// The heaped low cloud's share (0 to 1), before the weather closes it in.
+    pub cumulus: f32,
+    /// How far the weather outside a storm closes the heaped cloud in toward a whole cover (0.85 before D654).
+    pub close: f32,
+    /// The low sheet's cover (0 to 1; stratocumulus, or rain and snow cloud when low and deep).
+    pub deck: f32,
+    /// Where the low sheet's base is, as a share of the way up the low clouds' layer.
+    pub deck_base: f32,
+    /// How deep the low sheet is, m.
+    pub deck_depth: f32,
+    /// The middle layer's cover (0 to 1).
+    pub mid: f32,
+    /// The middle layer's kind: 0 small heaps in patches (altocumulus) to 1 a grey sheet (altostratus).
+    pub mid_sheet: f32,
+    /// The high layer's cover (0 to 1).
+    pub high: f32,
+    /// The high layer's kind: 0 streaks (cirrus) to 1 a thin veil (cirrostratus, a thunderhead's anvil).
+    pub high_sheet: f32,
+}
+
+impl CloudLayers {
+    const fn of(v: [f32; 9]) -> Self {
+        Self {
+            cumulus: v[0],
+            close: v[1],
+            deck: v[2],
+            deck_base: v[3],
+            deck_depth: v[4],
+            mid: v[5],
+            mid_sheet: v[6],
+            high: v[7],
+            high_sheet: v[8],
+        }
+    }
+
+    fn values(&self) -> [f32; 9] {
+        [
+            self.cumulus,
+            self.close,
+            self.deck,
+            self.deck_base,
+            self.deck_depth,
+            self.mid,
+            self.mid_sheet,
+            self.high,
+            self.high_sheet,
+        ]
+    }
+
+    /// Between two skies: `t` 0 this one, 1 `to`.
+    pub fn toward(&self, to: &Self, t: f32) -> Self {
+        let (a, b) = (self.values(), to.values());
+        Self::of(std::array::from_fn(|i| lerp(a[i], b[i], t)))
+    }
+}
+
+/// One weather's skies: as it begins, at 60% of its full fall (a light to middling storm) and at its full, and the
+/// cloud cover setting each is meant for. Chosen by the cloud kinds such weather has; not measured.
+struct WeatherSkies {
+    skies: [CloudLayers; 3],
+    cover: [f32; 2],
+}
+
+//                          cumulus close deck  base  depth  mid   sheet high  veil
+const OVERCAST: [f32; 9] = [0.25, 0.70, 0.75, 0.30, 350.0, 0.60, 0.70, 0.60, 0.80];
+const SKIES: [WeatherSkies; 4] = [
+    // rain, the thunderstorm
+    WeatherSkies {
+        skies: [
+            CloudLayers::of(OVERCAST),
+            CloudLayers::of([0.30, 0.70, 0.95, 0.15, 600.0, 0.90, 0.90, 0.80, 0.90]),
+            CloudLayers::of([0.60, 0.85, 0.80, 0.40, 400.0, 0.70, 0.20, 0.95, 0.70]),
+        ],
+        cover: [0.75, 1.0],
+    },
+    // the hurricane
+    WeatherSkies {
+        skies: [
+            CloudLayers::of(OVERCAST),
+            CloudLayers::of([0.40, 0.85, 0.80, 0.25, 450.0, 0.60, 0.40, 0.75, 0.15]),
+            CloudLayers::of([0.50, 0.85, 1.00, 0.15, 600.0, 0.90, 0.80, 0.90, 0.40]),
+        ],
+        cover: [0.75, 1.0],
+    },
+    // snow, the blizzard
+    WeatherSkies {
+        skies: [
+            CloudLayers::of([0.15, 0.40, 0.75, 0.25, 350.0, 0.70, 0.80, 0.70, 0.90]),
+            CloudLayers::of([0.10, 0.50, 0.95, 0.10, 600.0, 0.95, 1.00, 0.90, 1.00]),
+            CloudLayers::of([0.10, 0.60, 1.00, 0.05, 800.0, 1.00, 1.00, 1.00, 1.00]),
+        ],
+        cover: [0.70, 1.0],
+    },
+    // dust, the sandstorm
+    WeatherSkies {
+        skies: [
+            CloudLayers::of([0.25, 0.85, 0.20, 0.60, 250.0, 0.45, 0.40, 0.50, 0.30]),
+            CloudLayers::of([0.20, 0.85, 0.35, 0.60, 250.0, 0.60, 0.80, 0.60, 0.60]),
+            CloudLayers::of([0.15, 0.85, 0.50, 0.60, 300.0, 0.70, 0.90, 0.60, 0.80]),
+        ],
+        cover: [0.70, 0.85],
+    },
+];
+
+/// D654 (the user, 16 Dec 2026: "We also need layers of clouds all the way up to cirrus, with cloud types and coverage
+/// that match specific weather, such as Rain, Snow, Storms and their types, etc."): the sky's layers for the weather
+/// `kind` (`CLOUDS_*`), how far it has come (`amount`: 0 as it begins, nothing falling, to 1 its full storm) and the
+/// cloud cover set. The cover moves every layer, each from its own amount at the cover its weather comes with.
+///
+/// In fair weather the cover is the weather: streaks of cirrus alone at none, heaped cloud from there, patches of small
+/// middle cloud from about a sixth, and the low sheet from 55% as in `cloud_cover` (D297), under a thickening veil.
+pub fn cloud_layers(kind: i32, amount: f32, cover_set: f32) -> CloudLayers {
+    let set = cpp::clamp(cover_set, 0.0, 1.0);
+    let x = cpp::clamp(amount, 0.0, 1.0);
+    let Some(w) = usize::try_from(kind - 1).ok().and_then(|i| SKIES.get(i)) else {
+        let low = cloud_cover(set, 0.0, -1.0, false);
+        let grey = smooth(0.55, 0.95, set);
+        return CloudLayers {
+            cumulus: low.cumulus,
+            close: 0.85,
+            deck: low.deck,
+            deck_base: 0.5,
+            deck_depth: 300.0,
+            mid: 0.40 * smooth(0.15, 0.5, set) + 0.4 * grey,
+            mid_sheet: 0.8 * grey,
+            high: 0.30 + 0.15 * smooth(0.0, 0.4, set) + 0.2 * grey,
+            high_sheet: 0.1 + 0.7 * grey,
+        };
+    };
+    let mut l = if x < 0.6 {
+        w.skies[0].toward(&w.skies[1], x / 0.6)
+    } else {
+        w.skies[1].toward(&w.skies[2], (x - 0.6) / 0.4)
+    };
+    let share = set / lerp(w.cover[0], w.cover[1], x);
+    l.cumulus = cpp::clamp(l.cumulus * share, 0.0, 1.0);
+    l.deck = cpp::clamp(l.deck * share, 0.0, 1.0);
+    l.mid = cpp::clamp(l.mid * share, 0.0, 1.0);
+    l.high = cpp::clamp(l.high * (0.5 + 0.5 * cpp::min(share, 1.0)), 0.0, 1.0);
+    l
+}
+
 // ---- the distance fog
 
 /// D444: the distance fog's haze as the fog pass has it (`fog_a.x`, `fog_a.y`): a density at the sea thinning upward.
@@ -659,6 +818,39 @@ mod tests {
         assert!(d.deck > 0.999);
         assert_eq!(cloud_cover(0.95, 0.0, 0.5, false).deck, 0.5);
         assert_eq!(cloud_cover(0.95, 0.0, 0.5, true).deck, 0.0);
+    }
+
+    #[test]
+    fn layers_by_weather() {
+        // Fair: the low clouds as before D654, cirrus with no cloud set at all.
+        for set in [0.0f32, 0.3, 0.6, 0.95] {
+            let (l, c) = (cloud_layers(CLOUDS_FAIR, 0.0, set), cloud_cover(set, 0.0, -1.0, false));
+            assert_eq!((l.cumulus, l.deck), (c.cumulus, c.deck));
+        }
+        let clear = cloud_layers(CLOUDS_FAIR, 0.0, 0.0);
+        assert!(clear.high > 0.2 && clear.mid == 0.0 && clear.cumulus == 0.0);
+        assert_eq!(cloud_layers(99, 0.0, 0.3), cloud_layers(CLOUDS_FAIR, 0.0, 0.3));
+        // The rain and the hurricane begin alike; the thunderstorm towers, the blizzard lies low in sheets.
+        assert_eq!(cloud_layers(CLOUDS_RAIN, 0.0, 0.75), cloud_layers(CLOUDS_HURRICANE, 0.0, 0.75));
+        let (thunder, blizzard) = (cloud_layers(CLOUDS_RAIN, 1.0, 1.0), cloud_layers(CLOUDS_SNOW, 1.0, 1.0));
+        assert!(thunder.cumulus > blizzard.cumulus && thunder.mid_sheet < blizzard.mid_sheet);
+        assert!(thunder.deck_base > blizzard.deck_base && blizzard.deck == 1.0);
+        // Every layer within its bounds, none jumping as a storm builds, none left with no cover set but the high.
+        for kind in CLOUDS_FAIR..=CLOUDS_DUST {
+            let mut was = cloud_layers(kind, 0.0, 1.0);
+            for i in 0..=100 {
+                let l = cloud_layers(kind, i as f32 / 100.0, 1.0);
+                for (a, b) in l.values().iter().zip(was.values()) {
+                    assert!((a - b).abs() <= if b > 2.0 { 10.0 } else { 0.05 });
+                }
+                assert!([l.cumulus, l.deck, l.mid, l.high].iter().all(|v| (0.0..=1.0).contains(v)));
+                was = l;
+            }
+            let none = cloud_layers(kind, 1.0, 0.0);
+            assert_eq!((none.cumulus, none.deck, none.mid), (0.0, 0.0, 0.0));
+        }
+        let half = clear.toward(&blizzard, 0.5);
+        assert!((half.deck - 0.5).abs() < 1e-6);
     }
 
     #[test]

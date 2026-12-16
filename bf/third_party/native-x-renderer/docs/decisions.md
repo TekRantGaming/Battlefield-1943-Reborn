@@ -15307,3 +15307,387 @@ sends on no change of map within a match) and when the Christmas event goes off 
 **Checked.** Guadalcanal with the event, then the event off on the host mid-run (its events.json, run c_flip): the clear
 at the load, the event's snow lying 0.75 as before; at the event's end the clear, the grass its own colour 4 s later, the
 lying snow 0.000 from the next line on (before: 0.75 melting over minutes).
+
+## D641: the snow on a deck or a bridge stays while shots are fired (2026-12-15)
+
+**Reported:** the owner, 15 Dec 2026: "there's a bug with the snow on carrier and bridges. Shooting while on the carrier
+deck or on a bridge make's it's snow disappear, similar to our old sky bug."
+
+**Cause.** Off the terrain the snow lies only where the blocker map (D304) has a top at that height. D427 keeps a model
+in that map only once it has stood still half a second, and knew a model by its shaders, its mesh and its place. On a
+frame with a muzzle flash the game draws the world with other shaders (the same variants that hid the sky, D201 and D608),
+so every model was a new one, "moving", and was left out: the deck was gone from the map for as long as shots were fired.
+On the first shot's frame 174 kinds of models at rest for up to 983 frames were left out, the carrier's hull with them.
+The map's slices (D306) were chosen by the shaders too. Cover under roofs went the same way, so it was not only decks.
+
+**Decision.** `native_x_renderer_snow_steady_tops` (on): a model is known by its mesh (its vertex count and its indices'
+place in the guest's memory) and its place, for D427's rest and D306's slice; not by its shaders. Models whose indices are
+made on the host have no such place and are told apart by their shaders, as before. Off: as before.
+`NXR_SNOW_STILL_TRACE=1` (a diagnosis aid) logs what is at rest by its place and left out by its shaders.
+
+**Result** (run deck641, Wake Island's carrier in the Christmas snow, a Thompson fired with it off, then on, in one run):
+off, the deck bare while firing (its mean brightness 34 of 255 against 86 at rest); on, 86 to 88 in every shot taken, and
+28,000 draws left out as moving in 1800 frames against 501,000. Not tested: a bridge, and explosions (the same cause is
+expected).
+
+## D642: a light speckle of snow on the carriers' decks, no build-up (2026-12-15)
+
+**Why:** the owner: "Let's also keep snow build-up off of the carrier deck, and just give it a light splattering instead".
+
+**Decision.** `native_x_renderer_snow_deck_light` (on; `precip_c.x` +1048576): while snow lies, the carrier's draws go into
+the surface weather mask's alpha at 0.2 (under what D481 and D485 read as not the ground or cloth), and where the mask
+reads 0.2 the fog pass cuts the lying snow down to specks: the CC0 scatter (a tile every 1.2 m, as the roads' dusting,
+D450) over a threshold that lets from about a twentieth to a quarter of the deck through, more in some places than others
+(noise at 3 m), at SNOW_DECK (0.8) of the snow; far off their mean share. Off: the build-up there too.
+The carrier is known by its largest draw (Profile::snow_light_models: vertex shader 236DDCFC49AEF3FB, 36354 vertices; not
+Japan's, a mesh of its own: D647), and every draw at that draw's place is the carrier's: the deck's planks are a small draw
+whose count alone could be another thing's (run deck642: with the two largest draws listed, only the cranes cleared).
+
+**Result** (runs deck642b, deck643, Wake Island's carrier, the Christmas snow): planks and painted lines clear, with a light
+broken speckle; off, the solid cover as before. The first amount (thresholds 0.55 to 0.98, over nearly all of the scatter,
+whose red runs 0.31 to 0.67) showed nothing. Not seen: the Japanese carrier, the deck from the air, rain.
+
+## D643: the other ways a flash or a turn of the view took the snow (2026-12-15)
+
+**Why:** the owner, after D641: "Let's do a quick scan for any other similar instances that might cause snow to disappear on
+anything this same way."
+
+**Scanned:** every place the snow depends on knowing a draw. Safe: the foliage, road, tree, sandbag and deck marks (vertex
+shaders, which a flash leaves as they are), the vehicles (index counts), the terrain (its heightmap), the sea (its eight
+pixel shaders are four and the same four with a point light: the game has no others, by the constant tables of all its
+1098 pixel shaders). Three were not, and are fixed:
+- The white grass's tint swap (D533) listed two pixel shaders; the game has two more, the same with `pointLightColor0` and
+  `pointLightPos0` (09205C8411A3A138, 5EF04B9976C9F523), for the undergrowth lit by a flash: its lime back for that frame.
+- The first flash of a session draws with shaders whose pipelines for the blocker map are not made yet: those models were
+  missing from the map meanwhile (run deck642b: 339 draws in the first shots' interval). Now a map with such a gap is not
+  read; the last whole one stays, a second at most.
+- A model out of view for more than 3 frames was "new" when the view came back to it (D427), its snow missing for 30
+  frames. Now one that has stood at rest at that very place is at rest at once.
+The last two are under D641's `native_x_renderer_snow_steady_tops`; the first under D533's own switch.
+
+**Tested** (run deck643): firing on the deck, turning away and back, firing with the camera over the island's grass: no snow
+missing in any of the 17 shots taken in the match. Not seen in play: the grass near a flash (its two new shaders were not
+drawn: the shooter stood too far off), and the frames just after a turn (the shots are seconds apart).
+
+## D644 — The held flag's draws looked for in the nearest depth range only (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** The frame rate fell when the player picked a flag up in Capture the Flag (the user, 15 Dec 2026), and came
+back when he let it go. D551 finds the held flag's draws by their world matrix among the draw's vertex constants
+(HeldMatch), and did so for every draw of the frame, some 3000, with both stages' constants kept for each: HeldMatch alone
+was about 39% of the render thread's time while the flag was held (25% of a 10 s profile, the flag held for 6.3 s of it;
+BF_DEV_PROFILE, run flagfps1). The GPU's time went from 3.5 to 4.4 ms, the passes nearly all alike, and was not the limit;
+nothing of the HUD's (the flag over the ammo counter, the blinking flags, the map's) was among the profile's costs.
+
+**Decision.** Only a draw whose depth range is the weapon's (1 to about 0.013) is looked at, and only its constants kept.
+KeepHeldDraw took no other draw, and the weapon's pass they are drawn again in is of that range too, so the same draws
+are kept as before.
+
+**Checked.** Guadalcanal, the same standing view before the pickup and with the flag held, no frame limit: 5.5 ms a
+frame without the flag and 9.4 with it before (run flagfps1), 5.6 and 5.7 now (run flagfps2).
+In first person the hand, the pole and the flag as before, turning too; all the flag's draws kept were drawn again in the
+weapon's pass (3892 of 3892, run flagfps3).
+
+## D645: a heavier speckle on the decks, and the bridges the same (2026-12-15)
+
+**Why:** the owner, on D642's deck: "Actually, make the speckle heavier, just not fully covered." and "Bridges should have
+the same amount of speckling too".
+
+**Decision.** The scatter's thresholds 0.505 to 0.41 (were 0.59 to 0.5): from a fifth to six tenths of the deck under snow,
+counted over the CC0 scatter's own texture. The bridges join Profile::snow_light_models, by vertex shader and the index
+counts in their meshes' own tables, near and far: the wooden one (COM_Bridge_t07: two on Wake Island, one on Iwo Jima) and
+StoneBridge (two on Coral Sea: a natural arch of rock). The shader is needed: by the count alone a propane tank (2262)
+was marked on Wake Island (run bridge645). A model with no place of its own is placed by its first bone, as D427 does.
+The same switch, `native_x_renderer_snow_deck_light`.
+
+**Result** (runs deck645, bridge645, stone645, bridge645b; the Christmas snow, the player firing on the carrier): the
+deck, both of Wake's bridges and Coral Sea's arch speckled in every shot. Not seen: Iwo Jima's bridge (the same model),
+a bridge's broken parts, and shots fired on a bridge itself.
+
+**Changed the same day:** Coral Sea's arch is rock, not a built bridge; the owner, asked: "Full snow". It is off the list
+(it was vertex shader 525504C30796F98B, 2262 and 1176 vertices) and takes the snow as any rock does.
+
+## D646: the snow's edges on rocks and other models are soft (2026-12-15)
+
+**Why:** the owner, of the snow ending along the flat faces of Coral Sea's arch: "Soften edges, and make it so that any
+build-up only happens on an upward face that doesn't directly have another face or mesh above it (i.e. tank treads)."
+(The second half is D647.)
+
+**Cause.** Off the terrain, D438 lets the snow lie by the depth's facing, which is one value over each face of a mesh: a
+coarse rock's snow ended in straight lines along its faces.
+
+**Decision.** On models the facing is blended over 24 places within 0.45 m in the view's depth, each weighted by nearness
+(nothing at the rim) and by how little it turns from the point's own face, so a box's side is not mixed with its top. The
+cover's edge there has a slope of 3.2 (8 on the ground) and 0.12 of the scatter (0.2). The terrain is as it was.
+Switch: `native_x_renderer_snow_edges_soft`, on.
+
+**Tried:** eight places turned by the world's noise: each place's crossing of a face's edge drew a hard curved shard on a
+boulder on Wake Island (run tank647b). The pattern does not turn now.
+
+**Result** (run tank647c, old and new by turns): the boulder's and the sandbags' edges fade. Left: a small patch of snow
+low on the boulder's side still has a straight edge. Coral Sea's two arches (run arch646) were seen with the eight places
+only: their straight edges were gone; not seen again with the 24.
+
+## D647: no snow where something stands just above, nor on tank tracks (2026-12-15)
+
+**Why:** the owner's words in D646.
+
+**Cause.** The tracks are meshes of their own, not on the list of vehicle parts without snow (D504), so they took it. And
+the cover over a point was looked for from 0.9 m up: less than that did not keep the snow off.
+
+**Decision.**
+- The Sherman's and the Chi-Ha's tracks are listed by their index counts (Profile::snow_bare_models), and any draw at a
+  vehicle body's place in the same frame (tyres, guns) counts as that vehicle.
+- On models, no snow where the blocker map has something 0.35 to 1.5 m over the point's own face at all of five places
+  within 0.25 m. The undergrowth is left out of that map.
+- A march of 8 steps straight up, 8 cm to about 1 m, through the view's depth, within 40 m: on models whatever is there
+  but plants; on the ground only a vehicle, so a soldier's legs do not clear the snow round his feet.
+- The other carrier's and the far meshes of both carriers join D642's list. D642 was wrong that both carriers are one
+  model: Japan's is a mesh of its own, and its deck had whole snow until now.
+Switch: `native_x_renderer_snow_open_above`, on (the track and carrier lists go by D504's and D642's switches).
+
+**Tried:** the blocker map on the ground too, with no limit to the height: its 0.5 m texels bared the open ground beside
+crates, a pallet and a fence (run tank647b).
+
+**Result** (run tank647c): the Sherman's tracks and the ground under its belly clear, the lower sandbags clear under the
+upper ones, crates' lids, pallets and the open ground covered as before. Both switches together: fog and rain 0.64 ms
+against 0.57 ms on average over five turns each. Not seen: the Chi-Ha, Japan's deck (the log names its mesh), tyres.
+The march sees only what is on the screen: what hangs over a point but is out of view does not count in it.
+
+## D648: the weather's smaller faults, from a review of all its code (2026-12-15)
+
+**Why:** the owner, asked what to start with from the review: "Faults and speedups". The review read all of WeatherSphere;
+each claim was checked in the code before anything was changed.
+
+**Decision.** Each with the old way kept; those of the shaders by `NXR_SKY_DEFINES=` the name given:
+- The rain's rings on the sea (OLD_SEA_RINGS). D446 wanted them there, but the pass reads the sea's floor for its depth, so
+  the wet look's rings never came on it. They are laid on the sea's own surface now, the flipbook's only, to 30 m.
+- The far rain's curtains seen from above the cloud base (OLD_CURTAIN_ABOVE).
+- The haze's two exponents joined, so neither overflows in a blizzard from high up (OLD_HAZE_DEPTH).
+- The wet under lying snow held to the snow's own share (OLD_SNOW_WET_LATE).
+- Flakes drawn where the snow has no share (OLD_SNOW_ZERO_SHARE), and drops thrown out of the rain's volume when the eye
+  moves far in one step (OLD_RAIN_CYLINDER_WRAP).
+- Smooth steps written with their ends swapped, which GLSL leaves undefined: OLD_STAR_EDGE, OLD_STORM_EDGE,
+  OLD_LENS_BEAD_EDGE, OLD_LENS_RUN_EDGES, OLD_LENS_DRY_EDGE, OLD_WET_DROP_EDGES, OLD_FLARE_EDGES.
+- The jump of the runs on the lens when their clock wraps (OLD_LENS_RUN_WRAP).
+- The snow's shelter map in whole floats (OLD_SHELTER_HALF).
+
+**Result** (runs fix648, fix648r, fix648t, fix648v, fix648w on Wake Island: fair, a thunderstorm, a blizzard, the Christmas
+snow): the rings show within some 10 to 15 m of the eye. Every other view looks the same old and new. Not seen: the
+curtains from above, the haze's overflow, the lens's wrap and the rain's volume, which no view of these runs showed.
+
+## D649: lightning, thunder and the storm's ends (2026-12-15)
+
+**Why:** D648's review.
+
+**Decision.**
+- Lightning in weather without a storm was placed from each player's own position, so two players saw it in different
+  places. It is placed from the world's origin now (a storm's was shared already).
+  Switch: `native_x_renderer_lightning_shared`, on.
+- Thunder and the other single sounds follow the shelter over the player while they play, not only as they start.
+  Switch: `native_x_renderer_thunder_shelter`, on.
+- A wandering storm's speed eases in and out at the ends of its way. Switch: `bf_world_storm_wander_soft`, on (the host's).
+
+**Result:** by tests only (Rust 63, the C++ port 6, one of them new for the storm's ends). Not heard or seen in a match.
+
+## D650: speedups: the cloud noise kept, the shaders' taken out again (2026-12-15)
+
+**Why:** D648's words.
+
+**Decision.** The clouds' two noise volumes look each cell grid up once: 110 ms for 161 and 9 ms for 14, the bytes the same
+(compared by hash). Fifteen speedups of the shaders (reads skipped where their result is not used) are not in.
+
+**Tried:** old against new first gave clouds 10% and fog 14% cheaper. That was not the speedups: with any
+`NXR_SKY_DEFINES` set, the trimmed variants of D623 and D624 are off, so "old" ran the whole shaders. Against a run with a
+name that does nothing (NO_SUCH_SWITCH), fog and rain in the storm were 0.520 ms new and 0.512 old, the clouds' march 0.874
+and 0.857; in the blizzard fog was 0.669 both. In the Christmas snow 0.72 and 0.645 new against 0.643 and 0.612 old, the
+storm not at the same moment. Two of the ground fog and one of the fluid's were not measured apart and went too.
+
+**For the next one:** time an old way of a shader only against a run with a name that does nothing.
+
+## D651: the clouds' history by distance, one read fewer, the high clouds in their place (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, of a review's list: "starting the clouds".
+
+**Decision.**
+- The frames blended into a cloud are looked up by the cloud's own distance and how far the eye and the wind moved it
+  (`cloud_move`, the sky's constants), not as if it were endlessly far. A history that lies more than 1 to 4 pixels off is
+  let go of. Off a still eye nothing is let go. In flight a frame's own share rises a quarter as fast as before.
+  Switches: `native_x_renderer_cloud_history_depth`, on; OLD_CLOUD_HISTORY.
+- Whether a billow faces the light is worked out from the two samples already taken toward it (25 and 70 m), not from a
+  third one at 50 m. Switch: OLD_CLOUD_SUNLIGHT.
+- The high clouds stay in their place when the eye moves sideways, take a low sun's colour at their own height, and the
+  cirrus is drawn behind the altocumulus. Switch: OLD_HIGH_CLOUDS.
+
+**Result** (run cl652, 17:18, half covered): the clouds' march 0.594 ms for 0.685 from the ground, 5 to 8% less in flight.
+The picture hardly changes. The high clouds could not be made out in any of the runs, so their part is not seen.
+
+**Tried:** letting go of the history by the difference in distance alone: ragged edges were grainy with a still eye (cl651).
+A flatter falloff of the light deep in a cloud: sunlit cloud lost a third of its warm area at sunset (cl652, cl653). Out.
+
+## D652: no stripes on sunlit clouds (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, with a picture: "The shadow striping is still in the clouds".
+
+**Cause:** the clouds' light cache (D292). Its slices are 52 m of height apart, which under a low sun is up to 430 m along the
+light. A read between two slices laid some of the cloud behind a lit face over it: none at a slice's height, most half way.
+With the cache off there are no stripes (run cl655_light), but the clouds' shade on each other past 480 m goes with it.
+
+**Decision.** Where the way between two slices is over 80 m (all of it from 160 m), only the next slice toward the light is
+read, and the march samples the gap itself. The cache takes four samples a slice there instead of one: with one, a slice's sum
+was off from the next one's, and fainter stripes were left in the shade (cl656). A high sun's clouds are as before.
+Switch: OLD_CLOUD_STRIPES.
+
+**Result** (run cl657, 17:42): no stripes. It costs about 0.4 ms in the march and 0.1 ms in the cache while the sun is low
+(2.01 ms for 1.62, 0.17 for 0.07), nothing while it is high.
+
+## D653: fuller, softer fair-weather clouds (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, of the reference data's clouds: "Our clouds should match that look", and "We just don't
+want to loose to much detail, as I think our clouds looked a bit more realistic".
+
+**Decision** (fair weather only; a storm's cloud as before; switch OLD_CLOUD_BODY):
+- A cloud fades where its shape is weak. Before, its edge was as solid as its middle, worn into crumbs.
+- The heaps are carved less deep (0.3 for 0.5), and the cloud is less dense to the view (0.07 for 0.16).
+- The default width is 1,900 m for 1,500. All the numbers are chosen by eye, not measured.
+
+**Result** (runs look_a and look_e, 10:00, cover 0.4): bigger heaps with whole edges and blue-grey feet, the fine lumps
+kept. The march is cheaper: about 1.5 ms for 1.85.
+
+**Tried:** one soft field in place of the heaps and the detail (look_b): too smooth, too large, far more of the sky covered.
+
+**Left:** small tufts still break up now and then.
+
+## D654: cloud layers up to the cirrus, by the weather (2026-12-16)
+
+**Why:** the user, 16 Dec 2026: "We also need layers of clouds all the way up to cirrus, with cloud types and coverage that
+match specific weather, such as Rain, Snow, Storms and their types, etc."
+
+**Before:** one rule for every weather. The cirrus's cover was fixed at 12% and the middle clouds' hardly moved, both under
+what the weather map ever gives, so neither was ever seen.
+
+**Decision.**
+- `ws_cloud_layers` gives each weather (fair, rain, hurricane, snow, dust) its low heaps, low sheet, middle and high clouds,
+  at its start, at 60% and at its full. The sky between follows the storm. The cloud cover moves them all.
+- The middle clouds are small heaps in patches or a grey sheet, the high ones streaks or a veil (`cloud_high`). Their cover
+  is now the share of the sky they take.
+- The match's weather line chooses the set (world_sync.cpp); without one, the weather and the temperature do.
+- The amounts are chosen from which clouds such weather has, not measured. The menus and the wire are unchanged.
+- Switch: OLD_CLOUD_LAYERS.
+
+**Result** (runs sky_b, sky_c, look_f, match_a): seven weathers by turns in one launch and a sunset, each its own sky. The
+sky's cost from the ground is the same within the runs' noise (1.8 to 2.2 ms of 1.9 to 2.2).
+
+**Tried:** the small middle clouds from two unturned reads: the map's tile repeated in rows toward the horizon (sky_b).
+
+**Not seen:** the storm itself overhead (only the sky round it), and the Christmas event's sky. A sheet high up dims the
+sun's disc but not the light on the ground.
+
+## D655: cirrus as plumes, each cloud layer lit by its height (2026-12-16)
+
+**Asked for** (the user, 16 Dec 2026): "The cirrus look wrong. Don't we have a realistic spec for those?", with
+120 photographs of one winter afternoon and sunset; and "The cirrus is drawing in front of the low clouds."
+
+**What was wrong:**
+- D654 bent the cirrus by the weather map itself. Its fine octaves are steep, so the pattern was drawn out into smears.
+- Every layer took nearly the same light at sunset. In the photographs the light leaves the low clouds first and the
+  cirrus last.
+- The sky turned magenta under a sun near the horizon.
+- The far low clouds fade into the sky behind them (D238), and that sky had the cirrus in it: 40% of it was laid back
+  over a cloud 6 degrees up.
+
+**Decision:**
+- `cirrus_at` (lib/sky/common_rest.glsl): wide bands with clear sky between, short fibres at a slant to them in four
+  sizes, combed edges, ripples across in places. All of it is smooth value noise, each size faded out where a pixel covers
+  more than it. The cover is still the weather's.
+- `layer_light`: white, gold, peach, pink, dark, by the sun's height as the layer sees it (3.2 degrees past the horizon
+  at 10 km, 2.3 at 5 km).
+- Brighter toward the sun; a sun dog at 22 degrees in a plume, a faint ring in the veil.
+- The middle clouds bent by smooth noise, and their small heaps faded to their mean far off.
+- `dusk_green`: with a low sun the sky's green is no less than the mean of its red and blue. The low clouds' last sun is
+  salmon.
+- The far low clouds fade into the sky without the upper layers (`g_open_sky`).
+
+**The numbers:** the sizes, colours and strengths are chosen after the photographs, not measured.
+
+**Checked:** runs cir_a to cir_d, 10:00 to 18:25, the sun on four sides. The whole sky pass without the clouds' march takes
+0.14 ms at 1280x720 (no run against the old one was made). Not looked at: the sun dog and the ring close up, the veil
+under rain and storms, a storm's sky at sunset.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS (layers as D654), OLD_SUNSET (the sky's and the low sun's colours), OLD_CLOUD_FADE.
+
+**Revisit if:** measured cirrus data (satellite pictures in the cirrus band) gives the sizes.
+
+## D656: the cirrus to the measure of photographs (2026-12-16)
+
+**Asked for** (the user, 16 Dec 2026): "like we did for cloud shape and generation, can we use real radar and available data
+for realistic cirrus?"
+
+**Sources:** weather radar hardly sees cirrus. Satellite pictures in the cirrus band (Landsat, band 9) are to follow;
+first: eleven of the user's photographs with the horizon in view, balloon soundings for the height (10.9 km, the
+median top of the layer moist enough for ice), and the published law of how cirrus detail grows with its size
+(Hogan and Kew).
+
+**Measured:** each photograph laid flat as a map at that height, ours through the same view and the same sums. Medians:
+
+| | Photographs | D655 | D656 |
+|---|---|---|---|
+| Fibre width, in patches of 5 km | 0.32 km | 0.24 km | 0.32 km |
+| Fibre length | 0.56 km | 1.16 km | 0.60 km |
+| Length to width | 1.75 | 5.2 | 2.0 |
+| Detail against size, power (the law: 0.67) | 0.72 | 0.66 | 0.74 to 0.78 |
+
+**Decision:** `cirrus_at` drawn anew: four sizes of fibre, 1.45 to 0.11 km wide, the smaller the longer for their width; they
+move the band's edge (a fringe) and shade its inside half as much as before; a faint grain in places instead of the regular
+ripples, which made a chequer where they crossed the fibres. At most 12 noise reads a pixel (13 before).
+
+**How sure:** the zoom of each photograph is known only as 23 to 35 mm, and the height is a median, not that day's. Taken as
+23 or 35 mm instead of 28, the photographs' widths, lengths and ratio move by up to 13%, the power between 0.68 and 0.72. Some low cloud is in the pictures. The
+bands' own size, their cover and the contrast are still chosen, not measured.
+
+**Checked:** run cir_e, 10:00, 14:00, 17:00 and 18:00, fair weather: fringed patches behind the low clouds, no shader errors.
+Not looked at: rain, storms and snow with it. Its time was not compared with D655's.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).
+
+**Revisit if:** the maps get their own cirrus height. The soundings put its top at 16 km over Guam and 12.4 km over
+Hawaii; the game draws it at 10 km everywhere.
+
+## D657: the cirrus's fibres larger and softer, after satellite pictures (2026-12-16)
+
+**Asked for:** as D656; the user then made the account the satellite pictures need.
+
+**Measured:** Landsat 8 and 9, band 9 (the cirrus band, 30 m a pixel), one scene each of Guam, Hawaii, Borneo, Sicily, the
+Sahara and Arizona, 2025 and 2026, picked for thin cirrus: 5,375 patches of 5 km, the same sums as D656's. Medians of the
+scenes' medians, with their range:
+
+| | Landsat | D656 | D657 |
+|---|---|---|---|
+| Fibre width | 0.52 km (0.33 to 0.54) | 0.27 km | 0.45 km |
+| Fibre length | 0.90 km (0.42 to 1.05) | 0.54 km | 0.87 km |
+| Length to width | 1.7 (1.3 to 2.0) | 1.9 | 1.8 |
+| Detail against size, power | 1.07 (0.85 to 1.20) | 0.70 | 1.13 |
+
+So the photographs had the shape right and the size too small: from the ground the fine hairs stand out, and the
+pictures' own sharpening adds to them.
+
+**Decision:** the four sizes of fibre 1.90, 0.80, 0.34 and 0.14 km wide (1.45 to 0.11 before), the small ones weaker. The width is
+left a little under Landsat's for the fine hairs the photographs show.
+
+**Checked:** run aur_a, fair weather, 11:00 and 15:00: softer patches behind the low clouds, no shader errors.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).
+
+## D659: the high clouds in moonlight (2026-12-16)
+
+**Asked for:** "Is the cirrus too grey at night you think?"
+
+**Was:** at night the cirrus and the middle clouds were held at one neutral grey (0.07 and 0.08), whatever the moon did.
+Beside the low clouds, which the moon lights blue, it looked brown.
+
+**Decision:** the same moon's light on them as on the low clouds, with more of it round the moon, where ice throws light
+forward, and the night sky's own colour without one. How much is chosen, by eye: a faint blue veil the stars show through.
+
+**Checked:** Wake Island at 23:00, facing north, runs aur_g (too faint) and aur_h, no shader errors. Not looked at: the
+middle clouds' heaps at night, a moonless night, the dusk between.
+
+**Back:** NXR_SKY_DEFINES=OLD_NIGHT_HIGH_CLOUDS.

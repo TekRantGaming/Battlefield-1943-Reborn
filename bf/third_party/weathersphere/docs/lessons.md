@@ -502,3 +502,105 @@ use the fog the scene shows. Mix the two by the dust's share of what is carried.
 **Lesson:** a measured colour belongs to the weather it was captured in. Before reusing one, check which weather the
 capture showed, not only the time of day. Also: an additive fog layer taking a bright daytime fog colour washes the
 view out in a clear wind, so a daytime value needs its own check.
+
+## The snow on decks and bridges went with every shot
+
+**What went wrong:** the cover map left out models that had not stood still for a while, and knew a model by its shaders
+as well as its mesh and place. A muzzle flash makes the game light the world with other shaders for a few frames. Every
+model then looked new, so the map lost it, and the snow that lay on it.
+
+**Fix:** know a model by its mesh and place only.
+
+**Lesson:** never use a shader as part of an object's identity over time. Games swap shaders by the lights near an object,
+by distance and by effects. Test anything cached per object while firing and during explosions.
+
+## An object out of view, or not ready to draw, is not an object gone
+
+**What went wrong:** the cover map is made from the frame's own draws. An object that left the view and came back was
+treated as new and left out for half a second. An object drawn with a shader for the first time was left out until its
+pipeline was built. The snow on both went missing for that time.
+
+**Fix:** remember an object that has been at rest at a place, and accept it at once when it is back there. Do not read a
+map that some objects are missing from because they were not ready; keep the last whole one for a short, limited time.
+
+**Lesson:** a missing draw means "unknown", not "gone". Decide for each cache what happens when a draw is not seen.
+
+## Snow ended in straight lines on rocks, and lay on tank tracks
+
+**What went wrong:** on models, the snow was let in or kept out by the facing of each mesh face, so its edge followed the
+faces. Snow also lay on tracks and on lower sandbags, with something right above them: cover was only looked for from
+0.9 m up, and the tracks were a separate mesh the vehicle rule did not know.
+
+**Fix:** blend the facing over many places near the point, weighted to nothing at the rim. Look for cover close above the
+point in the depth buffer, and in the cover map on models only. Treat every part drawn at a vehicle's place as the vehicle.
+
+**Lesson:** a few samples turned by smooth noise do not hide steps; they draw curved ones. Use more samples in a fixed
+pattern that fade out at the rim. A coarse cover map cannot answer "what is right above this point" near the side of an
+object: it bares the ground round it. And one object on screen may be several meshes; check each part.
+
+## Rain rings never showed on the sea
+
+**What went wrong:** the rings were drawn where the depth buffer says the water is. The sea was not in that depth buffer,
+so the test compared the sea's surface with the sea floor and always failed.
+
+**Fix:** find the sea's surface first (its own depth, or its plane), and lay the rings there.
+
+**Lesson:** check which surfaces the depth a pass reads holds. Water is often left out. And test an effect at the distance
+it is made for: the first test camera stood 14 m above the water, past the distance where rings fade out.
+
+## A speedup of 14% that was not there
+
+**What went wrong:** the old shaders were timed by setting a debug switch. Setting any debug switch also turned the trimmed
+shader variants off, so the old way was slower for that reason alone. The speedups themselves gained nothing.
+
+**Fix:** time the old way against a run with a debug switch that does nothing. The shader speedups were taken out again.
+
+**Lesson:** compare two runs that differ in one thing only, and prove it with a run that should show no difference. Skipping
+a texture read does not have to make a shader faster. Keep a speedup only when it is measured.
+
+## Stripes on clouds under a low sun
+
+**What went wrong:** how much cloud lies toward the sun was kept in a volume of height slices and read between two of them.
+Under a low sun the light travels hundreds of metres between two slices, so a lit face took in some of the cloud behind it:
+none at a slice, most half way between. Each slice drew a stripe. One sample a slice added fainter ones.
+
+**Fix:** read only the next slice toward the light and sample the gap. Take more samples a slice while the sun is low.
+
+**Lesson:** a smooth read between two layers is only right when little changes between them. Measure the spacing along the
+light, not along the height. To find which part draws a pattern, switch the parts off one at a time.
+
+## A cloud layer that is never seen
+
+A layer's cover was compared straight with a noise map whose values lie between about 0.3 and 0.6. A cover of 12% asked for
+values over 0.88, which the map never has, so the layer was drawn every frame and never showed. Turn a cover into a level by
+how much of the map lies over it, and look at each layer alone once before trusting it.
+
+## Cirrus that looked smeared
+
+**What went wrong:** the pattern was bent by reading its offset from a fractal noise map. The map's fine detail is steep, so
+neighbouring points were pushed far apart and the pattern was drawn out into swirls.
+
+**Fix:** take the bend from smooth noise of one large size, and draw the fine fibres after it.
+
+**Lesson:** bend a pattern only by something smoother than the pattern. Look at photographs of the real thing first: cirrus
+is separate bands of short fibres lying across them, not long streaks over the whole sky.
+
+## High clouds in front of low ones
+
+**What went wrong:** distant low clouds were faded into "the sky behind them", and that sky already had the high clouds
+painted in. The fade laid them back over the low clouds. Soft high clouds hid it; sharp ones showed it.
+
+**Fix:** keep the open sky's colour from before the high clouds are painted, and fade into that.
+
+**Lesson:** haze lies in front of a cloud, so its colour must never hold anything that lies behind the cloud.
+
+## Cirrus like combed hair
+
+**What went wrong:** the fibres were drawn by eye from photographs taken at a slant. Seen from below, distance squeezes them,
+so they were made far too long and straight: five times as long as wide, where the real ones are under two.
+
+**Fix:** lay the photographs flat first. With the horizon in the picture and the cloud's height known, every point of the
+sky has its place on a map. Then put our own pattern through the same view and the same sums, and compare the two.
+
+**Lesson:** judge a flat layer from above, not in perspective. Compare ratios and how detail grows with size first: they
+hold even when the camera's zoom or the cloud's height is only roughly known.

@@ -176,6 +176,14 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_deck_depth, -1.0, "NativeXRenderer
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_shear, -1.0, "NativeXRenderer",
                       "How far the clouds' tops lean downwind, metres a metre up; below 0, from the wind (none to 30%, "
                       "0.45 at a gale) (D297)");
+// D654: the cloud layers by the weather, up to the cirrus. The weather is the match's (world_sync.cpp sets it).
+REXCVAR_DEFINE_INT32(native_x_renderer_cloud_weather, -1, "NativeXRenderer",
+                     "The weather the cloud layers are for: 0 fair, 1 rain and thunderstorm, 2 hurricane, 3 snow and "
+                     "blizzard, 4 dust and sandstorm; -1 from the weather here and the temperature (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_mid, -1.0, "NativeXRenderer",
+                      "The middle clouds' cover (altocumulus, altostratus), 0 to 1; below 0, the weather's (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_high, -1.0, "NativeXRenderer",
+                      "The high clouds' cover (cirrus, cirrostratus), 0 to 1; below 0, the weather's (D654)");
 // D298: the rain where the rain cloud is and the ground's wetness from it (the sky's rain map). Not synced to the match.
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_rain_here, -1.0, "NativeXRenderer",
                       "The rain falling everywhere, 0 none to 1 heavy; below 0, where the rain clouds and the storm are (D298)");
@@ -226,6 +234,15 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_shadows, true, "NativeXRenderer",
                     "The clouds cast their shadows on the ground by day (D214)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lightning, true, "NativeXRenderer",
                     "Lightning: a storm's flashes in the clouds, on the fog and on the ground");
+REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_history_depth, true, "NativeXRenderer",
+                    "D651: the clouds of the frames before are looked up where each cloud was, by its distance, the eye's "
+                    "way and the drift (off: by direction alone, so near clouds smear as the eye moves)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lightning_shared, true, "NativeXRenderer",
+                    "D649: with no storm on, a lightning strike is at one place in the world for every player (off: "
+                    "placed from the middle of the 4 km square each player is in)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_thunder_shelter, true, "NativeXRenderer",
+                    "D649: thunder and the rain's single hits follow the shelter you are in as they sound (off: the "
+                    "shelter at the moment they began)");
 REXCVAR_DEFINE_INT32(native_x_renderer_lightning_step, -1, "NativeXRenderer",
                      "D521: the lightning by a storm's intensity, set by the match's climate: -1 by the weather, 0 "
                      "none, 1 distant thunder only, 2 in the clouds only, 3 bolts too, 4 more bolts");
@@ -555,6 +572,22 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_tops_soft, true, "NativeXRenderer",
                     "D508: the snow lying on the tops of what stands (fence rails, sandbag walls, a tank's tracks) found "
                     "softly: the blocker map's four texels round the point blended, its lookup pushed by the world's "
                     "noise, so no white 0.5 m blocks and stairs on the far fences. Off: the nearest texel's top");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_deck_light, true, "NativeXRenderer",
+                    "D642: no snow build-up on the aircraft carriers' decks, a light broken speckle of it only (the owner: "
+                    "\"keep snow build-up off of the carrier deck, and just give it a light splattering instead\"). Off: "
+                    "the build-up there too");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_edges_soft, true, "NativeXRenderer",
+                    "D646: the lying snow's edge on a coarse model (a rock's large flat faces) soft and broken: how much a "
+                    "face looks up is blended with its neighbours' within 0.45 m. Off: cut along the faces' edges");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_open_above, true, "NativeXRenderer",
+                    "D647: snow builds up only on a face with nothing directly over it (the owner: \"any build-up only "
+                    "happens on an upward face that doesn't directly have another face or mesh above it\"): what stands "
+                    "0.35 to 1.5 m over a model in the blocker map, and on models and by vehicles what the view shows "
+                    "from 8 cm to 1 m over it. Off: only what is 0.9 m over it or more");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_steady_tops, true, "NativeXRenderer",
+                    "D641: what stands in the snow's blocker map is known by its mesh and place, not its shaders: a muzzle "
+                    "flash's or an explosion's light swaps those, and the snow on a carrier's deck or a bridge went with "
+                    "every shot. Off: as before");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_no_vehicle_lee, true, "NativeXRenderer",
                     "D507: while it snows the vehicles' bodies (the jeeps', tanks' and landing boat's) are left out of "
                     "the snow's blocker map (the owner: \"The snow particles look like they are drawing behind the "
@@ -2616,6 +2649,8 @@ void ExecuteDraw(const Command& c) {
     draw->SetSoftShadowFetchConstant(g_profile->soft_shadow_fetch_constant);  // D197
     draw->SetAoKeepOutShaders(g_profile->ao_keep_out_vertex_shaders,
                               std::size(g_profile->ao_keep_out_vertex_shaders));  // D432
+    draw->SetSnowBareModels(g_profile->snow_bare_models, std::size(g_profile->snow_bare_models));  // D647
+    draw->SetSnowLightModels(g_profile->snow_light_models, std::size(g_profile->snow_light_models));  // D642
     draw->SetSurfaceMaskShaders(g_profile->surface_mask_shaders, std::size(g_profile->surface_mask_shaders));  // D447
     draw->SetGrassTintShaders(g_profile->grass_tint_shaders, std::size(g_profile->grass_tint_shaders));  // D533
     if (!kernel || !kernel->memory() ||
@@ -2866,6 +2901,7 @@ void ExecuteDraw(const Command& c) {
       SetParityLightning(REXCVAR_GET(native_x_renderer_parity_lightning));  // D440
       SetSnowNoLightning(REXCVAR_GET(native_x_renderer_snow_no_lightning));  // D457
       SetSkyLightningStep(REXCVAR_GET(native_x_renderer_lightning_step));  // D521
+      SetWeatherFixes(REXCVAR_GET(native_x_renderer_lightning_shared), REXCVAR_GET(native_x_renderer_thunder_shelter));  // D649
       SetCloudShadows(REXCVAR_GET(native_x_renderer_cloud_shadows));  // D214
       SetStormSway(REXCVAR_GET(native_x_renderer_storm_sway));
       SetWindShake(REXCVAR_GET(native_x_renderer_wind_shake));  // D515
@@ -2882,6 +2918,8 @@ void ExecuteDraw(const Command& c) {
                    float(REXCVAR_GET(native_x_renderer_cloud_rain)));  // D293
       SetCloudKinds(float(REXCVAR_GET(native_x_renderer_cloud_deck)), float(REXCVAR_GET(native_x_renderer_cloud_deck_height)),
                     float(REXCVAR_GET(native_x_renderer_cloud_deck_depth)), float(REXCVAR_GET(native_x_renderer_cloud_shear)));  // D297
+      SetCloudLayers(REXCVAR_GET(native_x_renderer_cloud_weather), float(REXCVAR_GET(native_x_renderer_cloud_mid)),
+                     float(REXCVAR_GET(native_x_renderer_cloud_high)));  // D654
       SetOvercastLight(float(REXCVAR_GET(native_x_renderer_overcast_light)));  // D295
       // D317: the Christmas event's preset sets the snow's state quantities while it is on (christmas.h).
       float temperature = float(REXCVAR_GET(native_x_renderer_temperature));
@@ -4842,7 +4880,7 @@ void ApplyOpaqueEffects() {
         in.color = g_scene_color->texture;
         in.depth_srv = g_scene_depth->srv;
         g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.cloud_history_depth = REXCVAR_GET(native_x_renderer_cloud_history_depth); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
       }
       g_last_sky_in = in, g_last_sky_valid = true;
       // The fog waits for the game's water (ApplyFog).
@@ -5115,7 +5153,7 @@ void ApplyLateSky() {
     in.color = g_scene_color->texture;
     in.depth_srv = g_scene_depth->srv;
     g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.cloud_history_depth = REXCVAR_GET(native_x_renderer_cloud_history_depth); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
   }
   static bool said = false;
   if (!said) {
@@ -6391,7 +6429,8 @@ void ApplyFog() {
         g_device->context();  // (what was recorded is done before the fog reads it, and inside the section)
         return true;
       });
-      g_own_sky.BlockerDrawn(drawn);
+      const uint32_t missing = g_draw->TakeBlockerMissing();  // D643
+      g_own_sky.BlockerDrawn(drawn, REXCVAR_GET(native_x_renderer_snow_steady_tops) ? missing : 0);
     } else {
       g_draw->DrawBlockers(nullptr, nullptr, nullptr, 0, nullptr);  // (the kept draws let go)
     }
@@ -6523,6 +6562,9 @@ void ApplyFog() {
     g_fog_in.snow_brighter = REXCVAR_GET(native_x_renderer_snow_brighter);  // D499
     g_fog_in.snow_even = REXCVAR_GET(native_x_renderer_snow_even);  // D500
     g_fog_in.snow_off_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles);  // D504
+    g_fog_in.snow_deck_light = REXCVAR_GET(native_x_renderer_snow_deck_light);      // D642
+    g_fog_in.snow_edges_soft = REXCVAR_GET(native_x_renderer_snow_edges_soft);      // D646
+    g_fog_in.snow_open_above = REXCVAR_GET(native_x_renderer_snow_open_above);      // D647
     g_fog_in.snow_tops_soft = REXCVAR_GET(native_x_renderer_snow_tops_soft);  // D508
     g_fog_in.snow_march = REXCVAR_GET(native_x_renderer_snow_march);  // D501
     g_fog_in.wind_fog = REXCVAR_GET(native_x_renderer_wind_fog);  // D503
@@ -8268,12 +8310,16 @@ void ExecutePresent(const Command& c) {
     const bool runoff_mask = (REXCVAR_GET(native_x_renderer_runoff_keep_out) && wet_here) || puddle_mask;
     // D504: and the vehicles' bodies at 0.8 in its alpha while snow lies (no lying snow on them).
     const bool snow_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles) && g_own_sky.SnowGrassTarget() > 0.001f;
-    g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles,
+    const bool snow_deck = REXCVAR_GET(native_x_renderer_snow_deck_light) && g_own_sky.SnowGrassTarget() > 0.001f;  // D642
+    g_draw->SetSurfaceMaskSnowLight(snow_deck);
+    g_draw->SetBlockerSkipGrass(REXCVAR_GET(native_x_renderer_snow_open_above) && g_own_sky.SnowGrassTarget() > 0.001f);  // D647
+    g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles || snow_deck,
                            uint8_t((snow_mask ? 7 : 0) | (runoff_mask ? 8 : 0) | (cloth_mask ? 16 : 0) |
-                                   (snow_vehicles ? 32 : 0)));
+                                   (snow_vehicles ? 32 : 0) | (snow_deck ? 64 : 0)));
     g_draw->SetSurfaceMaskVehicles(puddle_mask);
     g_draw->SetSurfaceMaskSnowVehicles(snow_vehicles);
     g_draw->SetSurfaceMaskNear(REXCVAR_GET(native_x_renderer_surface_mask_near));  // D527
+    g_draw->SetBlockerByPlace(REXCVAR_GET(native_x_renderer_snow_steady_tops));  // D641
     // D507: no vehicle in the blocker map while snow falls or lies (no bare lee behind a tank, no flakes ended in it).
     g_draw->SetBlockerSkipVehicles(REXCVAR_GET(native_x_renderer_snow_no_vehicle_lee) &&
                                    (g_own_sky.SnowGrassTarget() > 0.001f || g_own_sky.SnowFallingHere() > 0.001f));

@@ -39,6 +39,13 @@ vec3 AirLight(float h) {
 // The haze's optical depth: a density a at the sea thinning by exp(-h / H), from the height h0 along dy for L metres.
 float haze_depth(float a, float H, float h0, float dy, float L) {
   float x = dy / H * L;
+#ifndef OLD_HAZE_DEPTH
+  // Join the exponents before a steep descent can overflow exp(-x). Keep the density below sea level.
+  float b = -max(h0, 0.0) / H;
+  if (abs(x) < 1e-3) return a * exp(b) * L;
+  return a * ((exp(b) - exp(min(b - x, 88.72))) / x) * L;
+#else
   float f = abs(x) < 1e-3 ? 1.0 : (1.0 - exp(-x)) / x;
   return a * exp(-max(h0, 0.0) / H) * L * f;
+#endif
 }

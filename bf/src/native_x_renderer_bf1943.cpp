@@ -54,6 +54,10 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     // its fetch constant, as the shadow map's s0 is D197's fetch constant 0). The colour map's fetch constant each.
     p.grass_tint_shaders[0] = {0xFCA2AAACEE8BA471ull, 2};
     p.grass_tint_shaders[1] = {0xCE3B31894DF18360ull, 1};
+    // D643: the same two with a point light (pointLightColor0, pointLightPos0 in their constant tables, the rest alike):
+    // the undergrowth near a muzzle flash or an explosion, its lime back for the frame. All four the game has.
+    p.grass_tint_shaders[2] = {0x09205C8411A3A138ull, 2};
+    p.grass_tint_shaders[3] = {0x5EF04B9976C9F523ull, 1};
     // D450: the roads' decals (the dirt roads and their tyre tracks drawn over the terrain; run cy_road on Wake: with
     // vertex shader 96250C119B870C4F's draws left out the tracks were gone and nothing else).
     p.surface_mask_shaders[2] = {0x96250C119B870C4Full, false, 2};
@@ -78,6 +82,22 @@ const native_x_renderer::Profile& NativeXRendererProfile() {
     p.surface_mask_shaders[9] = {0xC942FBC6EF02E2D5ull, false, 1 | 8};
     p.surface_mask_shaders[10] = {0x6581E327BA6721BFull, false, 1 | 8};
     p.surface_mask_shaders[11] = {0x97727DA4C171BA92ull, false, 1 | 8};
+    // D642: the American aircraft carrier: the largest draw at the carrier's place on Wake Island (run
+    // deck641's trace), the same from a kilometre off. Its deck's planks are a smaller draw at the same place.
+    p.snow_light_models[0] = {0x236DDCFC49AEF3FBull, 36354};
+    // D645 (the owner: "Bridges should have the same amount of speckling too"): the game's wooden bridge (COM_Bridge_t07:
+    // two on Wake Island, one on Iwo Jima), its two wood draws, near and far, by the index counts in its meshes' own
+    // tables (three a triangle). Coral Sea's StoneBridge is an arch of rock: its full snow (the owner's choice).
+    p.snow_light_models[1] = {0x4B8B6B4BD0495C2Full, 4407};
+    p.snow_light_models[2] = {0xEEC19BA05F3EBE75ull, 1767};
+    p.snow_light_models[3] = {0x4B8B6B4BD0495C2Full, 2574};
+    p.snow_light_models[4] = {0xEEC19BA05F3EBE75ull, 951};
+    // D647: the carriers are two models (D642 took them for one): the American's farther levels of detail, and the
+    // Japanese's three (main_US_F, main_Jap_F; no other mesh of the game has these counts).
+    p.snow_light_models[5] = {0, 24300}, p.snow_light_models[6] = {0, 14586};
+    p.snow_light_models[7] = {0, 43299}, p.snow_light_models[8] = {0, 28617}, p.snow_light_models[9] = {0, 16065};
+    // D647: the tanks' treads, meshes of their own (US_ShermanM4_Tracks, ChiHa_Tracks; no other mesh has their counts).
+    p.snow_bare_models[0] = {0, 2496}, p.snow_bare_models[1] = {0, 2538};
     // D485 (the owner: "Let's also skip sandbags getting the wetness shader. They'll just keep their dark tint when
     // wet."): the sandbags, cloth (16): the wet's darkening only, no puddle on their flat tops, no sheen, film or
     // beads. Their one vertex shader (run ro20 at Guadalcanal's jeep spawn: with E3AD39B45EE2220E skipped every

@@ -4,7 +4,7 @@
 //! The sky's CPU maths (`weathersphere_core::sky`) through the C interface: the physical sky and its palette, the
 //! time of day's light, the world's light under the clouds, the cover's curves, sRGB.
 
-use weathersphere_core::sky::{self, CloudCover, DistanceFog, PhysPalette, SkyLight, V3, WorldLight, WorldTune};
+use weathersphere_core::sky::{self, CloudCover, CloudLayers, DistanceFog, PhysPalette, SkyLight, V3, WorldLight, WorldTune};
 
 use crate::guarded;
 
@@ -14,6 +14,8 @@ pub type WsSkyLight = SkyLight;
 pub type WsWorldTune = WorldTune;
 pub type WsWorldLight = WorldLight;
 pub type WsCloudCover = CloudCover;
+/// D654.
+pub type WsCloudLayers = CloudLayers;
 pub type WsDistanceFog = DistanceFog;
 
 /// sRGB to linear light (`sky::to_linear`).
@@ -138,6 +140,24 @@ pub extern "C" fn ws_cloud_cover(
     guarded(WsCloudCover::default(), || {
         sky::cloud_cover(cover_set, outside, deck_set, old_types)
     })
+}
+
+/// D654: the sky's cloud layers for a weather (`sky::cloud_layers`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_cloud_layers(kind: i32, amount: f32, cover_set: f32) -> WsCloudLayers {
+    guarded(WsCloudLayers::default(), || {
+        sky::cloud_layers(kind, amount, cover_set)
+    })
+}
+
+/// D654: between two skies (`CloudLayers::toward`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ws_cloud_layers_toward(
+    from: WsCloudLayers,
+    to: WsCloudLayers,
+    t: f32,
+) -> WsCloudLayers {
+    guarded(to, || from.toward(&to, t))
 }
 
 /// D444: the distance fog's haze (`sky::distance_fog`).
