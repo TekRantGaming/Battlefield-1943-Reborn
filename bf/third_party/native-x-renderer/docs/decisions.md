@@ -15676,3 +15676,18 @@ left a little under Landsat's for the fine hairs the photographs show.
 **Checked:** run aur_a, fair weather, 11:00 and 15:00: softer patches behind the low clouds, no shader errors.
 
 **Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).
+
+## D659: the high clouds in moonlight (2026-12-16)
+
+**Asked for:** "Is the cirrus too grey at night you think?"
+
+**Was:** at night the cirrus and the middle clouds were held at one neutral grey (0.07 and 0.08), whatever the moon did.
+Beside the low clouds, which the moon lights blue, it looked brown.
+
+**Decision:** the same moon's light on them as on the low clouds, with more of it round the moon, where ice throws light
+forward, and the night sky's own colour without one. How much is chosen, by eye: a faint blue veil the stars show through.
+
+**Checked:** Wake Island at 23:00, facing north, runs aur_g (too faint) and aur_h, no shader errors. Not looked at: the
+middle clouds' heaps at night, a moonless night, the dusk between.
+
+**Back:** NXR_SKY_DEFINES=OLD_NIGHT_HIGH_CLOUDS.

@@ -279,7 +279,14 @@ vec3 sky_color(vec3 rd) {
       float broad = pow(toward, 4.0), tight = pow(toward, 24.0);
       vec3 lit = layer_light(10000.0, broad) * (0.82 + 0.28 * sun_dir.w + (0.25 * broad + 0.55 * tight) * max(sun_dir.w, 0.3));
       lit *= 1.0 - 0.22 * c * c * (1.0 - tight);
+#ifndef OLD_NIGHT_HIGH_CLOUDS
+      // D659: at night the moon's light on it, as on the low clouds, and forward through the ice round the moon; the
+      // night sky's own without a moon. (A flat neutral grey before: brown beside the moonlit low clouds.)
+      float by_moon = pow(max(dot(rd, normalize(moon_dir.xyz)), 0.0), 8.0);
+      lit = max(lit, (moon_light.rgb * (0.65 + 1.2 * by_moon) + mid_color.rgb * 0.8) * night_amount);
+#else
       lit = max(lit, vec3(0.07) * night_amount);
+#endif
       // A sun dog in a plume 22 degrees to either side of a low sun, red toward it; the veil's whole ring, fainter.
       vec3 s = normalize(sun_dir.xyz);
       if (sun_dir.w > 0.0 && sun_cos > 0.85 && sun_cos < 0.97) {
@@ -315,7 +322,11 @@ vec3 sky_color(vec3 rd) {
       float round_sun = pow(max(sun_cos, 0.0), 40.0) * sun_dir.w;
       vec3 grey = mix(fog_color.rgb, mid_color.rgb, 0.5) * 0.9;
       vec3 top = layer_light(5000.0, pow(max(sun_cos, 0.0), 4.0)) * (0.80 + 0.30 * sun_dir.w + 0.5 * round_sun);
+#ifndef OLD_NIGHT_HIGH_CLOUDS
+      top = max(top, (moon_light.rgb * 0.75 + mid_color.rgb * 0.8) * night_amount);  // D659
+#else
       top = max(top, vec3(0.08) * night_amount);
+#endif
       sky = mix(sky, mix(grey, top, shade) * layers.y, c);
     }
   }
