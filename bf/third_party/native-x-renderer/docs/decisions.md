@@ -15691,3 +15691,19 @@ forward, and the night sky's own colour without one. How much is chosen, by eye:
 middle clouds' heaps at night, a moonless night, the dusk between.
 
 **Back:** NXR_SKY_DEFINES=OLD_NIGHT_HIGH_CLOUDS.
+
+## D664 — A flag capture's words on the HUD, not their key (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Problem.** Issue 140: a captured flag showed "CQ_StringForFlagCapture +30". The label the game gives its HUD for a
+capture, and for a capture's assist, is the key of its words in the game's text table. The table has its keys hashed in
+capitals, the lookup (sub_829B3750) hashes a key as it is written, and these are the only two keys found written in small
+letters too: never found, so the HUD showed the key. Nothing of ours is on that way; it looks like the game's own fault.
+
+**Decision.** In our hook on the HUD's score events (sub_8244DE18, auto_join.cpp) a label beginning with "CQ_" is looked
+up in capitals and the HUD is given its words, in the game's language. The words end in the points ("FLAG CAPTURE +30")
+and the HUD writes the points behind every label too: the words' own are cut off, so what shows is what was awarded. A
+key without words stays as it was. Our stats still count by the game's label.
+
+**Checked.** The Beach on Wake Island captured in play: the key before (run flagtext0); "FLAG CAPTURE +30 +30" with the
+capitals alone (flagtext1); "FLAG CAPTURE +30" now (flagtext2), and in Japanese (flagtext3). All six languages' words end
+in their points. The assist goes the same way but was not seen in play (it takes a second player).
