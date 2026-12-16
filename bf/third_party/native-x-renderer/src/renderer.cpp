@@ -226,6 +226,12 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_shadows, true, "NativeXRenderer",
                     "The clouds cast their shadows on the ground by day (D214)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lightning, true, "NativeXRenderer",
                     "Lightning: a storm's flashes in the clouds, on the fog and on the ground");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lightning_shared, true, "NativeXRenderer",
+                    "D649: with no storm on, a lightning strike is at one place in the world for every player (off: "
+                    "placed from the middle of the 4 km square each player is in)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_thunder_shelter, true, "NativeXRenderer",
+                    "D649: thunder and the rain's single hits follow the shelter you are in as they sound (off: the "
+                    "shelter at the moment they began)");
 REXCVAR_DEFINE_INT32(native_x_renderer_lightning_step, -1, "NativeXRenderer",
                      "D521: the lightning by a storm's intensity, set by the match's climate: -1 by the weather, 0 "
                      "none, 1 distant thunder only, 2 in the clouds only, 3 bolts too, 4 more bolts");
@@ -2884,6 +2890,7 @@ void ExecuteDraw(const Command& c) {
       SetParityLightning(REXCVAR_GET(native_x_renderer_parity_lightning));  // D440
       SetSnowNoLightning(REXCVAR_GET(native_x_renderer_snow_no_lightning));  // D457
       SetSkyLightningStep(REXCVAR_GET(native_x_renderer_lightning_step));  // D521
+      SetWeatherFixes(REXCVAR_GET(native_x_renderer_lightning_shared), REXCVAR_GET(native_x_renderer_thunder_shelter));  // D649
       SetCloudShadows(REXCVAR_GET(native_x_renderer_cloud_shadows));  // D214
       SetStormSway(REXCVAR_GET(native_x_renderer_storm_sway));
       SetWindShake(REXCVAR_GET(native_x_renderer_wind_shake));  // D515

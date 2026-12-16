@@ -91,7 +91,12 @@ void main() {
         vec3 m = pt_kit_middle(e, d.w);
         vec2 q = a.xz - m.xz;
         float l = length(q);
+#ifndef OLD_RAIN_CYLINDER_WRAP
+        if (hw > 0.0 && l > 3.0 * hw) a.xz = m.xz + q * ((mod(l + hw, 2.0 * hw) - hw) / l);
+        else if (l > hw) a.xz = m.xz - q * ((2.0 * hw - l) / l);
+#else
         if (l > hw) a.xz = m.xz - q * ((2.0 * hw - l) / l);
+#endif
       } else {
         a.xz -= 2.0 * hw * floor((rel + hw) / (2.0 * hw));
       }

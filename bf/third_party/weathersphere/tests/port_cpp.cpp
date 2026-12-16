@@ -11,6 +11,7 @@
 #include <string>
 
 #include "port/buffet_input.h"
+#include "port/storm_wander.h"
 #include "port/weather_mix.h"
 #include "port/weather_state_codec.h"
 #include "weathersphere.h"
@@ -120,6 +121,29 @@ int main() {
     Expect(groups.size() == 1 && groups[0][0] == 0.0f, "a group of players");
     float x, z, reach;
     Expect(ws::MapArea({{0.0, 0.0}, {200.0, 0.0}}, x, z, reach) && x == 100.0f && reach == 400.0f, "the level's middle");
+  }
+
+  // A wet change to and from Soft keeps both ends and moves smoothly.
+  {
+    const int line = 0, soft = 0;
+    auto check = [&](int from, int to) {
+      ws::WanderConfig config;
+      config.interval_min = config.interval_max = 200.0;
+      for (int i = 0; i < ws::kLevelCount; ++i) config.weights[i] = i == to ? 1.0f : 0.0f;
+      ws::StormWander w;
+      const auto start = ws::Values(line, from), end = ws::Values(line, to);
+      w.Start(line, from, start, 1, config);
+      Expect(w.Step(200.0) && w.To() == to, "the change began");
+      Expect(std::fabs(w.Now().weather - start.weather) < 1e-4f, "the change's start");
+      for (int i = 0; i < 140; ++i) {
+        const float before = w.Now().weather;
+        w.Step(0.5);
+        Expect(std::fabs(w.Now().weather - before) <= 0.01f, "no jump in weather");
+      }
+      Expect(std::fabs(w.Now().weather - end.weather) < 1e-4f, "the change's end");
+    };
+    check(soft, ws::kLevelFull);
+    check(ws::kLevelFull, soft);
   }
 
   // The buffeting: calm air leaves the sticks, rough air moves them.

@@ -834,6 +834,9 @@ namespace {
 // 0 none, 1 to 4 Light to Full (WeatherSphere lightning.rs step_stream). The player's own switch still turns it off.
 std::atomic<int> g_lightning_step{-1};
 }  // namespace
+void SetWeatherFixes(bool strike_place, bool voice_shelter) {  // D649
+  ws_set_fixes((strike_place ? WS_FIX_STRIKE_PLACE : 0u) | (voice_shelter ? WS_FIX_VOICE_SHELTER : 0u));
+}
 void SetSkyLightningStep(int step) { g_lightning_step.store(std::clamp(step, -1, 4), std::memory_order_relaxed); }
 namespace {
 std::atomic<bool> g_parity_lightning{true};  // D440
@@ -4145,7 +4148,8 @@ void Sky::PrepareSnowShelter(const Inputs& in, SkyConstantBlock& k) {
       d.Name = "NativeXRenderer sky snow shelter map";
       d.Type = RESOURCE_DIM_TEX_2D;
       d.Width = d.Height = kShelterSize;
-      d.Format = TEX_FORMAT_RGBA16_FLOAT;
+      // (D648: whole floats, as the rain map's: halves lost a light snowfall's steps over half a cover.)
+      d.Format = SkyDefined("OLD_SHELTER_HALF") ? TEX_FORMAT_RGBA16_FLOAT : TEX_FORMAT_RGBA32_FLOAT;
       d.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS;
       device_->CreateTexture(d, nullptr, &shelter_[i]);
     }

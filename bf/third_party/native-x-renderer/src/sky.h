@@ -811,6 +811,7 @@ namespace renderer {
 bool ParityStrikeAt(const WsParityStrike& st, float place[3], float eye[3]);
 }  // namespace renderer
 // D521: the lightning by the match's storm intensity: -1 by the weather, 0 none, 1 to 4 Light to Full.
+void SetWeatherFixes(bool strike_place, bool voice_shelter);  // D649: the strikes' place, the thunder's shelter
 void SetSkyLightningStep(int step);
 void SetCloudShadows(bool on);  // D214: the clouds' shadows on the ground
 void SetSkyDisco(const Disco& disco);  // Community Night 1 (native_x_renderer.h SetDisco)

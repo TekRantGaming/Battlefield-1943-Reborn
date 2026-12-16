@@ -48,7 +48,12 @@ void main() {
     bool near_box = e_bubble[e].x < 12.0;
     float share = near_box ? rho * (1.0 - far_t) / 36.0 : (dist <= 30.0 ? 0.4 * far_t : 0.0) / 0.45;
     float h2 = float(pt_hash(uint(c.w) * 2246822519u + 3u) >> 8) / 16777216.0;
+#ifndef OLD_SNOW_ZERO_SHARE
+    // D648: none at all where the snow has no share (the soft edge let one in eighty through, faint).
+    alpha *= share > 0.0 ? clamp((share - h2) / 0.05 + 0.5, 0.0, 1.0) : 0.0;
+#else
     alpha *= clamp((share - h2) / 0.05 + 0.5, 0.0, 1.0);
+#endif
     if (alpha <= 1e-4) return;
   }
   bool bolt = e_spawn2[e].w > 2.5;

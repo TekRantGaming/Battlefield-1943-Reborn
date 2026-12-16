@@ -121,6 +121,8 @@ REXCVAR_DEFINE_DOUBLE(bf_world_storm_wander_max, 300.0, "BF1943/World",
                       "D522: the longest time between a wandering storm's changes, seconds (the reference data's: 300)");
 REXCVAR_DEFINE_DOUBLE(bf_world_storm_wander_blend, 0.35, "BF1943/World",
                       "D522: how long a wandering storm's change takes, as a share of its interval (measured: 0.35)");
+REXCVAR_DEFINE_BOOL(bf_world_storm_wander_soft, true, "BF1943/World",
+                    "D649: a wandering storm leaves and reaches its calm level smoothly (off: its weather jumps there)");
 REXCVAR_DEFINE_DOUBLE(bf_world_temperature, 15.0, "BF1943/World",
                       "The match's air temperature, degrees C: under about 2 what falls is snow (all of it under -1)");
 REXCVAR_DEFINE_DOUBLE(bf_world_dust, 0.0, "BF1943/World",
@@ -908,6 +910,7 @@ class Host {
       config.interval_min = REXCVAR_GET(bf_world_storm_wander_min);
       config.interval_max = REXCVAR_GET(bf_world_storm_wander_max);
       config.transition = REXCVAR_GET(bf_world_storm_wander_blend);
+      config.soft_ends = REXCVAR_GET(bf_world_storm_wander_soft);  // D649
 #if defined(BF_DEV_TOOLS)
       // BF_DEV_STORM_WANDER=min,max,blend (tests): a short timer (the match's server gets no test cvars).
       if (const char* v = std::getenv("BF_DEV_STORM_WANDER"))

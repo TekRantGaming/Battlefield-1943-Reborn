@@ -1582,7 +1582,16 @@ void main() {
         t_end = t_from;
       }
     }
+#ifndef OLD_CURTAIN_ABOVE
+    // From above, enter the curtains where their density starts, keeping the storm's nearer limit.
+    if (eye_h >= base) {
+      if (rd.y < 0.0) t_from = max(t_from, (eye_h - 1.1 * base) / -rd.y);
+      else t_from = t_end;
+    }
+    if (t_end > t_from) {
+#else
     if (t_end > t_from && eye_h < base) {
+#endif
 //@ext sky.fog_ps.6
       int n = (fog_off & 8192) != 0 && (fog_off & 16384) == 0 ? 10 : 20;
       // (D298: under rain cells alone, no storm, 12: their curtains are fainter and dithered over the frames; the march
@@ -2563,7 +2572,13 @@ void main() {
     snow_c *= mix(specks, mix(0.2, 0.58, pd), smoothstep(0.03, 0.15, foot_d)) * SNOW_DECK;
   }
   vec3 snow_mix = vec3(0.0);  // (D637: FV_SNOW_READ's: what the snow and the white grass lay over the scene)
+#ifndef OLD_SNOW_WET_LATE
+  // Roads, foliage and deck speckles can uncover wet ground after snow_wet was saved.
+  if (snow_wet_set) snow_wet = min(snow_wet, snow_c);
   if (FV_SNOW_OUT) {
+#else
+  if (FV_SNOW_OUT) {
+#endif
 #ifdef FV_SNOW_OUT_DECL
     // (D637: as the composite below lays them: the snow over the scene by its cover, then the white grass over what
     // shows through it.)
@@ -2770,6 +2785,44 @@ void main() {
   }
   }
   // (D622: the lying snow's changes to the wet look, as they were made inside it.)
+#if !defined(OLD_SEA_RINGS) && !defined(OLD_WET_GLOSS)
+  // D648: the rain's rings on the sea ("Rings should only be on water and puddles", D446): the sea is not in the depth
+  // this pass reads (P is the sea's floor there), so the wet look's own rings above never came on it. On the sea's
+  // surface as the reflections find it: its draws' depth, or its plane without them. The flipbook's rings alone (the
+  // drops' own are born on the land).
+  if (FV_WET && rain_map_on && (fog_off & 131072) != 0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05) {
+    float ts = eye_h / -rd.y;
+    bool sea_here;
+    if (mod(ssr.z, 10.0) > 0.5) {
+      float sea_d = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
+      sea_here = sea_d > 0.0 && (nothing || sea_d >= 0.998 * depth);
+      if (sea_here) ts = fog_b.x / sea_d * rl;
+    } else {
+      sea_here = nothing || ts <= L + 0.2 + 0.002 * L;
+    }
+    if (sea_here && ts > 1.2 && ts < 30.0) {
+      vec3 S = eye_world.xyz + rd * ts;
+      float inside;
+      float sea_rain = RainMapAt(S.xz, inside).r * (1.0 - snow_share);
+      float foot = ts * length(normalize(ViewRay(gl_FragCoord.xy + vec2(1.0, 0.0))) - rd) / max(abs(rd.y), 0.15);
+      float rip_lod = log2(max(foot, 1e-4) / (2.5 / 128.0));
+      if (sea_rain > 0.01 && rip_lod < 4.5) {
+        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+        vec2 rs = WetRipple(S.xz, max(sea_rain, 0.6), 0.0, precip_a.x, clamp(rip_lod, 0.0, 4.0)) *
+                  (1.0 - smoothstep(3.0, 4.5, rip_lod)) * mix(0.7, 0.35, smoothstep(10.0, 12.0, ts));
+        float tilt = dot(rs, -rd.xz / max(length(rd.xz), 1e-5));
+        float fres = 0.04 + 0.96 * pow(clamp(1.0 - abs(rd.y), 0.0, 1.0), 5.0);
+        vec3 sky_hi = mix(horizon_color.rgb, zenith_color.rgb, 0.8) * view.z;
+        float fade = (1.0 - Covered(S + vec3(0.0, 0.3, 0.0))) * (1.0 - smoothstep(20.0, 30.0, ts)) *
+                     smoothstep(0.0, 0.2, sea_rain);
+        float k = 12.0 * (0.35 + fres);  // (the puddles' rings' strength)
+        gloss.rgb += clamp(max(tilt, 0.0) * k, 0.0, 1.0) * max(sky_hi, 2.0 * here) * fade;
+        wet *= 1.0 - clamp(max(-tilt, 0.0) * k * 0.8, 0.0, 0.7) * fade;
+      }
+    }
+  }
+#endif
   if (snow_wet_set) {
     wet = mix(wet, 1.0, snow_wet);
     wet_tint *= 1.0 - snow_wet;

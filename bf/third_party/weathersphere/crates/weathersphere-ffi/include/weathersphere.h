@@ -581,6 +581,12 @@ float ws_air_haze(float density, float haze, bool old);
 /* ---- The lightning (lightning.rs; D192, D208, D211, D212, D213, D225, D232). All from the world's clock and fixed
  * seeds: every player of a match sees the same strikes. A null WsStrikeWorld: no storm, no players' groups. */
 
+/* Replaces the library's fix bits (all on by default). STRIKE_PLACE draws strikes from the world's origin
+ * without a storm. VOICE_SHELTER applies the current shelter gain to one-shots as they play. */
+#define WS_FIX_STRIKE_PLACE 1
+#define WS_FIX_VOICE_SHELTER 2
+void ws_set_fixes(uint32_t bits);
+
 #define WS_BOLT_PIECES 72 /* the most pieces a bolt has */
 /* One slot's flash. */
 typedef struct WsSlotFlash {

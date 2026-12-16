@@ -537,3 +537,23 @@ point in the depth buffer, and in the cover map on models only. Treat every part
 **Lesson:** a few samples turned by smooth noise do not hide steps; they draw curved ones. Use more samples in a fixed
 pattern that fade out at the rim. A coarse cover map cannot answer "what is right above this point" near the side of an
 object: it bares the ground round it. And one object on screen may be several meshes; check each part.
+
+## Rain rings never showed on the sea
+
+**What went wrong:** the rings were drawn where the depth buffer says the water is. The sea was not in that depth buffer,
+so the test compared the sea's surface with the sea floor and always failed.
+
+**Fix:** find the sea's surface first (its own depth, or its plane), and lay the rings there.
+
+**Lesson:** check which surfaces the depth a pass reads holds. Water is often left out. And test an effect at the distance
+it is made for: the first test camera stood 14 m above the water, past the distance where rings fade out.
+
+## A speedup of 14% that was not there
+
+**What went wrong:** the old shaders were timed by setting a debug switch. Setting any debug switch also turned the trimmed
+shader variants off, so the old way was slower for that reason alone. The speedups themselves gained nothing.
+
+**Fix:** time the old way against a run with a debug switch that does nothing. The shader speedups were taken out again.
+
+**Lesson:** compare two runs that differ in one thing only, and prove it with a run that should show no difference. Skipping
+a texture read does not have to make a shader faster. Keep a speedup only when it is measured.

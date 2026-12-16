@@ -11,5 +11,5 @@
 int main(void) {
   printf("WsSkyConstants %u, WsSunRaysConstants %u, WsCloudMassConstants %u bytes\n", (unsigned)sizeof(WsSkyConstants),
          (unsigned)sizeof(WsSunRaysConstants), (unsigned)sizeof(WsCloudMassConstants));
-  return sizeof(WsSkyConstants) == 7792 && sizeof(WsSunRaysConstants) == 128 && sizeof(WsCloudMassConstants) == 112 ? 0 : 1;
+  return sizeof(WsSkyConstants) == 7872 && sizeof(WsSunRaysConstants) == 128 && sizeof(WsCloudMassConstants) == 112 ? 0 : 1;
 }

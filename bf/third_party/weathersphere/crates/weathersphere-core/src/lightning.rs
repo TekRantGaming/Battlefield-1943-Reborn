@@ -22,6 +22,19 @@ use crate::cpp;
 use crate::maths::{lerp, smooth};
 use crate::noise::{split_mix, uniform};
 use crate::storm::{self, Storm};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+pub const WS_FIX_STRIKE_PLACE: u32 = 1;
+pub const WS_FIX_VOICE_SHELTER: u32 = 2;
+static FIXES: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub fn set_fixes(bits: u32) {
+    FIXES.store(bits, Ordering::Relaxed);
+}
+
+pub fn fixed(bit: u32) -> bool {
+    FIXES.load(Ordering::Relaxed) & bit != 0
+}
 
 /// The most pieces a bolt has (the fog shader's `bolt_seg` holds two vec4 a piece).
 pub const BOLT_PIECES: usize = 72;
@@ -75,6 +88,18 @@ fn flash_seeded(
     storm_strength: f32,
     world: &StrikeWorld,
     by_mass: bool,
+) -> Option<SlotFlash> {
+    flash_seeded_inner(s, seed, period, storm_strength, world, by_mass, fixed(WS_FIX_STRIKE_PLACE))
+}
+
+fn flash_seeded_inner(
+    s: i64,
+    seed: u64,
+    period: f64,
+    storm_strength: f32,
+    world: &StrikeWorld,
+    by_mass: bool,
+    strike_place: bool,
 ) -> Option<SlotFlash> {
     let mut f = SlotFlash::default();
     let mut state = seed ^ (s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -135,6 +160,11 @@ fn flash_seeded(
         if !(by_mass && !(w.count > 0 && near_group < 0.3)) && keep > smooth(0.3, 0.7, here) {
             return None;
         }
+        f.angle = ox.atan2(oz);
+        f.far = cpp::max((ox * ox + oz * oz).sqrt(), 1.0);
+    } else if strike_place && w.square != [0.0, 0.0] {
+        let ox = f.angle.sin() * f.far - w.square[0];
+        let oz = f.angle.cos() * f.far - w.square[1];
         f.angle = ox.atan2(oz);
         f.far = cpp::max((ox * ox + oz * oz).sqrt(), 1.0);
     }
@@ -685,6 +715,22 @@ mod tests {
             .filter(|i| sky_flash_at(f64::from(*i) * 0.1, 1.0, &w, false).light > 0.0)
             .count();
         assert!(lit > 100, "{lit}");
+    }
+
+    #[test]
+    fn a_strike_stays_in_the_same_world_place() {
+        let place = |square, fix| {
+            let w = StrikeWorld { square, ..StrikeWorld::default() };
+            let f = flash_seeded_inner(7, 0x1943, 5.0, 1.0, &w, false, fix).unwrap();
+            (square[0] + f.angle.sin() * f.far, square[1] + f.angle.cos() * f.far)
+        };
+        let distance = |fix| {
+            let a = place([0.0, 0.0], fix);
+            let b = place([4000.0, -4000.0], fix);
+            (a.0 - b.0).hypot(a.1 - b.1)
+        };
+        assert!(distance(true) < 1.0);
+        assert!(distance(false) > 4000.0);
     }
 
     #[test]

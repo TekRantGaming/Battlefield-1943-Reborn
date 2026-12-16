@@ -46,7 +46,11 @@ void main() {
     }
     vec4 d = texture(lensDropTex, qd);
     float life = fract(d.a - 0.3 * t);
+#ifndef OLD_LENS_DRY_EDGE
+    float shown = wet >= 0.01 ? smoothstep(0.0, 0.04, life) * (1.0 - smoothstep(0.9 * wet, wet, life)) : 0.0;
+#else
     float shown = smoothstep(0.0, 0.04, life) * (1.0 - smoothstep(0.9 * wet, wet, life)) * step(0.01, wet);
+#endif
     if (lens_sparse) {
       // D461 (the owner: "I think maybe it's too busy mainly because of the speed it's changing. The drips are warping
       // around like they are rain drop impacts"): each drop's turn was 3.3 s, a fifth of it shown: drops popped in and
@@ -65,7 +69,11 @@ void main() {
     b = vec3(0.0);
     float runs = clamp(clamp(view.z * rain.z, 0.0, 1.0) * precip_c.y + view.w * rain.w, 0.0, 1.0);  // (precip_c.y: the runs, facing level)
     // (D461: the runs slide at a third of the speed.)
+#ifndef OLD_LENS_RUN_WRAP
+    vec4 rr = texture(lensDripTex, vec2(q.x, (q.y - (lens_sparse ? 0.05 / 3.0 : 0.05) * precip_c.w) * 4.0));
+#else
     vec4 rr = texture(lensDripTex, vec2(q.x, (q.y - (lens_sparse ? 0.0167 : 0.05) * precip_c.w) * 4.0));
+#endif
     float trail = smoothstep(0.05, 0.5, rr.r) * step(1.0 - runs, h21(vec2(floor(q.x * 8.0), 3.0)) + 0.0001);
     r = vec3((rr.g * 2.0 - 1.0) * strength * trail * runs, 0.0, trail * runs);
   }

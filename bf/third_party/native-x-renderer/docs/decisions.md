@@ -15434,3 +15434,54 @@ crates, a pallet and a fence (run tank647b).
 upper ones, crates' lids, pallets and the open ground covered as before. Both switches together: fog and rain 0.64 ms
 against 0.57 ms on average over five turns each. Not seen: the Chi-Ha, Japan's deck (the log names its mesh), tyres.
 The march sees only what is on the screen: what hangs over a point but is out of view does not count in it.
+
+## D648: the weather's smaller faults, from a review of all its code (2026-12-15)
+
+**Why:** the owner, asked what to start with from the review: "Faults and speedups". The review read all of WeatherSphere;
+each claim was checked in the code before anything was changed.
+
+**Decision.** Each with the old way kept; those of the shaders by `NXR_SKY_DEFINES=` the name given:
+- The rain's rings on the sea (OLD_SEA_RINGS). D446 wanted them there, but the pass reads the sea's floor for its depth, so
+  the wet look's rings never came on it. They are laid on the sea's own surface now, the flipbook's only, to 30 m.
+- The far rain's curtains seen from above the cloud base (OLD_CURTAIN_ABOVE).
+- The haze's two exponents joined, so neither overflows in a blizzard from high up (OLD_HAZE_DEPTH).
+- The wet under lying snow held to the snow's own share (OLD_SNOW_WET_LATE).
+- Flakes drawn where the snow has no share (OLD_SNOW_ZERO_SHARE), and drops thrown out of the rain's volume when the eye
+  moves far in one step (OLD_RAIN_CYLINDER_WRAP).
+- Smooth steps written with their ends swapped, which GLSL leaves undefined: OLD_STAR_EDGE, OLD_STORM_EDGE,
+  OLD_LENS_BEAD_EDGE, OLD_LENS_RUN_EDGES, OLD_LENS_DRY_EDGE, OLD_WET_DROP_EDGES, OLD_FLARE_EDGES.
+- The jump of the runs on the lens when their clock wraps (OLD_LENS_RUN_WRAP).
+- The snow's shelter map in whole floats (OLD_SHELTER_HALF).
+
+**Result** (runs fix648, fix648r, fix648t, fix648v, fix648w on Wake Island: fair, a thunderstorm, a blizzard, the Christmas
+snow): the rings show within some 10 to 15 m of the eye. Every other view looks the same old and new. Not seen: the
+curtains from above, the haze's overflow, the lens's wrap and the rain's volume, which no view of these runs showed.
+
+## D649: lightning, thunder and the storm's ends (2026-12-15)
+
+**Why:** D648's review.
+
+**Decision.**
+- Lightning in weather without a storm was placed from each player's own position, so two players saw it in different
+  places. It is placed from the world's origin now (a storm's was shared already).
+  Switch: `native_x_renderer_lightning_shared`, on.
+- Thunder and the other single sounds follow the shelter over the player while they play, not only as they start.
+  Switch: `native_x_renderer_thunder_shelter`, on.
+- A wandering storm's speed eases in and out at the ends of its way. Switch: `bf_world_storm_wander_soft`, on (the host's).
+
+**Result:** by tests only (Rust 63, the C++ port 6, one of them new for the storm's ends). Not heard or seen in a match.
+
+## D650: speedups: the cloud noise kept, the shaders' taken out again (2026-12-15)
+
+**Why:** D648's words.
+
+**Decision.** The clouds' two noise volumes look each cell grid up once: 110 ms for 161 and 9 ms for 14, the bytes the same
+(compared by hash). Fifteen speedups of the shaders (reads skipped where their result is not used) are not in.
+
+**Tried:** old against new first gave clouds 10% and fog 14% cheaper. That was not the speedups: with any
+`NXR_SKY_DEFINES` set, the trimmed variants of D623 and D624 are off, so "old" ran the whole shaders. Against a run with a
+name that does nothing (NO_SUCH_SWITCH), fog and rain in the storm were 0.520 ms new and 0.512 old, the clouds' march 0.874
+and 0.857; in the blizzard fog was 0.669 both. In the Christmas snow 0.72 and 0.645 new against 0.643 and 0.612 old, the
+storm not at the same moment. Two of the ground fog and one of the fluid's were not measured apart and went too.
+
+**For the next one:** time an old way of a shader only against a run with a name that does nothing.

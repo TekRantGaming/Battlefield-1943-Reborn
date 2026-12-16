@@ -78,10 +78,13 @@ void StormWander::Blend() {
   now_.temperature = mix(a_.temperature, b_.temperature, a);
   now_.dust = mix(a_.dust, b_.dust, a);
   // The rain by its own curve, in precipitation (a dust storm has none: its weather stays as it is).
-  if (a_.weather < 0.55f && b_.weather < 0.55f)
+  if (a_.weather < 0.55f && b_.weather < 0.55f) {
     now_.weather = mix(a_.weather, b_.weather, a);
-  else
+  } else {
     now_.weather = WeatherOf(mix(Precipitation(a_.weather), Precipitation(b_.weather), rain));
+    if (config_.soft_ends)
+      now_.weather -= mix(std::max(0.55f - a_.weather, 0.0f), std::max(0.55f - b_.weather, 0.0f), a);
+  }
 }
 
 bool StormWander::Step(double dt) {

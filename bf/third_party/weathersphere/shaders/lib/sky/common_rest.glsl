@@ -19,7 +19,11 @@ vec3 stars(vec3 rd) {
   float mag = 0.35 + 0.65 * hash13(id + 3.3);
   float twinkle = 1.0 + 0.25 * sin(eye.w * (2.0 + 3.0 * h) + h * 400.0);
   vec3 tint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.9, 0.75), hash13(id + 91.7));
+#ifndef OLD_STAR_EDGE
+  return tint * (1.0 - smoothstep(0.02, 0.2, d)) * mag * mag * twinkle * 2.2;
+#else
   return tint * smoothstep(0.2, 0.02, d) * mag * mag * twinkle * 2.2;
+#endif
 }
 // The moon's face without a picture of it: a lit sphere with a few dark seas of noise.
 vec3 lunar_surface(vec2 uv) {
@@ -207,7 +211,11 @@ vec3 sky_color(vec3 rd) {
           // (D225: its sides fade over 40% of its width, 15% before; and it shows only out from under the storm, from
           // its rain shield's edge: under the shield's deck only a strip of it showed at the horizon, a flat dark slab
           // with hard ends, run stypeb0.)
+#ifndef OLD_STORM_EDGE
+          float amount = storm_b.x * (1.0 - smoothstep(0.6, 1.0, across)) * (1.0 - smoothstep(top * 0.93, max(top, 1e-6), el));
+#else
           float amount = storm_b.x * smoothstep(1.0, 0.6, across) * smoothstep(top, top * 0.93, el);
+#endif
           // (D226: none from near the cloud base up: drawn as from the ground, it stood from a plane over the clouds
           // as a dark slab out of the deck, run hurrup_a; up there the clouds below show the storm themselves.)
           float base_h = cloud.z * max(misc.z, 1e-3);
