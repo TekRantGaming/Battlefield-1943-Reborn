@@ -15485,3 +15485,56 @@ and 0.857; in the blizzard fog was 0.669 both. In the Christmas snow 0.72 and 0.
 storm not at the same moment. Two of the ground fog and one of the fluid's were not measured apart and went too.
 
 **For the next one:** time an old way of a shader only against a run with a name that does nothing.
+
+## D651: the clouds' history by distance, one read fewer, the high clouds in their place (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, of a review's list: "starting the clouds".
+
+**Decision.**
+- The frames blended into a cloud are looked up by the cloud's own distance and how far the eye and the wind moved it
+  (`cloud_move`, the sky's constants), not as if it were endlessly far. A history that lies more than 1 to 4 pixels off is
+  let go of. Off a still eye nothing is let go. In flight a frame's own share rises a quarter as fast as before.
+  Switches: `native_x_renderer_cloud_history_depth`, on; OLD_CLOUD_HISTORY.
+- Whether a billow faces the light is worked out from the two samples already taken toward it (25 and 70 m), not from a
+  third one at 50 m. Switch: OLD_CLOUD_SUNLIGHT.
+- The high clouds stay in their place when the eye moves sideways, take a low sun's colour at their own height, and the
+  cirrus is drawn behind the altocumulus. Switch: OLD_HIGH_CLOUDS.
+
+**Result** (run cl652, 17:18, half covered): the clouds' march 0.594 ms for 0.685 from the ground, 5 to 8% less in flight.
+The picture hardly changes. The high clouds could not be made out in any of the runs, so their part is not seen.
+
+**Tried:** letting go of the history by the difference in distance alone: ragged edges were grainy with a still eye (cl651).
+A flatter falloff of the light deep in a cloud: sunlit cloud lost a third of its warm area at sunset (cl652, cl653). Out.
+
+## D652: no stripes on sunlit clouds (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, with a picture: "The shadow striping is still in the clouds".
+
+**Cause:** the clouds' light cache (D292). Its slices are 52 m of height apart, which under a low sun is up to 430 m along the
+light. A read between two slices laid some of the cloud behind a lit face over it: none at a slice's height, most half way.
+With the cache off there are no stripes (run cl655_light), but the clouds' shade on each other past 480 m goes with it.
+
+**Decision.** Where the way between two slices is over 80 m (all of it from 160 m), only the next slice toward the light is
+read, and the march samples the gap itself. The cache takes four samples a slice there instead of one: with one, a slice's sum
+was off from the next one's, and fainter stripes were left in the shade (cl656). A high sun's clouds are as before.
+Switch: OLD_CLOUD_STRIPES.
+
+**Result** (run cl657, 17:42): no stripes. It costs about 0.4 ms in the march and 0.1 ms in the cache while the sun is low
+(2.01 ms for 1.62, 0.17 for 0.07), nothing while it is high.
+
+## D653: fuller, softer fair-weather clouds (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, of the reference data's clouds: "Our clouds should match that look", and "We just don't
+want to loose to much detail, as I think our clouds looked a bit more realistic".
+
+**Decision** (fair weather only; a storm's cloud as before; switch OLD_CLOUD_BODY):
+- A cloud fades where its shape is weak. Before, its edge was as solid as its middle, worn into crumbs.
+- The heaps are carved less deep (0.3 for 0.5), and the cloud is less dense to the view (0.07 for 0.16).
+- The default width is 1,900 m for 1,500. All the numbers are chosen by eye, not measured.
+
+**Result** (runs look_a and look_e, 10:00, cover 0.4): bigger heaps with whole edges and blue-grey feet, the fine lumps
+kept. The march is cheaper: about 1.5 ms for 1.85.
+
+**Tried:** one soft field in place of the heaps and the detail (look_b): too smooth, too large, far more of the sky covered.
+
+**Left:** small tufts still break up now and then.

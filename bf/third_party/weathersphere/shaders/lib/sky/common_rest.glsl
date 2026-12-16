@@ -115,6 +115,22 @@ vec3 CubeRay(vec2 px, float n) {
          : face < 4.5 ? vec3(st.x, -st.y, 1.0) : vec3(-st.x, -st.y, -1.0);
   return normalize(d);
 }
+#ifndef OLD_HIGH_CLOUDS
+// D651: A low sun can still reach the layer after it has set at sea level.
+vec3 high_cloud_light(float height) {
+  vec3 s = normalize(sun_dir.xyz);
+  float low = (1.0 - smoothstep(0.0, 0.35, s.y)) * (1.0 - sun_color.w);
+  if (low <= 0.0) return vec3(1.0);
+  vec3 tint;
+  if (phys.x > 0.5) {
+    vec3 p = vec3(0.0, PS_RG + height, 0.0);
+    tint = ps_to_sun(p, s);
+  } else {
+    tint = mix(horizon_color.rgb, sun_color.rgb, 0.5);
+  }
+  return mix(vec3(1.0), tint, low);
+}
+#endif
 vec3 sky_color(vec3 rd) {
   float up = clamp(rd.y, 0.0, 1.0);
   vec3 sky = mix(low_haze(), horizon_color.rgb, smoothstep(0.0, 0.1, up));
@@ -152,6 +168,39 @@ vec3 sky_color(vec3 rd) {
     sky = mix(sky, moon_tex * 1.35, disc * night_amount);
     sky += moon_color.rgb * (0.10 * pow(max(moon_cos, 0.0), 400.0) + 0.035 * pow(max(moon_cos, 0.0), 24.0)) * night_amount;
   }
+#ifndef OLD_HIGH_CLOUDS
+  // D651: Draw the farther layer first. Fade each away over the last 300 m.
+  float cirrus = moon_dir.w;
+  if (rd.y > 0.01 && cirrus > 0.0 && eye.y < 10000.0) {
+    float gap = 10000.0 - eye.y;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.6;
+    vec2 along = normalize(vec2(-0.97, -0.24));
+    vec2 cuv = vec2(dot(hit, along) / 60000.0, dot(hit, vec2(-along.y, along.x)) / 9000.0);
+    float n = texture(weatherTex, cuv).r * 0.65 + texture(weatherTex, cuv * 3.7 + 0.31).r * 0.35;
+    float c = smoothstep(1.0 - cirrus, 1.0 - cirrus + 0.35, n);
+    c *= smoothstep(0.01, 0.15, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      vec3 lit = high_cloud_light(10000.0) * (0.8 + 0.3 * sun_dir.w) * (1.0 - 0.93 * night_amount);
+      sky = mix(sky, lit, c * 0.55);
+    }
+  }
+  if (rd.y > 0.01 && layers.x > 0.0 && eye.y < 5000.0) {
+    float gap = 5000.0 - eye.y;
+    vec2 hit = eye.xz + rd.xz * (gap / rd.y) + drift.xy * 0.35;
+    float clump = smoothstep(0.35, 0.75, texture(weatherTex, hit / 26000.0 + 0.13).g);
+    float cells = texture(weatherTex, hit / 2400.0).r * 0.55 + texture(weatherTex, hit / 700.0 + 0.41).g * 0.45;
+    float c = smoothstep(1.0 - layers.x, 1.0 - layers.x + 0.18, cells) * clump;
+    vec2 to_sun = normalize(sun_dir.xz + vec2(1e-4));
+    float lit = texture(weatherTex, (hit - to_sun * 60.0) / 700.0 + 0.41).g;
+    float shade = clamp(0.55 + (cells - lit) * 3.0, 0.25, 1.0);
+    c *= smoothstep(0.01, 0.12, rd.y) * smoothstep(0.0, 300.0, gap);
+    if (c > 0.0) {
+      vec3 grey = mix(fog_color.rgb, mid_color.rgb, 0.5) * 0.9;
+      vec3 top = high_cloud_light(5000.0) * (0.75 + 0.35 * sun_dir.w) * (1.0 - 0.92 * night_amount);
+      sky = mix(sky, mix(grey, top, shade) * layers.y, c * 0.85);
+    }
+  }
+#else
   // D211: altocumulus, a mid-level layer 5 km up (the user, 19 Nov 2026: "Clouds should be able to form on multiple
   // altitude layers, including cirrus high above"): small rounded cells in patches (two of the weather map's scales),
   // drifting slower than the low clouds, their tops lit toward the sun, grey beneath.
@@ -168,6 +217,7 @@ vec3 sky_color(vec3 rd) {
     vec3 top = vec3(1.0) * (0.75 + 0.35 * sun_dir.w) * (1.0 - 0.92 * night_amount);
     sky = mix(sky, mix(grey, top, shade) * layers.y, c * 0.85);
   }
+#endif
   // D212: the hurricane's wall seen from outside it: the low layer's own clouds fade into the horizon's haze a few
   // degrees up, so a storm a few kilometres off did not show. Toward the storm, over the angle its dense part takes,
   // its towers at the eyewall (3 km tall as it forms, 10 km at full strength; the anvil's flat top): dark blue-grey
@@ -226,6 +276,7 @@ vec3 sky_color(vec3 rd) {
       }
     }
   }
+#ifdef OLD_HIGH_CLOUDS  // (D651: drawn before the nearer layers now, above)
   // Cirrus: the ray to a plane 10 km up, the weather map stretched along the upper wind into streaks.
   float cirrus = moon_dir.w;
   if (rd.y > 0.01 && cirrus > 0.0) {
@@ -237,5 +288,6 @@ vec3 sky_color(vec3 rd) {
     c *= smoothstep(0.01, 0.15, rd.y);
     sky = mix(sky, vec3(1.0) * (0.8 + 0.3 * sun_dir.w) * (1.0 - 0.93 * night_amount), c * 0.55);
   }
+#endif
   return sky;
 }

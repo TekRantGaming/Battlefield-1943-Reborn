@@ -52,6 +52,33 @@ float CloudLightRead(vec3 p, vec3 ls, float from, out float od) {
   od = max(v, 0.0);
   return w;
 }
+// D652 (the user, 16 Dec 2026: "The shadow striping is still in the clouds"): under a low sun the light's way from one
+// of the cache's slices to the next is long (52 m of height are 430 m along it at 7 degrees), and reading between two of
+// them laid a share of the cloud behind a lit face over it, none at a slice's height and most half way: a stripe a
+// slice. How much the cache is read another way then: as it is (0) to a way of 80 m between slices, all (1) from 160.
+float CloudLightSlant(vec3 ls) {
+  return smoothstep(80.0, 160.0, cloud_light_b.y / float(max(textureSize(cloudLightTex, 0).z, 1)) / normalize(vec3(ls.x, max(ls.y, 0.12), ls.z)).y);
+}
+// That other way: the next slice toward the light alone, at its own height, and in `gap` how far along the light it lies
+// past `from` (what is between, the march reads itself). Where the near volume gives way to the far one, one of the two
+// by `pick` (0 to 1, another each frame). The same reach as CloudLightRead's, which the caller has.
+float CloudLightNext(vec3 p, vec3 ls, float from, float pick, out float gap) {
+  float y_lo = cloud_light_b.x, span = max(cloud_light_b.y, 1.0);
+  vec3 l2 = normalize(vec3(ls.x, max(ls.y, 0.12), ls.z));
+  vec2 e = p.xz + l2.xz * ((y_lo + span - p.y) / l2.y);
+  float c0 = max(cloud_light.z, 1.0);
+  vec2 o0 = abs(e - cloud_light_b.zw * c0);
+  bool near = pick < 1.0 - smoothstep(cloud_light_c.z, cloud_light_c.z + max(cloud_light_c.w, 1.0), max(o0.x, o0.y));
+  float n = float(max(near ? textureSize(cloudLightTex, 0).z : textureSize(cloudLightFarTex, 0).z, 1));
+  float h = p.y + from * l2.y, k = max(ceil((h - y_lo) / span * n - 0.5), 0.0);
+  float y_k = k < n ? y_lo + (k + 0.5) * span / n : y_lo + span;  // (over the highest slice's middle: to the top, none past it)
+  gap = max(y_k - h, 0.0) / l2.y;
+  if (k >= n) return 0.0;
+  float wz = (k + 0.5) / n;
+  float v = near ? textureLod(cloudLightTex, vec3(e / (max(cloud_light.y, 1.0) * c0), wz), 0.0).r
+                 : textureLod(cloudLightFarTex, vec3(e / (float(max(textureSize(cloudLightFarTex, 0).x, 1)) * max(cloud_light_d.x, 1.0)), wz), 0.0).r;
+  return isnan(v) || isinf(v) ? 0.0 : max(v, 0.0);
+}
 // Where the ray crosses the cloud layer; false when it does not.
 bool cloud_shell(vec3 cam, vec3 rd, out float t0, out float t1) {
   float base_altitude = cloud.z, top = cloud.w + 400.0;

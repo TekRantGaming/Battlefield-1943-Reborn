@@ -557,3 +557,14 @@ shader variants off, so the old way was slower for that reason alone. The speedu
 
 **Lesson:** compare two runs that differ in one thing only, and prove it with a run that should show no difference. Skipping
 a texture read does not have to make a shader faster. Keep a speedup only when it is measured.
+
+## Stripes on clouds under a low sun
+
+**What went wrong:** how much cloud lies toward the sun was kept in a volume of height slices and read between two of them.
+Under a low sun the light travels hundreds of metres between two slices, so a lit face took in some of the cloud behind it:
+none at a slice, most half way between. Each slice drew a stripe. One sample a slice added fainter ones.
+
+**Fix:** read only the next slice toward the light and sample the gap. Take more samples a slice while the sun is low.
+
+**Lesson:** a smooth read between two layers is only right when little changes between them. Measure the spacing along the
+light, not along the height. To find which part draws a pattern, switch the parts off one at a time.

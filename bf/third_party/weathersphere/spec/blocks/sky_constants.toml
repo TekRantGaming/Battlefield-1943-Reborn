@@ -12,7 +12,7 @@ c = "WsSkyConstants"
 rust = "SkyConstants"
 set = 0
 binding = 0
-size = 7872
+size = 7888
 doc = "The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky."
 glsl_comments = true
 comment_column = 29
@@ -411,3 +411,7 @@ doc = "D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0
 [[field]]
 name = "wind_fog_b"
 doc = "D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused"
+
+[[field]]
+name = "cloud_move"
+doc = "D651: what to add to a cloud's place relative to the eye (world axes, m of the world) for its place relative to the last frame's eye, when it was there: xyz the eye's way since the last frame and the clouds' own drift together; w 1: to be used (0: the clouds' history goes by direction alone)"

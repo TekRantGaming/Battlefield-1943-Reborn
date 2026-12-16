@@ -221,7 +221,7 @@ impl Default for ParticleConstants {
 
 /// The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky.
 ///
-/// The GLSL block `SkyConstants` (std140, 7872 bytes; `spec/blocks/sky_constants.toml`).
+/// The GLSL block `SkyConstants` (std140, 7888 bytes; `spec/blocks/sky_constants.toml`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyConstants {
@@ -416,11 +416,13 @@ pub struct SkyConstants {
     pub wind_fog: [f32; 4],
     /// D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused
     pub wind_fog_b: [f32; 4],
+    /// D651: what to add to a cloud's place relative to the eye (world axes, m of the world) for its place relative to the last frame's eye, when it was there: xyz the eye's way since the last frame and the clouds' own drift together; w 1: to be used (0: the clouds' history goes by direction alone)
+    pub cloud_move: [f32; 4],
 }
 
 impl SkyConstants {
     /// Its size in bytes (std140).
-    pub const SIZE: usize = 7872;
+    pub const SIZE: usize = 7888;
 
     /// All zero.
     pub const ZERO: Self = Self {
@@ -514,6 +516,7 @@ impl SkyConstants {
         snow_f: [0.0; 4],
         wind_fog: [0.0; 4],
         wind_fog_b: [0.0; 4],
+        cloud_move: [0.0; 4],
     };
 }
 
@@ -631,7 +634,7 @@ mod tests {
 
     #[test]
     fn sky_constants_layout() {
-        assert_eq!(size_of::<SkyConstants>(), 7872);
+        assert_eq!(size_of::<SkyConstants>(), 7888);
         assert_eq!(offset_of!(SkyConstants, inv), 0);
         assert_eq!(offset_of!(SkyConstants, eye), 48);
         assert_eq!(offset_of!(SkyConstants, to_ndc), 64);
@@ -722,6 +725,7 @@ mod tests {
         assert_eq!(offset_of!(SkyConstants, snow_f), 7824);
         assert_eq!(offset_of!(SkyConstants, wind_fog), 7840);
         assert_eq!(offset_of!(SkyConstants, wind_fog_b), 7856);
+        assert_eq!(offset_of!(SkyConstants, cloud_move), 7872);
     }
 
     #[test]

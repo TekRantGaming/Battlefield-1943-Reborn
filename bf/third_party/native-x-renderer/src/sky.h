@@ -86,6 +86,7 @@ class Sky {
     bool curtains_off = false;  // D639: the rain's far shafts (the snow's far curtains) left out (the Christmas event)
     bool snow_split = true;  // D637: the lying snow in its own pass (NXR_SNOW_SPLIT=0 not; BF_SNOW_SPLIT_AB by turns)
     bool cloud_full = false;  // BF_CLOUD_VARIANT_AB (tests, D624): the whole clouds' march this frame, not its variant
+    bool cloud_history_depth = true;  // D651 (native_x_renderer_cloud_history_depth)
     bool checker_clouds = false;  // half the cloud texels marched a frame (native_x_renderer_cloud_checkerboard)
     bool wet_gloss = true;  // D433: the wet ground's gloss (native_x_renderer_wet_gloss; kFogPS's flag 1024)
     // D434, D437: what the weather's particles drew last frame (1 the near rain, 2 the near snow): kFogPS's flags 2048
@@ -715,6 +716,7 @@ class Sky {
   Diligent::RefCntAutoPtr<Diligent::ITexture> over_tex_[2];
   float cloud_eye_[3] = {};
   bool cloud_eye_valid_ = false;
+  float cloud_drift_then_[2] = {};  // D651: the clouds' drift in the last frame they were marched
   int history_now_ = 0;
   bool history_valid_ = false;
   float last_forward_[3][3] = {};
@@ -827,7 +829,7 @@ void SetPhysicalSky(bool on);
 // D293: big, low cumulus: the clouds' size set apart from their base's height (native_x_renderer_cloud_width: the
 // width of the clouds' shape across, metres; native_x_renderer_cloud_depth: the layer's depth, metres), and the rain
 // cloud's state (native_x_renderer_cloud_rain: 0 none to 1 heavy; below 0, from the weather).
-constexpr float kCloudWidthDefault = 1500.0f, kCloudDepthDefault = 1500.0f;
+constexpr float kCloudWidthDefault = 1900.0f, kCloudDepthDefault = 1500.0f;
 void SetCloudSize(float width, float depth, float rain);
 // D297: the cloud types (the upgrade list's sixth step): the broken deck's cover (native_x_renderer_cloud_deck: 0 none to
 // 1 closed; below 0, from the cover setting: none to 55%, closed at 95%), its base and depth (metres; below 0 or 0, half

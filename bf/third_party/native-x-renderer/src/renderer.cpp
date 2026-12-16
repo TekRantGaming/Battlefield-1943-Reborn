@@ -226,6 +226,9 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_shadows, true, "NativeXRenderer",
                     "The clouds cast their shadows on the ground by day (D214)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lightning, true, "NativeXRenderer",
                     "Lightning: a storm's flashes in the clouds, on the fog and on the ground");
+REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_history_depth, true, "NativeXRenderer",
+                    "D651: the clouds of the frames before are looked up where each cloud was, by its distance, the eye's "
+                    "way and the drift (off: by direction alone, so near clouds smear as the eye moves)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lightning_shared, true, "NativeXRenderer",
                     "D649: with no storm on, a lightning strike is at one place in the world for every player (off: "
                     "placed from the middle of the 4 km square each player is in)");
@@ -4867,7 +4870,7 @@ void ApplyOpaqueEffects() {
         in.color = g_scene_color->texture;
         in.depth_srv = g_scene_depth->srv;
         g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.cloud_history_depth = REXCVAR_GET(native_x_renderer_cloud_history_depth); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
       }
       g_last_sky_in = in, g_last_sky_valid = true;
       // The fog waits for the game's water (ApplyFog).
@@ -5140,7 +5143,7 @@ void ApplyLateSky() {
     in.color = g_scene_color->texture;
     in.depth_srv = g_scene_depth->srv;
     g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.cloud_history_depth = REXCVAR_GET(native_x_renderer_cloud_history_depth); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
   }
   static bool said = false;
   if (!said) {

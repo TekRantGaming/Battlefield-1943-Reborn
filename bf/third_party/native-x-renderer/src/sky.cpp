@@ -404,7 +404,7 @@ float CoverCycle(float set) {
 }  // namespace
 
 // The block (sky_block.h): WeatherSphere's, the extensions' fields in its slots 2 and 3 (their files assert theirs).
-static_assert(sizeof(SkyConstantBlock) == 7872 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
+static_assert(sizeof(SkyConstantBlock) == 7888 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
 static_assert(sizeof(SkyConstantBlock::wake_seg) == Sky::Inputs::kWakeSegments * 2 * 16, "wake_seg holds two vec4 a piece");
 static_assert(offsetof(::WsSkyConstants, bolt) == 592, "the bolt (WeatherSphere's slot 1 default) at its place");
 
@@ -6176,9 +6176,23 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
       const float dx = in.eye[0] - cloud_eye_[0], dy = in.eye[1] - cloud_eye_[1], dz = in.eye[2] - cloud_eye_[2];
       moved = std::sqrt(dx * dx + dy * dy + dz * dz) / std::max(k.misc[2], 1e-3f);
     }
+    // D651: where a cloud was beside the last frame's eye: the eye's own way and the clouds' drift (they go toward
+    // -drift; its wrap, every few hours, leaves one frame without). The history is looked up there (resolve_ps).
+    if (in.cloud_history_depth && cloud_eye_valid_) {
+      const float gx = (k.drift[0] - cloud_drift_then_[0]) * k.misc[2], gz = (k.drift[1] - cloud_drift_then_[1]) * k.misc[2];
+      if (std::fabs(gx) < 100.0f && std::fabs(gz) < 100.0f) {
+        k.cloud_move[0] = in.eye[0] - cloud_eye_[0] + gx;
+        k.cloud_move[1] = in.eye[1] - cloud_eye_[1];
+        k.cloud_move[2] = in.eye[2] - cloud_eye_[2] + gz;
+        k.cloud_move[3] = 1.0f;
+      }
+    }
     std::memcpy(cloud_eye_, in.eye, sizeof(cloud_eye_));
+    cloud_drift_then_[0] = k.drift[0], cloud_drift_then_[1] = k.drift[1];
     cloud_eye_valid_ = true;
-    k.misc[3] = std::clamp(0.1f + moved / 20.0f, 0.1f, 0.6f);
+    // (D651: looked up by distance, the history is good in flight too: a quarter of that rise, so the march's grain is
+    // blended away on near clouds' edges. Chosen, not measured.)
+    k.misc[3] = std::clamp(0.1f + moved / (k.cloud_move[3] > 0.5f ? 80.0f : 20.0f), 0.1f, 0.6f);
     // D223: while lightning lights the clouds and for a little after, most of this frame (with a tenth, a flash of a
     // fifth of a second hardly showed in them before it was gone).
     if (k.flash[3] > 0.003f) cloud_flash_at_ = in.seconds;
