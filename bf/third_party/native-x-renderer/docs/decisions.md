@@ -15598,3 +15598,38 @@ under rain and storms, a storm's sky at sunset.
 **Back:** NXR_SKY_DEFINES=OLD_CIRRUS (layers as D654), OLD_SUNSET (the sky's and the low sun's colours), OLD_CLOUD_FADE.
 
 **Revisit if:** measured cirrus data (satellite pictures in the cirrus band) gives the sizes.
+
+## D656: the cirrus to the measure of photographs (2026-12-16)
+
+**Asked for** (the user, 16 Dec 2026): "like we did for cloud shape and generation, can we use real radar and available data
+for realistic cirrus?"
+
+**Sources:** weather radar hardly sees cirrus. Satellite pictures in the cirrus band (Landsat, band 9) are to follow;
+first: eleven of the user's photographs with the horizon in view, balloon soundings for the height (10.9 km, the
+median top of the layer moist enough for ice), and the published law of how cirrus detail grows with its size
+(Hogan and Kew).
+
+**Measured:** each photograph laid flat as a map at that height, ours through the same view and the same sums. Medians:
+
+| | Photographs | D655 | D656 |
+|---|---|---|---|
+| Fibre width, in patches of 5 km | 0.32 km | 0.24 km | 0.32 km |
+| Fibre length | 0.56 km | 1.16 km | 0.60 km |
+| Length to width | 1.75 | 5.2 | 2.0 |
+| Detail against size, power (the law: 0.67) | 0.72 | 0.66 | 0.74 to 0.78 |
+
+**Decision:** `cirrus_at` drawn anew: four sizes of fibre, 1.45 to 0.11 km wide, the smaller the longer for their width; they
+move the band's edge (a fringe) and shade its inside half as much as before; a faint grain in places instead of the regular
+ripples, which made a chequer where they crossed the fibres. At most 12 noise reads a pixel (13 before).
+
+**How sure:** the zoom of each photograph is known only as 23 to 35 mm, and the height is a median, not that day's. Taken as
+23 or 35 mm instead of 28, the photographs' widths, lengths and ratio move by up to 13%, the power between 0.68 and 0.72. Some low cloud is in the pictures. The
+bands' own size, their cover and the contrast are still chosen, not measured.
+
+**Checked:** run cir_e, 10:00, 14:00, 17:00 and 18:00, fair weather: fringed patches behind the low clouds, no shader errors.
+Not looked at: rain, storms and snow with it. Its time was not compared with D655's.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).
+
+**Revisit if:** the maps get their own cirrus height. The soundings put its top at 16 km over Guam and 12.4 km over
+Hawaii; the game draws it at 10 km everywhere.

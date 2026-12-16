@@ -593,3 +593,14 @@ painted in. The fade laid them back over the low clouds. Soft high clouds hid it
 **Fix:** keep the open sky's colour from before the high clouds are painted, and fade into that.
 
 **Lesson:** haze lies in front of a cloud, so its colour must never hold anything that lies behind the cloud.
+
+## Cirrus like combed hair
+
+**What went wrong:** the fibres were drawn by eye from photographs taken at a slant. Seen from below, distance squeezes them,
+so they were made far too long and straight: five times as long as wide, where the real ones are under two.
+
+**Fix:** lay the photographs flat first. With the horizon in the picture and the cloud's height known, every point of the
+sky has its place on a map. Then put our own pattern through the same view and the same sums, and compare the two.
+
+**Lesson:** judge a flat layer from above, not in perspective. Compare ratios and how detail grows with size first: they
+hold even when the camera's zoom or the cloud's height is only roughly known.

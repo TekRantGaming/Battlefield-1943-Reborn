@@ -149,6 +149,35 @@ vec3 layer_light(float height, float round_sun) {
   c = mix(c, vec3(1.0, 0.82, 0.45), 0.6 * round_sun * smoothstep(-1.0, 2.0, e) * (1.0 - smoothstep(6.0, 16.0, e)));
   return c * max(smoothstep(-3.5, 2.5, e), 0.0);
 }
+#ifndef OLD_CIRRUS_FIBRES
+// D656: cirrus, to the measure of photographs. Eleven of the user's, with the horizon in view, laid flat as a map at the
+// height the soundings give (10.9 km): soft bands a few km wide, fringed with short fibres 1.75 times as long as wide
+// (D655's came out 5.2), the detail growing with its size by a power of 0.7 (two thirds in the literature). So four
+// sizes of fibre, the smaller the longer for their width; they move the band's edge and shade its inside; here and there
+// a grain. `p` km on the layer, `px` the km a pixel covers (what is finer fades out: no shimmer), `cover` the share of
+// the sky it takes.
+float cirrus_at(vec2 p, float px, float cover) {
+  float level = 0.73 - 0.45 * cover;
+  vec2 q = p + (vec2(vnoise(p / 30.0 + vec2(3.1, 7.7)), vnoise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
+  vec2 u = vec2(dot(q, vec2(0.9689, 0.2474)), dot(q, vec2(-0.2474, 0.9689)));
+  float d = 0.5 * (vnoise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) + vnoise(u / vec2(17.0, 7.0) + vec2(5.2, 2.4))) - level;
+  if (d < -0.33) return 0.0;  // (The fibres reach 0.24 past the edge, the edge 0.09.)
+  vec2 f = q + (vec2(vnoise(p / 7.0 + vec2(21.0, 4.0)), vnoise(p / 7.0 + vec2(2.0, 31.0))) - 0.5) * 3.0;
+  f = vec2(dot(f, vec2(0.2190, 0.9757)), dot(f, vec2(-0.9757, 0.2190)));
+  float fine = (vnoise(f / vec2(1.885, 1.45) + vec2(0.1, 0.0)) - 0.5) * 0.45 * (1.0 - smoothstep(0.319, 1.305, px));
+  if (px < 0.558) fine += (vnoise(f / vec2(1.116, 0.62) + vec2(3.2, 5.3)) - 0.5) * 0.40 * (1.0 - smoothstep(0.136, 0.558, px));
+  if (px < 0.243) fine += (vnoise(f / vec2(0.702, 0.27) + vec2(6.3, 10.6)) - 0.5) * 0.35 * (1.0 - smoothstep(0.059, 0.243, px));
+  if (px < 0.099) fine += (vnoise(f / vec2(0.396, 0.11) + vec2(9.4, 15.9)) - 0.5) * 0.30 * (1.0 - smoothstep(0.024, 0.099, px));
+  float body = smoothstep(-0.09, 0.20, d + fine * 0.315);
+  if (body <= 0.0) return 0.0;
+  float grain = 0.0;
+  if (px < 0.45) {
+    float gate = smoothstep(0.35, 0.65, vnoise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.45, px));
+    if (gate > 0.0) grain = (vnoise(q / vec2(0.62, 0.46) + vec2(9.0, 2.0)) - 0.5) * 0.30 * gate;
+  }
+  return body * (0.5 + 0.5 * smoothstep(-0.45, 0.55, fine + grain + (d - 0.1) * 0.5));
+}
+#else
 // D655: cirrus. Wide bands of it with clear sky between; in them short fibres at a slant to the band, four sizes
 // of them, bent by slow swirls, each reaching its own way out of the band's edge, which so looks combed; here and there
 // fine ripples across. `p` km on the layer, `px` the km a pixel covers (what is finer fades out: no shimmer), `cover`
@@ -178,6 +207,7 @@ float cirrus_at(vec2 p, float px, float cover) {
   float c = body * (0.22 + 0.78 * smoothstep(0.2, 0.8, t));
   return mix(c, 1.0, 0.30 * smoothstep(-0.30, 0.0, big) * smoothstep(0.10, 0.34, fine));
 }
+#endif
 #endif
 #ifndef OLD_SUNSET
 // D655: with the sun low the tables' three colours lose their green to the ozone, and the sky came out magenta from the
