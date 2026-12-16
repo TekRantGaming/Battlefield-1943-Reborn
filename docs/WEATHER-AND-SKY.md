@@ -313,6 +313,10 @@ follow the storm as it builds, the cloud cover setting moves them all, and a cha
 `native_x_renderer_cloud_weather` (the match sets it), `native_x_renderer_cloud_mid` and `_cloud_high` set them by hand.
 `NXR_SKY_DEFINES=OLD_CLOUD_LAYERS`: one rule for every weather, as before.
 
+Since D655 the cirrus is drawn as plumes of short fibres with clear sky between, and each layer takes the light of its own
+height: after sunset the low clouds go dark first and the cirrus last, through gold, peach and pink.
+`NXR_SKY_DEFINES=OLD_CIRRUS`, `OLD_SUNSET` and `OLD_CLOUD_FADE` bring back the earlier looks.
+
 ## The storm: a thunderstorm or a hurricane
 
 Since D208 the match's weather is a storm over the level, local to where it is (`storm.h`). Since D224 it has a type,

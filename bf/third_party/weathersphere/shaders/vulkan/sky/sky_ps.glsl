@@ -29,6 +29,9 @@ void main() {
       float by_day = smoothstep(-2.0, 4.0, degrees(asin(clamp(s.y, -1.0, 1.0))));
       vec3 c = by_day > 0.0 ? air_sky(to, s) : vec3(0.0);
       if (by_day < 1.0) c = mix(phys_sky(to, s), c, by_day);
+#ifndef OLD_SUNSET
+      c = dusk_green(c, s.y);
+#endif
       out_color = vec4(c, 1.0);
       return;
     }
@@ -88,6 +91,7 @@ void main() {
 #endif
   if (cube) g_sun_keep = 0.0;
   vec3 sky = sky_color(rd);
+  vec3 open_sky = g_open_sky;
   // D307: under the horizon where nothing is drawn (past the sea's own draws, which end a few kilometres out) the sky
   // gave its horizon's haze. From the ground that is a sliver at the horizon; from a plane it is most of the view under
   // it, and a white field stood past a hard rim of drawn sea, behind the clouds below. There, from 2 degrees down (5.7
@@ -135,7 +139,15 @@ void main() {
     base_seen *= clamp((base_world - eye.y) / max(0.5 * base_world, 1.0), 0.0, 1.0);
   }
 #endif
+  // D655 (the user, 16 Dec 2026: "The cirrus is drawing in front of the low clouds."): `sky` has the cirrus and the
+  // middle clouds in it, so the fade laid them back over the low clouds (40% at 6 degrees up under a 450 m base). What
+  // the low cloud hides now fades into the open sky alone; what shows past it stays as it is.
+  // NXR_SKY_DEFINES=OLD_CLOUD_FADE: as before.
+#ifndef OLD_CLOUD_FADE
+  if (rd.y > 0.0) seen = mix(sky * clouds.a + open_sky * (1.0 - clouds.a), seen, exp(-base_seen / max(rd.y, 1e-3) / 30000.0));
+#else
   if (rd.y > 0.0) seen = mix(sky, seen, exp(-base_seen / max(rd.y, 1e-3) / 30000.0));
+#endif
   // Under the weather's whole cover the deck is one flat grey seen from below ("Sky box does this when the camera
   // looks up to the sky", 14 Nov 2026: nothing but a grey field): lighter and darker patches are laid over it, as an
   // overcast's base has, drifting with the clouds.

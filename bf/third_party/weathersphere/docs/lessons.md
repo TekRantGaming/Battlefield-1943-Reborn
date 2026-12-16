@@ -574,3 +574,22 @@ light, not along the height. To find which part draws a pattern, switch the part
 A layer's cover was compared straight with a noise map whose values lie between about 0.3 and 0.6. A cover of 12% asked for
 values over 0.88, which the map never has, so the layer was drawn every frame and never showed. Turn a cover into a level by
 how much of the map lies over it, and look at each layer alone once before trusting it.
+
+## Cirrus that looked smeared
+
+**What went wrong:** the pattern was bent by reading its offset from a fractal noise map. The map's fine detail is steep, so
+neighbouring points were pushed far apart and the pattern was drawn out into swirls.
+
+**Fix:** take the bend from smooth noise of one large size, and draw the fine fibres after it.
+
+**Lesson:** bend a pattern only by something smoother than the pattern. Look at photographs of the real thing first: cirrus
+is separate bands of short fibres lying across them, not long streaks over the whole sky.
+
+## High clouds in front of low ones
+
+**What went wrong:** distant low clouds were faded into "the sky behind them", and that sky already had the high clouds
+painted in. The fade laid them back over the low clouds. Soft high clouds hid it; sharp ones showed it.
+
+**Fix:** keep the open sky's colour from before the high clouds are painted, and fade into that.
+
+**Lesson:** haze lies in front of a cloud, so its colour must never hold anything that lies behind the cloud.

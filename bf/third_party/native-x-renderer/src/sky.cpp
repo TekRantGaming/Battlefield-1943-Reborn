@@ -1860,6 +1860,11 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
     auto rgb = [](const float* c) { return Rgb{c[0], c[1], c[2]}; };
     day_zenith = rgb(p.zenith), day_mid = rgb(p.mid), day_horizon = rgb(p.horizon), day_fog = rgb(p.fog);
     sun_color = rgb(p.sun);
+    // D655: the low clouds' last light: a salmon red (the user's photographs of 15 Dec 2026), not the pure red three
+    // colours through so deep an air leave, which came out magenta over the sky's blue. Chosen, not measured.
+    static const bool old_sunset = SkyDefined("OLD_SUNSET");
+    if (!old_sunset) sun_color = Mix(sun_color, Mix({1.0f, 0.68f, 0.63f}, {1.0f, 0.82f, 0.64f}, Smooth(0.0f, 4.0f, el)),
+                                     0.8f * (1.0f - Smooth(3.0f, 10.0f, el)));
   }
   k.phys[0] = physical ? 1.0f : 0.0f, k.phys[1] = haze, k.phys[3] = deep;
   const float moon_up = Smooth(0.0f, 0.2f, -to_sun[1]);

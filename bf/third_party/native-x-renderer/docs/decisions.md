@@ -15563,3 +15563,38 @@ sky's cost from the ground is the same within the runs' noise (1.8 to 2.2 ms of 
 
 **Not seen:** the storm itself overhead (only the sky round it), and the Christmas event's sky. A sheet high up dims the
 sun's disc but not the light on the ground.
+
+## D655: cirrus as plumes, each cloud layer lit by its height (2026-12-16)
+
+**Asked for** (the user, 16 Dec 2026): "The cirrus look wrong. Don't we have a realistic spec for those?", with
+120 photographs of one winter afternoon and sunset; and "The cirrus is drawing in front of the low clouds."
+
+**What was wrong:**
+- D654 bent the cirrus by the weather map itself. Its fine octaves are steep, so the pattern was drawn out into smears.
+- Every layer took nearly the same light at sunset. In the photographs the light leaves the low clouds first and the
+  cirrus last.
+- The sky turned magenta under a sun near the horizon.
+- The far low clouds fade into the sky behind them (D238), and that sky had the cirrus in it: 40% of it was laid back
+  over a cloud 6 degrees up.
+
+**Decision:**
+- `cirrus_at` (lib/sky/common_rest.glsl): wide bands with clear sky between, short fibres at a slant to them in four
+  sizes, combed edges, ripples across in places. All of it is smooth value noise, each size faded out where a pixel covers
+  more than it. The cover is still the weather's.
+- `layer_light`: white, gold, peach, pink, dark, by the sun's height as the layer sees it (3.2 degrees past the horizon
+  at 10 km, 2.3 at 5 km).
+- Brighter toward the sun; a sun dog at 22 degrees in a plume, a faint ring in the veil.
+- The middle clouds bent by smooth noise, and their small heaps faded to their mean far off.
+- `dusk_green`: with a low sun the sky's green is no less than the mean of its red and blue. The low clouds' last sun is
+  salmon.
+- The far low clouds fade into the sky without the upper layers (`g_open_sky`).
+
+**The numbers:** the sizes, colours and strengths are chosen after the photographs, not measured.
+
+**Checked:** runs cir_a to cir_d, 10:00 to 18:25, the sun on four sides. The whole sky pass without the clouds' march takes
+0.14 ms at 1280x720 (no run against the old one was made). Not looked at: the sun dog and the ring close up, the veil
+under rain and storms, a storm's sky at sunset.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS (layers as D654), OLD_SUNSET (the sky's and the low sun's colours), OLD_CLOUD_FADE.
+
+**Revisit if:** measured cirrus data (satellite pictures in the cirrus band) gives the sizes.
