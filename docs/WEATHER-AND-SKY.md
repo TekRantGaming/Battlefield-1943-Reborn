@@ -315,7 +315,7 @@ follow the storm as it builds, the cloud cover setting moves them all, and a cha
 
 Since D655 the cirrus is drawn as plumes of short fibres with clear sky between, and each layer takes the light of its own
 height: after sunset the low clouds go dark first and the cirrus last, through gold, peach and pink.
-Since D656 the fibres have the size and shape measured from photographs.
+Since D656 and D657 the fibres have the shape and size measured from photographs and Landsat pictures.
 `NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES`, `OLD_CIRRUS`, `OLD_SUNSET` and `OLD_CLOUD_FADE` bring back the earlier looks.
 
 ## The storm: a thunderstorm or a hurricane

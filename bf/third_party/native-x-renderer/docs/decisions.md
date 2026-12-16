@@ -15633,3 +15633,28 @@ Not looked at: rain, storms and snow with it. Its time was not compared with D65
 
 **Revisit if:** the maps get their own cirrus height. The soundings put its top at 16 km over Guam and 12.4 km over
 Hawaii; the game draws it at 10 km everywhere.
+
+## D657: the cirrus's fibres larger and softer, after satellite pictures (2026-12-16)
+
+**Asked for:** as D656; the user then made the account the satellite pictures need.
+
+**Measured:** Landsat 8 and 9, band 9 (the cirrus band, 30 m a pixel), one scene each of Guam, Hawaii, Borneo, Sicily, the
+Sahara and Arizona, 2025 and 2026, picked for thin cirrus: 5,375 patches of 5 km, the same sums as D656's. Medians of the
+scenes' medians, with their range:
+
+| | Landsat | D656 | D657 |
+|---|---|---|---|
+| Fibre width | 0.52 km (0.33 to 0.54) | 0.27 km | 0.45 km |
+| Fibre length | 0.90 km (0.42 to 1.05) | 0.54 km | 0.87 km |
+| Length to width | 1.7 (1.3 to 2.0) | 1.9 | 1.8 |
+| Detail against size, power | 1.07 (0.85 to 1.20) | 0.70 | 1.13 |
+
+So the photographs had the shape right and the size too small: from the ground the fine hairs stand out, and the
+pictures' own sharpening adds to them.
+
+**Decision:** the four sizes of fibre 1.90, 0.80, 0.34 and 0.14 km wide (1.45 to 0.11 before), the small ones weaker. The width is
+left a little under Landsat's for the fine hairs the photographs show.
+
+**Checked:** run aur_a, fair weather, 11:00 and 15:00: softer patches behind the low clouds, no shader errors.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).

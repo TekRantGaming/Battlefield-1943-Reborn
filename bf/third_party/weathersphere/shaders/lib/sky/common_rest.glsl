@@ -164,10 +164,11 @@ float cirrus_at(vec2 p, float px, float cover) {
   if (d < -0.33) return 0.0;  // (The fibres reach 0.24 past the edge, the edge 0.09.)
   vec2 f = q + (vec2(vnoise(p / 7.0 + vec2(21.0, 4.0)), vnoise(p / 7.0 + vec2(2.0, 31.0))) - 0.5) * 3.0;
   f = vec2(dot(f, vec2(0.2190, 0.9757)), dot(f, vec2(-0.9757, 0.2190)));
-  float fine = (vnoise(f / vec2(1.885, 1.45) + vec2(0.1, 0.0)) - 0.5) * 0.45 * (1.0 - smoothstep(0.319, 1.305, px));
-  if (px < 0.558) fine += (vnoise(f / vec2(1.116, 0.62) + vec2(3.2, 5.3)) - 0.5) * 0.40 * (1.0 - smoothstep(0.136, 0.558, px));
-  if (px < 0.243) fine += (vnoise(f / vec2(0.702, 0.27) + vec2(6.3, 10.6)) - 0.5) * 0.35 * (1.0 - smoothstep(0.059, 0.243, px));
-  if (px < 0.099) fine += (vnoise(f / vec2(0.396, 0.11) + vec2(9.4, 15.9)) - 0.5) * 0.30 * (1.0 - smoothstep(0.024, 0.099, px));
+  // (D657: the sizes and their shares after Landsat's cirrus band, six scenes from above; D656's were 1.45 to 0.11 km.)
+  float fine = (vnoise(f / vec2(2.47, 1.90) + vec2(0.1, 0.0)) - 0.5) * 0.57 * (1.0 - smoothstep(0.418, 1.71, px));
+  if (px < 0.72) fine += (vnoise(f / vec2(1.44, 0.80) + vec2(3.2, 5.3)) - 0.5) * 0.39 * (1.0 - smoothstep(0.176, 0.72, px));
+  if (px < 0.306) fine += (vnoise(f / vec2(0.884, 0.34) + vec2(6.3, 10.6)) - 0.5) * 0.25 * (1.0 - smoothstep(0.075, 0.306, px));
+  if (px < 0.126) fine += (vnoise(f / vec2(0.504, 0.14) + vec2(9.4, 15.9)) - 0.5) * 0.17 * (1.0 - smoothstep(0.031, 0.126, px));
   float body = smoothstep(-0.09, 0.20, d + fine * 0.315);
   if (body <= 0.0) return 0.0;
   float grain = 0.0;
