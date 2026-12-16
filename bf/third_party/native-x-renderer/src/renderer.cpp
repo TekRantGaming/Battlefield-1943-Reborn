@@ -176,6 +176,14 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_deck_depth, -1.0, "NativeXRenderer
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_shear, -1.0, "NativeXRenderer",
                       "How far the clouds' tops lean downwind, metres a metre up; below 0, from the wind (none to 30%, "
                       "0.45 at a gale) (D297)");
+// D654: the cloud layers by the weather, up to the cirrus. The weather is the match's (world_sync.cpp sets it).
+REXCVAR_DEFINE_INT32(native_x_renderer_cloud_weather, -1, "NativeXRenderer",
+                     "The weather the cloud layers are for: 0 fair, 1 rain and thunderstorm, 2 hurricane, 3 snow and "
+                     "blizzard, 4 dust and sandstorm; -1 from the weather here and the temperature (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_mid, -1.0, "NativeXRenderer",
+                      "The middle clouds' cover (altocumulus, altostratus), 0 to 1; below 0, the weather's (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_high, -1.0, "NativeXRenderer",
+                      "The high clouds' cover (cirrus, cirrostratus), 0 to 1; below 0, the weather's (D654)");
 // D298: the rain where the rain cloud is and the ground's wetness from it (the sky's rain map). Not synced to the match.
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_rain_here, -1.0, "NativeXRenderer",
                       "The rain falling everywhere, 0 none to 1 heavy; below 0, where the rain clouds and the storm are (D298)");
@@ -2910,6 +2918,8 @@ void ExecuteDraw(const Command& c) {
                    float(REXCVAR_GET(native_x_renderer_cloud_rain)));  // D293
       SetCloudKinds(float(REXCVAR_GET(native_x_renderer_cloud_deck)), float(REXCVAR_GET(native_x_renderer_cloud_deck_height)),
                     float(REXCVAR_GET(native_x_renderer_cloud_deck_depth)), float(REXCVAR_GET(native_x_renderer_cloud_shear)));  // D297
+      SetCloudLayers(REXCVAR_GET(native_x_renderer_cloud_weather), float(REXCVAR_GET(native_x_renderer_cloud_mid)),
+                     float(REXCVAR_GET(native_x_renderer_cloud_high)));  // D654
       SetOvercastLight(float(REXCVAR_GET(native_x_renderer_overcast_light)));  // D295
       // D317: the Christmas event's preset sets the snow's state quantities while it is on (christmas.h).
       float temperature = float(REXCVAR_GET(native_x_renderer_temperature));

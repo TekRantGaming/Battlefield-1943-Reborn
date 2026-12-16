@@ -736,6 +736,12 @@ class Sky {
   float weather_level_[2][65] = {};
   bool weather_levels_ = false;
   float WeatherLevel(int channel, float share_under) const;
+  // D654: the cloud layers now, following the weather's (ws_cloud_layers) over some seconds.
+  WsCloudLayers LayersNow(const Inputs& in, float cover_set, float outside);
+  WsCloudLayers layers_now_ = {};
+  bool layers_known_ = false;
+  uint32_t layers_snaps_ = 0;
+  std::chrono::steady_clock::time_point layers_at_ = {};
   bool failed_ = false, said_ = false, textures_made_ = false;
   // D623: the fog pass's variants (sky.cpp's FogVariantKey: the parts the frame's constants leave out for every pixel,
   // compiled out), each made on a worker thread the first time it is wanted; the whole pass is drawn until then. Kept
@@ -835,6 +841,9 @@ void SetCloudSize(float width, float depth, float rain);
 // 1 closed; below 0, from the cover setting: none to 55%, closed at 95%), its base and depth (metres; below 0 or 0, half
 // way up the cumulus's layer, and 300 m), and the wind's shear (native_x_renderer_cloud_shear: metres downwind a metre
 // up; below 0, from the wind: none to 30%, 0.45 at a gale). Not synced to the match.
+// D654: the weather the cloud layers are for (native_x_renderer_cloud_weather: WS_CLOUDS_*; below 0, from the weather here
+// and the temperature), and the middle and the high layer's covers (0 to 1; below 0, the weather's).
+void SetCloudLayers(int weather, float mid, float high);
 void SetCloudKinds(float deck, float deck_height, float deck_depth, float shear);
 // D298: the rain where the rain cloud is and the ground's wetness from it (the rain map): the rain everywhere
 // (native_x_renderer_rain_here: 0 none to 1 heavy; below 0, where the rain clouds are) and the ground's wetness

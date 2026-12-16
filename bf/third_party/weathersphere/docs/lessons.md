@@ -568,3 +568,9 @@ none at a slice, most half way between. Each slice drew a stripe. One sample a s
 
 **Lesson:** a smooth read between two layers is only right when little changes between them. Measure the spacing along the
 light, not along the height. To find which part draws a pattern, switch the parts off one at a time.
+
+## A cloud layer that is never seen
+
+A layer's cover was compared straight with a noise map whose values lie between about 0.3 and 0.6. A cover of 12% asked for
+values over 0.88, which the map never has, so the layer was drawn every frame and never showed. Turn a cover into a level by
+how much of the map lies over it, and look at each layer alone once before trusting it.

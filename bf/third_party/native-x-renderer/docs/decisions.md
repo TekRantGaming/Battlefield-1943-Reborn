@@ -15538,3 +15538,28 @@ kept. The march is cheaper: about 1.5 ms for 1.85.
 **Tried:** one soft field in place of the heaps and the detail (look_b): too smooth, too large, far more of the sky covered.
 
 **Left:** small tufts still break up now and then.
+
+## D654: cloud layers up to the cirrus, by the weather (2026-12-16)
+
+**Why:** the user, 16 Dec 2026: "We also need layers of clouds all the way up to cirrus, with cloud types and coverage that
+match specific weather, such as Rain, Snow, Storms and their types, etc."
+
+**Before:** one rule for every weather. The cirrus's cover was fixed at 12% and the middle clouds' hardly moved, both under
+what the weather map ever gives, so neither was ever seen.
+
+**Decision.**
+- `ws_cloud_layers` gives each weather (fair, rain, hurricane, snow, dust) its low heaps, low sheet, middle and high clouds,
+  at its start, at 60% and at its full. The sky between follows the storm. The cloud cover moves them all.
+- The middle clouds are small heaps in patches or a grey sheet, the high ones streaks or a veil (`cloud_high`). Their cover
+  is now the share of the sky they take.
+- The match's weather line chooses the set (world_sync.cpp); without one, the weather and the temperature do.
+- The amounts are chosen from which clouds such weather has, not measured. The menus and the wire are unchanged.
+- Switch: OLD_CLOUD_LAYERS.
+
+**Result** (runs sky_b, sky_c, look_f, match_a): seven weathers by turns in one launch and a sunset, each its own sky. The
+sky's cost from the ground is the same within the runs' noise (1.8 to 2.2 ms of 1.9 to 2.2).
+
+**Tried:** the small middle clouds from two unturned reads: the map's tile repeated in rows toward the horizon (sky_b).
+
+**Not seen:** the storm itself overhead (only the sky round it), and the Christmas event's sky. A sheet high up dims the
+sun's disc but not the light on the ground.

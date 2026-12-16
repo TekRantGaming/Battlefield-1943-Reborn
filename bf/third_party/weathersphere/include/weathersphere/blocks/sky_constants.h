@@ -3,7 +3,7 @@
 // Generated from spec/blocks/sky_constants.toml by tools/ws_spec.py: do not edit.
 //
 // WsSkyConstants - The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky.
-// It fills the GLSL block SkyConstants (std140, 7888 bytes: shaders/vulkan/blocks/sky_constants.glsl). C or C++.
+// It fills the GLSL block SkyConstants (std140, 7904 bytes: shaders/vulkan/blocks/sky_constants.glsl). C or C++.
 //
 // Extension slots: a program may define each macro below before including this header, to its own fields
 // of exactly the slot's size (the offsets asserted after the slot fail otherwise).
@@ -124,9 +124,10 @@ struct WsSkyConstants {
   float wind_fog[4];            // @7840: D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0 to f2): x its intensity (the weather's largest term / 5; 0: none), y 1 with it switched on (D302's blowing snow then gives way to it), zw the shift of its billows beyond the fluid's own drift (m, in the billows' turned frame, wrapped at their 8.75 m tile: the real wind's, where the fluid carries the ground fog's)
   float wind_fog_b[4];          // @7856: D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused
   float cloud_move[4];          // @7872: D651: what to add to a cloud's place relative to the eye (world axes, m of the world) for its place relative to the last frame's eye, when it was there: xyz the eye's way since the last frame and the clouds' own drift together; w 1: to be used (0: the clouds' history goes by direction alone)
+  float cloud_high[4];          // @7888: D654: the middle and the high clouds' kinds and where they begin: x the middle layer 0 small heaps in patches to 1 a grey sheet, y the high layer 0 streaks to 1 a thin veil; z the weather map's g and w its r that the middle and the high layer's cover begin at (their covers: layers.x, moon_dir.w)
 };
 
-WS_BLOCK_ASSERT(sizeof(WsSkyConstants) == 7888, "WsSkyConstants: 7888 bytes (std140)");
+WS_BLOCK_ASSERT(sizeof(WsSkyConstants) == 7904, "WsSkyConstants: 7904 bytes (std140)");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, inv) == 0, "WsSkyConstants.inv at 0");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, eye) == 48, "WsSkyConstants.eye at 48");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, to_ndc) == 64, "WsSkyConstants.to_ndc at 64");
@@ -215,5 +216,6 @@ WS_BLOCK_ASSERT(offsetof(WsSkyConstants, snow_f) == 7824, "WsSkyConstants.snow_f
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, wind_fog) == 7840, "WsSkyConstants.wind_fog at 7840");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, wind_fog_b) == 7856, "WsSkyConstants.wind_fog_b at 7856");
 WS_BLOCK_ASSERT(offsetof(WsSkyConstants, cloud_move) == 7872, "WsSkyConstants.cloud_move at 7872");
+WS_BLOCK_ASSERT(offsetof(WsSkyConstants, cloud_high) == 7888, "WsSkyConstants.cloud_high at 7888");
 
 #endif  // WEATHERSPHERE_BLOCKS_SKY_CONSTANTS_H

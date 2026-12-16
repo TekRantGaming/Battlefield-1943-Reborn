@@ -294,6 +294,25 @@ and lit toward the sun or the moon, at half the view's size and blended over the
   them. Darkened in steps at the user's word to about 31% darker ground than in the sun. Under the weather's own
   overcast, where there is little direct sun left, they are kept lighter (D217). `native_x_renderer_cloud_shadows`.
 
+### The cloud layers by the weather (D654)
+
+Each weather has its own clouds at each height (`ws_cloud_layers` in WeatherSphere's `sky.rs`; chosen, not measured). They
+follow the storm as it builds, the cloud cover setting moves them all, and a change of weather comes over some seconds.
+
+| Weather | Low clouds | Middle (5 km) | High (10 km) |
+|---|---|---|---|
+| Fair | Heaped cloud by the cover; a low sheet from 55% | Small heaps in patches, from 15% cover | Streaks of cirrus, even with no cover |
+| Rain, Soft | A broken low sheet | A grey sheet | A thin veil |
+| Rain, Light to Medium | A thick, low rain sheet | A closed grey sheet | A veil |
+| Thunderstorm, Full | Towers through a broken sheet | Small heaps | The storm's anvil, nearly whole |
+| Hurricane | Broken, then closed and low | Broken, then a sheet | Streaks, then nearly whole |
+| Snow, Soft | A broken low sheet, few heaps | A grey sheet | A veil |
+| Blizzard | A closed sheet, lowest and deepest | Closed | Closed |
+| Dust, sandstorm | Little low cloud | A thin sheet | A veil |
+
+`native_x_renderer_cloud_weather` (the match sets it), `native_x_renderer_cloud_mid` and `_cloud_high` set them by hand.
+`NXR_SKY_DEFINES=OLD_CLOUD_LAYERS`: one rule for every weather, as before.
+
 ## The storm: a thunderstorm or a hurricane
 
 Since D208 the match's weather is a storm over the level, local to where it is (`storm.h`). Since D224 it has a type,
@@ -505,6 +524,7 @@ Most are for testing a look: below 0 means "worked out from the weather", the de
 | `native_x_renderer_cloud_height`, `bf_world_cloud_height` | 250 | The cloud base over the sea, metres (450 before D293). |
 | `native_x_renderer_cloud_width`, `_cloud_depth` | 1500, 1500 | How wide the clouds are, and how deep the layer is, metres (D293). |
 | `native_x_renderer_cloud_rain` | -1 | The rain clouds' dark feet, 0 none to 1 heavy (D293). |
+| `native_x_renderer_cloud_weather`, `_cloud_mid`, `_cloud_high` | -1 | The weather the cloud layers are for, and the middle and high clouds' covers (D654). |
 | `native_x_renderer_cloud_deck`, `_cloud_deck_height`, `_cloud_deck_depth` | -1 | The broken deck's cover, base and depth (D297). |
 | `native_x_renderer_cloud_shear` | -1 | How far the clouds' tops lean downwind (D297). |
 | `native_x_renderer_rain_here` | -1 | Rain everywhere, 0 none to 1 heavy (D298). |

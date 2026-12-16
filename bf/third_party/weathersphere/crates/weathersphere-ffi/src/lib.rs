@@ -207,6 +207,7 @@ mod tests {
         assert_eq!(size_of::<sky::WsWorldLight>(), 24);
         assert_eq!(std::mem::offset_of!(sky::WsWorldLight, key), 4);
         assert_eq!(size_of::<sky::WsCloudCover>(), 12);
+        assert_eq!(size_of::<sky::WsCloudLayers>(), 36);
         assert_eq!(size_of::<sky::WsDistanceFog>(), 8);
         assert_eq!(size_of::<lightning::WsSlotFlash>(), 48);
         assert_eq!(std::mem::offset_of!(lightning::WsSlotFlash, bolt), 36);
@@ -468,6 +469,9 @@ mod tests {
             "ws_cover_amount",
             "WsCloudCover",
             "ws_cloud_cover",
+            "WsCloudLayers",
+            "ws_cloud_layers",
+            "ws_cloud_layers_toward",
             "WsDistanceFog",
             "ws_distance_fog",
             "ws_air_haze",

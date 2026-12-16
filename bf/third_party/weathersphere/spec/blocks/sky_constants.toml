@@ -12,7 +12,7 @@ c = "WsSkyConstants"
 rust = "SkyConstants"
 set = 0
 binding = 0
-size = 7888
+size = 7904
 doc = "The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky."
 glsl_comments = true
 comment_column = 29
@@ -415,3 +415,7 @@ doc = "D503: the wind fog's light, the original's Ambient Fog Color x 1.3, expos
 [[field]]
 name = "cloud_move"
 doc = "D651: what to add to a cloud's place relative to the eye (world axes, m of the world) for its place relative to the last frame's eye, when it was there: xyz the eye's way since the last frame and the clouds' own drift together; w 1: to be used (0: the clouds' history goes by direction alone)"
+
+[[field]]
+name = "cloud_high"
+doc = "D654: the middle and the high clouds' kinds and where they begin: x the middle layer 0 small heaps in patches to 1 a grey sheet, y the high layer 0 streaks to 1 a thin veil; z the weather map's g and w its r that the middle and the high layer's cover begin at (their covers: layers.x, moon_dir.w)"

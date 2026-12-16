@@ -202,18 +202,23 @@ void ApplyClimate(const Status& s) {
   namespace ws = ::weathersphere;
   static HeldFlag temperature("native_x_renderer_temperature"), rain_here("native_x_renderer_rain_here"),
       lightning("native_x_renderer_lightning_step"), ground_wet("native_x_renderer_ground_wet"),
-      snow_cover("native_x_renderer_snow_cover"), dust("native_x_renderer_dust");
+      snow_cover("native_x_renderer_snow_cover"), dust("native_x_renderer_dust"),
+      clouds("native_x_renderer_cloud_weather");
   static int said_preset = -2;  // the line and level last said (line * 256 + level)
   const bool use = s.climate_told && (!s.weather_told || s.weather_system);
   if (!use) {
     if (temperature.taken() || rain_here.taken() || lightning.taken()) said_preset = -2;
     temperature.Release(), rain_here.Release(), lightning.Release(), ground_wet.Release(), snow_cover.Release();
-    dust.Release();
+    dust.Release(), clouds.Release();
     return;
   }
   temperature.Set(fmt::format("{:.1f}", s.climate.temperature));
   dust.Set(fmt::format("{:.3f}", s.climate.dust));  // D548: the wind fog's and the flakes' colour by it
   const int line = s.climate.line, level = s.climate.level, cat = ws::CategoryOf(line);
+  // D654: the weather's own cloud layers (the renderer's numbers: 0 fair, 1 rain, 2 hurricane, 3 snow, 4 dust).
+  if (line == ws::kLineCustom) clouds.Release();
+  else clouds.Set(line == ws::kLineHurricane ? "2" : cat == ws::kCategoryRain ? "1" : cat == ws::kCategorySnow ? "3"
+                  : cat == ws::kCategoryDust ? "4" : "0");
   if (line != ws::kLineCustom && (cat == ws::kCategoryRain || cat == ws::kCategorySnow)) {
     const float x = std::clamp((float(s.now.weather) - 0.55f) / 0.4f, 0.0f, 1.0f);
     rain_here.Set(fmt::format("{:.2f}", x * x * (3.0f - 2.0f * x)));
