@@ -126,6 +126,8 @@ class Sky {
     float dust = 0.0f;  // D548: the dust in the air, 0 to 1 (the match's climate: native_x_renderer_dust)
     bool snow_deck_light = false;  // D642: the snow only a speckle where the surface mask's alpha is 0.2 (carriers' decks)
     bool snow_off_vehicles = false;  // D504: no lying snow where the surface mask's alpha marks a vehicle (0.8)
+    bool snow_edges_soft = false;   // D646: the snow's edge on coarse models blended over the faces within 0.45 m
+    bool snow_open_above = false;   // D647: no snow on a face with something close over it
     bool snow_tops_soft = false;     // D508: the snow on what stands found from the blocker map's four texels, blended
     bool snow_march = false;  // D501: the lying snow's parallax through the trail field, its trodden normal and rims (native_x_renderer_snow_march)
     bool snow_shelter_soft = true;  // D498: the shelter map read softly, open-now left to the fog pass (native_x_renderer_snow_shelter_soft)

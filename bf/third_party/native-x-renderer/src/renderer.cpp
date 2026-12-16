@@ -559,6 +559,14 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_deck_light, true, "NativeXRenderer",
                     "D642: no snow build-up on the aircraft carriers' decks, a light broken speckle of it only (the owner: "
                     "\"keep snow build-up off of the carrier deck, and just give it a light splattering instead\"). Off: "
                     "the build-up there too");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_edges_soft, true, "NativeXRenderer",
+                    "D646: the lying snow's edge on a coarse model (a rock's large flat faces) soft and broken: how much a "
+                    "face looks up is blended with its neighbours' within 0.45 m. Off: cut along the faces' edges");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_open_above, true, "NativeXRenderer",
+                    "D647: snow builds up only on a face with nothing directly over it (the owner: \"any build-up only "
+                    "happens on an upward face that doesn't directly have another face or mesh above it\"): what stands "
+                    "0.35 to 1.5 m over a model in the blocker map, and on models and by vehicles what the view shows "
+                    "from 8 cm to 1 m over it. Off: only what is 0.9 m over it or more");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_steady_tops, true, "NativeXRenderer",
                     "D641: what stands in the snow's blocker map is known by its mesh and place, not its shaders: a muzzle "
                     "flash's or an explosion's light swaps those, and the snow on a carrier's deck or a bridge went with "
@@ -2624,6 +2632,7 @@ void ExecuteDraw(const Command& c) {
     draw->SetSoftShadowFetchConstant(g_profile->soft_shadow_fetch_constant);  // D197
     draw->SetAoKeepOutShaders(g_profile->ao_keep_out_vertex_shaders,
                               std::size(g_profile->ao_keep_out_vertex_shaders));  // D432
+    draw->SetSnowBareModels(g_profile->snow_bare_models, std::size(g_profile->snow_bare_models));  // D647
     draw->SetSnowLightModels(g_profile->snow_light_models, std::size(g_profile->snow_light_models));  // D642
     draw->SetSurfaceMaskShaders(g_profile->surface_mask_shaders, std::size(g_profile->surface_mask_shaders));  // D447
     draw->SetGrassTintShaders(g_profile->grass_tint_shaders, std::size(g_profile->grass_tint_shaders));  // D533
@@ -6534,6 +6543,8 @@ void ApplyFog() {
     g_fog_in.snow_even = REXCVAR_GET(native_x_renderer_snow_even);  // D500
     g_fog_in.snow_off_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles);  // D504
     g_fog_in.snow_deck_light = REXCVAR_GET(native_x_renderer_snow_deck_light);      // D642
+    g_fog_in.snow_edges_soft = REXCVAR_GET(native_x_renderer_snow_edges_soft);      // D646
+    g_fog_in.snow_open_above = REXCVAR_GET(native_x_renderer_snow_open_above);      // D647
     g_fog_in.snow_tops_soft = REXCVAR_GET(native_x_renderer_snow_tops_soft);  // D508
     g_fog_in.snow_march = REXCVAR_GET(native_x_renderer_snow_march);  // D501
     g_fog_in.wind_fog = REXCVAR_GET(native_x_renderer_wind_fog);  // D503
@@ -8281,6 +8292,7 @@ void ExecutePresent(const Command& c) {
     const bool snow_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles) && g_own_sky.SnowGrassTarget() > 0.001f;
     const bool snow_deck = REXCVAR_GET(native_x_renderer_snow_deck_light) && g_own_sky.SnowGrassTarget() > 0.001f;  // D642
     g_draw->SetSurfaceMaskSnowLight(snow_deck);
+    g_draw->SetBlockerSkipGrass(REXCVAR_GET(native_x_renderer_snow_open_above) && g_own_sky.SnowGrassTarget() > 0.001f);  // D647
     g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles || snow_deck,
                            uint8_t((snow_mask ? 7 : 0) | (runoff_mask ? 8 : 0) | (cloth_mask ? 16 : 0) |
                                    (snow_vehicles ? 32 : 0) | (snow_deck ? 64 : 0)));

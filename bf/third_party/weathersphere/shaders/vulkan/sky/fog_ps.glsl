@@ -830,6 +830,84 @@ vec2 WallBeads(vec3 P, vec3 n, float rain, float tsec, float foot) {
   }
   return out_b * steep;
 }
+// D646 (precip_c.x's 2097152; the owner, of a rock's snow ending along its large flat faces: "Soften edges"): how much
+// what P lies on faces up, blended over the faces within SNOW_EDGE_R of it: the view's depth's facing at 24 places
+// round the pixel, each by how near it lies (nothing at the rim) and how little it turns from P's own face (a box's side
+// is not its top's). The places' pattern never turns: eight turned by the world's noise drew each place's crossing of a
+// face's edge as a hard curved shard (run tank647b).
+bool SnowEdgesSoft() { return mod(floor(precip_c.x / 2097152.0), 2.0) > 0.5; }
+#ifndef SNOW_EDGE_R
+#define SNOW_EDGE_R 0.45
+#endif
+float SnowUpSoft(vec3 P, vec3 n0, vec3 rd, float seen) {
+  vec2 px = gl_FragCoord.xy;
+  float span = seen * length(normalize(ViewRay(px + vec2(0.0, 1.0))) - rd);
+  float r_px = min(SNOW_EDGE_R / max(span, 1e-5), 0.12 * view.y);
+  if (r_px < 2.0) return n0.y;
+  // (The faces further apart further off, as D302's: the stored depth's steps.)
+  float np = floor(clamp(seen / 15.0, 1.0, 4.0));
+  float sum = 0.5 * n0.y, wsum = 0.5;
+  for (int k = 0; k < 24; ++k) {
+    float a = 2.3999632 * float(k), r2 = (float(k) + 0.7) / 24.0, r = r_px * sqrt(r2);
+    vec2 q = floor(px + r * vec2(cos(a), sin(a))) + 0.5;
+    if (any(lessThan(q, vec2(1.0))) || any(greaterThan(q, view.xy - 1.0 - np))) continue;
+    vec3 c = SnowPoint(q), dx = SnowPoint(q + vec2(np, 0.0)) - c, dy = SnowPoint(q + vec2(0.0, np)) - c;
+    float near_w = 1.0 - smoothstep(1.2 * SNOW_EDGE_R, 2.5 * SNOW_EDGE_R, length(c - P));
+    if (near_w <= 0.0 || max(dot(dx, dx), dot(dy, dy)) > SNOW_EDGE_R * SNOW_EDGE_R) continue;
+    vec3 n = cross(dx, dy);
+    float l = length(n);
+    if (!(l > 1e-9)) continue;
+    n /= l;
+    if (dot(n, rd) > 0.0) n = -n;
+    float w = near_w * (1.0 - r2) * smoothstep(0.1, 0.55, dot(n, n0));
+    sum += w * n.y, wsum += w;
+  }
+  return sum / wsum;
+}
+// D647 (precip_c.x's 4194304; the owner: "make it so that any build-up only happens on an upward face that doesn't
+// directly have another face or mesh above it (i.e. tank treads)"): how open the air just over P is, 1 to 0.
+//  - On models, the blocker map: what stands 0.35 to 1.5 m over P's own face at all of five places within 0.25 m (so a
+//    slope is not its own cover, nor a wire or a roof's edge high over it): all that stands still but the vehicles and
+//    the undergrowth. Not on the ground: its 0.5 m texels cleared the open ground beside crates and fences (run
+//    tank647b), and what stands over the ground is D304's and D445's already.
+//  - The view's depth, 8 cm to 1 m straight up from P, within 40 m: what is seen there, no further behind the line than
+//    it could reach. On models anything but plants; on the ground only a vehicle (a soldier's legs would clear the snow
+//    round his feet), its belly as far in as 2.5 m.
+bool SnowOpenTops() { return mod(floor(precip_c.x / 4194304.0), 2.0) > 0.5; }
+float SnowOpenAbove(vec3 P, vec3 n, float seen, bool on_model) {
+  vec2 t = SoftCoverTurn(P.xz);
+  vec2 j = vec2(vnoise(t / 0.4 + vec2(2.1, 6.6)), vnoise(t / 0.4 + vec2(7.7, 0.9))) - 0.5;
+  float over = 0.0, top;
+  vec2 tilt = clamp(-n.xz / max(n.y, 0.35), vec2(-2.0), vec2(2.0));
+  for (int k = 0; k < 5 && on_model; ++k) {
+    vec2 o = j * 0.3 + (k == 0 ? vec2(0.0) : 0.25 * vec2(k == 1 ? 1.0 : k == 2 ? -1.0 : 0.0, k == 3 ? 1.0 : k == 4 ? -1.0 : 0.0));
+    vec3 q = P + vec3(o.x, dot(tilt, o), o.y);
+    if (BlockTop(q, top) && top > -1e8) over += 0.2 * smoothstep(0.35, 0.55, top - q.y) * (1.0 - smoothstep(1.2, 1.5, top - q.y));
+  }
+  over = smoothstep(0.75, 1.0, over);
+  float near_by = 1.0 - smoothstep(30.0, 40.0, seen);
+  if (near_by > 0.0 && over < 1.0) {
+    mat3 to_clip = inverse(transpose(mat3(inv0.xyz, inv1.xyz, inv2.xyz)));
+    vec3 from = P + n * (0.02 + 0.001 * seen) + vec3(j.x, 0.0, j.y) * 0.12 - eye_world.xyz;
+    float h = 0.08 + 0.002 * seen;
+    for (int k = 0; k < 8; ++k, h *= 1.42) {
+      vec3 c = to_clip * (from + vec3(0.0, h, 0.0));
+      if (c.z <= 0.3) break;
+      vec2 uv = (c.xy / c.z - to_ndc.zw) / to_ndc.xy;
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+      vec2 at = uv * (view.xy - 1.0);
+      float in_front = c.z - fog_b.x / max(texelFetch(depthTex, ivec2(at), 0).r, 1e-7);
+      if (in_front < 0.015 + 0.002 * seen || in_front > 2.5) continue;
+      vec4 m = SurfaceMaskAt(floor(at) + 0.5);
+      bool vehicle = abs(m.a - 0.8) < 0.1;
+      if (vehicle || (on_model && in_front < 0.35 && m.r < 0.5 && m.b < 0.5)) {
+        over = max(over, near_by);
+        break;
+      }
+    }
+  }
+  return 1.0 - over;
+}
 // D438: the facing of what P lies on, always smooth (never the view's depth's, whose facets showed the terrain's
 // triangles under the snow): the terrain's own (its heightmap two texels apart, WetTerrain) as much as P lies on it,
 // or the top of what stands there in the blocker map (the nearest of its texel's and four neighbours' tops to P's
@@ -2042,11 +2120,14 @@ void main() {
       float foot = 0.0, sn = 0.0;  // (D438: what a pixel spans there; the scatter's size)
       vec3 N;
       float up;
+      bool on_model = false;
       if (build_up) {
         // D438: the smooth facing of what it lies on (SnowSmoothFacing), the measured cover's slope (AtmosphereKit
         // surface-weather.md 3.2: whole to 27 degrees, none past 49).
         float on_it;
-        N = SnowSmoothFacing(P, facing.y, on_it);
+        // (D646, D647: on a model, not on the heightmap's own ground, which is smooth already.)
+        on_model = terr.z < 0.5 || abs(P.y - TerrainHeightAtP(P.xz)) > 0.12 + 0.02 * seen;
+        N = SnowSmoothFacing(P, SnowEdgesSoft() && on_model ? SnowUpSoft(P, facing, rd, seen) : facing.y, on_it);
         up = clamp(4.41176 * (N.y - 0.66), 0.0, 1.0) * on_it;
       } else {
       // (Further apart further off: one pixel's steps of the stored depth on far slopes made terraces whose edges
@@ -2140,6 +2221,7 @@ void main() {
         } else {
           amount *= roof > 0.9 && roof < roof_limit ? 0.0 : 1.0;
         }
+        if (build_up && SnowOpenTops() && amount > 0.0) amount *= SnowOpenAbove(P, on_model ? facing : N, seen, on_model);  // D647
         {
           // D495: under where a cover stood (a roof since destroyed, a vehicle since driven off), only the snow that
           // has fallen since it went (the shelter map's, in the cover's measure): it builds up again there over time
@@ -2174,7 +2256,10 @@ void main() {
               Ps = P + vec3(toff.x, 0.0, toff.y);
               sck = sn > 1.0 ? SnowTri2(snowScatterTex, Ps, N, 5.0, foot).r : 0.45;
             }
-            snow_c = clamp(8.0 * (cover_g - 0.2 * sck), 0.0, 1.0) * smoothstep(0.0, 0.05, amount);
+            // (D646: on a model at a gentler slope, the scatter's grain lighter: its thin ridges read as strings there.)
+            snow_c = SnowEdgesSoft() && on_model ? smoothstep(0.0, 1.0, 3.2 * (cover_g - 0.12 * sck + 0.02))
+                                                 : clamp(8.0 * (cover_g - 0.2 * sck), 0.0, 1.0);
+            snow_c *= smoothstep(0.0, 0.05, amount);
           }
           // Frost round the snow while it freezes (AtmosphereKit ice_formation's frost: crystalline patches spreading
           // with the amount): a thin white of up to 45% in the scatter's finer patches (a tile every 1.2 m) where the

@@ -524,3 +524,16 @@ pipeline was built. The snow on both went missing for that time.
 map that some objects are missing from because they were not ready; keep the last whole one for a short, limited time.
 
 **Lesson:** a missing draw means "unknown", not "gone". Decide for each cache what happens when a draw is not seen.
+
+## Snow ended in straight lines on rocks, and lay on tank tracks
+
+**What went wrong:** on models, the snow was let in or kept out by the facing of each mesh face, so its edge followed the
+faces. Snow also lay on tracks and on lower sandbags, with something right above them: cover was only looked for from
+0.9 m up, and the tracks were a separate mesh the vehicle rule did not know.
+
+**Fix:** blend the facing over many places near the point, weighted to nothing at the rim. Look for cover close above the
+point in the depth buffer, and in the cover map on models only. Treat every part drawn at a vehicle's place as the vehicle.
+
+**Lesson:** a few samples turned by smooth noise do not hide steps; they draw curved ones. Use more samples in a fixed
+pattern that fade out at the rim. A coarse cover map cannot answer "what is right above this point" near the side of an
+object: it bares the ground round it. And one object on screen may be several meshes; check each part.

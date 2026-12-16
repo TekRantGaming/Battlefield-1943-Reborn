@@ -15339,8 +15339,8 @@ the surface weather mask's alpha at 0.2 (under what D481 and D485 read as not th
 reads 0.2 the fog pass cuts the lying snow down to specks: the CC0 scatter (a tile every 1.2 m, as the roads' dusting,
 D450) over a threshold that lets from about a twentieth to a quarter of the deck through, more in some places than others
 (noise at 3 m), at SNOW_DECK (0.8) of the snow; far off their mean share. Off: the build-up there too.
-The carrier is known by its largest draw (Profile::snow_light_models: vertex shader 236DDCFC49AEF3FB, 36354 vertices; both
-teams' carriers are one model), and every draw at that draw's place is the carrier's: the deck's planks are a small draw
+The carrier is known by its largest draw (Profile::snow_light_models: vertex shader 236DDCFC49AEF3FB, 36354 vertices; not
+Japan's, a mesh of its own: D647), and every draw at that draw's place is the carrier's: the deck's planks are a small draw
 whose count alone could be another thing's (run deck642: with the two largest draws listed, only the cranes cleared).
 
 **Result** (runs deck642b, deck643, Wake Island's carrier, the Christmas snow): planks and painted lines clear, with a light
@@ -15387,3 +15387,50 @@ a bridge's broken parts, and shots fired on a bridge itself.
 
 **Changed the same day:** Coral Sea's arch is rock, not a built bridge; the owner, asked: "Full snow". It is off the list
 (it was vertex shader 525504C30796F98B, 2262 and 1176 vertices) and takes the snow as any rock does.
+
+## D646: the snow's edges on rocks and other models are soft (2026-12-15)
+
+**Why:** the owner, of the snow ending along the flat faces of Coral Sea's arch: "Soften edges, and make it so that any
+build-up only happens on an upward face that doesn't directly have another face or mesh above it (i.e. tank treads)."
+(The second half is D647.)
+
+**Cause.** Off the terrain, D438 lets the snow lie by the depth's facing, which is one value over each face of a mesh: a
+coarse rock's snow ended in straight lines along its faces.
+
+**Decision.** On models the facing is blended over 24 places within 0.45 m in the view's depth, each weighted by nearness
+(nothing at the rim) and by how little it turns from the point's own face, so a box's side is not mixed with its top. The
+cover's edge there has a slope of 3.2 (8 on the ground) and 0.12 of the scatter (0.2). The terrain is as it was.
+Switch: `native_x_renderer_snow_edges_soft`, on.
+
+**Tried:** eight places turned by the world's noise: each place's crossing of a face's edge drew a hard curved shard on a
+boulder on Wake Island (run tank647b). The pattern does not turn now.
+
+**Result** (run tank647c, old and new by turns): the boulder's and the sandbags' edges fade. Left: a small patch of snow
+low on the boulder's side still has a straight edge. Coral Sea's two arches (run arch646) were seen with the eight places
+only: their straight edges were gone; not seen again with the 24.
+
+## D647: no snow where something stands just above, nor on tank tracks (2026-12-15)
+
+**Why:** the owner's words in D646.
+
+**Cause.** The tracks are meshes of their own, not on the list of vehicle parts without snow (D504), so they took it. And
+the cover over a point was looked for from 0.9 m up: less than that did not keep the snow off.
+
+**Decision.**
+- The Sherman's and the Chi-Ha's tracks are listed by their index counts (Profile::snow_bare_models), and any draw at a
+  vehicle body's place in the same frame (tyres, guns) counts as that vehicle.
+- On models, no snow where the blocker map has something 0.35 to 1.5 m over the point's own face at all of five places
+  within 0.25 m. The undergrowth is left out of that map.
+- A march of 8 steps straight up, 8 cm to about 1 m, through the view's depth, within 40 m: on models whatever is there
+  but plants; on the ground only a vehicle, so a soldier's legs do not clear the snow round his feet.
+- The other carrier's and the far meshes of both carriers join D642's list. D642 was wrong that both carriers are one
+  model: Japan's is a mesh of its own, and its deck had whole snow until now.
+Switch: `native_x_renderer_snow_open_above`, on (the track and carrier lists go by D504's and D642's switches).
+
+**Tried:** the blocker map on the ground too, with no limit to the height: its 0.5 m texels bared the open ground beside
+crates, a pallet and a fence (run tank647b).
+
+**Result** (run tank647c): the Sherman's tracks and the ground under its belly clear, the lower sandbags clear under the
+upper ones, crates' lids, pallets and the open ground covered as before. Both switches together: fog and rain 0.64 ms
+against 0.57 ms on average over five turns each. Not seen: the Chi-Ha, Japan's deck (the log names its mesh), tyres.
+The march sees only what is on the screen: what hangs over a point but is out of view does not count in it.

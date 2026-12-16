@@ -428,6 +428,11 @@ class DrawPath {
     for (size_t i = 0; i < std::size(snow_light_models_); ++i)
       snow_light_models_[i] = i < count ? models[i] : native_x_renderer::Profile::SnowLightModel{};
   }
+  void SetSnowBareModels(const native_x_renderer::Profile::SnowLightModel* models, size_t count) {  // D647
+    for (size_t i = 0; i < std::size(snow_bare_models_); ++i)
+      snow_bare_models_[i] = i < count ? models[i] : native_x_renderer::Profile::SnowLightModel{};
+  }
+  void SetBlockerSkipGrass(bool on) { blocker_skip_grass_ = on; }  // D647: the undergrowth covers nothing
   void SetSurfaceMaskSnowLight(bool on) { surface_mask_snow_light_ = on; }
   void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
   // D533: the profile's grass tint shaders (Profile::grass_tint_shaders), and once a frame the tint's swap: (hue, amount)
@@ -618,13 +623,20 @@ class DrawPath {
   bool blocker_skip_vehicles_ = false;  // D507
   bool blocker_by_place_ = true;        // D641
   bool surface_mask_snow_light_ = false;  // D642
-  native_x_renderer::Profile::SnowLightModel snow_light_models_[8];  // D642
+  native_x_renderer::Profile::SnowLightModel snow_light_models_[12];  // D642
+  native_x_renderer::Profile::SnowLightModel snow_bare_models_[4];    // D647
+  bool blocker_skip_grass_ = false;                                   // D647
   struct SnowLightPlace {
     float at[3] = {};
     uint64_t frame = 0;  // the frame it was last drawn in, and one (0: never)
   };
   SnowLightPlace snow_light_places_[8];
   bool SnowLightDraw(uint64_t vs, uint32_t vertex_count);
+  // D647: whether this draw is a vehicle's (its body known already, or a listed part, or what is drawn at the place of
+  // a body this frame); a body's place is noted.
+  SnowLightPlace snow_vehicle_places_[64];
+  uint32_t snow_vehicle_place_next_ = 0;
+  bool SnowVehicleDraw(uint64_t vs, uint32_t vertex_count, bool body);
   bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
   bool surface_failed_ = false;
   std::vector<XmasDraw> surface_draws_;

@@ -5215,6 +5215,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
                    (in.grass_lift ? 131072.0f : 0.0f) + (in.ground_haze ? 262144.0f : 0.0f) +
                    (in.snow_one_look ? 65536.0f : 0.0f) +
                    (in.snow_deck_light && in.surface_mask ? 1048576.0f : 0.0f) +  // D642
+                   (in.snow_edges_soft ? 2097152.0f : 0.0f) + (in.snow_open_above ? 4194304.0f : 0.0f) +  // D646, D647
                    (in.ground_haze && in.ground_haze_white ? 524288.0f : 0.0f);  // D543, D538, D534, D535, D526; D453, D456, D458, D467, D475, D479, D481, D485, D494, D498, D499, D500, D501, D504, D508 (after PrecipClocks)
   BlockerConstants(in, k);         // D304 (after the rain map's and the snow's: the rain here, the snow's share)
   PrepareSnowShelter(in, k);       // D495 (after the blocker map's constants: it reads the map as the fog pass does)

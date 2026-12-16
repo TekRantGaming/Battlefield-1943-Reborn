@@ -3808,6 +3808,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       KeepAoKeepOutDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
                         index_offset, index_type, primitives.host_draw_vertex_count);
   }
+  // D647: the rest of a vehicle: its treads (a mesh of their own), its tyres and gun (other draws at the body's place).
+  if ((surface_mask_snow_vehicles_ || blocker_skip_vehicles_) && output_sized && !weapon_draw_)
+    snow_vehicle_draw_ = SnowVehicleDraw(vertex_shader->GetUcodeDataHash(), primitives.guest_draw_vertex_count,
+                                         snow_vehicle_draw_);
   // D447, D448: a draw the surface weather's mask marks (foliage, roads, the white grass): kept, to mark where it is.
   if (surface_mask_on_ && output_sized && state.depth_enable && !weapon_draw_ && !vertex_registers_.empty() &&
       surface_mask_[0].hash) {
@@ -4070,7 +4074,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   if (blocker_keep_ && output_sized && state.depth_enable && state.depth_write && !weapon_draw_ && binding_sets &&
       !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
     if (terrain_patch_) ++blocker_terrain_;
-    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_))  // (D507: no vehicle in it while it snows)
+    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_) &&  // (D507: no vehicle in it while it snows)
+             !(blocker_skip_grass_ && ao_keep_out_vs_[0] &&       // (D647: nor the undergrowth)
+               std::find(std::begin(ao_keep_out_vs_), std::end(ao_keep_out_vs_), vertex_shader->GetUcodeDataHash()) !=
+                   std::end(ao_keep_out_vs_)))
       KeepBlockerDraw(*vertex_shader, pixel_shader, state, scissor_rect, index_buffer, index_offset, index_type,
                       primitives.host_draw_vertex_count, blend_factors);
   }
@@ -5873,6 +5880,34 @@ bool DrawPath::SnowLightDraw(uint64_t vs, uint32_t vertex_count) {
         std::abs(p.at[2] - c[11]) < 0.01f)
       return true;
   return false;
+}
+
+bool DrawPath::SnowVehicleDraw(uint64_t vs, uint32_t vertex_count, bool body) {
+  for (const auto& e : snow_bare_models_)
+    if (e.vertex_count && e.vertex_count == vertex_count && (!e.vertex_shader || e.vertex_shader == vs)) {
+      static std::set<uint32_t> said;
+      if (said.insert(vertex_count).second)
+        REXLOG_INFO("[native_x_renderer] snow off vehicles (D647): a listed part: VS {:016X}, {} vertices", vs, vertex_count);
+      return true;
+    }
+  uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones)) return body;
+  const uint8_t at = world != 255 ? world : bones;
+  if (at == 255 || at + 3u > 256u) return body;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
+  const uint64_t frame = device_->frames_presented() + 1;
+  for (const auto& p : snow_vehicle_places_)
+    if (p.frame == frame && p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) return true;
+  // NXR_SNOW_STILL_TRACE=1: where each vehicle stands, when it is first drawn there (to the metre).
+  static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
+  if (trace && body) {
+    static std::set<std::array<int, 4>> told;
+    if (told.size() < 256 && told.insert({int(vertex_count), int(c[3]), int(c[7]), int(c[11])}).second)
+      REXLOG_INFO("[native_x_renderer] snow off vehicles (D647): a body of {} vertices at {:.1f} {:.1f} {:.1f}", vertex_count,
+                  c[3], c[7], c[11]);
+  }
+  if (body) snow_vehicle_places_[snow_vehicle_place_next_++ % std::size(snow_vehicle_places_)] = {{c[3], c[7], c[11]}, frame};
+  return body;
 }
 
 void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification,
