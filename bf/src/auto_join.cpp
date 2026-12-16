@@ -866,9 +866,10 @@ std::map<std::string, std::pair<int, double>> TakeScoreEvents() {
 }  // namespace bf1943
 
 REX_EXTERN(__imp__sub_8244DE18);
+REX_EXTERN(sub_829B3750);  // the game's text table: the words for a key
 REX_HOOK_RAW(sub_8244DE18) {
+  std::string label;
   {  // the player's totals for Stats & Awards
-    std::string label;
     const uint32_t at = ctx.r4.u32;
     if (at >= 0x1000) {
       const uint32_t b = uint32_t(base[at]) << 24 | uint32_t(base[at + 1]) << 16 | uint32_t(base[at + 2]) << 8 | base[at + 3];
@@ -902,6 +903,35 @@ REX_HOOK_RAW(sub_8244DE18) {
                 ev ? word(ev + 0x34) : 0);
   }
 #endif
+  // Issue 140, D664: a flag capture's label (and its assist's) is the key of its words, "FLAG CAPTURE +30", but the
+  // lookup tells capitals apart and the game's text table has its keys in capitals: the key itself was shown. The HUD is
+  // given the words here instead, without their "+30": it writes the points behind every label itself.
+  if (label.rfind("CQ_", 0) == 0) {
+    std::transform(label.begin(), label.end(), label.begin(), [](char c) { return c >= 'a' && c <= 'z' ? char(c - 32) : c; });
+    // On the game's stack, under its caller's frame: the string object at +112, its letters at +128.
+    const uint32_t caller = ctx.r1.u32, frame = (caller - 512) & ~15u, text = frame + 128;
+    std::memcpy(base + text, label.c_str(), label.size() + 1);
+    PPCContext look = ctx;
+    look.r1.u64 = frame;
+    look.r3.u64 = text;
+    look.r4.u64 = 0;
+    sub_829B3750(look, base);  // the words for a key, or 0
+    std::string words;
+    for (uint32_t at = look.r3.u32; at >= 0x1000 && words.size() < 300 && base[at]; ++at) words += char(base[at]);
+    size_t cut = words.size();
+    while (cut && words[cut - 1] >= '0' && words[cut - 1] <= '9') --cut;
+    if (cut && cut < words.size() && words[cut - 1] == '+') words.resize(words.find_last_not_of(" +", cut - 1) + 1);
+    if (!words.empty()) {
+      std::memcpy(base + text, words.c_str(), words.size() + 1);
+      const uint32_t object[3] = {text, text + uint32_t(words.size()), text + uint32_t(words.size()) + 1};
+      for (int i = 0; i < 12; ++i) base[frame + 112 + i] = uint8_t(object[i / 4] >> (24 - 8 * (i % 4)));
+      ctx.r1.u64 = frame;
+      ctx.r4.u64 = frame + 112;
+      __imp__sub_8244DE18(ctx, base);
+      ctx.r1.u64 = caller;
+      return;
+    }
+  }
   __imp__sub_8244DE18(ctx, base);
 }
 
