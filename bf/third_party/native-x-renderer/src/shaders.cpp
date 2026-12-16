@@ -20,6 +20,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -328,6 +330,16 @@ void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& jo
     return finish(kFailed);
   }
   if (!translation->IsValid()) return finish(kFailed);
+  // D922 (a diagnostic): pixel shaders that fetch textures with the computed LOD in per-pixel predicated code outside
+  // D264's quad predication (their derivatives undefined where a quad splits), once each.
+  if (!vertex && translator.DivergentLodFetches() && !QuadPredication(shader.GetUcodeDataHash())) {
+    static std::mutex seen_mutex;
+    static std::set<uint64_t> seen;
+    std::lock_guard<std::mutex> lock(seen_mutex);
+    if (seen.insert(shader.GetUcodeDataHash()).second)
+      REXLOG_INFO("[native_x_renderer] pixel shader {:016X}: {} texture fetches with the computed LOD in predicated "
+                  "code (not quad predicated, D922)", shader.GetUcodeDataHash(), translator.DivergentLodFetches());
+  }
   // The translator writes no OpSource, which DiligentCore requires (D18).
   const std::vector<uint8_t>& binary = translation->GetTranslatedBinary();
   std::vector<uint32_t> spirv =

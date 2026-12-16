@@ -25,7 +25,8 @@ REXCVAR_DEFINE_INT32(native_gi_mode, 1, "NativeXRenderer",
     .range(0, 2);
 REXCVAR_DEFINE_INT32(native_gi_quality, 2, "NativeXRenderer",
                      "Global illumination quality (read every frame): 1 low (1 slice x 5 steps, 3 m), 2 medium "
-                     "(2 x 6, 5 m), 3 high (4 x 10, 8 m, full resolution up to a render scale of 1.5)")
+                     "(2 x 6, 5 m), 3 high (4 x 10, 8 m, full resolution up to a render scale of 1.5, 1.3 with a "
+                     "temporal upscaler)")
     .range(1, 3);
 REXCVAR_DEFINE_INT32(native_gi_distance, 2, "NativeXRenderer",
                      "Global illumination distance (read every frame): 1 near (16 m), 2 medium (32 m), 3 far (64 m), "
@@ -270,7 +271,11 @@ bool Ssgi::Initialize(IRenderDevice* device) {
                         {"g_srcGi", "g_srcDenoiseDepth", "g_srcDenoiseNormals", "g_srcRawDepth"}, {}, {"g_outGi"});
   if (ok) {
     composite_vs_ = CreateShader(device_, SHADER_TYPE_VERTEX, kCompositeVS, "NativeXRenderer GI composite VS");
-    composite_ps_ = CreateShader(device_, SHADER_TYPE_PIXEL, std::string("#version 450\n") + kCommon + kCompositePS,
+    const char* test = std::getenv("NXR_SSGI_NAN_TEST");  // 2: no D918 guard in the composite either
+    composite_ps_ = CreateShader(device_, SHADER_TYPE_PIXEL,
+                                 std::string("#version 450\n") +
+                                     (test && *test == '2' ? "#define SSGI_NAN_TEST_NOFIX 1\n" : "") + kCommon +
+                                     kCompositePS,
                                  "NativeXRenderer GI composite PS");
     ok = composite_vs_ && composite_ps_;
   }
@@ -287,7 +292,13 @@ bool Ssgi::CreateComputePass(Pass& pass, const char* name, const char* body,
                              std::initializer_list<const char*> textures,
                              std::initializer_list<const char*> linear_textures,
                              std::initializer_list<const char*> images) {
-  std::string source = std::string("#version 450\n") + ssgi_glsl::kCommon + body;
+  std::string source = std::string("#version 450\n");
+  // NXR_SSGI_NAN_TEST=1 (a test, D918): the gather leaves a NaN in a grid of pixels, to see what the passes after it
+  // make of one.
+  // 2: the same without D918's guard (the before of an A/B in one build).
+  if (const char* v = std::getenv("NXR_SSGI_NAN_TEST"); v && (*v == '1' || *v == '2'))
+    source += *v == '2' ? "#define SSGI_NAN_TEST 1\n#define SSGI_NAN_TEST_NOFIX 1\n" : "#define SSGI_NAN_TEST 1\n";
+  source += std::string(ssgi_glsl::kCommon) + body;
   RefCntAutoPtr<IShader> shader = CreateShader(device_, SHADER_TYPE_COMPUTE, source, name);
   if (!shader) return false;
 
@@ -595,7 +606,11 @@ bool Ssgi::Apply(IDeviceContext* context, const Inputs& in) {
   } else if (s.resolution == SsgiSettings::Resolution::kFull) {
     half = false;
   } else if (!level.half) {
-    half = in.scale.x > 1.5f || in.scale.y > 1.5f;
+    // D841 (GTAO's D840): with a temporal upscaler half from a render scale of 1.3 (1440p at Quality). High's bounce
+    // light under DLSS Quality: half matched full in level and flicker at four spots, 1.16 against 2.58 ms a frame
+    // (RTX 4070 Ti; native 1440p, half, 2.49).
+    const float half_from = s.temporal_upscaler ? 1.3f : 1.5f;
+    half = in.scale.x > half_from || in.scale.y > half_from;
   }
   const uint32_t step = half ? 2 : 1;
   const uint32_t work_w = (in.width + step - 1) / step, work_h = (in.height + step - 1) / step;

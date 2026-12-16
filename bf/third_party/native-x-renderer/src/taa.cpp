@@ -37,6 +37,16 @@ layout(set = 0, binding = 2) uniform sampler2D historyTex;
 layout(set = 0, binding = 3) uniform sampler2D motionTex;
 layout(location = 0) out vec4 out_color;
 
+// D823: an infinity or a NaN in the colour, the history or the motion never reaches the history: a NaN kept there
+// spreads through the bilinear reads into a lasting black blob. A bit test (every exponent bit set), as the GLSL is
+// compiled without NaN-preserving controls (isnan() may be folded away) and min/max/clamp of a NaN is undefined in
+// SPIR-V (NVIDIA drops it; AMD, Intel and RADV may keep it).
+bool Finite(float x) { return (floatBitsToUint(x) & 0x7F800000u) != 0x7F800000u; }
+vec3 Clean(vec3 c) {
+  return vec3(Finite(c.r) ? clamp(c.r, 0.0, 65504.0) : 0.0, Finite(c.g) ? clamp(c.g, 0.0, 65504.0) : 0.0,
+              Finite(c.b) ? clamp(c.b, 0.0, 65504.0) : 0.0);
+}
+vec2 CleanMotion(vec2 m) { return Finite(m.x) && Finite(m.y) ? clamp(m, -size.xy, size.xy) : vec2(0.0); }
 vec3 Tone(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
 vec3 Untone(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65536.0); }
 
@@ -44,29 +54,35 @@ void main() {
   const ivec2 p = ivec2(gl_FragCoord.xy);
   const ivec2 last = ivec2(size.xy) - 1;
   const vec4 center = texelFetch(colorTex, p, 0);
-  const vec3 color = Tone(max(center.rgb, vec3(0.0)));
+  const vec3 center_rgb = Clean(center.rgb);
+  const float alpha = Finite(center.a) ? center.a : 1.0;
+  const vec3 color = Tone(center_rgb);
   vec3 lowest = color, highest = color;
-  vec2 motion = texelFetch(motionTex, p, 0).rg;
+  vec2 motion = CleanMotion(texelFetch(motionTex, p, 0).rg);
   float longest = dot(motion, motion);
   for (int y = -1; y <= 1; ++y) {
     for (int x = -1; x <= 1; ++x) {
       if (x == 0 && y == 0) continue;
       const ivec2 q = clamp(p + ivec2(x, y), ivec2(0), last);
-      const vec3 c = Tone(max(texelFetch(colorTex, q, 0).rgb, vec3(0.0)));
+      const vec3 c = Tone(Clean(texelFetch(colorTex, q, 0).rgb));
       lowest = min(lowest, c);
       highest = max(highest, c);
       // The fastest motion around: a moving edge takes its own history, not the still background's.
-      const vec2 m = texelFetch(motionTex, q, 0).rg;
+      const vec2 m = CleanMotion(texelFetch(motionTex, q, 0).rg);
       const float l = dot(m, m);
       if (l > longest) longest = l, motion = m;
     }
   }
   const vec2 uv = (gl_FragCoord.xy + motion) * size.zw;
-  float weight = 0.1;
-  if (params.x > 0.5 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) weight = 1.0;
-  vec3 history = Tone(max(textureLod(historyTex, uv, 0.0).rgb, vec3(0.0)));
+  // No history (the first frame, a reset, a pixel that came from outside the view): this frame's colour as it is
+  // (D823: the history, never initialised, is not read into it).
+  if (params.x > 0.5 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+    out_color = vec4(center_rgb, alpha);
+    return;
+  }
+  vec3 history = Tone(Clean(textureLod(historyTex, uv, 0.0).rgb));
   history = clamp(history, lowest, highest);
-  out_color = vec4(Untone(mix(history, color, weight)), center.a);
+  out_color = vec4(Untone(mix(history, color, 0.1)), alpha);
 }
 )";
 
@@ -94,6 +110,7 @@ int TestTaaShaders() {
 
 bool Taa::Load(IRenderDevice* device) {
   device_ = device;
+  if (vs_ && ps_ && constants_) return true;  // loaded before a live switch (D804)
   vs_ = Shader(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer TAA VS");
   ps_ = Shader(device, SHADER_TYPE_PIXEL, kPS, "NativeXRenderer TAA PS");
   BufferDesc constants;

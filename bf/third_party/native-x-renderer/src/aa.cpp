@@ -371,7 +371,11 @@ bool Antialiasing::CreatePass(Pass& pass, const char* name, const std::string& v
 
 // A CMAA 2 compute pass: every resource is set at each application (the working set changes with the image's size).
 bool Antialiasing::CreateCompute(Pass& pass, const char* name, const char* body) {
-  const std::string source = std::string(kCmaaCommon) + body;
+  std::string source = std::string(kCmaaCommon) + body;
+  // NXR_CMAA_OVERFLOW_TEST=1 (a test, D919): a Z shape whose blends no longer fit the group's list paints its pixel
+  // magenta (and is not blended), so a picture shows where the list runs full.
+  if (const char* v = std::getenv("NXR_CMAA_OVERFLOW_TEST"); v && *v == '1')
+    source.insert(source.find('\n') + 1, "#define CMAA_OVERFLOW_TEST 1\n");
   std::vector<uint32_t> spirv = CompileGlsl(GlslStage::kCompute, source, name);
   if (spirv.empty()) return false;
   ShaderCreateInfo shader_info;

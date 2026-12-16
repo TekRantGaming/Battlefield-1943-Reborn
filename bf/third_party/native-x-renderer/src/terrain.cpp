@@ -74,6 +74,10 @@ struct Probe {
   float x = 0, z = 0, ground = 0;
   uint32_t id = 0;
   bool asked = false, answered = false;
+  // The last answer to a GroundProbe, kept apart from the ask: D205's camera asks (CameraGround, every frame while
+  // the snow reaches the ground, D541) take the probe again at once and would put their number in place of it.
+  uint32_t answer_id = 0;
+  float answer = 0;
 } g_probe;
 
 // D205: the ground under the camera, for the turned shadows' pivot. Asked through the same probe whenever it is free
@@ -96,13 +100,16 @@ void GroundProbe(float x, float z, uint32_t id) {
 bool GroundProbeResult(uint32_t* id, float* ground) {
   std::lock_guard lock(g_probe.mutex);
   if (!g_probe.answered) return false;
-  *id = g_probe.id, *ground = g_probe.ground;
+  *id = g_probe.answer_id, *ground = g_probe.answer;  // D909: the answer kept apart from the next ask
+  g_probe.answered = false;  // D831: taken once, then the probe is free for the camera's (below)
   return true;
 }
 
 bool CameraGround(float x, float z, float* ground) {
   std::lock_guard lock(g_probe.mutex);
-  if (!g_probe.asked) {
+  // D831: not while an answer to GroundProbe waits to be read: its id changed here, the asker never matched its answer
+  // and never asked again (the developer tour stood still in every storm, where the turned shadows ask each frame).
+  if (!g_probe.asked && !g_probe.answered) {
     g_probe.x = x, g_probe.z = z, g_probe.id = kCameraProbeBase + (g_camera_ground.next++ & 0x3FFFFF);
     g_probe.asked = true;
   }
@@ -196,6 +203,7 @@ bool TerrainProbe::Run(IDeviceContext* context, const TerrainFrame& t, uint64_t 
           g_camera_ground.valid = true;
       } else if (v[0] == g_probe.id) {
         g_probe.asked = false, g_probe.answered = true, g_probe.ground = ground;
+        g_probe.answer_id = v[0], g_probe.answer = ground;
       }
       sent_ = false;
     }

@@ -154,9 +154,11 @@ bool Christmas() {
 #endif
 }
 
+bool ChristmasLook() { return Christmas() && !kNewUi; }
+
 KeepColours::KeepColours(ImDrawList* d) : d_(d), start_(d ? d->VtxBuffer.Size : 0) {}
 KeepColours::~KeepColours() {
-  if (!d_ || !Christmas() || d_->VtxBuffer.Size <= start_) return;
+  if (!d_ || !(ChristmasLook() || kNewUi) || d_->VtxBuffer.Size <= start_) return;
   const int frame = ImGui::GetFrameCount();
   if (frame != g_kept_frame) g_kept.clear(), g_kept_frame = frame;
   g_kept.push_back({d_, start_, d_->VtxBuffer.Size});
@@ -213,7 +215,7 @@ void ChristmasBackdrop(ImDrawList* d, ImVec2 size, float u) {
 }
 
 void ChristmasSnow(ImDrawList* d, ImVec2 size, float u, int flakes) {
-  if (!Christmas()) return;
+  if (!ChristmasLook()) return;
   KeepColours keep(d);
   const float t = float(ImGui::GetTime());
   const float W = size.x, H = size.y;
@@ -230,7 +232,7 @@ void ChristmasSnow(ImDrawList* d, ImVec2 size, float u, int flakes) {
 }
 
 void ChristmasPicture(ImVec2 a, ImVec2 b) {
-  if (!Christmas()) return;
+  if (!ChristmasLook()) return;
   const int frame = ImGui::GetFrameCount();
   if (frame != g_pictures_frame) g_pictures.clear(), g_pictures_frame = frame;
   if (g_pictures.size() < 512) g_pictures.emplace_back(a.x, a.y, b.x, b.y);
@@ -247,7 +249,7 @@ float ChristmasPanelTop(ImVec2 a, ImVec2 b, float u) {
 }
 
 void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights) {
-  if (!Christmas()) return;
+  if (!ChristmasLook()) return;
   const int frame = ImGui::GetFrameCount();
   if (frame != g_dressed_frame) g_dressed.clear(), g_dressed_frame = frame;
   const float m = 2 * u;
@@ -435,8 +437,52 @@ void ChristmasCardArt(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool chosen) {
   d->PopClipRect();
 }
 
+namespace {
+// One colour of the Field Report look to the new UI's (launcher_kit.h kNewUi, docs/UI-REVAMP.md): the field's green
+// (the selection, progress, the go buttons) to the yellow, the olive darks (rails, scrims) to the warm near-black of the
+// film glass, the paper to the light glass and the wells on it, the inks and rules to the new ink. Everything else
+// (pictures, glyphs, our own new drawings, which use none of these colours) as it is.
+ImU32 NewUi(ImU32 c) {
+  const int r = int(c & 0xFF), g = int((c >> 8) & 0xFF), b = int((c >> 16) & 0xFF), a = int((c >> IM_COL32_A_SHIFT) & 0xFF);
+  auto is = [&](int R, int G, int B) { return std::abs(r - R) <= 2 && std::abs(g - G) <= 2 && std::abs(b - B) <= 2; };
+  auto with = [&](int R, int G, int B, float k) { return IM_COL32(R, G, B, int(std::clamp(a * k, 0.0f, 255.0f))); };
+  if (is(46, 125, 70) || is(111, 207, 138) || is(46, 125, 79)) return c;          // the new UI's own greens
+  // The Field Report's selection green, with cream text on it on the pages not yet redrawn: the film's dark ink (a
+  // yellow under cream would not read); kGreenShadow, its edge, the same a little darker.
+  if (is(93, 138, 50)) return with(40, 35, 29, 1.0f);
+  if (is(52, 82, 26)) return with(26, 23, 19, 1.0f);
+  if (is(236, 229, 209)) return with(236, 230, 216, 0.86f);                         // kPaper
+  if (is(228, 220, 196) || is(220, 211, 184)) return with(255, 255, 255, 0.36f);    // kPaperCard, kPaperDim: wells
+  if (is(246, 241, 226)) return with(255, 255, 255, 0.55f);                         // kPaperLight: a text field
+  if (is(214, 202, 164) || is(190, 175, 131)) return with(236, 230, 216, 0.6f);     // tabs behind
+  if (is(34, 36, 27) || is(43, 42, 36)) return with(30, 27, 22, 1.0f);              // kInk, kInkSoft
+  if (is(90, 84, 64)) return with(30, 27, 22, 0.66f);                               // kInkFaint
+  if (is(107, 100, 80)) return with(30, 27, 22, 0.58f);                             // kInkSection
+  if (is(201, 191, 159)) return with(30, 27, 22, 0.14f);                            // kRule
+  if (is(185, 174, 140)) return with(30, 27, 22, 0.24f);                            // kBorder
+  if (is(206, 62, 48) || is(196, 52, 40)) return with(200, 32, 47, 1.0f);           // kStamp, kStampEdge
+  if (is(176, 52, 40)) return with(179, 32, 45, 1.0f);                              // kRed
+  if (is(20, 20, 18)) return with(24, 26, 28, 0.65f);                               // kStrip: a prompt's plate
+  if (is(201, 183, 122)) return with(242, 194, 48, 1.0f);                           // kGold: REBORN
+  float h, s, v;
+  ToHsv(float(r), float(g), float(b), h, s, v);
+  float nr = float(r), ng = float(g), nb = float(b);
+  if (h >= 62 && h <= 150 && s >= 0.3f && v >= 0.28f) {  // the greens: the yellow, as bright as the green was
+    FromHsv(44, 0.8f, std::clamp(v * 1.62f, 0.5f, 0.97f), nr, ng, nb);
+  } else if (v < 0.4f && (s < 0.18f || (h >= 25 && h <= 160))) {  // the olive darks: warm near-black
+    const float l = 0.3f * r + 0.59f * g + 0.11f * b;
+    const float t = std::clamp((0.4f - v) / 0.12f, 0.0f, 1.0f);
+    nr = r + (l * 1.12f - r) * t, ng = g + (l * 0.96f - g) * t, nb = b + (l * 0.78f - b) * t;
+  } else {
+    return c;
+  }
+  return IM_COL32(int(std::clamp(nr, 0.0f, 255.0f) + 0.5f), int(std::clamp(ng, 0.0f, 255.0f) + 0.5f),
+                  int(std::clamp(nb, 0.0f, 255.0f) + 0.5f), a);
+}
+}
+
 void ChristmasColours(ImDrawList* d, int start) {
-  if (!Christmas() || !d) return;
+  if (!(ChristmasLook() || kNewUi) || !d) return;
   const int frame = ImGui::GetFrameCount();
   std::vector<Kept> kept;
   if (frame == g_kept_frame)
@@ -456,7 +502,7 @@ void ChristmasColours(ImDrawList* d, int start) {
     }
     const ImU32 c = v[i].col;
     auto it = cache.find(c);
-    if (it == cache.end()) it = cache.emplace(c, Season(c)).first;
+    if (it == cache.end()) it = cache.emplace(c, kNewUi ? NewUi(c) : Season(c)).first;
     v[i].col = it->second;
   }
   g_kept.clear();

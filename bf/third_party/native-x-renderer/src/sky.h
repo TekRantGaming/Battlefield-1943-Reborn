@@ -703,6 +703,12 @@ class Sky {
   // Where along each ray its cloud lies (the mean distance, half its extent and its beginning, each times how much
   // cloud there is, which is the third), marched and kept over frames with the clouds.
   Diligent::RefCntAutoPtr<Diligent::ITexture> where_, where_history_[2];
+  // D913: with the checkerboard (Fast clouds), the march of the frame before (packed as clouds_ and where_, the other
+  // parity), swapped with them after each resolve; prev_march_ while it is the frame just before's (prev_march_frame_,
+  // its misc.x).
+  Diligent::RefCntAutoPtr<Diligent::ITexture> clouds_prev_, where_prev_;
+  bool prev_march_ = false;
+  uint32_t prev_march_frame_ = 0;
   Diligent::RefCntAutoPtr<Diligent::IShader> over_ps_;
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> over_pso_;
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> over_srb_;

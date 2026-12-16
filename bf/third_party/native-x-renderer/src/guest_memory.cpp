@@ -772,10 +772,22 @@ void GuestMemory::EnsureMirror(uint32_t start, uint32_t length) {
       const char* v = std::getenv("NXR_POISON");
       return v && *v == '1';
     }();
-    if (poison) {
-      static const std::vector<uint8_t> loud(size_t(1) << kBlockLog2, 0xFF);
+    // D925 (16 Dec 2026): otherwise filled with zeros. Memory newly bound holds whatever the driver gives (old data of
+    // another resource on some), and a draw may read a page of the block that no request has uploaded yet (a vertex
+    // index past the range its fetch constant gives): zeros there make a position nan_clip removes, as NVIDIA's fresh
+    // memory reads; anything else is a vertex thrown somewhere on the screen. NXR_MIRROR_ZERO=0 (an A/B aid): left.
+    // NXR_MIRROR_FILL=<byte, hex> (a test): that byte instead; 47 makes every float read there about 51,000, so a read
+    // of a page no request uploaded draws a vertex thrown far on any card.
+    static const int fill_byte = [] {
+      const char* v = std::getenv("NXR_MIRROR_FILL");
+      if (v && *v) return int(std::strtoul(v, nullptr, 16) & 0xFF);
+      v = std::getenv("NXR_MIRROR_ZERO");
+      return v && *v == '0' ? -1 : 0;
+    }();
+    if (poison || fill_byte >= 0) {
+      static const std::vector<uint8_t> fill(size_t(1) << kBlockLog2, poison ? 0xFF : uint8_t(fill_byte));
       for (const SparseBufferMemoryBindRange& r : ranges)
-        context->UpdateBuffer(buffer, r.BufferOffset, r.MemorySize, loud.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        context->UpdateBuffer(buffer, r.BufferOffset, r.MemorySize, fill.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     }
   });
   const uint32_t mb = mirror_bound_mb();

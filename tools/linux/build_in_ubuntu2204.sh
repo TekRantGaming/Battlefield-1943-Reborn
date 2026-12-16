@@ -88,7 +88,8 @@ case "$WHAT" in
     V="${2:?version}"
     mounts
     cp "$HERE/build_linux.sh" "$J/root/build_linux_run.sh"
-    inside env BF_VERSION="$V" nice -n 10 bash /root/build_linux_run.sh "${3:-all}" Release
+    # BF_DEV_TOOLS (default OFF, as build_linux.sh's): the root's env -i would drop it otherwise.
+    inside env BF_VERSION="$V" BF_DEV_TOOLS="${BF_DEV_TOOLS:-OFF}" nice -n 10 bash /root/build_linux_run.sh "${3:-all}" Release
     # SDK v0.11: the SDK's libraries are built beside the program (build_linux.sh).
     R="$J/root/bf-linux/src/bf/out/build/linux-amd64-release"
     needs "$R/bf1943" "$R"/librex*.so "$R"/libSDL3*.so*

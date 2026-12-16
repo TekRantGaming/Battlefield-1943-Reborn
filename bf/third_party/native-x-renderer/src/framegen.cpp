@@ -283,12 +283,27 @@ bool FrameGeneration::Generate(IDeviceContext* context, ITexture* current, IText
     texture.Width = desc->Width;
     texture.Height = desc->Height;
     texture.Format = TEX_FORMAT_RGBA8_UNORM;
-    texture.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS;
+    // D910: a render target too, to be cleared (below).
+    texture.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS | BIND_RENDER_TARGET;
     device_->CreateTexture(texture, nullptr, &output_);
+    cleared_rect_[0] = -1;
     output_srv_ = output_ ? output_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
     if (!output_) {
       last_generated_ = false;
       return false;
+    }
+  }
+  // D910: FidelityFX writes the generated frame only inside the generation rectangle (the picture's letterboxed place,
+  // ComposePicture), and the whole output goes to the screen. Outside it a new texture's contents are undefined: black on
+  // NVIDIA as it happens, old memory or compression garbage on AMD and Intel, flashing in the bars (and at a rounded
+  // edge's last line) every generated frame. Cleared to black when the output is new or the rectangle changes.
+  if (!std::equal(area, area + 4, cleared_rect_)) {
+    if (ITextureView* rtv = output_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET)) {
+      const float black[4] = {0, 0, 0, 1};
+      context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      context->ClearRenderTarget(rtv, black, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+      std::copy(area, area + 4, cleared_rect_);
     }
   }
   FfxApiRect2D rect{area[0], area[1], area[2], area[3]};

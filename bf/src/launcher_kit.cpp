@@ -249,7 +249,12 @@ float WideSqueeze(ImFont* f, const std::string& t) {
 }
 }  // namespace
 
-float SpacedWidth(ImFont* f, float size, const std::string& t, float track) {
+float SpacedWidth(ImFont* f, float size, const std::string& t_in, float track) {
+  // The new UI's typed captions: sentence case, the letters not spread (docs/UI-REVAMP.md).
+  const bool typed_new = kNewUi && f == g_fonts.typed;
+  const std::string sentence = typed_new ? Sentence(t_in) : std::string();
+  const std::string& t = typed_new ? sentence : t_in;
+  if (typed_new) track *= 0.15f;
   if (const float k = TypedScale(f, size); k != 1.0f) size *= k, track *= k;
   if (lang::NeedsWideFont(t)) {
     track *= 0.15f;
@@ -266,8 +271,12 @@ float SpacedWidth(ImFont* f, float size, const std::string& t, float track) {
   return w * WideSqueeze(f, t);
 }
 
-float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const std::string& t, float track) {
-  if (!f || t.empty()) return 0;
+float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const std::string& t_in, float track) {
+  if (!f || t_in.empty()) return 0;
+  const bool typed_new = kNewUi && f == g_fonts.typed;  // as SpacedWidth
+  const std::string sentence = typed_new ? Sentence(t_in) : std::string();
+  const std::string& t = typed_new ? sentence : t_in;
+  if (typed_new) track *= 0.15f;
   if (const float k = TypedScale(f, size); k != 1.0f) {
     at.y -= size * (k - 1.0f) * 0.6f;  // about the line it was set on
     size *= k, track *= k;
@@ -297,6 +306,17 @@ float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const s
 }
 
 float Heading(ImDrawList* d, float size, ImVec2 at, ImU32 col, const std::string& t, float track, float max_w) {
+  if (kNewUi) {  // a clean condensed heading (Oswald Bold), a little smaller than the stencil it replaces
+    ImFont* f = g_fonts.ui_bold;
+    const std::string sentence = Sentence(t);  // headings in sentence case, as every other new heading
+    size *= 0.86f, track *= 0.3f;
+    float w = SpacedWidth(f, size, sentence, track);
+    if (max_w > 0 && w > max_w) {
+      const float k = max_w / w;
+      size *= k, track *= k;
+    }
+    return Spaced(d, f, size, ImVec2(at.x, at.y + size * 0.04f), col, sentence, track);
+  }
   // The game's own headline lettering once its font is there (bf_font.cpp, the new look): capitals about 0.72 of the
   // stencil's size, on the same line.
   if (GameFontReady(GameFont::kHeadline)) {
@@ -394,7 +414,12 @@ void Grain(ImDrawList* d, ImVec2 a, ImVec2 b, float u) {
 }  // namespace
 
 void Backdrop(ImDrawList* d, ImVec2 size, float u, float over_game) {
-  if (over_game <= 0 && Christmas()) {
+  if (kNewUi) {  // the softened backdrop; over a match its darkening alone
+    if (over_game > 0) d->AddRectFilled(ImVec2(0, 0), size, IM_COL32(14, 16, 18, int(255 * std::clamp(over_game, 0.0f, 1.0f))));
+    else SoftBackdrop(d, size, u);
+    return;
+  }
+  if (over_game <= 0 && ChristmasLook()) {
     ChristmasBackdrop(d, size, u);
   } else if (over_game > 0) {
     d->AddRectFilled(ImVec2(0, 0), size, IM_COL32(16, 18, 12, int(255 * std::clamp(over_game, 0.0f, 1.0f))));
@@ -417,6 +442,7 @@ void Backdrop(ImDrawList* d, ImVec2 size, float u, float over_game) {
 }
 
 void Paper(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool torn) {
+  if (kNewUi) return Glass(d, a, b, u);
   // box-shadow: 0 18px 40px rgba(0,0,0,0.5), as layers growing out and down
   for (int i = 6; i >= 1; --i) {
     const float g = float(i) * 4 * u;
@@ -435,11 +461,12 @@ void Paper(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool torn) {
     d->AddRectFilled(a, b, kPaper);
   }
   Grain(d, ImVec2(a.x + 2 * u, a.y + 2 * u), ImVec2(b.x - 2 * u, b.y - 2 * u), u);
-  if (Christmas() && b.x - a.x > 120 * u && b.y - a.y > 80 * u)
+  if (ChristmasLook() && b.x - a.x > 120 * u && b.y - a.y > 80 * u)
     ChristmasTop(d, a, b, u, b.x - a.x > 240 * u && b.y - a.y > 150 * u);
 }
 
 void Tape(ImDrawList* d, ImVec2 centre, float w, float h, float degrees) {
+  if (kNewUi) return;  // no tape on glass
   Turn t(d, centre, degrees);
   const ImVec2 a(centre.x - w * 0.5f, centre.y - h * 0.5f), b(centre.x + w * 0.5f, centre.y + h * 0.5f);
   d->AddRectFilled(ImVec2(a.x, a.y + 1), ImVec2(b.x, b.y + 2), IM_COL32(0, 0, 0, 50));
@@ -447,6 +474,15 @@ void Tape(ImDrawList* d, ImVec2 centre, float w, float h, float degrees) {
 }
 
 void Brand(ImDrawList* d, ImVec2 at, float u) {
+  if (kNewUi) {  // the game's logo with REBORN in yellow beside it; "1943 REBORN" in our lettering before the art
+    const float lw = MenuArtDir().empty() ? 0.0f : ArtAt(d, "logo", ImVec2(at.x + 8 * u, at.y + 17 * u), 50 * u);
+    const float x = lw > 0 ? at.x + 8 * u + lw + 12 * u : at.x;
+    if (lw <= 0) Spaced(d, g_fonts.ui_bold, 28 * u, ImVec2(x, at.y + 2 * u), glass::kOnPlate, "1943", 1 * u);
+    const float x2 = lw > 0 ? x : x + SpacedWidth(g_fonts.ui_bold, 28 * u, "1943 ", 1 * u);
+    Spaced(d, g_fonts.ui_bold, 28 * u, ImVec2(x2 + 1.5f * u, at.y + 4.5f * u), IM_COL32(0, 0, 0, 90), "REBORN", 1.5f * u);
+    Spaced(d, g_fonts.ui_bold, 28 * u, ImVec2(x2, at.y + 3 * u), glass::kYellow, "REBORN", 1.5f * u);
+    return;
+  }
   // The game's own logo with REBORN beside it once the menu art is there (the new look); our lettering before.
   if (!MenuArtDir().empty()) {
     const float lw = ArtAt(d, "logo", ImVec2(at.x + 8 * u, at.y + 17 * u), 56 * u);
@@ -464,14 +500,15 @@ void StepBar(ImDrawList* d, ImVec2 right_top, float u, int step, int of) {
   const float bw = 180 * u, bh = 8 * u;
   const ImVec2 b1(right_top.x, right_top.y + 6 * u + bh), b0(right_top.x - bw, right_top.y + 6 * u);
   d->AddRectFilled(b0, b1, IM_COL32(241, 234, 211, 51));
-  d->AddRectFilled(b0, ImVec2(b0.x + bw * float(std::clamp(step, 0, of)) / float(std::max(of, 1)), b1.y), kGreenBright);
+  d->AddRectFilled(b0, ImVec2(b0.x + bw * float(std::clamp(step, 0, of)) / float(std::max(of, 1)), b1.y),
+                   kNewUi ? glass::kYellow : kGreenBright);
   const std::string t = TRF("{} of {}", step, of);
   const float size = 16 * u;
   d->AddText(g_fonts.ui, size, ImVec2(b0.x - 12 * u - TextWidth(g_fonts.ui, size, t), right_top.y), kBackText, t.c_str());
 }
 
 void Stamp(ImDrawList* d, ImVec2 centre, float u, float degrees, float scale, bool backed) {
-  const float k = u * scale;
+  const float k = u * scale * (kNewUi ? 0.5f : 1.0f);  // the new UI: a small stamp in the corner, not a large one
   const std::string top = TR("EARLY PLAYTEST"), bottom = TR("ALPHA \xC2\xB7 SUBJECT TO CHANGE");
   float ts = 30 * k, tt = 3 * k, bs = 13 * k, bt = 3 * k;
   float tw = SpacedWidth(g_fonts.stencil, ts, top, tt), bw = SpacedWidth(g_fonts.typed, bs, bottom, bt);
@@ -820,15 +857,29 @@ float GlyphPicture(ImDrawList* d, Style style, const std::string& name, ImVec2 a
 
 Strip PromptStrip(ImDrawList* d, ImVec2 at, float u, Style style, Button button, const std::string& key,
                   const std::string& label, float size, bool green, bool draw) {
-  ImFont* f = g_fonts.ui;
+  ImFont* f = kNewUi ? g_fonts.ui_bold : g_fonts.ui;
+  const std::string shown = kNewUi ? Sentence(label) : label;  // the new UI: "Select", not "SELECT"
+  const float track = kNewUi ? 0.3f * u : 1 * u;
   const float s = size * u, gh = s * 1.33f, pad_l = 10 * u, pad_r = 16 * u, gap = 9 * u, h = s * 1.2f + 18 * u;
   const float gw = Glyph(d, style, button, key, ImVec2(0, 0), gh, false);
-  const float tw = SpacedWidth(f, s, label, 1 * u);
+  const float tw = SpacedWidth(f, s, shown, track);
   Strip out;
   out.a = at, out.b = ImVec2(at.x + pad_l + gw + gap + tw + pad_r, at.y + h);
   out.hovered = ImGui::IsMouseHoveringRect(out.a, out.b);
   out.clicked = out.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   if (!draw) return out;
+  if (kNewUi) {  // a small dark glass plate; the green (go on) one yellow with ink
+    if (green) {
+      d->AddRectFilled(out.a, out.b, out.hovered ? glass::kYellowHover : glass::kYellow, 4 * u);
+      d->AddRect(out.a, out.b, IM_COL32(30, 27, 22, 64), 4 * u, 0, 1.0f);
+    } else {
+      Plate(d, out.a, out.b, u, out.hovered);
+    }
+    Glyph(d, style, button, key, ImVec2(at.x + pad_l, at.y + h * 0.5f), gh);
+    Spaced(d, f, s, ImVec2(at.x + pad_l + gw + gap, at.y + (h - s * 1.45f) * 0.5f), green ? glass::kInk : glass::kOnPlate,
+           shown, track);
+    return out;
+  }
   d->AddRectFilled(out.a, out.b, green ? kGreen : out.hovered ? IM_COL32(46, 46, 40, 255) : kStrip);
   Glyph(d, style, button, key, ImVec2(at.x + pad_l, at.y + h * 0.5f), gh);
   Spaced(d, f, s, ImVec2(at.x + pad_l + gw + gap, at.y + (h - s * 1.45f) * 0.5f), green ? IM_COL32(255, 255, 255, 255) : kStripText,
@@ -876,6 +927,13 @@ float ArtAt(ImDrawList* d, const char* name, ImVec2 at, float h, ImU32 tint, boo
 }
 
 void FolderTab(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool front, bool over) {
+  if (kNewUi) {  // a glass tab: the open one the panel's own glass with a yellow line, the others paler
+    const float r = 5 * u;
+    d->AddRectFilled(a, b, front ? glass::kTint : over ? IM_COL32(236, 230, 216, 175) : IM_COL32(236, 230, 216, 130), r,
+                     ImDrawFlags_RoundCornersTop);
+    if (front) d->AddRectFilled(ImVec2(a.x + 8 * u, a.y + 2 * u), ImVec2(b.x - 8 * u, a.y + 4.5f * u), glass::kYellow, 1.5f * u);
+    return;
+  }
   const float slant = 7 * u, r = 5 * u;
   const ImU32 fill = front ? kPaper : over ? IM_COL32(214, 202, 164, 255) : IM_COL32(190, 175, 131, 255);
   auto path = [&](float dx, float dy) {
@@ -891,11 +949,12 @@ void FolderTab(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool front, bool over
   else d->AddLine(ImVec2(a.x + slant + r, a.y + 1.5f * u), ImVec2(b.x - slant - r, a.y + 1.5f * u), IM_COL32(255, 255, 255, 90), 1.0f);
 }
 void PaperArt(ImDrawList* d, ImVec2 a, ImVec2 b) {
+  if (kNewUi) return Glass(d, a, b, ImGui::GetIO().DisplaySize.y / 720.0f);
   if (!Art(d, "paper", a, b, true)) d->AddRectFilled(a, b, kPaper);
   // The season's snow (and lights on the big ones) on its top; never on a row or a small card.
   const float u = ImGui::GetIO().DisplaySize.y / 720.0f;
-  if (Christmas()) a.y = ChristmasPanelTop(a, b, u);  // a picture on its top: the panel starts there
-  if (Christmas() && b.x - a.x > 120 * u && b.y - a.y > 80 * u)
+  if (ChristmasLook()) a.y = ChristmasPanelTop(a, b, u);  // a picture on its top: the panel starts there
+  if (ChristmasLook() && b.x - a.x > 120 * u && b.y - a.y > 80 * u)
     ChristmasTop(d, a, b, u, b.x - a.x > 240 * u && b.y - a.y > 150 * u);
 }
 
@@ -948,6 +1007,8 @@ bool GameFontReady(GameFont f) {
 }
 
 float GameTextWidth(GameFont f, float cap, const std::string& t, float track) {
+  if (kNewUi && (f == GameFont::kHeadline || f == GameFont::kHeadlineMedium))  // the new UI's headings: Oswald, a sentence
+    return SpacedWidth(g_fonts.ui_bold, cap / 0.72f, Sentence(t), track * 0.3f);
   // The game's atlases (fonts/us) have no Japanese and miss a few accented capitals (Artbrush has no \u00cb): text
   // with a letter the game's font lacks is ours, whole.
   if (GameFontReady(f) && !lang::NeedsWideFont(t) && BfFontHasNamed(GameFontName(f), t))
@@ -959,6 +1020,10 @@ float GameTextWidth(GameFont f, float cap, const std::string& t, float track) {
 
 float GameText(ImDrawList* d, GameFont f, float cap, ImVec2 at, ImU32 col, const std::string& t, float track) {
   if (t.empty()) return 0;
+  if (kNewUi && (f == GameFont::kHeadline || f == GameFont::kHeadlineMedium)) {  // as GameTextWidth
+    const float size = cap / 0.72f;
+    return Spaced(d, g_fonts.ui_bold, size, ImVec2(at.x, at.y - (size - cap) * 0.5f), col, Sentence(t), track * 0.3f);
+  }
   if (GameFontReady(f) && !lang::NeedsWideFont(t) && BfFontHasNamed(GameFontName(f), t) &&
       BfTextNamed(GameFontName(f), d, at, cap, col, t, track))
     return BfTextWidthNamed(GameFontName(f), t, cap, track);
@@ -968,4 +1033,350 @@ float GameText(ImDrawList* d, GameFont f, float cap, ImVec2 at, ImU32 col, const
   return Spaced(d, font, size, ImVec2(at.x, at.y - (size - cap) * 0.5f), col, t, track);
 }
 
+}  // namespace bf1943::kit
+
+// ---- the new UI (launcher_kit.h kNewUi, docs/UI-REVAMP.md)
+
+namespace bf1943::kit {
+
+namespace {
+ImFont* g_body = nullptr;
+
+// A picture made once (from a file or drawn here) and kept in the font atlas.
+struct Made {
+  ImFontAtlasRectId id = ImFontAtlasRectId_Invalid;
+  int w = 0, h = 0;
+  std::vector<uint8_t> rgba;
+  std::string from;  // the source it was made from ("" our own)
+};
+
+// Three box blurs (about a Gaussian) of `radius` texels over an RGBA picture, alpha kept opaque.
+void SoftBlur(std::vector<uint8_t>& p, int w, int h, int radius) {
+  if (radius <= 0 || w <= 0 || h <= 0) return;
+  std::vector<uint8_t> t(p.size());
+  const int n = 2 * radius + 1;
+  for (int pass = 0; pass < 3; ++pass) {
+    for (int y = 0; y < h; ++y)
+      for (int c = 0; c < 3; ++c) {
+        int sum = 0;
+        for (int i = -radius; i <= radius; ++i) sum += p[(size_t(y) * w + std::clamp(i, 0, w - 1)) * 4 + c];
+        for (int x = 0; x < w; ++x) {
+          t[(size_t(y) * w + x) * 4 + c] = uint8_t(sum / n);
+          sum += p[(size_t(y) * w + std::min(x + radius + 1, w - 1)) * 4 + c] -
+                 p[(size_t(y) * w + std::max(x - radius, 0)) * 4 + c];
+        }
+      }
+    for (int x = 0; x < w; ++x)
+      for (int c = 0; c < 3; ++c) {
+        int sum = 0;
+        for (int i = -radius; i <= radius; ++i) sum += t[(size_t(std::clamp(i, 0, h - 1)) * w + x) * 4 + c];
+        for (int y = 0; y < h; ++y) {
+          p[(size_t(y) * w + x) * 4 + c] = uint8_t(sum / n);
+          sum += t[(size_t(std::min(y + radius + 1, h - 1)) * w + x) * 4 + c] -
+                 t[(size_t(std::max(y - radius, 0)) * w + x) * 4 + c];
+        }
+      }
+  }
+  for (size_t i = 3; i < p.size(); i += 4) p[i] = 255;
+}
+
+// Our own sky (before the game files are there): a soft blue above to a warm haze below, with a few slow clouds.
+std::vector<uint8_t> OwnSky(int w, int h) {
+  std::vector<uint8_t> p(size_t(w) * h * 4);
+  auto hash = [](int x, int y) {
+    uint32_t v = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u;
+    v = (v ^ (v >> 13)) * 1274126177u;
+    return float(v & 0xffff) / 65535.0f;
+  };
+  auto noise = [&](float x, float y) {
+    const int xi = int(std::floor(x)), yi = int(std::floor(y));
+    const float fx = x - xi, fy = y - yi, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const float a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), e = hash(xi + 1, yi + 1);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + e) * sx * sy;
+  };
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const float t = float(y) / float(h - 1);
+      float r = 92 + (196 - 92) * t, g = 124 + (192 - 124) * t, b = 156 + (180 - 156) * t;
+      const float fx = float(x) / w * 5, fy = float(y) / h * 3;
+      float cloud = noise(fx, fy) * 0.6f + noise(fx * 2.1f, fy * 2.1f) * 0.3f + noise(fx * 4.3f, fy * 4.3f) * 0.1f;
+      cloud = std::clamp((cloud - 0.45f) * 2.2f, 0.0f, 1.0f) * (0.35f + 0.45f * t);
+      r += (232 - r) * cloud, g += (230 - g) * cloud, b += (226 - b) * cloud;
+      uint8_t* px = &p[(size_t(y) * w + x) * 4];
+      px[0] = uint8_t(r), px[1] = uint8_t(g), px[2] = uint8_t(b), px[3] = 255;
+    }
+  return p;
+}
+
+// The backdrop at `width` texels wide, blurred by `radius`, its brightness and saturation changed (the softening:
+// TekRantGaming, 15 Dec 2026, "worried about it potentially flashbanging people with how bright it is").
+Made* SoftPicture(Made& m, int width, int radius, float bright, float sat) {
+  const fs::path file = MenuArtDir().empty() ? fs::path() : MenuArtDir() / "backdrop.png";
+  const FileImage* src = file.empty() ? nullptr : LoadImageFile(file, 0);
+  const std::string from = src ? file.string() : std::string();
+  if (m.id != ImFontAtlasRectId_Invalid && m.from == from) return &m;
+  if (m.id != ImFontAtlasRectId_Invalid) {  // the game's picture came: made again from it
+    ImGui::GetIO().Fonts->RemoveCustomRect(m.id);
+    m.id = ImFontAtlasRectId_Invalid;
+  }
+  int sw = 0, sh = 0;
+  std::vector<uint8_t> own;
+  const uint8_t* s = nullptr;
+  if (src) {
+    sw = src->w, sh = src->h, s = src->rgba.data();
+  } else {
+    sw = 480, sh = 270, own = OwnSky(sw, sh), s = own.data();
+  }
+  const int w = std::min(width, sw), h = std::max(1, int(float(sh) * float(w) / float(sw)));
+  m.rgba.assign(size_t(w) * h * 4, 255);
+  for (int y = 0; y < h; ++y)  // an area average down to w x h
+    for (int x = 0; x < w; ++x) {
+      const int x0 = x * sw / w, x1 = std::max(x0 + 1, (x + 1) * sw / w), y0 = y * sh / h, y1 = std::max(y0 + 1, (y + 1) * sh / h);
+      unsigned sum[3] = {0, 0, 0}, n = 0;
+      for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i, ++n)
+          for (int c = 0; c < 3; ++c) sum[c] += s[(size_t(j) * sw + i) * 4 + c];
+      for (int c = 0; c < 3; ++c) m.rgba[(size_t(y) * w + x) * 4 + c] = uint8_t(sum[c] / std::max(1u, n));
+    }
+  SoftBlur(m.rgba, w, h, radius);
+  for (size_t i = 0; i < m.rgba.size(); i += 4) {
+    const float r = m.rgba[i], g = m.rgba[i + 1], b = m.rgba[i + 2], l = 0.299f * r + 0.587f * g + 0.114f * b;
+    m.rgba[i] = uint8_t(std::clamp((l + (r - l) * sat) * bright, 0.0f, 255.0f));
+    m.rgba[i + 1] = uint8_t(std::clamp((l + (g - l) * sat) * bright, 0.0f, 255.0f));
+    m.rgba[i + 2] = uint8_t(std::clamp((l + (b - l) * sat) * bright, 0.0f, 255.0f));
+  }
+  m.w = w, m.h = h, m.from = from;
+  ImFontAtlasRect r;
+  const std::vector<uint8_t>& px = m.rgba;
+  if (!AtlasRect(m.id, w, h,
+                 [&px, w, h](uint8_t* p, int stride) {
+                   for (int y = 0; y < h; ++y) std::memcpy(p + y * stride, &px[size_t(y) * w * 4], size_t(w) * 4);
+                 },
+                 r))
+    return nullptr;
+  return &m;
+}
+
+// The screen's place in a picture drawn to cover it (cropped about the middle): uv of the screen's corners.
+void CoverUv(const ImFontAtlasRect& r, int w, int h, ImVec2 size, ImVec2& uv0, ImVec2& uv1) {
+  uv0 = r.uv0, uv1 = r.uv1;
+  const float box = size.x / std::max(1.0f, size.y), pic = float(w) / float(std::max(1, h));
+  if (pic > box) {
+    const float du = (uv1.x - uv0.x) * (1 - box / pic) * 0.5f;
+    uv0.x += du, uv1.x -= du;
+  } else {
+    const float dv = (uv1.y - uv0.y) * (1 - pic / box) * 0.5f;
+    uv0.y += dv, uv1.y -= dv;
+  }
+}
+
+Made g_soft, g_frost;
+
+// The paper fibre: 256 x 256, short pale strokes, mostly along one way, over a faint mottle; drawn darkening.
+bool FibreRect(ImFontAtlasRect& out) {
+  static ImFontAtlasRectId id = ImFontAtlasRectId_Invalid;
+  constexpr int kSize = 256;
+  return AtlasRect(id, kSize, kSize,
+                   [](uint8_t* p, int stride) {
+                     std::vector<float> a(kSize * kSize, 0.0f);
+                     uint32_t seed = 19431215u;
+                     auto rnd = [&seed] {
+                       seed = seed * 1664525u + 1013904223u;
+                       return float(seed >> 8) / 16777216.0f;
+                     };
+                     for (float& v : a) v = rnd() * 0.10f;  // the mottle
+                     for (int k = 0; k < 700; ++k) {         // the fibres
+                       float x = rnd() * kSize, y = rnd() * kSize;
+                       const float ang = (rnd() - 0.5f) * 0.9f + (rnd() < 0.15f ? 1.57f : 0.0f);
+                       const float len = 4 + rnd() * 18, dx = std::cos(ang), dy = std::sin(ang);
+                       const float strength = 0.15f + rnd() * 0.35f;
+                       for (float t = 0; t < len; t += 0.7f) {
+                         const int ix = (int(x + dx * t) % kSize + kSize) % kSize, iy = (int(y + dy * t) % kSize + kSize) % kSize;
+                         a[size_t(iy) * kSize + ix] = std::min(1.0f, a[size_t(iy) * kSize + ix] + strength * 0.5f);
+                       }
+                     }
+                     for (int y = 0; y < kSize; ++y)
+                       for (int x = 0; x < kSize; ++x) {
+                         uint8_t* px = p + y * stride + x * 4;
+                         px[0] = 110, px[1] = 92, px[2] = 64;
+                         px[3] = uint8_t(a[size_t(y) * kSize + x] * 255);
+                       }
+                   },
+                   out);
+}
+
+float StdRadius(float u) { return 6.67f * u; }  // 10 px at 1080 lines
+}  // namespace
+
+ImFont* BodyFont() { return g_body ? g_body : g_fonts.ui; }
+
+std::string Sentence(const std::string& t) {
+  // Only a label mostly in capitals changes (one mostly in small letters is already as it should be; "0.4.8.12-ui" in
+  // "UP TO DATE · 0.4.8.12-ui" does not count against it): the letters past the first made small (ASCII: a
+  // translation's accented capitals stay, Japanese has none), then the names given back theirs.
+  // German keeps its capitals: its nouns are capitalised, which a sentence made small would lose.
+  if (lang::Current() == lang::Lang::kGerman) return t;
+  int caps = 0, lows = 0;
+  for (char c : t) caps += c >= 'A' && c <= 'Z', lows += c >= 'a' && c <= 'z';
+  if (lows >= caps) return t;
+  std::string out = t;
+  bool first = true;
+  for (size_t i = 0; i < out.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(out[i]);
+    if (std::isalpha(c)) {
+      if (!first) out[i] = char(std::tolower(c));
+      first = false;
+    } else if (std::isdigit(c)) {
+      first = false;  // "1 / 32 PLAYERS" -> "1 / 32 players": the number starts the sentence
+    } else if (c == 0xC3 && i + 1 < out.size()) {  // a Latin-1 accented letter (UTF-8 C3 xx): \u00c0-\u00de capitals
+      const unsigned char n = static_cast<unsigned char>(out[i + 1]);
+      if (!first && n >= 0x80 && n <= 0x9E && n != 0x97) out[i + 1] = char(n + 0x20);
+      if (n >= 0x80 && n <= 0xBF && n != 0x97 && n != 0xB7) first = false;
+      ++i;
+    }
+  }
+  // The names given back their capitals, wherever they are (the first word's first letter is already one).
+  std::string cmp = out;
+  for (char& c : cmp) c = char(std::tolower(static_cast<unsigned char>(c)));
+  for (const char* keep : {"TRG", "LAN", "IP", "EU", "US", "UK", "Hz", "CTF", "FOV", "HDR", "FPS", "VSync", "UI", "ID", "OK", "PC",
+                           "UPnP", "GitHub", "Discord", "Steam", "Reborn Operations", "Reborn", "Quick Play", "Big Picture",
+                           "Night Ops", "Daybreak", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
+                           "Christmas", "Xbox", "PlayStation", "Windows"}) {
+    std::string low = keep;
+    for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (size_t at = 0; (at = cmp.find(low, at)) != std::string::npos; at += low.size()) {
+      const bool edge_l = at == 0 || !std::isalpha(static_cast<unsigned char>(out[at - 1]));
+      const bool edge_r = at + low.size() >= out.size() || !std::isalpha(static_cast<unsigned char>(out[at + low.size()]));
+      if (edge_l && edge_r) out.replace(at, low.size(), keep);
+    }
+  }
+  return out;
+}
+void SetBodyFont(ImFont* f) { g_body = f; }
+
+void SoftBackdrop(ImDrawList* d, ImVec2 size, float u) {
+  (void)u;
+  if (Made* m = SoftPicture(g_soft, 960, 1, 0.80f, 0.90f)) {
+    ImFontAtlasRect r;
+    if (ImGui::GetIO().Fonts->GetCustomRect(m->id, &r)) {
+      ImVec2 uv0, uv1;
+      CoverUv(r, m->w, m->h, size, uv0, uv1);
+      d->AddImage(ImGui::GetIO().Fonts->TexRef, ImVec2(0, 0), size, uv0, uv1);
+    }
+  } else {
+    d->AddRectFilledMultiColor(ImVec2(0, 0), size, IM_COL32(74, 99, 125, 255), IM_COL32(74, 99, 125, 255),
+                               IM_COL32(157, 154, 144, 255), IM_COL32(157, 154, 144, 255));
+  }
+  // The vignette: the edges shaded, the middle (where the eye is) left as it is.
+  const ImU32 none = IM_COL32(16, 22, 28, 0), side = IM_COL32(16, 22, 28, 120), foot = IM_COL32(16, 22, 28, 110);
+  d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x * 0.28f, size.y), side, none, none, side);
+  d->AddRectFilledMultiColor(ImVec2(size.x * 0.72f, 0), size, none, side, side, none);
+  d->AddRectFilledMultiColor(ImVec2(0, size.y * 0.62f), size, none, none, foot, foot);
+  d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x, size.y * 0.18f), IM_COL32(16, 22, 28, 60), IM_COL32(16, 22, 28, 60),
+                             none, none);
+}
+
+void Fibre(ImDrawList* d, ImVec2 a, ImVec2 b, float u, float alpha, float radius) {
+  ImFontAtlasRect r;
+  if (!FibreRect(r)) return;
+  // One texel about a pixel at 1080 lines, tiled (the atlas cannot repeat it: a quad a tile), the panel's corners
+  // left to the tint (the fibre is too faint there to show they are square).
+  (void)radius;
+  const float span = 256 * u * 720.0f / 1080.0f;
+  const ImU32 tint = IM_COL32(255, 255, 255, int(255 * alpha));
+  d->PushClipRect(a, b, true);
+  for (float y = a.y; y < b.y; y += span)
+    for (float x = a.x; x < b.x; x += span) {
+      const float fu = std::min(1.0f, (b.x - x) / span), fv = std::min(1.0f, (b.y - y) / span);
+      const ImVec2 uv1(r.uv0.x + (r.uv1.x - r.uv0.x) * fu, r.uv0.y + (r.uv1.y - r.uv0.y) * fv);
+      d->AddImage(ImGui::GetIO().Fonts->TexRef, ImVec2(x, y), ImVec2(x + span * fu, y + span * fv), r.uv0, uv1, tint);
+    }
+  d->PopClipRect();
+}
+
+namespace {
+void Shadow(ImDrawList* d, ImVec2 a, ImVec2 b, float u, float radius, int alpha) {
+  // box-shadow: 0 18px 44px, as layers growing out and down
+  for (int i = 5; i >= 1; --i) {
+    const float g = float(i) * 3.2f * u;
+    d->AddRectFilled(ImVec2(a.x - g * 0.5f, a.y - g * 0.15f + 6 * u), ImVec2(b.x + g * 0.5f, b.y + g + 6 * u),
+                     IM_COL32(10, 18, 26, alpha), radius + g);
+  }
+}
+}  // namespace
+
+void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float radius) {
+  if (radius <= 0) radius = StdRadius(u);
+  Shadow(d, a, b, u, radius, 12);
+  const ImVec2 size = ImGui::GetIO().DisplaySize;
+  if (Made* m = SoftPicture(g_frost, 160, 4, 0.80f, 0.90f)) {
+    ImFontAtlasRect r;
+    if (ImGui::GetIO().Fonts->GetCustomRect(m->id, &r)) {
+      ImVec2 s0, s1;
+      CoverUv(r, m->w, m->h, size, s0, s1);
+      const ImVec2 uv0(s0.x + (s1.x - s0.x) * a.x / size.x, s0.y + (s1.y - s0.y) * a.y / size.y);
+      const ImVec2 uv1(s0.x + (s1.x - s0.x) * b.x / size.x, s0.y + (s1.y - s0.y) * b.y / size.y);
+      d->AddImageRounded(ImGui::GetIO().Fonts->TexRef, a, b, uv0, uv1, IM_COL32(255, 255, 255, 255), radius);
+    }
+  }
+  d->AddRectFilled(a, b, tint, radius);
+  Fibre(d, a, b, u, 0.15f, radius);
+  d->AddRect(a, b, glass::kEdge, radius, 0, 1.0f);
+  d->AddLine(ImVec2(a.x + radius, a.y + 1.0f), ImVec2(b.x - radius, a.y + 1.0f), glass::kHighlight, 1.0f);
+}
+
+void FilmGlass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float radius) {
+  if (radius <= 0) radius = StdRadius(u);
+  Shadow(d, a, b, u, radius, 18);
+  d->AddRectFilled(a, b, tint, radius);
+  d->AddRect(a, b, film::kEdge, radius, 0, 1.0f);
+}
+
+void Plate(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool hovered) {
+  const float radius = 4 * u;
+  d->AddRectFilled(ImVec2(a.x, a.y + 2 * u), ImVec2(b.x, b.y + 3 * u), IM_COL32(10, 20, 30, 40), radius);
+  d->AddRectFilled(a, b, hovered ? IM_COL32(40, 42, 44, 200) : glass::kPlate, radius);
+  d->AddRect(a, b, glass::kPlateEdge, radius, 0, 1.0f);
+}
+
+void SelectedRow(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool dark) {
+  const float radius = 4 * u;
+  d->AddRectFilled(a, b, dark ? film::kSelect : glass::kSelect, radius);
+  d->AddRect(a, b, dark ? IM_COL32(242, 194, 48, 128) : IM_COL32(200, 150, 20, 150), radius, 0, 1.4f * u);
+  d->AddRectFilled(a, ImVec2(a.x + 3.3f * u, b.y), glass::kYellow, radius, ImDrawFlags_RoundCornersLeft);
+}
+
+bool PrimaryButton(ImDrawList* d, ImVec2 a, ImVec2 b, float u, Style style, Button button, const std::string& key,
+                   const std::string& label, float size) {
+  const bool hover = ImGui::IsMouseHoveringRect(a, b);
+  const float radius = 4 * u, h = b.y - a.y;
+  d->AddRectFilled(ImVec2(a.x, a.y + 3 * u), ImVec2(b.x, b.y + 4 * u), IM_COL32(120, 90, 0, 60), radius);
+  d->AddRectFilled(a, b, hover ? glass::kYellowHover : glass::kYellow, radius);
+  d->AddRect(a, b, IM_COL32(30, 27, 22, 64), radius, 0, 1.0f);
+  const float gh = std::min(h * 0.5f, 22 * u);
+  const float gw = Glyph(nullptr, style, button, key, ImVec2(0, 0), gh, false);
+  float s = size * u;
+  const float room = b.x - a.x - gw - 3 * 12 * u;
+  if (const float tw = SpacedWidth(g_fonts.ui_bold, s, label, 0.5f * u); tw > room && tw > 0) s *= room / tw;
+  const float tw = SpacedWidth(g_fonts.ui_bold, s, label, 0.5f * u);
+  const float x0 = a.x + (b.x - a.x - gw - 10 * u - tw) * 0.5f;
+  Glyph(d, style, button, key, ImVec2(x0, (a.y + b.y) * 0.5f), gh);
+  Spaced(d, g_fonts.ui_bold, s, ImVec2(x0 + gw + 10 * u, (a.y + b.y) * 0.5f - s * 0.62f), glass::kInk, label, 0.5f * u);
+  return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+void Track(ImDrawList* d, ImVec2 a, ImVec2 b, float fraction, bool dark) {
+  const float radius = (b.y - a.y) * 0.5f;
+  d->AddRectFilled(a, b, dark ? IM_COL32(245, 241, 230, 31) : IM_COL32(30, 27, 22, 31), radius);
+  const float x = a.x + (b.x - a.x) * std::clamp(fraction, 0.0f, 1.0f);
+  if (x > a.x + 1) d->AddRectFilled(a, ImVec2(x, b.y), dark ? glass::kYellow : IM_COL32(217, 164, 0, 255), radius);
+}
+
+}  // namespace bf1943::kit
+
+namespace bf1943::kit {
+void Rail(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 col) {
+  if (kNewUi) return FilmGlass(d, a, b, u);
+  d->AddRectFilled(a, b, col);
+}
 }  // namespace bf1943::kit

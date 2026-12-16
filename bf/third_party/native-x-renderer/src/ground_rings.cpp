@@ -129,7 +129,10 @@ void main() {
   // the ground's own meshes laid a little over the terrain (the airfields' sand: run ctf26 drew it under them).
   float scene = 0.1 / max(texelFetch(g_sceneDepth, ivec2(gl_FragCoord.xy), 0).r, 1e-7);
   float here = 0.1 / max(gl_FragCoord.z, 1e-7);
-  if (scene < here - 0.35) discard;
+  // D906: the cover's discard at the end: fwidth below needs the 2x2 group's every pixel still running (after a
+  // discard, and inside a branch that differs between them, it is undefined: AMD, Intel and RADV speckle the dashes'
+  // edges where the paint meets what stands in front).
+  bool covered = scene < here - 0.35;
   const float kDashes = 14.0;
   float u = v_at.x / 6.2831853 * kDashes;
   float k = floor(u), t = u - k;
@@ -144,21 +147,24 @@ void main() {
   float b = (across + 1.0) * 2.0;
   float band = floor(b), f = b - band;
   float paint = 0.0;
+  // (The band's widths worked out for every pixel, outside the branch: D906.)
+  float band_c = clamp(band, 0.0, 3.0);
+  float trim0 = 0.12 * Hash(kk, 10.0 + band_c), trim1 = 1.0 - 0.12 * Hash(kk, 20.0 + band_c);
+  float w = (along - trim0) / (trim1 - trim0);
+  float fw = fwidth(w) + 1e-5;
+  float fb = fwidth(b) + 1e-5;
   if (band >= 0.0 && band <= 3.0) {
-    float trim0 = 0.12 * Hash(kk, 10.0 + band), trim1 = 1.0 - 0.12 * Hash(kk, 20.0 + band);
-    float w = (along - trim0) / (trim1 - trim0);
-    float fw = fwidth(w) + 1e-5;
     float taper = clamp(min(w, 1.0 - w) * 5.0 + 0.2, 0.0, 1.0);
     float j = (Hash(kk * 31.0 + floor(along * 24.0), band) - 0.5) * 0.12;
     float half_w = 0.41 * taper;
     float d = abs(f - 0.41 - j);
-    float fb = fwidth(b) + 1e-5;
     paint = (1.0 - smoothstep(half_w - fb, half_w + fb, d)) * smoothstep(0.0, fw, w) * smoothstep(0.0, fw, 1.0 - w) *
             (0.7 + 0.3 * Hash(kk, 30.0 + band));
   }
   vec4 c = k_colour[v_ring];
   vec3 lit = c.rgb * max(k_light.rgb, vec3(0.25));
   float pa = paint * c.a, ba = bed * c.a * 0.2;
+  if (covered) discard;
   o_color = vec4(lit * pa, pa + (1.0 - pa) * ba);  // premultiplied
 }
 )GLSL";

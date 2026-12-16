@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 03:10:00 +0000
+Subject: [PATCH] Vulkan: NXR_POISON_ALL=1 starts new render targets and
+ storage textures loud (a test)
+
+A test switch for NativeXRenderer's renderer-stability work (D911): with
+NXR_POISON_ALL=1 every new single-sample colour texture a GPU writes (render
+target or unordered access) is filled at creation with magenta (8-bit and half
+float RGBA) or all bits set (NaN in float formats), through the same upload as
+initial data, one row repeated (a stride of 0). A read of such a texture before
+anything was written into it is undefined in Vulkan: zeros or old memory on
+NVIDIA as it happens, garbage on AMD and Intel. With the switch it shows on
+every card. Without the switch nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp
+--- a/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp
+@@ -26,6 +26,8 @@
+  */
+ 
+ #include "pch.h"
++#include <atomic>
++#include <cstdlib>
+ #include "TextureVkImpl.hpp"
+ #include "RenderDeviceVkImpl.hpp"
+ #include "DeviceContextVkImpl.hpp"
+@@ -309,6 +311,45 @@ TextureVkImpl::TextureVkImpl(IReferenceCounters*        pRefCounters,
+             else
+             {
+                 SetState(RESOURCE_STATE_UNDEFINED);
++                // NativeXRenderer (a test, NXR_POISON_ALL=1): a new render target or storage texture starts loud instead
++                // of undefined (magenta in 8-bit and half float RGBA, all bits set in the rest: NaN in float formats),
++                // so a read of one before anything was written into it shows on every card.
++                static const bool PoisonAll = [] {
++                    const char* v = std::getenv("NXR_POISON_ALL");
++                    return v != nullptr && *v == '1';
++                }();
++                if (PoisonAll && !IsMemoryless && m_Desc.SampleCount == 1 &&
++                    (m_Desc.BindFlags & (BIND_RENDER_TARGET | BIND_UNORDERED_ACCESS)) != 0 &&
++                    (ImageCI.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0 &&
++                    FmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH &&
++                    FmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH_STENCIL &&
++                    FmtAttribs.ComponentType != COMPONENT_TYPE_COMPRESSED && FmtAttribs.BlockWidth == 1)
++                {
++                    const Uint32 TexelSize = Uint32{FmtAttribs.ComponentSize} * Uint32{FmtAttribs.NumComponents};
++                    std::vector<uint8_t> Texel(TexelSize, 0xFF);
++                    if (FmtAttribs.NumComponents == 4 && FmtAttribs.ComponentSize == 1 && FmtAttribs.ComponentType == COMPONENT_TYPE_UNORM)
++                        Texel = {0xFF, 0x00, 0xFF, 0xFF};
++                    if (FmtAttribs.NumComponents == 4 && FmtAttribs.ComponentSize == 2 && FmtAttribs.ComponentType == COMPONENT_TYPE_FLOAT)
++                        Texel = {0x00, 0x3C, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x3C};
++                    const MipLevelProperties Mip0 = GetMipLevelProperties(m_Desc, 0);
++                    std::vector<uint8_t> Row(StaticCast<size_t>(Mip0.RowSize));
++                    for (size_t i = 0; i + TexelSize <= Row.size(); i += TexelSize)
++                        memcpy(&Row[i], Texel.data(), TexelSize);
++                    // One row for every row, slice and level (a stride of 0 repeats it).
++                    std::vector<TextureSubResData> Subresources(size_t{ImageCI.mipLevels} * ImageCI.arrayLayers);
++                    for (TextureSubResData& Sub : Subresources)
++                    {
++                        Sub.pData       = Row.data();
++                        Sub.Stride      = 0;
++                        Sub.DepthStride = 0;
++                    }
++                    TextureData Poison{Subresources.data(), static_cast<Uint32>(Subresources.size())};
++                    InitializeContentOnDevice(Poison, FmtAttribs, ImageCI);
++                    static std::atomic<Uint32> Poisoned{0};
++                    const Uint32 n = ++Poisoned;
++                    if ((n & (n - 1)) == 0)
++                        LOG_INFO_MESSAGE("NXR_POISON_ALL: ", n, " new textures started loud so far (the last '", m_Desc.Name, "', ", m_Desc.Width, "x", m_Desc.Height, ")");
++                }
+             }
+         }
+     }

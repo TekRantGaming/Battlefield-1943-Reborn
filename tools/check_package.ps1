@@ -144,7 +144,10 @@ foreach ($r in 'bf1943.exe', 'bf1943.toml', 'data/shaders/bf1943-shaders.list', 
                'data/achievements/103.png', 'data/modes/all.jpg', 'data/modes/classic.jpg', 'data/modes/night_ops.jpg',
                'data/modes/daybreak.jpg', 'data/modes/reborn_night.jpg', 'data/modes/christmas_event.jpg',
                'bf-retired.txt', 'README.txt', 'WebView2Loader.dll',
-               'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'recomplauncher.json') {
+               'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'recomplauncher.json',
+               # the temporal upscalers' vendor runtimes (NativeXRenderer D801 to D810) and their licences
+               'nvngx_dlss.dll', 'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'libxess.dll',
+               'licences/NVIDIA DLSS.txt', 'licences/AMD FSR SDK.txt', 'licences/Intel XeSS.txt') {
     if (!$tree.Contains($r)) { Bad "required file missing: $r" }
 }
 # SDK v0.11 (the port): the runtime is one DLL per module and SDL 3's own (with "rd" in a RelWithDebInfo build).

@@ -10,7 +10,10 @@
 #  - stored records cannot be converted: raise kVersion in src/storage.cpp (every player's records start again, and
 #    the shipped list bf/data/shaders/*.nxr must be rebuilt in the same change);
 # then put the new hash below.
-set(NATIVE_X_RENDERER_MODIFICATION_LAYOUT "acba0644ae8d51d9" CACHE INTERNAL "")
+# D802 (16 Dec 2026): pixel.param_gen_reduced, appended after the last pixel field in bits every stored record has 0, so
+# old records keep their meaning (no load rule, no version raise). Set only by a draw into a temporal upscaler's reduced
+# view: a record stored with it is that view's own pipeline, valid as stored.
+set(NATIVE_X_RENDERER_MODIFICATION_LAYOUT "fb251db17f97afa5" CACHE INTERNAL "")
 
 function(native_x_renderer_check_modification_layout header)
   file(READ "${header}" _text)

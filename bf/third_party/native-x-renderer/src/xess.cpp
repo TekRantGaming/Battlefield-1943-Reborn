@@ -91,6 +91,15 @@ bool IsFloatFormat(TEXTURE_FORMAT format) {
   return format == TEX_FORMAT_RGBA16_FLOAT || format == TEX_FORMAT_RGBA32_FLOAT || format == TEX_FORMAT_R11G11B10_FLOAT;
 }
 
+// Intel's own messages (warnings and errors) to the log: the reason behind an error code.
+void LogMessage(const char* message, xess_logging_level_t level) {
+  if (level >= XESS_LOGGING_LEVEL_ERROR) {
+    REXLOG_ERROR("[native_x_renderer] XeSS says: {}", message ? message : "");
+  } else {
+    REXLOG_WARN("[native_x_renderer] XeSS says: {}", message ? message : "");
+  }
+}
+
 }  // namespace
 #endif
 
@@ -275,6 +284,13 @@ bool Xess::Load(IRenderDevice* device) {
 #endif
 }
 
+void Xess::Release() {
+#if NATIVE_X_RENDERER_XESS
+  // The context is kept (see Dispatch); the next upscale initializes it again and starts its history afresh.
+  quality_ = -1;
+#endif
+}
+
 bool Xess::Dispatch(IDeviceContext* context, const Inputs& in, int quality) {
 #if NATIVE_X_RENDERER_XESS
   if (!g_module || !in.color || !in.depth || !in.motion || !in.output) return false;
@@ -291,37 +307,45 @@ bool Xess::Dispatch(IDeviceContext* context, const Inputs& in, int quality) {
   const bool hdr = IsFloatFormat(color.Format);
   bool reset = in.reset;
   if (!context_ || size_[0] != output.Width || size_[1] != output.Height || hdr_ != hdr || quality_ != quality) {
-    if (context_) {
+    // One context for the process (D804): a change of output, range or mode initializes it again (Intel's
+    // xessVKInit, the GPU idle first) instead of destroying it; destroying a vendor's context in play lost the
+    // Vulkan device on an RTX 4070 Ti (runs xs2, sub1).
+    xess_context_handle_t handle = static_cast<xess_context_handle_t>(context_);
+    xess_result_t result = XESS_RESULT_SUCCESS;
+    if (handle) {
       device_->IdleGPU();
-      Entry<xess_result_t (*)(xess_context_handle_t)>("xessDestroyContext")(
-          static_cast<xess_context_handle_t>(context_));
-      context_ = nullptr;
+    } else {
+      result = Entry<xess_result_t (*)(VkInstance, VkPhysicalDevice, VkDevice, xess_context_handle_t*)>(
+          "xessVKCreateContext")(device->GetVkInstance(), device->GetVkPhysicalDevice(), device->GetVkDevice(), &handle);
+      if (result < 0 || !handle) {
+        REXLOG_ERROR("[native_x_renderer] XeSS: no context (error {})", int(result));
+        return false;
+      }
+      if (auto set_log = Entry<xess_result_t (*)(xess_context_handle_t, xess_logging_level_t, xess_app_log_callback_t)>(
+              "xessSetLoggingCallback"))
+        set_log(handle, XESS_LOGGING_LEVEL_WARNING, LogMessage);
+      context_ = handle;
     }
-    xess_context_handle_t handle = nullptr;
-    xess_result_t result =
-        Entry<xess_result_t (*)(VkInstance, VkPhysicalDevice, VkDevice, xess_context_handle_t*)>("xessVKCreateContext")(
-            device->GetVkInstance(), device->GetVkPhysicalDevice(), device->GetVkDevice(), &handle);
-    if (result < 0 || !handle) {
-      REXLOG_ERROR("[native_x_renderer] XeSS: no context (error {})", int(result));
-      return false;
-    }
-    // Our modes are AMD's ratios (1, 1.5, 1.7, 2, 3): XeSS's settings with those ratios.
-    static constexpr xess_quality_settings_t kQuality[] = {XESS_QUALITY_SETTING_AA, XESS_QUALITY_SETTING_ULTRA_QUALITY,
-                                                           XESS_QUALITY_SETTING_QUALITY, XESS_QUALITY_SETTING_BALANCED,
-                                                           XESS_QUALITY_SETTING_ULTRA_PERFORMANCE};
+    quality_ = -1;  // not initialized until xessVKInit succeeds
+    // Intel's own settings, in Upscaler::Mode's order (D807): native AA, quality, balanced, performance, ultra
+    // performance, ultra quality plus, ultra quality.
+    static constexpr xess_quality_settings_t kQuality[] = {
+        XESS_QUALITY_SETTING_AA,          XESS_QUALITY_SETTING_QUALITY,           XESS_QUALITY_SETTING_BALANCED,
+        XESS_QUALITY_SETTING_PERFORMANCE, XESS_QUALITY_SETTING_ULTRA_PERFORMANCE, XESS_QUALITY_SETTING_ULTRA_QUALITY_PLUS,
+        XESS_QUALITY_SETTING_ULTRA_QUALITY};
     xess_vk_init_params_t init{};
     init.outputResolution = {output.Width, output.Height};
-    init.qualitySetting = kQuality[std::clamp(quality, 0, 4)];
+    init.qualitySetting = kQuality[std::clamp(quality, 0, 6)];
     // A float scene (before the game's post-processing) is HDR, exposed by XeSS; an 8- or 10-bit one is LDR.
     init.initFlags = hdr ? XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE : XESS_INIT_FLAG_LDR_INPUT_COLOR;
     result = Entry<xess_result_t (*)(xess_context_handle_t, const xess_vk_init_params_t*)>("xessVKInit")(handle, &init);
     if (result < 0) {
       REXLOG_ERROR("[native_x_renderer] XeSS: it could not start for {}x{} (error {})", output.Width, output.Height,
                    int(result));
-      Entry<xess_result_t (*)(xess_context_handle_t)>("xessDestroyContext")(handle);
       return false;
     }
     context_ = handle;
+    ++contexts_made_;
     size_[0] = output.Width, size_[1] = output.Height, hdr_ = hdr, quality_ = quality;
     reset = true;
     xess_version_t version{};

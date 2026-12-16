@@ -1280,7 +1280,12 @@ void main() {
   float L = nothing ? 60000.0 : fog_b.x / depth * rl;
   // What is seen there, and which way it faces (from its neighbours in the picture).
   vec3 P = eye_world.xyz + r * (fog_b.x / max(depth, 1e-7));
-  vec3 facing = normalize(cross(dFdx(P), dFdy(P)));
+  // (D907, NativeXRenderer's renderer-stability run: no normalize of nothing. Where the depth repeats between
+  // neighbours (a flat run of one depth texel), the cross is 0 and normalize() gives NaN: a black or white pixel in
+  // the fog's light, carried on by the antialiasing's history. Toward the eye then.)
+  vec3 facing_c = cross(dFdx(P), dFdy(P));
+  float facing_l = dot(facing_c, facing_c);
+  vec3 facing = facing_l > 1e-30 ? facing_c * inversesqrt(facing_l) : -r / max(length(r), 1e-6);
   if (dot(facing, r) > 0.0) facing = -facing;  // toward the eye
 #ifdef WIND_VIEW
   // D299 (NXR_SKY_DEFINES=WIND_VIEW, a developer's): the wind field on what is seen, over a third of the scene: red how
@@ -2019,6 +2024,9 @@ void main() {
       if ((fog_off & 4096) != 0 && mod(floor(precip_c.x / 65536.0), 2.0) > 0.5) continue;
       float R = 1.6 * pow(1.75, fi);
       float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
+      // (D907: the flakes' fwidth taken before this pixel's own `continue`, as the rain's is: inside control flow that
+      // differs between the 2x2 group it is undefined, flakes of random sizes along the edges of what stands in front.)
+      float u_w = fwidth((fall_new ? sh_ang : ang) * R / (0.2 * (1.0 + 0.4 * fi)));
       if (t > seen || flat_len < 0.05) continue;
       float y = fall_new ? rd.y * t + precip_b.x : along_ray * t;
       float cell = 0.2 * (1.0 + 0.4 * fi);
@@ -2027,7 +2035,7 @@ void main() {
       // 1.4 m/s against the rows' fixed 0.2 m and more however hard it blows; as few flakes as before are shown there.)
       float cell_v = fall_new ? cell : max(cell, blur * 3.2);
       float u = (fall_new ? sh_ang : ang) * R / cell;
-      float px_m = max(fwidth(u), 1e-4) * cell;  // (metres a pixel at this cylinder)
+      float px_m = max(u_w, 1e-4) * cell;  // (metres a pixel at this cylinder)
       float col = floor(u);
       float h1 = h21(vec2(col, fi * 7.0 + 61.0)), h3 = h21(vec2(col, fi * 7.0 + 63.0));
       float v, row;

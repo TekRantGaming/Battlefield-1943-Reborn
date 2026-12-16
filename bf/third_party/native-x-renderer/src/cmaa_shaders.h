@@ -290,8 +290,24 @@ bool CollectBlendZs(ivec2 at, bool horizontal, bool inverted, float quality, flo
   const float from = -floor((left + 1.0) / 2.0) + 1.0;
   const float to = floor((right + 1.0) / 2.0);
   const uint count = uint(to - from + 1.0);
-  uint index = atomicAdd(s_item_count, count);
-  if (index + count > kSharedItems) return false;
+  // D919: the slots are taken all or none. With an atomicAdd (as Intel's reference), a shape that did not fit still
+  // moved the count past the list's end, and when its reservation began inside the list, the slots from there to the
+  // end were never written but were read below as items: blends at stale places from the group's shared memory, which
+  // holds whatever ran before it (a sparkle at random pixels on some GPUs, nothing on others).
+  uint index = s_item_count;
+  for (;;) {
+    if (index + count > kSharedItems) break;
+    const uint was = atomicCompSwap(s_item_count, index, index + count);
+    if (was == index) break;
+    index = was;
+  }
+  if (index + count > kSharedItems) {
+#ifdef CMAA_OVERFLOW_TEST
+    StoreColor(at, vec3(1.0, 0.0, 1.0), true);
+    return true;
+#endif
+    return false;
+  }
   const float total = (to - from) + 1.0 - left_odd - right_odd;
   const float lerp_step = 1.0 / total;
   const float lerp_from = (0.5 - left_odd - from) * lerp_step;

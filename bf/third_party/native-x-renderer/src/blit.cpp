@@ -45,9 +45,16 @@ layout(set = 0, binding = 1) uniform BlitConstants {
 // to 1 at 2 bits.
 vec4 GuestRange(vec4 c) {
   // A 16-bit fixed-point target: -32 to 32 as the Xenos stores it, NaN as 0 (D139).
-  if (scale.w != 0.0) return clamp(mix(c, vec4(0.0), isnan(c)), vec4(-32.0), vec4(32.0));
+  // (D901: NaN found by its bits: isnan may be folded away, our GLSL has no NaN-preserving float controls, glsl.cpp.)
+  if (scale.w != 0.0)
+    return clamp(mix(c, vec4(0.0), greaterThan(floatBitsToUint(c) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u))),
+                 vec4(-32.0), vec4(32.0));
   if (scale.y == 0.0) return c;
-  return vec4(clamp(c.rgb, 0.0, 31.875), round(clamp(c.a, 0.0, 1.0) * 3.0) / 3.0);
+  // D901: NaN as 0 here too, by its bits (the renderer's own passes write the scene without the game's range limit,
+  // and clamp() keeps a NaN on some drivers: it then spread through the game's blurs of the resolved picture).
+  bvec3 nan3 = greaterThan(floatBitsToUint(c.rgb) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
+  vec3 rgb = mix(c.rgb, vec3(0.0), nan3);
+  return vec4(clamp(rgb, 0.0, 31.875), round(clamp(c.a, 0.0, 1.0) * 3.0) / 3.0);
 }
 )";
 
@@ -229,12 +236,15 @@ layout(set = 0, binding = 0) uniform sampler2D source;
 layout(set = 0, binding = 2) uniform usampler2D ramp;
 layout(location = 0) out vec4 color;
 float ApplyRamp(float value, int channel) {
+  // D901: a NaN as 0 by its bits before the table's index is made from it (int() of a NaN differs by driver: an
+  // index outside the table, read undefined), and the index kept inside the table.
+  if ((floatBitsToUint(value) & 0x7FFFFFFFu) > 0x7F800000u) value = 0.0;
   value = clamp(value, 0.0, 1.0);
   if (gamma.x == 0) {
-    uint entry = texelFetch(ramp, ivec2(int(value * 255.0 + 0.5), 0), 0).r;
+    uint entry = texelFetch(ramp, ivec2(clamp(int(value * 255.0 + 0.5), 0, 255), 0), 0).r;
     return float((entry >> uint(20 - 10 * channel)) & 1023u) / 1023.0;
   }
-  uint v = uint(value * 1023.0 + 0.5);
+  uint v = min(uint(value * 1023.0 + 0.5), 1023u);
   uint entry = texelFetch(ramp, ivec2(int(v >> 3u), 1 + channel), 0).r;
   float result = float(entry & 0xFFFFu) + float((v & 7u) * (entry >> 16u)) * 0.125;
   return clamp(result * 1.52737048e-05, 0.0, 1.0);

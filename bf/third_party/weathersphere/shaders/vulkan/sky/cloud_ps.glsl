@@ -140,7 +140,9 @@ void main() {
   float first_step = aloft ? min(dt, max(ALOFT_STEP_NEAR, t0 * ALOFT_STEP_GROW)) : dt;
   // Each pixel's march starts elsewhere within a step, another place each frame (the golden ratio spreads a pixel's
   // starts evenly over the step): the frames blended (the resolve) smooth the grain away.
+//@ext sky.cloud_ps.9 begin
   float t = t0 + (inside > 0.01 ? min(dt, 12.0) * 0.5 : first_step * fract(ign(vec2(texel) + 0.5) + 0.618034 * misc.x));
+//@ext end
   float night_amount = sun_color.w;
   bool moon_key = night_amount > 0.5;
   vec3 ls = normalize(moon_key ? moon_dir.xyz : sun_dir.xyz);

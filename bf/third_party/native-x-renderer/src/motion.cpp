@@ -83,33 +83,66 @@ const uint8_t* ObjectMotion::Match(uint64_t key, const uint8_t* constants, const
     std::fwrite(registers, 1, count, dump.file);
     std::fwrite(constants, 16, count, dump.file);
   }
+  // The last frame's draws of this key.
+  const Frame& previous = frames_[current_ ^ 1];
+  auto it = std::lower_bound(previous.index.begin(), previous.index.end(), IndexItem{key, 0, 0, {}});
+  uint32_t n = 0;
+  for (auto e = it; e != previous.index.end() && e->key == key; ++e) ++n;
+  // D812: a mesh drawn in many places last frame (plants and grass: up to 125 draws of one key) is not matched: its
+  // draws keep the camera's motion (as most games give foliage). Matching them (and drawing their wind's motion) was
+  // most of the upscalers' cost on the renderer's thread on land: 2.7 ms of matching and 600 motion draws a frame on
+  // Guadalcanal, 4.8 ms of matching on the ROG Ally. Nothing of its constants is kept or read: only its key, to be
+  // counted next frame (an entry without constants, which nothing is matched with).
+  // NXR_MOTION_MAX_INSTANCES=<n> (tests): another limit (D812's 16), e.g. to see a crowded key's wind motion.
+  static const uint32_t max_instances = [] {
+    const char* e = std::getenv("NXR_MOTION_MAX_INSTANCES");
+    return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : kMaxInstances;
+  }();
+  if (n > max_instances) {
+    Frame& current = frames_[current_];
+    current.entries.push_back({key, uint32_t(current.data.size()), uint32_t(current.registers.size()), 0, 0, Bounds{}});
+    ++stats_.crowded;
+    return nullptr;
+  }
   // The registers the view shares, for the next frame (a register two draws already disagreed on is not compared
   // again).
+  // And the constants the view does not share, in runs compared whole (D122: one comparison per register was most of
+  // this function's time with GH Metallica's 256 registers a draw). One pass over the registers for both (D818).
   ++view_draws_;
-  for (uint32_t i = 0; i < count; ++i) {
-    uint32_t r = registers[i];
-    if (!view_users_[r]++) {
-      std::memcpy(view_values_[r].data(), constants + 16 * i, 16);
-    } else if (!view_mixed_.test(r) && std::memcmp(view_values_[r].data(), constants + 16 * i, 16)) {
-      view_mixed_.set(r);
-    }
-  }
-
-  // The constants the view does not share, in runs compared whole (D122: one comparison per register was most of
-  // this function's time with GH Metallica's 256 registers a draw).
   runs_.clear();
   for (uint32_t i = 0; i < count; ++i) {
-    if (shared_.test(registers[i])) continue;
+    const uint32_t r = registers[i];
+    const uint8_t* c = constants + 16 * size_t(i);
+    if (!view_users_[r]++) {
+      std::memcpy(view_values_[r].data(), c, 16);
+    } else if (!view_mixed_.test(r)) {
+      uint64_t a[2], b[2];
+      std::memcpy(a, view_values_[r].data(), 16);
+      std::memcpy(b, c, 16);
+      if (a[0] != b[0] || a[1] != b[1]) view_mixed_.set(r);
+    }
+    if (shared_.test(r)) continue;
     if (!runs_.empty() && runs_.back().second == i) {
       ++runs_.back().second;
     } else {
       runs_.push_back({i, i + 1});
     }
   }
-  // D143: a hash of those constants (the same object, not moved, has the same) and their bounds.
-  uint64_t hash;
-  Bounds bounds;
-  Summarize(constants, registers, count, hash, bounds);
+  // D143: a hash of those constants (the same object, not moved, has the same) and their bounds. D808: the bounds
+  // only for a key drawn several times last frame (they choose among its draws): most of Battlefield 1943's keys are
+  // drawn once, and the bounds of up to 256 registers a draw were most of the matching's time.
+  // D818: none at all for a key drawn once last frame: its one draw is compared with it whole (below), and a hash of 0
+  // matches no other draw by hash next frame (it is then compared whole or by bounds).
+  uint64_t hash = 0;
+  Bounds bounds{};
+  bounds.valid = false;
+  if (n != 1) {
+    // (The runs copied whole: one copy a run, not a test and a copy a register.)
+    scratch_.clear();
+    for (const auto& [from, to] : runs_)
+      scratch_.insert(scratch_.end(), constants + 16 * size_t(from), constants + 16 * size_t(to));
+    SummarizeKept(hash, bounds, true);
+  }
 
   // This frame's, for the next.
   Frame& current = frames_[current_];
@@ -120,13 +153,8 @@ const uint8_t* ObjectMotion::Match(uint64_t key, const uint8_t* constants, const
   current.entries.push_back({key, offset, registers_at, count, hash, bounds});
 
   // The last frame's.
-  const Frame& previous = frames_[current_ ^ 1];
-  auto it = std::lower_bound(previous.index.begin(), previous.index.end(), IndexItem{key, 0, 0, {}});
-  if (it == previous.index.end() || it->key != key) return nullptr;
-  auto end = it;
-  while (end != previous.index.end() && end->key == key) ++end;
+  if (n == 0) return nullptr;
   ++stats_.matched;
-  const uint32_t n = uint32_t(end - it);
   const bool only = n == 1;
   stats_.candidates += n;
   stats_.longest_key = std::max(stats_.longest_key, n);
@@ -140,9 +168,9 @@ const uint8_t* ObjectMotion::Match(uint64_t key, const uint8_t* constants, const
   // they changed): the one that did not move is found by its hash, beside the key, without reading the others'
   // constants.
   const bool hashed = previous.shared == shared_;
-  if (hashed) {
+  if (hashed || only) {  // (the only one: compared whole, D818)
     for (uint32_t k = 0; k < n; ++k) {
-      if (it[k].hash != hash) continue;
+      if (!only && it[k].hash != hash) continue;
       const Entry& entry = previous.entries[it[k].entry];
       if (entry.count != count) continue;
       const uint8_t* old = previous.data.data() + entry.offset;
@@ -245,22 +273,33 @@ const uint8_t* ObjectMotion::Match(uint64_t key, const uint8_t* constants, const
 }
 
 void ObjectMotion::Summarize(const uint8_t* constants, const uint8_t* registers, uint32_t count, uint64_t& hash,
-                             Bounds& bounds) {
+                             Bounds& bounds, bool with_bounds) {
   scratch_.resize(16 * size_t(count));
   size_t kept = 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (!shared_.test(registers[i])) std::memcpy(scratch_.data() + 16 * kept++, constants + 16 * size_t(i), 16);
   }
   scratch_.resize(16 * kept);
+  SummarizeKept(hash, bounds, with_bounds);
+}
+
+void ObjectMotion::SummarizeKept(uint64_t& hash, Bounds& bounds, bool with_bounds) {
   hash = XXH3_64bits(scratch_.data(), scratch_.size());
   bounds = {};
+  if (!with_bounds) return;  // valid stays false: compared whole if ever needed
   const uint32_t m = uint32_t(scratch_.size() / 16);
   auto clamped = [](float v) { return v == v ? std::clamp(v, -1e6f, 1e6f) : 0.0f; };
-  for (uint32_t j = 0; j < m; ++j) {
-    float v[4];
-    std::memcpy(v, scratch_.data() + 16 * size_t(j), 16);
-    double* g = bounds.sums + 4 * (uint64_t(j) * kGroups / m);
-    for (uint32_t c = 0; c < 4; ++c) g[c] += clamped(v[c]);
+  // Group g holds the constants j with g = j * kGroups / m: from ceil(g * m / kGroups) (D818: each group's range found
+  // once, not with a 64 bit division a constant).
+  for (uint32_t g = 0; g < kGroups; ++g) {
+    const uint32_t from = uint32_t((uint64_t(g) * m + kGroups - 1) / kGroups);
+    const uint32_t to = uint32_t((uint64_t(g + 1) * m + kGroups - 1) / kGroups);
+    double* sums = bounds.sums + 4 * g;
+    for (uint32_t j = from; j < to; ++j) {
+      float v[4];
+      std::memcpy(v, scratch_.data() + 16 * size_t(j), 16);
+      for (uint32_t c = 0; c < 4; ++c) sums[c] += clamped(v[c]);
+    }
   }
   bounds.valid = m > 0;
   bounds.kept = m;
@@ -280,6 +319,107 @@ bool ObjectMotion::ChangedOnlyIn(const uint8_t* constants, const uint8_t* previo
     if (differ(a, std::min(b, from)) || differ(std::max(a, to), b)) return false;
   }
   return true;
+}
+
+namespace {
+
+// D806: a register that changed by float noise only (each component within 1e-5 of its size, or both values huge:
+// no geometry is a million units out) moved nothing. Battlefield 1943 recomputes per object values every frame with
+// their last bits differing (a light direction with a slowly growing time of day, a camera term, a counter of about
+// 1e16), and an exact compare sent about 257 of its 836 draws through a second, motion draw every frame.
+bool RegisterMoved(const uint8_t* now, const uint8_t* before) {
+  if (std::memcmp(now, before, 16) == 0) return false;
+  float a[4], b[4];
+  std::memcpy(a, now, 16);
+  std::memcpy(b, before, 16);
+  for (int c = 0; c < 4; ++c) {
+    if (!std::isfinite(a[c]) || !std::isfinite(b[c])) {
+      if (std::memcmp(&a[c], &b[c], 4) != 0) return true;
+      continue;
+    }
+    const float size = std::max(std::fabs(a[c]), std::fabs(b[c]));
+    if (size > 1e6f) continue;
+    if (std::fabs(a[c] - b[c]) > 1e-5f * size + 1e-7f) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+int ObjectMotion::FirstChangedOutside(const uint8_t* constants, const uint8_t* previous, uint32_t from,
+                                      uint32_t to) const {
+  for (const auto& [a, b] : runs_) {
+    for (uint32_t r = a; r < b; ++r) {
+      if (r >= from && r < to) continue;
+      if (RegisterMoved(constants + 16 * size_t(r), previous + 16 * size_t(r))) return int(r);
+    }
+  }
+  return -1;
+}
+
+bool ObjectMotion::Uses(uint32_t r) const {
+  for (const auto& [a, b] : runs_) {
+    if (r >= a && r < b) return true;
+  }
+  return false;
+}
+
+bool ObjectMotion::RotationAt(const uint8_t* constants, uint32_t s) const {
+  if (!Uses(s) || !Uses(s + 1) || !Uses(s + 2)) return false;
+  float m[3][4];
+  std::memcpy(m, constants + 16 * size_t(s), sizeof(m));
+  for (const auto& row : m)
+    for (int c = 0; c < 3; ++c)
+      if (!std::isfinite(row[c])) return false;
+  // Orthogonal rows or orthogonal columns of its 3 x 3 (a rotation, scaled per axis in either layout), none near zero.
+  auto orthogonal = [](const float (&u)[3], const float (&v)[3], const float (&w)[3]) {
+    auto dot = [](const float (&x)[3], const float (&y)[3]) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
+    const float lu = std::sqrt(dot(u, u)), lv = std::sqrt(dot(v, v)), lw = std::sqrt(dot(w, w));
+    if (lu < 1e-4f || lv < 1e-4f || lw < 1e-4f) return false;
+    return std::fabs(dot(u, v)) < 0.02f * lu * lv && std::fabs(dot(u, w)) < 0.02f * lu * lw &&
+           std::fabs(dot(v, w)) < 0.02f * lv * lw;
+  };
+  const float r0[3] = {m[0][0], m[0][1], m[0][2]}, r1[3] = {m[1][0], m[1][1], m[1][2]}, r2[3] = {m[2][0], m[2][1], m[2][2]};
+  const float c0[3] = {m[0][0], m[1][0], m[2][0]}, c1[3] = {m[0][1], m[1][1], m[2][1]}, c2[3] = {m[0][2], m[1][2], m[2][2]};
+  return orthogonal(r0, r1, r2) || orthogonal(c0, c1, c2);
+}
+
+bool ObjectMotion::ChangedLikeACameraValue(const uint8_t* constants, const uint8_t* previous) const {
+  uint32_t changed[2], n = 0;
+  for (const auto& [a, b] : runs_) {
+    for (uint32_t r = a; r < b; ++r) {
+      if (!RegisterMoved(constants + 16 * size_t(r), previous + 16 * size_t(r))) continue;
+      if (n == 2) return false;  // three or more: an object's own motion (a matrix, a skeleton)
+      changed[n++] = r;
+    }
+  }
+  // An object's world matrix that only moved (no turn) changes one or two registers too: its translation. Either the
+  // w of rows of a rotation block (three rows with the translation in their w: only w changed), or a fourth row after
+  // one (x, y, z changed, w 1). A per object value beside a matrix (a time, a wind phase) is neither.
+  auto components = [&](uint32_t r) {  // which components changed, as RegisterMoved judges them
+    float a[4], b[4];
+    std::memcpy(a, constants + 16 * size_t(r), 16);
+    std::memcpy(b, previous + 16 * size_t(r), 16);
+    uint32_t mask = 0;
+    for (int c = 0; c < 4; ++c) {
+      const float size = std::max(std::fabs(a[c]), std::fabs(b[c]));
+      if (!(std::fabs(a[c] - b[c]) <= 1e-5f * size + 1e-7f)) mask |= 1u << c;
+    }
+    return mask;
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint32_t r = changed[i];
+    const uint32_t mask = components(r);
+    if (mask == 8u) {  // only w: a row of a 3 x 4 matrix's translation?
+      for (uint32_t s = r >= 2 ? r - 2 : 0; s <= r; ++s)
+        if (RotationAt(constants, s)) return false;
+    } else if (!(mask & 8u) && r >= 3) {  // x, y or z with w unchanged: a fourth row (w 1) after a rotation?
+      float w;
+      std::memcpy(&w, constants + 16 * size_t(r) + 12, 4);
+      if (std::fabs(w - 1.0f) < 1e-4f && RotationAt(constants, r - 3)) return false;
+    }
+  }
+  return true;  // (none changed: the camera's motion, as D813 had it)
 }
 
 void ObjectMotion::EndFrame() {
@@ -327,7 +467,7 @@ void ObjectMotion::EndFrame() {
   if (done.shared != shared_) {
     for (Entry& entry : done.entries) {
       Summarize(done.data.data() + entry.offset, done.registers.data() + entry.registers_at, entry.count, entry.hash,
-                entry.bounds);
+                entry.bounds, true);
     }
     done.shared = shared_;
   }

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Tue, 17 Nov 2026 04:20:00 +0000
+Subject: [PATCH 17/17] SuperResolution: DLSS on Linux with Vulkan
+
+DLSS was enabled on Windows only. NVIDIA's NGX SDK ships a Linux x86-64
+library (libnvsdk_ngx.a) and DLSS runtime (libnvidia-ngx-dlss.so), and the
+Vulkan provider has nothing Windows specific: it is now built on Linux too,
+linked with libdl (the NGX library opens the driver's NGX core with dlopen).
+Where the driver has no NGX (any GPU other than an NVIDIA RTX), its
+initialization fails and DLSS reports itself unavailable, as on Windows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/Graphics/SuperResolution/CMakeLists.txt b/Graphics/SuperResolution/CMakeLists.txt
+index b22c57d1c..2bbd813c4 100644
+--- a/Graphics/SuperResolution/CMakeLists.txt
++++ b/Graphics/SuperResolution/CMakeLists.txt
+@@ -15,6 +15,10 @@ if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND (CMAKE_SIZEOF_VOID_P EQUAL 8) AND ("${
+     if (D3D12_SUPPORTED)
+         set(DILIGENT_DSR_SUPPORTED  TRUE CACHE INTERNAL "DirectSR is supported on Win32 platform")
+     endif()
++elseif(PLATFORM_LINUX AND VULKAN_SUPPORTED AND (CMAKE_SIZEOF_VOID_P EQUAL 8))
++    # NVIDIA's NGX SDK has a Linux x86-64 library (libnvsdk_ngx.a) and runtime (libnvidia-ngx-dlss.so): the Vulkan
++    # provider builds there as on Windows.
++    set(DILIGENT_DLSS_SUPPORTED TRUE CACHE INTERNAL "DLSS is supported on Linux (Vulkan)")
+ endif()
+ 
+ if(${DILIGENT_NO_DLSS})
+@@ -197,6 +201,10 @@ endif()
+ 
+ if(DILIGENT_DLSS_SUPPORTED)
+     target_link_libraries(Diligent-SuperResolution-static PRIVATE DLSS-Headers DLSS-NGX)
++    if(PLATFORM_LINUX)
++        # libnvsdk_ngx.a opens the driver's NGX core with dlopen.
++        target_link_libraries(Diligent-SuperResolution-static PRIVATE ${CMAKE_DL_LIBS})
++    endif()
+ 
+     if(D3D12_SUPPORTED)
+         target_link_libraries(Diligent-SuperResolution-static PRIVATE Diligent-GraphicsEngineD3D12Interface)
+-- 
+2.55.0
+

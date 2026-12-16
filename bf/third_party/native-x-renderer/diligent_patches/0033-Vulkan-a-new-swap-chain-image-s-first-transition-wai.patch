@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 08:40:00 +0000
+Subject: [PATCH] Vulkan: a new swap chain image's first transition waits for
+ its acquire
+
+The first time a swap chain image is acquired, AcquireNextImage clears it,
+and the clear's transition takes the image out of the undefined layout with
+the undefined state's stage, top of pipe, as its source: no stage in a
+barrier's first scope. The transition was then not ordered after the acquire
+semaphore's wait (colour attachment output and transfer), so it could run
+while the presentation engine still read the image (sync validation:
+SYNC-HAZARD-WRITE-AFTER-READ against vkAcquireNextImageKHR, once per new
+image: at start and after every swap chain is made again, on a resize, a
+restore or a mode change). On drivers whose layout transitions do work on
+the image (compression), that can show a broken frame. An execution
+dependency from the wait's stages now joins the transition's pipeline
+barrier, which chains it after the wait.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
+--- a/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
+@@ -731,6 +731,15 @@ VkResult SwapChainVkImpl::AcquireNextImage(DeviceContextVkImpl* pDeviceCtxVk)
+ 
+             ITextureView* pRTV = GetCurrentBackBufferRTV();
+             ITextureView* pDSV = GetDepthBufferDSV();
++            // The image leaves the undefined layout here, and that layout's stage (top of pipe) is no stage in a
++            // barrier's first scope: on its own, the layout transition is not ordered after the acquire semaphore's
++            // wait (colour output and transfer, above), and may run while the presentation engine still reads the
++            // image (sync validation: WRITE_AFTER_READ against vkAcquireNextImageKHR). An execution dependency from
++            // the wait's stages joins the same pipeline barrier as the transition (CommandBuffer::FlushBarriers merges
++            // the stages), which chains it after the wait.
++            pDeviceCtxVk->GetCommandBuffer().MemoryBarrier(0, 0,
++                                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
++                                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+             pDeviceCtxVk->SetRenderTargets(1, &pRTV, pDSV, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+             pDeviceCtxVk->ClearRenderTarget(GetCurrentBackBufferRTV(), nullptr, RESOURCE_STATE_TRANSITION_MODE_VERIFY);
+             m_SwapChainImagesInitialized[m_BackBufferIndex] = true;
