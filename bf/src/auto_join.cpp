@@ -82,6 +82,8 @@ void ApplyControllerSettings(uint8_t* gamepad, bool menu_open, bool seated);  //
 bool EditorApp();  // game_menu.cpp: the map editor as an application of its own
 void LookPad(uint8_t* gamepad, bool seated);                     // look.cpp
 bool LocalOnFoot();                                              // look.cpp: the vehicle seeker
+void SpotMarkTick(const uint8_t* base, bool level_loaded);     // spot_mark.cpp: bf_spot_mark (test builds)
+void SandDrawingTick();                                         // sand_drawing.cpp: Wake Island's sand drawing
 bool LocalSeated(const uint8_t* base);                           // look.cpp: in a vehicle, any seat
 void HudGlyphsTick(bool seated);                                 // hud_glyphs.cpp: the prompts drawn again on a change
 void SharpTextTick();                                            // sharp_text.cpp: Enhancements > HUD scale
@@ -1544,6 +1546,58 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }
 #endif
 #if defined(BF_DEV_TOOLS)
+  // BF_DEV_CVAR_SETS=<file>,<seconds> (renderer-stability tests, 16 Dec 2026: a player's graphics change in the middle
+  // of a match): with the soldier in the level, every that many seconds the file's next line, "name=value;name=value"
+  // (a preset's settings, say), is set as the renderer's settings, round again after the last. The menu's own
+  // BF_DEV_CVAR_AT needs the launcher, which the dev pad's test runs leave off.
+  if (user == 0 && state) {
+    struct CvarSets {
+      std::vector<std::vector<std::pair<std::string, std::string>>> lines;
+      double every = 0;
+    };
+    static const CvarSets sets = [] {
+      CvarSets s;
+      const char* v = std::getenv("BF_DEV_CVAR_SETS");
+      const std::string arg = v ? v : "";
+      const size_t comma = arg.rfind(',');
+      if (comma == std::string::npos) return s;
+      s.every = std::atof(arg.c_str() + comma + 1);
+      if (FILE* f = std::fopen(arg.substr(0, comma).c_str(), "rb")) {
+        char buf[4096];
+        while (std::fgets(buf, sizeof(buf), f)) {
+          std::string line = buf;
+          while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+          std::vector<std::pair<std::string, std::string>> one;
+          size_t start = 0;
+          while (start < line.size()) {
+            size_t end = line.find(';', start);
+            if (end == std::string::npos) end = line.size();
+            const std::string kv = line.substr(start, end - start);
+            if (const size_t eq = kv.find('='); eq != std::string::npos) one.push_back({kv.substr(0, eq), kv.substr(eq + 1)});
+            start = end + 1;
+          }
+          if (!one.empty()) s.lines.push_back(std::move(one));
+        }
+        std::fclose(f);
+      }
+      REXLOG_INFO("BF dev cvar sets: {} lines, one every {:.0f} s in the level", s.lines.size(), s.every);
+      return s;
+    }();
+    if (!sets.lines.empty() && sets.every > 0 && (bf1943::LocalOnFoot() || bf1943::LocalSeated(base))) {
+      static auto next_at = std::chrono::steady_clock::time_point{};
+      static size_t next = 0;
+      const auto now = std::chrono::steady_clock::now();
+      if (next_at == std::chrono::steady_clock::time_point{}) next_at = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(sets.every));
+      if (now >= next_at) {
+        next_at = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(sets.every));
+        const auto& one = sets.lines[next % sets.lines.size()];
+        for (const auto& [name, value] : one) rex::cvar::SetFlagByName(name, value);
+        REXLOG_INFO("BF dev cvar sets: line {} set ({} settings, {}={} first)", next % sets.lines.size() + 1, one.size(),
+                    one.front().first, one.front().second);
+        ++next;
+      }
+    }
+  }
   // BF_DEV_POS_TRACE=<file> (tests, issue 81: rubber banding at a real ping): each pad read, the time and the local
   // camera's position (look.cpp) as a line of the file, for the jumps back a server's corrections make.
   if (user == 0 && state) {
@@ -1808,6 +1862,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::squads::ReadPlayers(base);  // the Squads page and the deploy screen's squads (squads.cpp)
   bf1943::CapturePointsTick(base, bf1943::LevelLoaded());  // the flags' letters and the pause menu's map
   bf1943::MapPlayersTick(base, bf1943::LevelLoaded());  // the pause menu's map: team mates and seen enemies
+  bf1943::SpotMarkTick(base, bf1943::LevelLoaded());    // bf_spot_mark: where the soldier stands (spot_mark.cpp)
+  bf1943::SandDrawingTick();  // Wake Island's sand drawing given to the renderer (sand_drawing.cpp)
   bf1943::clan::GameNamesTick(&ctx, base, bf1943::LevelLoaded());  // clan tags: "[TAG]Name" in the game's player list
 #if defined(BF_DEV_TOOLS)
   bf1943::DevTeamScan(base, seated || bf1943::LocalOnFoot());  // BF_DEV_TEAMSCAN (dev_team_scan.cpp)
@@ -2508,10 +2564,15 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         if (!native_x_renderer::g_frame_dump_now.exchange(true)) REXLOG_INFO("BF match script: frame burst");
         continue;
       }
-      if (w.size() == 3 && (w[0] == 'l' || w[0] == 'r') && w[1] == 's') {
+      // "rsr": the stick all the way; "rsr20": a fifth of the way, as BF_VEHICLE_SCRIPT takes it (17 Nov 2026: the
+      // percentage was ignored here, and "40:rsr20/60" turned nothing).
+      if (w.size() >= 3 && (w[0] == 'l' || w[0] == 'r') && w[1] == 's' &&
+          (w.size() == 3 || (w[3] >= '0' && w[3] <= '9'))) {
         const int axis = (w[0] == 'l' ? 8 : 12) + (w[2] == 'u' || w[2] == 'd' ? 2 : 0);
         const bool negative = w[2] == 'd' || w[2] == 'l';
-        p[axis] = negative ? 0x80 : 0x7F, p[axis + 1] = negative ? 0x00 : 0xFF;
+        const int percent = w.size() > 3 ? std::clamp(std::atoi(w.c_str() + 3), 1, 100) : 100;
+        const int v = (negative ? -32768 : 32767) * percent / 100;
+        p[axis] = uint8_t(uint16_t(v) >> 8), p[axis + 1] = uint8_t(v);
         continue;
       }
 #if defined(_WIN32)

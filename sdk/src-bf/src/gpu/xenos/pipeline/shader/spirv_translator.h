@@ -91,6 +91,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       // for a game whose shaders sample at their position plus one texel (Battlefield 1943's water and its half
       // resolution layers' composites), so that they read the texel under the host pixel. Also at scale 1.
       u32 param_gen_texel_centre : 1;
+      // The pixel shader draws into a view at a reduced scale (NativeXRenderer D49 and D121: a temporal upscaler's
+      // modes draw the main 3D view smaller and upscale it): PsParamGen reverts that view's scale, read from the
+      // system constants (param_gen_reduced_scale_inv, set for each draw: NativeXRenderer D802), not the whole one
+      // baked in, so the position read is the guest pixel's at any reduced scale with the same translation.
+      u32 param_gen_reduced : 1;
     } pixel;
     u64 value = 0;
 
@@ -309,6 +314,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     //     receiver), z, w: the smallest and largest filter radius in texels;
     // [3] reserved.
     f32 soft_shadow[4][4];
+
+    // For pixel shaders with param_gen_reduced (NativeXRenderer D802): 1 / the reduced view's scale (x, y), the
+    // host pixel position to the guest's. Unused otherwise.
+    alignas(16) f32 param_gen_reduced_scale_inv[4];
   };
 
   enum ConstantBuffer : u8 {
@@ -421,6 +430,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   // undefined, a random tiny mip, a dotted line where the branch changes (Battlefield 1943's ground on steep and
   // flat ground: D264).
   void SetQuadPredication(bool on) { quad_predication_ = on; }
+  // Battlefield 1943 Reborn patch (D922, a diagnostic): after a pixel shader's translation, its texture fetches with
+  // the computed LOD that run in per-pixel predicated code (a predicated exec, a predicated fetch, or between a
+  // predicated jump and its target), where a split quad leaves the derivatives undefined; 0 for other shaders.
+  u32 DivergentLodFetches() const { return divergent_lod_fetches_; }
   // Battlefield 1943 Reborn patch (a host renderer's option, on by default): whether float operations are decorated
   // NoContraction (no fusing into FMA, the console's rounding). Off for SPIRV-Cross's MSL (MoltenVK), which writes each
   // such operation as a call to an [[clang::optnone]] (so not inlined) function: hundreds a shader, and Apple GPUs spill
@@ -1063,6 +1076,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return quad_predication_ && exec_cf_ < quad_execs_.size() && quad_execs_[exec_cf_];
   }
   void FindQuadJumps();
+  void CountDivergentLodFetches();  // DivergentLodFetches
+  u32 divergent_lod_fetches_ = 0;
   spv::Id LaneMask();                    // the open blocks' conditions for this pixel, or 0
   spv::Id QuadAny(spv::Id condition);    // the condition for any pixel of the quad (uniform control flow only)
   void MaskedStore(spv::Id value, spv::Id pointer);  // a store kept only where LaneMask holds
@@ -1187,6 +1202,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantSoftShadow,  // Battlefield 1943 Reborn patch
+    kSystemConstantParamGenReducedScaleInv,  // Battlefield 1943 Reborn patch (NativeXRenderer D802)
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

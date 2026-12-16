@@ -599,6 +599,22 @@ void SetEventSnow(float fall, float cover);
 // 128 + 8 x metres (inside positive), the second how near the open sea is (255 at it, 0 from 12 m off). `top` is the
 // ice's top (the raised ground's height). Null: no ice (any other level).
 void SetFrozenIce(const uint8_t* field, uint32_t width, uint32_t height, float x0, float z0, float cell, float top);
+// A drawing in the ground (1943 Reborn's sand drawing on Wake Island; the game's bf/src/sand_drawing.cpp; the renderer's
+// ground_decal.h): a mesh laid on the ground, `vertex_count` vertices of five floats (world x, y, z, then the texture's u,
+// v), a triangle list, and its texture, `width` x `height` RGBA8 texels: r, g the drawn surface's normal along u and
+// along v (0.5 flat; its up is what is left of a unit length), b how much darker the sand is there (255 as it is), a how
+// strongly it applies. `right` and `up`: the world's x, z of the texture's u axis and of its up (minus v). It is drawn as
+// the light and shade of that surface on whatever the game drew there, fading out from `fade_from` to `fade_to` metres
+// away. Copied; null takes it away (any level but the one it is for).
+struct GroundDecal {
+  const float* vertices = nullptr;
+  uint32_t vertex_count = 0;
+  const uint8_t* rgba = nullptr;
+  uint32_t width = 0, height = 0;
+  float right[2] = {1.0f, 0.0f}, up[2] = {0.0f, 1.0f};
+  float fade_from = 50.0f, fade_to = 80.0f;
+};
+void SetGroundDecal(const GroundDecal* decal);
 // 1943 Reborn's Christmas boss mode (docs/CHRISTMAS-BOSS.md; the game's bf/src/xmas_boss_client.cpp): what to draw of
 // it now, in the world's space (xmas_boss.h). Set every frame while the mode runs; `on` false, or no set for a second,
 // draws nothing.

@@ -41,6 +41,11 @@ class Xess {
   // 4 ultra performance (AMD's ratios, fsr.h). XeSS's context is made on the first call and again when the output's
   // size, the colour's range or the quality change.
   bool Dispatch(Diligent::IDeviceContext* context, const Inputs& in, int quality);
+  // Contexts made since the start (D803).
+  uint32_t contexts_made() const { return contexts_made_; }
+  // A live switch (D804): the context is kept and initialized again by the next upscale (destroying it in play lost
+  // the Vulkan device); the library stays loaded.
+  void Release();
 
  private:
   Diligent::IRenderDevice* device_ = nullptr;
@@ -48,6 +53,7 @@ class Xess {
   uint32_t size_[2] = {};
   bool hdr_ = false;
   int quality_ = -1;
+  uint32_t contexts_made_ = 0;
 };
 
 }  // namespace native_x_renderer

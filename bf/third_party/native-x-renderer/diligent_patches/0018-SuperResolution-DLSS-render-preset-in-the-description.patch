@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 04:00:00 +0000
+Subject: [PATCH 18/18] SuperResolution: DLSS render preset in the description
+
+NGX picks DLSS's model (its render preset) by the quality mode unless the
+application hints one. SuperResolutionDesc::DLSSRenderPreset (0: NGX's
+default) is now set as the hint for every quality mode before the feature
+is created, so an application can offer the lighter models: DLSS 310's
+default for Quality, the transformer preset K, costs 3.3 ms a frame at 4K on
+an RTX 4070 Ti.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp b/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp
+index f6342e0..1b4af21 100644
+--- a/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp
++++ b/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp
+@@ -114,6 +114,16 @@ protected:
+         else
+             DLSSCreateParams.Feature.InPerfQualityValue = OptimizationTypeToNGXPerfQuality(m_Desc.OptimizationType);
+ 
++        // The render preset hints are read when the feature is created. The parameters are shared by every
++        // feature, so each hint is set every time (0, NGX's default, included).
++        for (const char* Hint : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
++                                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
++                                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
++                                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
++                                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance,
++                                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality})
++            NVSDK_NGX_Parameter_SetUI(m_pNGXParams, Hint, m_Desc.DLSSRenderPreset);
++
+         NVSDK_NGX_Handle* pFeature = nullptr;
+         NVSDK_NGX_Result  Result   = CreateFeature(Attribs.pContext, m_pNGXParams, DLSSCreateParams, &pFeature);
+         if (NVSDK_NGX_FAILED(Result))
+diff --git a/Graphics/SuperResolution/interface/SuperResolution.h b/Graphics/SuperResolution/interface/SuperResolution.h
+index bea1c49..1b4d734 100644
+--- a/Graphics/SuperResolution/interface/SuperResolution.h
++++ b/Graphics/SuperResolution/interface/SuperResolution.h
+@@ -149,6 +149,10 @@ struct SuperResolutionDesc
+     /// Upscalers that select their model by quality mode use it: DLSS passes it to NGX, which
+     /// picks the render preset by it. Ignored when the input resolution equals the output one.
+     SUPER_RESOLUTION_OPTIMIZATION_TYPE OptimizationType DEFAULT_INITIALIZER(SUPER_RESOLUTION_OPTIMIZATION_TYPE_BALANCED);
++
++    /// DLSS only: the render preset (the model) asked of NGX for every quality mode, one of
++    /// NVSDK_NGX_DLSS_Hint_Render_Preset's values; 0 leaves the choice to NGX (its default for the mode).
++    Uint32 DLSSRenderPreset DEFAULT_INITIALIZER(0);
+ };
+ typedef struct SuperResolutionDesc SuperResolutionDesc;
+ 
+-- 
+2.47.0

@@ -76,6 +76,9 @@
 
 // D172: DiligentCore's dynamic heap, host-visible system memory held for the whole run (resident: it is mapped and
 // written every frame). Battlefield 1943 Reborn in play needs under 16 MB of it; a level's load between 32 and 64 MB.
+REXCVAR_DEFINE_BOOL(native_x_renderer_xess_device, false, "NativeXRenderer",
+                    "Make the Vulkan device with Intel XeSS's extensions even when XeSS is not the antialiasing at the "
+                    "start, so that it can be chosen live (D804; read at startup)");
 REXCVAR_DEFINE_INT32(native_x_renderer_dynamic_heap_mb, 256, "NativeXRenderer",
                      "Size of DiligentCore's dynamic heap in MB (D172): system memory for the draws' constants and "
                      "uploads, held for the whole run; when it is short, DiligentCore waits for the GPU");
@@ -567,9 +570,10 @@ bool Device::Create(void* native_window, bool half_precision) {
   create_info.ppDeviceExtensionNames = device_extensions.data();
   create_info.DeviceExtensionCount = uint32_t(device_extensions.size());
 #endif
-  // Intel XeSS as the antialiasing (xess_*): the device made with the extensions it needs (xess.h); made without
-  // them when that fails.
-  if (rex::cvar::GetFlagByName("native_x_renderer_antialiasing").rfind("xess", 0) == 0) {
+  // Intel XeSS as the antialiasing (xess_*), or offered for a live switch to it (native_x_renderer_xess_device, D804):
+  // the device made with the extensions it needs (xess.h); made without them when that fails.
+  if (rex::cvar::GetFlagByName("native_x_renderer_antialiasing").rfind("xess", 0) == 0 ||
+      REXCVAR_GET(native_x_renderer_xess_device)) {
     const EngineVkCreateInfo plain = create_info;
     if (Xess::PrepareDevice(create_info)) {
       factory->CreateDeviceAndContextsVk(create_info, &device_, contexts);
@@ -2189,6 +2193,10 @@ double Device::Present(double* submit_ms) {
 // <every> (default 1): one presented frame in that many, for watching a long run (the horizon's black band, 0.4.8.6).
 std::atomic<bool> g_frame_dump_now{false};
 namespace {
+// The frames the dump has written (DumpFrame); DumpStage stops copying once the burst is done.
+int g_frames_dumped = 0;
+}  // namespace
+namespace {
 struct FrameDumpConfig {
   std::string dir;
   double seconds = -1;
@@ -2211,13 +2219,18 @@ const FrameDumpConfig& DumpConfig() {
     }
     if (parts.size() < 3) return c;
     c.dir = parts[0];
+    // The folder is made here: fopen does not make one, and a dump into a missing folder wrote nothing while its log
+    // line still said "N frames in <dir>" (16 Dec 2026, upscalers-04812).
+    std::error_code made;
+    std::filesystem::create_directories(c.dir, made);
     c.on_rain = parts[1] == "rain";
     c.seconds = c.on_rain ? 0.0 : std::atof(parts[1].c_str());
     c.frames = std::atoi(parts[2].c_str());
     if (parts.size() > 3) c.step = std::max(1, std::atoi(parts[3].c_str()));
     if (parts.size() > 4) c.every = std::max(1, std::atoi(parts[4].c_str()));
     const char* s = std::getenv("NXR_STAGE_DUMP");
-    c.stages = s && *s == '1' && !c.on_rain;
+    // With a triggered burst too (16 Dec 2026: BF_DEV_CAMERA_WATCH's moving soldiers, for their motion vectors).
+    c.stages = s && *s == '1';
     return c;
   }();
   return config;
@@ -2256,6 +2269,15 @@ void TexelToBgra(Diligent::TEXTURE_FORMAT format, const uint8_t* px, uint8_t* ou
     case TEX_FORMAT_BGRA8_UNORM:
     case TEX_FORMAT_BGRA8_UNORM_SRGB:
       out[0] = px[0], out[1] = px[1], out[2] = px[2], out[3] = px[3];
+      return;
+    case TEX_FORMAT_R32_FLOAT:  // a depth copy: the float's own bits (not a picture; tools read the values)
+      std::memcpy(out, px, 4);
+      return;
+    case TEX_FORMAT_R8_UNORM:  // a mask (D825's reactive mask), as grey
+      out[0] = out[1] = out[2] = px[0], out[3] = 255;
+      return;
+    case TEX_FORMAT_RG16_FLOAT:  // motion vectors (D824): the two halves' own bits, as the depth copy's (a plane's
+      std::memcpy(out, px, 4);   // vectors pass any picture's range); tools\bgra_png.py draws them from <n>_motion
       return;
     case TEX_FORMAT_RGBA16_FLOAT: {
       uint16_t h[4];
@@ -2316,7 +2338,9 @@ void WriteDump(const std::string& path, Diligent::TEXTURE_FORMAT format, const D
 // the frame is drawn (no wait: the GPU's timing is left alone), written with the frame's own dump as <n>_<tag>.bgra.
 void Device::DumpStage(const char* tag, Diligent::ITexture* texture) {
   const FrameDumpConfig& config = DumpConfig();
-  if (!config.stages || !texture || config.frames <= 0 || frame_ % uint64_t(config.every) != 0 ||
+  // Only while the burst runs: after it the copies went on every frame to the end of the run (16 Dec 2026).
+  if (!config.stages || !texture || config.frames <= 0 || g_frames_dumped >= config.frames ||
+      (config.on_rain && !g_frame_dump_now.load(std::memory_order_relaxed)) || frame_ % uint64_t(config.every) != 0 ||
       std::chrono::duration<double>(std::chrono::steady_clock::now() - DumpStart()).count() < config.seconds)
     return;
   const TextureDesc& desc = texture->GetDesc();
@@ -2354,7 +2378,7 @@ void Device::DumpFrame() {
   const FrameDumpConfig& config = DumpConfig();
   if (config.seconds < 0 || config.frames <= 0) return;
   const auto start = DumpStart();
-  static int dumped = 0;
+  int& dumped = g_frames_dumped;
   static uint64_t seen = 0;
   if (dumped >= config.frames || (config.on_rain && !g_frame_dump_now.load(std::memory_order_relaxed)) ||
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < config.seconds)

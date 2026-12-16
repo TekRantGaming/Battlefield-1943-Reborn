@@ -313,8 +313,10 @@ Gun GunFrame() {
     vec3 along = gun_muzzle.xyz - gun_back.xyz;
     g.mid = 0.5 * (gun_muzzle.xyz + gun_back.xyz);
     g.half_len = max(0.5 * length(along), 0.05);
-    g.axis = normalize(along);
-    g.up = normalize(gun_up.xyz - g.axis * dot(gun_up.xyz, g.axis));
+    // (D901: never a normalize of nothing, a NaN over the whole skin: a muzzle at its back, an up along the barrel.)
+    g.axis = dot(along, along) > 1e-12 ? normalize(along) : vec3(0.0, 0.0, 1.0);
+    vec3 up = gun_up.xyz - g.axis * dot(gun_up.xyz, g.axis);
+    g.up = dot(up, up) > 1e-12 ? normalize(up) : normalize(cross(g.axis, abs(g.axis.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
     g.side = cross(g.axis, g.up);
     g.mag = normalize(gun_mag_end.xyz - gun_mag_top.xyz + vec3(1e-6));
     return g;

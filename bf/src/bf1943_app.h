@@ -82,6 +82,7 @@ void CreateWorldAdminPanel(rex::ui::ImGuiDrawer* drawer);               // world
 void CreateUiHider(rex::ui::ImGuiDrawer* drawer);  // free_cam.cpp: the hidden HUD and UI (made last: drawn last)
 void CreateSpawnMouseOverlay(rex::ui::ImGuiDrawer* drawer);             // flash_mouse.cpp
 void CreateGraphicsPanel(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window);  // f8_panel.cpp
+void CreateSpotMarker(rex::ui::ImGuiDrawer* drawer);  // spot_mark.cpp: F4, test builds (bf_spot_mark)
 void CreateMapEditor(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window);      // map_editor.cpp
 void InstallHudGlyphs();                                                     // hud_glyphs.cpp
 void InstallSharpText(const std::filesystem::path& game_dir);                // sharp_text.cpp

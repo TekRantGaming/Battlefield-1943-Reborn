@@ -124,6 +124,7 @@ class Gtao {
     // The viewport's depth range (DrawPath::jittered_z_min / max): stored depth = z_min + (z_max - z_min) * clip z / w.
     float z_min = 0.0f, z_max = 1.0f;
     RenderScale scale;  // the targets' render scale (native_ao_quality=auto)
+    RenderScale display_scale{0.0f, 0.0f};  // D843: the display's (the scale without an upscaler); 0: as scale
     uint64_t frame = UINT64_MAX;  // the frame's number: the noise's rotation, the history's continuity
     // The camera vote's result for this view (CameraVote::Result, column form: last clip = r x this clip), for the
     // local temporal filter; used when at least 3 draws and half of the offers agreed (KK's rule).

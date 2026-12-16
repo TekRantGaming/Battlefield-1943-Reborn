@@ -20,6 +20,7 @@
 #      at 320 or less or band_scan.py flags the dark "kicked" menu), ICD (a Vulkan ICD json: the llvmpipe reference), RADVDEBUG, and the renderer's A/B
 #      switches NANCLIP (NXR_NAN_CLIP), FPRESERVE (NXR_FLOAT_PRESERVE), ICLAMP (NXR_INDEX_CLAMP), ADDRMASK
 #      (NXR_ADDR_MASK), BLENDFIN (BF_BLEND_FINITE), ABNAN (NXR_AB_NAN_CLIP).
+#      NXRENV: more renderer test switches, NAME=value joined by colons (e.g. NXR_SSGI_NAN_TEST=2:NXR_POISON=1).
 #      XARGS: more of the game's command line, split at spaces (the settings file takes only its listed keys), e.g.
 #      the llvmpipe reference: XARGS=--native_x_renderer_pipeline_storage=false (llvmpipe keeps every prepared
 #      pipeline's machine code in RAM: with the shipped set the Ally's 11 GB ran out at the menus, 5 Dec).
@@ -34,7 +35,7 @@ set -u
 T=$HOME/bf-linux-test
 BIN=${BIN:-$T/render}
 LOCK=${LOCK:-render}
-VARS="SECS EVERY NOFREECAM TURN ICD RADVDEBUG NANCLIP FPRESERVE ICLAMP ADDRMASK BLENDFIN ABNAN BIN GAME SETTINGS XARGS PM"
+VARS="SECS EVERY NOFREECAM TURN ICD RADVDEBUG NANCLIP FPRESERVE ICLAMP ADDRMASK BLENDFIN ABNAN BIN GAME SETTINGS XARGS PM NXRENV"
 cmd=${1:-}; NAME=${2:?name or list}
 
 case $cmd in
@@ -59,6 +60,7 @@ chain)
     case "$name" in \#*) continue;; esac
     for _ in $(seq 1 120); do pgrep -x bf1943 >/dev/null || break; sleep 5; done
     echo "$(date +%T) start $name $envs" >> "$OUT"
+    rm -f "$T/runs/$name/run.txt"  # a run.txt of an earlier run of that name reads as done at once (16 Dec 2026)
     env $envs bash "$(readlink -f "$0")" start "$name" >> "$OUT" 2>&1 || { echo "$(date +%T) $name did not start" >> "$OUT"; continue; }
     for _ in $(seq 1 720); do grep -q "frames; done" "$T/runs/$name/run.txt" 2>/dev/null && break; sleep 5; done
     sleep 10
@@ -93,6 +95,9 @@ run)
   FC="45,pan,30"; [ -n "${NOFREECAM:-}" ] && FC=""
   # ICD: the Vulkan loader takes only that driver (an expansion before exec is no assignment, so it is exported here).
   [ -n "${ICD:-}" ] && export VK_DRIVER_FILES="$ICD"
+  # NXRENV: more of the renderer's test switches for the game, NAME=value separated by colons (renderer-stability, 16 Dec
+  # 2026: NXR_SSGI_NAN_TEST=2:NXR_NIGHT_LIGHTS_INF_TEST=2, the before of an A/B in one build).
+  for kv in $(echo "${NXRENV:-}" | tr ':' ' '); do export "$kv"; echo "env $kv"; done
   python3 -I -u "$BIN/server/plasma.py" --seconds $((SECS + 150)) --log "$RUN/plasma.log" --host 127.0.0.1 \
     --theater-host 127.0.0.1 > "$RUN/plasma.out" 2>&1 &
   PL=$!

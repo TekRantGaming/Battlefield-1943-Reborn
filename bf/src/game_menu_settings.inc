@@ -510,8 +510,8 @@
     }
     // ---- the rail: the categories, the PC's card under them
     const ImVec2 ra = st.P(48, 167), rb = st.P(267, 640);
-    d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
-    d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::Rail(d, ra, rb, st.u, IM_COL32(13, 15, 11, 204));  // the new UI: dark film glass
+    if (!kit::kNewUi) d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
     kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     {
       float y = ra.y;

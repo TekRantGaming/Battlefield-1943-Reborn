@@ -86,7 +86,10 @@ void main() {
   // after the world in their own projection, over every effect, as the reference data's foreground is: where the view's
   // depth at the frame's end is nearer than the world's (the weapon, within 3 m), no particle. Without the world's
   // copy both are the view's depth, so this never holds.
-  if (mod(p_snow_fog.w, 2.0) > 0.5 && d_view > d_world * 1.001 + 1e-7 && p_screen.z < 3.0 * d_view) discard;
+  // (D907, NativeXRenderer's renderer-stability run: this pixel's drop is decided here and done at the end, so the
+  // derivatives and the sprite's mip below have the whole 2x2 group: after a discard they are undefined, speckles on
+  // the drops' rims and along the weapon's edge on AMD, Intel and RADV.)
+  bool cut = mod(p_snow_fog.w, 2.0) > 0.5 && d_view > d_world * 1.001 + 1e-7 && p_screen.z < 3.0 * d_view;
   float scene = d > 0.0 ? p_screen.z / d : 1e9;
   float behind = scene - v_look.y;
   if (e_spawn2[e].w > 2.5) {
@@ -112,6 +115,7 @@ void main() {
     // D472 (p_sun_color.w +8): dimmed by the fog between it and the eye, as far as the fog's density says, to a fifth
     // at most (the light it scatters into that fog is the sky's flash's, D440, drawn by the fog pass).
     if (mod(floor(p_sun_color.w * 0.125), 2.0) > 0.5) mask *= max(exp(-p_fog.w * length(v_world.xyz - p_eye.xyz)), 0.2);
+    if (cut) discard;  // (D907)
     out_color = vec4(e_look[e].rgb * glow * core * v_look.x * along * mask, 0.0);
     return;
   }
@@ -195,7 +199,7 @@ void main() {
     cover = c_out * (0.35 + (Presence(e) ? 0.65 : 0.45) * rim);  // (D463: a clearer body, 0.45 + 0.55 before; D465)
   }
   float a = cover * v_look.x * soft;
-  if (a <= 1e-4) discard;
+  cut = cut || a <= 1e-4;  // (D907: dropped at the end)
   vec3 col = sprite.rgb;
   float blend = e_spawn2[e].w;
   if (blend > 1.5) {  // a drop: the scene behind it, bent and brightened
@@ -319,6 +323,7 @@ void main() {
   // roof's slope in a leaned texel and ended at once on the roof (D468) is never a dot lying on it.
   if (SeenDrip(e)) a *= smoothstep(0.0, 0.04, v_world.w);
   float fog = 1.0 - exp(-p_fog.w * v_look.y);
+  if (cut) discard;  // (D907)
   if (blend > 0.5 && blend < 1.5) {
     out_color = vec4(col * a * (1.0 - fog), 0.0);
   } else if (v_look.w > 1.5 && v_look.w < 2.5 && blend < 0.5 && mod(floor(p_sun_color.w / 64.0), 2.0) > 0.5) {

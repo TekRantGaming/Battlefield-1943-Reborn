@@ -86,6 +86,8 @@ set(BF1943_SOURCES
     src/update_files.cpp
     src/http.cpp
     src/f8_panel.cpp
+    src/spot_mark.cpp
+    src/sand_drawing.cpp
     src/hud_glyphs.cpp
     src/capture_points.cpp
     src/map_players.cpp

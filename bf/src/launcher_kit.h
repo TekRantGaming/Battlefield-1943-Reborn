@@ -52,6 +52,8 @@ constexpr ImU32 kRed = IM_COL32(176, 52, 40, 255);          // an error on the p
 constexpr bool kChristmasMenus = true;
 // kChristmasMenus, or (dev builds) BF_DEV_MENU_SEASON=off for the original look.
 bool Christmas();
+// The season's drawings and colours: Christmas() and not the new UI (kNewUi; the season's music and its event card stay).
+bool ChristmasLook();
 // The night over the snow (our own drawing, no game art): sky, stars, the moon, snowy hills and pines, falling snow.
 void ChristmasBackdrop(ImDrawList* d, ImVec2 size, float u);
 // The falling snow alone (over the match behind the pause).
@@ -83,6 +85,51 @@ class KeepColours {
   int start_;
 };
 
+// ---- the new UI (0.4.8.12; TekRantGaming, 15 Dec 2026: "replace the UI with our new one ... all of it"; the approved
+// mockups and the rules: docs/UI-REVAMP.md). Two surfaces: light frosted glass with a paper fibre ("onionskin") over a
+// softened backdrop for the front end, dark "film" glass for the server browser and everything over a live match. On,
+// the Field Report helpers below (Backdrop, Paper, PaperArt, Tape, FolderTab, PromptStrip, Heading, Brand, Stamp) draw
+// the new look, so every page changes with them; the season's look (kChristmasMenus) draws nothing of its own.
+// PLACEHOLDER, WORK IN PROGRESS: the new UI is a first pass to try the direction in the game, not the final design;
+// any of its screens, colours, fonts or wording may change or be replaced before a release (docs/UI-REVAMP.md).
+constexpr bool kNewUi = true;
+namespace glass {
+constexpr ImU32 kTint = IM_COL32(236, 230, 216, 209);      // rgba(236,230,216,.82): a light panel
+constexpr ImU32 kTintList = IM_COL32(236, 230, 216, 219);  // .86: the home's list panel, long lists
+constexpr ImU32 kEdge = IM_COL32(255, 255, 255, 102);      // the 1 px edge
+constexpr ImU32 kHighlight = IM_COL32(255, 255, 255, 128); // the top's inner highlight
+constexpr ImU32 kInk = IM_COL32(30, 27, 22, 255);          // #1E1B16
+constexpr ImU32 kInk2 = IM_COL32(30, 27, 22, 158);         // .62: notes, secondary text
+constexpr ImU32 kInk3 = IM_COL32(30, 27, 22, 115);         // .45: the faintest (a record number, a date)
+constexpr ImU32 kRule = IM_COL32(30, 27, 22, 33);          // .13: separators
+constexpr ImU32 kWell = IM_COL32(255, 255, 255, 82);       // a box on the glass (a stat, a field)
+constexpr ImU32 kSelect = IM_COL32(255, 255, 255, 110);    // the selected row's fill
+constexpr ImU32 kYellow = IM_COL32(242, 194, 48, 255);     // #F2C230: the primary action, the selection
+constexpr ImU32 kYellowHover = IM_COL32(248, 208, 82, 255);
+constexpr ImU32 kRed = IM_COL32(179, 32, 45, 255);         // #B3202D: warnings, Quit, the notice
+constexpr ImU32 kGreen = IM_COL32(46, 125, 70, 255);       // #2E7D46: up to date, done
+constexpr ImU32 kLink = IM_COL32(47, 111, 149, 255);       // #2F6F95
+constexpr ImU32 kPlate = IM_COL32(24, 26, 28, 165);        // the prompts' dark glass on the backdrop
+constexpr ImU32 kPlateEdge = IM_COL32(255, 255, 255, 46);
+constexpr ImU32 kOnPlate = IM_COL32(245, 241, 230, 235);
+}  // namespace glass
+namespace film {
+constexpr ImU32 kTint = IM_COL32(26, 22, 18, 204);         // #1A1612 .8: a dark panel
+constexpr ImU32 kRow = IM_COL32(42, 36, 30, 230);          // #2A241E: a row, a card
+constexpr ImU32 kRowHover = IM_COL32(54, 47, 40, 235);
+constexpr ImU32 kEdge = IM_COL32(245, 241, 230, 20);
+constexpr ImU32 kText = IM_COL32(245, 241, 230, 255);      // #F5F1E6
+constexpr ImU32 kText2 = IM_COL32(245, 241, 230, 153);     // .6
+constexpr ImU32 kText3 = IM_COL32(245, 241, 230, 100);
+constexpr ImU32 kRule = IM_COL32(245, 241, 230, 38);
+constexpr ImU32 kSelect = IM_COL32(242, 194, 48, 36);      // the selected row's fill (with the yellow edge)
+constexpr ImU32 kRed = IM_COL32(200, 32, 47, 255);         // #C8202F
+constexpr ImU32 kRedText = IM_COL32(255, 138, 126, 255);
+constexpr ImU32 kGreen = IM_COL32(111, 207, 138, 255);
+constexpr ImU32 kEvent = IM_COL32(46, 125, 79, 255);       // the event pill
+constexpr ImU32 kLink = IM_COL32(156, 207, 230, 255);
+constexpr ImU32 kCyan = IM_COL32(62, 143, 176, 255);       // #3E8FB0: Reborn Operations
+}  // namespace film
 // ---- fonts: the mockups' Big Shoulders Stencil Display, Special Elite and Oswald (all SIL OFL). Each is taken from
 // <exe>\fonts when it is there; otherwise the nearest one on the PC: Windows' Stencil, Courier New Bold, and our
 // Oswald.
@@ -217,5 +264,38 @@ struct Strip {
 };
 Strip PromptStrip(ImDrawList* d, ImVec2 at, float u, Style style, Button button, const std::string& key,
                   const std::string& label, float size = 18, bool green = false, bool draw = true);
+
+// ---- the new UI's pieces (kNewUi above, docs/UI-REVAMP.md)
+// The menu backdrop, softened (the game's own menu picture once it is there, blurred a little, darker and less
+// saturated, its edges shaded: nothing near pure white); before the game files, our own sky. With `over_game` above 0
+// nothing is drawn but a darkening of the live match by that much.
+// A dark side panel (a rail of rows, a card over a picture): the flat dark fill `col` of the Field Report look, or the
+// new UI's dark film glass.
+void Rail(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 col);
+void SoftBackdrop(ImDrawList* d, ImVec2 size, float u);
+// A light glass panel: its shadow, the backdrop under it frosted, the cream tint, the paper fibre, the edge.
+// `radius` 0: the standard 10 px (1080 lines). `tint` kTint or kTintList.
+void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint = glass::kTint, float radius = 0);
+// A dark glass panel (the browser, the pause): shadow, the warm near-black tint, the edge. `tint` film::kTint or kRow.
+void FilmGlass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint = film::kTint, float radius = 0);
+// A small dark glass plate (a prompt on the backdrop, the players online, the version).
+void Plate(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool hovered = false);
+// The selected row: a lighter fill, a yellow edge on its left and a ring (light glass; `dark` for film glass).
+void SelectedRow(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool dark = false);
+// The primary button: yellow, its glyph and its label in ink. True when clicked.
+bool PrimaryButton(ImDrawList* d, ImVec2 a, ImVec2 b, float u, Style style, Button button, const std::string& key,
+                   const std::string& label, float size = 22);
+// A thin progress track with a yellow fill (light glass; `dark` for film glass).
+void Track(ImDrawList* d, ImVec2 a, ImVec2 b, float fraction, bool dark = false);
+// The paper fibre alone over a..b (an image, a card), at `alpha`.
+void Fibre(ImDrawList* d, ImVec2 a, ImVec2 b, float u, float alpha, float radius = 0);
+// The new UI's fonts: Oswald Bold for headings and buttons, Oswald Medium for rows, the body font for paragraphs,
+// Special Elite for the typed details.
+ImFont* BodyFont();
+// A label kept in capitals (our translations' keys) in sentence case for the new UI: "SERVER BROWSER" -> "Server
+// browser"; names keep their capitals (Discord, LAN, Wake Island). A label with any small letter is returned as it is.
+std::string Sentence(const std::string& t);
+void SetBodyFont(ImFont* f);
+
 
 }  // namespace bf1943::kit

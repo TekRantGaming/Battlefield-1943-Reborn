@@ -11,6 +11,7 @@ layout(set = 0, binding = 2) uniform sampler2D cloudTex;
 layout(set = 0, binding = 3) uniform sampler2D historyTex;
 layout(set = 0, binding = 4) uniform sampler2D whereTex;
 layout(set = 0, binding = 5) uniform sampler2D whereHistoryTex;
+//@ext sky.resolve_ps.0
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 layout(location = 1) out vec4 out_where;
@@ -89,6 +90,7 @@ void main() {
 #ifndef OLD_CLOUD_HISTORY
   take = max(take, 0.6 * reject);  // (0.6: the most the blend takes of this frame in fast flight, as before)
 #endif
+//@ext sky.resolve_ps.5
   out_color = mix(then, now, take);
   out_where = mix(then_w, now_w, take);
 }

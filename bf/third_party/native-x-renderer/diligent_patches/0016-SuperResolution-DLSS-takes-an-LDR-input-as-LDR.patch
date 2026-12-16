@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Tue, 17 Nov 2026 01:10:00 +0000
+Subject: [PATCH 16/17] SuperResolution: DLSS takes an LDR input as LDR
+
+DLSS was always created with NGX's IsHDR flag (and auto exposure when asked),
+whatever the input color. A game whose upscale point is its tone mapped 8-bit
+scene (Battlefield 1943 Reborn's: RGBA8_UNORM) then had its tones shifted and
+its history smeared. An 8-bit or 10-bit UNORM input now gets neither flag, as
+NVIDIA's DLSS programming guide asks for LDR color.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp b/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp
+--- a/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp
++++ b/Graphics/SuperResolution/include/SuperResolutionDLSS.hpp
+@@ -50,7 +50,8 @@
+ NVSDK_NGX_PerfQuality_Value OptimizationTypeToNGXPerfQuality(SUPER_RESOLUTION_OPTIMIZATION_TYPE Type);
+ 
+ /// Computes the full set of DLSS feature flags from the description and execution attributes.
+-Int32 ComputeDLSSFeatureFlags(SUPER_RESOLUTION_FLAGS Flags, const ExecuteSuperResolutionAttribs& Attribs);
++/// ColorFormat: the input color's; an 8-bit or 10-bit UNORM one is LDR (no HDR flag, no auto exposure).
++Int32 ComputeDLSSFeatureFlags(SUPER_RESOLUTION_FLAGS Flags, const ExecuteSuperResolutionAttribs& Attribs, TEXTURE_FORMAT ColorFormat);
+ 
+ class DLSSProviderBase : public SuperResolutionProvider
+ {
+@@ -88,7 +89,7 @@
+ protected:
+     NVSDK_NGX_Handle* AcquireFeature(const ExecuteSuperResolutionAttribs& Attribs)
+     {
+-        const Int32 DLSSCreateFeatureFlags = ComputeDLSSFeatureFlags(m_Desc.Flags, Attribs);
++        const Int32 DLSSCreateFeatureFlags = ComputeDLSSFeatureFlags(m_Desc.Flags, Attribs, m_Desc.ColorFormat);
+         if (m_pDLSSFeature != nullptr && m_DLSSFeatureFlags == DLSSCreateFeatureFlags)
+             return m_pDLSSFeature;
+ 
+diff --git a/Graphics/SuperResolution/src/SuperResolutionDLSS.cpp b/Graphics/SuperResolution/src/SuperResolutionDLSS.cpp
+--- a/Graphics/SuperResolution/src/SuperResolutionDLSS.cpp
++++ b/Graphics/SuperResolution/src/SuperResolutionDLSS.cpp
+@@ -28,6 +28,7 @@
+ #include "SuperResolutionBase.hpp"
+ #include "SuperResolutionVariants.hpp"
+ #include "DebugUtilities.hpp"
++#include "GraphicsAccessories.hpp"
+ 
+ #include <nvsdk_ngx.h>
+ #include <nvsdk_ngx_params.h>
+@@ -72,11 +73,16 @@
+     }
+ }
+ 
+-Int32 ComputeDLSSFeatureFlags(SUPER_RESOLUTION_FLAGS Flags, const ExecuteSuperResolutionAttribs& Attribs)
++Int32 ComputeDLSSFeatureFlags(SUPER_RESOLUTION_FLAGS Flags, const ExecuteSuperResolutionAttribs& Attribs, TEXTURE_FORMAT ColorFormat)
+ {
+     Int32 DLSSFlags = NVSDK_NGX_DLSS_Feature_Flags_None;
+ 
+-    if (Flags & SUPER_RESOLUTION_FLAG_AUTO_EXPOSURE)
++    // An LDR input (8-bit or 10-bit UNORM, already tone mapped) is not HDR: NGX's IsHDR flag and its auto exposure
++    // are for linear HDR color, and given LDR color they shift its tones and smear its history.
++    const COMPONENT_TYPE ComponentType = GetTextureFormatAttribs(ColorFormat).ComponentType;
++    const bool           LDR           = ComponentType == COMPONENT_TYPE_UNORM || ComponentType == COMPONENT_TYPE_UNORM_SRGB;
++
++    if ((Flags & SUPER_RESOLUTION_FLAG_AUTO_EXPOSURE) && !LDR)
+         DLSSFlags |= NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+     if (Flags & SUPER_RESOLUTION_FLAG_ENABLE_SHARPENING)
+         DLSSFlags |= NVSDK_NGX_DLSS_Feature_Flags_DoSharpening;
+@@ -84,7 +90,8 @@
+         DLSSFlags |= NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+ 
+     DLSSFlags |= NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+-    DLSSFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
++    if (!LDR)
++        DLSSFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
+ 
+     return DLSSFlags;
+ }
+-- 
+2.55.0

@@ -89,6 +89,18 @@ layout(set = 0, binding = 7) uniform sampler2D cloudDepthTex;  // the view's dep
   }
 //@end
 
+//@insert sky.cloud_ps.9  (D914, renderer-stability 16 Dec 2026)
+  // D914: with the checkerboard (bolt.w's 2) the start within the step by the texel's place among the marched texels
+  // (x / 2: they make a whole grid there) and by its own marches (every other frame: misc.x / 2). The noise (ign) is
+  // made for a whole grid: on one parity of a checkerboard its nearest texels' starts differed by a tenth to a quarter
+  // of a step, ramps that showed as diagonal ribs across the clouds while the view turned; and a texel's start moved
+  // 0.236 of a step march to march (two frames of the golden ratio), nearly every fourth march the same.
+  bool checker_start = (int(bolt.w + 0.5) & 2) != 0;
+  vec2 start_at = checker_start ? vec2(float(texel.x >> 1), float(texel.y)) + 0.5 : vec2(texel) + 0.5;
+  float start_frame = checker_start ? float(int(misc.x + 0.5) >> 1) : misc.x;
+  float t = t0 + (inside > 0.01 ? min(dt, 12.0) * 0.5 : first_step * fract(ign(start_at) + 0.618034 * start_frame));
+//@end
+
 //@insert sky.cloud_ps.3  (sky.cpp.kCloudPS, line 1423 at 063ccf5a; class 2; 20bd073e Renderer: GPU timers no longer exhaust the Vulkan query pool (a crash), 4c77eb82 Night Ops performance: the effects' lights' search as a compute shader) + sky.cloud_ps.4  (sky.cpp.kCloudPS, line 1442 at 063ccf5a; class 2; 4c77eb82 Night Ops performance: the effects' lights' search as a compute shader), with the lines between them (layout plan step 7: one block)
   int cloud_flags = int(bolt.w + 0.5);
   // A hidden ray is not marched (the Night Ops performance pass, 20 Nov 2026: the march was most of the sky's 3 ms a
@@ -114,39 +126,96 @@ layout(set = 0, binding = 7) uniform sampler2D cloudDepthTex;  // the view's dep
   }
 //@end
 
+//@insert sky.resolve_ps.0  (D913, renderer-stability 16 Dec 2026: the checkerboard's last march)
+// The checkerboard's march of the frame before (Sky::clouds_prev_, where_prev_): packed as this frame's, of the other
+// parity, so it holds exactly the texels this frame did not march.
+layout(set = 0, binding = 6) uniform sampler2D cloudPrevTex;
+layout(set = 0, binding = 7) uniform sampler2D wherePrevTex;
+//@end
+
 //@insert sky.resolve_ps.1  (sky.cpp.kResolvePS, line 1825 at 063ccf5a; class 2; 20bd073e Renderer: GPU timers no longer exhaust the Vulkan query pool (a crash)) + sky.resolve_ps.2  (sky.cpp.kResolvePS, line 1840 at 063ccf5a; class 2; 20bd073e Renderer: GPU timers no longer exhaust the Vulkan query pool (a crash)), with the lines between them (layout plan step 7: one block)
   // The checkerboard (native_x_renderer_cloud_checkerboard): this frame's marched texels are those of one parity; a
-  // texel of the other takes the mean of its four marched neighbours as its "now", and the box its history is kept
-  // in comes from marched texels only (its four neighbours; a marched texel's: its four diagonals).
+  // texel of the other takes the last march's value for it as its "now" (D913; the mean of its four marched
+  // neighbours when there is none), and the box its history is kept in is the 3 x 3 round it, this frame's marched
+  // texels and the last march's others (D913; this frame's alone when there is none).
   bool checker = (int(bolt.w + 0.5) & 2) != 0;
   ivec2 me = ivec2(gl_FragCoord.xy);
   ivec2 size = textureSize(cloudTex, 0);
   bool marched = !checker || ((me.x + me.y + int(misc.x)) & 1) == 0;
+  // D913: the march of the frame before (bolt.w's 4 while it is kept; the other parity, so exactly the texels this
+  // frame does not march), and how far its texels lie from this frame's: where this texel's direction was then
+  // (standing still and turning nowhere: nothing).
+  bool have_last = checker && (int(bolt.w + 0.5) & 4) != 0 && misc.y > 0.5;
+  ivec2 last_shift = ivec2(0);
+  if (have_last) {
+    vec3 r0 = Ray(v_uv);
+    vec3 c0 = vec3(dot(last0.xyz, r0), dot(last1.xyz, r0), dot(last2.xyz, r0));
+    if (c0.z > 1e-4) last_shift = ivec2(floor((c0.xy / c0.z - last_to_ndc.zw) / last_to_ndc.xy * vec2(size))) - me;
+    else have_last = false;
+  }
+  bool from_last = false;  // this texel's "now" is the last march's
   if (checker) {
     // This frame's marched texels are packed into the texture's left half (x / 2 of each row).
     if (marched) {
       now = texelFetch(cloudTex, ivec2(me.x >> 1, me.y), 0), now_w = texelFetch(whereTex, ivec2(me.x >> 1, me.y), 0);
     } else {
-      now = vec4(0.0), now_w = vec4(0.0);
-      float n = 0.0;
-      for (int k = 0; k < 4; ++k) {
-        ivec2 q = me + ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0);
-        if (any(lessThan(q, ivec2(0))) || q.x >= size.x || q.y >= size.y) continue;
-        now += texelFetch(cloudTex, ivec2(q.x >> 1, q.y), 0), now_w += texelFetch(whereTex, ivec2(q.x >> 1, q.y), 0);
-        n += 1.0;
+      // D913: a texel not marched now was marched by the frame before: its value there (where its direction was then)
+      // is its "now". Before D913, the mean of its four marched neighbours, a value blurred across a cloud's edge.
+      ivec2 p = me + last_shift;
+      if (have_last && all(greaterThanEqual(p, ivec2(0))) && p.x < size.x && p.y < size.y &&
+          ((p.x + p.y + int(misc.x) + 1) & 1) == 0) {
+        now = texelFetch(cloudPrevTex, ivec2(p.x >> 1, p.y), 0), now_w = texelFetch(wherePrevTex, ivec2(p.x >> 1, p.y), 0);
+        from_last = true;
+      } else {
+        now = vec4(0.0), now_w = vec4(0.0);
+        float n = 0.0;
+        for (int k = 0; k < 4; ++k) {
+          ivec2 q = me + ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0);
+          if (any(lessThan(q, ivec2(0))) || q.x >= size.x || q.y >= size.y) continue;
+          now += texelFetch(cloudTex, ivec2(q.x >> 1, q.y), 0), now_w += texelFetch(whereTex, ivec2(q.x >> 1, q.y), 0);
+          n += 1.0;
+        }
+        now /= max(n, 1.0), now_w /= max(n, 1.0);
       }
-      now /= max(n, 1.0), now_w /= max(n, 1.0);
     }
   }
+//@end
+
+//@insert sky.resolve_ps.5  (D913, renderer-stability 16 Dec 2026)
+  // D913: standing still, a texel the checkerboard did not march takes nothing new: the last march's value for it was
+  // blended in the frame before, when it was marched (blended again, each march counted twice and every frame moved
+  // the texel, the Fast clouds' grain shimmering at the frame rate). Its history is still kept in the box, which holds
+  // that value. The eye moving through the layer (misc.w over its 0.1) or a lightning flash: the share as before.
+  if (from_last && misc.w <= 0.1001) take = 0.0;
+  // D921: an infinity or a NaN never enters the clouds' history (with the checkerboard's take of 0 above, a bad value
+  // in it was kept frame after frame; a NaN times 0 is still NaN): the other of this frame's value and the history
+  // stands in for a bad one, and with both bad, nothing (by the bits: isnan may be folded away without the float
+  // controls).
+  bool now_bad = any(greaterThanEqual(floatBitsToUint(now) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u))) ||
+                 any(greaterThanEqual(floatBitsToUint(now_w) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u)));
+  bool then_bad = any(greaterThanEqual(floatBitsToUint(then) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u))) ||
+                  any(greaterThanEqual(floatBitsToUint(then_w) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u)));
+  if (now_bad && then_bad) now = then = now_w = then_w = vec4(0.0);
+  else if (then_bad) then = now, then_w = now_w;
+  else if (now_bad) now = then, now_w = then_w;
 //@end
 
 //@insert sky.resolve_ps.3  (sky.cpp.kResolvePS, line 1862 at 063ccf5a; class 2; 20bd073e Renderer: GPU timers no longer exhaust the Vulkan query pool (a crash)) + sky.resolve_ps.4  (sky.cpp.kResolvePS, line 1870 at 063ccf5a; class 2; 20bd073e Renderer: GPU timers no longer exhaust the Vulkan query pool (a crash)), with the lines between them (layout plan step 7: one block)
       vec4 s, sw;
       if (checker) {
-        if ((((x + y) & 1) != 0) == marched) continue;  // only this frame's marched texels
         ivec2 q = me + ivec2(x, y);
-        if (any(lessThan(q, ivec2(0))) || q.x >= size.x || q.y >= size.y) continue;
-        s = texelFetch(cloudTex, ivec2(q.x >> 1, q.y), 0), sw = texelFetch(whereTex, ivec2(q.x >> 1, q.y), 0);
+        if ((((x + y) & 1) != 0) == marched) {
+          // D913: the 3 x 3 box's texels this frame did not march, from the last march (where they were then), so the
+          // box is of nine samples as without the checkerboard. Of this frame's four or five alone (before D913) it
+          // was so narrow that the march's grain clamped the history to a new edge every frame: Fast clouds shimmered.
+          ivec2 ql = q + last_shift;
+          if (!have_last || any(lessThan(ql, ivec2(0))) || ql.x >= size.x || ql.y >= size.y ||
+              ((ql.x + ql.y + int(misc.x) + 1) & 1) != 0) continue;
+          s = texelFetch(cloudPrevTex, ivec2(ql.x >> 1, ql.y), 0), sw = texelFetch(wherePrevTex, ivec2(ql.x >> 1, ql.y), 0);
+        } else {
+          if (any(lessThan(q, ivec2(0))) || q.x >= size.x || q.y >= size.y) continue;
+          s = texelFetch(cloudTex, ivec2(q.x >> 1, q.y), 0), sw = texelFetch(whereTex, ivec2(q.x >> 1, q.y), 0);
+        }
       } else {
         vec2 at = v_uv + vec2(float(x), float(y)) * px;
         s = textureLod(cloudTex, at, 0.0), sw = textureLod(whereTex, at, 0.0);

@@ -26,6 +26,8 @@ class Taa {
   bool Load(Diligent::IRenderDevice* device);
   // The resolve into `in.output` (a render target of the colour's size), then that kept as the next frame's history.
   bool Dispatch(Diligent::IDeviceContext* context, const Inputs& in);
+  // A live switch (D804): the history is let go.
+  void Release() { history_.Release(); }
 
  private:
   Diligent::IRenderDevice* device_ = nullptr;

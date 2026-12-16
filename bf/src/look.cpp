@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -1310,11 +1311,15 @@ std::map<uint32_t, Watched> g_watched;
 bool PickWatched(const float from[3], std::array<float, 3>& p, std::array<float, 3>& step, uint32_t& entity) {
   std::lock_guard lock(g_watched_mutex);
   const uint64_t tick = bf1943::ClientTicks();
-  double best = 60.0 * 60.0;
+  // The nearest at any distance: within 60 m only, a player left at the base saw none once the bots had run to the
+  // flags (16 Dec 2026, upscalers-04812: the watch is the motion vectors' test of moving soldiers).
+  double best = std::numeric_limits<double>::max();
   bool found = false;
   for (const auto& [e, w] : g_watched) {
     const double v = std::hypot(double(w.step[0]), double(w.step[2])) * 60.0;
-    if (!w.foot || tick - w.tick > 10 || v < 2.5) continue;
+    // Above 12 m/s it is no run: a spawn or a respawn moves a soldier hundreds of metres in one tick, and the view
+    // was then put 8 m back from a point 60 such steps ahead, far outside the level (16 Dec 2026, upscalers-04812).
+    if (!w.foot || tick - w.tick > 10 || v < 2.5 || v > 12.0) continue;
     const double d2 = (w.p[0] - from[0]) * (w.p[0] - from[0]) + (w.p[2] - from[2]) * (w.p[2] - from[2]);
     if (d2 < best) best = d2, p = w.p, step = w.step, entity = e, found = true;
   }

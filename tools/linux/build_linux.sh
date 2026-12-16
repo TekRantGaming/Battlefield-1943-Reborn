@@ -35,16 +35,18 @@ mkdir -p "$BASE/src/bf" "$BASE/src/sdk"
 
 sync_sources() {
   step "sources"
-  # Times kept (-t): rsync then copies only files whose size or time changed, and an edited file arrives newer than
-  # its object file, so ninja rebuilds it. The builds' out/ folders are kept.
-  rsync -rlpDt --delete --exclude /out --exclude /generated --exclude /third_party --exclude /assets \
+  # A copied file takes the time it is copied (no -t), so it is newer than every object built before: a source edited
+  # while the last build compiled (its old copy compiled after the edit) was kept with the edit's older time, and
+  # ninja skipped it (16 Dec 2026: the upscaler's D835 functions missing at the link). -u copies only a file edited
+  # since its copy (newer on Windows than here). The builds' out/ folders are kept.
+  rsync -rlpDu --delete --exclude /out --exclude /generated --exclude /third_party --exclude /assets \
     --exclude /CMakeUserPresets.json "$WT/bf/" "$BASE/src/bf/"
-  rsync -rlpDt --delete "$MAIN/bf/generated/" "$BASE/src/bf/generated/"
+  rsync -rlpDu --delete "$MAIN/bf/generated/" "$BASE/src/bf/generated/"
   # The game's own default.xex (bf/assets, not in git): the code generator checks the generated code against it. It
   # stays in the build folder; nothing of it is packaged.
-  rsync -rlpDt --delete "$MAIN/bf/assets/" "$BASE/src/bf/assets/"
-  rsync -rlpDt --delete --exclude .git "$MAIN/bf/third_party/" "$BASE/src/bf/third_party/"
-  rsync -rlpDt --delete --exclude /out "$MAIN/sdk/src-bf/" "$BASE/src/sdk/src-bf/"
+  rsync -rlpDu --delete "$MAIN/bf/assets/" "$BASE/src/bf/assets/"
+  rsync -rlpDu --delete --exclude .git "$MAIN/bf/third_party/" "$BASE/src/bf/third_party/"
+  rsync -rlpDu --delete --exclude /out "$MAIN/sdk/src-bf/" "$BASE/src/sdk/src-bf/"
   # NativeXRenderer applies its DiligentCore patches at configure time (cmake/apply_diligent_patches.cmake) and knows
   # an already patched checkout by git: changed files plus its stamp in the checkout's git folder. The Windows
   # checkout is patched; this copy has no git, so it gets a git folder of its own whose status shows a change, and
@@ -55,8 +57,9 @@ sync_sources() {
   # A git worktree's .git is a file naming its git folder (a Windows path, F:/...: /mnt/f/... from WSL).
   local STAMP="" G="$MAIN/.git"
   [ -f "$G" ] && G="$(sed -n 's#^gitdir: \([A-Za-z]\):#/mnt/\L\1#p' "$G")"
+  # A worktree whose renderer is plain files keeps the stamp in the worktree's own git folder.
   for s in "$G/modules/bf/third_party/native-x-renderer/modules/thirdparty/diligent-core" \
-           "$G/modules/bf/third_party/native-x-renderer/thirdparty/diligent-core"; do
+           "$G/modules/bf/third_party/native-x-renderer/thirdparty/diligent-core" "$G"; do
     [ -f "$s/native-x-renderer-patches.stamp" ] && { STAMP="$s/native-x-renderer-patches.stamp"; break; }
   done
   [ -n "$STAMP" ] || { echo "DiligentCore is not patched yet: configure the Windows build first" >&2; exit 1; }

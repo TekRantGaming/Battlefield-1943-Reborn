@@ -142,6 +142,7 @@ void SPIRVShaderTranslator::Reset() {
   jump_predication_ = false;
   quad_jumps_.clear();
   quad_execs_.clear();
+  divergent_lod_fetches_ = 0;
   exec_cf_ = 0;
   exec_block_quad_ = false;
   var_main_memexport_address_ = spv::NoResult;
@@ -318,6 +319,7 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_rt_clamp", offsetof(SystemConstants, edram_rt_clamp), type_float4_array_4},
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"soft_shadow", offsetof(SystemConstants, soft_shadow), type_float4_array_4},
+      {"param_gen_reduced_scale_inv", offsetof(SystemConstants, param_gen_reduced_scale_inv), type_float4},
   };
   id_vector_temp_.clear();
   id_vector_temp_.reserve(rex::CountOf(system_constants));
@@ -502,6 +504,7 @@ void SPIRVShaderTranslator::StartTranslation() {
                                    "xe_var_soft_shadow_coordinates", const_float3_0);
     }
     if (quad_predication_ && IsPixelShader()) FindQuadJumps();  // SetQuadPredication
+    if (IsPixelShader()) CountDivergentLodFetches();
     if (GetRegisterCount()) {
       spv::Id type_register_array =
           builder_->makeArrayType(type_float4, builder_->makeUintConstant(GetRegisterCount()), 1);
@@ -2979,7 +2982,39 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
 
   if (param_gen_interpolator != UINT32_MAX) {
     Modification modification = GetSPIRVShaderModification();
-    // OpFNegate flips the sign bit of 0.0 only since SPIR-V 1.5 revision 2, so use OpBitwiseXor.
+    // 1 / the scale the pixel position reverts: a reduced view's from the system constants (param_gen_reduced,
+    // NativeXRenderer D802), else the whole render scale's, baked in.
+    spv::Id param_gen_scale_inv_x = spv::NoResult, param_gen_scale_inv_y = spv::NoResult;
+    if (modification.pixel.param_gen_reduced) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(int(kSystemConstantParamGenReducedScaleInv)));
+      spv::Id scale_inv = builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_, id_vector_temp_),
+          spv::NoPrecision);
+      param_gen_scale_inv_x = builder_->createCompositeExtract(scale_inv, type_float, 0);
+      param_gen_scale_inv_y = builder_->createCompositeExtract(scale_inv, type_float, 1);
+    }
+    const bool param_gen_scaled_x = modification.pixel.param_gen_reduced || shader_resolution_scale_x_ > 1.0f;
+    const bool param_gen_scaled_y = modification.pixel.param_gen_reduced || shader_resolution_scale_y_ > 1.0f;
+    if (param_gen_scale_inv_x == spv::NoResult) {
+      param_gen_scale_inv_x = builder_->makeFloatConstant(1.0f / shader_resolution_scale_x_);
+      param_gen_scale_inv_y = builder_->makeFloatConstant(1.0f / shader_resolution_scale_y_);
+    }
+    // Rounding the position down, and taking the absolute value, so in case the
+    // host GPU for some reason has quads used for derivative calculation at odd
+    // locations, the left and top edges will have correct derivative magnitude
+    // and LODs.
+    // Assuming that if PsParamGen is needed at all, param_gen_point is always
+    // set for point primitives, and is always disabled for other primitive
+    // types.
+    // OpFNegate requires sign bit flipping even for 0.0 (in this case, the
+    // first column or row of pixels) only since SPIR-V 1.5 revision 2 (not the
+    // base 1.5).
+    // TODO(Triang3l): When SPIR-V 1.6 is used in Xenia, see if OpFNegate can be
+    // used there, should be cheaper because it may be implemented as a hardware
+    // instruction modifier, though it respects the rule for subnormal numbers -
+    // see the actual hardware instructions in both OpBitwiseXor and OpFNegate
+    // cases.
     spv::Id const_sign_bit = builder_->makeUintConstant(UINT32_C(1) << 31);
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
     id_vector_temp_.clear();
@@ -2998,17 +3033,15 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
               spv::OpFMul, type_float,
               builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, param_gen_x,
                                                  builder_->makeFloatConstant(0.5f)),
-              builder_->makeFloatConstant(1.0f / shader_resolution_scale_x_)),
+              param_gen_scale_inv_x),
           builder_->makeFloatConstant(-1.0f));
       id_vector_temp_.clear();
       id_vector_temp_.push_back(param_gen_x);
       id_vector_temp_.push_back(const_float_0);
       param_gen_x = builder_->createBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMax,
                                                 id_vector_temp_);
-    } else if (shader_resolution_scale_x_ > 1.0f) {
-      param_gen_x = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, param_gen_x,
-          builder_->makeFloatConstant(1.0f / shader_resolution_scale_x_));
+    } else if (param_gen_scaled_x) {
+      param_gen_x = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, param_gen_x, param_gen_scale_inv_x);
     }
     param_gen_x = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                    GLSLstd450FAbs, param_gen_x);
@@ -3046,17 +3079,15 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
               spv::OpFMul, type_float,
               builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, param_gen_y,
                                                  builder_->makeFloatConstant(0.5f)),
-              builder_->makeFloatConstant(1.0f / shader_resolution_scale_y_)),
+              param_gen_scale_inv_y),
           builder_->makeFloatConstant(-1.0f));
       id_vector_temp_.clear();
       id_vector_temp_.push_back(param_gen_y);
       id_vector_temp_.push_back(const_float_0);
       param_gen_y = builder_->createBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMax,
                                                 id_vector_temp_);
-    } else if (shader_resolution_scale_y_ > 1.0f) {
-      param_gen_y = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, param_gen_y,
-          builder_->makeFloatConstant(1.0f / shader_resolution_scale_y_));
+    } else if (param_gen_scaled_y) {
+      param_gen_y = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, param_gen_y, param_gen_scale_inv_y);
     }
     param_gen_y = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                    GLSLstd450FAbs, param_gen_y);
@@ -3308,6 +3339,59 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
                                            builder_->makeIntConstant(static_cast<int>(bound - 1)));
   }
   return index;
+}
+
+void SPIRVShaderTranslator::CountDivergentLodFetches() {
+  using namespace xenos::ucode;
+  const Shader& shader = GetCurrentShader();
+  const u32* ucode = shader.GetUcodeData().data();
+  const u32 cf_count = shader.GetCFPairIndexBound() * 2;
+  std::vector<ControlFlowInstruction> cfs(cf_count);
+  for (u32 i = 0; i < shader.GetCFPairIndexBound(); ++i) UnpackControlFlowInstructions(ucode + size_t{i} * 3, &cfs[i * 2]);
+  std::vector<bool> under_jump(cf_count, false);  // between a predicated forward jump and its target
+  for (u32 i = 0; i < cf_count; ++i) {
+    if (cfs[i].GetOpcode() != ControlFlowOpcode::kCondJmp) continue;
+    ParsedJumpInstruction jump;
+    ParseControlFlowCondJmp(cfs[i].cond_jmp, i, jump);
+    if (jump.type != ParsedJumpInstruction::Type::kPredicated) continue;
+    for (u32 k = i + 1; k < jump.target_address && k < cf_count; ++k) under_jump[k] = true;
+  }
+  u32 count = 0;
+  for (u32 k = 0; k < cf_count; ++k) {
+    ParsedExecInstruction exec;
+    const ControlFlowInstruction& cf = cfs[k];
+    switch (cf.GetOpcode()) {
+      case ControlFlowOpcode::kExec:
+      case ControlFlowOpcode::kExecEnd:
+        ParseControlFlowExec(cf.exec, k, exec);
+        break;
+      case ControlFlowOpcode::kCondExec:
+      case ControlFlowOpcode::kCondExecEnd:
+      case ControlFlowOpcode::kCondExecPredClean:
+      case ControlFlowOpcode::kCondExecPredCleanEnd:
+        ParseControlFlowCondExec(cf.cond_exec, k, exec);
+        break;
+      case ControlFlowOpcode::kCondExecPred:
+      case ControlFlowOpcode::kCondExecPredEnd:
+        ParseControlFlowCondExecPred(cf.cond_exec_pred, k, exec);
+        break;
+      default:
+        continue;
+    }
+    const bool exec_divergent = exec.type == ParsedExecInstruction::Type::kPredicated || under_jump[k];
+    u32 sequence = exec.sequence;
+    for (u32 a = exec.instruction_address; a < exec.instruction_address + exec.instruction_count; ++a, sequence >>= 2) {
+      if (!(sequence & 0b01)) continue;
+      auto& fetch = *reinterpret_cast<const FetchInstruction*>(ucode + size_t{a} * 3);
+      if (fetch.GetOpcode() == FetchOpcode::kVertexFetch) continue;
+      ParsedTextureFetchInstruction tfetch;
+      ParseTextureFetchInstruction(fetch.GetTextureFetch(), tfetch);
+      if (tfetch.opcode == FetchOpcode::kTextureFetch && tfetch.attributes.use_computed_lod &&
+          (exec_divergent || tfetch.is_predicated))
+        ++count;
+    }
+  }
+  divergent_lod_fetches_ = count;
 }
 
 void SPIRVShaderTranslator::FindQuadJumps() {

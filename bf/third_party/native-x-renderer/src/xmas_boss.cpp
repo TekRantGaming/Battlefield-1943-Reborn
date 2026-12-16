@@ -2065,7 +2065,7 @@ void main() {
   if (v_mat > 0) Surface(v_mat, v_q, n, albedo, spec, sharp, mirror);
   if (v_mat > 0) Photo(v_mat, n, albedo, spec, sharp);
   vec3 v = normalize(k_eye.xyz - v_w);
-  float fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+  float fres = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 4.0);  // (D901: never a negative base)
   // D426: the tree's own looks: the sea on it (darker, glossy, rivulets running down), its stage (rime from stage 2,
   // the storm's veins in stage 3), a stage's change (its hardened shell's glow).
   if (v_part != 0) {

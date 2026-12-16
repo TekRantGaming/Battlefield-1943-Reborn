@@ -444,6 +444,16 @@ void main() {
 )";
   // What both passes read: the constants, the textures, and the helpers.
   static constexpr const char* kCommon = R"(#version 450
+// D920: the effects' layer read for its lights: a NaN 0 and an infinity (an RGBA16F layer's overflow) 65504, by the
+// bits (isnan may be folded away without the float controls). An infinite texel made its light's colour Inf / Inf, a
+// NaN that the lights' history then kept and every lit pixel near it drew black or white.
+vec4 NightSafe(vec4 v) {
+#ifdef NIGHT_INF_TEST_NOFIX
+  return v;  // NXR_NIGHT_LIGHTS_INF_TEST=2: the injection without this guard (the before of an A/B in one build)
+#endif
+  v = mix(v, vec4(0.0), greaterThan(floatBitsToUint(v) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u)));
+  return clamp(v, vec4(-65504.0), vec4(65504.0));
+}
 layout(set = 0, binding = 0) uniform NightConstants {
   vec4 night;   // x: the scene's gain back to its day brightness (D177), y: the lamps' bloom (D183), z, w: the view's
                 // share of the depth texture
@@ -596,7 +606,8 @@ void main() {
           if (max(abs(x - picked[j].x), abs(y - picked[j].y)) <= 4) taken = true;
         }
         if (taken) continue;
-        vec3 e = max(texelFetch(glowTex, ivec2(x, y), lod).rgb, vec3(0.0));
+        vec3 e = clamp(texelFetch(glowTex, ivec2(x, y), lod).rgb, vec3(0.0), vec3(65504.0));
+        e = mix(e, vec3(0.0), greaterThan(floatBitsToUint(e) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u)));  // (D920)
         float w = dot(e, vec3(0.2126, 0.7152, 0.0722)) * Hot(e);
         if (w > best) best = w, b = ivec2(x, y);
       }
@@ -618,7 +629,8 @@ void main() {
   P += toward * min(0.35, length(toward) * 0.3) / max(length(toward), 1e-3);
   // Its strength: the coarse texel's light times the texels of the layer in it.
   float power = min(energy * exp2(2.0 * float(lod)) / (float(textureSize(glowTex, 0).x) * 0.25), 2.5);
-  vec3 colour = max(texelFetch(glowTex, at, lod).rgb, vec3(0.0));
+  vec3 colour = clamp(texelFetch(glowTex, at, lod).rgb, vec3(0.0), vec3(65504.0));
+  colour = mix(colour, vec3(0.0), greaterThan(floatBitsToUint(colour) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u)));
   colour /= max(max(colour.r, max(colour.g, colour.b)), 1e-4);
   float range = clamp(3.5 + sqrt(power) * 5.0, 3.5, 16.0);
   out_light = me.y == 0 ? vec4(P, range) : vec4(colour * power * glow2.y, 0.0);
@@ -638,6 +650,14 @@ shared int s_at[256];
 shared ivec2 s_picked[4];
 shared float s_energy[4];
 shared vec4 s_row0[4], s_row1[4];
+vec3 GlowAt(ivec2 p, int lod) {
+  vec4 t = texelFetch(glowTex, p, lod);
+#ifdef NIGHT_INF_TEST
+  // NXR_NIGHT_LIGHTS_INF_TEST=1 (a test, D920): every bright texel of the effects' layer infinite, as an overflow.
+  if (dot(t.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.5) t = vec4(uintBitsToFloat(0x7F800000u));
+#endif
+  return max(NightSafe(t).rgb, vec3(0.0));
+}
 void main() {
   int me = int(gl_LocalInvocationIndex);
   if (glowp.x < 0.5 || inv_t.w < 0.5) {
@@ -657,7 +677,7 @@ void main() {
         if (max(abs(x - s_picked[j].x), abs(y - s_picked[j].y)) <= 4) taken = true;
       }
       if (taken) continue;
-      vec3 e = max(texelFetch(glowTex, ivec2(x, y), lod).rgb, vec3(0.0));
+      vec3 e = GlowAt(ivec2(x, y), lod);
       float w = dot(e, vec3(0.2126, 0.7152, 0.0722)) * Hot(e);
       if (w > best) best = w, at = i;  // within a thread its texels come in order: the first of a tie stays
     }
@@ -694,7 +714,7 @@ void main() {
       vec3 toward = eye.xyz - P;
       P += toward * min(0.35, length(toward) * 0.3) / max(length(toward), 1e-3);
       float power = min(energy * exp2(2.0 * float(lod)) / (float(textureSize(glowTex, 0).x) * 0.25), 2.5);
-      vec3 colour = max(texelFetch(glowTex, at, lod).rgb, vec3(0.0));
+      vec3 colour = GlowAt(at, lod);
       colour /= max(max(colour.r, max(colour.g, colour.b)), 1e-4);
       float range = clamp(3.5 + sqrt(power) * 5.0, 3.5, 16.0);
       row0 = vec4(P, range);
@@ -715,19 +735,21 @@ void main() {
     int best = -1;
     float best_d = 1e9;
     for (int j = 0; j < 4 && row0.w > 0.0; ++j) {
-      vec4 p0 = texelFetch(effectLightsTex, ivec2(j, 0), 0);
+      vec4 p0 = NightSafe(texelFetch(effectLightsTex, ivec2(j, 0), 0));
       if (p0.w <= 0.0) continue;
       float d = distance(p0.xyz, row0.xyz);
       if (d < max(1.5, 0.5 * row0.w) && d < best_d) best_d = d, best = j;
     }
     if (best >= 0) {
-      vec4 p0 = texelFetch(effectLightsTex, ivec2(best, 0), 0), p1 = texelFetch(effectLightsTex, ivec2(best, 1), 0);
+      vec4 p0 = NightSafe(texelFetch(effectLightsTex, ivec2(best, 0), 0));
+      vec4 p1 = NightSafe(texelFetch(effectLightsTex, ivec2(best, 1), 0));
       row0 = vec4(mix(p0.xyz, row0.xyz, 0.35), mix(p0.w, row0.w, 0.35));
       float now = max(row1.r, max(row1.g, row1.b)), was = max(p1.r, max(p1.g, p1.b));
       row1.rgb = now >= was ? row1.rgb : mix(p1.rgb, row1.rgb, 0.35);
     } else if (row0.w <= 0.0) {
       // This slot is empty now: last frame's light here, if none of this frame's is it, fades.
-      vec4 p0 = texelFetch(effectLightsTex, ivec2(me, 0), 0), p1 = texelFetch(effectLightsTex, ivec2(me, 1), 0);
+      vec4 p0 = NightSafe(texelFetch(effectLightsTex, ivec2(me, 0), 0));
+      vec4 p1 = NightSafe(texelFetch(effectLightsTex, ivec2(me, 1), 0));
       bool taken = false;
       for (int k = 0; k < 4; ++k) {
         if (s_row0[k].w > 0.0 && distance(s_row0[k].xyz, p0.xyz) < max(1.5, 0.5 * s_row0[k].w)) taken = true;
@@ -790,9 +812,15 @@ void main() {
   // and the shaded brought closer).
   int nl = int(counts.x + 0.5);
   bool effect_lights = glow2.z > 0.5;
+  // D901: the place and its neighbours' differences worked out for every pixel, before the branch: the branch below
+  // differs between the pixels of a 2x2 group at every edge against the sky and the weapon, and derivatives taken
+  // inside it are undefined (AMD, Intel and RADV gave a random facing there: speckled lamp light flickering along
+  // silhouettes at night; NVIDIA happens to keep the neighbours running, so this is its picture everywhere).
+  vec3 P_all = WorldAt(v_texcoord, max(depth, 2e-5));
+  vec3 dPx = dFdx(P_all), dPy = dFdy(P_all);
   if ((nl > 0 || effect_lights) && inv_t.w > 0.5 && depth > 2e-5) {
-    vec3 P = WorldAt(v_texcoord, depth);
-    vec3 N = cross(dFdx(P), dFdy(P));
+    vec3 P = P_all;
+    vec3 N = cross(dPx, dPy);
     float nlen = length(N);
     N = nlen > 1e-8 ? N / nlen : vec3(0.0, 1.0, 0.0);
     if (dot(N, eye.xyz - P) < 0.0) N = -N;
@@ -835,7 +863,8 @@ void main() {
     vec3 flashes = vec3(0.0);
     if (effect_lights) {
       for (int i = 0; i < 4; ++i) {
-        vec4 l0 = texelFetch(effectLightsTex, ivec2(i, 0), 0), l1 = texelFetch(effectLightsTex, ivec2(i, 1), 0);
+        vec4 l0 = NightSafe(texelFetch(effectLightsTex, ivec2(i, 0), 0));
+        vec4 l1 = NightSafe(texelFetch(effectLightsTex, ivec2(i, 1), 0));
         if (l0.w <= 0.0) continue;
         vec3 L = l0.xyz - P;
         float d2 = dot(L, L), r2 = l0.w * l0.w;
@@ -984,8 +1013,10 @@ void main() {
       float F = strength * seen * (0.3 + 0.7 * look) * glow2.w * eye.w;
       vec3 col = s1.rgb / max(max(s1.r, max(s1.g, s1.b)), 1e-3);
       float dl = length((v_texcoord - c) * A);
-      vec3 add = col * (exp(-dl * dl * 30.0) * 0.022 + exp(-pow((dl - 0.12) / 0.010, 2.0)) * 0.006 +
-                        exp(-pow((dl - 0.24) / 0.020, 2.0)) * 0.0025);
+      // D901: squares as products: pow() of a negative base is undefined (NaN on drivers that work it as
+      // exp2(log2(x) * y): black or white pixels inside the flare's rings).
+      float ring1 = (dl - 0.12) / 0.010, ring2 = (dl - 0.24) / 0.020;
+      vec3 add = col * (exp(-dl * dl * 30.0) * 0.022 + exp(-ring1 * ring1) * 0.006 + exp(-ring2 * ring2) * 0.0025);
       const float ts[4] = float[4](-0.42, -0.86, -1.30, 0.55);
       const float rs[4] = float[4](0.030, 0.055, 0.085, 0.020);
       const vec3 tints[4] = vec3[4](vec3(1.0, 0.72, 0.42), vec3(0.42, 0.80, 1.0), vec3(0.78, 0.55, 1.0), vec3(1.0));
@@ -1408,8 +1439,13 @@ void main() {
     if (compute_tried_) return compute_lights_.srb != nullptr;
     compute_tried_ = true;
     if (!constants_ || !effect_lights_) return false;
-    std::vector<uint32_t> spirv =
-        CompileGlsl(GlslStage::kCompute, std::string(kCommon) + kComputeLights, "NativeXRenderer night lights CS");
+    std::string source = std::string(kCommon) + kComputeLights;
+    // NXR_NIGHT_LIGHTS_INF_TEST=1 (a test, D920): the search sees every bright texel of the effects' layer infinite.
+    // 2: the same without D920's guard in this search (the before of an A/B in one build).
+    if (const char* v = std::getenv("NXR_NIGHT_LIGHTS_INF_TEST"); v && (*v == '1' || *v == '2'))
+      source.insert(source.find('\n') + 1, *v == '2' ? "#define NIGHT_INF_TEST 1\n#define NIGHT_INF_TEST_NOFIX 1\n"
+                                                      : "#define NIGHT_INF_TEST 1\n");
+    std::vector<uint32_t> spirv = CompileGlsl(GlslStage::kCompute, source, "NativeXRenderer night lights CS");
     if (spirv.empty()) {
       REXLOG_ERROR("[native_x_renderer] night: the effects' lights' compute search did not compile: the pixel pass searches");
       return false;

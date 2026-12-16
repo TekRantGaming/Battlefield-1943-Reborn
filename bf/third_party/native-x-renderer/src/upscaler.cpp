@@ -2,9 +2,14 @@
 
 #include "upscaler.h"
 
+#include "gtao.h"  // GtaoProjection (D827)
+
 #include <rex/logging.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -23,11 +28,70 @@
 #include "SuperResolution.h"
 #include "SuperResolutionFactory.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "version.lib")
+#else
+#include <fstream>
+#endif
+
 namespace native_x_renderer {
 
 using namespace Diligent;
 
 namespace {
+
+// The DLSS runtime the process loaded, with its file version (D805): NVIDIA's NGX loads the newest it is allowed to,
+// ours beside the executable or the NVIDIA app's override from the driver's store, so the log says which one runs.
+std::string LoadedDlssRuntimes() {
+  std::string out;
+#if defined(_WIN32)
+  HMODULE modules[1024];
+  DWORD needed = 0;
+  if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return out;
+  for (DWORD i = 0; i < needed / sizeof(HMODULE) && i < 1024; ++i) {
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(modules[i], path, MAX_PATH)) continue;
+    std::wstring p(path);
+    std::wstring lower(p);
+    for (wchar_t& c : lower) c = c == wchar_t(92) ? L'/' : towlower(c);  // the separators as '/'
+    if (lower.find(L"nvngx_dlss") == std::wstring::npos && lower.find(L"/ngx/models/") == std::wstring::npos) continue;
+    std::string version = "?";
+    DWORD handle = 0, size = GetFileVersionInfoSizeW(path, &handle);
+    std::vector<uint8_t> info(size);
+    VS_FIXEDFILEINFO* fixed = nullptr;
+    UINT length = 0;
+    if (size && GetFileVersionInfoW(path, 0, size, info.data()) &&
+        VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length) && fixed) {
+      version = fmt::format("{}.{}.{}.{}", HIWORD(fixed->dwFileVersionMS), LOWORD(fixed->dwFileVersionMS),
+                            HIWORD(fixed->dwFileVersionLS), LOWORD(fixed->dwFileVersionLS));
+    }
+    std::string narrow;
+    for (wchar_t c : p) narrow += c == wchar_t(92) ? '/' : c < 128 ? char(c) : '?';
+    // Only the file's own name and the store's folders: no user names in the log.
+    const size_t models = lower.find(L"/ngx/models/");
+    const size_t slash = narrow.find_last_of('/');
+    const std::string shown = models != std::wstring::npos ? "NVIDIA's store: " + narrow.substr(models + 1)
+                                                            : narrow.substr(slash == std::string::npos ? 0 : slash + 1);
+    out += (out.empty() ? "" : "; ") + shown + " " + version;
+  }
+#else
+  std::ifstream maps("/proc/self/maps");
+  std::string line;
+  while (std::getline(maps, line)) {
+    const size_t at = line.find("libnvidia-ngx-dlss");
+    if (at == std::string::npos) continue;
+    const size_t slash = line.find_last_of('/');
+    const std::string name = line.substr(slash == std::string::npos ? at : slash + 1);
+    if (out.find(name) == std::string::npos) out += (out.empty() ? "" : "; ") + name;
+  }
+#endif
+  return out.empty() ? std::string("none found") : out;
+}
 
 constexpr TEXTURE_FORMAT kMotionFormat = kMotionVectorFormat;
 
@@ -48,34 +112,177 @@ layout(set = 0, binding = 0) uniform MotionConstants {
   vec4 size;          // width, height, 1 / width, 1 / height
   vec4 jitter;        // this frame's, in pixels (x right, y down)
   vec4 depth_range;   // the depth at the near plane, at the far plane (reversed if near > far)
+  vec4 world_range;   // D824: the world's (the camera vote's) near and far depth, z 1 when known
+  vec4 projections;   // D827: the world's projection's a, b (clip z = a x view z + b, w = view z), the weapon's
+  vec4 encode;        // D827: the depth copy's near and far, 1 when the world's projection is known, the weapon's
+  vec4 weapon_range;  // D827: the weapon's depth range
 };
 layout(set = 0, binding = 1) uniform sampler2D depthTex;
+layout(set = 0, binding = 2) uniform sampler2D worldTex;
 layout(location = 0) out vec2 out_motion;
+// D827: a pixel of the world: its depth is the world's copy's (D824's combined depth took the nearer of the two; the
+// first-person weapon's are nearer). Its projection's z by the world's range, and not clamped below 0: Battlefield 1943's
+// world projection has its z 0 plane at about 21 m and does not clip there, everything nearer is stored above the near
+// plane's depth (0.0047 to about 0.014) and its z is below 0, which the reprojection takes as it is (a projective
+// matrix). D824 took those for the weapon's range and clamped them to the far plane: the ground and everything within
+// about 21 m had no parallax.
+bool WorldPixel(float stored, ivec2 pixel) {
+  return world_range.z > 0.5 && stored == texelFetch(worldTex, pixel, 0).r;
+}
+// (D823: an infinity or a NaN has every exponent bit set. A bit test, as the GLSL is compiled without NaN-preserving
+// controls and isnan() may be folded away.)
+bool Finite(float x) { return (floatBitsToUint(x) & 0x7F800000u) != 0x7F800000u; }
 void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
-  // The stored depth back to the projection's z (0 at the near plane, 1 at the far one).
-  float depth = (texelFetch(depthTex, pixel, 0).r - depth_range.x) / (depth_range.y - depth_range.x);
+  // The stored depth back to the projection's z (0 at the near plane, 1 at the far one): the world's by its own range
+  // (below 0 nearer than its z 0 plane), the rest (the weapon) within its range.
+  float stored = texelFetch(depthTex, pixel, 0).r;
+  float depth;
+  if (WorldPixel(stored, pixel)) {
+    depth = (stored - world_range.x) / (world_range.y - world_range.x);
+    depth = Finite(depth) ? clamp(depth, -1.0e4, 1.0) : 1.0;
+  } else {
+    depth = (stored - depth_range.x) / (depth_range.y - depth_range.x);
+    depth = Finite(depth) ? clamp(depth, 0.0, 1.0) : 1.0;
+  }
   vec2 uv = (vec2(pixel) + 0.5 - jitter.xy) * size.zw;
   vec4 last = reprojection * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
-  vec2 last_uv = vec2(last.x / last.w * 0.5 + 0.5, 0.5 - last.y / last.w * 0.5);
-  out_motion = (last_uv - uv) * size.xy;
+  // D823: a point at or behind the last frame's camera plane (w 0 or below: beside it, a respawn) has no place in the
+  // last frame: no motion, rather than an infinity or a NaN that every provider (DLSS, FSR, XeSS, TAA, frame
+  // generation) would carry into its history. At most a screen's width and height.
+  vec2 motion = vec2(0.0);
+  if (last.w > 1e-6) {
+    vec2 last_uv = vec2(last.x / last.w * 0.5 + 0.5, 0.5 - last.y / last.w * 0.5);
+    motion = (last_uv - uv) * size.xy;
+    motion = Finite(motion.x) && Finite(motion.y) ? clamp(motion, -size.xy, size.xy) : vec2(0.0);
+  }
+  out_motion = motion;
 }
 )";
 
 // FSR 3.1 (D116): the view's depth as R32_FLOAT, FidelityFX's Vulkan backend making its own views of the images it
-// gets (a depth-stencil image would need its depth aspect). Brought to the projection's z with the view's depth range,
-// as the motion vectors read it: 0 at the near plane, 1 at the far one, whichever way the game stores it.
+// gets (a depth-stencil image would need its depth aspect). 0 at the near plane, 1 at the far one.
+// D827: with the world's projection known, the distance itself put into one ordinary projection (near encode.x, far
+// encode.y, FSR's camera told the same): the world's own projection puts everything within about 21 m below 0, which the
+// copy clamped (FSR saw the near ground, the walls and the bushes at one depth), and the weapon's has its own range.
 constexpr const char* kDepthCopyPS = R"(#version 450
 layout(set = 0, binding = 0) uniform MotionConstants {
   mat4 reprojection;
   vec4 size;
   vec4 jitter;
   vec4 depth_range;
+  vec4 world_range;
+  vec4 projections;
+  vec4 encode;
+  vec4 weapon_range;
 };
 layout(set = 0, binding = 1) uniform sampler2D depthTex;
+layout(set = 0, binding = 2) uniform sampler2D worldTex;
 layout(location = 0) out float out_depth;
+bool Finite(float x) { return (floatBitsToUint(x) & 0x7F800000u) != 0x7F800000u; }
 void main() {
-  out_depth = (texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r - depth_range.x) / (depth_range.y - depth_range.x);
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float stored = texelFetch(depthTex, p, 0).r;
+  const bool world = world_range.z > 0.5 && stored == texelFetch(worldTex, p, 0).r;
+  float depth = 1.0;
+  if (world && encode.z > 0.5) {
+    float z = (stored - world_range.x) / (world_range.y - world_range.x);
+    float distance = projections.y / (z - projections.x);
+    depth = distance > 0.0 ? encode.y / (encode.y - encode.x) * (1.0 - encode.x / distance) : 1.0;
+  } else if (!world && encode.w > 0.5) {
+    float z = (stored - weapon_range.x) / (weapon_range.y - weapon_range.x);
+    float distance = projections.w / (z - projections.z);
+    depth = distance > 0.0 ? encode.y / (encode.y - encode.x) * (1.0 - encode.x / distance) : 1.0;
+  } else {
+    vec2 r = world ? world_range.xy : depth_range.xy;
+    depth = (stored - r.x) / (r.y - r.x);
+  }
+  // Within 0 to 1 (D823), the far plane for a value that is not finite.
+  out_depth = Finite(depth) ? clamp(depth, 0.0, 1.0) : 1.0;
+}
+)";
+
+// D824: the view's depth with the world's put back. On foot Battlefield 1943 clears the depth before it draws the
+// first-person weapon (D162, D489), so at the upscale the view's depth held the weapon alone: the motion vectors took
+// every world pixel for the far plane (no parallax when the player moves), the objects' own motion (D48, depth tested
+// equal to what each draw wrote) was drawn for none of the world's objects, and DLSS, FSR 3.1 and XeSS were given a
+// world without depth. The nearer of the view's depth and the world's copy from before the clear (D162's), written as
+// depth into a target of the view's depth format: the motion vectors, the objects' motion, the depth copy and DLSS take
+// it in place of the view's.
+constexpr const char* kCombinePS = R"(#version 450
+layout(set = 0, binding = 0) uniform MotionConstants {
+  mat4 reprojection;
+  vec4 size;
+  vec4 jitter;
+  vec4 depth_range;
+  vec4 world_range;
+};
+layout(set = 0, binding = 1) uniform sampler2D depthTex;
+layout(set = 0, binding = 2) uniform sampler2D worldTex;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float v = texelFetch(depthTex, p, 0).r, w = texelFetch(worldTex, p, 0).r;
+  gl_FragDepth = world_range.x > world_range.y ? max(v, w) : min(v, w);  // the nearer (reversed: the larger)
+}
+)";
+
+// D825: the reactive mask (AMD's FSR 3.1 guide; DLSS's bias-current-colour mask; Intel's responsive pixel mask): how
+// much each pixel should take this frame's colour over its history. Battlefield 1943's blended draws (smoke, dust,
+// fire, explosions, muzzle flashes, tracers) have no motion of their own: without the mask the upscalers drag them
+// along as ghosts. The mask is the change those draws made: the colour at the end of the view's opaque draws (kept by
+// KeepOpaque) against the colour at the upscale point before our own passes (the late sky, the fog, the weather), the
+// largest channel's difference times a scale, at most 0.9 (AMD's ceiling). Not where something was drawn over with
+// depth after the opaque end (the first-person weapon: the view's depth nearer than the world's copy from before it),
+// and not the sky: Battlefield 1943 draws its sky after the opaque end, so every sky pixel changed, and a reactive sky
+// takes the history from what is thin against it (the power lines, the palms' fronds; run t17's mask). The sky is where
+// the world's copy still holds the far plane. D834 (on by default): the reference is instead the colour kept just
+// before the frame's first effect draw, after the sky, so every pixel is compared, the sky's too (flak, tracers and
+// smoke against it), and a frame with no effect draw has an empty mask.
+constexpr const char* kReactivePS = R"(#version 450
+layout(set = 0, binding = 0) uniform ReactiveConstants {
+  vec4 params;  // the scale, the ceiling, 1 for reversed depth (near above far), 1 when the depths are given
+  vec4 sky;     // the world's far plane depth, 1 when known, 1 when the colour before the effects was kept (D834),
+                // 1 for D837's mode: the scale (at most the ceiling) where skyTex's red (the sea's mask: its depth there,
+                // 0 elsewhere) is not 0
+  vec4 near_a;  // D830: the world's depth range (z 0, z 1) and its projection's a, b (clip z = a x distance + b)
+  vec4 near_b;  // D830: the distance under which a pixel is the first-person weapon's, 1 when known
+};
+layout(set = 0, binding = 1) uniform sampler2D opaqueTex;
+layout(set = 0, binding = 2) uniform sampler2D colorTex;
+layout(set = 0, binding = 3) uniform sampler2D worldTex;
+layout(set = 0, binding = 4) uniform sampler2D viewTex;
+layout(set = 0, binding = 5) uniform sampler2D skyTex;
+layout(location = 0) out float out_reactive;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  if (sky.w > 0.5) {
+    out_reactive = texelFetch(skyTex, p, 0).r != 0.0 ? clamp(params.x, 0.0, params.y) : 0.0;
+    return;
+  }
+  if (params.w > 0.5) {
+    float w = texelFetch(worldTex, p, 0).r, v = texelFetch(viewTex, p, 0).r;
+    if (params.z > 0.5 ? v > w : v < w) {
+      out_reactive = 0.0;
+      return;
+    }
+    // The sky, drawn after the opaque end: 0, unless the colour before the effects was kept (D834).
+    if (sky.z < 0.5 && sky.y > 0.5 && abs(w - sky.x) <= 1e-7) {
+      out_reactive = 0.0;
+      return;
+    }
+    // D830: the weapon by its distance (its depth is often in the world's copy too: drawn before the opaque end, its
+    // colour after it). The world's projection gives the weapon's distance as its own does (run t29: 0.45 m both).
+    if (near_b.y > 0.5) {
+      float distance = near_a.w / ((v - near_a.x) / (near_a.y - near_a.x) - near_a.z);
+      if (distance > 0.0 && distance < near_b.x) {
+        out_reactive = 0.0;
+        return;
+      }
+    }
+  }
+  vec3 d = abs(texelFetch(colorTex, p, 0).rgb - (sky.z > 0.5 ? texelFetch(skyTex, p, 0).rgb : texelFetch(opaqueTex, p, 0).rgb));
+  float r = max(d.r, max(d.g, d.b)) * params.x;
+  out_reactive = (floatBitsToUint(r) & 0x7F800000u) != 0x7F800000u ? clamp(r, 0.0, params.y) : 0.0;
 }
 )";
 
@@ -84,6 +291,10 @@ struct MotionConstants {
   float size[4];
   float jitter[4];
   float depth_range[4];
+  float world_range[4];   // D824
+  float projections[4];   // D827: the world's a, b, the weapon's a, b
+  float encode[4];        // D827: the depth copy's near, far; the world's projection known, the weapon's
+  float weapon_range[4];  // D827
 };
 
 float Halton(uint32_t index, uint32_t base) {
@@ -151,6 +362,52 @@ void CameraFromViewProjection(const std::array<float, 16>& m, float& near_plane,
 
 namespace {
 
+// D811: how far the reprojection (this frame's clip position to the last frame's, rows, as Apply makes it) carries the
+// picture: the median move, in normalized device units (the picture is 2 wide), of a 3 x 3 grid of points at several
+// depths. With the view's matrix the depths are those of 40 and 200 units' view distance; without it (Battlefield's
+// views come without one) a spread of depth values in both directions (0 or 1 at the near plane). A point that lands
+// behind the last camera counts as moved across the whole picture.
+double ReprojectionMove(const Mat4d& m, const std::array<float, 16>& view_projection) {
+  // (Fixed arrays: called once or twice an upscaled frame, D817.)
+  std::array<double, 6> depths{};
+  size_t depth_count = 0;
+  double w[4], z[4];
+  for (int r = 0; r < 4; ++r) z[r] = view_projection[r * 4 + 2], w[r] = view_projection[r * 4 + 3];
+  const double ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+  if (ww >= 1e-12) {
+    // The clip z of a point at view distance d, over its w (= d): a + b / d (CameraFromViewProjection's a and b).
+    const double a = (z[0] * w[0] + z[1] * w[1] + z[2] * w[2]) / ww;
+    const double b = z[3] - a * w[3];
+    float near_plane = 0.1f, far_plane = 1000.0f, fov = 1.0f;
+    CameraFromViewProjection(view_projection, near_plane, far_plane, fov);
+    for (double d : {40.0, 200.0})
+      depths[depth_count++] = a + b / std::clamp(d, double(near_plane) * 4.0, double(far_plane) * 0.5);
+  } else {
+    depths = {0.001, 0.01, 0.1, 0.9, 0.99, 0.999};
+    depth_count = 6;
+  }
+  std::array<double, 6 * 9> moves{};
+  size_t count = 0;
+  for (size_t di = 0; di < depth_count; ++di) {
+    const double zc = depths[di];
+    for (double y : {-0.6, 0.0, 0.6}) {
+      for (double x : {-0.6, 0.0, 0.6}) {
+        const double v[4] = {x, y, zc, 1.0};
+        double o[4] = {};
+        for (int c = 0; c < 4; ++c)
+          for (int k = 0; k < 4; ++k) o[c] += v[k] * m[k * 4 + c];
+        if (!(o[3] > 1e-9) || !std::isfinite(o[0]) || !std::isfinite(o[1])) {
+          moves[count++] = 4.0;
+          continue;
+        }
+        moves[count++] = std::hypot(o[0] / o[3] - x, o[1] / o[3] - y);
+      }
+    }
+  }
+  std::nth_element(moves.begin(), moves.begin() + count / 2, moves.begin() + count);
+  return moves[count / 2];
+}
+
 RefCntAutoPtr<ITexture> CreateTexture(IRenderDevice* device, const char* name, uint32_t width, uint32_t height,
                                       TEXTURE_FORMAT format, BIND_FLAGS bind) {
   TextureDesc desc;
@@ -185,11 +442,38 @@ RefCntAutoPtr<IShader> CreateShader(IRenderDevice* device, SHADER_TYPE type, con
 Upscaler::Upscaler() = default;
 Upscaler::~Upscaler() = default;
 
-const char* Upscaler::ModeName(Provider provider, Mode mode) {
-  if (provider == Provider::kTaa) return "TAA";
+float Upscaler::Ratio(Provider provider, Mode mode) {
   if (provider == Provider::kXess) {
     switch (mode) {
+      case Mode::kDlaa: return 1.0f;
+      case Mode::kUltraQualityPlus: return 1.3f;
+      case Mode::kUltraQuality: return 1.5f;
+      case Mode::kQuality: return 1.7f;
+      case Mode::kBalanced: return 2.0f;
+      case Mode::kPerformance: return 2.3f;
+      case Mode::kUltraPerformance: return 3.0f;
+    }
+    return 1.0f;
+  }
+  switch (mode) {
+    case Mode::kDlaa: return 1.0f;
+    case Mode::kQuality:
+    case Mode::kUltraQualityPlus:
+    case Mode::kUltraQuality: return 1.5f;
+    case Mode::kBalanced: return 1.7f;
+    case Mode::kPerformance: return 2.0f;
+    case Mode::kUltraPerformance: return 3.0f;
+  }
+  return 1.0f;
+}
+
+const char* Upscaler::ModeName(Provider provider, Mode mode) {
+  if (provider == Provider::kTaa) return "TAA";
+  if (provider == Provider::kXess) {  // Intel's names (D807)
+    switch (mode) {
       case Mode::kDlaa: return "XeSS Native AA";
+      case Mode::kUltraQualityPlus: return "XeSS Ultra Quality Plus";
+      case Mode::kUltraQuality: return "XeSS Ultra Quality";
       case Mode::kQuality: return "XeSS Quality";
       case Mode::kBalanced: return "XeSS Balanced";
       case Mode::kPerformance: return "XeSS Performance";
@@ -205,6 +489,7 @@ const char* Upscaler::ModeName(Provider provider, Mode mode) {
       case Mode::kBalanced: return four ? "FSR 4 Balanced" : "FSR 3.1 Balanced";
       case Mode::kPerformance: return four ? "FSR 4 Performance" : "FSR 3.1 Performance";
       case Mode::kUltraPerformance: return four ? "FSR 4 Ultra Performance" : "FSR 3.1 Ultra Performance";
+      default: break;
     }
     return four ? "FSR 4" : "FSR 3.1";
   }
@@ -214,12 +499,42 @@ const char* Upscaler::ModeName(Provider provider, Mode mode) {
     case Mode::kBalanced: return "DLSS Balanced";
     case Mode::kPerformance: return "DLSS Performance";
     case Mode::kUltraPerformance: return "DLSS Ultra Performance";
+    default: break;
   }
   return "DLSS";
 }
 
+void Upscaler::Release() {
+  dlss_.Release();
+  if (fsr_) fsr_->Release();
+  if (xess_) xess_->Release();
+  if (taa_) taa_->Release();
+  motion_.Release();
+  output_.Release();
+  depth_copy_.Release();
+  // D842: the image sized resources added since (D824's combined depth, D825's opaque colour and reactive mask, D834's
+  // colour before the effects) too, and the reactive passes' bindings that hold the last of them (made again at the
+  // next use). Left, an upscaler switched off in a match kept about 100 MB at 1440p (FXAA after DLAA: 953 MB used
+  // against 870 before any upscaler).
+  combined_.Release();
+  opaque_.Release();
+  effects_kept_.Release();
+  reactive_.Release();
+  reactive_srb_.Release();
+  reactive_pso_.Release();
+  reactive_max_srb_.Release();
+  reactive_max_pso_.Release();
+  opaque_frame_ = reactive_frame_ = effects_kept_frame_ = weather_kept_frame_ = UINT32_MAX;
+  available_ = false;
+  failed_ = false;
+  last_applied_frame_ = UINT32_MAX;
+  last_depth_inverted_ = -1;
+  frame_inputs_ = {};
+}
+
 bool Upscaler::Initialize(IRenderDevice* device, uint32_t output_width, uint32_t output_height, Mode mode,
                           Provider provider) {
+  Release();
   device_ = device;
   mode_ = mode;
   provider_ = provider;
@@ -230,7 +545,13 @@ bool Upscaler::Initialize(IRenderDevice* device, uint32_t output_width, uint32_t
     return false;
   }
 
-  // The motion vector pass, and FSR's depth copy: full-screen passes reading the view's depth (point sampled).
+  // The motion vector pass, and FSR's depth copy: full-screen passes reading the view's depth (point sampled). Made
+  // once: a live switch keeps them (D804).
+  if (motion_srb_ && depth_copy_srb_) {
+    available_ = true;
+    NextFrame();
+    return true;
+  }
   BufferDesc constants;
   constants.Name = "NativeXRenderer motion vector constants";
   constants.Size = sizeof(MotionConstants);
@@ -254,16 +575,18 @@ bool Upscaler::Initialize(IRenderDevice* device, uint32_t output_width, uint32_t
     info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
     info.pVS = vs;
     info.pPS = pixel;
-    ShaderResourceVariableDesc variable{SHADER_TYPE_PIXEL, "depthTex", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC};
+    // D827: the world's depth copy too (to tell the world's pixels from the weapon's).
+    ShaderResourceVariableDesc variables[] = {{SHADER_TYPE_PIXEL, "depthTex", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+                                              {SHADER_TYPE_PIXEL, "worldTex", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
     SamplerDesc point;
     point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
     point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
-    ImmutableSamplerDesc sampler{SHADER_TYPE_PIXEL, "depthTex", point};
+    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "depthTex", point}, {SHADER_TYPE_PIXEL, "worldTex", point}};
     info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
-    info.PSODesc.ResourceLayout.Variables = &variable;
-    info.PSODesc.ResourceLayout.NumVariables = 1;
-    info.PSODesc.ResourceLayout.ImmutableSamplers = &sampler;
-    info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+    info.PSODesc.ResourceLayout.Variables = variables;
+    info.PSODesc.ResourceLayout.NumVariables = 2;
+    info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 2;
     device->CreateGraphicsPipelineState(info, &pso);
     if (pso) {
       pso->GetStaticVariableByName(SHADER_TYPE_PIXEL, "MotionConstants")->Set(constants_);
@@ -275,7 +598,7 @@ bool Upscaler::Initialize(IRenderDevice* device, uint32_t output_width, uint32_t
     REXLOG_ERROR("[native_x_renderer] {}: the motion vector pass could not be set up", Name());
     return false;
   }
-  if (provider_ != Provider::kDlss || frame_inputs_on_) {
+  {
     RefCntAutoPtr<IShader> depth_ps =
         CreateShader(device, SHADER_TYPE_PIXEL, kDepthCopyPS, "NativeXRenderer FSR depth copy PS");
     depth_pass(depth_copy_pso_, depth_copy_srb_, "NativeXRenderer FSR depth copy", depth_ps, TEX_FORMAT_R32_FLOAT);
@@ -290,27 +613,31 @@ bool Upscaler::Initialize(IRenderDevice* device, uint32_t output_width, uint32_t
 }
 
 bool Upscaler::InitializeFsr(uint32_t output_width, uint32_t output_height) {
+  // The providers' objects are kept across live switches (D804): their libraries load once.
   if (provider_ == Provider::kTaa) {
-    taa_ = std::make_unique<Taa>();
+    if (!taa_) taa_ = std::make_unique<Taa>();
     if (!taa_->Load(device_)) return false;
     mode_ = Mode::kDlaa;  // at the render resolution only
   } else if (provider_ == Provider::kXess) {
-    xess_ = std::make_unique<Xess>();
+    if (!xess_) xess_ = std::make_unique<Xess>();
     if (!xess_->Load(device_)) return false;
   } else {
-    fsr_ = std::make_unique<Fsr>();
+    if (!fsr_) fsr_ = std::make_unique<Fsr>();
     fsr_->SetGeneration(fsr_generation);
     if (!fsr_->Load(device_)) return false;
   }
-  // AMD's quality modes are in Mode's order: native AA, quality, balanced, performance, ultra performance.
-  static constexpr const char* kNames[] = {"native AA", "quality", "balanced", "performance", "ultra performance"};
+  // The modes' input sizes: the output's over the vendor's ratio (AMD's for FSR, Intel's for XeSS, D807).
+  static constexpr Mode kOrder[] = {Mode::kDlaa, Mode::kUltraQualityPlus, Mode::kUltraQuality, Mode::kQuality,
+                                    Mode::kBalanced, Mode::kPerformance, Mode::kUltraPerformance};
   std::string modes;
-  for (int quality = 0; quality < 5; ++quality) {
-    uint32_t width = 0, height = 0;
-    Fsr::RenderSize(output_width, output_height, quality, width, height);
+  for (Mode m : kOrder) {
+    if (provider_ != Provider::kXess && (m == Mode::kUltraQualityPlus || m == Mode::kUltraQuality)) continue;
+    const float ratio = Ratio(provider_, m);
+    const uint32_t width = std::max(1u, uint32_t(float(output_width) / ratio));
+    const uint32_t height = std::max(1u, uint32_t(float(output_height) / ratio));
     if (!modes.empty()) modes += ", ";
-    modes += fmt::format("{} {}x{}", kNames[quality], width, height);
-    if (quality == int(mode_)) {
+    modes += fmt::format("{} {}x{}", ModeName(provider_, m), width, height);
+    if (m == mode_) {
       input_size_[0] = std::min(width, output_width);
       input_size_[1] = std::min(height, output_height);
     }
@@ -331,9 +658,12 @@ bool Upscaler::InitializeDlss(uint32_t output_width, uint32_t output_height) {
 #if NATIVE_X_RENDERER_DLSS
   IRenderDevice* device = device_;
   Mode mode = mode_;
-  SuperResolutionFactoryCreateInfo create_info;
-  create_info.pDevice = device;
-  CreateSuperResolutionFactory(create_info, &factory_);
+  // NGX starts once (DiligentCore's factory): a live switch keeps it (D804).
+  if (!factory_) {
+    SuperResolutionFactoryCreateInfo create_info;
+    create_info.pDevice = device;
+    CreateSuperResolutionFactory(create_info, &factory_);
+  }
   if (!factory_) {
     REXLOG_WARN("[native_x_renderer] DLSS: DiligentCore's super resolution factory could not be created");
     return false;
@@ -402,6 +732,17 @@ bool Upscaler::InitializeDlss(uint32_t output_width, uint32_t output_height) {
 #endif
 }
 
+Upscaler::Stats Upscaler::TakeStats() {
+  Stats out = stats_;
+  const uint32_t made = (fsr_ ? fsr_->contexts_made() : 0) + (xess_ ? xess_->contexts_made() : 0);
+  out.provider_made += made - provider_made_seen_;
+  provider_made_seen_ = made;
+  out.gpu = gpu_span_.Take();
+  out.provider_gpu = provider_span_.Take();
+  stats_ = {};
+  return out;
+}
+
 void Upscaler::NextFrame() {
   ++frame_;
   uint32_t phase = frame_ % jitter_phases_ + 1;
@@ -428,6 +769,7 @@ bool Upscaler::EnsureResources(ITexture* color, ITexture* depth, ITexture* outpu
                             provider_ == Provider::kTaa ? BIND_SHADER_RESOURCE | BIND_RENDER_TARGET
                                                         : BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS);
     bool ok = motion_ && depth_copy_ && output_;
+    ++stats_.resources_made;
     if (ok) {
       REXLOG_INFO("[native_x_renderer] {}: {}x{} to {}x{}, color {}, depth {}", Name(), color_desc.Width,
                   color_desc.Height, output_desc.Width, output_desc.Height,
@@ -445,7 +787,7 @@ bool Upscaler::EnsureResources(ITexture* color, ITexture* depth, ITexture* outpu
     if (desc.InputWidth == color_desc.Width && desc.InputHeight == color_desc.Height &&
         desc.OutputWidth == output_desc.Width && desc.OutputHeight == output_desc.Height &&
         desc.ColorFormat == color_desc.Format && desc.OutputFormat == output_desc.Format &&
-        desc.DepthFormat == depth_format) {
+        desc.DepthFormat == depth_format && desc.DLSSRenderPreset == dlss_preset) {
       return true;
     }
     dlss_.Release();
@@ -463,9 +805,15 @@ bool Upscaler::EnsureResources(ITexture* color, ITexture* depth, ITexture* outpu
   desc.MotionFormat = kMotionFormat;
   // The model NGX picks: by the quality mode when upscaling (DiligentCore patch 0005), DLAA's otherwise.
   desc.OptimizationType = SUPER_RESOLUTION_OPTIMIZATION_TYPE(optimization_type_);
-  // The scene before the game's post-processing is HDR, with no exposure of its own to give.
+  desc.DLSSRenderPreset = dlss_preset;  // D832 (DiligentCore patch 0018)
+  // No exposure of the game's own to give. DiligentCore (ComputeDLSSFeatureFlags) gives NGX its HDR and auto
+  // exposure flags only for a float colour; Battlefield 1943's (RGBA8, tone mapped) is LDR and gets neither.
   desc.Flags = SUPER_RESOLUTION_FLAG_AUTO_EXPOSURE;
   factory_->CreateSuperResolution(desc, &dlss_);
+  log_dlss_runtime_ = true;
+  ++stats_.resources_made;
+  ++stats_.provider_made;
+  last_depth_inverted_ = -1;  // the feature itself is made at its first Execute
 
   auto create = [&](RefCntAutoPtr<ITexture>& texture, const char* name, const TextureDesc& size, TEXTURE_FORMAT format,
                     BIND_FLAGS bind) {
@@ -504,6 +852,399 @@ bool Upscaler::EnsureResources(ITexture* color, ITexture* depth, ITexture* outpu
 #endif
 }
 
+bool Upscaler::Combine(IDeviceContext* context, ITexture* depth, ITextureView* depth_srv, ITextureView* world_srv) {
+  if (combine_failed_ || !depth || !depth_srv || !world_srv || !constants_) return false;
+  const TextureDesc& d = depth->GetDesc();
+  const TextureDesc& w = world_srv->GetTexture()->GetDesc();
+  // The world's copy is of the same target (its texels the view's); host MSAA's depth is not combined.
+  if (d.SampleCount > 1 || w.Width != d.Width || w.Height != d.Height) return false;
+  if (!combine_srb_ || combine_format_ != d.Format) {
+    combine_pso_.Release();
+    combine_srb_.Release();
+    combine_format_ = d.Format;
+    RefCntAutoPtr<IShader> vs = CreateShader(device_, SHADER_TYPE_VERTEX, kMotionVS, "NativeXRenderer depth combine VS");
+    RefCntAutoPtr<IShader> ps = CreateShader(device_, SHADER_TYPE_PIXEL, kCombinePS, "NativeXRenderer depth combine PS");
+    if (vs && ps) {
+      GraphicsPipelineStateCreateInfo info;
+      info.PSODesc.Name = "NativeXRenderer depth combine (D824)";
+      info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+      info.GraphicsPipeline.NumRenderTargets = 0;
+      info.GraphicsPipeline.DSVFormat = d.Format;
+      info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+      info.GraphicsPipeline.DepthStencilDesc.DepthEnable = True;
+      info.GraphicsPipeline.DepthStencilDesc.DepthWriteEnable = True;
+      info.GraphicsPipeline.DepthStencilDesc.DepthFunc = COMPARISON_FUNC_ALWAYS;
+      info.pVS = vs;
+      info.pPS = ps;
+      ShaderResourceVariableDesc variables[] = {{SHADER_TYPE_PIXEL, "depthTex", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
+                                                {SHADER_TYPE_PIXEL, "worldTex", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
+      SamplerDesc point;
+      point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+      point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+      ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "depthTex", point}, {SHADER_TYPE_PIXEL, "worldTex", point}};
+      info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+      info.PSODesc.ResourceLayout.Variables = variables;
+      info.PSODesc.ResourceLayout.NumVariables = 2;
+      info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+      info.PSODesc.ResourceLayout.NumImmutableSamplers = 2;
+      device_->CreateGraphicsPipelineState(info, &combine_pso_);
+      if (combine_pso_) {
+        combine_pso_->GetStaticVariableByName(SHADER_TYPE_PIXEL, "MotionConstants")->Set(constants_);
+        combine_pso_->CreateShaderResourceBinding(&combine_srb_, true);
+      }
+    }
+    if (!combine_srb_) {
+      combine_failed_ = true;
+      REXLOG_WARN("[native_x_renderer] {}: the depth combine pass could not be made (depth format {}): the view's depth "
+                  "as it is (D824)", Name(), GetTextureFormatAttribs(d.Format).Name);
+      return false;
+    }
+  }
+  if (!combined_ || combined_->GetDesc().Width != d.Width || combined_->GetDesc().Height != d.Height ||
+      combined_->GetDesc().Format != d.Format) {
+    combined_.Release();
+    TextureDesc c;
+    c.Name = "NativeXRenderer view depth with the world's (D824)";
+    c.Type = RESOURCE_DIM_TEX_2D;
+    c.Width = d.Width;
+    c.Height = d.Height;
+    c.Format = d.Format;
+    c.BindFlags = BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE;
+    device_->CreateTexture(c, nullptr, &combined_);
+    if (!combined_) {
+      combine_failed_ = true;
+      REXLOG_WARN("[native_x_renderer] {}: no target for the combined depth (D824)", Name());
+      return false;
+    }
+    ++stats_.resources_made;
+  }
+  ITextureView* dsv = combined_->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+  context->SetRenderTargets(0, nullptr, dsv, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = float(d.Width);
+  viewport.Height = float(d.Height);
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  context->SetPipelineState(combine_pso_);
+  combine_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "depthTex")->Set(depth_srv);
+  combine_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "worldTex")->Set(world_srv);
+  context->CommitShaderResources(combine_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  DrawAttribs draw;
+  draw.NumVertices = 3;
+  context->Draw(draw);
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  return true;
+}
+
+void Upscaler::KeepOpaque(IDeviceContext* context, ITexture* color) {
+  if (!available_ || reactive_failed_ || !color) return;
+  const TextureDesc& d = color->GetDesc();
+  if (d.SampleCount > 1 || d.Type != RESOURCE_DIM_TEX_2D) return;
+  if (!opaque_ || opaque_->GetDesc().Width != d.Width || opaque_->GetDesc().Height != d.Height ||
+      opaque_->GetDesc().Format != d.Format) {
+    opaque_.Release();
+    reactive_.Release();
+    opaque_ = CreateTexture(device_, "NativeXRenderer colour at the opaque end (D825)", d.Width, d.Height, d.Format,
+                            BIND_SHADER_RESOURCE);
+    reactive_ = CreateTexture(device_, "NativeXRenderer reactive mask (D825)", d.Width, d.Height, TEX_FORMAT_R8_UNORM,
+                              BIND_SHADER_RESOURCE | BIND_RENDER_TARGET);
+    if (!opaque_ || !reactive_) {
+      reactive_failed_ = true;
+      REXLOG_WARN("[native_x_renderer] {}: no targets for the reactive mask (D825)", Name());
+      return;
+    }
+    ++stats_.resources_made;
+  }
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  CopyTextureAttribs copy{color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, opaque_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+  context->CopyTexture(copy);
+  opaque_frame_ = frame_;
+}
+
+void Upscaler::KeepBeforeEffects(IDeviceContext* context, ITexture* color) {
+  if (!available_ || reactive_failed_ || !color) return;
+  const TextureDesc& d = color->GetDesc();
+  if (d.SampleCount > 1 || d.Type != RESOURCE_DIM_TEX_2D) return;
+  if (!effects_kept_ || effects_kept_->GetDesc().Width != d.Width || effects_kept_->GetDesc().Height != d.Height ||
+      effects_kept_->GetDesc().Format != d.Format) {
+    effects_kept_.Release();
+    effects_kept_ = CreateTexture(device_, "NativeXRenderer colour before the effects (D834)", d.Width, d.Height, d.Format,
+                              BIND_SHADER_RESOURCE);
+    if (!effects_kept_) return;
+    ++stats_.resources_made;
+  }
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  CopyTextureAttribs copy{color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, effects_kept_,
+                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+  context->CopyTexture(copy);
+  effects_kept_frame_ = frame_;
+}
+
+bool Upscaler::MarkReactive(IDeviceContext* context, ITexture* color, ITextureView* world_srv, ITextureView* view_srv,
+                            bool reversed, float scale, const float* sky_depth, const float* near_test,
+                            bool effects_only) {
+  reactive_ready_ = false;
+  if (!available_ || reactive_failed_ || !color || !opaque_ || opaque_frame_ != frame_) return false;
+  const TextureDesc& d = color->GetDesc();
+  if (opaque_->GetDesc().Width != d.Width || opaque_->GetDesc().Height != d.Height || opaque_->GetDesc().Format != d.Format)
+    return false;
+  if (!reactive_srb_) {
+    BufferDesc constants;
+    constants.Name = "NativeXRenderer reactive mask constants";
+    constants.Size = 64;
+    constants.Usage = USAGE_DYNAMIC;
+    constants.BindFlags = BIND_UNIFORM_BUFFER;
+    constants.CPUAccessFlags = CPU_ACCESS_WRITE;
+    device_->CreateBuffer(constants, nullptr, &reactive_constants_);
+    RefCntAutoPtr<IShader> vs = CreateShader(device_, SHADER_TYPE_VERTEX, kMotionVS, "NativeXRenderer reactive mask VS");
+    RefCntAutoPtr<IShader> ps = CreateShader(device_, SHADER_TYPE_PIXEL, kReactivePS, "NativeXRenderer reactive mask PS");
+    if (reactive_constants_ && vs && ps) {
+      GraphicsPipelineStateCreateInfo info;
+      info.PSODesc.Name = "NativeXRenderer reactive mask (D825)";
+      info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+      info.GraphicsPipeline.NumRenderTargets = 1;
+      info.GraphicsPipeline.RTVFormats[0] = TEX_FORMAT_R8_UNORM;
+      info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
+      info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+      info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
+      info.pVS = vs;
+      info.pPS = ps;
+      static const char* kNames[] = {"opaqueTex", "colorTex", "worldTex", "viewTex", "skyTex"};
+      ShaderResourceVariableDesc variables[5];
+      ImmutableSamplerDesc samplers[5];
+      SamplerDesc point;
+      point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+      point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+      for (int i = 0; i < 5; ++i) {
+        variables[i] = {SHADER_TYPE_PIXEL, kNames[i], SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC};
+        samplers[i] = {SHADER_TYPE_PIXEL, kNames[i], point};
+      }
+      info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+      info.PSODesc.ResourceLayout.Variables = variables;
+      info.PSODesc.ResourceLayout.NumVariables = 5;
+      info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+      info.PSODesc.ResourceLayout.NumImmutableSamplers = 5;
+      device_->CreateGraphicsPipelineState(info, &reactive_pso_);
+      if (reactive_pso_) {
+        reactive_pso_->GetStaticVariableByName(SHADER_TYPE_PIXEL, "ReactiveConstants")->Set(reactive_constants_);
+        reactive_pso_->CreateShaderResourceBinding(&reactive_srb_, true);
+      }
+    }
+    if (!reactive_srb_) {
+      reactive_failed_ = true;
+      REXLOG_WARN("[native_x_renderer] {}: the reactive mask pass could not be made (D825)", Name());
+      return false;
+    }
+  }
+  // The depths must share the colour's texels; else the weapon is not told apart (the whole change is the mask).
+  // D834: this frame's colour before its first effect, of the colour's size and format.
+  const bool sky_kept = effects_kept_ && effects_kept_frame_ == frame_ && effects_kept_->GetDesc().Width == d.Width &&
+                        effects_kept_->GetDesc().Height == d.Height && effects_kept_->GetDesc().Format == d.Format;
+  if (effects_only && !sky_kept) {  // no effect drawn: nothing the game blends this frame
+    ITextureView* rtv = reactive_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+    context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    context->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+    reactive_ready_ = true;
+    reactive_frame_ = frame_;
+    ++stats_.reactive;
+    return true;
+  }
+  const bool depths = world_srv && view_srv && world_srv->GetTexture()->GetDesc().Width == view_srv->GetTexture()->GetDesc().Width &&
+                      world_srv->GetTexture()->GetDesc().Height == view_srv->GetTexture()->GetDesc().Height &&
+                      view_srv->GetTexture()->GetDesc().SampleCount == 1;
+  {
+    const bool near_known = near_test && near_test[1] != near_test[0] && near_test[3] != 0.0f;
+    const float params[16] = {std::max(scale, 0.0f), 0.9f, reversed ? 1.0f : 0.0f, depths ? 1.0f : 0.0f,
+                              sky_depth ? *sky_depth : 0.0f, sky_depth ? 1.0f : 0.0f, sky_kept ? 1.0f : 0.0f, 0.0f,
+                              near_known ? near_test[0] : 0.0f, near_known ? near_test[1] : 1.0f,
+                              near_known ? near_test[2] : 0.0f, near_known ? near_test[3] : 0.0f,
+                              near_known ? near_test[4] : 0.0f, near_known ? 1.0f : 0.0f, 0.0f, 0.0f};
+    void* data = nullptr;
+    context->MapBuffer(reactive_constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+    std::memcpy(data, params, sizeof(params));
+    context->UnmapBuffer(reactive_constants_, MAP_WRITE);
+  }
+  ITextureView* rtv = reactive_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = float(d.Width);
+  viewport.Height = float(d.Height);
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  context->SetPipelineState(reactive_pso_);
+  reactive_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "opaqueTex")->Set(opaque_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  reactive_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "colorTex")->Set(color->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  // (Unused without the depths: the colour stands in, so every binding is set.)
+  ITextureView* colour_srv = color->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+  reactive_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "worldTex")->Set(depths ? world_srv : colour_srv);
+  reactive_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "viewTex")->Set(depths ? view_srv : colour_srv);
+  reactive_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "skyTex")
+      ->Set(sky_kept ? effects_kept_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : colour_srv);
+  context->CommitShaderResources(reactive_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  DrawAttribs draw;
+  draw.NumVertices = 3;
+  context->Draw(draw);
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  reactive_ready_ = true;
+  reactive_frame_ = frame_;
+  ++stats_.reactive;
+  return true;
+}
+
+// D835: the weather's particles (the near rain's streaks and splashes, the snow's flakes: WeatherParticles) are drawn
+// after the mask (MarkReactive comes before the renderer's own passes, the fog changing every pixel) and they have no
+// motion of their own: the upscalers took them into their history like the ground behind them, and the flakes faded
+// (run t87 to t89, a blizzard: the sky's bright pixels 9 % native, 6.2 % DLSS Quality, 4.7 % FSR Quality). The colour
+// is kept just before them (in D834's copy, done with by then) and their change since is added to the mask, the
+// larger of the two, by the mask's own shader (no depths, the kept copy as its reference).
+void Upscaler::KeepBeforeWeather(IDeviceContext* context, ITexture* color) {
+  weather_kept_frame_ = UINT32_MAX;
+  if (!reactive_ready_ || reactive_frame_ != frame_) return;  // no mask this frame: nothing to add to
+  const uint32_t effects_frame = effects_kept_frame_;
+  effects_kept_frame_ = UINT32_MAX;
+  KeepBeforeEffects(context, color);
+  weather_kept_frame_ = effects_kept_frame_;
+  effects_kept_frame_ = effects_frame;
+}
+
+bool Upscaler::MakeReactiveMax() {
+  if (reactive_max_srb_) return true;
+  if (reactive_max_failed_ || !reactive_constants_) return false;
+  {
+    RefCntAutoPtr<IShader> vs = CreateShader(device_, SHADER_TYPE_VERTEX, kMotionVS, "NativeXRenderer weather mask VS");
+    RefCntAutoPtr<IShader> ps = CreateShader(device_, SHADER_TYPE_PIXEL, kReactivePS, "NativeXRenderer weather mask PS");
+    if (vs && ps) {
+      GraphicsPipelineStateCreateInfo info;
+      info.PSODesc.Name = "NativeXRenderer reactive mask, the weather's (D835)";
+      info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+      info.GraphicsPipeline.NumRenderTargets = 1;
+      info.GraphicsPipeline.RTVFormats[0] = TEX_FORMAT_R8_UNORM;
+      info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
+      info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+      info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
+      RenderTargetBlendDesc& blend = info.GraphicsPipeline.BlendDesc.RenderTargets[0];
+      blend.BlendEnable = True;
+      blend.SrcBlend = blend.DestBlend = BLEND_FACTOR_ONE;
+      blend.SrcBlendAlpha = blend.DestBlendAlpha = BLEND_FACTOR_ONE;
+      blend.BlendOp = blend.BlendOpAlpha = BLEND_OPERATION_MAX;
+      info.pVS = vs;
+      info.pPS = ps;
+      static const char* kNames[] = {"opaqueTex", "colorTex", "worldTex", "viewTex", "skyTex"};
+      ShaderResourceVariableDesc variables[5];
+      ImmutableSamplerDesc samplers[5];
+      SamplerDesc point;
+      point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+      point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+      for (int i = 0; i < 5; ++i) {
+        variables[i] = {SHADER_TYPE_PIXEL, kNames[i], SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC};
+        samplers[i] = {SHADER_TYPE_PIXEL, kNames[i], point};
+      }
+      info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+      info.PSODesc.ResourceLayout.Variables = variables;
+      info.PSODesc.ResourceLayout.NumVariables = 5;
+      info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+      info.PSODesc.ResourceLayout.NumImmutableSamplers = 5;
+      device_->CreateGraphicsPipelineState(info, &reactive_max_pso_);
+      if (reactive_max_pso_) {
+        reactive_max_pso_->GetStaticVariableByName(SHADER_TYPE_PIXEL, "ReactiveConstants")->Set(reactive_constants_);
+        reactive_max_pso_->CreateShaderResourceBinding(&reactive_max_srb_, true);
+      }
+    }
+    if (!reactive_max_srb_) {
+      reactive_max_failed_ = true;
+      REXLOG_WARN("[native_x_renderer] {}: the reactive mask's adding pass could not be made (D835)", Name());
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Upscaler::MarkWeather(IDeviceContext* context, ITexture* color, float scale) {
+  if (!color || !reactive_ready_ || reactive_frame_ != frame_ || weather_kept_frame_ != frame_ || !effects_kept_ ||
+      !reactive_ || !reactive_constants_ || reactive_max_failed_)
+    return false;
+  const TextureDesc& d = color->GetDesc();
+  if (effects_kept_->GetDesc().Width != d.Width || effects_kept_->GetDesc().Height != d.Height ||
+      effects_kept_->GetDesc().Format != d.Format || reactive_->GetDesc().Width != d.Width ||
+      reactive_->GetDesc().Height != d.Height)
+    return false;
+  if (!MakeReactiveMax()) return false;
+  {
+    // No depths (params.w 0): the whole change counts; the reference is the copy before the weather (sky.z 1).
+    const float params[16] = {std::max(scale, 0.0f), 0.9f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,
+                              0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    void* data = nullptr;
+    context->MapBuffer(reactive_constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+    std::memcpy(data, params, sizeof(params));
+    context->UnmapBuffer(reactive_constants_, MAP_WRITE);
+  }
+  ITextureView* rtv = reactive_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = float(d.Width);
+  viewport.Height = float(d.Height);
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  context->SetPipelineState(reactive_max_pso_);
+  ITextureView* colour_srv = color->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+  for (const char* unused : {"opaqueTex", "worldTex", "viewTex"})
+    reactive_max_srb_->GetVariableByName(SHADER_TYPE_PIXEL, unused)->Set(colour_srv);
+  reactive_max_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "colorTex")->Set(colour_srv);
+  reactive_max_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "skyTex")
+      ->Set(effects_kept_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  context->CommitShaderResources(reactive_max_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  DrawAttribs draw;
+  draw.NumVertices = 3;
+  context->Draw(draw);
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  ++stats_.reactive_weather;
+  return true;
+}
+
+// D837: the sea. Its shader animates the water on its own (the waves' textures drift, the shore's wash; with the
+// renderer's sea reflection, D190, its ripples' noise drifts too) and its only motion is the camera's: on Wake Island
+// from a moving boat (runs t116 to t118) the far sea moved 1 to 2 pixels a frame against its vectors (a constant shift
+// matched it better than they did: 5.5 against 8.0), and both upscalers smeared its foam into streaks. AMD's guide gives
+// animated surfaces a reactive value, NVIDIA's the bias-current-colour mask: the sea's mask (its draws drawn again for
+// the reflection, depth tested) times `value` is added, the larger of the two.
+bool Upscaler::MarkSea(IDeviceContext* context, ITextureView* sea_mask, float value) {
+  if (!sea_mask || value <= 0.0f || !reactive_ready_ || reactive_frame_ != frame_ || !reactive_ || !reactive_constants_)
+    return false;
+  const TextureDesc& m = sea_mask->GetTexture()->GetDesc();
+  if (m.Width != reactive_->GetDesc().Width || m.Height != reactive_->GetDesc().Height || m.SampleCount != 1) return false;
+  if (!MakeReactiveMax()) return false;
+  {
+    const float params[16] = {std::min(value, 0.9f), 0.9f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+                              0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    void* data = nullptr;
+    context->MapBuffer(reactive_constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+    std::memcpy(data, params, sizeof(params));
+    context->UnmapBuffer(reactive_constants_, MAP_WRITE);
+  }
+  ITextureView* rtv = reactive_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = float(m.Width);
+  viewport.Height = float(m.Height);
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  context->SetPipelineState(reactive_max_pso_);
+  for (const char* unused : {"opaqueTex", "colorTex", "worldTex", "viewTex", "skyTex"})
+    reactive_max_srb_->GetVariableByName(SHADER_TYPE_PIXEL, unused)->Set(sea_mask);
+  context->CommitShaderResources(reactive_max_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  DrawAttribs draw;
+  draw.NumVertices = 3;
+  context->Draw(draw);
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  ++stats_.reactive_sea;
+  return true;
+}
+
 void Upscaler::CopyDepth(IDeviceContext* context, ITextureView* depth_srv) {
   // The depth copy reads the motion vector pass's constants (this frame's depth range).
   ITextureView* depth_rtv = depth_copy_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
@@ -515,6 +1256,7 @@ void Upscaler::CopyDepth(IDeviceContext* context, ITextureView* depth_srv) {
   context->SetViewports(1, &viewport, 0, 0);
   context->SetPipelineState(depth_copy_pso_);
   depth_copy_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "depthTex")->Set(depth_srv);
+  depth_copy_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "worldTex")->Set(world_srv_ ? world_srv_ : depth_srv);
   context->CommitShaderResources(depth_copy_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   DrawAttribs draw;
   draw.NumVertices = 3;
@@ -530,12 +1272,19 @@ bool Upscaler::ApplyFsr(IDeviceContext* context, ITexture* color, ITextureView* 
   in.depth = depth_copy_;
   in.motion = motion_;
   in.output = output_;
-  in.jitter_x = jitter_[0];
-  in.jitter_y = jitter_[1];
+  // NXR_JITTER_SIGN=<x><y> (tests): the signs FSR, XeSS, the TAA and DLSS are given the jitter with, each + or - (e.g.
+  // "+-").
+  static const char* const jitter_sign = std::getenv("NXR_JITTER_SIGN");
+  const bool flip_x = jitter_sign && jitter_sign[0] == '-';
+  const bool flip_y = jitter_sign && jitter_sign[0] && jitter_sign[1] == '-';
+  in.jitter_x = flip_x ? -jitter_[0] : jitter_[0];
+  in.jitter_y = flip_y ? -jitter_[1] : jitter_[1];
   in.reset = reset;
   in.sharpness = sharpness;
   in.inverted_depth = false;  // the copy is 0 at the near plane, 1 at the far one
+  in.reactive = reactive_ready_ && reactive_frame_ == frame_ ? reactive_.RawPtr() : nullptr;  // D825
   CameraFromViewProjection(view_projection, in.camera_near, in.camera_far, in.fov_y);
+  if (encoded_) in.camera_near = kEncodeNear, in.camera_far = encode_far_, in.fov_y = encode_fov_y_;  // D827
   if (provider_ == Provider::kTaa) return taa_->Dispatch(context, in);
   if (provider_ == Provider::kXess) return xess_->Dispatch(context, in, int(mode_));
   return fsr_->Dispatch(context, in);
@@ -543,7 +1292,8 @@ bool Upscaler::ApplyFsr(IDeviceContext* context, ITexture* color, ITextureView* 
 
 bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, ITextureView* depth_srv,
                      ITexture* output, const std::array<float, 16>& view_projection, float z_min, float z_max,
-                     const std::function<void(ITextureView*)>& object_motion, const Mat4d* camera_reprojection) {
+                     const std::function<void(ITextureView*, ITextureView*)>& object_motion,
+                     const Mat4d* camera_reprojection, const WorldDepth* world) {
   if (!available_ || failed_ || !color || !depth || !depth_srv || !output) return false;
   if (!EnsureResources(color, depth, output)) {
     REXLOG_ERROR("[native_x_renderer] {}: could not be set up; the scene is not antialiased", Name());
@@ -551,6 +1301,9 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
     return false;
   }
   const TextureDesc& desc = color->GetDesc();
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point cpu_start = Clock::now();
+  gpu_span_.Begin(device_, context, "NativeXRenderer upscaler time");
   // History is kept only from the frame before: after a frame without the view (menus, loads), DLSS starts
   // again, and the motion vectors are zero.
   bool reset = last_applied_frame_ == UINT32_MAX || last_applied_frame_ + 1 != frame_;
@@ -591,8 +1344,69 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
                                                                            output_size_[0], output_size_[1])
                                                   : -1.0;
   if (!has_view && !has_vote) reset = true;
+  // D811: a camera cut (a spawn, the kill cam, a scripted or spectator camera) starts the history again, as NVIDIA's
+  // and AMD's guides ask: the last frame's picture is of another place, and motion vectors across the jump would carry
+  // parts of it in. A cut: the reprojection moves the picture by more than kCutMove (30% of its width; a turn that
+  // fast is about 25 degrees in one frame). Measured 16 Dec 2026 (NXR_REPROJECTION_LOG's "moved"): full-stick turns
+  // peak at 0.43; getting in a plane is either one jump (0.62-1.14, a cut) or the camera blended over two frames
+  // (0.38 + 0.26, 0.23 + 0.41), whose motion vectors follow it: no cut needed.
+  static constexpr double kCutMove = 0.6;
+  if (cut_next_) {
+    cut_next_ = false;
+    // Only while the collapsed vote's winner is a still camera (what the draws that move with the camera vote for):
+    // in a fast turn toward the sky the votes fall quickly too, but the winner still turns.
+    const bool still = !has_vote || ReprojectionMove(from_vote, view_projection) < 0.02;
+    if (!reset && still) {
+      reset = true;
+      ++stats_.cuts;
+      if (cuts_logged_ < 8) {
+        ++cuts_logged_;
+        REXLOG_INFO("[native_x_renderer] {}: a camera cut (the camera vote's winner had {} votes, {:.0f} recently): "
+                    "history started again (D811)", Name(), cut_votes_, cut_average_);
+      }
+    }
+  }
+  double moved = -1.0;  // (NXR_REPROJECTION_LOG's: -1 when the history already started again)
+  if (!reset) {
+    // The larger of the view's (the game's camera matrices) and the vote's: across a jump hardly any draw of the new
+    // place has a match in the last frame but those that move with the camera (the sky, the weapon), so the vote's
+    // winner can be a still camera when the camera jumped.
+    moved = std::max(has_view ? ReprojectionMove(from_view, view_projection) : 0.0,
+                                  has_vote ? ReprojectionMove(from_vote, view_projection) : 0.0);
+    stats_.max_move = std::max(stats_.max_move, moved);
+    if (moved > kCutMove) {
+      reset = true;
+      ++stats_.cuts;
+      if (cuts_logged_ < 8) {
+        ++cuts_logged_;
+        REXLOG_INFO("[native_x_renderer] {}: a camera cut (the picture moved {:.2f} of its half width): history started "
+                    "again (D811)", Name(), moved);
+      }
+    }
+  }
+  if (reset) ++stats_.resets;
   for (int i = 0; i < 16; ++i) {
     constants.reprojection[i] = reset ? (i % 5 == 0 ? 1.0f : 0.0f) : float(has_vote ? from_vote[i] : from_view[i]);
+  }
+  // NXR_REPROJECTION_LOG=<from>,<count>: the reprojection of `count` upscales from the `from`th, in the log (tests).
+  {
+    static const std::pair<uint64_t, uint64_t> log_range = [] {
+      const char* e = std::getenv("NXR_REPROJECTION_LOG");
+      unsigned long long from = 0, count = 0;
+      if (e && std::sscanf(e, "%llu,%llu", &from, &count) == 2) return std::pair<uint64_t, uint64_t>{from, count};
+      return std::pair<uint64_t, uint64_t>{0, 0};
+    }();
+    static uint64_t upscales = 0;
+    ++upscales;
+    if (log_range.second && upscales >= log_range.first && upscales < log_range.first + log_range.second) {
+      const float* m = constants.reprojection;
+      REXLOG_INFO("[native_x_renderer] {}: reprojection {} ({}{}): {:.6f} {:.6f} {:.6f} {:.6f} | {:.6f} {:.6f} {:.6f} "
+                  "{:.6f} | {:.6f} {:.6f} {:.6f} {:.6f} | {:.6f} {:.6f} {:.6f} {:.6f}; depth ranges {} {} world {} {}; "
+                  "moved {:.3f} of the half width",
+                  Name(), upscales, has_vote ? "the vote's" : "the view's", reset ? ", reset" : "", m[0], m[1], m[2],
+                  m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15], z_min, z_max,
+                  world ? world->z_min : 0.0f, world ? world->z_max : 0.0f, moved);
+    }
   }
   constants.size[0] = float(desc.Width);
   constants.size[1] = float(desc.Height);
@@ -602,11 +1416,40 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   constants.jitter[1] = jitter_[1];
   constants.depth_range[0] = z_min;
   constants.depth_range[1] = z_max != z_min ? z_max : z_min + 1.0f;
+  const bool world_known = world && world->srv && world->z_max != world->z_min;
+  constants.world_range[0] = world_known ? world->z_min : 0.0f;
+  constants.world_range[1] = world_known ? world->z_max : 1.0f;
+  constants.world_range[2] = world_known ? 1.0f : 0.0f;
+  // D827: the projections, for the depth copy's distances (FSR, XeSS, TAA); FSR's camera told the same (ApplyFsr).
+  world_srv_ = world_known ? world->srv : nullptr;
+  encoded_ = world_known && world->projection[1] != 0.0f;
+  if (world_known) {
+    constants.projections[0] = world->projection[0], constants.projections[1] = world->projection[1];
+    constants.projections[2] = world->weapon_projection[0], constants.projections[3] = world->weapon_projection[1];
+    constants.weapon_range[0] = world->weapon_z[0];
+    constants.weapon_range[1] = world->weapon_z[1] != world->weapon_z[0] ? world->weapon_z[1] : world->weapon_z[0] + 1.0f;
+    GtaoProjection p;
+    p.a = world->projection[0], p.b = world->projection[1], p.px = world->projection[2], p.py = world->projection[3];
+    encode_far_ = p.far_plane();
+    encode_fov_y_ = p.py > 0.0f ? 2.0f * std::atan(1.0f / p.py) : 0.0f;
+    encoded_ = encoded_ && encode_far_ > kEncodeNear * 2.0f && encode_fov_y_ > 0.0f;
+    constants.encode[0] = kEncodeNear, constants.encode[1] = encode_far_;
+    constants.encode[2] = encoded_ ? 1.0f : 0.0f;
+    constants.encode[3] = encoded_ && world->weapon_projection[1] != 0.0f ? 1.0f : 0.0f;
+  }
   {
     void* data = nullptr;
     context->MapBuffer(constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
     std::memcpy(data, &constants, sizeof(constants));
     context->UnmapBuffer(constants_, MAP_WRITE);
+  }
+  // D824: the world's depth put back under the first-person weapon's; everything below reads it.
+  ITextureView* object_depth = nullptr;  // the objects' motion's depth test: null, the view's own
+  if (world_known && Combine(context, depth, depth_srv, world->srv)) {
+    depth_srv = combined_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    object_depth = combined_->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+    ++stats_.combined;
+    combined_frame_ = frame_;
   }
   ITextureView* motion_rtv = motion_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
   context->SetRenderTargets(1, &motion_rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -617,17 +1460,20 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   context->SetViewports(1, &viewport, 0, 0);
   context->SetPipelineState(motion_pso_);
   motion_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "depthTex")->Set(depth_srv);
+  motion_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "worldTex")->Set(world_srv_ ? world_srv_ : depth_srv);
   context->CommitShaderResources(motion_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   DrawAttribs draw;
   draw.NumVertices = 3;
   context->Draw(draw);
   // The objects that moved on their own, over the camera's motion (D48). Not after a reset: DLSS takes no
   // motion then.
-  if (!reset && object_motion) object_motion(motion_rtv);
+  if (!reset && object_motion) object_motion(motion_rtv, object_depth);
   context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
 
   bool ok = false;
   frame_inputs_ = {};
+  const Clock::time_point cpu_provider = Clock::now();
+  provider_span_.Begin(device_, context, "NativeXRenderer upscaler provider time");
   if (provider_ != Provider::kDlss) {
     ok = ApplyFsr(context, color, depth_srv, view_projection, reset);
   } else {
@@ -639,15 +1485,37 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   attribs.pDepthTextureSRV = depth_srv;
   attribs.pMotionVectorsSRV = motion_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
   attribs.pOutputTextureView = output_->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS);
-  attribs.JitterX = jitter_[0];
-  attribs.JitterY = jitter_[1];
+  {
+    // NXR_JITTER_SIGN (tests), as ApplyFsr's.
+    static const char* const jitter_sign = std::getenv("NXR_JITTER_SIGN");
+    attribs.JitterX = jitter_sign && jitter_sign[0] == '-' ? -jitter_[0] : jitter_[0];
+    attribs.JitterY = jitter_sign && jitter_sign[0] && jitter_sign[1] == '-' ? -jitter_[1] : jitter_[1];
+  }
   attribs.ResetHistory = reset ? True : False;
+  // D825: DLSS's bias-current-colour mask (DiligentCore's ignore-history slot; its transparency mask NGX leaves unused).
+  if (reactive_ready_ && reactive_frame_ == frame_ && dlss_bias_mask) attribs.pIgnoreHistoryMaskTextureSRV = reactive_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
   // Reversed depth (the near plane above the far one): DiligentCore tells NGX when CameraNear > CameraFar.
   if (z_min > z_max) {
     attribs.CameraNear = 1.0f;
     attribs.CameraFar = 0.0f;
   }
+  // DiligentCore makes the DLSS feature again whenever that direction changes (its feature flags, D803).
+  const int inverted = z_min > z_max ? 1 : 0;
+  if (last_depth_inverted_ >= 0 && last_depth_inverted_ != inverted) ++stats_.depth_flips, ++stats_.provider_made;
+  last_depth_inverted_ = inverted;
   dlss_->Execute(attribs);
+  if (log_dlss_runtime_) {
+    // After the feature's first Execute (NGX loads the runtime then): which DLSS runs, and the model NGX picks by
+    // default for the mode (NVIDIA's guide: K for DLAA, Quality and Balanced, M for Performance, L for Ultra
+    // Performance; the NVIDIA app's override may choose another).
+    log_dlss_runtime_ = false;
+    static constexpr const char* kPreset[] = {"K", "K", "K", "M", "L"};
+    REXLOG_INFO("[native_x_renderer] {}: DLSS runtime in use: {}; the model left to NGX (its default for this mode: "
+                "preset {}, unless the NVIDIA app overrides it){}{}",
+                Name(), LoadedDlssRuntimes(), kPreset[std::clamp(int(mode_), 0, 4)],
+                dlss_preset ? "; asked for preset " : "",
+                dlss_preset ? std::string(1, char('A' + std::min<uint32_t>(dlss_preset, 25) - 1)) : std::string());
+  }
   ok = true;
 #endif
   }
@@ -655,8 +1523,12 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   // back: its cache of what is bound is no longer true (the texture loads also use compute pipelines). The cache is
   // cleared, the draws that follow bind everything again. The commands stay in the command buffer, submitted with
   // the frame's (DiligentCore patch 0010, D122: a submission here cost 1.5 % of the renderer thread).
+  const Clock::time_point cpu_provider_end = Clock::now();
+  provider_span_.End(context);
   context->InvalidateState();
+  reactive_ready_ = false;  // D825: this frame's only
   if (!ok) {
+    gpu_span_.End(context);
     REXLOG_ERROR("[native_x_renderer] {}: the upscale failed; the scene is not antialiased", Name());
     failed_ = true;
     return false;
@@ -664,6 +1536,7 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   CopyTextureAttribs copy{output_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, output,
                           RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
   context->CopyTexture(copy);
+  gpu_span_.End(context);
 
   if (frame_inputs_on_ && depth_copy_) {
     frame_inputs_.depth = depth_copy_;
@@ -677,6 +1550,14 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   last_view_projection_ = view_projection;
   last_applied_frame_ = frame_;
   ++applied_;
+  // D808: the upscale's CPU time on the renderer's thread: ours (motion vectors, object motion, depth copy, the copy
+  // out) and the provider's own call (NGX's evaluation, FSR's or XeSS's dispatch), the longest provider call too.
+  const Clock::time_point cpu_end = Clock::now();
+  const double provider_ms = std::chrono::duration<double, std::milli>(cpu_provider_end - cpu_provider).count();
+  stats_.cpu_provider_ms += provider_ms;
+  stats_.cpu_provider_max_ms = std::max(stats_.cpu_provider_max_ms, provider_ms);
+  stats_.cpu_total_ms += std::chrono::duration<double, std::milli>(cpu_end - cpu_start).count();
+  ++stats_.cpu_count;
   return true;
 }
 

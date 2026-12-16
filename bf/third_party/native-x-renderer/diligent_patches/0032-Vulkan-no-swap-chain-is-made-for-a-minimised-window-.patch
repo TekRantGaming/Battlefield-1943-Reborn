@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Claude (for TekRantGaming)" <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 06:45:00 +0000
+Subject: [PATCH] Vulkan: no swap chain is made for a minimised window at
+ Present
+
+When the window minimised while a frame was presented, vkQueuePresentKHR
+returned VK_ERROR_OUT_OF_DATE_KHR and Present made the swap chain again at
+once. The surface then has no size (currentExtent 0 x 0), and the new swap
+chain was made at 1 x 1, outside the surface's extents: out of the
+specification (VUID-VkSwapchainCreateInfoKHR-pNext-07781), accepted by
+NVIDIA's driver, and a driver may refuse it. Now Present keeps the old swap
+chain in that case; the next image asked for once the window is shown again
+is out of date, and AcquireDeferredImage makes the swap chain again there, at
+the window's size.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
+--- a/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
+@@ -846,8 +846,22 @@
+ 
+         if (Result == VK_SUBOPTIMAL_KHR || Result == VK_ERROR_OUT_OF_DATE_KHR)
+         {
+-            RecreateVulkanSwapchain(pImmediateCtxVk);
+-            m_SemaphoreIndex = m_SwapChainDesc.BufferCount - 1; // To start with 0 index when acquire next image
++            // The window minimised while this frame was presented: the surface has no size (currentExtent 0 x 0) and
++            // no swap chain can be made for it (imageExtent must lie within the surface's extents; made at 1 x 1
++            // it is out of the specification, VUID-VkSwapchainCreateInfoKHR-pNext-07781, and a driver may refuse
++            // it). The old swap chain is kept, out of date: the next image asked for once the window is shown again
++            // is out of date, and the swap chain is made again there at the window's size (AcquireDeferredImage).
++            VkSurfaceCapabilitiesKHR SurfCaps{};
++            const VkResult CapsRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pDeviceVk->GetPhysicalDevice().GetVkDeviceHandle(), m_VkSurface, &SurfCaps);
++            const bool     NoSize  = CapsRes == VK_SUCCESS && SurfCaps.currentExtent.width != 0xFFFFFFFF &&
++                (SurfCaps.currentExtent.width == 0 || SurfCaps.currentExtent.height == 0);
++            if (NoSize)
++                LOG_INFO_MESSAGE("The window has no size (minimised) as the frame is presented: the swap chain is made again when it is shown");
++            else
++            {
++                RecreateVulkanSwapchain(pImmediateCtxVk);
++                m_SemaphoreIndex = m_SwapChainDesc.BufferCount - 1; // To start with 0 index when acquire next image
++            }
+         }
+         else
+         {
+-- 
+2.45.0
+

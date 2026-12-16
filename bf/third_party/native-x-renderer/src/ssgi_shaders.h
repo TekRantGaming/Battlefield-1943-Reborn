@@ -65,6 +65,18 @@ constexpr const char* kCommon = R"GLSL(
 #define SSGI_PI 3.14159265
 #define SSGI_HALF_PI 1.5707963
 
+// D918: a value with an infinity or a NaN in it becomes 0, by its bits (a driver may fold isnan away without the
+// float controls, and min, max and clamp leave a NaN undefined), and mix() with a bvec is a select. One such texel,
+// from the scene's light or the game's own shaders on another driver, otherwise spread through the weighted sums
+// below (a NaN times a weight of 0 is still NaN) and the a-trous steps into a black or white block, and lived on in
+// the history.
+vec4 SsgiFinite(vec4 v) {
+#ifdef SSGI_NAN_TEST_NOFIX
+  return v;  // NXR_SSGI_NAN_TEST=2: the injection without this guard (the before of an A/B in one build)
+#endif
+  return mix(v, vec4(0.0), equal(floatBitsToUint(v) & uvec4(0x7F800000u), uvec4(0x7F800000u)));
+}
+
 struct GTAOConstants {
   ivec2 ViewportSize;
   vec2 ViewportPixelSize;  // 1 / ViewportSize
@@ -577,7 +589,7 @@ void main() {
         // The radiance's mip of about the samples' spacing there, so a far sample stands for the surfaces around it.
         float spacing = 2.0 * sqrt(offsetLength * radiusPx) / float(stepCount);
         float rmip = clamp(log2(max(spacing * 0.5, 1.0)), 0.0, maxMip);
-        vec3 L = textureLod(g_srcRadiance, suv, rmip).rgb;
+        vec3 L = SsgiFinite(vec4(textureLod(g_srcRadiance, suv, rmip).rgb, 0.0)).rgb;
         sliceLight += L * (float(bitCount(fresh)) / 32.0) * facing * fade;
       }
     }
@@ -589,7 +601,12 @@ void main() {
   float inv = weightSum > 1e-4 ? 1.0 / weightSum : 0.0;
   // Fade in over small radii on the screen (a few pixels give no reliable slices).
   float fadeIn = clamp((radiusPx - 2.0) / 6.0, 0.0, 1.0);
-  imageStore(g_outGi, ivec2(pix), vec4(light * inv * fadeIn, 1.0 - clamp(hidden * inv, 0.0, 1.0) * fadeIn));
+  vec4 result = SsgiFinite(vec4(light * inv * fadeIn, 1.0 - clamp(hidden * inv, 0.0, 1.0) * fadeIn));
+#ifdef SSGI_NAN_TEST
+  // NXR_SSGI_NAN_TEST=1 (a test, D918): a NaN in every 64th working pixel each way, as a bad texel would come in.
+  if (all(equal(pix % 64u, uvec2(32u)))) result = vec4(uintBitsToFloat(0x7FC00000u));
+#endif
+  imageStore(g_outGi, ivec2(pix), result);
 }
 )GLSL";
 
@@ -608,7 +625,7 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D g_outGi;
 void main() {
   uvec2 pix = gl_GlobalInvocationID.xy;
   if (any(greaterThanEqual(pix, kk_Working.zw))) return;
-  vec4 current = texelFetch(g_srcGi, ivec2(pix), 0);
+  vec4 current = SsgiFinite(texelFetch(g_srcGi, ivec2(pix), 0));
   float stored = texelFetch(g_srcRawDepth, ivec2(pix), 0).x;
   if (kk_Extra.z < 0.5 || any(greaterThanEqual(pix, kk_Working.xy)) || IsSky(stored) ||
       BeyondDistance(vec2(pix), XeGTAO_ScreenSpaceToViewSpaceDepth(stored, g_GTAOConsts))) {
@@ -646,9 +663,10 @@ void main() {
     ivec2 c = clamp(base + o, ivec2(0), last);
     float bilinear = (o.x != 0 ? t.x : 1.0 - t.x) * (o.y != 0 ? t.y : 1.0 - t.y);
     float hz = texelFetch(g_srcHistoryDepth, c, 0).x;
-    float same = (prevZ > 0.0 && abs(hz - prevZ) <= 0.05 * prevZ) ? 1.0 : 0.0;
-    history += texelFetch(g_srcHistory, c, 0) * bilinear * same;
-    weight += bilinear * same;
+    if (prevZ > 0.0 && abs(hz - prevZ) <= 0.05 * prevZ) {  // (a branch: a NaN times a weight of 0 stays NaN)
+      history += SsgiFinite(texelFetch(g_srcHistory, c, 0)) * bilinear;
+      weight += bilinear;
+    }
   }
   if (weight < 0.25) {
     imageStore(g_outGi, ivec2(pix), current);  // a surface the camera did not see last frame
@@ -658,13 +676,13 @@ void main() {
   vec4 lo = current, hi = current;
   for (int k = 0; k < 9; ++k) {
     ivec2 q = clamp(ivec2(pix) + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), last);
-    vec4 v = texelFetch(g_srcGi, q, 0);
+    vec4 v = SsgiFinite(texelFetch(g_srcGi, q, 0));
     lo = min(lo, v);
     hi = max(hi, v);
   }
   vec4 pad = (hi - lo) * 0.5;
   history = clamp(history, lo - pad, hi + pad);
-  imageStore(g_outGi, ivec2(pix), mix(history, current, kk_Extra.w));
+  imageStore(g_outGi, ivec2(pix), SsgiFinite(mix(history, current, kk_Extra.w)));
 }
 )GLSL";
 
@@ -687,7 +705,7 @@ vec3 LoadNormalAt(ivec2 pos) {
 void main() {
   uvec2 pix = gl_GlobalInvocationID.xy;
   if (any(greaterThanEqual(pix, kk_Working.zw))) return;
-  vec4 centre = texelFetch(g_srcGi, ivec2(pix), 0);
+  vec4 centre = SsgiFinite(texelFetch(g_srcGi, ivec2(pix), 0));
   if (any(greaterThanEqual(pix, kk_Working.xy)) || IsSky(texelFetch(g_srcRawDepth, ivec2(pix), 0).x)) {
     imageStore(g_outGi, ivec2(pix), centre);
     return;
@@ -717,12 +735,12 @@ void main() {
       nd *= nd;
       nd *= nd;
       w *= nd * nd;
-      if (IsSky(texelFetch(g_srcRawDepth, q, 0).x)) w = 0.0;  // the sky has no light to share
-      sum += texelFetch(g_srcGi, q, 0) * w;
+      if (IsSky(texelFetch(g_srcRawDepth, q, 0).x) || !(w > 0.0)) continue;  // the sky has no light to share
+      sum += SsgiFinite(texelFetch(g_srcGi, q, 0)) * w;
       weight += w;
     }
   }
-  imageStore(g_outGi, ivec2(pix), weight > 1e-6 ? sum / weight : centre);
+  imageStore(g_outGi, ivec2(pix), SsgiFinite(weight > 1e-6 ? sum / weight : centre));
 }
 )GLSL";
 
@@ -751,7 +769,7 @@ layout(location = 0) out vec4 out_color;
 // close their depth is to this pixel's (as gtao_shaders.h's kOutput).
 vec4 GiAt(ivec2 q, float z) {
   float stepSize = kk_Params.x;
-  if (stepSize < 1.5) return texelFetch(g_srcGiResult, q, 0);
+  if (stepSize < 1.5) return SsgiFinite(texelFetch(g_srcGiResult, q, 0));
   vec2 f = vec2(q) / stepSize;
   ivec2 base = ivec2(floor(f));
   vec2 t = f - vec2(base);
@@ -764,7 +782,7 @@ vec4 GiAt(ivec2 q, float z) {
     float bilinear = (o.x != 0 ? t.x : 1.0 - t.x) * (o.y != 0 ? t.y : 1.0 - t.y);
     float dz = abs(texelFetch(g_srcWorkDepth, c, 0).x - z) / max(z, 1e-6);
     float w = (bilinear + 1e-3) / (1e-3 + dz * 50.0);
-    total += texelFetch(g_srcGiResult, c, 0) * w;
+    total += SsgiFinite(texelFetch(g_srcGiResult, c, 0)) * w;
     weight += w;
   }
   return weight > 0.0 ? total / weight : vec4(0.0, 0.0, 0.0, 1.0);

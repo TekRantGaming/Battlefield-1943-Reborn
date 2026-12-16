@@ -4849,7 +4849,7 @@ void Sky::ProbeWorldLight(IDeviceContext* context, const SkyConstantBlock& k) {
 }
 
 // D295: the sky's own light as drawn. Every 16th time the sky-light cube is composed, its level of 8 texels a face is
-// copied out (the six faces side by side) and read four frames later: the light it gives a level surface (each texel's
+// copied out (the six faces one above the other, D916) and read four frames later: the light it gives a level surface (each texel's
 // radiance times its height's cosine and solid angle, the upper half), against the same of the palette's clear sky
 // (horizon to zenith by the square root of the height, as the sea's fallback had it), as it was when copied. Followed
 // over about a second and a half into g_world_sky (each colour, 0.4 to 1.6). Only a cube of 16 bit floats is read (the
@@ -4867,12 +4867,16 @@ void Sky::ReadSkyCubeLight(IDeviceContext* context, const SkyConstantBlock& k) {
     return;
   }
   const uint32_t mip = std::min<uint32_t>(3, cd.MipLevels - 1), m = std::max<uint32_t>(cd.Width >> mip, 1);
-  if (cube_light_read_ && cube_light_read_->GetDesc().Height != m) cube_light_read_.Release(), cube_light_wait_ = 0;
+  if (cube_light_read_ && cube_light_read_->GetDesc().Width != m) cube_light_read_.Release(), cube_light_wait_ = 0;
   if (!cube_light_read_) {
     TextureDesc d;
     d.Name = "NativeXRenderer sky cube's smallest level, read";
     d.Type = RESOURCE_DIM_TEX_2D;
-    d.Width = m * 6, d.Height = m, d.Format = cd.Format;
+    // D916: the faces one above the other, each a run of bytes of its own. Side by side their rows took turns, and
+    // the validation layers' synchronisation check, which sees each copy as one span from its first byte to its last,
+    // took the six copies for writes over each other (300 SYNC-HAZARD-WRITE-AFTER-WRITE in a Night Ops match: the
+    // report's limit, which hid any real one).
+    d.Width = m, d.Height = m * 6, d.Format = cd.Format;
     d.Usage = USAGE_STAGING, d.CPUAccessFlags = CPU_ACCESS_READ;
     device_->CreateTexture(d, nullptr, &cube_light_read_);
     if (!cube_light_read_) return;
@@ -4889,11 +4893,11 @@ void Sky::ReadSkyCubeLight(IDeviceContext* context, const SkyConstantBlock& k) {
     bool plain = true;
     const float* ph = cube_light_palette_;
     const float* pz = cube_light_palette_ + 3;
-    for (uint32_t y = 0; y < m; ++y) {
-      const uint16_t* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.Stride);
-      for (uint32_t x = 0; x < m * 6; ++x) {
-        const uint32_t f = x / m;
-        const float s = (float(x - f * m) + 0.5f) / float(m) * 2.0f - 1.0f, t = (float(y) + 0.5f) / float(m) * 2.0f - 1.0f;
+    for (uint32_t fy = 0; fy < m * 6; ++fy) {
+      const uint16_t* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + size_t(fy) * mapped.Stride);
+      const uint32_t f = fy / m, y = fy - f * m;
+      for (uint32_t x = 0; x < m; ++x) {
+        const float s = (float(x) + 0.5f) / float(m) * 2.0f - 1.0f, t = (float(y) + 0.5f) / float(m) * 2.0f - 1.0f;
         // (kCommon's CubeRay: the faces' order and turns.)
         float d[3];
         switch (f) {
@@ -4938,7 +4942,7 @@ void Sky::ReadSkyCubeLight(IDeviceContext* context, const SkyConstantBlock& k) {
     CopyTextureAttribs copy(sky_cube_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, cube_light_read_,
                             RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     copy.SrcMipLevel = mip, copy.SrcSlice = f;
-    copy.DstX = f * m;
+    copy.DstY = f * m;
     context->CopyTexture(copy);
   }
   for (int c = 0; c < 3; ++c)
@@ -6150,9 +6154,11 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
                                        {SHADER_TYPE_PIXEL, "cloudTex", clamp},
                                        {SHADER_TYPE_PIXEL, "historyTex", clamp},
                                        {SHADER_TYPE_PIXEL, "whereTex", clamp},
-                                       {SHADER_TYPE_PIXEL, "whereHistoryTex", clamp}};
+                                       {SHADER_TYPE_PIXEL, "whereHistoryTex", clamp},
+                                       {SHADER_TYPE_PIXEL, "cloudPrevTex", clamp},  // D913
+                                       {SHADER_TYPE_PIXEL, "wherePrevTex", clamp}};
     targets = 2;
-    pipeline("NativeXRenderer sky clouds resolve", resolve_ps_, TEX_FORMAT_RGBA16_FLOAT, samplers, 5, resolve_pso_, resolve_srb_);
+    pipeline("NativeXRenderer sky clouds resolve", resolve_ps_, TEX_FORMAT_RGBA16_FLOAT, samplers, 7, resolve_pso_, resolve_srb_);
   }
   targets = 1;
   if (!sky_pso_ || format_ != color.Format) {
@@ -6196,20 +6202,28 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
     where_.Release();
     desc.Name = "NativeXRenderer sky clouds, where";
     device_->CreateTexture(desc, nullptr, &where_);
+    clouds_prev_.Release(), where_prev_.Release();  // D913
+    desc.Name = "NativeXRenderer sky clouds, the last march";
+    device_->CreateTexture(desc, nullptr, &clouds_prev_);
+    desc.Name = "NativeXRenderer sky clouds, where, the last march";
+    device_->CreateTexture(desc, nullptr, &where_prev_);
+    prev_march_ = false;
     for (auto& h : where_history_) {
       h.Release();
       desc.Name = "NativeXRenderer sky clouds, where, over frames";
       device_->CreateTexture(desc, nullptr, &h);
     }
     history_valid_ = false;
-    if (!clouds_ || !history_[0] || !history_[1] || !where_ || !where_history_[0] || !where_history_[1]) {
+    if (!clouds_ || !history_[0] || !history_[1] || !where_ || !where_history_[0] || !where_history_[1] ||
+        !clouds_prev_ || !where_prev_) {
       failed_ = true;
       return false;
     }
     // D229: cleared as they are made, so no pass ever reads one never written (on the AMD driver an unwritten target's
     // compression data is undefined).
     for (ITexture* t : {clouds_.RawPtr(), history_[0].RawPtr(), history_[1].RawPtr(), where_.RawPtr(),
-                        where_history_[0].RawPtr(), where_history_[1].RawPtr()}) {
+                        where_history_[0].RawPtr(), where_history_[1].RawPtr(), clouds_prev_.RawPtr(),
+                        where_prev_.RawPtr()}) {
       const float zero[4] = {};
       context->ClearRenderTarget(t->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     }
@@ -6234,6 +6248,11 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
     for (int c = 0; c < 3; ++c) k.last[r][c] = last_forward_[r][c];
   std::memcpy(k.last_to_ndc, last_to_ndc_, sizeof(k.last_to_ndc));
   k.misc[0] = float(frames_++ % 1024), k.misc[1] = history_valid_ ? 1.0f : 0.0f;
+  // D913: the checkerboard's last march is there for the resolve (bolt.w's 4) when it was the frame just before's.
+  // (NXR_CLOUD_LAST_OFF=1, tests: as before D913, the last march never used.)
+  static const bool last_off = [] { const char* v = std::getenv("NXR_CLOUD_LAST_OFF"); return v && *v == '1'; }();
+  if (in.checker_clouds && prev_march_ && !last_off && (prev_march_frame_ + 1) % 1024 == uint32_t(k.misc[0]))
+    k.bolt[3] += 4.0f;
   if (in.debug != 1) PrepareCloudLight(in, k);  // D292
   {
     // How far the eye went through the layer since the last frame (at the layer's own scale): the blend's share of
@@ -6533,10 +6552,19 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
     set(resolve_srb_, "historyTex", history_[history_now_ ^ 1]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
     set(resolve_srb_, "whereTex", where_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
     set(resolve_srb_, "whereHistoryTex", where_history_[history_now_ ^ 1]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+    set(resolve_srb_, "cloudPrevTex", clouds_prev_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));  // D913
+    set(resolve_srb_, "wherePrevTex", where_prev_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
     renderer::SkySectionBegin(1);
     draw2(history_[history_now_]->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET),
           where_history_[history_now_]->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), cw, ch, resolve_pso_, resolve_srb_);
     renderer::SkySectionEnd(1);
+    // D913: this march kept for the next frame's resolve (its texels are the ones that frame will not march).
+    if (in.checker_clouds) {
+      std::swap(clouds_, clouds_prev_), std::swap(where_, where_prev_);
+      prev_march_ = true, prev_march_frame_ = uint32_t(k.misc[0]);
+    } else {
+      prev_march_ = false;
+    }
     history_valid_ = true;
     clouds_fresh_ = in.debug == 0;
     std::memcpy(last_forward_, in.forward, sizeof(last_forward_));

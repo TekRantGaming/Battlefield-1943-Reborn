@@ -47,6 +47,10 @@ class CameraVote {
   // D427: the table's whole row for `vertex_shader` (its camera's register and kind as above, its worldMatrix's first
   // register and its boneMatrices', 255 none), whether the table is on or not. False if it is not listed.
   static bool ListedMatrices(uint64_t vertex_shader, uint8_t& camera, uint8_t& kind, uint8_t& world, uint8_t& bones);
+  // D808: the same, trying first where this shader's matrix was found before (`hint`: index * 2 + transposed, or
+  // UINT32_MAX for none); a draw's shader keeps its matrix in the same registers.
+  static bool FindMatrixHinted(const uint8_t* constants, const uint8_t* registers, uint32_t count, uint32_t hint,
+                               uint32_t& index, bool& layout_transposed);
   // The matrix the four registers from `index` hold, in column form.
   static Mat4d MatrixAt(const uint8_t* constants, uint32_t index, bool layout_transposed);
 
@@ -54,6 +58,9 @@ class CameraVote {
   void Begin();
   // A draw's matrices this frame and the last (the same registers of the same draw, column form). Returns the draw's
   // reprojection (valid until the next call), or nullptr when this frame's matrix is not invertible.
+  // D833: in the world's clip space: a draw of another depth partition (Battlefield 1943 draws what is near a plane's
+  // cockpit with a projection of its own, near 0.1 m and far 18.5 m, the world's 50 m and 6000 m) offers the same
+  // camera motion in its own clip space, which applied to the world's depth is another motion altogether.
   const Mat4d* Offer(const Mat4d& current, const Mat4d& previous);
   // How far apart two reprojections put points across the screen (x, y at -0.75, 0, 0.75) and the depth range (z 0.5
   // to 0.9999: a perspective's depth crowds near the far plane): the largest distance, in pixels of an image of
@@ -83,6 +90,10 @@ class CameraVote {
   int last_candidate_ = -1;
   bool last_counted_ = false;
   Mat4d last_r_{};
+  // D833: the world's projection (clip z = a x view z + b, w = view z), the last world offer's (far plane beyond 20 m),
+  // kept across frames.
+  bool world_known_ = false;
+  double world_a_ = 0.0, world_b_ = 0.0;
 };
 
 // Matrix helpers (column form, doubles).

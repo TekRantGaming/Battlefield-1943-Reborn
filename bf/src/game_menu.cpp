@@ -137,7 +137,8 @@ REXCVAR_DEFINE_STRING(bf_temporal, "off", "BF1943",
                       "The temporal upscaler: off, fsr (AMD FSR 3.1), xess (Intel XeSS), dlss (NVIDIA DLSS) or taa (the "
                       "renderer's own); fsr4 (AMD FSR 4) is no longer offered and becomes fsr");
 REXCVAR_DEFINE_STRING(bf_temporal_mode, "native", "BF1943",
-                      "The temporal upscaler's mode: native (antialiasing at the display's resolution), quality, "
+                      "The temporal upscaler's mode: native (antialiasing at the display's resolution), "
+                      "ultra_quality_plus and ultra_quality (Intel XeSS only), quality, "
                       "balanced, performance or ultra_performance");
 REXCVAR_DEFINE_STRING(bf_post_aa, "", "BF1943",
                       "Antialiasing without a temporal upscaler: off, fxaa, smaa_low to smaa_ultra, cmaa or cmaa_ultra "
@@ -315,8 +316,13 @@ std::string g_plain_sharpness = "-1";
 // A choice this GPU does not run: anything else Off. FSR 4 is no longer offered at all (14 Nov 2026, TekRantGaming:
 // "remove fsr 4", 0.4.3): a choice of it becomes FSR 3.1 where that runs (or before the first answer), else Off.
 // 14 Nov 2026 (TekRantGaming, 0.4.4: "removes all temporal upscalers from the game u can keep fsr 1 and nvidia nis"):
-// no temporal upscaler is offered, so every choice of one becomes Off (the rows are gone, kTemporalUpscalers).
-inline constexpr bool kTemporalUpscalers = false;
+// no temporal upscaler was offered, every choice of one became Off (the rows gone, kTemporalUpscalers false).
+// 17 Nov 2026 (TekRantGaming: the upscalers done properly, FSR 3 only, Native by default): back. AMD FSR 3.1, Intel XeSS
+// and NVIDIA DLSS only where this GPU runs them, as each vendor's own check answers; FSR 4 stays out (0.4.3). The
+// vendors' libraries are asked once per GPU, not at every start: the answer is kept with the GPU's name
+// (temporal_support, temporal_support_gpu) and asked again only when the GPU changes (NoteTemporalSupport); the chosen
+// upscaler's own library is loaded only when it runs.
+inline constexpr bool kTemporalUpscalers = true;
 std::string TemporalFallback(const std::string& t, const std::string& supported) {
   if (!kTemporalUpscalers) return "off";
   if (t == "fsr4") return supported.empty() || supported.find(",fsr,") != std::string::npos ? "fsr" : "off";
@@ -332,7 +338,11 @@ void ApplyUpscaler(bool log, const std::string& nis_support) {
   if (temporal) {
     const std::string t = rex::cvar::GetFlagByName("bf_temporal");
     std::string mode = rex::cvar::GetFlagByName("bf_temporal_mode");
-    if (mode != "quality" && mode != "balanced" && mode != "performance" && mode != "ultra_performance") mode = "native";
+    // Intel XeSS's two modes above Quality are XeSS's own; another upscaler takes Quality for them.
+    if ((mode == "ultra_quality_plus" || mode == "ultra_quality") && t != "xess") mode = "quality";
+    if (mode != "quality" && mode != "balanced" && mode != "performance" && mode != "ultra_performance" &&
+        mode != "ultra_quality_plus" && mode != "ultra_quality")
+      mode = "native";
     const std::string name = t == "taa"    ? std::string("taa")  // at the display's resolution only
                              : t == "dlss" ? (mode == "native" ? std::string("dlaa") : "dlss_" + mode)
                                            : t + "_" + mode;
@@ -882,11 +892,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       whats_new_from_ = settings_.Get("last_version", ""), whats_new_pending_ = true;
 #if defined(BF_DEV_TOOLS)
     if (!shader_progress_) {  // BF_MENU_PAGE / BF_MENU_TAB at once when there is no shader screen (screenshots)
-      if (const char* v = std::getenv("BF_MENU_PAGE"); v && std::string(v) == "settings") page_ = Page::kSettings;
-      // BF_MENU_PAGE=private_match (tests, issue 99): Custom Match, its MATCH TIME row chosen.
-      if (const char* v = std::getenv("BF_MENU_PAGE"); v && std::string(v) == "private_match")
-        LoadPrivateMatchChoices(), page_ = Page::kPrivateMatch, pm_row_ = kPmTimeLimit, pm_error_.clear();
-      if (const char* v = std::getenv("BF_MENU_TAB"); v && *v) tab_ = std::clamp(std::atoi(v), 0, int(kTabCount) - 1);
+      DevMenuPage();  // BF_MENU_PAGE / BF_MENU_TAB (screenshots and tests)
     }
 #endif
     // The fullscreen mode (Borderless or a Fullscreen resolution) before the window first goes fullscreen; the
@@ -1076,6 +1082,44 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
 
  protected:
+#if defined(BF_DEV_TOOLS)
+  // BF_MENU_PAGE=<page> (screenshots and tests; the new UI's pages, docs/UI-REVAMP.md): that page at once, with
+  // BF_MENU_TAB=<n> its tab (Settings' tab, the setup's settings step). private_match: Custom Match, its MATCH TIME row.
+  void DevMenuPage() {
+    const char* v = std::getenv("BF_MENU_PAGE");
+    if (!v || !*v) return;
+    const std::string p = v;
+    const char* t = std::getenv("BF_MENU_TAB");
+    const int tab = t && *t ? std::atoi(t) : 0;
+    row_ = 0, scroll_ = 0;
+    if (p == "settings") page_ = Page::kSettings, tab_ = std::clamp(tab, 0, int(kTabCount) - 1), sub_ = kSubNone;
+    else if (p == "private_match") LoadPrivateMatchChoices(), page_ = Page::kPrivateMatch, pm_row_ = kPmTimeLimit, pm_error_.clear();
+    else if (p == "stats") page_ = Page::kStats;
+    else if (p == "achievements") page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false;
+    else if (p == "leaderboards") page_ = Page::kLeaderboards, lb_from_pause_ = false, lb_asked_at_ = -100;
+    else if (p == "unlockables") page_ = Page::kUnlockables;
+    else if (p == "help") page_ = Page::kHelp, help_row_ = 0;
+    else if (p == "controls") page_ = Page::kControls;
+    else if (p == "credits") page_ = Page::kCredits;
+    else if (p == "projects") page_ = Page::kProjects, project_ = 0;
+    else if (p == "report") page_ = Page::kReport;
+    else if (p == "modes") OpenModes(false);
+    else if (p == "servers") OpenBrowser();
+    else if (p == "update") page_ = Page::kUpdate;
+    else if (p == "language") page_ = Page::kLanguage;
+    else if (p == "files") page_ = Page::kSetup;
+    else if (p == "name") page_ = Page::kName;
+    else if (p == "setup_settings") page_ = Page::kSetupSettings, setup_tab_ = std::clamp(tab, 0, 2);
+    else if (p == "prompts") page_ = Page::kPrompts;
+    else if (p == "voice") page_ = Page::kVoice;
+    else if (p == "briefing") page_ = Page::kBriefing;
+    else if (p == "allset") page_ = Page::kAllSet;
+    else if (p == "news") OpenNews("BF_MENU_PAGE");
+    else if (p == "quit") quit_popup_ = true, popup_row_ = 0;
+    REXLOG_INFO("BF menu: BF_MENU_PAGE={} tab {}", p, tab);
+  }
+#endif
+
   void OnDraw(ImGuiIO& io) override {
     kit::MatchTextToDisplay(io);  // before any of our text this frame (the menus, the chat boxes, the overlays)
     PaceLauncher();
@@ -1579,7 +1623,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       const Stage st = StageOf(io);
       kit::Stamp(d, ImVec2(io.DisplaySize.x - st(36) - st(130), st(34) + st(32)), st.u, 5, 1.0f, true);
     }
-    kit::ChristmasColours(d, season_from);  // the Christmas update's colours (launcher_kit.h kChristmasMenus)
+    kit::ChristmasColours(d, season_from);  // the Christmas update's colours, or the new UI's (launcher_kit.h kNewUi)
     BfFontDebug(d);
     ImGui::End();
     ImGui::PopStyleVar();
@@ -2479,7 +2523,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const float hs = 27 * u * k, bs = 20 * u;
     const float h = pad + 15 * u + 14 * u + hs * 1.2f + 10 * u + kit::WrappedHeight(f.typed, bs, body, tw) + pad;
     const ImVec2 a(tr.x - w, tr.y), b(tr.x, tr.y + h);
-    d->AddRectFilled(a, b, IM_COL32(15, 17, 13, 226));
+    kit::Rail(d, a, b, u, IM_COL32(15, 17, 13, 226));  // the new UI: dark film glass
     d->AddRectFilled(a, ImVec2(a.x + 6 * u, b.y), kit::kStamp);
     float y = a.y + pad;
     kit::Spaced(d, f.typed, 15 * u, ImVec2(x, y), kit::kStamp, label, 3 * u);
@@ -2537,7 +2581,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         d->AddRectFilled(a, ImVec2(a.x + 8 * u, b.y), kit::kStamp);
       }
       d->AddRectFilled(ImVec2(cx0, b.y - 1 * u), ImVec2(cx1 - 40 * u, b.y), IM_COL32(201, 183, 122, 30));
-      kit::Spaced(d, f.typed, 15 * u, ImVec2(cx0, a.y + 23 * u), sel ? kit::kStamp : kit::kKhakiDim,
+      if (!kit::kNewUi)  // the new UI numbers only a sequence
+        kit::Spaced(d, f.typed, 15 * u, ImVec2(cx0, a.y + 23 * u), sel ? kit::kStamp : kit::kKhakiDim,
                   fmt::format("{:02d}", i + 1), 2 * u);
       const std::string name = std::string(it.name) == "PC SETTINGS" ? TR("SETTINGS")
                                : std::string(it.name) == "RETURN TO GAME LIBRARY" ? TR("QUIT GAME") : TR(it.name);
@@ -2562,7 +2607,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       const ListItem& it = kMainItems[row_];
       const float w = 620 * u;
       const ImVec2 ca(sz.x * 0.95f - w, sz.y * 0.62f), cb(sz.x * 0.95f, sz.y * 0.62f + 170 * u);
-      d->AddRectFilled(ca, cb, IM_COL32(15, 17, 13, 210));
+      kit::Rail(d, ca, cb, s, IM_COL32(15, 17, 13, 210));  // the new UI: dark film glass
       d->AddRectFilled(ca, ImVec2(ca.x + 6 * u, cb.y), kit::kStamp);
       const std::string name = std::string(it.name) == "PC SETTINGS" ? TR("SETTINGS")
                                : std::string(it.name) == "RETURN TO GAME LIBRARY" ? TR("QUIT GAME") : TR(it.name);
@@ -3982,7 +4027,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // values as this run started: a changed one shows NEXT START on its row, and the setup restarts the game at its end
   // (TekRantGaming, 8 Nov: the setup's DLAA and Ultra shadows only arrived at the second start, which then ran much slower
   // than the first match).
-  static constexpr const char* kStartCvars[] = {"native_x_renderer_alpha_to_coverage", "bf_temporal", "bf_temporal_mode", "native_x_renderer_frame_generation",
+  // 17 Nov 2026: the temporal upscaler and its mode (bf_temporal, bf_temporal_mode) apply at once (NativeXRenderer D804).
+  static constexpr const char* kStartCvars[] = {"native_x_renderer_alpha_to_coverage", "native_x_renderer_frame_generation",
                                                 "native_x_renderer_shadow_scale", "native_x_renderer_sharpness",
                                                 "native_x_renderer_scaling", "bf_upscaler_mode", "user_language",
                                                 "native_x_renderer_fill_screen", "bf_render_scale"};
@@ -4092,6 +4138,15 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // The game's language is ours too (lang.h): our menus switch at once, the game's own text at its next start.
     if (name == "user_language") lang::SetCurrent(lang::FromGameValue(std::atoi(value.c_str())));
     diagnostics::NoteSettingChanged(name, value);
+    // Intel XeSS's own modes above Quality: another upscaler shows and takes Quality instead.
+    if (name == "bf_temporal" && value != "xess") {
+      const std::string mode = Cvar("bf_temporal_mode");
+      if (mode == "ultra_quality_plus" || mode == "ultra_quality") {
+        settings_.values["cvar.bf_temporal_mode"] = "quality";
+        settings_.Save();
+        rex::cvar::SetFlagByName("bf_temporal_mode", "quality");
+      }
+    }
     // The Upscaler's rows and the Sharpness it stands in for: the renderer's settings follow before the game runs (Play
     // takes them; once it runs, they wait for the next start, as the rows say).
     if (name == "native_x_renderer_sharpness") g_plain_sharpness = value;
@@ -4683,16 +4738,19 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "the steadiest picture. Only the upscalers your graphics card runs are listed: AMD FSR 3.1 "
                           "and Intel XeSS where AMD's and Intel's libraries run on your card, NVIDIA DLSS on a GeForce "
                           "RTX. TAA is the game's own plain temporal antialiasing, at your display's resolution only, "
-                          "on any card. Replaces Antialiasing and the spatial upscaler. Applies at the next start."),
+                          "on any card. Replaces Antialiasing and the spatial upscaler. Applies at once."),
                           "bf_temporal", TemporalChoices()));
     {
+      // Each vendor's own modes (17 Nov 2026, D807): Intel XeSS has two above Quality, with Intel's names and ratios.
+      std::vector<std::pair<std::string, std::string>> modes = {{TR("Native AA"), "native"}};
+      if (Cvar("bf_temporal") == "xess")
+        modes.insert(modes.end(), {{TR("Ultra Quality Plus"), "ultra_quality_plus"}, {TR("Ultra Quality"), "ultra_quality"}});
+      modes.insert(modes.end(), {{TR("Quality"), "quality"}, {TR("Balanced"), "balanced"},
+                                 {TR("Performance"), "performance"}, {TR("Ultra Performance"), "ultra_performance"}});
       SettingRow mode = Choice(N_("Upscaling"), N_("Upscaler mode"),
                                TR("Native AA draws the game at your display's resolution and only antialiases. The "
-                               "others draw fewer pixels and upscale: faster, a little softer. Applies at the next "
-                               "start."),
-                               "bf_temporal_mode",
-                               {{TR("Native AA"), "native"}, {TR("Quality"), "quality"}, {TR("Balanced"), "balanced"},
-                                {TR("Performance"), "performance"}, {TR("Ultra Performance"), "ultra_performance"}});
+                               "others draw fewer pixels and upscale: faster, a little softer. Applies at once."),
+                               "bf_temporal_mode", modes);
       SettingRow sharp = Choice(N_("Upscaling"), N_("Upscaler sharpness"),
                                 TR("The upscaler's own sharpening of its result (AMD FSR). Applies at once."),
                                 "native_x_renderer_upscaler_sharpness",
@@ -6555,7 +6613,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         d->AddRectFilled(a, ImVec2(a.x + 8 * u, b.y), kit::kStamp);
       }
       d->AddRectFilled(ImVec2(cx0, b.y - 1 * u), ImVec2(cx1 - 40 * u, b.y), IM_COL32(201, 183, 122, 34));
-      kit::Spaced(d, f.typed, 16 * u, ImVec2(cx0, a.y + 24 * u), sel ? kit::kStamp : kit::kKhakiDim,
+      if (!kit::kNewUi)  // the new UI numbers only a sequence
+        kit::Spaced(d, f.typed, 16 * u, ImVec2(cx0, a.y + 24 * u), sel ? kit::kStamp : kit::kKhakiDim,
                   fmt::format("{:02d}", i + 1), 2 * u);
       kit::Spaced(d, f.ui_bold, 38 * u, ImVec2(cx0 + 52 * u, a.y + 12 * u), sel ? kit::kCream : kit::kKhakiText,
                   TR(kPauseRows[i]), 3 * u);
@@ -6841,8 +6900,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     MenuFoot(d, st);
     // ---- the rail: the caption, the heading, the steps
     const ImVec2 ra = st.P(48, 93), rb = st.P(400, 620);
-    d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
-    d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::Rail(d, ra, rb, st.u, IM_COL32(13, 15, 11, 204));  // the new UI: dark film glass
+    if (!kit::kNewUi) d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
     kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     kit::Spaced(d, f.typed, st(8), ImVec2(ra.x + st(24), ra.y + st(18)), kit::kKhakiDim, Upper(caption), st(2));
     // The heading at its size, smaller when it would not fit the rail (a long server name as the heading).
@@ -6962,6 +7021,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #include "game_menu_tutorial.inc"  // the first start's video tutorial (the news' video player)
 #include "game_menu_report.inc"  // Report an issue, the form that files on GitHub
 #include "game_menu_browser.inc"
+#include "game_menu_browser_new.inc"  // the unified server browser (the new UI)
 #include "game_menu_modes.inc"  // the server type page (All, Classic, Night Ops, Daybreak) before the browser and Quick Play
 #include "game_menu_progress.inc"  // Stats & Rewards, Leaderboards, Achievements
 #include "game_menu_controls.inc"  // Settings > Controls by device: the choice, each device's rows and drawings
@@ -7749,11 +7809,19 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   // (else MAILBOX, else FIFO). Not MAILBOX for off: NVIDIA's queues frames at the screen's rate (D107), and in
   // borderless fullscreen it held TekRantGaming's RTX 4070 Ti to 120 FPS on a 120 Hz screen with Unlimited and V-Sync off
   // (0.4.7-indev3: 8.34 ms a frame, 7 ms of it waiting for the GPU, 1 ms of work).
-  // No temporal upscaler is offered (kTemporalUpscalers): the renderer does not load AMD's and Intel's libraries at
-  // the start to ask whether this GPU runs them (15 Nov 2026: about 110 MB of DLLs loaded for nothing at each start,
-  // and a vendor library's start on a driver it was never tried with is a crash risk; the package no longer carries
-  // them, make_packages.ps1).
-  if (!kTemporalUpscalers) rex::cvar::SetFlagByName("native_x_renderer_check_temporal", "false");
+  // The renderer asks AMD's and Intel's libraries whether this GPU runs FSR and XeSS only when no earlier start's answer
+  // is kept for this GPU (15 Nov 2026: loading them at every start cost about 110 MB, and a vendor library's start on
+  // a driver it was never tried with is a crash risk). NoteTemporalSupport keeps the answer with the GPU's name and
+  // drops it when the GPU changes, so the next start asks again.
+  const bool temporal_known = kTemporalUpscalers && !settings.Get("temporal_support", "").empty() &&
+                              !settings.Get("temporal_support_gpu", "").empty();
+  rex::cvar::SetFlagByName("native_x_renderer_check_temporal", kTemporalUpscalers && !temporal_known ? "true" : "false");
+  // Intel XeSS can be chosen live (NativeXRenderer D804) only on a Vulkan device made with its extensions: made so
+  // wherever XeSS may be offered (this GPU's kept answer lists it, or none is kept yet).
+  const std::string kept_support = settings.Get("temporal_support", "");
+  rex::cvar::SetFlagByName("native_x_renderer_xess_device",
+                           kTemporalUpscalers && (kept_support.empty() || kept_support.find(",xess,") != std::string::npos)
+                               ? "true" : "false");
   // No saved choice is Off, as the row shows it.
   {
     const auto it = settings.values.find("vsync");

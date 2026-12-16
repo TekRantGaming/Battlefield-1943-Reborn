@@ -43,6 +43,9 @@ for need in librexkernel librexapp librexgpu-xenos-bfnative libSDL3; do
 done
 echo "  $n SDK and SDL libraries"
 for d in data fonts glyphs; do cp -a "$B/$d" "$A/usr/bin/"; done
+# NVIDIA's DLSS runtime for Linux (NVIDIA's DLSS SDK, NativeXRenderer D810): NGX loads it from the program's folder.
+# AMD FSR 3.1 is linked into the program (built from AMD's source, D809): nothing of AMD's to copy.
+for so in "$B"/libnvidia-ngx-dlss.so.*; do [ -e "$so" ] && cp -aL "$so" "$A/usr/bin/"; done
 [ -d "$LICENCES" ] && cp -a "$LICENCES" "$A/usr/bin/licences" || echo "warning: no licences folder at $LICENCES"
 # The port's own licence from the source tree (25 Nov 2026): GPL 3 only, its section 7 permission, the earlier MIT notice.
 mkdir -p "$A/usr/bin/licences"

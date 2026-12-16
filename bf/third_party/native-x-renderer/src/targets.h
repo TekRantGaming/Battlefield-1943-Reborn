@@ -136,6 +136,9 @@ class RenderTargets {
   void Initialize(Diligent::IRenderDevice* device, const RenderScale& scale);
   // The scale of the reduced targets (D49).
   void SetReducedScale(const RenderScale& scale) { reduced_scale_ = scale; }
+  // A live switch of the upscaler or its mode (D804), with the GPU idle: every reduced target is let go (the next view
+  // makes them at the new scale). Pointers to them become invalid.
+  Freed DropReduced();
   // The scale of the shadow maps (D92).
   void SetShadowScale(const RenderScale& scale) { shadow_scale_ = scale; }
   // The host target of a guest surface, created on first use, at the scale of its kind. nullptr for an unknown

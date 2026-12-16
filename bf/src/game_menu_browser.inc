@@ -309,6 +309,7 @@
   // it. Not a LAN match (its host's own backend has none) or a backend from before the queue: FULL, as ever.
   static bool QueueJoinable(const ServerInfo& sv, bool lan) { return !lan && sv.queue >= 0; }
   void BrowserPage(ImDrawList* d, ImGuiIO& io, Input in) {
+    if (kit::kNewUi) return BrowserNewUi(d, io, in);  // the unified list (game_menu_browser_new.inc)
     NotePage("server browser");
     UpdateTick();
     const Stage st = StageOf(io);

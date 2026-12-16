@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -128,6 +129,8 @@ uint32_t Fsr::JitterPhases(uint32_t render_width, uint32_t output_width) {
   return std::max(1u, uint32_t(8.0f * ratio * ratio));
 }
 
+// AMD's library (Windows). The Linux build's FSR, built from AMD's source, has its own (fsr_source.cpp, D809).
+#if !NATIVE_X_RENDERER_FSR_SOURCE
 bool Fsr::Load(IRenderDevice* device) {
   device_ = device;
 #if NATIVE_X_RENDERER_FSR
@@ -268,6 +271,7 @@ bool Fsr::CreateContext(uint32_t render_width, uint32_t render_height, uint32_t 
     return false;
   }
   context_ = context;
+  ++contexts_made_;
   context_size_[0] = render_width;
   context_size_[1] = render_height;
   context_size_[2] = output_width;
@@ -284,6 +288,12 @@ bool Fsr::CreateContext(uint32_t render_width, uint32_t render_height, uint32_t 
                 render_height, output_width,
                 output_height, (flags & FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE) ? ", HDR" : ", LDR",
                 (flags & FFX_UPSCALE_ENABLE_DEPTH_INVERTED) ? ", inverted depth" : "");
+  } else {
+    // Made again: the size or the flags changed (a weather scene's float colour is HDR, D835's notes). Once per
+    // change, so a log shows which colour the upscaler took when.
+    REXLOG_INFO("[native_x_renderer] FSR: the context made again ({}), {}x{} to {}x{}{}", contexts_made_, render_width,
+                render_height, output_width, output_height,
+                (flags & FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE) ? ", HDR" : ", LDR");
   }
   return true;
 #else
@@ -324,10 +334,22 @@ bool Fsr::Dispatch(IDeviceContext* context, const Inputs& in) {
   uint32_t flags = hdr ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
                        : FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
   if (in.inverted_depth) flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
-  bool reset = in.reset;
-  if (!context_ || context_size_[0] != color.Width || context_size_[1] != color.Height ||
+  // NXR_FSR_DEBUG (tests): 1, AMD's runtime checks of the values it is given (its messages in the log); 2, its debug
+  // view drawn into the output as well (motion, reactive, disocclusion, locks).
+  static const int fsr_debug = [] {
+    const char* v = std::getenv("NXR_FSR_DEBUG");
+    return v && *v ? std::atoi(v) : 0;
+  }();
+  if (fsr_debug >= 1) flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
+  bool reset = in.reset || reset_next_;
+  reset_next_ = false;
+  // One context for every mode (D804): made for render sizes up to the output's, so a change of mode (its render size)
+  // keeps it; only the output's size or the flags make it again.
+  if (!context_ || context_size_[0] < color.Width || context_size_[1] < color.Height ||
       context_size_[2] != output.Width || context_size_[3] != output.Height || context_flags_ != flags) {
-    if (!CreateContext(color.Width, color.Height, output.Width, output.Height, flags)) return false;
+    if (!CreateContext(std::max(color.Width, output.Width), std::max(color.Height, output.Height), output.Width,
+                       output.Height, flags))
+      return false;
     reset = true;
   }
 
@@ -338,8 +360,9 @@ bool Fsr::Dispatch(IDeviceContext* context, const Inputs& in) {
       {in.depth, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
       {in.motion, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
       {in.output, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_UPDATE_STATE},
+      {in.reactive, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
   };
-  context->TransitionResourceStates(uint32_t(std::size(barriers)), barriers);
+  context->TransitionResourceStates(uint32_t(std::size(barriers)) - (in.reactive ? 0 : 1), barriers);
   RefCntAutoPtr<IDeviceContextVk> context_vk(context, IID_DeviceContextVk);
   if (!context_vk) return false;
 
@@ -356,6 +379,7 @@ bool Fsr::Dispatch(IDeviceContext* context, const Inputs& in) {
   dispatch.depth = Resource(in.depth, FFX_API_RESOURCE_STATE_COMPUTE_READ, false);
   dispatch.motionVectors = Resource(in.motion, FFX_API_RESOURCE_STATE_COMPUTE_READ, false);
   dispatch.output = Resource(in.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, true);
+  if (in.reactive) dispatch.reactive = Resource(in.reactive, FFX_API_RESOURCE_STATE_COMPUTE_READ, false);  // D825
   dispatch.jitterOffset = {in.jitter_x, in.jitter_y};
   dispatch.motionVectorScale = {1.0f, 1.0f};
   dispatch.renderSize = {color.Width, color.Height};
@@ -369,7 +393,7 @@ bool Fsr::Dispatch(IDeviceContext* context, const Inputs& in) {
   dispatch.cameraFar = in.camera_far;
   dispatch.cameraFovAngleVertical = in.fov_y;
   dispatch.viewSpaceToMetersFactor = 1.0f;
-  dispatch.flags = hdr ? 0 : FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+  dispatch.flags = (hdr ? 0 : FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB) | (fsr_debug >= 2 ? FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW : 0);
   ffxContext ffx = context_;
   ffxReturnCode_t result = reinterpret_cast<PfnFfxDispatch>(dispatch_)(&ffx, &dispatch.header);
   if (result != FFX_API_RETURN_OK) {
@@ -383,5 +407,7 @@ bool Fsr::Dispatch(IDeviceContext* context, const Inputs& in) {
   return false;
 #endif
 }
+
+#endif  // !NATIVE_X_RENDERER_FSR_SOURCE
 
 }  // namespace native_x_renderer
