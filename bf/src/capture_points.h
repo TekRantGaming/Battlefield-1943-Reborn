@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,27 @@ struct CapturePoint {
   int shown = -1;
   bool contested = false;
 };
+
+// The level a point's name belongs to: CQ_MP_BASE_IWO_LIGHT -> CQ_MP_BASE_IWO; "" for a name without one (the
+// carriers' CQ_MP_BASE_ALLIED_CARRIER has one too, but is never takeable).
+inline std::string PointLevelTag(const std::string& name) {
+  size_t at = std::string::npos;
+  for (int i = 0, from = 0; i < 4; ++i, from = int(at) + 1)
+    if ((at = name.find('_', size_t(from))) == std::string::npos) return "";
+  return name.substr(0, at);
+}
+
+// The last level's flag can outlive it, entity and all, in the game's own list of the next (3 Dec 2026, after the
+// rotation Wake -> Iwo: Wake's airfield was Iwo Jima's flag A, the server's bots made it their goal, and the client's
+// map name said Wake Island). The level's takeable points share its tag: the tag most of them have, for dropping a
+// takeable point of another ("" when they have none).
+inline std::string LevelTagOfMost(const std::vector<std::pair<std::string, bool>>& name_takeable) {
+  std::map<std::string, int> tags;
+  for (const auto& [name, takeable] : name_takeable)
+    if (takeable && !PointLevelTag(name).empty()) ++tags[PointLevelTag(name)];
+  if (tags.empty()) return "";
+  return std::max_element(tags.begin(), tags.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+}
 
 // The level's points as last read from the game (the lettered ones first, in letter order); none outside a match.
 std::vector<CapturePoint> CapturePoints();
