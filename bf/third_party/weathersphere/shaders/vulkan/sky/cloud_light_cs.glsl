@@ -47,6 +47,11 @@ void main() {
     // places, the same every time it is made), so a cloud smaller than that between two columns is not missed; in the
     // near one on the column (CLOUD_LIGHT_SPREAD 1: spread too; it made no difference to the lit sides' darkening).
     int sub = max(64 / slices, 1);
+#ifndef OLD_CLOUD_STRIPES
+    // D652: under a low sun a slice's way along the light is long (430 m at 7 degrees): four times the samples there, or
+    // one slice's sum is off from the next one's and shows as a stripe.
+    sub *= 1 + int(3.0 * smoothstep(80.0, 160.0, dy / l2.y) + 0.5);
+#endif
     float to = (float(slices - k) - 0.5) * dy / l2.y;
     float from = k == slices - 1 ? 0.0 : to - dy / l2.y;
     float h = (to - from) / float(sub);

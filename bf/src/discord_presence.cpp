@@ -407,6 +407,7 @@ Built Build(const Presence& p, int64_t start, const std::string& party_id) {
     case W::kMenu: details = "In the main menu"; break;
     case W::kBrowser: details = "Browsing servers"; break;
     case W::kTutorial: details = "Playing the tutorial"; break;
+    case W::kBenchmark: details = "Running the benchmark"; break;  // benchmark.cpp
     case W::kJoining:
       details = p.map.empty() ? std::string("Joining a match") : "Joining " + p.map;
       state = server;

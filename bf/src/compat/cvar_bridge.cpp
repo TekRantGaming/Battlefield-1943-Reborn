@@ -50,6 +50,9 @@ constexpr std::pair<std::string_view, std::string_view> kNames[] = {
     // saved value waited for a setting named "user_language" that never comes (the SDK's own old name is
     // runtime.kernel.user_language), so since the v0.11 port the game's own text stayed English (found 1 Dec 2026).
     {"user_language", "kernel.user_language"},
+    // Settings > Accessibility > Mono audio (D1241). The SDK's old name (aliases.cpp) is followed by SetText only, so
+    // without this every read (the menu's row, audio_devices.cpp's fold of our own streams) gave nothing: run mono1.
+    {"audio_mono", "apu.mono"},
 };
 
 void WarnOnce(std::string_view name, std::string_view what) {

@@ -111,6 +111,9 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   // D174: with a sparse mirror, the 1 MB blocks [start, start + length) falls in get memory before anything writes
   // there (every copy into the mirror and every compute pass writing it calls it first). A full mirror: nothing to do.
   void EnsureMirror(uint32_t start, uint32_t length);
+  // D822: how many sparse binds were recorded so far. Each flushes the context (DiligentCore submits the command
+  // buffer before binding): what a draw left bound or committed is not in the next command buffer.
+  uint64_t mirror_binds() const { return sparse_fence_value_; }
   bool sparse() const { return sparse_; }
   uint32_t mirror_bound_mb() const { return blocks_bound_ << kBlockLog2 >> 20; }
   // The views the shaders bind: read-only (no memexport) and read-write.

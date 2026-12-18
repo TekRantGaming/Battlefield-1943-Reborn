@@ -33,6 +33,7 @@ struct WanderConfig {
   double interval_min = 200.0, interval_max = 300.0;  // seconds (the reference data's)
   double transition = 0.35;                           // of the interval (measured)
   float weights[kLevelCount] = {1, 1, 1, 1, 1};       // Soft and Light to Full, even (chosen)
+  bool soft_ends = true;
 };
 
 class StormWander {

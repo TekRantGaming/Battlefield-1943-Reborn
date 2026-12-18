@@ -51,6 +51,7 @@
 #include "squads_ui.h"
 #include "ctf.h"
 #include "flash_spawn.h"
+#include "colour_vision.h"
 
 REXCVAR_DECLARE(bool, bf_spawn_mouse_direct);
 
@@ -418,11 +419,14 @@ void CreateSpawnMouseOverlay(rex::ui::ImGuiDrawer* drawer) {
 // deploy screen is up (bf_debug_spawn_mouse), to find how its map places the world on the screen.
 namespace bf1943 {
 void SquadColorsMapIcon(uint8_t* base, uint32_t vec);  // squad_colors.cpp
+void A11yProbeIcon(uint8_t* base, uint32_t vec, uint32_t rect, uint32_t from);  // sound_visualiser.cpp
 }
 REX_EXTERN(__imp__sub_8241FA58);
 REX_HOOK_RAW(sub_8241FA58) {
   using namespace bf1943;
   SquadColorsMapIcon(base, ctx.r4.u32);  // the squad's icons in green (squad_colors.cpp)
+  cv::MapIcon(base, ctx.r4.u32);         // friendly and enemy in the colour vision palette (colour_vision.cpp)
+  A11yProbeIcon(base, ctx.r4.u32, ctx.r6.u32, uint32_t(ctx.lr));  // sound_visualiser.cpp, BF_DEV_A11Y_PROBE only
   if (g_active.load(std::memory_order_relaxed) && REXCVAR_GET(bf_debug_spawn_mouse)) {
     const uint32_t map = ctx.r3.u32, vec = ctx.r4.u32, item = ctx.r5.u32, rect = ctx.r6.u32;
     std::lock_guard lock(g.mutex);

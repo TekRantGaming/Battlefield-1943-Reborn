@@ -9,7 +9,7 @@ namespace bf1943::discord {
 
 // What the game is doing now, as the menus know it (game_menu.cpp NotePresence, a few times a second).
 struct Presence {
-  enum class Where { kNone, kStarting, kLauncher, kMenu, kBrowser, kJoining, kMatch, kTutorial };
+  enum class Where { kNone, kStarting, kLauncher, kMenu, kBrowser, kJoining, kMatch, kTutorial, kBenchmark };
   Where where = Where::kNone;
   std::string map;     // the map's title ("Wake Island"); empty: not known
   std::string server;  // the server's name as shown to others; empty: not shown (a player's own match, an address)

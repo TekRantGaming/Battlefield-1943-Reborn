@@ -35,8 +35,10 @@
 #include <rex/system/kernel_state.h>
 
 #include "world_sync.h"
+#include "input_device.h"  // the rumble stop at a switch to the keyboard and mouse
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
+#include "colour_vision.h"
 #include "compat/sdk_module.h"
 #include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "clan_tags.h"
@@ -46,6 +48,7 @@
 #include "flash_keys.h"
 #include "squads.h"
 #include "free_cam.h"
+#include "benchmark.h"  // the benchmark: its camera, its spawns
 #include "ctf.h"  // Capture the Flag: the ticket bars hidden (D322)
 
 #include "seat_info.h"
@@ -75,6 +78,9 @@ std::atomic<bool> g_match_script_start{false}, g_match_script_started{false};
 // it): the spawn retry's test, so a value left from the level before (the hook may not run while one loads) never
 // counts for the next.
 std::atomic<int64_t> g_local_in_world_since{0};
+// Levels the game has finished loading in this run (its gameIsReady, a join's and each change of the server's level):
+// the benchmark knows its next scene's level is in (benchmark.cpp).
+std::atomic<uint64_t> g_level_loads{0};
 }  // namespace bf1943
 namespace bf1943 {
 
@@ -82,6 +88,8 @@ void ApplyControllerSettings(uint8_t* gamepad, bool menu_open, bool seated);  //
 bool EditorApp();  // game_menu.cpp: the map editor as an application of its own
 void LookPad(uint8_t* gamepad, bool seated);                     // look.cpp
 bool LocalOnFoot();                                              // look.cpp: the vehicle seeker
+void SpotMarkTick(const uint8_t* base, bool level_loaded);     // spot_mark.cpp: bf_spot_mark (test builds)
+void SandDrawingTick();                                         // sand_drawing.cpp: Wake Island's sand drawing
 bool LocalSeated(const uint8_t* base);                           // look.cpp: in a vehicle, any seat
 void HudGlyphsTick(bool seated);                                 // hud_glyphs.cpp: the prompts drawn again on a change
 void SharpTextTick();                                            // sharp_text.cpp: Enhancements > HUD scale
@@ -251,7 +259,7 @@ uint16_t Step() {
   }
   // The map editor app spawns its soldier itself as each of its levels loads (after every build too): the editor comes
   // on at once, with nothing for the person to press on the spawn screen.
-  if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && (AutoTest() || EditorApp()) && !player_spawn &&
+  if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && (AutoTest() || EditorApp() || benchmark::WantsSpawn()) && !player_spawn &&
       (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > 4.0)) {
     g.spawning = true;
     g.spawn_at = now;
@@ -299,12 +307,24 @@ uint16_t Step() {
       REXLOG_INFO("BF menu driver: in the world ({}): no more deploy screen presses for this level",
                   LocalOnFoot() ? "on foot" : "seated");
     }
-    if ((AutoTest() || EditorApp()) && !player_spawn && g.spawning && !g.exit_chosen && !spawned && g.script.empty() &&
+    if ((AutoTest() || EditorApp() || benchmark::WantsSpawn()) && !player_spawn && g.spawning && !g.exit_chosen &&
+        !spawned && g.script.empty() &&
         Since(g.spawn_at) > 8.0 && SpawnMouseActive() && retries < 10 && Since(retry_at) > 4.0) {
       retry_at = now, ++retries;
       g.script.push_back({0.2, kA});
       g.script_at = now;
       REXLOG_INFO("BF menu driver: still on the deploy screen: A again ({} of 10)", retries);
+    }
+    // The benchmark (benchmark.cpp): a soldier killed during it spawns again (the deploy screen is not its picture).
+    {
+      static Clock::time_point bench_respawn_at{};
+      if (benchmark::WantsSpawn() && g.spawning && spawned && g.script.empty() && SpawnMouseActive() &&
+          Since(bench_respawn_at) > 4.0) {
+        bench_respawn_at = now;
+        g.script.push_back({0.2, kA});
+        g.script_at = now;
+        REXLOG_INFO("BF menu driver: the deploy screen after a death during the benchmark: A");
+      }
     }
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_RESPAWN=1 (tests): after a death too, A every 4 s while the deploy screen is up (the Christmas boss mode's
@@ -689,6 +709,8 @@ bool LoadingScreenShown() {
 }
 
 // The level has loaded (BF's Loading complete, or later): for the dev pause test.
+uint64_t LevelLoadCount() { return g_level_loads.load(); }
+
 bool LevelLoaded() {
   std::lock_guard<std::mutex> lock(g.mutex);
   return g.stage == Stage::kInGame && g.seen_ready && (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > 4.0);
@@ -866,9 +888,10 @@ std::map<std::string, std::pair<int, double>> TakeScoreEvents() {
 }  // namespace bf1943
 
 REX_EXTERN(__imp__sub_8244DE18);
+REX_EXTERN(sub_829B3750);  // the game's text table: the words for a key
 REX_HOOK_RAW(sub_8244DE18) {
+  std::string label;
   {  // the player's totals for Stats & Awards
-    std::string label;
     const uint32_t at = ctx.r4.u32;
     if (at >= 0x1000) {
       const uint32_t b = uint32_t(base[at]) << 24 | uint32_t(base[at + 1]) << 16 | uint32_t(base[at + 2]) << 8 | base[at + 3];
@@ -902,6 +925,35 @@ REX_HOOK_RAW(sub_8244DE18) {
                 ev ? word(ev + 0x34) : 0);
   }
 #endif
+  // Issue 140, D664: a flag capture's label (and its assist's) is the key of its words, "FLAG CAPTURE +30", but the
+  // lookup tells capitals apart and the game's text table has its keys in capitals: the key itself was shown. The HUD is
+  // given the words here instead, without their "+30": it writes the points behind every label itself.
+  if (label.rfind("CQ_", 0) == 0) {
+    std::transform(label.begin(), label.end(), label.begin(), [](char c) { return c >= 'a' && c <= 'z' ? char(c - 32) : c; });
+    // On the game's stack, under its caller's frame: the string object at +112, its letters at +128.
+    const uint32_t caller = ctx.r1.u32, frame = (caller - 512) & ~15u, text = frame + 128;
+    std::memcpy(base + text, label.c_str(), label.size() + 1);
+    PPCContext look = ctx;
+    look.r1.u64 = frame;
+    look.r3.u64 = text;
+    look.r4.u64 = 0;
+    sub_829B3750(look, base);  // the words for a key, or 0
+    std::string words;
+    for (uint32_t at = look.r3.u32; at >= 0x1000 && words.size() < 300 && base[at]; ++at) words += char(base[at]);
+    size_t cut = words.size();
+    while (cut && words[cut - 1] >= '0' && words[cut - 1] <= '9') --cut;
+    if (cut && cut < words.size() && words[cut - 1] == '+') words.resize(words.find_last_not_of(" +", cut - 1) + 1);
+    if (!words.empty()) {
+      std::memcpy(base + text, words.c_str(), words.size() + 1);
+      const uint32_t object[3] = {text, text + uint32_t(words.size()), text + uint32_t(words.size()) + 1};
+      for (int i = 0; i < 12; ++i) base[frame + 112 + i] = uint8_t(object[i / 4] >> (24 - 8 * (i % 4)));
+      ctx.r1.u64 = frame;
+      ctx.r4.u64 = frame + 112;
+      __imp__sub_8244DE18(ctx, base);
+      ctx.r1.u64 = caller;
+      return;
+    }
+  }
   __imp__sub_8244DE18(ctx, base);
 }
 
@@ -988,6 +1040,7 @@ REX_HOOK_RAW(sub_8243BB70) {
       bf1943::g_names_team = 0;  // the level's HUD made its team names again (TeamNamesTick)
       if (!bf1943::g.seen_ready) {
         bf1943::g.seen_ready = true, bf1943::g.ready_at = now;
+        ++bf1943::g_level_loads;
         // The game's own Loading complete (its time from the loading screen is a level load's length; the driver's
         // spawn follows later, after the loading screen's last update).
         REXLOG_INFO("BF menu driver: Loading complete (the game's gameIsReady)");
@@ -998,6 +1051,7 @@ REX_HOOK_RAW(sub_8243BB70) {
         // press through Loading complete again (without, BF's autokick drops them 20 s later: runs rotperf1,
         // rotplay1).
         bf1943::g.ready_at = now;
+        ++bf1943::g_level_loads;
         bf1943::g.spawning = false;
         bf1943::g.entered = false;
         bf1943::NoteLevelChange();
@@ -1514,6 +1568,58 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }
 #endif
 #if defined(BF_DEV_TOOLS)
+  // BF_DEV_CVAR_SETS=<file>,<seconds> (renderer-stability tests, 16 Dec 2026: a player's graphics change in the middle
+  // of a match): with the soldier in the level, every that many seconds the file's next line, "name=value;name=value"
+  // (a preset's settings, say), is set as the renderer's settings, round again after the last. The menu's own
+  // BF_DEV_CVAR_AT needs the launcher, which the dev pad's test runs leave off.
+  if (user == 0 && state) {
+    struct CvarSets {
+      std::vector<std::vector<std::pair<std::string, std::string>>> lines;
+      double every = 0;
+    };
+    static const CvarSets sets = [] {
+      CvarSets s;
+      const char* v = std::getenv("BF_DEV_CVAR_SETS");
+      const std::string arg = v ? v : "";
+      const size_t comma = arg.rfind(',');
+      if (comma == std::string::npos) return s;
+      s.every = std::atof(arg.c_str() + comma + 1);
+      if (FILE* f = std::fopen(arg.substr(0, comma).c_str(), "rb")) {
+        char buf[4096];
+        while (std::fgets(buf, sizeof(buf), f)) {
+          std::string line = buf;
+          while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+          std::vector<std::pair<std::string, std::string>> one;
+          size_t start = 0;
+          while (start < line.size()) {
+            size_t end = line.find(';', start);
+            if (end == std::string::npos) end = line.size();
+            const std::string kv = line.substr(start, end - start);
+            if (const size_t eq = kv.find('='); eq != std::string::npos) one.push_back({kv.substr(0, eq), kv.substr(eq + 1)});
+            start = end + 1;
+          }
+          if (!one.empty()) s.lines.push_back(std::move(one));
+        }
+        std::fclose(f);
+      }
+      REXLOG_INFO("BF dev cvar sets: {} lines, one every {:.0f} s in the level", s.lines.size(), s.every);
+      return s;
+    }();
+    if (!sets.lines.empty() && sets.every > 0 && (bf1943::LocalOnFoot() || bf1943::LocalSeated(base))) {
+      static auto next_at = std::chrono::steady_clock::time_point{};
+      static size_t next = 0;
+      const auto now = std::chrono::steady_clock::now();
+      if (next_at == std::chrono::steady_clock::time_point{}) next_at = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(sets.every));
+      if (now >= next_at) {
+        next_at = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(sets.every));
+        const auto& one = sets.lines[next % sets.lines.size()];
+        for (const auto& [name, value] : one) rex::cvar::SetFlagByName(name, value);
+        REXLOG_INFO("BF dev cvar sets: line {} set ({} settings, {}={} first)", next % sets.lines.size() + 1, one.size(),
+                    one.front().first, one.front().second);
+        ++next;
+      }
+    }
+  }
   // BF_DEV_POS_TRACE=<file> (tests, issue 81: rubber banding at a real ping): each pad read, the time and the local
   // camera's position (look.cpp) as a line of the file, for the jumps back a server's corrections make.
   if (user == 0 && state) {
@@ -1649,12 +1755,16 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       if (key_buttons || key_axes || key_lt || key_rt) bf1943::NoteMatchDevice(true);
       else if (pad_buttons || pad_axes) bf1943::NoteMatchDevice(false);
     }
+    // The keyboard and mouse took over: the controller's motors stopped here, on the thread the game sets them from
+    // (input_device.cpp).
+    bf1943::input_device::PadReadTick();
     bf1943::GameMenuPad(uint16_t(buttons & ~rex::input::mnk::LastKeyButtons()), key_axes ? 0 : int16_t(p[8] << 8 | p[9]),
                         key_axes ? 0 : int16_t(p[10] << 8 | p[11]));
     bf1943::GameMenuPadRaw(p + 4);
     // Start in a match: our pause opens (game_menu.cpp, PausePage), in place of the game's, which never opens (the
     // Start is taken from the game's pad). The keyboard's Esc too (game_menu.cpp sees it while our menu is closed).
     const bool esc = bf1943::TakeEscapePress();
+    if (esc) bf1943::NoteMatchDevice(true);  // the keyboard's Esc is the keyboard in use too (the switch notice, rumble)
     const bool start = ((buttons & 0x0010) && !(last_real & 0x0010)) || esc;
     bf1943::NotePlayerButtons(uint16_t(buttons & ~last_real));
     last_real = buttons;
@@ -1778,6 +1888,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::squads::ReadPlayers(base);  // the Squads page and the deploy screen's squads (squads.cpp)
   bf1943::CapturePointsTick(base, bf1943::LevelLoaded());  // the flags' letters and the pause menu's map
   bf1943::MapPlayersTick(base, bf1943::LevelLoaded());  // the pause menu's map: team mates and seen enemies
+  bf1943::SpotMarkTick(base, bf1943::LevelLoaded());    // bf_spot_mark: where the soldier stands (spot_mark.cpp)
+  bf1943::SandDrawingTick();  // Wake Island's sand drawing given to the renderer (sand_drawing.cpp)
   bf1943::clan::GameNamesTick(&ctx, base, bf1943::LevelLoaded());  // clan tags: "[TAG]Name" in the game's player list
 #if defined(BF_DEV_TOOLS)
   bf1943::DevTeamScan(base, seated || bf1943::LocalOnFoot());  // BF_DEV_TEAMSCAN (dev_team_scan.cpp)
@@ -1808,11 +1920,14 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::HudGlyphsTick(seated);  // hud_glyphs.cpp: the keyboard prompts follow the seat's keys
   bf1943::SharpTextTick();        // sharp_text.cpp: the HUD's sharper copies drawn or not
   bf1943::SquadColorsTick(base);  // squad_colors.cpp: the squad's icons a brighter green
+  bf1943::cv::Tick();             // colour_vision.cpp: the correction filter to the renderer
   if (!menu && !bf1943::g_walking) bf1943::LookPad(p + 4, seated);
   if (seated && !menu && !bf1943::g_walking) bf1943::SeatZoomPad(p[6]);  // fov.cpp: a gun seat's zoom (the left trigger)
   if (seated && !menu && !bf1943::g_walking) bf1943::SeatKeysPad(p + 4);  // vehicle_binds.cpp: the seat keys (issue 80)
   // The admin's free camera (free_cam.cpp, F9): while it flies it takes the pad and the game gets an empty one.
   bf1943::freecam::Pad(ctx, base, p + 4, !hidden);
+  // The benchmark (benchmark.cpp): its camera, and the pad taken from the game while it runs (B, Back, Start cancel).
+  bf1943::benchmark::Pad(ctx, base, p + 4, menu || hidden);
   // Capture native navigation before the mouse helper adds any kit/button pulses.
   const auto nav_axis = [&](int at) { return std::abs(int(int16_t(p[at] << 8 | p[at + 1]))) > 4915; };
   const bool spawn_navigation = (uint16_t(p[4] << 8 | p[5]) & 0xB01F) != 0 ||
@@ -2431,6 +2546,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     }
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     uint16_t held = 0;
+    bool script_triggers = false;  // the script holds lt or rt now
     // "key=<name>" (the SDK's key names, keybinds.cpp: key=W, key=LMB, key=Space): that key held on the keyboard, through
     // Keyboard & mouse's bindings (tests: BF_TEST_MNK=1), from the next pad read.
     static std::set<std::string> keys_down;
@@ -2478,10 +2594,15 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         if (!native_x_renderer::g_frame_dump_now.exchange(true)) REXLOG_INFO("BF match script: frame burst");
         continue;
       }
-      if (w.size() == 3 && (w[0] == 'l' || w[0] == 'r') && w[1] == 's') {
+      // "rsr": the stick all the way; "rsr20": a fifth of the way, as BF_VEHICLE_SCRIPT takes it (17 Nov 2026: the
+      // percentage was ignored here, and "40:rsr20/60" turned nothing).
+      if (w.size() >= 3 && (w[0] == 'l' || w[0] == 'r') && w[1] == 's' &&
+          (w.size() == 3 || (w[3] >= '0' && w[3] <= '9'))) {
         const int axis = (w[0] == 'l' ? 8 : 12) + (w[2] == 'u' || w[2] == 'd' ? 2 : 0);
         const bool negative = w[2] == 'd' || w[2] == 'l';
-        p[axis] = negative ? 0x80 : 0x7F, p[axis + 1] = negative ? 0x00 : 0xFF;
+        const int percent = w.size() > 3 ? std::clamp(std::atoi(w.c_str() + 3), 1, 100) : 100;
+        const int v = (negative ? -32768 : 32767) * percent / 100;
+        p[axis] = uint8_t(uint16_t(v) >> 8), p[axis + 1] = uint8_t(v);
         continue;
       }
 #if defined(_WIN32)
@@ -2498,14 +2619,16 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       held |= w == "a" ? 0x1000 : w == "b" ? 0x2000 : w == "x" ? 0x4000 : w == "y" ? 0x8000 : w == "lb" ? 0x0100
               : w == "rb" ? 0x0200 : w == "up" ? 0x0001 : w == "down" ? 0x0002 : w == "left" ? 0x0004
               : w == "right" ? 0x0008 : w == "ls" ? 0x0040 : w == "rs" ? 0x0080 : w == "back" ? 0x0020 : 0;
-      if (w == "lt") p[6] = 0xFF;
-      if (w == "rt") p[7] = 0xFF;
+      if (w == "lt") p[6] = 0xFF, script_triggers = true;
+      if (w == "rt") p[7] = 0xFF, script_triggers = true;
     }
     ScriptKeys(keys_down, keys_now);
     const uint16_t b = uint16_t(p[4] << 8 | p[5]) | held;
     p[4] = uint8_t(b >> 8), p[5] = uint8_t(b);
     ++packet;
-    if (held) bf1943::NoteMatchDevice(false);  // the script's presses are the controller's (the HUD's prompts)
+    // The script's presses are the controller's (the HUD's prompts, the switch notice and the rumble): its triggers too
+    // (17 Dec 2026: a scripted rt alone never made the controller the device in use again).
+    if (held || script_triggers) bf1943::NoteMatchDevice(false);
   }
   // BF_DEV_PADLOG=1 (tests): each change of the buttons, triggers or left stick the game gets, on foot or seated
   // (the keyboard's mappings; the right stick is left out, the mouse moves it all the time in a vehicle).

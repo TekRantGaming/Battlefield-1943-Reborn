@@ -36,6 +36,48 @@
   struct SetupPanel {
     ImVec2 a, b;
   };
+  // The new UI's frame (docs/UI-REVAMP.md): the steps on light glass at the left as the home's list (the current one
+  // chosen, the done ones ticked green; numbered, as they are a sequence), the page on glass at the right.
+  SetupPanel SetupFrameNewUi(ImDrawList* d, const Stage& st, int step) {
+    namespace gl = kit::glass;
+    const kit::Fonts& f = kit::GetFonts();
+    const ImVec2 ra = st.P(43, 91), rb = st.P(395, 659);
+    kit::Glass(d, ra, rb, st.u, gl::kTintList);
+    kit::Spaced(d, f.typed, st(10.5f), ImVec2(ra.x + st(20), ra.y + st(16)), gl::kInk2, TR("FIRST START \xC2\xB7 ABOUT FOUR MINUTES"), 0);
+    if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline))  // version B: the brush
+      kit::GameText(d, kit::GameFont::kHeadline, st(22), ImVec2(ra.x + st(20), ra.y + st(36)), gl::kInk, TR("SETUP"));
+    else
+      kit::PixelText(d, f.ui_bold, st(28), ImVec2(ra.x + st(19), ra.y + st(30)), gl::kInk, kit::Sentence(TR("SETUP")).c_str());
+    float y = ra.y + st(80);
+    const float h = st(46);
+    for (int i = 0; i < kSetupSteps; ++i) {
+      const int n = i + 1;
+      const bool cur = n == step, done = n < step;
+      const ImVec2 a(ra.x + st(6), y), b(rb.x - st(6), y + h);
+      if (cur) kit::SelectedRow(d, a, b, st.u);
+      const ImVec2 c(a.x + st(24), (a.y + b.y) * 0.5f);
+      if (done) {
+        d->AddCircleFilled(c, st(10), gl::kGreen, 20);
+        d->AddLine(ImVec2(c.x - st(4.5f), c.y + st(0.5f)), ImVec2(c.x - st(1), c.y + st(4)), IM_COL32(255, 255, 255, 255), st(1.8f));
+        d->AddLine(ImVec2(c.x - st(1), c.y + st(4)), ImVec2(c.x + st(5), c.y - st(3.5f)), IM_COL32(255, 255, 255, 255), st(1.8f));
+      } else {
+        d->AddCircle(c, st(10), cur ? gl::kInk : gl::kInk3, 20, st(1.4f));
+        const std::string num = std::to_string(n);
+        const float nw = kit::TextWidth(f.ui_bold, st(11.5f), num);
+        kit::PixelText(d, f.ui_bold, st(11.5f), ImVec2(c.x - nw * 0.5f, c.y - st(8)), cur ? gl::kInk : gl::kInk3, num.c_str());
+      }
+      const std::string name = kit::Sentence(TR(kSetupRows[i].name)), sub = kit::Sentence(TR(kSetupRows[i].sub));
+      kit::PixelText(d, f.ui_bold, st(15), ImVec2(a.x + st(46), a.y + st(5)), cur || done ? gl::kInk : gl::kInk2, name.c_str());
+      kit::PixelText(d, f.ui, st(10.5f), ImVec2(a.x + st(46), a.y + st(26)), cur ? gl::kInk2 : gl::kInk3, sub.c_str());
+      y += h;
+    }
+    kit::Spaced(d, f.typed, st(9.5f), ImVec2(ra.x + st(20), rb.y - st(36)), gl::kInk3, TR("NOTHING IS SENT ANYWHERE."), 0);
+    kit::Spaced(d, f.typed, st(9.5f), ImVec2(ra.x + st(20), rb.y - st(21)), gl::kInk3, TR("NO GAME FILES ARE INCLUDED."), 0);
+    const SetupPanel p{st.P(416, 91), st.P(1237, 659)};
+    kit::Sheet(d, p.a, p.b, st.u);  // version B: paper, the pages' own ink (as the released setup)
+    MenuFoot(d, st);
+    return p;
+  }
   // The frame: the backdrop and the logo, the step bar, the steps in a rail at the left (the current one on paper,
   // the done ones with a green number), the paper at the right for the page (returned), the foot.
   SetupPanel SetupFrame(ImDrawList* d, ImGuiIO& io, const Stage& st, int step) {
@@ -43,9 +85,10 @@
     MenuBackdrop(d, io.DisplaySize, st);
     kit::Brand(d, st.P(40, 28), st.u);
     kit::StepBar(d, st.P(1240, 34), st.u, step, kSetupSteps);
+    if (kit::kNewUi) return SetupFrameNewUi(d, st, step);
     const ImVec2 ra = st.P(48, 93), rb = st.P(400, 650);
-    d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
-    d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::Rail(d, ra, rb, st.u, IM_COL32(13, 15, 11, 204));  // the new UI: dark film glass
+    if (!kit::kNewUi) d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
     kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     kit::Spaced(d, f.typed, st(10), ImVec2(ra.x + st(20), ra.y + st(16)), kit::kKhakiDim, TR("FIRST START \xC2\xB7 ABOUT FOUR MINUTES"), st(2));
     kit::GameText(d, kit::GameFont::kHeadline, st(30), ImVec2(ra.x + st(20), ra.y + st(32)), kit::kCream, TR("SETUP"));
@@ -65,7 +108,7 @@
       else d->AddRect(n0, n1, cur ? kit::kInk : kit::kKhakiDim, 0, 0, 1.0f);
       const std::string num = std::to_string(n);
       const float nw = kit::TextWidth(f.ui_bold, st(11.5f), num);
-      d->AddText(f.ui_bold, st(11.5f), ImVec2((n0.x + n1.x - nw) * 0.5f, n0.y + st(2.5f)), done ? kit::kCream : cur ? kit::kInk : kit::kKhakiDim,
+      kit::AddText(d, f.ui_bold, st(11.5f), ImVec2((n0.x + n1.x - nw) * 0.5f, n0.y + st(2.5f)), done ? kit::kCream : cur ? kit::kInk : kit::kKhakiDim,
                  num.c_str());
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(12), ImVec2(a.x + st(52), a.y + st(8)),
                     cur ? kit::kInk : done ? kit::kKhaki : kit::kKhakiDim, TR(kSetupRows[i].name));
@@ -103,12 +146,14 @@
                   const std::string& strong = "", bool pickable = true) {
     const kit::Fonts& f = kit::GetFonts();
     const bool hover = pickable && ImGui::IsMouseHoveringRect(a, b);
-    d->AddRectFilled(a, b, chosen ? kit::kPaperLight : hover ? kit::kPaper : kit::kPaperCard);
-    d->AddRect(a, b, chosen ? kit::kGreen : kit::kBorder, 0, 0, chosen ? st(2.5f) : 1.0f);
+    const ImU32 pick_col = kit::kNewUi ? kit::glass::kYellow : kit::kGreen;  // the new UI: chosen in yellow, rounded
+    const float rr = kit::kNewUi ? st(5) : 0;
+    d->AddRectFilled(a, b, chosen ? kit::kPaperLight : hover ? kit::kPaper : kit::kPaperCard, rr);
+    d->AddRect(a, b, chosen ? pick_col : kit::kBorder, rr, 0, chosen ? st(2.5f) : 1.0f);
     if (pickable) {
       const ImVec2 m(b.x - st(24), a.y + st(24));
-      d->AddCircle(m, st(8), chosen ? kit::kGreen : kit::kBorder, 20, st(2));
-      if (chosen) d->AddCircleFilled(m, st(4.5f), kit::kGreen, 16);
+      d->AddCircle(m, st(8), chosen ? pick_col : kit::kBorder, 20, st(2));
+      if (chosen) d->AddCircleFilled(m, st(4.5f), pick_col, 16);
     }
     float y = a.y + st(18);
     if (chip && *chip) {
@@ -119,7 +164,7 @@
     y += st(20) + st(12);
     const float wrap = b.x - a.x - st(40);
     if (!strong.empty()) {
-      d->AddText(f.ui_bold, st(13), ImVec2(a.x + st(20), y), kit::kInk, strong.c_str());
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(a.x + st(20), y), kit::kInk, strong.c_str());
       y += st(22);
     }
     y += kit::Wrapped(d, f.ui, st(13.25f), ImVec2(a.x + st(20), y), kit::kInk, text, wrap) + st(8);
@@ -241,11 +286,11 @@
       const ImVec2 m(r0.x + st(26), r0.y + rh * 0.5f);  // the chosen one's ring
       d->AddCircle(m, st(7), ink, 20, st(1.8f));
       if (chosen) d->AddCircleFilled(m, st(3.5f), ink, 16);
-      d->AddText(f.ui_bold, st(13), ImVec2(r0.x + st(46), r0.y + (rh - st(13) * 1.45f) * 0.5f), ink, TR(kOptions[i].second));
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(r0.x + st(46), r0.y + (rh - st(13) * 1.45f) * 0.5f), ink, TR(kOptions[i].second));
       if (i == 0) {
         const std::string now = TRF("Now: {}", TR(kit::StyleName(kit::StyleFor("auto", device_ == Device::kKeyboard))));
         const float nw = kit::TextWidth(f.ui, st(11.5f), now);
-        d->AddText(f.ui, st(11.5f), ImVec2(r1.x - st(14) - nw, r0.y + (rh - st(10) * 1.45f) * 0.5f), sel ? kit::kCream : kit::kInkFaint, now.c_str());
+        kit::AddText(d, f.ui, st(11.5f), ImVec2(r1.x - st(14) - nw, r0.y + (rh - st(10) * 1.45f) * 0.5f), sel ? kit::kCream : kit::kInkFaint, now.c_str());
       }
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
     }

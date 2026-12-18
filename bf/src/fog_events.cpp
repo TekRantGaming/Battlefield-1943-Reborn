@@ -24,6 +24,8 @@
 
 #include <native_x_renderer/native_x_renderer.h>
 
+#include "sound_visualiser.h"
+
 namespace {
 
 uint32_t LoadU32(const uint8_t* base, uint32_t a) {
@@ -63,6 +65,7 @@ REX_HOOK_RAW(sub_8221C9A8) {
   const float radius = std::clamp(reach * 0.7f, 2.5f, 12.0f);
   const float strength = std::clamp(8.0f + reach, 8.0f, 26.0f);
   native_x_renderer::FogBlast(at, radius, strength);
+  bf1943::sv::Note(bf1943::sv::kExplosion, at);  // the sound visualiser (Accessibility)
   const uint32_t n = g_blasts.fetch_add(1, std::memory_order_relaxed);
   if (n < 12 || n % 200 == 0)
     REXLOG_INFO("BF fog: explosion {} at {:.1f} {:.1f} {:.1f} (blast radius {:.1f}, shockwave {:.1f}; called from {:08X})",

@@ -32,7 +32,8 @@ REXCVAR_DEFINE_INT32(native_ao_samples, 2, "NativeXRenderer",
     .range(1, 3);
 REXCVAR_DEFINE_STRING(native_ao_quality, "auto", "NativeXRenderer",
                       "GTAO's resolution (read every frame): full or half (of the scene's targets at the render "
-                      "scale), or auto (full below a render scale of 1.5, half from 1080p up)")
+                      "scale), or auto (full below a render scale of 1.5, half from 1080p up; with a temporal upscaler half from "
+                      "a render scale of 1.3)")
     .allowed({"auto", "full", "half"});
 REXCVAR_DEFINE_INT32(native_ao_normal_smoothing, 2, "NativeXRenderer",
                      "GTAO normal smoothing (read every frame): 0 off, 1 low, 2 high. The normals rebuilt from depth "
@@ -667,8 +668,21 @@ bool Gtao::Apply(IDeviceContext* context, const Inputs& in) {
 
   // Half resolution from a render scale of 1.5 (1080p) up (D150: at 1080p full resolution cost 0.73 ms a frame on an
   // RTX 4070 Ti, about 4 on a GTX 1060, half 0.35, and the two looked alike; KK's "auto" had full up to 1.5).
+  // D840: with a temporal upscaler from a render scale of 1.3 (1440p at Quality, 1707x960): its jitter moves the
+  // half-resolution samples every frame and its history gathers them. Full there worked 1.8 times native 1440p's
+  // half-resolution pixels; half matched native's occlusion in level and flicker (16 Dec 2026, Guadalcanal, DLSS
+  // Quality, the occlusion alone at four spots) at under half the cost.
+  // D843: and with one where full would work over 1.25 times (a side) what native works at this display: 1080p at
+  // Quality renders 1280x720 (scale 1.0), full there 1.78 times native 1080p's half-resolution pixels; half matched
+  // native's occlusion in level and flicker under FSR Quality at 1080p (t184, four spots).
+  const float half_from = s.temporal_upscaler ? 1.3f : 1.49f;
+  const float display = std::max(in.display_scale.x > 0.0f ? in.display_scale.x : in.scale.x,
+                                 in.display_scale.y > 0.0f ? in.display_scale.y : in.scale.y);
+  const float native_work = display >= 1.49f ? display * 0.5f : display;
+  const float render = std::max(in.scale.x, in.scale.y);
   const bool half = s.quality == GtaoSettings::Quality::kHalf ||
-                    (s.quality == GtaoSettings::Quality::kAuto && (in.scale.x >= 1.49f || in.scale.y >= 1.49f));
+                    (s.quality == GtaoSettings::Quality::kAuto &&
+                     (render >= half_from || (s.temporal_upscaler && render > 1.25f * native_work)));
   const uint32_t step = half ? 2 : 1;
   const uint32_t work_w = (in.width + step - 1) / step, work_h = (in.height + step - 1) / step;
   const uint32_t pw = RoundUp16(work_w), ph = RoundUp16(work_h);

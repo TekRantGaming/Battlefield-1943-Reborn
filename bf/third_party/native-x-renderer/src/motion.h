@@ -42,6 +42,21 @@ class ObjectMotion {
   // [from, to) of its register list and in the registers the view shares. Its own animation (bones) is elsewhere, so
   // then it moved only as its matrix says (D120).
   bool ChangedOnlyIn(const uint8_t* constants, const uint8_t* previous, uint32_t from, uint32_t to) const;
+  // The first register of Match's runs, outside [from, to), whose constants changed; -1 if none (D806's count).
+  int FirstChangedOutside(const uint8_t* constants, const uint8_t* previous, uint32_t from, uint32_t to) const;
+  // Right after Match returned `previous` (D813): whether one or two of the draw's registers the view does not share
+  // changed, none of them a matrix's translation beside a rotation's three registers (an object's world matrix moving
+  // without turning, D816): a value that follows the camera.
+  bool ChangedLikeACameraValue(const uint8_t* constants, const uint8_t* previous) const;
+  // D1004: whether Match would leave a draw of this key to the camera's motion without reading its constants (D812: the
+  // key drawn more than kMaxInstances times last frame). For the render thread, before it copies a draw's constants for
+  // the motion thread: it reads only the last frame's index, which nothing writes until EndFrame (called with the
+  // motion thread idle). False while NXR_MOTION_DUMP records, or with NXR_MOTION_CROWDED_COPY=1 (the copy as before,
+  // for A/B tests).
+  bool Crowded(uint64_t key) const;
+  // D1004: Match for a draw Crowded said is crowded (no constants given): its key kept for the next frame's count,
+  // nothing matched, as Match does for it.
+  void MatchCrowded(uint64_t key);
   // After the frame: its draws become the last frame's.
   void EndFrame();
 
@@ -55,7 +70,9 @@ class ObjectMotion {
     uint64_t limited = 0;     // draws past the frame's budget, compared with their kLimited closest only (D143)
     uint64_t match_ns = 0;    // time in Match
     uint32_t longest_key = 0; // the most draws of one key in a frame
+    uint64_t crowded = 0;     // draws not matched: their key drawn more than kMaxInstances times (D812)
   };
+  uint64_t CrowdedSoFar() const { return stats_.crowded; }  // (D1004's check: Match's D812 branch taken)
   Stats TakeStats() {
     Stats stats = stats_;
     stats_ = {};
@@ -116,15 +133,23 @@ class ObjectMotion {
   uint32_t current_ = 0;
   // A draw's runs of constants the view does not share, as positions [first, second) in its list (D122).
   std::vector<std::pair<uint32_t, uint32_t>> runs_;
+  // (Positions in the draw's register list, as runs_ holds them.)
+  bool Uses(uint32_t r) const;  // position r is in runs_ (not a register the view shares)
+  bool RotationAt(const uint8_t* constants, uint32_t s) const;  // positions s to s + 2 hold a rotation (D816)
   std::vector<uint8_t> scratch_;  // a draw's constants the view does not share, hashed (D143)
   std::vector<float> parts_;      // a key's draws' distances in their bounds (D143)
   // D143: a frame's matching past kBudgetNs compares the rest of its draws whole with their kLimited closest only.
   static constexpr uint64_t kBudgetNs = 2000000;
+  // D812: a key drawn more often than this last frame is not matched (plants, grass).
+  static constexpr uint32_t kMaxInstances = 16;
   static constexpr uint32_t kLimited = 4;
   uint64_t frame_match_ns_ = 0;
   std::vector<std::pair<float, uint32_t>> order_;
   // A draw's hash and bounds, without the shared registers (D143).
-  void Summarize(const uint8_t* constants, const uint8_t* registers, uint32_t count, uint64_t& hash, Bounds& bounds);
+  // with_bounds false (D808): only the hash; the bounds left invalid.
+  void Summarize(const uint8_t* constants, const uint8_t* registers, uint32_t count, uint64_t& hash, Bounds& bounds,
+                 bool with_bounds);
+  void SummarizeKept(uint64_t& hash, Bounds& bounds, bool with_bounds);  // of scratch_ (D818)
 
   // The registers the view shares (the last frame's), and this frame's count of them.
   std::bitset<256> shared_;

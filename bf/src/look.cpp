@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -368,8 +369,17 @@ class Listener : public rex::ui::WindowInputListener {
         bf1943::comms::Typing())
       return;
     // A move of two counts or more is the player's (a hand resting on the mouse jitters by one): the HUD's prompts
-    // show keys (game_menu.cpp NoteMatchDevice).
-    if (std::fabs(e.dx()) + std::fabs(e.dy()) >= 2.0f) bf1943::NoteMatchDevice(true);
+    // show keys (game_menu.cpp NoteMatchDevice). Since 17 Dec 2026 the switch notice and the controller's rumble follow
+    // it too (input_device.cpp), so a nudge no longer counts: 48 counts of such moves in a quarter of a second do (a
+    // look round is hundreds; a bumped desk a few).
+    if (const float moved = std::fabs(e.dx()) + std::fabs(e.dy()); moved >= 2.0f) {
+      static Clock::time_point window{};
+      static float travel = 0;
+      const Clock::time_point now = Clock::now();
+      if (now - window > std::chrono::milliseconds(250)) window = now, travel = 0;
+      travel += moved;
+      if (travel >= 48.0f) bf1943::NoteMatchDevice(true);
+    }
     if (bf1943::freecam::TakeMouse(e.dx(), e.dy())) return;  // the admin's free camera looks (free_cam.cpp)
     // The vertical speed against the horizontal (N5, docs/native-input.md; Bad Company 2's MouseSensitivityY beside
     // its X): on foot, in vehicles and in planes alike.
@@ -1310,11 +1320,15 @@ std::map<uint32_t, Watched> g_watched;
 bool PickWatched(const float from[3], std::array<float, 3>& p, std::array<float, 3>& step, uint32_t& entity) {
   std::lock_guard lock(g_watched_mutex);
   const uint64_t tick = bf1943::ClientTicks();
-  double best = 60.0 * 60.0;
+  // The nearest at any distance: within 60 m only, a player left at the base saw none once the bots had run to the
+  // flags (16 Dec 2026, upscalers-04812: the watch is the motion vectors' test of moving soldiers).
+  double best = std::numeric_limits<double>::max();
   bool found = false;
   for (const auto& [e, w] : g_watched) {
     const double v = std::hypot(double(w.step[0]), double(w.step[2])) * 60.0;
-    if (!w.foot || tick - w.tick > 10 || v < 2.5) continue;
+    // Above 12 m/s it is no run: a spawn or a respawn moves a soldier hundreds of metres in one tick, and the view
+    // was then put 8 m back from a point 60 such steps ahead, far outside the level (16 Dec 2026, upscalers-04812).
+    if (!w.foot || tick - w.tick > 10 || v < 2.5 || v > 12.0) continue;
     const double d2 = (w.p[0] - from[0]) * (w.p[0] - from[0]) + (w.p[2] - from[2]) * (w.p[2] - from[2]);
     if (d2 < best) best = d2, p = w.p, step = w.step, entity = e, found = true;
   }

@@ -23,7 +23,11 @@ vec3 Beads(vec2 q, float scale, float t, float amount, float span) {
   vec2 across = vec2(cos(turn), sin(turn));
   vec2 e = d + across * dot(d, across) * longer * -1.0;
   float edge = length(e) + size * 0.3 * (vnoise(g * 4.5 + rnd * 9.0) - 0.5);
+#ifndef OLD_LENS_BEAD_EDGE
+  float m = size > 0.0 ? (1.0 - smoothstep(size * 0.55, size, edge)) * show : 0.0;
+#else
   float m = smoothstep(size, size * 0.55, edge) * show;
+#endif
   return vec3(-d / max(size, 1e-3) * m, m);
 }
 vec3 Runners(vec2 q, float t, float amount) {
@@ -50,12 +54,21 @@ vec3 Runners(vec2 q, float t, float amount) {
   float dx = fx - 0.045 * sin(q.y * 8.0 + r2 * 20.0) * (0.5 + 0.5 * r1);
   float dy = (q.y - y * 1.2 + 0.1) * 16.0;
   vec2 d = vec2(dx, dy * 0.42);
+#ifndef OLD_LENS_RUN_EDGES
+  float head = 1.0 - smoothstep(0.06, 0.13, length(d));
+#else
   float head = smoothstep(0.13, 0.06, length(d));
+#endif
   float up = clamp(-dy / 7.0, 0.0, 1.0);
   float width = mix(0.115, 0.035, up);  // ("make the streaks a bit wider and less dark")
   float above = step(dy, 0.0);
+#ifndef OLD_LENS_RUN_EDGES
+  float trail = (1.0 - smoothstep(width * 0.4, width, abs(dx))) * above * (1.0 - up) * (1.0 - up) * 0.6;
+  float left = (1.0 - smoothstep(0.02, 0.05, length(vec2(dx, (fract(dy * 0.8 + r1) - 0.5) * 0.7)))) * step(dy, -0.6) * (1.0 - up) * 0.5;
+#else
   float trail = smoothstep(width, width * 0.4, abs(dx)) * above * (1.0 - up) * (1.0 - up) * 0.6;
   float left = smoothstep(0.05, 0.02, length(vec2(dx, (fract(dy * 0.8 + r1) - 0.5) * 0.7))) * step(dy, -0.6) * (1.0 - up) * 0.5;
+#endif
   return vec3(-d / 0.13 * head + vec2(-dx / width, 0.0) * trail, max(head, max(trail, left))) * show;
 }
 // D303: vnoise with its lattice repeating every `period` cells up and down (a whole number), for what slides on a clock.

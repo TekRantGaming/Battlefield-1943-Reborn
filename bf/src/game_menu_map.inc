@@ -82,12 +82,18 @@
     auto kept = [&](ImVec2 c, float margin) {
       return ImVec2(std::clamp(c.x, m0.x + margin, m1.x - margin), std::clamp(c.y, m0.y + margin, m1.y - margin));
     };
-    // ---- the picture (the sea's own blue until it is in the cache)
+    // ---- the picture (the sea's own blue until it is in the cache). A level variant or custom map (Wake Island Frozen,
+    // the map editor's) has no picture of its own: its base level's, as it is (MapPictureFolder; asked once a level).
     const fs::path dir = UserDir() / "cache" / "extracted" / "minimap";
+    static std::string picture_of, picture_folder;
+    if (folder != picture_of) {
+      picture_of = folder, picture_folder = folder.empty() ? std::string() : MapPictureFolder(folder);
+      if (picture_folder != folder) REXLOG_INFO("BF pause map: {} shows {}'s map picture", folder, picture_folder);
+    }
     d->AddRectFilled(m0, m1, IM_COL32(27, 49, 74, 255));
     ImVec2 uv0, uv1;
     int pw = 0, ph = 0;
-    if (!folder.empty() && kit::ImageFileUv(dir / (folder + ".png"), uv0, uv1, pw, ph) && pw > 1 && ph > 1) {
+    if (!picture_folder.empty() && kit::ImageFileUv(dir / (picture_folder + ".png"), uv0, uv1, pw, ph) && pw > 1 && ph > 1) {
       const float eu = 0.5f / float(pw), ev = 0.5f / float(ph);  // never the atlas's neighbour at the picture's edge
       // The picture has the world's +x to its left and +z up, 2048 m across: each corner of the map's square, in the
       // world, is a place in it.
@@ -175,7 +181,7 @@
         if (!letters) continue;
         const char letter[2] = {char('A' + p.letter), 0};
         const float lw = kit::TextWidth(f.ui_bold, st(12.75f), letter);
-        d->AddText(f.ui_bold, st(12.75f), ImVec2(c.x - lw * 0.5f, c.y - st(11) * 0.72f), kind == 0 ? kit::kInk : IM_COL32(255, 255, 255, 255), letter);
+        kit::AddText(d, f.ui_bold, st(12.75f), ImVec2(c.x - lw * 0.5f, c.y - st(11) * 0.72f), kind == 0 ? kit::kInk : IM_COL32(255, 255, 255, 255), letter);
       }
     }
     // Capture the Flag (ctf_ui.cpp, D322): each team's national flag where it is, at its base, with its carrier
@@ -209,11 +215,17 @@
     for (const MapPlayer& m : players) {
       const ImVec2 c = to_screen(m.x, m.z);
       if (c.x < m0.x || c.x > m1.x || c.y < m0.y || c.y > m1.y) continue;
+      // With Colour vision on, the palette's colours as checked (colour_vision.h): the new UI's recolouring would make
+      // Tritanopia's squad green its yellow. Off: as before.
+      kit::KeepColours keep_palette(cv::Recolouring() ? d : nullptr);
       // The squad's a brighter green (TekRantGaming, 18 Nov 2026), as the game's own icons now (squad_colors.cpp).
       // Since 29 Nov 2026 (GitHub issue 102) the Squad colour chosen in Settings, Gameplay, when it is not Radar green.
       ImU32 squad_fill = IM_COL32(70, 235, 90, 255);
       if (uint8_t rgb[3]; SquadColourChosen(rgb)) squad_fill = IM_COL32(rgb[0], rgb[1], rgb[2], 255);
-      const ImU32 fill = m.enemy ? IM_COL32(214, 58, 44, 255) : m.squad ? squad_fill : IM_COL32(66, 140, 232, 255);
+      if (cv::Recolouring()) squad_fill = cv::Im(cv::kSquad, squad_fill);  // colour vision (colour_vision.h)
+      const ImU32 fill = m.enemy ? cv::Im(cv::kEnemy, IM_COL32(214, 58, 44, 255))
+                         : m.squad ? squad_fill
+                                   : cv::Im(cv::kFriendly, IM_COL32(66, 140, 232, 255));
       arrow(c, m.fx * kFacing, m.fz * kFacing, st(6.5f), fill);
     }
     // ---- the player: where the camera is, and where it looks
@@ -234,6 +246,9 @@
     // ---- under the map: each point's letter in its owner's colour (only the colour with the letters off), and its
     // name
     {
+      // The names in the card's ink: the new UI's dark film card (no paper) its cream text (they were the paper's dark
+      // ink on it, too faint to read: TekRantGaming, 18 Dec 2026).
+      const ImU32 name_ink = !paper && kit::kNewUi ? kit::film::kText : kit::kInk;
       float lx = x0 + st(2), ly = m1.y + st(8);
       const float size = st(11), line = st(16);
       for (const CapturePoint& p : points) {
@@ -244,13 +259,13 @@
         const float w = st(15) + st(5) + kit::TextWidth(f.ui, size, name) + st(12);
         if (lx + w > x1 + st(2) && lx > x0 + st(2)) lx = x0 + st(2), ly += line;
         const ImVec2 c0(lx, ly), c1(lx + st(15), ly + st(12));
-        d->AddRectFilled(c0, c1, kind == 0 ? IM_COL32(250, 248, 240, 255) : kind == 1 ? IM_COL32(40, 96, 170, 255) : kit::kRed);
+        d->AddRectFilled(c0, c1, kind == 0 ? IM_COL32(250, 248, 240, 255) : kind == 1 ? cv::Im(cv::kFriendly, IM_COL32(40, 96, 170, 255)) : cv::Im(cv::kEnemy, kit::kRed));
         d->AddRect(c0, c1, kit::kInk, 0, 0, 1.0f);
         const float lw = kit::TextWidth(f.ui_bold, size, letter);
         if (letters)
-          d->AddText(f.ui_bold, size, ImVec2((c0.x + c1.x - lw) * 0.5f, ly + (st(12) - size * 1.45f) * 0.5f),
+          kit::AddText(d, f.ui_bold, size, ImVec2((c0.x + c1.x - lw) * 0.5f, ly + (st(12) - size * 1.45f) * 0.5f),
                      kind == 0 ? kit::kInk : IM_COL32(255, 255, 255, 255), letter);
-        d->AddText(f.ui, size, ImVec2(c1.x + st(5), ly + (st(12) - size * 1.45f) * 0.5f), kit::kInk, name.c_str());
+        kit::AddText(d, f.ui, size, ImVec2(c1.x + st(5), ly + (st(12) - size * 1.45f) * 0.5f), name_ink, name.c_str());
         lx += w;
       }
     }

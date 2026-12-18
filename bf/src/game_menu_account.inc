@@ -57,7 +57,7 @@
       // Break after a backslash when one is near the end of the line.
       if (i + n < t.size())
         if (const size_t bs = t.rfind('\\', i + n - 1); bs != std::string::npos && bs >= i + n / 2) n = bs - i + 1;
-      if (draw) d->AddText(f, size, ImVec2(at.x, y), col, t.substr(i, n).c_str());
+      if (draw) kit::AddText(d, f, size, ImVec2(at.x, y), col, t.substr(i, n).c_str());
       y += lh, i += n;
     }
     return y - at.y;
@@ -271,13 +271,13 @@
     const float tw = kit::TextWidth(f.typed, size, text);
     const float tx = centred ? (a.x + b.x - tw) * 0.5f : a.x + st(14);
     const float ty = (a.y + b.y) * 0.5f - size * 0.62f;
-    d->AddText(f.typed, size, ImVec2(tx, ty), kit::kInk, text.c_str());
+    kit::AddText(d, f.typed, size, ImVec2(tx, ty), kit::kInk, text.c_str());
     if (active && caret && std::fmod(ImGui::GetTime(), 1.0) < 0.6) {
       const float cx = tx + tw + st(2);
       d->AddRectFilled(ImVec2(cx, a.y + st(12)), ImVec2(cx + st(3), b.y - st(12)), kit::kInk);
     }
     if (!count.empty())
-      d->AddText(f.typed, st(12), ImVec2(b.x - st(10) - kit::TextWidth(f.typed, st(12), count), (a.y + b.y) * 0.5f - st(7)), kit::kInkFaint,
+      kit::AddText(d, f.typed, st(12), ImVec2(b.x - st(10) - kit::TextWidth(f.typed, st(12), count), (a.y + b.y) * 0.5f - st(7)), kit::kInkFaint,
                  count.c_str());
     return ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   }
@@ -422,7 +422,7 @@
             d->AddRectFilled(a, b, kit::kPaperLight);
             d->AddRect(a, b, kit::kBorder, 0, 0, st(1));
             const float tw = kit::TextWidth(f.typed, size, groups[i]);
-            d->AddText(f.typed, size, ImVec2((a.x + b.x - tw) * 0.5f, (a.y + b.y) * 0.5f - size * 0.6f), kit::kInk, groups[i].c_str());
+            kit::AddText(d, f.typed, size, ImVec2((a.x + b.x - tw) * 0.5f, (a.y + b.y) * 0.5f - size * 0.6f), kit::kInk, groups[i].c_str());
           }
         }
       }

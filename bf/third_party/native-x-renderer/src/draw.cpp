@@ -25,6 +25,7 @@
 #include "weapon_export.h"
 #include "wet_bake.h"
 #include "weapon_skin.h"
+#include "screen_comfort.h"  // FlashLevel (D1201)
 
 #include <rex/bit.h>
 #include <rex/system/interfaces/graphics.h>
@@ -70,6 +71,7 @@ REXCVAR_DEFINE_INT32(native_x_renderer_draw_log, 0, "NativeXRenderer",
 REXCVAR_DECLARE(int32_t, anisotropic_override);  // the SDK's: forced anisotropic filtering (textures.cpp)
 REXCVAR_DECLARE(bool, native_x_renderer_soft_shadows_alpha_tested);  // shadows.cpp (D258)
 REXCVAR_DECLARE(int32_t, native_x_renderer_msaa);
+REXCVAR_DECLARE(double, native_x_renderer_upscaler_mip_bias);  // renderer.cpp (D836)
 REXCVAR_DECLARE(bool, native_x_renderer_wet_item_sizes);  // renderer.cpp (D474)  // renderer.cpp's MsaaSetting (D265's load filter)
 REXCVAR_DEFINE_STRING(native_x_renderer_alpha_to_coverage, "blend", "NativeXRenderer",
                       "Alpha to coverage on targets without MSAA (D69, D114): auto (blend on surfaces the game draws "
@@ -558,6 +560,14 @@ void DrawPath::DetachTitle() {
 }
 
 DrawPath::~DrawPath() {
+  if (motion_thread_.joinable()) {  // D819
+    {
+      std::lock_guard<std::mutex> lock(motion_mutex_);
+      motion_stop_ = true;
+    }
+    motion_wake_.notify_all();
+    motion_thread_.join();
+  }
   if (save_thread_.joinable()) save_thread_.join();
   if (resolved_) resolved_->Watch(nullptr);  // before the guest memory mirror goes
 }
@@ -630,8 +640,14 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memo
   pipelines_->Initialize(render_device, buffers);
   if (!storage.empty()) OpenStorage(storage);
   if (!storage_) SetStoredPipelinesFinished();  // nothing stored to wait for (D134)
-  const std::string& alpha_to_coverage = REXCVAR_GET(native_x_renderer_alpha_to_coverage);
   tick_interpolation_ = REXCVAR_GET(native_x_renderer_tick_interpolation);  // D138
+  SetAlphaToCoverage(rex::cvar::GetFlagByName("native_x_renderer_alpha_to_coverage"));
+  return true;
+}
+
+// Each draw with the game's alpha to coverage reads these (DrawIndexed's state), so a change takes effect at the next
+// draw; its pipelines with the new blend are made as they are first needed (D951).
+void DrawPath::SetAlphaToCoverage(const std::string& alpha_to_coverage) {
   alpha_to_coverage_blend_.msaa = alpha_to_coverage != "dither";
   alpha_to_coverage_blend_.one = alpha_to_coverage == "blend";
   REXLOG_INFO("[native_x_renderer] alpha to coverage: {}",
@@ -639,7 +655,6 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memo
               : alpha_to_coverage_blend_.msaa ? "blended by alpha on surfaces with MSAA in the game (D69), the shader's "
                                                 "2x2 dither at 1x as on the console (D114)"
                                               : "the shader's 2x2 dither, as at 1x on the console");
-  return true;
 }
 
 namespace {
@@ -1742,6 +1757,11 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // its painted clouds as sprites (E20CB2628975A77D). With a sky of the renderer's own (sky.h) none is drawn; the
   // last two only into a target of the output's size (the effects layer keeps what else they may draw there).
   if (vertex_shader->GetUcodeDataHash() == 0x00AB67BFF5297087ull) {  // the sky dome: its camera (DomeCamera)
+    if (before_sky_dome_ && before_sky_dome_frame_ != device_->frames_presented()) {  // D829
+      before_sky_dome_frame_ = device_->frames_presented();
+      before_sky_dome_();
+      TargetsChanged();
+    }
     std::memcpy(dome_m_, &regs[rg::XE_GPU_REG_SHADER_CONSTANT_000_X], sizeof(dome_m_));
     dome_frame_ = device_->frames_presented();
   }
@@ -2029,6 +2049,17 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       pixel_modification.pixel.param_gen_interpolator = param_gen_position;
       pixel_modification.pixel.param_gen_point = uint32_t(guest_primitive_type == xenos::PrimitiveType::kPointList);
       pixel_modification.pixel.param_gen_texel_centre = param_gen_texel_centre_ ? 1 : 0;  // D164
+      // D802: drawn into a reduced view (an upscaling mode's, D49), the position reverts that target's own scale,
+      // given in the system constants (one translation for every mode, so a live switch needs no new shader, D804).
+      for (const HostTarget* t : targets) {
+        if (!t) continue;
+        pixel_modification.pixel.param_gen_reduced = t->reduced ? 1 : 0;
+        if (t->reduced) {
+          system_constants_.param_gen_reduced_scale_inv[0] = 1.0f / std::max(t->scale.x, 1e-3f);
+          system_constants_.param_gen_reduced_scale_inv[1] = 1.0f / std::max(t->scale.y, 1e-3f);
+        }
+        break;
+      }
     } else {
       pixel_modification.pixel.param_gen_enable = 0;
       pixel_modification.pixel.param_gen_interpolator = 0;
@@ -2157,12 +2188,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     ++stats_.failed;
     return false;
   }
-  if (param_gen && sized->reduced) {
-    // The translated shaders revert the render scale in the pixel position they read (D37), not the reduced
-    // one: such a draw reads positions off by their ratio. None of POTCAWE's does (D49).
-    NATIVE_X_RENDERER_WARN_ONCE("[native_x_renderer] a pixel shader reads its pixel position in a view drawn at the reduced "
-                           "scale: the position is off by the ratio of the scales");
-  }
+  // D802: a pixel shader reading its pixel position in a reduced view reverts that view's scale (param_gen_reduced);
+  // before it, the position was off by the ratio of the scales (D49's limit, Battlefield 1943's smeared distance).
 
   // Pipeline state (VulkanPipelineCache::GetCurrentStateDescription, in DiligentCore terms).
   state.vertex_shader = host_vertex_shader;
@@ -2580,6 +2607,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   vertex_constants_.clear();
   vertex_registers_.clear();
   draw_vertex_shader_ = vertex_shader ? vertex_shader->GetUcodeDataHash() : 0;  // D310
+  // D551, D644: only a draw of the nearest depth range (the weapon's, 1 to about 0.013) can be one of the held flag's
+  // kept below: its constants kept and searched (HeldMatch), no other's. Every draw's were, some 3000 a frame, and
+  // holding the flag cost the render thread 4 ms a frame.
+  const bool held_range = held_on_ && viewport_info.z_min > 0.99f && viewport_info.z_max < 0.05f;
   pixel_constants_.clear();
   for (uint32_t stage = 0; stage < 2; ++stage) {
     profile.Mark(kStepConstCheck);
@@ -2591,7 +2622,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = (!stage && (object_motion_on_ || camera_vote_on_ || tick_interpolation_ || model_lamp_counts_ ||
                             (hud_classify_ && aspect_box_))) ||
-                planar_on_ || blocker_keep_ || held_on_ ||  // (D304: the blocker map's as the planar's; D551)
+                planar_on_ || blocker_keep_ || held_range ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
     std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
     uint8_t* const mapped_start = out;
@@ -2691,7 +2722,47 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     // A run of consecutive constants at a time (the register file holds them in order): a shader's constants are
     // mostly whole ranges (matrices, bones, lights), and one copy per constant was a tenth of the renderer thread's
     // time in Kameo (D100).
-    for (uint32_t i = 0; i < 4; ++i) {
+    // D1703 (perf-ally-1218, 18 Dec 2026): with the constants kept (most draws: motion, the camera vote, planar...), each
+    // run was copied twice (to the mapped buffer and, by a byte vector's insert, to the kept copy) and the register
+    // list grown run by run: 0.73 us a draw on the ROG Ally (NXR_DRAW_PROFILE, 2,600 draws a frame), the largest step.
+    // Now the kept copy and the register list are sized once, each run copied once into them, and the mapped buffer
+    // (write-combined) written from the kept copy in one copy: the same bytes. NXR_AB_CONST_COPY=1: as before.
+    static const bool const_copy_before = [] {
+      const char* v = std::getenv("NXR_AB_CONST_COPY");
+      return v && *v == '1';
+    }();
+    const bool const_copy_once = keep && !const_copy_before;
+    if (const_copy_once) {
+      uint32_t registers = 0;
+      for (uint32_t i = 0; i < 4; ++i) registers += uint32_t(std::popcount(constants.float_bitmap[i]));
+      const size_t kept = kept_constants.size(), total = size_t(registers) * 16;
+      kept_constants.resize(kept + total);
+      uint8_t* to = kept_constants.data() + kept;
+      uint8_t* listed = nullptr;
+      if (!stage) {
+        const size_t had = vertex_registers_.size();
+        vertex_registers_.resize(had + registers);
+        listed = vertex_registers_.data() + had;
+      }
+      for (uint32_t i = 0; i < 4; ++i) {
+        uint64_t bits = constants.float_bitmap[i];
+        while (bits) {
+          const uint32_t start = uint32_t(std::countr_zero(bits));
+          const uint32_t count = uint32_t(std::countr_zero(~(bits >> start)));
+          bits &= count >= 64 ? 0 : ~(((uint64_t(1) << count) - 1) << start);
+          const uint32_t first_register = (i << 6) + start;
+          const size_t bytes = size_t(count) * 16;
+          std::memcpy(to, &regs[first + (first_register << 2)], bytes);
+          if (sized_constant >= first_register && sized_constant < first_register + count)
+            std::memcpy(to + size_t(sized_constant - first_register) * 16, host_size, 16);
+          if (listed) std::iota(listed, listed + count, uint8_t(first_register)), listed += count;
+          to += bytes;
+        }
+      }
+      if (total) std::memcpy(out, kept_constants.data() + kept, total);
+      out += total;
+    }
+    for (uint32_t i = 0; i < 4 && !const_copy_once; ++i) {
       uint64_t bits = constants.float_bitmap[i];
       while (bits) {
         uint32_t start = uint32_t(std::countr_zero(bits));
@@ -2859,8 +2930,11 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
 
   profile.Mark(kStepBindings);
   // Textures and samplers. Drawn at the reduced scale (D49), the samplers take the mip bias for it: log2 of
-  // the reduced scale over the render scale (NVIDIA's DLSS guide), for the detail the upscaler brings back.
-  float lod_bias = sized->reduced ? std::log2(sized->scale.x / scale_.x) : 0.0f;
+  // the reduced scale over the render scale, for the detail the upscaler brings back, and D836's -1 more (NVIDIA's
+  // DLSS guide and AMD's FSR 3.1 guide: log2(render / display) - 1.0; -1.585 at Quality, -2 at Performance).
+  float lod_bias = sized->reduced ? std::log2(sized->scale.x / scale_.x) +
+                                        std::clamp(float(REXCVAR_GET(native_x_renderer_upscaler_mip_bias)), -2.0f, 0.0f)
+                                  : 0.0f;
   // Each variable set only when its object changes (D82): in Kameo's first level 2 % of them do. With binding sets
   // (D111) the objects are listed instead, per stage the textures then the samplers, and the set for them found.
   bool bindings_changed = false;
@@ -3106,6 +3180,16 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // D190: the picture just after the sea's last draw, taken before the next draw that is not the sea's.
   if (sea_after_due_ && !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) TakeSeaAfter();
   profile.Mark(kStepRecord);
+  // D822: a sparse bind of the guest memory mirror since the last draw (D174: its first write into a 1 MB block, by
+  // this draw's uploads or a resolve) flushed the context: the targets, viewport and shader resources are bound and
+  // committed again. Skipped as unchanged (D30, D81, D82), a draw sharing the last one's binding set read its
+  // descriptors through whatever the new command buffer held: a GPU page fault on the ROG Ally at about one FSR 3
+  // spawn in five (radv "GPUVM fault ... SQC (data)", a draw of the game's after one that read its indices from the
+  // mirror).
+  if (memory_ && memory_->mirror_binds() != mirror_binds_seen_) {
+    mirror_binds_seen_ = memory_->mirror_binds();
+    TargetsChanged();
+  }
   // Record the draw. The targets are bound only when they change (D30).
   std::array<ITextureView*, 5> views{render_target_views[0], render_target_views[1], render_target_views[2],
                                      render_target_views[3], depth_view};
@@ -3121,7 +3205,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   }
   // D551: the held flag's draws, kept from the world's pass, drawn before the first person weapon's first draw (after
   // the game cleared the depth for it), so the hands and the flag hide each other.
-  held_match_ = HeldMatch();
+  held_match_ = held_range ? HeldMatch() : -1;
   if (weapon_draw_ && held_on_) {
     // NXR_HELD_LOG=1: the weapon pass's draws on a few frames: depth state and target (whether the hands test against
     // the flag's depth).
@@ -3808,6 +3892,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       KeepAoKeepOutDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
                         index_offset, index_type, primitives.host_draw_vertex_count);
   }
+  // D647: the rest of a vehicle: its treads (a mesh of their own), its tyres and gun (other draws at the body's place).
+  if ((surface_mask_snow_vehicles_ || blocker_skip_vehicles_) && output_sized && !weapon_draw_)
+    snow_vehicle_draw_ = SnowVehicleDraw(vertex_shader->GetUcodeDataHash(), primitives.guest_draw_vertex_count,
+                                         snow_vehicle_draw_);
   // D447, D448: a draw the surface weather's mask marks (foliage, roads, the white grass): kept, to mark where it is.
   if (surface_mask_on_ && output_sized && state.depth_enable && !weapon_draw_ && !vertex_registers_.empty() &&
       surface_mask_[0].hash) {
@@ -3819,6 +3907,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     if (surface_mask_vehicles_ && vehicle_draw_) channels |= 8;  // (D481: a vehicle is not the ground)
     channels &= surface_mask_channels_;  // (D475; D485's 16, the cloth's)
     if (surface_mask_snow_vehicles_ && snow_vehicle_draw_) channels |= 32;  // (D504: a vehicle, no lying snow on it)
+    if (surface_mask_snow_light_ && SnowLightDraw(vs, primitives.host_draw_vertex_count)) channels |= 64;  // D642
     if (channels)
       KeepSurfaceMaskDraw(*vertex_shader, vertex_modification.value, state, viewport, scissor_rect, index_buffer,
                           index_offset, index_type, primitives.host_draw_vertex_count, channels);
@@ -3945,44 +4034,45 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       uint32_t vertex_address, index_address, vertex_count, index_type;
     } key{vertex_shader->GetUcodeDataHash(), first_vertex_address, regs[rg::XE_GPU_REG_VGT_DMA_BASE],
           primitives.guest_draw_vertex_count, uint32_t(primitives.index_buffer_type)};
-    const uint8_t* matched = nullptr;
-    uint32_t count = uint32_t(vertex_registers_.size());
-    const uint8_t* previous = object_motion_.Match(XXH3_64bits(&key, sizeof(key)), vertex_constants_.data(),
-                                                   vertex_registers_.data(), count, &matched);
-    uint32_t matrix = 0;
-    bool transposed = false;
-    const Mat4d* reprojection = nullptr;
-    if (camera_vote_on_ && matched &&
-        CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data(), vertex_registers_.data(), count,
-                                     matrix, transposed)) {
-      reprojection = camera_vote_.Offer(CameraVote::MatrixAt(vertex_constants_.data(), matrix, transposed),
-                                        CameraVote::MatrixAt(matched, matrix, transposed));
-      // The world's depth range (the motion blur's): of a draw far enough to be the world's (not the weapon's view).
-      GtaoProjection offered;
-      if (GtaoProjection::FromMatrix(CameraVote::MatrixAt(vertex_constants_.data(), matrix, transposed), offered) &&
-          offered.far_plane() > 20.0f) {
-        vote_z_[0] = viewport_info.z_min, vote_z_[1] = viewport_info.z_max;
-      }
-    }
-    if (object_motion_on_ && previous && vertex_shader->GetTextureBindingsAfterTranslation().empty()) {
-      // D120: a draw that moved with the camera only (each object's own world-view-projection changes with the camera:
-      // GH Metallica's) needs no motion draw: its constants changed only in its matrix (and the view's shared ones, not
-      // in bones), and its matrix's reprojection is the camera's. Against the vote's leader now; the others against its
-      // winner when drawn.
-      if (reprojection &&
-          !object_motion_.ChangedOnlyIn(vertex_constants_.data(), previous, matrix, matrix + 4)) {
-        reprojection = nullptr;
-      }
-      Mat4d leader;
-      uint32_t votes = 0, offers = 0;
-      if (reprojection && camera_vote_.Result(leader, votes, offers) && votes >= kLeaderVotes && votes * 2 >= offers &&
-          CameraVote::WithinPx(*reprojection, leader, jitter_size_[0], jitter_size_[1], kCameraMotionPx)) {
-        ++stats_.motion_camera;
+    // D819: matched and voted on the motion thread (ProcessMotion), from a copy.
+    MotionJob job;
+    job.key = XXH3_64bits(&key, sizeof(key));
+    job.shader_hash = draw_vertex_shader_;
+    job.vertex_shader = vertex_shader;
+    job.vertex_modification = vertex_modification.value;
+    job.count = uint32_t(vertex_registers_.size());
+    job.no_textures = vertex_shader->GetTextureBindingsAfterTranslation().empty();
+    job.z_min = viewport_info.z_min, job.z_max = viewport_info.z_max;
+    job.jitter_size[0] = jitter_size_[0], job.jitter_size[1] = jitter_size_[1];
+    job.state = state;
+    job.viewport = viewport;
+    job.scissor = scissor_rect;
+    job.index_buffer = index_buffer;
+    job.index_offset = index_offset;
+    job.index_type = index_type;
+    job.vertex_count = primitives.host_draw_vertex_count;
+    // D1004: a key the motion thread will leave to the camera's motion unread (D812: drawn more than 16 times last
+    // frame, plants and grass) is queued without its constants: only its key, for next frame's count. Classic on
+    // Guadalcanal: 826 of a frame's 1320 such draws, each copied whole (up to 256 registers) on the render thread.
+    // NXR_MOTION_CROWDED_CHECK=1 (tests): copied and matched whole as before, and each draw Crowded named checked
+    // against Match's own D812 branch (the frame's end logs the count of disagreements).
+    static const bool check_crowded = [] {
+      const char* e = std::getenv("NXR_MOTION_CROWDED_CHECK");
+      return e && *e == '1';
+    }();
+    if (object_motion_.Crowded(job.key)) {
+      if (check_crowded) {
+        job.crowded_check = true;
       } else {
-        KeepMotionDraw(*vertex_shader, vertex_modification.value, state, previous, viewport, scissor_rect,
-                       index_buffer, index_offset, index_type, primitives.host_draw_vertex_count, reprojection);
+        job.crowded = true;
+        job.count = 0;
       }
+    } else if (check_crowded) {
+      job.crowded_check = false;
     }
+    QueueMotion(job, uint32_t(sizeof(system_constants_)), reinterpret_cast<const uint8_t*>(&system_constants_),
+                reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]),
+                reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]));
   }
   // NXR_SEA_TEX_LOG=1 (a diagnosis aid, the water's effects): each texture the sea's pixel shaders sample, once: the
   // fetch constant, format, size and address, and whether it is a resolve of the frame (its guest format, frame).
@@ -4009,11 +4099,12 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   }
   // D190: the sea's draws, for its reflection's mask (flat ground at the sea's height is not the sea: Guadalcanal's
   // base shone as puddles from the plane alone, run glass_fac).
-  if (own_sea_reflection_ && pixel_shader) {
+  // D837: kept for the upscaler's reactive mask as well (sea_mask_wanted_); the picture after it only for the reflection.
+  if ((own_sea_reflection_ || sea_mask_wanted_) && pixel_shader) {
     if (IsSeaShader(pixel_shader->GetUcodeDataHash())) {
       static uint32_t seen = 0, skipped = 0;
       if (output_sized) sea_seen_ = true;  // D252
-      if (output_sized && bound_[0]) {
+      if (output_sized && bound_[0] && own_sea_reflection_) {
         sea_after_due_ = true;
         sea_after_source_ = bound_[0]->GetTexture();
       }
@@ -4069,7 +4160,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   if (blocker_keep_ && output_sized && state.depth_enable && state.depth_write && !weapon_draw_ && binding_sets &&
       !(pixel_shader && IsSeaShader(pixel_shader->GetUcodeDataHash()))) {
     if (terrain_patch_) ++blocker_terrain_;
-    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_))  // (D507: no vehicle in it while it snows)
+    else if (!(blocker_skip_vehicles_ && snow_vehicle_draw_) &&  // (D507: no vehicle in it while it snows)
+             !(blocker_skip_grass_ && ao_keep_out_vs_[0] &&       // (D647: nor the undergrowth)
+               std::find(std::begin(ao_keep_out_vs_), std::end(ao_keep_out_vs_), vertex_shader->GetUcodeDataHash()) !=
+                   std::end(ao_keep_out_vs_)))
       KeepBlockerDraw(*vertex_shader, pixel_shader, state, scissor_rect, index_buffer, index_offset, index_type,
                       primitives.host_draw_vertex_count, blend_factors);
   }
@@ -4726,11 +4820,21 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
     if (at != 255 && at + 3u <= 256u) {
       const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
       auto q = [](float v, float step) { return int64_t(std::llround(double(v) / step)); };
-      uint64_t key = draw_vertex_shader_ * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
-      key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
-            0xBF58476D1CE4E5B9ull;
-      for (int64_t v : {q(c[3], 0.05f), q(c[7], 0.05f), q(c[11], 0.05f), q(c[0], 0.02f), q(c[2], 0.02f), q(c[8], 0.02f)})
-        key = (key ^ uint64_t(v)) * 0x94D049BB133111EBull, key ^= key >> 29;
+      // D641: by its mesh and its place, not by its shaders: a muzzle flash or an explosion lights what is near it with
+      // the game's other shaders for that frame, and the carrier's deck was a new model to this list, "moving" for half
+      // a second: gone from the map, and its snow with it (snow off the terrain lies only where the map has a top).
+      // (Indices made on the host have no place of their own: told apart by the shaders, as before.)
+      auto still_key = [&](bool by_place) {
+        uint64_t key = by_place && index_buffer == memory_->buffer()
+                           ? 0x9E3779B97F4A7C15ull
+                           : draw_vertex_shader_ * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+        key = (key ^ (uint64_t(vertex_count) << 32 |
+                      (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) * 0xBF58476D1CE4E5B9ull;
+        for (int64_t v : {q(c[3], 0.05f), q(c[7], 0.05f), q(c[11], 0.05f), q(c[0], 0.02f), q(c[2], 0.02f), q(c[8], 0.02f)})
+          key = (key ^ uint64_t(v)) * 0x94D049BB133111EBull, key ^= key >> 29;
+        return key;
+      };
+      const uint64_t key = still_key(blocker_by_place_);
       const uint64_t frame = device_->frames_presented();
       if (blocker_still_.size() > 32768) {
         for (auto it = blocker_still_.begin(); it != blocker_still_.end();)
@@ -4740,7 +4844,27 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
       BlockerStill& s = blocker_still_[key];
       if (!s.last || s.last + 3 < frame) s.first = frame;  // (new here, or back after a while)
       s.last = frame;
-      if (frame - s.first < 30) {
+      // D643: a model back in view at the very place it stood at rest (the view turned away from it and back) is at rest
+      // at once: its snow was missing half a second.
+      const bool moving = frame - s.first < 30 && !(blocker_by_place_ && s.rested);
+      if (!moving) s.rested = true;
+      // NXR_SNOW_STILL_TRACE=1 (a diagnosis aid): what D641 is about: a model at rest by its place and left out by its
+      // shaders, one line for each pair of shaders it comes with.
+      static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
+      if (trace) {
+        static std::unordered_map<uint64_t, BlockerStill> places;
+        static std::unordered_set<uint64_t> said;
+        if (places.size() > 65536) places.clear();
+        BlockerStill& p = places[still_key(true)];
+        if (!p.last || p.last + 3 < frame) p.first = frame;
+        p.last = frame;
+        if (moving && frame - p.first >= 30 && said.size() < 4096 &&
+            said.insert(draw_vertex_shader_ * 31 ^ pixel_shader->GetUcodeDataHash() ^ (uint64_t(vertex_count) << 40)).second)
+          REXLOG_INFO("[native_x_renderer] blocker map: frame {}: at rest for {} frames at {:.1f} {:.1f} {:.1f}, but left out "
+                      "as moving: VS {:016X} PS {:016X}, {} vertices", frame, frame - p.first, c[3], c[7], c[11],
+                      draw_vertex_shader_, pixel_shader->GetUcodeDataHash(), vertex_count);
+      }
+      if (moving) {
         ++blocker_moving_;
         return;
       }
@@ -4750,7 +4874,10 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
   // in the guest's memory (the same every frame; indices made on the host have no such place, and models alike share a
   // slice); it keeps the slice it was given when first seen, the one with the fewest draws the frame before.
   if (blocker_slices_ > 1) {
-    uint64_t key = vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
+    // (D641: by its mesh alone, so a frame lit by a flash does not move it to another slice, past or still to come.)
+    uint64_t key = blocker_by_place_ && index_buffer == memory_->buffer()
+                       ? 0x9E3779B97F4A7C15ull
+                       : vertex_shader.GetUcodeDataHash() * 0x9E3779B97F4A7C15ull ^ pixel_shader->GetUcodeDataHash();
     key = (key ^ (uint64_t(vertex_count) << 32 | (index_buffer == memory_->buffer() ? (index_offset & 0xFFFFFFFFull) : 0ull))) *
           0xBF58476D1CE4E5B9ull;
     key ^= key >> 31;
@@ -4812,7 +4939,7 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
   Pipeline* pipeline = pipelines_->Get(map, vertex_shader, pixel_shader, &created);
   if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
   if (!pipeline || !pipelines_->Ready(*pipeline) || !pipeline->binding_sets_on) {
-    ++blocker_not_ready_;
+    ++blocker_not_ready_, ++blocker_missing_;
     return;
   }
   PlanarDraw draw{pipeline, blocker_data_.size(), uint32_t(vertex_constants_.size()), uint32_t(pixel_constants_.size()),
@@ -5234,10 +5361,226 @@ bool DrawPath::EnsureMotionPixelShader() {
   return true;
 }
 
+void DrawPath::QueueMotion(MotionJob job, uint32_t system_size, const uint8_t* system, const uint8_t* bool_loop,
+                           const uint8_t* fetch) {
+  if (!motion_thread_.joinable()) {
+    motion_stop_ = false;
+    motion_thread_ = std::thread([this] { MotionWorker(); });
+  }
+  if (!motion_filling_) {
+    std::lock_guard<std::mutex> lock(motion_mutex_);
+    if (!motion_free_.empty()) {
+      motion_filling_ = std::move(motion_free_.back());
+      motion_free_.pop_back();
+    } else {
+      motion_filling_ = std::make_unique<MotionBatch>();
+    }
+  }
+  MotionBatch& batch = *motion_filling_;
+  job.at = batch.data.size();
+  ++stats_.motion_queued;
+  if (job.crowded) {  // D1004: nothing of it copied
+    ++stats_.motion_queued_crowded;
+    batch.jobs.push_back(job);
+    motion_queued_ = true;
+    if (batch.jobs.size() >= 32) {
+      std::lock_guard<std::mutex> lock(motion_mutex_);
+      motion_queue_.push_back(std::move(motion_filling_));
+      motion_wake_.notify_one();
+    }
+    return;
+  }
+  const size_t constants = 16 * size_t(job.count);
+  // D839: the system, bool and loop, and fetch constants only for a draw that can get a motion draw (DrainMotion's
+  // KeepMotionDraw reads them; ProcessMotion keeps only a draw whose vertex shader samples no textures, with object
+  // motion on). Matching and the camera vote read the vertex constants and registers alone. 2590 draws a frame on
+  // Guadalcanal copied about 1.5 KB more each for nothing.
+  const bool extra = object_motion_on_ && job.no_textures;
+  batch.data.resize(job.at + constants + job.count +
+                    (extra ? system_size + kBoolLoopConstantsSize + kFetchConstantsSize : 0));
+  stats_.motion_queue_bytes += batch.data.size() - job.at;
+  uint8_t* out = batch.data.data() + job.at;
+  std::memcpy(out, vertex_constants_.data(), constants), out += constants;
+  std::memcpy(out, vertex_registers_.data(), job.count), out += job.count;
+  if (extra) {
+    std::memcpy(out, system, system_size), out += system_size;
+    std::memcpy(out, bool_loop, kBoolLoopConstantsSize), out += kBoolLoopConstantsSize;
+    std::memcpy(out, fetch, kFetchConstantsSize);
+  }
+  batch.jobs.push_back(job);
+  motion_queued_ = true;
+  // Given in batches of 32 (a lock and a wake a batch, not a draw).
+  if (batch.jobs.size() >= 32) {
+    std::lock_guard<std::mutex> lock(motion_mutex_);
+    motion_queue_.push_back(std::move(motion_filling_));
+    motion_wake_.notify_one();
+  }
+}
+
+void DrawPath::MotionWorker() {
+  std::unique_lock<std::mutex> lock(motion_mutex_);
+  for (;;) {
+    motion_wake_.wait(lock, [this] { return motion_stop_ || !motion_queue_.empty(); });
+    if (motion_queue_.empty()) return;  // stopped
+    std::unique_ptr<MotionBatch> batch = std::move(motion_queue_.front());
+    motion_queue_.erase(motion_queue_.begin());
+    motion_busy_ = true;
+    lock.unlock();
+    for (uint32_t i = 0; i < uint32_t(batch->jobs.size()); ++i) ProcessMotion(*batch, i);
+    lock.lock();
+    motion_done_.push_back(std::move(batch));
+    motion_busy_ = false;
+    if (motion_queue_.empty()) motion_idle_.notify_all();
+  }
+}
+
+void DrawPath::DrainMotion() {
+  if (!motion_queued_) return;
+  motion_queued_ = false;
+  std::vector<std::unique_ptr<MotionBatch>> done;
+  const auto wait_start = std::chrono::steady_clock::now();
+  {
+    std::unique_lock<std::mutex> lock(motion_mutex_);
+    if (motion_filling_ && !motion_filling_->jobs.empty()) {
+      motion_queue_.push_back(std::move(motion_filling_));
+      motion_wake_.notify_one();
+    }
+    motion_idle_.wait(lock, [this] { return motion_queue_.empty() && !motion_busy_; });
+    done.swap(motion_done_);
+  }
+  const auto keep_start = std::chrono::steady_clock::now();
+  stats_.motion_wait_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(keep_start - wait_start).count());
+  // The worker is idle: what it found, read here; the moved draws' motion draws made on this thread, in order.
+  stats_.motion_camera += motion_counts_.camera;
+  stats_.motion_no_matrix += motion_counts_.no_matrix;
+  stats_.motion_other_registers += motion_counts_.other_registers;
+  stats_.motion_not_camera += motion_counts_.not_camera;
+  stats_.motion_small_change += motion_counts_.small_change;
+  motion_counts_ = {};
+  for (const MotionKept& kept : motion_kept_) {
+    const MotionJob& job = kept.batch->jobs[kept.job];
+    const uint8_t* data = kept.batch->data.data() + job.at;
+    KeepMotionDraw(*job.vertex_shader, job.vertex_modification, job.state, kept.previous, job.viewport, job.scissor,
+                   job.index_buffer, job.index_offset, job.index_type, job.vertex_count,
+                   kept.has_reprojection ? &kept.reprojection : nullptr, data, job.count,
+                   data + 16 * size_t(job.count) + job.count);
+  }
+  motion_kept_.clear();
+  stats_.motion_keep_ns += uint64_t(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - keep_start).count());
+  std::lock_guard<std::mutex> lock(motion_mutex_);
+  for (auto& batch : done) {
+    batch->jobs.clear();
+    batch->data.clear();
+    motion_free_.push_back(std::move(batch));
+  }
+}
+
+void DrawPath::ProcessMotion(const MotionBatch& batch, uint32_t index) {
+  const MotionJob& job = batch.jobs[index];
+  if (job.crowded) {  // D1004: as Match's own D812 branch (no match, no vote, no motion draw)
+    object_motion_.MatchCrowded(job.key);
+    return;
+  }
+  const uint8_t* constants = batch.data.data() + job.at;
+  const uint8_t* registers = constants + 16 * size_t(job.count);
+  const uint32_t count = job.count;
+  const uint8_t* matched = nullptr;
+  const uint64_t crowded_before = object_motion_.CrowdedSoFar();
+  const uint8_t* previous = object_motion_.Match(job.key, constants, registers, count, &matched);
+  {  // D1004's check (NXR_MOTION_CROWDED_CHECK=1: every draw goes through Match): Crowded's answer against Match's
+    static const bool check_crowded = std::getenv("NXR_MOTION_CROWDED_CHECK") && *std::getenv("NXR_MOTION_CROWDED_CHECK") == '1';
+    if (check_crowded) {
+      ++crowded_checked_;
+      if (job.crowded_check != (object_motion_.CrowdedSoFar() != crowded_before)) ++crowded_wrong_;
+    }
+  }
+  uint32_t matrix = 0;
+  bool transposed = false;
+  const Mat4d* reprojection = nullptr;
+  // D310: the camera matrix the shader's own constant table names (FindMatrix for a shader the table does not list).
+  // NXR_VOTE_LOG=<from view>,<views> (tests): each draw of those views' votes, what it offered.
+  static const std::pair<uint64_t, uint64_t> vote_log = [] {
+    unsigned long long from = 0, views = 0;
+    const char* e = std::getenv("NXR_VOTE_LOG");
+    if (e && std::sscanf(e, "%llu,%llu", &from, &views) == 2) return std::pair<uint64_t, uint64_t>{from, views};
+    return std::pair<uint64_t, uint64_t>{0, 0};
+  }();
+  const bool log_vote = vote_log.second && vote_views_ >= vote_log.first && vote_views_ < vote_log.first + vote_log.second;
+  const bool found = camera_vote_on_ && matched &&
+                     CameraVote::FindCameraMatrix(job.shader_hash, constants, registers, count, matrix, transposed);
+  if (log_vote && !found) {
+    REXLOG_INFO("[native_x_renderer] vote {}: draw {:016X} vs {:016X}: {}", vote_views_, job.key, job.shader_hash,
+                matched ? "no camera matrix" : "no match last frame");
+  }
+  if (found) {
+    reprojection = camera_vote_.Offer(CameraVote::MatrixAt(constants, matrix, transposed),
+                                      CameraVote::MatrixAt(matched, matrix, transposed));
+    if (log_vote && reprojection) {
+      const Mat4d& r = *reprojection;
+      GtaoProjection pc, pp;
+      const bool hc = GtaoProjection::FromMatrix(CameraVote::MatrixAt(constants, matrix, transposed), pc);
+      const bool hp = GtaoProjection::FromMatrix(CameraVote::MatrixAt(matched, matrix, transposed), pp);
+      REXLOG_INFO("[native_x_renderer] vote {}: draw {:016X} vs {:016X} c{}{} z {:.5f}-{:.5f}: r {:.4f} {:.4f} {:.4f} "
+                  "{:.4f} | {:.4f} {:.4f} {:.4f} {:.4f} | {:.4f} {:.4f} {:.4f} {:.4f} | {:.4f} {:.4f} {:.4f} {:.4f}; "
+                  "this a {:.6f} b {:.6f} px {:.5f} py {:.5f} far {:.1f}{}; last a {:.6f} b {:.6f} px {:.5f} py {:.5f} far {:.1f}{}",
+                  vote_views_, job.key, job.shader_hash, matrix, transposed ? "t" : "", job.z_min, job.z_max, r[0],
+                  r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], pc.a,
+                  pc.b, pc.px, pc.py, pc.far_plane(), hc ? "" : " (none)", pp.a, pp.b, pp.px, pp.py, pp.far_plane(),
+                  hp ? "" : " (none)");
+    }
+    // The world's depth range (the motion blur's): of a draw far enough to be the world's (not the weapon's view).
+    GtaoProjection offered;
+    if (GtaoProjection::FromMatrix(CameraVote::MatrixAt(constants, matrix, transposed), offered)) {
+      if (offered.far_plane() > 20.0f) {
+        vote_z_[0] = job.z_min, vote_z_[1] = job.z_max;
+        vote_projection_[0] = offered.a, vote_projection_[1] = offered.b;  // D827
+        vote_projection_[2] = offered.px, vote_projection_[3] = offered.py;
+      } else {
+        weapon_vote_z_[0] = job.z_min, weapon_vote_z_[1] = job.z_max;
+        weapon_projection_[0] = offered.a, weapon_projection_[1] = offered.b;
+        weapon_projection_[2] = offered.px, weapon_projection_[3] = offered.py;
+      }
+    }
+  }
+  if (!object_motion_on_ || !previous || !job.no_textures) return;
+  // D120: a draw that moved with the camera only (each object's own world-view-projection changes with the camera:
+  // GH Metallica's) needs no motion draw: its constants changed only in its matrix (and the view's shared ones, not
+  // in bones), and its matrix's reprojection is the camera's. Against the vote's leader now; the others against its
+  // winner when drawn.
+  // D813: without a perspective matrix of its own (the camera's in the view's shared registers) and changed in one or
+  // two registers only, it is not an object that moved (a turning world matrix is 3 or 4 registers, a skeleton
+  // dozens) but one whose value follows the camera (a distance, a fade): the camera's motion. 168 motion draws a
+  // frame on Guadalcanal on the ROG Ally were such. Not a world matrix that only moved (D816: a vehicle driving
+  // straight changes only its translation's one or two registers).
+  if (!reprojection && object_motion_.ChangedLikeACameraValue(constants, previous)) {
+    ++motion_counts_.small_change;
+    ++motion_counts_.camera;
+    return;
+  }
+  if (!reprojection) {
+    ++motion_counts_.no_matrix;
+  } else if (const int r = object_motion_.FirstChangedOutside(constants, previous, matrix, matrix + 4); r >= 0) {
+    reprojection = nullptr;
+    ++motion_counts_.other_registers;
+    ++motion_register_counts_[size_t(r) & 255];
+  }
+  Mat4d leader;
+  uint32_t votes = 0, offers = 0;
+  if (reprojection && camera_vote_.Result(leader, votes, offers) && votes >= kLeaderVotes && votes * 2 >= offers &&
+      CameraVote::WithinPx(*reprojection, leader, job.jitter_size[0], job.jitter_size[1], kCameraMotionPx)) {
+    ++motion_counts_.camera;
+    return;
+  }
+  if (reprojection) ++motion_counts_.not_camera;
+  motion_kept_.push_back({&batch, index, previous, reprojection != nullptr, reprojection ? *reprojection : Mat4d{}});
+}
+
 void DrawPath::KeepMotionDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
                               const uint8_t* previous_constants, const Viewport& viewport, const Rect& scissor,
                               IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
-                              uint32_t vertex_count, const Mat4d* reprojection) {
+                              uint32_t vertex_count, const Mat4d* reprojection, const uint8_t* constants,
+                              uint32_t register_count, const uint8_t* extra) {
   if (!EnsureMotionPixelShader()) return;
   // Made on a worker thread once the draw's own vertex shader is ready; until then, and for a shader it
   // cannot be made for, the draw keeps the camera's motion.
@@ -5274,21 +5617,19 @@ void DrawPath::KeepMotionDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_mo
     frames_since_created_ = 0;
   }
   if (!pipeline || !pipelines_->Ready(*pipeline)) return;
-  MotionDraw draw{pipeline, motion_data_.size(), uint32_t(vertex_constants_.size()), viewport, scissor,
+  const uint32_t constants_size = 16 * register_count;
+  MotionDraw draw{pipeline, motion_data_.size(), constants_size, viewport, scissor,
                   previous_constants, index_buffer, index_offset, index_type, vertex_count,
                   reprojection != nullptr, reprojection ? *reprojection : Mat4d{}};
-  const rg::RegisterFile& regs = *registers_;
-  const auto* system = reinterpret_cast<const uint8_t*>(&system_constants_);
-  const auto* bool_loop = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]);
-  const auto* fetch = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]);
-  motion_data_.insert(motion_data_.end(), vertex_constants_.begin(), vertex_constants_.end());
-  motion_data_.insert(motion_data_.end(), system, system + sizeof(system_constants_));
-  motion_data_.insert(motion_data_.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
-  motion_data_.insert(motion_data_.end(), fetch, fetch + kFetchConstantsSize);
+  // (D819: as the draw had them, copied when it was queued: its float constants, then the system, bool/loop and fetch
+  // constants.)
+  motion_data_.insert(motion_data_.end(), constants, constants + constants_size);
+  motion_data_.insert(motion_data_.end(), extra, extra + sizeof(system_constants_) + kBoolLoopConstantsSize + kFetchConstantsSize);
   motion_draws_.push_back(draw);
 }
 
 uint32_t DrawPath::DrawObjectMotion(ITextureView* motion, ITextureView* depth) {
+  DrainMotion();  // D819
   const auto started = std::chrono::steady_clock::now();
   uint32_t drawn = 0;
   if (motion && depth && !motion_draws_.empty()) {
@@ -5299,6 +5640,14 @@ uint32_t DrawPath::DrawObjectMotion(ITextureView* motion, ITextureView* depth) {
     TargetsChanged();
     uploaded_frame_ = UINT64_MAX;  // its own bool/loop and fetch constants go into the draws' buffers (D81)
     memory_->PrepareForRead();
+    // D821: the buffers every motion draw shares (system, bool/loop, fetch and the motion constants) are mapped again
+    // only when a draw's differ from the last motion draw's (each map is a dynamic allocation and a recorded command:
+    // 1.2 ms a frame for about 240 motion draws on the ROG Ally). The first motion draw maps them all: the scene's
+    // draws used the same buffers.
+    std::vector<uint8_t>& last = motion_shared_last_;
+    const size_t shared_size = sizeof(system_constants_) + kBoolLoopConstantsSize + kFetchConstantsSize + 16;
+    last.assign(shared_size, 0);
+    bool first = true;
     for (const MotionDraw& draw : motion_draws_) {
       // D120: it moved with the camera only, the vote's winner.
       if (draw.has_reprojection && camera_winner_valid_ &&
@@ -5318,14 +5667,21 @@ uint32_t DrawPath::DrawObjectMotion(ITextureView* motion, ITextureView* depth) {
         MappedBuffer map(recorder, pipeline.previous_float_constants);
         std::memcpy(map.data(), draw.previous_constants, draw.constants_size);
       }
-      upload(system_constants_buffer_, sizeof(system_constants_));
-      upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
-      upload(fetch_constants_buffer_, kFetchConstantsSize);
-      {
-        const float ndc_to_pixels[4] = {0.5f * draw.viewport.Width, -0.5f * draw.viewport.Height, 0.0f, 0.0f};
-        MappedBuffer map(recorder, motion_constants_buffer_);
-        std::memcpy(map.data(), ndc_to_pixels, sizeof(ndc_to_pixels));
-      }
+      size_t at = 0;
+      auto shared = [&](IBuffer* buffer, const void* bytes, size_t size) {
+        if (first || std::memcmp(last.data() + at, bytes, size) != 0) {
+          MappedBuffer map(recorder, buffer);
+          std::memcpy(map.data(), bytes, size);
+          std::memcpy(last.data() + at, bytes, size);
+        }
+        at += size;
+      };
+      shared(system_constants_buffer_, data, sizeof(system_constants_)), data += sizeof(system_constants_);
+      shared(bool_loop_constants_buffer_, data, kBoolLoopConstantsSize), data += kBoolLoopConstantsSize;
+      shared(fetch_constants_buffer_, data, kFetchConstantsSize), data += kFetchConstantsSize;
+      const float ndc_to_pixels[4] = {0.5f * draw.viewport.Width, -0.5f * draw.viewport.Height, 0.0f, 0.0f};
+      shared(motion_constants_buffer_, ndc_to_pixels, sizeof(ndc_to_pixels));
+      first = false;
       recorder.Do([pso = pipeline.pso.RawPtr(), srb = pipeline.srb.RawPtr(), draw](IDeviceContext* context) {
         context->SetPipelineState(pso);
         context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -5790,6 +6146,15 @@ layout(set = 0, binding = 0) uniform XeMotionConstants {
 layout(location = 0) out vec4 out_color;
 void main() { out_color = vec4(1.0, 1.0, 1.0, 0.8) + k[0] * 0.0; }
 )";
+// D642: what the snow only speckles (channel 64): 0.2 in alpha (under what D481 and D485 read as not the ground or cloth).
+constexpr const char* kSurfaceMaskSnowLightPs = R"(#version 450
+layout(set = 0, binding = 0) uniform XeMotionConstants {
+  vec4 ndc_to_pixels;  // (the motion pass's; not used)
+  vec4 k[3];
+};
+layout(location = 0) out vec4 out_color;
+void main() { out_color = vec4(1.0, 1.0, 1.0, 0.2) + k[0] * 0.0; }
+)";
 // D485: the cloth's (channel 16): a half in alpha (the wet's darkening only, no run-off or puddle), 1 elsewhere.
 constexpr const char* kSurfaceMaskClothPs = R"(#version 450
 layout(set = 0, binding = 0) uniform XeMotionConstants {
@@ -5800,6 +6165,66 @@ layout(location = 0) out vec4 out_color;
 void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5) + k[0] * 0.0; }
 )";
 
+// D642: whether this draw is a part of a model the snow only speckles: one drawn at the place of a listed model (the
+// carrier's hull; its deck and its other parts are small draws of their own with the hull's world matrix, whose counts
+// alone could be another thing's). The places are the last two frames' (a part may be drawn before the hull).
+bool DrawPath::SnowLightDraw(uint64_t vs, uint32_t vertex_count) {
+  uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones)) return false;
+  const uint8_t at = world != 255 ? world : bones;  // (its first bone's, as the blocker map's, D427)
+  if (at == 255 || at + 3u > 256u) return false;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
+  const uint64_t frame = device_->frames_presented();
+  for (const auto& e : snow_light_models_) {
+    if (!e.vertex_count || e.vertex_count != vertex_count || (e.vertex_shader && e.vertex_shader != vs)) continue;
+    static std::set<std::pair<uint64_t, uint32_t>> said;
+    if (said.size() < 32 && said.insert({vs, vertex_count}).second)
+      REXLOG_INFO("[native_x_renderer] light snow (D642): a listed model: VS {:016X}, {} vertices, at {:.2f} {:.2f} {:.2f}",
+                  vs, vertex_count, c[3], c[7], c[11]);
+    SnowLightPlace* place = nullptr;
+    for (auto& p : snow_light_places_)
+      if (p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) place = &p;
+    if (!place)
+      place = std::min_element(std::begin(snow_light_places_), std::end(snow_light_places_),
+                               [](const SnowLightPlace& a, const SnowLightPlace& b) { return a.frame < b.frame; });
+    *place = {{c[3], c[7], c[11]}, frame + 1};
+    return true;
+  }
+  for (const auto& p : snow_light_places_)
+    if (p.frame && p.frame + 2 >= frame && std::abs(p.at[0] - c[3]) < 0.01f && std::abs(p.at[1] - c[7]) < 0.01f &&
+        std::abs(p.at[2] - c[11]) < 0.01f)
+      return true;
+  return false;
+}
+
+bool DrawPath::SnowVehicleDraw(uint64_t vs, uint32_t vertex_count, bool body) {
+  for (const auto& e : snow_bare_models_)
+    if (e.vertex_count && e.vertex_count == vertex_count && (!e.vertex_shader || e.vertex_shader == vs)) {
+      static std::set<uint32_t> said;
+      if (said.insert(vertex_count).second)
+        REXLOG_INFO("[native_x_renderer] snow off vehicles (D647): a listed part: VS {:016X}, {} vertices", vs, vertex_count);
+      return true;
+    }
+  uint8_t camera = 255, kind = 0, world = 255, bones = 255;
+  if (!CameraVote::ListedMatrices(vs, camera, kind, world, bones)) return body;
+  const uint8_t at = world != 255 ? world : bones;
+  if (at == 255 || at + 3u > 256u) return body;
+  const float* c = reinterpret_cast<const float*>(&(*registers_)[rg::XE_GPU_REG_SHADER_CONSTANT_000_X]) + at * 4;
+  const uint64_t frame = device_->frames_presented() + 1;
+  for (const auto& p : snow_vehicle_places_)
+    if (p.frame == frame && p.at[0] == c[3] && p.at[1] == c[7] && p.at[2] == c[11]) return true;
+  // NXR_SNOW_STILL_TRACE=1: where each vehicle stands, when it is first drawn there (to the metre).
+  static const bool trace = std::getenv("NXR_SNOW_STILL_TRACE") != nullptr;
+  if (trace && body) {
+    static std::set<std::array<int, 4>> told;
+    if (told.size() < 256 && told.insert({int(vertex_count), int(c[3]), int(c[7]), int(c[11])}).second)
+      REXLOG_INFO("[native_x_renderer] snow off vehicles (D647): a body of {} vertices at {:.1f} {:.1f} {:.1f}", vertex_count,
+                  c[3], c[7], c[11]);
+  }
+  if (body) snow_vehicle_places_[snow_vehicle_place_next_++ % std::size(snow_vehicle_places_)] = {{c[3], c[7], c[11]}, frame};
+  return body;
+}
+
 void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification,
                                    const PipelineState& state, const Viewport& viewport, const Rect& scissor,
                                    IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
@@ -5807,15 +6232,19 @@ void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vert
   if (surface_failed_ || surface_draws_.size() >= 8192) return;
   const bool vehicle = (channels & 32) != 0;  // D504 (before the cloth's: a vehicle is not cloth)
   const bool cloth = !vehicle && (channels & 16) != 0;  // D485
+  const bool snow_light = !vehicle && !cloth && (channels & 64) != 0;  // D642
   const uint8_t asked = channels;
-  if (cloth || vehicle) channels = uint8_t((channels | 8) & 15);
-  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_ : surface_ps_;
+  if (cloth || vehicle || snow_light) channels = uint8_t((channels | 8) & 15);
+  RefCntAutoPtr<IShader>& ps = vehicle ? surface_vehicle_ps_ : cloth ? surface_cloth_ps_
+                               : snow_light ? surface_snow_light_ps_ : surface_ps_;
   if (!ps) {
     const char* name = vehicle ? "NativeXRenderer surface mask vehicle PS"
                        : cloth ? "NativeXRenderer surface mask cloth PS"
+                       : snow_light ? "NativeXRenderer surface mask light snow PS"
                                : "NativeXRenderer surface mask PS";
     std::vector<uint32_t> spirv = CompileGlsl(
-        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs : kSurfaceMaskPs, name);
+        GlslStage::kPixel, vehicle ? kSurfaceMaskVehiclePs : cloth ? kSurfaceMaskClothPs
+                            : snow_light ? kSurfaceMaskSnowLightPs : kSurfaceMaskPs, name);
     if (!spirv.empty()) {
       ShaderCreateInfo info;
       info.Desc.Name = name;
@@ -6321,12 +6750,15 @@ float SkyReflectionLeft(const float* painted) {
 // of pixels took both their mips were from undefined derivatives: dotted lines along the heightmap's grid. Their
 // predication is the console's mask (SetQuadPredication). NXR_QUAD_PREDICATION=0 (tests): branches as before.
 bool QuadPredication(uint64_t pixel_shader_hash) {
-  static const bool off = [] {
+  // NXR_QUAD_PREDICATION (tests): 0 none, 2 every pixel shader (D922's A/B: the textures fetched in predicated code
+  // anywhere, not only the ground's), else the ground's.
+  static const char mode = [] {
     const char* v = std::getenv("NXR_QUAD_PREDICATION");
-    return v && *v == '0';
+    return v && (*v == '0' || *v == '2') ? *v : '1';
   }();
+  if (mode == '2') return true;
   // Wake Island's far terrain has one pixel shader of its own, not among the ground's (D241).
-  return !off && (GroundKind(pixel_shader_hash) != 0 || pixel_shader_hash == 0x0CA42FB2B62FA692ull);
+  return mode != '0' && (GroundKind(pixel_shader_hash) != 0 || pixel_shader_hash == 0x0CA42FB2B62FA692ull);
 }
 
 namespace {
@@ -6735,15 +7167,41 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     std::memcpy(at(0), v, sizeof(v));
     return;
   }
+  // D912: and the other maps' tints (D179, D201): Guadalcanal's 1CE8C9384750D860 and its variant on frames with an
+  // effect 062964B870D68445, Iwo Jima's and Coral Sea's 1106AB346E573399. Each draws the whole sky over the dome,
+  // opaque, its colour times colorScale.x (their disassembly, run gsky4: mul oC0.xyz1, r0.xyzz, c0.xxxx), as the dome
+  // does. Left out, with the renderer's sky off and day and night on (a server's Weather off, D254), the dome was
+  // dimmed for the night under them and those maps showed a daylit painted sky over the dark ground at 23 h.
   if (stage && outdoor_light_.on && outdoor_light_.game_sky && used(0) &&
       (shader_hash == 0x8ABF56776060E64Cull || shader_hash == 0xE059F66662ECF0A4ull ||
        shader_hash == 0x471C5A0705715DB7ull || shader_hash == 0x10FA030CD9308DE2ull ||
-       shader_hash == 0xE20CB2628975A77Dull)) {
+       shader_hash == 0xE20CB2628975A77Dull || shader_hash == 0x1CE8C9384750D860ull ||
+       shader_hash == 0x062964B870D68445ull || shader_hash == 0x1106AB346E573399ull)) {
     float v[4];
     std::memcpy(v, &regs[first], sizeof(v));
     v[0] *= outdoor_light_.painted[0], v[1] *= outdoor_light_.painted[1], v[2] *= outdoor_light_.painted[2];
     std::memcpy(at(0), v, sizeof(v));
     return;
+  }
+  // D1201 (Reduce flashing lights): what the effects add, their own light (muzzle flashes, explosions' fire and flash,
+  // tracers, sparks), at 55% (Reduced) or 30% (Minimal). The particle shaders of D195 below with additive blending, the
+  // muzzle flash on foot (1AA831CDF5B75782) and a plane's guns (CECF4C44CCC81788, D834). What they blend over the
+  // picture (smoke, dust) is left to D195. Off: one compare per draw.
+  if (stage && used(0) && FlashLevel() > 0 &&
+      (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
+       shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
+       shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
+       shader_hash == 0xDE60E17F72CE8181ull || shader_hash == 0xE20CB2628975A77Dull ||
+       shader_hash == 0x1AA831CDF5B75782ull || shader_hash == 0xCECF4C44CCC81788ull)) {
+    const uint32_t blend = regs[rg::XE_GPU_REG_RB_BLENDCONTROL0];
+    if (((blend >> 8) & 0x1F) == 1) {  // ONE: light of its own
+      float v[4];
+      std::memcpy(v, &regs[first], sizeof(v));
+      const float k = FlashLevel() == 2 ? 0.30f : 0.55f;
+      v[0] *= k, v[1] *= k, v[2] *= k;
+      std::memcpy(at(0), v, sizeof(v));
+      return;
+    }
   }
   // D195: the effects (the user, 18 Nov 2026: "Explosion, bullet, water traversal (running through the water) and
   // smoke effects are lit from the map's default lighting, resulting in them looking blinding white at night and in
@@ -7636,6 +8094,11 @@ void DrawPath::EndFrame() {
   if (guest_textures_) guest_textures_->BeginFrame(device_->frames_presented() + 1, device_->frames_completed());
   if (textures_) textures_->BeginFrame();
   // Object motion (D48): what DLAA did not draw (no main view this frame) is dropped.
+  DrainMotion();  // D819
+  if (crowded_checked_ && device_->frames_presented() % 600 == 0) {
+    REXLOG_INFO("[native_x_renderer] object motion: D1004 check: {} draws, the crowded answer differed from Match's in {}",
+                crowded_checked_, crowded_wrong_);
+  }
   object_motion_.EndFrame();
   motion_draws_.clear();
   motion_data_.clear();
@@ -7695,6 +8158,7 @@ void DrawPath::EndFrame() {
 }
 
 DrawPath::Stats DrawPath::TakeStats() {
+  DrainMotion();  // D819
   Stats stats = stats_;
   stats_ = {};
   frame_waited_ms_ = 0.0;
@@ -7728,6 +8192,7 @@ DrawPath::Stats DrawPath::TakeStats() {
   stats.motion_moved = motion.moved;
   stats.motion_candidates = motion.candidates;
   stats.motion_summarized = motion.summarized;
+  stats.motion_crowded = motion.crowded;
   stats.motion_match_ns = motion.match_ns;
   stats.motion_longest_key = motion.longest_key;
   return stats;

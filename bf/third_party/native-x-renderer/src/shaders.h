@@ -69,8 +69,12 @@ class ShaderCache {
   // translation or the shader creation failed (logged once).
   Diligent::IShader* GetHostShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
   // The motion vertex shader of a translation whose host shader is ready (spirv::MakeMotionVertexShader,
-  // D48), made on a worker thread the same way. Its motion outputs are at these locations.
-  static constexpr uint32_t kMotionPreviousLocation = 30, kMotionCurrentLocation = 31;
+  // D48), made on a worker thread the same way. Its motion outputs are at these locations. D908: 24 and 25, not 30
+  // and 31: a vertex shader's outputs may have 128 components in all, its built-ins (the position, the point size,
+  // any clip distances) among them, and location 31 took the sum to 133 (validation, VUID-RuntimeSpirv-Location-06272):
+  // undefined on drivers that keep to the limit, the objects' own motion lost or read from another output. The
+  // translator's interpolators are 0 to 16; a shader that uses these anyway gets no motion shader (as before).
+  static constexpr uint32_t kMotionPreviousLocation = 24, kMotionCurrentLocation = 25;
   Diligent::IShader* GetMotionShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
   // D419 (the Christmas event): the snow pixel shader of a translation whose host shader is ready
   // (spirv::MakeSnowPixelShader: the particles' colour made a cold white of their own light), made on a worker thread

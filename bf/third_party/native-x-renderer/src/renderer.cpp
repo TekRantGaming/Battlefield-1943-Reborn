@@ -37,7 +37,10 @@
 #include "wet_bake.h"
 #include "weapon_skin.h"
 #include "motion_blur.h"
+#include "screen_comfort.h"  // D1201, D1211
 #include "upscaler.h"
+#include "capture.h"
+#include "gpu_span.h"
 #include "fsr.h"
 #include "xess.h"
 #include "framegen.h"
@@ -45,6 +48,7 @@
 #include "blit.h"
 #include "christmas.h"
 #include "christmas_ice.h"  // D602
+#include "ground_decal.h"  // the sand drawing (SetGroundDecal)
 #include "christmas_look.h"
 #include "christmas_models.h"
 #include "xmas_boss.h"
@@ -98,6 +102,7 @@
 #include <condition_variable>
 #include <set>
 #include <span>
+#include <cctype>
 #include <string>
 
 #include <xxhash.h>
@@ -176,6 +181,14 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_deck_depth, -1.0, "NativeXRenderer
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_shear, -1.0, "NativeXRenderer",
                       "How far the clouds' tops lean downwind, metres a metre up; below 0, from the wind (none to 30%, "
                       "0.45 at a gale) (D297)");
+// D654: the cloud layers by the weather, up to the cirrus. The weather is the match's (world_sync.cpp sets it).
+REXCVAR_DEFINE_INT32(native_x_renderer_cloud_weather, -1, "NativeXRenderer",
+                     "The weather the cloud layers are for: 0 fair, 1 rain and thunderstorm, 2 hurricane, 3 snow and "
+                     "blizzard, 4 dust and sandstorm; -1 from the weather here and the temperature (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_mid, -1.0, "NativeXRenderer",
+                      "The middle clouds' cover (altocumulus, altostratus), 0 to 1; below 0, the weather's (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_high, -1.0, "NativeXRenderer",
+                      "The high clouds' cover (cirrus, cirrostratus), 0 to 1; below 0, the weather's (D654)");
 // D298: the rain where the rain cloud is and the ground's wetness from it (the sky's rain map). Not synced to the match.
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_rain_here, -1.0, "NativeXRenderer",
                       "The rain falling everywhere, 0 none to 1 heavy; below 0, where the rain clouds and the storm are (D298)");
@@ -226,6 +239,15 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_shadows, true, "NativeXRenderer",
                     "The clouds cast their shadows on the ground by day (D214)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_lightning, true, "NativeXRenderer",
                     "Lightning: a storm's flashes in the clouds, on the fog and on the ground");
+REXCVAR_DEFINE_BOOL(native_x_renderer_cloud_history_depth, true, "NativeXRenderer",
+                    "D651: the clouds of the frames before are looked up where each cloud was, by its distance, the eye's "
+                    "way and the drift (off: by direction alone, so near clouds smear as the eye moves)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_lightning_shared, true, "NativeXRenderer",
+                    "D649: with no storm on, a lightning strike is at one place in the world for every player (off: "
+                    "placed from the middle of the 4 km square each player is in)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_thunder_shelter, true, "NativeXRenderer",
+                    "D649: thunder and the rain's single hits follow the shelter you are in as they sound (off: the "
+                    "shelter at the moment they began)");
 REXCVAR_DEFINE_INT32(native_x_renderer_lightning_step, -1, "NativeXRenderer",
                      "D521: the lightning by a storm's intensity, set by the match's climate: -1 by the weather, 0 "
                      "none, 1 distant thunder only, 2 in the clouds only, 3 bolts too, 4 more bolts");
@@ -363,7 +385,8 @@ REXCVAR_DEFINE_BOOL(native_x_renderer, false, "NativeXRenderer",
                     "in the library; a game that is ready turns it on in its own configuration (POTCAWE: D56). "
                     "If it cannot start, the Xenos path draws");
 REXCVAR_DEFINE_STRING(native_x_renderer_antialiasing, "smaa", "NativeXRenderer",
-                      "Antialiasing (read at startup): smaa or fxaa on the finished scene, before the HUD (needs the "
+                      "Antialiasing (taken at once when it changes, D804): smaa or fxaa on the finished scene, before "
+                      "the HUD (needs the "
                       "game's profile to name the scene's resolve); dlaa, NVIDIA DLSS at the render resolution before "
                       "the game's post-processing (needs the game's hooks to mark its views; SMAA where DLSS is not "
                       "available); or off. Experimental, not finished (D53): dlss_quality, dlss_balanced, "
@@ -454,6 +477,43 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_roads_smooth, true, "NativeXRenderer"
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_no_lightning, true, "NativeXRenderer",
                     "D457: no lightning in snow: the strikes, the sky's flash and the thunder thin out as what falls "
                     "turns to snow (all up to 15% snow, none from 85%). Off: lightning by the storm alone, as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_reactive_mask, true, "NativeXRenderer",
+                    "D825: the temporal upscalers given a reactive mask: where the game's blended draws (smoke, dust, "
+                    "fire, explosions, muzzle flashes) changed the view after its opaque draws, they take this frame's "
+                    "colour over their history, so those effects do not leave ghosts. FSR 3.1 takes it as its reactive "
+                    "mask, DLSS as its bias-current-colour mask (native_x_renderer_dlss_bias_mask). Read every frame");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_reactive_scale, 2.0, "NativeXRenderer",
+                      "D825: the reactive mask's value per unit of colour change (the largest channel's, 0 to 1), at "
+                      "most 0.9. Read every frame")
+    .range(0.0, 16.0);
+REXCVAR_DEFINE_BOOL(native_x_renderer_dlss_bias_mask, true, "NativeXRenderer",
+                    "D825: DLSS given the reactive mask as its bias-current-colour mask (native_x_renderer_reactive_mask "
+                    "on). Read every frame");
+REXCVAR_DEFINE_BOOL(native_x_renderer_upscaler_world_depth, true, "NativeXRenderer",
+                    "D824: the temporal upscalers (DLSS, FSR 3.1, XeSS, TAA) given the world's depth from before the "
+                    "first person weapon's draws cleared the view's: with the view's alone, on foot, the world had no "
+                    "depth for them (no parallax in the motion vectors, no moving object's own motion). Off: the "
+                    "view's depth as it is (read every frame)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_reactive_weapon, 1.0, "NativeXRenderer",
+                      "D830: nearer than this (metres) the reactive mask is 0: the first-person weapon, whose colour is "
+                      "drawn after the opaque end (0: off; read every frame)")
+    .range(0.0, 4.0);
+REXCVAR_DEFINE_BOOL(native_x_renderer_reactive_after_decals, true, "NativeXRenderer",
+                    "D829: the reactive mask's opaque colour kept just before the game's sky dome, after the view's "
+                    "decals (tyre tracks): off, at the opaque end as D825 (read every frame)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_reactive_before_effects, true, "NativeXRenderer",
+                    "D834: the reactive mask is what changed since the frame's first effect draw (the game's particles), "
+                    "the sky included, and 0 in a frame without one; off, since the sky dome as D829 (read every frame)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_reactive_sea, 0.5, "NativeXRenderer",
+                      "D837: with a temporal upscaler and the reactive mask, the sea's own value in it (its waves "
+                      "move with no motion of their own; 0 none, at most 0.9); needs the sea's reflection (its mask)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_reactive_weather, true, "NativeXRenderer",
+                    "D835: the weather's particles (the near rain and snow) added to the reactive mask, so the "
+                    "upscalers do not fade them into their history; off, as before (read every frame)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_motion_blur_world_depth, true, "NativeXRenderer",
+                    "D828: the motion blur reads the world's depth from before the first person weapon's draws cleared "
+                    "the view's (on foot the world blurred as if at the far plane, and nothing within about 21 m "
+                    "blurred). Off: the view's depth as it is (read every frame)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_particle_world_depth, true, "NativeXRenderer",
                     "D489: the weather's particles (streaks, drips, crowns, droplets, spots, jets, flakes, the bolt) "
                     "hidden by the world's depth as it was before the first person weapon's draws cleared it: they are "
@@ -555,6 +615,22 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_tops_soft, true, "NativeXRenderer",
                     "D508: the snow lying on the tops of what stands (fence rails, sandbag walls, a tank's tracks) found "
                     "softly: the blocker map's four texels round the point blended, its lookup pushed by the world's "
                     "noise, so no white 0.5 m blocks and stairs on the far fences. Off: the nearest texel's top");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_deck_light, true, "NativeXRenderer",
+                    "D642: no snow build-up on the aircraft carriers' decks, a light broken speckle of it only (the owner: "
+                    "\"keep snow build-up off of the carrier deck, and just give it a light splattering instead\"). Off: "
+                    "the build-up there too");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_edges_soft, true, "NativeXRenderer",
+                    "D646: the lying snow's edge on a coarse model (a rock's large flat faces) soft and broken: how much a "
+                    "face looks up is blended with its neighbours' within 0.45 m. Off: cut along the faces' edges");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_open_above, true, "NativeXRenderer",
+                    "D647: snow builds up only on a face with nothing directly over it (the owner: \"any build-up only "
+                    "happens on an upward face that doesn't directly have another face or mesh above it\"): what stands "
+                    "0.35 to 1.5 m over a model in the blocker map, and on models and by vehicles what the view shows "
+                    "from 8 cm to 1 m over it. Off: only what is 0.9 m over it or more");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_steady_tops, true, "NativeXRenderer",
+                    "D641: what stands in the snow's blocker map is known by its mesh and place, not its shaders: a muzzle "
+                    "flash's or an explosion's light swaps those, and the snow on a carrier's deck or a bridge went with "
+                    "every shot. Off: as before");
 REXCVAR_DEFINE_BOOL(native_x_renderer_snow_no_vehicle_lee, true, "NativeXRenderer",
                     "D507: while it snows the vehicles' bodies (the jeeps', tanks' and landing boat's) are left out of "
                     "the snow's blocker map (the owner: \"The snow particles look like they are drawing behind the "
@@ -828,6 +904,14 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_sharpness, -1.0, "NativeXRenderer",
                       "Sharpening when presenting, 0 to 1 (read at startup, D115): with bilinear AMD CAS, with fsr "
                       "FSR 1's RCAS, with nis NIS's own; 0 none; negative, the filter's default (bilinear none, fsr "
                       "RCAS at 0.2 stops, nis 0.5)");
+REXCVAR_DEFINE_STRING(native_x_renderer_dlss_preset, "", "NativeXRenderer",
+                      "D832: DLSS's model for every mode, NGX's render preset letter (J, K: transformer; L, M: "
+                      "transformer, lighter, NVIDIA's for Ultra Performance and Performance; E: the older CNN). Empty: "
+                      "NGX's default for the mode (K for Quality). Read while the game runs");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_upscaler_mip_bias, -1.0, "NativeXRenderer",
+                      "D836: added to the texture mip bias of the view drawn below the output's size for a temporal "
+                      "upscaler (log2 of the render over the output size): NVIDIA's DLSS guide and AMD's FSR 3.1 guide "
+                      "both give -1.0; 0 as before; read while the game runs");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_upscaler_sharpness, 0.0, "NativeXRenderer",
                       "With AMD FSR 4 or FSR 3.1 as the antialiasing (fsr4_*, fsr_*): AMD's own sharpening pass after "
                       "the upscale, 0 (off) to 1; read while the game runs");
@@ -867,6 +951,15 @@ namespace {
 using namespace internal;
 using namespace Diligent;
 
+// D832: native_x_renderer_dlss_preset's letter as NGX's render preset (NVSDK_NGX_DLSS_Hint_Render_Preset: E 5, F 6, J 10
+// to M 13); anything else 0, NGX's default for the mode. (G to I, N and O revert to the default in NGX: left out.)
+uint32_t DlssPreset() {
+  const std::string v = REXCVAR_GET(native_x_renderer_dlss_preset);
+  if (v.size() != 1) return 0;
+  const char c = char(std::toupper(static_cast<unsigned char>(v[0])));
+  return c == 'E' || c == 'F' || (c >= 'J' && c <= 'M') ? uint32_t(c - 'A' + 1) : 0;
+}
+
 constexpr uint32_t kRbCopyDestInfo = 0x231B;
 constexpr uint32_t kRbDepthClear = 0x231D;
 
@@ -884,6 +977,7 @@ Blitter g_blit;
 Overlay& g_overlay = *new Overlay;
 rex::ui::Window* g_window = nullptr;
 DisplayGamma g_gamma;  // the guest's display gamma ramp, applied when presenting (D36)
+ScreenComfort g_comfort;  // reduce flashing lights and colour vision, after the gamma ramp (D1201, D1211)
 Scaling g_scaling;     // the image scaled into the window by FSR 1 or NIS, and sharpened (D115)
 // D158: whether NIS runs on this GPU (-1 not asked, 0 no, 1 yes), and the GPU's name, for the game's menus.
 std::atomic<int> g_nis_support{-1};
@@ -941,6 +1035,8 @@ Diligent::RefCntAutoPtr<Diligent::ITexture> g_planar_color, g_planar_depth;
 bool g_planar_mode = false;         // Reflections: Planar this frame
 uint64_t g_planar_drawn_frame = 0;  // the frame it was last drawn (shown on the frames between)
 uint64_t g_night_world_frame = ~0ull;
+uint64_t g_reactive_kept_frame = ~0ull;  // D825: the frame the colour at the opaque end was kept in
+bool g_lens_after_upscale = false;  // D826: the lens waits for the temporal upscale (UpscaleScene)
 float g_night_world_uv[2] = {1.0f, 1.0f};  // the view's share of it
 // D163: the effects' layer (the game's half size pass of its emissive particles, copied with its mips), its frame.
 Diligent::RefCntAutoPtr<Diligent::ITexture> g_night_glow;
@@ -1166,6 +1262,7 @@ Ssgi g_ssgi;           // global illumination at the same moment, after the AO (
 bool g_ssgi_on = false;
 XmasBossDraw g_xmas_boss;  // the Christmas boss mode's tree monster and its things (xmas_boss.h)
 ChristmasIce g_ice;  // D602: Wake Island Frozen's ice (christmas_ice.h)
+GroundDecalPass g_ground_decal;  // a drawing in the ground (ground_decal.h): 1943 Reborn's sand drawing
 ChristmasDecorations g_christmas;  // D316: the Christmas event's snowmen and trees (christmas.h)
 GroundRings g_ground_rings;  // D322: the rings painted on the ground (ground_rings.h), after the Christmas pieces
 bool g_opaque_moment = false;  // the AO's moment exists (the main view found from the draws)
@@ -1852,6 +1949,11 @@ uint32_t g_tiled_width = 0, g_tiled_height = 0;
 uint32_t g_frames_presented = 0;
 // Frames the game has ended (OnFrameEnd, its thread): with g_frames_presented, how far the renderer's thread is behind.
 std::atomic<uint32_t> g_frames_captured{0};
+// D1702: g_frames_presented for other threads (the game's frame pacing: FramesAheadOfRenderer).
+std::atomic<uint32_t> g_frames_presented_shared{0};
+// D1702: frames whose present has returned (after the device's wait for the GPU to be at most kMaxFramesInFlight
+// frames behind), or that were ended hidden: with g_frames_captured, how far the game is ahead of the GPU's queue.
+std::atomic<uint32_t> g_frames_shown_shared{0};
 
 // The renderer's thread (D71): the commands the game's thread captures, run in order.
 CommandQueue g_queue;
@@ -1923,9 +2025,41 @@ struct FrameStats {
   uint32_t mirror_writes = 0;  // D140: resolves also written to the guest memory mirror
 } g_stats;
 
+// D1701 (perf-ally-1218, 18 Dec 2026): the GPU's time a frame and the renderer's own work a frame, the medians of the
+// last frames, for a game's frame pacing (RecentFrameCosts): both are busy times, so a pacer holding frames to them
+// never measures its own holds. Written on the renderer's thread, read on any.
+class RecentMedian {
+ public:
+  void Add(double ms) {
+    values_[next_++ % kCount] = float(ms);
+    std::array<float, kCount> sorted = values_;
+    const size_t n = std::min<size_t>(next_, kCount);
+    std::nth_element(sorted.begin(), sorted.begin() + n / 2, sorted.begin() + n);
+    median_.store(sorted[n / 2], std::memory_order_relaxed);
+    stamp_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_release);
+  }
+  // The median, or false when none was added in the last half second.
+  bool Get(float* ms) const {
+    const int64_t at = stamp_.load(std::memory_order_acquire);
+    if (!at || std::chrono::steady_clock::now().time_since_epoch().count() - at >
+                   std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(500)).count())
+      return false;
+    *ms = median_.load(std::memory_order_relaxed);
+    return true;
+  }
+
+ private:
+  static constexpr size_t kCount = 9;
+  std::array<float, kCount> values_{};
+  size_t next_ = 0;
+  std::atomic<float> median_{0.0f};
+  std::atomic<int64_t> stamp_{0};
+};
+RecentMedian g_recent_gpu_ms, g_recent_renderer_ms;
+
 // GPU time per frame: a duration query around each frame's commands (from one Present to the next), read
-// when the query is reused, kQueries frames later. A query not finished by then is counted as late: the
-// GPU is more than kQueries frames behind the CPU.
+// as soon as it is finished (D1701; before, when the query was reused, kQueries frames later). A query not
+// finished when it is wanted again is counted as late: the GPU is more than kQueries frames behind the CPU.
 class FrameTimer {
  public:
   void Initialize(IRenderDevice* device) {
@@ -1941,20 +2075,15 @@ class FrameTimer {
   }
   void Begin(IDeviceContext* context) {
     if (!enabled_) return;
-    if (pending_[index_]) {
-      QueryDataDuration data;
-      if (queries_[index_]->GetData(&data, sizeof(data), true) && data.Frequency) {
-        double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
-        total_ms_ += ms;
-        max_ms_ = std::max(max_ms_, ms);
-        ++frames_;
-        // native_x_renderer_hitch_ms: a frame whose GPU work alone took that long, by the guest frame it followed
-        // (to tell a GPU bound hitch from a wait elsewhere in the present).
-        if (long_ms_ > 0 && ms > long_ms_)
-          REXLOG_INFO("[native_x_renderer] GPU long frame: after frame {}: {:.1f} ms of GPU work", frame_of_[index_], ms);
-      } else {
-        ++late_;
-      }
+    // D1701: every finished frame read now, oldest first (before, each was read when its query was wanted again, 32
+    // frames later): the same sums, and the GPU's recent time a frame (RecentFrameCosts) within a few frames. The GPU
+    // finishes the frames in order, so the first not finished ends the reading.
+    for (uint32_t j = 0; j < kQueries; ++j) {
+      const uint32_t i = (index_ + j) % kQueries;
+      if (pending_[i] && !Read(i)) break;
+    }
+    if (pending_[index_]) {  // its query wanted again and still not finished
+      ++late_;
       pending_[index_] = false;
     }
     context->BeginQuery(queries_[index_]);
@@ -1983,6 +2112,26 @@ class FrameTimer {
   }
 
  private:
+  // A finished frame's time read into the sums (false: not finished yet).
+  bool Read(uint32_t i) {
+    QueryDataDuration data;
+    if (!queries_[i]->GetData(&data, sizeof(data), true)) return false;
+    pending_[i] = false;
+    if (!data.Frequency) {
+      ++late_;
+      return true;
+    }
+    const double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
+    total_ms_ += ms;
+    max_ms_ = std::max(max_ms_, ms);
+    ++frames_;
+    g_recent_gpu_ms.Add(ms);
+    // native_x_renderer_hitch_ms: a frame whose GPU work alone took that long, by the guest frame it followed
+    // (to tell a GPU bound hitch from a wait elsewhere in the present).
+    if (long_ms_ > 0 && ms > long_ms_)
+      REXLOG_INFO("[native_x_renderer] GPU long frame: after frame {}: {:.1f} ms of GPU work", frame_of_[i], ms);
+    return true;
+  }
   static constexpr uint32_t kQueries = 32;
   std::array<RefCntAutoPtr<IQuery>, kQueries> queries_;
   std::array<bool, kQueries> pending_{};
@@ -2161,6 +2310,18 @@ auto Timed(SectionTimers::Id id, F&& work) {
   if (g_device) g_sections.End(g_device->context(), id);
   return result;
 }
+// The frame's GPU time by part (D803): timestamps at these marks, the average between each two in the log.
+GpuMarks g_marks;
+bool g_marks_always = false;  // D815: NXR_GPU_FRAME_TIMES or NXR_GPU_MARKS (tests), else only with a temporal upscaler
+enum : uint32_t {
+  kMarkFrame = 0,     // the frame's first command (after the last present)
+  kMarkView = 1,      // the main 3D view's first draw done: before it the shadow maps, reflections, the sky's views
+  kMarkViewEnd = 2,   // the view's end (UpscaleScene): its draws, the ambient occlusion
+  kMarkUpscaled = 3,  // the temporal upscaler done (motion vectors, depth copy, the provider, the copy out)
+  kMarkEffects = 4,   // motion blur and the reduced targets brought back
+  kMarkPost = 5,      // the present's start: the game's post-processing, the HUD and the antialiasing
+  kMarkPresent = 6,   // the picture composed into the swap chain's image (gamma, scaling, the overlay)
+};
 
 // Frame pacing on the CPU side, for the log: time spent in the renderer (on the render thread, inside the
 // game's D3D calls), time waiting for the GPU (Device::Present), interval between presents.
@@ -2206,13 +2367,19 @@ struct Uploads {
 struct MotionCounts {
   uint64_t matched = 0, moved = 0, drawn = 0, max_drawn = 0, camera = 0;
   uint64_t candidates = 0, summarized = 0, match_ns = 0, draw_ns = 0, longest_key = 0;
+  uint64_t wait_ns = 0, keep_ns = 0;  // D820
+  uint64_t crowded = 0;  // D812
+  uint64_t queued = 0, queued_crowded = 0, queue_bytes = 0;  // D1004
+  uint64_t small_change = 0;  // D813
+  uint64_t no_matrix = 0, other_registers = 0, not_camera = 0;  // D806
 } g_motion;
 
 // The renderer's time by phase since the last frame's hitch check (native_x_renderer_hitch_ms): which part of a
 // long frame was long.
 struct PhaseTimes {
   double draws = 0, clears = 0, effects = 0, resolves = 0, present = 0;
-} g_phase;
+} g_phase, g_phase_sum;  // g_phase_sum: since the last periodic log (D808)
+uint32_t g_phase_frames = 0;
 
 #if defined(__x86_64__) || defined(_M_X64)
 uint64_t Ticks() { return __rdtsc(); }
@@ -2247,18 +2414,29 @@ uint64_t Ticks() { return uint64_t(Pacing::Clock::now().time_since_epoch().count
 double TicksMs(uint64_t ticks) { return Pacing::Ms(Pacing::Clock::duration(ticks)); }
 #endif
 
+// D820: one inside another (the upscale, D119, and ambient occlusion are called from a resolve) counts once: its time is
+// its own phase's, not also the outer one's, and the renderer's total takes the outermost only (it counted the upscale
+// twice in both: the Ally's FSR runs seemed 2.6 ms a frame heavier on the render thread than they were).
 class RendererTime {
  public:
-  explicit RendererTime(double* phase = nullptr) : start_(Ticks()), phase_(phase) {}
+  explicit RendererTime(double* phase = nullptr) : start_(Ticks()), phase_(phase), outer_(current_) { current_ = this; }
   ~RendererTime() {
     const double ms = TicksMs(Ticks() - start_);
-    g_pacing.renderer_ms += ms;
-    if (phase_) *phase_ += ms;
+    current_ = outer_;
+    if (phase_) *phase_ += ms - inner_ms_;
+    if (outer_) {
+      outer_->inner_ms_ += phase_ ? ms : inner_ms_;  // (a timer without a phase leaves its time to the outer one's)
+    } else {
+      g_pacing.renderer_ms += ms;
+    }
   }
 
  private:
+  static inline thread_local RendererTime* current_ = nullptr;
   uint64_t start_;
   double* phase_;
+  RendererTime* outer_;
+  double inner_ms_ = 0.0;
 };
 
 // A surface the device has bound (render targets 0-3, 4 the depth), as its object says: read on the game's
@@ -2521,6 +2699,22 @@ void PromoteReduced(const HostTarget* upscaled) {
 // uploaded. A resolve in between needs no stop: it writes the mirror on the GPU after these copies, and the pages a
 // resolve made valid are not uploaded again. A draw that copies nothing costs nothing here: in games that upload
 // little (GRAW, POTCAWE) a window at every draw, of the 2 or 3 draws queued behind it, cost more than it saved.
+// D829: the reactive mask's opaque colour kept again just before the game's sky dome (DrawPath::SetBeforeSkyDome):
+// after the view's decals (the tyre tracks on the roads), which are drawn after the opaque end and which the mask took
+// for blended effects (the roads were reactive: no history there). The keep at the opaque end stays for a frame without
+// the game's dome (the renderer's own sky).
+void KeepOpaqueBeforeSky() {
+  if (!g_temporal || !REXCVAR_GET(native_x_renderer_reactive_mask) ||
+      !REXCVAR_GET(native_x_renderer_reactive_after_decals) ||
+      REXCVAR_GET(native_x_renderer_reactive_before_effects) ||  // D834's copy replaces this one
+      !g_scene_view || !g_scene_color ||
+      !g_scene_color->texture)
+    return;
+  g_reactive_kept_frame = g_device->frames_presented();
+  MsaaRead(g_scene_color);
+  g_upscaler.KeepOpaque(g_device->context(), g_scene_color->texture);
+}
+
 void UploadAhead() {
   if (g_upload_ahead <= 0 || !g_queue.threaded() || !g_draw) return;
   uint64_t index = g_queue.running_index();
@@ -2616,6 +2810,8 @@ void ExecuteDraw(const Command& c) {
     draw->SetSoftShadowFetchConstant(g_profile->soft_shadow_fetch_constant);  // D197
     draw->SetAoKeepOutShaders(g_profile->ao_keep_out_vertex_shaders,
                               std::size(g_profile->ao_keep_out_vertex_shaders));  // D432
+    draw->SetSnowBareModels(g_profile->snow_bare_models, std::size(g_profile->snow_bare_models));  // D647
+    draw->SetSnowLightModels(g_profile->snow_light_models, std::size(g_profile->snow_light_models));  // D642
     draw->SetSurfaceMaskShaders(g_profile->surface_mask_shaders, std::size(g_profile->surface_mask_shaders));  // D447
     draw->SetGrassTintShaders(g_profile->grass_tint_shaders, std::size(g_profile->grass_tint_shaders));  // D533
     if (!kernel || !kernel->memory() ||
@@ -2629,6 +2825,7 @@ void ExecuteDraw(const Command& c) {
     g_draw = std::move(draw);
     g_draw->SetBlitter(&g_blit);  // D155
     g_draw->SetUploadAhead(UploadAhead);
+    g_draw->SetBeforeSkyDome(KeepOpaqueBeforeSky);  // D829
     g_draw->SetTextureSizeConstants(g_profile->texture_size_constants, g_profile->texture_size_constant_count);
   }
   // The first person weapon's wetness (DrawPath::WetRequest): how wet it is now, and the wet copies of its textures
@@ -2791,6 +2988,64 @@ void ExecuteDraw(const Command& c) {
     if (targets[i]) targets[i]->written = ++g_target_writes;
     if (targets[i] && !first_target) first_target = targets[i];
   }
+  // D834: the colour kept again for the reactive mask just before the frame's first effect draw after the sky dome's
+  // (D195's particle shaders, the same on every map: smoke, dust, spray, fire, flashes, tracers). What is drawn before
+  // it is the picture the history should keep: the decals and glows after the opaque end, the sky, and a plane's own
+  // cockpit and nose (its near partition, D833, drawn after D829's copy: between the dome's first draw, into the
+  // effects layer, and its main one). E20CB2628975A77D counts only into a target of
+  // another size than the output's (the effects' half size layer): at the output's size it is also the painted
+  // clouds' (D249). A frame without an effect keeps none, and its mask is 0.
+  if (g_temporal && g_scene_view && c.programs[1] && REXCVAR_GET(native_x_renderer_reactive_mask) &&
+      REXCVAR_GET(native_x_renderer_reactive_before_effects)) {
+    static uint64_t dome_frame = ~0ull, kept_frame = ~0ull;
+    const uint64_t frame = g_device->frames_presented();
+    const uint64_t ps = g_draw->PixelShaderHash(*c.programs[1]);
+    // NXR_EFFECT_SCAN=1 (tests): each distinct pixel shader drawn after the dome, blended, without depth writes, once,
+    // with its vertices, target size, blend and depth control words and draws since the dome; 2: every one.
+    static const int scan = [] {  // 2: every draw after the dome, blended or not
+      const char* v = std::getenv("NXR_EFFECT_SCAN");
+      return v ? std::atoi(v) : 0;
+    }();
+    static uint32_t since_dome = 0;
+    if (scan && dome_frame == frame) {
+      ++since_dome;
+      const uint32_t* r = g_registers->values;
+      const uint32_t blend = r[rex::graphics::XE_GPU_REG_RB_BLENDCONTROL0], depth = r[0x2200];
+      const bool blended = !((blend & 0x1F) == 1 && ((blend >> 8) & 0x1F) == 0);
+      static std::set<uint64_t> said;
+      if ((scan >= 2 || (blended && !(depth & 4))) && said.size() < 200 && said.insert(ps).second) {
+        REXLOG_INFO("[native_x_renderer] effect scan: pixel shader {:016X}, {} vertices, {} target, "
+                    "blend {:08X}, depth {:08X}, {} draws after the dome (frame {})",
+                    ps, r[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR] >> 16,
+                    first_target && first_target->guest_width == g_profile->output_width ? "output sized" : "another",
+                    blend, depth, since_dome, frame);
+      }
+    }
+    if (ps == 0x8ABF56776060E64Cull) {
+      dome_frame = frame;
+      since_dome = 0;
+    } else if (dome_frame == frame && kept_frame != frame) {
+      const bool output_sized = first_target && first_target->guest_width == g_profile->output_width &&
+                                first_target->guest_height == g_profile->output_height;
+      const bool effect = ps == 0x0F79C07341B8A6DAull || ps == 0x2787E655836200FEull || ps == 0x56764E04420DC7EFull ||
+                          ps == 0x66C95D39154FF344ull || ps == 0x92E4718A17BA7DE8ull || ps == 0xCB44050787464809ull ||
+                          ps == 0xDE60E17F72CE8181ull || (ps == 0xE20CB2628975A77Dull && !output_sized) ||
+                          ps == 0x1AA831CDF5B75782ull ||  // a muzzle flash on foot (added, at the output's size)
+                          ps == 0xCECF4C44CCC81788ull;    // a plane's guns firing (runs t77, t78: NXR_EFFECT_SCAN)
+      if (effect && g_scene_color && g_scene_color->texture) {
+        kept_frame = frame;
+        static int said = 0;
+        if (said < 2) {
+          ++said;
+          REXLOG_INFO("[native_x_renderer] D834: the colour before the effects kept at frame {}, before pixel shader {:016X}",
+                      frame, ps);
+        }
+        MsaaRead(g_scene_color);
+        g_upscaler.KeepBeforeEffects(g_device->context(), g_scene_color->texture);
+        g_draw->TargetsChanged();
+      }
+    }
+  }
   // D101: a draw into a target of another size than the game's output (the first color target, else depth) waits for
   // its pipeline. Such passes may be drawn once and resolved: GH Metallica's post-processing mask, drawn at the
   // career's first song load, showed garbage for the session when its draw was skipped on a first run.
@@ -2866,6 +3121,7 @@ void ExecuteDraw(const Command& c) {
       SetParityLightning(REXCVAR_GET(native_x_renderer_parity_lightning));  // D440
       SetSnowNoLightning(REXCVAR_GET(native_x_renderer_snow_no_lightning));  // D457
       SetSkyLightningStep(REXCVAR_GET(native_x_renderer_lightning_step));  // D521
+      SetWeatherFixes(REXCVAR_GET(native_x_renderer_lightning_shared), REXCVAR_GET(native_x_renderer_thunder_shelter));  // D649
       SetCloudShadows(REXCVAR_GET(native_x_renderer_cloud_shadows));  // D214
       SetStormSway(REXCVAR_GET(native_x_renderer_storm_sway));
       SetWindShake(REXCVAR_GET(native_x_renderer_wind_shake));  // D515
@@ -2882,6 +3138,8 @@ void ExecuteDraw(const Command& c) {
                    float(REXCVAR_GET(native_x_renderer_cloud_rain)));  // D293
       SetCloudKinds(float(REXCVAR_GET(native_x_renderer_cloud_deck)), float(REXCVAR_GET(native_x_renderer_cloud_deck_height)),
                     float(REXCVAR_GET(native_x_renderer_cloud_deck_depth)), float(REXCVAR_GET(native_x_renderer_cloud_shear)));  // D297
+      SetCloudLayers(REXCVAR_GET(native_x_renderer_cloud_weather), float(REXCVAR_GET(native_x_renderer_cloud_mid)),
+                     float(REXCVAR_GET(native_x_renderer_cloud_high)));  // D654
       SetOvercastLight(float(REXCVAR_GET(native_x_renderer_overcast_light)));  // D295
       // D317: the Christmas event's preset sets the snow's state quantities while it is on (christmas.h).
       float temperature = float(REXCVAR_GET(native_x_renderer_temperature));
@@ -2921,6 +3179,9 @@ void ExecuteDraw(const Command& c) {
                              g_own_sky.BlockerSlices());
       SetHorizonHaze(REXCVAR_GET(native_x_renderer_horizon_haze) && SkyOn());  // D238
       g_draw->SetOwnSeaReflection(SeaReflection());
+      // D837: the sea's mask for the reactive mask too (made at the upscale resolve, with or without the fog).
+      g_draw->SetSeaMaskWanted(g_temporal && REXCVAR_GET(native_x_renderer_reactive_mask) &&
+                               REXCVAR_GET(native_x_renderer_reactive_sea) > 0.0);
       // D240: the sea's cube maps as the hour's sky with the renderer's sky on, with or without its reflection.
       const bool sea_sky = SeaReflection() || (REXCVAR_GET(native_x_renderer_sea_sky) && SkyOn());
       g_draw->SetOwnSeaSky(sea_sky);
@@ -3134,6 +3395,9 @@ void ExecuteDraw(const Command& c) {
       // D175: the scene as the cycle drew it, with the lights only, as strong as the hour is dark.
       const float amount = NightLightsAmount();
       night.glow = float(std::clamp(REXCVAR_GET(native_x_renderer_night_glow), 0.0, 8.0)) * amount;
+      // D1201: at night the effects' own light on the scene and their glow (muzzle flashes, explosions) at 60% (Reduce
+      // flashing lights' Reduced) or 35% (Minimal).
+      if (const int flash_level = FlashLevel()) night.glow *= flash_level == 2 ? 0.35f : 0.6f;
       // D539: with the Christmas bulbs lit the lamps' light at full strength, the level's own lamps given the darkness's
       // share of it (BuildNightCamera), the bulbs theirs.
       const bool xmas_lights = XmasLightsOn();
@@ -3364,6 +3628,7 @@ void ExecuteDraw(const Command& c) {
     }
   }
   if (g_auto_views && g_draw->TakeSceneStarted()) {  // D119: this draw started the main 3D view
+    g_marks.Mark(g_device->device(), g_device->context(), kMarkView);
     g_scene_view = scene = true;
     g_scene_color = g_scene_depth = nullptr;
     // The game's 3D view on the GPU (SectionTimers kMainView), found from the draws too (27 Nov 2026: with auto views
@@ -4677,6 +4942,35 @@ void ApplyOpaqueEffects() {
       g_draw->TargetsChanged();
     }
   }
+  // A drawing in the ground (ground_decal.h; 1943 Reborn's sand drawing on Wake Island): while the game gives one, into
+  // the scene's colour as the ice is (after it: the drawing is on the beach, never on the ice).
+  if (g_opaque_moment && GroundDecalSet() && g_scene_depth->view) {
+    RendererTime time(&g_phase.effects);
+    const bool twins = g_scene_color->msaa_view && g_scene_depth->msaa_view &&
+                       g_scene_color->msaa_samples == g_scene_depth->msaa_samples;
+    MsaaRead(g_scene_color);
+    MsaaRead(g_scene_depth);
+    if (twins) {
+      MsaaUp(g_scene_color);
+      MsaaUp(g_scene_depth);
+    } else {
+      MsaaWrite(g_scene_color);
+      MsaaWrite(g_scene_depth);
+    }
+    const WorldState world = World();
+    // (The terrain's own cameras: the drawing lies on the ground, so it is seen only where the terrain is drawn.)
+    const TerrainFrame* view = g_terrain.valid && g_terrain.partition_count ? &g_terrain : nullptr;
+    const DrawPath::ShadowMap& shadows = g_draw->shadow_map();
+    const bool fresh = shadows.view && shadows.frame == g_device->frames_presented();
+    if (view && g_ground_decal.Draw(g_device->device(), g_device->context(), *view, world.hour, world.weather,
+                                    SkyNoonAzimuth(), fresh ? shadows.view.RawPtr() : nullptr,
+                                    fresh ? shadows.cascades : nullptr,
+                                    twins ? g_scene_color->msaa_view : g_scene_color->view,
+                                    twins ? g_scene_depth->msaa_view : g_scene_depth->view)) {
+      if (twins) g_scene_color->single_stale = g_scene_depth->single_stale = true;
+      g_draw->TargetsChanged();
+    }
+  }
   // D417: the Christmas models (christmas_models.h): what the event's pieces added this frame (the presents under the
   // trees), into the scene as the decorations are; only while the event is on.
   if (g_opaque_moment && ChristmasOn() && g_scene_depth->view) {
@@ -4842,7 +5136,7 @@ void ApplyOpaqueEffects() {
         in.color = g_scene_color->texture;
         in.depth_srv = g_scene_depth->srv;
         g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+        if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.cloud_history_depth = REXCVAR_GET(native_x_renderer_cloud_history_depth); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
       }
       g_last_sky_in = in, g_last_sky_valid = true;
       // The fog waits for the game's water (ApplyFog).
@@ -4948,6 +5242,7 @@ void ApplyOpaqueEffects() {
     in.width = width;
     in.height = height;
     in.scale = g_scene_color->scale;
+    in.display_scale = g_scale;  // D843
     in.z_min = z_min;
     in.z_max = z_max;
     // The radius in near plane distances (KK's 6, 8 or 12) from the depth curve's own near plane, where the stored
@@ -5115,7 +5410,7 @@ void ApplyLateSky() {
     in.color = g_scene_color->texture;
     in.depth_srv = g_scene_depth->srv;
     g_device->DumpStage("presky", in.color);  // NXR_STAGE_DUMP (horizon-0486)
-    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
+    if (Timed(SectionTimers::kSky, [&] { in.skip_hidden_clouds = CloudSkipNow(); in.checker_clouds = CloudCheckerNow(); in.cloud_history_depth = REXCVAR_GET(native_x_renderer_cloud_history_depth); in.old_cloud_density = CloudDensityOldNow(); in.old_cloud_reach = CloudReachOldNow(); in.old_cloud_bands = CloudBandsOldNow(); in.cloud_ref = CloudRefNow(); in.cloud_full = CloudFullNow(); return g_own_sky.Apply(g_device->context(), in); })) g_draw->TargetsChanged();
   }
   static bool said = false;
   if (!said) {
@@ -5812,8 +6107,31 @@ bool ApplyWeatherParticles() {
     for (int r = 0; r < 4; ++r) in.view_proj[c * 4 + r] = rows[r][c];
   // The emitters: two bolts (points 0 and 1); D434 to D437: the weather's after them (kinds 3 to 14), while it rains,
   // snows or the surfaces are wet and their switches are on.
+  // D1951 (TekRantGaming, 18 Dec 2026, a Classic match on Wake Island after the Christmas event's: "it was snowing ...
+  // when I started moving my player, the rain effect, but it was snow ... We should never have any of that active
+  // during classic"): the sky's weather only from a fog pass of this frame or the two before (the fog pass comes first
+  // in a frame, ApplyFog). Its constants were taken however old: once the fog pass stopped (a Classic server turns the
+  // sky and the weather system off) the last world's rain or snow went on falling round the eye for the whole match.
+  // NXR_PARTICLES_STALE=1 (a developer's A/B): as before.
+  static const bool stale_ok = [] {
+    const char* v = std::getenv("NXR_PARTICLES_STALE");
+    return v && *v == '1';
+  }();
+  static uint64_t fog_made_seen = 0, fog_made_frame = 0;
+  const uint64_t frame_now = g_device->frames_presented();
+  if (const uint64_t made = g_own_sky.FogConstantsMade(); made != fog_made_seen) fog_made_seen = made, fog_made_frame = frame_now;
+  const bool fog_fresh = fog_made_seen > 0 && frame_now - fog_made_frame <= 2;
+  {
+    static int said = -1;
+    if (int(fog_fresh) != said && (said >= 0 || !fog_fresh)) {
+      REXLOG_INFO("[native_x_renderer] weather particles (D1951): {}", fog_fresh ? "the fog pass's weather (it runs)"
+                  : stale_ok ? "no fog pass: its last weather kept (NXR_PARTICLES_STALE)"
+                             : "no fog pass: no rain, snow or drips (none of the last world's)");
+    }
+    said = int(fog_fresh);
+  }
   Sky::ParticleWorldNow sky_world;
-  const bool have_world = g_own_sky.ParticleWorld(sky_world);
+  const bool have_world = (fog_fresh || stale_ok) && g_own_sky.ParticleWorld(sky_world);
   const bool rain_on = REXCVAR_GET(native_x_renderer_particle_rain);
   const bool splash_on = rain_on && REXCVAR_GET(native_x_renderer_particle_splashes);
   const bool drips_on = REXCVAR_GET(native_x_renderer_particle_drips);
@@ -6147,7 +6465,8 @@ bool ApplyWeatherParticles() {
     g_parity_view.known = true, g_parity_view.base = ParityCloudBase(world, in.eye);
     std::copy(in.eye, in.eye + 3, g_parity_view.eye), std::copy(fwd, fwd + 3, g_parity_view.forward);
   }
-  if (REXCVAR_GET(native_x_renderer_parity_lightning) && REXCVAR_GET(native_x_renderer_lightning)) {
+  // D1201: no bolts at Reduce flashing lights' Minimal (the sky's flash is still there, dimmed and slowed).
+  if (REXCVAR_GET(native_x_renderer_parity_lightning) && REXCVAR_GET(native_x_renderer_lightning) && FlashLevel() < 2) {
     WsParityStrike strikes[2];
     uint32_t n = ws_parity_strikes(seconds, ParityThunder(world), strikes);
     // NXR_PARITY_BOLT=<m>,<degrees> (a developer's check, D439): a strike every 1.2 s, that far, straight ahead, its bolt
@@ -6236,7 +6555,13 @@ bool ApplyWeatherParticles() {
     in.scene = g_own_sky.SceneCopyNow(g_device->context(), g_scene_color->texture);
     in.scene_uv[0] = float(in.width) / float(cd.Width), in.scene_uv[1] = float(in.height) / float(cd.Height);
   }
+  // D835: the colour before them, for the reactive mask (only while an upscaler makes one this frame).
+  const bool weather_mask = g_temporal && weather_wanted && REXCVAR_GET(native_x_renderer_reactive_mask) &&
+                            REXCVAR_GET(native_x_renderer_reactive_weather);
+  if (weather_mask) g_upscaler.KeepBeforeWeather(g_device->context(), g_scene_color->texture);
   const bool drawn = Timed(SectionTimers::kParticles, [&] { return g_weather_particles.Apply(g_device->context(), in); });
+  if (weather_mask && drawn)
+    g_upscaler.MarkWeather(g_device->context(), g_scene_color->texture, float(REXCVAR_GET(native_x_renderer_reactive_scale)));
   SnowCompare(in.scene, seconds);  // D502's check (NXR_SNOW_COMPARE)
   if (drawn && count > 2) g_weather_drawn.store((rain_on ? 1 : 0) | (snow_on ? 2 : 0), std::memory_order_relaxed);
   // NXR_PARTICLES_LOG=1 (a developer's, D434): what the weather's particles were given, every 10 s.
@@ -6263,6 +6588,41 @@ bool ApplyWeatherParticles() {
                 g_night_world_frame, g_device->frames_presented(), depth.Width, depth.Height);
   }
   return drawn;
+}
+
+// D190: where the sea is drawn this frame, from its kept draws drawn again with the scene's depth (flat ground at its
+// height is not it), into g_sea_mask (the scene colour's size: the sea's depth where it is, 0 elsewhere). Once a frame: D837's reactive mask
+// makes it at the upscale resolve, the fog's reflection reuses it. False when no sea draw was kept or drawn.
+uint64_t g_sea_mask_frame = ~0ull;
+bool g_sea_mask_drawn = false;
+bool MakeSeaMask() {
+  const uint64_t frame = g_device->frames_presented();
+  if (g_sea_mask_frame == frame) return g_sea_mask_drawn;
+  g_sea_mask_frame = frame;
+  g_sea_mask_drawn = false;
+  if (!g_draw || g_draw->sea_draw_count() == 0 || !g_scene_color || !g_scene_color->texture || !g_scene_depth ||
+      !g_scene_depth->view)
+    return false;
+  const TextureDesc& cd = g_scene_color->texture->GetDesc();
+  if (!g_sea_mask || g_sea_mask->GetDesc().Width != cd.Width || g_sea_mask->GetDesc().Height != cd.Height) {
+    g_sea_mask.Release();
+    TextureDesc m;
+    m.Name = "NativeXRenderer sea mask";
+    m.Type = RESOURCE_DIM_TEX_2D;
+    m.Width = cd.Width, m.Height = cd.Height;
+    m.Format = TEX_FORMAT_R32_FLOAT;
+    m.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
+    g_device->device()->CreateTexture(m, nullptr, &g_sea_mask);
+    if (!g_sea_mask) return false;
+  }
+  ITextureView* rtv = g_sea_mask->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  const float zero[4] = {};
+  g_device->context()->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  g_device->context()->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  g_sea_mask_drawn = g_draw->DrawGlassMask(rtv, true, g_scene_depth->view) > 0;
+  g_draw->TargetsChanged();
+  g_device->context();  // (what was recorded is done before the mask is read)
+  return g_sea_mask_drawn;
 }
 
 void ApplyFog() {
@@ -6391,7 +6751,8 @@ void ApplyFog() {
         g_device->context();  // (what was recorded is done before the fog reads it, and inside the section)
         return true;
       });
-      g_own_sky.BlockerDrawn(drawn);
+      const uint32_t missing = g_draw->TakeBlockerMissing();  // D643
+      g_own_sky.BlockerDrawn(drawn, REXCVAR_GET(native_x_renderer_snow_steady_tops) ? missing : 0);
     } else {
       g_draw->DrawBlockers(nullptr, nullptr, nullptr, 0, nullptr);  // (the kept draws let go)
     }
@@ -6400,44 +6761,25 @@ void ApplyFog() {
   g_own_sky.sea_mask = nullptr;
   g_own_sky.sea_after = nullptr;
   g_own_sky.sea_floor = nullptr;
-  if (SeaReflection() && g_draw->sea_draw_count() > 0) {
+  // (D837: made at the upscale resolve already when the reactive mask took the sea; the same mask then.)
+  if (SeaReflection() && MakeSeaMask()) {
     const TextureDesc& cd = g_scene_color->texture->GetDesc();
-    if (!g_sea_mask || g_sea_mask->GetDesc().Width != cd.Width || g_sea_mask->GetDesc().Height != cd.Height) {
-      g_sea_mask.Release();
-      TextureDesc m;
-      m.Name = "NativeXRenderer sea mask";
-      m.Type = RESOURCE_DIM_TEX_2D;
-      m.Width = cd.Width, m.Height = cd.Height;
-      m.Format = TEX_FORMAT_R32_FLOAT;
-      m.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
-      g_device->device()->CreateTexture(m, nullptr, &g_sea_mask);
-    }
-    if (g_sea_mask) {
-      ITextureView* rtv = g_sea_mask->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
-      const float zero[4] = {};
-      g_device->context()->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-      g_device->context()->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-      if (g_scene_depth->view && g_draw->DrawGlassMask(rtv, true, g_scene_depth->view) > 0) {
-        g_own_sky.sea_mask = g_sea_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-        g_own_sky.sea_mask_uv[0] = float(g_fog_in.width) / float(cd.Width);
-        g_own_sky.sea_mask_uv[1] = float(g_fog_in.height) / float(cd.Height);
-        // (Pixel for pixel with the fog's own picture, or not used.)
-        ITexture* after = g_draw->sea_after();
-        if (after && after->GetDesc().Width == cd.Width && after->GetDesc().Height == cd.Height)
-          g_own_sky.sea_after = after->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-        if (g_night_world && g_night_world_frame == g_device->frames_presented() &&
-            g_night_world->GetDesc().Width == cd.Width && g_night_world->GetDesc().Height == cd.Height)
-          g_own_sky.sea_floor = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-        static bool said_after = false;
-        if (!said_after) {
-          said_after = true;
-          REXLOG_INFO("[native_x_renderer] sea reflection: the picture after the sea {} ({}, the scene's {}x{}); the "
-                      "world's depth without it {}", g_own_sky.sea_after ? "used" : "not used", after ? "taken" : "not taken",
-                      cd.Width, cd.Height, g_own_sky.sea_floor ? "used" : "not used");
-        }
-      }
-      g_draw->TargetsChanged();
-      g_device->context();  // (what was recorded is done before the fog reads it)
+    g_own_sky.sea_mask = g_sea_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    g_own_sky.sea_mask_uv[0] = float(g_fog_in.width) / float(cd.Width);
+    g_own_sky.sea_mask_uv[1] = float(g_fog_in.height) / float(cd.Height);
+    // (Pixel for pixel with the fog's own picture, or not used.)
+    ITexture* after = g_draw->sea_after();
+    if (after && after->GetDesc().Width == cd.Width && after->GetDesc().Height == cd.Height)
+      g_own_sky.sea_after = after->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    if (g_night_world && g_night_world_frame == g_device->frames_presented() &&
+        g_night_world->GetDesc().Width == cd.Width && g_night_world->GetDesc().Height == cd.Height)
+      g_own_sky.sea_floor = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    static bool said_after = false;
+    if (!said_after) {
+      said_after = true;
+      REXLOG_INFO("[native_x_renderer] sea reflection: the picture after the sea {} ({}, the scene's {}x{}); the "
+                  "world's depth without it {}", g_own_sky.sea_after ? "used" : "not used", after ? "taken" : "not taken",
+                  cd.Width, cd.Height, g_own_sky.sea_floor ? "used" : "not used");
     }
   }
   {
@@ -6523,6 +6865,9 @@ void ApplyFog() {
     g_fog_in.snow_brighter = REXCVAR_GET(native_x_renderer_snow_brighter);  // D499
     g_fog_in.snow_even = REXCVAR_GET(native_x_renderer_snow_even);  // D500
     g_fog_in.snow_off_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles);  // D504
+    g_fog_in.snow_deck_light = REXCVAR_GET(native_x_renderer_snow_deck_light);      // D642
+    g_fog_in.snow_edges_soft = REXCVAR_GET(native_x_renderer_snow_edges_soft);      // D646
+    g_fog_in.snow_open_above = REXCVAR_GET(native_x_renderer_snow_open_above);      // D647
     g_fog_in.snow_tops_soft = REXCVAR_GET(native_x_renderer_snow_tops_soft);  // D508
     g_fog_in.snow_march = REXCVAR_GET(native_x_renderer_snow_march);  // D501
     g_fog_in.wind_fog = REXCVAR_GET(native_x_renderer_wind_fog);  // D503
@@ -6705,82 +7050,154 @@ void ApplyFog() {
   }
 }
 
+// The lens (rain drops, frost, the wind's sway, the edge, the cloud's buffet, a shove, the window glass's reflection)
+// over the finished view, into `target` (the view's colour, or with a temporal upscaler its upscaled image, D826).
+// The glass's mask and the depths come from the view's own colour and depth, read by normalized coordinates.
+void ApplyLensPass(HostTarget* target) {
+  if (!g_scene_color || !target) return;
+  // Rain on the lens, over the finished view (once a frame: the fog's pass of this frame keeps how wet it is).
+  const bool drops = REXCVAR_GET(native_x_renderer_rain_lens);
+  // D191: the window glass's mask, drawn from this frame's kept glass draws, for its reflection with the lens.
+  Sky::GlassInputs glass;
+  bool glassy = false;
+  if (g_lens_due && g_scene_color && g_scene_color->texture && g_draw && g_scene_depth && g_scene_depth->srv &&
+      SeaReflection() && REXCVAR_GET(native_x_renderer_glass_reflections) && g_draw->glass_draw_count() > 0 && g_night_world &&
+      g_night_world_frame == g_device->frames_presented()) {
+    const TextureDesc& cd = g_scene_color->texture->GetDesc();
+    if (!g_glass_mask || g_glass_mask->GetDesc().Width != cd.Width || g_glass_mask->GetDesc().Height != cd.Height) {
+      g_glass_mask.Release();
+      TextureDesc m;
+      m.Name = "NativeXRenderer glass mask";
+      m.Type = RESOURCE_DIM_TEX_2D;
+      m.Width = cd.Width, m.Height = cd.Height;
+      m.Format = TEX_FORMAT_R32_FLOAT;
+      m.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
+      g_device->device()->CreateTexture(m, nullptr, &g_glass_mask);
+    }
+    if (g_glass_mask) {
+      ITextureView* rtv = g_glass_mask->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+      const float zero[4] = {};
+      g_device->context()->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      g_device->context()->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      if (g_draw->DrawGlassMask(rtv) > 0) {
+        const float view_w = float(g_scene_color->scale.HostWidth(g_profile->output_width));
+        const float view_h = float(g_scene_color->scale.HostHeight(g_profile->output_height));
+        const TextureDesc& dd = g_scene_depth->texture->GetDesc();
+        glass.mask = g_glass_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        glass.world_depth = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        glass.view_depth = g_scene_depth->srv;
+        glass.world_uv[0] = view_w / float(g_night_world->GetDesc().Width);
+        glass.world_uv[1] = view_h / float(g_night_world->GetDesc().Height);
+        glass.view_uv[0] = view_w / float(dd.Width), glass.view_uv[1] = view_h / float(dd.Height);
+        glassy = true;
+      }
+      g_draw->TargetsChanged();
+    }
+  }
+  // D195: in a vehicle, the depths for the drops to keep to its glass.
+  if (!glassy && g_night_vehicle_seated.load(std::memory_order_relaxed) && g_scene_color && g_scene_depth &&
+      g_scene_depth->srv && g_night_world && g_night_world_frame == g_device->frames_presented()) {
+    const float view_w = float(g_scene_color->scale.HostWidth(g_profile->output_width));
+    const float view_h = float(g_scene_color->scale.HostHeight(g_profile->output_height));
+    const TextureDesc& dd = g_scene_depth->texture->GetDesc();
+    glass.world_depth = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    glass.view_depth = g_scene_depth->srv;
+    glass.world_uv[0] = view_w / float(g_night_world->GetDesc().Width);
+    glass.world_uv[1] = view_h / float(g_night_world->GetDesc().Height);
+    glass.view_uv[0] = view_w / float(dd.Width), glass.view_uv[1] = view_h / float(dd.Height);
+  }
+  glass.cockpit = g_night_vehicle_seated.load(std::memory_order_relaxed);
+  if (g_lens_due && target->texture && g_draw &&
+      ((drops && g_own_sky.lens_wet() >= 0.01f) || g_own_sky.sway() >= 0.005f || glassy || g_own_sky.shoving() ||
+       (drops && g_own_sky.frost() >= 0.005f))) {
+    g_lens_due = false;
+    RendererTime time(&g_phase.effects);
+    MsaaWrite(target);
+    if (Timed(SectionTimers::kLens, [&] {
+          return g_own_sky.Lens(g_device->context(), target->texture, target->scale.HostWidth(g_profile->output_width),
+                                target->scale.HostHeight(g_profile->output_height), drops,
+                                glassy || glass.world_depth ? &glass : nullptr);
+        })) {
+      g_draw->TargetsChanged();
+    }
+  }
+}
+
 void ExecuteResolve(const Command& c) {
   RendererTime time(&g_phase.resolves);
   uint32_t flags = c.r[1], level = c.r[5], slice = c.r[6];
   GuestSurface surface = Tiled(c.surfaces[0]);
   if (c.caller == g_profile->upscale_resolve_caller && surface && !surface.depth &&
       surface.width == g_profile->output_width && surface.height == g_profile->output_height) {
+    // D825: the reactive mask, from what the game's blended draws changed since the opaque end, before our own passes.
+    if (g_temporal && REXCVAR_GET(native_x_renderer_reactive_mask) && g_scene_view && g_scene_color &&
+        g_scene_color->texture) {
+      const bool world = g_night_world && g_night_world_frame == g_device->frames_presented() && g_scene_depth &&
+                         g_scene_depth->srv;
+      MsaaRead(g_scene_color);
+      if (world) MsaaRead(g_scene_depth);
+      const bool far_known = g_draw && g_draw->vote_z_min() != g_draw->vote_z_max();
+      const float sky_depth = far_known ? g_draw->vote_z_max() : 0.0f;
+      // D830: the first-person weapon by its distance (nearer than native_x_renderer_reactive_weapon metres).
+      float near_test[5] = {};
+      if (far_known) {
+        float projection[4], weapon[4], weapon_z[2];
+        g_draw->VoteProjection(projection, weapon, weapon_z);
+        near_test[0] = g_draw->vote_z_min(), near_test[1] = g_draw->vote_z_max();
+        near_test[2] = projection[0], near_test[3] = projection[1];
+        near_test[4] = float(REXCVAR_GET(native_x_renderer_reactive_weapon));
+      }
+      g_upscaler.MarkReactive(g_device->context(), g_scene_color->texture,
+                              world ? g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr,
+                              world ? g_scene_depth->srv : nullptr,
+                              g_draw && g_draw->vote_z_min() > g_draw->vote_z_max(),
+                              float(REXCVAR_GET(native_x_renderer_reactive_scale)), far_known ? &sky_depth : nullptr,
+                              far_known && near_test[4] > 0.0f ? near_test : nullptr,
+                              REXCVAR_GET(native_x_renderer_reactive_before_effects));
+      if (g_draw) g_draw->TargetsChanged();
+      // D837: the sea, its waves moving with no motion of their own.
+      if (REXCVAR_GET(native_x_renderer_reactive_sea) > 0.0 && MakeSeaMask()) {
+        g_upscaler.MarkSea(g_device->context(), g_sea_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+                           float(REXCVAR_GET(native_x_renderer_reactive_sea)));
+        g_draw->TargetsChanged();
+      }
+      g_device->DumpStage("reactive", g_upscaler.reactive_mask());  // NXR_STAGE_DUMP
+      if (g_upscaler.effects_kept()) g_device->DumpStage("effects", g_upscaler.effects_kept());  // D834
+      if (world) g_device->DumpStage("world", g_night_world);
+      // NXR_STAGE_DUMP_VIEW=1 (tests): the view's depth here too, blitted into a float texture ("view").
+      static const bool dump_view = std::getenv("NXR_STAGE_DUMP_VIEW") != nullptr;
+      if (dump_view && g_scene_depth && g_scene_depth->srv && g_scene_depth->texture) {
+        static RefCntAutoPtr<ITexture> view_copy;
+        const TextureDesc& d = g_scene_depth->texture->GetDesc();
+        if (!view_copy || view_copy->GetDesc().Width != d.Width || view_copy->GetDesc().Height != d.Height) {
+          view_copy.Release();
+          TextureDesc w;
+          w.Name = "NativeXRenderer view depth dump";
+          w.Type = RESOURCE_DIM_TEX_2D;
+          w.Width = d.Width, w.Height = d.Height;
+          w.Format = TEX_FORMAT_R32_FLOAT;
+          w.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
+          g_device->device()->CreateTexture(w, nullptr, &view_copy);
+        }
+        if (view_copy) {
+          Blitter::Options options;
+          options.samples = g_scene_depth->samples;
+          const Blitter::Rect all{0, 0, d.Width, d.Height};
+          g_blit.Copy(g_device->context(), g_scene_depth->srv,
+                      g_scene_depth->samples > 1 ? Blitter::Source::kDepthMsaa : Blitter::Source::kDepth, all,
+                      view_copy->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), all, options);
+          g_device->DumpStage("view", view_copy);
+          if (g_draw) g_draw->TargetsChanged();
+        }
+      }
+    }
     if (g_sky_late) ApplyLateSky();
     if (g_fog_ready) ApplyFog();
     if (ApplyWeatherParticles()) g_draw->TargetsChanged();  // the parity plan: the weather's particles, before the lens
-    // Rain on the lens, over the finished view (once a frame: the fog's pass of this frame keeps how wet it is).
-    const bool drops = REXCVAR_GET(native_x_renderer_rain_lens);
-    // D191: the window glass's mask, drawn from this frame's kept glass draws, for its reflection with the lens.
-    Sky::GlassInputs glass;
-    bool glassy = false;
-    if (g_lens_due && g_scene_color && g_scene_color->texture && g_draw && g_scene_depth && g_scene_depth->srv &&
-        SeaReflection() && REXCVAR_GET(native_x_renderer_glass_reflections) && g_draw->glass_draw_count() > 0 && g_night_world &&
-        g_night_world_frame == g_device->frames_presented()) {
-      const TextureDesc& cd = g_scene_color->texture->GetDesc();
-      if (!g_glass_mask || g_glass_mask->GetDesc().Width != cd.Width || g_glass_mask->GetDesc().Height != cd.Height) {
-        g_glass_mask.Release();
-        TextureDesc m;
-        m.Name = "NativeXRenderer glass mask";
-        m.Type = RESOURCE_DIM_TEX_2D;
-        m.Width = cd.Width, m.Height = cd.Height;
-        m.Format = TEX_FORMAT_R32_FLOAT;
-        m.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
-        g_device->device()->CreateTexture(m, nullptr, &g_glass_mask);
-      }
-      if (g_glass_mask) {
-        ITextureView* rtv = g_glass_mask->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
-        const float zero[4] = {};
-        g_device->context()->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-        g_device->context()->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-        if (g_draw->DrawGlassMask(rtv) > 0) {
-          const float view_w = float(g_scene_color->scale.HostWidth(g_profile->output_width));
-          const float view_h = float(g_scene_color->scale.HostHeight(g_profile->output_height));
-          const TextureDesc& dd = g_scene_depth->texture->GetDesc();
-          glass.mask = g_glass_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-          glass.world_depth = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-          glass.view_depth = g_scene_depth->srv;
-          glass.world_uv[0] = view_w / float(g_night_world->GetDesc().Width);
-          glass.world_uv[1] = view_h / float(g_night_world->GetDesc().Height);
-          glass.view_uv[0] = view_w / float(dd.Width), glass.view_uv[1] = view_h / float(dd.Height);
-          glassy = true;
-        }
-        g_draw->TargetsChanged();
-      }
-    }
-    // D195: in a vehicle, the depths for the drops to keep to its glass.
-    if (!glassy && g_night_vehicle_seated.load(std::memory_order_relaxed) && g_scene_color && g_scene_depth &&
-        g_scene_depth->srv && g_night_world && g_night_world_frame == g_device->frames_presented()) {
-      const float view_w = float(g_scene_color->scale.HostWidth(g_profile->output_width));
-      const float view_h = float(g_scene_color->scale.HostHeight(g_profile->output_height));
-      const TextureDesc& dd = g_scene_depth->texture->GetDesc();
-      glass.world_depth = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-      glass.view_depth = g_scene_depth->srv;
-      glass.world_uv[0] = view_w / float(g_night_world->GetDesc().Width);
-      glass.world_uv[1] = view_h / float(g_night_world->GetDesc().Height);
-      glass.view_uv[0] = view_w / float(dd.Width), glass.view_uv[1] = view_h / float(dd.Height);
-    }
-    glass.cockpit = g_night_vehicle_seated.load(std::memory_order_relaxed);
-    if (g_lens_due && g_scene_color && g_scene_color->texture && g_draw &&
-        ((drops && g_own_sky.lens_wet() >= 0.01f) || g_own_sky.sway() >= 0.005f || glassy || g_own_sky.shoving() ||
-         (drops && g_own_sky.frost() >= 0.005f))) {
-      g_lens_due = false;
-      RendererTime time(&g_phase.effects);
-      MsaaWrite(g_scene_color);
-      if (Timed(SectionTimers::kLens, [&] {
-            return g_own_sky.Lens(g_device->context(), g_scene_color->texture,
-                                  g_scene_color->scale.HostWidth(g_profile->output_width),
-                                  g_scene_color->scale.HostHeight(g_profile->output_height), drops,
-                                  glassy || glass.world_depth ? &glass : nullptr);
-          })) {
-        g_draw->TargetsChanged();
-      }
-    }
+    // D826: with a temporal upscaler the lens goes over its result (UpscaleScene): drops and frost fixed to the screen
+    // and the sway's moving picture are not the world's motion, and in its input they were dragged along as ghosts.
+    if (g_temporal && g_scene_view) g_lens_after_upscale = true;
+    else ApplyLensPass(g_scene_color);
   }
   // D229: the storm's clouds stepped once a frame (at the game's upscale point, as the test below).
   if (g_device && c.caller == g_profile->upscale_resolve_caller && surface && !surface.depth) {
@@ -6903,6 +7320,16 @@ void ExecuteResolve(const Command& c) {
     g_gtao_done = true;
     ApplyOpaqueEffects();
   }
+  // D825: the view's colour at the end of its opaque draws (after the occlusion), for the reactive mask (once a frame).
+  if (g_temporal && REXCVAR_GET(native_x_renderer_reactive_mask) && g_scene_view && g_scene_color &&
+      g_scene_color->texture && c.caller == g_profile->ao_resolve_caller && surface.depth &&
+      surface.width == g_profile->output_width && surface.height == g_profile->output_height &&
+      g_reactive_kept_frame != g_device->frames_presented()) {
+    g_reactive_kept_frame = g_device->frames_presented();
+    MsaaRead(g_scene_color);
+    g_upscaler.KeepOpaque(g_device->context(), g_scene_color->texture);
+    if (g_draw) g_draw->TargetsChanged();
+  }
   HostTarget* source = TargetFor(surface);
   MsaaRead(source);  // host MSAA: the copy reads the one-sample texture
   // D168 research (NXR_SCOPE_RESEARCH): in a logged frame, each copy of an output size color target: from which target,
@@ -6919,7 +7346,9 @@ void ExecuteResolve(const Command& c) {
   // draws clear the depth after it, so on foot the view's depth at its end held only the weapon and the night took
   // everything else for the far sky (run nightzip1). Copied into a float texture's red channel.
   // D267, fourth step: the fog too (the fog pass's depth is the nearer of this and the view's: see ApplyFog).
-  if ((NightLightsPass() || SeaReflection() || FogOn() || SunRaysOn() || REXCVAR_GET(native_x_renderer_particle_world_depth)) &&
+  if ((NightLightsPass() || SeaReflection() || FogOn() || SunRaysOn() || REXCVAR_GET(native_x_renderer_particle_world_depth) ||
+       (g_temporal && REXCVAR_GET(native_x_renderer_upscaler_world_depth)) ||
+       (MotionBlurTaps() > 0 && REXCVAR_GET(native_x_renderer_motion_blur_world_depth))) &&
       c.caller == g_profile->ao_resolve_caller && surface.depth &&
       source &&
       source->srv && source->texture && surface.width == g_profile->output_width &&
@@ -7190,15 +7619,23 @@ void ExecuteResolve(const Command& c) {
   }
   // The copy of the finished scene (the profile's scene_resolve_caller): antialiased in place (D41).
   // It is of the game's output size (D65).
-  if (g_temporal && c.scene_caller && slice == 0)
+  if (g_temporal && c.scene_caller && slice == 0) {
     Upscaler::sharpness = float(REXCVAR_GET(native_x_renderer_upscaler_sharpness));
+    Upscaler::dlss_bias_mask = REXCVAR_GET(native_x_renderer_dlss_bias_mask);
+    Upscaler::dlss_preset = DlssPreset();
+  }
   if (g_aa_live && c.scene_caller && slice == 0) {  // the method changed in the settings: taken here, at once
-    std::string name = REXCVAR_GET(native_x_renderer_antialiasing);
-    if (name != g_aa_name) {
+    // (Read under the settings' lock, D814: the menu's thread writes it, and a copy taken during the write read freed
+    // memory.)
+    const std::string name = rex::cvar::GetFlagByName("native_x_renderer_antialiasing");
+    const bool temporal = name == "dlaa" || name.rfind("dlss", 0) == 0 || name.rfind("fsr", 0) == 0 ||
+                          name.rfind("xess", 0) == 0 || name.rfind("taa", 0) == 0;
+    // D814: a temporal upscaler chosen is left to SwitchAntialiasing at the present, which starts it. Taken here as
+    // before (its name kept as the one in use), it was never started: the present saw no change (a player's choice
+    // of DLSS, FSR or XeSS in a match on plain antialiasing waited for the next start).
+    if (name != g_aa_name && !temporal) {
       g_aa_name = name;
-      const bool temporal = name == "dlaa" || name.rfind("dlss", 0) == 0 || name.rfind("fsr", 0) == 0 ||
-                            name.rfind("xess", 0) == 0 || name.rfind("taa", 0) == 0;
-      if (!temporal) g_aa.Initialize(g_device->device(), Antialiasing::ParseMode(name));
+      g_aa.Initialize(g_device->device(), Antialiasing::ParseMode(name));
     }
   }
   if (g_aa.mode() != Antialiasing::Mode::kOff && c.scene_caller && slice == 0 &&
@@ -7585,6 +8022,7 @@ bool ApplySunRays(HostTarget* soft) {
 
 void UpscaleScene() {
   if (!g_scene_view) return;
+  g_marks.Mark(g_device->device(), g_device->context(), kMarkViewEnd);
   g_scene_view = false;
   g_view_ended = true;
   RendererTime time(&g_phase.effects);
@@ -7619,13 +8057,43 @@ void UpscaleScene() {
         g_vote_stats.offers += offers;
         g_vote_stats.votes += votes;
       }
+      // D811: a camera cut seen in the vote. Battlefield's views come without a camera matrix (the view hook's is never
+      // there), so the camera's motion is the vote's; across a jump (the kill cam, a spawn, a scripted camera) the
+      // new place's draws have no match in the last frame and the winner is the few that move with the camera (the
+      // sky, the weapon), voting for a still camera. Hundreds of draws agree in a normal frame: the winner's votes
+      // falling under an eighth of their recent average is a cut.
+      // After a cut the average starts again from the new place's count (one cut per jump, not one a frame while the
+      // average of the old place decays).
+      static double vote_average = 0.0;
+      if (voted) {
+        if (vote_average >= 32.0 && double(votes) * 8.0 < vote_average) {
+          g_upscaler.NoteCameraCut(votes, vote_average);
+          vote_average = double(votes);
+        } else {
+          vote_average = vote_average == 0.0 ? double(votes) : vote_average * 0.9 + double(votes) * 0.1;
+        }
+      }
+    }
+    // D824: the world's depth from before the first-person weapon's draws cleared the view's (D162's copy, this
+    // frame's), with the world's depth range (the camera vote's).
+    Upscaler::WorldDepth world;
+    if (REXCVAR_GET(native_x_renderer_upscaler_world_depth) && g_night_world && g_draw &&
+        g_night_world_frame == g_device->frames_presented() && g_draw->vote_z_min() != g_draw->vote_z_max()) {
+      world.srv = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+      world.z_min = g_draw->vote_z_min();
+      world.z_max = g_draw->vote_z_max();
+      g_draw->VoteProjection(world.projection, world.weapon_projection, world.weapon_z);  // D827
+    }
+    if (output) {  // NXR_STAGE_DUMP: what the upscaler is given, and its mask as given (D835's weather in it)
+      g_device->DumpStage("input", g_scene_color->texture);
+      g_device->DumpStage("mask", g_upscaler.reactive_mask());
     }
     upscaled = output && Timed(SectionTimers::kUpscale, [&] { return g_upscaler.Apply(g_device->context(), g_scene_color->texture, g_scene_depth->texture,
                                           g_scene_depth->srv, output->texture, g_scene_view_projection,
                                           g_draw ? g_draw->jittered_z_min() : 0.0f,
-                                          g_draw ? g_draw->jittered_z_max() : 1.0f, [](ITextureView* motion) {
-                                            if (g_draw) g_draw->DrawObjectMotion(motion, g_scene_depth->view);
-                                          }, voted ? &vote : nullptr); });
+                                          g_draw ? g_draw->jittered_z_max() : 1.0f, [](ITextureView* motion, ITextureView* depth) {
+                                            if (g_draw) g_draw->DrawObjectMotion(motion, depth ? depth : g_scene_depth->view);
+                                          }, voted ? &vote : nullptr, world.srv ? &world : nullptr); });
     // Frame generation's inputs (D123), prepared at Present.
     if (upscaled && g_frame_generation && g_upscaler.frame_inputs().depth) {
       g_frame_inputs = g_upscaler.frame_inputs();
@@ -7647,12 +8115,20 @@ void UpscaleScene() {
         }
       }
     }
+    if (upscaled) g_device->DumpStage("motion", g_upscaler.motion_vectors());  // NXR_STAGE_DUMP (D824)
     if (upscaled && g_upscaler.last_vote_difference_px() >= 0.0) {
       ++g_vote_stats.compared;
       g_vote_stats.difference += g_upscaler.last_vote_difference_px();
       g_vote_stats.max_difference = std::max(g_vote_stats.max_difference, g_upscaler.last_vote_difference_px());
     }
     if (g_draw) g_draw->TargetsChanged();
+  }
+  g_marks.Mark(g_device->device(), g_device->context(), kMarkUpscaled);
+  // D826: the lens over the upscaled image (the view's colour itself when the upscale did not run), where it was
+  // without an upscaler: before the motion blur.
+  if (g_lens_after_upscale) {
+    g_lens_after_upscale = false;
+    ApplyLensPass(upscaled && g_scene_color && g_scene_color->reduced ? g_targets.Get(g_scene_color_surface) : g_scene_color);
   }
   // Motion blur (motion_blur.h): on the view's colour as the game's post-processing will read it (the upscaled image
   // with an upscaler), from the view's depth, the camera vote and the objects' own motion.
@@ -7682,18 +8158,32 @@ void UpscaleScene() {
       in.reprojection = g_blur_voted ? &g_blur_vote : nullptr;
       in.z_min = g_draw->vote_z_min();
       in.z_max = g_draw->vote_z_max();
+      // D828: the world's depth from before the weapon's draws (D162's copy, this frame's, the depth's size).
+      if (REXCVAR_GET(native_x_renderer_motion_blur_world_depth) && g_night_world &&
+          g_night_world_frame == g_device->frames_presented() && in.z_min != in.z_max &&
+          g_night_world->GetDesc().Width == g_scene_depth->texture->GetDesc().Width &&
+          g_night_world->GetDesc().Height == g_scene_depth->texture->GetDesc().Height)
+        in.world_srv = g_night_world->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+      // D828: the upscaler's motion vectors of this frame (the camera's with the world's depth, and the objects' own:
+      // its object motion took this frame's motion draws, so the blur's own would have none).
+      if (upscaled && REXCVAR_GET(native_x_renderer_motion_blur_world_depth)) in.motion = g_upscaler.motion_vectors();
       {
         static auto at = std::chrono::steady_clock::now() - std::chrono::seconds(60);
         if (now - at > std::chrono::seconds(10)) {
           at = now;
-          REXLOG_INFO("[native_x_renderer] motion blur: camera vote {}, the world's depth range {:.5f} to {:.5f} (the last draw's {:.5f} to {:.5f}), frame {:.1f} ms",
-                      g_blur_voted ? "taken" : "none", in.z_min, in.z_max, g_draw->jittered_z_min(), g_draw->jittered_z_max(), seconds * 1000.0f);
+          REXLOG_INFO("[native_x_renderer] motion blur: camera vote {}, the world's depth range {:.5f} to {:.5f} (the last draw's {:.5f} to {:.5f}), frame {:.1f} ms; "
+                      "the world's depth copy {}, the upscaler's motion vectors taken {} times since (D828)",
+                      g_blur_voted ? "taken" : "none", in.z_min, in.z_max, g_draw->jittered_z_min(), g_draw->jittered_z_max(), seconds * 1000.0f,
+                      in.world_srv ? "read" : "not read", g_motion_blur.TakeReused());
         }
       }
       // Not while the game says so (SetObjectMotionBlurPaused: a vehicle's outside view turned round it by free look).
       if (REXCVAR_GET(native_x_renderer_motion_blur_objects) && !ObjectMotionBlurPaused())
         in.object_motion = [](ITextureView* motion) {
-          if (g_draw) g_draw->DrawObjectMotion(motion, g_scene_depth->view);
+          // D828: against the upscaler's combined depth (D824) when it was made this frame: the view's alone, on foot,
+          // holds only the weapon, and no world object's motion passed its equal depth test.
+          ITextureView* combined = g_temporal ? g_upscaler.combined_depth() : nullptr;
+          if (g_draw) g_draw->DrawObjectMotion(motion, combined ? combined : g_scene_depth->view);
         };
       in.strength = float(std::clamp(REXCVAR_GET(native_x_renderer_motion_blur_strength), 0.0, 100.0) / 100.0);
       in.samples = taps;
@@ -7768,6 +8258,7 @@ void UpscaleScene() {
     }
   }
   PromoteReduced(upscaled ? g_scene_color : nullptr);
+  g_marks.Mark(g_device->device(), g_device->context(), kMarkEffects);
   // D162: the view's depth for the night at the scene's copy, which follows in this frame.
   // D168: the picture in picture scope's too, to leave the first person weapon out of the view it remembers.
   if ((NightLightsPass() || g_scope_watch) && g_scene_depth && g_scene_depth->srv &&
@@ -7793,8 +8284,10 @@ bool EnsureFrameImage(FrameImage& image);
 // The guest's picture `srv` (`width` x `height`, of guest texture format `format`, read with `swizzle`) into `target`
 // (the window's size): through the guest's gamma ramp at the picture's size (D36), then scaled into the window,
 // letterboxed to its aspect ratio; the area it covers into g_present_area. Black alone without a picture.
+// `measure`: the frame's own picture (false: frame generation's second picture of the frame, which takes the first's
+// flash limiter gains, D1201).
 void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t format, uint32_t swizzle,
-                    ITextureView* target) {
+                    ITextureView* target, bool measure = true) {
   auto* context = g_device->context();
   Blitter::Options options;
   ITextureView* source = nullptr;
@@ -7806,6 +8299,11 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t
       source = gamma;
       options.swizzle = Blitter::Options{}.swizzle;
       gamma_applied = true;
+      // D1201, D1211: reduce flashing lights and the colour-blind filter, on the picture after the ramp (the game's HUD
+      // included, our menus not). Nothing at all when both are off.
+      if (measure) UpdateFlashLevel();
+      if (ITextureView* comfort = g_comfort.Apply(g_device->device(), context, gamma, width, height, measure))
+        source = comfort;
     }
   }
   const float black[4] = {0, 0, 0, 1};
@@ -7882,7 +8380,7 @@ void PresentFrontBuffer(const Command& c, ITextureView* back_buffer) {
   if (g_frame_generation && g_hudless_this_frame && front && g_hudless_copy && EnsureFrameImage(g_hudless_image)) {
     const TextureDesc& hudless = g_hudless_copy->GetDesc();
     ComposePicture(g_hudless_copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE), hudless.Width, hudless.Height,
-                   fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, g_hudless_image.rtv);
+                   fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, g_hudless_image.rtv, false);
   } else {
     g_hudless_this_frame = false;
   }
@@ -8074,15 +8572,25 @@ void main() {
 
 // Shows the composed frame: the swap chain's Present, the frame fence, the pacing. Present ends DiligentCore's
 // command buffer: the draw path binds its state again (D86: this may come between the next frame's draws).
+FrameCapture g_capture;  // NXR_CAPTURE (D803): frame bursts for tests
+
 void FinishPresent() {
+  g_marks.Mark(g_device->device(), g_device->context(), kMarkPresent);
+  g_marks.EndFrame();
+  if (g_capture.enabled())
+    g_capture.OnPresent(g_device->context(), g_device->BackBuffer(), g_device->frames_presented() + 1,
+                        g_device->frames_completed());
   g_gpu_benchmark.Run(g_device->device(), g_device->context());
   g_timer.End(g_device->context());
   const auto swap_start = Pacing::Clock::now();
   double submit_ms = 0;
   double wait_ms = g_device->Present(&submit_ms);
+  g_frames_shown_shared.fetch_add(1, std::memory_order_release);  // D1702
   g_pacing.swap_ms += Pacing::Ms(Pacing::Clock::now() - swap_start) - wait_ms;
   g_pacing.submit_ms += submit_ms;
   g_timer.Begin(g_device->context());
+  g_marks.SetOn(g_marks_always || g_temporal);
+  g_marks.Mark(g_device->device(), g_device->context(), kMarkFrame);
   if (g_draw) g_draw->TargetsChanged();
   g_pacing.wait_ms += wait_ms;
   g_pacing.renderer_ms -= wait_ms;
@@ -8226,6 +8734,10 @@ void PresentPending(bool room = false) {
   }
 }
 
+void SwitchAntialiasing();  // D804, below
+void SwitchLiveSettings();  // D951 to D953, below
+uint64_t g_aa_switch_frame = UINT64_MAX;  // the frame D804 last switched in (SwitchAntialiasing)
+
 void ExecutePresent(const Command& c) {
   if (g_device) g_sections.End(g_device->context(), SectionTimers::kWholeFrame);  // the frame's GPU work, to its present
   // Host MSAA: what it copies in a frame, said now and then.
@@ -8246,6 +8758,7 @@ void ExecutePresent(const Command& c) {
   bool with_swap = g_present_with_swaps && c.swap_tag;
   if (with_swap) PresentPending(true);  // room for this frame
   RendererTime time(&g_phase.present);
+  g_marks.Mark(g_device->device(), g_device->context(), kMarkPost);
   g_aspect_box = false;
   g_hud_phase = 0;
   LogHudStats();
@@ -8268,12 +8781,16 @@ void ExecutePresent(const Command& c) {
     const bool runoff_mask = (REXCVAR_GET(native_x_renderer_runoff_keep_out) && wet_here) || puddle_mask;
     // D504: and the vehicles' bodies at 0.8 in its alpha while snow lies (no lying snow on them).
     const bool snow_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles) && g_own_sky.SnowGrassTarget() > 0.001f;
-    g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles,
+    const bool snow_deck = REXCVAR_GET(native_x_renderer_snow_deck_light) && g_own_sky.SnowGrassTarget() > 0.001f;  // D642
+    g_draw->SetSurfaceMaskSnowLight(snow_deck);
+    g_draw->SetBlockerSkipGrass(REXCVAR_GET(native_x_renderer_snow_open_above) && g_own_sky.SnowGrassTarget() > 0.001f);  // D647
+    g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles || snow_deck,
                            uint8_t((snow_mask ? 7 : 0) | (runoff_mask ? 8 : 0) | (cloth_mask ? 16 : 0) |
-                                   (snow_vehicles ? 32 : 0)));
+                                   (snow_vehicles ? 32 : 0) | (snow_deck ? 64 : 0)));
     g_draw->SetSurfaceMaskVehicles(puddle_mask);
     g_draw->SetSurfaceMaskSnowVehicles(snow_vehicles);
     g_draw->SetSurfaceMaskNear(REXCVAR_GET(native_x_renderer_surface_mask_near));  // D527
+    g_draw->SetBlockerByPlace(REXCVAR_GET(native_x_renderer_snow_steady_tops));  // D641
     // D507: no vehicle in the blocker map while snow falls or lies (no bare lee behind a tank, no flakes ended in it).
     g_draw->SetBlockerSkipVehicles(REXCVAR_GET(native_x_renderer_snow_no_vehicle_lee) &&
                                    (g_own_sky.SnowGrassTarget() > 0.001f || g_own_sky.SnowFallingHere() > 0.001f));
@@ -8285,7 +8802,7 @@ void ExecutePresent(const Command& c) {
   g_view_ended = false;
   g_auto_view_done = false;
   g_gtao_done = false;
-  g_fog_ready = g_fog_dome = g_lens_due = g_sky_late = false;
+  g_fog_ready = g_fog_dome = g_lens_due = g_sky_late = g_lens_after_upscale = false;
   g_terrain.Reset();
   g_scene_antialiased = false;
   g_night_pending = false;  // a frame whose composite never came
@@ -8412,6 +8929,9 @@ void ExecutePresent(const Command& c) {
     }
   }
   g_room_frame = g_device->frames_presented() + 1;  // (the next frame's draws come with this number)
+  // D804: a change of the antialiasing or the temporal upscaler in the settings, applied between two frames.
+  SwitchAntialiasing();
+  SwitchLiveSettings();  // D951 to D953: transparent edges, the scaling filter and sharpness, the shadow maps' scale
   if (g_temporal) g_upscaler.NextFrame();
   if (!g_device->UpdateSize()) {
     // Minimized: the frame drawn but not shown is still ended (D125). Returning without it left every frame's work
@@ -8419,6 +8939,7 @@ void ExecutePresent(const Command& c) {
     // out within seconds in a song (16 MB host-visible pages created every 30-80 ms, ~1 GB; then a crash in memcpy).
     g_timer.End(g_device->context());
     g_device->FinishHiddenFrame();
+    g_frames_shown_shared.fetch_add(1, std::memory_order_release);  // D1702
     g_timer.Begin(g_device->context());
     if (g_draw) g_draw->TargetsChanged();
     return;
@@ -8971,6 +9492,276 @@ void OnTitleDetached(void*) {
   }
 }
 
+namespace {
+
+// The antialiasing as `name` asks (native_x_renderer_antialiasing): a temporal upscaler on the main 3D view before the
+// game's post-processing (DLSS, FSR 3.1, XeSS or our TAA: D46 to D53, D116, D119 to D121), else the finished scene's
+// (SMAA, FXAA, CMAA or off: D41). At the start, and live when the setting changes (D804, SwitchAntialiasing, with the GPU
+// idle and the last provider's state let go).
+void ConfigureAntialiasing(IRenderDevice* device, const std::string& name, bool at_start) {
+  const Profile& profile = *g_profile;
+  g_temporal = g_reduced = g_object_motion = false;
+  g_reduced_scale = RenderScale{};
+  if (!at_start) g_camera_vote = g_auto_views = false;
+  using Provider = Upscaler::Provider;
+  static constexpr struct {
+    const char* name;
+    Upscaler::Mode mode;
+    Provider provider;
+  } kTemporalModes[] = {{"dlaa", Upscaler::Mode::kDlaa, Provider::kDlss},
+                        {"dlss_quality", Upscaler::Mode::kQuality, Provider::kDlss},
+                        {"dlss_balanced", Upscaler::Mode::kBalanced, Provider::kDlss},
+                        {"dlss_performance", Upscaler::Mode::kPerformance, Provider::kDlss},
+                        {"dlss_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kDlss},
+                        // 13 Nov 2026: AMD FSR 4.1 (FSR SDK 2.4.0, the first with Vulkan); fsr_* stays FSR 3.1,
+                        // from the same SDK. 17 Nov 2026: Battlefield 1943 Reborn offers FSR 3 only.
+                        {"fsr4_native", Upscaler::Mode::kDlaa, Provider::kFsr},
+                        {"fsr4_quality", Upscaler::Mode::kQuality, Provider::kFsr},
+                        {"fsr4_balanced", Upscaler::Mode::kBalanced, Provider::kFsr},
+                        {"fsr4_performance", Upscaler::Mode::kPerformance, Provider::kFsr},
+                        {"fsr4_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kFsr},
+                        {"fsr_native", Upscaler::Mode::kDlaa, Provider::kFsr},
+                        {"fsr_quality", Upscaler::Mode::kQuality, Provider::kFsr},
+                        {"fsr_balanced", Upscaler::Mode::kBalanced, Provider::kFsr},
+                        {"fsr_performance", Upscaler::Mode::kPerformance, Provider::kFsr},
+                        {"fsr_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kFsr},
+                        // 13 Nov 2026: Intel XeSS 3 (xess.h), on FSR's path.
+                        {"taa", Upscaler::Mode::kDlaa, Provider::kTaa},  // our own (taa.h)
+                        {"xess_native", Upscaler::Mode::kDlaa, Provider::kXess},
+                        {"xess_quality", Upscaler::Mode::kQuality, Provider::kXess},
+                        {"xess_balanced", Upscaler::Mode::kBalanced, Provider::kXess},
+                        {"xess_performance", Upscaler::Mode::kPerformance, Provider::kXess},
+                        {"xess_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kXess},
+                        // D807: Intel's two modes above Quality.
+                        {"xess_ultra_quality_plus", Upscaler::Mode::kUltraQualityPlus, Provider::kXess},
+                        {"xess_ultra_quality", Upscaler::Mode::kUltraQuality, Provider::kXess}};
+  bool temporal_asked = false;
+  for (const auto& entry : kTemporalModes) {
+    if (name != entry.name) continue;
+    temporal_asked = true;
+    uint32_t guest_width = std::max(profile.output_width, 1u), guest_height = std::max(profile.output_height, 1u);
+    uint32_t width = g_scale.HostWidth(guest_width), height = g_scale.HostHeight(guest_height);
+    if (at_start) g_upscaler.SetFrameGenerationInputs(REXCVAR_GET(native_x_renderer_frame_generation));
+    Upscaler::fsr_generation = name.rfind("fsr4", 0) == 0 ? 4 : 3;
+    Upscaler::sharpness = float(REXCVAR_GET(native_x_renderer_upscaler_sharpness));
+    Upscaler::dlss_preset = DlssPreset();
+    g_temporal = g_upscaler.Initialize(device, width, height, entry.mode, entry.provider);
+    const char* provider = entry.provider == Provider::kTaa    ? "TAA"
+                           : entry.provider == Provider::kXess ? "XeSS"
+                           : entry.provider != Provider::kFsr  ? "DLSS"
+                           : Upscaler::fsr_generation >= 4     ? "FSR 4"
+                                                               : "FSR 3.1";
+    g_object_motion = g_temporal && REXCVAR_GET(native_x_renderer_object_motion);
+    g_camera_vote = g_temporal && REXCVAR_GET(native_x_renderer_camera_vote);
+    // D119: the main 3D view from the game's hooks, or found from the draws up to the profile's upscale point (with
+    // the camera vote; an upscaling mode's reduced targets from the frame's start, D121). Neither: SMAA, as DLSS
+    // would never run.
+    std::string views = REXCVAR_GET(native_x_renderer_views);
+    bool hooks = views == "hooks" || (views != "auto" && profile.view_hooks);
+    g_auto_views = g_temporal && !hooks && profile.upscale_resolve_caller;
+    if (g_auto_views) {
+      g_camera_vote = true;
+    } else if (g_temporal && !hooks) {
+      REXLOG_WARN("[native_x_renderer] {}: the game marks no views and its profile names no upscale point (D119): "
+                  "SMAA instead", g_upscaler.Name());
+      g_temporal = false;
+    }
+    g_object_motion = g_object_motion && g_temporal;
+    g_camera_vote = g_camera_vote && g_temporal;
+    if (g_temporal && g_upscaler.upscales()) {
+      g_reduced = true;
+      g_reduced_scale.x = float(g_upscaler.input_width()) / float(guest_width);
+      g_reduced_scale.y = float(g_upscaler.input_height()) / float(guest_height);
+      g_targets.SetReducedScale(g_reduced_scale);
+    }
+    std::string what = !g_temporal ? fmt::format("{} not available, SMAA instead", provider)
+                       : g_reduced ? fmt::format("{}: the 3D view drawn at {}x{} (scale {:.3f}x{:.3f}), upscaled to "
+                                                 "{}x{} by {}",
+                                                 g_upscaler.Name(), g_upscaler.input_width(),
+                                                 g_upscaler.input_height(), g_reduced_scale.x, g_reduced_scale.y,
+                                                 width, height, provider)
+                       : entry.provider != Provider::kDlss
+                           ? fmt::format("{0} at the render resolution", provider)
+                           : std::string("DLAA (NVIDIA DLSS at the render resolution)");
+    REXLOG_INFO("[native_x_renderer] antialiasing: {}{}{}", what,
+                g_temporal ? (g_object_motion ? ", with the motion of objects that move on their own"
+                                              : ", with the camera's motion only")
+                           : "",
+                g_auto_views    ? "; the main 3D view and the camera's motion found from the draws (D118, D119)"
+                : g_camera_vote ? "; the camera's motion from a vote of the main view's draws (D118)"
+                                : "");
+  }
+  if (!g_temporal) g_upscaler.Release();
+  // The finished scene's antialiasing: none with a temporal upscaler, SMAA where one was asked for and does not run.
+  const std::string aa = g_temporal ? std::string("off") : temporal_asked ? std::string("smaa") : name;
+  Antialiasing::Mode mode = Antialiasing::ParseMode(aa);
+  if (mode != Antialiasing::Mode::kOff && !profile.scene_resolve_caller) {
+    REXLOG_INFO("[native_x_renderer] antialiasing: off, the game's profile names no scene resolve");
+    mode = Antialiasing::Mode::kOff;
+  }
+  if (!temporal_asked && !at_start)
+    REXLOG_INFO("[native_x_renderer] antialiasing: {} on the finished scene", Antialiasing::ModeName(mode));
+  g_aa.Initialize(device, mode);
+  g_aa_name = name;
+  g_aa_live = !g_temporal && profile.scene_resolve_caller != 0;
+  // Ambient occlusion and global illumination find the view from the draws too (D132, D133).
+  if (g_gtao_on || g_ssgi_on) g_auto_views = true, g_camera_vote = true;
+}
+
+// D804: the antialiasing or temporal upscaler changed in the settings: applied at once, between two frames (at the
+// present, the frame's 3D view done and its reduced targets brought back). The GPU goes idle first, so nothing the
+// last choice made is in use when it is let go: the provider's own state, the reduced targets (made again at the new
+// scale by the next view). The vendors' libraries stay loaded. Without a temporal upscaler before or after, only the
+// finished scene's antialiasing changes (no wait).
+void SwitchAntialiasing() {
+  // NXR_SWITCH_TEST="<s>:<name>,..." (tests): the setting changed to <name> that many seconds after the renderer
+  // started, as the game's menu would change it.
+  static const auto test_began = std::chrono::steady_clock::now();
+  static std::vector<std::pair<double, std::string>> test = [] {
+    std::vector<std::pair<double, std::string>> out;
+    const char* v = std::getenv("NXR_SWITCH_TEST");
+    std::string spec = v ? v : "";
+    for (size_t at = 0; at < spec.size();) {
+      size_t end = spec.find(',', at);
+      if (end == std::string::npos) end = spec.size();
+      const std::string item = spec.substr(at, end - at);
+      const size_t colon = item.find(':');
+      if (colon != std::string::npos) out.emplace_back(std::atof(item.c_str()), item.substr(colon + 1));
+      at = end + 1;
+    }
+    return out;
+  }();
+  if (!test.empty() &&
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - test_began).count() >= test.front().first) {
+    REXLOG_INFO("[native_x_renderer] D804 test: the setting changed to {}", test.front().second);
+    rex::cvar::SetFlagByName("native_x_renderer_antialiasing", test.front().second);
+    test.erase(test.begin());
+  }
+  const std::string name = rex::cvar::GetFlagByName("native_x_renderer_antialiasing");  // (under its lock, D814)
+  if (name == g_aa_name) return;
+  g_aa_switch_frame = g_frames_presented;  // (D951 to D953 wait for the next frame: SwitchLiveSettings)
+  const auto began = std::chrono::steady_clock::now();
+  const std::string was = g_temporal ? std::string(g_upscaler.Name()) : g_aa_name;
+  const bool temporal_before = g_temporal || g_reduced;
+  IRenderDevice* device = g_device->device();
+  if (temporal_before) {
+    g_device->context();  // the recorder's calls done
+    device->IdleGPU();
+    g_upscaler.Release();
+    const Freed dropped = g_targets.DropReduced();
+    g_scene_color = g_scene_depth = nullptr;  // (they may be reduced ones: the next view finds them again, D817)
+    REXLOG_INFO("[native_x_renderer] D804: {} let go ({} reduced targets, {} MB)", was, dropped.count,
+                dropped.bytes >> 20);
+  }
+  ConfigureAntialiasing(device, name, false);
+  // The next view starts afresh: drawn at the render scale once, then at the new reduced scale (D121).
+  g_auto_reduced = false;
+  g_auto_upscaled_last_frame = false;
+  g_reduced_used.clear();
+  g_frame_inputs_valid = false;
+  if (g_draw) g_draw->TargetsChanged();
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+  REXLOG_INFO("[native_x_renderer] D804: antialiasing switched live from {} to {} in {:.1f} ms",
+              was, g_temporal ? std::string(g_upscaler.Name()) : name, ms);
+}
+
+// The shadow maps' scale (D92): at least native_x_renderer_shadow_scale (`asked`) on both axes, when that is above the
+// render scale; at most what the largest texture allows for a 2048x2048 map. At the start, and live (D953).
+void ConfigureShadowScale(IRenderDevice* device, double asked) {
+  uint32_t max_dimension = device->GetAdapterInfo().Texture.MaxTexture2DDimension;
+  double highest = max_dimension ? double(max_dimension) / 2048.0 : 1.0;
+  double shadow = std::min(asked, highest);
+  g_shadow_scaled = shadow > double(std::max(g_scale.x, g_scale.y));
+  g_shadow_scale = g_shadow_scaled ? RenderScale{float(shadow), float(shadow)} : g_scale;
+  g_targets.SetShadowScale(g_shadow_scale);
+  g_resolved.SetShadowScale(g_shadow_scale);
+  if (g_shadow_scaled)
+    REXLOG_INFO("[native_x_renderer] shadow maps at scale {:.4f} (native_x_renderer_shadow_scale; the render scale is "
+                "{:.4f} x {:.4f}): a 1024x1024 map is {}x{} on the host",
+                shadow, g_scale.x, g_scale.y, g_shadow_scale.HostWidth(1024), g_shadow_scale.HostHeight(1024));
+  else
+    REXLOG_INFO("[native_x_renderer] shadow maps at the render scale (native_x_renderer_shadow_scale {:.2f})", asked);
+}
+
+// D951 to D953 (the settings cleanup, 16 Dec 2026; TekRantGaming: "a lot of settings require a total game restart. I
+// don't believe that all of these settings require a game restart"): settings read only at the start until now,
+// applied between two frames when they change, as D804 does for the antialiasing. Each is read under the cvars' lock
+// (D814). What changes the render scale still waits for the next start: the translated shaders carry it (D37).
+void SwitchLiveSettings() {
+  // NXR_LIVE_SETTINGS=0 (tests): none of the three, as before them (an A/B aid).
+  static const bool off = [] {
+    const char* v = std::getenv("NXR_LIVE_SETTINGS");
+    return v && *v == '0';
+  }();
+  if (off) return;
+  // Never in the frame D804 switched the antialiasing in: its switch with one of these after it in one present hung
+  // the read backs (D430's signal gate waited 2 s at every signal; runs pf_tmp3 and pf_hang_on, FXAA to FSR 3.1 with
+  // the shadow scale 0 to 2 in one step, each time; pf_hang_off with these off, and pf_flip02 with the shadow scale
+  // alone, never). The next frame takes them.
+  if (g_aa_switch_frame == g_frames_presented) return;
+  auto flag = [](const char* name) { return rex::cvar::GetFlagByName(name); };
+  // D951: Transparent edges, read by each draw.
+  static std::string alpha_to_coverage = flag("native_x_renderer_alpha_to_coverage");
+  if (std::string now = flag("native_x_renderer_alpha_to_coverage"); now != alpha_to_coverage) {
+    alpha_to_coverage = now;
+    if (g_draw) g_draw->SetAlphaToCoverage(now);
+    REXLOG_INFO("[native_x_renderer] D951: alpha to coverage switched live to {}", now);
+  }
+  IRenderDevice* device = g_device->device();
+  // D952: the filter that scales the picture into the window and its sharpness (D115), at the present. Not while the
+  // render scale it was chosen with waits for the next start (native_x_renderer_upscale_ratio changed with it: FSR 1
+  // switched on or off, or its mode): the old scale with the new filter would be neither.
+  static const std::string ratio_at_start = flag("native_x_renderer_upscale_ratio");
+  static std::string filter_name = flag("native_x_renderer_scaling"), sharpness = flag("native_x_renderer_sharpness");
+  static bool told_waits = false;
+  const std::string filter_now = flag("native_x_renderer_scaling"), sharpness_now = flag("native_x_renderer_sharpness");
+  if (filter_now != filter_name || sharpness_now != sharpness) {
+    const std::string ratio = flag("native_x_renderer_upscale_ratio");
+    if (std::atof(ratio.c_str()) != std::atof(ratio_at_start.c_str())) {
+      if (!told_waits)
+        REXLOG_INFO("[native_x_renderer] D952: scaling {} (sharpness {}) waits for the next start: the render scale "
+                    "changes with it (upscale ratio {} from {})",
+                    filter_now, sharpness_now, ratio, ratio_at_start);
+      told_waits = true;
+    } else {
+      const auto began = std::chrono::steady_clock::now();
+      filter_name = filter_now, sharpness = sharpness_now, told_waits = false;
+      g_device->context();  // the recorder's calls done
+      device->IdleGPU();
+      const Scaling::Filter filter = Scaling::ParseFilter(filter_now);
+      const float sharp = float(std::atof(sharpness_now.c_str()));
+      g_scaling = Scaling();
+      if (!g_scaling.Initialize(device, filter, sharp) && filter == Scaling::Filter::kNis) {
+        REXLOG_WARN("[native_x_renderer] NVIDIA Image Scaling cannot run on this GPU: AMD FSR 1 instead (D158)");
+        g_scaling = Scaling();
+        g_scaling.Initialize(device, Scaling::Filter::kFsr, sharp);
+      }
+      REXLOG_INFO("[native_x_renderer] D952: scaling switched live to {} (sharpness {}) in {:.1f} ms", filter_now,
+                  sharpness_now,
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+    }
+  }
+  // D953: the shadow maps' scale (D92). Their targets and the textures resolved from them are let go, with the GPU
+  // idle; the game draws its shadow maps every frame, so the next frame makes them at the new scale.
+  static std::string shadow = flag("native_x_renderer_shadow_scale");
+  if (std::string now = flag("native_x_renderer_shadow_scale"); now != shadow) {
+    shadow = now;
+    const auto began = std::chrono::steady_clock::now();
+    g_device->context();
+    device->IdleGPU();
+    const Freed targets = g_targets.DropKind(RenderTargets::Kind::kShadow);
+    const Freed resolved = g_resolved.DropShadow();
+    ConfigureShadowScale(device, std::atof(now.c_str()));
+    if (g_draw) g_draw->TargetsChanged();
+    REXLOG_INFO("[native_x_renderer] D953: shadow scale switched live to {} in {:.1f} ms ({} targets and {} resolved "
+                "textures let go, {} MB)",
+                now, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(),
+                targets.count, resolved.count, (targets.bytes + resolved.bytes) >> 20);
+  }
+}
+
+}  // namespace
+
 bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, rex::ui::Window* window,
                 const std::filesystem::path& cache_root) {
   g_profile = &profile;
@@ -9073,23 +9864,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   }
   g_targets.Initialize(device->device(), g_scale);
   g_resolved.Initialize(device->device(), g_scale);
-  // The shadow maps' scale (D92): at least native_x_renderer_shadow_scale on both axes, when that is above the render
-  // scale; at most what the largest texture allows for a 2048x2048 map.
-  {
-    double asked = REXCVAR_GET(native_x_renderer_shadow_scale);
-    uint32_t max_dimension = device->device()->GetAdapterInfo().Texture.MaxTexture2DDimension;
-    double highest = max_dimension ? double(max_dimension) / 2048.0 : 1.0;
-    double shadow = std::min(asked, highest);
-    g_shadow_scaled = shadow > double(std::max(g_scale.x, g_scale.y));
-    if (g_shadow_scaled) {
-      g_shadow_scale.x = g_shadow_scale.y = float(shadow);
-      g_targets.SetShadowScale(g_shadow_scale);
-      g_resolved.SetShadowScale(g_shadow_scale);
-      REXLOG_INFO("[native_x_renderer] shadow maps at scale {:.4f} (native_x_renderer_shadow_scale; the render scale is "
-                  "{:.4f} x {:.4f}): a 1024x1024 map is {}x{} on the host",
-                  shadow, g_scale.x, g_scale.y, g_shadow_scale.HostWidth(1024), g_shadow_scale.HostHeight(1024));
-    }
-  }
+  ConfigureShadowScale(device->device(), REXCVAR_GET(native_x_renderer_shadow_scale));
   // Occlusion queries measured here and answered to the command processor (D32); without them it
   // reports its fake sample count. The SDK's occlusion_query_enable (on by default) decides, as on the Xenos
   // path: a game that turns it off keeps the fake count (D67). Unregistered (no GPU plugin): on.
@@ -9129,7 +9904,8 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   // this GPU (FSR 4 on a Radeon RX 9000 only), XeSS as Intel's library answers for it, DLSS on an NVIDIA GeForce RTX
   // (NGX runs on RTX cards only). Not asked when the game offers none (native_x_renderer_check_temporal, D171).
   if (!REXCVAR_GET(native_x_renderer_check_temporal)) {
-    g_temporal_support = 0;
+    // Not asked: TemporalSupport answers "not known" (false), so a game keeps the answer of the start that asked (D801).
+    g_temporal_support = -1;
     REXLOG_INFO("[native_x_renderer] temporal upscalers: not checked (native_x_renderer_check_temporal off)");
   } else {
     bool fsr4 = false, fsr3 = false;
@@ -9148,116 +9924,20 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   if (!g_overlay.Initialize(device->device(), device->swap_chain()->GetDesc().ColorBufferFormat)) {
     REXLOG_WARN("[native_x_renderer] the SDK's dialogs cannot be drawn (no overlay pipeline)");
   }
-  // Antialiasing (D41), where the profile names the finished scene's resolve.
-  {
-    std::string name = REXCVAR_GET(native_x_renderer_antialiasing);
-    // DLSS or FSR 3.1 on the main 3D view, before the game's post-processing, in place of the antialiasing of the
-    // finished scene: DLAA or FSR's native AA at the render resolution (D47, D116), or an upscaling mode from a lower
-    // one (D49). SMAA where the provider is not available.
-    using Provider = Upscaler::Provider;
-    static constexpr struct {
-      const char* name;
-      Upscaler::Mode mode;
-      Provider provider;
-    } kTemporalModes[] = {{"dlaa", Upscaler::Mode::kDlaa, Provider::kDlss},
-                          {"dlss_quality", Upscaler::Mode::kQuality, Provider::kDlss},
-                          {"dlss_balanced", Upscaler::Mode::kBalanced, Provider::kDlss},
-                          {"dlss_performance", Upscaler::Mode::kPerformance, Provider::kDlss},
-                          {"dlss_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kDlss},
-                          // 13 Nov 2026: AMD FSR 4.1 (FSR SDK 2.4.0, the first with Vulkan); fsr_* stays FSR 3.1,
-                          // from the same SDK.
-                          {"fsr4_native", Upscaler::Mode::kDlaa, Provider::kFsr},
-                          {"fsr4_quality", Upscaler::Mode::kQuality, Provider::kFsr},
-                          {"fsr4_balanced", Upscaler::Mode::kBalanced, Provider::kFsr},
-                          {"fsr4_performance", Upscaler::Mode::kPerformance, Provider::kFsr},
-                          {"fsr4_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kFsr},
-                          {"fsr_native", Upscaler::Mode::kDlaa, Provider::kFsr},
-                          {"fsr_quality", Upscaler::Mode::kQuality, Provider::kFsr},
-                          {"fsr_balanced", Upscaler::Mode::kBalanced, Provider::kFsr},
-                          {"fsr_performance", Upscaler::Mode::kPerformance, Provider::kFsr},
-                          {"fsr_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kFsr},
-                          // 13 Nov 2026: Intel XeSS 3 (xess.h), on FSR's path.
-                          {"taa", Upscaler::Mode::kDlaa, Provider::kTaa},  // our own (taa.h)
-                          {"xess_native", Upscaler::Mode::kDlaa, Provider::kXess},
-                          {"xess_quality", Upscaler::Mode::kQuality, Provider::kXess},
-                          {"xess_balanced", Upscaler::Mode::kBalanced, Provider::kXess},
-                          {"xess_performance", Upscaler::Mode::kPerformance, Provider::kXess},
-                          {"xess_ultra_performance", Upscaler::Mode::kUltraPerformance, Provider::kXess}};
-    for (const auto& entry : kTemporalModes) {
-      if (name != entry.name) continue;
-      uint32_t guest_width = std::max(profile.output_width, 1u), guest_height = std::max(profile.output_height, 1u);
-      uint32_t width = g_scale.HostWidth(guest_width), height = g_scale.HostHeight(guest_height);
-      g_upscaler.SetFrameGenerationInputs(REXCVAR_GET(native_x_renderer_frame_generation));
-      Upscaler::fsr_generation = name.rfind("fsr4", 0) == 0 ? 4 : 3;
-      Upscaler::sharpness = float(REXCVAR_GET(native_x_renderer_upscaler_sharpness));
-      g_temporal = g_upscaler.Initialize(device->device(), width, height, entry.mode, entry.provider);
-      const char* provider = entry.provider == Provider::kTaa    ? "TAA"
-                             : entry.provider == Provider::kXess ? "XeSS"
-                             : entry.provider != Provider::kFsr  ? "DLSS"
-                             : Upscaler::fsr_generation >= 4     ? "FSR 4"
-                                                                 : "FSR 3.1";
-      name = g_temporal ? "off" : "smaa";
-      g_object_motion = g_temporal && REXCVAR_GET(native_x_renderer_object_motion);
-      g_camera_vote = g_temporal && REXCVAR_GET(native_x_renderer_camera_vote);
-      // D119: the main 3D view from the game's hooks, or found from the draws up to the profile's upscale point (with
-      // the camera vote; an upscaling mode's reduced targets from the frame's start, D121). Neither: SMAA, as DLSS
-      // would never run.
-      std::string views = REXCVAR_GET(native_x_renderer_views);
-      bool hooks = views == "hooks" || (views != "auto" && profile.view_hooks);
-      g_auto_views = g_temporal && !hooks && profile.upscale_resolve_caller;
-      if (g_auto_views) {
-        g_camera_vote = true;
-      } else if (g_temporal && !hooks) {
-        REXLOG_WARN("[native_x_renderer] {}: the game marks no views and its profile names no upscale point (D119): "
-                    "SMAA instead", g_upscaler.Name());
-        g_temporal = false;
-      }
-      g_object_motion = g_object_motion && g_temporal;
-      g_camera_vote = g_camera_vote && g_temporal;
-      name = g_temporal ? "off" : "smaa";
-      if (g_temporal && g_upscaler.upscales()) {
-        g_reduced = true;
-        g_reduced_scale.x = float(g_upscaler.input_width()) / float(guest_width);
-        g_reduced_scale.y = float(g_upscaler.input_height()) / float(guest_height);
-        g_targets.SetReducedScale(g_reduced_scale);
-      }
-      std::string what = !g_temporal ? fmt::format("{} not available, SMAA instead", provider)
-                         : g_reduced ? fmt::format("{} (experimental, D53): the 3D view drawn at {}x{} (scale "
-                                                   "{:.3f}x{:.3f}), upscaled to {}x{} by {}",
-                                                   g_upscaler.Name(), g_upscaler.input_width(),
-                                                   g_upscaler.input_height(), g_reduced_scale.x, g_reduced_scale.y,
-                                                   width, height, provider)
-                         : entry.provider != Provider::kDlss
-                             ? fmt::format("{0} at the render resolution", provider)
-                             : std::string("DLAA (NVIDIA DLSS at the render resolution)");
-      REXLOG_INFO("[native_x_renderer] antialiasing: {}{}{}", what,
-                  g_temporal ? (g_object_motion ? ", with the motion of objects that move on their own"
-                                            : ", with the camera's motion only")
-                         : "",
-                  g_auto_views    ? "; the main 3D view and the camera's motion found from the draws (D118, D119)"
-                  : g_camera_vote ? "; the camera's motion from a vote of the main view's draws (D118)"
-                                  : "");
+  // Antialiasing (D41), where the profile names the finished scene's resolve, or a temporal upscaler (D46 to D53,
+  // D116, D119 to D121); chosen again live when the setting changes (D804: SwitchAntialiasing).
+  ConfigureAntialiasing(device->device(), REXCVAR_GET(native_x_renderer_antialiasing), true);
+  // Frame generation (D123): the temporal upscaler's view and motion vectors are its inputs (at the start only).
+  if (REXCVAR_GET(native_x_renderer_frame_generation)) {
+    if (!g_temporal) {
+      REXLOG_WARN("[native_x_renderer] frame generation needs DLSS or FSR 3.1 on (their 3D view and motion vectors): "
+                  "off");
+    } else if (g_framegen.Load(device->device())) {
+      g_frame_generation = true;
+      device->ForceVsync(true);
+      REXLOG_INFO("[native_x_renderer] frame generation: AMD FSR 3.1's, a frame between each two of the game's, with "
+                  "V-Sync (D123)");
     }
-    // Frame generation (D123): the temporal upscaler's view and motion vectors are its inputs.
-    if (REXCVAR_GET(native_x_renderer_frame_generation)) {
-      if (!g_temporal) {
-        REXLOG_WARN("[native_x_renderer] frame generation needs DLSS or FSR 3.1 on (their 3D view and motion vectors): "
-                    "off");
-      } else if (g_framegen.Load(device->device())) {
-        g_frame_generation = true;
-        device->ForceVsync(true);
-        REXLOG_INFO("[native_x_renderer] frame generation: AMD FSR 3.1's, a frame between each two of the game's, with "
-                    "V-Sync (D123)");
-      }
-    }
-    Antialiasing::Mode mode = Antialiasing::ParseMode(name);
-    if (mode != Antialiasing::Mode::kOff && !profile.scene_resolve_caller) {
-      REXLOG_INFO("[native_x_renderer] antialiasing: off, the game's profile names no scene resolve");
-      mode = Antialiasing::Mode::kOff;
-    }
-    g_aa.Initialize(device->device(), mode);
-    g_aa_name = name;
-    g_aa_live = !g_temporal && profile.scene_resolve_caller != 0;
   }
   // D132: ambient occlusion where the profile names its moment and the main view is found from the draws.
   // Started whatever native_ao_mode says, so that the menu can turn it on and off at once.
@@ -9271,6 +9951,14 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     REXLOG_INFO("[native_x_renderer] global illumination (SSGI, D133): {}", g_ssgi_on ? "on" : "could not start");
   }
   g_timer.Initialize(device->device());
+  g_capture.Initialize(device->device());
+  // NXR_GPU_FRAME_TIMES=<file> (D808, tests): each frame's GPU start and end, for the frames' pacing on the GPU.
+  if (const char* path = std::getenv("NXR_GPU_FRAME_TIMES"); path && *path) {
+    if (std::FILE* log = std::fopen(path, "w")) g_marks.SetLog(log);
+    g_marks_always = true;
+  }
+  if (const char* v = std::getenv("NXR_GPU_MARKS"); v && *v == '1') g_marks_always = true;
+  g_marks.SetOn(g_marks_always || g_temporal);
   g_timer.Begin(device->context());
   g_device = std::move(device);
   g_device_for_queries.store(g_device.get(), std::memory_order_release);
@@ -9636,6 +10324,7 @@ void WatchDeviceLoss() {
 void ExecuteFrameEnd(const Command& c) {
   uint32_t frame = c.frame;
   ++g_frames_presented;
+  g_frames_presented_shared.store(g_frames_presented, std::memory_order_release);  // D1702
   if (frame % 30 == 0) {
     diag::ScopedSlice slice(kSliceFrameEndDeviceCheck);
     WatchDeviceLoss();
@@ -9771,6 +10460,7 @@ void ExecuteFrameEnd(const Command& c) {
       f.interval_ms = float(g_pacing.last_interval_ms);
       f.gpu_wait_ms = float(g_pacing.last_wait_ms);
       f.renderer_ms = float(renderer_ms);
+      g_recent_renderer_ms.Add(renderer_ms);  // D1701
       f.swap_ms = float(g_pacing.swap_ms), f.submit_ms = float(g_pacing.submit_ms);
       f.draws = draws.draws, f.drawn = draws.drawn;
       f.skipped_translating = draws.translating, f.skipped_compiling = draws.compiling, f.failed_draws = draws.failed;
@@ -9794,6 +10484,23 @@ void ExecuteFrameEnd(const Command& c) {
       last_cpu_ms = cpu_ms;
       diag::DeliverFrame(f);
     }
+    // NXR_FRAME_LOG=<file> (D808, tests): every frame's numbers of the hitch line, one line a frame (interval since
+    // the last present, GPU wait, renderer, its phases, swap chain and submit, motion draws): to compare the slow frames
+    // of a run with the others.
+    static std::FILE* const frame_log = [] {
+      const char* path = std::getenv("NXR_FRAME_LOG");
+      std::FILE* f = path && *path ? std::fopen(path, "w") : nullptr;
+      if (f) std::fprintf(f, "interval wait renderer draws clears resolves effects present swap submit motion_draws\n");
+      return f;
+    }();
+    if (frame_log)
+      std::fprintf(frame_log, "%.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u\n", g_pacing.last_interval_ms,
+                   g_pacing.last_wait_ms, renderer_ms, g_phase.draws, g_phase.clears, g_phase.resolves, g_phase.effects,
+                   g_phase.present, g_pacing.swap_ms, g_pacing.submit_ms, unsigned(draws.motion_drawn));
+    // D808: the phases summed for the periodic log.
+    g_phase_sum.draws += g_phase.draws, g_phase_sum.clears += g_phase.clears, g_phase_sum.resolves += g_phase.resolves;
+    g_phase_sum.effects += g_phase.effects, g_phase_sum.present += g_phase.present;
+    ++g_phase_frames;
     g_phase = {};
     g_pacing.swap_ms = g_pacing.submit_ms = 0;
     last_loads = loads;
@@ -9822,11 +10529,21 @@ void ExecuteFrameEnd(const Command& c) {
   g_motion.moved += draws.motion_moved;
   g_motion.drawn += draws.motion_drawn;
   g_motion.camera += draws.motion_camera;
+  g_motion.no_matrix += draws.motion_no_matrix;
+  g_motion.small_change += draws.motion_small_change;
+  g_motion.other_registers += draws.motion_other_registers;
+  g_motion.not_camera += draws.motion_not_camera;
   g_motion.max_drawn = std::max<uint64_t>(g_motion.max_drawn, draws.motion_drawn);
   g_motion.candidates += draws.motion_candidates;
   g_motion.summarized += draws.motion_summarized;
+  g_motion.crowded += draws.motion_crowded;
+  g_motion.queued += draws.motion_queued;
+  g_motion.queued_crowded += draws.motion_queued_crowded;
+  g_motion.queue_bytes += draws.motion_queue_bytes;
   g_motion.match_ns += draws.motion_match_ns;
   g_motion.draw_ns += draws.motion_draw_ns;
+  g_motion.wait_ns += draws.motion_wait_ns;
+  g_motion.keep_ns += draws.motion_keep_ns;
   g_motion.longest_key = std::max<uint64_t>(g_motion.longest_key, draws.motion_longest_key);
   stats_slice.reset();
   std::optional<diag::ScopedSlice> logs_slice(std::in_place, kSliceFrameEndLogs);
@@ -9884,6 +10601,25 @@ void ExecuteFrameEnd(const Command& c) {
     FrameTimer::Result gpu = g_timer.Take();
     if (const std::string sections = g_sections.Take(g_uploads.frames); !sections.empty())
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: GPU ms a frame by pass: {}", frame, sections);
+    if (g_phase_frames) {
+      const double n = double(g_phase_frames);
+      REXLOG_INFO("[native_x_renderer] renderer: frame {}: renderer CPU by phase (D808), per frame: draws {:.2f} ms, "
+                  "clears {:.2f}, resolves {:.2f}, effects (the upscaler, ambient occlusion, motion blur) {:.2f}, "
+                  "present {:.2f}",
+                  frame, g_phase_sum.draws / n, g_phase_sum.clears / n, g_phase_sum.resolves / n, g_phase_sum.effects / n,
+                  g_phase_sum.present / n);
+      g_phase_sum = {};
+      g_phase_frames = 0;
+    }
+    {
+      const GpuMarks::Result m = g_marks.Take();
+      if (m.frames)  // (none without a temporal upscaler: D815)
+        REXLOG_INFO("[native_x_renderer] renderer: frame {}: GPU by part (D803, {} frames, {} late): before the 3D view "
+                  "{:.2f} ms, the view {:.2f}, the upscaler {:.2f}, the view's effects {:.2f}, the post-processing and "
+                  "HUD {:.2f}, presenting {:.2f}",
+                  frame, m.frames, m.late, m.ms[kMarkView], m.ms[kMarkViewEnd], m.ms[kMarkUpscaled], m.ms[kMarkEffects],
+                  m.ms[kMarkPost], m.ms[kMarkPresent]);
+    }
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} draw calls, {} drawn, {} without targets, {} failed, {} waiting for "
                 "their pipeline; "
                 "{} KB uploaded in {} copies; textures: {} resolved, {} guest, {} placeholders (and {} for the "
@@ -9944,6 +10680,31 @@ void ExecuteFrameEnd(const Command& c) {
     if (g_temporal) {
       uint32_t applied = g_upscaler.TakeApplied();
       double n = std::max(double(applied), 1.0);
+      {
+        const Upscaler::Stats u = g_upscaler.TakeStats();
+        const double un = std::max(double(u.cpu_count), 1.0);
+        REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} CPU (D808): {:.3f} ms an upscale on the renderer's "
+                    "thread, of it the provider's own call {:.3f} ms ({:.3f} ms the longest)",
+                    frame, g_upscaler.Name(), u.cpu_total_ms / un, u.cpu_provider_ms / un, u.cpu_provider_max_ms);
+        if (u.parts[0].spans || u.parts[2].spans)  // NXR_UPSCALE_PARTS (tests)
+          REXLOG_INFO("[native_x_renderer] renderer: frame {}: upscaler parts (NXR_UPSCALE_PARTS): combine and motion "
+                      "{:.3f} ms, objects {:.3f} ms, copy out {:.3f} ms ({} {} {} spans)",
+                      frame, u.parts[0].average_ms, u.parts[1].average_ms, u.parts[2].average_ms, u.parts[0].spans,
+                      u.parts[1].spans, u.parts[2].spans);
+        REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} (D803): GPU {:.3f} ms average, {:.3f} ms max over {} "
+                    "upscales (the provider's own {:.3f} ms, D820); its history started again {} times ({} at camera cuts, D811; the largest move {:.3f}), the "
+                    "world's depth put back in {} (D824), reactive masks {} (D825; the weather's particles in {}, D835; the sea in {}, D837), its image sized resources made {} times, its own "
+                    "state (DLSS feature, FSR or XeSS context) made {} times, the depth direction turned {} times; the "
+                    "view drawn at {}x{} (the render scale's {}x{}); the depth range now: the last jittered draw's "
+                    "{:.4f} to {:.4f}, the world's (the camera vote's) {:.4f} to {:.4f}",
+                    frame, g_upscaler.Name(), u.gpu.average_ms, u.gpu.max_ms, u.gpu.spans, u.provider_gpu.average_ms, u.resets,
+                    u.cuts, u.max_move, u.combined, u.reactive, u.reactive_weather, u.reactive_sea,
+                    u.resources_made, u.provider_made, u.depth_flips, g_upscaler.input_width(),
+                    g_upscaler.input_height(), g_scale.HostWidth(g_profile->output_width),
+                    g_scale.HostHeight(g_profile->output_height), g_draw ? g_draw->jittered_z_min() : -1.0f,
+                    g_draw ? g_draw->jittered_z_max() : -1.0f, g_draw ? g_draw->vote_z_min() : -1.0f,
+                    g_draw ? g_draw->vote_z_max() : -1.0f);
+      }
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} applied {} times in {} frames; object motion (D48), "
                   "per application: {:.0f} draws matched with the last frame's, {:.0f} moved, {:.0f} motion draws "
                   "({} max), {:.0f} with the camera's motion (D120)",
@@ -9951,9 +10712,28 @@ void ExecuteFrameEnd(const Command& c) {
                   g_motion.moved / n, g_motion.drawn / n, g_motion.max_drawn, g_motion.camera / n);
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: object motion's cost per application: matching {:.2f} ms "
                   "({:.0f} of the last frame's draws compared, {:.0f} of them ruled out by their summary (D143), at most {} of "
-                  "one key), the motion draws {:.2f} ms",
+                  "one key), the motion draws {:.2f} ms; {:.0f} draws of keys drawn more than 16 times left to the "
+                  "camera's motion (D812); the render thread waited {:.2f} ms for the motion thread and made the motion "
+                  "draws in {:.2f} ms (D820); {:.0f} draws queued for the motion thread, {:.0f} KB copied for it, {:.0f} "
+                  "of them queued without their constants (D1004)",
                   frame, g_motion.match_ns / n / 1e6, g_motion.candidates / n, g_motion.summarized / n, g_motion.longest_key,
-                  g_motion.draw_ns / n / 1e6);
+                  g_motion.draw_ns / n / 1e6, g_motion.crowded / n, g_motion.wait_ns / n / 1e6, g_motion.keep_ns / n / 1e6,
+                  g_motion.queued / n, g_motion.queue_bytes / n / 1024.0, g_motion.queued_crowded / n);
+      {
+        std::array<uint32_t, 256> regs = g_draw ? g_draw->TakeMotionRegisterCounts() : std::array<uint32_t, 256>{};
+        std::string top;
+        for (int k = 0; k < 8; ++k) {
+          const auto it = std::max_element(regs.begin(), regs.end());
+          if (*it == 0) break;
+          top += fmt::format(" c{} {:.0f}", it - regs.begin(), *it / n);
+          *it = 0;
+        }
+        REXLOG_INFO("[native_x_renderer] renderer: frame {}: motion draws' reasons (D806), per application: {:.0f} no "
+                    "perspective matrix, {:.0f} other registers changed (the first:{}), {:.0f} not the camera's motion; "
+                    "{:.0f} without a matrix changed in 1 or 2 registers left to the camera's motion (D813)",
+                    frame, g_motion.no_matrix / n, g_motion.other_registers / n, top.empty() ? " none" : top,
+                    g_motion.not_camera / n, g_motion.small_change / n);
+      }
       g_motion = {};
       if (g_frame_generation) {
         FrameGeneration::Stats generation = g_framegen.TakeStats();
@@ -10211,5 +10991,16 @@ bool DeviceLost() { return renderer::g_device_lost.load(std::memory_order_relaxe
 bool QueryVideoMemory(VideoMemory* out) {
   Device* device = renderer::g_device_for_queries.load(std::memory_order_acquire);
   return device && !DeviceLost() && device->QueryVideoMemory(out);
+}
+uint32_t FramesAheadOfRenderer(bool to_the_gpu) {
+  return renderer::g_frames_captured.load(std::memory_order_relaxed) -
+         (to_the_gpu ? renderer::g_frames_shown_shared : renderer::g_frames_presented_shared)
+             .load(std::memory_order_acquire);
+}
+bool RecentFrameCosts(float* gpu_ms, float* renderer_ms) {
+  float g = 0, r = 0;
+  if (!renderer::g_recent_gpu_ms.Get(&g) || !renderer::g_recent_renderer_ms.Get(&r)) return false;
+  *gpu_ms = g, *renderer_ms = r;
+  return true;
 }
 }  // namespace native_x_renderer

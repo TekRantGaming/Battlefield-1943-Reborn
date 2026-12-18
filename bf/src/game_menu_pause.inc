@@ -80,9 +80,9 @@
     // The squad (comms.h: the game's own squad number, read with the pad).
     rule(TR("YOUR SQUAD"));
     const int squad = comms::Squad();
-    d->AddText(f.ui_bold, st(13.75f), ImVec2(x, y), kit::kInk,
+    kit::AddText(d, f.ui_bold, st(13.75f), ImVec2(x, y), kit::kInk,
                squad > 0 ? TRF("{} squad", squads::Shown(comms::Team(), squad - 1)).c_str() : TR("Not in a squad"));
-    d->AddText(f.ui, st(12), ImVec2(x, y + st(17)), kit::kInkFaint,
+    kit::AddText(d, f.ui, st(12), ImVec2(x, y + st(17)), kit::kInkFaint,
                squad > 0 ? TR("My Squad leaves it; your squad mates are spawn points.")
                          : TR("My Squad finds an open one: spawn on your squad mates."));
     y += st(36);
@@ -128,8 +128,8 @@
                                                             : std::string();
         const std::string head = l.notice ? "" : tag + l.name + ": ";
         const float hw = kit::TextWidth(f.ui_bold, st(12), head);
-        d->AddText(f.ui_bold, st(12), ImVec2(x, y), col, head.c_str());
-        d->AddText(f.ui, st(12), ImVec2(x + hw, y), kit::kInk, l.text.c_str(), nullptr, wrap - hw);
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(x, y), col, head.c_str());
+        kit::AddText(d, f.ui, st(12), ImVec2(x + hw, y), kit::kInk, l.text.c_str(), nullptr, wrap - hw);
         y += st(15);
       }
     }
@@ -196,8 +196,8 @@
     for (int i = 0; i < 6; ++i) {
       const Row& r = kRows[i];
       const std::string value = fmt::format("{:+.{}f} {}", v[i], r.digits, r.unit);
-      d->AddText(f.ui_bold, st(11), ImVec2(x, y), kit::kInk, r.name);
-      d->AddText(f.ui_bold, st(11), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(11), value), y), kit::kInk, value.c_str());
+      kit::AddText(d, f.ui_bold, st(11), ImVec2(x, y), kit::kInk, r.name);
+      kit::AddText(d, f.ui_bold, st(11), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(11), value), y), kit::kInk, value.c_str());
       const float ty = y + st(26);
       const ImVec2 t0(x, ty - st(9)), t1(x1, ty + st(9));
       if (ImGui::IsMouseHoveringRect(t0, t1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) sight_drag_ = i;
@@ -218,7 +218,7 @@
     const bool over = ImGui::IsMouseHoveringRect(r0, r1);
     d->AddRectFilled(r0, r1, over ? kit::kPaperLight : kit::kPaperDim);
     d->AddRect(r0, r1, kit::kBorder, 0, 0, 1.0f);
-    d->AddText(f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk, "Reset this gun");
+    kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk, "Reset this gun");
     const bool reset = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (changed || reset) SmgSightTuneSet(v, reset);
     return true;
@@ -271,8 +271,8 @@
     for (int i = 0; i < n; ++i) {
       const Row& r = kRows[i];
       const std::string value = fmt::format("{:+.{}f} {}", v[i], r.digits, r.unit);
-      d->AddText(f.ui_bold, st(10.5f), ImVec2(x, y), kit::kInk, r.name);
-      d->AddText(f.ui_bold, st(10.5f), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(10.5f), value), y), kit::kInk, value.c_str());
+      kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(x, y), kit::kInk, r.name);
+      kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(10.5f), value), y), kit::kInk, value.c_str());
       const float ty = y + st(22);
       const ImVec2 t0(x, ty - st(8)), t1(x1, ty + st(8));
       if (ImGui::IsMouseHoveringRect(t0, t1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) hold_drag_ = i;
@@ -290,7 +290,7 @@
     const bool over = ImGui::IsMouseHoveringRect(r0, r1);
     d->AddRectFilled(r0, r1, over ? kit::kPaperLight : kit::kPaperDim);
     d->AddRect(r0, r1, kit::kBorder, 0, 0, 1.0f);
-    d->AddText(f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk,
+    kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk,
                "Reset to the defaults");
     const bool reset = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (changed || reset) CtfHoldTuneSet(v, reset);
@@ -337,9 +337,9 @@
       d->AddRectFilled(r0, r1, sel ? kit::kPaperLight : (e.own || e.prompt) ? kit::kPaperCard : kit::kPaperDim);
       if (sel) d->AddRectFilled(r0, ImVec2(r0.x + st(4), r1.y), kit::kStamp);
       const std::string title = e.title + (e.locked ? std::string("  ·  ") + TR("PRIVATE") : std::string());
-      d->AddText(f.ui_bold, st(15), ImVec2(r0.x + st(16), r0.y + st(4)), kit::kInk, title.c_str());
+      kit::AddText(d, f.ui_bold, st(15), ImVec2(r0.x + st(16), r0.y + st(4)), kit::kInk, title.c_str());
       d->PushClipRect(r0, ImVec2(r1.x - st(260), r1.y), true);
-      d->AddText(f.ui, st(11.5f), ImVec2(r0.x + st(16), r0.y + st(23)), kit::kInkFaint, e.detail.c_str());
+      kit::AddText(d, f.ui, st(11.5f), ImVec2(r0.x + st(16), r0.y + st(23)), kit::kInkFaint, e.detail.c_str());
       d->PopClipRect();
       // The actions at the right, with their buttons on the chosen row; each is a click too.
       float x = r1.x - st(14);
@@ -358,7 +358,7 @@
         const ImVec2 t0(x, my - st(9)), t1(x + lw + gw, my + st(9));
         const bool over = ImGui::IsMouseHoveringRect(t0, t1);
         if (sel) kit::Glyph(d, PromptStyle(), ac.button, KeyFor(ac.button), ImVec2(x, my), st(18));
-        d->AddText(f.ui_bold, st(12.5f), ImVec2(x + gw, my - st(8)), over ? kit::kGreen : sel ? kit::kInk : kit::kInkSection,
+        kit::AddText(d, f.ui_bold, st(12.5f), ImVec2(x + gw, my - st(8)), over ? kit::kGreen : sel ? kit::kInk : kit::kInkSection,
                    ac.label.c_str());
         if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) act = i, second = ac.is_x;
         x -= st(22);
@@ -366,16 +366,187 @@
       if (act < 0 && hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && e.a_op) act = i, second = false;
     }
     if (n == 0)
-      d->AddText(f.ui, st(13), ImVec2(a.x + st(28), top), kit::kInkFaint, TR("Your team is not known yet."));
+      kit::AddText(d, f.ui, st(13), ImVec2(a.x + st(28), top), kit::kInkFaint, TR("Your team is not known yet."));
     if (std::string notice; squads::LastNotice(&notice)) {
       const float w = kit::TextWidth(f.ui_bold, st(12.5f), notice) + st(24);
       const ImVec2 n0(a.x + st(20), b.y - st(48)), n1(n0.x + w, n0.y + st(24));
       d->AddRectFilled(n0, n1, kit::kStrip);
-      d->AddText(f.ui_bold, st(12.5f), ImVec2(n0.x + st(12), n0.y + st(4)), kit::kStripText, notice.c_str());
+      kit::AddText(d, f.ui_bold, st(12.5f), ImVec2(n0.x + st(12), n0.y + st(4)), kit::kStripText, notice.c_str());
     }
     if (n > 0 && in.accept && !opened_now) act = squads_row_, second = false;
     if (n > 0 && in.x) act = squads_row_, second = true;
     if (act >= 0 && act < n) squads::Act(rows[size_t(act)], second);
+  }
+
+  // ---- the pause in the new UI (docs/UI-REVAMP.md; the approved mockup ui-themes/out/v2_pause.png): a dark film
+  // column at the left with the match at its top and the rows (Resume the yellow first, the lesser rows under a rule,
+  // Exit and Redeploy in red last), the map or the field report on a film card at the right under LB and RB.
+  void PauseNewUi(ImDrawList* d, ImGuiIO& io, Input& in, const Stage& st, const Stage& lst, const Stage& rst, const ServerInfo* sv,
+                  const std::string& map, int minutes) {
+    namespace fm = kit::film;
+    const kit::Fonts& f = kit::GetFonts();
+    const ImVec2 sz = io.DisplaySize;
+    const int count = int(std::size(kPauseRows));
+    const float cx1 = lst.P(432, 0).x;
+    {  // the column: warm film over the match, darker at the left, its edge a faint rule
+      d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(cx1, sz.y), IM_COL32(24, 21, 17, 238), IM_COL32(30, 26, 21, 222),
+                                 IM_COL32(30, 26, 21, 222), IM_COL32(24, 21, 17, 238));
+      kit::Fibre(d, ImVec2(0, 0), ImVec2(cx1, sz.y), st.u, 0.05f);
+      d->AddRectFilled(ImVec2(cx1 - 1, 0), ImVec2(cx1, sz.y), fm::kEdge);
+    }
+    // ---- the match: its kind, the server, the map, the time and the players
+    {
+      float x = lst.P(56, 0).x;
+      const float y = lst.P(0, 38).y;
+      const bool reborn = sv && sv->reborn_ops;
+      d->AddRectFilled(ImVec2(x, y + st(3.5f)), ImVec2(x + st(6), y + st(9.5f)), reborn ? fm::kCyan : kit::glass::kYellow, st(1));
+      x += st(10);
+      const std::string kind = reborn ? TR("Reborn Operations") : TR("Classic");
+      kit::PixelText(d, f.ui_bold, st(11), ImVec2(x, y), fm::kText, kind.c_str());
+      x += kit::TextWidth(f.ui_bold, st(11), kind) + st(10);
+      if (sv) {
+        d->PushClipRect(ImVec2(x, y - st(2)), ImVec2(cx1 - st(24), y + st(16)), true);
+        kit::PixelText(d, f.ui, st(11), ImVec2(x, y), fm::kText2, sv->name.c_str());
+        d->PopClipRect();
+      }
+      float ms = st(45);
+      if (const float w = kit::TextWidth(f.ui_bold, ms, map); w > cx1 - lst.P(56, 0).x - st(24)) ms *= (cx1 - lst.P(56, 0).x - st(24)) / w;
+      if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline)) {  // version B: the brush
+        float cap = st(30);
+        const float room = cx1 - lst.P(56, 0).x - st(24);
+        if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, Upper(map)); w > room) cap *= room / w;
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(lst.P(56, 0).x, lst.P(0, 62).y), fm::kText, Upper(map));
+      } else {
+        kit::PixelText(d, f.ui_bold, ms, lst.P(54, 52), fm::kText, map.c_str());
+      }
+      std::string line = minutes == 1 ? TRF("{} min in the field", minutes) : TRF("{} min in the field", minutes);
+      if (sv && sv->max_players > 0) line += " \xC2\xB7 " + TRF("{} of {} players", sv->players, sv->max_players);
+      kit::PixelText(d, kit::BodyFont(), st(11.5f), lst.P(56, 110), fm::kText2, line.c_str());
+    }
+    // The prompts first: a click on one is that button's press for the rest of the frame.
+    Prompts(d, lst, lst.P(43, 670),
+            {{kit::Button::kA, TR("SELECT")}, {kit::Button::kB, pause_confirm_ >= 0 ? TR("BACK") : TR("RESUME")},
+             {kit::Button::kY, TR("SCOREBOARD")}},
+            in, 14);
+    {  // the warning over them
+      const ImVec2 w(lst.P(56, 0).x, lst.P(0, 641).y);
+      d->AddTriangleFilled(ImVec2(w.x + st(6), w.y), ImVec2(w.x, w.y + st(10.5f)), ImVec2(w.x + st(12), w.y + st(10.5f)), fm::kRedText);
+      d->AddRectFilled(ImVec2(w.x + st(5.4f), w.y + st(3.5f)), ImVec2(w.x + st(6.6f), w.y + st(7)), IM_COL32(30, 26, 21, 255));
+      kit::PixelText(d, kit::BodyFont(), st(10.5f), ImVec2(w.x + st(19), w.y - st(1)), fm::kRedText,
+                     TR("The match keeps going while this menu is open."));
+    }
+    // ---- the rows
+    const bool rows_have_input = pause_confirm_ < 0;
+    if (rows_have_input) {
+      if (in.up) pause_row_ = (pause_row_ + count - 1) % count;
+      if (in.down) pause_row_ = (pause_row_ + 1) % count;
+      if (in.y) pause_row_ = kPauseScoreboard, PauseAct(kPauseScoreboard);
+    }
+    pause_row_ = std::clamp(pause_row_, 0, count - 1);
+    int clicked = -1;
+    {
+      const float x0 = lst.P(40, 0).x, x1 = lst.P(393, 0).x;
+      float y = lst.P(0, 156).y;
+      for (int i = 0; i < count; ++i) {
+        if (i == kPauseSettingsRow || i == kPauseExit) {  // a rule between the groups
+          y += st(6);
+          d->AddRectFilled(ImVec2(x0 + st(16), y), ImVec2(x1 - st(20), y + 1), fm::kRule);
+          y += st(7);
+        }
+        const bool primary = i == kPauseResume, big = i <= kPauseScoreboard;
+        const float h = primary ? st(61) : big ? st(37) : st(30.5f);
+        const ImVec2 a(x0, y), b(x1, y + h);
+        const bool sel = i == pause_row_;
+        const bool hover = rows_have_input && ImGui::IsMouseHoveringRect(a, b);
+        if (hover && io.MouseDelta.x + io.MouseDelta.y != 0) pause_row_ = i;
+        if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
+        y += h + (primary ? st(6) : 0);
+        if (primary) {
+          if (sel) d->AddRect(ImVec2(a.x - st(2.5f), a.y - st(2.5f)), ImVec2(b.x + st(2.5f), b.y + st(2.5f)), kit::glass::kAccent, st(6.5f), 0, st(1.6f));
+          d->AddRectFilled(a, b, hover ? kit::glass::kYellowHover : kit::glass::kYellow, st(4.5f));
+          const float my = (a.y + b.y) * 0.5f;
+          d->AddTriangleFilled(ImVec2(a.x + st(22), my - st(6.5f)), ImVec2(a.x + st(22), my + st(6.5f)), ImVec2(a.x + st(33), my), kit::glass::kOnYellow);
+          const std::string label = Sentence(TR(kPauseRows[i]));
+          if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline))  // version B: the brush
+            kit::GameText(d, kit::GameFont::kHeadline, st(19), ImVec2(a.x + st(47), my - st(9.5f)), kit::glass::kOnYellow, TR(kPauseRows[i]));
+          else
+            kit::PixelText(d, f.ui_bold, st(26), ImVec2(a.x + st(47), my - st(26) * 0.66f), kit::glass::kOnYellow, label.c_str());
+          const float gw = kit::Glyph(nullptr, PromptStyle(), kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(0, 0), st(19), false);
+          kit::Glyph(d, PromptStyle(), kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(b.x - st(16) - gw, my), st(19));
+          continue;
+        }
+        if (sel) kit::SelectedRow(d, a, b, st.u, true);
+        else if (hover) d->AddRectFilled(a, b, fm::kRowHover, st(3));
+        const bool warn = i >= kPauseExit;
+        const ImU32 ink = warn ? fm::kRedText : fm::kText;
+        const int icon = i == kPauseSquad ? kIconSquad : i == kPauseTeam ? kIconSwap : i == kPauseScoreboard ? kRowStats
+                         : i == kPauseSettingsRow ? kRowSettings : i == kPauseControls ? kIconPad
+                         : i == kPauseLeaderboards ? kRowLeaderboards : i == kPauseAchievements ? kRowAchievements
+                         : i == kPauseReport ? kRowReport : i == kPauseExit ? kIconExit : kRowUpdate;
+        RowIcon(d, st, icon, ImVec2(a.x + st(24), (a.y + b.y) * 0.5f), big ? st(10.5f) : st(9), warn ? fm::kRedText : fm::kText2);
+        std::string note;
+        if (i == kPauseSuicide) note = TR("Respawn at a flag");
+        else if (i == kPauseExit) note = pm_hosting_ ? TR("Ends your custom match") : TR("To the main menu");
+        else if (i == kPauseSquad)
+          note = comms::Squad() > 0 ? Sentence(TRF("{} SQUAD", squads::Shown(comms::Team(), comms::Squad() - 1))) : TR("No squad");
+        else if (i == kPauseTeam) note = TR("To the other side");
+        else if (i == kPauseReport) note = TR("F12 first: a screenshot");
+        const float size = big ? st(18.5f) : st(13.5f);
+        const std::string name = Sentence(TR(kPauseRows[i]));
+        kit::PixelText(d, big ? f.ui_bold : f.ui, size, ImVec2(a.x + st(47), (a.y + b.y) * 0.5f - size * 0.64f), ink, name.c_str());
+        if (!note.empty()) {
+          const float nw = kit::TextWidth(f.ui, st(10.5f), note);
+          kit::PixelText(d, f.ui, st(10.5f), ImVec2(b.x - st(20) - nw, (a.y + b.y) * 0.5f - st(7)), warn ? fm::kText2 : fm::kText3, note.c_str());
+        }
+      }
+    }
+    // ---- the right: a film card with the map or the field report, LB and RB between them
+    if (SightSliders(d, io, rst) || HoldSliders(d, io, rst)) {
+    } else {
+      const ImVec2 card0(std::max(cx1 + st(43), rst.P(475, 0).x), rst.P(0, 37).y), card1(rst.P(1237, 659));
+      // Denser than the film's usual .8: the game's own HUD (the ticket bars) stays behind it, not seen through it.
+      kit::FilmGlass(d, card0, card1, st.u, IM_COL32(26, 22, 18, 244));
+      if (rows_have_input && (in.prev_tab || in.next_tab)) {
+        pause_page_ = 1 - pause_page_;
+        REXLOG_INFO("BF pause: page {}", pause_page_ == 0 ? "map" : "field report");
+      }
+      float tx = card0.x + st(16);
+      const float ty = card0.y + st(27);
+      tx += kit::Glyph(d, PromptStyle(), kit::Button::kLB, KeyFor(kit::Button::kLB), ImVec2(tx, ty), st(17)) + st(11);
+      const std::string names[2] = {TR("Map"), TR("Field report")};
+      for (int i = 0; i < 2; ++i) {
+        const float size = st(17), w = kit::TextWidth(f.ui_bold, size, names[i]);
+        const ImVec2 t0(tx, ty - size * 0.68f), t1(tx + w, ty + size * 0.6f);
+        const bool on = pause_page_ == i, hover = rows_have_input && ImGui::IsMouseHoveringRect(t0, t1);
+        kit::PixelText(d, f.ui_bold, size, t0, on ? fm::kText : hover ? fm::kText2 : fm::kText3, names[i].c_str());
+        if (on) d->AddRectFilled(ImVec2(t0.x, t1.y + st(4)), ImVec2(t1.x, t1.y + st(6)), kit::glass::kYellow);
+        if (hover && !on && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          pause_page_ = i;
+          REXLOG_INFO("BF pause: page {} (a click)", i == 0 ? "map" : "field report");
+        }
+        tx = t1.x + st(12);
+      }
+      kit::Glyph(d, PromptStyle(), kit::Button::kRB, KeyFor(kit::Button::kRB), ImVec2(tx, ty), st(17));
+      const ImVec2 in0(card0.x + st(15), card0.y + st(52)), in1(card1.x - st(15), card1.y - st(10));
+      if (pause_page_ == 1) {
+        FieldReport(d, rst, in, sv, map, minutes, in0, in1);  // the report as a sheet on the card, inset all round
+      } else {
+        const float mw = std::max(st(260), std::min(in1.x - in0.x - st(16), (in1.y - in0.y - st(12) - st(78)) * 4.0f / 3.0f));
+        ImVec2 box[2];
+        box[0] = ImVec2((in0.x + in1.x - mw - st(16)) * 0.5f, in0.y);
+        box[1] = ImVec2(box[0].x + mw + st(16), box[0].y + mw * 0.75f + st(78));
+        PauseMap(d, io, st, in, rows_have_input, box, false);
+      }
+    }
+    // ---- the actions and the cards (as the old look's: PauseA1Page)
+    if (rows_have_input && in.accept) clicked = pause_row_;
+    if (rows_have_input && in.back) {  // Start closed it already (OnDraw)
+      ClosePause("B or Esc");
+      return;
+    }
+    if (clicked >= 0) pause_row_ = clicked, PauseAct(clicked);
+    if (rows_have_input && in.view && pause_confirm_ < 0 && page_ == Page::kPause) return BeginAccount(false);
+    PauseCards(d, io, st, in, clicked);
   }
 
   void PauseA1Page(ImDrawList* d, ImGuiIO& io, const Input& in_raw) {
@@ -388,18 +559,18 @@
     // The match behind, darkened; the column at the left darker, with a thin rule at its edge.
     double tune_values[6];
     const bool tuning = (SightTuning() && !SmgSightTuneGun(tune_values).empty()) || HoldTuning();
-    if (!tuning) d->AddRectFilled(ImVec2(0, 0), sz, IM_COL32(6, 7, 5, 120));
+    if (!tuning) d->AddRectFilled(ImVec2(0, 0), sz, kit::kNewUi ? IM_COL32(14, 16, 18, 70) : IM_COL32(6, 7, 5, 120));
     if (!tuning) kit::ChristmasSnow(d, sz, st.u, 160);  // the season's snow over the match (nothing out of season)
     // 0.4.2 (a screen wider than 16:9): the column stands at the screen's left edge and the report at its right edge
     // (lst, rst: the stage moved there), and the map between them takes the room: as large as the height allows.
     Stage lst = st, rst = st;
     lst.ox = 0, rst.ox = sz.x - 1280 * st.u;
     const float cx1 = lst.P(427, 0).x;
-    d->AddRectFilled(ImVec2(0, 0), ImVec2(cx1, sz.y), IM_COL32(13, 15, 11, 236));
+    if (!kit::kNewUi) d->AddRectFilled(ImVec2(0, 0), ImVec2(cx1, sz.y), IM_COL32(13, 15, 11, 236));
     kit::ChristmasTop(d, ImVec2(0, 0), ImVec2(cx1, sz.y), st.u, true);  // the season's lights along its top
-    d->AddRectFilled(ImVec2(cx1, 0), ImVec2(cx1 + std::max(1.0f, st(1)), sz.y), IM_COL32(241, 234, 211, 40));
+    if (!kit::kNewUi) d->AddRectFilled(ImVec2(cx1, 0), ImVec2(cx1 + std::max(1.0f, st(1)), sz.y), IM_COL32(241, 234, 211, 40));
     // The logo, ghosted; the player's card and the match's line at the right (the chrome without its logo).
-    const float lw = kit::ArtAt(d, "logo", lst.P(48, 45), st(56), IM_COL32(255, 255, 255, 70));
+    const float lw = kit::kNewUi ? 0 : kit::ArtAt(d, "logo", lst.P(48, 45), st(56), IM_COL32(255, 255, 255, 70));
     if (lw > 0)
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(22), ImVec2(lst.P(48, 0).x + lw + st(10), lst.P(0, 52).y), IM_COL32(201, 183, 122, 90),
                     "REBORN");
@@ -407,6 +578,7 @@
     const ServerInfo* sv = JoinedServer(keep);
     const std::string map = joining_map_.empty() ? "Wake Island" : joining_map_;
     const int minutes = match_began_ > 0 ? int((ImGui::GetTime() - match_began_) / 60) : 0;
+    if (kit::kNewUi) return PauseNewUi(d, io, in, st, lst, rst, sv, map, minutes);
     const bool edit = MenuChrome(d, io, rst, TRF("MATCH RUNNING \xC2\xB7 {} MIN IN THE FIELD", minutes), true, false);
     kit::Spaced(d, f.typed, st(10.5f), lst.P(48, 105), kit::kKhakiDim, TRF("IN THE FIELD \xC2\xB7 {} \xC2\xB7 {} MIN", Upper(map), minutes), st(2));
     kit::GameText(d, kit::GameFont::kHeadline, st(44), lst.P(48, 118), kit::kCream, TR("MENU"));
@@ -440,7 +612,8 @@
         d->AddRectFilled(a, ImVec2(a.x + st(5), b.y), kit::kStamp);
       }
       d->AddRectFilled(ImVec2(a.x, b.y - 1), ImVec2(b.x, b.y), IM_COL32(241, 234, 211, 20));
-      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(24), a.y + h * 0.5f - st(5)), sel ? kit::kInkSection : kit::kKhakiDim,
+      if (!kit::kNewUi)  // the new UI numbers only a sequence
+        kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(24), a.y + h * 0.5f - st(5)), sel ? kit::kInkSection : kit::kKhakiDim,
                   fmt::format("{:02d}", i + 1), st(1.5f));
       const float cap = compact ? st(14) : st(19);
       const bool danger = i == kPauseSuicide;
@@ -516,7 +689,11 @@
     }
     if (clicked >= 0) pause_row_ = clicked, PauseAct(clicked);
     if (rows_have_input && (edit || in.view) && pause_confirm_ < 0 && page_ == Page::kPause) return BeginAccount(false);
-    // ---- the cards: My Squad, and the questions of Exit Game and Suicide
+    PauseCards(d, io, st, in, clicked);
+  }
+
+  // ---- the cards: My Squad, and the questions of Exit Game and Suicide
+  void PauseCards(ImDrawList* d, ImGuiIO& io, const Stage& st, Input& in, int clicked) {
     if (pause_confirm_ == kPauseSquad && squads::Managed()) {
       SquadsCard(d, io, st, in, clicked >= 0);
       if (in.back) pause_confirm_ = -1;

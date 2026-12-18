@@ -15,14 +15,18 @@ its name, its map, its players, its region and its tick rate.
 
 ## What you need
 
+The system requirements for one server, minimum (a Classic server, 24 players, no bots) and recommended (a Reborn
+Operations server, 32 players, with bots), are in [SYSTEM-REQUIREMENTS.md](SYSTEM-REQUIREMENTS.md#servers): 4 cores,
+2 GB of memory and 3 Mbit/s of upload at least; 6 cores or more, 4 GB and 5 Mbit/s recommended.
+
 - Windows 10, 11 or Windows Server, 64 bit. Nothing else to install: the download brings its own Python.
 - Your own copy of Battlefield 1943 for Xbox 360: its package file (the single file in `5841097E\000D0000` on your
   console's storage). It is installed once.
 - Upload: a server sends each player about 11 kB/s (20 updates a second, from 0.4.8.6), so a full 64 player server
   needs about 6 Mbit/s of upload (32 players: about 3). If your connection's upload is short, set `"update_rate": 10`
   in `server.json` (the game's own rate, about half the traffic; the other players' movement is less smooth).
-- Processor: the game's simulation runs on one thread, so one fast core per busy server; each bot costs about what a
-  player does. A server whose processor cannot keep its tick rate with its bots gives some up by itself (from 0.4.8.6):
+- Processor: each bot costs about what a player does, and servers full of bots need the most (see the requirements
+  above). A server whose processor cannot keep its tick rate with its bots gives some up by itself (from 0.4.8.6):
   when a tick takes over 85% of its time on average, bots leave at their next death, 4 at a time, and come back when
   there is room again; the log says when (`BF bots: the tick's work ... bots at most now`). The game flag
   `--bf_bots_tick_budget=0` (BF_SERVER_GAME_ARGS) turns this off.

@@ -278,6 +278,10 @@ vec2 XmasSlope(vec4 t) {
 bool XmasPhoto(float layer, vec3 q, vec3 w, float tiles, float bend, inout vec3 n, out vec4 col, out float height) {
   col = vec4(0.0), height = 0.5;
   vec3 qx = dFdx(q), qy = dFdy(q), wx = dFdx(w), wy = dFdy(w);
+  // (D924: every derivative taken here, before the first return: a pixel of a quad that returned leaves its
+  // neighbours' later dFdx undefined in Vulkan, AMD's own garbage. The tile place's are q's scaled: per is the
+  // frame's own scale, the same over a thing.)
+  const vec3 q_dx = qx, q_dy = qy;
   float qq = dot(qx, qx) + dot(qy, qy);
   if (qq < 1e-24) return false;
   float per = sqrt((dot(wx, wx) + dot(wy, wy)) / qq);  // metres in a unit of q
@@ -297,7 +301,7 @@ bool XmasPhoto(float layer, vec3 q, vec3 w, float tiles, float bend, inout vec3 
   // before the branches, so a side read by some pixels of a quad and not others is still filtered right.)
   k = max(k - 0.03, 0.0);
   k /= max(k.x + k.y + k.z, 1e-4);
-  vec3 m = q * (per * tiles), mx = dFdx(m), my = dFdy(m);
+  vec3 m = q * (per * tiles), mx = q_dx * (per * tiles), my = q_dy * (per * tiles);
   // Far off, where a pixel spans 32 to 64 texels (the photo's mips 5 to 6: near its mean), it fades to its mean and
   // is not read at all beyond: most of the fight's views (the tree a few hundred metres off) pay for nothing.
   float fade = 1.0 - smoothstep(0.0625, 0.125, max(length(mx), length(my)));

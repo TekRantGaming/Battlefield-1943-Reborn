@@ -136,6 +136,12 @@ class RenderTargets {
   void Initialize(Diligent::IRenderDevice* device, const RenderScale& scale);
   // The scale of the reduced targets (D49).
   void SetReducedScale(const RenderScale& scale) { reduced_scale_ = scale; }
+  // A live switch of the upscaler or its mode (D804), with the GPU idle: every reduced target is let go (the next view
+  // makes them at the new scale). Pointers to them become invalid.
+  Freed DropReduced() { return DropKind(Kind::kReduced); }
+  // Every target of `kind` let go, with the GPU idle (D804 the reduced ones, D953 the shadow maps' at a new shadow
+  // scale): the next draw makes them again. Pointers to them become invalid, the look-ups' caches forget them.
+  Freed DropKind(Kind kind);
   // The scale of the shadow maps (D92).
   void SetShadowScale(const RenderScale& scale) { shadow_scale_ = scale; }
   // The host target of a guest surface, created on first use, at the scale of its kind. nullptr for an unknown
@@ -334,6 +340,9 @@ class ResolvedTextures {
   // all the resolved textures take more than `keep_bytes`, the least recently used first (D96). Pointers to them
   // become invalid.
   Freed EndFrame(uint64_t unused_frames, uint64_t keep_bytes);
+  // D953: every texture resolved from shadow maps let go, with the GPU idle, for a new shadow scale; the next
+  // resolve makes them again at it. Pointers to them become invalid.
+  Freed DropShadow();
 
  private:
   using Key = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, bool>;

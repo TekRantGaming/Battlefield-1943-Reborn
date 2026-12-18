@@ -378,7 +378,7 @@
     d->AddRectFilled(c0, c1, kit::kGreen);
     const char* label = TR("Continue");
     const float tw = kit::TextWidth(f.ui_bold, st(24), label);
-    d->AddText(f.ui_bold, st(24), ImVec2((c0.x + c1.x - tw) * 0.5f, (c0.y + c1.y) * 0.5f - st(17)), IM_COL32(255, 255, 255, 255), label);
+    kit::AddText(d, f.ui_bold, st(24), ImVec2((c0.x + c1.x - tw) * 0.5f, (c0.y + c1.y) * 0.5f - st(17)), IM_COL32(255, 255, 255, 255), label);
     if (in.accept || in.back || (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
       stats_warn_popup_ = false;
       REXLOG_INFO("BF stats: the playtest warning closed");
@@ -419,10 +419,10 @@
       RankInsignia(d, st, ImVec2(b.x - st(57), a.y + st(57)), st(80), rank);
       const float tx = a.x + st(133);
       kit::Spaced(d, f.typed, st(8.5f), ImVec2(tx, a.y + st(107)), kit::kInkSection, TRF("RANK {}", rank), st(2.4f));
-      d->AddText(f.ui_bold, st(20), ImVec2(tx, a.y + st(118)), kit::kInk, TR(kRanks[rank - 1]));
+      kit::AddText(d, f.ui_bold, st(20), ImVec2(tx, a.y + st(118)), kit::kInk, TR(kRanks[rank - 1]));
       std::string who = settings_.Get("player_name", TR("Soldier"));
       if (const std::string tag = settings_.Get("clan_tag", ""); !tag.empty()) who += "  \xC2\xB7  [" + tag + "]";
-      d->AddText(f.ui, st(11.5f), ImVec2(tx, a.y + st(145)), kit::kInkFaint, who.c_str());
+      kit::AddText(d, f.ui, st(11.5f), ImVec2(tx, a.y + st(145)), kit::kInkFaint, who.c_str());
       float y = a.y + st(226);
       const float x0 = a.x + st(17), x1 = b.x - st(17);
       int minutes_left = 0;
@@ -432,7 +432,7 @@
         const std::string left = TRF("{} MIN TO GO", minutes_left);
         kit::Spaced(d, f.typed, st(8.5f), ImVec2(x1 - kit::SpacedWidth(f.typed, st(8.5f), left, st(2.4f)), y), kit::kInkSection, left, st(2.4f));
         ProgBar(d, ImVec2(x0, y + st(17)), ImVec2(x1, y + st(25)), p);
-        d->AddText(f.ui, st(11), ImVec2(x0, y + st(31)), kit::kInkFaint, TR("Ranks come with time in matches."));
+        kit::AddText(d, f.ui, st(11), ImVec2(x0, y + st(31)), kit::kInkFaint, TR("Ranks come with time in matches."));
       } else {
         kit::Spaced(d, f.typed, st(8.5f), ImVec2(x0, y), kit::kInkSection, TR("THE HIGHEST RANK"), st(2.4f));
         ProgBar(d, ImVec2(x0, y + st(17)), ImVec2(x1, y + st(25)), 1);
@@ -458,7 +458,7 @@
       }
       y += st(80);
       kit::Spaced(d, f.typed, st(8.5f), ImVec2(x0, y), kit::kInkSection, TR("TIME IN THE FIELD"), st(2.4f));
-      d->AddText(f.ui_bold, st(27), ImVec2(x0, y + st(12)), kit::kInk, HoursMinutes(c.Get("seconds")).c_str());
+      kit::AddText(d, f.ui_bold, st(27), ImVec2(x0, y + st(12)), kit::kInk, HoursMinutes(c.Get("seconds")).c_str());
       std::string sub;
       if (c.Get("rounds")) {
         const char* best = nullptr;
@@ -469,7 +469,7 @@
       } else {
         sub = TR("Rounds and maps count from your next match.");
       }
-      d->AddText(f.ui, st(11), ImVec2(x0, y + st(50)), kit::kInkFaint, sub.c_str());
+      kit::AddText(d, f.ui, st(11), ImVec2(x0, y + st(50)), kit::kInkFaint, sub.c_str());
     }
 
     // ---- the eight numbers, time by kit and by vehicle, results by map
@@ -500,11 +500,11 @@
         if (i % 4) d->AddRectFilled(ImVec2(t0.x, t0.y), ImVec2(t0.x + 1, t0.y + th), kit::kRule);
         if (i < 4) d->AddRectFilled(ImVec2(t0.x, t0.y + th - 1), ImVec2(t0.x + tw, t0.y + th), kit::kRule);
         kit::Spaced(d, f.typed, st(8), ImVec2(t0.x + st(15), t0.y + st(13)), kit::kInkSection, tiles[i].label, st(2.2f));
-        d->AddText(f.ui_bold, st(31), ImVec2(t0.x + st(14), t0.y + st(22)), kit::kInk, tiles[i].big.c_str());
+        kit::AddText(d, f.ui_bold, st(31), ImVec2(t0.x + st(14), t0.y + st(22)), kit::kInk, tiles[i].big.c_str());
         if (!tiles[i].unit.empty())
-          d->AddText(f.ui_bold, st(15), ImVec2(t0.x + st(16) + kit::TextWidth(f.ui_bold, st(31), tiles[i].big), t0.y + st(37)),
+          kit::AddText(d, f.ui_bold, st(15), ImVec2(t0.x + st(16) + kit::TextWidth(f.ui_bold, st(31), tiles[i].big), t0.y + st(37)),
                      kit::kInkSection, tiles[i].unit.c_str());
-        d->AddText(f.ui, st(10.5f), ImVec2(t0.x + st(15), t0.y + st(64)), kit::kInkFaint, tiles[i].sub.c_str());
+        kit::AddText(d, f.ui, st(10.5f), ImVec2(t0.x + st(15), t0.y + st(64)), kit::kInkFaint, tiles[i].sub.c_str());
       }
       d->AddRectFilled(ImVec2(a.x, a.y + th * 2 - st(1)), ImVec2(b.x, a.y + th * 2 + st(1)), kit::kInk);
       // Time by kit and by vehicle: a bar each (of the longest), the time and the kills from it.
@@ -530,14 +530,14 @@
         for (int i = 0; i < count; ++i) {
           const Bar& r = list[i];
           kit::ArtAt(d, r.art, ImVec2(x + st(2), y + st(18)), icon_h, IM_COL32(34, 36, 27, 255));
-          d->AddText(f.ui_bold, st(13), ImVec2(x + st(38), y + st(4)), kit::kInk, TR(r.name));
+          kit::AddText(d, f.ui_bold, st(13), ImVec2(x + st(38), y + st(4)), kit::kInk, TR(r.name));
           const std::string v = !any ? "\xE2\x80\x94" : r.kills_known ? TRF("{} \xC2\xB7 {} KILLS", Upper(HoursMinutes(r.secs)), r.kills) : Upper(HoursMinutes(r.secs));
           kit::Spaced(d, f.typed, st(7.5f), ImVec2(x + cw - kit::SpacedWidth(f.typed, st(7.5f), v, st(1)), y + st(8)), kit::kInkFaint, v, st(1));
           ProgBar(d, ImVec2(x + st(38), y + st(24)), ImVec2(x + cw, y + st(29)), float(double(r.secs) / double(most)));
           d->AddRectFilled(ImVec2(x, y + st(36)), ImVec2(x + cw, y + st(37)), kit::kRule);
           y += st(37);
         }
-        if (!any) d->AddText(f.ui, st(10), ImVec2(x, y + st(4)), kit::kInkFaint, TR("Counted from your next match on the Reborn servers."));
+        if (!any) kit::AddText(d, f.ui, st(10), ImVec2(x, y + st(4)), kit::kInkFaint, TR("Counted from your next match on the Reborn servers."));
       };
       bars(a.x + st(17), TR("TIME BY KIT"), kits, 3, st(20));
       bars(a.x + st(17) + cw + st(22), TR("TIME BY VEHICLE"), vehicles, 4, st(9));
@@ -549,13 +549,13 @@
       for (int i = 0; i < 4; ++i) {
         const float x = a.x + st(17) + float(i) * (mw + st(10));
         MapPicture(d, st.u * 0.6f, ImVec2(x, my + st(24)), ImVec2(x + mw, my + st(64)), kMaps[i].second);
-        d->AddText(f.ui_bold, st(12), ImVec2(x, my + st(68)), kit::kInk, kMaps[i].second);
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(x, my + st(68)), kit::kInk, kMaps[i].second);
         const auto it = c.maps.find(kMaps[i].first);
         const std::string line = it == c.maps.end() || !it->second.rounds
                                      ? std::string(TR("No rounds yet"))
                                      : TRF("{} of {} won \xC2\xB7 K/D {}", it->second.wins, it->second.rounds,
                                            KdText(it->second.kills, it->second.deaths));
-        d->AddText(f.ui, st(9.5f), ImVec2(x, my + st(84)), kit::kInkFaint, line.c_str());
+        kit::AddText(d, f.ui, st(9.5f), ImVec2(x, my + st(84)), kit::kInkFaint, line.c_str());
       }
     }
 
@@ -573,8 +573,8 @@
       std::sort(latest.begin(), latest.end(), [](const AchRow* p, const AchRow* q) { return p->when > q->when; });
       auto reward_row = [&](std::function<void(ImVec2)> picture, const std::string& title, const std::string& sub, const std::string& when) {
         picture(ImVec2(x0, y + st(7)));
-        d->AddText(f.ui_bold, st(13), ImVec2(x0 + st(46), y + st(6)), kit::kInk, title.c_str());
-        d->AddText(f.ui, st(10.5f), ImVec2(x0 + st(46), y + st(24)), kit::kInkFaint, sub.c_str());
+        kit::AddText(d, f.ui_bold, st(13), ImVec2(x0 + st(46), y + st(6)), kit::kInk, title.c_str());
+        kit::AddText(d, f.ui, st(10.5f), ImVec2(x0 + st(46), y + st(24)), kit::kInkFaint, sub.c_str());
         if (!when.empty())
           kit::Spaced(d, f.typed, st(7), ImVec2(x0 + w - kit::SpacedWidth(f.typed, st(7), when, st(1.4f)), y + st(9)), kit::kInkSection, when, st(1.4f));
         d->AddRectFilled(ImVec2(x0, y + st(50)), ImVec2(x0 + w, y + st(51)), kit::kRule);
@@ -594,13 +594,13 @@
       y += st(10);
       PaperLabel(d, st, ImVec2(x0, y), w, TR("ACHIEVEMENTS"));
       y += st(24);
-      d->AddText(f.ui_bold, st(24), ImVec2(x0, y), kit::kInk, std::to_string(got).c_str());
-      d->AddText(f.ui_bold, st(14), ImVec2(x0 + kit::TextWidth(f.ui_bold, st(24), std::to_string(got)) + st(5), y + st(9)), kit::kInkSection,
+      kit::AddText(d, f.ui_bold, st(24), ImVec2(x0, y), kit::kInk, std::to_string(got).c_str());
+      kit::AddText(d, f.ui_bold, st(14), ImVec2(x0 + kit::TextWidth(f.ui_bold, st(24), std::to_string(got)) + st(5), y + st(9)), kit::kInkSection,
                  TRF("of {}", ach.size()).c_str());
       const std::string gs = std::to_string(score), gt = fmt::format("/ {} G", total);
       const float gtw = kit::TextWidth(f.ui_bold, st(14), gt);
-      d->AddText(f.ui_bold, st(24), ImVec2(x0 + w - gtw - st(5) - kit::TextWidth(f.ui_bold, st(24), gs), y), kit::kInk, gs.c_str());
-      d->AddText(f.ui_bold, st(14), ImVec2(x0 + w - gtw, y + st(9)), kit::kInkSection, gt.c_str());
+      kit::AddText(d, f.ui_bold, st(24), ImVec2(x0 + w - gtw - st(5) - kit::TextWidth(f.ui_bold, st(24), gs), y), kit::kInk, gs.c_str());
+      kit::AddText(d, f.ui_bold, st(14), ImVec2(x0 + w - gtw, y + st(9)), kit::kInkSection, gt.c_str());
       ProgBar(d, ImVec2(x0, y + st(36)), ImVec2(x0 + w, y + st(44)), total ? float(score) / float(total) : 0);
       y += st(62);
       PaperLabel(d, st, ImVec2(x0, y), w, TR("NEXT UP"));
@@ -617,8 +617,8 @@
         reward_row([&](ImVec2 p) { AchIcon(d, st, p, st(36), r.info.image_id, false, 0); }, TR(r.info.label),
                    r.need ? TRF("{} of {} \xC2\xB7 {}", r.have, r.need, TR(r.info.description)) : TR(r.info.description), "");
       }
-      if (next.empty()) d->AddText(f.ui, st(11), ImVec2(x0, y + st(4)), kit::kInkFaint, TR("Every achievement is yours."));
-      if (ach.empty()) d->AddText(f.ui, st(11), ImVec2(x0, y + st(4)), kit::kInkFaint, TR("The game's achievements load with the game."));
+      if (next.empty()) kit::AddText(d, f.ui, st(11), ImVec2(x0, y + st(4)), kit::kInkFaint, TR("Every achievement is yours."));
+      if (ach.empty()) kit::AddText(d, f.ui, st(11), ImVec2(x0, y + st(4)), kit::kInkFaint, TR("The game's achievements load with the game."));
     }
     if (in.prev_tab) {
       page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false;
@@ -730,7 +730,7 @@
         const ImVec2 a(boxes[t].first.x, boxes[t].first.y + (cur ? 0 : st(4))), b2 = boxes[t].second;
         const bool over = !cur && ImGui::IsMouseHoveringRect(a, b2);
         kit::FolderTab(d, a, b2, st.u, cur, over);
-        d->AddText(f.ui_bold, size, ImVec2(a.x + st(22), a.y + (b2.y - a.y - size * 1.45f) * 0.5f), cur ? kit::kInk : IM_COL32(34, 36, 27, 215),
+        kit::AddText(d, f.ui_bold, size, ImVec2(a.x + st(22), a.y + (b2.y - a.y - size * 1.45f) * 0.5f), cur ? kit::kInk : IM_COL32(34, 36, 27, 215),
                    TR(kTabs[t].first));
         if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) lb_tab_ = t, lb_row_ = 0, lb_scroll_ = 0;
       };
@@ -870,7 +870,7 @@
       const float tx = pa.x + st(124);
       kit::Spaced(d, f.typed, st(8.5f), ImVec2(tx, p1.y - st(62)), kit::kKhaki,
                   fmt::format("#{} \xC2\xB7 {}", sel->place, Upper(TR(kTabs[lb_tab_].first))), st(2.4f));
-      d->AddText(f.ui_bold, st(21), ImVec2(tx, p1.y - st(50)), kit::kCream, sel->name.c_str());
+      kit::AddText(d, f.ui_bold, st(21), ImVec2(tx, p1.y - st(50)), kit::kCream, sel->name.c_str());
       kit::Spaced(d, f.typed, st(8), ImVec2(tx, p1.y - st(20)), kit::kKhakiDim, TRF("RANK {} \xC2\xB7 {}", r, Upper(TR(kRanks[r - 1]))), st(2));
       const float x0 = pa.x + st(17), w = pb.x - pa.x - st(34);
       float y = p1.y + st(12);
@@ -880,14 +880,14 @@
       for (int i = 0; i < 3; ++i) {
         const float x = x0 + w / 3 * float(i);
         kit::Spaced(d, f.typed, st(8), ImVec2(x, y), kit::kInkSection, big[i].first, st(2.2f));
-        d->AddText(f.ui_bold, st(23), ImVec2(x, y + st(10)), kit::kInk, big[i].second.c_str());
+        kit::AddText(d, f.ui_bold, st(23), ImVec2(x, y + st(10)), kit::kInk, big[i].second.c_str());
       }
       y += st(44);
       d->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + w, y + st(1.5f)), kit::kInk);
       y += st(4);
       auto kv = [&](const std::string& k, const std::string& v) {
-        d->AddText(f.ui, st(12), ImVec2(x0, y + st(6)), kit::kInkFaint, k.c_str());
-        d->AddText(f.ui_bold, st(12), ImVec2(x0 + w - kit::TextWidth(f.ui_bold, st(12), v), y + st(6)), kit::kInk, v.c_str());
+        kit::AddText(d, f.ui, st(12), ImVec2(x0, y + st(6)), kit::kInkFaint, k.c_str());
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(x0 + w - kit::TextWidth(f.ui_bold, st(12), v), y + st(6)), kit::kInk, v.c_str());
         d->AddRectFilled(ImVec2(x0, y + st(29)), ImVec2(x0 + w, y + st(30)), kit::kRule);
         y += st(30);
       };
@@ -1012,9 +1012,9 @@
       const float y = a.y + st(15);
       auto block = [&](const char* label, const std::string& big, const std::string& unit) {
         kit::Spaced(d, f.typed, st(8), ImVec2(x, y), kit::kInkSection, label, st(2.2f));
-        d->AddText(f.ui_bold, st(25), ImVec2(x, y + st(10)), kit::kInk, big.c_str());
+        kit::AddText(d, f.ui_bold, st(25), ImVec2(x, y + st(10)), kit::kInk, big.c_str());
         const float bw = kit::TextWidth(f.ui_bold, st(25), big);
-        d->AddText(f.ui_bold, st(14), ImVec2(x + bw + st(5), y + st(20)), kit::kInkSection, unit.c_str());
+        kit::AddText(d, f.ui_bold, st(14), ImVec2(x + bw + st(5), y + st(20)), kit::kInkSection, unit.c_str());
         x += std::max(bw + st(5) + kit::TextWidth(f.ui_bold, st(14), unit), kit::SpacedWidth(f.typed, st(8), label, st(2.2f))) + st(30);
       };
       block(TR("UNLOCKED"), std::to_string(got), TRF("of {}", all.size()));
@@ -1063,12 +1063,12 @@
         const ImU32 ink = sel ? kit::kCream : r.got ? kit::kInk : kit::kInkSection;
         d->PushClipRect(ImVec2(tx, y), ImVec2(b.x - gw - st(8), y + rh), true);
         const std::string label = TR(r.info.label);
-        d->AddText(f.ui_bold, st(14), ImVec2(tx, y + st(7)), ink, label.c_str());
+        kit::AddText(d, f.ui_bold, st(14), ImVec2(tx, y + st(7)), ink, label.c_str());
         if (reborn_achievements::IsOurs(r.info.id))  // ours, beside the game's (reborn_achievements.h)
           kit::Spaced(d, f.typed, st(7), ImVec2(tx + kit::TextWidth(f.ui_bold, st(14), label) + st(8), y + st(11)),
                       sel ? kit::kCream : kit::kStamp, "REBORN", st(1.4f));
         const std::string desc = TR(r.got || r.info.unachieved_description.empty() ? r.info.description : r.info.unachieved_description);
-        d->AddText(f.ui, st(10.5f), ImVec2(tx, y + st(26)), sel ? kit::kCream : kit::kInkFaint, desc.c_str());
+        kit::AddText(d, f.ui, st(10.5f), ImVec2(tx, y + st(26)), sel ? kit::kCream : kit::kInkFaint, desc.c_str());
         const ImU32 faint = sel ? kit::kCream : kit::kInkSection;
         if (r.got) {
           kit::Spaced(d, f.typed, st(7.5f), ImVec2(tx, y + st(46)), faint, TRF("UNLOCKED {}", WhenText(r.when)), st(1.6f));
@@ -1081,7 +1081,7 @@
         }
         d->PopClipRect();
         const std::string g = fmt::format("{} G", r.info.gamerscore);
-        d->AddText(f.ui_bold, st(16), ImVec2(b.x - st(15) - kit::TextWidth(f.ui_bold, st(16), g), y + st(15)), sel ? kit::kCream : r.got ? kit::kInk : kit::kInkSection,
+        kit::AddText(d, f.ui_bold, st(16), ImVec2(b.x - st(15) - kit::TextWidth(f.ui_bold, st(16), g), y + st(15)), sel ? kit::kCream : r.got ? kit::kInk : kit::kInkSection,
                    g.c_str());
         if (auto it = share.find(r.info.id); it != share.end()) {
           const std::string h = TRF("{} % HAVE IT", it->second);

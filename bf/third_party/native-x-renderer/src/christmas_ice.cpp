@@ -405,8 +405,9 @@ void main() {
     vec2 w = Turn(xz, 0.45);
     float streak = smoothstep(0.6, 0.78, Noise(vec2(w.x / 26.0, w.y / 5.5) + 1.3) + 0.25 * (Noise(xz / 7.0) - 0.5));
     float drift = max(streak * 0.85, 1.0 - smoothstep(0.5, 3.5, d)) * (1.0 - open);
+    // (D906: read before the branch: its edge splits 2x2 groups, and a texture's mip level inside it is undefined.)
+    vec4 cs = texture(t_ice_c, vec3(xz / 2.5, 2.0));
     if (drift > 0.01) {
-      vec4 cs = texture(t_ice_c, vec3(xz / 2.5, 2.0));
       drift *= smoothstep(0.25, 0.6, drift + 0.35 * (dot(cs.rgb, kL) - 0.5));
       albedo = mix(albedo, cs.rgb * 1.08, drift);
       n = normalize(mix(n, vec3(0.0, 1.0, 0.0), drift));
@@ -430,7 +431,9 @@ void main() {
   vec3 diffuse = k_key.rgb * (sun * lit * k_gain.x) + k_sky.rgb * ((0.6 + 0.4 * n.y) * k_gain.y);
   diffuse = mix(diffuse, vec3(dot(diffuse, kL)), 0.5) * vec3(0.9, 0.98, 1.08);
   float nv = max(dot(n, V), 0.0);
-  float F = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * (1.0 - rough);
+  // D901: pow() bases clamped to 0..1: a dot of unit vectors can pass 1 by a rounding step, and pow() of a negative
+  // base is undefined (NaN on drivers that work it as exp2(log2(x) * y): black or white ice pixels).
+  float F = (0.02 + 0.98 * pow(clamp(1.0 - nv, 0.0, 1.0), 5.0)) * (1.0 - rough);
   // The sky it mirrors: the sky light's brightness in a cool grey (the light's own colour is the warm under-cloud
   // ambient, which tinted the far ice salmon where the sky you see behind it is grey-white: run f6).
   vec3 sky = vec3(dot(k_sky.rgb, kL)) * vec3(0.92, 0.97, 1.04) * (1.5 * k_gain.y) + k_key.rgb * 0.04;
@@ -438,7 +441,7 @@ void main() {
   // The glint rougher with distance: the cracks' normals far off sparkle frame to frame otherwise.
   float gr = max(rough, 0.08 + dist * 0.002);
   float e = clamp(2.0 / max(gr * gr, 1e-4) - 2.0, 8.0, 3000.0);
-  float fs = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+  float fs = 0.02 + 0.98 * pow(clamp(1.0 - max(dot(H, V), 0.0), 0.0, 1.0), 5.0);
   vec3 glint = k_key.rgb * (k_gain.x * lit * fs * pow(max(dot(n, H), 0.0), e) * (e + 8.0) / 25.13 * sun);
   vec3 c = albedo * diffuse * (1.0 - F) + sky * F + min(glint, vec3(2.5));
   if (v_kind == 0 && d < 0.0) discard;  // (after the textures: their filtering wants the whole quad)

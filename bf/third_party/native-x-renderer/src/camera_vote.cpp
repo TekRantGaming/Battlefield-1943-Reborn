@@ -280,6 +280,21 @@ bool CameraVote::FindMatrix(const uint8_t* constants, const uint8_t* registers, 
   return false;
 }
 
+bool CameraVote::FindMatrixHinted(const uint8_t* constants, const uint8_t* registers, uint32_t count, uint32_t hint,
+                                  uint32_t& index, bool& layout_transposed) {
+  if (hint != UINT32_MAX) {
+    const uint32_t i = hint >> 1;
+    const bool transposed = (hint & 1) != 0;
+    if (i + 4 <= count && registers[i + 3] == registers[i] + 3 &&
+        LooksLikePerspective(constants + size_t(i) * 16, transposed)) {
+      index = i;
+      layout_transposed = transposed;
+      return true;
+    }
+  }
+  return FindMatrix(constants, registers, count, index, layout_transposed);
+}
+
 void CameraVote::Begin() {
   candidates_.clear();
   offers_ = 0;
@@ -305,6 +320,38 @@ const Mat4d* CameraVote::Offer(const Mat4d& current, const Mat4d& previous) {
   Mat4d inverse;
   if (!Mat4dInvert(current, inverse)) return nullptr;
   Mat4d r = Mat4dMultiply(previous, inverse);
+  // D833: this draw's projection's a and b (GtaoProjection::FromMatrix's, in double: b is a small difference of large
+  // translations). Its far plane beyond 20 m: the world's; else, with the world's known and the two apart, the
+  // reprojection taken into the world's clip space: C r C^-1, C the world's z row from this one's (x, y and w are
+  // the same in both). Its z row then made from its w row and the point's homogeneous 1, which a rigid motion keeps
+  // (the conversion multiplies this row's rounding by b's ratio, about 500).
+  {
+    const double* z = current.data() + 8;
+    const double* w = current.data() + 12;
+    const double ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+    const double a = ww > 1e-12 ? (z[0] * w[0] + z[1] * w[1] + z[2] * w[2]) / ww : 0.0;
+    const double b = z[3] - a * w[3];
+    const double far_plane = std::abs(1.0 - a) > 1e-9 ? b / (1.0 - a) : 0.0;
+    if (a > 0.8 && a < 1.25 && std::abs(b) > 1e-9) {
+      if (far_plane > 20.0) {
+        world_known_ = true, world_a_ = a, world_b_ = b;
+      } else if (world_known_ && std::abs(b - world_b_) > 0.01 * std::abs(world_b_)) {
+        const double ratio = world_b_ / b, offset = world_a_ - a * ratio;
+        // The source's scale (its homogeneous 1 after the motion: 1 for exact matrices).
+        const double s = r[10] - a * r[14];
+        Mat4d c = r;
+        for (int row = 0; row < 4; ++row) {  // r C^-1: column 2 scaled by 1 / ratio, column 3 less its offset
+          const double col2 = r[row * 4 + 2];
+          c[row * 4 + 2] = col2 / ratio;
+          c[row * 4 + 3] = r[row * 4 + 3] - col2 * offset / ratio;
+        }
+        for (int col = 0; col < 4; ++col) c[8 + col] = world_a_ * c[12 + col];  // C (r C^-1): z row rebuilt
+        c[10] += s;
+        c[11] -= s * world_a_;
+        r = c;
+      }
+    }
+  }
   // The homogeneous scale kept at r[15] = 1 where it can be, so that equal reprojections compare equal.
   if (std::abs(r[15]) > 1e-9) {
     double scale = 1.0 / r[15];

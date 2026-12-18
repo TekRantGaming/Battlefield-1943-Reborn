@@ -9,6 +9,10 @@
 //   <s>,<every s>[,<damage>]  one by one on a timer, from that many seconds after the scan
 // The props and their places go to $BF_BENCH_DIR/props.txt, in the order the camera's trigger lines count them.
 //
+// Every build, the built-in benchmark (docs/BENCHMARK.md; benchmark.cpp): on its own match's server
+// (--bf_benchmark_dir), the same as "view": props.txt and trigger.txt in that folder, the lines of trigger.txt the
+// benchmark writes at its shots' cues. Nothing runs on any other server.
+//
 // How the game does it (Wake Island, a player shooting the props, 19 Nov 2026):
 //   - The props: entities of classes 0x82015A68 (oil drums, propane tanks) and 0x82015978 / 0x8201591C (gas
 //     cylinders), their data at +0x14, the data's name at +0x0C (Objects/Street_Objects/OildrumExplosive_t01v01_Br_Dy/
@@ -22,8 +26,6 @@
 //   - The damage record: 76 bytes as sub_82330BB8 (the physics' collision damage) builds one: +0 the place, +16 the
 //     direction, +56 the damage, +73 1. The giver as a collision's: sub_82388918(giver, 0, 0, 0, 0, -1, &"Death", 0, 0)
 //     (no attacker; one made by hand crashed the server in the destruction).
-
-#if defined(BF_DEV_TOOLS)
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -62,6 +64,7 @@
 #include "guest_resident.h"
 
 REXCVAR_DECLARE(bool, server);
+REXCVAR_DECLARE(std::string, bf_benchmark_dir);  // server_rotation.cpp: the benchmark's own match
 
 REX_EXTERN(sub_821C6328);  // eastl string = C text
 REX_EXTERN(sub_82388918);  // a damage giver record
@@ -152,6 +155,7 @@ struct Level {
 Level g_level;
 
 std::string BenchFile(const char* name) {
+  if (const std::string bench = REXCVAR_GET(bf_benchmark_dir); !bench.empty()) return bench + "/" + name;
   const char* dir = std::getenv("BF_BENCH_DIR");
   return dir && *dir ? std::string(dir) + "/" + name : std::string();
 }
@@ -167,6 +171,15 @@ const std::string& What() {
   }();
   return what;
 }
+std::string Lower(std::string s) {
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+bool BuildingName(const std::string& low) {
+  for (const char* word : {"/architecture/", "house", "bunker", "barrack", "hangar", "/buildings/", "_hut"})
+    if (low.find(word) != std::string::npos) return true;
+  return false;
+}
 bool PropName(const std::string& text) {
   std::string low = text;
   for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -174,6 +187,9 @@ bool PropName(const std::string& text) {
   for (const char* skip : {"_havok", "_mesh", "_mask", "/textures/", "/weapons/", "_ladder"})
     if (low.find(skip) != std::string::npos) return false;
   if (!What().empty()) return low.find(What()) != std::string::npos;
+  // The built-in benchmark's match: the buildings too (its "building falls" shot picks one near the props' cluster; the
+  // houses' names hold "house", as Wake Island's beachhouse_t01: the rain2 test broke one).
+  if (!REXCVAR_GET(bf_benchmark_dir).empty() && BuildingName(low)) return true;
   for (const char* word : {"explosive", "propane", "gascylinder"})
     if (low.find(word) != std::string::npos) return true;
   return false;
@@ -307,7 +323,11 @@ bool FinishScan(PPCContext& ctx, uint8_t* base) {
   }
   if (const std::string path = BenchFile("props.txt"); !path.empty()) {
     if (FILE* f = std::fopen((path + ".tmp").c_str(), "w")) {
-      for (const Target& t : g_targets) std::fprintf(f, "%.2f %.2f %.2f %s\n", t.at[0], t.at[1], t.at[2], t.name.c_str());
+      // "x y z name health_components kind" (kind b: a building, p: an explosive prop; the benchmark reads the count: a
+      // building with none cannot be brought down).
+      for (const Target& t : g_targets)
+        std::fprintf(f, "%.2f %.2f %.2f %s %zu %c\n", t.at[0], t.at[1], t.at[2], t.name.c_str(), t.healths.size(),
+                     BuildingName(Lower(t.name)) ? 'b' : 'p');
       std::fclose(f);
       std::error_code e;
       std::filesystem::rename(path + ".tmp", path, e);
@@ -356,6 +376,13 @@ struct Config {
 };
 Config ReadConfig() {
   Config c;
+  if (!REXCVAR_GET(bf_benchmark_dir).empty()) {  // the built-in benchmark's match: the props it asks for
+    c.mode = Config::Mode::kView;
+    return c;
+  }
+#if !defined(BF_DEV_TOOLS)
+  return c;  // (BF_BENCH_EXPLODE: developer builds only)
+#endif
   const char* v = std::getenv("BF_BENCH_EXPLODE");
   if (!v || !*v) return c;
   if (std::strncmp(v, "view", 4) == 0) {
@@ -426,7 +453,10 @@ void BenchExplodeTick(PPCContext& ctx, uint8_t* base) {
   if (!g_level.scan_started) {
     // The first level: 2 s in (the runner starts the game after the scan); after a level change, 10 s in, the level's
     // data streamed in by then (at 5 s Iwo Jima showed 20 of its 31 props).
-    if (now - g_level.loaded < std::chrono::seconds(g_level.after_change ? 10 : 2)) return;
+    // The built-in benchmark's match (bf_benchmark_dir) starts on the level it measures: 10 s in there too (at 2 s
+    // Guadalcanal listed 1 of its buildings, run v2a, 17 Dec 2026).
+    const bool late = g_level.after_change || !REXCVAR_GET(bf_benchmark_dir).empty();
+    if (now - g_level.loaded < std::chrono::seconds(late ? 10 : 2)) return;
     g_level.scan_started = true;
     StartScan(base);
     return;
@@ -459,4 +489,3 @@ void BenchExplodeLevelChange() {
 }
 }  // namespace bf1943
 
-#endif  // BF_DEV_TOOLS

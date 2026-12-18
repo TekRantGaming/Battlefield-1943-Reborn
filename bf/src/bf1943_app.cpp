@@ -1,8 +1,10 @@
 // The game's app on the SDK's TitleApp (bf1943_app.h has the map from v0.10's hooks).
 #include "bf1943_app.h"
+#include "input_device.h"
 #include "xmas_boss_client.h"
 #include "xmas_coral_client.h"
 #include "xmas_presents_client.h"
+#include "sound_visualiser.h"
 
 #include <atomic>
 #include <cstdio>
@@ -421,11 +423,15 @@ rex::Result<void> Bf1943App::OnInit() {
   if (!server) bf1943::CreateWorldAdminPanel(drawer);         // F9, a match's admin (world_sync.cpp)
   if (!server) bf1943::CreateSpawnMouseOverlay(drawer);       // the deploy screen's pointer
   if (!server) bf1943::CreateGraphicsPanel(drawer, window);   // F8 (f8_panel.cpp)
+  if (!server) bf1943::CreateSpotMarker(drawer);              // F4 with bf_spot_mark, test builds (spot_mark.cpp)
   if (!server) bf1943::CreateMapEditor(drawer, window);       // F10, the map editor (map_editor.cpp)
   if (window && bf1943::EditorApp()) window->SetTitle("Battlefield 1943 Reborn Map Editor");
   if (!server) bf1943::CreateXmasBossOverlay(drawer);         // the Christmas boss mode's HUD (xmas_boss_client.cpp)
   if (!server) bf1943::CreateXmasCoralOverlay(drawer);        // Santa's Air Raid's HUD (xmas_coral_client.cpp)
   if (!server) bf1943::CreateXmasPresentsOverlay(drawer);     // Present Run's HUD (xmas_presents_client.cpp)
+  if (!server) bf1943::sv::CreateSoundVisualiser(drawer);   // Accessibility > Sound visualiser (sound_visualiser.cpp)
+  if (!server) bf1943::input_device::SetInputSystem(&GetInput());  // the rumble stop at a switch (input_device.cpp)
+  if (!server) bf1943::input_device::CreateNotice(drawer);    // the input device switch notice (input_device.cpp)
   if (!server) bf1943::CreateUiHider(drawer);                 // last of our overlays: it hides them (free_cam.cpp)
   if (!server) bf1943::InstallHudGlyphs();                    // the game's prompts in the chosen style
   if (!server) bf1943::InstallVehicleBinds();                 // each vehicle kind's keys (vehicle_binds.cpp)

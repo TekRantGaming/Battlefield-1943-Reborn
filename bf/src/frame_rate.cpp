@@ -42,6 +42,7 @@
 #include <rex/system/interfaces/graphics.h>  // the command processor's signal wait (bf_d3d_throttle_wait 4)
 #include <rex/system/kernel_state.h>
 #include "player_limits.h"
+#include <native_x_renderer/native_x_renderer.h>  // RecentFrameCosts (bf_gpu_pacing_busy, D1701)
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -247,6 +248,64 @@ REXCVAR_DEFINE_BOOL(bf_gpu_pacing, true, "BF1943",
                     "Even out frames when the graphics card is the limit (each frame held to a part of the average)");
 REXCVAR_DEFINE_DOUBLE(bf_gpu_pacing_ratio, 0.9, "BF1943",
                       "bf_gpu_pacing: each frame at least this part of the frames' average interval (0.5 to 0.95)");
+// D1001 (perf-win, 17 Dec 2026): it held few frames. At the RTX 4070 Ti's 110 cap with FSR Performance (Reborn
+// benchmark) the frames came 4 / 15 ms (lag-1 correlation -0.93, a quarter of the frames over 1.5x the median), native
+// 17 / 9 ms, while it held 1 to 291 of 1200 frames. Three faults: the throttle's waits were counted in whole microseconds
+// a poll (fixed in the hook below); the average left out its own holds; and in a pair only the long frame waits, so
+// pairs scored "the card the limit" about 0.5, at the threshold. Now a frame scores when the throttle waited in it or in
+// the frame before, and the average counts the whole interval. A game held by the processor still never waits there,
+// so it is still never held. 3 passes, off against on: FSR P 1% low +12%, p99 17.4 -> 14.4 ms; native 1% low +23%,
+// p99 24.9 -> 19.0 ms; FPS the same (decisions.md D1001). --bf_gpu_pacing_pairs=false: scoring and average as before.
+REXCVAR_DEFINE_BOOL(bf_gpu_pacing_pairs, true, "BF1943",
+                    "bf_gpu_pacing: a frame counts as card-limited when the throttle waited in it or the frame before");
+// D1701 (perf-ally-1218, 18 Dec 2026): what the hold is measured against. The game's D3D fence moves a whole frame at
+// a time: a frame released before the renderer or the card has room waits in the throttle until a whole frame there is
+// done. Held to 0.9 of the frames' average, the game ran ahead and waited a whole frame once every few frames: on the
+// ROG Ally (Classic, Medium, no cap; BF_FRAME_PARTS) frames of 9-13 ms with one of ~22 ms every 3-5 (its throttle
+// 11-13 ms), lag-4 correlation +0.58; without the pacer 9, 9, 22 ms. The ratio cannot go to 1: the average is made of
+// the frames it holds, so it would never find a faster rate. bf_gpu_pacing_busy holds each frame, while the throttle
+// says the card or the renderer is the limit, to at least this part of the busier of the GPU's time a frame and the
+// renderer's own work a frame (native_x_renderer::RecentFrameCosts: both busy times, so the hold never measures itself,
+// and a lighter scene lowers them at once). 0: off (the hold as before).
+// Measured in one run each, off and on in turns of 240 frames (BF_AB), ROG Ally, Medium, 3 passes, at 1.0: Classic
+// the same FPS, 1% low 22.5 -> 25.3, p99 35.9 -> 35.1 ms (ab03); Reborn Operations 33.5 -> 34.3 FPS, p99 73.7 -> 65.3
+// ms, 1% low 11.5 -> 12.5, frames over 1.4x the median 19% -> 15% (ab04). 1.0 by default on Linux; elsewhere off
+// until measured there.
+#if defined(__linux__)
+constexpr double kGpuPacingBusyDefault = 1.0;
+#else
+constexpr double kGpuPacingBusyDefault = 0.0;
+#endif
+REXCVAR_DEFINE_DOUBLE(bf_gpu_pacing_busy, kGpuPacingBusyDefault, "BF1943",
+                      "bf_gpu_pacing: also hold each frame to this part of the busier of the GPU's time a frame and the "
+                      "renderer's own work a frame (0: off; 0.5 to 1.2)");
+// D1702 (perf-ally-1218, 18 Dec 2026): how many frames the game may have handed over (VdSwap) that the renderer has
+// not presented, the one being handed over included. The game's own D3D throttle lets it run ahead until the command
+// processor's fence, written only once the renderer's queue is empty, stops it: it then waits for the renderer's whole
+// frame in progress. On the ROG Ally (Classic, Medium; BF_FRAME_PARTS against NXR_FRAME_LOG, run h05) the renderer
+// presented every 12-13 ms while the game's frames came 12, 12, 12, 22 ms (the 22 its throttle's 11-12 ms): even
+// pictures, uneven game time. Waiting here until the renderer is at most this many frames behind (1: has presented
+// every frame before this one) releases each game frame on the renderer's own beat (and so the GPU's, when the renderer
+// waits for it), with nothing to estimate: a faster renderer lets the game go at once, a game slower than the renderer
+// never waits. 0: off (the game's throttle alone). A wait is never longer than 50 ms; a renderer that stops presenting
+// turns it off for 10 s (logged).
+// Measured in one run each, the change off and on in turns of 240 frames (BF_AB, same heat and power), ROG Ally,
+// Medium, 3 passes: Classic 56.4 -> 60.1 FPS, p90 32.8 -> 26.0 ms, frames over 1.4x the median 23% -> 19%, 1% and 5%
+// lows the same (ab01); Reborn Operations (GPU-bound, ~34 FPS) p99 68.0 -> 65.1 ms, 1% low 12.2 -> 13.7 (ab02). On by
+// default (1) on Linux; elsewhere off until measured there (Windows: --bf_frames_ahead=1 to try).
+#if defined(__linux__)
+constexpr int32_t kFramesAheadDefault = 1;
+#else
+constexpr int32_t kFramesAheadDefault = 0;
+#endif
+REXCVAR_DEFINE_INT32(bf_frames_ahead, kFramesAheadDefault, "BF1943",
+                     "The most frames the game may be ahead of the renderer when it ends one (0: no limit of ours, the "
+                     "game's own throttle; 1 to 3)");
+// D1702: counted to the renderer's presents returning instead of its frame ends: a present returns once the GPU is at
+// most two frames behind, so a GPU-bound scene's backlog counts too (run x02: with the frame ends alone the game still
+// waited a whole GPU frame in its throttle every 2-4 frames in the heavy shots).
+REXCVAR_DEFINE_BOOL(bf_frames_ahead_gpu, false, "BF1943",
+                    "bf_frames_ahead counts the frames whose present has not returned (the GPU's queue too)");
 // A wait until a moment: a high resolution timer to 0.5 ms before it, then yields (as our limit below).
 static void WaitUntil(std::chrono::steady_clock::time_point until) {
   using Clock = std::chrono::steady_clock;
@@ -268,11 +327,84 @@ static void WaitUntil(std::chrono::steady_clock::time_point until) {
   }
   while (Clock::now() < until) std::this_thread::yield();
 }
+// D1702: bf_frames_ahead's wait (before GpuPacing, so a frame it held counts in the pacer's average as it was).
+static std::atomic<int64_t> g_vdswap_ns{0};  // the last VdSwap (steady_clock), for BF_THROTTLE_TRACE
+static bool g_ab_off = false;  // BF_AB's "off" frames (FramesAheadLimit, before GpuPacing in each frame)
+static void FramesAheadLimit() {
+  using Clock = std::chrono::steady_clock;
+  g_vdswap_ns.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+  int most = std::clamp(int(REXCVAR_GET(bf_frames_ahead)), 0, 3);
+  const bool gpu = REXCVAR_GET(bf_frames_ahead_gpu);
+  // BF_AB=<n> (perf-ally-1218, tests): D1701 and D1702 off for n frames, as set for n, and so on (counted from the
+  // first VdSwap, as BF_FRAME_PARTS' lines are), for an A/B in one run under the same heat and power.
+  static const uint64_t ab = [] {
+    const char* v = std::getenv("BF_AB");
+    return v && *v ? uint64_t(std::max(0, std::atoi(v))) : uint64_t(0);
+  }();
+  static uint64_t calls = 0;
+  g_ab_off = ab && (calls++ / ab) % 2 == 0;
+  if (g_ab_off) most = 0;
+  static Clock::time_point off_until{};
+  static uint64_t frames = 0, held = 0;
+  static double held_ms = 0;
+  // Frames ended without a present (bf_frames_ahead_gpu's count drifts by those): learnt when a wait sees presents
+  // come but the count never low enough, and when the count goes below it.
+  static int32_t drift = 0;
+  static bool was_gpu = false;
+  if (gpu != was_gpu) was_gpu = gpu, drift = 0;
+  if (most <= 0) return;
+  const auto start = Clock::now();
+  if (start < off_until) return;
+  auto count = [&] {
+    const int32_t raw = int32_t(native_x_renderer::FramesAheadOfRenderer(gpu));
+    if (raw - drift < 0 && raw > -64) drift = raw;
+    return raw - drift;
+  };
+  int32_t ahead = count();
+  if (ahead > 64) return;  // not counting (no renderer of ours, or a reset): never wait on it
+  // ahead: the frames before this one not presented yet; this one makes it one more.
+  if (ahead + 1 > most) {
+    const auto give_up = start + std::chrono::milliseconds(50);
+    const int32_t ahead_then = ahead;
+    while (ahead + 1 > most) {
+      const auto now = Clock::now();
+      if (now >= give_up) {
+        if (ahead < ahead_then) {
+          ++drift;  // presents came, the count stayed high: one more frame ended without a present
+          REXLOG_INFO("BF frames ahead: {} frames ended without a present are left out of the count now", drift);
+        } else {
+          off_until = now + std::chrono::seconds(10);
+          REXLOG_INFO("BF frames ahead: the renderer presented nothing for 50 ms with the game {} frames ahead; the "
+                      "limit is off for 10 s",
+                      ahead);
+        }
+        break;
+      }
+      // Short sleeps, then yields for the last part: a present is noticed within about a quarter of a millisecond.
+      if (now - start < std::chrono::milliseconds(40))
+        std::this_thread::sleep_for(std::chrono::microseconds(150));
+      else
+        std::this_thread::yield();
+      ahead = count();
+    }
+    ++held;
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    held_ms += ms;
+    bf1943::g_limit_waited_us += uint64_t(ms * 1000.0);
+  }
+  if (++frames % 1200 == 0) {
+    REXLOG_INFO("BF frames ahead (at most {}{}): {} of the last 1200 frames waited, {:.2f} ms a frame on average",
+                most, gpu ? ", to the GPU's queue" : "", held, held_ms / 1200.0);
+    held = 0, held_ms = 0;
+  }
+}
 static void GpuPacing() {
   using Clock = std::chrono::steady_clock;
   static Clock::time_point last_release{};
   static double average_ms = 0, bound = 0;
   static uint64_t throttle_seen = 0, held = 0, frames = 0;
+  static double busy_gpu_sum = 0, busy_renderer_sum = 0;  // D1701: the costs the held frames were measured against
+  static uint64_t busy_frames = 0;
   // After a stall (a frame of 100 ms or more: a level load, a resume, a hitch) the state starts again, so an average
   // or a "the card the limit" from before it never holds frames after it; the frames held in the 120 after it are
   // logged (main session's check, 14 Dec).
@@ -293,12 +425,27 @@ static void GpuPacing() {
       last_release = Clock::now();
       return;
     }
-    bound += ((waited_us > 300 ? 1.0 : 0.0) - bound) * 0.05;
-    average_ms += (std::min(ms, average_ms > 0 ? average_ms * 2 : ms) - average_ms) * (average_ms > 0 ? 0.05 : 1.0);
+    static bool waited_before = false;
+    const bool waited = waited_us > 300;
+    const bool scored = waited || (waited_before && REXCVAR_GET(bf_gpu_pacing_pairs));
+    waited_before = waited;
+    bound += ((scored ? 1.0 : 0.0) - bound) * 0.05;
+    if (!REXCVAR_GET(bf_gpu_pacing_pairs))  // before D1001: the interval without this frame's hold
+      average_ms += (std::min(ms, average_ms > 0 ? average_ms * 2 : ms) - average_ms) * (average_ms > 0 ? 0.05 : 1.0);
     if (bound > 0.5 && average_ms > 0) {
       const double ratio = std::clamp(REXCVAR_GET(bf_gpu_pacing_ratio), 0.5, 0.95);
+      double hold_ms = average_ms * ratio;
+      // D1701: at least the busier one's time a frame (never above 1.25 of the average: a guard, not the rate).
+      if (const double busy = g_ab_off ? 0.0 : REXCVAR_GET(bf_gpu_pacing_busy); busy > 0) {
+        float gpu_ms = 0, renderer_ms = 0;
+        if (native_x_renderer::RecentFrameCosts(&gpu_ms, &renderer_ms)) {
+          const double slowest = std::max(gpu_ms, renderer_ms) * std::clamp(busy, 0.5, 1.2);
+          hold_ms = std::max(hold_ms, std::min(slowest, average_ms * 1.25));
+          busy_gpu_sum += gpu_ms, busy_renderer_sum += renderer_ms, ++busy_frames;
+        }
+      }
       const auto until = last_release + std::chrono::duration_cast<Clock::duration>(
-                                            std::chrono::duration<double, std::milli>(average_ms * ratio));
+                                            std::chrono::duration<double, std::milli>(hold_ms));
       if (now < until) {
         WaitUntil(until);
         bf1943::g_limit_waited_us +=
@@ -306,6 +453,13 @@ static void GpuPacing() {
         ++held;
         if (after_stall) ++held_after_stall;
       }
+    }
+    // D1001: the average of the frames' whole intervals, release to release (the hold included). Measured before the
+    // hold it left the hold out, so the more it held the lower the average and the less it held: run p2_nopairs
+    // averaged 7.3 to 8.2 ms against frames of 9.2 ms, and its frames still came in pairs (2.5 / 15.5 ms).
+    if (REXCVAR_GET(bf_gpu_pacing_pairs)) {
+      const double whole = std::chrono::duration<double, std::milli>(Clock::now() - last_release).count();
+      average_ms += (std::min(whole, average_ms > 0 ? average_ms * 2 : whole) - average_ms) * (average_ms > 0 ? 0.05 : 1.0);
     }
     if (after_stall && --after_stall == 0)
       REXLOG_INFO("BF frame pacing: after a {:.0f} ms stall, {} of the next 120 frames held (the average now {:.2f} ms, "
@@ -315,7 +469,12 @@ static void GpuPacing() {
       REXLOG_INFO("BF frame pacing: {} of the last 1200 frames held (at {:.2f} of the average {:.2f} ms); the card "
                   "the limit {:.2f}",
                   held, std::clamp(REXCVAR_GET(bf_gpu_pacing_ratio), 0.5, 0.95), average_ms, bound);
-      held = 0;
+      if (busy_frames)
+        REXLOG_INFO("BF frame pacing (D1701, at {:.2f} of the busier): in the frames it could hold, the GPU {:.2f} ms a "
+                    "frame, the renderer's own work {:.2f} ms",
+                    REXCVAR_GET(bf_gpu_pacing_busy), busy_gpu_sum / double(busy_frames),
+                    busy_renderer_sum / double(busy_frames));
+      held = 0, busy_gpu_sum = busy_renderer_sum = 0, busy_frames = 0;
     }
   }
   last_release = Clock::now();
@@ -396,6 +555,7 @@ void LimitFrame() {
     return;
   }
 #endif
+  FramesAheadLimit();  // D1702
   GpuPacing();
   const auto now = Clock::now();
   if (fps <= 0) {
@@ -835,12 +995,63 @@ REX_HOOK_RAW(sub_8216B640) {
     thread_local Clock::duration recent[8]{};  // the last waits' lengths (mode 3)
     thread_local uint32_t waits = 0;
     const auto now = Clock::now();
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_THROTTLE_GAPS=1 (perf-win, tests): the gaps between the throttle's polls, every 10 s.
+    static const bool gaps_log = [] {
+      const char* v = std::getenv("BF_DEV_THROTTLE_GAPS");
+      return v && *v == '1';
+    }();
+    if (gaps_log && last.time_since_epoch().count()) {
+      thread_local uint64_t gaps[8]{};
+      thread_local double gap_ms_in[8]{};
+      thread_local Clock::time_point gaps_since = now;
+      const double g = std::chrono::duration<double, std::milli>(now - last).count();
+      const int b = g < 0.05 ? 0 : g < 0.2 ? 1 : g < 0.6 ? 2 : g < 1.2 ? 3 : g < 2 ? 4 : g < 5 ? 5 : g < 20 ? 6 : 7;
+      ++gaps[b], gap_ms_in[b] += g;
+      if (now - gaps_since > std::chrono::seconds(10)) {
+        REXLOG_INFO("BF throttle gaps (ms bands <0.05 <0.2 <0.6 <1.2 <2 <5 <20 more): count {} {} {} {} {} {} {} {}; ms "
+                    "{:.0f} {:.0f} {:.0f} {:.0f} {:.0f} {:.0f} {:.0f} {:.0f}",
+                    gaps[0], gaps[1], gaps[2], gaps[3], gaps[4], gaps[5], gaps[6], gaps[7], gap_ms_in[0], gap_ms_in[1],
+                    gap_ms_in[2], gap_ms_in[3], gap_ms_in[4], gap_ms_in[5], gap_ms_in[6], gap_ms_in[7]);
+        for (int i = 0; i < 8; ++i) gaps[i] = 0, gap_ms_in[i] = 0;
+        gaps_since = now;
+      }
+    }
+#endif
     if (now - last <= std::chrono::milliseconds(2)) {  // the same wait: its time so far (BF_FRAME_PARTS, bf_gpu_pacing)
-      const uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
-      bf1943::g_throttle_waited_us += us;
-      bf1943::g_throttle_total_us += us;
+      // D1001: counted in nanoseconds and handed on in whole microseconds. Each poll was cut to whole microseconds,
+      // and a yielding poll lasts about 0.25 us (26 million polls in 10 s, BF_DEV_THROTTLE_GAPS, run q08): a long
+      // frame's 11 ms in the throttle showed as 0.05 to 0.5 ms, so bf_gpu_pacing seldom saw the card as the limit.
+      thread_local uint64_t ns = 0;
+      ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count());
+      if (ns >= 1000) {
+        const uint64_t us = ns / 1000;
+        ns -= us * 1000;
+        bf1943::g_throttle_waited_us += us;
+        bf1943::g_throttle_total_us += us;
+      }
     }
     if (now - last > std::chrono::milliseconds(2)) {  // a new wait
+      // BF_THROTTLE_TRACE=<file> (perf-ally-1218, tests): one line a wait, when it starts: microseconds since the last
+      // VdSwap, how many fences back its target is (next - target) and the fence word (next - written), the frames
+      // the game is ahead of the renderer's frame ends and of its presents (D1702), and the wait before's length.
+      static FILE* const trace = [] {
+        const char* path = std::getenv("BF_THROTTLE_TRACE");
+        return path && *path ? std::fopen(path, "w") : nullptr;
+      }();
+      if (trace) {
+        const auto load = [base](uint32_t a) {
+          return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3];
+        };
+        const uint32_t device = ctx.r31.u32, target = ctx.r30.u32;
+        const uint32_t fence_at = load(device + 10896), next = load(device + 10908);
+        const int64_t swap_ns = g_vdswap_ns.load(std::memory_order_relaxed);
+        std::fprintf(trace, "%lld %d %d %u %u %lld\n",
+                     swap_ns ? (long long)((now.time_since_epoch().count() - swap_ns) / 1000) : -1LL,
+                     int32_t(next - target), fence_at ? int32_t(next - load(fence_at)) : -1,
+                     native_x_renderer::FramesAheadOfRenderer(false), native_x_renderer::FramesAheadOfRenderer(true),
+                     polls ? (long long)std::chrono::duration_cast<std::chrono::microseconds>(last - start).count() : 0LL);
+      }
       if (polls) recent[waits++ % 8] = last - start;
       polls = 0, start = now;
     }

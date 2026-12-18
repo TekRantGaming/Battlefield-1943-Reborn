@@ -52,6 +52,8 @@
 #include <fstream>
 #endif
 
+#include "system_reader.h"
+
 REXCVAR_DEFINE_STRING(bf_performance_metrics, "off", "BF1943", "Performance metrics: off, fps, full");
 
 namespace bf1943 {
@@ -98,6 +100,7 @@ int FpsBand(double fps) { return fps >= 55 ? 0 : fps >= 28 ? 1 : 2; }
 // ---------------------------------------------------------------- the system readings
 struct SystemSample {
   double gpu_load = -1;  // the graphics card's busiest engine, every program (Task Manager's GPU %)
+  double gpu_game = -1;  // the game's own busiest engine on that card (the benchmark's "other programs" = load - this)
   double cpu_load = -1;  // every logical processor
   double cpu_game = -1;  // the game's process, as a share of all processors
   double ram_game = -1, ram_used = -1;  // MiB
@@ -178,6 +181,7 @@ class SystemSampler {
           if (items[i].FmtValue.doubleValue > busiest) busiest = items[i].FmtValue.doubleValue, busiest_adapter = adapter;
         }
         if (busiest > 0) adapters = {busiest_adapter};
+        out.gpu_game = adapters.empty() ? -1.0 : std::min(100.0, busiest);
         std::map<std::wstring_view, double> engines;
         for (DWORD i = 0; i < count_; ++i) {
           const auto engine = InstanceEngine(items[i].szName);
@@ -545,6 +549,21 @@ void CreatePerfOverlay(rex::ui::ImGuiDrawer* drawer) {
   rex::ui::RegisterBind("bind_bf_metrics", "F2", "Switch performance metrics", [] {
     rex::cvar::SetFlagByName("bf_performance_metrics", LevelValue(NextLevel(CurrentLevel())));
   });
+}
+
+// The benchmark's reader (system_reader.h): the same sampler, its own window.
+struct SystemReader::Impl {
+  SystemSampler sampler;
+};
+SystemReader::SystemReader() : impl_(std::make_unique<Impl>()) {}
+SystemReader::~SystemReader() = default;
+SystemReading SystemReader::Read() {
+  const SystemSample v = impl_->sampler.Sample();
+  SystemReading r;
+  r.gpu_load = v.gpu_load, r.gpu_game = v.gpu_game, r.cpu_load = v.cpu_load, r.cpu_game = v.cpu_game;
+  r.ram_game = v.ram_game, r.ram_used = v.ram_used, r.vram_game = v.vram_game, r.vram_total = v.vram_total;
+  r.gpu_clock = v.gpu_clock, r.gpu_temperature = v.gpu_temperature;
+  return r;
 }
 
 }  // namespace bf1943

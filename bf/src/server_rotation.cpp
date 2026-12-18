@@ -85,6 +85,9 @@ REXCVAR_DEFINE_STRING(bf_rotation_skip, "", "BF1943",
                       "Reborn Operations: pairs never dealt, separated by commas: coral (at every time) or coral:night");
 REXCVAR_DEFINE_BOOL(bf_rotation_unplayed_back, true, "BF1943",
                     "Reborn Operations: a round no player was on the server for most of goes back into the deck");
+REXCVAR_DEFINE_STRING(bf_benchmark_dir, "", "BF1943",
+                      "The benchmark's own match server (benchmark.cpp): the folder it shares with the game running the "
+                      "benchmark (the next scene's level, asked in level.txt). Empty: none");
 REXCVAR_DEFINE_DOUBLE(bf_round_end_delay, 45.0, "BF1943",
                       "Seconds between a round's end and the next map of bf_map_rotation (the end of round screen)");
 REXCVAR_DEFINE_DOUBLE(bf_server_start_hang_seconds, 600.0, "BF1943",
@@ -370,12 +373,10 @@ void ServerTick(PPCContext& ctx, uint8_t* base);  // squads.cpp: the players' sq
 namespace ctf {
 void ServerTick(PPCContext& ctx, uint8_t* base);  // ctf.cpp: Capture the Flag's rules (D322)
 }
-void BotsLevelChange();                               // bots.cpp: the old level's spawn points and bots gone
+void BotsLevelChange(PPCContext& ctx, uint8_t* base);  // bots.cpp: the old level's spawn points, bots' kits
 void BotsTick(PPCContext& ctx, uint8_t* base);        // bots.cpp: every tick
-#if defined(BF_DEV_TOOLS)
 void BenchExplodeTick(PPCContext& ctx, uint8_t* base);  // bench_explode.cpp
 void BenchExplodeLevelChange();                        // bench_explode.cpp: the old level's props gone
-#endif
 void ServerStatsTick();  // server_stats.cpp: each player's counts to the host's file, every 5 s
 void MatchRulesRoundOver();                         // match_rules.cpp: the round's clock stops
 void MatchRulesTick(PPCContext& ctx, uint8_t* base);  // match_rules.cpp: the time limit
@@ -470,10 +471,8 @@ REX_HOOK_RAW(sub_823F7168) {
     bf1943::xmas_presents::LevelChange();  // before the unload (run p3's "*** STOP")
     bf1943::ctf::LevelChange();
     bf1943::TeamBalanceLevelChange();
-    bf1943::BotsLevelChange();
-#if defined(BF_DEV_TOOLS)
+    bf1943::BotsLevelChange(ctx, base);
     bf1943::BenchExplodeLevelChange();
-#endif
     return __imp__sub_823F7168(ctx, base);
   }
   {
@@ -492,10 +491,8 @@ REX_HOOK_RAW(sub_823F7168) {
   ctx.r3 = call.r3;
   bf1943::NoteLevelChange();  // the new level's data: the modern mode's values again (modern_mode.cpp)
   bf1943::TeamBalanceLevelChange();
-  bf1943::BotsLevelChange();
-#if defined(BF_DEV_TOOLS)
+  bf1943::BotsLevelChange(ctx, base);
   bf1943::BenchExplodeLevelChange();
-#endif
   WriteCurrent(next);
 }
 
@@ -1183,6 +1180,55 @@ void EditorReload(PPCContext& ctx, uint8_t* base) {
   std::ofstream(std::filesystem::path(dir) / "reloaded.txt", std::ios::trunc) << ++count << " " << level << '\n';
 }
 
+// The benchmark's match server (benchmark.cpp, docs/BENCHMARK.md): the game running the benchmark asks for the next
+// scene's level in level.txt (a rotation key: wake, guadalcanal, iwo, coral, or one of the Christmas variants' level
+// paths), and the server loads it as a change of map in the rotation does, its bots kept (they spawn again on the new
+// level). The rotation is then that level alone, so a round that ends during a scene plays the same level again.
+// loaded.txt says which ask was done ("<count> <level>"): the game knows its level came from it.
+void BenchmarkLevel(PPCContext& ctx, uint8_t* base) {
+  const std::string dir = REXCVAR_GET(bf_benchmark_dir);
+  if (dir.empty()) return;
+  static Clock::time_point last{};
+  const auto now = Clock::now();
+  if (now - last < std::chrono::milliseconds(250)) return;
+  last = now;
+  const std::filesystem::path file = std::filesystem::path(dir) / "level.txt";
+  std::error_code ec;
+  if (!std::filesystem::exists(file, ec)) return;
+  std::string key;
+  {
+    std::ifstream in(file);
+    std::getline(in, key);
+  }
+  std::filesystem::remove(file, ec);
+  while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
+  if (key.empty()) return;
+  const std::string level = LevelOf(key);
+  const uint32_t name = LevelNameString(base, level);
+  if (!name) {
+    REXLOG_WARN("BF benchmark: the server could not ask for {} ({})", level, key);
+    return;
+  }
+  {
+    std::lock_guard lock(g.mutex);
+    g.levels = {level};
+    g.index = 0, g.pending = false, g.parsed = true;
+    g.changed_from = level, g.changed_at = now;
+  }
+  PPCContext call = ctx;
+  call.r3.u64 = name;
+  call.r4.u64 = 1;
+  __imp__sub_823F7168(call, base);
+  bf1943::NoteLevelChange();
+  bf1943::TeamBalanceLevelChange();
+  bf1943::BotsLevelChange(ctx, base);
+  bf1943::BenchExplodeLevelChange();
+  REXLOG_INFO("BF benchmark: the server loads {} ({}) for the next scene", TitleOf(level), level);
+  WriteCurrent(level);
+  static int count = 0;
+  std::ofstream(std::filesystem::path(dir) / "loaded.txt", std::ios::trunc) << ++count << " " << level << '\n';
+}
+
 REX_HOOK_RAW(sub_824123F0) {
   const auto tick_start = Clock::now();
   const bool is_server = REXCVAR_GET(server);
@@ -1239,14 +1285,13 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::BotsTick(ctx, base);  // bots.cpp: the bots made, spawned and driven
   bf1943::squads::ServerTick(ctx, base);  // squads.cpp: the players' squad requests (docs/SQUADS.md)
   bf1943::ctf::ServerTick(ctx, base);  // ctf.cpp: Capture the Flag (D322), on a server that plays it
-#if defined(BF_DEV_TOOLS)
-  bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: BF_BENCH_EXPLODE (tools/bench)
-#endif
+  bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: the benchmark's props (BF_BENCH_EXPLODE in dev builds too)
   bf1943::MatchRulesTick(ctx, base);  // match_rules.cpp: a round's time limit
   bf1943::xmas_boss::ServerTick(ctx, base);  // xmas_boss.cpp: the Christmas boss mode (the event server's)
   bf1943::xmas_coral::ServerTick(ctx, base);  // xmas_coral.cpp: Santa's Air Raid (the event server's)
   bf1943::xmas_presents::ServerTick(ctx, base);  // xmas_presents.cpp: Present Run (the event server's)
   EditorReload(ctx, base);
+  BenchmarkLevel(ctx, base);
   std::string next;
   bool refreeze = false;  // the server's first level again, as Wake Island Frozen (below)
   {
@@ -1335,7 +1380,7 @@ REX_HOOK_RAW(sub_824123F0) {
     __imp__sub_823F7168(call, base);
     bf1943::NoteLevelChange();
     bf1943::TeamBalanceLevelChange();
-    bf1943::BotsLevelChange();
+    bf1943::BotsLevelChange(ctx, base);
     REXLOG_INFO("BF rotation: the server started on Wake Island with Wake Island Frozen on: its first round loads again "
                 "as {} ({})", TitleOf(next), next);
     WriteCurrent(next);
@@ -1360,10 +1405,8 @@ REX_HOOK_RAW(sub_824123F0) {
   __imp__sub_823F7168(call, base);
   bf1943::NoteLevelChange();  // the new level's data: the modern mode's values again (modern_mode.cpp)
   bf1943::TeamBalanceLevelChange();
-  bf1943::BotsLevelChange();
-#if defined(BF_DEV_TOOLS)
+  bf1943::BotsLevelChange(ctx, base);
   bf1943::BenchExplodeLevelChange();
-#endif
   REXLOG_INFO("BF rotation: changing level to {} ({}), the pause between rounds over", TitleOf(next), next);
   WriteCurrent(next);
 }

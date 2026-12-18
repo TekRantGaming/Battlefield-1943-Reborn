@@ -72,6 +72,7 @@
 #include <native_x_renderer/native_x_renderer.h>
 
 #include "ctf.h"
+#include "sound_visualiser.h"
 
 REXCVAR_DECLARE(bool, bf_debug_vehicle_mouse);  // vehicle_mouse.cpp
 REXCVAR_DEFINE_BOOL(bf_smooth_motion, true, "BF1943",
@@ -1513,6 +1514,9 @@ void PublishFogMoversLocked(uint64_t tick) {
       add(t.prev[0], t.cur[0], t.count >= 9 ? 2.8f : 1.2f, &t.cur);
   for (const auto& [key, t] : g.tracks)
     if (t.have && t.step && !t.jump && tick - t.seen_tick <= 1) add(t.prev, t.cur, 0.7f, nullptr);
+  // The sound visualiser (Accessibility): every moving vehicle and soldier within the 110 m, as a sound.
+  if (bf1943::sv::On())
+    for (const Found& f : found) bf1943::sv::NoteMover(f.mover.position, f.mover.velocity, f.mover.half[0] > 0.0f);
   std::sort(found.begin(), found.end(), [](const Found& l, const Found& r) { return l.away < r.away; });
   if (found.size() > 32) found.resize(32);
   std::vector<native_x_renderer::FogMover> movers;

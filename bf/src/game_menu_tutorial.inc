@@ -150,10 +150,10 @@
       const std::string line = tutorial_failed_ ? TR("Check your internet connection. A or a click opens it in your browser:")
                                                 : TR("A or a click opens it in your browser:");
       const float lw = kit::TextWidth(f.ui, st(14), line);
-      d->AddText(f.ui, st(14), ImVec2(c.x - lw * 0.5f, c.y + st(70)), kit::kCream, line.c_str());
+      kit::AddText(d, f.ui, st(14), ImVec2(c.x - lw * 0.5f, c.y + st(70)), kit::kCream, line.c_str());
       const std::string link = "youtube.com/watch?v=JULHVN05jkc";
       const float kw = kit::TextWidth(f.ui_bold, st(15), link);
-      d->AddText(f.ui_bold, st(15), ImVec2(c.x - kw * 0.5f, c.y + st(92)), kit::kGold, link.c_str());
+      kit::AddText(d, f.ui_bold, st(15), ImVec2(c.x - kw * 0.5f, c.y + st(92)), kit::kGold, link.c_str());
       if ((hover && clicked) || in.accept) OpenUrl(kTutorialWatch);
     }
     // ---- the credit: the channel's logo and name, Subscribe
@@ -173,7 +173,7 @@
       const float tx = l1.x + st(16);
       kit::Spaced(d, f.typed, st(9.5f), ImVec2(tx, cy + st(2)), kit::kInkSection, TR("VIDEO AND TUTORIAL BY"), st(2));
       kit::GameText(d, kit::GameFont::kHeadline, st(22), ImVec2(tx, cy + st(17)), hover ? kit::kGreenDark : kit::kInk, "LEOTSEIL GAMING");
-      d->AddText(f.ui, st(13), ImVec2(tx, cy + st(43)), kit::kInkFaint, "youtube.com/@LeotseilGaming");
+      kit::AddText(d, f.ui, st(13), ImVec2(tx, cy + st(43)), kit::kInkFaint, "youtube.com/@LeotseilGaming");
       if (hover && clicked) OpenUrl(kTutorialChannel);
     }
     {  // Subscribe, as YouTube draws it: a white pill, black lettering

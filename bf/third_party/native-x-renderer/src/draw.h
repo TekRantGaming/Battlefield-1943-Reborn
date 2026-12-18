@@ -19,6 +19,7 @@
 #include <rex/graphics/pipeline/shader/spirv_translator.h>
 
 #include <array>
+#include <cstring>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -29,6 +30,8 @@
 #include <thread>
 #include <unordered_map>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <vector>
 
 #include "Buffer.h"
@@ -120,6 +123,9 @@ class DrawPath {
   // analyzed at its draw); then UploadAhead requests them all at once, so that their copies are recorded with the
   // draw's own, and the draws find their data uploaded.
   void SetUploadAhead(void (*callback)()) { upload_ahead_ = callback; }
+  // D829: called once a frame just before the game's sky dome is drawn (after the view's opaque draws and its decals:
+  // the tyre tracks), on the draw's thread; the context may be used directly (the draw's targets are bound again).
+  void SetBeforeSkyDome(void (*callback)()) { before_sky_dome_ = callback; }
   void AddDrawRanges(const StateTracker::Program& vertex_program, const rex::graphics::RegisterFile& regs,
                      std::vector<std::pair<uint32_t, uint32_t>>& ranges);
   void UploadAhead(const std::vector<std::pair<uint32_t, uint32_t>>& ranges, uint32_t draws);
@@ -153,6 +159,8 @@ class DrawPath {
   // draw is scaled about the screen's point its part of the HUD hangs on (a corner, an edge's middle, the centre), so
   // a group of draws keeps its shape; the bottom left group (the minimap) by its own factor. Not a menu's frames.
   void SetHudScale(float hud, float minimap) { hud_scale_ = hud, minimap_scale_ = minimap; }
+  // native_x_renderer_alpha_to_coverage's value (D69, D114): at the start, and live when it changes (D951).
+  void SetAlphaToCoverage(const std::string& mode);
   // The decisions' tallies and a sample, for the renderer's periodic log; cleared.
   std::string TakeHudLog();
   // D168, the picture in picture sniper scope (scope.h). watch (renderer.cpp, every frame while the game reports its
@@ -164,6 +172,8 @@ class DrawPath {
   void SetSkipGameSky(bool on) { skip_game_sky_ = on; }
   // D190: the sea's reflection is the renderer's own: the game's cube map left out of the sea's shaders.
   void SetOwnSeaReflection(bool on) { own_sea_reflection_ = on; }
+  // D837: the sea's draws kept for its mask (the upscaler's reactive mask) without the reflection too.
+  void SetSeaMaskWanted(bool on) { sea_mask_wanted_ = on; }
   // D240: the sea's cube maps as the renderer's sky of the hour (SeaSkyView), with or without that reflection.
   void SetOwnSeaSky(bool on) { own_sea_sky_ = on; }
   // D191: the window glass's reflection is the renderer's own: the cube map left out of its shaders, its draws kept.
@@ -270,8 +280,25 @@ class DrawPath {
   // when near is above far, as in games that clear depth to 0.
   // The viewport depth range of the last draw that offered to the camera vote (the world's: Battlefield 1943's first
   // person weapon, drawn last with another range, offers none that wins). For the motion blur's reprojection.
-  float vote_z_min() const { return vote_z_[0]; }
-  float vote_z_max() const { return vote_z_[1]; }
+  float vote_z_min() {
+    DrainMotion();
+    return vote_z_[0];
+  }
+  float vote_z_max() {
+    DrainMotion();
+    return vote_z_[1];
+  }
+  // D827: that draw's projection (clip z = a x view z + b, clip w = view z; and px, py), and the last offering draw's
+  // that is not the world's (Battlefield 1943's first-person weapon: near 0.1 m, far 7.5 m) with its depth range. The
+  // world's clip z is 0 at about 21 m in Battlefield 1943, and nearer than that below 0: not clipped, stored above the
+  // near plane's depth (up to about 0.014 against 0.0047).
+  // a = b = 0: not known.
+  void VoteProjection(float world[4], float weapon[4], float weapon_z[2]) {
+    DrainMotion();
+    std::memcpy(world, vote_projection_, sizeof(vote_projection_));
+    std::memcpy(weapon, weapon_projection_, sizeof(weapon_projection_));
+    weapon_z[0] = weapon_vote_z_[0], weapon_z[1] = weapon_vote_z_[1];
+  }
   float jittered_z_min() const { return jittered_z_[0]; }
   float jittered_z_max() const { return jittered_z_[1]; }
   void SetJitter(bool on, float x, float y, uint32_t guest_width, uint32_t guest_height) {
@@ -283,10 +310,18 @@ class DrawPath {
   }
   // The motion of objects that move on their own (D48, motion.h): the jittered draws that write depth are
   // matched with the last frame's, and those that moved are kept for DrawObjectMotion.
-  void SetObjectMotion(bool on) { object_motion_on_ = on; }
+  void SetObjectMotion(bool on) {  // (set before every draw: the motion thread waited for only at a change, D819)
+    if (on == object_motion_on_) return;
+    DrainMotion();
+    object_motion_on_ = on;
+  }
   // The camera's reprojection by a vote of the same draws (D118, camera_vote.h): each offers the matrix its
   // world-view-projection gives from this frame's clip space to the last frame's.
-  void SetCameraVote(bool on) { camera_vote_on_ = on; }
+  void SetCameraVote(bool on) {
+    if (on == camera_vote_on_) return;
+    DrainMotion();
+    camera_vote_on_ = on;
+  }
   // The main 3D view found from the draws (D119): while waiting, the first draw into a target of the jitter's size that
   // writes depth with a perspective matrix in its vertex constants starts it (it and the next ones are jittered, as
   // after SetJitter(true), when `jitter`). TakeSceneStarted: whether a draw started it since the last call.
@@ -356,8 +391,10 @@ class DrawPath {
   // The vote of the main view's draws since the last call (column form: last clip = r x this clip), and starts the
   // next. False when no draw offered one. The winner is also kept for DrawObjectMotion (D120).
   bool TakeCameraVote(Mat4d& reprojection, uint32_t& votes, uint32_t& offers) {
+    DrainMotion();
     bool voted = camera_vote_.Result(reprojection, votes, offers);
     camera_vote_.Begin();
+    ++vote_views_;
     camera_winner_valid_ = voted;
     if (voted) camera_winner_ = reprojection;
     return voted;
@@ -423,6 +460,17 @@ class DrawPath {
   void SetSurfaceMaskVehicles(bool on) { surface_mask_vehicles_ = on; }  // D481: the vehicles' draws in its alpha
   // D504: the vehicles' draws marked in its alpha at 0.8 (no lying snow on them), with snow lying.
   void SetSurfaceMaskSnowVehicles(bool on) { surface_mask_snow_vehicles_ = on; }
+  // D642: the models the snow only speckles (Profile::snow_light_models), marked in its alpha at 0.2 with snow lying.
+  void SetSnowLightModels(const native_x_renderer::Profile::SnowLightModel* models, size_t count) {
+    for (size_t i = 0; i < std::size(snow_light_models_); ++i)
+      snow_light_models_[i] = i < count ? models[i] : native_x_renderer::Profile::SnowLightModel{};
+  }
+  void SetSnowBareModels(const native_x_renderer::Profile::SnowLightModel* models, size_t count) {  // D647
+    for (size_t i = 0; i < std::size(snow_bare_models_); ++i)
+      snow_bare_models_[i] = i < count ? models[i] : native_x_renderer::Profile::SnowLightModel{};
+  }
+  void SetBlockerSkipGrass(bool on) { blocker_skip_grass_ = on; }  // D647: the undergrowth covers nothing
+  void SetSurfaceMaskSnowLight(bool on) { surface_mask_snow_light_ = on; }
   void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
   // D533: the profile's grass tint shaders (Profile::grass_tint_shaders), and once a frame the tint's swap: (hue, amount)
   // for the system constants' soft_shadow[3] of the white grass's draws (amount 0: the game's own tint), and whether
@@ -437,6 +485,8 @@ class DrawPath {
   }
   // D507: the vehicles' bodies (the D217 list) left out of the blocker map while it snows (no lee behind them).
   void SetBlockerSkipVehicles(bool on) { blocker_skip_vehicles_ = on; }
+  // D641: the map's models known by their mesh and place, not their shaders (a muzzle flash's light swaps those).
+  void SetBlockerByPlace(bool on) { blocker_by_place_ = on; }
   bool HasSurfaceMask() const { return !surface_draws_.empty(); }
   uint32_t DrawSurfaceMask(Diligent::ITextureView* mask, Diligent::ITextureView* depth);
   // D191: the window glass's draws of this frame drawn again into `mask` (R32 float, cleared to 0 by the caller): each
@@ -463,6 +513,8 @@ class DrawPath {
     blocker_keep_ = on, blocker_slice_ = slice, blocker_slices_ = slices < 1 ? 1 : slices > 16 ? 16 : slices;
   }
   bool blocker_keeping() const { return blocker_keep_; }
+  // D643: the draws left out of the map since the last call because their pipelines were still being made.
+  uint32_t TakeBlockerMissing() { return std::exchange(blocker_missing_, 0u); }
   uint32_t blocker_draw_count() const { return uint32_t(blocker_draws_.size()); }
   // Draws the kept draws into `depth` (D32_FLOAT, `size` texels square, cleared to 0 by the caller: larger is higher) with
   // `color` (R8, written and not read: their own pixel shaders cut out what they cut out, a palm's fronds), through
@@ -488,6 +540,14 @@ class DrawPath {
            ps == 0x1139C2856EADF277ull || ps == 0xF819F26C2C47D01Bull;
   }
 
+  // D806: for the draws kept for a motion draw because registers other than their matrix changed, how often each
+  // register was the first such one (since the last call).
+  std::array<uint32_t, 256> TakeMotionRegisterCounts() {
+    DrainMotion();
+    std::array<uint32_t, 256> out = motion_register_counts_;
+    motion_register_counts_ = {};
+    return out;
+  }
   struct Stats {
     uint32_t draws = 0, drawn = 0, no_targets = 0, failed = 0;
     uint32_t translating = 0;  // skipped: a shader was still being translated (D34)
@@ -509,7 +569,14 @@ class DrawPath {
     // Object motion (D48): main view draws matched with the last frame's, of those the ones that moved,
     // and their motion draws drawn; those that moved with the camera only, left to the camera's motion (D120).
     uint32_t motion_matched = 0, motion_moved = 0, motion_drawn = 0, motion_camera = 0;
+    // D806: why a moved draw got a motion draw: no perspective matrix found, other registers changed, or its
+    // reprojection not the camera's.
+    uint32_t motion_no_matrix = 0, motion_other_registers = 0, motion_not_camera = 0;
     uint64_t motion_candidates = 0, motion_summarized = 0, motion_match_ns = 0, motion_draw_ns = 0;
+    uint64_t motion_wait_ns = 0, motion_keep_ns = 0;  // D820: the render thread waiting for the motion thread, making the motion draws
+    uint64_t motion_crowded = 0;  // D812
+    uint64_t motion_queued = 0, motion_queued_crowded = 0, motion_queue_bytes = 0;  // D1004: draws queued, of them crowded, bytes copied
+    uint64_t motion_small_change = 0;  // D813: moved draws without a matrix, changed in 1 or 2 registers
     uint32_t motion_longest_key = 0;
     uint64_t uploaded_bytes = 0;
     uint64_t unchanged_bytes = 0;  // requested again, not copied: unchanged (D35)
@@ -606,6 +673,22 @@ class DrawPath {
   bool surface_mask_snow_vehicles_ = false;  // D504
   bool surface_mask_near_ = true;  // D527
   bool blocker_skip_vehicles_ = false;  // D507
+  bool blocker_by_place_ = true;        // D641
+  bool surface_mask_snow_light_ = false;  // D642
+  native_x_renderer::Profile::SnowLightModel snow_light_models_[12];  // D642
+  native_x_renderer::Profile::SnowLightModel snow_bare_models_[4];    // D647
+  bool blocker_skip_grass_ = false;                                   // D647
+  struct SnowLightPlace {
+    float at[3] = {};
+    uint64_t frame = 0;  // the frame it was last drawn in, and one (0: never)
+  };
+  SnowLightPlace snow_light_places_[8];
+  bool SnowLightDraw(uint64_t vs, uint32_t vertex_count);
+  // D647: whether this draw is a vehicle's (its body known already, or a listed part, or what is drawn at the place of
+  // a body this frame); a body's place is noted.
+  SnowLightPlace snow_vehicle_places_[64];
+  uint32_t snow_vehicle_place_next_ = 0;
+  bool SnowVehicleDraw(uint64_t vs, uint32_t vertex_count, bool body);
   bool snow_vehicle_draw_ = false;  // D504: this draw a vehicle's body (the D217 list), with snow lying
   bool surface_failed_ = false;
   std::vector<XmasDraw> surface_draws_;
@@ -613,6 +696,7 @@ class DrawPath {
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_ps_;
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_cloth_ps_;  // D485
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_vehicle_ps_;  // D504
+  Diligent::RefCntAutoPtr<Diligent::IShader> surface_snow_light_ps_;  // D642
   uint64_t ao_keep_out_vs_[4] = {};
   bool ao_keep_out_on_ = false;
   native_x_renderer::Profile::GrassTintShader grass_tint_shaders_[4] = {};  // D533
@@ -679,7 +763,8 @@ class DrawPath {
                       const PipelineState& state, const uint8_t* previous_constants,
                       const Diligent::Viewport& viewport, const Diligent::Rect& scissor,
                       Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,
-                      uint32_t vertex_count, const Mat4d* reprojection);
+                      uint32_t vertex_count, const Mat4d* reprojection, const uint8_t* constants,
+                      uint32_t register_count, const uint8_t* extra);
 
   Device* device_ = nullptr;
   rex::graphics::RegisterFile* registers_ = nullptr;
@@ -757,6 +842,9 @@ class DrawPath {
   uint32_t jitter_size_[2] = {};
   float jittered_z_[2] = {0.0f, 1.0f};
   float vote_z_[2] = {0.0f, 1.0f};
+  float vote_projection_[4] = {};    // D827: a, b, px, py
+  float weapon_projection_[4] = {};  // D827
+  float weapon_vote_z_[2] = {0.0f, 1.0f};
   ResolvedTextures* resolved_ = nullptr;  // watching memory_ (D70)
   std::unique_ptr<GuestMemory> memory_;
   std::unique_ptr<GuestTextures> guest_textures_;  // after memory_: destroyed first
@@ -892,6 +980,86 @@ class DrawPath {
   bool camera_winner_valid_ = false;
   Mat4d camera_winner_{};
   std::span<const Profile::TextureSizeConstant> texture_size_constants_;
+  std::array<uint32_t, 256> motion_register_counts_{};  // D806
+  // D819: object motion's matching and the camera vote's offers for the jittered draws run on a thread of their own,
+  // in the draws' order, from a copy of what each draw's needs and its motion draw would need (MotionJob, its bytes
+  // in its batch's data: the vertex constants, their registers, then the system, bool/loop and fetch constants). The
+  // render thread waits for it only where it reads what it found (DrainMotion: the vote taken, the motion drawn, the
+  // frame's end, the stats); the motion draws are made then, on the render thread, as before. They were 1 to 1.5 ms a
+  // frame of the render thread's 7 on Guadalcanal with an upscaler, which then set the frame rate.
+  struct MotionJob {
+    uint64_t key = 0, shader_hash = 0, vertex_modification = 0;
+    rex::graphics::SpirvShader* vertex_shader = nullptr;
+    uint32_t count = 0;
+    size_t at = 0;            // its bytes in the batch's data
+    bool no_textures = false; // the vertex shader samples none (a motion pipeline binds none)
+    bool crowded = false;     // D1004: its key left to the camera's motion (ObjectMotion::Crowded): no constants copied
+    bool crowded_check = false;  // NXR_MOTION_CROWDED_CHECK=1: Crowded said so, but copied and matched whole to check it
+    float z_min = 0, z_max = 1;
+    uint32_t jitter_size[2] = {};  // (set by the render thread during the frame)
+    PipelineState state{};
+    Diligent::Viewport viewport{};
+    Diligent::Rect scissor{};
+    Diligent::IBuffer* index_buffer = nullptr;
+    uint64_t index_offset = 0;
+    Diligent::VALUE_TYPE index_type = Diligent::VT_UNDEFINED;
+    uint32_t vertex_count = 0;
+  };
+  // D839: an allocator whose resize leaves the new bytes as they are (QueueMotion writes every byte it adds): a vector's
+  // resize zero-filled each draw's copy before it was written, as much again as the copy itself.
+  template <typename T>
+  struct UninitializedAllocator : std::allocator<T> {
+    template <typename U>
+    struct rebind {
+      using other = UninitializedAllocator<U>;
+    };
+    UninitializedAllocator() = default;
+    template <typename U>
+    UninitializedAllocator(const UninitializedAllocator<U>&) {}
+    template <typename U>
+    void construct(U* p) {
+      ::new (static_cast<void*>(p)) U;
+    }
+    template <typename U, typename... Args>
+    void construct(U* p, Args&&... args) {
+      ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+    }
+  };
+  struct MotionBatch {
+    std::vector<MotionJob> jobs;
+    std::vector<uint8_t, UninitializedAllocator<uint8_t>> data;
+  };
+  uint64_t vote_views_ = 0;  // TakeCameraVote's calls (NXR_VOTE_LOG)
+  struct MotionKept {  // a job the worker found moved: its motion draw is made at DrainMotion
+    const MotionBatch* batch;
+    uint32_t job;
+    const uint8_t* previous;
+    bool has_reprojection;
+    Mat4d reprojection;
+  };
+  struct MotionCounts {
+    uint32_t camera = 0, no_matrix = 0, other_registers = 0, not_camera = 0;
+    uint64_t small_change = 0;
+  };
+  void QueueMotion(MotionJob job, uint32_t extra_size, const uint8_t* system, const uint8_t* bool_loop,
+                   const uint8_t* fetch);
+  void DrainMotion();
+  void MotionWorker();
+  void ProcessMotion(const MotionBatch& batch, uint32_t index);  // on the worker
+  std::thread motion_thread_;
+  std::mutex motion_mutex_;
+  std::condition_variable motion_wake_, motion_idle_;
+  std::vector<std::unique_ptr<MotionBatch>> motion_queue_;      // given to the worker, in order
+  std::vector<std::unique_ptr<MotionBatch>> motion_done_;       // done by it since the last DrainMotion
+  std::vector<std::unique_ptr<MotionBatch>> motion_free_;       // for reuse
+  std::unique_ptr<MotionBatch> motion_filling_;                 // the render thread's, not yet given
+  std::vector<MotionKept> motion_kept_;                         // the worker's, read after DrainMotion
+  MotionCounts motion_counts_;                                  // the worker's
+  uint64_t crowded_checked_ = 0, crowded_wrong_ = 0;             // D1004's check (the worker's, read after DrainMotion)
+  bool motion_busy_ = false, motion_stop_ = false;
+  bool motion_queued_ = false;  // a job given since the last DrainMotion (render thread)
+  std::vector<uint8_t> motion_shared_last_;  // D821: the shared buffers' bytes the last motion draw mapped
+  std::unordered_map<uint64_t, uint32_t> matrix_hints_;  // D808: a vertex shader's matrix register, for FindMatrixHinted
   bool param_gen_texel_centre_ = false;
   // D197: soft shadows. The fetch constant (UINT32_MAX: none) and the translated shaders' constants for them
   // (SystemConstants::soft_shadow), worked out once a frame from the cascades (UpdateSoftShadows).
@@ -905,6 +1073,7 @@ class DrawPath {
   } alpha_to_coverage_blend_;
   bool skip_game_sky_ = false;
   bool own_sea_reflection_ = false;
+  bool sea_mask_wanted_ = false;  // D837
   bool own_sea_sky_ = false;  // D240
   // D252: the planar reflection's kept draws: the mirrored pipeline (one colour target, its own depth), the draw's
   // packed vertex and pixel float constants then its system, bool/loop and fetch constants (planar_data_), where its
@@ -954,8 +1123,10 @@ class DrawPath {
   // seen there unbroken. Only what has stood still half a second is kept for the map.
   struct BlockerStill {
     uint64_t first = 0, last = 0;
+    bool rested = false;  // D643: it stood still half a second at this place once
   };
   std::unordered_map<uint64_t, BlockerStill> blocker_still_;
+  uint32_t blocker_missing_ = 0;  // D643
   uint32_t blocker_moving_ = 0;  // draws left out as moving, since the last line
   void KeepBlockerDraw(rex::graphics::SpirvShader& vertex_shader, const rex::graphics::SpirvShader* pixel_shader,
                        const PipelineState& state, const Diligent::Rect& scissor, Diligent::IBuffer* index_buffer,
@@ -1112,6 +1283,7 @@ class DrawPath {
   // same textures and samplers draws with them, unless the render targets changed since (TargetsChanged, the
   // draw path's own binds) or one of its textures is no longer readable. With binding sets (D111), the set.
   const void* committed_ = nullptr;
+  uint64_t mirror_binds_seen_ = 0;  // D822
   // A draw's textures and samplers as its binding set lists them (D111), kept to reuse the memory; whether the
   // binding sets went over their limit once.
   std::vector<Diligent::IDeviceObject*> binding_objects_;
@@ -1126,6 +1298,8 @@ class DrawPath {
   };
   std::array<ShaderEntry, 256> shader_entries_{};
   void (*upload_ahead_)() = nullptr;  // D98
+  void (*before_sky_dome_)() = nullptr;  // D829
+  uint64_t before_sky_dome_frame_ = UINT64_MAX;
   struct HostShaderEntry {
     const rex::graphics::SpirvShader* shader = nullptr;
     uint64_t modification = 0;

@@ -110,6 +110,11 @@ void main() {
   float near_d = max(cloud_density(cam, cam, true), cloud_density(cam + rd * 40.0, cam, true));
   float inside = smoothstep(0.0, 0.08, near_d);
   float extinction = mix(outside_extinction, interior_extinction, inside);
+#ifndef OLD_CLOUD_BODY
+  // (D653: fair-weather cloud thinner to the view: at 0.16 a metre of the layer a cloud was opaque within some ten
+  // metres of the world, so every edge was cut out and every crumb whole. A storm's as it was.)
+  extinction = mix(mix(BODY_EXTINCTION, BODY_EXTINCTION * 2.0, inside), extinction, clamp(storm_b.x, 0.0, 1.0));
+#endif
   uint wakes = CV_WAKES && wake_n.x > 0.5 ? wake_mask(cam, rd, world_scale) : 0u;  // D234
   // D307 (the user, 7 Dec 2026: "flying up to the clouds makes the clouds render weirdly"): from near the base, in the
   // layer and over it, a ray's way through the layer runs on to the march's end (60,000 of its units, 20 km at the
@@ -135,7 +140,9 @@ void main() {
   float first_step = aloft ? min(dt, max(ALOFT_STEP_NEAR, t0 * ALOFT_STEP_GROW)) : dt;
   // Each pixel's march starts elsewhere within a step, another place each frame (the golden ratio spreads a pixel's
   // starts evenly over the step): the frames blended (the resolve) smooth the grain away.
+//@ext sky.cloud_ps.9 begin
   float t = t0 + (inside > 0.01 ? min(dt, 12.0) * 0.5 : first_step * fract(ign(vec2(texel) + 0.5) + 0.618034 * misc.x));
+//@ext end
   float night_amount = sun_color.w;
   bool moon_key = night_amount > 0.5;
   vec3 ls = normalize(moon_key ? moon_dir.xyz : sun_dir.xyz);
@@ -152,6 +159,9 @@ void main() {
       oc *= 0.5;
     }
   }
+#if !defined(OLD_CLOUD_STRIPES) && !defined(OLD_CLOUD_LIGHT) && !defined(OLD_SHADE)
+  float slant = CloudLightSlant(ls);  // (D652)
+#endif
   vec3 scatter = vec3(0.0);
   float trans = 1.0, w_all = 0.0, w_t = 0.0, w_tt = 0.0, t_first = -1.0;
   for (int i = 0; i < n * 4 + 16 + (aloft ? 128 : 0); i++) {
@@ -182,6 +192,9 @@ void main() {
       // and in the band where it gives way, those as before (far_w their share). NXR_SKY_DEFINES=OLD_CLOUD_LIGHT: none
       // of the cache (nor is it made).
       float far_w = 1.0, od_far = 0.0, od_cache = 0.0;
+#if !defined(OLD_CLOUD_SUNLIGHT) && !defined(OLD_SHADE) && CLOUD_LIGHT_NEAR >= 2
+      float d25 = d, d70 = d;
+#endif
       if (cube) {  // D291: the cube's: the first 480 m in two steps of the plain shape
         od = (cloud_density(p + ls * 120.0, cam, true) + cloud_density(p + ls * 360.0, cam, true)) * 240.0;
       } else {
@@ -189,11 +202,28 @@ void main() {
 #ifndef OLD_CLOUD_LIGHT
       if ((int(cloud_light.x + 0.5) & 1) != 0)
         far_w = 1.0 - CloudLightRead(p, ls, light_step_at(CLOUD_LIGHT_NEAR) + CLOUD_LIGHT_BIAS, od_cache);
+#ifndef OLD_CLOUD_STRIPES
+      if (far_w < 1.0 && slant > 0.0) {  // D652: no stripes under a low sun
+        float at0 = light_step_at(CLOUD_LIGHT_NEAR) + CLOUD_LIGHT_BIAS, gap;
+        float jit = fract(ign(vec2(texel) + 0.5 + 5.588238 * float(i & 63)) + 0.618034 * misc.x);
+        float next = CloudLightNext(p, ls, at0, jit, gap);
+        vec3 l2 = normalize(vec3(ls.x, max(ls.y, 0.12), ls.z));
+        light_fine = 1.0;  // (as the cache is made)
+        for (int g = 0; g < 2; ++g)
+          next += cloud_density(p + l2 * (at0 + gap * 0.5 * (float(g) + fract(jit + 0.5 * float(g)))), cam, true) * gap * 0.5;
+        light_fine = 0.0;
+        od_cache = mix(od_cache, next, slant);
+      }
+#endif
 #endif
       for (int j = 1; j <= CLOUD_LIGHT_NEAR; j++) {
         float dj = light_step_at(j);
         light_fine = j <= 2 ? 2.0 : j == 3 ? 1.0 : 0.0;
         float dd = cloud_density(p + ls * dj, cam, true);
+#if !defined(OLD_CLOUD_SUNLIGHT) && !defined(OLD_SHADE) && CLOUD_LIGHT_NEAR >= 2
+        if (j == 1) d25 = dd;
+        if (j == 2) d70 = dd;
+#endif
         od += dd * (dj - prev);
         if (j == CLOUD_LIGHT_NEAR) od_cache += dd * CLOUD_LIGHT_BIAS;  // (the cache read that much further on)
         prev = dj;
@@ -217,7 +247,13 @@ void main() {
       }
       // The eroded density a short way toward the light: where it drops, this billow faces the light. (D291: the
       // cube's texels are degrees wide: no billow shows in one, and it is not read for them.)
+#if !defined(OLD_CLOUD_SUNLIGHT) && !defined(OLD_SHADE) && CLOUD_LIGHT_NEAR >= 2
+      // D651: the density 50 m toward the light, between the two samples just taken at 25 and 70 m (they have the heaps
+      // and the detail too, only from coarser levels of the noise, which keep its mean), in place of a third full read.
+      float d_sun = cube ? d : mix(d25, d70, (50.0 - 25.0) / (70.0 - 25.0));
+#else
       float d_sun = cube ? d : cloud_density(p + ls * 50.0, cam, false);
+#endif
       float facing = clamp(0.5 + (d - d_sun) / max(d, 0.12) * 0.5, 0.0, 1.0);
       // D275: the cloud beyond those 480 m, from the shadow map: what lies between there and the layer's top along
       // the light's way (the map's mean density over as much of that as is past where its cloud begins, no more

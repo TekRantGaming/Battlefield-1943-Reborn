@@ -86,6 +86,9 @@ set(BF1943_SOURCES
     src/update_files.cpp
     src/http.cpp
     src/f8_panel.cpp
+    src/spot_mark.cpp
+    src/input_device.cpp
+    src/sand_drawing.cpp
     src/hud_glyphs.cpp
     src/capture_points.cpp
     src/map_players.cpp
@@ -112,6 +115,9 @@ set(BF1943_SOURCES
     src/display_modes.cpp
     src/input_settings.cpp
     src/perf_overlay.cpp
+    src/benchmark.cpp           # the built-in benchmark (docs/BENCHMARK.md)
+    src/benchmark_report.cpp
+    src/benchmark_overlay.cpp
     src/audio_settings.cpp
     src/ea_voice_cull.cpp
     src/ea_mixer_ready.cpp
@@ -129,6 +135,7 @@ set(BF1943_SOURCES
     src/voice_mute_icon.cpp
     src/scoreboard_ping.cpp
     src/gpu_preference.cpp
+    src/hardware_info.cpp
     third_party/miniz/miniz.c
     src/server_mode.cpp
     src/break_trace.cpp
@@ -179,6 +186,8 @@ set(BF1943_SOURCES
     src/game_options.cpp
     src/recoil.cpp
     src/fog_events.cpp
+    src/colour_vision.cpp
+    src/sound_visualiser.cpp
     src/game_install.cpp
     src/server_rotation.cpp
     src/team_balance.cpp
@@ -448,8 +457,12 @@ if(WIN32)
     if(BF_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+[.]([0-9]+)")
         set(BF_VERSION_HOTFIX "${CMAKE_MATCH_1}")
     endif()
+    # The program's icon (res/bf1943.ico, art by Retro (retrojimmyx), TekRantGaming 18 Dec 2026): Explorer, shortcuts,
+    # and the game window and taskbar (SDL gives its window class the exe's first icon).
+    set(BF_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/res/bf1943.ico")
     configure_file(src/bf1943_version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/bf1943_version.rc" @ONLY)
     target_sources(bf1943 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/bf1943_version.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/bf1943_version.rc" PROPERTIES OBJECT_DEPENDS "${BF_ICON_FILE}")
 endif()
 # CHANGELOG.md, built into the program for the launcher's What's new pop-up (src/changelog.cpp), as King Kong does.
 # The public changelog (the players' repository) is this file.
@@ -464,6 +477,19 @@ const char* const kChangelogText = R\"BFCHANGELOG(@BF_CHANGELOG_TEXT@)BFCHANGELO
 "
      @ONLY)
 target_sources(bf1943 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/changelog_text.cpp")
+# The recommended settings table (hardware/recommended-settings.txt; src/recommended_settings.h reads it), built into
+# the program the same way: one table for every player, read at the start (src/hardware_info.cpp).
+set(BF_RECOMMENDED_TXT "${CMAKE_CURRENT_SOURCE_DIR}/hardware/recommended-settings.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BF_RECOMMENDED_TXT}")
+file(READ "${BF_RECOMMENDED_TXT}" BF_RECOMMENDED_TEXT)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/recommended_table.cpp"
+     CONTENT "namespace bf1943 {
+extern const char* const kRecommendedSettingsText;
+const char* const kRecommendedSettingsText = R\"BFTABLE(@BF_RECOMMENDED_TEXT@)BFTABLE\";
+}
+"
+     @ONLY)
+target_sources(bf1943 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/recommended_table.cpp")
 # Report an issue (src/report.cpp): the screenshots' JPEG from stb_image_write (static), Diligent's copy of stb.
 set_source_files_properties(src/report.cpp PROPERTIES INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/native-x-renderer/thirdparty/diligent-core/ThirdParty/stb")

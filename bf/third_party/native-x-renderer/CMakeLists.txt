@@ -50,6 +50,8 @@ if(WIN32 AND NOT DEFINED ENV{WindowsSDKVersion})
   endif()
 endif()
 set(DILIGENT_NO_SUPER_RESOLUTION OFF CACHE BOOL "Set by native_x_renderer" FORCE)  # DLSS, below
+# NVIDIA's own DLSS SDK in place of DiligentCore's third-party copy (D805).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/nvidia_dlss.cmake")
 set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Set by native_x_renderer" FORCE)
 set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "Set by native_x_renderer" FORCE)
 set(DILIGENT_NO_FORMAT_VALIDATION ON CACHE BOOL "Set by native_x_renderer" FORCE)
@@ -121,12 +123,14 @@ add_library(native_x_renderer STATIC
     src/christmas_models.cpp
     src/christmas_textures.cpp
     src/christmas_ice.cpp
+    src/ground_decal.cpp
     src/glb.cpp
     src/xmas_boss.cpp
     src/ground_rings.cpp  # D322: rings painted on the ground (CTF return zones)
     src/ssgi.cpp
     src/scaling.cpp
     src/upscaler.cpp
+    src/capture.cpp
     src/framegen.cpp
     src/overlay_motion.cpp
     src/fsr.cpp
@@ -139,7 +143,9 @@ add_library(native_x_renderer STATIC
     src/weapon_export.cpp
     src/weapon_skin.cpp
     src/wet_bake.cpp  # D470: the mesh's frame in the wet copies' texture space
+    src/fsr_source.cpp
     src/motion_blur.cpp
+    src/screen_comfort.cpp  # D1201, D1211: reduce flashing lights, colour vision
     src/taa.cpp
     src/xess.cpp
     src/motion.cpp
@@ -299,6 +305,16 @@ foreach(_nxr_ffx "amd_fidelityfx_loader_vk.dll=38A56A01FB3565C0757D9F5C1E4E69DE4
     set(_nxr_ffx_ok FALSE)
   endif()
 endforeach()
+# Linux (D809): AMD ships no FSR library there, so FSR 3.1 is built from AMD's source (cmake/fidelityfx_fsr3_vk.cmake,
+# src/fsr_source.cpp).
+option(NATIVE_X_RENDERER_FSR_FROM_SOURCE "Linux: build AMD FSR 3.1 from the FidelityFX SDK source" ON)
+if(NOT WIN32 AND NOT APPLE AND NATIVE_X_RENDERER_FSR_FROM_SOURCE)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/fidelityfx_fsr3_vk.cmake")
+  if(NATIVE_X_RENDERER_FSR_SOURCE_TARGET)
+    target_link_libraries(native_x_renderer PRIVATE ${NATIVE_X_RENDERER_FSR_SOURCE_TARGET} volk::volk)
+    target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_FSR_SOURCE=1)  # not _FSR: AMD's library (and frame generation's)
+  endif()
+endif()
 if(_nxr_ffx_ok)
   target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_FSR=1)
   set(NATIVE_X_RENDERER_FFX_DLL "${_nxr_ffx_dir}/amd_fidelityfx_loader_vk.dll;${_nxr_ffx_dir}/amd_fidelityfx_upscaler_vk.dll"

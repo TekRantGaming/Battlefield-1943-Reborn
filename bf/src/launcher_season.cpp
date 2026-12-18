@@ -154,9 +154,12 @@ bool Christmas() {
 #endif
 }
 
+bool ChristmasLook() { return Christmas() && !kNewUi; }
+bool ChristmasLight() { return kChristmasLight && kNewUi && kFieldGlass && Christmas(); }
+
 KeepColours::KeepColours(ImDrawList* d) : d_(d), start_(d ? d->VtxBuffer.Size : 0) {}
 KeepColours::~KeepColours() {
-  if (!d_ || !Christmas() || d_->VtxBuffer.Size <= start_) return;
+  if (!d_ || !(ChristmasLook() || kNewUi) || d_->VtxBuffer.Size <= start_) return;
   const int frame = ImGui::GetFrameCount();
   if (frame != g_kept_frame) g_kept.clear(), g_kept_frame = frame;
   g_kept.push_back({d_, start_, d_->VtxBuffer.Size});
@@ -213,7 +216,10 @@ void ChristmasBackdrop(ImDrawList* d, ImVec2 size, float u) {
 }
 
 void ChristmasSnow(ImDrawList* d, ImVec2 size, float u, int flakes) {
-  if (!Christmas()) return;
+  const bool light = ChristmasLight();
+  if (!ChristmasLook() && !light) return;
+  if (light) flakes = flakes / 2;  // the light dress: half the snow, a little fainter
+  const int fade = light ? 70 : 110;
   KeepColours keep(d);
   const float t = float(ImGui::GetTime());
   const float W = size.x, H = size.y;
@@ -225,12 +231,12 @@ void ChristmasSnow(ImDrawList* d, ImVec2 size, float u, int flakes) {
     float x = Hash(i, 43) * W + std::sin(t * (0.4f + Hash(i, 44) * 0.6f) + Hash(i, 45) * 6.28f) * (5 + 14 * size_k) * u +
               t * 5 * u;
     x = std::fmod(x, W + 8 * u);
-    d->AddCircleFilled(ImVec2(x, y), r, IM_COL32(240, 246, 255, int(110 + 120 * size_k)), 8);
+    d->AddCircleFilled(ImVec2(x, y), r, IM_COL32(240, 246, 255, int(fade + 120 * size_k)), 8);
   }
 }
 
 void ChristmasPicture(ImVec2 a, ImVec2 b) {
-  if (!Christmas()) return;
+  if (!ChristmasLook()) return;
   const int frame = ImGui::GetFrameCount();
   if (frame != g_pictures_frame) g_pictures.clear(), g_pictures_frame = frame;
   if (g_pictures.size() < 512) g_pictures.emplace_back(a.x, a.y, b.x, b.y);
@@ -246,8 +252,14 @@ float ChristmasPanelTop(ImVec2 a, ImVec2 b, float u) {
   return a.y;
 }
 
+namespace {
+void Lights(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool top);
+}
+
 void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights) {
-  if (!Christmas()) return;
+  const bool light = ChristmasLight();
+  if (!ChristmasLook() && !light) return;
+  if (light) lights = false;  // the light dress: snow on the edges, its one string of lights is ChristmasGarland's
   const int frame = ImGui::GetFrameCount();
   if (frame != g_dressed_frame) g_dressed.clear(), g_dressed_frame = frame;
   const float m = 2 * u;
@@ -274,7 +286,21 @@ void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights) {
       d->AddCircleFilled(ImVec2(x, a.y + len), 1.6f * u, snow, 8);
     }
   }
-  if (lights && w > 60 * u) {
+  if (lights) Lights(d, a, b, u, top);
+}
+
+void ChristmasGarland(ImDrawList* d, ImVec2 a, ImVec2 b, float u) {
+  if (!ChristmasLight()) return;
+  KeepColours keep(d);
+  Lights(d, a, b, u, a.y > 1);
+}
+
+namespace {
+// A string of coloured lights hung under a..b's top edge, holly at its corner (`top`: a panel's own top, not the
+// screen's).
+void Lights(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool top) {
+  const float w = b.x - a.x;
+  if (w > 60 * u) {
     const float t = float(ImGui::GetTime());
     const float y0 = top ? a.y + 0.5f * u : 4 * u;
     const int segs = std::max(1, int(std::round((w - 16 * u) / (110 * u))));
@@ -303,6 +329,7 @@ void ChristmasTop(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool lights) {
     if (top) Holly(d, ImVec2(a.x + 10 * u, a.y + 1 * u), u);
   }
 }
+}  // namespace
 
 void ChristmasCardArt(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool chosen) {
   KeepColours keep(d);
@@ -435,16 +462,81 @@ void ChristmasCardArt(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool chosen) {
   d->PopClipRect();
 }
 
+namespace {
+// One colour of the Field Report look to the new UI's (launcher_kit.h kNewUi, docs/UI-REVAMP.md): the field's green
+// (the selection, progress, the go buttons) to the yellow, the olive darks (rails, scrims) to the warm near-black of the
+// film glass, the paper to the light glass and the wells on it, the inks and rules to the new ink. Everything else
+// (pictures, glyphs, our own new drawings, which use none of these colours) as it is.
+// 17 Dec 2026: onto the dark glass (launcher_kit.h glass). The old pages' paper becomes the dark panel and their ink
+// cream; `fill` says the vertex is a solid fill (the atlas's white pixel), not a letter: the old dark ink as a fill is
+// a selected band with cream letters on it, so it becomes a lighter warm band, not cream.
+ImU32 NewUi(ImU32 c, bool fill) {
+  const int r = int(c & 0xFF), g = int((c >> 8) & 0xFF), b = int((c >> 16) & 0xFF), a = int((c >> IM_COL32_A_SHIFT) & 0xFF);
+  auto is = [&](int R, int G, int B) { return std::abs(r - R) <= 2 && std::abs(g - G) <= 2 && std::abs(b - B) <= 2; };
+  auto with = [&](int R, int G, int B, float k) { return IM_COL32(R, G, B, int(std::clamp(a * k, 0.0f, 255.0f))); };
+  // Field glass (18 Dec 2026, launcher_kit.h kFieldGlass): the Field Report pages keep their paper, ink and green, as
+  // the released menus had them; only their black prompt tape becomes the olive glass plate, and their solid olive
+  // panels let the sky through a little (the Rail and the panels themselves are the kit's olive glass already).
+  if (kFieldGlass) {
+    if (is(20, 20, 18)) return with(27, 29, 21, 0.69f);                                        // kStrip
+    if (fill && a > 200 && (is(27, 28, 22) || is(27, 29, 21) || is(13, 15, 11) || is(21, 24, 15)))  // a solid olive panel
+      return IM_COL32(r, g, b, 190);
+    return c;
+  }
+  if (is(46, 125, 70) || is(111, 207, 138) || is(46, 125, 79) || is(88, 186, 116)) return c;  // the new UI's greens
+  if (is(30, 27, 22)) return c;  // glass::kOnYellow: the ink on a yellow surface
+  // The Field Report's selection green, with cream text on it on the pages not yet redrawn: the film's dark ink (a
+  // yellow under cream would not read); kGreenShadow, its edge, the same a little darker.
+  if (is(93, 138, 50)) return with(84, 70, 48, 1.0f);   // the selection: a warm band the cream letters read on
+  if (is(52, 82, 26)) return with(62, 52, 38, 1.0f);
+  if (is(236, 229, 209)) return with(26, 22, 18, 0.80f);                            // kPaper: the dark panel
+  if (is(228, 220, 196) || is(220, 211, 184)) return with(245, 241, 230, 0.07f);    // kPaperCard, kPaperDim: wells
+  if (is(246, 241, 226)) return with(245, 241, 230, 0.11f);                         // kPaperLight: a text field
+  if (is(214, 202, 164) || is(190, 175, 131)) return with(26, 22, 18, 0.6f);        // tabs behind
+  if (is(34, 36, 27) || is(43, 42, 36))                                             // kInk, kInkSoft
+    return fill ? with(84, 70, 48, 1.0f) : with(245, 241, 230, 1.0f);
+  if (is(90, 84, 64)) return with(245, 241, 230, 0.66f);                            // kInkFaint
+  if (is(107, 100, 80)) return with(245, 241, 230, 0.55f);                          // kInkSection
+  if (is(201, 191, 159)) return with(245, 241, 230, 0.12f);                         // kRule
+  if (is(185, 174, 140)) return with(245, 241, 230, 0.22f);                         // kBorder
+  if (is(206, 62, 48) || is(196, 52, 40)) return with(230, 72, 86, 1.0f);           // kStamp, kStampEdge
+  if (is(176, 52, 40)) return with(230, 72, 86, 1.0f);                              // kRed
+  if (is(20, 20, 18)) return with(24, 26, 28, 0.65f);                               // kStrip: a prompt's plate
+  if (is(201, 183, 122)) return with(242, 194, 48, 1.0f);                           // kGold: REBORN
+  float h, s, v;
+  ToHsv(float(r), float(g), float(b), h, s, v);
+  float nr = float(r), ng = float(g), nb = float(b);
+  if (h >= 62 && h <= 150 && s >= 0.3f && v >= 0.28f) {  // the greens: the yellow, as bright as the green was
+    FromHsv(44, 0.8f, std::clamp(v * 1.62f, 0.5f, 0.97f), nr, ng, nb);
+  } else if (!fill && v >= 0.08f && v < 0.45f && (s < 0.35f || (h >= 20 && h <= 160))) {
+    // Any other dark ink on the old pages (a letter or a picture's tint, not a fill): cream, as the glass's ink. A
+    // page's own dark lettering was drawn for paper; on the dark glass it would not read (Unlockables' lines).
+    // (Black itself is left: a picture's shadow.)
+    return with(245, 241, 230, 0.72f);
+  } else if (v < 0.4f && (s < 0.18f || (h >= 25 && h <= 160))) {  // the olive darks: warm near-black
+    const float l = 0.3f * r + 0.59f * g + 0.11f * b;
+    const float t = std::clamp((0.4f - v) / 0.12f, 0.0f, 1.0f);
+    nr = r + (l * 1.12f - r) * t, ng = g + (l * 0.96f - g) * t, nb = b + (l * 0.78f - b) * t;
+  } else {
+    return c;
+  }
+  return IM_COL32(int(std::clamp(nr, 0.0f, 255.0f) + 0.5f), int(std::clamp(ng, 0.0f, 255.0f) + 0.5f),
+                  int(std::clamp(nb, 0.0f, 255.0f) + 0.5f), a);
+}
+}
+
 void ChristmasColours(ImDrawList* d, int start) {
-  if (!Christmas() || !d) return;
+  if (!(ChristmasLook() || kNewUi) || !d) return;
   const int frame = ImGui::GetFrameCount();
   std::vector<Kept> kept;
   if (frame == g_kept_frame)
     for (const Kept& k : g_kept)
       if (k.d == d) kept.push_back(k);
   std::sort(kept.begin(), kept.end(), [](const Kept& x, const Kept& y) { return x.a < y.a; });
-  static std::unordered_map<ImU32, ImU32> cache;
+  static std::unordered_map<ImU32, ImU32> cache, cache_fill;
   if (cache.size() > 8192) cache.clear();
+  if (cache_fill.size() > 8192) cache_fill.clear();
+  const ImVec2 white = ImGui::GetIO().Fonts->TexUvWhitePixel;
   size_t ki = 0;
   ImDrawVert* v = d->VtxBuffer.Data;
   const int n = d->VtxBuffer.Size;
@@ -455,8 +547,10 @@ void ChristmasColours(ImDrawList* d, int start) {
       continue;
     }
     const ImU32 c = v[i].col;
-    auto it = cache.find(c);
-    if (it == cache.end()) it = cache.emplace(c, Season(c)).first;
+    const bool fill = kNewUi && v[i].uv.x == white.x && v[i].uv.y == white.y;
+    auto& map = fill ? cache_fill : cache;
+    auto it = map.find(c);
+    if (it == map.end()) it = map.emplace(c, kNewUi ? NewUi(c, fill) : Season(c)).first;
     v[i].col = it->second;
   }
   g_kept.clear();

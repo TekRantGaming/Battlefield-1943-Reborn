@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -33,6 +34,8 @@
 #include <spawn.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/resource.h>  // setpriority (the benchmark's server)
+#include <unistd.h>        // sysconf
 #include <fcntl.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>  // _NSGetExecutablePath
@@ -383,6 +386,10 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   fs::remove(MatchDir() / "status.json", ec);
   fs::remove(MatchDir() / "user" / "current_map.txt", ec);
   fs::remove(MatchDir() / "user" / "rotation_event.txt", ec);  // the round pair the new run writes (gm_host.cpp reads it)
+  // The Christmas modes' switches the benchmark writes for its Christmas scenes (benchmark.cpp ModeFiles): never left
+  // on for the next match, even after a run that ended in a crash.
+  for (const char* f : {"frozen_mode.txt", "event_mode.txt", "coral_mode.txt", "presents_mode.txt"})
+    fs::remove(MatchDir() / "user" / f, ec);
 #if defined(_WIN32)
   wchar_t exe_w[MAX_PATH * 2] = {};
   GetModuleFileNameW(nullptr, exe_w, DWORD(std::size(exe_w)));
@@ -453,6 +460,8 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   // The map editor's match (map_editor.cpp): this game's maps folder and the editor's reload requests.
   if (!o.maps_dir.empty()) args.push_back({"--bf_maps_dir", o.maps_dir, true});
   if (!o.editor_control.empty()) args.push_back({"--bf_editor_control", o.editor_control, true});
+  if (!o.benchmark_dir.empty()) args.push_back({"--bf_benchmark_dir", o.benchmark_dir, true});
+  for (const auto& [flag, value] : o.extra) args.push_back({flag, value});
   if (!o.password.empty()) args.push_back({"--bf_gm_password", Clean(o.password), true});
   // Reborn Operations (0.4.8.9): the server's rotation deals each round's map and time (server_rotation.cpp), as the
   // server manager's --bf_rotation_times and --bf_rotation_style; gm_host.cpp switches the world from its pair file.
@@ -502,7 +511,8 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   si.wShowWindow = SW_HIDE;
   PROCESS_INFORMATION pi{};
   if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
-                      CREATE_UNICODE_ENVIRONMENT, environment.data(), work.c_str(),
+                      CREATE_UNICODE_ENVIRONMENT | (o.below_normal ? BELOW_NORMAL_PRIORITY_CLASS : 0),
+                      environment.data(), work.c_str(),
                       &si, &pi)) {
     if (why) *why = TRF("The server could not start (error {}).", GetLastError());
     REXLOG_WARN("BF private match: the server did not start (error {})", GetLastError());
@@ -536,6 +546,7 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   }
   g.pid = pid;
   const uint32_t server_pid = uint32_t(pid);
+  if (o.below_normal) setpriority(PRIO_PROCESS, id_t(pid), 5);
 #endif
   REXLOG_INFO("BF private match: our server started (PID {}, maps {}, UDP {}, size {}, {} bots, {}{})", server_pid,
               rotation, g.port, MatchSize(o.size), std::clamp(o.bots, 0, MatchSize(o.size)),
@@ -549,6 +560,30 @@ void StopPrivateMatch() {
   std::lock_guard lock(g.mutex);
   g.have_options = false;  // ended by the player: never started again
   StopLocked();
+}
+
+double PrivateMatchServerCpuSeconds() {
+  std::lock_guard lock(g.mutex);
+#if defined(_WIN32)
+  if (!g.process) return -1;
+  FILETIME c{}, e{}, k{}, u{};
+  if (!GetProcessTimes(g.process, &c, &e, &k, &u)) return -1;
+  const auto ticks = [](FILETIME f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+  return double(ticks(k) + ticks(u)) / 1e7;
+#else
+  if (g.pid <= 0) return -1;
+  // /proc/<pid>/stat's utime and stime (fields 14 and 15, after the name in parentheses).
+  std::ifstream stat("/proc/" + std::to_string(g.pid) + "/stat");
+  std::string text((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+  const size_t close = text.rfind(')');
+  if (close == std::string::npos) return -1;
+  std::istringstream in(text.substr(close + 2));
+  std::string field;
+  uint64_t ticks = 0;
+  for (int i = 3; i <= 15 && in >> field; ++i)
+    if (i == 14 || i == 15) ticks += std::strtoull(field.c_str(), nullptr, 10);
+  return double(ticks) / double(std::max(1L, sysconf(_SC_CLK_TCK)));
+#endif
 }
 
 PrivateMatchStatus ReadPrivateMatchStatus() {

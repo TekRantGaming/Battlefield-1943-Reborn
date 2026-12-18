@@ -114,7 +114,10 @@ layout(location = 3) flat in vec4 v_tint;
 layout(location = 0) out vec4 o_color;
 void main() {
   vec4 base = m_base * texture(t_base, v_uv);
-  if (m_pbr.z >= 0.0 && base.a < m_pbr.z) discard;
+  // D906: the alpha test's discard at the end: the normal map's derivatives and the textures' implicit level below
+  // need the 2x2 group's every pixel still running (after a discard they are undefined: AMD, Intel and RADV gave
+  // speckles along the cut-out edges; NVIDIA happens to keep the neighbours as helpers).
+  bool cut = m_pbr.z >= 0.0 && base.a < m_pbr.z;
   // The instance's tint: mode 0 multiplies; mode 1 turns the reds (a hat's cloth) to the tint, keeping whites.
   int mode = int(fract(v_tint.w) * 4.0 + 0.5);
   float glow = floor(v_tint.w) / 4.0;
@@ -136,8 +139,10 @@ void main() {
     float s = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
     vec3 tn = texture(t_normal, v_uv).xyz * 2.0 - 1.0;
     tn.xy *= m_pbr.w;
-    vec3 mapped = normalize(mat3(t * s, b * s, n) * tn);
-    if (!any(isnan(mapped))) n = mapped;
+    // (D906: a length test, not isnan: our GLSL is compiled without NaN-preserving float controls, glsl.cpp.)
+    vec3 mapped = mat3(t * s, b * s, n) * tn;
+    float ml = dot(mapped, mapped);
+    if (ml > 1e-12) n = mapped * inversesqrt(ml);
   }
   float metal = m_pbr.x, rough = m_pbr.y;
   if (m_flags.y > 0.5) {
@@ -160,6 +165,7 @@ void main() {
   vec3 emissive = m_emissive.rgb;
   if (m_flags.w > 0.5) emissive *= texture(t_emissive, v_uv).rgb;
   colour += (emissive + base.rgb * glow) * k_gain.z;
+  if (cut) discard;
   o_color = vec4(colour, 1.0);
 }
 )GLSL";

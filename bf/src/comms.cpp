@@ -14,6 +14,7 @@
 // left or right of the listener's camera.
 
 #include "comms.h"
+
 #include "world_sync.h"
 #include "audio_devices.h"
 #include "diagnostics.h"
@@ -615,6 +616,14 @@ class Engine {
       joined = g_joined;
     }
     const bool active = !joined.empty() && InMatch();
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_CHRISTMAS=2 (below): on before any join, the relay or not.
+    if (const char* v = std::getenv("BF_DEV_CHRISTMAS"); v && *v == '2' && !christmas_) {
+      christmas_ = true;
+      native_x_renderer::SetChristmas(true);
+      REXLOG_INFO("BF comms: the server's Christmas event on (BF_DEV_CHRISTMAS=2)");
+    }
+#endif
     if (!active) {
       if (!udp_.target.empty()) Leave("left the match");
       return;
@@ -675,11 +684,13 @@ class Engine {
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_CHRISTMAS=1 (tests, opt-win 14 Dec 2026): the event on once welcomed, whatever the host says (a LAN server
     // sends no kEvents): the Christmas look's cost measured against the same scene without it.
-    static const bool dev_christmas = [] {
+    // BF_DEV_CHRISTMAS=2 (renderer-stability run, 16 Dec 2026): on from the start, welcomed or not (a dev pad join in a
+    // test slot of its own is never welcomed by the relay): the event's passes drawn and checked by validation.
+    static const int dev_christmas = [] {
       const char* v = std::getenv("BF_DEV_CHRISTMAS");
-      return v && *v == '1';
+      return v && (*v == '1' || *v == '2') ? *v - '0' : 0;
     }();
-    if (dev_christmas && welcomed_) christmas = true;
+    if ((dev_christmas == 1 && welcomed_) || dev_christmas == 2) christmas = true;
 #endif
     if (christmas != christmas_) {
       christmas_ = christmas;

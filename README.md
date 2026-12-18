@@ -19,7 +19,7 @@
 
 <a href="https://recomplauncher.com/game/battlefield-1943-reborn"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="44"></picture></a>
 
-**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04811)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
+**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04812)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
 
 </div>
 
@@ -37,7 +37,7 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 <tr>
 <td width="33%" valign="top"><img src="docs/images/readme/icons/map.png" width="40" alt=""><br><b>All four maps</b><br>Wake Island, Guadalcanal, Iwo Jima and Coral Sea, with the air raid, as in the original.</td>
 <td width="33%" valign="top"><img src="docs/images/readme/icons/people.png" width="40" alt=""><br><b>Online play is back</b><br>Reborn servers and anyone's own, at 60 Hz, twice the console's tick rate, for up to 64 players.</td>
-<td width="33%" valign="top"><img src="docs/images/readme/icons/moon.png" width="40" alt=""><br><b>Night Ops and Daybreak</b><br>Night battles under a building storm, and rounds that start at sunrise in the mist.</td>
+<td width="33%" valign="top"><img src="docs/images/readme/icons/moon.png" width="40" alt=""><br><b>Reborn Operations</b><br>New weather and time of day: night battles under a building storm, and rounds that start at sunrise in the mist.</td>
 </tr>
 <tr>
 <td valign="top"><img src="docs/images/readme/icons/screen.png" width="40" alt=""><br><b>A modern PC release</b><br>Your resolution and refresh rate, ultrawide, any frame rate, ambient occlusion, global illumination and the original grass and foliage.</td>
@@ -50,6 +50,19 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 <td valign="top"><img src="docs/images/readme/icons/update.png" width="40" alt=""><br><b>Updates itself</b><br>At every start, checked against the release's checksums. Add it to Steam with one click.</td>
 </tr>
 </table>
+
+<a name="new-in-04812"></a>
+
+## New in 0.4.8.12
+
+Released on **18 December 2026**. Your game updates itself to it at its next start.
+
+| | | |
+| :--- | :--- | :--- |
+| <img src="docs/images/readme/icons/sliders.png" width="36" alt=""><br>**New settings**<br>Seven tabs with a search box, full controller use, fewer restarts, and a graphics preset recommended for your graphics card, processor and screen. | <img src="docs/images/readme/icons/star.png" width="36" alt=""><br>**Accessibility**<br>Reduce flashing lights, colour vision palettes and filter, a sound visualiser, mono audio, and head bob by [@HollywoodExplorer](https://github.com/HollywoodExplorer). | <img src="docs/images/readme/icons/chart.png" width="36" alt=""><br>**A built-in benchmark**<br>Main menu > Benchmark: a scripted run with a real bot battle in about 2.5 minutes, and a report of your frame rates. |
+| <img src="docs/images/readme/icons/screen.png" width="36" alt=""><br>**A new look**<br>Dark glass menus with readable text, a Server Browser that opens straight to the list and works fully by controller, pinned events and event tags. | <img src="docs/images/readme/icons/storm.png" width="36" alt=""><br>**Weather and sky**<br>Better snow, clouds by the weather up to the cirrus, rain rings on the sea, by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy); a swell on the sea and Classic without weather. | <img src="docs/images/readme/icons/bolt.png" width="36" alt=""><br>**Faster and fixed**<br>Smoother frames, no hitch when rain starts, smarter bots, fewer flickers, the game's new icon by Retro, and general bug fixes. |
+
+The full list: [CHANGELOG.md](CHANGELOG.md).
 
 <a name="new-in-04811"></a>
 
@@ -115,7 +128,8 @@ Every change is in the [CHANGELOG](CHANGELOG.md).
 <img src="docs/images/readme/chapter-1.png" alt="Dispatch: New in 0.4.8" width="100%">
 
 **0.4.8 was the biggest update to 1943 Reborn yet**, released on **27 November 2026**: night battles, battles from
-sunrise, weather, bigger servers with bots, a new Custom Match and tools for the people who run servers.
+sunrise, weather, bigger servers with bots, a new Custom Match and tools for the people who run servers. Night and
+sunrise rounds now play together on **Reborn Operations** servers.
 
 <img src="docs/images/readme/board-048.jpg" alt="Our own drawing of an island at dusk with a storm coming in; Custom Match's Weather tab; the Server Browser with NIGHT marks, bots and servers of 24, 32 and 64" width="100%">
 
@@ -125,19 +139,19 @@ sunrise, weather, bigger servers with bots, a new Custom Match and tools for the
 
 <img src="docs/images/readme/icons/moon.png" width="40" alt="" align="left">
 
-### Night Ops
-A new kind of server for night battles. The world is held at dusk, at 18:30; lamps, headlights and the insides of
+### Night rounds
+Night battles on Reborn Operations servers. The world is held at dusk, at 18:30; lamps, headlights and the insides of
 buildings are lit; and a storm builds as the tickets fall, from a clear night under the stars to a full storm for the
-final push. Find them with the **Night ops** filter in the Server Browser.
+final push. Find them with the **Reborn Ops** style in the Server Browser.
 
 </td>
 <td width="50%" valign="top">
 
 <img src="docs/images/readme/icons/sun.png" width="40" alt="" align="left">
 
-### Daybreak
-A new kind of server for battles from sunrise. The round starts at dawn, at 06:10, with mist and ground fog, and a
-thunderstorm builds as the tickets fall. Look for the **Daybreak** server on the Reborn tab.
+### Sunrise rounds
+Battles from sunrise, in the same rotation on Reborn Operations servers. The round starts at dawn, at 06:10, with mist
+and ground fog, and a thunderstorm builds as the tickets fall.
 
 </td>
 </tr>
@@ -145,8 +159,8 @@ thunderstorm builds as the tickets fall. Look for the **Daybreak** server on the
 
 | | | |
 | :--- | :--- | :--- |
-| <img src="docs/images/readme/icons/storm.png" width="36" alt=""><br>**Weather and sky**<br>A day and night cycle, clouds you can fly through, rain, thunderstorms, a hurricane with a calm eye, fog and ground fog, and guns and vehicles that get wet. Chosen by each Night Ops or Daybreak server or Custom Match. | <img src="docs/images/readme/icons/people.png" width="36" alt=""><br>**Bigger servers**<br>24 players (the original), 32 (the new default) or up to 64. Tickets scale with the size, so rounds last as long as they should. | <img src="docs/images/readme/icons/bot.png" width="36" alt=""><br>**Bots**<br>The host's choice: bots fill the empty slots and give way when you join. They take flags, drive tanks and land on the beaches, show as BOT and stay out of your stats. |
-| <img src="docs/images/readme/icons/sliders.png" width="36" alt=""><br>**A new Custom Match**<br>A page of its own with Match and Weather tabs: game mode, map rotation, tickets, match time, bots, the time of day and the storm. | <img src="docs/images/readme/icons/bolt.png" width="36" alt=""><br>**The electric skin**<br>Your first unlockable: a storm in your Thompson or Type 100, earned by playing one full Night Ops match. | <img src="docs/images/readme/icons/plane.png" width="36" alt=""><br>**Planes on keys and mouse**<br>Yaw, pitch and roll on any keys, mouse buttons or the mouse, and bindings of their own for each kind of vehicle. |
+| <img src="docs/images/readme/icons/storm.png" width="36" alt=""><br>**Weather and sky**<br>A day and night cycle, clouds you can fly through, rain, thunderstorms, a hurricane with a calm eye, fog and ground fog, and guns and vehicles that get wet. Chosen by each Reborn Operations server or Custom Match. | <img src="docs/images/readme/icons/people.png" width="36" alt=""><br>**Bigger servers**<br>24 players (the original), 32 (the new default) or up to 64. Tickets scale with the size, so rounds last as long as they should. | <img src="docs/images/readme/icons/bot.png" width="36" alt=""><br>**Bots**<br>The host's choice: bots fill the empty slots and give way when you join. They take flags, drive tanks and land on the beaches, show as BOT and stay out of your stats. |
+| <img src="docs/images/readme/icons/sliders.png" width="36" alt=""><br>**A new Custom Match**<br>A page of its own with Match and Weather tabs: game mode, map rotation, tickets, match time, bots, the time of day and the storm. | <img src="docs/images/readme/icons/bolt.png" width="36" alt=""><br>**The electric skin**<br>Your first unlockable: a storm in your Thompson or Type 100, earned by playing one full night round on a Reborn Operations server. | <img src="docs/images/readme/icons/plane.png" width="36" alt=""><br>**Planes on keys and mouse**<br>Yaw, pitch and roll on any keys, mouse buttons or the mouse, and bindings of their own for each kind of vehicle. |
 | <img src="docs/images/readme/icons/speaker.png" width="36" alt=""><br>**Your sound devices**<br>Game sound, chat output and chat input, each on its own device: the game on speakers, the voices in your headset. | <img src="docs/images/readme/icons/ping.png" width="36" alt=""><br>**Ping on the scoreboard**<br>Every player's ping, and a warning before you join a server more than 90 ms away. | <img src="docs/images/readme/icons/account.png" width="36" alt=""><br>**A clearer name page**<br>Your tag beside your name, your name protected for you, your recovery code on a card of its own. |
 | <img src="docs/images/readme/icons/text.png" width="36" alt=""><br>**Sharper menus**<br>Menu text stays sharp with Windows display scaling, on laptops and 4K screens. | <img src="docs/images/readme/icons/news.png" width="36" alt=""><br>**A stormy news window**<br>Rain, lightning and the weather's sounds, fading out as you read. | <img src="docs/images/readme/icons/queue.png" width="36" alt=""><br>**Fairer queues**<br>Players who share an address, a family or a LAN party, each keep their own place in a queue. |
 
@@ -267,9 +281,9 @@ community's servers are online around the clock.
 
 ### Join a game
 - **Quick Play** on Home joins the busiest server with room
-- **The Server Browser**: tabs for **Reborn**, **Community**, **Favourites**, **LAN** and **Direct Connect**; each
-  server's map, players and bots, region and flag, tick rate and ping; search, filters (size, region, has players, not
-  full, Night ops) and sorting
+- **The Server Browser**: every server in one list, with pinned events at the top, then the Reborn servers and the
+  community's; each server's map, players and bots, region and flag, tick rate and ping; search, filters (style:
+  Classic or Reborn Ops, room, players, events, favourites, region), sorting, **LAN** and **Direct Connect**
 - **Queues** when a server is full, with a place of your own
 - **Fairer teams**: lopsided teams are evened out one player at a time, with no points lost
 
@@ -287,7 +301,7 @@ Run by TekRantGaming at 60 Hz in Europe (EU Central), on Wake Island, Guadalcana
 | **1943 Reborn: Reborn Operations (No Bots)** | 24 | No |
 | **1943 Reborn: Christmas Event** | 64 | Yes |
 
-Reborn Operations servers play Night Ops and Daybreak rounds in a shuffled rotation. The Christmas Event server plays
+Reborn Operations servers add new weather and time of day, with night and sunrise rounds in a shuffled rotation. The Christmas Event server plays
 Wake Island Frozen with the boss fight, Santa's Air Raid on Coral Sea and Present Run on Iwo Jima, for the holidays.
 
 Community servers sit beside them under **Community**.
@@ -310,7 +324,7 @@ weather. The host gets **F9** for the time and weather while the match runs. In 
 - **Leaderboards**: Score, Kills, K/D, Flags and Time, with your own row pinned
 - **Achievements**: the game's 12 plus 8 of Reborn's own, with your progress on each, how many players have it, and a
   popup with a chime when you unlock one
-- **Unlockables**: the electric weapon skin, from one full Night Ops match
+- **Unlockables**: the electric weapon skin, from one full night round on a Reborn Operations server
 - **Clan tags**: 2 to 4 letters or digits before your name, as `[TAG]YourName`, on the menus, the scoreboard, the kill
   feed and in chat
 - **Protect your name** with a recovery code, no email or password: your name, rank and stats come back on a new PC
@@ -325,7 +339,7 @@ weather. The host gets **F9** for the time and weather while the match runs. In 
 <p align="center">
 <a href="https://bf1943.tekrantgaming.com/guides/join-a-game">Joining a game</a> &nbsp;·&nbsp;
 <a href="https://bf1943.tekrantgaming.com/guides/custom-match">Custom Match</a> &nbsp;·&nbsp;
-<a href="https://bf1943.tekrantgaming.com/guides/night-ops">Night Ops</a> &nbsp;·&nbsp;
+<a href="https://bf1943.tekrantgaming.com/guides/reborn-operations">Reborn Operations</a> &nbsp;·&nbsp;
 <a href="https://bf1943.tekrantgaming.com/guides/weather">Weather, sky and night</a> &nbsp;·&nbsp;
 <a href="https://bf1943.tekrantgaming.com/guides/servers-and-bots">Bigger servers and bots</a> &nbsp;·&nbsp;
 <a href="https://bf1943.tekrantgaming.com/guides/stats">Stats</a> &nbsp;·&nbsp;
@@ -462,14 +476,31 @@ Hosting is for people who want servers of their own. It is free and optional: to
 - **The server manager**: a page in your browser that installs the game from your package, runs your servers, restarts
   any that stop, messages your players and installs new releases, warning your players first.
 
+### Server requirements
+
+For one server. No graphics card or screen is needed.
+
+| | Minimum | Recommended |
+| :--- | :--- | :--- |
+| **Runs** | A Classic server, 24 players, no bots | A Reborn Operations server, 32 players, with bots |
+| **System** | Windows 10, 11 or Windows Server, 64 bit, or 64 bit Linux with glibc 2.35 or newer | the same |
+| **Processor** | 4 cores, 64 bit | 6 cores or more, 64 bit |
+| **Memory** | 2 GB | 4 GB |
+| **Upload** | 3 Mbit/s | 5 Mbit/s |
+| **Network** | UDP ports you can open (18300 for the first server, 18301 for the next, and so on) | the same |
+
+More players, more bots and more servers on one PC all need more: bots above all take processor time, a full 64 player
+server needs about 6 Mbit/s of upload, and each extra server about 0.7 GB more memory. The details:
+[docs/SYSTEM-REQUIREMENTS.md](docs/SYSTEM-REQUIREMENTS.md#servers).
+
 ### New for hosts in 0.4.8
 
 | | | |
 | :--- | :--- | :--- |
 | <img src="docs/images/readme/icons/people.png" width="36" alt=""><br>**Size, bots and tickets**<br>24, 32 or 64 players, bots for the empty slots, and automatic tickets for the size. [docs/SERVER-SIZES.md](docs/SERVER-SIZES.md) | <img src="docs/images/readme/icons/gavel.png" width="36" alt=""><br>**Moderation**<br>Your own ban list, kicks, mutes, a player lookup and a log. [docs/MODERATION.md](docs/MODERATION.md) | <img src="docs/images/readme/icons/chart.png" width="36" alt=""><br>**Dashboard and community page**<br>Your servers live and over 90 days, and a public page with your own branding. [docs/DASHBOARD.md](docs/DASHBOARD.md) |
 
-**Night Ops and Daybreak** switches on each server, and **F9** for your admins in the match: the time and weather,
-Night Ops changes that hold for the round, and a free camera.
+**Reborn Operations** on any server (our night and sunrise rounds, or a world of your own), and **F9** for your admins
+in the match: the time and weather, changes that hold for the round, and a free camera.
 
 ### What you need
 - **Windows** 10, 11 or Windows Server, 64 bit (the package brings its own Python), or **64 bit Linux** with glibc 2.35
@@ -634,6 +665,8 @@ builds on a Mac with Apple silicon, with the Vulkan SDK. All the steps: [BUILDIN
   backends without a restart ([pull request 130](../../pull/130)).
 - **[@DicksonWu654](https://github.com/DicksonWu654)** (Dickson Wu, from SEAL & CertiK): reported an issue to us
   privately, fixed in 0.4.7.5.
+- **Retro** (retrojimmyx on our Discord): the game's icon, the tank and plane over 1943 REBORN, on the program and
+  the Linux AppImages from 0.4.8.12.
 - [**ReXGlue SDK**](https://github.com/rexglue/rexglue-sdk) (BSD 3 Clause), derived from
   [**Xenia**](https://github.com/xenia-project/xenia): the recompiler and runtime.
 - **NativeXRenderer** by Gustavo Garcia (MIT): the Vulkan renderer. **GHMetalRecomp** (MIT): its NativeXRenderer

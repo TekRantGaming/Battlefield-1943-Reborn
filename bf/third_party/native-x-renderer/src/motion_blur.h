@@ -41,6 +41,12 @@ class MotionBlur {
     uint32_t depth_width = 0, depth_height = 0;  // and of the depth (smaller with an upscaler)
     const Mat4d* reprojection = nullptr;         // column form: last clip = r x this clip; null: no camera blur
     float z_min = 0.0f, z_max = 1.0f;            // the depth the view's viewport writes at the near and far planes
+    // D828: the world's depth copy from before the first-person weapon's draws (D162: R32F, the depth's size), read
+    // with z_min and z_max; null: the view's depth alone, as before.
+    Diligent::ITextureView* world_srv = nullptr;
+    // D828: this frame's motion vectors already made (the temporal upscaler's: the camera's and the objects' own, in
+    // the same convention, at the depth's size); the blur takes them and draws no motion of its own. Null: its own.
+    Diligent::ITexture* motion = nullptr;
     std::function<void(Diligent::ITextureView*)> object_motion;  // draws the objects' own motion; empty: none
     float strength = 0.5f;                       // 0 to 1: the exposure, of a sixtieth of a second
     int samples = 10;
@@ -53,6 +59,11 @@ class MotionBlur {
     applied_ = 0;
     return n;
   }
+  uint32_t TakeReused() {  // D828
+    const uint32_t n = reused_;
+    reused_ = 0;
+    return n;
+  }
 
  private:
   Diligent::IRenderDevice* device_ = nullptr;
@@ -63,6 +74,7 @@ class MotionBlur {
   Diligent::RefCntAutoPtr<Diligent::ITexture> velocity_, source_;
   Diligent::TEXTURE_FORMAT format_ = Diligent::TEX_FORMAT_UNKNOWN;
   uint32_t applied_ = 0;
+  uint32_t reused_ = 0;  // D828: frames that took the upscaler's motion vectors
   bool failed_ = false;
 };
 

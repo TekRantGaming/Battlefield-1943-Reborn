@@ -156,6 +156,9 @@
     const bool named = settings_.Get("player_name_chosen", "") == "1";
     if (settings_.Get("launcher_setup", "") == "done" && named) {
       page_ = Page::kHome, home_row_ = 0;
+#if defined(BF_DEV_TOOLS)
+      DevMenuPage();  // BF_MENU_PAGE / BF_MENU_TAB: the page asked for instead of Home (screenshots and tests)
+#endif
       return;
     }
     if (RenameRequired()) return;
@@ -290,17 +293,23 @@
   // Graphics preset row names what the auto detect chose. Their texture filtering (2x, 8x, 16x) is the presets'; the
   // sharpness and AO strength as before.
   static constexpr const char* kTierPresets[] = {"Low", "Medium", "High"};
-  static std::vector<std::pair<const char*, const char*>> TierSettings(int tier) {
+  // Since the recommended settings (17 Dec 2026) the auto detect is the table's preset for this PC
+  // (bf/hardware/recommended-settings.txt, hardware_info.h): any of the five presets (`preset` indexes GraphicsPresets),
+  // with the sharpness and AO strength the tiers had.
+  static std::vector<std::pair<const char*, const char*>> TierSettings(int preset) {
     std::vector<std::pair<const char*, const char*>> s = {{"native_x_renderer_sharpness", "0.250000"}};
-    if (tier > 0) s.push_back({"native_ao_strength", "2"});
-    for (const auto& p : GraphicsPresets())
-      if (std::string(p.name) == kTierPresets[std::clamp(tier, 0, 2)]) s.insert(s.end(), p.settings.begin(), p.settings.end());
+    if (preset > 1) s.push_back({"native_ao_strength", "2"});
+    const auto& presets = GraphicsPresets();
+    const auto& p = presets[size_t(std::clamp(preset, 0, int(presets.size()) - 1))];
+    s.insert(s.end(), p.settings.begin(), p.settings.end());
     return s;
   }
-  // A tier's settings applied, its frame rate too: the highest that divides into 30 up to the screen's refresh rate
-  // (a starting choice, not a limit: every rate and Unlimited stay offered), 60 at most below the fast tier (a rate
-  // it cannot keep comes unevenly).
-  void ApplyTier(int tier, double slowness, const char* when) {
+  // A preset's settings applied, its frame rate too: the highest that divides into 30 up to the screen's refresh rate
+  // (a starting choice, not a limit: every rate and Unlimited stay offered), 60 at most below High (a rate it cannot
+  // keep comes unevenly).
+  void ApplyTier(int preset, const char* why, const std::string& mode = "quality") {
+    const auto& presets = GraphicsPresets();
+    preset = std::clamp(preset, 0, int(presets.size()) - 1);
     rex::ui::Window* window = window_ ? window_() : nullptr;
     const int monitor = std::atoi(settings_.Get("monitor", "0").c_str());
     const DisplayMode desktop = DesktopDisplayMode(monitor, window);
@@ -309,66 +318,81 @@
     const int most = refresh > 0 ? refresh + 1 : 61;  // 59.94 Hz gives 60
     for (const std::string& r : OfferedRates())
       if (r != "unlimited" && std::atoi(r.c_str()) > std::atoi(fps.c_str()) && std::atoi(r.c_str()) <= most &&
-          (tier == 2 || std::atoi(r.c_str()) <= 60))
+          (preset >= 3 || std::atoi(r.c_str()) <= 60))
         fps = r;
     settings_.values["frame_rate"] = fps;
     settings_.values["vsync"] = "off";
     settings_.Save();
     ApplyFrameRate();
-    for (const auto& [name, value] : TierSettings(tier)) {
-      // NVIDIA NIS where this GPU runs it stays for the tier's AMD FSR 1, as ApplyGraphicsPreset keeps it (opt-win).
+    for (const auto& [name, value] : TierSettings(preset)) {
+      // NVIDIA NIS where this GPU runs it stays for the preset's AMD FSR 1, as ApplyGraphicsPreset keeps it (opt-win).
       if (std::string(name) == "native_x_renderer_scaling" && std::string(value) == "fsr" &&
           Cvar(name) == "nis" && settings_.Get("nis_support", "") == "1")
         continue;
-      SetCvar(name, value);
+      // The upscaler's mode for this screen (the recommendation's: Quality, or deeper on a bigger screen).
+      if (std::string(name) == "bf_temporal_mode" || std::string(name) == "bf_upscaler_mode") {
+        SetCvar(name, mode);
+        continue;
+      }
+      SetCvar(name, PresetValue(name, value));
     }
-    settings_.values["graphics_preset"] = kTierPresets[std::clamp(tier, 0, 2)];  // (as choosing it on the page does)
+    settings_.values["graphics_preset"] = presets[size_t(preset)].name;  // (as choosing it on the page does)
+    settings_.values["auto_detect_preset"] = presets[size_t(preset)].name;
     settings_.Save();
-    static const char* kTiers[] = {"slow: the Low preset (FSR 1 Quality, AO and GI off, Fast clouds)",
-                                   "middle: the Medium preset (FSR 1 Quality, shadows Original, AO and GI Low)",
-                                   "fast: the High preset (FSR 1 Quality, shadows High, soft shadows and SSR, AO and GI at "
-                                   "Medium)"};
-    REXLOG_INFO("BF launcher: auto detect{}: {} FPS for a {} Hz screen, FXAA; the GPU {} ({:.1f} times an RTX 4070 Ti's "
-                "time), so {}",
-                when, fps, refresh, slowness > 0 ? "timed" : "not timed yet", slowness, kTiers[tier]);
+    REXLOG_INFO("BF launcher: auto detect: {} FPS for a {} Hz screen; the {} preset, the upscaler at {} ({})", fps,
+                refresh, presets[size_t(preset)].name, mode, why);
   }
 
-  // The recommended settings for this PC (Start on the settings pages). The launcher shows before the game, and the
-  // GPU is only timed in the game (its renderer starts at Play), so the first start's auto detect is always made
-  // before its time is known: the fast tier then, and the GPU's own once it is timed (AutoDetectWhenTimed), if the
-  // settings it made are still as it left them.
+  // The recommended settings for this PC (Start on the settings pages, Skip to the menu): the table's preset
+  // (hardware_info.h). A GPU the table knows is done; one only a fallback line placed (by its kind and memory) is
+  // timed in the game too (D150: the launcher shows before the renderer exists), and lowered to the timed tier's
+  // preset when that is lower and the settings are still as the auto detect left them (AutoDetectWhenTimed).
   void AutoDetect() {
-    const double slowness = GpuSlowness();
-    ApplyTier(TierOf(slowness), slowness, "");
-    settings_.values["auto_detect_gpu"] = slowness > 0 ? "done" : "pending";
+    // At the size the game shows now (the window exists here): the start's guess may have been a window since moved.
+    const ImGuiIO& io = ImGui::GetIO();  // in pixels (DisplaySize is in points on a scaled desktop)
+    const recommended::Recommendation rec =
+        RecommendationAt(int(std::lround(io.DisplaySize.x * std::max(1.0f, io.DisplayFramebufferScale.x))),
+                         int(std::lround(io.DisplaySize.y * std::max(1.0f, io.DisplayFramebufferScale.y))),
+                         Cvar("native_x_renderer_fill_screen") != "false");
+    ApplyTier(rec.preset, rec.why.c_str(), rec.mode);
+    settings_.values["auto_detect_gpu"] = rec.from_table || GpuSlowness() > 0 ? "done" : "pending";
     settings_.values["auto_detect_fps"] = settings_.Get("frame_rate", "");
     settings_.Save();
+    if (!rec.from_table && GpuSlowness() > 0) AutoDetectTimed(GpuSlowness());
   }
-  // Each frame: an auto detect made before the GPU's time was known, finished once it is (the GPU is timed only while
-  // one waits: OnDraw starts it). Not a slower tier when the player changed any of the settings it made since.
+  // Each frame: an auto detect of a GPU the table does not know, finished once the GPU's time is known (the GPU is
+  // timed only while one waits: OnDraw starts it). Not lowered when the player changed any of the settings it made.
   void AutoDetectWhenTimed() {
     if (settings_.Get("auto_detect_gpu", "") != "pending") return;
     double ms = 0;
     if (!native_x_renderer::GpuBenchmarkResult(&ms)) return;
     settings_.values["auto_detect_gpu"] = "done";
     settings_.Save();
-    const double slowness = GpuSlowness();
-    const int tier = TierOf(slowness);
-    if (slowness <= 0 || tier == 2) {
-      REXLOG_INFO("BF launcher: auto detect: the GPU timed at {:.1f} times an RTX 4070 Ti's time: the fast tier stays",
-                  slowness);
+    AutoDetectTimed(GpuSlowness());
+  }
+  void AutoDetectTimed(double slowness) {
+    const int timed = TierOf(slowness) + 1;  // the tiers' presets: Low, Medium, High
+    const std::string made = settings_.Get("auto_detect_preset", "");
+    int now = -1;
+    for (int i = 0; i < int(GraphicsPresets().size()); ++i)
+      if (made == GraphicsPresets()[size_t(i)].name) now = i;
+    if (slowness <= 0 || now < 0 || timed >= now) {
+      REXLOG_INFO("BF launcher: auto detect: the GPU timed at {:.1f} times an RTX 4070 Ti's time: the {} preset stays",
+                  slowness, made.empty() ? "chosen" : made);
       return;
     }
     bool untouched = settings_.Get("frame_rate", "") == settings_.Get("auto_detect_fps", "");
     // opt-win (14 Dec 2026): compared as a preset compares (PresetValueMatches): on an NVIDIA card NoteNisSupport has
     // switched the upscaler from FSR 1 to NIS by now, and "2" against "2.000000" is the same value; an exact string
     // compare took either for a player's change and kept the fast tier on every slow NVIDIA GPU.
-    for (const auto& [name, value] : TierSettings(2)) {
+    for (const auto& [name, value] : TierSettings(now)) {
+      // (the upscaler's mode is the screen's, not the preset's: not a change of the player's)
+      if (std::string(name) == "bf_temporal_mode" || std::string(name) == "bf_upscaler_mode") continue;
       bool same = PresetValueMatches(name, Cvar(name), value);
 #if defined(BF_DEV_TOOLS)
       if (std::getenv("BF_DEV_AUTODETECT_EXACT")) same = Cvar(name) == value;  // (A/B: the old exact compare)
 #endif
-      if (!same) REXLOG_INFO("BF launcher: auto detect: {} is {} (the fast tier made it {})", name, Cvar(name), value);
+      if (!same) REXLOG_INFO("BF launcher: auto detect: {} is {} (the auto detect made it {})", name, Cvar(name), value);
       untouched = untouched && same;
     }
     if (!untouched) {
@@ -377,7 +401,8 @@
                   slowness);
       return;
     }
-    ApplyTier(tier, slowness, " (the GPU timed in the game)");
+    ApplyTier(timed, fmt::format("a GPU the table does not know, timed in the game at {:.1f} times an RTX 4070 Ti's "
+                                 "time", slowness).c_str());
   }
 
   // Each frame until known: the renderer's answer at this start to whether NVIDIA NIS runs on this GPU (D158), saved
@@ -430,20 +455,52 @@
   }
   bool nis_noted_ = false;
 
-  // Each frame until known: which temporal upscalers run on this GPU (the renderer's answer at this start), saved for
-  // the Upscaler row; a choice that does not run here becomes one that does (TemporalFallback).
+  // Each frame until known: which temporal upscalers run on this GPU, saved for the Upscaler row with the GPU's name; a
+  // choice that does not run here becomes one that does (TemporalFallback). The renderer asks the vendors' libraries
+  // only at a start with no answer kept (ApplyStartupDisplaySettings, native_x_renderer_check_temporal); at the other
+  // starts it answers "not checked", and the kept answer stands while the GPU is the same one. A different GPU (its
+  // name, from the renderer's NIS answer) drops the kept answer: the next start asks again.
   void NoteTemporalSupport() {
-    if (temporal_noted_) return;
+    if (temporal_noted_ || !kTemporalUpscalers) return;
+    bool nis_runs = false;
+    std::string gpu;
+    if (!native_x_renderer::NisSupport(&nis_runs, &gpu)) return;  // the GPU not known yet
     bool fsr4 = false, fsr3 = false, xess = false, dlss = false;
-    if (!native_x_renderer::TemporalSupport(&fsr4, &fsr3, &xess, &dlss)) return;
+    if (!native_x_renderer::TemporalSupport(&fsr4, &fsr3, &xess, &dlss)) {
+      // Asked at this start: its answer is still to come (the renderer sets NIS's first).
+      if (rex::cvar::GetFlagByName("native_x_renderer_check_temporal") == "true") return;
+      temporal_noted_ = true;
+      if (!gpu.empty() && settings_.Get("temporal_support_gpu", "") != gpu) {
+        REXLOG_INFO("BF upscaler: a different GPU ({}, the upscalers were checked on {}): they are checked again at the "
+                    "next start", gpu, settings_.Get("temporal_support_gpu", "?"));
+        settings_.values.erase("temporal_support");
+        settings_.values.erase("temporal_support_gpu");
+        settings_.Save();
+      }
+      return;
+    }
     temporal_noted_ = true;
-    (void)fsr4;  // FSR 4 is no longer offered (0.4.3)
+    (void)fsr4;  // FSR 4 is not offered (0.4.3; 17 Nov 2026: FSR 3 only)
     const std::string value =
         std::string(",") + (fsr3 ? "fsr," : "") + (xess ? "xess," : "") + (dlss ? "dlss," : "") + "taa,";
-    if (settings_.Get("temporal_support", "") != value) {
+    if (settings_.Get("temporal_support", "") != value || settings_.Get("temporal_support_gpu", "") != gpu) {
       settings_.values["temporal_support"] = value;
+      settings_.values["temporal_support_gpu"] = gpu;
       settings_.Save();
-      REXLOG_INFO("BF upscaler: the Upscaler row offers {}", value);
+      REXLOG_INFO("BF upscaler: on {} the Upscaler row offers {}", gpu, value);
+    }
+    // A preset chosen before this answer took AMD FSR 3.1 for its best upscaler (PresetValue, temporal_auto): the best
+    // this GPU runs in its place now, once, unless the row was changed since (the settings cleanup, 16 Dec 2026).
+    if (settings_.Get("temporal_auto", "") == "1") {
+      settings_.values.erase("temporal_auto");
+      const std::string was = settings_.Get("cvar.bf_temporal", "");
+      if (const std::string best = BestTemporal(value, gpu); was == "fsr" && best != was) {
+        settings_.values["cvar.bf_temporal"] = best;
+        rex::cvar::SetFlagByName("bf_temporal", best);
+        ApplyUpscaler(true, settings_.Get("nis_support", ""));  // between two frames (NativeXRenderer D804)
+        REXLOG_INFO("BF upscaler: the preset's best upscaler on {} is {} (AMD FSR 3.1 until the GPU answered)", gpu, best);
+      }
+      settings_.Save();
     }
     const std::string t = Cvar("bf_temporal");
     if (const std::string to = TemporalFallback(t, value); to != t) {
@@ -454,9 +511,62 @@
   }
   bool temporal_noted_ = false;
 
+  // The new UI's question (docs/UI-REVAMP.md, the dialog): the screen dimmed, a light glass card in the middle, the
+  // question in Oswald, its words, the answers as two buttons at its foot: the chosen one yellow (Cancel, the first,
+  // chosen at the start), the other a plain outline.
+  bool QuestionNewUi(ImDrawList* d, ImGuiIO& io, const Stage& st, const std::string& title, const std::string& text,
+                     const std::string& no, const std::string& yes, Input& in, bool& answered_yes) {
+    d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(14, 16, 18, 150));
+    const kit::Fonts& f = kit::GetFonts();
+    const float w = st(500), pad = st(28);
+    const float th = kit::WrappedHeight(kit::BodyFont(), st(14), text, w - 2 * pad);
+    const float h = pad + st(34) + st(12) + th + st(26) + st(44) + pad;
+    const ImVec2 a(st.P(640, 0).x - w * 0.5f, st.P(0, 360).y - h * 0.5f), b(a.x + w, a.y + h);
+    kit::Glass(d, a, b, st.u);
+    {
+      float s = st(28);
+      const std::string t = kit::Sentence(title);
+      if (const float tw = kit::TextWidth(f.ui_bold, s, t); tw > w - 2 * pad) s *= (w - 2 * pad) / tw;
+      kit::PixelText(d, f.ui_bold, s, ImVec2(a.x + pad, a.y + pad - st(4)), kit::glass::kInk, t.c_str());
+    }
+    kit::Wrapped(d, kit::BodyFont(), st(14), ImVec2(a.x + pad, a.y + pad + st(46)), kit::glass::kInk2, text, w - 2 * pad);
+    const int buttons = yes.empty() ? 1 : 2;  // one: an OK
+    if (buttons == 1) popup_row_ = 0;
+    else if (in.left || in.right || in.up || in.down) popup_row_ = 1 - popup_row_;
+    int clicked = -1;
+    const float bw = (w - 2 * pad - st(12)) / 2;
+    for (int i = 0; i < buttons; ++i) {
+      const std::string label = kit::Sentence(i == 0 ? no : yes);
+      const ImVec2 c0(a.x + pad + float(i) * (bw + st(12)), b.y - pad - st(44)), c1(c0.x + bw, b.y - pad);
+      const bool hover = ImGui::IsMouseHoveringRect(c0, c1);
+      if (hover && io.MouseDelta.x + io.MouseDelta.y != 0) popup_row_ = i;
+      const bool sel = popup_row_ == i;
+      if (sel) {
+        d->AddRectFilled(c0, c1, hover ? kit::glass::kYellowHover : kit::glass::kYellow, st(4));
+        d->AddRect(c0, c1, IM_COL32(30, 27, 22, 64), st(4), 0, 1.0f);
+      } else {
+        d->AddRectFilled(c0, c1, hover ? IM_COL32(245, 241, 230, 34) : IM_COL32(245, 241, 230, 16), st(4));
+        d->AddRect(c0, c1, IM_COL32(245, 241, 230, 46), st(4), 0, 1.0f);
+      }
+      float s = st(17);
+      if (const float tw = kit::TextWidth(f.ui_bold, s, label); tw > bw - st(16)) s *= (bw - st(16)) / tw;
+      const float tw = kit::TextWidth(f.ui_bold, s, label);
+      kit::PixelText(d, f.ui_bold, s, ImVec2((c0.x + c1.x - tw) * 0.5f, (c0.y + c1.y) * 0.5f - s * 0.64f),
+                     sel ? kit::glass::kOnYellow : kit::glass::kInk, label.c_str());
+      if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
+    }
+    if (in.accept) clicked = popup_row_;
+    if (in.back) clicked = 0;
+    in = {};
+    if (clicked < 0) return false;
+    answered_yes = clicked == 1;
+    return true;
+  }
+
   // ---- a small question over the page: Cancel focused (King Kong's Skip all). True once answered; `yes` the second.
   bool Question(ImDrawList* d, ImGuiIO& io, const Stage& st, const std::string& title, const std::string& text,
                 const std::string& no, const std::string& yes, Input& in, bool& answered_yes) {
+    if (kit::kNewUi) return QuestionNewUi(d, io, st, title, text, no, yes, in, answered_yes);
     d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(10, 12, 8, 170));
     const kit::Fonts& f = kit::GetFonts();
     const ImVec2 a = st.P(390, 230), b = st.P(890, 470);
@@ -482,7 +592,7 @@
       d->AddRectFilled(c0, c1, sel ? kit::kGreen : kit::kPaperCard);
       if (!sel) d->AddRect(c0, c1, kit::kBorder, 0, 0, st(2));
       const float tw = kit::TextWidth(f.ui_bold, st(20), label);
-      d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), sel ? IM_COL32(255, 255, 255, 255) : kit::kInk,
+      kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), sel ? IM_COL32(255, 255, 255, 255) : kit::kInk,
                  label.c_str());
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
       x += st(220);
@@ -618,7 +728,7 @@
         const bool hover = ImGui::IsMouseHoveringRect(t0, t1);
         d->AddRectFilled(t0, t1, here ? kit::kGreen : hover ? kit::kPaperDim : kit::kPaperCard);
         d->AddRect(t0, t1, kit::kBorder, 0, 0, st(1.5f));
-        d->AddText(f.ui_bold, st(16), ImVec2(t0.x + st(13), t0.y + st(6)), here ? IM_COL32(255, 255, 255, 255) : kit::kInk,
+        kit::AddText(d, f.ui_bold, st(16), ImVec2(t0.x + st(13), t0.y + st(6)), here ? IM_COL32(255, 255, 255, 255) : kit::kInk,
                    label.c_str());
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) place_clicked = i;
         px = t1.x + st(8);
@@ -630,7 +740,7 @@
       std::string p = browse_dir_.string();
       const float pw = w;
       while (p.size() > 4 && kit::TextWidth(f.typed, st(16), p) > pw) p = "..." + p.substr(4);
-      d->AddText(f.typed, st(16), ImVec2(x, y), kit::kInk, p.c_str());
+      kit::AddText(d, f.typed, st(16), ImVec2(x, y), kit::kInk, p.c_str());
     }
     y += st(26);
     // The list.
@@ -665,15 +775,15 @@
         d->AddRect(ImVec2(ic.x + st(3), ic.y), ImVec2(ic.x + st(15), ic.y + st(17)), ink, 0, 0, st(1.8f));
       }
       const std::string label = e.name == ".." ? TR(".. (up one folder)") : e.name;
-      d->AddText(f.ui, st(18), ImVec2(r0.x + st(42), r0.y + st(4)), ink, label.c_str());
+      kit::AddText(d, f.ui, st(18), ImVec2(r0.x + st(42), r0.y + st(4)), ink, label.c_str());
       if (!e.dir) {
         const std::string sz = SizeText(e.size);
-        d->AddText(f.typed, st(15), ImVec2(r1.x - st(14) - kit::TextWidth(f.typed, st(15), sz), r0.y + st(7)), ink, sz.c_str());
+        kit::AddText(d, f.typed, st(15), ImVec2(r1.x - st(14) - kit::TextWidth(f.typed, st(15), sz), r0.y + st(7)), ink, sz.c_str());
       }
     }
-    if (!n) d->AddText(f.ui, st(18), ImVec2(x + st(16), list_top + st(8)), kit::kInkSoft, TR("This folder is empty."));
+    if (!n) kit::AddText(d, f.ui, st(18), ImVec2(x + st(16), list_top + st(8)), kit::kInkSoft, TR("This folder is empty."));
     if (!browse_note_.empty())
-      d->AddText(f.ui_bold, st(17), ImVec2(x, list_bottom + st(10)), kit::kRed, browse_note_.c_str());
+      kit::AddText(d, f.ui_bold, st(17), ImVec2(x, list_bottom + st(10)), kit::kRed, browse_note_.c_str());
     // What the input does.
     auto open_row = [&](int i) -> bool {  // true: a file picked
       if (i < 0 || i >= n) return false;
@@ -814,7 +924,7 @@
                                 ImVec2(ic.x + st(36), ic.y + st(34)), ImVec2(ic.x + st(4), ic.y + st(34))};
           d->AddPolyline(pts, 6, sel ? ink : IM_COL32(61, 74, 42, 255), ImDrawFlags_Closed, st(2.5f));
         }
-        d->AddText(f.ui_bold, st(24), ImVec2(c0.x + st(72), c0.y + st(12)), ink, TR(kTitles[i]));
+        kit::AddText(d, f.ui_bold, st(24), ImVec2(c0.x + st(72), c0.y + st(12)), ink, TR(kTitles[i]));
         kit::Wrapped(d, f.typed, st(15), ImVec2(c0.x + st(72), c0.y + st(50)), ink, TR(kLines[i]), cw - st(90));
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) act = i;
       }
@@ -955,11 +1065,7 @@
       }
       AfterShaders();
 #if defined(BF_DEV_TOOLS)
-      if (const char* v = std::getenv("BF_MENU_PAGE"); v && std::string(v) == "settings") page_ = Page::kSettings;
-      // BF_MENU_PAGE=private_match (tests, issue 99): Custom Match, its MATCH TIME row chosen.
-      if (const char* v = std::getenv("BF_MENU_PAGE"); v && std::string(v) == "private_match")
-        LoadPrivateMatchChoices(), page_ = Page::kPrivateMatch, pm_row_ = kPmTimeLimit, pm_error_.clear();
-      if (const char* v = std::getenv("BF_MENU_TAB"); v && *v) tab_ = std::clamp(std::atoi(v), 0, int(kTabCount) - 1);
+      DevMenuPage();  // BF_MENU_PAGE / BF_MENU_TAB (screenshots and tests)
 #endif
       return;
     }
@@ -1017,8 +1123,8 @@
                            : TRF("about {} minutes left", (secs + 30) / 60);
         }
       }
-      d->AddText(f.ui, st(17), ImVec2(x, y), kit::kInk, count.c_str());
-      d->AddText(f.typed, st(17), ImVec2(x + w - kit::TextWidth(f.typed, st(17), left), y + st(3)), kit::kInk, left.c_str());
+      kit::AddText(d, f.ui, st(17), ImVec2(x, y), kit::kInk, count.c_str());
+      kit::AddText(d, f.typed, st(17), ImVec2(x + w - kit::TextWidth(f.typed, st(17), left), y + st(3)), kit::kInk, left.c_str());
       y += st(32);
       const ImVec2 b0(x, y), b1(x + w, y + st(22));
       d->AddRectFilled(b0, b1, IM_COL32(34, 36, 27, 38));
@@ -1039,10 +1145,10 @@
       y += st(36);
       // D402: the pipelines this driver failed to compile, said in place of the slower PC line.
       if (const uint32_t failed = native_x_renderer::FailedPipelines())
-        d->AddText(f.typed, st(15), ImVec2(x, y), kit::kInk,
+        kit::AddText(d, f.typed, st(15), ImVec2(x, y), kit::kInk,
                    TRF("{} pipelines could not be built by this driver and are left out.", failed).c_str());
       else
-        d->AddText(f.typed, st(15), ImVec2(x, y), kit::kInkFaint, TR("Your PC may be slower until this finishes."));
+        kit::AddText(d, f.typed, st(15), ImVec2(x, y), kit::kInkFaint, TR("Your PC may be slower until this finishes."));
       y += st(34);
       // "Damn it, I paid for the full CPU" (King Kong's box): every core compiles, from the next start (the
       // compile threads are made with the device).
@@ -1055,8 +1161,8 @@
         const ImVec2 t0(k0.x + st(5), k0.y + st(13)), t1(k0.x + st(11), k0.y + st(20)), t2(k0.x + st(22), k0.y + st(6));
         d->AddLine(t0, t1, kit::kGreen, st(4)), d->AddLine(t1, t2, kit::kGreen, st(4));
       }
-      d->AddText(f.ui, st(20), ImVec2(k1.x + st(14), y + st(8)), kit::kInk, TR("Damn it, I paid for the full CPU"));
-      d->AddText(f.typed, st(14), ImVec2(k1.x + st(14), y + st(38)), kit::kInkFaint,
+      kit::AddText(d, f.ui, st(20), ImVec2(k1.x + st(14), y + st(8)), kit::kInk, TR("Damn it, I paid for the full CPU"));
+      kit::AddText(d, f.typed, st(14), ImVec2(k1.x + st(14), y + st(38)), kit::kInkFaint,
                  TR("Uses every CPU core. Faster, but some PCs crash. From the next start."));
       if (ImGui::IsMouseHoveringRect(c0, c1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = 0;
     }
@@ -1521,7 +1627,7 @@
       d->AddRectFilled(c0, c1, sel ? kit::kGreen : hover ? kit::kPaper : kit::kPaperCard);
       if (on.kind == 2 && caps) d->AddRectFilled(ImVec2(c0.x, c1.y - st(3)), c1, sel ? kit::kCream : kit::kGreen);
       const float size = on.kind == 0 && on.ch != ' ' ? st(18) : st(15);
-      d->AddText(f.ui, size, ImVec2((c0.x + c1.x - kit::TextWidth(f.ui, size, label)) * 0.5f, c0.y + (kh - size * 1.48f) * 0.5f),
+      kit::AddText(d, f.ui, size, ImVec2((c0.x + c1.x - kit::TextWidth(f.ui, size, label)) * 0.5f, c0.y + (kh - size * 1.48f) * 0.5f),
                  sel ? IM_COL32(255, 255, 255, 255) : kit::kInk, label.c_str());
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = k, key = k;
     }
@@ -1636,14 +1742,14 @@
       const bool sel = i == row_;
       if (sel) d->AddRectFilled(r0, r1, kit::kGreen);
       const ImU32 ink = sel ? IM_COL32(255, 255, 255, 255) : it.disabled ? kit::kInkFaint : kit::kInk;
-      d->AddText(f.ui, st(19), ImVec2(x0 + st(16), y + st(3)), ink, TR(it.name.c_str()));
+      kit::AddText(d, f.ui, st(19), ImVec2(x0 + st(16), y + st(3)), ink, TR(it.name.c_str()));
       std::string shown = it.slider ? (it.format ? it.format(it.val) : std::to_string(it.val))
                           : it.options.empty() ? it.value
                                                : std::string(TR(it.options[size_t(std::clamp(it.index, 0, int(it.options.size()) - 1))]));
       const bool changeable = !it.disabled && (it.choose || it.slider);
       if (sel && changeable) shown = "<  " + shown + "  >";
       const float vw = kit::TextWidth(f.ui, st(19), shown), vx = x1 - st(16) - vw;
-      d->AddText(f.ui, st(19), ImVec2(vx, y + st(3)), sel ? IM_COL32(255, 255, 255, 255) : changeable ? kit::kInk : kit::kInkFaint,
+      kit::AddText(d, f.ui, st(19), ImVec2(vx, y + st(3)), sel ? IM_COL32(255, 255, 255, 255) : changeable ? kit::kInk : kit::kInkFaint,
                  shown.c_str());
       if (Pending(it)) {  // changed, taken at the next start
         const std::string next_start = TR("NEXT START");
@@ -1715,7 +1821,7 @@
     Prompts(d, st, st.P(40, 720 - 26 - 40),
             {{kit::Button::kA, TR("CHANGE")}, {kit::Button::kB, TR("BACK")}, {kit::Button::kRB, TR("NEXT PAGE")}}, in, 16);
     const float w = kit::Heading(d, st(54), st.P(40, 92), kit::kCream, TR(kNames[setup_tab_]), st(2));
-    d->AddText(f.typed, st(15), ImVec2(st.P(40, 0).x + w + st(18), st.P(0, 120).y), kit::kKhakiText, TR(kNext[setup_tab_]));
+    kit::AddText(d, f.typed, st(15), ImVec2(st.P(40, 0).x + w + st(18), st.P(0, 120).y), kit::kKhakiText, TR(kNext[setup_tab_]));
     if (skip_popup_) {
       Input none;
       FrSettings(d, io, st, 160, none, false);
@@ -1800,10 +1906,10 @@
       const bool sel = prompts_row_ == i, chosen = cur == kOptions[i].first;
       if (sel) d->AddRectFilled(r0, r1, kit::kGreen);
       const ImU32 ink = sel ? IM_COL32(255, 255, 255, 255) : kit::kInk;
-      d->AddText(f.ui, st(22), ImVec2(r0.x + st(48), r0.y + st(6)), ink, TR(kOptions[i].second));
+      kit::AddText(d, f.ui, st(22), ImVec2(r0.x + st(48), r0.y + st(6)), ink, TR(kOptions[i].second));
       if (i == 0) {
         const std::string now = TRF("Now: {}", kit::StyleName(kit::StyleFor("auto", device_ == Device::kKeyboard)));
-        d->AddText(f.typed, st(13), ImVec2(r0.x + st(48), r0.y + st(34)), sel ? IM_COL32(230, 240, 220, 255) : kit::kInkFaint,
+        kit::AddText(d, f.typed, st(13), ImVec2(r0.x + st(48), r0.y + st(34)), sel ? IM_COL32(230, 240, 220, 255) : kit::kInkFaint,
                    now.c_str());
       }
       // the chosen one's mark
@@ -1830,7 +1936,7 @@
         const float gw = kit::Glyph(d, style, kShown[i].first, kShown[i].second, ImVec2(x, y + st(24)), st(48));
         x += std::max(gw, st(48)) + st(28);
       }
-      d->AddText(f.typed, st(14), ImVec2(p0.x + st(24), p1.y - st(40)), kit::kInkFaint,
+      kit::AddText(d, f.typed, st(14), ImVec2(p0.x + st(24), p1.y - st(40)), kit::kInkFaint,
                  TR("You can change these any time in Settings, Controls."));
     }
     StampCorner(d, st);
@@ -1894,7 +2000,7 @@
         d->AddRectFilled(c0, c1, hover ? kit::kPaper : kit::kPaperCard);
         d->AddRect(c0, c1, kit::kBorder, 0, 0, st(2));
         DrawCardIcon(d, st, i, ImVec2(c0.x + st(20), c0.y + st(24)));
-        d->AddText(f.ui_bold, st(24), ImVec2(c0.x + st(84), c0.y + st(18)), kit::kInk,
+        kit::AddText(d, f.ui_bold, st(24), ImVec2(c0.x + st(84), c0.y + st(18)), kit::kInk,
                    i == 0 ? TR("Join our Discord") : steam_added_ ? TR("Added to Steam") : TR("Add to Steam"));
         kit::Wrapped(d, f.typed, st(14), ImVec2(c0.x + st(84), c0.y + st(54)), kit::kInkFaint,
                      i == 0 ? TR("News, help and the playtest's bug reports.")
@@ -1971,11 +2077,11 @@
       const float ew = PromptsWidth(st, e, 14);
       const float w = st(12) + st(44) + st(14) + nw + st(18) + ew + st(10);
       const ImVec2 a(st.P(1240, 0).x - w, st.P(0, 24).y), b(st.P(1240, 0).x, st.P(0, 84).y);
-      d->AddRectFilled(a, b, IM_COL32(15, 17, 13, 214));
+      kit::Rail(d, a, b, st.u, IM_COL32(15, 17, 13, 214));  // the new UI: dark film glass
       d->AddRectFilled(a, ImVec2(a.x + st(4), b.y), kit::kStamp);
       RankBadge(d, st, ImVec2(a.x + st(14) + st(22), a.y + st(30)), Rank());
       clan::DrawTagged(d, f.ui_bold, st(22), ImVec2(a.x + st(72), a.y + st(7)), kit::kCream, name, tag, kit::kGold);
-      d->AddText(f.typed, st(13), ImVec2(a.x + st(72), a.y + st(38)), kit::kKhakiText, rank.c_str());
+      kit::AddText(d, f.typed, st(13), ImVec2(a.x + st(72), a.y + st(38)), kit::kKhakiText, rank.c_str());
       Input edit_in;
       Prompts(d, st, ImVec2(b.x - ew - st(8), a.y + st(18)), e, edit_in, 14);
       edit = edit_in.view;
@@ -2005,7 +2111,8 @@
       }
       d->AddRectFilled(ImVec2(cx0, b.y - st(0.7f)), ImVec2(cx1 - st(26), b.y), IM_COL32(201, 183, 122, 30));
       const bool locked = i == 2;
-      kit::Spaced(d, f.typed, st(10), ImVec2(cx0, a.y + h * 0.5f - st(6)), sel ? kit::kStamp : kit::kKhakiDim,
+      if (!kit::kNewUi)  // the new UI numbers only a sequence
+        kit::Spaced(d, f.typed, st(10), ImVec2(cx0, a.y + h * 0.5f - st(6)), sel ? kit::kStamp : kit::kKhakiDim,
                   fmt::format("{:02d}", i + 1), st(1.5f));
       if (i == 0) {
         const float gw = kit::Glyph(d, PromptStyle(), kit::Button::kA, "Enter", ImVec2(cx0 + st(32), a.y + h * 0.5f), st(26));
@@ -2018,7 +2125,7 @@
       if (locked) note = TR("COMING SOON");
       if (i == 4) note = UpdateNote();
       if (!note.empty())
-        d->AddText(f.typed, st(11), ImVec2(cx1 - st(26) - kit::TextWidth(f.typed, st(11), note), a.y + h * 0.5f - st(6)),
+        kit::AddText(d, f.typed, st(11), ImVec2(cx1 - st(26) - kit::TextWidth(f.typed, st(11), note), a.y + h * 0.5f - st(6)),
                    locked ? kit::kKhakiDim : kit::kGreenBright, note.c_str());
       y += h;
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !quit_popup_) clicked = i;
@@ -2031,11 +2138,11 @@
       d->AddRectFilled(a, b, IM_COL32(15, 17, 13, hover ? 236 : 206));
       d->AddRectFilled(a, ImVec2(a.x + st(3), b.y), hover ? kit::kStamp : IM_COL32(201, 183, 122, 120));
       DrawCardIcon(d, st, i, ImVec2(a.x + st(12), a.y + st(7)));
-      d->AddText(f.ui, st(19), ImVec2(a.x + st(66), a.y + st(5)), kit::kCream,
+      kit::AddText(d, f.ui, st(19), ImVec2(a.x + st(66), a.y + st(5)), kit::kCream,
                  i == 0 ? TR("Join our Discord") : steam_added_ ? TR("Added to Steam") : TR("Add to Steam"));
       const kit::Button gb = i == 0 ? kit::Button::kX : kit::Button::kY;
       const float gw = kit::Glyph(d, PromptStyle(), gb, KeyFor(gb), ImVec2(a.x + st(66), a.y + st(41)), st(17));
-      d->AddText(f.typed, st(12), ImVec2(a.x + st(72) + gw, a.y + st(34)), kit::kKhakiText,
+      kit::AddText(d, f.typed, st(12), ImVec2(a.x + st(72) + gw, a.y + st(34)), kit::kKhakiText,
                  i == 0 ? "discord.gg/8eakYSvBZS" : steam_added_ ? TR("In your library") : TR("Shortcut, art, controller"));
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !quit_popup_) card = i;
     }
@@ -2269,7 +2376,7 @@
                        clan::TagOf(r.name), kit::kGold);
       const std::string where = r.gid.empty() ? (r.server.empty() ? std::string(TR("IN THE MENUS")) : Upper(r.server))  // a private match
                                               : Upper(r.server) + (r.map.empty() ? "" : "  /  " + Upper(r.map));
-      d->AddText(f.typed, st(15), ImVec2(b.x - st(24) - kit::TextWidth(f.typed, st(15), where), a.y + st(15)),
+      kit::AddText(d, f.typed, st(15), ImVec2(b.x - st(24) - kit::TextWidth(f.typed, st(15), where), a.y + st(15)),
                  r.gid.empty() ? kit::kKhakiDim : kit::kKhakiText, where.c_str());
       y += st(54);
     }
@@ -2388,7 +2495,7 @@
       d->AddRectFilled(a, b, IM_COL32(15, 17, 13, me || sel ? 236 : 200));
       if (sel) d->AddRectFilled(a, ImVec2(a.x + st(4), b.y), kit::kStamp);
       const ImU32 ink = me || sel ? kit::kCream : kit::kKhakiText;
-      d->AddText(f.typed, st(15), ImVec2(x0 + st(24), y + st(11)), ink, std::to_string(i + 1).c_str());
+      kit::AddText(d, f.typed, st(15), ImVec2(x0 + st(24), y + st(11)), ink, std::to_string(i + 1).c_str());
       // The speaker between the place and the name.
       const ImVec2 icon(x0 + st(68), y + st(20));
       const mute::Voice voice = me ? (comms::Transmitting() ? mute::Voice::kTalking : mute::Voice::kQuiet)
@@ -2404,7 +2511,7 @@
         kit::Spaced(d, f.typed, st(12), ImVec2(nx, y + st(14)), kit::kStamp, TR("MUTED"), st(2));
       }
       const std::string sc = std::to_string(r.score);
-      d->AddText(f.typed, st(16), ImVec2(score_right - kit::TextWidth(f.typed, st(16), sc), y + st(10)), ink, sc.c_str());
+      kit::AddText(d, f.typed, st(16), ImVec2(score_right - kit::TextWidth(f.typed, st(16), sc), y + st(10)), ink, sc.c_str());
       // The player's ping (scoreboard_ping.h): bars and ms at the right edge; BOT for a bot; nothing when not known.
       if (show_ping) {
         const bool bot = world::IsBot(r.name);
@@ -3867,7 +3974,8 @@
       return sel;
     };
     auto number_title = [&](int i, float title_mid, bool sel, float cap) {
-      kit::Spaced(d, f.typed, st(7.5f), ImVec2(la.x + st(14), title_mid - st(4.5f)), sel ? kit::kInkSection : kit::kKhakiDim,
+      if (!kit::kNewUi)  // the new UI numbers only a sequence
+        kit::Spaced(d, f.typed, st(7.5f), ImVec2(la.x + st(14), title_mid - st(4.5f)), sel ? kit::kInkSection : kit::kKhakiDim,
                   fmt::format("{:02d}", ++number), st(1.5f));
       kit::GameText(d, kit::GameFont::kHeadlineMedium, cap, ImVec2(la.x + st(38), title_mid - cap * 0.5f), sel ? kit::kInk : kit::kKhaki,
                     PmTitle(i));
@@ -3910,7 +4018,7 @@
             shown = hint ? std::string(TR("None: anybody can join")) : PmPassShown(pm_pass_) + (sel ? caret : "");
           }
           d->PushClipRect(f0, f1, true);
-          d->AddText(f.ui_bold, st(11), ImVec2(f0.x + st(8), f0.y + (f1.y - f0.y - st(11) * 1.45f) * 0.5f),
+          kit::AddText(d, f.ui_bold, st(11), ImVec2(f0.x + st(8), f0.y + (f1.y - f0.y - st(11) * 1.45f) * 0.5f),
                      hint ? IM_COL32(241, 234, 211, 110) : sel ? kit::kInk : kit::kKhaki, shown.c_str());
           d->PopClipRect();
         } else if (i == kPmType || i == kPmSize) {
@@ -4030,7 +4138,7 @@
       const ImVec2 t0(p0.x + st(14), p0.y + st(8));
       const bool typing_time = pm_slide_edit_ == kPmTime;
       const std::string hour = typing_time ? pm_slide_text_ + caret : PmSlideText(kPmTime);
-      d->AddText(f.ui_bold, st(30), t0, typing_time ? kit::kStamp : IM_COL32(244, 241, 230, 255), hour.c_str());
+      kit::AddText(d, f.ui_bold, st(30), t0, typing_time ? kit::kStamp : IM_COL32(244, 241, 230, 255), hour.c_str());
       const float hour_w = kit::TextWidth(f.ui_bold, st(30), hour);
       if (time_sel)
         kit::Spaced(d, f.typed, st(6.5f), ImVec2(t0.x + hour_w + st(12), t0.y + st(16)), kit::kKhakiDim, TR("<  >  OR TYPE IT"), st(1.5f));
@@ -4078,7 +4186,7 @@
           d->AddLine(ImVec2(x, hy - st(3)), ImVec2(x, hy + st(3)), IM_COL32(255, 255, 255, 90), st(1));
           const std::string label = fmt::format("{:02d}", h);
           const float lw = kit::TextWidth(f.typed, st(7), label);
-          d->AddText(f.typed, st(7), ImVec2(x - lw * 0.5f, p1.y - st(13)), IM_COL32(241, 234, 211, 90), label.c_str());
+          kit::AddText(d, f.typed, st(7), ImVec2(x - lw * 0.5f, p1.y - st(13)), IM_COL32(241, 234, 211, 90), label.c_str());
         }
         for (float t = 0; t <= 24.001f; t += 0.4f)  // the night: dots under the horizon
           if (t < 6 || t > 18) d->AddCircleFilled(at(t), st(0.9f), IM_COL32(241, 234, 211, 120), 6);
@@ -4266,7 +4374,7 @@
       MapPicture(d, st.u * 0.5f, t0, t1, kPmMapTitles[m]);
       d->AddRectFilled(ImVec2(t0.x - st(5), t0.y - st(5)), ImVec2(t0.x + st(9), t0.y + st(9)), kit::kStamp);
       const std::string num = std::to_string(k + 1);
-      d->AddText(f.ui_bold, st(10), ImVec2(t0.x - st(5) + (st(14) - kit::TextWidth(f.ui_bold, st(10), num)) * 0.5f, t0.y - st(5) + st(0.5f)),
+      kit::AddText(d, f.ui_bold, st(10), ImVec2(t0.x - st(5) + (st(14) - kit::TextWidth(f.ui_bold, st(10), num)) * 0.5f, t0.y - st(5) + st(0.5f)),
                  IM_COL32(255, 255, 255, 255), num.c_str());
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(15), ImVec2(t1.x + st(12), r0.y + h * 0.19f), sel ? kit::kInk : kit::kCream, kPmMapNames[m]);
       // In order's rounds: the round's time (a click on it, or Y, steps it).
@@ -4412,13 +4520,13 @@
     const std::string count = std::to_string(pm_edit_text_.size()) + " / " + std::to_string(PmMost(pm_edit_));
     const float count_w = kit::TextWidth(f.typed, st(12), count);
     d->PushClipRect(n0, ImVec2(n1.x - count_w - st(24), n1.y), true);
-    d->AddText(f.typed, st(22), ImVec2(x + st(12), n0.y + st(9)), kit::kInk, shown.c_str());
+    kit::AddText(d, f.typed, st(22), ImVec2(x + st(12), n0.y + st(9)), kit::kInk, shown.c_str());
     if (std::fmod(ImGui::GetTime(), 1.0) < 0.6) {
       const float cx = x + st(14) + kit::TextWidth(f.typed, st(22), shown);
       d->AddRectFilled(ImVec2(cx, n0.y + st(9)), ImVec2(cx + st(2.5f), n1.y - st(9)), kit::kInk);
     }
     d->PopClipRect();
-    d->AddText(f.typed, st(12), ImVec2(n1.x - st(12) - count_w, n0.y + st(15)), kit::kInkFaint, count.c_str());
+    kit::AddText(d, f.typed, st(12), ImVec2(n1.x - st(12) - count_w, n0.y + st(15)), kit::kInkFaint, count.c_str());
     kit::Spaced(d, f.typed, st(8), ImVec2(x, n1.y + st(9)), kit::kKhakiDim,
                 name   ? TR("UP TO 32 LETTERS, DIGITS, SPACES OR SIGNS. LEFT EMPTY, IT IS YOUR NAME'S MATCH.")
                 : port ? TR("1024 TO 65535, THE DIGITS ONLY. 18300 UNLESS YOU WANT ANOTHER.")
@@ -4523,7 +4631,7 @@
     if (in.y) CopyPrivateAddress();
     const float w = 640 * u;
     const ImVec2 ca(sz.x * 0.95f - w, sz.y * 0.60f), cb(sz.x * 0.95f, sz.y * 0.60f + 236 * u);
-    d->AddRectFilled(ca, cb, IM_COL32(15, 17, 13, 222));
+    kit::Rail(d, ca, cb, u * 1.5f, IM_COL32(15, 17, 13, 222));  // the new UI: dark film glass
     d->AddRectFilled(ca, ImVec2(ca.x + 6 * u, cb.y), kit::kStamp);
     kit::Spaced(d, f.typed, 16 * u, ImVec2(ca.x + 30 * u, ca.y + 22 * u), kit::kKhakiDim,
                 st.players == 1 ? TRF("HOSTED ON THIS PC  /  {} PLAYER", st.players)
@@ -4650,8 +4758,8 @@
     help_row_ = std::clamp(help_row_, 0, count - 1);
     const float h = st(43);
     const ImVec2 ra = st.P(48, 167), rb(st.P(400, 0).x, ra.y + h * float(count));
-    d->AddRectFilled(ra, rb, IM_COL32(13, 15, 11, 204));
-    d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
+    kit::Rail(d, ra, rb, st.u, IM_COL32(13, 15, 11, 204));  // the new UI: dark film glass
+    if (!kit::kNewUi) d->AddRect(ra, rb, IM_COL32(241, 234, 211, 30), 0, 0, 1.0f);
     kit::ChristmasTop(d, ra, rb, st.u, true);  // the season's snow and lights (nothing out of season)
     int clicked = -1;
     for (int i = 0; i < count; ++i) {
@@ -4665,7 +4773,8 @@
         d->AddRectFilled(a, ImVec2(a.x + st(5), b.y), kit::kStamp);
       }
       d->AddRectFilled(ImVec2(a.x, b.y - 1), ImVec2(b.x, b.y), IM_COL32(241, 234, 211, 20));
-      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(24), a.y + h * 0.5f - st(5)), sel ? kit::kInkSection : kit::kKhakiDim,
+      if (!kit::kNewUi)  // the new UI numbers only a sequence
+        kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(24), a.y + h * 0.5f - st(5)), sel ? kit::kInkSection : kit::kKhakiDim,
                   fmt::format("{:02d}", i + 1), st(1.5f));
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(19), ImVec2(a.x + st(52), a.y + (h - st(19)) * 0.5f),
                     sel ? kit::kInk : kit::kKhaki, TR(kRows[i]));
@@ -4862,7 +4971,7 @@
         kit::Spaced(d, f.ui_bold, 30 * u, ImVec2(x0, y), kit::kCream, Upper(TR(l.text)), 3 * u);
         y += 48 * u;
       } else if (l.kind == 2) {
-        d->AddText(f.typed, 19 * u, ImVec2(x0, y), kit::kKhakiText, TR(l.text));
+        kit::AddText(d, f.typed, 19 * u, ImVec2(x0, y), kit::kKhakiText, TR(l.text));
         y += 30 * u;
       } else {
         y += 22 * u;
@@ -5030,8 +5139,8 @@
         d->AddCircleFilled(ImVec2(c0.x + st(78), c0.y + st(24)), st(12), IM_COL32(215, 185, 106, 255));
       }
       kit::Spaced(d, f.typed, st(13), ImVec2(c1.x + st(20), a.y + st(24)), kit::kInkFaint, TR("FEATURED"), st(2));
-      d->AddText(f.ui, st(34), ImVec2(c1.x + st(20), a.y + st(40)), kit::kInk, kFeatured.name);
-      d->AddText(f.ui, st(17), ImVec2(c1.x + st(20), a.y + st(88)), IM_COL32(61, 59, 49, 255),
+      kit::AddText(d, f.ui, st(34), ImVec2(c1.x + st(20), a.y + st(40)), kit::kInk, kFeatured.name);
+      kit::AddText(d, f.ui, st(17), ImVec2(c1.x + st(20), a.y + st(88)), IM_COL32(61, 59, 49, 255),
                  TR("Peter Jackson's King Kong, version 2.0.0, out now"));
       Input view_in;
       Prompts(d, st, ImVec2(b.x - st(200), a.y + st(44)), {{kit::Button::kA, TR("VIEW ON GITHUB")}}, view_in, 16);
@@ -5058,7 +5167,7 @@
       if (sel) d->AddRect(ImVec2(c0.x - st(4), c0.y - st(4)), ImVec2(c1.x + st(4), c1.y + st(4)), kit::kGreenBright, 0, 0, st(4));
       const float wrap = tile_w - st(12);
       const float tw = std::min(wrap, kit::TextWidth(f.ui, st(14), kProjects[i].name));
-      d->AddText(f.ui, st(14), ImVec2(cell.x + (tile_w - tw) * 0.5f, c1.y + st(6)), sel ? IM_COL32(255, 255, 255, 255) : kit::kBackText,
+      kit::AddText(d, f.ui, st(14), ImVec2(cell.x + (tile_w - tw) * 0.5f, c1.y + st(6)), sel ? IM_COL32(255, 255, 255, 255) : kit::kBackText,
                  kProjects[i].name, nullptr, wrap);
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
     }
@@ -5069,12 +5178,12 @@
       d->AddRectFilled(a, b, kit::kStrip);
       if (project_ == n) d->AddRect(a, b, kit::kGreenBright, 0, 0, st(3));
       d->AddRectFilled(ImVec2(a.x + st(16), a.y + st(10)), ImVec2(a.x + st(62), a.y + st(56)), IM_COL32(201, 150, 58, 255));
-      d->AddText(f.ui_bold, st(17), ImVec2(a.x + st(22), a.y + st(20)), kit::kStrip, "TRG");
-      d->AddText(f.ui, st(20), ImVec2(a.x + st(78), a.y + st(6)), kit::kStripText, "TRG Launcher");
-      d->AddText(f.ui, st(14), ImVec2(a.x + st(78), a.y + st(36)), IM_COL32(207, 198, 168, 255),
+      kit::AddText(d, f.ui_bold, st(17), ImVec2(a.x + st(22), a.y + st(20)), kit::kStrip, "TRG");
+      kit::AddText(d, f.ui, st(20), ImVec2(a.x + st(78), a.y + st(6)), kit::kStripText, "TRG Launcher");
+      kit::AddText(d, f.ui, st(14), ImVec2(a.x + st(78), a.y + st(36)), IM_COL32(207, 198, 168, 255),
                  TR("Free for anyone to use in their own projects"));
       const char* link = "github.com/TekRantGaming/trg-launcher";
-      d->AddText(f.ui, st(17), ImVec2(b.x - st(16) - kit::TextWidth(f.ui, st(17), link), a.y + st(20)), IM_COL32(232, 196, 106, 255), link);
+      kit::AddText(d, f.ui, st(17), ImVec2(b.x - st(16) - kit::TextWidth(f.ui, st(17), link), a.y + st(20)), IM_COL32(232, 196, 106, 255), link);
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = n;
     }
     Prompts(d, st, st.P(40, 720 - 18 - 36), {{kit::Button::kA, TR("VIEW ON GITHUB")}, {kit::Button::kB, TR("BACK")}}, in, 15);
@@ -5116,10 +5225,10 @@
     d->AddPolyline(bolt, 4, unlocked ? IM_COL32(170, 214, 255, 255) : IM_COL32(110, 118, 132, 255), 0, st(4));
     const float tx = c1.x + st(22);
     kit::Spaced(d, f.typed, st(13), ImVec2(tx, a.y + st(22)), kit::kInkFaint, TR("WEAPON SKIN"), st(2));
-    d->AddText(f.ui, st(34), ImVec2(tx, a.y + st(38)), kit::kInk, "Electric");
-    d->AddText(f.ui, st(17), ImVec2(tx, a.y + st(84)), IM_COL32(61, 59, 49, 255),
+    kit::AddText(d, f.ui, st(34), ImVec2(tx, a.y + st(38)), kit::kInk, "Electric");
+    kit::AddText(d, f.ui, st(17), ImVec2(tx, a.y + st(84)), IM_COL32(61, 59, 49, 255),
                TR("For your Thompson and Type 100: dark metal, gold wood, and a storm of smoke and lightning round the gun."));
-    d->AddText(f.ui, st(15), ImVec2(tx, a.y + st(112)), IM_COL32(61, 59, 49, 255),
+    kit::AddText(d, f.ui, st(15), ImVec2(tx, a.y + st(112)), IM_COL32(61, 59, 49, 255),
                unlocked ? TR("Unlocked. Only your own game draws it: other players do not see it yet.")
                         : TR("Locked. To unlock it: play one full Night Ops match, from its start to its end."));
     const char* state = equipped ? TR("EQUIPPED") : unlocked ? TR("NOT EQUIPPED") : TR("LOCKED");
@@ -5156,7 +5265,7 @@
     Prompts(d, st, st.P(40, 720 - 26 - 40), cues, in, 16);
     kit::Heading(d, st(54), st.P(40, 70), kit::kCream, TR("SETTINGS"), st(2));
     if (restart && sub_ == kSubNone)
-      d->AddText(f.typed, st(15), st.P(40, 134), kit::kKhakiText,
+      kit::AddText(d, f.typed, st(15), st.P(40, 134), kit::kKhakiText,
                  TR("Settings marked NEXT START take effect when the game starts again."));
     if (restart && in.start) {
       RestartForSettings("Settings from Home");
@@ -5184,7 +5293,7 @@
       x = b.x + st(8);
     }
     if (sub_ != kSubNone)
-      d->AddText(f.typed, st(15), st.P(330, 134), kit::kKhakiText,
+      kit::AddText(d, f.typed, st(15), st.P(330, 134), kit::kKhakiText,
                  sub_ == kSubRemap ? TR("Controls, Button remapping") : TR("Controls, Keyboard bindings"));
     if (FrSettings(d, io, st, 160, in, true)) page_ = Page::kHome;
     StampCorner(d, st);
@@ -5429,7 +5538,7 @@
           : total ? TRF("Downloading in the background: {:.0f} MB of {:.0f} MB.", double(got) / 1048576.0,
                         double(total) / 1048576.0)
                   : std::string(TR("Downloading in the background."));
-      d->AddText(f.ui, st(15), ImVec2(b0.x, b1.y + st(6)), kit::kInkSoft, line.c_str());
+      kit::AddText(d, f.ui, st(15), ImVec2(b0.x, b1.y + st(6)), kit::kInkSoft, line.c_str());
     }
     if (in.left || in.right || in.up || in.down) popup_row_ = 1 - popup_row_;
     int clicked = -1;
@@ -5444,7 +5553,7 @@
       d->AddRectFilled(c0, c1, sel ? kit::kGreen : kit::kPaperCard);
       if (!sel) d->AddRect(c0, c1, kit::kBorder, 0, 0, st(2));
       const float tw = kit::TextWidth(f.ui_bold, st(20), label);
-      d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), sel ? IM_COL32(255, 255, 255, 255) : kit::kInk,
+      kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), sel ? IM_COL32(255, 255, 255, 255) : kit::kInk,
                  label.c_str());
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
       x += st(270);
@@ -5556,7 +5665,7 @@
         const std::string word = s.substr(i, end - i);
         const float w = kit::TextWidth(font, size, word);
         if (x > 0 && x + w > wrap) x = 0, y += line;
-        if (d) d->AddText(font, size, ImVec2(at.x + x, at.y + y), part == 0 ? lead_col : col, word.c_str());
+        if (d) kit::AddText(d, font, size, ImVec2(at.x + x, at.y + y), part == 0 ? lead_col : col, word.c_str());
         x += w + space;
         i = end;
       }
@@ -5761,7 +5870,7 @@
     d->AddRectFilled(c0, c1, kit::kGreen);
     const char* ok_label = TR("OK");
     const float tw = kit::TextWidth(f.ui_bold, st(20), ok_label);
-    d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), IM_COL32(255, 255, 255, 255), ok_label);
+    kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), IM_COL32(255, 255, 255, 255), ok_label);
     if (in.accept || in.back || (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
       notice_popup_ = false;
       REXLOG_INFO("BF join: the {} notice closed", notice_shown_.kind == "map" ? "custom map's" : "backend's");
@@ -5827,7 +5936,7 @@
       d->AddRectFilled(c0, c1, sel ? kit::kGreen : kit::kPaperCard);
       if (!sel) d->AddRect(c0, c1, kit::kBorder, 0, 0, st(2));
       const float tw = kit::TextWidth(f.ui_bold, st(20), label);
-      d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), sel ? IM_COL32(255, 255, 255, 255) : kit::kInk,
+      kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), sel ? IM_COL32(255, 255, 255, 255) : kit::kInk,
                  label);
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
       x += bw + st(20);

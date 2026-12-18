@@ -4,7 +4,8 @@
 //
 //   BF_DEV_PAD=<seconds>:<button>,<seconds>:<button>,...   seconds count from the game's first pad read; each press
 //   is held for 0.2 seconds, or <button>/<seconds> holds it longer. Buttons: start back a b x y up down left right
-//   lb rb lt rt ls rs, and the left stick held fully over: lsr lsl lsu lsd (right, left, up, down; walk tests).
+//   lb rb lt rt ls rs, and the left stick held fully over: lsr lsl lsu lsd (right, left, up, down; walk tests), the
+//   right stick likewise: rsr rsl rsu rsd (a steady turn as the game makes it, with or without bf_look).
 //
 // Same script format as Sneak King's dev_pad.cpp, but as an input driver (no title addresses): the runtime calls it
 // for XamInputGetState and GetCapabilities; SDK v0.11+ makes the keystrokes from the button changes itself.
@@ -39,7 +40,8 @@ namespace {
 
 struct Press {
   double at;
-  uint32_t buttons;  // XInput button bits, plus 0x10000 left trigger, 0x20000 right trigger, 0x3C0000 left stick
+  uint32_t buttons;  // XInput button bits, plus 0x10000 left trigger, 0x20000 right trigger, 0x3C0000 left stick,
+                     // 0x3C00000 right stick
   double hold;
 };
 
@@ -55,6 +57,7 @@ constexpr Button kButtons[] = {
     {"lb", 0x0100, 0x5805},   {"rb", 0x0200, 0x5804},   {"a", 0x1000, 0x5800},     {"b", 0x2000, 0x5801},
     {"x", 0x4000, 0x5802},    {"y", 0x8000, 0x5803},    {"lt", 0x10000, 0x5806},   {"rt", 0x20000, 0x5807},
     {"lsr", 0x40000, 0},      {"lsl", 0x80000, 0},      {"lsu", 0x100000, 0},      {"lsd", 0x200000, 0},
+    {"rsr", 0x400000, 0},     {"rsl", 0x800000, 0},     {"rsu", 0x1000000, 0},     {"rsd", 0x2000000, 0},
 };
 
 std::vector<Press> ParseScript(const std::string& s) {
@@ -121,6 +124,8 @@ class DevPadDriver final : public rex::hid::IInputDriver {
     state.right_trigger = (buttons & 0x20000) ? 255 : 0;
     state.thumb_lx = int16_t((buttons & 0x40000) ? 32767 : (buttons & 0x80000) ? -32768 : 0);
     state.thumb_ly = int16_t((buttons & 0x100000) ? 32767 : (buttons & 0x200000) ? -32768 : 0);
+    state.thumb_rx = int16_t((buttons & 0x400000) ? 32767 : (buttons & 0x800000) ? -32768 : 0);
+    state.thumb_ry = int16_t((buttons & 0x1000000) ? 32767 : (buttons & 0x2000000) ? -32768 : 0);
     return state;
   }
 

@@ -229,6 +229,7 @@ pub fn volume_len(size: u32) -> Option<usize> {
         .checked_mul(size as usize)?
         .checked_mul(size as usize)?
         .checked_mul(4)
+        .filter(|&n| n <= isize::MAX as usize)
 }
 
 /// What makes one texel: `(x, y, z, its 4 bytes)`.
@@ -281,11 +282,12 @@ pub fn shape_volume_into(size: u32, seed: u64, out: &mut [u8]) {
         .collect();
     fill_volume(size, out, &|x, y, z, o: &mut [u8]| {
         let p = [centre(x, size), centre(y, size), centre(z, size)];
-        let wfbm = worley_fbm(&grids[0], &grids[1], &grids[2], &p);
-        o[0] = to_u8(remap01(perlin_fbm(&p, 4, ps), wfbm - 1.0, 1.0));
-        o[1] = to_u8(worley_fbm(&grids[1], &grids[2], &grids[3], &p));
-        o[2] = to_u8(worley_fbm(&grids[2], &grids[3], &grids[4], &p));
-        o[3] = to_u8(worley_fbm(&grids[3], &grids[4], &grids[5], &p));
+        let w: [f32; 6] = std::array::from_fn(|i| grids[i].sample(&p));
+        let fbm = |i: usize| 0.625 * w[i] + 0.25 * w[i + 1] + 0.125 * w[i + 2];
+        o[0] = to_u8(remap01(perlin_fbm(&p, 4, ps), fbm(0) - 1.0, 1.0));
+        o[1] = to_u8(fbm(1));
+        o[2] = to_u8(fbm(2));
+        o[3] = to_u8(fbm(3));
     });
 }
 
@@ -304,8 +306,9 @@ pub fn detail_volume_into(size: u32, seed: u64, out: &mut [u8]) {
         .collect();
     fill_volume(size, out, &|x, y, z, o: &mut [u8]| {
         let p = [centre(x, size), centre(y, size), centre(z, size)];
+        let w: [f32; 5] = std::array::from_fn(|i| grids[i].sample(&p));
         for c in 0..3 {
-            o[c] = to_u8(worley_fbm(&grids[c], &grids[c + 1], &grids[c + 2], &p));
+            o[c] = to_u8(0.625 * w[c] + 0.25 * w[c + 1] + 0.125 * w[c + 2]);
         }
         o[3] = 255;
     });
@@ -359,7 +362,10 @@ fn value_fbm(px: f32, py: f32, cells: u32, seed: u64) -> f32 {
 
 /// The bytes a map of `size`^2 texels of 4 bytes takes.
 pub fn map_len(size: u32) -> Option<usize> {
-    (size as usize).checked_mul(size as usize)?.checked_mul(4)
+    (size as usize)
+        .checked_mul(size as usize)?
+        .checked_mul(4)
+        .filter(|&n| n <= isize::MAX as usize)
 }
 
 /// The weather map (`size`^2 RGBA8, x fastest) into `out` ([`map_len`]`(size)` bytes). r the cover: a four octave

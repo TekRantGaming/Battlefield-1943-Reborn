@@ -17,6 +17,7 @@
 param([Parameter(Mandatory = $true)][string]$Version, [string]$Preset = "bf-relwithdebinfo",
       [Parameter(Mandatory = $true)][string]$OnlineHost,  # the main backend (the official servers' address or name; no default: 0.1.5 and 0.1.6 went out pointing at 127.0.0.1)
       [switch]$Official,  # also the private official server package (TekRantGaming only; never uploaded)
+      [switch]$OldBotData,  # a release with a shared bot data set over 2 days old (it stops without this: fetch the newest)
       [string]$AppImage = "",  # the Linux AppImage this version built (WSL, tools\linux\build_appimage.sh): a release file
       [string]$MacApp = "",  # the macOS app's zip this version built (on a Mac, tools/macos/build_app.sh): a release file
       [string[]]$LinuxFiles = @(),  # the other Linux downloads (*.flatpak, the server's *.AppImage and *-linux.tar.gz)
@@ -49,9 +50,20 @@ New-Item -ItemType Directory -Force $out | Out-Null
 # SDK 2.4.0 loader and upscaler, Intel's XeSS (0.4.1, pull request 16: NativeXRenderer D167). Not the Xenos plugin
 # (development only), nor AMD's FidelityFX SDK 1.1.4 library (frame generation's, not offered since 9 Nov 2026 and no
 # longer fetched). The player download also gets data\shaders, our shader list (New-Bin -Shaders).
-# Since 0.4.7 not the temporal upscalers' libraries (NVIDIA's DLSS, AMD's FSR SDK loader and upscaler, Intel's XeSS,
-# 161 MB): none is offered since 0.4.4 and the game no longer loads them to ask what the GPU runs (D171). The updater
-# removes them from players' folders (bf-retired.txt).
+# 0.4.7 left the temporal upscalers' libraries out (none was offered then). They are offered again (NativeXRenderer
+# D801 to D810: DLSS, FSR 3 and XeSS, chosen in Settings, Native the default), so they ship again: NVIDIA's DLSS runtime
+# (NVIDIA's DLSS SDK, D805), AMD's FSR SDK 2.4.0 loader and upscaler (signed by AMD), Intel's XeSS. Their licences are
+# in the licences folder. The updater keeps them: bf-retired.txt lists only files a package no longer ships.
+$vendorFiles = @("nvngx_dlss.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll", "libxess.dll")
+# 18 Dec 2026 (0.4.8.12, TekRantGaming: the temporal upscalers taken out again until the next hotfix, the work kept): the
+# game's own switch decides (bf/src/game_menu.cpp kTemporalUpscalers); off, no vendor library ships, as in 0.4.7 to
+# 0.4.8.11 (the code that would load them never runs).
+$temporalLine = Select-String -Path (Join-Path $root "bf\src\game_menu.cpp") -Pattern '^inline constexpr bool kTemporalUpscalers = (true|false);' |
+    Select-Object -First 1
+if (-not $temporalLine) { throw "no 'inline constexpr bool kTemporalUpscalers = true|false;' line in bf\src\game_menu.cpp" }
+$temporalUpscalers = $temporalLine.Matches[0].Groups[1].Value -eq 'true'
+if (-not $temporalUpscalers) { $vendorFiles = @() }
+Write-Host "temporal upscalers: $(if ($temporalUpscalers) { 'offered: their vendor libraries ship' } else { 'not offered (kTemporalUpscalers false): no vendor libraries' })"
 # SDK v0.11+ (the port, 27 Nov 2026): the runtime is one DLL per module (rexkernel, rexxam, rexapp, rexgpu-xenos-bfnative
 # and the others: about twenty, "rd" after the name in the RelWithDebInfo build), and SDL 3 is a DLL of its own. The game
 # loads some of them only by name, from its settings (the audio, GPU, input and window drivers), so every module the
@@ -68,7 +80,7 @@ foreach ($need in @('rexkernel', 'rexapp', 'rexgpu-xenos-bfnative', 'SDL3')) {
         throw "no $need DLL in the build ($build): is it an SDK v0.11 build of the game?"
     }
 }
-$binFiles = @("bf1943.exe") + $runtimeFiles
+$binFiles = @("bf1943.exe") + $runtimeFiles  # and $vendorFiles in the player download
 "runtime: $($runtimeFiles.Count) DLLs ($($runtimeFiles -join ', '))"
 # The Visual C++ runtime the three need (15 Nov 2026), from the build machine's Visual Studio redistributable folder,
 # beside them ("app-local", as Microsoft allows for these files): without it a PC that never installed the Visual C++
@@ -102,13 +114,16 @@ function Copy-Licences([string]$dest) {
     foreach ($p in @(@("diligent-core\License.txt", "DiligentCore.txt"), @("diligent-core\ThirdParty\SPIRV-Cross\LICENSE", "SPIRV-Cross.txt"),
                      @("diligent-core\ThirdParty\volk\LICENSE.md", "volk.txt"), @("fsr1\LICENSE.txt", "AMD FSR 1.txt"),
                      @("cas\LICENSE.txt", "AMD CAS.txt"), @("ffx_api\LICENSE.txt", "AMD FidelityFX SDK.txt"),
-                     @("ffx_api2\LICENSE.txt", "AMD FSR SDK.txt"), @("xess\LICENSE.txt", "Intel XeSS.txt"),
+                     @("ffx_api2\LICENSE.txt", "AMD FSR SDK.txt"), @("fidelityfx-fsr3-vk\LICENSE.txt", "AMD FSR 3.1 for Linux (FidelityFX SDK 1.1.4).txt"),
+                     @("xess\LICENSE.txt", "Intel XeSS.txt"),
                      @("nis\LICENSE.txt", "NVIDIA Image Scaling.txt"), @("smaa\LICENSE.txt", "SMAA.txt"),
                      @("king-kong-recompiled\LICENSE", "King Kong Recompiled.txt"))) {
         Copy-Item (Join-Path $nxr "thirdparty\$($p[0])") (Join-Path $l $p[1])
     }
-    $dlss = Join-Path $build "_deps\dlss-headers-src\LICENSE.txt"
-    if (Test-Path $dlss) { Copy-Item $dlss (Join-Path $l "NVIDIA DLSS.txt") } else { throw "the DLSS licence is missing: $dlss" }
+    # NVIDIA's own DLSS SDK (NativeXRenderer D805, cmake/nvidia_dlss.cmake): its licence beside the runtime.
+    $dlss = Get-ChildItem (Join-Path $build "_deps") -Directory -Filter "nvidia-dlss-*" -ErrorAction SilentlyContinue |
+        Sort-Object Name | Select-Object -Last 1 | ForEach-Object { Join-Path $_.FullName "LICENSE.txt" }
+    if ($dlss -and (Test-Path $dlss)) { Copy-Item $dlss (Join-Path $l "NVIDIA DLSS.txt") } else { throw "the DLSS licence is missing: $dlss" }
     # XeGTAO's notice is in the shader port's header.
     (Get-Content (Join-Path $nxr "src\gtao_shaders.h") -TotalCount 30 | Where-Object { $_ -like "//*" }) -replace '^// ?', '' |
         Set-Content (Join-Path $l "XeGTAO.txt") -Encoding utf8
@@ -163,6 +178,36 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
     } else {
         Write-Warning "no shared bot data in the build ($botData): the package carries none (server\botdata.py install)"
     }
+    # The set must be the official servers' newest at a release (TekRantGaming, 18 Dec 2026: "when we release 0.4.8.12,
+    # all of the new data is included in that build, and also for our community servers"; 0.4.8.8 to 0.4.8.11 shipped
+    # the set of 27 Nov because the release step was missed). The build's copy must be the repository's (a stale build
+    # folder), and a release (a version without "-") stops when the set is over 2 days old: fetch the newest from the
+    # official machine and install it (docs/BOTS-AND-CUSTOM-MATCH.md, "A release"), or -OldBotData to ship it anyway.
+    $repoBots = Join-Path $root "bf\data\bots\version.txt"
+    $buildBots = Join-Path $botData "version.txt"
+    if ((Test-Path $repoBots) -and (Test-Path $buildBots) -and
+        ((Get-Content $repoBots -Raw).Trim() -ne (Get-Content $buildBots -Raw).Trim())) {
+        throw "the build's bot data ($buildBots) is not the repository's (bf\data\bots): build again first"
+    }
+    if (Test-Path $buildBots) {
+        $botText = Get-Content $buildBots -Raw
+        if ($botText -match 'built (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC') {
+            $built = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal)
+            $age = ([datetime]::UtcNow - $built).TotalDays
+            $line = "shared bot data: set built {0} UTC, {1:N1} days old" -f $Matches[1], $age
+            if ($age -gt 2 -and $Version -notmatch '-') {
+                if (-not $OldBotData) {
+                    throw "$line. A release carries the official servers' newest set: install it (server\botdata.py install, docs/BOTS-AND-CUSTOM-MATCH.md 'A release') and build again, or pass -OldBotData"
+                }
+                Write-Warning "$line (-OldBotData: shipped anyway)"
+            } elseif ($age -gt 2) {
+                Write-Warning "$line (a test build: fine; a release would stop here)"
+            } else {
+                Write-Host $line
+            }
+        }
+    }
     # The custom maps the team made with the map editor (maps/*.bfmap, tools/add_map.py): our own placements only, each
     # built by the player's game from its own game files. Beside the game, and in the server package's bin.
     $maps = @(Get-ChildItem (Join-Path $root "maps") -Filter *.bfmap -File -ErrorAction SilentlyContinue)
@@ -171,6 +216,8 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
     # state; no shader code), read at the first start (bf\src\shader_prep.cpp). Missing from every package up to
     # 0.1.5, so players' first sessions built all pipelines during play. Not for a server (it draws nothing).
     if ($Shaders) {
+        # The temporal upscalers' vendor runtimes: the player's only (a server draws nothing).
+        foreach ($f in $vendorFiles) { Copy-Item (Join-Path $build $f) $bin }
         # The launcher's button glyphs (Kenney's CC0 Input Prompts, glyphs\LICENSE.txt): the player's only.
         Copy-Item (Join-Path $build "glyphs") (Join-Path $bin "glyphs") -Recurse
         # The weather's sounds (bf\src\weather_audio.cpp, D512: the measured CC0 set's Ogg Vorbis recordings in their

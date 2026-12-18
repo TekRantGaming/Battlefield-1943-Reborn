@@ -47,6 +47,7 @@
 
 #include "comms.h"
 #include "free_cam.h"
+#include "benchmark.h"  // the benchmark hides our overlays too
 #include "world_sync.h"
 
 REXCVAR_DEFINE_DOUBLE(bf_free_cam_speed, 10.0, "BF1943/Admin", "The admin's free camera: its base speed, metres a second (1 to 80)");
@@ -367,10 +368,26 @@ class UiHider final : public rex::ui::ImGuiDialog {
   explicit UiHider(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
 
  protected:
-  void OnDraw(ImGuiIO&) override {
-    if (!g_hide_ui.load() || bf1943::GameMenuOpen() || bf1943::world::AdminPanelOpen() || bf1943::comms::Typing()) return;
-    ImGui::GetForegroundDrawList()->_ResetForNewFrame();
-    ImGui::GetBackgroundDrawList()->_ResetForNewFrame();
+  void OnDraw(ImGuiIO& io) override {
+    Hide();
+    bf1943::DrawBenchmarkOverlay(io);  // the benchmark's own, after the others are hidden (benchmark_overlay.cpp)
+  }
+  void Hide() {
+    // While the benchmark plays (benchmark.cpp) every overlay of ours is hidden too: its own is drawn after this.
+    const bf1943::benchmark::Phase bench = bf1943::benchmark::PhaseNow();
+    const bool benchmark = bench == bf1943::benchmark::Phase::kLoading || bench == bf1943::benchmark::Phase::kSettling ||
+                           bench == bf1943::benchmark::Phase::kMeasuring;
+    if (!(g_hide_ui.load() || benchmark) || bf1943::GameMenuOpen() || bf1943::world::AdminPanelOpen() ||
+        bf1943::comms::Typing())
+      return;
+    // Emptied as ImGui starts them each frame (imgui.cpp GetViewportBgFgDrawList): a draw list needs its texture and
+    // clip rectangle again after the reset, or what is drawn on it after this (the benchmark's overlay) is clipped away.
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    for (ImDrawList* dl : {ImGui::GetForegroundDrawList(), ImGui::GetBackgroundDrawList()}) {
+      dl->_ResetForNewFrame();
+      dl->PushTexture(ImGui::GetIO().Fonts->TexRef);
+      dl->PushClipRect(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), false);
+    }
     for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) w->Hidden = true;
   }
 };

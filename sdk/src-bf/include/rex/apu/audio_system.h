@@ -57,6 +57,9 @@ class REX_APU_API AudioSettings final : public SettingOwner {
   REX_SETTING(std::string, device, "",
               "Playback device by its name, empty for the system default; the default plays while the "
               "named one is not there");
+  // Battlefield 1943 Reborn patch (Settings > Accessibility > Mono audio, decision D1241): left and right mixed into
+  // one, the same in both ears (the front pair on a surround device).
+  REX_SETTING(bool, mono, false, "Mix the output to mono, the same sound in every ear");
 };
 
 /**

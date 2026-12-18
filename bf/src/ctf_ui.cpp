@@ -45,6 +45,7 @@
 #include <rex/logging.h>
 
 #include "bf1943_pch.h"
+#include "colour_vision.h"
 #include "comms.h"
 #include "flash_spawn.h"
 #include "lang.h"
@@ -178,7 +179,7 @@ void Progress(ImDrawList* d, ImVec2 a, ImVec2 b, float done, ImU32 colour = IM_C
 // your team's flag").
 ImU32 SideColour(int flag_team, int alpha = 255) {
   const int mine = comms::Team() ? comms::Team() : 1;
-  return flag_team == mine ? IM_COL32(80, 160, 255, alpha) : IM_COL32(240, 70, 55, alpha);
+  return flag_team == mine ? cv::Im(cv::kFriendly, IM_COL32(80, 160, 255, alpha)) : cv::Im(cv::kEnemy, IM_COL32(240, 70, 55, alpha));
 }
 
 // The return's flash (the user, 14 Dec 2026: "Returning bar, text, and circle also should flash when it's actively

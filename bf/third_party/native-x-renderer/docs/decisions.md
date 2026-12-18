@@ -15307,3 +15307,2579 @@ sends on no change of map within a match) and when the Christmas event goes off 
 **Checked.** Guadalcanal with the event, then the event off on the host mid-run (its events.json, run c_flip): the clear
 at the load, the event's snow lying 0.75 as before; at the event's end the clear, the grass its own colour 4 s later, the
 lying snow 0.000 from the next line on (before: 0.75 melting over minutes).
+
+## D641: the snow on a deck or a bridge stays while shots are fired (2026-12-15)
+
+**Reported:** the owner, 15 Dec 2026: "there's a bug with the snow on carrier and bridges. Shooting while on the carrier
+deck or on a bridge make's it's snow disappear, similar to our old sky bug."
+
+**Cause.** Off the terrain the snow lies only where the blocker map (D304) has a top at that height. D427 keeps a model
+in that map only once it has stood still half a second, and knew a model by its shaders, its mesh and its place. On a
+frame with a muzzle flash the game draws the world with other shaders (the same variants that hid the sky, D201 and D608),
+so every model was a new one, "moving", and was left out: the deck was gone from the map for as long as shots were fired.
+On the first shot's frame 174 kinds of models at rest for up to 983 frames were left out, the carrier's hull with them.
+The map's slices (D306) were chosen by the shaders too. Cover under roofs went the same way, so it was not only decks.
+
+**Decision.** `native_x_renderer_snow_steady_tops` (on): a model is known by its mesh (its vertex count and its indices'
+place in the guest's memory) and its place, for D427's rest and D306's slice; not by its shaders. Models whose indices are
+made on the host have no such place and are told apart by their shaders, as before. Off: as before.
+`NXR_SNOW_STILL_TRACE=1` (a diagnosis aid) logs what is at rest by its place and left out by its shaders.
+
+**Result** (run deck641, Wake Island's carrier in the Christmas snow, a Thompson fired with it off, then on, in one run):
+off, the deck bare while firing (its mean brightness 34 of 255 against 86 at rest); on, 86 to 88 in every shot taken, and
+28,000 draws left out as moving in 1800 frames against 501,000. Not tested: a bridge, and explosions (the same cause is
+expected).
+
+## D642: a light speckle of snow on the carriers' decks, no build-up (2026-12-15)
+
+**Why:** the owner: "Let's also keep snow build-up off of the carrier deck, and just give it a light splattering instead".
+
+**Decision.** `native_x_renderer_snow_deck_light` (on; `precip_c.x` +1048576): while snow lies, the carrier's draws go into
+the surface weather mask's alpha at 0.2 (under what D481 and D485 read as not the ground or cloth), and where the mask
+reads 0.2 the fog pass cuts the lying snow down to specks: the CC0 scatter (a tile every 1.2 m, as the roads' dusting,
+D450) over a threshold that lets from about a twentieth to a quarter of the deck through, more in some places than others
+(noise at 3 m), at SNOW_DECK (0.8) of the snow; far off their mean share. Off: the build-up there too.
+The carrier is known by its largest draw (Profile::snow_light_models: vertex shader 236DDCFC49AEF3FB, 36354 vertices; not
+Japan's, a mesh of its own: D647), and every draw at that draw's place is the carrier's: the deck's planks are a small draw
+whose count alone could be another thing's (run deck642: with the two largest draws listed, only the cranes cleared).
+
+**Result** (runs deck642b, deck643, Wake Island's carrier, the Christmas snow): planks and painted lines clear, with a light
+broken speckle; off, the solid cover as before. The first amount (thresholds 0.55 to 0.98, over nearly all of the scatter,
+whose red runs 0.31 to 0.67) showed nothing. Not seen: the Japanese carrier, the deck from the air, rain.
+
+## D643: the other ways a flash or a turn of the view took the snow (2026-12-15)
+
+**Why:** the owner, after D641: "Let's do a quick scan for any other similar instances that might cause snow to disappear on
+anything this same way."
+
+**Scanned:** every place the snow depends on knowing a draw. Safe: the foliage, road, tree, sandbag and deck marks (vertex
+shaders, which a flash leaves as they are), the vehicles (index counts), the terrain (its heightmap), the sea (its eight
+pixel shaders are four and the same four with a point light: the game has no others, by the constant tables of all its
+1098 pixel shaders). Three were not, and are fixed:
+- The white grass's tint swap (D533) listed two pixel shaders; the game has two more, the same with `pointLightColor0` and
+  `pointLightPos0` (09205C8411A3A138, 5EF04B9976C9F523), for the undergrowth lit by a flash: its lime back for that frame.
+- The first flash of a session draws with shaders whose pipelines for the blocker map are not made yet: those models were
+  missing from the map meanwhile (run deck642b: 339 draws in the first shots' interval). Now a map with such a gap is not
+  read; the last whole one stays, a second at most.
+- A model out of view for more than 3 frames was "new" when the view came back to it (D427), its snow missing for 30
+  frames. Now one that has stood at rest at that very place is at rest at once.
+The last two are under D641's `native_x_renderer_snow_steady_tops`; the first under D533's own switch.
+
+**Tested** (run deck643): firing on the deck, turning away and back, firing with the camera over the island's grass: no snow
+missing in any of the 17 shots taken in the match. Not seen in play: the grass near a flash (its two new shaders were not
+drawn: the shooter stood too far off), and the frames just after a turn (the shots are seconds apart).
+
+## D644 — The held flag's draws looked for in the nearest depth range only (2026-12-15, Claude for Battlefield 1943 Reborn)
+
+**Problem.** The frame rate fell when the player picked a flag up in Capture the Flag (the user, 15 Dec 2026), and came
+back when he let it go. D551 finds the held flag's draws by their world matrix among the draw's vertex constants
+(HeldMatch), and did so for every draw of the frame, some 3000, with both stages' constants kept for each: HeldMatch alone
+was about 39% of the render thread's time while the flag was held (25% of a 10 s profile, the flag held for 6.3 s of it;
+BF_DEV_PROFILE, run flagfps1). The GPU's time went from 3.5 to 4.4 ms, the passes nearly all alike, and was not the limit;
+nothing of the HUD's (the flag over the ammo counter, the blinking flags, the map's) was among the profile's costs.
+
+**Decision.** Only a draw whose depth range is the weapon's (1 to about 0.013) is looked at, and only its constants kept.
+KeepHeldDraw took no other draw, and the weapon's pass they are drawn again in is of that range too, so the same draws
+are kept as before.
+
+**Checked.** Guadalcanal, the same standing view before the pickup and with the flag held, no frame limit: 5.5 ms a
+frame without the flag and 9.4 with it before (run flagfps1), 5.6 and 5.7 now (run flagfps2).
+In first person the hand, the pole and the flag as before, turning too; all the flag's draws kept were drawn again in the
+weapon's pass (3892 of 3892, run flagfps3).
+
+## D645: a heavier speckle on the decks, and the bridges the same (2026-12-15)
+
+**Why:** the owner, on D642's deck: "Actually, make the speckle heavier, just not fully covered." and "Bridges should have
+the same amount of speckling too".
+
+**Decision.** The scatter's thresholds 0.505 to 0.41 (were 0.59 to 0.5): from a fifth to six tenths of the deck under snow,
+counted over the CC0 scatter's own texture. The bridges join Profile::snow_light_models, by vertex shader and the index
+counts in their meshes' own tables, near and far: the wooden one (COM_Bridge_t07: two on Wake Island, one on Iwo Jima) and
+StoneBridge (two on Coral Sea: a natural arch of rock). The shader is needed: by the count alone a propane tank (2262)
+was marked on Wake Island (run bridge645). A model with no place of its own is placed by its first bone, as D427 does.
+The same switch, `native_x_renderer_snow_deck_light`.
+
+**Result** (runs deck645, bridge645, stone645, bridge645b; the Christmas snow, the player firing on the carrier): the
+deck, both of Wake's bridges and Coral Sea's arch speckled in every shot. Not seen: Iwo Jima's bridge (the same model),
+a bridge's broken parts, and shots fired on a bridge itself.
+
+**Changed the same day:** Coral Sea's arch is rock, not a built bridge; the owner, asked: "Full snow". It is off the list
+(it was vertex shader 525504C30796F98B, 2262 and 1176 vertices) and takes the snow as any rock does.
+
+## D646: the snow's edges on rocks and other models are soft (2026-12-15)
+
+**Why:** the owner, of the snow ending along the flat faces of Coral Sea's arch: "Soften edges, and make it so that any
+build-up only happens on an upward face that doesn't directly have another face or mesh above it (i.e. tank treads)."
+(The second half is D647.)
+
+**Cause.** Off the terrain, D438 lets the snow lie by the depth's facing, which is one value over each face of a mesh: a
+coarse rock's snow ended in straight lines along its faces.
+
+**Decision.** On models the facing is blended over 24 places within 0.45 m in the view's depth, each weighted by nearness
+(nothing at the rim) and by how little it turns from the point's own face, so a box's side is not mixed with its top. The
+cover's edge there has a slope of 3.2 (8 on the ground) and 0.12 of the scatter (0.2). The terrain is as it was.
+Switch: `native_x_renderer_snow_edges_soft`, on.
+
+**Tried:** eight places turned by the world's noise: each place's crossing of a face's edge drew a hard curved shard on a
+boulder on Wake Island (run tank647b). The pattern does not turn now.
+
+**Result** (run tank647c, old and new by turns): the boulder's and the sandbags' edges fade. Left: a small patch of snow
+low on the boulder's side still has a straight edge. Coral Sea's two arches (run arch646) were seen with the eight places
+only: their straight edges were gone; not seen again with the 24.
+
+## D647: no snow where something stands just above, nor on tank tracks (2026-12-15)
+
+**Why:** the owner's words in D646.
+
+**Cause.** The tracks are meshes of their own, not on the list of vehicle parts without snow (D504), so they took it. And
+the cover over a point was looked for from 0.9 m up: less than that did not keep the snow off.
+
+**Decision.**
+- The Sherman's and the Chi-Ha's tracks are listed by their index counts (Profile::snow_bare_models), and any draw at a
+  vehicle body's place in the same frame (tyres, guns) counts as that vehicle.
+- On models, no snow where the blocker map has something 0.35 to 1.5 m over the point's own face at all of five places
+  within 0.25 m. The undergrowth is left out of that map.
+- A march of 8 steps straight up, 8 cm to about 1 m, through the view's depth, within 40 m: on models whatever is there
+  but plants; on the ground only a vehicle, so a soldier's legs do not clear the snow round his feet.
+- The other carrier's and the far meshes of both carriers join D642's list. D642 was wrong that both carriers are one
+  model: Japan's is a mesh of its own, and its deck had whole snow until now.
+Switch: `native_x_renderer_snow_open_above`, on (the track and carrier lists go by D504's and D642's switches).
+
+**Tried:** the blocker map on the ground too, with no limit to the height: its 0.5 m texels bared the open ground beside
+crates, a pallet and a fence (run tank647b).
+
+**Result** (run tank647c): the Sherman's tracks and the ground under its belly clear, the lower sandbags clear under the
+upper ones, crates' lids, pallets and the open ground covered as before. Both switches together: fog and rain 0.64 ms
+against 0.57 ms on average over five turns each. Not seen: the Chi-Ha, Japan's deck (the log names its mesh), tyres.
+The march sees only what is on the screen: what hangs over a point but is out of view does not count in it.
+
+## D648: the weather's smaller faults, from a review of all its code (2026-12-15)
+
+**Why:** the owner, asked what to start with from the review: "Faults and speedups". The review read all of WeatherSphere;
+each claim was checked in the code before anything was changed.
+
+**Decision.** Each with the old way kept; those of the shaders by `NXR_SKY_DEFINES=` the name given:
+- The rain's rings on the sea (OLD_SEA_RINGS). D446 wanted them there, but the pass reads the sea's floor for its depth, so
+  the wet look's rings never came on it. They are laid on the sea's own surface now, the flipbook's only, to 30 m.
+- The far rain's curtains seen from above the cloud base (OLD_CURTAIN_ABOVE).
+- The haze's two exponents joined, so neither overflows in a blizzard from high up (OLD_HAZE_DEPTH).
+- The wet under lying snow held to the snow's own share (OLD_SNOW_WET_LATE).
+- Flakes drawn where the snow has no share (OLD_SNOW_ZERO_SHARE), and drops thrown out of the rain's volume when the eye
+  moves far in one step (OLD_RAIN_CYLINDER_WRAP).
+- Smooth steps written with their ends swapped, which GLSL leaves undefined: OLD_STAR_EDGE, OLD_STORM_EDGE,
+  OLD_LENS_BEAD_EDGE, OLD_LENS_RUN_EDGES, OLD_LENS_DRY_EDGE, OLD_WET_DROP_EDGES, OLD_FLARE_EDGES.
+- The jump of the runs on the lens when their clock wraps (OLD_LENS_RUN_WRAP).
+- The snow's shelter map in whole floats (OLD_SHELTER_HALF).
+
+**Result** (runs fix648, fix648r, fix648t, fix648v, fix648w on Wake Island: fair, a thunderstorm, a blizzard, the Christmas
+snow): the rings show within some 10 to 15 m of the eye. Every other view looks the same old and new. Not seen: the
+curtains from above, the haze's overflow, the lens's wrap and the rain's volume, which no view of these runs showed.
+
+## D649: lightning, thunder and the storm's ends (2026-12-15)
+
+**Why:** D648's review.
+
+**Decision.**
+- Lightning in weather without a storm was placed from each player's own position, so two players saw it in different
+  places. It is placed from the world's origin now (a storm's was shared already).
+  Switch: `native_x_renderer_lightning_shared`, on.
+- Thunder and the other single sounds follow the shelter over the player while they play, not only as they start.
+  Switch: `native_x_renderer_thunder_shelter`, on.
+- A wandering storm's speed eases in and out at the ends of its way. Switch: `bf_world_storm_wander_soft`, on (the host's).
+
+**Result:** by tests only (Rust 63, the C++ port 6, one of them new for the storm's ends). Not heard or seen in a match.
+
+## D650: speedups: the cloud noise kept, the shaders' taken out again (2026-12-15)
+
+**Why:** D648's words.
+
+**Decision.** The clouds' two noise volumes look each cell grid up once: 110 ms for 161 and 9 ms for 14, the bytes the same
+(compared by hash). Fifteen speedups of the shaders (reads skipped where their result is not used) are not in.
+
+**Tried:** old against new first gave clouds 10% and fog 14% cheaper. That was not the speedups: with any
+`NXR_SKY_DEFINES` set, the trimmed variants of D623 and D624 are off, so "old" ran the whole shaders. Against a run with a
+name that does nothing (NO_SUCH_SWITCH), fog and rain in the storm were 0.520 ms new and 0.512 old, the clouds' march 0.874
+and 0.857; in the blizzard fog was 0.669 both. In the Christmas snow 0.72 and 0.645 new against 0.643 and 0.612 old, the
+storm not at the same moment. Two of the ground fog and one of the fluid's were not measured apart and went too.
+
+**For the next one:** time an old way of a shader only against a run with a name that does nothing.
+
+## D651: the clouds' history by distance, one read fewer, the high clouds in their place (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, of a review's list: "starting the clouds".
+
+**Decision.**
+- The frames blended into a cloud are looked up by the cloud's own distance and how far the eye and the wind moved it
+  (`cloud_move`, the sky's constants), not as if it were endlessly far. A history that lies more than 1 to 4 pixels off is
+  let go of. Off a still eye nothing is let go. In flight a frame's own share rises a quarter as fast as before.
+  Switches: `native_x_renderer_cloud_history_depth`, on; OLD_CLOUD_HISTORY.
+- Whether a billow faces the light is worked out from the two samples already taken toward it (25 and 70 m), not from a
+  third one at 50 m. Switch: OLD_CLOUD_SUNLIGHT.
+- The high clouds stay in their place when the eye moves sideways, take a low sun's colour at their own height, and the
+  cirrus is drawn behind the altocumulus. Switch: OLD_HIGH_CLOUDS.
+
+**Result** (run cl652, 17:18, half covered): the clouds' march 0.594 ms for 0.685 from the ground, 5 to 8% less in flight.
+The picture hardly changes. The high clouds could not be made out in any of the runs, so their part is not seen.
+
+**Tried:** letting go of the history by the difference in distance alone: ragged edges were grainy with a still eye (cl651).
+A flatter falloff of the light deep in a cloud: sunlit cloud lost a third of its warm area at sunset (cl652, cl653). Out.
+
+## D652: no stripes on sunlit clouds (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, with a picture: "The shadow striping is still in the clouds".
+
+**Cause:** the clouds' light cache (D292). Its slices are 52 m of height apart, which under a low sun is up to 430 m along the
+light. A read between two slices laid some of the cloud behind a lit face over it: none at a slice's height, most half way.
+With the cache off there are no stripes (run cl655_light), but the clouds' shade on each other past 480 m goes with it.
+
+**Decision.** Where the way between two slices is over 80 m (all of it from 160 m), only the next slice toward the light is
+read, and the march samples the gap itself. The cache takes four samples a slice there instead of one: with one, a slice's sum
+was off from the next one's, and fainter stripes were left in the shade (cl656). A high sun's clouds are as before.
+Switch: OLD_CLOUD_STRIPES.
+
+**Result** (run cl657, 17:42): no stripes. It costs about 0.4 ms in the march and 0.1 ms in the cache while the sun is low
+(2.01 ms for 1.62, 0.17 for 0.07), nothing while it is high.
+
+## D653: fuller, softer fair-weather clouds (2026-12-16)
+
+**Why:** the user, 16 Dec 2026, of the reference data's clouds: "Our clouds should match that look", and "We just don't
+want to loose to much detail, as I think our clouds looked a bit more realistic".
+
+**Decision** (fair weather only; a storm's cloud as before; switch OLD_CLOUD_BODY):
+- A cloud fades where its shape is weak. Before, its edge was as solid as its middle, worn into crumbs.
+- The heaps are carved less deep (0.3 for 0.5), and the cloud is less dense to the view (0.07 for 0.16).
+- The default width is 1,900 m for 1,500. All the numbers are chosen by eye, not measured.
+
+**Result** (runs look_a and look_e, 10:00, cover 0.4): bigger heaps with whole edges and blue-grey feet, the fine lumps
+kept. The march is cheaper: about 1.5 ms for 1.85.
+
+**Tried:** one soft field in place of the heaps and the detail (look_b): too smooth, too large, far more of the sky covered.
+
+**Left:** small tufts still break up now and then.
+
+## D654: cloud layers up to the cirrus, by the weather (2026-12-16)
+
+**Why:** the user, 16 Dec 2026: "We also need layers of clouds all the way up to cirrus, with cloud types and coverage that
+match specific weather, such as Rain, Snow, Storms and their types, etc."
+
+**Before:** one rule for every weather. The cirrus's cover was fixed at 12% and the middle clouds' hardly moved, both under
+what the weather map ever gives, so neither was ever seen.
+
+**Decision.**
+- `ws_cloud_layers` gives each weather (fair, rain, hurricane, snow, dust) its low heaps, low sheet, middle and high clouds,
+  at its start, at 60% and at its full. The sky between follows the storm. The cloud cover moves them all.
+- The middle clouds are small heaps in patches or a grey sheet, the high ones streaks or a veil (`cloud_high`). Their cover
+  is now the share of the sky they take.
+- The match's weather line chooses the set (world_sync.cpp); without one, the weather and the temperature do.
+- The amounts are chosen from which clouds such weather has, not measured. The menus and the wire are unchanged.
+- Switch: OLD_CLOUD_LAYERS.
+
+**Result** (runs sky_b, sky_c, look_f, match_a): seven weathers by turns in one launch and a sunset, each its own sky. The
+sky's cost from the ground is the same within the runs' noise (1.8 to 2.2 ms of 1.9 to 2.2).
+
+**Tried:** the small middle clouds from two unturned reads: the map's tile repeated in rows toward the horizon (sky_b).
+
+**Not seen:** the storm itself overhead (only the sky round it), and the Christmas event's sky. A sheet high up dims the
+sun's disc but not the light on the ground.
+
+## D655: cirrus as plumes, each cloud layer lit by its height (2026-12-16)
+
+**Asked for** (the user, 16 Dec 2026): "The cirrus look wrong. Don't we have a realistic spec for those?", with
+120 photographs of one winter afternoon and sunset; and "The cirrus is drawing in front of the low clouds."
+
+**What was wrong:**
+- D654 bent the cirrus by the weather map itself. Its fine octaves are steep, so the pattern was drawn out into smears.
+- Every layer took nearly the same light at sunset. In the photographs the light leaves the low clouds first and the
+  cirrus last.
+- The sky turned magenta under a sun near the horizon.
+- The far low clouds fade into the sky behind them (D238), and that sky had the cirrus in it: 40% of it was laid back
+  over a cloud 6 degrees up.
+
+**Decision:**
+- `cirrus_at` (lib/sky/common_rest.glsl): wide bands with clear sky between, short fibres at a slant to them in four
+  sizes, combed edges, ripples across in places. All of it is smooth value noise, each size faded out where a pixel covers
+  more than it. The cover is still the weather's.
+- `layer_light`: white, gold, peach, pink, dark, by the sun's height as the layer sees it (3.2 degrees past the horizon
+  at 10 km, 2.3 at 5 km).
+- Brighter toward the sun; a sun dog at 22 degrees in a plume, a faint ring in the veil.
+- The middle clouds bent by smooth noise, and their small heaps faded to their mean far off.
+- `dusk_green`: with a low sun the sky's green is no less than the mean of its red and blue. The low clouds' last sun is
+  salmon.
+- The far low clouds fade into the sky without the upper layers (`g_open_sky`).
+
+**The numbers:** the sizes, colours and strengths are chosen after the photographs, not measured.
+
+**Checked:** runs cir_a to cir_d, 10:00 to 18:25, the sun on four sides. The whole sky pass without the clouds' march takes
+0.14 ms at 1280x720 (no run against the old one was made). Not looked at: the sun dog and the ring close up, the veil
+under rain and storms, a storm's sky at sunset.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS (layers as D654), OLD_SUNSET (the sky's and the low sun's colours), OLD_CLOUD_FADE.
+
+**Revisit if:** measured cirrus data (satellite pictures in the cirrus band) gives the sizes.
+
+## D656: the cirrus to the measure of photographs (2026-12-16)
+
+**Asked for** (the user, 16 Dec 2026): "like we did for cloud shape and generation, can we use real radar and available data
+for realistic cirrus?"
+
+**Sources:** weather radar hardly sees cirrus. Satellite pictures in the cirrus band (Landsat, band 9) are to follow;
+first: eleven of the user's photographs with the horizon in view, balloon soundings for the height (10.9 km, the
+median top of the layer moist enough for ice), and the published law of how cirrus detail grows with its size
+(Hogan and Kew).
+
+**Measured:** each photograph laid flat as a map at that height, ours through the same view and the same sums. Medians:
+
+| | Photographs | D655 | D656 |
+|---|---|---|---|
+| Fibre width, in patches of 5 km | 0.32 km | 0.24 km | 0.32 km |
+| Fibre length | 0.56 km | 1.16 km | 0.60 km |
+| Length to width | 1.75 | 5.2 | 2.0 |
+| Detail against size, power (the law: 0.67) | 0.72 | 0.66 | 0.74 to 0.78 |
+
+**Decision:** `cirrus_at` drawn anew: four sizes of fibre, 1.45 to 0.11 km wide, the smaller the longer for their width; they
+move the band's edge (a fringe) and shade its inside half as much as before; a faint grain in places instead of the regular
+ripples, which made a chequer where they crossed the fibres. At most 12 noise reads a pixel (13 before).
+
+**How sure:** the zoom of each photograph is known only as 23 to 35 mm, and the height is a median, not that day's. Taken as
+23 or 35 mm instead of 28, the photographs' widths, lengths and ratio move by up to 13%, the power between 0.68 and 0.72. Some low cloud is in the pictures. The
+bands' own size, their cover and the contrast are still chosen, not measured.
+
+**Checked:** run cir_e, 10:00, 14:00, 17:00 and 18:00, fair weather: fringed patches behind the low clouds, no shader errors.
+Not looked at: rain, storms and snow with it. Its time was not compared with D655's.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).
+
+**Revisit if:** the maps get their own cirrus height. The soundings put its top at 16 km over Guam and 12.4 km over
+Hawaii; the game draws it at 10 km everywhere.
+
+## D657: the cirrus's fibres larger and softer, after satellite pictures (2026-12-16)
+
+**Asked for:** as D656; the user then made the account the satellite pictures need.
+
+**Measured:** Landsat 8 and 9, band 9 (the cirrus band, 30 m a pixel), one scene each of Guam, Hawaii, Borneo, Sicily, the
+Sahara and Arizona, 2025 and 2026, picked for thin cirrus: 5,375 patches of 5 km, the same sums as D656's. Medians of the
+scenes' medians, with their range:
+
+| | Landsat | D656 | D657 |
+|---|---|---|---|
+| Fibre width | 0.52 km (0.33 to 0.54) | 0.27 km | 0.45 km |
+| Fibre length | 0.90 km (0.42 to 1.05) | 0.54 km | 0.87 km |
+| Length to width | 1.7 (1.3 to 2.0) | 1.9 | 1.8 |
+| Detail against size, power | 1.07 (0.85 to 1.20) | 0.70 | 1.13 |
+
+So the photographs had the shape right and the size too small: from the ground the fine hairs stand out, and the
+pictures' own sharpening adds to them.
+
+**Decision:** the four sizes of fibre 1.90, 0.80, 0.34 and 0.14 km wide (1.45 to 0.11 before), the small ones weaker. The width is
+left a little under Landsat's for the fine hairs the photographs show.
+
+**Checked:** run aur_a, fair weather, 11:00 and 15:00: softer patches behind the low clouds, no shader errors.
+
+**Back:** NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES (D655's pattern).
+
+## D659: the high clouds in moonlight (2026-12-16)
+
+**Asked for:** "Is the cirrus too grey at night you think?"
+
+**Was:** at night the cirrus and the middle clouds were held at one neutral grey (0.07 and 0.08), whatever the moon did.
+Beside the low clouds, which the moon lights blue, it looked brown.
+
+**Decision:** the same moon's light on them as on the low clouds, with more of it round the moon, where ice throws light
+forward, and the night sky's own colour without one. How much is chosen, by eye: a faint blue veil the stars show through.
+
+**Checked:** Wake Island at 23:00, facing north, runs aur_g (too faint) and aur_h, no shader errors. Not looked at: the
+middle clouds' heaps at night, a moonless night, the dusk between.
+
+**Back:** NXR_SKY_DEFINES=OLD_NIGHT_HIGH_CLOUDS.
+
+## D664 — A flag capture's words on the HUD, not their key (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Problem.** Issue 140: a captured flag showed "CQ_StringForFlagCapture +30". The label the game gives its HUD for a
+capture, and for a capture's assist, is the key of its words in the game's text table. The table has its keys hashed in
+capitals, the lookup (sub_829B3750) hashes a key as it is written, and these are the only two keys found written in small
+letters too: never found, so the HUD showed the key. Nothing of ours is on that way; it looks like the game's own fault.
+
+**Decision.** In our hook on the HUD's score events (sub_8244DE18, auto_join.cpp) a label beginning with "CQ_" is looked
+up in capitals and the HUD is given its words, in the game's language. The words end in the points ("FLAG CAPTURE +30")
+and the HUD writes the points behind every label too: the words' own are cut off, so what shows is what was awarded. A
+key without words stays as it was. Our stats still count by the game's label.
+
+**Checked.** The Beach on Wake Island captured in play: the key before (run flagtext0); "FLAG CAPTURE +30 +30" with the
+capitals alone (flagtext1); "FLAG CAPTURE +30" now (flagtext2), and in Japanese (flagtext3). All six languages' words end
+in their points. The assist goes the same way but was not seen in play (it takes a second player).
+
+<!-- D801 to D822: the temporal upscalers' work of 16 to 18 Nov 2026 (first numbered D176 to D197 on its own branch
+from 0.4.7.1), brought onto 0.4.8.12 on 16 Dec 2026 with new numbers, as D176 to D640 were taken meanwhile. -->
+
+## D801 — Temporal upscalers asked once per GPU: "not checked" is not "none" (2026-11-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** Battlefield 1943 Reborn offers AMD FSR 3.1, Intel XeSS and NVIDIA DLSS again (TekRantGaming, 16 and 17 Nov
+2026), each only where its vendor's check says it runs (`TemporalSupport`). Asking AMD's and Intel's libraries loads them
+(about 110 MB) and starts them on a driver they may never have met (D171), so the game asks once per GPU and keeps the
+answer. With `native_x_renderer_check_temporal` off the renderer reported every upscaler as unsupported, which a game
+would have kept as the answer.
+
+**What:** with the check off, `g_temporal_support` stays -1 and `TemporalSupport` returns false ("not known"), as
+before the device is made. A game asks (the cvar on) only when it keeps no answer for this GPU.
+
+## D802 — Pixel shaders that read their position in a reduced view revert that view's scale, given per draw (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** with a temporal upscaler's upscaling modes (D49, D121) Battlefield 1943's distance broke: the sea, the island and
+a far ship replaced by a stretched copy of the sky and the ship (DLSS and FSR 3.1 Quality alike; TAA and the native AA
+modes clean). Its water reads its pixel position (PsParamGen) to sample the scene's copy; the translated shaders
+reverted the whole render scale (2.5 at 3200x1800), not the reduced view's (1.67), so it read a shrunk corner of the
+copy. A first fix (16 Nov 2026, dev 5b16ebf) baked the reduced scale into the translated shaders; it cannot follow a
+live change of the mode (D804) without translating those shaders again.
+
+**What:** a pixel shader modification bit, `param_gen_reduced` (the SDK translator, sdk/src-bf spirv_translator.h and
+.cpp), set for a draw whose first target is a reduced one; such a shader multiplies its position by the system
+constant `param_gen_reduced_scale_inv` (a new float4 at the end of `SystemConstants`), which the draw path sets from
+that target's own scale. One translation and one pipeline serve every mode; a draw at the render scale keeps the
+baked scale as before (its shader is unchanged apart from the system constants' declaration). A stored modification
+keeps its bit, so a later start compiles those pipelines ahead.
+
+## D803 — Measuring the temporal upscalers: GPU time by part, the upscaler's own counts, frame bursts (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** Battlefield 1943 Reborn's upscalers were taken out twice for their frame rate (16 Nov 2026) without a
+measure of where the frame's GPU time went with them on. The chapter on graphics: count before you chase.
+
+**What:**
+- `GpuMarks` (gpu_span.h): timestamps at the frame's start, the main 3D view's first draw, its end, after the
+  upscaler, after the view's effects, at the present and after composing; the log gives the average of each part
+  every 600 frames ("GPU by part"). Never waited for: each frame's are read 8 frames later.
+- `Upscaler::TakeStats`: per 600 frames the upscaler's GPU time (a duration query around the whole upscale), its
+  history restarts, its image sized resources made, its provider's own state made (DLSS's feature, FSR's or XeSS's
+  context), and how often DLSS's depth direction turned over (DiligentCore makes the feature again for it).
+- `FrameCapture` (capture.h): `NXR_CAPTURE="<s>[x<n>],..."` and `NXR_CAPTURE_DIR`, or a request file
+  (`NXR_CAPTURE_FILE`): consecutive presented frames as BMP files, copied to staging textures and written by a thread
+  of their own once the GPU has finished them (a fence), so the frames stay consecutive and timed as in play. Tests
+  only: nothing is made without the variables.
+
+## D804 — The antialiasing and the temporal upscaler change live (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming (17 Nov 2026): changing the upscaler or its mode must apply at once, with no restart, as in
+other games.
+
+**What:** `ConfigureAntialiasing` (the start's antialiasing block, moved) runs again from `SwitchAntialiasing` at a
+present when `native_x_renderer_antialiasing` differs from the one in use: between two frames, the frame's 3D view
+done and its reduced targets brought back. With a temporal upscaler before, the GPU goes idle first, then the
+provider's own state (DLSS's feature, FSR's or XeSS's context, TAA's history) and every reduced target are let go;
+the vendors' libraries, NGX (DiligentCore's factory) and the motion vector passes stay. The new choice then makes
+only what it needs; its first view is drawn at the render scale and the next ones at the new reduced scale (D121).
+Without a temporal upscaler before or after, only the finished scene's antialiasing changes. The log says what was
+let go and how long the switch took.
+
+**Limits:** the render scale itself (a spatial upscaler, Battlefield 1943's Render resolution) is still taken at the
+start: the translated shaders bake it (D37).
+
+## D805 — NVIDIA's own DLSS SDK, pinned and checked, and the DLSS runtime in use logged (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** DiligentCore's SuperResolution module fetched DLSS from a third-party copy (DiligentGraphics/DLSS-Headers) at
+its moving `master`: DLSS 310.5.3, not from NVIDIA, not pinned. TekRantGaming (17 Nov 2026) wants the newest DLSS
+from NVIDIA's official SDK, applied so the NVIDIA app's DLSS override can work, and the version in use logged.
+
+**What:**
+- `cmake/nvidia_dlss.cmake`: NVIDIA's repository (github.com/NVIDIA/DLSS) at tag v310.9.16, each file (the headers,
+  the NGX loader library, the release runtime for this platform, LICENSE.txt) downloaded and checked by its SHA-256,
+  laid out as DiligentCore's DLSS-Headers targets (`FETCHCONTENT_SOURCE_DIR_DLSS-HEADERS`). The runtime is copied
+  next to the executable as before. The Windows DLL is signed by NVIDIA Corporation.
+- After a DLSS feature's first evaluation the log names the DLSS runtime the process loaded and its file version:
+  NGX loads ours, or the NVIDIA app's override from the driver's store. On this PC with the override on:
+  `NGX/models/dlss/versions/20318480/files/160_E658700.bin 310.9.16.0`. The model (preset) is left to NGX, as
+  NVIDIA's programming guide recommends (its defaults: K for DLAA, Quality and Balanced, M for Performance, L for Ultra
+  Performance), so the NVIDIA app can override it; no preset is offered in the game.
+
+## D806 — Object motion ignores float noise in a draw's other registers (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** with a temporal upscaler on, about 257 of Battlefield 1943's 836 draws a frame got a second, motion draw
+(D48), though only the camera moved: D120 leaves a draw to the camera's motion only when no register besides its
+matrix changed, and those draws' other registers changed in their last bits only (a light direction whose fourth
+value is a slowly growing time of day, a camera term, a counter near 1e16: a research log of the changed registers).
+
+**What:** a register counts as changed when a component differs by more than 1e-5 of its size (plus 1e-7), or a
+non-finite one differs; components above 1e6 in size are not geometry and are ignored. The log gives, per 600 frames,
+why moved draws still got a motion draw (no perspective matrix, another register changed with the commonest first
+registers, not the camera's motion).
+
+**Results** (dev build, Wake Island's carrier, 1920x1080, DLSS Quality, a slow turn): motion draws 265 to 30 a frame,
+their CPU 0.38 to 0.04 ms; 239 draws a frame left to the camera's motion (2 before).
+
+## D807 — Intel XeSS with Intel's own modes, names and ratios (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** XeSS took AMD's ratios under AMD's names: the menu's XeSS Quality ran Intel's Ultra Quality setting (1.5),
+Balanced Intel's Quality (1.7), Performance Intel's Balanced (2.0). TekRantGaming (17 Nov 2026): each upscaler's
+modes as its vendor offers them.
+
+**What:** `Upscaler::Mode` gains kUltraQualityPlus and kUltraQuality (XeSS only), and `Upscaler::Ratio` gives each
+vendor's ratios: Intel's since XeSS 1.3 for XeSS (Native AA 1.0, Ultra Quality Plus 1.3, Ultra Quality 1.5, Quality
+1.7, Balanced 2.0, Performance 2.3, Ultra Performance 3.0), AMD's for FSR (1.0, 1.5, 1.7, 2.0, 3.0). XeSS is
+initialized with the Intel setting of the same name; `xess_ultra_quality_plus` and `xess_ultra_quality` join the
+antialiasing names. The game's Upscaler mode row lists Intel's seven with XeSS, the five others otherwise; a XeSS-only
+mode becomes Quality when another upscaler is chosen.
+
+## D808 — The upscalers' cost on the renderer's thread measured, and the object motion matching made cheaper (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** with any temporal upscaler on, Battlefield 1943's renderer thread spent about 0.7 ms more a frame (2.4 ms
+native, 3.2 to 3.5 ms with DLSS, FSR or XeSS at 3840x2160), and the renderer's thread is on the game's critical path
+(the command processor waits for it at its signals, D71). The 1% lows fell (native 139 FPS, DLSS Quality 121).
+
+**What:**
+- Measured: the renderer's CPU by phase every 600 frames (draws, clears, resolves, effects, present), and the
+  upscale's own CPU (ours and the provider's call: DLSS 0.06 ms, FSR 0.08 ms, XeSS 0.12 ms an upscale). A sampling
+  profile of the renderer's thread (BF_DEV_PROFILE) put the difference in the draws: object motion's matching
+  (`ObjectMotion::Match`, `Summarize`, the constants' copies) and the camera vote's matrix search, about 13% of the
+  thread's samples and 19% in the long frames.
+- `Summarize` makes a draw's bounds (D143's per-group sums) only for a key drawn more than once last frame: a key drawn
+  once is matched without them.
+- The camera vote looks for a draw's perspective matrix first where its vertex shader kept it last time
+  (`CameraVote::FindMatrixHinted`).
+- Tests: NXR_GPU_FRAME_TIMES=<file> writes each frame's first and last GPU timestamp (the frame marks of D803), to
+  compare the frames' pacing as the GPU finishes them (what the display gets) with the game thread's frame times.
+- Found in the frame times of the 4K runs: with any upscaler nearly every slow frame on the game thread's clock is
+  followed at once by a fast one, the pair averaging the normal frame time (DLSS Quality: 101 of 102, FSR 3: 173 of
+  185). Uneven pacing between the threads, not extra work in a frame.
+
+## D809 — AMD FSR 3.1 on Linux, built from AMD's source (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** AMD ships its FSR libraries for Windows only (D116's signed DLLs), so the Linux build had no FSR. TekRantGaming
+(17 Nov 2026): FSR 3 on Linux too, tested on the ROG Ally.
+
+**What:**
+- `thirdparty/fidelityfx-fsr3-vk`: the FSR 3.1 upscaler and its Vulkan backend from AMD's FidelityFX SDK 1.1.4 (MIT,
+  tag v1.1.4, commit c6efa6bf), the SDK's last release with the Vulkan backend and GLSL shaders in source (FSR
+  3.1.4; the 2.x SDKs ship FSR as signed Windows libraries, their FSR 3.1.6 source has HLSL shaders and no Vulkan
+  backend). Only the files the upscaler needs; its README lists them and the one change to AMD's files.
+- `cmake/fidelityfx_fsr3_vk.cmake` (Linux only): builds a glslangValidator from DiligentCore's glslang as a host
+  tool, makes the shaders' permutation headers with `cmake/ffx_glsl_permutations.py` (what AMD's Windows only
+  FidelityFX_SC.exe does: every option permutation, wave 32 and 64, 16 bit or not, the reflection tables), and
+  builds the upscaler as a static library linked into the game. Linux's 4 byte `wchar_t` makes AMD's private context
+  larger than its default room: `FFX_SDK_DEFAULT_CONTEXT_SIZE` is set to twice AMD's. A force included header gives
+  the few Microsoft C library names AMD's code uses; volk's pointers serve the backend's direct Vulkan calls.
+- `src/fsr_source.cpp`: the same `Fsr` class as the Windows path (fsr.cpp) over AMD's low level API
+  (`ffxFsr3UpscalerContextCreate`, `ffxGetInterfaceVK`): one context for every mode (D804), made again only for
+  another output size or flags; FSR 4 is offered on Windows only. The Linux build defines
+  `NATIVE_X_RENDERER_FSR_SOURCE`, not `NATIVE_X_RENDERER_FSR` (AMD's library and frame generation's).
+- Three faults on the ROG Ally (RADV) on the way, each reproduced with a small test on lavapipe or on the Ally:
+  AMD's Vulkan backend packs its arrays at 4 byte boundaries in its scratch memory and Clang stores to them with
+  16 byte aligned moves (a fault in the first context's setup, which the game's exception handler then retried
+  forever): the arrays are laid out at 16 bytes now, and the context's storage is 16 byte aligned. The shaders
+  declared resources they never use, which AMD's optimised build drops and its binding tables do not know (the
+  context was refused): the generator keeps only the resources the entry point uses. And the reactive mask pass's
+  shader writes AMD's deprecated auto composition output, absent from AMD's table: its name is added (the pass is
+  never run here). The vendored folder's README lists the three changes to AMD's files.
+
+## D810 — NVIDIA DLSS on Linux (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** DiligentCore enabled its DLSS provider on Windows only, although NVIDIA's DLSS SDK (D805) ships a Linux x86-64
+NGX library and DLSS runtime and the Vulkan provider has nothing Windows specific.
+
+**What:** DiligentCore patch 0013 builds the Vulkan DLSS provider on Linux, linked with libdl; `cmake/nvidia_dlss.cmake`
+already fetches NVIDIA's `libnvsdk_ngx.a` and `libnvidia-ngx-dlss.so.310.9.16` (checked by hash) and copies the
+runtime beside the program, and the AppImage takes it along (NGX loads it from the program's folder). On a GPU or
+driver without NGX its initialization fails and DLSS is not offered, as on Windows.
+
+**Not tested** on a Linux NVIDIA GPU (none here); on the ROG Ally (AMD) DLSS must stay unavailable without harm.
+
+## D811 — A camera cut starts the temporal upscalers' history again (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the upscalers' history was started again only after a frame without the 3D view (menus, loads, the deploy
+screen). A camera cut with the view on both sides (the kill cam, a spawn camera, a spectator's or a scripted camera)
+went to DLSS, FSR and XeSS as motion: the reprojection across the jump carried parts of the last place's picture into
+the new one. A picture tour (camera cuts between random spots of Guadalcanal, run t1_guad_dlssquality, spot 2) showed
+the sea dark for four frames after a cut with DLSS, and normal at once with native. NVIDIA's and AMD's guides ask for
+a reset at a cut.
+
+**What:** two signs of a cut, either one starting the history again (the motion vectors zero, as after a load):
+- The camera vote collapses (renderer.cpp, before the upscale): Battlefield's views come without a camera matrix (the
+  view hook's is never there: "0 views compared"), so the camera's motion is the vote's alone, and across a jump the
+  new place's draws have no match in the last frame; the winner is then the few draws that move with the camera (the
+  sky, the weapon), voting for a still camera (its largest move in the tour runs: 0.000). Hundreds of draws agree in a
+  normal frame: the winner's votes under an eighth of their recent average (at least 32), while the winner is a
+  still camera (in a fast turn toward the sky the votes fall quickly too, but the winner turns), is a cut, and the
+  average starts again from the new count (one cut per jump, not one a frame while the old place's average decays).
+- The reprojection moves the picture by more than 0.6 in normalized device units (30% of its width, a turn of about
+  25 degrees in one frame): the median move of a 3 x 3 grid of points at several depths (with the view's matrix those
+  of 40 and 200 units' view distance; without it, as here, a spread of depth values in both depth directions), the
+  larger of the view's and the vote's (`Upscaler::Apply`). Its first version took its depths from the view's matrix
+  alone and measured 0 for every frame of Battlefield, which has none.
+The periodic upscaler log counts the cuts and the largest move; the first eight cuts are logged.
+
+## D812 — A mesh drawn in many places is left to the camera's motion (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** with an upscaler, object motion (D48) matches every depth writing draw of the main view with the last frame's
+and draws the motion of those that moved. On land most of the view's draws are plants and grass, many draws of one
+mesh (up to 125 of one key), and their wind animation changes their constants every frame (one value per plant, so
+not a register the view shares): every plant moved. On Guadalcanal that was 200 to 600 motion draws a frame and up to
+2.7 ms of matching a frame on the RTX 4070 Ti's PC, 578 motion draws and 4.8 ms of matching on the ROG Ally, where
+the game ran at 46 FPS with FSR against 51 native (runs m1_jeep_*, m2_plane_fsrquality, a7_guad_*). The timing runs
+on the carrier, with about 30 motion draws, had not shown it.
+
+**What:** a key drawn more than 16 times last frame is not matched: its draws keep the camera's motion, as most games
+give foliage. Match counts the key first and keeps nothing of such a draw's constants (an entry without constants,
+only for the count next frame). The periodic log counts these draws.
+
+## D813 — A draw changed in one or two registers without a matrix of its own moved with the camera (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** after D812, 168 motion draws a frame on the ROG Ally on Guadalcanal were draws that changed but had no
+perspective matrix of their own (the camera's is in the view's shared registers), so the camera vote could not
+confirm that only the camera moved (D120). Most changed in one or two registers: a value that follows the camera
+(a distance, a fade), not an object's motion (a world matrix is 3 or 4 registers, a skeleton dozens).
+
+**What:** such a draw (no matrix of its own, one or two registers changed outside the shared ones) keeps the camera's
+motion and gets no motion draw. The periodic log counts them.
+
+**Results** (ROG Ally, FSR 3 Quality, Guadalcanal, the same spot): motion draws 578 to 121 a frame, matching 4.8 to
+2.2 ms, frame interval 21.6 to 18.6 ms (native: 19.4 ms). The Ally's renderer thread bounds its frame rate there.
+
+## D814 — A temporal upscaler chosen in a match on plain antialiasing starts at once (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** a review found that the scene resolve's live antialiasing change (D41, older than D804) still took every new
+setting, a temporal upscaler's too: it recorded the name as the one in use without starting anything, so the
+present's SwitchAntialiasing (D804) saw no change and the upscaler waited for the next start. The scripted live
+switch test set the setting inside SwitchAntialiasing itself and so never met it. The same read copied the setting's
+string without the settings' lock while the menu's thread may write it (a long name such as xess_ultra_quality_plus
+lives on the heap: a copy during the write reads freed memory).
+
+**What:** the resolve takes only plain antialiasing as before (the same moment, as in 0.4.7.1); a temporal name is
+left to SwitchAntialiasing. Both read the setting through the settings' registry, under its lock.
+
+## D815 — The GPU marks only while a temporal upscaler runs (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** D803's GPU timestamps by part were written every frame in every mode (up to 7 a frame and their reads),
+which 0.4.7.1's plain antialiasing never did. Native must stay as 0.4.7.1.
+
+**What:** the marks are written only while a temporal upscaler runs, or always when a test asks (NXR_GPU_FRAME_TIMES or
+NXR_GPU_MARKS=1). Their periodic log line is left out when nothing was measured.
+
+## D816 — D813 leaves a world matrix that only moved to object motion (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** D813 counted any draw without a perspective matrix of its own that changed in one or two registers as the
+camera's motion. A world matrix that moves without turning changes only its translation: one register (a fourth row)
+or two (the w of two rows, on flat ground). A vehicle driving straight would have lost its motion vectors and
+ghosted.
+
+**What:** a translation's change keeps the draw's motion draw: a register changed only in its w within three registers
+holding a rotation (orthogonal rows or columns, scaled per axis or not, none near zero: a 3 x 4 matrix's rows), or
+changed only in x, y or z with w 1 right after such three (a 4 x 4 matrix's fourth row). The rest of D813 stands.
+
+**Results** (Guadalcanal, FSR 3 Quality): about 55 more motion draws a frame (153 to about 207, 0.22 to 0.28 ms), the
+same with the camera still or turning. They change as a translation does; whether they are objects that move or
+positions kept relative to the camera was not settled: a motion draw is right for both, so they keep it.
+
+## D817 — Small: the cut test's arrays fixed, the scene's targets forgotten at a switch (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**What:** D811's move measure ran once or twice an upscaled frame with two heap vectors: now fixed arrays. A live
+switch away from a reduced view frees its targets (D804): the scene colour and depth pointers that may point at them
+are cleared there too (the next view finds them again).
+
+## D818 — Object motion's matching a little cheaper (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** on Guadalcanal with an upscaler the renderer's thread, not the GPU, sets the frame rate (FSR 3 Quality to
+3840x2160 on an RTX 4070 Ti: 6.9 ms a frame against native's 4.7, the GPU idle over 1 ms in 60% of frames), so its
+1% lows fell below native's. Timed by part, the matching was about 1.0 ms a frame: the view's shared registers
+0.09 ms, the runs 0.08, the hash and bounds 0.40, the copy for the next frame 0.07, the comparisons 0.33.
+
+**What:** the view's registers and the runs in one pass, a register compared as two 64 bit words; the runs copied
+whole for the hash; no hash or bounds for a key drawn once last frame (compared whole instead); each bounds group's
+range found once instead of a 64 bit division a constant. Matching unchanged in what it finds.
+
+**Results:** matching 1.06 to 0.98 ms a frame on Guadalcanal (FSR 3 Quality): small. The renderer's thread still
+costs about 7.1 ms a frame with an upscaler there against native's 4.7 (draws 5.8, resolves 0.6, the upscaler and
+effects 0.5), and the 1% lows on land stay a few percent under native's.
+
+## D819 — Object motion and the camera vote on a thread of their own (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** with an upscaler on land the render thread sets the frame rate (D818), and the jittered draws' matching,
+camera vote offers and motion checks were 1 to 1.5 ms of its 7 ms a frame on Guadalcanal, so the upscalers' 1% lows
+fell a few percent under native's there although their averages were 10% above.
+
+**What:** each jittered draw that writes depth is queued (in batches of 32) with a copy of what its matching reads
+and its motion draw needs: its float constants and their registers, the system, bool/loop and fetch constants, its
+pipeline state, viewport, scissor and index buffer. One worker thread matches and votes them in the draws' order (the
+same order, so the same results as before), and keeps those that moved. The render thread waits for it only where it
+reads what it found: the camera vote taken (TakeCameraVote), the motion drawn (DrawObjectMotion), the world's depth
+range, the frame's end and the stats; the moved draws' motion draws are made there, on the render thread, as before.
+Native (no jitter) queues nothing and starts no thread.
+
+**Results** (Guadalcanal, 3840x2160 output, RTX 4070 Ti, a scripted turn; GPU frame ends; runs p10): the same matches
+and motion draws as before (701 moved, 204 motion draws, 293 left to the camera's motion a frame); draws 5.8 to 4.9 ms
+a frame on the render thread. Native 121.5 and 124.1 FPS, 1% lows 115.0 and 117.6; FSR 3 Quality 152.9 and 152.8,
+127.2 and 125.8; DLSS Quality 138.5, 129.6; XeSS Quality 147.0, 126.7 (before: 137 to 141 FPS with 1% lows 109 to
+114). A first version waited for the thread at every draw (the motion settings are set before each one) and drew
+42 FPS: it waits only when they change.
+
+## D820 — Measuring the upscale's cost truthfully (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the render thread's phase timers nest (the upscale and ambient occlusion run inside a resolve) and each added
+its whole time to its phase and to the render thread's total: the upscale was counted twice, and the ROG Ally's FSR
+runs seemed about 2.6 ms a frame heavier on the render thread than they were. And the upscaler's one GPU span covers
+the motion vectors, the provider and the output's copy together: FSR 3.1 alone measured 3.8 ms on the Ally's GPU
+(1280x720 to 1920x1080, a small benchmark), the span about 7.3 ms.
+
+**What:** a timer inside another counts once (its own phase only; the total takes the outermost). Object motion's
+log adds the render thread's wait for the motion thread (D819) and the time making the motion draws. A second GPU
+span measures the provider's own call (FSR's and XeSS's with the depth copy before it), logged beside the whole one.
+
+**Results** (Ally, FSR 3 Quality, Guadalcanal, 1920x1080): the render thread's extra over native about 2.1 ms a frame:
+the motion draws 1.2 ms, making them 0.57, FSR's call 0.32; waiting for the motion thread 0.06. With FSR 3 Quality the
+Ally is bound by its GPU there (about 20.7 ms a frame against native's 19.2). The provider span is not yet measured.
+
+## D821 — Motion draws map their shared buffers only when they change (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**What:** the system, bool/loop, fetch and motion constants every motion draw shares are mapped again only when a draw's
+differ from the last motion draw's (the first maps them all: the scene's draws used the same buffers). Small: on the
+Ally the motion draws 1.24 to about 1.2 ms a frame.
+
+## D822 — A draw after a sparse bind of the mirror binds and commits again (2026-11-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** on the ROG Ally (radv) about one FSR 3 spawn in five on Guadalcanal ended in a GPU page fault and a hung
+game ("GPUVM fault ... CLIENT_ID: SQC (data)", the context lost). RADV's hang report (RADV_DEBUG=hang) named one of the
+game's own draws, its descriptors read through a pointer that never belonged to any object, right after a draw whose
+indices came from the guest memory mirror. The mirror's sparse binds (D174) flush the context: DiligentCore submits the
+command buffer, then binds. The draw path keeps the targets, viewport and committed shader resources of the last draw
+(D30, D81, D82, D111) and binds or commits only what changed; nothing told it about the flush, so a draw sharing the
+last one's binding set after a bind ran in a new command buffer with no descriptor sets bound. The binds come in bursts
+when the mirror grows, as it does at a spawn (98 to 163 MB); both faulting runs had grown it during a 4 s stall there.
+
+**What:** `GuestMemory::mirror_binds` counts the binds recorded; a draw that sees a new one binds its targets, sets
+its viewport and commits its shader resources again (`TargetsChanged`). The binds come before the draw's binding in
+the recorded order (its uploads, the resolves written into the mirror), so the draw that follows is the first in the
+new command buffer to need them. Without a sparse mirror nothing changes.
+
+**Results** (ROG Ally, FSR 3 Quality, Guadalcanal, 1920x1080, a spawn each): before, 4 GPU page faults in 20 runs with the
+sparse mirror and none in 16 without it; with this change none in 20 with the sparse mirror (runs a24 to a27).
+
+## D823 — No infinity or NaN into the temporal upscalers' inputs or TAA's history (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** a code audit by the renderer stability work found two ways a value that is not finite reaches every temporal
+upscaler. The motion vectors divided by the last frame's w unguarded: a point at or behind the last frame's camera
+plane (beside the camera, a respawn) gave an infinity or a NaN in the RG16F motion texture that DLSS, FSR 3.1, XeSS,
+TAA and frame generation read. FSR's and XeSS's depth copy did not keep the depth within 0 to 1 (the first-person
+weapon's own depth range can leave it). And TAA's history was made without initial data, its first frame relying on
+`mix(history, color, 1.0)` (a NaN times 0 is a NaN), with NaNs removed only by `max` and `clamp`, which SPIR-V leaves
+undefined for a NaN (NVIDIA drops it; AMD, Intel and RADV may keep it): one NaN texel kept in the history spreads
+through the bilinear reads into a lasting black blob.
+
+**What:**
+- The motion vectors: no motion where the last frame's w is 1e-6 or less; a result that is not finite is no motion;
+  at most a screen's width and height. The depth they read is kept within 0 to 1 (the far plane where not finite).
+- The depth copy: within 0 to 1, the far plane where not finite.
+- TAA: the colour, the neighbourhood, the history and the motion are cleaned (not finite: 0, else within 0 to 65504;
+  motion within a screen); with no history (the first frame, a reset, a pixel from outside the view) this frame's
+  colour is written as it is and the history is not read into it.
+- The finiteness test is a bit test (every exponent bit set), as our GLSL is compiled without NaN-preserving controls
+  and `isnan()` may be folded away.
+
+## D824 — The temporal upscalers given the world's depth, and each depth read with its own range (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** Battlefield 1943 clears the depth before it draws the first-person weapon (D162, D489). The upscale runs at the
+frame's end, so on foot the view's depth there held the weapon alone. Three things read it:
+- The motion vectors took every world pixel for the far plane: turning was right, but moving was not. Walking,
+  strafing, driving or flying, near things got no parallax and DLSS and FSR 3.1 dragged their history along.
+- The objects' own motion (D48) is depth tested equal to what each draw wrote. Against the cleared depth it was drawn
+  for none of the world's objects, so moving soldiers, vehicles and planes had only the camera's motion.
+- DLSS, FSR 3.1 and XeSS were given a depth with no world in it.
+
+A second fault, even without the clear: the stored depth went back to the projection's z with one range, the last
+jittered draw's. In Battlefield 1943 that is the first-person weapon's own (1.0 to 0.0133, against the world's 0.0047
+to 0, run t05). Every world pixel came out at the far plane with it, in the camera tour too.
+
+**What:**
+- A full-screen pass (`kCombinePS`) writes the nearer of the view's depth and the world's copy from before the clear
+  (D162's R32_FLOAT copy of the same target, made every frame while a temporal upscaler runs) as depth, into a target
+  of the view's depth format. The motion vectors, the objects' motion's depth test, FSR's and XeSS's depth copy and
+  DLSS read it in place of the view's. It is skipped (the view's depth as before) without a copy of this frame, with
+  host MSAA, or if the pass cannot be made.
+- The motion vectors and the depth copy take a stored depth back to the projection's z with the world's range (the
+  camera vote's) where the value lies within it, else with the last jittered draw's.
+- `native_x_renderer_upscaler_world_depth` (on, read every frame): off gives the view's depth as before.
+- The upscaler's log line counts the upscales given the world's depth.
+
+**Cost:** one full-screen depth write at the render size.
+
+## D825 — A reactive mask for the temporal upscalers (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** no provider was given a reactive mask. AMD's FSR 3.1 guide asks for one wherever blended draws lack motion of
+their own. NVIDIA's DLSS takes the same as its bias-current-colour mask, and Intel's XeSS as its responsive pixel mask.
+Battlefield 1943's smoke, dust, fire, explosions, muzzle flashes and tracers are blended draws with no motion vectors:
+the upscalers blended them with their history at the camera's motion, which leaves ghosts and smears them.
+
+**What:**
+- At the end of the view's opaque draws (the profile's depth copy for the ambient occlusion, after it), the view's
+  colour is copied (`Upscaler::KeepOpaque`).
+- At the upscale point, before our own passes (the late sky, the fog, the weather, the lens), `Upscaler::MarkReactive`
+  writes an R8 mask at the render size: the largest channel's change since then, times
+  `native_x_renderer_reactive_scale` (2.0), at most 0.9 (AMD's ceiling). It is 0 where the view's depth is nearer than
+  the world's copy from before the first-person weapon's draws (D162): a pixel drawn over with depth (the weapon) is
+  not a blend.
+- FSR 3.1 (AMD's library on Windows, the SDK's source on Linux) takes it as its reactive mask. DLSS takes it as its
+  bias-current-colour mask unless `native_x_renderer_dlss_bias_mask` is off.
+- It is 0 on the sky too: Battlefield 1943 draws its sky after the opaque end, so every sky pixel changed. With the
+  sky reactive, the history was taken from what is thin against it (the power lines, the palms' fronds; Wake Island,
+  run t17's mask). The sky is where the world's copy still holds the far plane's depth (the vote's far value).
+- `native_x_renderer_reactive_mask` (on, read every frame) turns it off for all. The upscaler's log line counts the
+  masks made, and `NXR_STAGE_DUMP` writes the mask (`reactive`) with the frame dumps.
+
+**Cost:** one colour copy and one full-screen pass at the render size.
+
+**Not covered:** XeSS's responsive mask needs its context made with the flag for it; TAA does not read the mask yet.
+
+## D826 — With a temporal upscaler the lens goes over the upscaled image (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** the lens pass (rain drops, frost, the wind's sway, the edge, the cloud's buffet, a shove, the window glass's
+reflection) ran on the view's colour at the render size before the temporal upscale. Drops and frost are fixed to the
+screen, and the sway moves the whole picture. None of it is the world's motion, but the upscalers took it with the
+camera's motion vectors, so drops were dragged across the screen as ghosts while the camera turned.
+
+**What:** the lens is now `ApplyLensPass(target)`. Without a temporal upscaler it runs where it did, on the view's
+colour. With one, the upscale point only marks it, and `UpscaleScene` runs it on the upscaled image, before the
+motion blur (where it was against the other passes). The shader takes its size from the target and reads the glass
+mask and the depths by normalized coordinates, so it is the same at either size. A frame whose upscale did not run
+draws it on the view's colour. The mark is cleared at the frame's end.
+
+**Cost:** the lens at the output size: its pixels are 1.8 times as many at Quality (it runs only in rain, frost, wind
+or behind glass).
+
+## D827 — The world nearer than its projection's z 0 plane (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** D824 gave the motion vectors the world's depth, but a sideways fly-by on Wake Island (run t19, motion vectors
+dumped) still showed no motion on the ground at all, with D824 on or off. Only the objects' own motion draws (D48:
+the palms, the bushes, the grass) moved. The camera's reprojection was right (run t21 logged it: the translation is
+there). The depth was not:
+- Battlefield 1943's world projection (the camera vote's) has its z 0 plane at about 21 m (near 21.34, far 6000), and
+  nothing nearer is clipped. Its stored depth runs from 0 (the far plane) to 0.0047 at 21 m, and above that for
+  everything nearer: up to 0.014 under the camera. That was 43 % of the picture in t21's world depth dump.
+- D824 read a stored value with the world's range only inside 0 to 0.0047. Everything nearer was read with the
+  first-person weapon's range (1 to 0.0133) and clamped to the far plane, so it had no parallax.
+- FSR's depth copy clamped the same values to 0, so FSR saw everything within 21 m at one depth. Its camera's near and
+  far came from the view's matrix, not the world's projection.
+
+**What:**
+- The draw path keeps the world's projection (a, b, px, py) beside its depth range, and the weapon's (the last
+  offering draw that is not the world's) with its range (`DrawPath::VoteProjection`). They reach the upscaler with
+  the world's depth.
+- The motion vectors and the depth copy tell a world pixel by the world's copy: D824's combined depth holds exactly
+  that value there. A world pixel's z comes from the world's range and is not clamped below 0. The reprojection is a
+  projective matrix and takes a z below 0 as it is. The weapon's pixels are read as before.
+- The depth copy (FSR, XeSS, TAA) writes each pixel's distance in one ordinary projection: near 0.1 m, the world's far
+  plane. The world's distance is b / (z - a); the weapon's comes from its own projection and range. FSR's camera is
+  given the same near, far and the world's field of view.
+- DLSS takes the combined depth as it is. Its values are monotonic, and DLSS reads depth only by comparison.
+
+**Cost:** one more texel read in each of the two passes.
+
+## D828 — The motion blur reads the world's depth, and under an upscaler its motion vectors (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** the motion blur's camera motion read the view's depth. It had two of the faults D824 and D827 fixed for the
+upscalers:
+- On foot the view's depth at the end holds only the first-person weapon (D162, D489). Every world pixel read the
+  cleared value, the far plane, so the blur came from turning alone: no blur from moving.
+- Anything with a projection z below 0 (the world within about 21 m: D827) was taken for the weapon and had no
+  camera blur at all, in vehicles too.
+
+Also, under a temporal upscaler the blur's own object motion drew nothing. The upscaler's object motion had already
+taken that frame's motion draws, so moving vehicles and soldiers had no blur of their own there.
+
+**What:**
+- The blur's camera motion pass reads D162's world depth copy, taken this frame at the depth's size. Where the view's
+  depth is nearer than the copy it is the weapon, and gets no camera motion, as before. Elsewhere the world's depth
+  is read with the world's range and not clamped below 0.
+- Under a temporal upscaler the blur takes the upscaler's motion vectors of the frame and draws none of its own. They
+  hold the camera's motion with the world's depth and the objects' own motion, in the same convention and at the
+  depth's size. This saves a full-screen pass. Without an upscaler, the blur's own object motion is drawn as before.
+- `native_x_renderer_motion_blur_world_depth` (on, read every frame) turns both off. The blur's log line says whether
+  the world's copy was read and how often the upscaler's vectors were taken.
+
+**Cost:** with the blur on and no other pass that needs it, D162's depth copy (one full-screen copy). Under an
+upscaler the blur's velocity pass is saved.
+
+## D829 — The reactive mask's opaque colour kept after the decals, before the sky dome (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** D825 kept the opaque colour at the profile's depth copy for the ambient occlusion. Battlefield 1943 draws
+after that point:
+- the terrain's decals (the tyre tracks on the roads, D243);
+- the sea's surface;
+- then its sky dome, the sky's layers, and the blended effects (muzzle flashes, bullet impacts, smoke).
+
+The mask took all of them for blended effects. In the Wake Island fly-by (run t22) the roads were marked at 0.9,
+and on the carrier (run t30) the whole sea was too. There the upscalers keep no history, so the jittered picture
+shows through as shimmer.
+
+**What:** the draw path calls a hook once a frame just before the game's first sky dome draw (vertex shader
+00AB67BFF5297087, `DrawPath::SetBeforeSkyDome`). The renderer keeps the opaque colour again there. A frame without
+the game's dome (the renderer's own sky) keeps D825's.
+
+**Results:**
+- t28: the roads and the shoreline are out of the mask.
+- t29 against t30: away from the weapon, 0.6–1 % of the picture is marked instead of 6 %. The muzzle flash and the
+  bullet impacts are still marked.
+
+`native_x_renderer_reactive_after_decals` (on) turns it off.
+
+## D830 — The reactive mask leaves out the first-person weapon by its distance (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** D825 found the weapon where the view's depth is nearer than the world's copy. On the carrier (run t29) the
+weapon was marked at 0.9 all over, so DLSS and FSR kept no history on it. The world's copy already held the weapon's
+depth (0.17 to 0.22): its depth is drawn before the opaque end and its colour after it.
+
+**What:** a pixel nearer than `native_x_renderer_reactive_weapon` (1.0 m) gets 0. Its distance comes from the world's
+projection and depth range (D827). For the weapon's depth that gives the same distance as the weapon's own
+projection: 0.45 m both, in t29. The test only applies once the vote's projection is known.
+
+**Cost:** none to speak of (one division in the mask's pass).
+
+## D831 — The ground probe's answer is taken once, and the camera's ask waits for it (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** `GroundProbe` (the developer tour, the memory dump's lines) and D205's `CameraGround` (the turned shadows'
+pivot) share one probe. Once an answer to `GroundProbe` came back, `CameraGround` found the probe free. It put its
+own id in at once, so the asker read an answer under another id. It never matched its answer and never asked again.
+
+The camera asks every frame while the turned shadows run, as in every storm. The developer tour then stood still
+there (runs t36 and t37: no spot in 68 s, with this build and with the one before it).
+
+**What:**
+- `GroundProbeResult` takes the answer: it is read once.
+- `CameraGround` asks only when no answer waits to be read.
+
+## D832 — DLSS's model can be chosen (render preset), NGX's default kept (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** uncapped at 4K on an RTX 4070 Ti (runs p13 and p14), DLSS Quality ran *slower* than native: 101 FPS
+against 110.
+- NGX's own work is 3.06 ms a frame (the median of the renderer's 600-frame lines), with its default model for
+  Quality, the transformer preset K. Our passes around it add 0.28 ms.
+- Rendering at 2560x1440 saves only about 1.8 ms of the view and 0.7 ms of the post-processing.
+
+NGX chooses the model by mode, and DiligentCore gave no way to hint another one.
+
+**What:**
+- DiligentCore patch 0018: `SuperResolutionDesc::DLSSRenderPreset`, set as NGX's render preset hint for every
+  quality mode before the feature is made.
+- `native_x_renderer_dlss_preset` takes a letter (E, F, J to M). Empty means NGX's default. A change makes the
+  feature again at the next upscale.
+- The log line after the first upscale names the preset asked for.
+
+**Measured** (4K, Quality, NGX's own time):
+
+| Preset | NGX's own time |
+|---|---|
+| K (default) | 3.06 ms |
+| M | 2.75 ms |
+| E (the deprecated CNN) | 3.35 ms: NGX 310 apparently does not honour it |
+
+**Default:** NGX's own, since NVIDIA recommends K for Quality. M is the lighter choice for a GPU where Quality costs
+more than it saves.
+
+The NVIDIA app's override, where set, still wins over the hint.
+
+**Also (tests only):** `NXR_JITTER_SIGN=<x><y>` flips the jitter FSR, XeSS, the TAA and DLSS are given. Still-camera
+runs against native (t46 FSR, t86 DLSS): the shipped signs are as sharp as native; the other three blur.
+
+## D833 — The camera vote in the world's clip space: a plane's motion vectors (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** flying a Corsair with DLSS or FSR, the sky had motion vectors of 30 to 85 px a frame in level flight, where
+the picture barely moved (run t55: fetching the last frame along the vectors was 4x worse than along none). Temporal
+upscalers smear what such vectors point at.
+
+Battlefield 1943 draws with two projections in a plane:
+- the world's: z 0 plane at about 50 m, far plane 6000 m, depth 0.002 to 0;
+- a near partition: 0.1 m to 18.5 m, depth 1 to 0.0054 (what is near the cockpit).
+
+The camera vote (D118) takes each draw's `last matrix x this one^-1`. Both kinds of draw offered the same camera
+motion (1 m forward a frame), each in its own clip space. Two near-partition draws outvoted the one world draw, and
+their matrix applied to the world's depth meant a zoom of about 5% at the far plane.
+
+**What:** `CameraVote::Offer` reads each draw's projection (a and b of clip z = a x view z + b, in double).
+- A draw whose far plane is beyond 20 m is the world's: its projection is kept, across frames.
+- Any other draw whose projection differs from the world's: its reprojection is taken into the world's clip space,
+  C r C^-1, where C maps its z row to the world's. The x, y and w rows of both projections are the same.
+- That z row is then rebuilt from the w row and the point's homogeneous 1, which a rigid motion keeps: the
+  conversion multiplies its rounding by the ratio of the two b's, about 500.
+
+A draw that moves with the camera (the weapon on foot) offers the identity, which this leaves the identity.
+
+**Measured** (fetching the last frame along the vectors against along none, mean absolute luma error, lower is
+better):
+
+| Run | Along none | Along the vectors |
+|---|---|---|
+| Plane, before (t55) | 2.6 | 9.8 |
+| Plane, after (t59) | 2.2 / 1.8 | 0.9 / 1.0 |
+| On foot turning, after (t60) | 4.2 / 7.6 | 1.6 / 2.0 |
+
+In flight, all three offers now agree (0.9802 on the diagonal: 1 m forward).
+
+**Also:**
+- The stage dump of the motion vectors keeps the two halves' own bits (they pass any picture's range). The upscaler
+  run's `tools\bgra_png.py` draws them and saves them as `.npy`.
+- `NXR_VOTE_LOG=<from view>,<views>` (tests): each draw's offer in those views, with both frames' projections.
+
+## D834 — The reactive mask from the frame's first effect draw: the sky included, a plane's nose left out (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** D829 compared the final colour with the colour kept just before the sky dome. Two things were wrong in a
+plane (runs t63 to t68):
+- The sky's pixels were always 0, as the sky is drawn after that point. So flak, tracers, smoke and flashes against
+  the sky, nearly everything in air combat, had no reactive mask.
+- The plane's own nose and cockpit (its near partition, D833) are drawn after D829's copy. That copy is made at the
+  dome's vertex shader's first draw, E059F66662ECF0A4 (the dome into the effects layer), and the near partition comes
+  between it and the main dome. Their depth is in the world's copy and they are 1.2 m away, beyond D830's 1 m weapon
+  test. The opaque nose was marked up to 0.3, so DLSS
+  and FSR kept little history on it in every flight.
+
+**What:** the colour is kept again just before the frame's first effect draw after the sky dome. The effects are
+D195's particle shaders, the same on every map: smoke, dust, spray, fire, flashes and tracers.
+- E20CB2628975A77D counts only into the effects' half-size layer: at the output's size it also draws Wake Island's
+  painted clouds (D249).
+- The mask is the change since that copy, for every pixel, the sky's included.
+- A frame without an effect draw has a mask of 0: nothing the game blends was drawn.
+
+What is drawn before the first effect is the picture the history should keep: the decals and glows after the opaque
+end, the sea, the sky, and a plane's near partition. D825's and D830's weapon tests stay.
+
+**Measured:**
+
+| Run | What | Mask (mean) |
+|---|---|---|
+| t70, on foot on the carrier, firing | the muzzle flash and its smoke marked, against the sky as well; the weapon not | 0.003 to 0.04 a frame |
+| t29, before D830 | the weapon was marked too | 0.12 to 0.24 a frame |
+| t71, flying | the sky clean | 0 |
+
+A propeller's disc is drawn before the first effect, so it is not marked. Its history blends the blade positions into
+a steady disc, as before.
+
+Two shaders that draw only while firing, at the output's size after the dome, also count as effects:
+1AA831CDF5B75782 (a muzzle flash on foot, added) and CECF4C44CCC81788 (a plane's guns). `NXR_EFFECT_SCAN=1` (tests)
+logs each blended draw after the dome without depth writes once; `=2` logs every draw.
+
+**Open:** a plane's tracers (FA31CE97682E5DF1, 42 vertices) are drawn with the plane's near partition, before the main
+dome. That is after E059F66662ECF0A4 (the dome into the effects layer, the dome's vertex shader's first draw, where
+D829 kept its copy) and before 8ABF56776060E64C. They are in this copy, and they were in D829's, so neither marks
+them. Marking them would take the draw itself written into the mask. In DLSS's output (run t73) they show no trail.
+
+`native_x_renderer_reactive_before_effects` (on) gives back D829's mask when turned off.
+
+**Cost:** one copy of the view's colour in a frame with an effect, in place of D829's copy before the sky (no longer
+made while this is on). In a frame without an effect, no copy, and the pass is skipped (the mask cleared).
+
+## D835 — The weather's particles in the reactive mask (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** in a blizzard on Wake Island (gmhost's `blizzard` preset, runs t87 to t89, the same camera spots), the
+upscalers faded the falling snow and FSR smeared it into trails:
+
+| Run | Bright pixels in the sky |
+|---|---|
+| Native | 9.2 % |
+| DLSS Quality | 6.2 % |
+| FSR 3.1 Quality | 4.7 %, with long trails behind the flakes |
+
+The near rain and snow are the renderer's own GPU particles (D434 to D437, `WeatherParticles`), drawn at the upscale
+point after the fog. That is after the reactive mask is made: MarkReactive has to come before the fog, which changes
+every pixel. The particles have no motion of their own, so the upscalers took them into their history like the ground
+behind them.
+
+**What:**
+- Just before the weather's particles draw, while an upscaler makes a mask this frame, the colour is kept. It goes
+  into D834's copy, which is finished with by then.
+- After they draw, their change since the copy is added to the mask. The mask's own shader does it, with no depths
+  and the copy as its reference, blended by max.
+- The copy is made only while the weather wants particles (rain, snow or wet surfaces).
+- `native_x_renderer_reactive_weather` (on) turns it off.
+- The renderer's 600-frame line counts the frames it was added in.
+- `NXR_STAGE_DUMP` also writes `input` (the colour the upscaler is given) and `mask` (the mask as given).
+
+**Checked:**
+- Runs t91 and t92 (the same spots): DLSS Quality 7.3 % bright pixels, its flakes like native's.
+- FSR's count is unchanged (4.5 %), but its trails are gone. Its flakes are crisp, and the stippled ones are noisier,
+  drawn at the render size.
+- Runs t93 and t94 (stage dumps): the mask is 0.11 on average in the sky, and up to 0.9 on the flakes.
+- In weather the scene's colour is RGBA16_FLOAT, so the dumps' 8-bit pictures of it are white where it is over 1.
+  DLSS and FSR were both made again for the float colour (HDR) when it changed.
+
+## D836 — The upscaled view's mip bias as both vendors give it: log2(render / display) - 1 (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** D49 gave the view drawn below the output's size the mip bias log2(render / display): -0.585 at Quality,
+-1 at Performance. Both vendors' guides ask for one more level:
+- NVIDIA's DLSS programming guide, section 3.5: `NativeBias + log2(Render XResolution / Display XResolution) - 1.0`
+  (its example: -2.0 in Performance mode).
+- AMD's FSR 3.1 upscaler guide, "Mipmap biasing": `log2(renderResolution/displayResolution) - 1.0`.
+
+Without that level, the textures were sampled one mip coarser than the upscalers expect. They had less detail to
+bring back, and came out softer than native.
+
+**What:**
+- `native_x_renderer_upscaler_mip_bias` (-1.0) is added to D49's bias in the reduced view's draws: -1.585 at
+  Quality, -2 at Performance. It is clamped to -2 to 0, and 0 gives D49's bias back.
+- Native rendering and DLAA (not reduced) are unchanged.
+- Both guides warn that textures with high-frequency patterns can shimmer with the extra bias; each says to leave
+  such a material at its default. None has been seen yet. The cvar is the way back if one shows.
+
+**Checked** (run t104, still camera, Wake Island, against native's 15.80 sharpness):
+
+| Upscaler | -1 (new) | 0 (D49's) |
+|---|---|---|
+| DLSS Quality | 14.53 | 13.09 |
+| FSR 3.1 Quality | 10.70 | 10.06 |
+
+The ground's texture with DLSS is close to native's. No moiré was seen in the crops.
+
+## D837 — The sea in the upscalers' reactive mask (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:**
+- The sea's shader animates the water on its own: its wave textures drift, and the shore has its wash. Its only motion
+  vectors are the camera's.
+- On Wake Island, from a moving landing boat (runs t116 to t118), the far sea moved 1 to 2 pixels a frame against its
+  vectors. A constant shift matched it better than they did: 5.5 against 8.0, at the render size.
+- Both upscalers dragged the foam into streaks.
+- AMD's FSR 3.1 guide gives animated surfaces a reactive value; NVIDIA's DLSS takes the same as its
+  bias-current-colour mask.
+- D829 took the sea out of D825's mask, where it was marked at 0.9 by its change of colour. At 0.9 it shimmered on a
+  still camera: the upscalers kept no history there.
+
+**What:**
+- `native_x_renderer_reactive_sea` (0.5) is added to the reactive mask where the sea is drawn, the larger of the two.
+- The sea's place comes from D190's mask: the sea's draws drawn again with the scene's depth, which holds the sea's
+  depth where it shows and 0 elsewhere. A shared `MakeSeaMask` makes it once a frame, at the upscale resolve.
+- D190's reflection (in the fog's pass) uses the same mask when it is on. The draw path keeps the sea's draws for
+  either use: `DrawPath::SetSeaMaskWanted`. The picture after the sea is taken only for the reflection.
+- Found on the way: the sea's mask was made only in the fog's pass. On a clear day with the game's own sky the fog
+  does not run, so the mask has to be made at the resolve.
+- The mask holds depth, not 1. With reversed depth the far sea is near 0, so any value above 0 counts as the sea.
+
+**Checked** (Wake Island, DLSS and FSR 3.1 Quality, the boat on the carrier's davits looking at the sea):
+
+| Run | Near sea flicker | Far sea detail (native 18.20) |
+|---|---|---|
+| DLSS, sea 0 (t134) | 1.06 | 17.48 |
+| DLSS, sea 0.5 (t135) | 1.06 | 17.47 |
+| FSR 3.1, sea 0 (t136) | 1.00 | 11.67 |
+| FSR 3.1, sea 0.5 (t137) | 1.01 | 15.31 |
+
+- Native's near flicker is 1.13. No shimmer was added at 0.5. FSR's far sea gains back most of native's detail.
+- Moving (t129/t130 against t117/t118) the difference is within the runs' spread: the boat is never at the same place.
+- At 0.9 (t131/t132), DLSS's middle sea showed more detail than native: aliasing.
+- The sea's mask covers the sea and nothing else (t129's dump: 0.46 on the sea, 0 on the sky, the island and the boat).
+- With the reflection on (SSR, t138/t139), the sea's draws are kept (2797 seen, 0 not kept) and the reflection
+  shows as before.
+
+## D904 — A sampled depth target's barrier covers the shaders that read it (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run (16 Dec 2026), Vulkan's synchronization validation in a match on Wake Island:
+`SYNC-HAZARD-READ-AFTER-WRITE` on every frame (300 reports, the layer's cap per message). The fragment shader of a blit
+pipeline ('NativeXRenderer blit 2/41/0') samples the scene's depth target ('NativeXRenderer depth 1280x720 base 720') in
+`DEPTH_STENCIL_READ_ONLY_OPTIMAL` after a barrier that made the depth writes visible only to the depth test
+(`EARLY/LATE_FRAGMENT_TESTS`, `DEPTH_STENCIL_ATTACHMENT_READ`), never to a shader's read.
+
+**Cause.** DiligentCore's Vulkan backend: a sampled depth texture must be in `RESOURCE_STATE_DEPTH_READ`, and that state's
+stages (VulkanTypeConversions.cpp) and its layout's access mask (VulkanUtilities/CommandBuffer.cpp) are only the depth
+test's. Nothing waits for the depth writes before the shader samples them: a driver that overlaps the passes (AMD, Intel,
+RADV: their caches are not flushed by the depth test's dependency) can read old or half-written depth. That is a
+flicker in everything that reads depth: the soft particles, the fog, the night's lights, GTAO, the water's edge.
+
+**Decision.** Diligent patch 0030: `RESOURCE_STATE_DEPTH_READ` adds all the shader stages and `SHADER_READ`, and the
+read-only depth layout's access mask `SHADER_READ`. A depth state is read-only, so the wider mask costs only a wait that
+was missing.
+
+**Checked.** Synchronization validation on Wake Island, same route: READ-AFTER-WRITE 300 to 0 (runs sync_wake3 and
+sync_wake4); the picture as before, ~51 FPS under validation both. Whether it was the flicker people's recordings show
+cannot be seen on this NVIDIA card (its driver happens to wait); left for the Ally (RADV).
+
+## D908 — The motion vertex shader's outputs inside Vulkan's limit (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run, core validation on Wake Island (run xmas_wake1): twice
+`VUID-RuntimeSpirv-Location-06272`, "output interface variable (Location = 31 | Component = 3) along with 5 built-in
+components, exceeds component limit maxVertexOutputComponents (128)". D48's motion vertex shaders write the two clip
+positions at locations 30 and 31: 32 locations of 4 components and the position and point size, 133 in all. Over the
+limit the result is undefined: a driver that keeps to it may drop the last output or lay it over another, and the
+objects' own motion (the antialiasing's and the upscalers' motion vectors) is then wrong: smears and shimmer on what
+moves, on some cards only. NVIDIA (the limit is 128 there too) happens to take it.
+
+**Decision.** `kMotionPreviousLocation`/`kMotionCurrentLocation` 24 and 25 (shaders.h; draw.cpp's motion pixel shader
+takes the same constants). The SDK's translator lays a shader's interpolators from location 0 (16 at most and one point
+parameter, spirv_translator.cpp), and MakeMotionVertexShader already refuses a module that uses these locations.
+
+**Checked.** Core validation, the same route and camera tour (run xmas_wake2): no message at all (2 before). What it
+changes on AMD and Intel is UNVERIFIED (no such card here tonight).
+
+## D902 — Which depth formats a run uses, said once; AMD's depth path on any card (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** A log line once per guest depth format: "depth targets: the guest's D24S8 as D24_UNORM_S8_UINT" (or
+D32_FLOAT_S8X24_UINT). `NXR_DEPTH_NO_UNORM24=1` (a test): `DepthUnorm24Supported` false, the fallback AMD's and RADV's
+drivers take (D103), on any card.
+
+**Found with it.** The game draws its matches into D24FS8, which is D32_FLOAT_S8X24_UINT on every card already; only
+the menus' and the loading's D24S8 targets differ between NVIDIA and AMD. So D103's depth bias in unorm24 units on the
+float fallback (an audit's lead: z-fighting on AMD only) concerns the menus, not the maps.
+
+## D903 — NXR_POISON reaches resolved and packed textures (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** The rendering plan's poison (stage 2: new targets start magenta) also for the textures a resolve makes
+(targets.cpp GetOrCreate) and the packed slices (PackedSliceView): created with magenta (8-bit and half float) or all
+bits set, so a read before anything was copied into them shows on every card. A test only (`NXR_POISON=1`); without it
+they are made as before.
+
+## D901 — Our passes' shaders never make a NaN from undefined maths (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run (16 Dec 2026; TekRantGaming: "far too many visual bugs ... flashing and
+flickering. Doesn't really happen on this system, but it happens on other people's systems"), a read of every shader of
+our own passes for maths whose result the SPIR-V and Vulkan specifications leave undefined, which NVIDIA's compiler
+happens to make harmless and AMD's, Intel's and RADV's need not:
+
+- `pow()` of a negative base (Christmas ice's two Fresnel terms, the boss's rim, GTAO's final power, the night's lens
+  flare rings written as `pow(x, 2.0)` of a signed distance): NaN where the driver works `pow` as `exp2(log2(x) * y)`.
+- the night pass's facing from `dFdx`/`dFdy` taken inside a branch that differs between the pixels of a 2x2 group (at
+  every edge against the sky and the weapon): undefined there, a random facing, speckled lamp light along silhouettes.
+- motion blur: a point barely in front of last frame's camera (w near 0) gave an infinite motion, whose length in the
+  blur is NaN.
+- a `normalize()` of nothing: the weapon skin's barrel frame (a muzzle at its back, an up along the barrel) and GTAO's
+  normals from the sky's infinite depth (the prefilter clamps its depths at 65504, the normals pass did not).
+- the blit's guest range (7e3 and 16-bit fixed point) and the gamma ramp's table index: `clamp()` and `int()` of a NaN
+  are undefined; our GLSL is compiled without NaN-preserving float controls (glsl.cpp), so `isnan` may be folded away.
+
+One NaN pixel is not one bad pixel: the antialiasing's history, the game's own blurs of the resolved picture and the
+bloom carry it on, a black or white block that flashes and spreads for some frames.
+
+**Decision.** Each made defined: `pow` bases clamped to 0..1 (the ring's squares as products); the night pass's place
+and its derivatives worked out for every pixel before the branch; motion kept still when w <= 1e-4 and no motion longer
+than the screen, its blur finite before its length (a bound far past any blur, so the direction stays); the weapon
+skin's frame from fallbacks; GTAO's normals pass clamps its depths as the prefilter does; NaN found by its bits (`floatBitsToUint`), not `isnan`, in the
+blit; the gamma table's index clamped as an integer.
+
+**Checked.** NVIDIA (this PC): no GLSL errors; Wake Island by day (camera tour, 12 spots, run wake_day6) and at night
+(sync validation, night_after2), the Christmas look on Wake Island and Guadalcanal (core validation, xmas_wake4 and
+xmas_guad1: no message): the pictures as before. Wake Island at the 60 FPS cap. The cost, the Christmas Guadalcanal
+without validation from the same spawn, GPU ms a frame by pass over 600 frames (runs ab_before_guad, a build of the
+commit before, and ab_after_guad): the whole frame 15.39 to 15.97 before and 15.42 to 15.47 after; fog and rain 4.66 to
+5.08 before and 4.63 to 4.74 after: the same. What it changes on AMD, Intel and RADV is UNVERIFIED: the Ally (RADV)
+batch.
+
+## D906 — Derivatives and texture levels only where the whole 2x2 group runs (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run's shader read (16 Dec 2026). A fragment shader's `dFdx`/`dFdy`/`fwidth` and a
+texture's implicit mip level come from the 2x2 group of pixels around it; after a `discard` (SPIR-V's OpKill ends the
+pixel, it is no helper) or inside a branch that differs between the four, they are undefined. NVIDIA's driver happens to
+keep the group running; AMD's, Intel's and RADV's give garbage: a random normal or level for single pixels along the
+edges, speckles that crawl and flicker as the view moves.
+
+- the Christmas decorations (christmas_models.cpp): the alpha test's discard first, then the normal map's frame from
+  derivatives and three textures; also `isnan` as the normal's guard, which our GLSL (no NaN-preserving float
+  controls) may fold away.
+- the flags' painted rings (ground_rings.cpp): the cover test's discard first, then six `fwidth`s, two of them inside
+  the band's per-pixel branch.
+- the frozen lagoon's ice (christmas_ice.cpp): the snow drifts' texture read inside `if (drift > 0.01)`.
+
+**Decision.** The discards moved to the end (the pixel's work done, then dropped: these passes are small); the band's
+widths and the drift's texture worked out before their branches; the decorations' normal kept by a length test.
+
+**Checked.** NVIDIA: the passes compile and draw as before (the Christmas look on Wake Island and Guadalcanal under
+core validation, runs xmas_wake4 and xmas_guad1: no message, no GLSL error, the decorations drawn); the effect on AMD,
+Intel and RADV is UNVERIFIED (the Ally batch).
+
+## D907 — WeatherSphere's particles and fog: no derivative after a discard or a pixel's own `continue`, no normalize of nothing (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run's shader read (16 Dec 2026), in WeatherSphere's shaders (ZALIAS's module, in-tree
+under third_party/weathersphere): the same undefined cases as D906 and D901.
+
+- particles/draw_ps.glsl (the rain, snow, splashes and lightning): two `discard`s (over the first person weapon, D506;
+  where the drop's cover is nothing), then the sprite's mip from `dFdx`/`dFdy`, the drop's size on screen and
+  ClearWater's slope from derivatives: undefined at the drops' rims and along the weapon's edge.
+- sky/fog_ps.glsl: the near snow's flakes take `fwidth` inside their loop after a pixel's own `continue` (the rain's
+  loop already takes it before); and the surface's facing is `normalize(cross(dFdx(P), dFdy(P)))`, NaN where two
+  neighbours' depths are the same texel's (the cross is nothing), on any card.
+
+**Decision.** The particles' discards decided where they were and done at the end; the flakes' fwidth before the
+`continue` (the same value: the cylinder's radius and cell are the loop's); the facing by a length test, toward the
+eye when there is none. Each marked D907 in the GLSL, for WeatherSphere's owner to take or leave.
+
+**Checked.** NVIDIA: the passes compile and draw as before (the event's snow and its particles in runs xmas_wake4 and
+xmas_guad1, core validation: no message). AMD, Intel and RADV UNVERIFIED (the Ally batch).
+
+## D909 — The ground probe's answer kept apart from its next ask (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run: with the Christmas event's snow on, the developer camera tour
+(`BF_DEV_CAMERA_TOUR`, the camera tours every renderer check uses) never left the spawn, on every map (runs xmas_wake4,
+xmas_guad1). The tour asks the ground under each spot through the terrain probe (GroundProbe) and waits for its number
+in GroundProbeResult. D205's camera asks (CameraGround) take the probe whenever it is free; with D541's snow down to the
+ground they ask every frame, so the frame the tour's answer came they put their own number in its place, and the tour
+waited for ever.
+
+**Decision.** The probe keeps its last GroundProbe answer (number and height) in fields of their own, which the camera's
+asks never touch; GroundProbeResult reads those. Nothing else changes: the camera's ground and the shadows' pivot are
+answered as before.
+
+**Checked.** The Christmas Coral Sea under core validation with a 10-spot tour (run xmas_coral1): the tour went round
+its spots with the snow on, no validation message, the pictures normal.
+
+## D910 — The generated frame black outside its generation rectangle (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Found:** the renderer-stability run's host audit. Frame generation (D123) gives FidelityFX the picture's letterboxed
+place as `generationRect` (ComposePicture's g_present_area) and shows the whole output texture (renderer.cpp, `show`).
+FidelityFX writes only inside the rectangle; outside it the texture was never written, and a new Vulkan image's
+contents are undefined: black on NVIDIA as it happens, old memory or compression garbage on AMD and Intel. With bars
+(an output not 16:9 and fill_screen off, or the last column or row where the scale rounds down) every generated frame
+would flash that garbage, the game's own frames black between them.
+
+**Decision.** The output is also a render target and is cleared to black when it is new or the rectangle changes
+(framegen.cpp, `cleared_rect_`). Nothing else changes; inside the rectangle FidelityFX writes every frame as before.
+
+**Checked.** It compiles (build 12). UNVERIFIED in game: this line turns frame generation off for every player
+(game_menu.cpp, "no frame generation (it needed those)"), so it cannot run here; it matters for the upscalers line
+(branch upscalers-04812), which brings FSR 3.1 and DLSS back. Its session was told.
+
+## D911 — NXR_POISON_ALL: every new render target and storage texture starts loud (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** DiligentCore patch 0031: with `NXR_POISON_ALL=1` every new single-sample colour texture the GPU writes
+(render target or unordered access: our passes' histories, masks, effect and weather textures, not only the game's
+targets D903 covers) is filled at creation with magenta (8-bit and half float RGBA) or all bits set (NaN in float
+formats), through DiligentCore's own upload of initial data, one row repeated. A test switch: without it nothing
+changes.
+
+**Why.** A read of a texture before anything was written into it is undefined in Vulkan: zeros or old memory on NVIDIA
+as it happens, garbage (old memory, compression metadata) on AMD and Intel. That is the class of bug that flashes on
+other people's cards and not on this one; the switch makes it show here.
+
+**Checked.** With `NXR_POISON=1` and `NXR_POISON_ALL=1` (build 14): the log names what was poisoned (more than 32 of
+our textures: SMAA, GTAO, the GI's depth, the AO keep-out mask...); camera tours of the Christmas Wake Island by day
+(run poisonall_wake1, 15 shots from the title screen to the match) and Guadalcanal's Night Ops (poisonall_guad1, 11
+shots): no magenta pixel (magenta.py), no black or white block. No texture of the game's or ours was seen read before
+it was written, on NVIDIA, in single frames.
+
+## D912 — The other maps' painted sky graded for the night too: Guadalcanal's, Iwo Jima's and Coral Sea's tints (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** draw.cpp, where the game's pixel constants are uploaded (ApplyOutdoorLight): the painted sky's grade by
+the hour (D182, D254: colorScale, pixel constant 0, times OutdoorLight::painted while the renderer's sky is off and day
+and night is on) now also takes Guadalcanal's tint 1CE8C9384750D860, its variant on frames with an effect
+062964B870D68445, and Iwo Jima's and Coral Sea's tint 1106AB346E573399. Until now it took the dome and Wake Island's
+tints only.
+
+**Why.** Each of those tints draws the whole sky over the dome, opaque, its colour times colorScale.x (their
+disassembly, NXR_DUMP_PS, runs gsky4 and isky_before: `mul oC0.xyz1, r0.xyzz, c0.xxxx`, as the dome's `c0.xxxx`).
+Not graded, they covered the dimmed dome with the afternoon's sky: on a server with Weather off and day and night on
+(D254), at 23 h, Guadalcanal showed a daylit blue sky with white clouds over the dark ground (run gsky3) and Iwo Jima
+an orange sunset with lit clouds (isky_before). The same sky also came and went with firing on Guadalcanal, whose
+variant is drawn on frames with an effect.
+
+**Checked** (build 15, 23 h, the renderer's sky off, day and night on, firing at 140 to 170 s): Iwo Jima (isky_after),
+Guadalcanal (gsky5) and Coral Sea (csky_after) show a dark night sky with dim clouds matching the ground. Guadalcanal,
+100 frames while firing (half size window): no flash at 40 or 20 (flash.py), the sky's top quarter between 24.8 and
+29.5. 60 FPS before and after. Guadalcanal at 16 h (gsky_day): the afternoon's blue sky and white clouds as before.
+
+**Not checked:** Coral Sea's tint on frames with an effect (C7149298A2818B64, D608) was not drawn in these runs and is
+not in the list: its constants are not known. Regular servers (day and night off) and the event look (the renderer's
+own sky on) do not reach this grade and are unchanged.
+
+## D913 — Fast clouds: the texels not marched take the last march's value, and the history's box is a whole 3 x 3 (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** sky.cpp and the clouds' resolve (WeatherSphere resolve_ps.glsl, two new extension points
+sky.resolve_ps.0 and .5; our pieces in shaders/weathersphere_ext.glsl). With the checkerboard (Fast clouds,
+native_x_renderer_cloud_checkerboard; Potato and Low), the march's two textures are kept one frame more
+(clouds_prev_, where_prev_, swapped with clouds_ and where_ after each resolve) and bound to the resolve as cloudPrevTex
+and wherePrevTex. While they hold the frame just before's march (bolt.w's 4; prev_march_frame_ one behind misc.x):
+- a texel this frame does not march takes, as its "now", the last march's value where its direction was then (the
+  history's own reprojection, last0 to last2 and last_to_ndc). Before, the mean of its four marched neighbours;
+- the box the history is clamped to is the whole 3 x 3 round the texel: this frame's marched texels and, for the
+  others, the last march's. Before, this frame's four or five marched texels only;
+- standing still (misc.w at its 0.1), a texel not marched takes nothing new: its last march was already blended in
+  when it was marched, the frame before.
+Anything else (no last march, a texel whose place then was not of the other parity, the view off screen then) is as
+before. NXR_CLOUD_LAST_OFF=1 (tests) leaves the last march unused, as before D913.
+
+**Why.** Fast clouds' edges shimmered at half the frame rate and looked beaded, even with a still camera. The
+neighbours' mean blurs across a cloud's edge and the narrow box clamped the history to a different edge on every frame
+(the parity alternates), so the edge texels flipped between two values. Measured (cbab1, BF_CLOUD_CB_AB=1: Fast clouds
+on and off in turns of 600 frames, Guadalcanal at night, Potato, still camera, the sky's top third frame to frame): on,
+mean 1.552, 99th percentile of the pixels' mean change 6.45, 2.58% of the pixels over 4; off, 1.36, 2.7, 0.06%. Shimmer
+maps (cbab1_shimmer_on/off): the change on is all at the clouds' edges and grain.
+
+**Checked** (build 20, the same run, cbab4): on, mean 1.445, 99th percentile 3.51, 0.61% over 4 (from 1.552, 6.45,
+2.58%); off unchanged (1.362, 2.74, 0.05%). The steps were measured too: the last march alone as "now" (cbab2) changed
+nothing (6.46); with the take at 0 still (cbab3) 5.63; with the whole box (cbab4) 3.51. A log count (taken out)
+showed 599 of each 600 checkerboard resolves with the last march. Turning (BF_DEV_MOUSE swing, cbmove1 with D913,
+cbmove0 with NXR_CLOUD_LAST_OFF): no new artefact. The sky's high frequency on was 10.28 with D913 and 10.66 without.
+Diagonal ribs across the clouds while turning are there in both (D914). 60 FPS on Potato before and after. Wake Island
+by day, Potato, core validation, a tour (cbwake2): no validation message of ours (the two known at exit and the known
+fallback samplers only, none for the new textures), no magenta, the clouds as before, 60 FPS.
+
+**Not checked:** AMD and Intel (the Ally did not answer). The share with a moving eye (misc.w over 0.1) is unchanged.
+
+## D914 — Fast clouds: the march's start within its step spread over the marched texels, not the whole grid (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** The clouds' march (WeatherSphere cloud_ps.glsl, a new extension point sky.cloud_ps.9 round the line that
+places each ray's first sample within its step; our piece in shaders/weathersphere_ext.glsl). With the checkerboard
+(bolt.w's 2, Fast clouds), the start takes the noise (ign) at the texel's place among the marched texels, (x / 2, y),
+and steps by the golden ratio per march of its own, misc.x / 2. Without the checkerboard it is as before.
+
+**Why.** While the view turned with Fast clouds on, diagonal ribs ran across the clouds (cbmove0 and cbmove1b: a mouse
+swing, Guadalcanal at night, Potato, BF_CLOUD_CB_AB=1; none in the frames with Fast clouds off). Interleaved gradient
+noise is made for a whole grid; the checkerboard marches one parity of it, where a texel's nearest marched texels are
+(1, 1), (1, -1) and (2, 0) away and their starts differ by only 0.14, 0.25 and 0.11 of a step: ramps, lines of
+nearly equal start. Standing still the frames blended hide them; turning, the history is clamped to what the frame
+shows and they show. Each texel was also marched every other frame, so its start moved by two frames of the golden
+ratio, 0.236 of a step, nearly the same every fourth march. On the marched texels' own grid (x / 2) the noise has its
+whole grid again, and misc.x / 2 counts the texel's own marches.
+
+**Checked** (build 21 against build 22 without it, the same mouse swing): the ribs are gone
+(d914_turning_before_after.png, matched views); the clouds' high frequency with Fast clouds on against off 1.179
+before, 1.136 after. Standing still (cbab5, build 23, as cbab4):
+with Fast clouds on, 99th percentile 3.48 and 0.62% of the pixels over 4 (D913 alone 3.51, 0.61%); off unchanged.
+60 FPS on Potato.
+
+**Not checked:** AMD and Intel.
+
+## D915 — No swap chain is made for a minimised window at Present (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** DiligentCore patch 0032: when vkQueuePresentKHR reports the swap chain out of date (or suboptimal) and
+the surface has no size (currentExtent 0 x 0: the window was minimised while the frame was presented), Present keeps
+the old swap chain instead of making a new one at once. It logs that once (DiligentCore's line, counted). The next image asked for
+once the window is shown again comes back out of date, and AcquireDeferredImage (patch 0007) makes the swap chain
+again there, at the window's size, as before.
+
+**Why.** Before, the new swap chain was made at 1 x 1 (DiligentCore clamps a 0 x 0 extent to 1), outside the surface's
+extents: out of the Vulkan specification (VUID-VkSwapchainCreateInfoKHR-pNext-07781). NVIDIA's driver accepts it;
+another driver may refuse it, and a failed swap chain at minimise or Alt+Tab is a black or frozen window, or a
+rebuild of the whole swap chain path (RebuildSwapChain), on other people's machines. Our UpdateSize never asks
+for 0 x 0 on Windows (minimised frames are not presented, D125), so this race at Present was the only way in.
+
+**Checked.** winops.ps1 (renderer-stability tools) drives the test window without activating it. winops2 (before,
+Guadalcanal, core validation, 6 resizes + 3 minimise/restore cycles): one VUID-07781 (imageExtent 1 x 1, currentExtent
+0 x 0) at a minimise. winops3 (after, same steps with 12 cycles) and winops4 (after, 20 cycles, no resizes): 0 of
+it. In winops4 the race came 8 times in 20 minimises, and each time the new branch kept the old swap chain. The swap chain was made
+again at the restore at the window's size (6 creations logged, all IMMEDIATE/IDENTITY). Frame dumps (every 3rd frame,
+1301 and 1452 frames): 0 black, white, magenta or one-frame outlier frames; the shot after has 0 magenta.
+
+## D916 — The sky-light cube's read-back faces one above the other (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** ReadSkyCubeLight (D295) copies the sky-light cube's six faces into its staging texture one above the
+other (m x 6m, DstY) instead of side by side (6m x m, DstX), and reads them back that way. Each face is now one
+contiguous run of bytes.
+
+**Why.** Side by side, the faces' rows took turns in memory. The validation layers' synchronisation check sees each
+copy into a buffer as one span from its first byte to its last, so it took the six copies for writes over each other:
+in a Night Ops match on Iwo Jima, SYNC-HAZARD-WRITE-AFTER-WRITE five times per read (face 1: offset 64, size 2752,
+inside face 0's 0 to 2752), 300 in 26 s, the report's limit. The bytes never overlapped, so nothing was wrong on any
+GPU. But the flood filled the limit for that kind of hazard and would have hidden a real one in later runs.
+
+**Checked.** sync_iwo_night1 (before) and sync_iwo_night2 (after), Iwo Jima Night Ops, synchronisation validation,
+the same 6-spot tour: WRITE-AFTER-WRITE 300 before, 0 after. The other messages are unchanged: the known
+WRITE-AFTER-PRESENT flood, plus 2 WRITE-AFTER-READ at the first clear of fresh swap chain images. The sky's light
+against a clear one's (D295 log, 25 readings each run) is the same within 0.01, and the shot has 0 magenta.
+
+## D917 — A new swap chain image's first transition waits for its acquire (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** DiligentCore patch 0033: the first time a swap chain image is acquired, AcquireNextImage adds an
+execution dependency from the acquire semaphore's wait stages (colour attachment output and transfer) to the same
+pipeline barrier as the image's transition out of the undefined layout, before its first clear.
+
+**Why.** That transition's source stage was the undefined state's, top of pipe, which is no stage in a barrier's first
+scope: the transition was not ordered after the semaphore's wait, so it could run while the presentation engine still
+read the image (synchronisation validation: SYNC-HAZARD-WRITE-AFTER-READ against vkAcquireNextImageKHR, twice at every
+start). It comes with each new swap chain: at start, a resize, a minimise and restore, a mode change. NVIDIA's layout
+transitions here do nothing to the image; on drivers whose transitions do (compression), that can show a broken frame
+at those moments on other people's machines. CommandBuffer::FlushBarriers merges the pending stages into one
+vkCmdPipelineBarrier, which chains the transition after the wait. Images already presented leave the present state,
+whose source stage (bottom of pipe) already covers the wait.
+
+**Checked.** Before: every synchronisation run had the 2 WRITE-AFTER-READ (sync_iwo_night1, sync_coral1,
+sync_guad_storm1). After: sync_winops1 (Guadalcanal, synchronisation validation, 6 resizes and 8 minimise and restore
+cycles by winops.ps1, three swap chains made): 0. The other messages are the known WRITE-AFTER-PRESENT ones. The barrier
+is recorded once per new image, so the frame rate is unchanged.
+
+## D918 — The global illumination never keeps an infinity or a NaN (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** SSGI's shaders (ssgi_shaders.h) turn a value with an infinity or a NaN in it into 0 by its bits
+(SsgiFinite: a select on the exponent's bits, not isnan, which a driver may fold away without the float controls): the
+radiance each gather sample reads, every value the gather, temporal and denoise passes store, the history and
+neighbourhood texels the temporal pass reads, the texels the denoise and the composite sum. The temporal and denoise
+sums skip a texel whose weight is 0 by a branch instead of multiplying it by 0. `NXR_SSGI_NAN_TEST=1` (a test): the
+gather leaves a NaN in every 64th working pixel each way.
+
+**Why.** A read of our passes' shaders for maths that differs between drivers (the renderer-stability run). The weighted
+sums excluded a texel by a weight of 0, but a NaN times 0 is still NaN; nothing checked what was stored; and min, max
+and clamp, which the temporal pass relied on, leave a NaN operand undefined in SPIR-V. One NaN or infinite texel (from
+the scene's light, or a game shader that makes one on another driver) could then spread through the a-trous steps
+into a block 15 to 29 working pixels wide and live on in the history: a black or white square on AMD's, Intel's or
+Mesa's drivers. SSGI is on by default.
+
+**Checked.** UNVERIFIED on the harm: NVIDIA's min and max drop a NaN, so the injected NaNs showed in neither build
+(ssginan_before, the old shaders with the injection, and ssginan_after; Guadalcanal, High, four shots each: the same
+light at all 330 grid points on the near ground, |spot - ring| 11.0 to 11.2 in both). No change otherwise: the
+pictures match, and SSGI's GPU time is 0.88 ms a frame after against 0.90 before. On AMD too (the ROG Ally, RADV
+Phoenix, Mesa 26.2.7, a Linux dev build, 16 Dec; `NXR_SSGI_NAN_TEST=2` is the injection without this guard):
+ssgi_nofix and ssgi_fix, Guadalcanal, 622 and 632 frames each: no black or white blocks in either, so the injected
+NaN does not reach the picture on RADV either. A guard against what drivers may do, not a fix for a seen bug.
+
+## D919 — CMAA 2's blend list is taken all or none (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** In CMAA 2's candidates pass (cmaa_shaders.h, CollectBlendZs) a Z shape reserves its slots in the group's
+shared list with a compare and swap, only if all of them fit; one that does not fit blends in place as before.
+`NXR_CMAA_OVERFLOW_TEST=1` (a test): a shape that does not fit paints its pixel magenta instead.
+
+**Why.** A read of our passes for behaviour that differs between GPUs. As in Intel's reference, the reservation was an
+atomicAdd checked afterwards: a shape that did not fit still moved the count on, and when its reservation began
+inside the list (768 slots), the slots from there to the end were never written, yet the list's reader takes
+min(768, count) items: blends at places and weights left in the group's shared memory by whatever ran before. Shared
+memory is not cleared between dispatches, and what is left there differs by GPU and driver: a sparkle of wrongly
+blended pixels on some, nothing on others.
+
+**Checked.** The list running full is rare: CMAA 2 Ultra, Guadalcanal and Wake Island, 8-spot tours, 5 shots each with
+the test switch: no magenta (cmaaovf_guad, cmaaovf_wake), and none with the fix (cmaafix_wake); the pictures are as
+before. So UNVERIFIED as a visible fix: it closes a read of unwritten memory, which happens only when a group's list
+overflows. The AA pass, Wake tour: 1.05 ms a frame before, 1.11 after, within the tour's spread (0.67 to 1.81 ms).
+
+## D921 — No infinity or NaN enters the clouds' history (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** The clouds' resolve (WeatherSphere's sky.resolve_ps, our piece at sky.resolve_ps.5 in
+shaders/weathersphere_ext.glsl) checks this frame's value and the history's by their bits before the blend: a bad
+one (an infinity or a NaN in its colour or its "where") takes the other's place, and with both bad the texel is 0.
+
+**Why.** A read of our passes for maths that differs between drivers. With D913's checkerboard a texel not marched this
+frame blends with a share of 0, and a NaN times 0 is still NaN: one bad value from the march stayed in the history
+frame after frame (a dot or a block in the sky that never heals). Without the checkerboard, the history is clamped to
+this frame's neighbourhood first, but clamp leaves a NaN undefined, so whether it heals depends on the GPU. NVIDIA's
+min and max drop a NaN, others need not.
+
+**Checked.** Wake Island at Low (Fast clouds), an 8-spot tour (scan_wake_low): clouds as before, no magenta. No bad
+value was seen on NVIDIA either way, so the harm is UNVERIFIED there. Four bit tests and selects per sky texel.
+
+## D920 — The effects' lights never take an infinity or a NaN (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** The Night Ops effects' lights (night.h) read the effects' layer through NightSafe: a NaN becomes 0 and an
+infinity 65504 (RGBA16F's largest), by the bits. So do the lights' history (effectLightsTex) where the search reads it
+and where the night pass lights the scene with it; the pixel search (used when the compute one does not compile)
+likewise. `NXR_NIGHT_LIGHTS_INF_TEST=1` (a test): the compute search sees every bright texel of the layer as infinite;
+`=2` the same without this guard, the before of an A/B in one build.
+
+**Why.** A read of our passes for maths that differs between drivers. The effects' layer is RGBA16F and its mips are
+averages: an infinite texel (an overflow of the game's additive effects there) gave its light the colour Inf / Inf, a
+NaN on every GPU, and the history kept it (`now >= was` is false against a NaN, so the old colour was blended in
+again), so every surface within that light's reach drew black or white for as long as it was matched.
+
+**Checked.** Guadalcanal at night, firing (nightinf_before2 with the old shader and the injection, nightinf_after2 with
+the guard; 300-frame bursts and shots): the same pictures, no black pixels in either, so NVIDIA shows no harm here.
+The ROG Ally (RADV), Guadalcanal Night Ops, night_nofix (`=2`) and night_fix, ~585 frames each: none either. A guard,
+not a fix for a seen bug. The night pass costs the same (1.7 ms).
+
+## D922 — A scan of the textures fetched in predicated code, and quad predication for every shader as a test (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Decision.** The translator counts, for each pixel shader, its texture fetches with the computed LOD that run in
+per-pixel predicated code (a predicated exec, a predicated fetch, or between a predicated jump and its target;
+`SpirvShaderTranslator::DivergentLodFetches`), and NXR logs each such shader not under D264's quad predication once.
+`NXR_QUAD_PREDICATION=2` (a test) puts every pixel shader under quad predication.
+
+**Why.** D264 found that a fetch in a branch that splits a 2x2 quad gets undefined derivatives (a random mip, dotted
+lines along the branch's edge) and fixed the ground's shaders. What the other shaders do there depends on the GPU.
+
+**Checked.** The game has 43 such pixel shaders (the shipped pipeline set translates them all at start, on any map;
+1 to 8 fetches each). Wake Island, an 8-spot tour on the 4070 Ti, every shader quad predicated against D264's set:
+the frame's headroom is the same (14.46 ms against 14.42 ms of 16.7), so the cost is not measurable there. The ROG
+Ally (RADV), Guadalcanal, qp1_gc and qp2_gc, 155 frames each: lone pixels standing out from all four neighbours, the
+mark of a wrong mip, median 137 against 141 a frame (322 against 313 at a lower threshold): no difference. Nothing is
+turned on for players; the switch stays for a report that points at a shader.
+
+## D923 — AMD's exploded first person on Wake Island Daybreak: the aim matrix's finite garbage ruled out (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** the ROG Ally (RADV, Mesa 26.2.7, a Linux dev build, TekRantGaming's own settings file) on Wake Island
+Daybreak, 1500 consecutive frames dumped a run, sometimes drew the view broken. fl_wake_daybreak: about 25 single
+frames in two windows with the lower screen pure black (a slanted edge near the horizon) or the sky a flat brown;
+dbk_rep13: dark slabs and stretched shards for about 100 frames; ab_B12 (first person, turning): dark screen-aligned
+slabs over the sky, frames 335 to 470. Rare: 3 runs of about 40. NVIDIA never showed it (Daybreak bursts of 900 to 1500
+frames, at the default settings, with the D32 depth AMD gets, and with the Ally's own settings: Medium, FSR 1 at ratio
+2, FXAA); Vulkan's sync validation and GPU-AV on those were clean; no amdgpu fault in the Ally's kernel log; the game's
+log the same in the bad runs and the clean ones.
+
+**Suspect tested:** D413's SanitizeAimPads sets only the fourth words of the aim matrix that are not numbers;
+sub_822047F8 never writes them. A log of the words that are numbers but not 0 (rows 0 to 2) or 0 or 1 (row 3) fired on
+tens of thousands of builds a run: on the Ally row 3 at 0.005, -0.0037, 47.1, rows 1 and 2 at +-3.7e19 (5FFF..../
+DFFF....), 2.5e18; on Windows row 0 at 1.0 thousands of times, row 3 at -5.2e15. The idea: these reach the first
+person arms' bone rows (D413) as far but finite vertices, past the bad position check (non-numbers only) and the clip
+(beyond 1e20).
+
+**Result: not the cause; no change kept.**
+- A version resetting finite garbage too (the four words to 0 0 0 1): ab_B12 above was a run WITH it. Free camera A/B,
+  8 pairs: all 16 clean; first person turning, 6 pairs: the one bad run was B (fixed).
+- Injection (BF_AIM_PAD_TEST, a one-second burst in every ten of 3.7e19 in row 1's, then row 3's, fourth word, with
+  the old behaviour): Wake Island Daybreak first person, turning, 200 s: no break on the Ally (inj_old, inj3_old), and on
+  this PC (NVIDIA) the arms' corner of 900 dumped frames did not change by a single level (inj_win_old, inj3_win_old).
+  What the builder leaves in those words does not reach the picture.
+- NXR_BAD_POS_LARGE=1e10 (finite constants beyond a limit, every vertex shader that indexes its constants): 565 lines
+  in 240 s on NVIDIA, all pointer-like words (DE83xxxx = -4.7e18, the game's addresses read as floats) in bone registers
+  past the bones a draw uses; tools/bench/bad_positions.py calls them "inside" only because the arrays are declared 180
+  bones long. Noise: no lead, not kept.
+
+**Open:** the AMD break stays unexplained and rare. Next: NXR_NAN_CLIP_LARGEST=1e8 (D256's queued test) against the
+default in a 20 + 20 run soak on the Ally, first person turning on Wake Island Daybreak; then the stage dumps
+(NXR_STAGE_DUMP) on a run that breaks, to see which pass first goes wrong.
+
+## D924 — The Christmas photo textures' derivatives taken before any return (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** XmasPhoto (christmas_textures.cpp, the snowmen, firs, tinsel and the boss's materials) took dFdx and dFdy of
+the tile place after two early returns (`qq < 1e-24`, `abs(det) < 1e-24`, edge-on pixels). Vulkan leaves a derivative
+undefined when a pixel of its quad has left by then: NVIDIA keeps such pixels running as helpers and gives the
+expected answer, AMD and Intel may not, and a wrong derivative picks a wrong mip in the textureGrad calls that follow
+(a sparkle or a flat smear on a silhouette). One of the open leads of this run's audit of derivatives after a branch.
+
+**What:** the tile place's derivatives are q's own (taken first, before any return) times `per * tiles`: the same as
+before but for q times the derivative of `per`, which is the thing's own scale, the same over it (1 exactly for the
+snowmen and firs, whose q is the world place). The other derivatives in the Christmas shaders were checked: the boss's
+fwidth and the models' normal map frame are taken before any branch, or under a uniform one.
+
+**Tested:** this PC (NVIDIA), Christmas Wake Island: the shader compiled in game (0 shader failures; the photo layers
+uploaded), core validation clean but for the known shutdown VUID (d924_xmas_wake, d924_xmas_tour), 600 frames dumped
+with the camera turning (d924_snowman): no flash or block jump; FPS at the 60 cap. No picture changes on NVIDIA, as
+expected. The effect on AMD and Intel is UNVERIFIED (the ROG Ally was busy with D923's follow-up soak).
+
+## D925 — The guest memory mirror's newly bound blocks filled with zeros (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** the sparse mirror (D174) binds 1 MB of graphics memory where guest memory is first written; Vulkan leaves the
+contents of newly bound memory undefined (a driver may hand over old data of another resource), and only the pages a
+request uploads are written. A vertex read is not held to its fetch constant's size (spirv_translator_fetch.cpp: base +
+floor(index) * stride + offset; D410 keeps it inside the mirror only), so a draw whose index reaches past its buffer
+reads mirror memory no request uploaded: zeros on one card (a position nan_clip removes), anything on another (a vertex
+thrown across the screen). The host audit of this run listed it (item 8, "sparse mirror block pages undefined").
+
+**What:** `GuestMemory::EnsureMirror`: each newly bound block is filled with zeros, in order before the uploads that
+follow it (as NXR_POISON already filled it with all bits set). `NXR_MIRROR_ZERO=0` leaves it as before (an A/B aid);
+`NXR_MIRROR_FILL=<hex byte>` fills with that byte (a test: 47 makes each float there about 51,000, so a read of a page
+never uploaded draws far-thrown vertices on any card).
+
+**Tested:**
+- This PC (NVIDIA), Wake Island Daybreak, first person turning, Medium: d925_dbk1 (core validation, 900 frames): no
+  flash or block jump, only the known shutdown VUID, 60 FPS; the mirror is sparse here too (strict residency).
+  fill47_dbk1 (NXR_MIRROR_FILL=47, 900 frames, 3 shots): the picture normal: no draw read a page never uploaded.
+  Frames over 50 ms in the whole run: 7, against 6 to 10 in the runs before it: the fills cost nothing seen.
+- ROG Ally (RADV, which reports strict residency and so uses the sparse mirror): f47_1 and f47_2 with fill 47, first
+  person turning on Wake Island Daybreak, 1500 frames each and three kept: normal.
+
+**Not shown:** that this is the cause of the ROG Ally's rare broken first person frames on Wake Island Daybreak
+(D923; once in about 30 runs of 1500 frames: sk_c8_10, ab_B12, dbk_rep13, fl_wake_daybreak). With the sparse mirror off
+(sp0_1-12) and with the mirror check on (mc1-12: watched pages hashed again each frame, 0 stale) 24 runs were clean,
+but the break did not come in the 12 runs left as they were either: no rate can be told apart at this rarity. D925 is
+kept as defined behaviour where the specification gives none; the break stays open.
+
+
+## D951 — Transparent edges switched live (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** the settings cleanup (TekRantGaming: "a lot of settings require a total game restart. I don't believe that all
+of these settings require a game restart"). `native_x_renderer_alpha_to_coverage` was read once, in
+`DrawPath::Initialize`, into the two fields each draw reads (`alpha_to_coverage_blend_`, the MSAA and single sample
+cases); nothing made at the start depends on it. A pipeline is keyed by the blend state the draw asks for, so the
+other mode's pipelines are made as the draws need them (the stutter the row's help mentions; none once made).
+
+**What:** `DrawPath::SetAlphaToCoverage(mode)` sets the fields (Initialize calls it); `SwitchLiveSettings` (renderer.cpp,
+at the present after D804's `SwitchAntialiasing`) calls it when the setting differs from the last frame's. The menu no
+longer lists it in `kStartCvars`; the row says "Applies at once".
+
+**Tested:** pf_d951 (RTX 4070 Ti, Wake Island, a palm grove held, AMD FSR 1 Quality at the start, 3200x1800): three
+steps by turns every 600 frames (FSR 1 with Smooth; NIS at sharpness 0.9 with Original; bilinear at 0.5), 23 steps:
+Transparent edges switched live 15 times, the filter 23 times in 7 to 22 ms; the shots (shot_95: NIS and Original,
+shot_107: FSR 1 and Smooth, the same spot) show the hard cut leaves against the smoothed ones, the picture otherwise
+normal; no hang, no error.
+
+## D952 — The spatial filter and its sharpness switched live while the render scale stays (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** as D951. `g_scaling` (D115: FSR 1's EASU and RCAS, NVIDIA NIS, or plain bilinear with the sharpness) is set up
+at the start from `native_x_renderer_scaling` and `native_x_renderer_sharpness` and used only at the present; its
+resources do not depend on the render scale. The render scale does: `g_scale` comes from
+`native_x_renderer_upscale_ratio` at the start, and every translated shader carries it
+(`SetFractionalResolutionScale`, D37), so a changed ratio (FSR 1 or NIS switched on or off, their mode, the render
+resolution) still needs the next start.
+
+**What:** `SwitchLiveSettings`: when the filter or the sharpness changes and the ratio is the one the renderer started
+with, the GPU is idled and `g_scaling` made again with them (NIS falls back to FSR 1 where it cannot run, as at the
+start, D158). With a changed ratio it logs once that the change waits for the next start. The menu: the Spatial
+upscaler and Spatial upscaler mode rows mark NEXT START by the ratio (`start_key` cvar.native_x_renderer_upscale_ratio,
+the one start cvar for them), so FSR 1 to NIS, or the Sharpness row, apply at once.
+
+**Tested:** pf_d951 (D951 above): the filter switched FSR 1, NIS and bilinear with their sharpness 23 times live, 7 to
+22 ms each, the picture right after each; NIS at 0.9 visibly crisper than FSR 1 at its own sharpness in the shots.
+
+## D953 — Shadow quality switched live (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** as D951. The shadow maps' scale (D92) is set at the start into `g_shadow_scale`/`g_shadow_scaled` and given to
+the render targets and resolved textures (`SetShadowScale`); shadow maps have targets of their own
+(`Kind::kShadow`) and resolved textures marked `shadow`, so the rest of the frame does not depend on it.
+
+**What:** `ConfigureShadowScale` (the start's code, now a function) is called again when
+`native_x_renderer_shadow_scale` changes: with the GPU idle, `RenderTargets::DropKind(kShadow)` and
+`ResolvedTextures::DropShadow` let the old maps go, and the next frame's shadow pass makes them at the new scale (the game
+draws its shadow maps every frame). `DropKind` (and `DropReduced`, D804's, which is now one of its uses) also empties the
+targets' lookup cache (`recent_`) and moves `targets_generation_` on: before, a cached pointer could name a freed
+reduced target after a D804 switch.
+
+**Tested (RTX 4070 Ti, Wake Island, a palm grove held, 3200x1800):** pf_old: the presets set by turns every 600 frames
+(NXR_AB_STEPS) switched the shadow scale 0, 2 and 4 live 15 times: 0.2 to 2.3 ms each, the old maps let go (64 MB for
+2x, 256 MB for 4x), no error; the GPU time per frame followed the setting (Potato 4.66 ms ... Ultra 7.26 ms).
+pf_flip02 and pf_flip24 (AMD FSR 3.1 Quality, the shadow scale alone set by turns every 600 frames): 0 to 2 and back 16
+times, 2 to 4 and back 24 times (256 MB let go each time from 4x), no hang, no frame over 50 ms.
+
+## D954 — The live settings wait for the frame after a D804 switch (2026-12-16, Claude for Battlefield 1943 Reborn)
+
+**Why:** run pf_tmp3 (the presets measured in turns, NVIDIA DLSS Quality at the start) hung at its fifth step, where one
+step switched the antialiasing from FXAA to AMD FSR 3.1 (D804) and the shadow scale from 0 to 2 (D953) in the same
+present: DiligentCore's "dynamic heap is almost exhausted ... forced idling the GPU", then "D430: a signal waited 2 s
+for queued read backs", and after it a frame every 48 to 52 s (four hang reports). The dumps (hang-20261216-222433 and
+the three after it): no thread in the driver or Vulkan; the GPU command processor in `WaitReadBacks` (the signal
+gate's 2 s waits, each signal), the renderer's thread idle polling the read backs' fence, which never reached the value
+queued; the game's render job in its D3D fence wait behind them. Run pf_hang_on (the same steps) hung the same way at
+the same step; pf_hang_off (the same steps with NXR_LIVE_SETTINGS=0) did not, nor did pf_flip02 or pf_flip24 (the
+shadow scale alone). So the two switches together in one present lose a read back's signal. Exactly how (the recorder
+idled twice while a read back is queued in the same frame) is not shown; the dump holds no fence state.
+
+**What:** `SwitchAntialiasing` notes the frame it switched in (`g_aa_switch_frame`); `SwitchLiveSettings` does nothing in
+that frame, so D951 to D953 take the change at the next present. `NXR_LIVE_SETTINGS=0` (tests) turns D951 to D953 off.
+
+**Tested (RTX 4070 Ti, Wake Island, 3200x1800):** pf_fix1: the steps that hung (DLSS, FSR 3.1, XeSS, FXAA, then FSR 3.1
+with the shadow scale 2), 36 steps: the FXAA to FSR 3.1 with shadows 0 to 2 step 7 times, D953 one frame (about 20 ms)
+after D804 each time, no hang, no D430 wait. pf_fix2, the same: 36 steps, 7 more, no hang.
+
+
+## D1001 — Frame pacing sees the card as the limit again: the throttle's waits counted, its own holds in its average (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the owner's brief of 17 Dec: better 1% lows. On the RTX 4070 Ti (Reborn benchmark, 3200x1800, High) the
+frames came in short/long pairs whether the card or NVIDIA's 110 FPS cap was the limit: FSR 3.1 Performance about 4 /
+15 ms (lag-1 autocorrelation of the frame times -0.93, a quarter of the frames over 1.5x the median), native 17 / 9 ms
+(-0.75). bf_gpu_pacing (frame_rate.cpp, 14 Dec) is meant to even exactly these out, but held 1 to 291 frames of 1200,
+"the card the limit" 0.08 to 0.78. Three faults, found with BF_FRAME_PARTS, BF_DEV_PROFILE's long frames and a new
+BF_DEV_THROTTLE_GAPS (dev builds: the gaps between the D3D throttle's polls every 10 s):
+- The throttle hook (sub_8216B640 from 82165A70) cut each poll's time to whole microseconds, and a yielding poll lasts
+  about 0.25 us (26 million polls in 10 s, run q08): the long frame's ~11 ms in the throttle (the game's render thread
+  80% of the long frames in sub_821659B0, run q07) was counted as 0.05 to 0.5 ms, so the frame seldom passed the
+  300 us test. BF_FRAME_PARTS' throttle column was wrong for the same reason.
+- Its average interval was measured before its own hold, so the more it held the lower the average and the less it
+  held (run p2_nopairs: average 7.3 to 8.2 ms against frames of 9.2, still in pairs of 2.5 / 15.5 ms).
+- In a pair only the long frame waits, so pairs scored about 0.5 against the 0.5 threshold.
+
+**What:** the hook adds nanoseconds and hands on whole microseconds; the average counts the whole interval, release to
+release, hold included; a frame scores "the card the limit" when the throttle waited in it or in the frame before.
+`--bf_gpu_pacing_pairs=false` restores the old average and scoring (A/B); `--bf_gpu_pacing=false` turns pacing off.
+A game held by the processor still never waits in the throttle, so it is still never held.
+
+**Tested (RTX 4070 Ti, 7800X3D, Reborn benchmark, 3 passes, High as a new install, pacing off against on, compare.py):**
+- FSR 3.1 Performance (at the 110 cap): FPS 108.3 -> 108.2 (noise), 1% low 53.2 -> 59.7 (+12.2%), 0.1% low 41.0 ->
+  46.4, p99 17.35 -> 14.41 ms; frames over 1.5x the median 18-27% -> 2-6%, lag-1 -0.93 -> -0.27 (runs p4fsrp_off,
+  p4fsrp_new).
+- Native, the card the limit (~78 FPS): FPS 77.6 -> 78.2 (noise), 1% low 35.8 -> 43.9 (+22.9%), 0.1% low 24.9 ->
+  26.5, p99 24.9 -> 19.0 ms; lag-1 -0.76 -> +0.03 (p4nat_off, p4nat_new). The build before D1001 (run q01, 1 pass):
+  1% low 35.7, as pacing off.
+- Left: a period-4 pattern (lag-4 +0.4 under FSR P) that may be the benchmark's GPU timers on every fourth frame
+  (perf-ally is testing BF_BENCH_SECTIONS_EVERY).
+
+
+## D1103 — FSR 3.1 (Linux, from source): the reconstructed previous depth's atomics gathered per group first (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the owner's brief of 17 Dec: the temporal upscalers give lower FPS than off. On the ROG Ally (Z1 Extreme,
+RADV, ~15 W, GPU ~1.25 GHz) the classic benchmark ran 51.7 FPS with the upscaler off and 45.5 with FSR 3.1 Quality
+(-12%, runs c03 / s02, 3 passes): FSR's own passes took ~9.3 ms of a 20 ms frame (NXR_FFX_JOB_TIMES, a test
+switch in ffx_vk.cpp, not committed). PREPARE-INPUTS alone took 3.0 to 3.7 ms; with the motion vectors zeroed (NXR_FSR_MV_SCALE=0, run f07) it took
+1.47. Its ReconstructPrevDepth pushes each pixel's depth to the 2x2 texels around its reprojection with an image
+atomic min (4 a pixel when it moves, 1 when it does not), on an r32ui image: those scattered atomics were half the pass.
+
+**What:** (GLSL only, `FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS`, set by ffx_fsr3upscaler_prepare_inputs_pass.glsl) each
+8x8 group first takes the min in a 16x16 group-shared tile placed around the reprojection of its centre pixel, then
+writes each texel it touched once with the same image atomic. Texels outside the tile (motion very different within
+the group) go to the image directly as before. min does not depend on order, so the image is the same bit for bit, and
+FSR's look does not change. AMD's prebuilt Windows FSR (the DLL) is untouched; this is the Linux FSR built from source.
+
+**Tested (ROG Ally, classic benchmark, FSR 3.1 Quality 1280x720 -> 1920x1080, Medium):**
+- 1 pass with pass timers (f08 ally5 -> f09 ally6): PREPARE-INPUTS 3.70 -> 2.05 ms, FSR total 9.28 -> 7.67 ms; FPS
+  46.0 -> 48.8, GPU 19.98 -> 18.42 ms.
+- 3 passes, classic (s02 ally4 -> d01 ally6, compare.py): 45.5 -> 47.6 FPS (+4.6%, noise 3.0%, "faster"), 1% low
+  21.1 -> 22.3 (+5.8%), GPU 20.17 -> 18.91 ms, every Guadalcanal shot faster; at a lower average GPU clock (1249 ->
+  1161 MHz). Upscaler off (c03) is 51.7: the gap FSR Q to off -12.0% -> -7.9%.
+- 3 passes, Reborn (b02 ally1 -> d02 ally6): 24.2 -> 24.5 FPS (+1.2%, within noise), GPU 40.5 -> 40.0 ms at a 7%
+  lower GPU clock (1322 -> 1229 MHz): the heavy scenes move less per frame, so fewer atomics to save.
+- Frame dumps (NXR_FRAME_DUMP, v01 / v02, one frame in 100): explosions with debris, flybys and Guadalcanal clean, no
+  blocks, holes or trails (perf-ally\shots, not in git).
+
+## D1003 — DLSS: the depth's direction from the depth it reads, and one-frame turns held (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the owner's brief of 17 Dec (1% lows; the upscalers' frame times). Under DLSS the classic benchmark had 4 to 8
+frames a pass over 30 ms (35 ms, then 20), in Guadalcanal's building and props shots, and DLAA in Reborn 38; FSR,
+XeSS and off had none there (runs c1_fsrq, c1_off: 0). A long-frame profile (BF_DEV_PROFILE, run c5_dlssq_prof) put
+the renderer's thread inside NGX for a third of those frames. The upscaler told NGX the depth's direction from the
+last jittered draw's depth range; in a few frames a minute that range ran the other way (near 0, far 1) while the
+world's (the camera vote's) did not, and DiligentCore makes the DLSS feature again whenever the direction changes (its
+feature flags, D803): about 30 ms on the renderer's thread, and DLSS's history started again. The log's "the depth
+direction turned" counts matched the long frames: c1 9 turns / 7 frames over 30 ms, c2 6 / 4, c5 10 / 8, s_dlaa 25 /
+38.
+
+**What (upscaler.cpp, DLSS's Execute):** the direction is that of the depth DLSS reads: the world's (the camera vote's
+range) when the world's depth is put back (D824), else the jittered draw's as before; and a change counts only once it
+has lasted 8 upscales (kDepthTurnFrames), so a one-frame turn keeps the direction the feature was made with. A real
+change (the first frames after a load) now takes 8 frames to reach NGX. The first 6 held turns are logged ("held
+(D1003)"). FSR, XeSS and the TAA are unchanged (their depth is copied near 0, far 1). DLSS's look does not change,
+except that its history no longer starts again at those frames.
+
+**Tested (RTX 4070 Ti, 3200x1800, High, classic benchmark, DLSS Quality, NVIDIA's 110 cap):**
+- c7_dlssq (3 passes) against c1_dlssq / c2 / c4 / c5 (1 pass each, the same build less D1003): the direction turned
+  once (at the start) against 6 to 10 times a pass; the DLSS feature made 4 times in 3 passes against 12 in one; frames
+  over 30 ms 0 against 4 to 8 a pass; 1% low 68.6 against 62.9 to 66.1 FPS, 0.1% low 61.0 against 37.7 to 46.3; the
+  longest frames 22 ms against 35 to 36; FPS the same (109.4 against 109.1 to 109.3).
+- compare.py c1_dlssq -> c7_dlssq: whole run +0.2% FPS, 1% low +9.0%; Guadalcanal +16.6%, its building shot +27.4%,
+  explosions +55.9%.- Reborn (1 pass each, s_* -> r7_*): DLAA turns 25 -> 1, frames over 30 ms 38 -> 14 (the rest the benchmark's own
+  scene changes), 1% low 34.8 -> 40.6 (+17%), FPS 69.2 -> 71.9; DLSS Balanced turns 10 -> 1, over 30 ms 16 -> 6, 1% low
+  53.4 -> 55.4, 0.1% low 27.7 -> 33.6, FPS the same.
+
+## D1102 — Test switches for FSR 3.1's cost on weak GPUs: each pass timed, motion vectors scaled, benchmark timers off (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** to find why FSR 3.1 gave lower FPS than off on the ROG Ally (D1103), the provider's own passes had to be
+timed one by one, and the benchmark's own GPU timers ruled out as a cause of the period-4 frames.
+
+**What (all off unless set; nothing changes for players):**
+- `NXR_FFX_JOB_TIMES=1` (ffx_vk.cpp, the Linux FSR from source): a timestamp after each FSR job (and after each
+  compute job's barriers), read 4 upscales later; every 600 upscales one line `[NXR_FFX_JOB_TIMES]` on stderr with
+  the milliseconds of each pass a frame.
+- `NXR_FSR_MV_SCALE=<f>` (fsr_source.cpp): FSR's motion vector scale (default 1; 0 = no motion), to time the work
+  that depends on motion (PREPARE-INPUTS' reconstructed depth, D1103).
+- `BF_BENCH_SECTIONS_EVERY=<n>` (benchmark.cpp): the benchmark's GPU section timers every n frames instead of 4;
+  0 = off.
+
+**Tested (ROG Ally):** classic FSR Q 3 passes with the switches built in but unset (s02) against the build before
+(c01): 45.5 vs 45.4 FPS, 1% low +0.4%. Sections off (s01): +0.0% FPS, the period-4 frames unchanged (they were pacing,
+D1001).
+
+## D1004 — Object motion: a crowded key's draws queued without their constants (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming's decisions of 17 Dec 2026: keep the player's upscaler and cut its own processor cost instead;
+object motion (D48) may skip only what is exactly unchanged, with no sub-pixel threshold. Measured on the RTX 4070 Ti
+PC with the client on 2 cores (Classic, FSR 3.1 Quality, 3200x1800), the render thread copied 3.7 MB of vertex
+constants a frame (2.4 to 8.6 MB) for the motion thread (D819). Of ~1000 draws a frame, about half were of keys drawn
+more than 16 times last frame (plants, grass), which Match leaves to the camera's motion without reading their
+constants (D812): their copies were thrown away unread.
+
+**What:** `ObjectMotion::Crowded(key)` answers on the render thread, from the last frame's index (written only at
+EndFrame, with the motion thread idle), whether Match would take that branch; such a draw is queued with its key only,
+and the motion thread records it as Match did (`MatchCrowded`). Nothing else changes: the same draws matched, voted and
+given motion draws. The motion cost log line now says how many draws were queued, how many KB were copied for them,
+and how many went without. Test switches: `NXR_MOTION_CROWDED_COPY=1` copies as before (A/B);
+`NXR_MOTION_CROWDED_CHECK=1` copies and matches every draw as before and checks each Crowded answer against Match's
+own branch (logged every 600 frames).
+
+"Exactly unchanged" was already the matcher's rule (D143/D818: a draw whose constants other than the view's shared
+registers are bitwise last frame's gets no motion draw). In the benchmark every object's world-view-projection changes
+with the camera, so nothing more is skipped without a threshold.
+
+**Tested (RTX 4070 Ti, client on 2 cores, Classic, FSR 3.1 Quality, 3 passes, one build, A/B by the switch):**
+- d4_check (1 pass, CHECK): 18,504,563 draws, the answer differed from Match's in 0.
+- d4c_old (COPY=1) -> d4c_new: KB copied a frame in play 3683 -> 1424 (-61%), 487 draws a frame queued without
+  constants; renderer CPU 6.74 -> 6.63 ms a frame; FPS 97.0 -> 96.1 and 1% low +3.9%, all within noise (compare.py):
+  the client's two cores are full (the game's threads), so the render thread's 0.1 ms does not show as FPS. The GPU ran
+  at ~1380 MHz in both (NVIDIA lowers clocks on a light load).
+
+## D1105 — The night pass: the lamps' visibility pass runs again, the lights in the air cheaper (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** on the ROG Ally the night pass (night.h, on the finished scene at 1920x1080) cost 5-6.4 ms a frame at dusk
+and night in the Reborn benchmark (0.6 ms with all its parts left out). Timed part by part (NXR_NIGHT_SKIP below):
+- Guadalcanal dusk and night: ~5 ms in the lamps' glows and lens flare. The lamps' visibility pass (each lamp's
+  LampSeen and GlassAt found once a frame, Night Ops performance, 4c77eb82a) never ran: the log said "the lamps'
+  visibility found once a frame in 0". `Night::SeenPass` marked itself tried before checking the constants buffer,
+  which `PassFor` makes after `Apply`'s first `SeenPass` call; when the first night frame had lamps (the benchmark, or
+  a spawn into a lit night) the pass stayed off for the session, and every pixel found the visibility of each of the
+  four flare lamps itself (16 depth reads and five world places each), and of each glow it is inside.
+- Iwo Jima dusk: the lamps' light on the surfaces 7.9 ms, their glow in the air (D529) 3.9 ms.
+
+**What:**
+- `SeenPass`, `LightsPass`, `ComputeLights`: marked tried only once the constants (and the effects' lights' texture)
+  exist; until then asked again on the next pass. The picture is the same either way (the same functions, per lamp
+  instead of per pixel; BF_NIGHT_AB compares them).
+- `AirLightFast` in place of `AirLight` for the lights in the air: the sample's distance from its place along the ray
+  (d^2 = s^2 + h^2), the cos to the eye and the cone's from dot products taken once a light, the scatter's power -1.5
+  as an inverse root cubed, the air's height scales as exp2 factors found once a pixel. The same values to 1.2e-4
+  relative over 20,000 random lights and rays (perf-ally's airtest.py, float32).
+- Test switches (unset for players): `NXR_NIGHT_SKIP=<bits>` leaves parts out to time each (1 the lights on the
+  surfaces, 2 the lighthouses' shafts, 4 the lights in the air, 8 the lamps' glass and glows, 16 the lens flare, 32 the
+  effects' own light); `NXR_NIGHT_AIR_OLD=1` gives `AirLight` as before.
+- Found on the way, a test switch for the upscalers: `NXR_UPSCALE_PARTS=1` times our own parts of an upscale apart
+  (the depth combine and camera motion, the objects' motion draws, the copy out) in the renderer's stats line. On the
+  Ally (classic FSR Q): 0.25, 0.1-0.4 and 0.5 ms; the copy out's span holds FSR's last work finishing (a full-screen
+  draw in place of the CopyTexture measured the same and gained nothing: 47.8 vs 47.5 FPS, k01 / k02).
+- Tried and left out: the tile loops with the wave's own tile index (subgroupAllEqual / subgroupBroadcastFirst, so
+  their loads and branches are scalar on AMD): 2.966 vs 2.965 ms on the Ally (w01 / w02), no gain.
+
+**Tested (ROG Ally, Reborn benchmark, FSR 3.1 Quality, Medium with lamp glow and lens flare, 3 passes):**
+- Night pass over all night frames: 6.43 ms (a02, before) -> 5.69 (a01, AirLightFast) -> 3.09 (s01, both); with the
+  visibility pass turned off by its setting (s02, as the bug left it) 5.19.
+- FPS, s01 against a02 (compare.py): Guadalcanal dusk 23.1 -> 25.3 (+9.3%), night 19.0 -> 21.1 (+10.9%), Iwo dusk
+  20.3 -> 22.5 (+10.7%), night 17.8 -> 19.3 (+8.6%), all "faster" beyond the noise; day shots unchanged; whole run
+  24.3 -> 25.1 (+3.6%), 1% low +9.3%. The visibility pass alone (s02 -> s01): dusk and night +5.3 to +7.4%.
+- The commit's own build (z01, without the tile-loop test above), 3 passes: 24.9 FPS against s01's 25.1 (-1.1%,
+  noise 5.4%); against a02: Guadalcanal dusk +8.8%, night +7.5%, Iwo Jima dusk +7.1%, night +5.0%, 1% low +6.0%;
+  the night pass 3.68 ms over the night frames, the visibility pass in 6607 of them.
+- Frame dumps at dusk and night (v03, one frame in 150): lamps, their light pools, glows and the air's glow as before
+  (perf-ally\shots, not in git).
+
+## D1006 — The night pass: the surfaces' facing from the depth's own texels under a temporal upscaler (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 17 Dec 2026: "thin, long strips that cover the entire screen" in gameplay and in the
+benchmark. They are fine horizontal stripes 1-2 px apart over every lamp-lit area at night and dusk (the lit ground,
+lamp-lit walls, the lit fog in front of them), and vertical stripes on some walls. Seen in Reborn Guadalcanal Night storm
+and Iwo Jima Dusk storm; day scenes are clean.
+
+The night pass (D163) lights the finished scene at output size. It takes each pixel's facing from its neighbours'
+places: `cross(dFdx(P), dFdy(P))`, where P is the pixel's place from the view's depth, point-sampled. Under a temporal
+upscaler that depth has the render size: 2133x1200 under 3200x1800 at Quality, 1.5 output pixels a texel. So in one
+2x2 group of rows in three (and of columns in three), both pixels read the same depth texel. The difference is zero, no
+facing is found, and the lights take the ground's "up" for the surface, a wall's included. The result is a band of other
+light every 3 pixels along every lit surface.
+
+At native size (TAA, DLAA, Off) every pixel has its own texel, and the picture there is clean (x2_taa). This is not
+D1105: the same build with D1105 shows the stripes with the old facing and none with this one. It became visible to
+more players when the 16 Dec presets made a temporal upscaler at Quality the usual setting.
+
+**What:**
+- `TexelFacing`: when the depth read is smaller than the night target (`DepthTexels()`: the view's depth texels over
+  the part read, else the world's), the facing comes from the depth's own neighbours. These are the place at the
+  pixel's texel centre and at the four texels around it, taking on each axis the side nearer in distance so the
+  difference never spans a silhouette.
+- Only in the lit branch, so there are no derivatives inside it. There are 5 more depth reads per lit pixel, and only
+  under an upscaler.
+- At the target's size the facing is the pixels' differences as before: the native picture is unchanged by
+  construction.
+- Test switch, unset for players: `NXR_NIGHT_FACING_OLD=1` gives the old facing under an upscaler too (bit 64 of
+  extra.z).
+
+**Tested (RTX 4070 Ti PC, Reborn benchmark, DLSS Quality, 3200x1800, 1 pass, full-size frame dumps every 300th frame,
+perf-win\shots, not in git):**
+- The same build, x4_old (`NXR_NIGHT_FACING_OLD=1`) against x3_fix. perf-win's stripes.py measures the share of the
+  luma's row profile at the 3 px period over the frame's lower part, for each night frame against its best match.
+  - Guadalcanal night (frames 20-26): 0.14-0.16 -> 0.02-0.03.
+  - Iwo Jima dusk/night (frames 53-59): 0.16-0.17 -> 0.02.
+  - Second differences across rows at the lit huts: 13-16 -> 8-9 (Guadalcanal); 11-12 -> 6-7 (Iwo Jima).
+- By eye: the lit ground, hut walls and sandbags are smooth; the fence keeps its alpha-tested dots, as at native.
+- The night pass's GPU time is unchanged: 0.90 ms (old facing) and 0.80 ms (this one) on average over ~9,800 frames
+  each, within one-pass noise. D1105's gains are kept.
+
+## D1201 — Reduce flashing lights: each bright source turned down where it is made, and a limit on how fast the picture may brighten (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 17 Dec 2026: "a reduced lighting mode. So we could reduce things like the storm lighting, the
+muzzle flashes, grenade explosions"; GitHub issue 135. Photosensitive players need the flashes gone, not only a
+warning. The guidance followed:
+- WCAG 2.3.1: no more than three general flashes in any second. A flash is a pair of opposing changes in relative
+  luminance of 0.1 or more (10% of the maximum), where the darker is below 0.80.
+- ITU-R BT.1702 and Ofcom (the Harding test): the same rule for broadcast.
+- Xbox Accessibility Guideline 118: offer a way to turn flashing effects down.
+Shipped games (The Last of Us Part II, Fortnite, Call of Duty) pair a per-effect reduction with a global limit. One
+setting, `native_x_renderer_reduce_flashes`: off (the default), reduced or minimal.
+
+**What:**
+- **Per source** (`FlashLevel()`, read once a frame):
+  - The game's additive effects (the eight effect shaders of D195 and the two muzzle flash ones, when their blend adds
+    light of its own): their colour constant times 0.55 (Reduced) or 0.30 (Minimal). Muzzle flashes (your own and
+    others'), explosions, flares, tracers and sparks.
+  - The night pass's glow from lit things: times 0.6 or 0.35.
+  - Lightning (sky.cpp):
+    - The flash is the mean of its last 0.4 s at 40% or 20% of its light. The strokes and their 10 Hz flicker become
+      one swell. Where it lights stays the strike's.
+    - Half (Reduced) or three quarters (Minimal) of the strikes are dropped through D457's share. Thunder follows, so
+      what is seen and heard still agree.
+    - The old lightning's bolt in the fog is drawn at a third (Reduced) or not at all (Minimal).
+    - The parity lightning's bolt is off at Minimal.
+- **The limiter** (screen_comfort.cpp):
+  - It runs at the present, on the picture after the gamma (the game's HUD included, our ImGui overlays not).
+  - It measures 16 x 9 tiles' mean relative luminance, 64 taps each.
+  - It keeps a reference per tile. The reference falls with the picture at once and rises at `r_abs + r_rel * ref`
+    per second.
+  - Where a tile is brighter than `ref + clamp(d_abs + d_rel * ref, 0, d_max)`, it is scaled down to that. The gain
+    is read between the tile centres, so no tile edge shows.
+  - Reduced: `d` 0.03 + 20% (at most 0.10), rise 0.60 + 2.5 x ref a second. Minimal: 0.02 + 10% (at most 0.06),
+    0.25 + 1.2 x ref.
+  - Frame generation's hudless picture uses the same gains without measuring again.
+  - After a gap of more than 0.5 s (a loading screen) it starts again from the picture as it is.
+
+**Tested (RTX 4070 Ti PC, 3200 x 1800 window, build ba89a4326; frames and sheets in
+Recomp\accessibility\shots, not in git):**
+- Guadalcanal at night (Reborn Operations), a Thompson fired for 110 s, NXR_FRAME_DUMP 360 frames in a row from
+  70 s (every second pixel), the three levels in turn. accessibility\tools\flashcheck.py counts WCAG 2.3.1 general
+  flashes (0.1 change, darker below 0.8) per second over the picture's middle and each of 16 tiles:
+
+  | Level | Middle luminance | Largest frame-to-frame rise (middle / worst tile) | Flashes in the worst second (worst tile) |
+  | --- | --- | --- | --- |
+  | Off | 0.020-0.121 | 76% / 89% | 10 (fails: more than 3) |
+  | Reduced | 0.021-0.059 | 50% / 77% | 2 |
+  | Minimal | 0.020-0.039 | 37% / 62% | 0 |
+
+- By eye (night_peaks_off_reduced_minimal.png): the muzzle flash is a dim smudge at Reduced and a faint glow at
+  Minimal; the gun and hands keep the flash's light but softer. The HUD is unchanged.
+- The log names the level once ("screen comfort: reduce flashing lights minimal") and the tile grid.
+- Day runs (Guadalcanal, Classic) with Reduced and Minimal: nothing visible changes in daylight, as intended (the
+  limit allows a tile 20% (Reduced) brighter at once, and daylight changes slowly).
+
+**Cost:** Off: nothing. The level is read once a frame, and the pass returns before any GPU work when both it and
+D1211 are off. On: at the present, a 16 x 9 measure, a 16 x 9 state and one full-screen apply.
+- Built-in benchmark, Reborn section, 3 passes, 3200 x 1800 High, no upscaler, RTX 4070 Ti.
+- b_off (everything off): 80.9 FPS, GPU 12.17 ms.
+- b_on2 (Minimal + D1211's Deuteranopia filter at 100% + the sound visualiser): 79.3 FPS (-2.0%), GPU 12.35 ms
+  (+0.18 ms, both passes together). 1% low 38.9 -> 42.5 (within the run's spread).
+- Recomp\accessibility\shots\bench_off_vs_on.txt.
+
+## D1211 — Colour vision: a correction filter over the presented picture (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 17 Dec 2026: "colorblind settings". The game recolours its own HUD (team, enemy, squad and
+flag colours in palettes checked by tools/colour_vision_check.py: colour_vision.h). The rest of the picture keeps
+colours a dichromat confuses (red tracers on green jungle, the ships' and planes' markings). A Daltonisation filter at
+the player's strength moves what their type cannot see into channels they can.
+
+**What:**
+- `SetColourFilter(matrix)`: a 3 x 3 matrix for linear light, applied in D1201's apply pass. The colour is taken to
+  linear light (power 2.2), multiplied by the matrix, then taken back.
+- The game sends `I + s (M - I)`, where M is Daltonisation at full strength:
+  - M = I + C (I - S), with S Machado 2009's simulation at severity 1.0 for the player's type.
+  - C moves the lost part into green and blue (protan and deutan) or into red and green (tritan).
+  - Each row sums to 1, so greys and white stay as they are.
+- The identity (strength 0, or Colour vision off) means no pass at all.
+- One pass with D1201: both in a single apply when both are on.
+
+**Tested:**
+- tools/colour_vision_check.py: the filters at full strength take confusion pairs apart for their type. dE00 for
+  the dichromat before -> after:
+  - Protanopia: red/green 19.4 -> 35.0; orange/olive 5.7 -> 22.6; purple/blue 1.6 -> 10.9.
+  - Deuteranopia: 2.6 -> 27.8; 5.2 -> 15.8; brown/olive 4.9 -> 10.3.
+  - Tritanopia: blue/teal 19.5 -> 37.3; yellow/pink 15.0 -> 28.5; 27.2 -> 43.5.
+  Every row sums to 1, so greys stay grey.
+- In game:
+  - t1_all: Deuteranopia at 50%.
+  - The benchmark run b_on2: Deuteranopia at 100%, with the matrix in the log ("screen comfort: ... colour filter
+    1.000 0.000 0.000 / 0.163 0.725 0.112 / ...").
+  - pad2: changed live from the menu with the controller and the keyboard (5% -> 20%). The filter goes off with
+    Colour vision Off, and the slider is greyed with "Choose a colour vision first".
+
+**Cost:** Off: nothing. On: one full-screen apply pass at the present, shared with D1201 when that is on. Measured
+together with D1201: +0.18 ms GPU at 3200 x 1800 (D1201's Cost).
+
+
+## D1221 — Colour vision: the game's team, enemy, squad and flag colours from palettes checked by numbers (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** a filter alone moves every colour, the scene's included, and still leaves the HUD's red and blue to a
+dichromat's luck. The HUD's colours carry the game (who is a friend, which flag is whose), so they get colours chosen
+for each type. TekRantGaming's brief: "validate the palettes for colour-vision differences; don't eyeball them".
+
+**What (game side, bf/src/colour_vision.h/.cpp; `bf_colour_vision` off / protanopia / deuteranopia / tritanopia):**
+- One palette per type: friendly, enemy, squad and neutral (white).
+  - Protanopia: #3979FF, #EBC84E, #D94383, #EBEBE4.
+  - Deuteranopia: #75ABC3, #C69950, #3352FF, #EBEBE4.
+  - Tritanopia: #6E58DF, #E06131, #5BE88C, #EBEBE4.
+- Checked by tools/colour_vision_check.py, which reads the header the game is built from:
+  - Simulation by Machado 2009 at severity 1.0, compared in CIEDE2000.
+  - For each pair: dE00 20 or more, 15 or more in hue alone (lightness made equal), and WCAG 1.4.11 contrast 3:1
+    on a night scene (#181C20).
+  - Checked for the player's type and for normal vision, with the filter at 0 and at full strength. All pass.
+- Where the colours go:
+  - The squad colour's guest-memory scan (squad_colors.cpp) takes the friendly, enemy and squad colours to the
+    palette, both the level's HUD floats and the Flash HUD's words. On a change it takes them back.
+  - The minimap and the pause map's icons are tinted (flash_mouse.cpp).
+  - Name text (clan_tag_colours.cpp): friendly and enemy names.
+  - The lettered flags in the icon atlas are recoloured (hud_glyphs.cpp).
+  - ImGui pages: the pause map and CTF.
+  - The Accessibility page shows swatches (flag and arrow per role).
+- The game's ticket bars keep their blue and red. The game's pair #416DAA / #AA4941 already separates under every
+  type (dE00 35.7 protan, 42.6 deutan, 60.1 tritan), and the bars carry their nations' flags.
+
+**Tested:**
+- t1_all (Deuteranopia):
+  - In the log: the palette, "24 lettered flags drawn", and the squad colour in 55 places + 19 Flash words.
+  - In the frames: name tags and chat names in the palette.
+- t3_vis (Deuteranopia, build ba89a4326):
+  - In the log: "the team colours (friendly #75ABC3, enemy #C69950) in 122 and 12 of the Flash HUD's".
+  - In the frames: the team mate's name tag and the sound visualiser's friendly marks in steel blue.
+- t2_vis: Protanopia.
+- pad2 (Settings > Accessibility with the menu's controller input, then the keyboard's):
+  - Each type is chosen live, and the swatches show the palette.
+  - Their pixels measured exactly the palette's friendly and enemy colours.
+  - Before bb4c6ba1f, the squad swatch showed the new UI's yellow (#F7C331) for Off and Tritanopia; see the fix.
+  - pad3 (build7): all twelve swatch colours measured exactly the palette's (Off: the game's #416DAA, #AA4941,
+    #4CFF5B).
+- The new UI's recolouring (kit::ChristmasColours) turns greens into its yellow. The swatches and, while Colour vision is
+  on, the pause map's players keep their colours (bb4c6ba1f).
+
+**Cost:** off: one string compare a frame. On a change: the scan of guest memory that already runs once a level
+for the squad colour (about 3 s on its own thread).
+
+## D1231 — Sound visualiser: where sounds come from, drawn around the crosshair (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 17 Dec 2026: "an audio visualizer". For deaf and hard of hearing players, and for anyone
+playing without sound. It shows direction and rough distance for four kinds of sound, like Fortnite's.
+
+**What (bf/src/sound_visualiser.cpp):**
+- Settings: `bf_sound_vis` (off by default), plus one switch each for gunfire, explosions, footsteps and vehicles
+  (all on) and for team mates' sounds (off: enemies and unknown only).
+- **Sources:**
+  - **Gunfire:** the game's effect spawn for shots (`sub_822B93E0`, called from the weapon's fire and its tail for
+    every gun). The place comes from the effect's matrix.
+  - **Explosions:** fog_events' explosion hook.
+  - **Footsteps and vehicles:** the game spawns footstep sounds only for the local soldier, and engines are not
+    spawned effects. So these come from the players' speeds in the map players' read (every ~100 ms):
+    - 2 to 12 m/s: footsteps;
+    - faster: a moving vehicle;
+    - over 28 m/s: an aircraft.
+    The movers list adds vehicles when it is published.
+- **Kinds** (range, how long a mark lasts, merge distance):
+  - gunfire 150 m, 1.6 s, 6 m;
+  - explosions 200 m, 2.2 s, 8 m;
+  - footsteps 30 m, 1.0 s, 4 m;
+  - vehicles 110 m, 0.8 s, 10 m.
+- **Your own sounds** are left out: within 3 m of the camera, or 10 m when seated.
+- **Side:** the player nearest the sound (within 3 m, or 5 m for vehicles) gives its side. Enemy is
+  `cv::Im(kEnemy)`, team is `kFriendly`, and unknown is white, so the marks follow D1221's palettes.
+- **Drawing** (ImGui background list, under the menus):
+  - A ring of radius min(0.30 h, 0.24 w) around the crosshair, sized with the HUD scale.
+  - Each sound gets an arc at its bearing, thicker and more opaque the nearer it is.
+  - A symbol per kind: burst, star, footprints, vehicle or plane. An up or down chevron when the sound is well above
+    or below.
+  - Drawn only in a match while playing, on foot or seated, never over a menu.
+- Works the same with mouse and keyboard and with a controller: nothing to press.
+
+**Tested (build ba89a4326; frames in Recomp\accessibility\shots):**
+- t2_vis: a bazooka fired at the ground. The log has "an explosion at 40 m", and the arc and star are drawn below
+  and left of the centre.
+- t3_vis (team mates on): team mates' footsteps at 9-30 m and an explosion at 19 m in the log. Frames
+  072329-078444 show the footstep arc in the palette's friendly colour, then the explosion's mark.
+
+**Cost:** off: one bool test per hook call and per read. On: up to 48 sounds kept, and a few hundred vertices a frame.
+
+## D1241 — Mono audio: left and right mixed into one, for the game's sound and ours (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 17 Dec 2026: "we need one more setting and thats monno audio". For players who hear with one
+ear or play with one earbud: a sound on the other side is otherwise lost.
+
+**What:**
+- Settings > Accessibility > Hearing > **Mono audio**, the `audio_mono` setting (the runtime's `apu.mono`), off by
+  default, saved as `cvar.audio_mono`. Applies at once.
+- **The game's own sound** (sdk/src-bf/src/apu/mix.cpp `FoldMono`, called from the mix in audio_system.cpp): the 5.1
+  frame is folded before the stereo or surround output:
+  - mono = ((FL + 0.707 FC + 0.707 BL) + (FR + 0.707 FC + 0.707 BR)) / 2, the stereo fold's own weights;
+  - mono goes to FL and FR; FC, BL and BR go silent; the LFE stays.
+  - So a sound in the middle keeps its level on a stereo device, and one at a side plays in both ears at half its
+    level there. On a surround device the front pair plays everything.
+- **Our own streams** (bf/src/audio_devices.cpp): the menu music and sounds, voice-overs, the voice chat's voices,
+  the achievement chime, the event sounds and the news window's storm. An SDL postmix callback on each playback
+  device folds the device's interleaved output the same way, for SDL3's layouts of 2 to 8 channels. The setting is
+  read four times a second by the device watcher.
+- **The settings bridge** (bf/src/compat/cvar_bridge.cpp) maps `audio_mono` to `apu.mono`. The SDK follows its old
+  names (aliases.cpp) on a write only. Without the bridge entry, reads gave nothing and our streams never folded
+  (run mono1).
+- **Test aids:**
+  - `REX_APU_DEVICE_OUT=<file>`: the game's device output after the mix.
+  - `BF_DEV_MONO_OUT=<file>` (dev builds): our devices' output.
+  - accessibility\tools\monocheck.py measures diff = RMS(L - R) / (RMS(L) + RMS(R)). It is 0 exactly when both ears
+    get the same sound.
+
+**Tested (build 638ec27f6; sound on; taps and frames in Recomp\accessibility\shots):**
+- **mono2** (menu, Settings > Accessibility):
+  - The controller's A turned it on, A again off, the keyboard's Enter on again. Each change was logged and reached
+    the fold within 0.15 s.
+  - The menu music went stereo (diff 0.19-0.48) -> exactly mono (diff 0.0000 every second) -> stereo -> mono.
+  - Its level was unchanged (about -25 dB both ways).
+- **mono_off / mono_on** (Guadalcanal, Classic, day, first person, firing):
+  - The game's device output (6 channels) with it off: diff median 0.447.
+  - With it on: 0.0000 in all 118 seconds with sound; centre and back channels silent; LFE kept.
+- **mono_night** (Wake Island, Reborn Operations, night): 0.0000 in all 116 seconds with sound.
+- **Level:** the fold applied to mono_off's own recording gives each ear -24.1 dB, between its left -25.4 dB and
+  right -21.5 dB. On surround speakers the total is 1.6 dB lower.
+
+**Cost:** off: one bool read per mix period (5.3 ms) and one atomic load per device buffer. On: a few adds per sample.
+
+## D1301 — One device in use for the prompts, the switch notice and the rumble, with a real use to switch (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** TekRantGaming, 17 Dec 2026, for 0.4.8.12: a small notice at the top right when the input device changes, and
+no rumble on a connected controller while the keyboard and mouse are used ("if the player then mid game picks the
+controller backup and starts using it then vibrations are sent again"). Both need to know which device is in use. A
+controller that is only connected, a drifting stick or a bumped mouse must not count.
+
+**What (bf/src/input_device.cpp, game_menu.cpp, auto_join.cpp, look.cpp):**
+- **One device in use.** The prompts' device (`device_`: `TrackDevice` in our menus, `NoteMatchDevice` in a match)
+  also tells `input_device::Note` at each real use. There is one state for all three: the prompts, the notice and the
+  rumble.
+- **Real use:** the existing dead zones stay (sticks 12000 in a match and 16000 in our menus, triggers 60 of 255).
+  New:
+  - **Mouse in a match:** 48 counts of moves of 2 counts or more within a quarter second. It was any single move of
+    2 counts.
+  - **Mouse in our menus:** 16 stage units within a quarter second, on two frames in a row. It was any move on two
+    frames; the hover still follows any move.
+  - **Esc:** the keyboard's Esc in a match counts as the keyboard.
+  - **Scripts:** a test script's `rt` and `lt` count as the controller's.
+- **No notice at the start:** the first device used is not a change.
+
+**Tested:** m1 (menus). A scripted 2 px mouse move did not switch, a key did. r3 and r4 (matches): every switch is in
+the log.
+
+**Cost:** one relaxed atomic compare per input event when nothing changes.
+
+## D1302 — The controller's rumble follows the device in use: held back for the keyboard and mouse, a stop at the switch (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the request's most important part. A player who puts the controller down for the keyboard and mouse must not
+feel it buzz on the desk. When they pick it up again, it must rumble again.
+
+**What (bf/src/input_device.cpp, input_settings.cpp, bf1943_app.cpp):**
+- **The gate:** `XamInputSetState` is the game's only way to the motors. Our hook scales the request (Vibration,
+  strength), then `FilterRumble` zeroes both motors while the keyboard and mouse are in use.
+- **The stop:** at the switch to the keyboard and mouse, a zero for both motors goes to every user slot through the
+  SDK's `IInputSystem::SetVibration` (given at start). Without it, a running rumble would keep going, because SDL3's
+  rumble lasts 65 s per request.
+  - It is sent from the game's next pad read: the game's thread, as its own rumble.
+  - If no pad is read for 250 ms, the notice overlay sends it.
+- **The paths covered:** both SDK drivers go through `SetVibration`: SDL3's `SDL_RumbleGamepad` (Windows, Linux, Steam
+  Deck, ROG Ally) and XInput's `XInputSetState`. Trigger rumble is used nowhere. `XInputdFFSetRumble` is a stub.
+- **Resuming:** nothing to restore. The game sends its motors every frame while it rumbles (about 60 a second), so the
+  first request after the controller is used again goes through.
+- **Log:** `bf_debug_rumble` (default off) logs each changed request as SENT or HELD BACK, with the counts.
+
+**Tested (bf-dev, scripted, Guadalcanal with bots; logs in input-switch\wt\runs):**
+- **r3:**
+  - rt fire: SENT (182 requests).
+  - key=LMB: the keyboard and mouse; stop sent 16 ms after; LMB fire's requests HELD BACK (86).
+  - rt again: SENT.
+  - Quick flips: a stop at each switch to the keyboard.
+- **r4:** a rumble SENT at 16:40:00.534. key=W took over at .536. The stop was sent 1 ms after. The same rumble's next
+  request was HELD BACK, and SENT again after rt.
+
+There is no real controller on the test PC. Both the stop and the gate were proven by the log only.
+
+**Cost:** one atomic load per rumble request and per pad read.
+
+## D1303 — The input device switch notice: one small dark slip at the top right, no sound, 2 s (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** the request: "a small notification at the top right of the screen when the input device has changed ... no
+sound ... small and unintrusive". It is always on, with no setting.
+
+**What (bf/src/input_device.cpp, an overlay made before the UiHider):**
+- **The slip:** a dark film panel (the new UI's colours) with a 3 unit yellow edge. It holds a picture drawn with
+  lines and shapes (a controller, or a keyboard with a mouse) and the device's name. The names are the TR() keys
+  "Controller" and "Keyboard and mouse", which are already translated in all six languages. The text is Oswald at
+  13.5 stage units.
+- **Where:**
+  - In a match: top right, y 18-46, 24 in from the edge. That is above the achievement slip (y 64) and clear of the
+    ticket bars (which end at x 823).
+  - Over our menus: inside the page's first panel at its top right (y 100, 57 in), because the player's card holds the
+    corner.
+- **When:** it fades in over 0.15 s, holds for 1.6 s and fades out over 0.4 s.
+  - Never at the start.
+  - One slip only: a change while it shows changes it in place and holds it from then, without fading in again.
+  - Not over the shader page.
+- **Cost:** a frame with nothing to show does one atomic compare and returns. No image files are loaded.
+
+**Tested:**
+- **r3 (match):** "Keyboard and mouse" and "Controller" in turn. Quick flips 0.5 s apart showed one slip changing in
+  place. It was gone 2.1 s after the last change.
+- **m1 and m2 (menus):** the slip inside the Home page's picture at its top right, under the player's card.
+
+## D1401 — Linux players' games get the null page guard too: a read of the game's address 0 gives zeros instead of a crash (issue 165) (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** GitHub issue 165: the Linux game crashed in the middle of matches, a few times an evening. Each report was a
+guest read of address 0 (on Linux "SIGSEGV at 100000000", the SDK's "unhandled title read of 0x00000000"). Two places,
+mapped from the 0.4.8.10 AppImage's symbols:
+- `sub_826F90C0` on a JobManager2 worker: `lwz r11,0(r11)` at 826F9294 (bf1943+3609627 = `__imp__sub_826F90C0`+0x6F7),
+  reached from `sub_82708310` <- `sub_8270D820` <- `sub_823C3E78` <- `sub_823C7660` <- the job worker `sub_82608E60`.
+- `sub_82246328` on the main thread, at 822463A8 (bf1943+28EC2CA): its loop at 822463A0 reads byte +60 of each entry.
+Both walk a list of handles and read through an entry that is null for a moment. That is a race in the original game.
+On the Xbox 360 a read of page 0 returns zeros, so the console game went on. Windows players and every server
+(Windows and Linux) have the null page guard for this. A Linux player's game never had it: `server_rotation.cpp`'s
+`sub_824123F0` hook returns early for a client, and only `NoteServerTick` and a dev test called
+`InstallNullPageGuardOnce`.
+
+**What (bf/src/crash_report.cpp, Linux part):**
+- `NoteGuestFrame` (each VdSwap, already the hang watchdog's clock) now also calls `InstallNullPageGuardOnce()`. So
+  the guard comes on at the player's first game frame, as on Windows.
+- The guard is unchanged: `mprotect(membase, 0x10000, PROT_READ)`. Reads give zeros, as on the console; writes still
+  crash and still write a crash report. `--bf_null_page_guard=false` (or `protect_zero` false) turns it off.
+- Dev builds only: `BF_DEV_NULL_READ_AT=<s>` reads the guest's 0x0 that many seconds after the first frame, then
+  every 5 s, and logs it. This is the test.
+
+**Tested (ROG Ally, Bazzite, dev AppImage 0.4.8.12-i165dev; logs in the Ally's ~/bf-linux-test/i165/res):**
+- g_off (guard off, `BF_DEV_NULL_READ_AT=60`, Christmas benchmark): the reporter's crash exactly. "SIGSEGV (access
+  violation) at address 100000000", "unhandled title read of 0x00000000", in play on Wake Island Frozen. The host
+  stack's top frames (librexbase.so+11BB63, 11D1F8, 11BF6D, 11BF6D, 11E63B) are the reporter's.
+- g_on, g_on2 (guard on): "BF null page: reads of the game's null page give zeros instead of a crash; writes still
+  crash", then 5 times "guest 0x0 read as 00000000; the game goes on". No crash.
+- h_on (guard on, Classic benchmark, a read every 5 s from 60 s): 32 reads, all zeros. The run is complete at
+  52.3 FPS average with 0 stutters over 50 ms. No crash.
+- The Christmas benchmark does not finish on this Ally with the guard on or off ("Wake Island Frozen did not load in
+  time" in c_off, guard off). This is not the guard's doing (a follow-up for the benchmark).
+
+**Cost:** none (one mprotect at the first frame).
+
+## D1402 — Enhanced sea reflections: a swell, and the far sea's reflection spread by the ripples a pixel spans (issue 83) (2026-12-17, Claude for Battlefield 1943 Reborn)
+
+**Why:** GitHub issue 83, from a player who works as a game developer: at dusk and at night the sea mirrored the sun, the moon and the
+hills flat, "plastic wrap". They asked for a larger scale ocean normal map and less reflection detail with
+distance. Two things in the fog pass's sea reflection (WeatherSphere `shaders/vulkan/sky/fog_ps.glsl`, D190, D204,
+D252, D291) caused it:
+- the longest ripple wave is 11 m, so past a few hundred metres nothing larger moved the reflection;
+- the fine waves are calmed with distance (to keep them from shimmering). That left the far sea a mirror, though a
+  pixel there spans many ripples, and what it should show is their spread.
+
+**What (fog_ps.glsl, Enhanced reflections only: `native_x_renderer_reflection_mode` 1 and planar 2; Original is
+untouched):**
+- **A swell:** three long waves of 18, 32 and 58 m (the largest ripple times 1.6 to 5), steeper with the wind
+  (`ssr.y`). Each is drawn only while a pixel's length on the water (`foot`, its angle over the grazing angle) is
+  under about a third of its wavelength.
+- **Roughness from what a pixel spans:** a swell too fine to draw, plus the fine waves' share that the distance calm
+  took away, becomes `sea_rough`, a slope spread. The reflection is spread up and down the picture by twice that
+  slope:
+  - `SeaStreak`: 5 Gaussian taps, jittered per pixel and per frame. Used for the SSR hit and the planar reflection.
+  - The scene's sky: the same 5 taps, but a tap that falls below the horizon or on the world takes the mirrored
+    point's own sky. A rough sea mirrors nothing below the horizon. The first try spread into the dark sea and drew
+    a hard line at the horizon (night A/B, frames nr_new).
+  - The sky cube: blurred by up to one mip.
+  Near the eye nothing is spread.
+- **A/B switches:** `NXR_SKY_DEFINES=OLD_SEA_SWELL` draws it as before. `SEA_ROUGH_SCALE` (1.0) scales the spread.
+
+**Tested (Windows, RTX 4070 Ti, Wake Island, Enhanced reflections; six fixed camera stops by
+`tools/sea_pair.ps1`; frames in Recomp\issues-165-83\shots):**
+- Daybreak (dr_old vs dr2_new, crops dr2_crops.png):
+  - the chrome-like swirl rings near the camera are gone;
+  - the carrier's and the island's reflections are softened;
+  - no line at the horizon.
+- Night (nr_old vs nr2_new, crops nr2_crops.png, nr2_horizon.png):
+  - the island and carrier, mirrored crisp before, are now spread;
+  - the horizon brightness matches the old frames (column at x 640: 25-28 in both).
+- The shader compiled in game, 0 shader failures.
+- The pink cloud patches on the distant Daybreak sea are the game's own water shader. They are the same with the
+  Enhanced pass on or off, and are not changed here.
+
+**Cost:** for sea pixels only, 5 taps in place of 1 for each of the SSR, planar and scene-sky reads, and 5 depth
+reads for the sky. No change at the 60 Hz cap (58-60 FPS before and after, night and Daybreak). Not measured
+uncapped.
+
+## D1701 — Linux: the GPU pacing also holds each frame to the busier of the GPU's and the renderer's time a frame (2026-12-18, Claude for Battlefield 1943 Reborn)
+
+**Problem.** `bf_gpu_pacing` holds each frame to 0.9 of the frames' average while the D3D throttle says the card or
+the renderer is the limit. On the ROG Ally (Classic, Medium, no cap; `BF_FRAME_PARTS`) the frames came 9-13 ms with
+one of ~22 ms every 3-5 frames. The long one carried a whole frame of throttle wait (lag-4 correlation +0.58). The
+ratio cannot go to 1: the average is made of the frames the pacing holds, so it would never find a faster rate.
+
+**Decision.** `bf_gpu_pacing_busy`: while the throttle says the card or the renderer is the limit, each frame is
+also held to at least this part of the busier of two times:
+- the GPU's time a frame;
+- the renderer's own work a frame.
+Both come from `native_x_renderer::RecentFrameCosts`, the median of the last frames. As busy times, the hold never
+measures itself, and a lighter scene lowers them at once. The hold is never above 1.25 times the average.
+1.0 is the default on Linux. Elsewhere it is off (0) until measured there.
+
+**Tested (ROG Ally, Medium, 3 passes, off and on in turns of 240 frames within each run, `BF_AB`):**
+
+| Run | FPS | 1% low | p99 | Frames over 1.4x the median |
+| --- | --- | --- | --- | --- |
+| Classic (ab03) | the same | 22.5 -> 25.3 | 35.9 -> 35.1 ms | |
+| Reborn Operations (ab04) | 33.5 -> 34.3 | 11.5 -> 12.5 | 73.7 -> 65.3 ms | 19% -> 15% |
+
+## D1702 — Linux: the game never more than one frame ahead of the renderer's presents (2026-12-18, Claude for Battlefield 1943 Reborn)
+
+**Problem.** On the ROG Ally (Classic, Medium) the frames came 12, 12, 12, 22 ms while the renderer presented every
+12-13 ms (run h05, `BF_FRAME_PARTS` against `NXR_FRAME_LOG`). The game ran 3-4 frames ahead at CPU speed, then its
+own D3D throttle waited a whole renderer frame. A trace of every throttle wait (`BF_THROTTLE_TRACE`, test only)
+showed what it waits for: the command processor's fence, 6 signals back from the game's newest. The command processor
+writes it only once the renderer's queue has run up to it (and D430's read backs before it are in guest memory).
+
+**Decision.** `bf_frames_ahead` (frame_rate.cpp, `FramesAheadLimit`, called in LimitFrame before the GPU pacing):
+the game waits at VdSwap until the renderer has presented every frame before this one. With 1, each game frame is
+released on the renderer's own beat. Nothing is estimated: a faster renderer lets the game go at once, and a game
+slower than the renderer never waits.
+- A wait is never longer than 50 ms.
+- A renderer that stops presenting turns the limit off for 10 s (logged).
+- On by default (1) on Linux. Off (0) elsewhere until measured there; on Windows, `--bf_frames_ahead=1` tries it.
+- `bf_frames_ahead_gpu` (test only) counts to the presents returning instead. It never waited on the Ally and
+  changed nothing (run y01).
+
+**Tested (ROG Ally, Medium, 3 passes).** Each run turns the change off and on in turns of 240 frames (`BF_AB`, test
+only), so both halves run under the same heat and power:
+
+| Run | Off | On |
+| --- | --- | --- |
+| Classic (ab01) | 56.4 FPS, p90 32.8 ms, frames over 1.4x the median 23% | 60.1 FPS, p90 26.0 ms, 19% |
+| Reborn Operations, GPU-bound (ab02) | p99 68.0 ms, 1% low 12.2 | p99 65.1 ms, 1% low 13.7 |
+
+In Classic the 1% and 5% lows were the same with and without it.
+
+## D1703 — The kept constants copied once a draw, and the mapped buffer written from them in one copy (2026-12-18, Claude for Battlefield 1943 Reborn)
+
+**Problem.** `NXR_DRAW_PROFILE` on the ROG Ally (Classic, Medium; 2,600 draws a frame, 3.9 us a draw at the CPU's
+~1.4 GHz) put the constants' copy first, at 0.68 us a draw. With the constants kept, each run of registers was copied
+twice: once to the mapped buffer, and once, through a byte vector's insert, to the kept copy. The register list was
+also grown run by run. The constants are kept in most draws (object motion, the camera vote, planar, the held draws,
+the Christmas look).
+
+**Decision.** When the constants are kept, the kept copy and the register list are sized once. Each run is then
+copied once into the kept copy. The mapped buffer, which is write-combined, is written from it in one copy. The
+bytes are the same, and so is D93's sized constant. Draws whose constants are not kept are unchanged.
+`NXR_AB_CONST_COPY=1` uses the old copy, for A/B tests in the same binary.
+
+**Tested (ROG Ally, Classic, 1 pass each, same binary).** The constants' step went from 0.68 us a draw (p04, old
+copy) to 0.38 us (p03). The whole draw went from 3.90 to 3.68 us. At 2,500 draws a frame that is about 0.6-0.75 ms a
+frame of the renderer's thread.
+Classic, 3 passes, ABBA (c01-c04, same binary), whole-run medians:
+
+| Copy | Runs | FPS | 1% low | p99 |
+| --- | --- | --- | --- | --- |
+| New (D1703) | c01, c04 | 60.2, 56.9 | 28.6, 28.5 | 32.9, 33.9 ms |
+| Old | c02, c03 | 59.3, 58.7 | 26.4, 25.6 | 35.3, 36.8 ms |
+
+## D1704: the benchmark report's rendered size keeps the 720p floor (perf-ally-1218, 18 Dec 2026)
+
+With AMD FSR 1 or NVIDIA NIS, the renderer draws the game's 1280x720 scaled to the output over the upscaler's ratio,
+but never below 720p (D157). The benchmark's report divided the output by the ratio itself. A 1280x720 window at
+FSR 1 Quality therefore read "853x480 rendered", while the renderer's log said "the game's 1280x720 rendered at
+1280x720".
+
+Run b07 on the ROG Ally showed it: the GPU passes at "853x480" cost the same as at 1080p output, because both were
+drawn at 1280x720. The report now takes the menu's own `DrawnSizeFor`, which also applies Fill screen. The temporal
+upscalers' sizes are unchanged. The fix is in the report text only: nothing drawn changes.
+
+## D1801 — The bots take a reference to the kit they give a player, as the game does (2026-12-18, Claude for Battlefield 1943 Reborn)
+
+**Problem.** On the ROG Ally (perf-ally-1218, F-A23) two benchmark match servers went wrong on a later reload of
+Guadalcanal: one at its 4th reload (5th load), one at its 3rd. 0.75 s into the load the server's loading thread called
+through null method tables from `sub_822CBFE8` (return addresses 0x822CC284, 0x822CC338, 0x822CCFB4) and
+`sub_822C64B8` (0x822C65C4). One server then hung and crashed (SIGSEGV in a deep recursion); the other loaded, and the
+game that joined it aborted on its deploy screen. None of about 120 earlier reloads (1st and 2nd) did this; 2 of the 6
+servers that reached a 3rd or 4th reload did.
+
+`sub_822CBFE8` and `sub_822C64B8` walk the level's data at the load: each object's type is asked through its vtable
+(slot 2). The objects behind the null calls are the teams' kits' soldier data: `TeamEntityData +136 Team` (TeamData)
+`-> +32 Kits` (SoldierAsset) `-> +60 Object`, the data a player spawns with. That data had been freed: a freed small
+heap block's first word is its free list link (0 or a heap address), which is what the "vtables" read. A restart of
+the same level keeps the level's data (the kits and their soldier data stay at the same addresses through every load
+of a run), so damage to it carries from one load to the next.
+
+A player's kit (`+500`) is the game's counted pointer to that soldier data. The game sets it with `sub_82373A28`
+(Release of the old object, its vtable +4; AddRef of the new, vtable +0) and takes it off the same way
+(`sub_8238BE18`: at the old level's teardown for every player, `sub_8238E888 -> sub_8238C088`, and for a bot taken
+out, `RemoveBotNow`), and the player's destructor releases it (`sub_824198A8`). The bots wrote it with a plain store
+(`ChooseKit`), so no reference was taken, and each of the game's releases of a bot's kit gave back one that never was.
+The soldier data's count (the low 16 bits at +8, `sub_82617928`; 3 at a level's start on Guadalcanal) fell by one for
+each, and the game deleted the data once it reached 0, while the team's kit still held it. Bots that leave while
+holding a kit are the releases: the load cap on a slow processor, a joining player and the teams' evening made 11
+bots leave on the Ally server that failed, before its failing reload. The US Central abort of 21 Nov 2026 (bots.cpp
+`LiveKit`: the US kits' soldier data with a zero vtable after four restarts of Wake) was the same.
+
+**Decision.** The bots set a player's kit through the game's own assignment (`SetPlayerKit`: `sub_82373A28`), so the
+player holds a reference while the kit is there and every later release by the game gives back one that was taken.
+The level change (`BotsLevelChange`, now given the server tick's context) takes each bot's kit off the same way, before
+its lock (a release can run the game's destructors), where it used a plain store of 0. The bots' log of the level's
+kits gives each soldier data's count ("N refs"). `BF_DEV_BOTS_RAW_KIT=1` (dev builds) brings back the plain stores for
+an A/B. `tools/bench/reload_loop.ps1` reloads Guadalcanal on a loopback server of its own and lists the counts per load.
+
+**Tested (this PC, dev build, a loopback server with 63 bots per run, two runs side by side, A = plain stores, B = this):**
+
+| Run | Bots that left | The six kits' counts at each load | Null calls |
+| --- | --- | --- | --- |
+| Benchmark server, no forced leaves, 8 loads (ab_raw / ab_fix) | 0 / 0 | A 3 3 3 3 3 3 every load; B the same | 0 / 0 |
+| Benchmark server, load cap forced (`-TickBudget 0.01`), 6 loads (cap_raw / cap_fix) | 8 / 8 | A 3 3 3 3 3 3, then 1 2 2 1 2 2 from load 2; B 3 3 3 3 3 3 every load | 0 / 0 |
+| Benchmark server, `-TickBudget 0.0001`, 8 loads (cap2_raw / cap2_fix) | 36 / 36 | A 3 3 3 3 3 3, then 2 1 2 1 2 2 from load 2; B 3 3 3 3 3 3 every load | 0 / 0 |
+
+A's counts fell by exactly one for each bot that left holding a kit (8 leaves, 8 references gone) and never came
+back. Without its game, a benchmark match server's bots do not spawn again after a reload (the classes' census reads
+0/0/0 from the 2nd load on, in A and B alike), so there they held no kit after the 1st load and the later leaves
+released nothing.
+
+The whole failure, on an ordinary server reloaded by the map editor's `reload.txt` (`-Editor`). That reload does not
+call `BotsLevelChange` (it was made for the editor's own game, without bots), so every bot still holds its kit when
+the game takes the old level down, and all of those releases come at once:
+
+| Run | Result |
+| --- | --- |
+| A, `-TickBudget 0.0001` (ed_raw) | 8 bots left; the 1st reload: a call to 0 from 0x822CC284, then the walk ran through guest memory from 0x00018000 up (lr 0x822C54E8) and the server crashed (0xC0000005 in `sub_822CBFE8` < `sub_822CED78` < `sub_82391098`) |
+| A, no forced leaves (ed2_raw, ed3_raw) | the 1st reload: the counts read 0 5952 65531 22428 65527 0 (freed and used again), 20 and 17 calls to 0 from 0x822CC284, 0x822CC338 and 0x822CCFB4, then the same crash |
+| B, no forced leaves (ed2_fix, ed3_fix) | 2 and 4 loads, no call to 0, no crash |
+| B, `-TickBudget 0.0001` (ed_fix) | 40 bots left; the reload went through, no call to 0 |
+
+The same three return addresses as the Ally's servers, and the same lr as its SIGSEGV. (After an editor reload the
+bots stay down in A and B alike: they are not told of it. Not changed here.)
+
+## D1951 — No rain or snow falls without the fog pass: Classic keeps none of the last world's weather (2026-12-18, Claude for Battlefield 1943 Reborn)
+
+**Reported:** TekRantGaming, 18 Dec 2026 (0.4.8.12-test8): "During a classic match on Wake Island ... I noticed it was
+snowing. There wasn't any physical snow on the ground. However, when I started moving my player, the rain effect, but
+it was snow, was active. We should never have any of that active during classic. Classic is classic."
+
+**Cause.** The weather particles (D434 to D437) are drawn every frame while `native_x_renderer_weather_particles` is on,
+the sky or not. They take the world's rain, snow, wetness, wind and light from `Sky::ParticleWorld`, which reads
+`last_fog_`: the constants of the last fog pass, however old. On a Classic server the client turns the renderer's
+sky, the lens's rain and the wetness off (`ApplyLook`, game_menu.cpp; the same on a server without the weather system)
+and the world has no fog, ground fog or storm (world_sync.cpp's Classic world), so the fog pass stops (`g_fog_wanted`
+false, renderer.cpp). `last_fog_` then kept the world before it: after the Christmas event's round
+its snow went on falling round the eye for the whole Classic match, lit by that round's sky. The ground had no snow
+because D640 clears the rain map and the lying snow at the join, but not those constants. A blizzard round hid it (its
+fog eases out over Classic's first seconds, so the fog pass ran on with Classic's weather and left snow-free constants);
+a boss round's light snowfall has no fog, so its snow stayed.
+
+His log (13:14 session): the "weather particles" GPU pass took 0.13 to 0.14 ms a frame in the event's boss round,
+0.14 to 0.17 ms on the official Classic Guadalcanal that followed and 0.16 to 0.21 ms on the community Classic Wake
+after it, with no fog pass on either Classic server; on a clear Reborn Operations round it took 0.009 ms.
+
+**Decision.** The particles take the sky's weather only from a fog pass of this frame or the two before (`Sky::
+FogConstantsMade`, counted where `last_fog_` is set; the fog pass comes first in a frame). Without one there is no
+world: no rain, snow, splashes or drips. The log says once when this changes ("weather particles (D1951): ...").
+`NXR_PARTICLES_STALE=1` (a developer's A/B) keeps the last fog pass's weather, as before. Not changed: the lens pass
+(gated on its own fog pass flag), the fog pass's snow trail and lying snow, and the Christmas event's and Reborn
+Operations' weather, where the fog pass runs every frame.
+
+**Checked** (this PC, dev build 0.4.8.12-test8 with this change, 23 of 23 DiligentCore patches; own loopback servers,
+`Recomp\classic-no-snow\tools\cns_run.ps1`: a Christmas event server without its blizzard, as a boss round,
+then the pause's Leave and Quick Play Classic into a Classic server on the same map; `NXR_PARTICLES_LOG=1` every 10 s):
+
+| Run | The first server | The Classic server after it |
+| --- | --- | --- |
+| r05 (before), Wake Island | snow 0.30 falling | world true, snow 0.30, 88,400 + 19,023 snow slots, on the deploy screen |
+| s01 (`NXR_PARTICLES_STALE=1`), Wake Island | snow 0.30 falling | 10 of 10 lines snow 0.30 while playing: the report's flakes on the original sky |
+| f01, Wake Island | snow 0.30 falling, the event's sky and deck | 8 of 8 lines world false, no rain or snow slots; the pass 0.017 ms |
+| f02, Guadalcanal | snow 0.30 | 10 of 10 world false |
+| f03, Iwo Jima | snow 0.30 | 10 of 10 world false |
+| f04, Coral Sea | snow 0.30 | 10 of 10 world false |
+| f05, Classic from the start, Wake Island | (Classic) 6 of 6 world false | 13 of 13 world false |
+| f07 and f08, Reborn Operations in a thunderstorm (Medium), Wake Island | rain 0.85, wetness 0.99, 64,000 rain slots; the rain, the lens's drops and the wet gun in the frame | the first 3 lines world true with Classic's own weather (rain 0, wet 0) while the storm's fog eases out and the fog pass still runs; then the fog pass stops and 7 of 7 world false |
+The frames (not in git) are in Recomp\classic-no-snow\shots. Not changed: the weather sounds' wind still plays on a
+Classic server (weather_audio.cpp, from the Classic world's wind 0.3), a question for TekRantGaming.
+
+## D1901 — The high and middle cloud layers' noise hashed exactly: no more tiles, straight cuts and arcs in the cirrus (2026-12-18, Claude for Battlefield 1943 Reborn)
+
+**Problem.** TekRantGaming, 18 Dec 2026, with two screenshots from a carrier's deck at dawn: the clouds in the sky
+"cut off and form strange shapes and it look un-natrual". The high cirrus (D655 to D657, 10 km up) broke into hard
+straight edges, wedges and fans, a large round arc cut through a band, and its fibres into a patchwork of tiles. Seen
+again here at Wake Island, 06:10, cover 0.15 (Daybreak's first light; the layers "fair, the middle 0.00, the high 0.35
+(veil 0.10)"), from the soldier's own view on the US carrier, and at Coral Sea at 18:00 (the same arc). The low cumulus
+were right.
+
+Every part of `cirrus_at` is smooth value noise (`vnoise`, common_noise.glsl): each lattice cell mixes the hashes of its
+four corners, so the cells either side of a corner agree there and the noise has no edges. Its hash `h21` takes the
+corner's float coordinates through `fract(p * (123.34, 456.21))`, then `p += dot(p, p + 45.32)` and `fract(p.x * p.y)`:
+a change in the last bit of `p * k` comes out some thousands of times larger, a wholly other value. The cirrus reads its
+noise at corners in the hundreds and thousands (the layer's km, out to 200 km toward the horizon, over the fibres'
+0.14 to 2.5 km sizes), where one rounding step of `p * k` is 0.001 to 0.03. The GPU's compiler does not work every
+corner's `(i + 1) * k` alike (the four corner calls are inlined, and it may fold the + 1 into the product); so the cell
+to one side of a corner read another value there than the cell to the other side, and the noise stepped at the cell
+edges. In the fibres that is the tiles; in the band's own noise (44 by 15 km cells, warped, so their edges curve on
+the sky) the straight cuts, wedges and arcs. An offline copy of `cirrus_at` in float32 drew the same shapes when the
+corners were hashed as `i * k + o * k` and none when hashed as `(i + o) * k`; the hash itself was never the fault, only
+its use at a shared corner.
+
+**Decision.** `layer_noise` (common_rest.glsl): the same value noise, its corners as integers (`ivec2(floor(p))`, the
+neighbours `+ ivec2(1, 0)` etc., exact however the compiler adds them), hashed in integers (pcg2d, Jarzynski and Olano
+2020, 24 bits out). It is used for all of `cirrus_at` (both D656's and D655's, `OLD_CIRRUS_FIBRES`) and the middle
+layer's bend, which read the same noise at large coordinates. Nothing else changes: the sizes, the shares, the light,
+the layers by the weather are D654 to D659's. Which cells come out light changes (another hash), so the plumes lie in
+other places than before, of the same kind. `vnoise` and `h21` stay as they were for their other readers (the fog, the
+rain on the lens, the wet ground, the low clouds), which were not part of this report. `NXR_SKY_DEFINES=OLD_LAYER_NOISE`
+brings back `vnoise` for the layers (an A/B).
+
+**Tested (this PC, RTX 4070 Ti, dev build, own loopback server and backend, the renderer's sky and day and night on,
+1920x1080; before = the same build with `OLD_LAYER_NOISE`):**
+
+| Run | Before | After |
+| --- | --- | --- |
+| Wake Island 06:10, cover 0.15, weather 0, soldier on the carrier's deck (as the report) | the band cut by a round arc, wedges, the fibres in tiles (as their screenshot 1) | soft plumes with fibres, no edge or tile at full size |
+| Coral Sea 18:00, cover 0.35 | a round arc cut through the cirrus over the carrier | streaked cirrus lit pink, no arc |
+| Guadalcanal 06:10, cover 0.9, weather 1.0 (Daybreak's last stage: veil 0.70, middle sheet 0.20) | grey overcast | the same grey overcast |
+| Wake Island 12:00 and 23:00, cover 0.35 | | cirrus wisps by day, the moonlit sky by night: no edges |
+| Iwo Jima 06:10, cover 0.6, weather 0.3 (Daybreak's middle stage) | | no edges |
+
+The cost: the hash is a dozen integer operations where `h21` was about ten float ones. The renderer's own GPU timer
+for the sky's drawing (`the sky drawn`, the whole sky pixel shader: the layers, the sun, the stars) at the deck's view,
+four runs by turns, the GPU shared with another game for some of them (every pass of p4 ran 1.9 times longer), so each
+against GTAO in the same log line:
+
+| Run | The sky drawn (median, ms) | GTAO (ms) | Sky / GTAO |
+| --- | --- | --- | --- |
+| p1, D1901 | 0.130 | 0.179 | 0.72 |
+| p2, before | 0.160 | 0.236 | 0.68 |
+| p3, D1901 | 0.169 | 0.236 | 0.72 |
+| p4, before | 0.285 | 0.398 | 0.72 |
+
+The same within the noise: at most some 0.01 ms of the frame's 16.7. Every run held its 60 frames a second.

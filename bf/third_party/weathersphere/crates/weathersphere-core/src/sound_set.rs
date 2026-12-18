@@ -729,6 +729,8 @@ impl SoundSet {
             }
         }
         // The rain hits.
+        let voice_shelter = crate::lightning::fixed(crate::lightning::WS_FIX_VOICE_SHELTER);
+        let start_gain = if voice_shelter { 1.0 } else { shelter_gain };
         for k in 0..4 {
             self.hit_t[k] -= dt;
             if self.hit_t[k] > 0.0 {
@@ -744,7 +746,7 @@ impl SoundSet {
                 i = (i + 1) % 3;
             }
             self.hit_last[k] = i;
-            let amp = level * self.rand(0.3, 1.0) * shelter_gain * db(-1.78) * master;
+            let amp = level * self.rand(0.3, 1.0) * start_gain * db(-1.78) * master;
             let rate = semitones(self.rand(-2.0, 2.0));
             self.count += 1;
             if self.voices.len() < 24 {
@@ -797,7 +799,7 @@ impl SoundSet {
                     None => break,
                 }
             }
-            let amp = db(THUNDER_DB) * master * curve_gain(THUNDER_DISTANCE, c.km) * shelter_gain;
+            let amp = db(THUNDER_DB) * master * curve_gain(THUNDER_DISTANCE, c.km) * start_gain;
             let rate = semitones(self.rand(-3.0, 2.0));
             self.count += 1;
             self.voices.push(Voice {
@@ -813,7 +815,10 @@ impl SoundSet {
         // The one-shots sounding.
         let mut k = 0;
         while k < self.voices.len() {
-            let v = self.voices[k];
+            let mut v = self.voices[k];
+            if voice_shelter {
+                v.amp *= shelter_gain;
+            }
             let Some(clip) = clips[v.clip].filter(|c| c.len() >= 4) else {
                 self.voices.remove(k);
                 continue;

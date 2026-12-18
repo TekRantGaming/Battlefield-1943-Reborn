@@ -188,6 +188,13 @@ vec3 SnowSkyAbove(vec3 p, vec3 haze, float snowing) {
 bool SnowMarch() { return mod(floor(precip_c.x / 4096.0), 2.0) > 0.5; }
 // D504: the surface weather's mask marks the vehicles' bodies at 0.8 in its alpha while snow lies; no lying snow there
 // (the cover map's 0.5 m texels, read on a moving tank's own faces, drew blocky white patches over its hull and tracks).
+// D642 (precip_c.x's 1048576; the owner: "keep snow build-up off of the carrier deck, and just give it a light
+// splattering instead"): where the surface mask's alpha is 0.2 the snow is a light broken speckle, no build-up.
+// SNOW_DECK: how white its specks are (0 to 1).
+#ifndef SNOW_DECK
+#define SNOW_DECK 0.8
+#endif
+bool SnowDeckLight() { return mod(floor(precip_c.x / 1048576.0), 2.0) > 0.5; }
 bool SnowOffVehicles() { return mod(floor(precip_c.x / 8192.0), 2.0) > 0.5; }
 // D508 (precip_c.x's 16384): the snow on the tops of what stands (a fence's rail, a sandbag wall, a tank's track) found
 // softly: the blocker map's four texels round the point, each as close as its top lies to the point's height, blended
@@ -823,6 +830,84 @@ vec2 WallBeads(vec3 P, vec3 n, float rain, float tsec, float foot) {
   }
   return out_b * steep;
 }
+// D646 (precip_c.x's 2097152; the owner, of a rock's snow ending along its large flat faces: "Soften edges"): how much
+// what P lies on faces up, blended over the faces within SNOW_EDGE_R of it: the view's depth's facing at 24 places
+// round the pixel, each by how near it lies (nothing at the rim) and how little it turns from P's own face (a box's side
+// is not its top's). The places' pattern never turns: eight turned by the world's noise drew each place's crossing of a
+// face's edge as a hard curved shard (run tank647b).
+bool SnowEdgesSoft() { return mod(floor(precip_c.x / 2097152.0), 2.0) > 0.5; }
+#ifndef SNOW_EDGE_R
+#define SNOW_EDGE_R 0.45
+#endif
+float SnowUpSoft(vec3 P, vec3 n0, vec3 rd, float seen) {
+  vec2 px = gl_FragCoord.xy;
+  float span = seen * length(normalize(ViewRay(px + vec2(0.0, 1.0))) - rd);
+  float r_px = min(SNOW_EDGE_R / max(span, 1e-5), 0.12 * view.y);
+  if (r_px < 2.0) return n0.y;
+  // (The faces further apart further off, as D302's: the stored depth's steps.)
+  float np = floor(clamp(seen / 15.0, 1.0, 4.0));
+  float sum = 0.5 * n0.y, wsum = 0.5;
+  for (int k = 0; k < 24; ++k) {
+    float a = 2.3999632 * float(k), r2 = (float(k) + 0.7) / 24.0, r = r_px * sqrt(r2);
+    vec2 q = floor(px + r * vec2(cos(a), sin(a))) + 0.5;
+    if (any(lessThan(q, vec2(1.0))) || any(greaterThan(q, view.xy - 1.0 - np))) continue;
+    vec3 c = SnowPoint(q), dx = SnowPoint(q + vec2(np, 0.0)) - c, dy = SnowPoint(q + vec2(0.0, np)) - c;
+    float near_w = 1.0 - smoothstep(1.2 * SNOW_EDGE_R, 2.5 * SNOW_EDGE_R, length(c - P));
+    if (near_w <= 0.0 || max(dot(dx, dx), dot(dy, dy)) > SNOW_EDGE_R * SNOW_EDGE_R) continue;
+    vec3 n = cross(dx, dy);
+    float l = length(n);
+    if (!(l > 1e-9)) continue;
+    n /= l;
+    if (dot(n, rd) > 0.0) n = -n;
+    float w = near_w * (1.0 - r2) * smoothstep(0.1, 0.55, dot(n, n0));
+    sum += w * n.y, wsum += w;
+  }
+  return sum / wsum;
+}
+// D647 (precip_c.x's 4194304; the owner: "make it so that any build-up only happens on an upward face that doesn't
+// directly have another face or mesh above it (i.e. tank treads)"): how open the air just over P is, 1 to 0.
+//  - On models, the blocker map: what stands 0.35 to 1.5 m over P's own face at all of five places within 0.25 m (so a
+//    slope is not its own cover, nor a wire or a roof's edge high over it): all that stands still but the vehicles and
+//    the undergrowth. Not on the ground: its 0.5 m texels cleared the open ground beside crates and fences (run
+//    tank647b), and what stands over the ground is D304's and D445's already.
+//  - The view's depth, 8 cm to 1 m straight up from P, within 40 m: what is seen there, no further behind the line than
+//    it could reach. On models anything but plants; on the ground only a vehicle (a soldier's legs would clear the snow
+//    round his feet), its belly as far in as 2.5 m.
+bool SnowOpenTops() { return mod(floor(precip_c.x / 4194304.0), 2.0) > 0.5; }
+float SnowOpenAbove(vec3 P, vec3 n, float seen, bool on_model) {
+  vec2 t = SoftCoverTurn(P.xz);
+  vec2 j = vec2(vnoise(t / 0.4 + vec2(2.1, 6.6)), vnoise(t / 0.4 + vec2(7.7, 0.9))) - 0.5;
+  float over = 0.0, top;
+  vec2 tilt = clamp(-n.xz / max(n.y, 0.35), vec2(-2.0), vec2(2.0));
+  for (int k = 0; k < 5 && on_model; ++k) {
+    vec2 o = j * 0.3 + (k == 0 ? vec2(0.0) : 0.25 * vec2(k == 1 ? 1.0 : k == 2 ? -1.0 : 0.0, k == 3 ? 1.0 : k == 4 ? -1.0 : 0.0));
+    vec3 q = P + vec3(o.x, dot(tilt, o), o.y);
+    if (BlockTop(q, top) && top > -1e8) over += 0.2 * smoothstep(0.35, 0.55, top - q.y) * (1.0 - smoothstep(1.2, 1.5, top - q.y));
+  }
+  over = smoothstep(0.75, 1.0, over);
+  float near_by = 1.0 - smoothstep(30.0, 40.0, seen);
+  if (near_by > 0.0 && over < 1.0) {
+    mat3 to_clip = inverse(transpose(mat3(inv0.xyz, inv1.xyz, inv2.xyz)));
+    vec3 from = P + n * (0.02 + 0.001 * seen) + vec3(j.x, 0.0, j.y) * 0.12 - eye_world.xyz;
+    float h = 0.08 + 0.002 * seen;
+    for (int k = 0; k < 8; ++k, h *= 1.42) {
+      vec3 c = to_clip * (from + vec3(0.0, h, 0.0));
+      if (c.z <= 0.3) break;
+      vec2 uv = (c.xy / c.z - to_ndc.zw) / to_ndc.xy;
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+      vec2 at = uv * (view.xy - 1.0);
+      float in_front = c.z - fog_b.x / max(texelFetch(depthTex, ivec2(at), 0).r, 1e-7);
+      if (in_front < 0.015 + 0.002 * seen || in_front > 2.5) continue;
+      vec4 m = SurfaceMaskAt(floor(at) + 0.5);
+      bool vehicle = abs(m.a - 0.8) < 0.1;
+      if (vehicle || (on_model && in_front < 0.35 && m.r < 0.5 && m.b < 0.5)) {
+        over = max(over, near_by);
+        break;
+      }
+    }
+  }
+  return 1.0 - over;
+}
 // D438: the facing of what P lies on, always smooth (never the view's depth's, whose facets showed the terrain's
 // triangles under the snow): the terrain's own (its heightmap two texels apart, WetTerrain) as much as P lies on it,
 // or the top of what stands there in the blocker map (the nearest of its texel's and four neighbours' tops to P's
@@ -1178,6 +1263,20 @@ layout(location = 1) out vec4 out_snow1;
 layout(set = 0, binding = 41) uniform sampler2D snowOut0Tex;  // D637: the snow pass's out_color
 layout(set = 0, binding = 42) uniform sampler2D snowOut1Tex;  // D637: its out_snow1
 #endif
+// D1402 (issue 83): what the sea mirrors, through the ripples a pixel spans: five taps of a picture of it (the view's,
+// or the planar reflection's) along `along` (uv: the streak's half length, up the picture), a Gaussian across them,
+// spread by j (0 to 1, a pixel's and a frame's) so the steps become the sea's sparkle. Within 0 to lim.
+vec3 SeaStreak(sampler2D tex, vec2 uv, vec2 along, float j, float lim) {
+  vec3 sum = vec3(0.0);
+  float wsum = 0.0;
+  for (int i = 0; i < 5; ++i) {
+    float t = (float(i) + j) * 0.4 - 1.0;
+    float w = exp(-2.5 * t * t);
+    sum += textureLod(tex, clamp(uv + along * t, vec2(0.0), vec2(lim)), 0.0).rgb * w;
+    wsum += w;
+  }
+  return sum / wsum;
+}
 void main() {
 #ifdef FV_SNOW_OUT_DECL
   out_color = vec4(0.0), out_snow1 = vec4(-1.0, -1.0, 0.0, 0.0);  // (D637: no lying snow, where it is not reached)
@@ -1195,7 +1294,12 @@ void main() {
   float L = nothing ? 60000.0 : fog_b.x / depth * rl;
   // What is seen there, and which way it faces (from its neighbours in the picture).
   vec3 P = eye_world.xyz + r * (fog_b.x / max(depth, 1e-7));
-  vec3 facing = normalize(cross(dFdx(P), dFdy(P)));
+  // (D907, NativeXRenderer's renderer-stability run: no normalize of nothing. Where the depth repeats between
+  // neighbours (a flat run of one depth texel), the cross is 0 and normalize() gives NaN: a black or white pixel in
+  // the fog's light, carried on by the antialiasing's history. Toward the eye then.)
+  vec3 facing_c = cross(dFdx(P), dFdy(P));
+  float facing_l = dot(facing_c, facing_c);
+  vec3 facing = facing_l > 1e-30 ? facing_c * inversesqrt(facing_l) : -r / max(length(r), 1e-6);
   if (dot(facing, r) > 0.0) facing = -facing;  // toward the eye
 #ifdef WIND_VIEW
   // D299 (NXR_SKY_DEFINES=WIND_VIEW, a developer's): the wind field on what is seen, over a third of the scene: red how
@@ -1497,7 +1601,16 @@ void main() {
         t_end = t_from;
       }
     }
+#ifndef OLD_CURTAIN_ABOVE
+    // From above, enter the curtains where their density starts, keeping the storm's nearer limit.
+    if (eye_h >= base) {
+      if (rd.y < 0.0) t_from = max(t_from, (eye_h - 1.1 * base) / -rd.y);
+      else t_from = t_end;
+    }
+    if (t_end > t_from) {
+#else
     if (t_end > t_from && eye_h < base) {
+#endif
 //@ext sky.fog_ps.6
       int n = (fog_off & 8192) != 0 && (fog_off & 16384) == 0 ? 10 : 20;
       // (D298: under rain cells alone, no storm, 12: their curtains are fainter and dithered over the frames; the march
@@ -1925,6 +2038,9 @@ void main() {
       if ((fog_off & 4096) != 0 && mod(floor(precip_c.x / 65536.0), 2.0) > 0.5) continue;
       float R = 1.6 * pow(1.75, fi);
       float t = fall_new ? R / max(sh_len, 1e-4) : R / max(flat_len, 0.05);
+      // (D907: the flakes' fwidth taken before this pixel's own `continue`, as the rain's is: inside control flow that
+      // differs between the 2x2 group it is undefined, flakes of random sizes along the edges of what stands in front.)
+      float u_w = fwidth((fall_new ? sh_ang : ang) * R / (0.2 * (1.0 + 0.4 * fi)));
       if (t > seen || flat_len < 0.05) continue;
       float y = fall_new ? rd.y * t + precip_b.x : along_ray * t;
       float cell = 0.2 * (1.0 + 0.4 * fi);
@@ -1933,7 +2049,7 @@ void main() {
       // 1.4 m/s against the rows' fixed 0.2 m and more however hard it blows; as few flakes as before are shown there.)
       float cell_v = fall_new ? cell : max(cell, blur * 3.2);
       float u = (fall_new ? sh_ang : ang) * R / cell;
-      float px_m = max(fwidth(u), 1e-4) * cell;  // (metres a pixel at this cylinder)
+      float px_m = max(u_w, 1e-4) * cell;  // (metres a pixel at this cylinder)
       float col = floor(u);
       float h1 = h21(vec2(col, fi * 7.0 + 61.0)), h3 = h21(vec2(col, fi * 7.0 + 63.0));
       float v, row;
@@ -2035,11 +2151,14 @@ void main() {
       float foot = 0.0, sn = 0.0;  // (D438: what a pixel spans there; the scatter's size)
       vec3 N;
       float up;
+      bool on_model = false;
       if (build_up) {
         // D438: the smooth facing of what it lies on (SnowSmoothFacing), the measured cover's slope (AtmosphereKit
         // surface-weather.md 3.2: whole to 27 degrees, none past 49).
         float on_it;
-        N = SnowSmoothFacing(P, facing.y, on_it);
+        // (D646, D647: on a model, not on the heightmap's own ground, which is smooth already.)
+        on_model = terr.z < 0.5 || abs(P.y - TerrainHeightAtP(P.xz)) > 0.12 + 0.02 * seen;
+        N = SnowSmoothFacing(P, SnowEdgesSoft() && on_model ? SnowUpSoft(P, facing, rd, seen) : facing.y, on_it);
         up = clamp(4.41176 * (N.y - 0.66), 0.0, 1.0) * on_it;
       } else {
       // (Further apart further off: one pixel's steps of the stored depth on far slopes made terraces whose edges
@@ -2133,6 +2252,7 @@ void main() {
         } else {
           amount *= roof > 0.9 && roof < roof_limit ? 0.0 : 1.0;
         }
+        if (build_up && SnowOpenTops() && amount > 0.0) amount *= SnowOpenAbove(P, on_model ? facing : N, seen, on_model);  // D647
         {
           // D495: under where a cover stood (a roof since destroyed, a vehicle since driven off), only the snow that
           // has fallen since it went (the shelter map's, in the cover's measure): it builds up again there over time
@@ -2167,7 +2287,10 @@ void main() {
               Ps = P + vec3(toff.x, 0.0, toff.y);
               sck = sn > 1.0 ? SnowTri2(snowScatterTex, Ps, N, 5.0, foot).r : 0.45;
             }
-            snow_c = clamp(8.0 * (cover_g - 0.2 * sck), 0.0, 1.0) * smoothstep(0.0, 0.05, amount);
+            // (D646: on a model at a gentler slope, the scatter's grain lighter: its thin ridges read as strings there.)
+            snow_c = SnowEdgesSoft() && on_model ? smoothstep(0.0, 1.0, 3.2 * (cover_g - 0.12 * sck + 0.02))
+                                                 : clamp(8.0 * (cover_g - 0.2 * sck), 0.0, 1.0);
+            snow_c *= smoothstep(0.0, 0.05, amount);
           }
           // Frost round the snow while it freezes (AtmosphereKit ice_formation's frost: crystalline patches spreading
           // with the amount): a thin white of up to 45% in the scatter's finer patches (a tile every 1.2 m) where the
@@ -2456,8 +2579,28 @@ void main() {
       }
     }
   }
+  if (FV_SNOW_LYING && snow_c > 0.0 && SnowDeckLight() && abs(SurfaceMaskAt(gl_FragCoord.xy).a - 0.2) < 0.04) {
+    // D642: the CC0 scatter's finer patches (a tile every 1.2 m, as the roads' dusting, D450), more of them in some
+    // places than others (the world's noise at 3 m), thinning out as the snow there does.
+    float foot_d = seen * length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - rd);
+    float sn_d = float(textureSize(snowScatterTex, 0).x);
+    vec2 td = SoftCoverTurn(P.xz);
+    float fd = sn_d > 1.0 ? textureLod(snowScatterTex, td / 1.2 + 0.37, max(log2(foot_d * sn_d / 1.2), 0.0)).r : 0.5;
+    // (The scatter's red is 0.45 in the middle, 0.6 at its 95th hundredth and 0.51 at its 75th: from a fifth of the
+    // deck under specks to six tenths, never whole. Far off, where a pixel spans the specks, their mean share in their place.)
+    float pd = smoothstep(0.2, 0.8, vnoise(td / 3.1 + vec2(4.2, 1.6)));
+    float th_d = mix(0.505, 0.41, pd);
+    float specks = smoothstep(th_d, th_d + 0.05, fd);
+    snow_c *= mix(specks, mix(0.2, 0.58, pd), smoothstep(0.03, 0.15, foot_d)) * SNOW_DECK;
+  }
   vec3 snow_mix = vec3(0.0);  // (D637: FV_SNOW_READ's: what the snow and the white grass lay over the scene)
+#ifndef OLD_SNOW_WET_LATE
+  // Roads, foliage and deck speckles can uncover wet ground after snow_wet was saved.
+  if (snow_wet_set) snow_wet = min(snow_wet, snow_c);
   if (FV_SNOW_OUT) {
+#else
+  if (FV_SNOW_OUT) {
+#endif
 #ifdef FV_SNOW_OUT_DECL
     // (D637: as the composite below lays them: the snow over the scene by its cover, then the white grass over what
     // shows through it.)
@@ -2664,6 +2807,44 @@ void main() {
   }
   }
   // (D622: the lying snow's changes to the wet look, as they were made inside it.)
+#if !defined(OLD_SEA_RINGS) && !defined(OLD_WET_GLOSS)
+  // D648: the rain's rings on the sea ("Rings should only be on water and puddles", D446): the sea is not in the depth
+  // this pass reads (P is the sea's floor there), so the wet look's own rings above never came on it. On the sea's
+  // surface as the reflections find it: its draws' depth, or its plane without them. The flipbook's rings alone (the
+  // drops' own are born on the land).
+  if (FV_WET && rain_map_on && (fog_off & 131072) != 0 && fog_b.z > 0.5 && rd.y < -1e-4 && eye_h > 0.05) {
+    float ts = eye_h / -rd.y;
+    bool sea_here;
+    if (mod(ssr.z, 10.0) > 0.5) {
+      float sea_d = textureLod(seaMaskTex, gl_FragCoord.xy / view.xy * ssr.w, 0.0).r;
+      sea_here = sea_d > 0.0 && (nothing || sea_d >= 0.998 * depth);
+      if (sea_here) ts = fog_b.x / sea_d * rl;
+    } else {
+      sea_here = nothing || ts <= L + 0.2 + 0.002 * L;
+    }
+    if (sea_here && ts > 1.2 && ts < 30.0) {
+      vec3 S = eye_world.xyz + rd * ts;
+      float inside;
+      float sea_rain = RainMapAt(S.xz, inside).r * (1.0 - snow_share);
+      float foot = ts * length(normalize(ViewRay(gl_FragCoord.xy + vec2(1.0, 0.0))) - rd) / max(abs(rd.y), 0.15);
+      float rip_lod = log2(max(foot, 1e-4) / (2.5 / 128.0));
+      if (sea_rain > 0.01 && rip_lod < 4.5) {
+        vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;
+        if (any(isnan(here)) || any(isinf(here))) here = vec3(0.0);
+        vec2 rs = WetRipple(S.xz, max(sea_rain, 0.6), 0.0, precip_a.x, clamp(rip_lod, 0.0, 4.0)) *
+                  (1.0 - smoothstep(3.0, 4.5, rip_lod)) * mix(0.7, 0.35, smoothstep(10.0, 12.0, ts));
+        float tilt = dot(rs, -rd.xz / max(length(rd.xz), 1e-5));
+        float fres = 0.04 + 0.96 * pow(clamp(1.0 - abs(rd.y), 0.0, 1.0), 5.0);
+        vec3 sky_hi = mix(horizon_color.rgb, zenith_color.rgb, 0.8) * view.z;
+        float fade = (1.0 - Covered(S + vec3(0.0, 0.3, 0.0))) * (1.0 - smoothstep(20.0, 30.0, ts)) *
+                     smoothstep(0.0, 0.2, sea_rain);
+        float k = 12.0 * (0.35 + fres);  // (the puddles' rings' strength)
+        gloss.rgb += clamp(max(tilt, 0.0) * k, 0.0, 1.0) * max(sky_hi, 2.0 * here) * fade;
+        wet *= 1.0 - clamp(max(-tilt, 0.0) * k * 0.8, 0.0, 0.7) * fade;
+      }
+    }
+  }
+#endif
   if (snow_wet_set) {
     wet = mix(wet, 1.0, snow_wet);
     wet_tint *= 1.0 - snow_wet;
@@ -2733,6 +2914,52 @@ void main() {
       vec2 slope = g * amp;
       float most = 0.08 + 0.1 * smoothstep(20.0, 200.0, ts);
       slope *= min(1.0, most / max(length(slope), 1e-5));
+      // D1402 (issue 83, a player who is a game developer, 27 Nov 2026: the sea at dusk and at night mirrored the sun,
+      // the moon and the mountains like "plastic wrap"; "multiply x4 the size of the ocean normal map", "reduce the
+      // quality of reflection by distance"). Two things were missing. The longest of the waves above is 11 m, so out
+      // past a few hundred metres nothing larger moved the reflection; and the fine waves are calmed with distance
+      // (amp) to keep them from shimmering, which left the far sea a mirror: a pixel there spans many ripples, and
+      // what it shows is their spread, not a flat sea.
+      //  - A swell of three long waves, 18, 32 and 58 m (the largest wave above times 1.6 to 5), steeper with the wind,
+      //    each kept only while the pixel's length on the water is under about a third of its wavelength.
+      //  - What a pixel spans and no longer draws (the fine waves' share amp took away, and a swell too fine to draw)
+      //    becomes the water's roughness: the reflection spread up and down the picture by twice that slope, as a
+      //    rough sea draws the sun's and the moon's path, and blurs a mirrored shore. Near the eye nothing is spread.
+      // NXR_SKY_DEFINES=OLD_SEA_SWELL: as before (no swell, no spread). SEA_ROUGH_SCALE scales the spread.
+#ifndef SEA_ROUGH_SCALE
+#define SEA_ROUGH_SCALE 1.0
+#endif
+      float sea_rough = 0.0;
+      float pix = length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - normalize(ViewRay(gl_FragCoord.xy)));
+#ifndef OLD_SEA_SWELL
+      {
+        // A pixel's length on the water along the view: its angle (pix) over the grazing angle.
+        float foot = ts * pix / max(-rd.y, 0.002);
+        float wind = ssr.y;
+        float var = 0.0;
+        vec2 sw = vec2(0.0);
+        for (int k = 0; k < 3; ++k) {
+          float fk = float(k);
+          float a = fk * 2.03 + 2.6 + warp.y * 0.04;
+          vec2 dir = vec2(cos(a), sin(a));
+          float freq = 0.35 / pow(1.8, fk);
+          float lambda = 6.2832 / freq;
+          float s = (0.022 + 0.04 * wind) / (1.0 + 0.35 * fk);  // the wave's steepest slope
+          float seen = 1.0 - smoothstep(0.15 * lambda, 0.45 * lambda, foot);
+          float ph = dot(dir, S.xz) * freq - tsec * sqrt(9.81 * freq) * 0.6 + fk * 2.3 + warp.x * 0.35;
+          sw += dir * (cos(ph) * s * seen);
+          var += 0.5 * s * s * (1.0 - seen);
+        }
+        // The fine waves' slope (their sum's spread, about 0.7 of their amplitude) times the share amp took away.
+        float fine = (0.05 + 0.14 * wind) * 0.7;
+        var += fine * fine * (ts / (150.0 + ts));
+        sea_rough = sqrt(var) * SEA_ROUGH_SCALE;
+        slope += sw;
+      }
+#endif
+      // The reflection's spread up the picture (uv), and a pixel's and a frame's place in it.
+      vec2 streak = vec2(0.0, 2.0 * sea_rough / max(pix * view.y, 1e-3));
+      float sj = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + fract(tsec * 22.9));
       vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
       vec3 R = reflect(rd, N);
       R.y = max(R.y, 0.01);
@@ -2763,7 +2990,8 @@ void main() {
         if (cm.z > 0.05) {
           vec2 uv = clamp((cm.xy / cm.z - to_ndc.zw) / to_ndc.xy, vec2(0.0), vec2(1.0));
           if (textureLod(planarDepthTex, uv * ssr.w, 0.0).r > 0.0) {
-            found = textureLod(planarTex, uv * ssr.w, 0.0).rgb;
+            found = sea_rough > 1e-4 ? SeaStreak(planarTex, uv * ssr.w, streak * ssr.w, sj, ssr.w)
+                                     : textureLod(planarTex, uv * ssr.w, 0.0).rgb;
             got = 1.0;
           }
         }
@@ -2800,7 +3028,7 @@ void main() {
           }
           vec2 edge = min(uv, 1.0 - uv);
           got = smoothstep(0.0, 0.08, min(edge.x, edge.y));
-          found = textureLod(sceneTex, uv, 0.0).rgb;
+          found = sea_rough > 1e-4 ? SeaStreak(sceneTex, uv, streak, sj, 1.0) : textureLod(sceneTex, uv, 0.0).rgb;
           break;
         }
         step_len *= 1.13;
@@ -2825,7 +3053,7 @@ void main() {
 #ifndef OLD_SKY_CUBE
       if (sky_cube.z > 0.5) {
         cube_way = true;
-        sky_way = textureLod(skyCubeTex, R, SKY_CUBE_LOD).rgb;
+        sky_way = textureLod(skyCubeTex, R, SKY_CUBE_LOD + clamp(sea_rough * 12.0, 0.0, 1.0)).rgb;  // D1402 (at most a mip: more took the horizon's glow away)
       }
 #endif
       vec3 cd = to_clip * R;
@@ -2841,6 +3069,25 @@ void main() {
           // is really pale blue during the day".)
           if (texelFetch(depthTex, ivec2(q * (view.xy - 1.0)), 0).r <= 1e-6 && normalize(ViewRay(q * view.xy)).y > 0.002) {
             sky_way = textureLod(sceneTex, q, 0.0).rgb;
+#ifndef OLD_SEA_SWELL
+            // D1402: the spread's taps on the sky only. One that falls below the horizon or on the world would bring
+            // the dark sea or a hill into the sky's reflection (a rough sea mirrors no further down than the horizon),
+            // and the far sea went darker than the sky above it: a hard line at the horizon. Such a tap takes the
+            // mirrored point's own sky.
+            if (sea_rough > 1e-4) {
+              vec3 sum = vec3(0.0);
+              float wsum = 0.0;
+              for (int i = 0; i < 5; ++i) {
+                float t = (float(i) + sj) * 0.4 - 1.0;
+                float w = exp(-2.5 * t * t);
+                vec2 p = clamp(q + streak * t, vec2(0.0), vec2(1.0));
+                bool sky = texelFetch(depthTex, ivec2(p * (view.xy - 1.0)), 0).r <= 1e-6 && normalize(ViewRay(p * view.xy)).y > 0.002;
+                sum += (sky ? textureLod(sceneTex, p, 0.0).rgb : sky_way) * w;
+                wsum += w;
+              }
+              sky_way = sum / wsum;
+            }
+#endif
             dbg_src = 1.0;
             break;
           }

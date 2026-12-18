@@ -80,6 +80,9 @@ class FrameGeneration {
   bool last_generated_ = false;    // the last frame's picture was given to Generate (FidelityFX kept it)
   Diligent::RefCntAutoPtr<Diligent::ITexture> output_;
   Diligent::ITextureView* output_srv_ = nullptr;
+  // D910: the generation rectangle the output was last cleared for; FidelityFX writes only inside it, and the whole
+  // output is shown, so outside it (the letterbox's bars) it is cleared to black whenever this changes.
+  int32_t cleared_rect_[4] = {-1, -1, -1, -1};
   Stats stats_;
 };
 

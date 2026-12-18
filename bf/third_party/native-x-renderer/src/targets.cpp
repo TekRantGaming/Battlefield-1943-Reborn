@@ -15,6 +15,7 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <set>
@@ -103,8 +104,33 @@ TEXTURE_FORMAT HostDepthFormat(uint32_t format, bool unorm24) {
 }
 
 bool DepthUnorm24Supported(IRenderDevice* device) {
+  // NXR_DEPTH_NO_UNORM24=1 (a test, D902): the fallback AMD's and RADV's drivers take (no D24_UNORM_S8_UINT) on any
+  // card, so their depth path can be seen on another.
+  if (const char* v = std::getenv("NXR_DEPTH_NO_UNORM24"); v && *v == '1') return false;
   constexpr BIND_FLAGS kNeeded = BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE;
   return (device->GetTextureFormatInfoExt(TEX_FORMAT_D24_UNORM_S8_UINT).BindFlags & kNeeded) == kNeeded;
+}
+
+// NXR_POISON=1 (rendering plan stage 2; D903 extends it to resolved and packed textures): new textures start loud
+// (magenta in 8-bit and half float formats, all bits set in the rest), so a read of one before anything was drawn
+// into it shows on every card instead of the zeros a driver happens to give. Fills `pixels` with `count` copies of
+// one texel of `format`; false when poisoning is off.
+static bool PoisonPixels(TEXTURE_FORMAT format, size_t count, std::vector<uint8_t>& pixels) {
+  static const bool poison = [] {
+    const char* v = std::getenv("NXR_POISON");
+    return v && *v == '1';
+  }();
+  if (!poison) return false;
+  const TextureFormatAttribs& attribs = GetTextureFormatAttribs(format);
+  const uint32_t bpp = attribs.GetElementSize();
+  if (!bpp || attribs.ComponentType == COMPONENT_TYPE_COMPRESSED) return false;
+  std::vector<uint8_t> pixel(bpp, 0xFF);
+  if (attribs.ComponentType == COMPONENT_TYPE_UNORM && attribs.ComponentSize == 1 && bpp == 4) pixel = {0xFF, 0x00, 0xFF, 0xFF};
+  if (attribs.ComponentType == COMPONENT_TYPE_FLOAT && attribs.ComponentSize == 2 && bpp == 8)
+    pixel = {0x00, 0x3C, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x3C};
+  pixels.resize(count * bpp);
+  for (size_t i = 0; i < pixels.size(); i += bpp) std::memcpy(&pixels[i], pixel.data(), bpp);
+  return true;
 }
 
 void RenderTargets::Initialize(IRenderDevice* device, const RenderScale& scale) {
@@ -258,6 +284,14 @@ HostTarget* RenderTargets::Get(const GuestSurface& s, Kind kind) {
   target.created_frame = frame_;
 
   TEXTURE_FORMAT format = s.depth ? HostDepthFormat(guest_format, depth_unorm24_) : HostColorFormat(guest_format);
+  if (s.depth) {  // (D902: which of the guest's depth formats this game uses, once each)
+    static std::atomic<uint32_t> seen{0};
+    const uint32_t bit = 1u << (guest_format & 7u);
+    if (!(seen.fetch_or(bit) & bit))
+      REXLOG_INFO("[native_x_renderer] depth targets: the guest's {} as {}",
+                  xenos::DepthRenderTargetFormat(guest_format) == xenos::DepthRenderTargetFormat::kD24FS8 ? "D24FS8" : "D24S8",
+                  format == TEX_FORMAT_D24_UNORM_S8_UINT ? "D24_UNORM_S8_UINT" : "D32_FLOAT_S8X24_UINT");
+  }
   if (format == TEX_FORMAT_UNKNOWN) {
     REXLOG_WARN("[native_x_renderer] render target format {} not supported", guest_format);
     return nullptr;
@@ -361,7 +395,15 @@ ITextureView* ResolvedTexture::PackedSliceView(IRenderDevice* device, uint32_t s
     desc.ArraySize = slices;
     desc.Format = TEX_FORMAT_RGBA8_UNORM;
     desc.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
-    device->CreateTexture(desc, nullptr, &packed_);
+    std::vector<uint8_t> poison_pixels;
+    std::vector<TextureSubResData> poison_levels;
+    TextureData poison_data;
+    if (PoisonPixels(desc.Format, size_t(width) * height, poison_pixels)) {  // (D903, a test)
+      poison_levels.assign(slices, TextureSubResData{poison_pixels.data(), uint64_t(width) * 4});
+      poison_data.pSubResources = poison_levels.data();
+      poison_data.NumSubresources = uint32_t(poison_levels.size());
+    }
+    device->CreateTexture(desc, poison_levels.empty() ? nullptr : &poison_data, &packed_);
     if (!packed_) return nullptr;
     packed_array_view_ = packed_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
     packed_slice_views_.resize(slices);
@@ -725,7 +767,16 @@ ResolvedTexture* ResolvedTextures::GetOrCreate(uint32_t address, uint32_t guest_
   desc.ArraySize = slices;
   desc.Format = format;
   desc.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
-  device_->CreateTexture(desc, nullptr, &texture.texture);
+  std::vector<uint8_t> poison_pixels;
+  std::vector<TextureSubResData> poison_levels;
+  TextureData poison_data;
+  if (PoisonPixels(format, size_t(desc.Width) * desc.Height, poison_pixels)) {  // (D903, a test)
+    poison_levels.assign(slices, TextureSubResData{poison_pixels.data(),
+                                                   uint64_t(desc.Width) * GetTextureFormatAttribs(format).GetElementSize()});
+    poison_data.pSubResources = poison_levels.data();
+    poison_data.NumSubresources = uint32_t(poison_levels.size());
+  }
+  device_->CreateTexture(desc, poison_levels.empty() ? nullptr : &poison_data, &texture.texture);
   if (!texture.texture) return nullptr;
   texture.array_view_ = texture.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
   if (!cube) {
@@ -835,6 +886,38 @@ uint64_t ResolvedTextures::bytes() const {
 Freed RenderTargets::EndFrame(uint64_t unused_frames) {
   const Freed freed = FreeUnused(targets_, frame_, unused_frames);
   if (freed.count) recent_ = {}, ++targets_generation_;
+  return freed;
+}
+
+Freed RenderTargets::DropKind(Kind kind) {
+  Freed freed;
+  for (auto it = targets_.begin(); it != targets_.end();) {
+    if (std::get<1>(it->first) == kind) {
+      ++freed.count;
+      if (it->second.texture) freed.bytes += TextureBytes(it->second.texture->GetDesc());
+      it = targets_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  // D953: the look-ups' caches held pointers to them (EndFrame's freeing forgets them the same way; D804's drop of the
+  // reduced targets did not, and a look-up of one of the last eight could find the freed target).
+  if (freed.count) recent_ = {}, ++targets_generation_;
+  return freed;
+}
+
+Freed ResolvedTextures::DropShadow() {
+  Freed freed;
+  for (auto it = textures_.begin(); it != textures_.end();) {
+    if (it->second.shadow) {
+      ++freed.count;
+      if (it->second.texture) freed.bytes += TextureBytes(it->second.texture->GetDesc());
+      it = textures_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (freed.count) freed_generation_ = ++generation_, index_dirty_ = true;  // (as EndFrame's freeing)
   return freed;
 }
 

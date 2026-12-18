@@ -19,6 +19,9 @@
 
 #include "night_ops.h"
 #include "diagnostics.h"  // RegistryRequest: each backend request timed
+#ifndef N_
+#define N_(s) s  // lang.h: marks text for the translation table (the browser translates it where it draws it)
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -125,6 +128,24 @@ struct ServerInfo {
   // Christmas Event card alone (TekRantGaming: "I want our Christmas event to live solely in there"), never under Classic
   // or Reborn Operations, though it is a Reborn Operations server too. An older backend never says it.
   bool christmas = false;
+  // The owner's event tag (18 Dec 2026, server.json "event_tag", gmhost.py --event-tag, the backend's "event_tag"):
+  // "event" or "community" ("" none), a chip on the row and the card, and the server counts as an event (Events only).
+  // Apart from the Christmas event (christmas, the look and music players get): an owner's tag is what the chip says.
+  // A game before 0.4.8.12 does not read it and lists the server as before.
+  std::string event_tag;
+  bool AnyEvent() const { return christmas || !event_tag.empty(); }
+  // The chip's words: the owner's tag first, then the Christmas event; nullptr: none.
+  const char* EventChip() const {
+    if (event_tag == "community") return N_("Community event");
+    if (event_tag == "event") return N_("Event");
+    return christmas ? N_("Christmas event") : nullptr;
+  }
+  // Pinned at the top of the browser by TekRantGaming (18 Dec 2026, server/plasma.py Pinned, manager.py pin): an event or
+  // a community night, in a group of its own over the rest; its line for the players, and when the pin ends (UTC epoch
+  // seconds, 0 not said).
+  bool pinned = false;
+  std::string pin_note;
+  long long pin_until = 0;
   std::string region;  // where it is, a region code (regions.h); empty: not said (an older server)
   int tick_hz = 0;     // its tick rate; 0: not said
   // 0.4.1: a server is only listed, found and joined by a game simulating at its rate (a server that says none runs
@@ -663,6 +684,9 @@ class ServerList {
     if (s.reborn_ops) s.times = JsonField(obj, "times"), s.next_time = JsonField(obj, "next_time");
     s.custom_world = s.reborn_ops && JsonField(obj, "custom_world") == "true";
     s.christmas = JsonField(obj, "christmas") == "true";
+    if (const std::string t = JsonField(obj, "event_tag"); t == "event" || t == "community") s.event_tag = t;
+    s.pinned = JsonField(obj, "pinned") == "true";
+    if (s.pinned) s.pin_note = JsonField(obj, "pin_note"), s.pin_until = std::atoll(JsonField(obj, "pin_until").c_str());
     s.region = JsonField(obj, "region");
     s.tick_hz = std::atoi(JsonField(obj, "tick").c_str());
     s.version = JsonField(obj, "version");

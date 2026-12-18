@@ -564,6 +564,18 @@ typedef struct WsCloudCover {
   float cumulus, deck, cover;
 } WsCloudCover;
 WsCloudCover ws_cloud_cover(float cover_set, float outside, float deck_set, bool old_types);
+/* D654: the sky's clouds layer by layer for a weather: the heaped low cloud's share and how far the weather outside a
+ * storm closes it in; the low sheet's cover, where its base is (a share of the way up the low clouds' layer) and its
+ * depth (m); the middle layer's cover and kind (0 small heaps in patches, 1 a grey sheet); the high layer's (0 streaks
+ * of cirrus, 1 a thin veil). `kind`: WS_CLOUDS_*; `amount`: 0 as the weather begins, nothing falling, to 1 its full
+ * storm; `cover_set`: the cloud cover setting. ws_cloud_layers_toward: between two skies (`t` 0 `from`, 1 `to`). */
+enum { WS_CLOUDS_FAIR = 0, WS_CLOUDS_RAIN = 1, WS_CLOUDS_HURRICANE = 2, WS_CLOUDS_SNOW = 3, WS_CLOUDS_DUST = 4 };
+typedef struct WsCloudLayers {
+  float cumulus, close, deck, deck_base, deck_depth, mid, mid_sheet, high, high_sheet;
+} WsCloudLayers;
+WS_STATIC_ASSERT(sizeof(WsCloudLayers) == 36, "WsCloudLayers's layout");
+WsCloudLayers ws_cloud_layers(int32_t kind, float amount, float cover_set);
+WsCloudLayers ws_cloud_layers_toward(WsCloudLayers from, WsCloudLayers to, float t);
 /* D444: the distance fog's haze (the fog pass's fog_a.x, fog_a.y) for the fog's setting and the storm's mist (0 to 1):
  * its density at the sea (1/m) and how high it thins to 1/e (m). AtmosphereKit's measured response, 0.022 per metre
  * times the setting squared (a sight of some 140 m at the most), the thicker the lower; `old`: as before D444 (0.0035,
@@ -580,6 +592,12 @@ float ws_air_haze(float density, float haze, bool old);
 
 /* ---- The lightning (lightning.rs; D192, D208, D211, D212, D213, D225, D232). All from the world's clock and fixed
  * seeds: every player of a match sees the same strikes. A null WsStrikeWorld: no storm, no players' groups. */
+
+/* Replaces the library's fix bits (all on by default). STRIKE_PLACE draws strikes from the world's origin
+ * without a storm. VOICE_SHELTER applies the current shelter gain to one-shots as they play. */
+#define WS_FIX_STRIKE_PLACE 1
+#define WS_FIX_VOICE_SHELTER 2
+void ws_set_fixes(uint32_t bits);
 
 #define WS_BOLT_PIECES 72 /* the most pieces a bolt has */
 /* One slot's flash. */

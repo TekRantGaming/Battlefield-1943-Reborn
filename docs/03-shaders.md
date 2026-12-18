@@ -94,7 +94,7 @@ part ... make sure nothing overlays over the shaders it should be the only scree
 ## Players' pipelines (the Cloudflare Worker)
 Players' games send their storage's pipelines and translations (no shader code) to the Kong Worker
 (`pipeline_upload.cpp`), which keeps the two newest versions. At a release they are fetched with
-`node F:\KK-native-renderer\server-api\scripts\fetch-bf-pipelines.mjs <version> runs\uploads_<date>\<version>` (the
+`node "F:\King Kong Remastered\Recomp\server-api\scripts\fetch-bf-pipelines.mjs" <version> runs\uploads_<date>\<version>` (the
 script reads its token itself; never open `.dev.vars`) and merged over a test run's storage prepared from the shipped
 list, so every shipped entry stays: `python -I tools/shader_list.py --game input/pkg --out <scratch> <that run's
 native_x_renderer and shaders/shareable folders> <the uploads folders>`, then the new `5841097E.nxr` is checked (old
@@ -106,6 +106,12 @@ translations and pipelines all kept) and copied to `bf/data/shaders`.
   translations added (3,015 pipelines, 1,157 translations, 1,117 shaders, all in the game files); 170 pipelines and
   100 translations from the uploads left out, their shaders never recorded here. Run list15a: all 2,839 that a start
   makes compiled in 1.5 s, no errors.
+- 17 Dec (0.4.8.11, 370 files, all four maps; 0.4.8.10, 1; 0.4.8.12-test4 and test5, 7; the uploads from 0.4.8.1
+  to 0.4.8.9 were already gone, the Worker keeps two versions): 14 translations and 119 pipelines added over the
+  shipped set (1,147 translations, 5,570 pipelines; the shader list itself unchanged, 1,130 shaders), every shipped
+  translation and pipeline kept. 76 translations and 277 pipelines from the uploads left out, their shaders never
+  recorded here; 80 more pipelines were in fewer than 3 files. Run pl1217 (a cold start): 1,130 shaders prepared, 0
+  failed, all 3,061 stored pipelines of its MSAA setting compiled, 0 failed.
 
 ## Next
 - More coverage: every map, vehicles, weapons, effects, menus; a Vulkan recording (Linux uses Vulkan).
