@@ -17,6 +17,7 @@
 // last sighting is kept a few seconds).
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -33,6 +34,7 @@
 #include "capture_points.h"
 #include "comms.h"
 #include "player_limits.h"
+#include "sound_visualiser.h"
 
 #if defined(BF_DEV_TOOLS)
 #include "dev_guest_memory.h"
@@ -64,6 +66,7 @@ constexpr int kMaxPlayers = bf1943::kPlayerListLimit;
 
 std::mutex g_mutex;
 std::vector<MapPlayer> g_players;          // as last read (a few times a second)
+std::vector<MapPlayer> g_everyone;         // every live player but the local one, seen or not (TeamOfSound)
 std::map<uint32_t, Clock::time_point> g_sighted;  // an enemy (his player object): when the minimap last showed him
 Clock::time_point g_read{};
 int g_count = 0;  // every player of the match on a team, the local one too (Discord's player count)
@@ -90,11 +93,26 @@ std::vector<MapPlayer> MapPlayers() {
   return g_players;
 }
 
+// Whose a sound is (sound_visualiser.cpp): the team of the nearest live player within `reach` metres of it (0 a team
+// mate, 1 an enemy, -1 nobody near). Only a side is told, never a place: the visualiser shows a sound's direction as the
+// player would hear it, and an unseen enemy's place stays the game's own to show.
+int TeamOfSound(const float at[3], float reach) {
+  std::lock_guard lock(g_mutex);
+  if (Clock::now() - g_read > std::chrono::seconds(1)) return -1;
+  int team = -1;
+  float best = reach * reach;
+  for (const MapPlayer& m : g_everyone) {
+    const float dx = m.x - at[0], dy = m.y - at[1], dz = m.z - at[2], d = dx * dx + dy * dy + dz * dz;
+    if (d < best) best = d, team = m.enemy ? 1 : 0;
+  }
+  return team;
+}
+
 void MapPlayersTick(const uint8_t* base, bool level_loaded) {
   const auto now = Clock::now();
   if (!level_loaded) {
     std::lock_guard lock(g_mutex);
-    g_players.clear(), g_sighted.clear(), g_count = 0;
+    g_players.clear(), g_everyone.clear(), g_sighted.clear(), g_count = 0;
     return;
   }
   {
@@ -164,6 +182,32 @@ void MapPlayersTick(const uint8_t* base, bool level_loaded) {
   for (auto it = g_sighted.begin(); it != g_sighted.end();)
     it = now - it->second > std::chrono::seconds(30) ? g_sighted.erase(it) : std::next(it);
   g_players = std::move(players);
+  g_everyone = everyone;  // (a copy: the dev log below reads it)
+  // The sound visualiser (Accessibility): each soldier's speed since the last read (a tenth of a second or so). On foot
+  // walking or running (2 to 12 m/s): his footsteps; faster, he is in a moving vehicle (an aircraft over 28 m/s).
+  // The game spawns footstep sounds for the local soldier only, and its vehicles' engines are not spawned sounds.
+  {
+    static std::map<uint32_t, std::array<float, 3>> last;
+    static Clock::time_point last_at{};
+    if (sv::On()) {
+      const float dt = std::chrono::duration<float>(now - last_at).count();
+      std::map<uint32_t, std::array<float, 3>> next;
+      for (const MapPlayer& m : everyone) {
+        next[m.id] = {m.x, m.y, m.z};
+        const auto it = last.find(m.id);
+        if (it == last.end() || dt <= 0.03f || dt > 0.5f) continue;
+        const float dx = m.x - it->second[0], dy = m.y - it->second[1], dz = m.z - it->second[2];
+        const float speed = std::sqrt(dx * dx + dy * dy + dz * dz) / dt;
+        const float at[3] = {m.x, m.y, m.z};
+        if (speed > 2.0f && speed <= 12.0f) sv::Note(sv::kFootsteps, at);
+        else if (speed > 12.0f && speed < 250.0f) sv::Note(sv::kVehicle, at, speed > 28.0f);
+      }
+      last = std::move(next);
+      last_at = now;
+    } else if (!last.empty()) {
+      last.clear();
+    }
+  }
   g_count = count;
   g_read = now;
 #if defined(BF_DEV_TOOLS)

@@ -739,6 +739,7 @@ Upscaler::Stats Upscaler::TakeStats() {
   provider_made_seen_ = made;
   out.gpu = gpu_span_.Take();
   out.provider_gpu = provider_span_.Take();
+  for (int i = 0; i < 3; ++i) out.parts[i] = part_spans_[i].Take();
   stats_ = {};
   return out;
 }
@@ -1443,9 +1444,16 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
     std::memcpy(data, &constants, sizeof(constants));
     context->UnmapBuffer(constants_, MAP_WRITE);
   }
+  static const bool parts = [] {
+    const char* v = std::getenv("NXR_UPSCALE_PARTS");
+    return v && v[0] == '1';
+  }();
+  if (parts) part_spans_[0].Begin(device_, context, "NativeXRenderer upscaler part: combine and motion");
   // D824: the world's depth put back under the first-person weapon's; everything below reads it.
   ITextureView* object_depth = nullptr;  // the objects' motion's depth test: null, the view's own
+  bool depth_is_world = false;  // D1003: DLSS reads the world's depth put back (its direction the vote's)
   if (world_known && Combine(context, depth, depth_srv, world->srv)) {
+    depth_is_world = true;
     depth_srv = combined_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
     object_depth = combined_->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
     ++stats_.combined;
@@ -1467,7 +1475,9 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   context->Draw(draw);
   // The objects that moved on their own, over the camera's motion (D48). Not after a reset: DLSS takes no
   // motion then.
+  if (parts) part_spans_[0].End(context), part_spans_[1].Begin(device_, context, "NativeXRenderer upscaler part: objects");
   if (!reset && object_motion) object_motion(motion_rtv, object_depth);
+  if (parts) part_spans_[1].End(context);
   context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
 
   bool ok = false;
@@ -1494,14 +1504,38 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   attribs.ResetHistory = reset ? True : False;
   // D825: DLSS's bias-current-colour mask (DiligentCore's ignore-history slot; its transparency mask NGX leaves unused).
   if (reactive_ready_ && reactive_frame_ == frame_ && dlss_bias_mask) attribs.pIgnoreHistoryMaskTextureSRV = reactive_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-  // Reversed depth (the near plane above the far one): DiligentCore tells NGX when CameraNear > CameraFar.
-  if (z_min > z_max) {
+  // Reversed depth (the near plane above the far one): DiligentCore tells NGX when CameraNear > CameraFar, and makes
+  // the DLSS feature again whenever that direction changes (its feature flags, D803).
+  // D1003 (perf-win, 17 Dec 2026): the direction came from the last jittered draw's depth range, which in a few frames
+  // a minute ran the other way while the world's did not (Classic Guadalcanal's building and props shots: 6 to 25
+  // turns a benchmark run). Each turn made the DLSS feature again, about 30 ms in NGX on the renderer's thread (a 35 ms
+  // frame, then 20) and its history started again; FSR, XeSS and the TAA (their depth copied near 0, far 1) had none.
+  // Now the direction is the depth's DLSS reads: the world's (the camera vote's) when that is put back (D824), else the
+  // jittered draw's; and a turn counts only once it has lasted kDepthTurnFrames upscales.
+  static constexpr int kDepthTurnFrames = 8;
+  const bool now_inverted = depth_is_world ? world->z_min > world->z_max : z_min > z_max;
+  int inverted = now_inverted ? 1 : 0;
+  if (last_depth_inverted_ >= 0 && inverted != last_depth_inverted_) {
+    if (++depth_turn_frames_ < kDepthTurnFrames) {
+      if (depth_turns_logged_ < 6) {
+        ++depth_turns_logged_;
+        REXLOG_INFO("[native_x_renderer] {}: the depth's direction turned for a frame, held (D1003): the jittered "
+                    "draw's {:.4f} to {:.4f}, the world's {:.4f} to {:.4f} ({})",
+                    Name(), z_min, z_max, world_known ? world->z_min : 0.0f, world_known ? world->z_max : 0.0f,
+                    depth_is_world ? "put back" : "not put back");
+      }
+      ++stats_.depth_turns_held;
+      inverted = last_depth_inverted_;
+    }
+  } else {
+    depth_turn_frames_ = 0;
+  }
+  if (inverted) {
     attribs.CameraNear = 1.0f;
     attribs.CameraFar = 0.0f;
   }
-  // DiligentCore makes the DLSS feature again whenever that direction changes (its feature flags, D803).
-  const int inverted = z_min > z_max ? 1 : 0;
   if (last_depth_inverted_ >= 0 && last_depth_inverted_ != inverted) ++stats_.depth_flips, ++stats_.provider_made;
+  if (last_depth_inverted_ != inverted) depth_turn_frames_ = 0;
   last_depth_inverted_ = inverted;
   dlss_->Execute(attribs);
   if (log_dlss_runtime_) {
@@ -1535,7 +1569,9 @@ bool Upscaler::Apply(IDeviceContext* context, ITexture* color, ITexture* depth, 
   }
   CopyTextureAttribs copy{output_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, output,
                           RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+  if (parts) part_spans_[2].Begin(device_, context, "NativeXRenderer upscaler part: copy out");
   context->CopyTexture(copy);
+  if (parts) part_spans_[2].End(context);
   gpu_span_.End(context);
 
   if (frame_inputs_on_ && depth_copy_) {

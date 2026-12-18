@@ -19,6 +19,7 @@
 #include <rex/system/interfaces/graphics.h>
 #include <rex/logging.h>
 
+#include "benchmark.h"  // the benchmark: each frame measured
 #include "diagnostics.h"
 #include <rex/ppc/context.h>
 
@@ -270,7 +271,7 @@ extern "C" REX_FUNC(__imp__VdSwap) {
   // The swap is in the ring buffer: counted for NativeXRenderer's presenting with the guest's swaps (SDK v0.11+ port:
   // v0.10's kernel did this in VdSwap; the bfnative driver's hooks keep the count now).
   if (auto* graphics = rex::system::bfnative_graphics()) graphics->NoteSwapIssued();
-  { OursTimer t(Ours::kFrameStats); NoteRecent(); NoteHitch(); }
+  { OursTimer t(Ours::kFrameStats); NoteRecent(); NoteHitch(); bf1943::benchmark::Frame(); }
   { OursTimer t(Ours::kLook); bf1943::LookFrame(); }  // look.cpp
   { OursTimer t(Ours::kTickBlend); bf1943::TickBlendFrame(); }
   { OursTimer t(Ours::kWatchdog); bf1943::NoteGuestFrame(); }

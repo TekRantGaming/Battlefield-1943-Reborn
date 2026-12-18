@@ -393,12 +393,12 @@
         const bool over = !cur && ImGui::IsMouseHoveringRect(a, b2);
         kit::FolderTab(d, a, b2, st.u, cur, over);
         const float th = b2.y - a.y;
-        d->AddText(f.ui_bold, size, ImVec2(a.x + st(22), a.y + (th - size * 1.45f) * 0.5f),
+        kit::AddText(d, f.ui_bold, size, ImVec2(a.x + st(22), a.y + (th - size * 1.45f) * 0.5f),
                    cur ? kit::kInk : IM_COL32(34, 36, 27, 215), TR(kTabNames[t]));
         if (!box.count.empty()) {
           const ImVec2 c0(a.x + st(22) + box.lw + st(10), a.y + (th - st(15)) * 0.5f), c1(c0.x + box.cw, c0.y + st(15));
           d->AddRectFilled(c0, c1, cur ? kit::kStrip : IM_COL32(34, 36, 27, 60));
-          d->AddText(f.ui_bold, st(8), ImVec2(c0.x + st(5), c0.y + (st(15) - st(8) * 1.45f) * 0.5f),
+          kit::AddText(d, f.ui_bold, st(8), ImVec2(c0.x + st(5), c0.y + (st(15) - st(8) * 1.45f) * 0.5f),
                      cur ? kit::kStripText : kit::kInk, box.count.c_str());
         }
         if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -491,7 +491,7 @@
       const float size = st(13.75f);
       const std::string shown = browser_search_.empty() ? (typing ? "" : TR("Search servers")) : browser_search_;
       const ImVec2 tp(s0.x + st(30), s0.y + (s1.y - s0.y - size * 1.45f) * 0.5f);
-      d->AddText(f.ui_bold, size, tp, browser_search_.empty() ? kit::kInkSection : kit::kInk, shown.c_str());
+      kit::AddText(d, f.ui_bold, size, tp, browser_search_.empty() ? kit::kInkSection : kit::kInk, shown.c_str());
       if (typing && std::fmod(ImGui::GetTime(), 1.0) < 0.6) {
         const float x = tp.x + kit::TextWidth(f.ui_bold, size, browser_search_) + st(1);
         d->AddRectFilled(ImVec2(x, s0.y + st(9)), ImVec2(x + st(1.5f), s1.y - st(9)), kit::kInk);
@@ -862,9 +862,9 @@
       auto row = [&](const char* k, const std::string& v) {
         d->AddLine(ImVec2(pa.x + st(18), y), ImVec2(pb.x - st(18), y), kit::kRule, 1.0f);
         y += st(7);
-        d->AddText(f.ui, st(12), ImVec2(pa.x + st(18), y), kit::kInkFaint, k);
+        kit::AddText(d, f.ui, st(12), ImVec2(pa.x + st(18), y), kit::kInkFaint, k);
         const float vw = kit::TextWidth(f.ui_bold, st(12), v);
-        d->AddText(f.ui_bold, st(12), ImVec2(pb.x - st(18) - vw, y), kit::kInk, v.c_str());
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(pb.x - st(18) - vw, y), kit::kInk, v.c_str());
         y += st(24);
       };
       {  // where it is, with the flag before the name
@@ -1022,7 +1022,7 @@
       REXLOG_INFO("BF browser: Direct connect's right click menu opened");
     }
     const float size = st(17);
-    d->AddText(f.ui_bold, size, ImVec2(f0.x + st(12), f0.y + (st(42) - size * 1.45f) * 0.5f), kit::kInk, direct_text_.c_str());
+    kit::AddText(d, f.ui_bold, size, ImVec2(f0.x + st(12), f0.y + (st(42) - size * 1.45f) * 0.5f), kit::kInk, direct_text_.c_str());
     if (std::fmod(ImGui::GetTime(), 1.0) < 0.6) {
       const float cx = f0.x + st(13) + kit::TextWidth(f.ui_bold, size, direct_text_);
       d->AddRectFilled(ImVec2(cx, f0.y + st(10)), ImVec2(cx + st(2), f1.y - st(10)), kit::kInk);
@@ -1047,7 +1047,7 @@
         const bool hover = ImGui::IsMouseHoveringRect(r0, r1);
         if (hover) d->AddRectFilled(r0, r1, IM_COL32(34, 36, 27, 16));
         d->AddLine(ImVec2(r0.x, r1.y), ImVec2(r1.x, r1.y), kit::kRule, 1.0f);
-        d->AddText(f.ui_bold, st(13.75f), ImVec2(x + st(8), y + (st(34) - st(12) * 1.45f) * 0.5f), kit::kInk, name.c_str());
+        kit::AddText(d, f.ui_bold, st(13.75f), ImVec2(x + st(8), y + (st(34) - st(12) * 1.45f) * 0.5f), kit::kInk, name.c_str());
         const float aw = kit::SpacedWidth(f.typed, st(10), address, st(1.5f));
         kit::Spaced(d, f.typed, st(10), ImVec2(r1.x - st(8) - aw, y + st(12)), kit::kInkSection, address, st(1.5f));
         if (hover && !menu_click && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) direct_text_ = address, direct_error_.clear();
@@ -1082,7 +1082,7 @@
       const std::string label = TR(keys[k]);
       const float ls = label.size() > 1 ? st(9) : st(14);
       const float lw = kit::TextWidth(f.ui_bold, ls, label);
-      d->AddText(f.ui_bold, ls, ImVec2((k0.x + k1.x - lw) * 0.5f, k0.y + (ch - ls * 1.45f) * 0.5f), sel ? kit::kCream : kit::kInk,
+      kit::AddText(d, f.ui_bold, ls, ImVec2((k0.x + k1.x - lw) * 0.5f, k0.y + (ch - ls * 1.45f) * 0.5f), sel ? kit::kCream : kit::kInk,
                  label.c_str());
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pressed = k, direct_key_ = k;
     }

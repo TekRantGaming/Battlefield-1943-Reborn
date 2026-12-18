@@ -49,6 +49,9 @@ REXCVAR_DEFINE_BOOL(bf_stray_read_guard, true, "BF1943",
                     "Linux (Windows)");
 
 namespace bf1943 {
+#if defined(BF_DEV_TOOLS)
+void DevDumpStacksNow(const char* why);  // dev_stacks.cpp
+#endif
 namespace {
 
 std::filesystem::path g_dir;
@@ -338,6 +341,13 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
       if (stalled > kHangMs && !g_hang_written.exchange(true)) {
         REXLOG_ERROR("BF hang: no game frame for {} s, writing a hang report", stalled / 1000);
         WriteReport("hang", nullptr, "no game frame for " + std::to_string(stalled / 1000) + " s");
+#if defined(BF_DEV_TOOLS)
+        // perf-win (17 Dec 2026): every guest thread's stack in the log, twice a second apart (a spinning thread
+        // shows where it loops), for hangs seen in unattended benchmark runs.
+        DevDumpStacksNow("hang");
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        DevDumpStacksNow("hang, 1 s later");
+#endif
       } else if (stalled < kHangMs) {
         g_hang_written = false;
       }
@@ -616,6 +626,9 @@ REXCVAR_DEFINE_BOOL(bf_null_page_guard, true, "BF1943",
                     "Reads of the game's null page give zeros instead of a crash (on Windows each one is logged)");
 
 namespace bf1943 {
+#if defined(BF_DEV_TOOLS)
+void DevDumpStacksNow(const char* why);  // dev_stacks.cpp
+#endif
 namespace {
 
 // Linux crash and hang reports (27 Nov 2026; before, a crash on Linux left only the log): <user>/crashes/crash-<time>.txt
@@ -837,7 +850,40 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
   REXLOG_INFO("BF crash reports: on (crashes folder in the user data; Linux: a text report of the crash or hang)");
 }
 
-void NoteGuestFrame() { g_last_frame_ms = NowMs(); }
+void InstallNullPageGuardOnce();  // below
+
+// Each game frame (VdSwap): the hang watchdog's clock, and the null page guard at the first one, as on Windows.
+// (Issue 165, 0.4.8.10 and 0.4.8.11 on Linux, the Christmas Event server: a player's game ended four times in seven
+// minutes with "SIGSEGV at address 100000000", "unhandled title read of 0x00000000": the game walking a list of
+// handles, one of them null, sub_826F90C0 on JobManager2 (lwz r11,0(r11) at 826F9294) and sub_82246328 on the main
+// thread (at 822463A8). On Windows such a read is given zeros by the guard, logged, and play goes on; on Linux only
+// a dedicated server had the guard (its first tick, server_rotation.cpp), so a player's game had none and died.)
+void NoteGuestFrame() {
+  g_last_frame_ms = NowMs();
+  InstallNullPageGuardOnce();
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_NULL_READ_AT=<s> (tests of the guard, as on Windows): a read of the guest's 0x0 that long after the first
+  // frame, then each 5 s. Without the guard (--bf_null_page_guard=false, or before issue 165's fix) the game ends with
+  // issue 165's crash; with it the read gives zeros and the game goes on.
+  static const double null_at = [] {
+    const char* v = std::getenv("BF_DEV_NULL_READ_AT");
+    return v && *v ? std::atof(v) : -1.0;
+  }();
+  static const int64_t start = NowMs();
+  static double next = null_at;
+  const double t = double(NowMs() - start) / 1000.0;
+  if (null_at >= 0 && t > next) {
+    next = t + 5;
+    auto* ts = rex::runtime::ThreadState::Get();
+    if (ts && ts->GetAddressSpace()) {
+      REXLOG_INFO("BF dev null read: reading guest 0x0 now");
+      rex::DrainLogFile(std::chrono::seconds(1));
+      const uint32_t v = *reinterpret_cast<volatile const uint32_t*>(ts->GetAddressSpace()->GetVirtualMembase());
+      REXLOG_INFO("BF dev null read: guest 0x0 read as {:08X}; the game goes on", v);
+    }
+  }
+#endif
+}
 
 // The game ending itself (guest_exit.cpp): the report it built, written as a crash report's text.
 void WriteGuestExitReport(const std::string& text) {
@@ -857,7 +903,8 @@ std::string NullPageReadsByFunction(int) { return {}; }  // Linux: not counted (
 // instruction reads guest 0xAE through the dead part's zeroed table pointer: on Windows the guard above gives zeros
 // and the walk ends; on Linux the page had no access, so the server would still have died there. Here the page is
 // made read only: reads give zeros (the page is committed and nothing can write it), writes still crash. The reads
-// are not logged one by one as on Windows (that needs a single step per read in a signal handler).
+// are not logged one by one as on Windows (that needs a single step per read in a signal handler). Since issue 165
+// (17 Dec 2026) players' games too, at their first game frame (NoteGuestFrame above); until then only servers.
 void InstallNullPageGuardOnce() {
   static const bool guard = [] {
     if (!REXCVAR_GET(bf_null_page_guard) || !REXCVAR_GET(protect_zero)) return true;

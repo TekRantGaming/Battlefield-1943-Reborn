@@ -17,6 +17,7 @@
 param([Parameter(Mandatory = $true)][string]$Version, [string]$Preset = "bf-relwithdebinfo",
       [Parameter(Mandatory = $true)][string]$OnlineHost,  # the main backend (the official servers' address or name; no default: 0.1.5 and 0.1.6 went out pointing at 127.0.0.1)
       [switch]$Official,  # also the private official server package (TekRantGaming only; never uploaded)
+      [switch]$OldBotData,  # a release with a shared bot data set over 2 days old (it stops without this: fetch the newest)
       [string]$AppImage = "",  # the Linux AppImage this version built (WSL, tools\linux\build_appimage.sh): a release file
       [string]$MacApp = "",  # the macOS app's zip this version built (on a Mac, tools/macos/build_app.sh): a release file
       [string[]]$LinuxFiles = @(),  # the other Linux downloads (*.flatpak, the server's *.AppImage and *-linux.tar.gz)
@@ -54,6 +55,15 @@ New-Item -ItemType Directory -Force $out | Out-Null
 # (NVIDIA's DLSS SDK, D805), AMD's FSR SDK 2.4.0 loader and upscaler (signed by AMD), Intel's XeSS. Their licences are
 # in the licences folder. The updater keeps them: bf-retired.txt lists only files a package no longer ships.
 $vendorFiles = @("nvngx_dlss.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll", "libxess.dll")
+# 18 Dec 2026 (0.4.8.12, TekRantGaming: the temporal upscalers taken out again until the next hotfix, the work kept): the
+# game's own switch decides (bf/src/game_menu.cpp kTemporalUpscalers); off, no vendor library ships, as in 0.4.7 to
+# 0.4.8.11 (the code that would load them never runs).
+$temporalLine = Select-String -Path (Join-Path $root "bf\src\game_menu.cpp") -Pattern '^inline constexpr bool kTemporalUpscalers = (true|false);' |
+    Select-Object -First 1
+if (-not $temporalLine) { throw "no 'inline constexpr bool kTemporalUpscalers = true|false;' line in bf\src\game_menu.cpp" }
+$temporalUpscalers = $temporalLine.Matches[0].Groups[1].Value -eq 'true'
+if (-not $temporalUpscalers) { $vendorFiles = @() }
+Write-Host "temporal upscalers: $(if ($temporalUpscalers) { 'offered: their vendor libraries ship' } else { 'not offered (kTemporalUpscalers false): no vendor libraries' })"
 # SDK v0.11+ (the port, 27 Nov 2026): the runtime is one DLL per module (rexkernel, rexxam, rexapp, rexgpu-xenos-bfnative
 # and the others: about twenty, "rd" after the name in the RelWithDebInfo build), and SDL 3 is a DLL of its own. The game
 # loads some of them only by name, from its settings (the audio, GPU, input and window drivers), so every module the
@@ -167,6 +177,36 @@ function New-Bin([string]$dest, [switch]$Shaders, [switch]$Flat) {
         }
     } else {
         Write-Warning "no shared bot data in the build ($botData): the package carries none (server\botdata.py install)"
+    }
+    # The set must be the official servers' newest at a release (TekRantGaming, 18 Dec 2026: "when we release 0.4.8.12,
+    # all of the new data is included in that build, and also for our community servers"; 0.4.8.8 to 0.4.8.11 shipped
+    # the set of 27 Nov because the release step was missed). The build's copy must be the repository's (a stale build
+    # folder), and a release (a version without "-") stops when the set is over 2 days old: fetch the newest from the
+    # official machine and install it (docs/BOTS-AND-CUSTOM-MATCH.md, "A release"), or -OldBotData to ship it anyway.
+    $repoBots = Join-Path $root "bf\data\bots\version.txt"
+    $buildBots = Join-Path $botData "version.txt"
+    if ((Test-Path $repoBots) -and (Test-Path $buildBots) -and
+        ((Get-Content $repoBots -Raw).Trim() -ne (Get-Content $buildBots -Raw).Trim())) {
+        throw "the build's bot data ($buildBots) is not the repository's (bf\data\bots): build again first"
+    }
+    if (Test-Path $buildBots) {
+        $botText = Get-Content $buildBots -Raw
+        if ($botText -match 'built (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC') {
+            $built = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal)
+            $age = ([datetime]::UtcNow - $built).TotalDays
+            $line = "shared bot data: set built {0} UTC, {1:N1} days old" -f $Matches[1], $age
+            if ($age -gt 2 -and $Version -notmatch '-') {
+                if (-not $OldBotData) {
+                    throw "$line. A release carries the official servers' newest set: install it (server\botdata.py install, docs/BOTS-AND-CUSTOM-MATCH.md 'A release') and build again, or pass -OldBotData"
+                }
+                Write-Warning "$line (-OldBotData: shipped anyway)"
+            } elseif ($age -gt 2) {
+                Write-Warning "$line (a test build: fine; a release would stop here)"
+            } else {
+                Write-Host $line
+            }
+        }
     }
     # The custom maps the team made with the map editor (maps/*.bfmap, tools/add_map.py): our own placements only, each
     # built by the player's game from its own game files. Beside the game, and in the server package's bin.

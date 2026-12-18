@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace bf1943 {
@@ -57,6 +58,12 @@ struct PrivateMatchOptions {
   // The map editor's match (map_editor.cpp): the server reads this game's maps folder and takes the editor's reload
   // requests from its control folder. Empty: an ordinary match.
   std::string maps_dir, editor_control;
+  // The benchmark's match (benchmark.cpp): the folder the server shares with the game (bf_benchmark_dir), and the
+  // server at below normal priority (the game's own frames first; its processor time is measured apart).
+  std::string benchmark_dir;
+  bool below_normal = false;
+  // More of the server's settings, each "--name" and its value (the benchmark's: its bots' seed). Empty: none.
+  std::vector<std::pair<std::string, std::string>> extra;
 };
 
 struct PrivateMatchStatus {
@@ -82,6 +89,9 @@ void StopPrivateMatch();
 // Theater 5 above, the registry 9 above); 0: none free.
 int FreeLocalBackendPort();
 PrivateMatchStatus ReadPrivateMatchStatus();
+// The processor time our server process has used since it started, in seconds (-1: no server, or not known): the
+// benchmark measures the share its own match server takes of the PC.
+double PrivateMatchServerCpuSeconds();
 
 // This PC's address on its network (the one other PCs of the network reach it at), or empty when it has none.
 std::string LanAddress();

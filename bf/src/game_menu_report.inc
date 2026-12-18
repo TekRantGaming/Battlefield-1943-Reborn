@@ -320,9 +320,9 @@
     if (int(lines.size()) > fit) first = focused ? int(lines.size()) - fit : 0;
     d->PushClipRect(a, b, true);
     float y = multi ? a.y + pad * 0.7f : a.y + (b.y - a.y - line_h) * 0.5f;
-    if (text.empty() && !hint.empty()) d->AddText(f.ui, size, ImVec2(a.x + pad, y), IM_COL32(154, 146, 122, 255), hint.c_str());
+    if (text.empty() && !hint.empty()) kit::AddText(d, f.ui, size, ImVec2(a.x + pad, y), IM_COL32(154, 146, 122, 255), hint.c_str());
     for (int i = first; i < int(lines.size()) && i < first + fit; ++i, y += line_h)
-      d->AddText(f.ui, size, ImVec2(a.x + pad, y), kit::kInk, lines[i].c_str());
+      kit::AddText(d, f.ui, size, ImVec2(a.x + pad, y), kit::kInk, lines[i].c_str());
     if (focused && std::fmod(ImGui::GetTime(), 1.0) < 0.6) {
       const std::string& last = lines.empty() ? std::string() : lines.back();
       const float cy = (text.empty() ? (multi ? a.y + pad * 0.7f : a.y + (b.y - a.y - line_h) * 0.5f) : y - line_h);
@@ -403,7 +403,7 @@
       const bool white = sel || key.kind == 5;
       ImFont* font = key.kind == 0 ? f.ui : f.ui_bold;
       const float size = key.kind == 0 ? st(15) : st(10.5f);
-      d->AddText(font, size, ImVec2((k0.x + k1.x - kit::TextWidth(font, size, label)) * 0.5f, k0.y + (kh - size * 1.4f) * 0.5f),
+      kit::AddText(d, font, size, ImVec2((k0.x + k1.x - kit::TextWidth(font, size, label)) * 0.5f, k0.y + (kh - size * 1.4f) * 0.5f),
                  white ? IM_COL32(255, 255, 255, 255) : kit::kInk, label.c_str());
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = k, rp_key_ = k;
     }
@@ -682,7 +682,7 @@
                                               false, 320, rp_want_shot_ ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 255, 255, 80)))
         tx = a.x + st(120);
       const std::string head = shot.empty() ? TR("No screenshot yet") : rp_want_shot_ ? TR("Your newest screenshot, attached") : TR("Not attached");
-      d->AddText(f.ui_bold, st(13), ImVec2(tx, a.y + st(8)), kit::kInk, head.c_str());
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(tx, a.y + st(8)), kit::kInk, head.c_str());
       const std::string sub = shot.empty() ? TR("Press F12 in a match to save one, then come back here. It is attached by itself.")
                                            : TRF("{}. Y attaches or leaves it out.", shot.filename().string());
       kit::Wrapped(d, f.ui, st(11.5f), ImVec2(tx, a.y + st(28)), kit::kInkFaint, sub, b.x - tx - st(10));
@@ -904,13 +904,13 @@
         const ImVec2 pts[] = {ImVec2(c0.x + st(3.5f), c0.y + st(8)), ImVec2(c0.x + st(7), c0.y + st(11.5f)), ImVec2(c0.x + st(12.5f), c0.y + st(4.5f))};
         d->AddPolyline(pts, 3, IM_COL32(255, 255, 255, 255), 0, st(2.2f));
       }
-      d->AddText(f.ui_bold, st(13), ImVec2(c1.x + st(10), a.y + st(5)), p.available ? kit::kInk : kit::kInkSection, TR(p.name).c_str());
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(c1.x + st(10), a.y + st(5)), p.available ? kit::kInk : kit::kInkSection, TR(p.name).c_str());
       if (!p.text.empty() && p.available) {
         const std::string kb = fmt::format("{:.1f} KB", double(p.text.size()) / 1024.0);
         kit::Spaced(d, f.typed, st(8), ImVec2(b.x - st(8) - kit::SpacedWidth(f.typed, st(8), kb, st(1)), a.y + st(8)), kit::kInkSection, kb, st(1));
       }
       d->PushClipRect(ImVec2(c1.x + st(10), a.y), ImVec2(b.x - st(6), b.y), true);
-      d->AddText(f.ui, st(11), ImVec2(c1.x + st(10), a.y + st(24)), kit::kInkFaint, TR(p.summary).c_str());
+      kit::AddText(d, f.ui, st(11), ImVec2(c1.x + st(10), a.y + st(24)), kit::kInkFaint, TR(p.summary).c_str());
       d->PopClipRect();
       if (ImGui::IsMouseHoveringRect(a, b)) {
         if (io.MouseDelta.x + io.MouseDelta.y != 0) rp_row_ = i;
@@ -940,14 +940,14 @@
     {
       const std::string title = report::Title(rp_sent_draft_);
       for (const std::string& w : RpWrap(f.ui, st(17), title, pw)) {
-        d->AddText(f.ui, st(17), ImVec2(px, py), gh_ink, w.c_str());
+        kit::AddText(d, f.ui, st(17), ImVec2(px, py), gh_ink, w.c_str());
         py += st(22);
       }
       float lx = px;
       auto label = [&](const std::string& t, ImU32 bg, ImU32 fg) {
         const float w = kit::TextWidth(f.ui_bold, st(10), t) + st(14);
         d->AddRectFilled(ImVec2(lx, py + st(2)), ImVec2(lx + w, py + st(18)), bg, st(8));
-        d->AddText(f.ui_bold, st(10), ImVec2(lx + st(7), py + st(3)), fg, t.c_str());
+        kit::AddText(d, f.ui_bold, st(10), ImVec2(lx + st(7), py + st(3)), fg, t.c_str());
         lx += w + st(6);
       };
       label("Open", IM_COL32(31, 136, 61, 255), IM_COL32(255, 255, 255, 255));
@@ -978,23 +978,23 @@
       if (py + h >= body_top - st(10) && py <= pb.y) {
         switch (l.style) {
           case 1:
-            d->AddText(f.ui_bold, st(13), ImVec2(px, py + st(4)), gh_ink, l.a.c_str());
+            kit::AddText(d, f.ui_bold, st(13), ImVec2(px, py + st(4)), gh_ink, l.a.c_str());
             d->AddRectFilled(ImVec2(px, py + h - st(2)), ImVec2(px + pw, py + h - st(1)), gh_rule);
             break;
           case 2:
-            if (!l.a.empty()) d->AddText(f.ui_bold, size, ImVec2(px, py), gh_ink, l.a.c_str());
-            d->AddText(f.ui, size, ImVec2(px + st(st_preview_key_), py), gh_ink, l.b.c_str());
+            if (!l.a.empty()) kit::AddText(d, f.ui_bold, size, ImVec2(px, py), gh_ink, l.a.c_str());
+            kit::AddText(d, f.ui, size, ImVec2(px + st(st_preview_key_), py), gh_ink, l.b.c_str());
             break;
-          case 3: d->AddText(f.ui_bold, size, ImVec2(px, py), gh_ink, l.a.c_str()); break;
-          case 4: d->AddText(f.typed, st(9.5f), ImVec2(px + st(12), py + st(1)), gh_dim, l.a.c_str()); break;
-          case 5: d->AddText(f.ui, st(10.5f), ImVec2(px + st(12), py), gh_dim, l.a.c_str()); break;
+          case 3: kit::AddText(d, f.ui_bold, size, ImVec2(px, py), gh_ink, l.a.c_str()); break;
+          case 4: kit::AddText(d, f.typed, st(9.5f), ImVec2(px + st(12), py + st(1)), gh_dim, l.a.c_str()); break;
+          case 5: kit::AddText(d, f.ui, st(10.5f), ImVec2(px + st(12), py), gh_dim, l.a.c_str()); break;
           case 6: d->AddRectFilled(ImVec2(px, py + h * 0.5f), ImVec2(px + pw, py + h * 0.5f + 1), gh_rule); break;
-          case 7: d->AddText(f.ui, st(10.5f), ImVec2(px, py), gh_dim, l.a.c_str()); break;
+          case 7: kit::AddText(d, f.ui, st(10.5f), ImVec2(px, py), gh_dim, l.a.c_str()); break;
           case 8:
             if (shot.empty() || !kit::DrawImageFile(d, shot, ImVec2(px, py + st(4)), ImVec2(px + st(128), py + st(76)), false, false, 320))
-              d->AddText(f.ui, size, ImVec2(px, py), gh_dim, TR("[the screenshot]"));
+              kit::AddText(d, f.ui, size, ImVec2(px, py), gh_dim, TR("[the screenshot]"));
             break;
-          default: d->AddText(f.ui, size, ImVec2(px, py), gh_ink, l.a.c_str()); break;
+          default: kit::AddText(d, f.ui, size, ImVec2(px, py), gh_ink, l.a.c_str()); break;
         }
       }
       py += h;
@@ -1111,7 +1111,7 @@
       const ImU32 ink = r == kCopy || r == kLogs ? kit::kInk : kit::kStripText;
       kit::Glyph(d, style, btn, KeyFor(btn), ImVec2(b0.x + st(10), (b0.y + b1.y) * 0.5f), st(20));
       kit::Spaced(d, f.ui_bold, st(12.5f), ImVec2(b0.x + pad, b0.y + st(5)), ink, head, st(1.2f));
-      d->AddText(f.ui, st(9.5f), ImVec2(b0.x + pad, b0.y + st(23)), ink, sub);
+      kit::AddText(d, f.ui, st(9.5f), ImVec2(b0.x + pad, b0.y + st(23)), ink, sub);
       kit::Wrapped(d, f.ui, st(11), ImVec2(x0 + st(14), b1.y + st(8)), kit::kInkFaint, text, x1 - x0 - st(28));
       if (ImGui::IsMouseHoveringRect(b0, b1)) {
         if (ImGui::GetIO().MouseDelta.x + ImGui::GetIO().MouseDelta.y != 0) rp_send_row_ = i;

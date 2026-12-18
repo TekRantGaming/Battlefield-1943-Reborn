@@ -1632,6 +1632,70 @@ class Promoted:
         return bool(key) and key in self.keys
 
 
+class Pinned:
+    """Servers TekRantGaming pins to the top of every game's server browser, in a group of their own (18 Dec 2026: "for
+    things like events or community nights ... usually ... only for a couple of hours or a couple of days, and it's
+    quite useful for visibility reasons"). Official or community, any listed server.
+
+    --pinned-file: {"servers": [{"key": host key (64 hex, '' for a host without one), "addr": its address, "port": its
+    port, "name": its name when pinned, "note": a line the players see on it, "since": UTC time, "until": UTC epoch
+    seconds (0: until unpinned)}]}, written by the manager (manager.py pin, unpin, pinned), read again when it changes
+    (looked at every few seconds). A server is known by its host key and port, or with no host key by its address and
+    port: a name can be copied by anyone. A pin past its "until" is over by itself (Registry.refresh_pinned). A pinned
+    server still has to pass the build check, and in the game the player's filters: the pin only lifts it to the top."""
+
+    def __init__(self, path, note):
+        self.path, self.note = path, note
+        self.rows, self.stamp, self.looked = [], None, 0.0
+
+    def reload(self, force=False):
+        now = time.monotonic()
+        if not force and now - self.looked < 5:
+            return
+        self.looked = now
+        try:
+            stamp = os.path.getmtime(self.path)
+        except OSError:
+            stamp = None
+        if stamp == self.stamp:
+            return
+        rows = []
+        if stamp is not None:
+            try:
+                with open(self.path, encoding='utf-8') as f:
+                    raw = json.load(f)
+                for e in raw.get('servers', []):
+                    if not isinstance(e, dict):
+                        continue
+                    k = str(e.get('key', '')).strip().lower()
+                    if k and not (len(k) == 64 and all(c in '0123456789abcdef' for c in k)):
+                        continue
+                    port, addr = int(e.get('port', 0) or 0), str(e.get('addr', '')).strip()
+                    if not port or not (k or addr):
+                        continue
+                    rows.append({'key': k, 'addr': addr, 'port': port, 'name': str(e.get('name', ''))[:64],
+                                 'note': ' '.join(str(e.get('note', '')).split())[:60],
+                                 'until': max(0, int(float(e.get('until', 0) or 0)))})
+            except (OSError, ValueError, AttributeError, TypeError) as err:
+                self.note('pinned servers: %s not read (%s): the last list stays' % (self.path, err))
+                self.stamp = stamp
+                return
+        self.stamp, self.rows = stamp, rows
+        self.note('pinned servers: %d%s' % (len(rows), ' (%s)' % ', '.join(r['name'] or str(r['port']) for r in rows)
+                                            if rows else ''))
+
+    def find(self, g, now=None):
+        """The pin on game g now (its row), or None: none, or its time is over."""
+        now = time.time() if now is None else now
+        key, port = g.get('host_key', ''), int(g.get('P', 0) or 0)
+        for r in self.rows:
+            if r['port'] != port or (r['until'] and now >= r['until']):
+                continue
+            if (r['key'] and r['key'] == key) or (not r['key'] and r['addr'] in (g.get('from', ''), g.get('I', ''))):
+                return r
+        return None
+
+
 class BotData:
     """The shared bot data (botdata.py; TekRantGaming, 26 Nov 2026: the official servers only, live; community servers
     get it with each release). The official servers' hand-offs come in over their registry links in parts
@@ -1798,6 +1862,8 @@ class Registry:
                christmas (15 Dec 2026): the server runs the Christmas event now (gmhost.py christmas_listed, from its
                events.json); its "status" says it again each time. Listed as "christmas" true (the game's Christmas
                Event card, never Reborn Operations) for an official server only while COMMUNITY_EVENTS is off
+               event_tag (18 Dec 2026): "event" or "community", the owner's tag (manager.py tag, gmhost.py
+               --event-tag); listed as "event_tag", a chip in the game's browser (0.4.8.12 on; an older game skips it)
                the address: the one the registration came from (a loopback one: this backend's --theater-host);
                "address" [host, port] only from older packages and tests (SERVERS-PLAN.md section 6)
                listed false: not in the list, joined by Direct connect ("find") only
@@ -1912,6 +1978,8 @@ class Registry:
             if args and getattr(args, 'check_servers', '') else None
         # Promoted community servers (Promoted) and network broadcasts (gmhost.sign_network): both need official.key.
         self.promoted = Promoted(args.promoted_file, self.note) if args and getattr(args, 'promoted_file', '') else None
+        # Servers pinned to the top of the browser for an event or a community night (Pinned; manager.py pin).
+        self.pinned = Pinned(args.pinned_file, self.note) if args and getattr(args, 'pinned_file', '') else None
         # A trusted host's servers listed as normal ones while customised, by (host key, address, port): a return to a
         # preset is said in the log as trusted again (refresh_promoted).
         self.trust_paused = {}
@@ -1997,6 +2065,46 @@ class Registry:
         self.note('network broadcast %s (%s, to %s): %d official and %d community servers: %s' % (
             b['id'], b['kind'], b['scope'], sent['official'], sent['community'], b['text']))
         return {'op': 'network_broadcast', 'ok': True, 'id': b['id'], 'sent': sent}
+
+    def refresh_pinned(self):
+        """Each server's pin (Pinned), from the pinned list as it is now and the clock: said in the log when it
+        changes, a pin's end too."""
+        if not self.pinned:
+            return
+        self.pinned.reload()
+        now = time.time()
+        for gid, g in list(GAMES.items()):
+            if g.get('TYPE') != 'G':
+                continue
+            r = self.pinned.find(g, now)
+            if bool(r) != bool(g.get('pinned')):
+                if r:
+                    self.note('game %s "%s" pinned at the top of the browser%s%s' % (
+                        gid, g.get('N', ''), ': ' + r['note'] if r['note'] else '',
+                        time.strftime(' until %Y-%m-%d %H:%M UTC', time.gmtime(r['until'])) if r['until'] else ''))
+                else:
+                    self.note('game %s "%s" no longer pinned' % (gid, g.get('N', '')))
+            g['pinned'] = bool(r)
+            g['pin_note'] = r['note'] if r else ''
+            g['pin_until'] = r['until'] if r else 0
+
+    def servers(self):
+        """Every server registered now, official and community, as the manager's pin picks one (manager.py pin)."""
+        self.refresh_promoted()
+        self.refresh_pinned()
+        rows = []
+        for g in GAMES.values():
+            if g.get('TYPE') != 'G':
+                continue
+            rows.append({'gid': g['GID'], 'name': g.get('N', ''), 'host_key': g.get('host_key', ''),
+                         'from': g.get('from', ''), 'address': g.get('I', ''), 'port': g.get('P', 0),
+                         'official': bool(g.get('official')), 'promoted': bool(g.get('promoted')),
+                         'listed': bool(g.get('listed', True)), 'hidden': g.get('hidden', ''),
+                         'players': g.get('AP', 0), 'max_players': g.get('MAX-PLAYERS', 0),
+                         'pinned': bool(g.get('pinned')), 'pin_note': g.get('pin_note', ''),
+                         'pin_until': g.get('pin_until', 0)})
+        rows.sort(key=lambda r: (not r['official'], r['name'].lower()))
+        return rows
 
     def needs_update(self, g, m):
         """Whether the player asking (list, find, reserve: m says its game's "version" and "platform") may not join
@@ -2250,7 +2358,7 @@ class Registry:
                     if self.check and not official:
                         hidden, host_key = self.check.verdict(m, name, str(m.get('name', 'Server')),
                                                               writer.get_extra_info('peername')[0])
-                    elif self.promoted and not official and isinstance(m.get('build'), dict):
+                    elif (self.promoted or self.pinned) and not official and isinstance(m.get('build'), dict):
                         host_key = signed_host_key(m, str(m.get('name', 'Server')),
                                                    str(m['build'].get('digest', '')).lower())
                     kept = Registry.resume(m.get('resume'), writer.get_extra_info('peername')[0], m)
@@ -2287,6 +2395,8 @@ class Registry:
                                   'custom_world': world_is_custom(m),
                                   # The Christmas event now (christmas_said): the Christmas Event card's server.
                                   'christmas': bool(christmas_said(m, official)),
+                                  # The owner's event tag (18 Dec 2026): Event or Community event in the browser.
+                                  'event_tag': m.get('event_tag') if m.get('event_tag') in EVENT_TAGS else '',
                                   # The preset it runs (world_preset): a trusted host's server is listed as trusted
                                   # only while it runs one (refresh_promoted).
                                   'preset': world_preset(m)[0], 'preset_why': world_preset(m)[1],
@@ -2498,6 +2608,10 @@ class Registry:
                         rows = admin_players(what)
                         self.note('%s admin question: %s (%d rows)' % (peer, what[:40], len(rows)))
                         writer.write((json.dumps({'op': 'admin', 'ok': True, 'players': rows}) + '\n').encode())
+                    elif not why and what == 'servers':
+                        # Every server, official ones too, for manager.py pin.
+                        writer.write((json.dumps({'op': 'admin', 'ok': True, 'servers': self.servers()}) +
+                                      '\n').encode())
                     elif why or what != 'hosts':
                         self.note('%s admin question refused: %s' % (peer, why or 'unknown'))
                         writer.write((json.dumps({'op': 'admin', 'ok': False, 'why': why or 'unknown'}) +
@@ -2705,6 +2819,7 @@ class Registry:
                         writer.write((json.dumps(reply) + '\n').encode())
                 elif op == 'find':
                     self.refresh_promoted()
+                    self.refresh_pinned()
                     want = (str(m.get('address', '')), int(m.get('port', 18300) or 18300))
                     games = [for_player(g, writer, self.args) for g in GAMES.values() if g.get('TYPE') == 'G']
                     hit = [g for g in games if (g['I'], g['P']) == want]
@@ -2712,6 +2827,7 @@ class Registry:
                                               if hit else None}) + '\n').encode())
                 elif op == 'list':
                     self.refresh_promoted()
+                    self.refresh_pinned()
                     self.note_given_up(queue_sweep())  # each server's waiting players, as the list says them
                     # The address goes to the game (its ping and its join need it); the browser never shows it.
                     servers = fill_first([listing(for_player(g, writer, self.args), self.needs_update(g, m))
@@ -3114,6 +3230,12 @@ def tick_of(value):
 COMMUNITY_EVENTS = os.environ.get('BF_COMMUNITY_EVENTS', '1') == '1'
 
 
+# The event tags a server's owner may give it (server.json "event_tag", manager.py tag; 18 Dec 2026): a chip on its row
+# and card in the game's browser, "Event" or "Community event". Apart from "christmas", which is the event the server
+# runs (its look and music in the players' games); the browser shows the owner's tag first when both are said.
+EVENT_TAGS = ('event', 'community')
+
+
 def christmas_said(m, official):
     """A registration's or status's "christmas": True, False, or None (not said: a host from before 15 Dec 2026)."""
     if not isinstance(m.get('christmas'), bool):
@@ -3218,7 +3340,14 @@ def _listing_row(g):
             # The Christmas event now (15 Dec 2026): a game from then lists it under the Christmas Event card only; an
             # older game takes it by "event" as before (the event server is a Reborn Operations one).
             'christmas': bool(g.get('christmas')) and not g.get('hidden'),
-            'queue': len(queue_line(g['GID']))}  # players waiting for a place (0.4.7.4)
+            # The owner's event tag (18 Dec 2026, manager.py tag): "event" or "community", '' none. A game before
+            # 0.4.8.12 does not read it and lists the server as before. Never a hidden server's, as for christmas.
+            'event_tag': '' if g.get('hidden') else g.get('event_tag', ''),
+            'queue': len(queue_line(g['GID'])),  # players waiting for a place (0.4.7.4)
+            # Pinned at the top of the browser (manager.py pin, 18 Dec 2026): its line for the players, and when the pin
+            # ends (UTC epoch seconds, 0 not said). A game before 0.4.8.12 does not read them.
+            'pinned': bool(g.get('pinned')) and not g.get('hidden'), 'pin_note': g.get('pin_note', '') if g.get('pinned') else '',
+            'pin_until': int(g.get('pin_until', 0) or 0) if g.get('pinned') else 0}
 
 
 def public(g):
@@ -3227,7 +3356,8 @@ def public(g):
             if k not in ('host', 'gmhost', 'XNKID', 'XNKEY', 'XNADDR', 'map', 'mode', 'night', 'daybreak', 'region', 'tick',
                          'event', 'times', 'next_time',
                          'server_version', 'local', 'hidden', 'from', 'host_key', 'build_digest', 'promoted',
-                         'status_at', 'bots', 'has_bots', 'preset', 'preset_why', 'trust_paused', 'trust_said')}
+                         'status_at', 'bots', 'has_bots', 'preset', 'preset_why', 'trust_paused', 'trust_said',
+                         'pinned', 'pin_note', 'pin_until', 'event_tag')}
 
 
 async def http_client(reader, writer, log):
@@ -3280,6 +3410,9 @@ async def main():
     ap.add_argument('--blocked-file', default='', help='with --check-servers: hosts never listed (ServerCheck)')
     ap.add_argument('--promoted-file', default='',
                     help='community servers listed with the official ones, by host key (Promoted; manager.py promote)')
+    ap.add_argument('--pinned-file', default='',
+                    help='servers pinned to the top of the browser, for an event or a community night (Pinned; '
+                         'manager.py pin)')
     ap.add_argument('--login-delay', type=float, default=2.0, help='seconds before the login reply')
     # Off by default: with our HTTP reply the client never finishes the ticker request (docs/01-online-flow.md).
     ap.add_argument('--http-port', type=int, default=0, help='HTTP port for the news ticker (0: off)')

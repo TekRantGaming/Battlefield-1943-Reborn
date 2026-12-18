@@ -149,6 +149,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"audio_maxqframes", "apu.max_queued_frames"},
     {"audio_mute", "apu.mute"},
     {"audio_device", "apu.device"},  // (Battlefield 1943 Reborn patch)
+    {"audio_mono", "apu.mono"},      // (Battlefield 1943 Reborn patch: Accessibility > Mono audio)
     {"cl", "kernel.command_line"},   // (Battlefield 1943 Reborn patch: v0.10's guest command line)
     {"ffmpeg_verbose", "runtime.ffmpeg_verbose"},
     {"clock_no_scaling", "clock.no_scaling"},

@@ -681,12 +681,13 @@ int TestTaaShaders();  // taa.cpp
 int TestMotionBlurShaders();  // motion_blur.cpp
 int TestDofShaders();         // dof.cpp
 int TestSunRaysShaders();     // sun_rays.cpp
+int TestScreenComfortShaders();  // screen_comfort.cpp
 int TestSkyShaders();         // sky.cpp
 int TestGroundFogShader();    // ground_fog.cpp (D231)
 int TestCloudMassShaders();   // cloud_mass.cpp (D232)
 int TestWeaponSkinShaders();  // weapon_skin.cpp
 int TestUtilityShaders() {
-  int failed = TestWeaponSkinShaders() + TestTaaShaders() + TestMotionBlurShaders() + TestDofShaders() + TestSunRaysShaders() + TestSkyShaders() + TestGroundFogShader() + TestCloudMassShaders();
+  int failed = TestWeaponSkinShaders() + TestTaaShaders() + TestMotionBlurShaders() + TestDofShaders() + TestSunRaysShaders() + TestScreenComfortShaders() + TestSkyShaders() + TestGroundFogShader() + TestCloudMassShaders();
   const std::pair<const char*, const char*> shaders[] = {{"CMAA edges", kCmaaEdgesCS},
                                                          {"CMAA arguments", kCmaaArgsCS},
                                                          {"CMAA candidates", kCmaaProcessCS},

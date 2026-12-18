@@ -44,6 +44,7 @@
 #include "capture_points.h"
 #include "ctf.h"
 #include "vehicle_binds.h"
+#include "colour_vision.h"
 
 namespace bf1943 {
 
@@ -424,6 +425,7 @@ bool Patch(uint32_t width, uint32_t height, const uint8_t* guest, std::vector<ui
   if (atlas->name == kFlagAtlas) {  // the icons: the capture point flags' letters, in every prompt style
     std::lock_guard lock(g_mutex);
     start(*atlas);
+    cv::RecolourFlags(rgba, width * s, s);  // colour_vision.cpp: friendly and enemy flags in its palette, first
     const int drawn = DrawFlagLetters(rgba, width * s, height * s, s);
     if (!drawn) return false;
     ctf::DrawNationalFlags(rgba, width * s, height * s, s);  // ctf_ui.cpp: Capture the Flag's flags on the maps (D322)

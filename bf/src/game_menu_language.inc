@@ -187,7 +187,7 @@
         float ns = name_size;
         const float nw = kit::TextWidth(f.ui_bold, ns, lang::OwnName(l));
         if (nw > cw - st(24)) ns *= (cw - st(24)) / nw;
-        d->AddText(f.ui_bold, ns, ImVec2(c0.x + st(16), c0.y + st(90)), ink, lang::OwnName(l));
+        kit::AddText(d, f.ui_bold, ns, ImVec2(c0.x + st(16), c0.y + st(90)), ink, lang::OwnName(l));
         kit::Spaced(d, f.typed, st(10.5f), ImVec2(c0.x + st(16), c0.y + st(136)), sel ? IM_COL32(255, 255, 255, 220) : kit::kInkFaint,
                     lang::EnglishName(l), st(1.8f));
         if (sel && pad) {  // A on the focused card

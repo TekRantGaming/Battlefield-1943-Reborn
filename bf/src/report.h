@@ -72,6 +72,13 @@ std::vector<Part> Gather(const Context& c, int type);
 // The system in one line for the log (diagnostics_health.cpp): "Windows 11 ... · CPU, cores, threads · RAM · GPU,
 // driver (API)".
 std::string SystemLine(const fs::path& user_dir);
+// The same facts one by one (the benchmark's report, benchmark.cpp).
+struct PcFacts {
+  std::string os, cpu, gpu, driver, api;
+  int cores = 0, threads = 0;
+  double ram_gb = 0;
+};
+PcFacts Pc(const fs::path& user_dir);
 
 // Private data out of a text: the Windows user and PC names, the user folder's paths, IP addresses, the recovery code,
 // the install id, keys and tokens, e-mail addresses. ScrubSelfTest checks it (dev builds: BF_DEV_REPORT_SELFTEST=1).

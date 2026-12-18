@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -52,7 +53,9 @@
 #include <mach/mach.h>
 #include <pthread.h>
 #else
+#include <dirent.h>
 #include <elf.h>
+#include <execinfo.h>
 #include <ucontext.h>
 #endif
 #endif
@@ -281,9 +284,167 @@ std::string NameOf(uintptr_t pc) {
   return "?";
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+// BF_PROFILE_THREADS=<name>[,<name>...] (perf-ally-1218, 18 Dec 2026; tests only, off unless set): the threads whose
+// names start so (NativeXRenderer, NXRRecorder, RWAudioCore, ...) sampled about 1000 times a second each, from
+// BF_PROFILE_START seconds after the log's start (default 40) for BF_PROFILE_SECS (default 30); then, for each, where
+// it was (the innermost function), the functions it was under (inclusive), and the call chains (the four innermost).
+// For a thread of our own (the renderer's: the ROG Ally's Classic frames wait for it) what the game frame profiler
+// above does for the game's. The leaf is the interrupted instruction; the callers come from backtrace() in the signal
+// handler (warmed up first: its first call loads the unwinder).
+namespace tprof {
+constexpr int kDepth = 8;
+constexpr size_t kRing = size_t(1) << 17;
+constexpr int kMostThreads = 8;
+struct Sample {
+  uint8_t thread = 0, depth = 0;
+  uintptr_t pc[kDepth] = {};
+};
+Sample g_ring[kRing];
+std::atomic<uint64_t> g_next{0};
+std::atomic<pid_t> g_tids[kMostThreads];
+std::atomic<int> g_count{0};
+const int kSignal = SIGRTMAX - 3;
+
+void OnSample(int, siginfo_t*, void* uc) {
+  const pid_t me = pid_t(syscall(SYS_gettid));
+  int which = -1;
+  for (int i = 0; i < g_count.load(std::memory_order_relaxed); ++i)
+    if (g_tids[i].load(std::memory_order_relaxed) == me) which = i;
+  if (which < 0) return;
+  Sample& s = g_ring[g_next.fetch_add(1, std::memory_order_relaxed) % kRing];
+  s.thread = uint8_t(which);
+#if defined(__x86_64__)
+  s.pc[0] = uintptr_t(static_cast<const ucontext_t*>(uc)->uc_mcontext.gregs[REG_RIP]);
+#elif defined(__aarch64__)
+  s.pc[0] = uintptr_t(static_cast<const ucontext_t*>(uc)->uc_mcontext.pc);
+#endif
+  // backtrace(): this handler, the kernel's return trampoline, the interrupted function (its place again), callers.
+  void* frames[kDepth + 3];
+  const int n = backtrace(frames, kDepth + 3);
+  int d = 1;
+  for (int i = 3; i < n && d < kDepth; ++i) s.pc[d++] = reinterpret_cast<uintptr_t>(frames[i]) - 1;  // inside the call
+  s.depth = uint8_t(d);
+}
+
+std::string Top(const std::map<std::string, int>& counts, int total, int n) {
+  std::vector<std::pair<int, std::string>> top;
+  for (const auto& [name, c] : counts) top.push_back({c, name});
+  std::sort(top.rbegin(), top.rend());
+  std::string out;
+  for (size_t i = 0; i < top.size() && int(i) < n && top[i].first * 200 >= total; ++i)
+    out += fmt::format("{}{} {:.1f}%", i ? " | " : "", top[i].second, 100.0 * top[i].first / total);
+  return out;
+}
+
+void Run(std::vector<std::string> names, double start_s, double secs) {
+  std::this_thread::sleep_for(std::chrono::duration<double>(start_s));
+  std::vector<std::string> found;
+  if (DIR* dir = opendir("/proc/self/task")) {
+    while (dirent* e = readdir(dir)) {
+      if (e->d_name[0] == '.') continue;
+      std::ifstream f(std::string("/proc/self/task/") + e->d_name + "/comm");
+      std::string comm;
+      std::getline(f, comm);
+      for (const std::string& want : names)
+        if (comm.rfind(want, 0) == 0 && g_count.load() < kMostThreads) {
+          const int i = g_count.load();
+          g_tids[i].store(pid_t(std::atoi(e->d_name)));
+          found.push_back(comm + " " + e->d_name);
+          g_count.store(i + 1);
+        }
+    }
+    closedir(dir);
+  }
+  if (found.empty()) {
+    REXLOG_INFO("BF thread profile: no thread named like the ones asked for");
+    return;
+  }
+  if (g_symbols.empty()) ReadOwnSymbols();
+  if (g_table.empty() && !g_running.load()) {
+    for (const PPCFuncMapping* m = kPPCFuncMappings; m->host; ++m)
+      g_table.push_back({reinterpret_cast<uintptr_t>(m->host), uint32_t(m->address)});
+    std::sort(g_table.begin(), g_table.end());
+    if (!g_table.empty()) g_table_low = g_table.front().first, g_table_high = g_table.back().first + 0x10000;
+  }
+  {
+    void* warm[4];
+    backtrace(warm, 4);
+  }
+  struct sigaction sa{};
+  sa.sa_sigaction = OnSample;
+  sa.sa_flags = SA_SIGINFO | SA_RESTART;
+  sigemptyset(&sa.sa_mask);
+  if (sigaction(kSignal, &sa, nullptr) != 0) return;
+  std::string list;
+  for (const std::string& f : found) list += (list.empty() ? "" : ", ") + f;
+  REXLOG_INFO("BF thread profile: sampling {} for {:.0f} s ({} symbols)", list, secs, g_symbols.size());
+  const pid_t pid = getpid();
+  const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(secs);
+  while (std::chrono::steady_clock::now() < end) {
+    for (int i = 0; i < g_count.load(); ++i) syscall(SYS_tgkill, pid, g_tids[i].load(), kSignal);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the last handlers done
+  const uint64_t taken = std::min<uint64_t>(g_next.load(), kRing);
+  std::map<uintptr_t, std::string> named;
+  auto name = [&](uintptr_t pc) -> const std::string& {
+    auto it = named.find(pc);
+    if (it == named.end()) it = named.emplace(pc, NameOf(pc)).first;
+    return it->second;
+  };
+  for (int t = 0; t < g_count.load(); ++t) {
+    std::map<std::string, int> leaf, inclusive, chains;
+    int total = 0;
+    for (uint64_t i = 0; i < taken; ++i) {
+      const Sample& s = g_ring[i];
+      if (s.thread != t || !s.depth) continue;
+      ++total;
+      ++leaf[name(s.pc[0])];
+      std::vector<std::string> seen;
+      std::string chain;
+      int in_chain = 0;
+      for (int d = 0; d < s.depth; ++d) {
+        const std::string& n = name(s.pc[d]);
+        if (std::find(seen.begin(), seen.end(), n) == seen.end()) {
+          seen.push_back(n);
+          ++inclusive[n];
+          if (in_chain < 4) chain += (in_chain++ ? " < " : "") + n;
+        }
+      }
+      ++chains[chain];
+    }
+    if (!total) continue;
+    REXLOG_INFO("BF thread profile [{}] ({} samples): where it was: {}", found[t], total, Top(leaf, total, 30));
+    REXLOG_INFO("BF thread profile [{}]: under (inclusive): {}", found[t], Top(inclusive, total, 40));
+    REXLOG_INFO("BF thread profile [{}]: call chains (innermost first): {}", found[t], Top(chains, total, 30));
+  }
+}
+}  // namespace tprof
+
+void StartThreadProfiler() {
+  static std::atomic<bool> started{false};
+  const char* v = std::getenv("BF_PROFILE_THREADS");
+  if (!v || !*v || started.exchange(true)) return;
+  std::vector<std::string> names;
+  for (std::string rest = v; !rest.empty();) {
+    const size_t comma = rest.find(',');
+    if (!rest.substr(0, comma).empty()) names.push_back(rest.substr(0, comma));
+    rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+  }
+  const char* start = std::getenv("BF_PROFILE_START");
+  const char* secs = std::getenv("BF_PROFILE_SECS");
+  std::thread(tprof::Run, names, start && *start ? std::atof(start) : 40.0, secs && *secs ? std::atof(secs) : 30.0)
+      .detach();
+}
+#else
+void StartThreadProfiler() {}
+#endif
+
 }  // namespace
 
 void StartProfiler() {
+  StartThreadProfiler();  // BF_PROFILE_THREADS (tests; Linux)
   static std::atomic<bool> started{false};
   if (!Want(Area::kBlackBox, Level::kDetailed) || started.exchange(true)) return;
   for (const PPCFuncMapping* m = kPPCFuncMappings; m->host; ++m)

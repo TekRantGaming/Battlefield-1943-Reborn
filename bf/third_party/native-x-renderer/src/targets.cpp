@@ -889,10 +889,10 @@ Freed RenderTargets::EndFrame(uint64_t unused_frames) {
   return freed;
 }
 
-Freed RenderTargets::DropReduced() {
+Freed RenderTargets::DropKind(Kind kind) {
   Freed freed;
   for (auto it = targets_.begin(); it != targets_.end();) {
-    if (std::get<1>(it->first) == Kind::kReduced) {
+    if (std::get<1>(it->first) == kind) {
       ++freed.count;
       if (it->second.texture) freed.bytes += TextureBytes(it->second.texture->GetDesc());
       it = targets_.erase(it);
@@ -900,6 +900,24 @@ Freed RenderTargets::DropReduced() {
       ++it;
     }
   }
+  // D953: the look-ups' caches held pointers to them (EndFrame's freeing forgets them the same way; D804's drop of the
+  // reduced targets did not, and a look-up of one of the last eight could find the freed target).
+  if (freed.count) recent_ = {}, ++targets_generation_;
+  return freed;
+}
+
+Freed ResolvedTextures::DropShadow() {
+  Freed freed;
+  for (auto it = textures_.begin(); it != textures_.end();) {
+    if (it->second.shadow) {
+      ++freed.count;
+      if (it->second.texture) freed.bytes += TextureBytes(it->second.texture->GetDesc());
+      it = textures_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (freed.count) freed_generation_ = ++generation_, index_dirty_ = true;  // (as EndFrame's freeing)
   return freed;
 }
 

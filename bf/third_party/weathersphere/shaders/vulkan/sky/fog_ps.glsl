@@ -1263,6 +1263,20 @@ layout(location = 1) out vec4 out_snow1;
 layout(set = 0, binding = 41) uniform sampler2D snowOut0Tex;  // D637: the snow pass's out_color
 layout(set = 0, binding = 42) uniform sampler2D snowOut1Tex;  // D637: its out_snow1
 #endif
+// D1402 (issue 83): what the sea mirrors, through the ripples a pixel spans: five taps of a picture of it (the view's,
+// or the planar reflection's) along `along` (uv: the streak's half length, up the picture), a Gaussian across them,
+// spread by j (0 to 1, a pixel's and a frame's) so the steps become the sea's sparkle. Within 0 to lim.
+vec3 SeaStreak(sampler2D tex, vec2 uv, vec2 along, float j, float lim) {
+  vec3 sum = vec3(0.0);
+  float wsum = 0.0;
+  for (int i = 0; i < 5; ++i) {
+    float t = (float(i) + j) * 0.4 - 1.0;
+    float w = exp(-2.5 * t * t);
+    sum += textureLod(tex, clamp(uv + along * t, vec2(0.0), vec2(lim)), 0.0).rgb * w;
+    wsum += w;
+  }
+  return sum / wsum;
+}
 void main() {
 #ifdef FV_SNOW_OUT_DECL
   out_color = vec4(0.0), out_snow1 = vec4(-1.0, -1.0, 0.0, 0.0);  // (D637: no lying snow, where it is not reached)
@@ -2900,6 +2914,52 @@ void main() {
       vec2 slope = g * amp;
       float most = 0.08 + 0.1 * smoothstep(20.0, 200.0, ts);
       slope *= min(1.0, most / max(length(slope), 1e-5));
+      // D1402 (issue 83, a player who is a game developer, 27 Nov 2026: the sea at dusk and at night mirrored the sun,
+      // the moon and the mountains like "plastic wrap"; "multiply x4 the size of the ocean normal map", "reduce the
+      // quality of reflection by distance"). Two things were missing. The longest of the waves above is 11 m, so out
+      // past a few hundred metres nothing larger moved the reflection; and the fine waves are calmed with distance
+      // (amp) to keep them from shimmering, which left the far sea a mirror: a pixel there spans many ripples, and
+      // what it shows is their spread, not a flat sea.
+      //  - A swell of three long waves, 18, 32 and 58 m (the largest wave above times 1.6 to 5), steeper with the wind,
+      //    each kept only while the pixel's length on the water is under about a third of its wavelength.
+      //  - What a pixel spans and no longer draws (the fine waves' share amp took away, and a swell too fine to draw)
+      //    becomes the water's roughness: the reflection spread up and down the picture by twice that slope, as a
+      //    rough sea draws the sun's and the moon's path, and blurs a mirrored shore. Near the eye nothing is spread.
+      // NXR_SKY_DEFINES=OLD_SEA_SWELL: as before (no swell, no spread). SEA_ROUGH_SCALE scales the spread.
+#ifndef SEA_ROUGH_SCALE
+#define SEA_ROUGH_SCALE 1.0
+#endif
+      float sea_rough = 0.0;
+      float pix = length(normalize(ViewRay(gl_FragCoord.xy + vec2(0.0, 1.0))) - normalize(ViewRay(gl_FragCoord.xy)));
+#ifndef OLD_SEA_SWELL
+      {
+        // A pixel's length on the water along the view: its angle (pix) over the grazing angle.
+        float foot = ts * pix / max(-rd.y, 0.002);
+        float wind = ssr.y;
+        float var = 0.0;
+        vec2 sw = vec2(0.0);
+        for (int k = 0; k < 3; ++k) {
+          float fk = float(k);
+          float a = fk * 2.03 + 2.6 + warp.y * 0.04;
+          vec2 dir = vec2(cos(a), sin(a));
+          float freq = 0.35 / pow(1.8, fk);
+          float lambda = 6.2832 / freq;
+          float s = (0.022 + 0.04 * wind) / (1.0 + 0.35 * fk);  // the wave's steepest slope
+          float seen = 1.0 - smoothstep(0.15 * lambda, 0.45 * lambda, foot);
+          float ph = dot(dir, S.xz) * freq - tsec * sqrt(9.81 * freq) * 0.6 + fk * 2.3 + warp.x * 0.35;
+          sw += dir * (cos(ph) * s * seen);
+          var += 0.5 * s * s * (1.0 - seen);
+        }
+        // The fine waves' slope (their sum's spread, about 0.7 of their amplitude) times the share amp took away.
+        float fine = (0.05 + 0.14 * wind) * 0.7;
+        var += fine * fine * (ts / (150.0 + ts));
+        sea_rough = sqrt(var) * SEA_ROUGH_SCALE;
+        slope += sw;
+      }
+#endif
+      // The reflection's spread up the picture (uv), and a pixel's and a frame's place in it.
+      vec2 streak = vec2(0.0, 2.0 * sea_rough / max(pix * view.y, 1e-3));
+      float sj = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + fract(tsec * 22.9));
       vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
       vec3 R = reflect(rd, N);
       R.y = max(R.y, 0.01);
@@ -2930,7 +2990,8 @@ void main() {
         if (cm.z > 0.05) {
           vec2 uv = clamp((cm.xy / cm.z - to_ndc.zw) / to_ndc.xy, vec2(0.0), vec2(1.0));
           if (textureLod(planarDepthTex, uv * ssr.w, 0.0).r > 0.0) {
-            found = textureLod(planarTex, uv * ssr.w, 0.0).rgb;
+            found = sea_rough > 1e-4 ? SeaStreak(planarTex, uv * ssr.w, streak * ssr.w, sj, ssr.w)
+                                     : textureLod(planarTex, uv * ssr.w, 0.0).rgb;
             got = 1.0;
           }
         }
@@ -2967,7 +3028,7 @@ void main() {
           }
           vec2 edge = min(uv, 1.0 - uv);
           got = smoothstep(0.0, 0.08, min(edge.x, edge.y));
-          found = textureLod(sceneTex, uv, 0.0).rgb;
+          found = sea_rough > 1e-4 ? SeaStreak(sceneTex, uv, streak, sj, 1.0) : textureLod(sceneTex, uv, 0.0).rgb;
           break;
         }
         step_len *= 1.13;
@@ -2992,7 +3053,7 @@ void main() {
 #ifndef OLD_SKY_CUBE
       if (sky_cube.z > 0.5) {
         cube_way = true;
-        sky_way = textureLod(skyCubeTex, R, SKY_CUBE_LOD).rgb;
+        sky_way = textureLod(skyCubeTex, R, SKY_CUBE_LOD + clamp(sea_rough * 12.0, 0.0, 1.0)).rgb;  // D1402 (at most a mip: more took the horizon's glow away)
       }
 #endif
       vec3 cd = to_clip * R;
@@ -3008,6 +3069,25 @@ void main() {
           // is really pale blue during the day".)
           if (texelFetch(depthTex, ivec2(q * (view.xy - 1.0)), 0).r <= 1e-6 && normalize(ViewRay(q * view.xy)).y > 0.002) {
             sky_way = textureLod(sceneTex, q, 0.0).rgb;
+#ifndef OLD_SEA_SWELL
+            // D1402: the spread's taps on the sky only. One that falls below the horizon or on the world would bring
+            // the dark sea or a hill into the sky's reflection (a rough sea mirrors no further down than the horizon),
+            // and the far sea went darker than the sky above it: a hard line at the horizon. Such a tap takes the
+            // mirrored point's own sky.
+            if (sea_rough > 1e-4) {
+              vec3 sum = vec3(0.0);
+              float wsum = 0.0;
+              for (int i = 0; i < 5; ++i) {
+                float t = (float(i) + sj) * 0.4 - 1.0;
+                float w = exp(-2.5 * t * t);
+                vec2 p = clamp(q + streak * t, vec2(0.0), vec2(1.0));
+                bool sky = texelFetch(depthTex, ivec2(p * (view.xy - 1.0)), 0).r <= 1e-6 && normalize(ViewRay(p * view.xy)).y > 0.002;
+                sum += (sky ? textureLod(sceneTex, p, 0.0).rgb : sky_way) * w;
+                wsum += w;
+              }
+              sky_way = sum / wsum;
+            }
+#endif
             dbg_src = 1.0;
             break;
           }

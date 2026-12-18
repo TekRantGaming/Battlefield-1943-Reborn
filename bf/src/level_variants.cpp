@@ -175,6 +175,15 @@ void SetLevelVariantRoots(const fs::path& game, const fs::path& user) {
 
 bool LevelVariantLoaded() { return g_variant_loaded.load(); }
 
+// The map picture's level (the pause menu's map, TekRantGaming, 18 Dec 2026: "on custom maps the pause menu map is
+// blank we know its wake island so just show the original map"): a built-in variant's or a custom map's base level
+// (Wake Island Frozen: wake_island_s), else the level itself. A custom map's base is read from its map file: ask once
+// a level, never each frame.
+std::string MapPictureFolder(const std::string& folder) {
+  const LevelVariant* v = Find(folder);
+  return v && v->base_folder ? std::string(v->base_folder) : folder;
+}
+
 std::string LevelFilesFolder(const std::string& folder) {
   for (const LevelVariant& v : LevelVariants())
     if (folder == v.folder) return v.base_folder;

@@ -80,9 +80,9 @@
     // The squad (comms.h: the game's own squad number, read with the pad).
     rule(TR("YOUR SQUAD"));
     const int squad = comms::Squad();
-    d->AddText(f.ui_bold, st(13.75f), ImVec2(x, y), kit::kInk,
+    kit::AddText(d, f.ui_bold, st(13.75f), ImVec2(x, y), kit::kInk,
                squad > 0 ? TRF("{} squad", squads::Shown(comms::Team(), squad - 1)).c_str() : TR("Not in a squad"));
-    d->AddText(f.ui, st(12), ImVec2(x, y + st(17)), kit::kInkFaint,
+    kit::AddText(d, f.ui, st(12), ImVec2(x, y + st(17)), kit::kInkFaint,
                squad > 0 ? TR("My Squad leaves it; your squad mates are spawn points.")
                          : TR("My Squad finds an open one: spawn on your squad mates."));
     y += st(36);
@@ -128,8 +128,8 @@
                                                             : std::string();
         const std::string head = l.notice ? "" : tag + l.name + ": ";
         const float hw = kit::TextWidth(f.ui_bold, st(12), head);
-        d->AddText(f.ui_bold, st(12), ImVec2(x, y), col, head.c_str());
-        d->AddText(f.ui, st(12), ImVec2(x + hw, y), kit::kInk, l.text.c_str(), nullptr, wrap - hw);
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(x, y), col, head.c_str());
+        kit::AddText(d, f.ui, st(12), ImVec2(x + hw, y), kit::kInk, l.text.c_str(), nullptr, wrap - hw);
         y += st(15);
       }
     }
@@ -196,8 +196,8 @@
     for (int i = 0; i < 6; ++i) {
       const Row& r = kRows[i];
       const std::string value = fmt::format("{:+.{}f} {}", v[i], r.digits, r.unit);
-      d->AddText(f.ui_bold, st(11), ImVec2(x, y), kit::kInk, r.name);
-      d->AddText(f.ui_bold, st(11), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(11), value), y), kit::kInk, value.c_str());
+      kit::AddText(d, f.ui_bold, st(11), ImVec2(x, y), kit::kInk, r.name);
+      kit::AddText(d, f.ui_bold, st(11), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(11), value), y), kit::kInk, value.c_str());
       const float ty = y + st(26);
       const ImVec2 t0(x, ty - st(9)), t1(x1, ty + st(9));
       if (ImGui::IsMouseHoveringRect(t0, t1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) sight_drag_ = i;
@@ -218,7 +218,7 @@
     const bool over = ImGui::IsMouseHoveringRect(r0, r1);
     d->AddRectFilled(r0, r1, over ? kit::kPaperLight : kit::kPaperDim);
     d->AddRect(r0, r1, kit::kBorder, 0, 0, 1.0f);
-    d->AddText(f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk, "Reset this gun");
+    kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk, "Reset this gun");
     const bool reset = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (changed || reset) SmgSightTuneSet(v, reset);
     return true;
@@ -271,8 +271,8 @@
     for (int i = 0; i < n; ++i) {
       const Row& r = kRows[i];
       const std::string value = fmt::format("{:+.{}f} {}", v[i], r.digits, r.unit);
-      d->AddText(f.ui_bold, st(10.5f), ImVec2(x, y), kit::kInk, r.name);
-      d->AddText(f.ui_bold, st(10.5f), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(10.5f), value), y), kit::kInk, value.c_str());
+      kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(x, y), kit::kInk, r.name);
+      kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(x1 - kit::TextWidth(f.ui_bold, st(10.5f), value), y), kit::kInk, value.c_str());
       const float ty = y + st(22);
       const ImVec2 t0(x, ty - st(8)), t1(x1, ty + st(8));
       if (ImGui::IsMouseHoveringRect(t0, t1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) hold_drag_ = i;
@@ -290,7 +290,7 @@
     const bool over = ImGui::IsMouseHoveringRect(r0, r1);
     d->AddRectFilled(r0, r1, over ? kit::kPaperLight : kit::kPaperDim);
     d->AddRect(r0, r1, kit::kBorder, 0, 0, 1.0f);
-    d->AddText(f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk,
+    kit::AddText(d, f.ui_bold, st(10.5f), ImVec2(r0.x + st(12), r0.y + (st(24) - st(10.5f) * 1.45f) * 0.5f), kit::kInk,
                "Reset to the defaults");
     const bool reset = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (changed || reset) CtfHoldTuneSet(v, reset);
@@ -337,9 +337,9 @@
       d->AddRectFilled(r0, r1, sel ? kit::kPaperLight : (e.own || e.prompt) ? kit::kPaperCard : kit::kPaperDim);
       if (sel) d->AddRectFilled(r0, ImVec2(r0.x + st(4), r1.y), kit::kStamp);
       const std::string title = e.title + (e.locked ? std::string("  ·  ") + TR("PRIVATE") : std::string());
-      d->AddText(f.ui_bold, st(15), ImVec2(r0.x + st(16), r0.y + st(4)), kit::kInk, title.c_str());
+      kit::AddText(d, f.ui_bold, st(15), ImVec2(r0.x + st(16), r0.y + st(4)), kit::kInk, title.c_str());
       d->PushClipRect(r0, ImVec2(r1.x - st(260), r1.y), true);
-      d->AddText(f.ui, st(11.5f), ImVec2(r0.x + st(16), r0.y + st(23)), kit::kInkFaint, e.detail.c_str());
+      kit::AddText(d, f.ui, st(11.5f), ImVec2(r0.x + st(16), r0.y + st(23)), kit::kInkFaint, e.detail.c_str());
       d->PopClipRect();
       // The actions at the right, with their buttons on the chosen row; each is a click too.
       float x = r1.x - st(14);
@@ -358,7 +358,7 @@
         const ImVec2 t0(x, my - st(9)), t1(x + lw + gw, my + st(9));
         const bool over = ImGui::IsMouseHoveringRect(t0, t1);
         if (sel) kit::Glyph(d, PromptStyle(), ac.button, KeyFor(ac.button), ImVec2(x, my), st(18));
-        d->AddText(f.ui_bold, st(12.5f), ImVec2(x + gw, my - st(8)), over ? kit::kGreen : sel ? kit::kInk : kit::kInkSection,
+        kit::AddText(d, f.ui_bold, st(12.5f), ImVec2(x + gw, my - st(8)), over ? kit::kGreen : sel ? kit::kInk : kit::kInkSection,
                    ac.label.c_str());
         if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) act = i, second = ac.is_x;
         x -= st(22);
@@ -366,12 +366,12 @@
       if (act < 0 && hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && e.a_op) act = i, second = false;
     }
     if (n == 0)
-      d->AddText(f.ui, st(13), ImVec2(a.x + st(28), top), kit::kInkFaint, TR("Your team is not known yet."));
+      kit::AddText(d, f.ui, st(13), ImVec2(a.x + st(28), top), kit::kInkFaint, TR("Your team is not known yet."));
     if (std::string notice; squads::LastNotice(&notice)) {
       const float w = kit::TextWidth(f.ui_bold, st(12.5f), notice) + st(24);
       const ImVec2 n0(a.x + st(20), b.y - st(48)), n1(n0.x + w, n0.y + st(24));
       d->AddRectFilled(n0, n1, kit::kStrip);
-      d->AddText(f.ui_bold, st(12.5f), ImVec2(n0.x + st(12), n0.y + st(4)), kit::kStripText, notice.c_str());
+      kit::AddText(d, f.ui_bold, st(12.5f), ImVec2(n0.x + st(12), n0.y + st(4)), kit::kStripText, notice.c_str());
     }
     if (n > 0 && in.accept && !opened_now) act = squads_row_, second = false;
     if (n > 0 && in.x) act = squads_row_, second = true;
@@ -411,7 +411,14 @@
       }
       float ms = st(45);
       if (const float w = kit::TextWidth(f.ui_bold, ms, map); w > cx1 - lst.P(56, 0).x - st(24)) ms *= (cx1 - lst.P(56, 0).x - st(24)) / w;
-      kit::PixelText(d, f.ui_bold, ms, lst.P(54, 52), fm::kText, map.c_str());
+      if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline)) {  // version B: the brush
+        float cap = st(30);
+        const float room = cx1 - lst.P(56, 0).x - st(24);
+        if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, Upper(map)); w > room) cap *= room / w;
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(lst.P(56, 0).x, lst.P(0, 62).y), fm::kText, Upper(map));
+      } else {
+        kit::PixelText(d, f.ui_bold, ms, lst.P(54, 52), fm::kText, map.c_str());
+      }
       std::string line = minutes == 1 ? TRF("{} min in the field", minutes) : TRF("{} min in the field", minutes);
       if (sv && sv->max_players > 0) line += " \xC2\xB7 " + TRF("{} of {} players", sv->players, sv->max_players);
       kit::PixelText(d, kit::BodyFont(), st(11.5f), lst.P(56, 110), fm::kText2, line.c_str());
@@ -455,12 +462,15 @@
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
         y += h + (primary ? st(6) : 0);
         if (primary) {
-          if (sel) d->AddRect(ImVec2(a.x - st(2.5f), a.y - st(2.5f)), ImVec2(b.x + st(2.5f), b.y + st(2.5f)), kit::glass::kYellow, st(6.5f), 0, st(1.6f));
+          if (sel) d->AddRect(ImVec2(a.x - st(2.5f), a.y - st(2.5f)), ImVec2(b.x + st(2.5f), b.y + st(2.5f)), kit::glass::kAccent, st(6.5f), 0, st(1.6f));
           d->AddRectFilled(a, b, hover ? kit::glass::kYellowHover : kit::glass::kYellow, st(4.5f));
           const float my = (a.y + b.y) * 0.5f;
-          d->AddTriangleFilled(ImVec2(a.x + st(22), my - st(6.5f)), ImVec2(a.x + st(22), my + st(6.5f)), ImVec2(a.x + st(33), my), kit::glass::kInk);
+          d->AddTriangleFilled(ImVec2(a.x + st(22), my - st(6.5f)), ImVec2(a.x + st(22), my + st(6.5f)), ImVec2(a.x + st(33), my), kit::glass::kOnYellow);
           const std::string label = Sentence(TR(kPauseRows[i]));
-          kit::PixelText(d, f.ui_bold, st(26), ImVec2(a.x + st(47), my - st(26) * 0.66f), kit::glass::kInk, label.c_str());
+          if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline))  // version B: the brush
+            kit::GameText(d, kit::GameFont::kHeadline, st(19), ImVec2(a.x + st(47), my - st(9.5f)), kit::glass::kOnYellow, TR(kPauseRows[i]));
+          else
+            kit::PixelText(d, f.ui_bold, st(26), ImVec2(a.x + st(47), my - st(26) * 0.66f), kit::glass::kOnYellow, label.c_str());
           const float gw = kit::Glyph(nullptr, PromptStyle(), kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(0, 0), st(19), false);
           kit::Glyph(d, PromptStyle(), kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(b.x - st(16) - gw, my), st(19));
           continue;

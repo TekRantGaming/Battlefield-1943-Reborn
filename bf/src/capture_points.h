@@ -71,6 +71,9 @@ struct MapPlayer {
   bool spotted = false;  // an enemy the game's minimap shows (or showed a moment ago)
 };
 std::vector<MapPlayer> MapPlayers();  // as last read (a few times a second); none outside a match
+// The side of the nearest live player within `reach` metres of a place (0 a team mate, 1 an enemy, -1 none): the sound
+// visualiser's colour for a sound (map_players.cpp).
+int TeamOfSound(const float at[3], float reach);
 // Every player of the match on a team, the local one too, as last read (0 outside a match): Discord's player count.
 int MatchPlayerCount();
 // From the pad hook (auto_join.cpp), at the game's pad reads, ten times a second at most.

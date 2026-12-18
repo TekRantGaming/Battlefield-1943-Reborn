@@ -43,6 +43,12 @@ std::vector<DisplayMode> GetFullscreenDisplayModes(int monitor, const Window* wi
 // The display's mode on the desktop (width 0 when unknown). `monitor` as for GetFullscreenDisplayModes.
 // Call on the UI thread.
 DisplayMode GetDesktopDisplayMode(int monitor, const Window* window);
+
+// The desktop of `monitor` (as GetDesktopDisplayMode; 0: the primary display) in pixels and its content scale (the
+// desktop's scaling, 1.0 at 100%), also before the SDK has started SDL's video (the game reads its settings before the
+// window is made): SDL's video is started for the question and stopped again when it was not running. False when no
+// display answers. Recommended settings (game_menu.cpp StartPicture), the one start that applies them.
+bool DesktopPixelsAnyTime(int monitor, int* width, int* height, float* content_scale);
 DisplayMode GetCurrentDisplayMode(int monitor, const Window* window);
 
 // Sets the mode `window` uses whenever it is fullscreen. With a size, the closest mode the display

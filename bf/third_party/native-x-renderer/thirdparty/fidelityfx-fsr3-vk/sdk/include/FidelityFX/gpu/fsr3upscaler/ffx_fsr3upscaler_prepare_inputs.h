@@ -20,6 +20,26 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+#ifndef FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS
+#define FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS 0
+#endif
+#if FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS
+// NXR D1103 (GLSL only, see ReconstructPrevDepth): 16x16 texels around the group's reprojection.
+#define NXR_RD_TILE 16
+// The pass's group size (the pass file sets these after including this header, to the same 8x8 when unset).
+#ifndef FFX_FSR3UPSCALER_THREAD_GROUP_WIDTH
+#define FFX_FSR3UPSCALER_THREAD_GROUP_WIDTH 8
+#endif
+#ifndef FFX_FSR3UPSCALER_THREAD_GROUP_HEIGHT
+#define FFX_FSR3UPSCALER_THREAD_GROUP_HEIGHT 8
+#endif
+#ifndef FFX_FSR3UPSCALER_THREAD_GROUP_DEPTH
+#define FFX_FSR3UPSCALER_THREAD_GROUP_DEPTH 1
+#endif
+shared FfxUInt32 nxr_rd_tile[NXR_RD_TILE * NXR_RD_TILE];
+shared FfxInt32x2 nxr_rd_anchor;
+#endif
+
 void ReconstructPrevDepth(FfxInt32x2 iPxPos, FfxFloat32 fDepth, FfxFloat32x2 fMotionVector)
 {
     const FfxFloat32 fNearestDepthInMeters = ffxMin(GetViewSpaceDepthInMeters(fDepth), FSR3UPSCALER_FP16_MAX);
@@ -32,6 +52,29 @@ void ReconstructPrevDepth(FfxInt32x2 iPxPos, FfxFloat32 fDepth, FfxFloat32x2 fMo
     const FfxFloat32x2 fReprojectedUv = fUv + fMotionVector;
     const BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fReprojectedUv, RenderSize());
 
+#if FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS
+    // NXR D1103: neighbouring pixels push to the same texels (up to 4 atomics each), and on
+    // weak GPUs (ROG Ally, 15 W) those image atomics were half of this pass. They are first
+    // gathered in a group-shared tile around the reprojection of the group's centre pixel,
+    // then written once per texel. min/max does not care about order: the image is the same.
+    // Texels outside the tile (motion very different inside the group) go straight to the image.
+    const FfxUInt32 uGroupThreads = FFX_FSR3UPSCALER_THREAD_GROUP_WIDTH * FFX_FSR3UPSCALER_THREAD_GROUP_HEIGHT * FFX_FSR3UPSCALER_THREAD_GROUP_DEPTH;
+#if FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH
+    const FfxUInt32 uNeutral = 0u;
+#else
+    const FfxUInt32 uNeutral = 0xFFFFFFFFu;
+#endif
+    for (FfxUInt32 uTile = gl_LocalInvocationIndex; uTile < NXR_RD_TILE * NXR_RD_TILE; uTile += uGroupThreads) {
+        nxr_rd_tile[uTile] = uNeutral;
+    }
+    if (gl_LocalInvocationID.x == FFX_FSR3UPSCALER_THREAD_GROUP_WIDTH / 2 && gl_LocalInvocationID.y == FFX_FSR3UPSCALER_THREAD_GROUP_HEIGHT / 2 && gl_LocalInvocationID.z == 0) {
+        nxr_rd_anchor = bilinearInfo.iBasePos - FfxInt32x2(NXR_RD_TILE / 2, NXR_RD_TILE / 2);
+    }
+    memoryBarrierShared();
+    barrier();
+    const FfxInt32x2 iAnchor = nxr_rd_anchor;
+#endif
+
     // Project current depth into previous frame locations.
     // Push to all pixels having some contribution if reprojection is using bilinear logic.
     for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++) {
@@ -43,10 +86,35 @@ void ReconstructPrevDepth(FfxInt32x2 iPxPos, FfxFloat32 fDepth, FfxFloat32x2 fMo
 
             const FfxInt32x2 iStorePos = bilinearInfo.iBasePos + iOffset;
             if (IsOnScreen(iStorePos, RenderSize())) {
+#if FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS
+                const FfxInt32x2 iRel = iStorePos - iAnchor;
+                if (iRel.x >= 0 && iRel.y >= 0 && iRel.x < NXR_RD_TILE && iRel.y < NXR_RD_TILE) {
+#if FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH
+                    atomicMax(nxr_rd_tile[iRel.y * NXR_RD_TILE + iRel.x], floatBitsToUint(fDepth));
+#else
+                    atomicMin(nxr_rd_tile[iRel.y * NXR_RD_TILE + iRel.x], floatBitsToUint(fDepth));
+#endif
+                } else {
+                    StoreReconstructedDepth(iStorePos, fDepth);
+                }
+#else
                 StoreReconstructedDepth(iStorePos, fDepth);
+#endif
             }
         }
     }
+
+#if FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS
+    // One image atomic for each texel the group touched (NXR D1103).
+    memoryBarrierShared();
+    barrier();
+    for (FfxUInt32 uTile = gl_LocalInvocationIndex; uTile < NXR_RD_TILE * NXR_RD_TILE; uTile += uGroupThreads) {
+        const FfxUInt32 uValue = nxr_rd_tile[uTile];
+        if (uValue != uNeutral) {
+            StoreReconstructedDepth(iAnchor + FfxInt32x2(FfxInt32(uTile % NXR_RD_TILE), FfxInt32(uTile / NXR_RD_TILE)), uintBitsToFloat(uValue));
+        }
+    }
+#endif
 }
 
 struct DepthExtents

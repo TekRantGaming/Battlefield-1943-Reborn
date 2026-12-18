@@ -614,8 +614,19 @@ and commit `bf/data/bots`. The build copies it into `data/bots` beside the progr
 AppImage and `tools/linux/build_server.sh` carry it (both packages; a build without it warns). With no set there, the
 bots learn as before.
 
-**Size.** A set holds each map's learning (Wake from one busy server: about 280 KB of text), its finished grid (Wake:
-5.3 MB) and the style: a few MB in all. A hand-off is a few KB to a few hundred KB.
+**Every release ships the newest set** (TekRantGaming, 18 Dec 2026). Releases 0.4.8.8 to 0.4.8.11 shipped the set
+built on 27 Nov because this step was missed, so community servers and Custom Matches started from three-week-old
+learning while the official servers had moved on. `tools/make_packages.ps1` now checks two things:
+- it stops when the build's `data/bots` is not the repository's `bf/data/bots` (build again);
+- for a release (a version without `-`), it stops when the set was built more than 2 days ago.
+  Fetch the newest set and install it, or pass `-OldBotData` to ship the old one on purpose.
+  Test builds only warn.
+
+**Size.** A set holds each map's learning, its finished grid and the style. A hand-off is a few KB to a few hundred
+KB. The learning grows as the official servers play:
+- 27 Nov: Wake from one busy server, about 280 KB of text (the grid 5.3 MB); a few MB in all.
+- 18 Dec (set 1797600829, about 2,900 hand-offs since 26 Nov): about 93 MB in all, compressing well in the zips.
+  Wake 30 MB, Iwo Jima 23 MB, Guadalcanal 18 MB, the tank-only rounds 4.7 MB, Coral Sea 2 MB of text, plus the grids.
 
 **Privacy.** No names, ids, addresses or times are in any of it: counts per 2 m cell, sides 1 and 2, flag and vehicle
 names. The backend keeps which official server handed each file in (its folder name) for 90 days, for `rebuild`.

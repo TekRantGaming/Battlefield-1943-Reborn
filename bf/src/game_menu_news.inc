@@ -343,7 +343,9 @@
     if (!news_started_) {
       news_started_ = true, news_menu_first_ = now;
       news::Start(UserDir() / "cache");
-      news::StormPrepare();  // the storm's recordings decoded before the window opens
+      // The storm's recordings decoded before the window opens; the new UI has no storm (TekRantGaming, 17 Dec 2026:
+      // it was for the Reborn Ops update's release, which has passed).
+      if (!kit::kNewUi) news::StormPrepare();
 #if defined(BF_DEV_TOOLS)
       const char* scripted = std::getenv("BF_DEV_SCRIPTED");
       const char* ask = std::getenv("BF_DEV_NEWS");
@@ -356,7 +358,7 @@
     if (!news_open_) news::VideoHide();
     // (Mute silences the storm and its thunder too, not only the video: 12 Dec 2026, a finding of upstream pull
     // request 101.)
-    news::StormSound(news_open_ && !news_muted_);
+    news::StormSound(!kit::kNewUi && news_open_ && !news_muted_);
     const bool came_back = news_menu_last_ >= 0 && now - news_menu_last_ > 0.5;  // another page was up meanwhile
     news_menu_last_ = now;
     if (news_auto_done_ || news_open_) return;
@@ -418,7 +420,7 @@
     settings_.values["news_seen"] = keep;
     settings_.Save();
     news_open_ = true;
-    NewsStormBegin();
+    if (!kit::kNewUi) NewsStormBegin();
     REXLOG_INFO("BF news: opened ({}): {} items, {} new, {} coming up{}", why, news_feed_->items.size(), news_new_count_,
                 news_feed_->upcoming.size(), news_feed_ == news::Fresh() ? "" : " (the cached feed)");
     return true;
@@ -461,6 +463,19 @@
     while (!t.empty() && kit::TextWidth(f, size, t + "...") > width) t.pop_back();
     return t + "...";
   }
+  // The new UI's dates: "14 Dec" (ShortDate's month in capitals made a word; Japanese and others have no ASCII letters).
+  static std::string NewsDate(const std::string& date) {
+    std::string out = news::ShortDate(date);
+    bool first = true;
+    for (char& c : out)
+      if (std::isalpha(static_cast<unsigned char>(c))) {
+        c = first ? char(std::toupper(static_cast<unsigned char>(c))) : char(std::tolower(static_cast<unsigned char>(c)));
+        first = false;
+      } else if (c == ' ') {
+        first = true;
+      }
+    return out;
+  }
   static std::string NewsKicker(const news::Item& it) {
     std::string k = it.kicker;
     if (k.empty()) {
@@ -470,10 +485,50 @@
     }
     return Upper(k);
   }
+  // The mode picture (data/modes/<name>.jpg) for an item without a picture: the Christmas event's, the night's or the
+  // sunrise's when its words say so, else one of the others by its id (the same each time).
+  static const char* NewsStandIn(const news::Item& it) {
+    std::string words = it.id + " " + it.title + " " + it.kicker;
+    for (char& c : words) c = char(std::tolower(static_cast<unsigned char>(c)));
+    auto has = [&](std::initializer_list<const char*> keys) {
+      for (const char* k : keys)
+        if (words.find(k) != std::string::npos) return true;
+      return false;
+    };
+    if (has({"christmas", "xmas", "frozen", "santa", "present", "snow", "festive"})) return "christmas_event";
+    if (has({"night"})) return "reborn_night";
+    if (has({"daybreak", "dawn", "sunrise", "weather", "storm"})) return "daybreak";
+    if (has({"classic"})) return "classic";
+    static constexpr const char* kOthers[] = {"all", "reborn_night", "classic", "daybreak"};
+    uint32_t h = 2166136261u;
+    for (unsigned char c : it.id) h = (h ^ c) * 16777619u;
+    return kOthers[h % 4];
+  }
   // The item's picture over a..b (its image, else its video's thumbnail), the menu's own backdrop until it is there.
-  void NewsPicture(ImDrawList* d, const news::Item& it, ImVec2 a, ImVec2 b, int max_width) {
+  // part: a card's place in the row (0 on): a stand-in picture shows a close up of its own there (neighbouring cards
+  // differ, as the Christmas items all stand in with the one picture); -1 (the lead) the whole picture.
+  void NewsPicture(ImDrawList* d, const news::Item& it, ImVec2 a, ImVec2 b, int max_width, int part = -1) {
     if (!news::PictureUrl(it).empty() && kit::DrawImageFile(d, news::PictureFile(UserDir() / "cache", it), a, b, false, false, max_width))
       return;
+    // The new UI (TekRantGaming, 18 Dec 2026: the news "not fitting into the new UI"; its items had no pictures, and the
+    // game art under them came out as dark boxes): an item without a picture of its own, or before it is fetched, shows
+    // one of the game's own mode pictures (data/modes, shipped), picked by what the item is about.
+    if (kit::kNewUi) {
+      const std::filesystem::path file = ExecutableDir() / "data" / "modes" / (std::string(NewsStandIn(it)) + ".jpg");
+      if (part < 0) {
+        if (kit::DrawImageFile(d, file, a, b, false, false, max_width)) return;
+      } else {
+        // A close up: the picture 1.8 times the box, its focus (left, middle, right of the picture) in the box.
+        static constexpr float kFocus[3][2] = {{0.42f, 0.30f}, {0.10f, 0.62f}, {0.80f, 0.72f}};
+        const float z = 1.8f, fx = kFocus[part % 3][0], fy = kFocus[part % 3][1];
+        const ImVec2 size(b.x - a.x, b.y - a.y);
+        const ImVec2 r0(a.x - size.x * (z - 1) * fx, a.y - size.y * (z - 1) * fy), r1(r0.x + size.x * z, r0.y + size.y * z);
+        d->PushClipRect(a, b, true);
+        const bool drawn = kit::DrawImageFile(d, file, r0, r1, false, false, max_width * 2);
+        d->PopClipRect();
+        if (drawn) return;
+      }
+    }
     d->AddRectFilled(a, b, IM_COL32(28, 32, 24, 255));
     if (kit::Art(d, "backdrop", a, b)) d->AddRectFilled(a, b, IM_COL32(18, 22, 14, 120));
   }
@@ -517,11 +572,22 @@
     const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     const bool moved = io.MouseDelta.x + io.MouseDelta.y != 0;
     bool close = false;
+    // The new UI (docs/UI-REVAMP.md): the window on light glass as the home, no storm (no sky, arcs, glow or thunder);
+    // the yellow primary, a dark Lead story tag, red New badges, the cards and boxes as wells on the glass.
+    namespace gl = kit::glass;
+    const bool nu = kit::kNewUi;
+    const ImU32 accent = nu ? gl::kInk2 : kStormAccent;     // kickers
+    const ImU32 focus_col = nu ? gl::kYellow : kStormAccent;  // the focused card's edge, the row's arrows
+    const ImU32 card_col = nu ? gl::kWell : kStormCard;
+    const ImU32 new_col = nu ? gl::kRed : kStormNew;
+    const ImU32 ink = nu ? gl::kInk : kit::kInk, ink2 = nu ? gl::kInk2 : kit::kInkFaint, ink3 = nu ? gl::kInk3 : kit::kInkSection;
+    const ImU32 rule = nu ? gl::kRule : kit::kRule;
+    const float rad = nu ? st(6) : 0;
     // The menu dimmed round it, the window's shadow and paper.
     d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(10, 12, 8, 184));
     // The storm: its strikes' thunder as their flashes come (a strike missed by more than half a second, as when the
     // window was hidden behind another page, stays silent).
-    {
+    if (!nu) {
       const double t = StormTime();
       for (NewsStrike& s : news_strikes_)
         if (!s.heard && t >= s.at) {
@@ -530,11 +596,18 @@
         }
     }
     float storm_flash = 0;
-    for (const NewsStrike& s : news_strikes_)
-      storm_flash = std::max(storm_flash, StormFlash(StormTime() - s.at, s.kind) * (s.kind == 1 ? 0.5f : 1.0f));
-    StormGlow(d, st, wa, wb, storm_flash);
-    d->AddRectFilled(ImVec2(wa.x + st(4), wa.y + st(10)), ImVec2(wb.x + st(4), wb.y + st(14)), IM_COL32(0, 0, 0, 90));
-    if (!kit::Art(d, "paper", wa, wb, true, kStormPaper)) d->AddRectFilled(wa, wb, IM_COL32(203, 215, 224, 255));
+    if (!nu)
+      for (const NewsStrike& s : news_strikes_)
+        storm_flash = std::max(storm_flash, StormFlash(StormTime() - s.at, s.kind) * (s.kind == 1 ? 0.5f : 1.0f));
+    if (nu) {
+      // The home's olive glass (Field glass), denser than a panel: it sits over the home. Its cream inks read on it (the
+      // light glass it had before left them cream on cream: TekRantGaming, 18 Dec 2026, "overexposed").
+      kit::Glass(d, wa, wb, st.u, IM_COL32(31, 33, 22, 232));
+    } else {
+      StormGlow(d, st, wa, wb, storm_flash);
+      d->AddRectFilled(ImVec2(wa.x + st(4), wa.y + st(10)), ImVec2(wb.x + st(4), wb.y + st(14)), IM_COL32(0, 0, 0, 90));
+      if (!kit::Art(d, "paper", wa, wb, true, kStormPaper)) d->AddRectFilled(wa, wb, IM_COL32(203, 215, 224, 255));
+    }
     if (clicked && !ImGui::IsMouseHoveringRect(wa, wb)) close = true;  // a click outside
     // ---- the header: FIELD DISPATCH, the edition, the new count, Close, over the storm's sky
     std::string edition = feed.edition;
@@ -543,7 +616,8 @@
       for (const news::Item& it : feed.items) newest = std::max(newest, it.date);
       if (!newest.empty()) edition = TRF("{} edition", news::ShortDate(newest));
     }
-    const std::string edition_line = TR("NEWS") + (edition.empty() ? "" : " \xC2\xB7 " + Upper(edition));
+    const std::string edition_line = (kit::kNewUi ? kit::Sentence(TR("NEWS")) : std::string(TR("NEWS"))) +
+                                     (edition.empty() ? "" : " \xC2\xB7 " + (kit::kNewUi ? edition : Upper(edition)));
     const std::string new_line = news_new_count_ > 0 ? TRF("{} NEW SINCE YOUR LAST VISIT", news_new_count_) : "";
     const float gh = st(18);
     const float gw = kit::Glyph(nullptr, style, kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(0, 0), gh, false);
@@ -553,23 +627,33 @@
     float hx = P(20, 0).x + kit::GameTextWidth(kit::GameFont::kHeadline, st(25), masthead) + st(20);
     const float ew = kit::SpacedWidth(f.typed, st(10), edition_line, st(2.5f));
     const float nw = new_line.empty() ? 0 : kit::SpacedWidth(f.typed, st(9.5f), new_line, st(2));
-    StormHeader(d, st, wa, P(1066, 56), ImVec2(hx, hx + ew), ImVec2(c0.x - st(24) - nw, c0.x - st(24)));
-    StormLine(d, st, P(0, 56), P(1066, 60), storm_flash);
-    kit::GameText(d, kit::GameFont::kHeadline, st(25), ImVec2(P(20, 0).x, P(0, 16).y), kit::kCream, masthead);
-    kit::Spaced(d, f.typed, st(10), ImVec2(hx, P(0, 24).y), kit::kGold, edition_line, st(2.5f));
+    if (nu) {
+      d->AddRectFilled(P(20, 56), P(1046, 56.5f), rule);
+    } else {
+      StormHeader(d, st, wa, P(1066, 56), ImVec2(hx, hx + ew), ImVec2(c0.x - st(24) - nw, c0.x - st(24)));
+      StormLine(d, st, P(0, 56), P(1066, 60), storm_flash);
+    }
+    kit::GameText(d, kit::GameFont::kHeadline, st(25), ImVec2(P(20, 0).x, P(0, 16).y), nu ? ink : kit::kCream, masthead);
+    kit::Spaced(d, f.typed, st(10), ImVec2(hx, P(0, 24).y), nu ? ink2 : kit::kGold, edition_line, st(2.5f));
     {  // Close: its glyph, the word, the cross; a click
       const bool hover = ImGui::IsMouseHoveringRect(c0, c1);
-      d->AddRectFilled(c0, c1, hover ? IM_COL32(22, 40, 62, 245) : IM_COL32(8, 16, 26, 235));
+      const ImU32 text_col = nu ? ink : kit::kStripText;
+      if (nu) {
+        if (hover) d->AddRectFilled(c0, c1, gl::kSelect, st(4));
+        d->AddRect(c0, c1, hover ? ink : gl::kInk3, st(4), 0, st(1.2f));
+      } else {
+        d->AddRectFilled(c0, c1, hover ? IM_COL32(22, 40, 62, 245) : IM_COL32(8, 16, 26, 235));
+      }
       float x = c0.x + st(10);
       x += kit::Glyph(d, style, kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(x, (c0.y + c1.y) * 0.5f), gh) + st(10);
-      kit::Spaced(d, f.ui_bold, st(12), ImVec2(x, (c0.y + c1.y) * 0.5f - st(8)), kit::kStripText, close_label, st(1.5f));
+      kit::Spaced(d, f.ui_bold, st(12), ImVec2(x, (c0.y + c1.y) * 0.5f - st(8)), text_col, close_label, st(1.5f));
       x += tw + st(12);
       const ImVec2 xc(x + st(5), (c0.y + c1.y) * 0.5f);
-      d->AddLine(ImVec2(xc.x - st(5), xc.y - st(5)), ImVec2(xc.x + st(5), xc.y + st(5)), kit::kStripText, st(2));
-      d->AddLine(ImVec2(xc.x - st(5), xc.y + st(5)), ImVec2(xc.x + st(5), xc.y - st(5)), kit::kStripText, st(2));
+      d->AddLine(ImVec2(xc.x - st(5), xc.y - st(5)), ImVec2(xc.x + st(5), xc.y + st(5)), text_col, st(2));
+      d->AddLine(ImVec2(xc.x - st(5), xc.y + st(5)), ImVec2(xc.x + st(5), xc.y - st(5)), text_col, st(2));
       if (hover && clicked) close = true;
       if (!new_line.empty())
-        kit::Spaced(d, f.typed, st(9.5f), ImVec2(c0.x - st(24) - nw, P(0, 24).y), kit::kKhaki, new_line, st(2));
+        kit::Spaced(d, f.typed, st(9.5f), ImVec2(c0.x - st(24) - nw, P(0, 24).y), nu ? ink2 : kit::kKhaki, new_line, st(2));
     }
     const bool has_items = !news_order_.empty();
     const news::Item* lead = has_items ? &feed.items[size_t(news_order_[0])] : nullptr;
@@ -606,22 +690,24 @@
       const std::string chip = order_is_lead() ? TR("LEAD STORY") : NewsKicker(*lead);
       const float cw = kit::SpacedWidth(f.ui_bold, st(10), chip, st(1.2f));
       const ImVec2 k0(rx, P(0, 80).y), k1(rx + st(10) + st(8) + cw + st(10), P(0, 100).y);
-      d->AddRectFilled(k0, k1, kStormAccent);
-      d->AddCircleFilled(ImVec2(k0.x + st(9), (k0.y + k1.y) * 0.5f), st(2.5f), IM_COL32(255, 255, 255, 255));
-      kit::Spaced(d, f.ui_bold, st(10), ImVec2(k0.x + st(17), k0.y + st(3)), IM_COL32(255, 255, 255, 255), chip, st(1.2f));
-      if (const std::string date = Upper(news::ShortDate(lead->date)); !date.empty())
-        kit::Spaced(d, f.typed, st(10), ImVec2(k1.x + st(12), k0.y + st(5)), kit::kInkSection, date, st(2.5f));
+      d->AddRectFilled(k0, k1, nu ? gl::kYellow : kStormAccent, nu ? st(3) : 0);
+      d->AddCircleFilled(ImVec2(k0.x + st(9), (k0.y + k1.y) * 0.5f), st(2.5f), nu ? gl::kOnYellow : IM_COL32(255, 255, 255, 255));
+      kit::Spaced(d, f.ui_bold, st(10), ImVec2(k0.x + st(17), k0.y + st(3)), nu ? gl::kOnYellow : IM_COL32(255, 255, 255, 255),
+                  nu ? kit::Sentence(chip) : chip, st(1.2f));
+      if (const std::string date = nu ? NewsDate(lead->date) : Upper(news::ShortDate(lead->date)); !date.empty())
+        kit::Spaced(d, f.typed, st(10), ImVec2(k1.x + st(12), k0.y + st(5)), ink3, date, st(2.5f));
       if (news_new_ids_.count(lead->id)) {
-        const float dx = k1.x + st(12) + (lead->date.empty() ? 0 : kit::SpacedWidth(f.typed, st(10), Upper(news::ShortDate(lead->date)), st(2.5f)) + st(12));
-        kit::Spaced(d, f.typed, st(10), ImVec2(dx, k0.y + st(5)), kStormAccent, TR("NEW"), st(2.5f));
+        const std::string date = nu ? NewsDate(lead->date) : Upper(news::ShortDate(lead->date));
+        const float dx = k1.x + st(12) + (lead->date.empty() ? 0 : kit::SpacedWidth(f.typed, st(10), date, st(2.5f)) + st(12));
+        kit::Spaced(d, f.typed, st(10), ImVec2(dx, k0.y + st(5)), nu ? new_col : kStormAccent, TR("NEW"), st(2.5f));
       }
       // The title in the game's lettering, as large as fits (two lines at most).
-      const std::string title = Upper(lead->title);
+      const std::string title = nu ? lead->title : Upper(lead->title);  // the new UI: as the feed writes it
       float cap = st(26);
       while (cap > st(15) && kit::GameTextWidth(kit::GameFont::kHeadline, cap, title) > rw) cap -= st(1);
       float ty = P(0, 112).y;
       if (kit::GameTextWidth(kit::GameFont::kHeadline, cap, title) <= rw) {
-        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(rx, ty), kit::kInk, title);
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(rx, ty), ink, title);
         ty += cap + st(12);
       } else {  // still too long: two lines, by words
         std::string l1, l2;
@@ -632,13 +718,13 @@
           else l2 = l2.empty() ? w : l2 + " " + w;
           i = end + 1;
         }
-        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(rx, ty), kit::kInk, l1);
-        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(rx, ty + cap + st(6)), kit::kInk, l2);
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(rx, ty), ink, l1);
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(rx, ty + cap + st(6)), ink, l2);
         ty += 2 * cap + st(18);
       }
       const int text_lines = std::max(1, int((P(0, 238).y - ty) / st(21)));
       for (const std::string& l : NewsWrap(f.ui, st(15.5f), lead->text, rw, text_lines)) {
-        d->AddText(f.ui, st(15.5f), ImVec2(rx, ty), kit::kInkFaint, l.c_str());
+        kit::AddText(d, f.ui, st(15.5f), ImVec2(rx, ty), ink2, l.c_str());
         ty += st(21);
       }
       // The buttons: the link or Watch on YouTube; Mute (the video and the storm's sounds).
@@ -647,28 +733,36 @@
         const std::string label = !lead->button.empty() ? Upper(lead->button) : !lead->link.empty() ? TR("OPEN") : TR("WATCH ON YOUTUBE");
         const float lw = kit::GameTextWidth(kit::GameFont::kText, st(14), label, st(1));
         const ImVec2 b0(rx, P(0, 246).y), b1(rx + st(12) + st(20) + st(10) + lw + st(16), P(0, 280).y);
-        if (StormButton(d, st, b0, b1, kit::Button::kA, label)) NewsPrimary(*lead);
-        if (news_focus_ == 0) d->AddRect(ImVec2(b0.x - st(3), b0.y - st(3)), ImVec2(b1.x + st(3), b1.y + st(6)), kit::kInk, 0, 0, st(2));
+        if (nu ? kit::PrimaryButton(d, b0, b1, st.u, style, kit::Button::kA, KeyFor(kit::Button::kA), label, 17)
+               : StormButton(d, st, b0, b1, kit::Button::kA, label))
+          NewsPrimary(*lead);
+        if (news_focus_ == 0)
+          d->AddRect(ImVec2(b0.x - st(3), b0.y - st(3)), ImVec2(b1.x + st(3), b1.y + st(nu ? 3 : 6)), nu ? ink : kit::kInk, nu ? st(6) : 0, 0, st(2));
         {
           const std::string m = news_muted_ ? TR("SOUND ON") : TR("MUTE");
           const float mw = kit::GameTextWidth(kit::GameFont::kText, st(14), m, st(1));
           const ImVec2 m0(b1.x + st(12), b0.y), m1(m0.x + st(12) + st(20) + st(10) + mw + st(14), b1.y);
           const bool hover = ImGui::IsMouseHoveringRect(m0, m1);
-          d->AddRect(m0, m1, hover ? kit::kInk : kit::kBorder, 0, 0, st(2));
+          if (nu && hover) d->AddRectFilled(m0, m1, gl::kSelect, st(4));
+          d->AddRect(m0, m1, hover ? ink : nu ? gl::kInk3 : kit::kBorder, nu ? st(4) : 0, 0, st(nu ? 1.2f : 2));
           const float gw = kit::Glyph(d, style, kit::Button::kY, KeyFor(kit::Button::kY), ImVec2(m0.x + st(12), (m0.y + m1.y) * 0.5f), st(20));
-          kit::GameText(d, kit::GameFont::kText, st(14), ImVec2(m0.x + st(12) + gw + st(10), (m0.y + m1.y) * 0.5f - st(7)), kit::kInk, m, st(1));
+          kit::GameText(d, kit::GameFont::kText, st(14), ImVec2(m0.x + st(12) + gw + st(10), (m0.y + m1.y) * 0.5f - st(7)), ink, m, st(1));
           if (hover && clicked) NewsToggleMute();
         }
       }
     } else {
-      kit::GameText(d, kit::GameFont::kHeadline, st(26), ImVec2(rx, P(0, 112).y), kit::kInk, TR("NO NEWS RIGHT NOW"));
-      d->AddText(f.ui, st(13.5f), ImVec2(rx, P(0, 150).y), kit::kInkFaint, TR("The servers' state and what is coming up are below."));
+      kit::GameText(d, kit::GameFont::kHeadline, st(26), ImVec2(rx, P(0, 112).y), ink, TR("NO NEWS RIGHT NOW"));
+      kit::AddText(d, f.ui, st(13.5f), ImVec2(rx, P(0, 150).y), ink2, TR("The servers' state and what is coming up are below."));
     }
     // ---- the Reborn servers, live from the server list
     {
       const ImVec2 s0 = P(603, 292), s1 = P(1039, 395);
-      d->AddRectFilled(s0, s1, IM_COL32(34, 36, 27, 14));
-      d->AddRectFilled(s0, ImVec2(s0.x + st(4), s1.y), kStormLine);
+      if (nu) {
+        d->AddRectFilled(s0, s1, card_col, rad);
+      } else {
+        d->AddRectFilled(s0, s1, IM_COL32(34, 36, 27, 14));
+        d->AddRectFilled(s0, ImVec2(s0.x + st(4), s1.y), kStormLine);
+      }
       std::vector<ServerInfo> ours;
       for (const ServerInfo& sv : list_.servers())
         if (sv.official) ours.push_back(sv);
@@ -677,20 +771,21 @@
       for (const ServerInfo& sv : ours) playing += sv.players;
       const ServerNotice notice = list_.notice();
       const float x0 = s0.x + st(16), x1 = s1.x - st(14);
-      kit::Spaced(d, f.typed, st(9.5f), ImVec2(x0, s0.y + st(9)), kit::kInkSection, TR("REBORN SERVERS \xC2\xB7 NOW"), st(2.5f));
+      kit::Spaced(d, f.typed, st(9.5f), ImVec2(x0, s0.y + st(9)), ink3, TR("REBORN SERVERS \xC2\xB7 NOW"), st(2.5f));
       std::string right;
-      ImU32 right_col = kStormAccent;
-      if (notice.active()) right = TR("CLOSED"), right_col = kit::kStamp;
-      else if (!list_.asked()) right = TR("ASKING");
-      else if (!list_.reachable()) right = TR("NOT REACHABLE"), right_col = kit::kStamp;
+      ImU32 right_col = nu ? gl::kGreen : kStormAccent;
+      const ImU32 bad_col = nu ? gl::kRed : kit::kStamp;
+      if (notice.active()) right = TR("CLOSED"), right_col = bad_col;
+      else if (!list_.asked()) right = TR("ASKING"), right_col = nu ? ink2 : right_col;
+      else if (!list_.reachable()) right = TR("NOT REACHABLE"), right_col = bad_col;
       else right = TRF("{} PLAYING", playing);
       kit::Spaced(d, f.typed, st(9.5f), ImVec2(x1 - kit::SpacedWidth(f.typed, st(9.5f), right, st(2.5f)), s0.y + st(9)), right_col, right, st(2.5f));
       float y = s0.y + st(26);
       if (notice.active()) {
         for (const std::string& l : NewsWrap(f.ui_bold, st(12.5f), notice.title.empty() ? std::string(TR("Maintenance")) : notice.title, x1 - x0, 1))
-          d->AddText(f.ui_bold, st(12.5f), ImVec2(x0, y), kit::kStamp, l.c_str()), y += st(17);
+          kit::AddText(d, f.ui_bold, st(12.5f), ImVec2(x0, y), bad_col, l.c_str()), y += st(17);
         for (const std::string& l : NewsWrap(f.ui, st(11.5f), notice.text, x1 - x0, 2))
-          d->AddText(f.ui, st(11.5f), ImVec2(x0, y), kit::kInkFaint, l.c_str()), y += st(15);
+          kit::AddText(d, f.ui, st(11.5f), ImVec2(x0, y), ink2, l.c_str()), y += st(15);
       } else {
         for (size_t i = 0; i < std::min<size_t>(3, ours.size()); ++i) {
           const ServerInfo& sv = ours[i];
@@ -703,22 +798,22 @@
           if (sv.promoted) {  // a promoted community server (Promoted, plasma.py): marked, never passed off as ours
             const char* mark = TR("TRUSTED");  // a Trusted Community Server, said short in this small box
             const float mw = kit::SpacedWidth(f.typed, st(8.5f), mark, st(1.5f));
-            kit::Spaced(d, f.typed, st(8.5f), ImVec2(x1 - cw - st(10) - mw, y + st(3.5f)), IM_COL32(138, 112, 40, 255), mark, st(1.5f));
+            kit::Spaced(d, f.typed, st(8.5f), ImVec2(x1 - cw - st(10) - mw, y + st(3.5f)), nu ? IM_COL32(222, 190, 104, 255) : IM_COL32(138, 112, 40, 255), mark, st(1.5f));
             rw += mw + st(10);
           }
-          d->AddCircleFilled(ImVec2(x0 + st(3), y + st(8)), st(3), sv.players >= sv.max_players ? IM_COL32(217, 160, 58, 255) : kit::kGreen);
-          d->AddText(f.ui, st(12.5f), ImVec2(x0 + st(12), y), kit::kInk, NewsFit(f.ui, st(12.5f), name, x1 - x0 - st(24) - rw).c_str());
-          kit::Spaced(d, f.typed, st(9.5f), ImVec2(x1 - cw, y + st(3)), kit::kInkSection, count, st(1));
-          d->AddRectFilled(ImVec2(x0, y + st(17.5f)), ImVec2(x1, y + st(18)), kit::kRule);
+          d->AddCircleFilled(ImVec2(x0 + st(3), y + st(8)), st(3), sv.players >= sv.max_players ? IM_COL32(217, 160, 58, 255) : nu ? gl::kGreen : kit::kGreen);
+          kit::AddText(d, f.ui, st(12.5f), ImVec2(x0 + st(12), y), ink, NewsFit(f.ui, st(12.5f), name, x1 - x0 - st(24) - rw).c_str());
+          kit::Spaced(d, f.typed, st(9.5f), ImVec2(x1 - cw, y + st(3)), ink3, count, st(1));
+          d->AddRectFilled(ImVec2(x0, y + st(17.5f)), ImVec2(x1, y + st(18)), rule);
           y += st(19);
         }
         if (ours.empty() && list_.reachable())
-          d->AddText(f.ui, st(12.5f), ImVec2(x0, y), kit::kInkFaint, TR("No Reborn server is listed right now.")), y += st(19);
+          kit::AddText(d, f.ui, st(12.5f), ImVec2(x0, y), ink2, TR("No Reborn server is listed right now.")), y += st(19);
       }
       std::string foot = ours.size() > 3 && !notice.active() ? TRF("+ {} MORE", ours.size() - 3) : "";
       if (!feed.status.empty()) foot += (foot.empty() ? "" : " \xC2\xB7 ") + Upper(feed.status);
       if (!foot.empty())
-        kit::Spaced(d, f.typed, st(8.5f), ImVec2(x0, s1.y - st(16)), kit::kInkSection, NewsFit(f.typed, st(8.5f), foot, (x1 - x0) * 0.82f), st(1.5f));
+        kit::Spaced(d, f.typed, st(8.5f), ImVec2(x0, s1.y - st(16)), ink3, NewsFit(f.typed, st(8.5f), foot, (x1 - x0) * 0.82f), st(1.5f));
     }
     // ---- the cards (the other items), and the coming up list
     const bool upcoming = !feed.upcoming.empty();
@@ -733,65 +828,66 @@
       const ImVec2 c0(row_x0 + float(j) * (card_w + gap), P(0, 411).y), c1(c0.x + card_w, P(0, 540).y);
       const bool hover = ImGui::IsMouseHoveringRect(c0, c1);
       if (hover && moved) news_focus_ = k;
-      d->AddRectFilled(ImVec2(c0.x + st(2), c0.y + st(4)), ImVec2(c1.x + st(2), c1.y + st(4)), IM_COL32(0, 0, 0, 34));
-      d->AddRectFilled(c0, c1, kStormCard);
-      NewsPicture(d, it, c0, ImVec2(c1.x, c0.y + st(58)), 512);
+      if (!nu) d->AddRectFilled(ImVec2(c0.x + st(2), c0.y + st(4)), ImVec2(c1.x + st(2), c1.y + st(4)), IM_COL32(0, 0, 0, 34));
+      d->AddRectFilled(c0, c1, card_col, rad);
+      NewsPicture(d, it, c0, ImVec2(c1.x, c0.y + st(58)), 512, k);
       if (!it.youtube.empty()) NewsPlayMark(d, ImVec2((c0.x + c1.x) * 0.5f, c0.y + st(29)), st(20));
       if (news_new_ids_.count(it.id)) {
         const ImVec2 n0(c1.x - st(36), c0.y + st(6)), n1(c1.x - st(6), c0.y + st(20));
-        d->AddRectFilled(n0, n1, kStormNew);
+        d->AddRectFilled(n0, n1, new_col, nu ? st(3) : 0);
         kit::Spaced(d, f.ui_bold, st(8.5f), ImVec2(n0.x + st(5), n0.y + st(1.5f)), IM_COL32(255, 255, 255, 255), TR("NEW"), st(1));
       }
       const float tx = c0.x + st(12), tw = card_w - st(24);
-      kit::Spaced(d, f.typed, st(8.5f), ImVec2(tx, c0.y + st(66)), kStormAccent, NewsFit(f.typed, st(8.5f), NewsKicker(it), tw * 0.8f), st(1.8f));
-      d->AddText(f.ui_bold, st(13), ImVec2(tx, c0.y + st(80)), kit::kInk, NewsFit(f.ui_bold, st(13), it.title, tw).c_str());
+      kit::Spaced(d, f.typed, st(8.5f), ImVec2(tx, c0.y + st(66)), accent, NewsFit(f.typed, st(8.5f), NewsKicker(it), tw * 0.8f), st(1.8f));
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(tx, c0.y + st(80)), ink, NewsFit(f.ui_bold, st(13), it.title, tw).c_str());
       float ly = c0.y + st(99);
       for (const std::string& l : NewsWrap(f.ui, st(10.5f), it.text, tw, 2)) {
-        d->AddText(f.ui, st(10.5f), ImVec2(tx, ly), kit::kInkFaint, l.c_str());
+        kit::AddText(d, f.ui, st(10.5f), ImVec2(tx, ly), ink2, l.c_str());
         ly += st(13.5f);
       }
-      if (news_focus_ == k) d->AddRect(c0, c1, kStormAccent, 0, 0, st(3));
-      else if (hover) d->AddRect(c0, c1, kStormLine, 0, 0, st(2));
+      if (news_focus_ == k) d->AddRect(c0, c1, focus_col, rad, 0, st(nu ? 2 : 3));
+      else if (hover) d->AddRect(c0, c1, nu ? gl::kInk3 : kStormLine, rad, 0, st(nu ? 1.2f : 2));
       if (hover && clicked) NewsShow(k);
     }
     if (cards > slots) {  // more cards either side: small arrows at the row's ends
       const float cy = P(0, 475).y;
       if (news_first_card_ > 1)
-        d->AddTriangleFilled(ImVec2(row_x0 - st(4), cy - st(8)), ImVec2(row_x0 - st(4), cy + st(8)), ImVec2(row_x0 - st(14), cy), kStormAccent);
+        d->AddTriangleFilled(ImVec2(row_x0 - st(4), cy - st(8)), ImVec2(row_x0 - st(4), cy + st(8)), ImVec2(row_x0 - st(14), cy), nu ? ink2 : kStormAccent);
       if (news_first_card_ + slots - 1 < cards)
-        d->AddTriangleFilled(ImVec2(row_x1 + st(4), cy - st(8)), ImVec2(row_x1 + st(4), cy + st(8)), ImVec2(row_x1 + st(14), cy), kStormAccent);
+        d->AddTriangleFilled(ImVec2(row_x1 + st(4), cy - st(8)), ImVec2(row_x1 + st(4), cy + st(8)), ImVec2(row_x1 + st(14), cy), nu ? ink2 : kStormAccent);
     }
     if (cards == 0 && has_items) {
-      d->AddText(f.ui, st(12.5f), ImVec2(row_x0, P(0, 420).y), kit::kInkFaint, TR("More news soon."));
+      kit::AddText(d, f.ui, st(12.5f), ImVec2(row_x0, P(0, 420).y), ink2, TR("More news soon."));
     }
     if (upcoming) {
       const ImVec2 u0 = P(603, 411), u1 = P(1039, 540);
-      d->AddRectFilled(ImVec2(u0.x + st(2), u0.y + st(4)), ImVec2(u1.x + st(2), u1.y + st(4)), IM_COL32(0, 0, 0, 34));
-      d->AddRectFilled(u0, u1, kStormCard);
-      kit::Spaced(d, f.typed, st(9.5f), ImVec2(u0.x + st(14), u0.y + st(11)), kit::kInkSection, TR("COMING UP"), st(2.5f));
+      if (!nu) d->AddRectFilled(ImVec2(u0.x + st(2), u0.y + st(4)), ImVec2(u1.x + st(2), u1.y + st(4)), IM_COL32(0, 0, 0, 34));
+      d->AddRectFilled(u0, u1, card_col, rad);
+      kit::Spaced(d, f.typed, st(9.5f), ImVec2(u0.x + st(14), u0.y + st(11)), ink3, TR("COMING UP"), st(2.5f));
       float y = u0.y + st(30);
       const size_t rows = std::min<size_t>(4, feed.upcoming.size());
       for (size_t i = 0; i < rows; ++i) {
         const news::Upcoming& u = feed.upcoming[i];
-        d->AddText(f.ui_bold, st(12.5f), ImVec2(u0.x + st(14), y), kit::kInk, NewsFit(f.ui_bold, st(12.5f), Upper(u.label), st(58)).c_str());
-        d->AddText(f.ui, st(12.5f), ImVec2(u0.x + st(78), y), kit::kInk, NewsFit(f.ui, st(12.5f), u.text, u1.x - u0.x - st(92)).c_str());
-        if (i + 1 < rows) d->AddRectFilled(ImVec2(u0.x + st(14), y + st(21)), ImVec2(u1.x - st(14), y + st(21.5f)), kit::kRule);
+        const std::string when = nu ? kit::Sentence(Upper(u.label)) : Upper(u.label);
+        kit::AddText(d, f.ui_bold, st(12.5f), ImVec2(u0.x + st(14), y), ink, NewsFit(f.ui_bold, st(12.5f), when, st(58)).c_str());
+        kit::AddText(d, f.ui, st(12.5f), ImVec2(u0.x + st(78), y), ink, NewsFit(f.ui, st(12.5f), u.text, u1.x - u0.x - st(92)).c_str());
+        if (i + 1 < rows) d->AddRectFilled(ImVec2(u0.x + st(14), y + st(21)), ImVec2(u1.x - st(14), y + st(21.5f)), rule);
         y += st(25);
       }
     }
     // ---- the foot: the prompts, how to move, how to open it again
-    d->AddRectFilled(P(0, 556), P(1066, 557), kit::kRule);
+    d->AddRectFilled(P(nu ? 20 : 0, 556), P(nu ? 1046 : 1066, 557), rule);
     Input foot;
     std::vector<Cue> cues = {{kit::Button::kA, news_focus_ == 0 ? TR("OPEN") : TR("SHOW")}};
     cues.push_back({kit::Button::kY, news_muted_ ? TR("SOUND ON") : TR("MUTE")});
     if (cards > 0) cues.push_back({kit::Button::kLB, TR("ITEMS")});
     cues.push_back({kit::Button::kB, close_label});
     const float pw = Prompts(d, st, P(27, 563), cues, foot, 13);
-    kit::Spaced(d, f.typed, st(8.5f), ImVec2(P(27, 0).x + pw + st(10), P(0, 574).y), kit::kInkSection,
+    kit::Spaced(d, f.typed, st(8.5f), ImVec2(P(27, 0).x + pw + st(10), P(0, 574).y), ink3,
                 TR("STICK OR D-PAD MOVES \xC2\xB7 MOUSE CLICKS ANYTHING"), st(1.8f));
     const std::string reopen = TR("REOPEN: NEWS ON THE MAIN MENU");
     kit::Spaced(d, f.typed, st(8.5f), ImVec2(P(1039, 0).x - kit::SpacedWidth(f.typed, st(8.5f), reopen, st(1.8f)), P(0, 574).y),
-                kit::kInkSection, reopen, st(1.8f));
+                ink3, reopen, st(1.8f));
     // ---- input: the controller and keyboard (the menu's own), the wheel, Esc pressed inside the player
     in.accept |= foot.accept, in.back |= foot.back, in.y |= foot.y, in.prev_tab |= foot.prev_tab;
     if (news::VideoTakeEscape()) in.back = true;

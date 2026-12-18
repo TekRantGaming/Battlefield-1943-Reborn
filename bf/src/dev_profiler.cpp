@@ -245,9 +245,10 @@ void Run(double start, double seconds, double hitch_ms) {
     REXLOG_INFO("BF profile: {} frames longer than {:.0f} ms ({:.0f} ms in all)", g_long_frames, hitch_ms,
                 g_long_frames_ms);
     std::vector<Thread*> by_hitch = order;
-    std::sort(by_hitch.begin(), by_hitch.end(),
-              [](Thread* a, Thread* b) { return a->hitch_samples > b->hitch_samples; });
-    for (size_t i = 0; i < by_hitch.size() && i < 4; ++i) {
+    // Ties (every sampled thread is sampled each round) keep the busiest first, so the render thread is not dropped.
+    std::stable_sort(by_hitch.begin(), by_hitch.end(),
+                     [](Thread* a, Thread* b) { return a->hitch_samples > b->hitch_samples; });
+    for (size_t i = 0; i < by_hitch.size() && i < 6; ++i) {
       Thread& t = *by_hitch[i];
       if (!t.hitch_samples) break;
       std::map<std::string, uint32_t> by_function;

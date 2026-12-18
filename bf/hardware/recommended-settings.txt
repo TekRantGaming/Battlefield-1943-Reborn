@@ -1,0 +1,373 @@
+# Recommended graphics settings by hardware (bf/src/recommended_settings.h reads this file; it is built into the game).
+# The method, the measurements and the sources: docs/RECOMMENDED-SETTINGS.md. Unit tests: bf/tests/recommended_settings_tests.cpp.
+#
+# A GPU's score is its relative performance with the RTX 4070 Ti, the card we measure on, as 100 (published relative
+# performance, rounded; see the doc). The preset is the highest whose "need" the score reaches at 1920 x 1080; a bigger
+# screen lowers the score by the pixels the renderer draws (the resolution line), and the upscaler goes from Quality to
+# Balanced to Performance before the preset drops. A line may give a preset instead of a score.
+
+# To add a GPU: a gpu line with words from its name and its score, before any shorter line that would also match it.
+# Words must each be one of the name's words (case and (R)/(TM) ignored); "word*" is a word's start; "!word" must not
+# be there. An integrated GPU is matched with the processor's name after its own. The first line that matches wins.
+
+# The recommended settings revision. Raise it only to move every player onto the recommendation once more (a new table
+# or new presets); never for an ordinary hotfix. Players who were moved for this revision are never moved again.
+revision | 1
+
+# The score each preset needs at 1920 x 1080 (see the doc's "Thresholds"): the presets' own design (Medium is the GTX
+# 1060 or RX 580 at 1080p and 60 FPS, High an RTX 2060 or 3060 and up: GraphicsPresets), Low from the benchmark's
+# Classic section at Potato and Low (the RTX 4070 Ti and the ROG Ally), Ultra a step above High.
+need | Potato | 0
+need | Low    | 10
+need | Medium | 18
+need | High   | 33
+need | Ultra  | 55
+
+# How a GPU's score falls with the pixels drawn: times (1280 x 720 / drawn pixels) to this power. 0.5, from the
+# benchmark at Potato on the RTX 4070 Ti at 1280 x 720 and 3200 x 1800 drawn (GPU time x2.6 for x6.25 the pixels):
+# 1440p draws 1707 x 960 at Quality (score x0.75), 4K 2560 x 1440 (x0.5).
+resolution | 0.5
+
+# Caps. A discrete GPU with less graphics memory than this (MB): at most the preset.
+vram | 2048 | Potato
+vram | 3072 | Low
+vram | 4096 | Medium
+# A processor with fewer threads than this: at most the preset (the detail distance of High and Ultra costs the
+# processor; see the doc).
+threads | 4 | Low
+threads | 6 | Medium
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Handhelds and measured machines (by name; integrated GPUs are matched with the processor's name)
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | z1 extreme              | 12   | ROG Ally / Legion Go (RDNA 3, 12 CU); measured at 15 W, see the doc
+gpu | z1 !extreme             | 5    | ROG Ally (Z1, 4 CU)
+gpu | z2 extreme              | 14   | ROG Xbox Ally X (RDNA 3.5, 16 CU)
+gpu | z2 !extreme !go         | 9    | Z2 (RDNA 3, 12 CU)
+gpu | z2 go                   | 5    | Z2 Go (RDNA 2, 12 CU at handheld power)
+gpu | vangogh                 | 5    | Steam Deck on Linux (RADV VANGOGH)
+gpu | custom gpu 0405         | 5    | Steam Deck LCD
+gpu | custom gpu 0932         | 5    | Steam Deck OLED
+gpu | custom apu 0405         | 5    | Steam Deck (processor name)
+gpu | custom apu 0932         | 5    | Steam Deck OLED (processor name)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# NVIDIA laptops (before the desktop lines: "RTX 4060 Laptop GPU" also has the desktop's words)
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | rtx 5090 laptop         | 95
+gpu | rtx 5080 laptop         | 80
+gpu | rtx 5070 ti laptop      | 62
+gpu | rtx 5070 laptop         | 50
+gpu | rtx 5060 laptop         | 46
+gpu | rtx 5050 laptop         | 38
+gpu | rtx 4090 laptop         | 85
+gpu | rtx 4080 laptop         | 72
+gpu | rtx 4070 laptop         | 48
+gpu | rtx 4060 laptop         | 44
+gpu | rtx 4050 laptop         | 36
+gpu | rtx 3080 ti laptop      | 55
+gpu | rtx 3080 laptop         | 48
+gpu | rtx 3070 ti laptop      | 44
+gpu | rtx 3070 laptop         | 40
+gpu | rtx 3060 laptop         | 34
+gpu | rtx 3050 ti laptop      | 20
+gpu | rtx 3050 6gb laptop     | 22
+gpu | rtx 3050 laptop         | 18
+gpu | rtx 2050                | 14   | laptop only
+gpu | rtx a* laptop           | 35   | RTX A1000-A5500 laptop (workstation): middle of the range
+gpu | rtx 2080 super max q    | 38
+gpu | rtx 2080 max q          | 34
+gpu | rtx 2070 super max q    | 32
+gpu | rtx 2070 max q          | 28
+gpu | rtx 2060 max q          | 22
+gpu | gtx 1660 ti max q       | 19
+gpu | gtx 1650 ti max q       | 12
+gpu | gtx 1650 max q          | 11
+gpu | gtx 1080 max q          | 26
+gpu | gtx 1070 max q          | 22
+gpu | gtx 1060 max q          | 16
+gpu | gtx 1650 ti             | 14   | laptop only
+gpu | mx5*                    | 7    | GeForce MX550 / MX570
+gpu | mx4*                    | 6    | GeForce MX450
+gpu | mx3*                    | 4    | GeForce MX330 / MX350
+gpu | mx2*                    | 4    | GeForce MX230 / MX250
+gpu | mx1*                    | 3    | GeForce MX110 / MX130 / MX150
+
+# ---------------------------------------------------------------------------------------------------------------------
+# NVIDIA desktop
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | rtx 5090                | 190
+gpu | rtx 5080                | 140
+gpu | rtx 5070 ti             | 125
+gpu | rtx 5070 !ti            | 105
+gpu | rtx 5060 ti             | 80
+gpu | rtx 5060 !ti            | 68
+gpu | rtx 5050                | 52
+gpu | rtx 4090                | 165
+gpu | rtx 4080 super          | 135
+gpu | rtx 4080 !super         | 130
+gpu | rtx 4070 ti super       | 112
+gpu | rtx 4070 ti !super      | 100  | our measuring PC (with a Ryzen 7 7800X3D); measured, see the doc
+gpu | rtx 4070 super          | 92
+gpu | rtx 4070 !ti !super     | 80
+gpu | rtx 4060 ti             | 62
+gpu | rtx 4060 !ti            | 50
+gpu | rtx 3090 ti             | 98
+gpu | rtx 3090 !ti            | 88
+gpu | rtx 3080 ti             | 86
+gpu | rtx 3080 !ti            | 80
+gpu | rtx 3070 ti             | 68
+gpu | rtx 3070 !ti            | 64
+gpu | rtx 3060 ti             | 56
+gpu | rtx 3060 !ti            | 43
+gpu | rtx 3050 !ti            | 30
+gpu | titan rtx               | 64
+gpu | rtx 2080 ti             | 60
+gpu | rtx 2080 super          | 52
+gpu | rtx 2080 !ti !super     | 49
+gpu | rtx 2070 super          | 46
+gpu | rtx 2070 !super         | 41
+gpu | rtx 2060 super          | 38
+gpu | rtx 2060 !super         | 33
+gpu | titan v                 | 55
+gpu | titan xp                | 37
+gpu | titan x                 | 33   | Titan X (Pascal); the Maxwell one is a little slower
+gpu | gtx 1660 ti             | 28
+gpu | gtx 1660 super          | 28
+gpu | gtx 1660 !ti !super     | 25
+gpu | gtx 1650 super          | 21
+gpu | gtx 1650 !super !ti     | 16
+gpu | gtx 1630                | 10
+gpu | gtx 1080 ti             | 42
+gpu | gtx 1080 !ti            | 33
+gpu | gtx 1070 ti             | 30
+gpu | gtx 1070 !ti            | 27
+gpu | gtx 1060                | 19   | the 6 GB and 3 GB alike for this game
+gpu | gtx 1050 ti             | 11
+gpu | gtx 1050 !ti            | 9
+gpu | gt 1030                 | 4
+gpu | gtx 980 ti              | 25
+gpu | gtx 980 !ti             | 19
+gpu | gtx 970                 | 16
+gpu | gtx 960                 | 10
+gpu | gtx 950                 | 8
+gpu | gtx 7*                  | 5    | GTX 750 Ti and older Kepler/Maxwell
+gpu | rtx a6000               | 95   | workstation
+gpu | rtx a5000               | 75
+gpu | rtx a4000               | 55
+gpu | rtx a2000               | 32
+gpu | rtx 6000 ada            | 150
+gpu | rtx 4000 ada            | 70
+gpu | rtx 2000 ada            | 40
+
+# ---------------------------------------------------------------------------------------------------------------------
+# AMD laptops (the "M" and "S" models) and integrated graphics
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | rx 7900m                | 85
+gpu | rx 7800m                | 70
+gpu | rx 7700s                | 42
+gpu | rx 7600m xt             | 45
+gpu | rx 7600m !xt            | 40
+gpu | rx 7600s                | 38
+gpu | rx 6850m                | 52
+gpu | rx 6800m                | 50
+gpu | rx 6800s                | 40
+gpu | rx 6700m                | 40
+gpu | rx 6700s                | 34
+gpu | rx 6650m                | 38
+gpu | rx 6600m                | 36
+gpu | rx 6600s                | 30
+gpu | rx 6550m                | 18
+gpu | rx 6500m                | 17
+gpu | rx 6450m                | 12
+gpu | rx 5700m                | 30
+gpu | rx 5600m                | 22
+gpu | rx 5500m                | 17
+gpu | 8060s                   | 45   | Ryzen AI Max+ 395 (Strix Halo, 40 CU)
+gpu | 8050s                   | 36   | Ryzen AI Max 390 (32 CU)
+gpu | 8040s                   | 28
+gpu | 890m                    | 15   | Ryzen AI 9 HX 370 (RDNA 3.5, 16 CU)
+gpu | 880m                    | 13
+gpu | 860m                    | 8
+gpu | 840m                    | 5
+gpu | 780m                    | 11   | Ryzen 7040 / 8040 (RDNA 3, 12 CU)
+gpu | 760m                    | 8
+gpu | 740m                    | 4
+gpu | 680m                    | 9    | Ryzen 6000 (RDNA 2, 12 CU)
+gpu | 660m                    | 6
+gpu | 610m                    | 2    | Ryzen 7020 (2 CU)
+gpu | phoenix radv            | 11   | Linux: Ryzen 7040/8040, Z1 Extreme (RADV PHOENIX; the Z1 lines above come first)
+gpu | rembrandt radv          | 9    | Linux: Ryzen 6000 (RADV REMBRANDT)
+gpu | gfx1150 radv            | 15   | Linux: Strix Point (890M)
+# The generic "AMD Radeon(TM) Graphics" by the processor (Ryzen 7040/8040 name their 780M/760M in the processor's own
+# name, so the lines above find them; these are the ones that do not).
+gpu | radeon graphics ryzen core processor | 2 | Ryzen 7000/9000 desktop's own 2 CU graphics ("8-Core Processor")
+gpu | radeon graphics ryzen 68*  | 9    | Ryzen 7 6800U/H/HS (680M)
+gpu | radeon graphics ryzen 69*  | 9    | Ryzen 9 6900HS/HX (680M)
+gpu | radeon graphics ryzen 66*  | 6    | Ryzen 5 6600U/H (660M)
+gpu | radeon graphics ryzen 55*  | 3    | Ryzen 5000 (Vega 7/8)
+gpu | radeon graphics ryzen 56*  | 3
+gpu | radeon graphics ryzen 57*  | 3
+gpu | radeon graphics ryzen 58*  | 3
+gpu | radeon graphics ryzen 59*  | 3
+gpu | radeon graphics ryzen 4*   | 3    | Ryzen 4000 (Vega)
+gpu | renoir radv             | 3    | Linux: Ryzen 4000/5000 (RADV RENOIR)
+gpu | raphael radv            | 2    | Linux: Ryzen 7000/9000 desktop (RADV RAPHAEL_MENDOCINO)
+gpu | vega 11                 | 3
+gpu | vega 8                  | 3
+gpu | vega 7                  | 3
+gpu | vega 6                  | 2
+gpu | vega 3                  | 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# AMD desktop
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | rx 9070 xt              | 115
+gpu | rx 9070 gre             | 85
+gpu | rx 9070 !xt !gre        | 100
+gpu | rx 9060 xt              | 66
+gpu | rx 9060 !xt             | 55
+gpu | rx 7900 xtx             | 125
+gpu | rx 7900 xt !xtx         | 108
+gpu | rx 7900 gre             | 90
+gpu | rx 7800 xt              | 84
+gpu | rx 7700 xt              | 72
+gpu | rx 7700 !xt             | 66
+gpu | rx 7650 gre             | 54
+gpu | rx 7600 xt              | 52
+gpu | rx 7600 !xt             | 50
+gpu | rx 7400                 | 26
+gpu | rx 6950 xt              | 92
+gpu | rx 6900 xt              | 86
+gpu | rx 6800 xt              | 82
+gpu | rx 6800 !xt             | 70
+gpu | rx 6750 xt              | 60
+gpu | rx 6750 gre             | 58
+gpu | rx 6700 xt              | 57
+gpu | rx 6700 !xt             | 50
+gpu | rx 6650 xt              | 46
+gpu | rx 6600 xt              | 44
+gpu | rx 6600 !xt             | 38
+gpu | rx 6500 xt              | 20
+gpu | rx 6400                 | 15
+gpu | rx 5700 xt              | 40
+gpu | rx 5700 !xt             | 36
+gpu | rx 5600 xt              | 32
+gpu | rx 5600 !xt             | 29
+gpu | rx 5500 xt              | 21
+gpu | rx 5500 !xt             | 19
+gpu | radeon vii              | 37
+gpu | vega 64                 | 30
+gpu | vega 56                 | 27
+gpu | rx 590                  | 20
+gpu | rx 580                  | 19
+gpu | rx 570                  | 15
+gpu | rx 480                  | 18
+gpu | rx 470                  | 14
+gpu | rx 560                  | 9
+gpu | rx 550                  | 5
+gpu | r9 fury x               | 22
+gpu | r9 fury                 | 20
+gpu | r9 nano                 | 19
+gpu | r9 390x                 | 18
+gpu | r9 390                  | 17
+gpu | r9 380x                 | 12
+gpu | r9 380                  | 11
+gpu | radeon pro w7900        | 110  | workstation
+gpu | radeon pro w7800        | 90
+gpu | radeon pro w7600        | 48
+gpu | radeon pro w6800        | 70
+gpu | radeon pro w6600        | 38
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Intel
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | arc b580                | 48
+gpu | arc b570                | 42
+gpu | arc a770                | 44
+gpu | arc a750                | 40
+gpu | arc a580                | 35
+gpu | arc a380                | 14
+gpu | arc a310                | 9
+gpu | arc a770m               | 34
+gpu | arc a730m               | 28
+gpu | arc a570m               | 24
+gpu | arc a550m               | 18
+gpu | arc a530m               | 16
+gpu | arc a370m               | 10
+gpu | arc a350m               | 7
+gpu | arc pro a60             | 30
+gpu | arc pro a40             | 12
+gpu | arc 140v                | 12   | Lunar Lake (Xe2, 8 cores)
+gpu | arc 130v                | 10   | Lunar Lake (Xe2, 7 cores)
+gpu | arc 140t                | 11   | Arrow Lake H
+gpu | arc 130t                | 9
+gpu | arc b390                | 16   | Panther Lake (Xe3, 12 cores)
+gpu | arc b370                | 13
+gpu | arc graphics core ultra | 10   | Meteor Lake / Arrow Lake H (Xe-LPG, up to 8 cores) with the generic name
+gpu | graphics mtl            | 10   | Linux: Meteor Lake (Mesa's (MTL))
+gpu | arc graphics            | 9    | any other integrated Arc
+gpu | iris xe max             | 7    | the small discrete Iris Xe (DG1)
+gpu | iris xe                 | 5    | 11th-13th gen Core (80-96 EU)
+gpu | iris plus               | 3
+gpu | uhd graphics 7*         | 2    | 12th-14th gen desktop (UHD 710/730/770)
+gpu | uhd graphics            | 1
+gpu | hd graphics             | 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Apple (macOS, through MoltenVK)
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | apple m* max            | 45
+gpu | apple m* pro            | 25
+gpu | apple m* ultra          | 70
+gpu | apple m*                | 10
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Families, for models newer than this table (after every model line)
+# ---------------------------------------------------------------------------------------------------------------------
+gpu | rtx 6* laptop           | 60   | a future RTX laptop GPU: High
+gpu | rtx 6*                  | 80   | a future RTX desktop GPU
+gpu | rtx 5* laptop           | 45
+gpu | rtx 5*                  | 70
+gpu | rtx 4* laptop           | 40
+gpu | rtx 4*                  | 60
+gpu | rtx 3* laptop           | 30
+gpu | rtx 3*                  | 45
+gpu | rtx 2*                  | 35
+gpu | gtx 16*                 | 20
+gpu | gtx 10*                 | 15
+gpu | rx 9*                   | 60
+gpu | rx 8*                   | 50
+gpu | rx 7*                   | 45
+gpu | rx 6*                   | 35
+gpu | rx 5*                   | 20
+gpu | arc b5*                 | 40
+gpu | arc a7*                 | 40
+gpu | arc a5*                 | 30
+gpu | arc a3*                 | 12
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Anything no gpu line knows: by what Vulkan says about it (first line whose conditions all hold)
+# ---------------------------------------------------------------------------------------------------------------------
+fallback | integrated amd vulkan>=1.3 | Low  # recent AMD integrated graphics (RDNA, current drivers)
+fallback | integrated                 | Potato
+# A discrete GPU: by its graphics memory, the newer ones (Vulkan 1.3: drivers of 2022 on, for GPUs of about 2016 on)
+# one preset higher than older ones of the same memory.
+fallback | discrete vram>=12 vulkan>=1.3 | High
+fallback | discrete vram>=8 vulkan>=1.3  | Medium
+fallback | discrete vram>=6               | Low
+fallback | discrete vram>=4 vulkan>=1.3  | Low
+fallback | any                           | Potato
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The temporal upscaler of the Medium, High and Ultra presets (where it runs on the GPU: the game checks)
+# ---------------------------------------------------------------------------------------------------------------------
+upscaler | rtx                   | dlss    # NVIDIA DLSS on every RTX card
+upscaler | arc a3*               | xess    # Intel XeSS on Arc cards (their XMX cores)
+upscaler | arc a5*               | xess
+upscaler | arc a7*               | xess
+upscaler | arc b*                | xess    # Battlemage cards and Panther Lake's Arc B390/B370 (XMX)
+upscaler | arc 140v              | xess    # Lunar Lake has XMX cores too
+upscaler | arc 130v              | xess
+upscaler | arc pro               | xess
+upscaler | *                     | fsr     # AMD FSR 3.1 on every other GPU (GTX, Radeon, Intel without XMX)

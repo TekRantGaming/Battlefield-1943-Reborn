@@ -3070,6 +3070,8 @@ async def serve(args):
                'max_players': args.max_players, 'mode': 'classic', 'description': args.description[:200],
                'maps': [m for m in args.maps.split(',') if m], 'listed': not args.unlisted, 'night': args.night,
                'daybreak': args.daybreak and not args.night, 'region': args.region, 'tick': args.tick}
+        if args.event_tag:  # the owner's event tag (manager.py tag): a chip in the browser (plasma.py EVENT_TAGS)
+            reg['event_tag'] = args.event_tag
         if args.event == 'reborn_ops':
             # Reborn Operations: one kind in the list; night and daybreak say the round now running (a game from before
             # still sets the look from them). The first status says the round the server's rotation dealt.
@@ -3712,6 +3714,8 @@ def main():
                     help="the server's match.txt (match_rules.cpp): the round and its tickets left, for Night Ops' storm")
     ap.add_argument('--maps', default='', help='the rotation, map titles separated by commas (for the next map)')
     ap.add_argument('--description', default='', help='shown in the server browser (200 characters)')
+    ap.add_argument('--event-tag', default='', choices=['', 'event', 'community'],
+                    help='a tag beside the name in the server browser: event (Event) or community (Community event)')
     ap.add_argument('--unlisted', action='store_true', help='registered but not listed: Direct connect only')
     ap.add_argument('--official-key-file', default='', help='official.key: the server shows as official')
     ap.add_argument('--host-key-file', default='', help="this host's key (the manager makes it in the data folder)")

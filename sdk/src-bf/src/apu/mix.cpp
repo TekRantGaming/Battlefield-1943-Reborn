@@ -41,6 +41,24 @@ void MixStereo(f32* output, const f32* planar, size_t count, const StereoWeights
   }
 }
 
+void FoldMono(f32* planar, size_t count) {
+  f32* fl = planar;
+  f32* fr = planar + count;
+  f32* fc = planar + 2 * count;
+  f32* bl = planar + 4 * count;
+  f32* br = planar + 5 * count;
+  const StereoWeights weights;
+  for (size_t n = 0; n < count; ++n) {
+    // ((fl + c fc + s bl) + (fr + c fc + s br)) / 2
+    const f32 mono = 0.5f * (fl[n] + fr[n]) + weights.center * fc[n] + 0.5f * weights.surround * (bl[n] + br[n]);
+    fl[n] = mono;
+    fr[n] = mono;
+    fc[n] = 0.0f;
+    bl[n] = 0.0f;
+    br[n] = 0.0f;
+  }
+}
+
 void RampGain(f32* planar, size_t count, f32 from, f32 to) {
   const f32 step = (to - from) / static_cast<f32>(count);
   for (size_t channel = 0; channel < 6; ++channel) {

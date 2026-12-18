@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "capture_points.h"
+#include "colour_vision.h"
 #include "dev_guest_memory.h"
 #include "guest_readable.h"
 
@@ -130,11 +131,22 @@ struct Colour {
   uint32_t flash;
 };
 constexpr int kOriginal = 1;
+constexpr Colour VisionSquad(const char* name, bf1943::cv::Vision v) {
+  const uint32_t c = bf1943::cv::kPalettes[v][bf1943::cv::kSquad].rgb;
+  return {name, {float((c >> 16) & 255) / 255.0f, float((c >> 8) & 255) / 255.0f, float(c & 255) / 255.0f}, c};
+}
+constexpr int kVisionFirst = 4;  // kColours' first colour vision entry (Vision 1)
 constexpr Colour kColours[] = {
     {"green", {0.30f, 1.0f, 0.36f}, 0x4CFF5Bu},
     {"original", {0.510f, 0.663f, 0.875f}, 0x82A9DFu},  // its floats in guest memory are kSquadBlue's words
     {"water", {0x7D / 255.0f, 0xB1 / 255.0f, 0xA2 / 255.0f}, 0x7DB1A2u},
     {"palm", {0x60 / 255.0f, 0x6E / 255.0f, 0x3A / 255.0f}, 0x606E3Au},
+    // Colour vision (colour_vision.h, 17 Dec 2026): with a mode on, its palette's squad colour, whatever the Squad
+    // colour row says (the palette's colours are checked against each other; a squad colour of the player's would not
+    // be). One each, so a change from one mode to another finds the last one's colour in guest memory.
+    VisionSquad("protanopia", bf1943::cv::kProtanopia),
+    VisionSquad("deuteranopia", bf1943::cv::kDeuteranopia),
+    VisionSquad("tritanopia", bf1943::cv::kTritanopia),
 };
 constexpr int kColourCount = int(sizeof(kColours) / sizeof(kColours[0]));
 
@@ -165,6 +177,7 @@ std::atomic<int> g_choice{-1};
 std::atomic<uint32_t> g_used{1u << kOriginal};
 
 int ChoiceFromCvar() {
+  if (const bf1943::cv::Vision v = bf1943::cv::Chosen(); v != bf1943::cv::kOff) return kVisionFirst + int(v) - 1;
   if (!REXCVAR_GET(bf_hud_squad_bright_green)) return kOriginal;
   const std::string v = REXCVAR_GET(bf_hud_squad_colour);
   for (int i = 0; i < kColourCount; ++i)
@@ -208,11 +221,17 @@ void Scan(uint8_t* base, int target, uint32_t used) {
   uint32_t squad_to[3], player_to[3];
   Words(target, false, squad_to), Words(target, true, player_to);
   const uint32_t flash_to = kColours[target].flash;
-  int squad = 0, player = 0, flash = 0;
+  int squad = 0, player = 0, flash = 0, team = 0, team_flash = 0;
+  // Colour vision (colour_vision.h): the friendly and enemy colours too, the palette's or back to the game's.
+  const bf1943::cv::TeamSwap team_swap = bf1943::cv::TeamSwapNow();
   // One writable range of guest memory [start, end): every copy of a known colour in it made the chosen one's.
   auto scan_range = [&](uint64_t start, uint64_t end) {
     for (uint64_t p = start; p + 12 <= end; p += 4) {
       const uint32_t at = uint32_t(p);
+      if (const int t = bf1943::cv::SwapTeamAt(base, at, team_swap)) {
+        ++(t == 1 ? team : team_flash);
+        continue;
+      }
       // The Flash HUD's own copies (run hud_names3): its text fields' colour 0xFF82A9DF (alpha, red, green, blue;
       // the squad list's names) and its scripts' value 0x0082A9DF (the colour the HUD's script gives the list).
       // A choice's own as the same two words, its alpha 0xFF or 0x00.
@@ -298,8 +317,9 @@ void Scan(uint8_t* base, int target, uint32_t used) {
     std::fclose(maps);
   }
 #endif
-  REXLOG_INFO("BF HUD: the squad's colour made {} in {} places and {} of the Flash HUD's, the player's in {}, in {:.0f} ms",
-              kColours[target].value, squad, flash, player,
+  REXLOG_INFO("BF HUD: the squad's colour made {} in {} places and {} of the Flash HUD's, the player's in {}, the "
+              "team colours (friendly #{:06X}, enemy #{:06X}) in {} and {} of the Flash HUD's, in {:.0f} ms",
+              kColours[target].value, squad, flash, player, team_swap.to_rgb[0], team_swap.to_rgb[1], team, team_flash,
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 

@@ -40,6 +40,108 @@
 // bytes the first context's store faulted (Linux build, RADV and lavapipe). The scratch size has room for the padding.
 #define NXR_SCRATCH_ALIGN 16
 
+// NativeXRenderer (perf-ally, 17 Dec 2026, D1102): NXR_FFX_JOB_TIMES=1 (tests only): a GPU timestamp after each of the
+// provider's jobs (its passes, by their labels), summed and written to stderr every 600 upscales, for where FSR 3.1's
+// time goes on a GPU (the ROG Ally's: 9 to 10 ms a frame in a match). A timestamp after each dispatch waits for it on
+// RADV, so passes that overlapped are timed one after another: the sum is a little more than the provider's own time.
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <vector>
+#include <string>
+namespace {
+struct NxrJobTimes {
+    static constexpr uint32_t kSlots = 4, kPer = 64;
+    bool                      tried = false, on = false;
+    VkDevice                  device = VK_NULL_HANDLE;
+    VkQueryPool               pool = VK_NULL_HANDLE;
+    double                    ms_per_tick = 0.0;
+    uint64_t                  valid_mask = ~0ull;
+    uint32_t                  slot = 0, written[kSlots] = {};
+    std::string               labels[kSlots][kPer];
+    std::map<std::string, std::pair<double, uint32_t>> sums;  // label -> (ms, jobs)
+    double                    total = 0.0;
+    uint32_t                  upscales = 0, dropped = 0;
+
+    void Start(VkDevice d, VkPhysicalDevice physical) {
+        tried = true;
+        const char* v = std::getenv("NXR_FFX_JOB_TIMES");
+        if (!v || *v != '1' || d == VK_NULL_HANDLE || physical == VK_NULL_HANDLE) return;
+        VkPhysicalDeviceProperties props = {};
+        vkGetPhysicalDeviceProperties(physical, &props);
+        uint32_t families = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, nullptr);
+        if (families) {
+            std::vector<VkQueueFamilyProperties> f(families);
+            vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, f.data());
+            const uint32_t bits = f[0].timestampValidBits;  // (the graphics queue's family, 0 on the devices we know)
+            valid_mask = bits >= 64 ? ~0ull : bits ? (1ull << bits) - 1 : ~0ull;
+        }
+        VkQueryPoolCreateInfo info = {};
+        info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = kSlots * kPer;
+        if (vkCreateQueryPool(d, &info, nullptr, &pool) != VK_SUCCESS) return;
+        device = d;
+        ms_per_tick = double(props.limits.timestampPeriod) * 1e-6;
+        on = true;
+        std::fprintf(stderr, "[NXR_FFX_JOB_TIMES] on (timestamp period %.3f ns)\n", props.limits.timestampPeriod);
+    }
+    // Before this upscale's jobs: the slot used kSlots upscales ago read (when the GPU has done it), then reset.
+    void Begin(VkCommandBuffer cb) {
+        slot = (slot + 1) % kSlots;
+        const uint32_t n = written[slot];
+        if (n >= 2) {
+            uint64_t data[kPer][2] = {};
+            const VkResult r = vkGetQueryPoolResults(device, pool, slot * kPer, n, sizeof(data), data, sizeof(data[0]),
+                                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            bool all = r == VK_SUCCESS;
+            for (uint32_t i = 0; all && i < n; ++i) all = data[i][1] != 0;
+            if (all) {
+                for (uint32_t i = 1; i < n; ++i) {
+                    const double ms = double((data[i][0] - data[i - 1][0]) & valid_mask) * ms_per_tick;
+                    auto& e = sums[labels[slot][i]];
+                    e.first += ms, e.second += 1;
+                    total += ms;
+                }
+                if (++upscales == 600) Print();
+            } else {
+                ++dropped;
+            }
+        }
+        vkCmdResetQueryPool(cb, pool, slot * kPer, kPer);
+        written[slot] = 0;
+        Mark(cb, L"start", 0);
+    }
+    void Mark(VkCommandBuffer cb, const wchar_t* label, int type, const char* prefix = "") {
+        uint32_t& n = written[slot];
+        if (n >= kPer) return;
+        std::string name = prefix;
+        for (const wchar_t* c = label; c && *c && name.size() < 48; ++c) name += char(*c < 128 ? *c : '?');
+        if (name == prefix) name += type == FFX_GPU_JOB_BARRIER ? "(barriers)" : type == FFX_GPU_JOB_COPY ? "(copy)"
+                                 : type == FFX_GPU_JOB_CLEAR_FLOAT ? "(clear)" : "(job)";
+        labels[slot][n] = name;
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, slot * kPer + n);
+        ++n;
+    }
+    void Print() {
+        std::string line;
+        char part[128];
+        for (const auto& [name, e] : sums) {
+            std::snprintf(part, sizeof(part), "%s%s %.3f ms (%.1f a frame)", line.empty() ? "" : "; ", name.c_str(),
+                          e.first / upscales, double(e.second) / upscales);
+            line += part;
+        }
+        std::fprintf(stderr, "[NXR_FFX_JOB_TIMES] %u upscales (%u not read): total %.3f ms a frame: %s\n", upscales,
+                     dropped, total / upscales, line.c_str());
+        std::fflush(stderr);
+        sums.clear();
+        total = 0.0, upscales = 0, dropped = 0;
+    }
+};
+NxrJobTimes g_nxr_job_times;
+}  // namespace
+
 // prototypes for functions in the interface
 FfxVersionNumber       GetSDKVersionVK(FfxInterface* backendInterface);
 FfxErrorCode           GetEffectGpuMemoryUsageVK(FfxInterface* backendInterface, FfxUInt32 effectContextId, FfxEffectMemoryUsage* outVramUsage);
@@ -3942,6 +4044,8 @@ static FfxErrorCode executeGpuJobCompute(BackendContext_VK*    backendContext,
 
     // insert all the barriers
     flushBarriers(backendContext, vkCommandBuffer);
+    // D1102: the job's barriers (layout changes, decompressions) timed apart from its dispatch.
+    if (g_nxr_job_times.on) g_nxr_job_times.Mark(vkCommandBuffer, job->jobLabel, job->jobType, "barriers: ");
 
     // update all uavs and srvs
     backendContext->vkFunctionTable.vkUpdateDescriptorSets(backendContext->device, descriptorWriteIndex, writeDescriptorSets, 0, nullptr);
@@ -4169,6 +4273,11 @@ FfxErrorCode ExecuteGpuJobsVK(FfxInterface* backendInterface, FfxCommandList com
 
     FfxErrorCode errorCode = FFX_OK;
 
+    // D1102: NXR_FFX_JOB_TIMES=1, each job's GPU time (tests).
+    NxrJobTimes& times = g_nxr_job_times;
+    if (!times.tried) times.Start(backendContext->device, backendContext->physicalDevice);
+    if (times.on) times.Begin(vkCommandBuffer);
+
     // execute all renderjobs
     for (uint32_t i = 0; i < backendContext->gpuJobCount; ++i)
     {
@@ -4208,6 +4317,7 @@ FfxErrorCode ExecuteGpuJobsVK(FfxInterface* backendInterface, FfxCommandList com
         if (gpuJob->jobLabel[0]) {
             endMarkerVK(backendContext, vkCommandBuffer);
         }
+        if (times.on) times.Mark(vkCommandBuffer, gpuJob->jobLabel, gpuJob->jobType);
     }
 
     // check the execute function returned cleanly.

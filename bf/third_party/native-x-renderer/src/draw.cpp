@@ -25,6 +25,7 @@
 #include "weapon_export.h"
 #include "wet_bake.h"
 #include "weapon_skin.h"
+#include "screen_comfort.h"  // FlashLevel (D1201)
 
 #include <rex/bit.h>
 #include <rex/system/interfaces/graphics.h>
@@ -639,8 +640,14 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memo
   pipelines_->Initialize(render_device, buffers);
   if (!storage.empty()) OpenStorage(storage);
   if (!storage_) SetStoredPipelinesFinished();  // nothing stored to wait for (D134)
-  const std::string& alpha_to_coverage = REXCVAR_GET(native_x_renderer_alpha_to_coverage);
   tick_interpolation_ = REXCVAR_GET(native_x_renderer_tick_interpolation);  // D138
+  SetAlphaToCoverage(rex::cvar::GetFlagByName("native_x_renderer_alpha_to_coverage"));
+  return true;
+}
+
+// Each draw with the game's alpha to coverage reads these (DrawIndexed's state), so a change takes effect at the next
+// draw; its pipelines with the new blend are made as they are first needed (D951).
+void DrawPath::SetAlphaToCoverage(const std::string& alpha_to_coverage) {
   alpha_to_coverage_blend_.msaa = alpha_to_coverage != "dither";
   alpha_to_coverage_blend_.one = alpha_to_coverage == "blend";
   REXLOG_INFO("[native_x_renderer] alpha to coverage: {}",
@@ -648,7 +655,6 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memo
               : alpha_to_coverage_blend_.msaa ? "blended by alpha on surfaces with MSAA in the game (D69), the shader's "
                                                 "2x2 dither at 1x as on the console (D114)"
                                               : "the shader's 2x2 dither, as at 1x on the console");
-  return true;
 }
 
 namespace {
@@ -2716,7 +2722,47 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     // A run of consecutive constants at a time (the register file holds them in order): a shader's constants are
     // mostly whole ranges (matrices, bones, lights), and one copy per constant was a tenth of the renderer thread's
     // time in Kameo (D100).
-    for (uint32_t i = 0; i < 4; ++i) {
+    // D1703 (perf-ally-1218, 18 Dec 2026): with the constants kept (most draws: motion, the camera vote, planar...), each
+    // run was copied twice (to the mapped buffer and, by a byte vector's insert, to the kept copy) and the register
+    // list grown run by run: 0.73 us a draw on the ROG Ally (NXR_DRAW_PROFILE, 2,600 draws a frame), the largest step.
+    // Now the kept copy and the register list are sized once, each run copied once into them, and the mapped buffer
+    // (write-combined) written from the kept copy in one copy: the same bytes. NXR_AB_CONST_COPY=1: as before.
+    static const bool const_copy_before = [] {
+      const char* v = std::getenv("NXR_AB_CONST_COPY");
+      return v && *v == '1';
+    }();
+    const bool const_copy_once = keep && !const_copy_before;
+    if (const_copy_once) {
+      uint32_t registers = 0;
+      for (uint32_t i = 0; i < 4; ++i) registers += uint32_t(std::popcount(constants.float_bitmap[i]));
+      const size_t kept = kept_constants.size(), total = size_t(registers) * 16;
+      kept_constants.resize(kept + total);
+      uint8_t* to = kept_constants.data() + kept;
+      uint8_t* listed = nullptr;
+      if (!stage) {
+        const size_t had = vertex_registers_.size();
+        vertex_registers_.resize(had + registers);
+        listed = vertex_registers_.data() + had;
+      }
+      for (uint32_t i = 0; i < 4; ++i) {
+        uint64_t bits = constants.float_bitmap[i];
+        while (bits) {
+          const uint32_t start = uint32_t(std::countr_zero(bits));
+          const uint32_t count = uint32_t(std::countr_zero(~(bits >> start)));
+          bits &= count >= 64 ? 0 : ~(((uint64_t(1) << count) - 1) << start);
+          const uint32_t first_register = (i << 6) + start;
+          const size_t bytes = size_t(count) * 16;
+          std::memcpy(to, &regs[first + (first_register << 2)], bytes);
+          if (sized_constant >= first_register && sized_constant < first_register + count)
+            std::memcpy(to + size_t(sized_constant - first_register) * 16, host_size, 16);
+          if (listed) std::iota(listed, listed + count, uint8_t(first_register)), listed += count;
+          to += bytes;
+        }
+      }
+      if (total) std::memcpy(out, kept_constants.data() + kept, total);
+      out += total;
+    }
+    for (uint32_t i = 0; i < 4 && !const_copy_once; ++i) {
       uint64_t bits = constants.float_bitmap[i];
       while (bits) {
         uint32_t start = uint32_t(std::countr_zero(bits));
@@ -4005,6 +4051,25 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     job.index_offset = index_offset;
     job.index_type = index_type;
     job.vertex_count = primitives.host_draw_vertex_count;
+    // D1004: a key the motion thread will leave to the camera's motion unread (D812: drawn more than 16 times last
+    // frame, plants and grass) is queued without its constants: only its key, for next frame's count. Classic on
+    // Guadalcanal: 826 of a frame's 1320 such draws, each copied whole (up to 256 registers) on the render thread.
+    // NXR_MOTION_CROWDED_CHECK=1 (tests): copied and matched whole as before, and each draw Crowded named checked
+    // against Match's own D812 branch (the frame's end logs the count of disagreements).
+    static const bool check_crowded = [] {
+      const char* e = std::getenv("NXR_MOTION_CROWDED_CHECK");
+      return e && *e == '1';
+    }();
+    if (object_motion_.Crowded(job.key)) {
+      if (check_crowded) {
+        job.crowded_check = true;
+      } else {
+        job.crowded = true;
+        job.count = 0;
+      }
+    } else if (check_crowded) {
+      job.crowded_check = false;
+    }
     QueueMotion(job, uint32_t(sizeof(system_constants_)), reinterpret_cast<const uint8_t*>(&system_constants_),
                 reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]),
                 reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]));
@@ -5313,6 +5378,18 @@ void DrawPath::QueueMotion(MotionJob job, uint32_t system_size, const uint8_t* s
   }
   MotionBatch& batch = *motion_filling_;
   job.at = batch.data.size();
+  ++stats_.motion_queued;
+  if (job.crowded) {  // D1004: nothing of it copied
+    ++stats_.motion_queued_crowded;
+    batch.jobs.push_back(job);
+    motion_queued_ = true;
+    if (batch.jobs.size() >= 32) {
+      std::lock_guard<std::mutex> lock(motion_mutex_);
+      motion_queue_.push_back(std::move(motion_filling_));
+      motion_wake_.notify_one();
+    }
+    return;
+  }
   const size_t constants = 16 * size_t(job.count);
   // D839: the system, bool and loop, and fetch constants only for a draw that can get a motion draw (DrainMotion's
   // KeepMotionDraw reads them; ProcessMotion keeps only a draw whose vertex shader samples no textures, with object
@@ -5321,6 +5398,7 @@ void DrawPath::QueueMotion(MotionJob job, uint32_t system_size, const uint8_t* s
   const bool extra = object_motion_on_ && job.no_textures;
   batch.data.resize(job.at + constants + job.count +
                     (extra ? system_size + kBoolLoopConstantsSize + kFetchConstantsSize : 0));
+  stats_.motion_queue_bytes += batch.data.size() - job.at;
   uint8_t* out = batch.data.data() + job.at;
   std::memcpy(out, vertex_constants_.data(), constants), out += constants;
   std::memcpy(out, vertex_registers_.data(), job.count), out += job.count;
@@ -5400,11 +5478,23 @@ void DrawPath::DrainMotion() {
 
 void DrawPath::ProcessMotion(const MotionBatch& batch, uint32_t index) {
   const MotionJob& job = batch.jobs[index];
+  if (job.crowded) {  // D1004: as Match's own D812 branch (no match, no vote, no motion draw)
+    object_motion_.MatchCrowded(job.key);
+    return;
+  }
   const uint8_t* constants = batch.data.data() + job.at;
   const uint8_t* registers = constants + 16 * size_t(job.count);
   const uint32_t count = job.count;
   const uint8_t* matched = nullptr;
+  const uint64_t crowded_before = object_motion_.CrowdedSoFar();
   const uint8_t* previous = object_motion_.Match(job.key, constants, registers, count, &matched);
+  {  // D1004's check (NXR_MOTION_CROWDED_CHECK=1: every draw goes through Match): Crowded's answer against Match's
+    static const bool check_crowded = std::getenv("NXR_MOTION_CROWDED_CHECK") && *std::getenv("NXR_MOTION_CROWDED_CHECK") == '1';
+    if (check_crowded) {
+      ++crowded_checked_;
+      if (job.crowded_check != (object_motion_.CrowdedSoFar() != crowded_before)) ++crowded_wrong_;
+    }
+  }
   uint32_t matrix = 0;
   bool transposed = false;
   const Mat4d* reprojection = nullptr;
@@ -7093,6 +7183,26 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     std::memcpy(at(0), v, sizeof(v));
     return;
   }
+  // D1201 (Reduce flashing lights): what the effects add, their own light (muzzle flashes, explosions' fire and flash,
+  // tracers, sparks), at 55% (Reduced) or 30% (Minimal). The particle shaders of D195 below with additive blending, the
+  // muzzle flash on foot (1AA831CDF5B75782) and a plane's guns (CECF4C44CCC81788, D834). What they blend over the
+  // picture (smoke, dust) is left to D195. Off: one compare per draw.
+  if (stage && used(0) && FlashLevel() > 0 &&
+      (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
+       shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
+       shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
+       shader_hash == 0xDE60E17F72CE8181ull || shader_hash == 0xE20CB2628975A77Dull ||
+       shader_hash == 0x1AA831CDF5B75782ull || shader_hash == 0xCECF4C44CCC81788ull)) {
+    const uint32_t blend = regs[rg::XE_GPU_REG_RB_BLENDCONTROL0];
+    if (((blend >> 8) & 0x1F) == 1) {  // ONE: light of its own
+      float v[4];
+      std::memcpy(v, &regs[first], sizeof(v));
+      const float k = FlashLevel() == 2 ? 0.30f : 0.55f;
+      v[0] *= k, v[1] *= k, v[2] *= k;
+      std::memcpy(at(0), v, sizeof(v));
+      return;
+    }
+  }
   // D195: the effects (the user, 18 Nov 2026: "Explosion, bullet, water traversal (running through the water) and
   // smoke effects are lit from the map's default lighting, resulting in them looking blinding white at night and in
   // the storm"). The game's particle shaders take no outdoor light: their light is in their colour, made for the day.
@@ -7985,6 +8095,10 @@ void DrawPath::EndFrame() {
   if (textures_) textures_->BeginFrame();
   // Object motion (D48): what DLAA did not draw (no main view this frame) is dropped.
   DrainMotion();  // D819
+  if (crowded_checked_ && device_->frames_presented() % 600 == 0) {
+    REXLOG_INFO("[native_x_renderer] object motion: D1004 check: {} draws, the crowded answer differed from Match's in {}",
+                crowded_checked_, crowded_wrong_);
+  }
   object_motion_.EndFrame();
   motion_draws_.clear();
   motion_data_.clear();

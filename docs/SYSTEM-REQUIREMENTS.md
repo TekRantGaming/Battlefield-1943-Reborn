@@ -52,6 +52,28 @@ Measured on one Mac (an M4 Max, macOS 26.7, 28 November 2026; a 240 Hz 5120x1440
   on that display reached: macOS shows each frame at one of the display's refreshes), no frame over 25 ms in 30
   minutes.
 
+## Servers
+
+For one dedicated server from the server package (TekRantGaming, 18 Dec 2026). No graphics card or screen is needed.
+
+| | Minimum | Recommended |
+| :--- | :--- | :--- |
+| **Runs** | A Classic server, 24 players, no bots | A Reborn Operations server, 32 players, with bots |
+| **System** | Windows 10, 11 or Windows Server, 64 bit, or 64 bit Linux with glibc 2.35 or newer | the same |
+| **Processor** | 4 cores, 64 bit | 6 cores or more, 64 bit |
+| **Memory** | 2 GB | 4 GB |
+| **Upload** | 3 Mbit/s | 5 Mbit/s |
+| **Network** | UDP ports you can open (18300 for the first server, 18301 for the next, and so on) | the same |
+
+- **Processor:** a server's own tick is light (12% of one core of the 7800X3D at 24 players, 34 to 48% at 64 with
+  bots on Guadalcanal: [SERVER-SIZES.md](SERVER-SIZES.md)), but on a 4 vCPU VPS servers full of bots ran badly, so the
+  minimum is 4 cores and the recommendation 6 or more. Bots cost about what players do.
+- **Memory:** 350 to 360 MB a server on Linux ([LINUX-SERVER.md](LINUX-SERVER.md)); plan on about 0.7 GB for each
+  server beside the system's own.
+- **Upload:** about 11 kB/s a player at 20 updates a second, so 64 players need about 6 Mbit/s and 32 about 3.
+  `"update_rate": 10` in `server.json` halves it ([SERVER.md](SERVER.md)).
+- More players, more bots and more servers on one PC all need more of each.
+
 ## Not tested
 
 Weaker or older graphics cards, AMD and Intel graphics, Windows on ARM, Intel processors with performance and

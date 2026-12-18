@@ -51,7 +51,37 @@ MotionDump& Dump() {
   static MotionDump dump;
   return dump;
 }
+// NXR_MOTION_MAX_INSTANCES=<n> (tests): another limit than D812's kMaxInstances, e.g. to see a crowded key's wind motion.
+uint32_t MaxInstances(uint32_t standard) {
+  static const uint32_t max_instances = [standard] {
+    const char* e = std::getenv("NXR_MOTION_MAX_INSTANCES");
+    return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : standard;
+  }();
+  return max_instances;
+}
 }  // namespace
+
+bool ObjectMotion::Crowded(uint64_t key) const {
+  static const bool copy = [] {
+    const char* e = std::getenv("NXR_MOTION_CROWDED_COPY");
+    return e && *e == '1';
+  }();
+  if (copy || Dump().file) return false;
+  const uint32_t limit = MaxInstances(kMaxInstances);
+  const Frame& previous = frames_[current_ ^ 1];
+  auto it = std::lower_bound(previous.index.begin(), previous.index.end(), IndexItem{key, 0, 0, {}});
+  uint32_t n = 0;
+  for (; it != previous.index.end() && it->key == key; ++it)
+    if (++n > limit) return true;
+  return false;
+}
+
+void ObjectMotion::MatchCrowded(uint64_t key) {
+  // (As Match's D812 branch: an entry without constants, counted next frame; nothing else of the frame touched.)
+  Frame& current = frames_[current_];
+  current.entries.push_back({key, uint32_t(current.data.size()), uint32_t(current.registers.size()), 0, 0, Bounds{}});
+  ++stats_.crowded;
+}
 
 const uint8_t* ObjectMotion::Match(uint64_t key, const uint8_t* constants, const uint8_t* registers, uint32_t count,
                                    const uint8_t** matched) {
@@ -93,12 +123,9 @@ const uint8_t* ObjectMotion::Match(uint64_t key, const uint8_t* constants, const
   // most of the upscalers' cost on the renderer's thread on land: 2.7 ms of matching and 600 motion draws a frame on
   // Guadalcanal, 4.8 ms of matching on the ROG Ally. Nothing of its constants is kept or read: only its key, to be
   // counted next frame (an entry without constants, which nothing is matched with).
-  // NXR_MOTION_MAX_INSTANCES=<n> (tests): another limit (D812's 16), e.g. to see a crowded key's wind motion.
-  static const uint32_t max_instances = [] {
-    const char* e = std::getenv("NXR_MOTION_MAX_INSTANCES");
-    return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : kMaxInstances;
-  }();
-  if (n > max_instances) {
+  // (NXR_MOTION_MAX_INSTANCES: MaxInstances.) D1004: the render thread asks Crowded first and queues such a draw
+  // without its constants (MatchCrowded); this branch is left for NXR_MOTION_CROWDED_COPY=1 and the dump.
+  if (n > MaxInstances(kMaxInstances)) {
     Frame& current = frames_[current_];
     current.entries.push_back({key, uint32_t(current.data.size()), uint32_t(current.registers.size()), 0, 0, Bounds{}});
     ++stats_.crowded;

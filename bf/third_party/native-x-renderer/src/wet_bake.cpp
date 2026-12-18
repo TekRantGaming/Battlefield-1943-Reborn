@@ -8,11 +8,15 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <memory>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -68,20 +72,47 @@ struct Rows {
   }
 };
 
+// D1601 (perf-1218, 18 Dec 2026): the bake's work (each mesh's triangles into the 512x512 place and facing, then
+// the four texel spread) ran on the render thread in the draw that first showed the mesh and in the next WetBakeGet:
+// 35 to 60 ms frames each time rain began in a match (the night storm of the benchmark's "Dawn to night", every pass:
+// 52 ms in passes 2 and 3 of b0_high_1080, the profile s1_prof_reborn2 inside WetBakeFeed's Raster, WetBakeGet's copy
+// and Dilate, and freeing their 8 MB copies) and again for each new vehicle or weapon seen while wet. Now the render
+// thread only copies the mesh's vertices, indices and constants (once a mesh) and hands them to one worker thread,
+// which bakes them in the same order and spreads the result; the render thread makes the two textures from it when it
+// is ready. The bake is the same texel for texel; it is there a few frames later than before (until then the copy is
+// beads only, as it was before its first bake, while the wetness itself still fades in over seconds).
+struct Work {                                   // the worker's (its bake), and what it hands over (under the mutex)
+  std::vector<float> a, b;                      // kSize^2 x 4 each (the worker's only)
+  double density = 0.0, area = 0.0;             // the UVs a metre, weighted by the triangles' areas (the worker's)
+  bool spread_due = false;                      // fed since its last spread (the worker's)
+  std::chrono::steady_clock::time_point spread_at{};
+  std::vector<float> ready_a, ready_b;          // the spread bake for the render thread (under the mutex)
+  double ready_density = 0.0, ready_area = 0.0;
+  bool ready = false;
+};
+
 struct Bake {
   RefCntAutoPtr<ITextureView> keep;            // (the texture kept alive while its bake is)
   std::set<std::array<uint32_t, 3>> meshes;    // vertex address, index address, index count: baked already
-  std::vector<float> a, b;                     // kSize^2 x 4 each
-  double density = 0.0, area = 0.0;            // the UVs a metre, weighted by the triangles' areas
+  std::shared_ptr<Work> work = std::make_shared<Work>();
+  double density = 0.0, area = 0.0;            // of the textures made (va, vb)
   float down[3] = {0.0f, -1.0f, 0.0f};
-  int main_bone = -1;
+  int main_bone = -1;    // (set by the worker from the first weapon mesh, under the mutex)
   float size = 1.0f;     // D474: the item's bead size factor (its places divided by it: 0.5 halves its beads and runs)
   std::string key;       // D474: its first mesh's triangles x vertices x stride, the size table's key
-  bool dirty = false;
   RefCntAutoPtr<ITexture> ta, tb;
   RefCntAutoPtr<ITextureView> va, vb;
-  std::chrono::steady_clock::time_point made{};
   uint64_t last_fed = 0;
+};
+
+// One mesh to bake: the draw with its own copies of the game's memory it reads.
+struct Job {
+  ITextureView* texture = nullptr;
+  std::shared_ptr<Work> work;
+  WetBakeDraw d;
+  std::vector<uint8_t> vertices, indices;
+  std::vector<float> constants;
+  WetModelClear clear;
 };
 
 struct State {
@@ -91,10 +122,13 @@ struct State {
   uint64_t feeds = 0;
   float eye[3] = {0.0f, 0.0f, 0.0f};  // D482
   bool eye_ok = false;
+  std::deque<Job> jobs;               // D1601 (under the mutex)
+  std::condition_variable wake;
+  bool worker = false;
 };
 State& S() {
-  static State s;
-  return s;
+  static State* const s = new State;  // (never destroyed: the worker may still be running at exit)
+  return *s;
 }
 
 // D474 (the owner: "the scale of the wetness shader may need to be scaled smaller depending on each weapon or vehicle to
@@ -154,7 +188,7 @@ Rows BoneRows(const float* c, int bone) {
 // place on the mesh there (metres, the mesh's frame) and the mesh's smooth facing there (the vertices' normals, made
 // from the faces round each vertex), from the texel's place in the triangle.
 // D482: `controls`: the triangle is of the model's controls (its facing's w 2, else 1: no beads or runs there).
-void Raster(Bake& k, const V3 p[3], const V3 nv[3], const float u[3], const float v[3], bool controls) {
+void Raster(Work& k, const V3 p[3], const V3 nv[3], const float u[3], const float v[3], bool controls) {
   const V3 e1 = p[1] - p[0], e2 = p[2] - p[0];
   const V3 n = Cross(e1, e2);
   const float area = 0.5f * std::sqrt(std::max(Dot(n, n), 0.0f));
@@ -199,7 +233,7 @@ void Raster(Bake& k, const V3 p[3], const V3 nv[3], const float u[3], const floa
 
 // The baked texels spread four texels into the empty ones round them (the seams of the texture's islands, read
 // bilinearly by the copy's own texels at their edges).
-void Dilate(Bake& k) {
+void Dilate(Work& k) {
   for (int pass = 0; pass < 4; ++pass) {
     std::vector<float> a = k.a, b = k.b;
     for (int y = 0; y < kSize; ++y)
@@ -222,40 +256,15 @@ void Dilate(Bake& k) {
 
 }  // namespace
 
-void WetBakeFeed(const WetBakeDraw& d) {
-  if (!d.texture || !d.vertices || d.stride_bytes < 12 || d.position < 0 || d.uv < 0 || !d.index_count) return;
+namespace {
+
+// The worker's part of a feed (D1601): the old WetBakeFeed's after its "baked already" test, on the job's copies.
+void BakeMesh(Job& job) {
+  const WetBakeDraw& d = job.d;
+  Work& k = *job.work;
   State& s = S();
-  std::lock_guard lock(s.mutex);
-  ++s.feeds;
-  auto it = s.bakes.find(d.texture);
-  if (it == s.bakes.end()) {
-    if (s.bakes.size() >= kMost) {  // (the one fed longest ago let go)
-      auto oldest = s.bakes.begin();
-      for (auto o = s.bakes.begin(); o != s.bakes.end(); ++o)
-        if (o->second.last_fed < oldest->second.last_fed) oldest = o;
-      s.bakes.erase(oldest);
-    }
-    it = s.bakes.emplace(d.texture, Bake{}).first;
-    it->second.keep = d.texture;
-    it->second.a.assign(size_t(kSize) * kSize * 4, 0.0f), it->second.b.assign(size_t(kSize) * kSize * 4, 0.0f);
-  }
-  Bake& k = it->second;
-  k.last_fed = s.feeds;
   const uint32_t vertex_count = d.vertex_bytes / d.stride_bytes;
   auto bone_of = [&](uint32_t v) { return d.bone >= 0 ? int(d.vertices[size_t(v) * d.stride_bytes + d.bone + 3]) : 0; };
-  // The world's down in the mesh's frame: the weapon's main part's (its bones' rows are the world's), a vehicle's
-  // model's own (taken as upright).
-  if (d.weapon && d.bone >= 0 && k.main_bone >= 0) {
-    const Rows m = BoneRows(d.vs_constants, k.main_bone);
-    const float x = -m.m[1][0], y = -m.m[1][1], z = -m.m[1][2], l = std::sqrt(x * x + y * y + z * z);
-    if (l > 1e-6f) k.down[0] = x / l, k.down[1] = y / l, k.down[2] = z / l;
-  }
-  if (!d.weapon && d.vs_constants && d.world_register <= 253) {
-    const float* r = d.vs_constants + size_t(d.world_register) * 4;
-    const float x = -r[4], y = -r[5], z = -r[6], l = std::sqrt(x * x + y * y + z * z);
-    if (l > 0.5f && l < 2.0f) k.down[0] = x / l, k.down[1] = y / l, k.down[2] = z / l;
-  }
-  if (!k.meshes.insert({d.vertex_address, d.index_address, d.index_count}).second) return;
   std::vector<uint32_t> idx(d.index_count);
   for (uint32_t i = 0; i < d.index_count; ++i)
     idx[i] = !d.indices ? i
@@ -275,21 +284,35 @@ void WetBakeFeed(const WetBakeDraw& d) {
   uint32_t highest = 0;
   for (uint32_t i : tris) highest = std::max(highest, i);
   if (tris.empty() || highest >= vertex_count) return;
-  if (d.weapon && d.bone >= 0 && k.main_bone < 0) {  // the bone most of its first draw's vertices are on: the gun's body
-    std::unordered_map<int, uint32_t> count;
-    for (uint32_t i : tris) ++count[bone_of(i)];
-    uint32_t most = 0;
-    for (const auto& [bone, n] : count)
-      if (n > most) most = n, k.main_bone = bone;
+  int main_bone;
+  float size;
+  bool said_key = false;
+  std::string key;
+  {
+    std::lock_guard lock(s.mutex);
+    auto it = s.bakes.find(job.texture);
+    Bake* bake = it != s.bakes.end() && it->second.work == job.work ? &it->second : nullptr;
+    if (!bake) return;  // (let go meanwhile)
+    if (d.weapon && d.bone >= 0 && bake->main_bone < 0) {  // the bone most of its first draw's vertices are on
+      std::unordered_map<int, uint32_t> count;
+      for (uint32_t i : tris) ++count[bone_of(i)];
+      uint32_t most = 0;
+      for (const auto& [bone, n] : count)
+        if (n > most) most = n, bake->main_bone = bone;
+    }
+    if (bake->key.empty()) {  // (D474: the item's key from its first mesh, and its size factor)
+      bake->key = std::to_string(tris.size() / 3) + "x" + std::to_string(vertex_count) + "x" + std::to_string(d.stride_bytes);
+      bake->size = d.sized ? SizeFor(bake->key, d.weapon) : 1.0f;
+      said_key = true, key = bake->key;
+    }
+    main_bone = bake->main_bone;
+    size = bake->size;
   }
-  if (k.key.empty()) {  // (D474: the item's key from its first mesh, and its size factor)
-    k.key = std::to_string(tris.size() / 3) + "x" + std::to_string(vertex_count) + "x" + std::to_string(d.stride_bytes);
-    k.size = d.sized ? SizeFor(k.key, d.weapon) : 1.0f;
+  if (said_key)
     REXLOG_INFO("[native_x_renderer] wet bake (D474): a {} item, key {}, size factor {}", d.weapon ? "weapon" : "vehicle",
-                k.key, k.size);
-  }
-  const float inv_size = 1.0f / std::max(k.size, 0.01f);
-  const Rows main = d.weapon ? BoneRows(d.vs_constants, std::max(k.main_bone, 0)) : Rows{};
+                key, size);
+  const float inv_size = 1.0f / std::max(size, 0.01f);
+  const Rows main = d.weapon ? BoneRows(d.vs_constants, std::max(main_bone, 0)) : Rows{};
   auto place = [&](uint32_t v) {
     const uint8_t* p = d.vertices + size_t(v) * d.stride_bytes;
     const uint8_t* q = p + d.position;
@@ -322,10 +345,11 @@ void WetBakeFeed(const WetBakeDraw& d) {
     if (d.clear->box_part > 63 || uint32_t(part) != d.clear->box_part) return false;
     V3 m{};
     for (int j = 0; j < 3; ++j) m = m + places[tris[i + j]] * (1.0f / 3.0f);
-    m = m * std::max(k.size, 0.01f);
+    m = m * std::max(size, 0.01f);
     const float* c = d.clear->box;
     return m.x >= c[0] && m.y >= c[1] && m.z >= c[2] && m.x <= c[3] && m.y <= c[4] && m.z <= c[5];
   };
+  if (k.a.empty()) k.a.assign(size_t(kSize) * kSize * 4, 0.0f), k.b.assign(size_t(kSize) * kSize * 4, 0.0f);
   for (size_t i = 0; i + 2 < tris.size(); i += 3) {
     float u[3], t[3];
     V3 p[3], nv[3];
@@ -339,7 +363,7 @@ void WetBakeFeed(const WetBakeDraw& d) {
     }
     if (ok) Raster(k, p, nv, u, t, of_controls(i));
   }
-  k.dirty = true;
+  k.spread_due = true;
   static int said = 0;
   if (said < 24) {
     ++said;
@@ -347,6 +371,100 @@ void WetBakeFeed(const WetBakeDraw& d) {
                 "bytes, {} UVs a metre so far", d.weapon ? "weapon" : "vehicle", tris.size() / 3, vertex_count,
                 d.stride_bytes, k.area > 0.0 ? k.density / k.area : 0.0);
   }
+}
+
+// The spread copy for the render thread (as WetBakeGet made it: at once the first time, then at most every 500 ms
+// while more meshes come, and once more when they stop).
+void Spread(Work& k, bool queue_empty) {
+  const auto now = std::chrono::steady_clock::now();
+  if (!k.spread_due || k.a.empty()) return;
+  const bool first = k.spread_at == std::chrono::steady_clock::time_point{};
+  if (!first && !queue_empty && now - k.spread_at < std::chrono::milliseconds(500)) return;
+  k.spread_due = false, k.spread_at = now;
+  Work spread;
+  spread.a = k.a, spread.b = k.b;  // (dilated in a copy: later triangles still go into the bare bake)
+  Dilate(spread);
+  std::lock_guard lock(S().mutex);
+  k.ready_a.swap(spread.a), k.ready_b.swap(spread.b);
+  k.ready_density = k.density, k.ready_area = k.area, k.ready = true;
+}
+
+void WorkerLoop() {
+  State& s = S();
+  std::vector<std::shared_ptr<Work>> due;
+  for (;;) {
+    Job job;
+    bool empty;
+    {
+      std::unique_lock lock(s.mutex);
+      s.wake.wait(lock, [&] { return !s.jobs.empty(); });
+      job = std::move(s.jobs.front());
+      s.jobs.pop_front();
+      empty = s.jobs.empty();
+    }
+    BakeMesh(job);
+    if (std::find(due.begin(), due.end(), job.work) == due.end()) due.push_back(job.work);
+    for (auto it = due.begin(); it != due.end();) {
+      Spread(**it, empty);
+      it = (*it)->spread_due ? it + 1 : due.erase(it);
+    }
+  }
+}
+
+}  // namespace
+
+void WetBakeFeed(const WetBakeDraw& d) {
+  if (!d.texture || !d.vertices || d.stride_bytes < 12 || d.position < 0 || d.uv < 0 || !d.index_count) return;
+  State& s = S();
+  std::lock_guard lock(s.mutex);
+  ++s.feeds;
+  auto it = s.bakes.find(d.texture);
+  if (it == s.bakes.end()) {
+    if (s.bakes.size() >= kMost) {  // (the one fed longest ago let go)
+      auto oldest = s.bakes.begin();
+      for (auto o = s.bakes.begin(); o != s.bakes.end(); ++o)
+        if (o->second.last_fed < oldest->second.last_fed) oldest = o;
+      s.bakes.erase(oldest);
+    }
+    it = s.bakes.emplace(d.texture, Bake{}).first;
+    it->second.keep = d.texture;
+  }
+  Bake& k = it->second;
+  k.last_fed = s.feeds;
+  // The world's down in the mesh's frame: the weapon's main part's (its bones' rows are the world's), a vehicle's
+  // model's own (taken as upright).
+  if (d.weapon && d.bone >= 0 && k.main_bone >= 0) {
+    const Rows m = BoneRows(d.vs_constants, k.main_bone);
+    const float x = -m.m[1][0], y = -m.m[1][1], z = -m.m[1][2], l = std::sqrt(x * x + y * y + z * z);
+    if (l > 1e-6f) k.down[0] = x / l, k.down[1] = y / l, k.down[2] = z / l;
+  }
+  if (!d.weapon && d.vs_constants && d.world_register <= 253) {
+    const float* r = d.vs_constants + size_t(d.world_register) * 4;
+    const float x = -r[4], y = -r[5], z = -r[6], l = std::sqrt(x * x + y * y + z * z);
+    if (l > 0.5f && l < 2.0f) k.down[0] = x / l, k.down[1] = y / l, k.down[2] = z / l;
+  }
+  if (!k.meshes.insert({d.vertex_address, d.index_address, d.index_count}).second) return;
+  // D1601: the mesh's data copied now (the game's memory may hold something else by the time the worker reads it).
+  Job job;
+  job.texture = d.texture, job.work = k.work, job.d = d;
+  job.vertices.assign(d.vertices, d.vertices + d.vertex_bytes);
+  job.d.vertices = job.vertices.data();
+  if (d.indices) {
+    job.indices.assign(d.indices, d.indices + size_t(d.index_count) * (d.index_32 ? 4 : 2));
+    job.d.indices = job.indices.data();
+  }
+  if (d.vs_constants) {
+    job.constants.assign(d.vs_constants, d.vs_constants + 256 * 4);
+    job.d.vs_constants = job.constants.data();
+  }
+  if (d.clear) job.clear = *d.clear, job.d.clear = &job.clear;
+  job.d.texture = nullptr;
+  s.jobs.push_back(std::move(job));
+  if (!s.worker) {
+    s.worker = true;
+    std::thread(WorkerLoop).detach();
+  }
+  s.wake.notify_one();
 }
 
 void WetBakeSetEye(const float eye[3]) {
@@ -364,11 +482,12 @@ bool WetBakeGet(IRenderDevice* device, ITextureView* texture, ITextureView** a, 
   auto it = s.bakes.find(texture);
   if (it == s.bakes.end()) return false;
   Bake& k = it->second;
-  const auto now = std::chrono::steady_clock::now();
-  if (k.dirty && (!k.va || now - k.made > std::chrono::milliseconds(500))) {
-    k.dirty = false, k.made = now;
-    Bake spread = k;  // (dilated in a copy: later triangles still go into the bare bake)
-    Dilate(spread);
+  Work& work = *k.work;
+  if (work.ready) {  // D1601: the worker's newest spread bake, made into the two textures here
+    work.ready = false;
+    std::vector<float> ready_a, ready_b;
+    ready_a.swap(work.ready_a), ready_b.swap(work.ready_b);
+    k.density = work.ready_density, k.area = work.ready_area;
     if (!s.point) {
       SamplerDesc sd;
       sd.MinFilter = sd.MagFilter = sd.MipFilter = FILTER_TYPE_LINEAR;
@@ -383,7 +502,7 @@ bool WetBakeGet(IRenderDevice* device, ITextureView* texture, ITextureView** a, 
       t.Format = TEX_FORMAT_RGBA32_FLOAT;  // (a place in metres to a tenth of a millimetre over a tank)
       t.BindFlags = BIND_SHADER_RESOURCE;
       t.Usage = USAGE_IMMUTABLE;
-      TextureSubResData sub(w ? spread.b.data() : spread.a.data(), kSize * 16);
+      TextureSubResData sub(w ? ready_b.data() : ready_a.data(), kSize * 16);
       TextureData data(&sub, 1);
       RefCntAutoPtr<ITexture>& tex = w ? k.tb : k.ta;
       tex.Release();

@@ -221,9 +221,27 @@ size_t CharLen(const std::string& t, size_t i) {
 }
 }  // namespace
 
-void PixelText(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const char* t) { TextAt(d, f, size, at, col, t); }
+float TypedScale(ImFont* f, float size);
+void PixelText(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const char* t) {
+  if (const float k = TypedScale(f, size); k != 1.0f) at.y -= size * (k - 1.0f) * 0.6f, size *= k;  // as Spaced
+  TextAt(d, f, size, at, col, t);
+}
+
+void AddText(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const char* t, const char* end, float wrap) {
+  if (!d || !t) return;
+  if (const float k = TypedScale(f, size); k != 1.0f) at.y -= size * (k - 1.0f) * 0.6f, size *= k;
+  d->AddText(f, size, at, col, t, end, wrap);
+}
+
+namespace {
+float RawTextWidth(ImFont* f, float size, const std::string& t) {
+  if (!f) return 0;
+  return f->CalcTextSizeA(size, FLT_MAX, 0, t.c_str()).x;
+}
+}  // namespace
 
 float TextWidth(ImFont* f, float size, const std::string& t) {
+  size *= TypedScale(f, size);
   if (!f) return 0;
   return f->CalcTextSizeA(size, FLT_MAX, 0, t.c_str()).x;
 }
@@ -234,9 +252,20 @@ float TextWidth(ImFont* f, float size, const std::string& t) {
 // Pull request 16 drew the typed font's small sizes a quarter larger here. 0.4.1 had already made those captions
 // larger where they are drawn (6c7b28f, TekRantGaming's own request), so both together drew them larger twice: kept at
 // 1, the call sites' sizes are the ones that count.
+//
+// 17 Dec 2026 (TekRantGaming: "the entire user interface has always suffered from hard to read texts"): the new UI's
+// small text, every font, is drawn larger the smaller it is, toward 14 of the stage's units (21 px at 1080p): a
+// caption of 9.5 is drawn at 11.8, a note of 11 at 12.8, a line of 14 and up as set. Text is already made at the
+// display's own pixel density (MatchTextToDisplay); this is its size against the screen, read from a sofa. Applied
+// wherever the kit measures and draws text (PixelText, TextWidth, Spaced, SpacedWidth, Wrapped), so what is laid out
+// by its measured width still fits.
 float TypedScale(ImFont* f, float size) {
-  (void)f, (void)size;
-  return 1.0f;
+  if (!kNewUi || !f || size <= 0) return 1.0f;
+  const ImVec2 ds = ImGui::GetIO().DisplaySize;
+  const float u = std::max(0.1f, std::min(ds.y / 720.0f, ds.x / 1280.0f));
+  const float units = size / u, floor = 14.0f;
+  if (units >= floor) return 1.0f;
+  return (floor - (floor - units) * 0.5f) / units;
 }
 
 // Japanese (lang.h) in letter spaced text: almost no added spacing (its glyphs are square and already apart), never
@@ -249,22 +278,30 @@ float WideSqueeze(ImFont* f, const std::string& t) {
 }
 }  // namespace
 
+namespace {
+int g_keep_case = 0;
+}  // namespace
+KeepCase::KeepCase() { ++g_keep_case; }
+KeepCase::~KeepCase() { --g_keep_case; }
+
 float SpacedWidth(ImFont* f, float size, const std::string& t_in, float track) {
   // The new UI's typed captions: sentence case, the letters not spread (docs/UI-REVAMP.md).
   const bool typed_new = kNewUi && f == g_fonts.typed;
-  const std::string sentence = typed_new ? Sentence(t_in) : std::string();
-  const std::string& t = typed_new ? sentence : t_in;
-  if (typed_new) track *= 0.15f;
+  if (typed_new && g_keep_case) track *= 0.15f;
+  const bool sentence_case = typed_new && !g_keep_case;
+  const std::string sentence = sentence_case ? Sentence(t_in) : std::string();
+  const std::string& t = sentence_case ? sentence : t_in;
+  if (sentence_case) track *= 0.15f;
   if (const float k = TypedScale(f, size); k != 1.0f) size *= k, track *= k;
   if (lang::NeedsWideFont(t)) {
     track *= 0.15f;
     if (f == g_fonts.typed) size *= 1.15f;
   }
-  if (track == 0) return TextWidth(f, size, t) * WideSqueeze(f, t);
+  if (track == 0) return RawTextWidth(f, size, t) * WideSqueeze(f, t);
   float w = 0;
   for (size_t i = 0; i < t.size();) {
     const size_t n = CharLen(t, i);
-    w += TextWidth(f, size, t.substr(i, n)) + track;
+    w += RawTextWidth(f, size, t.substr(i, n)) + track;
     i += n;
   }
   if (!t.empty()) w -= track;
@@ -274,9 +311,11 @@ float SpacedWidth(ImFont* f, float size, const std::string& t_in, float track) {
 float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const std::string& t_in, float track) {
   if (!f || t_in.empty()) return 0;
   const bool typed_new = kNewUi && f == g_fonts.typed;  // as SpacedWidth
-  const std::string sentence = typed_new ? Sentence(t_in) : std::string();
-  const std::string& t = typed_new ? sentence : t_in;
-  if (typed_new) track *= 0.15f;
+  if (typed_new && g_keep_case) track *= 0.15f;
+  const bool sentence_case = typed_new && !g_keep_case;
+  const std::string sentence = sentence_case ? Sentence(t_in) : std::string();
+  const std::string& t = sentence_case ? sentence : t_in;
+  if (sentence_case) track *= 0.15f;
   if (const float k = TypedScale(f, size); k != 1.0f) {
     at.y -= size * (k - 1.0f) * 0.6f;  // about the line it was set on
     size *= k, track *= k;
@@ -289,13 +328,13 @@ float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const s
   float x = at.x;
   if (track == 0) {
     TextAt(d, f, size, at, col, t.c_str());
-    x += TextWidth(f, size, t);
+    x += RawTextWidth(f, size, t);
   } else {
     for (size_t i = 0; i < t.size();) {
       const size_t n = CharLen(t, i);
       const std::string ch = t.substr(i, n);
       TextAt(d, f, size, ImVec2(x, at.y), col, ch.c_str());
-      x += TextWidth(f, size, ch) + track;
+      x += RawTextWidth(f, size, ch) + track;
       i += n;
     }
     x -= track;
@@ -306,7 +345,8 @@ float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const s
 }
 
 float Heading(ImDrawList* d, float size, ImVec2 at, ImU32 col, const std::string& t, float track, float max_w) {
-  if (kNewUi) {  // a clean condensed heading (Oswald Bold), a little smaller than the stencil it replaces
+  // Field glass: the game's own brush lettering (below), as the released menus; Oswald until the font is there.
+  if (kNewUi && !(kFieldGlass && GameFontReady(GameFont::kHeadline))) {  // a clean condensed heading (Oswald Bold)
     ImFont* f = g_fonts.ui_bold;
     const std::string sentence = Sentence(t);  // headings in sentence case, as every other new heading
     size *= 0.86f, track *= 0.3f;
@@ -442,7 +482,7 @@ void Backdrop(ImDrawList* d, ImVec2 size, float u, float over_game) {
 }
 
 void Paper(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool torn) {
-  if (kNewUi) return Glass(d, a, b, u);
+  if (kNewUi) return kFieldGlass ? Card(d, a, b, u) : Glass(d, a, b, u);
   // box-shadow: 0 18px 40px rgba(0,0,0,0.5), as layers growing out and down
   for (int i = 6; i >= 1; --i) {
     const float g = float(i) * 4 * u;
@@ -474,6 +514,18 @@ void Tape(ImDrawList* d, ImVec2 centre, float w, float h, float degrees) {
 }
 
 void Brand(ImDrawList* d, ImVec2 at, float u) {
+  if (kNewUi && kFieldGlass) {  // the game's logo with REBORN in its brush lettering, khaki, as the released menus
+    const float lw = MenuArtDir().empty() ? 0.0f : ArtAt(d, "logo", ImVec2(at.x + 8 * u, at.y + 17 * u), 50 * u);
+    if (lw > 0 && GameFontReady(GameFont::kHeadline)) {
+      GameText(d, GameFont::kHeadline, 22 * u, ImVec2(at.x + 8 * u + lw + 10 * u, at.y + 15 * u), kKhaki, "REBORN");
+      return;
+    }
+    const float x = lw > 0 ? at.x + 8 * u + lw + 12 * u : at.x;
+    if (lw <= 0) Spaced(d, g_fonts.ui_bold, 28 * u, ImVec2(x, at.y + 2 * u), kCream, "1943", 1 * u);
+    const float x2 = lw > 0 ? x : x + SpacedWidth(g_fonts.ui_bold, 28 * u, "1943 ", 1 * u);
+    Spaced(d, g_fonts.ui_bold, 28 * u, ImVec2(x2, at.y + 3 * u), kKhaki, "REBORN", 1.5f * u);
+    return;
+  }
   if (kNewUi) {  // the game's logo with REBORN in yellow beside it; "1943 REBORN" in our lettering before the art
     const float lw = MenuArtDir().empty() ? 0.0f : ArtAt(d, "logo", ImVec2(at.x + 8 * u, at.y + 17 * u), 50 * u);
     const float x = lw > 0 ? at.x + 8 * u + lw + 12 * u : at.x;
@@ -508,7 +560,7 @@ void StepBar(ImDrawList* d, ImVec2 right_top, float u, int step, int of) {
 }
 
 void Stamp(ImDrawList* d, ImVec2 centre, float u, float degrees, float scale, bool backed) {
-  const float k = u * scale * (kNewUi ? 0.5f : 1.0f);  // the new UI: a small stamp in the corner, not a large one
+  const float k = u * scale * (kNewUi ? (kFieldGlass ? 0.62f : 0.5f) : 1.0f);  // the new UI: a small stamp in the corner, not a large one
   const std::string top = TR("EARLY PLAYTEST"), bottom = TR("ALPHA \xC2\xB7 SUBJECT TO CHANGE");
   float ts = 30 * k, tt = 3 * k, bs = 13 * k, bt = 3 * k;
   float tw = SpacedWidth(g_fonts.stencil, ts, top, tt), bw = SpacedWidth(g_fonts.typed, bs, bottom, bt);
@@ -857,7 +909,7 @@ float GlyphPicture(ImDrawList* d, Style style, const std::string& name, ImVec2 a
 
 Strip PromptStrip(ImDrawList* d, ImVec2 at, float u, Style style, Button button, const std::string& key,
                   const std::string& label, float size, bool green, bool draw) {
-  ImFont* f = kNewUi ? g_fonts.ui_bold : g_fonts.ui;
+  ImFont* f = kNewUi && !kFieldGlass ? g_fonts.ui_bold : g_fonts.ui;
   const std::string shown = kNewUi ? Sentence(label) : label;  // the new UI: "Select", not "SELECT"
   const float track = kNewUi ? 0.3f * u : 1 * u;
   const float s = size * u, gh = s * 1.33f, pad_l = 10 * u, pad_r = 16 * u, gap = 9 * u, h = s * 1.2f + 18 * u;
@@ -870,13 +922,14 @@ Strip PromptStrip(ImDrawList* d, ImVec2 at, float u, Style style, Button button,
   if (!draw) return out;
   if (kNewUi) {  // a small dark glass plate; the green (go on) one yellow with ink
     if (green) {
-      d->AddRectFilled(out.a, out.b, out.hovered ? glass::kYellowHover : glass::kYellow, 4 * u);
-      d->AddRect(out.a, out.b, IM_COL32(30, 27, 22, 64), 4 * u, 0, 1.0f);
+      if (kFieldGlass) d->AddRectFilled(ImVec2(out.a.x, out.a.y + 3 * u), ImVec2(out.b.x, out.b.y + 3 * u), glass::kYellowShadow, 2 * u);
+      d->AddRectFilled(out.a, out.b, out.hovered ? glass::kYellowHover : glass::kYellow, kFieldGlass ? 2 * u : 4 * u);
+      if (!kFieldGlass) d->AddRect(out.a, out.b, IM_COL32(30, 27, 22, 64), 4 * u, 0, 1.0f);
     } else {
       Plate(d, out.a, out.b, u, out.hovered);
     }
     Glyph(d, style, button, key, ImVec2(at.x + pad_l, at.y + h * 0.5f), gh);
-    Spaced(d, f, s, ImVec2(at.x + pad_l + gw + gap, at.y + (h - s * 1.45f) * 0.5f), green ? glass::kInk : glass::kOnPlate,
+    Spaced(d, f, s, ImVec2(at.x + pad_l + gw + gap, at.y + (h - s * 1.45f) * 0.5f), green ? glass::kOnYellow : glass::kOnPlate,
            shown, track);
     return out;
   }
@@ -927,7 +980,7 @@ float ArtAt(ImDrawList* d, const char* name, ImVec2 at, float h, ImU32 tint, boo
 }
 
 void FolderTab(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool front, bool over) {
-  if (kNewUi) {  // a glass tab: the open one the panel's own glass with a yellow line, the others paler
+  if (kNewUi && !kFieldGlass) {  // a glass tab: the open one the panel's own glass with a yellow line, the others paler
     const float r = 5 * u;
     d->AddRectFilled(a, b, front ? glass::kTint : over ? IM_COL32(236, 230, 216, 175) : IM_COL32(236, 230, 216, 130), r,
                      ImDrawFlags_RoundCornersTop);
@@ -949,8 +1002,9 @@ void FolderTab(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool front, bool over
   else d->AddLine(ImVec2(a.x + slant + r, a.y + 1.5f * u), ImVec2(b.x - slant - r, a.y + 1.5f * u), IM_COL32(255, 255, 255, 90), 1.0f);
 }
 void PaperArt(ImDrawList* d, ImVec2 a, ImVec2 b) {
-  if (kNewUi) return Glass(d, a, b, ImGui::GetIO().DisplaySize.y / 720.0f);
+  if (kNewUi && !kFieldGlass) return Glass(d, a, b, ImGui::GetIO().DisplaySize.y / 720.0f);
   if (!Art(d, "paper", a, b, true)) d->AddRectFilled(a, b, kPaper);
+  if (kNewUi) return;
   // The season's snow (and lights on the big ones) on its top; never on a row or a small card.
   const float u = ImGui::GetIO().DisplaySize.y / 720.0f;
   if (ChristmasLook()) a.y = ChristmasPanelTop(a, b, u);  // a picture on its top: the panel starts there
@@ -1007,7 +1061,7 @@ bool GameFontReady(GameFont f) {
 }
 
 float GameTextWidth(GameFont f, float cap, const std::string& t, float track) {
-  if (kNewUi && (f == GameFont::kHeadline || f == GameFont::kHeadlineMedium))  // the new UI's headings: Oswald, a sentence
+  if (kNewUi && !kFieldGlass && (f == GameFont::kHeadline || f == GameFont::kHeadlineMedium))  // 17 Dec: Oswald
     return SpacedWidth(g_fonts.ui_bold, cap / 0.72f, Sentence(t), track * 0.3f);
   // The game's atlases (fonts/us) have no Japanese and miss a few accented capitals (Artbrush has no \u00cb): text
   // with a letter the game's font lacks is ours, whole.
@@ -1020,7 +1074,7 @@ float GameTextWidth(GameFont f, float cap, const std::string& t, float track) {
 
 float GameText(ImDrawList* d, GameFont f, float cap, ImVec2 at, ImU32 col, const std::string& t, float track) {
   if (t.empty()) return 0;
-  if (kNewUi && (f == GameFont::kHeadline || f == GameFont::kHeadlineMedium)) {  // as GameTextWidth
+  if (kNewUi && !kFieldGlass && (f == GameFont::kHeadline || f == GameFont::kHeadlineMedium)) {  // as GameTextWidth
     const float size = cap / 0.72f;
     return Spaced(d, g_fonts.ui_bold, size, ImVec2(at.x, at.y - (size - cap) * 0.5f), col, Sentence(t), track * 0.3f);
   }
@@ -1145,6 +1199,14 @@ Made* SoftPicture(Made& m, int width, int radius, float bright, float sat) {
     m.rgba[i + 1] = uint8_t(std::clamp((l + (g - l) * sat) * bright, 0.0f, 255.0f));
     m.rgba[i + 2] = uint8_t(std::clamp((l + (b - l) * sat) * bright, 0.0f, 255.0f));
   }
+  if (kFieldGlass)  // the released menus' warm grade (CSS sepia(.22) after the brightness and saturation)
+    for (size_t i = 0; i < m.rgba.size(); i += 4) {
+      const float r = m.rgba[i], g = m.rgba[i + 1], b = m.rgba[i + 2], k = 0.26f;
+      const float sr = 0.393f * r + 0.769f * g + 0.189f * b, sg = 0.349f * r + 0.686f * g + 0.168f * b, sb = 0.272f * r + 0.534f * g + 0.131f * b;
+      m.rgba[i] = uint8_t(std::clamp(r + (sr - r) * k, 0.0f, 255.0f));
+      m.rgba[i + 1] = uint8_t(std::clamp(g + (sg - g) * k, 0.0f, 255.0f));
+      m.rgba[i + 2] = uint8_t(std::clamp(b + (sb - b) * k, 0.0f, 255.0f));
+    }
   m.w = w, m.h = h, m.from = from;
   ImFontAtlasRect r;
   const std::vector<uint8_t>& px = m.rgba;
@@ -1205,7 +1267,7 @@ bool FibreRect(ImFontAtlasRect& out) {
                    out);
 }
 
-float StdRadius(float u) { return 6.67f * u; }  // 10 px at 1080 lines
+float StdRadius(float u) { return (kFieldGlass ? 4.0f : 6.67f) * u; }  // 6 (Field glass) or 10 px at 1080 lines
 }  // namespace
 
 ImFont* BodyFont() { return g_body ? g_body : g_fonts.ui; }
@@ -1238,7 +1300,7 @@ std::string Sentence(const std::string& t) {
   // The names given back their capitals, wherever they are (the first word's first letter is already one).
   std::string cmp = out;
   for (char& c : cmp) c = char(std::tolower(static_cast<unsigned char>(c)));
-  for (const char* keep : {"TRG", "LAN", "IP", "EU", "US", "UK", "Hz", "CTF", "FOV", "HDR", "FPS", "VSync", "UI", "ID", "OK", "PC",
+  for (const char* keep : {"TRG", "LAN", "IP", "EU", "US", "UK", "Hz", "CTF", "FOV", "HUD", "HDR", "DLSS", "FSR", "FXAA", "TAA", "FPS", "VSync", "UI", "ID", "OK", "PC",
                            "UPnP", "GitHub", "Discord", "Steam", "Reborn Operations", "Reborn", "Quick Play", "Big Picture",
                            "Night Ops", "Daybreak", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
                            "Christmas", "Xbox", "PlayStation", "Windows"}) {
@@ -1254,9 +1316,15 @@ std::string Sentence(const std::string& t) {
 }
 void SetBodyFont(ImFont* f) { g_body = f; }
 
+namespace {
+// The backdrop's grade: Field glass the released menus' (lighter, less colour, warmed), else the 17 Dec dimmed one.
+constexpr float kSkyBright = kFieldGlass ? 0.62f : 0.42f, kSkySat = kFieldGlass ? 0.62f : 1.05f;
+int g_frost_frame = -1;  // the frame SoftBackdrop drew the menu backdrop in: glass frosts it (not over a match)
+}  // namespace
+
 void SoftBackdrop(ImDrawList* d, ImVec2 size, float u) {
-  (void)u;
-  if (Made* m = SoftPicture(g_soft, 960, 1, 0.80f, 0.90f)) {
+  g_frost_frame = ImGui::GetFrameCount();
+  if (Made* m = SoftPicture(g_soft, 960, 1, kSkyBright, kSkySat)) {
     ImFontAtlasRect r;
     if (ImGui::GetIO().Fonts->GetCustomRect(m->id, &r)) {
       ImVec2 uv0, uv1;
@@ -1267,12 +1335,24 @@ void SoftBackdrop(ImDrawList* d, ImVec2 size, float u) {
     d->AddRectFilledMultiColor(ImVec2(0, 0), size, IM_COL32(74, 99, 125, 255), IM_COL32(74, 99, 125, 255),
                                IM_COL32(157, 154, 144, 255), IM_COL32(157, 154, 144, 255));
   }
+  if (kFieldGlass) {
+    // The released menus' grade: a warm sepia wash, the olive shade top and bottom, the map grid (64 px at 1080 lines).
+    const ImU32 none = IM_COL32(20, 22, 16, 0), top = IM_COL32(20, 22, 16, 128), foot = IM_COL32(20, 22, 16, 150);
+    d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x, size.y * 0.24f), top, top, none, none);
+    d->AddRectFilledMultiColor(ImVec2(0, size.y * 0.66f), size, none, none, foot, foot);
+    const float step = 42.67f * u;
+    const ImU32 line = IM_COL32(217, 207, 174, 15);
+    for (float x = 0; x < size.x; x += step) d->AddLine(ImVec2(x, 0), ImVec2(x, size.y), line, 1.0f);
+    for (float y = 0; y < size.y; y += step) d->AddLine(ImVec2(0, y), ImVec2(size.x, y), line, 1.0f);
+    ChristmasSnow(d, size, u, 150);  // the light Christmas dress: snow falling over the sky (none out of season)
+    return;
+  }
   // The vignette: the edges shaded, the middle (where the eye is) left as it is.
-  const ImU32 none = IM_COL32(16, 22, 28, 0), side = IM_COL32(16, 22, 28, 120), foot = IM_COL32(16, 22, 28, 110);
+  const ImU32 none = IM_COL32(16, 13, 10, 0), side = IM_COL32(16, 13, 10, 150), foot = IM_COL32(16, 13, 10, 150);
   d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x * 0.28f, size.y), side, none, none, side);
   d->AddRectFilledMultiColor(ImVec2(size.x * 0.72f, 0), size, none, side, side, none);
   d->AddRectFilledMultiColor(ImVec2(0, size.y * 0.62f), size, none, none, foot, foot);
-  d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x, size.y * 0.18f), IM_COL32(16, 22, 28, 60), IM_COL32(16, 22, 28, 60),
+  d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x, size.y * 0.18f), IM_COL32(16, 13, 10, 90), IM_COL32(16, 13, 10, 90),
                              none, none);
 }
 
@@ -1309,7 +1389,7 @@ void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float radius)
   if (radius <= 0) radius = StdRadius(u);
   Shadow(d, a, b, u, radius, 12);
   const ImVec2 size = ImGui::GetIO().DisplaySize;
-  if (Made* m = SoftPicture(g_frost, 160, 4, 0.80f, 0.90f)) {
+  if (Made* m = SoftPicture(g_frost, 160, 4, kSkyBright, kSkySat)) {
     ImFontAtlasRect r;
     if (ImGui::GetIO().Fonts->GetCustomRect(m->id, &r)) {
       ImVec2 s0, s1;
@@ -1320,26 +1400,54 @@ void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float radius)
     }
   }
   d->AddRectFilled(a, b, tint, radius);
-  Fibre(d, a, b, u, 0.15f, radius);
+  Fibre(d, a, b, u, kFieldGlass ? 0.06f : 0.15f, radius);
   d->AddRect(a, b, glass::kEdge, radius, 0, 1.0f);
   d->AddLine(ImVec2(a.x + radius, a.y + 1.0f), ImVec2(b.x - radius, a.y + 1.0f), glass::kHighlight, 1.0f);
+  if (ChristmasLight() && b.x - a.x > 120 * u && b.y - a.y > 80 * u) ChristmasTop(d, a, b, u, false);  // snow on its top
 }
 
 void FilmGlass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float radius) {
   if (radius <= 0) radius = StdRadius(u);
+  // Field glass: on the menu backdrop it is the same olive glass, the sky frosted under it; over a match (the pause,
+  // nothing to frost) the olive tint a little thicker.
+  if (kFieldGlass && g_frost_frame == ImGui::GetFrameCount()) return Glass(d, a, b, u, tint == film::kTint ? glass::kTint : tint, radius);
+  if (kFieldGlass) {
+    Shadow(d, a, b, u, radius, 18);
+    d->AddRectFilled(a, b, tint == film::kTint ? IM_COL32(27, 29, 21, 205) : tint, radius);
+    d->AddRect(a, b, film::kEdge, radius, 0, 1.0f);
+    d->AddLine(ImVec2(a.x + radius, a.y + 1.0f), ImVec2(b.x - radius, a.y + 1.0f), glass::kHighlight, 1.0f);
+    return;
+  }
   Shadow(d, a, b, u, radius, 18);
   d->AddRectFilled(a, b, tint, radius);
   d->AddRect(a, b, film::kEdge, radius, 0, 1.0f);
 }
 
+void Card(ImDrawList* d, ImVec2 a, ImVec2 b, float u, float radius) {
+  if (radius <= 0) radius = 2 * u;
+  Shadow(d, a, b, u, radius, 22);
+  if (MenuArtDir().empty() || !Art(d, "paper", a, b, true)) d->AddRectFilled(a, b, paper::kFill, radius);
+  d->AddRect(a, b, IM_COL32(34, 36, 27, 40), radius, 0, 1.0f);
+  if (ChristmasLight() && b.x - a.x > 120 * u && b.y - a.y > 80 * u) ChristmasTop(d, a, b, u, false);  // snow on its top
+}
+
+void Sheet(ImDrawList* d, ImVec2 a, ImVec2 b, float u) { kFieldGlass ? Card(d, a, b, u) : Glass(d, a, b, u); }
+
 void Plate(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool hovered) {
-  const float radius = 4 * u;
+  const float radius = (kFieldGlass ? 2.5f : 4) * u;
   d->AddRectFilled(ImVec2(a.x, a.y + 2 * u), ImVec2(b.x, b.y + 3 * u), IM_COL32(10, 20, 30, 40), radius);
-  d->AddRectFilled(a, b, hovered ? IM_COL32(40, 42, 44, 200) : glass::kPlate, radius);
+  d->AddRectFilled(a, b, hovered ? (kFieldGlass ? IM_COL32(52, 56, 42, 215) : IM_COL32(40, 42, 44, 200)) : glass::kPlate, radius);
   d->AddRect(a, b, glass::kPlateEdge, radius, 0, 1.0f);
 }
 
 void SelectedRow(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool dark) {
+  if (kFieldGlass) {  // the released menus' selection: the field's green, the red tab, its darker under edge
+    (void)dark;
+    d->AddRectFilled(ImVec2(a.x, a.y + 2.5f * u), ImVec2(b.x, b.y + 2.5f * u), glass::kYellowShadow, 2 * u);
+    d->AddRectFilled(a, b, glass::kSelect, 2 * u);
+    d->AddRectFilled(a, ImVec2(a.x + 4.5f * u, b.y), kStamp, 2 * u, ImDrawFlags_RoundCornersLeft);
+    return;
+  }
   const float radius = 4 * u;
   d->AddRectFilled(a, b, dark ? film::kSelect : glass::kSelect, radius);
   d->AddRect(a, b, dark ? IM_COL32(242, 194, 48, 128) : IM_COL32(200, 150, 20, 150), radius, 0, 1.4f * u);
@@ -1349,27 +1457,43 @@ void SelectedRow(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool dark) {
 bool PrimaryButton(ImDrawList* d, ImVec2 a, ImVec2 b, float u, Style style, Button button, const std::string& key,
                    const std::string& label, float size) {
   const bool hover = ImGui::IsMouseHoveringRect(a, b);
-  const float radius = 4 * u, h = b.y - a.y;
-  d->AddRectFilled(ImVec2(a.x, a.y + 3 * u), ImVec2(b.x, b.y + 4 * u), IM_COL32(120, 90, 0, 60), radius);
-  d->AddRectFilled(a, b, hover ? glass::kYellowHover : glass::kYellow, radius);
-  d->AddRect(a, b, IM_COL32(30, 27, 22, 64), radius, 0, 1.0f);
+  const float radius = (kFieldGlass ? 2 : 4) * u, h = b.y - a.y;
+  if (kFieldGlass) {
+    d->AddRectFilled(ImVec2(a.x, a.y + 4 * u), ImVec2(b.x, b.y + 4 * u), glass::kYellowShadow, radius);
+    d->AddRectFilled(a, b, hover ? glass::kYellowHover : glass::kYellow, radius);
+  } else {
+    d->AddRectFilled(ImVec2(a.x, a.y + 3 * u), ImVec2(b.x, b.y + 4 * u), IM_COL32(120, 90, 0, 60), radius);
+    d->AddRectFilled(a, b, hover ? glass::kYellowHover : glass::kYellow, radius);
+    d->AddRect(a, b, IM_COL32(30, 27, 22, 64), radius, 0, 1.0f);
+  }
   const float gh = std::min(h * 0.5f, 22 * u);
   const float gw = Glyph(nullptr, style, button, key, ImVec2(0, 0), gh, false);
+  if (kFieldGlass && GameFontReady(GameFont::kHeadline)) {  // the label in the brush lettering, as the released buttons
+    float cap = std::min(size * u * 0.78f, h * 0.36f);
+    const float room = b.x - a.x - gw - 3 * 12 * u;
+    if (const float tw = GameTextWidth(GameFont::kHeadline, cap, label); tw > room && tw > 0) cap *= room / tw;
+    const float tw = GameTextWidth(GameFont::kHeadline, cap, label);
+    const float x0 = a.x + (b.x - a.x - gw - 12 * u - tw) * 0.5f;
+    Glyph(d, style, button, key, ImVec2(x0, (a.y + b.y) * 0.5f), gh);
+    GameText(d, GameFont::kHeadline, cap, ImVec2(x0 + gw + 12 * u, (a.y + b.y) * 0.5f - cap * 0.5f), glass::kOnYellow, label);
+    return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+  }
   float s = size * u;
   const float room = b.x - a.x - gw - 3 * 12 * u;
   if (const float tw = SpacedWidth(g_fonts.ui_bold, s, label, 0.5f * u); tw > room && tw > 0) s *= room / tw;
   const float tw = SpacedWidth(g_fonts.ui_bold, s, label, 0.5f * u);
   const float x0 = a.x + (b.x - a.x - gw - 10 * u - tw) * 0.5f;
   Glyph(d, style, button, key, ImVec2(x0, (a.y + b.y) * 0.5f), gh);
-  Spaced(d, g_fonts.ui_bold, s, ImVec2(x0 + gw + 10 * u, (a.y + b.y) * 0.5f - s * 0.62f), glass::kInk, label, 0.5f * u);
+  Spaced(d, g_fonts.ui_bold, s, ImVec2(x0 + gw + 10 * u, (a.y + b.y) * 0.5f - s * 0.62f), glass::kOnYellow, label, 0.5f * u);
   return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 }
 
 void Track(ImDrawList* d, ImVec2 a, ImVec2 b, float fraction, bool dark) {
   const float radius = (b.y - a.y) * 0.5f;
-  d->AddRectFilled(a, b, dark ? IM_COL32(245, 241, 230, 31) : IM_COL32(30, 27, 22, 31), radius);
+  d->AddRectFilled(a, b, IM_COL32(245, 241, 230, 31), radius);  // light and dark glass alike now
   const float x = a.x + (b.x - a.x) * std::clamp(fraction, 0.0f, 1.0f);
-  if (x > a.x + 1) d->AddRectFilled(a, ImVec2(x, b.y), dark ? glass::kYellow : IM_COL32(217, 164, 0, 255), radius);
+  if (x > a.x + 1)
+    d->AddRectFilled(a, ImVec2(x, b.y), kFieldGlass ? kGreenBright : dark ? glass::kYellow : IM_COL32(217, 164, 0, 255), radius);
 }
 
 }  // namespace bf1943::kit

@@ -53,6 +53,12 @@ void DumpThreads() {
 
 }  // namespace
 
+// The hang watchdog's (crash_report.cpp, perf-win 17 Dec 2026): every guest thread's stack now, with why.
+void DevDumpStacksNow(const char* why) {
+  REXLOG_INFO("BF STACKS sample ({})", why ? why : "");
+  DumpThreads();
+}
+
 void StartStackSampler() {
   const char* v = std::getenv("BF_DEV_STACKS");
   if (!v || !*v) return;

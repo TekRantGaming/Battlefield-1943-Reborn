@@ -369,8 +369,17 @@ class Listener : public rex::ui::WindowInputListener {
         bf1943::comms::Typing())
       return;
     // A move of two counts or more is the player's (a hand resting on the mouse jitters by one): the HUD's prompts
-    // show keys (game_menu.cpp NoteMatchDevice).
-    if (std::fabs(e.dx()) + std::fabs(e.dy()) >= 2.0f) bf1943::NoteMatchDevice(true);
+    // show keys (game_menu.cpp NoteMatchDevice). Since 17 Dec 2026 the switch notice and the controller's rumble follow
+    // it too (input_device.cpp), so a nudge no longer counts: 48 counts of such moves in a quarter of a second do (a
+    // look round is hundreds; a bumped desk a few).
+    if (const float moved = std::fabs(e.dx()) + std::fabs(e.dy()); moved >= 2.0f) {
+      static Clock::time_point window{};
+      static float travel = 0;
+      const Clock::time_point now = Clock::now();
+      if (now - window > std::chrono::milliseconds(250)) window = now, travel = 0;
+      travel += moved;
+      if (travel >= 48.0f) bf1943::NoteMatchDevice(true);
+    }
     if (bf1943::freecam::TakeMouse(e.dx(), e.dy())) return;  // the admin's free camera looks (free_cam.cpp)
     // The vertical speed against the horizontal (N5, docs/native-input.md; Bad Company 2's MouseSensitivityY beside
     // its X): on foot, in vehicles and in planes alike.

@@ -268,6 +268,11 @@ std::string BuildLine() {
                      REXGLUE_VERSION_STRING);
 }
 
+std::string BuildCommit(bool* dirty) {
+  if (dirty) *dirty = BF_GIT_DIRTY;
+  return BF_GIT_COMMIT;
+}
+
 // ---- SDL's events
 
 namespace {

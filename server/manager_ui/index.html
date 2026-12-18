@@ -423,6 +423,8 @@ header { background: url(logo) right center / contain no-repeat, #111; }
       <span id="e-ctf-map"></span>
     </div>
   </div>
+  <label class="field"><span>Event tag in the server browser</span><select id="e-event-tag"><option value="">None</option><option value="event">Event</option><option value="community">Community event</option></select>
+    <small class="hint">A tag beside your server's name in the game's server browser, for a match night or anything special you are running. It also shows with the Events only filter. Applies when the server starts again.</small></label>
   <p class="hint" id="e-event-note"></p>
   <label class="check"><input type="checkbox" id="e-balance"><span>Team balance<br><small>When one team has 2 or more players more for 20 seconds, a player who has died on it moves to the other team, with no points lost. A Change Team that would make the teams uneven is refused.</small></span></label>
   <div id="e-classic-box">
@@ -610,7 +612,8 @@ function renderServers() {
   // How the game's browser lists it (1 Dec 2026): Classic, or Reborn Operations (its rounds, or a customised world).
   const kinds = state.config.servers.map(x => x.christmas ? 'Christmas Event'
     : x.event === 'reborn_ops' ? 'Reborn Operations' + (x.ctf ? ', Capture the Flag (early access)' : '')
-    : x.custom_world ? 'Reborn Operations: your own world' : 'Classic');
+    : x.custom_world ? 'Reborn Operations: your own world' : 'Classic')
+    + (x.event_tag === 'community' ? ', tagged Community event' : x.event_tag === 'event' ? ', tagged Event' : ''));
   sync(list, [shown, limits, ticks, kinds, state.night_ops, state.tick], () => state.servers.map(sv => {
     const facts = h('div', { class: 'facts' });
     if (sv.state === 'running' || sv.state === 'starting') {
@@ -812,6 +815,7 @@ function openEdit(n) {
   const times = Array.isArray(sv.times) && sv.times.length ? sv.times : sv.night ? ['night'] : sv.daybreak ? ['dawn'] : ['night', 'dawn'];
   $('e-event').value = sv.christmas === true && state.night_ops ? 'christmas' : reborn || (own && state.night_ops) ? 'reborn_ops' : ''; $('e-reborn-world').value = own ? 'own' : 'rounds';
   $('e-ctf').checked = sv.ctf === true;
+  $('e-event-tag').value = ['event', 'community'].includes(sv.event_tag) ? sv.event_tag : '';
   for (const t of TIMES) $('e-time-' + t).checked = times.includes(t);
   $('e-rotation').value = ['deck', 'alternate', 'list'].includes(sv.rotation) ? sv.rotation : 'deck'; $('e-event-coral').checked = sv.event_coral === true;
   drawRounds((Array.isArray(sv.rounds) ? sv.rounds : []).map(parseRound));
@@ -900,7 +904,7 @@ function eventFields() {
   // only on a Reborn Operations server with the list rotation).
   const rounds = readRounds().map(r => r.key + (r.time ? ':' + r.time : ''));
   const xmas = christmasKind();
-  return { event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, ctf: rebornKind() && $('e-ctf').checked && state.platform !== 'linux', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
+  return { event_tag: $('e-event-tag').value, event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, ctf: rebornKind() && $('e-ctf').checked && state.platform !== 'linux', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
            night: reborn && t.length === 1 && t[0] === 'night', daybreak: reborn && t.length === 1 && t[0] === 'dawn' };
 }
 // A list rotation's own rounds (manager.py clean_config "rounds"; Community Night 1's "wake:night", "custom:tanksonly:plain"):

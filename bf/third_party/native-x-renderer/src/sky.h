@@ -348,6 +348,10 @@ class Sky {
     bool puddles = false;                            // the fog pass draws D433's puddles
   };
   bool ParticleWorld(ParticleWorldNow& out) const;
+  // D1951: how many times the fog pass has set its constants (ParticleWorld's), so a caller can tell whether they are
+  // this frame's: once the fog pass stops (the sky and the weather system off, as on a Classic server) they are the last
+  // world's, its snow or rain still falling in them.
+  uint64_t FogConstantsMade() const { return fog_constants_made_; }
   // D503: the wind at the eye as the fog pass last had it (m/s, x y z); false before the first pass.
   bool WindNow(float out[3]) const;
   bool BlockerDue(uint64_t frame) const;
@@ -645,6 +649,7 @@ class Sky {
   uint64_t fog_check_count_ = 0;
   std::vector<uint8_t> last_fill_;
   std::vector<uint8_t> last_fog_;  // D434: the fog pass's last constants (Sky::ParticleWorld)
+  uint64_t fog_constants_made_ = 0;  // D1951: last_fog_ set so many times (FogConstantsMade)
  public:
   // D190: the sea's draws drawn again (DrawPath::DrawGlassMask, sea), for the fog pass's reflection: where the sea
   // is (its depth; 0 elsewhere), with its share of its texture. Null: the sea's plane alone.

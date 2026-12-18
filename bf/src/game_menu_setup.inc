@@ -44,7 +44,10 @@
     const ImVec2 ra = st.P(43, 91), rb = st.P(395, 659);
     kit::Glass(d, ra, rb, st.u, gl::kTintList);
     kit::Spaced(d, f.typed, st(10.5f), ImVec2(ra.x + st(20), ra.y + st(16)), gl::kInk2, TR("FIRST START \xC2\xB7 ABOUT FOUR MINUTES"), 0);
-    kit::PixelText(d, f.ui_bold, st(28), ImVec2(ra.x + st(19), ra.y + st(30)), gl::kInk, kit::Sentence(TR("SETUP")).c_str());
+    if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline))  // version B: the brush
+      kit::GameText(d, kit::GameFont::kHeadline, st(22), ImVec2(ra.x + st(20), ra.y + st(36)), gl::kInk, TR("SETUP"));
+    else
+      kit::PixelText(d, f.ui_bold, st(28), ImVec2(ra.x + st(19), ra.y + st(30)), gl::kInk, kit::Sentence(TR("SETUP")).c_str());
     float y = ra.y + st(80);
     const float h = st(46);
     for (int i = 0; i < kSetupSteps; ++i) {
@@ -71,7 +74,7 @@
     kit::Spaced(d, f.typed, st(9.5f), ImVec2(ra.x + st(20), rb.y - st(36)), gl::kInk3, TR("NOTHING IS SENT ANYWHERE."), 0);
     kit::Spaced(d, f.typed, st(9.5f), ImVec2(ra.x + st(20), rb.y - st(21)), gl::kInk3, TR("NO GAME FILES ARE INCLUDED."), 0);
     const SetupPanel p{st.P(416, 91), st.P(1237, 659)};
-    kit::Glass(d, p.a, p.b, st.u);
+    kit::Sheet(d, p.a, p.b, st.u);  // version B: paper, the pages' own ink (as the released setup)
     MenuFoot(d, st);
     return p;
   }
@@ -105,7 +108,7 @@
       else d->AddRect(n0, n1, cur ? kit::kInk : kit::kKhakiDim, 0, 0, 1.0f);
       const std::string num = std::to_string(n);
       const float nw = kit::TextWidth(f.ui_bold, st(11.5f), num);
-      d->AddText(f.ui_bold, st(11.5f), ImVec2((n0.x + n1.x - nw) * 0.5f, n0.y + st(2.5f)), done ? kit::kCream : cur ? kit::kInk : kit::kKhakiDim,
+      kit::AddText(d, f.ui_bold, st(11.5f), ImVec2((n0.x + n1.x - nw) * 0.5f, n0.y + st(2.5f)), done ? kit::kCream : cur ? kit::kInk : kit::kKhakiDim,
                  num.c_str());
       kit::GameText(d, kit::GameFont::kHeadlineMedium, st(12), ImVec2(a.x + st(52), a.y + st(8)),
                     cur ? kit::kInk : done ? kit::kKhaki : kit::kKhakiDim, TR(kSetupRows[i].name));
@@ -161,7 +164,7 @@
     y += st(20) + st(12);
     const float wrap = b.x - a.x - st(40);
     if (!strong.empty()) {
-      d->AddText(f.ui_bold, st(13), ImVec2(a.x + st(20), y), kit::kInk, strong.c_str());
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(a.x + st(20), y), kit::kInk, strong.c_str());
       y += st(22);
     }
     y += kit::Wrapped(d, f.ui, st(13.25f), ImVec2(a.x + st(20), y), kit::kInk, text, wrap) + st(8);
@@ -283,11 +286,11 @@
       const ImVec2 m(r0.x + st(26), r0.y + rh * 0.5f);  // the chosen one's ring
       d->AddCircle(m, st(7), ink, 20, st(1.8f));
       if (chosen) d->AddCircleFilled(m, st(3.5f), ink, 16);
-      d->AddText(f.ui_bold, st(13), ImVec2(r0.x + st(46), r0.y + (rh - st(13) * 1.45f) * 0.5f), ink, TR(kOptions[i].second));
+      kit::AddText(d, f.ui_bold, st(13), ImVec2(r0.x + st(46), r0.y + (rh - st(13) * 1.45f) * 0.5f), ink, TR(kOptions[i].second));
       if (i == 0) {
         const std::string now = TRF("Now: {}", TR(kit::StyleName(kit::StyleFor("auto", device_ == Device::kKeyboard))));
         const float nw = kit::TextWidth(f.ui, st(11.5f), now);
-        d->AddText(f.ui, st(11.5f), ImVec2(r1.x - st(14) - nw, r0.y + (rh - st(10) * 1.45f) * 0.5f), sel ? kit::kCream : kit::kInkFaint, now.c_str());
+        kit::AddText(d, f.ui, st(11.5f), ImVec2(r1.x - st(14) - nw, r0.y + (rh - st(10) * 1.45f) * 0.5f), sel ? kit::kCream : kit::kInkFaint, now.c_str());
       }
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
     }

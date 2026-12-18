@@ -60,12 +60,17 @@
   double modes_error_at_ = -100;  // when it was shown (ImGui's clock)
   double modes_error_seen_ = 0;   // the menu_error_at_ last taken from Quick Play (it sets menu_error_ for Home)
 
-  // Opens the page: from Home's or the main menu's Quick Play and Server Browser. Builds without Night Ops have only
-  // one kind of server: straight on, as before.
+  // Opens the page: from Home's or the main menu's Quick Play (Server Browser goes straight to the list, below). Builds
+  // without Night Ops have only one kind of server: straight on, as before.
   void OpenModes(bool quick) {
     if (!kNightOps) return quick ? QuickPlay() : OpenBrowser();
     // "Two ways to play" first, once, for a player whose first start came before it (game_menu_briefing.inc).
     if (!BriefingHeard() && BriefingOnEntry()) return OpenBriefing(false, quick);
+    // Server Browser: straight to the one list, its kinds a filter at its left (TekRantGaming, 18 Dec 2026: "we no
+    // longer need this pop-up selection screen to come up when clicking into the server browser, as we have unified the
+    // server browser ... Although I do find it still has use potentially for the quick play"). The kind chosen last
+    // in the list stays chosen; Back goes to the menu.
+    if (!quick) return OpenBrowser();
     page_ = Page::kModes, modes_quick_ = quick, modes_error_.clear(), modes_error_seen_ = menu_error_at_;
     modes_row_ = std::clamp(modes_row_, 0, ModeCount() - 1);
     if (!list_.asked() || list_.servers().empty()) list_.RefreshNow();  // the counts on the cards
@@ -244,7 +249,7 @@
       } else {
         const std::string count = online_ok || list_.asked() ? std::to_string(players[i]) : "-";
         const float csz = st(26);
-        d->AddText(f.ui_bold, csz, ImVec2(fx, fy - csz * 0.72f), ink, count.c_str());
+        kit::AddText(d, f.ui_bold, csz, ImVec2(fx, fy - csz * 0.72f), ink, count.c_str());
         fx += kit::TextWidth(f.ui_bold, csz, count) + st(8);
         kit::Spaced(d, f.typed, st(8.33f), ImVec2(fx, fy - st(9.5f)), faint, players[i] == 1 ? TR("PLAYER") : TR("PLAYERS"), st(2));
         kit::Spaced(d, f.typed, st(8.33f), ImVec2(fx, fy + st(1)), faint,
@@ -269,7 +274,7 @@
       const ImVec2 e0(st.P(640, 0).x - tw * 0.5f - st(14), st.P(0, 636).y), e1(st.P(640, 0).x + tw * 0.5f + st(14), st.P(0, 656).y);
       d->AddRectFilled(e0, e1, kit::kStrip);
       d->AddRectFilled(e0, ImVec2(e0.x + st(4), e1.y), kit::kStamp);
-      d->AddText(f.ui_bold, st(13.5f), ImVec2(e0.x + st(14), e0.y + (st(20) - st(13.5f) * 1.45f) * 0.5f), kit::kStripText, modes_error_.c_str());
+      kit::AddText(d, f.ui_bold, st(13.5f), ImVec2(e0.x + st(14), e0.y + (st(20) - st(13.5f) * 1.45f) * 0.5f), kit::kStripText, modes_error_.c_str());
     }
     if (edit || in.view) return BeginAccount(false);
     if (in.back) return BackFromModes();

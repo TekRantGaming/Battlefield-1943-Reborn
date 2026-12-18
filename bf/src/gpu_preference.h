@@ -4,6 +4,9 @@
 // pages; the Xenos plugin's D3D12 or Vulkan one in developer builds) and NativeXRenderer's own Vulkan device, which
 // takes the same vulkan_device (bf/third_party/native-x-renderer/src/device.cpp, D161).
 
+#include <cstdint>
+#include <string>
+
 namespace bf1943 {
 
 enum class GpuApi { kD3D12, kVulkan };
@@ -13,5 +16,18 @@ enum class GpuApi { kD3D12, kVulkan };
 // value is applied as a command-line value so it is never written to a settings file (adapter numbers change when a
 // GPU is added or removed). Logs the choice and the adapter list.
 void PreferHighPerformanceGpu(GpuApi api);
+
+// The GPU the game's Vulkan device is made on (recommended settings, hardware_info.cpp): the device `player_choice`
+// names (vulkan_device >= 0), else the high-performance choice above. The devices are listed once per process (this
+// and PreferHighPerformanceGpu share the list), so asking costs nothing more at a start. False when Vulkan lists none.
+struct VulkanGpu {
+  int index = -1;
+  std::string name;
+  uint32_t vendor_id = 0, device_id = 0;
+  uint32_t api_version = 0, driver_version = 0;
+  int type = 0;               // VkPhysicalDeviceType: 1 integrated, 2 discrete, 3 virtual, 4 CPU
+  uint64_t local_memory = 0;  // the largest device-local heap, bytes
+};
+bool GameVulkanGpu(int player_choice, VulkanGpu* out);
 
 }  // namespace bf1943
