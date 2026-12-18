@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.4.8.12 (18 December 2026): an update
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Settings**
+- **New settings layout:** seven tabs (Display, Graphics, Audio, Controls, Gameplay, Accessibility, Diagnostics), with
+  Graphics as a preset strip and four pages, and a search box.
+- **Controller:** Y applies and X restores the defaults on the graphics pages, and leaving with changes waiting asks
+  whether to apply them.
+- **Fewer restarts:** transparent edges, the sharpening filter and shadow quality now change at once. What still needs a
+  restart says so.
+- **Recommended for your hardware:** the game reads your graphics card, processor and screen, and recommends a graphics
+  preset for them. A new install, and this update's first start, set the graphics preset to it once; your display,
+  frame rate, controls, audio, accessibility and gameplay settings are kept. Nothing leaves your PC.
+
+**Accessibility**
+- **Reduce flashing lights** (all of these are in Settings > Accessibility): storm lightning, muzzle flashes and explosions turned down, and a limit on how fast the
+  picture may brighten.
+- **Colour vision:** team, enemy, squad and flag colours for protanopia, deuteranopia and tritanopia, and a colour
+  filter for the whole picture.
+- **Sound visualiser:** the direction and rough distance of gunfire, explosions, footsteps and vehicles, drawn around
+  the crosshair.
+- **Mono audio:** left and right mixed into one.
+- **Head bob:** Original, Medium or Low. By HollywoodExplorer.
+
+**New**
+- **A built-in benchmark** (Main menu > Benchmark): a scripted run with a real bot battle on real maps, about 2.5
+  minutes, with a report of your frame rates and what held them back.
+- **A new look:** dark glass menus with readable text across the whole front end, the news window with pictures, and
+  the pause map for every map, custom ones included.
+- **Server Browser:** opens straight to the list, works fully by controller, and shows bots as "(62) 0/64" with a Bots
+  column. Events and community nights can be pinned to the top, and servers can be tagged **Event** or **Community
+  event**.
+- **Controller or keyboard:** a small notice when you switch, and the controller's rumble stops while you play on
+  keyboard and mouse.
+- **The game's new icon**, by Retro (retrojimmyx on our Discord).
+- **Smarter bots:** the newest learning from the official servers, now with Coral Sea and Tanks Only.
+
+**Faster**
+- **Smoother frames:** 1% lows up to 12 % higher with a frame limit and up to 23 % higher when the graphics card is
+  the limit; smoother frame pacing on Linux.
+- **No hitch when rain starts** (the 30 to 55 ms frames are gone), and cheaper lights at night.
+- **Fewer shaders to build:** more of them come ready made with the game.
+
+**Weather and sky**
+- **Snow:** no longer vanishes on the carriers and bridges while shots are fired, a light speckle of snow on decks and
+  bridges, softer edges, and none on tank tracks or under vehicles.
+- **Clouds:** low, middle and high clouds chosen by the weather, lit by their height at sunset and by the moon at night;
+  steadier clouds in flight, and the high cirrus no longer cuts off into tiles and wedges.
+- **Rain** shows its rings on the sea, and lightning without a storm strikes in the same place for every player.
+- **Sea reflections:** a swell, and the far sea's reflection spread by its ripples, with no hard line at the horizon.
+- Weather, snow and cloud work by ThatZaliaSGuy.
+
+**Fixes**
+- **Classic is classic:** no rain or snow falls on a Classic round from the last server's weather.
+- **Capture the Flag:** the frame rate no longer drops while you hold the flag, and a capture shows **FLAG CAPTURE +30**
+  instead of its text key. By ThatZaliaSGuy.
+- **No crash after several level changes** in a match with bots.
+- **Fewer flickers and broken frames** on some graphics cards.
+- **Linux:** the game guards against a rare crash the servers were already protected from.
+- **Antivirus:** one antivirus engine wrongly flagged the game's program; it no longer does.
+- General bug fixes.
+
 ## 0.4.8.11 (15 December 2026): the Christmas hotfix
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your

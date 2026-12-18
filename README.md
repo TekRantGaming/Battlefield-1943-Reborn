@@ -19,7 +19,7 @@
 
 <a href="https://recomplauncher.com/game/battlefield-1943-reborn"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="44"></picture></a>
 
-**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04811)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
+**[Get started](#getting-started)** &nbsp;·&nbsp; **[What's new](#new-in-04812)** &nbsp;·&nbsp; **[Play online](#playing-online)** &nbsp;·&nbsp; **[Settings](#controls-and-settings)** &nbsp;·&nbsp; **[Host a server](#hosting-a-server)** &nbsp;·&nbsp; **[Help](#fixing-problems)** &nbsp;·&nbsp; **[Credits](#for-the-record)**
 
 </div>
 
@@ -50,6 +50,19 @@ run. It is **free, unofficial and open source**, and it ships **no game files**:
 <td valign="top"><img src="docs/images/readme/icons/update.png" width="40" alt=""><br><b>Updates itself</b><br>At every start, checked against the release's checksums. Add it to Steam with one click.</td>
 </tr>
 </table>
+
+<a name="new-in-04812"></a>
+
+## New in 0.4.8.12
+
+Released on **18 December 2026**. Your game updates itself to it at its next start.
+
+| | | |
+| :--- | :--- | :--- |
+| <img src="docs/images/readme/icons/sliders.png" width="36" alt=""><br>**New settings**<br>Seven tabs with a search box, full controller use, fewer restarts, and a graphics preset recommended for your graphics card, processor and screen. | <img src="docs/images/readme/icons/star.png" width="36" alt=""><br>**Accessibility**<br>Reduce flashing lights, colour vision palettes and filter, a sound visualiser, mono audio, and head bob by [@HollywoodExplorer](https://github.com/HollywoodExplorer). | <img src="docs/images/readme/icons/chart.png" width="36" alt=""><br>**A built-in benchmark**<br>Main menu > Benchmark: a scripted run with a real bot battle in about 2.5 minutes, and a report of your frame rates. |
+| <img src="docs/images/readme/icons/screen.png" width="36" alt=""><br>**A new look**<br>Dark glass menus with readable text, a Server Browser that opens straight to the list and works fully by controller, pinned events and event tags. | <img src="docs/images/readme/icons/storm.png" width="36" alt=""><br>**Weather and sky**<br>Better snow, clouds by the weather up to the cirrus, rain rings on the sea, by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy); a swell on the sea and Classic without weather. | <img src="docs/images/readme/icons/bolt.png" width="36" alt=""><br>**Faster and fixed**<br>Smoother frames, no hitch when rain starts, smarter bots, fewer flickers, the game's new icon by Retro, and general bug fixes. |
+
+The full list: [CHANGELOG.md](CHANGELOG.md).
 
 <a name="new-in-04811"></a>
 
