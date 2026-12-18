@@ -252,6 +252,9 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       constant_gain = 1.0f;
     }
     s.master_applied = master_target;
+    if (settings_.mono.Get()) {  // (Battlefield 1943 Reborn patch, D1241: Accessibility > Mono audio)
+      FoldMono(s.planar.data(), rex::apu::kAudioChannelSamples);
+    }
 
     if (out_channels == rex::apu::kAudioFrameChannels) {
       const SurroundWeights weights{static_cast<f32>(settings_.center.Get()),

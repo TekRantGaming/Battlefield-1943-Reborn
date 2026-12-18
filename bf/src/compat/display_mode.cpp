@@ -100,6 +100,27 @@ DisplayMode GetDesktopDisplayMode(int monitor, const Window* window) {
   return mode ? ToPixels(*mode) : DisplayMode{};
 }
 
+bool DesktopPixelsAnyTime(int monitor, int* width, int* height, float* content_scale) {
+  *width = *height = 0;
+  if (content_scale) *content_scale = 1.0f;
+  const bool running = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+  if (!running) {
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");  // as the SDK's own start of SDL's video (sdl3_ui_driver.cpp)
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return false;
+  }
+  const SDL_DisplayID id = DisplayFor(monitor, nullptr);
+  if (const SDL_DisplayMode* mode = id ? SDL_GetDesktopDisplayMode(id) : nullptr) {
+    const DisplayMode px = ToPixels(*mode);
+    *width = px.width, *height = px.height;
+  }
+  if (content_scale && id) {
+    const float s = SDL_GetDisplayContentScale(id);
+    if (s > 0.0f) *content_scale = s;
+  }
+  if (!running) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+  return *width > 0 && *height > 0;
+}
+
 DisplayMode GetCurrentDisplayMode(int monitor, const Window* window) {
   const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(DisplayFor(monitor, SdlWindowOf(window)));
   return mode ? ToPixels(*mode) : DisplayMode{};

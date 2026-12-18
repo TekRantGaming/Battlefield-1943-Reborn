@@ -145,6 +145,7 @@ add_library(native_x_renderer STATIC
     src/wet_bake.cpp  # D470: the mesh's frame in the wet copies' texture space
     src/fsr_source.cpp
     src/motion_blur.cpp
+    src/screen_comfort.cpp  # D1201, D1211: reduce flashing lights, colour vision
     src/taa.cpp
     src/xess.cpp
     src/motion.cpp

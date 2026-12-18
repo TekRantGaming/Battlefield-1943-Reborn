@@ -850,7 +850,7 @@
     const float drawn = std::max(size, 16.0f), k = size / drawn;
     const float w = kit::TextWidth(font, drawn, t);
     const int start = d->VtxBuffer.Size;
-    d->AddText(font, drawn, ImVec2(c.x - w * 0.5f, c.y - drawn * 0.72f), col, t);
+    kit::AddText(d, font, drawn, ImVec2(c.x - w * 0.5f, c.y - drawn * 0.72f), col, t);
     if (k < 1)
       for (int i = start; i < d->VtxBuffer.Size; ++i)
         d->VtxBuffer[i].pos = ImVec2(c.x + (d->VtxBuffer[i].pos.x - c.x) * k, c.y + (d->VtxBuffer[i].pos.y - c.y) * k);
@@ -1230,7 +1230,7 @@
         kit::Spaced(d, f.typed, st(8), ImVec2(c0.x + st(21), y + st(5)), kit::kInkSection, TR(key), st(1.8f));
         const char* shown = TR(value);
         const float vw = kit::TextWidth(f.ui_bold, st(12), shown);
-        d->AddText(f.ui_bold, st(12), ImVec2(c1.x - st(21) - vw, y), kit::kInk, shown);
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(c1.x - st(21) - vw, y), kit::kInk, shown);
         d->AddLine(ImVec2(c0.x + st(21), y + st(24)), ImVec2(c1.x - st(21), y + st(24)), kit::kRule, 1.0f);
         y += st(30);
       }
@@ -1263,7 +1263,7 @@
     kit::Spaced(d, f.typed, st(9.5f), ImVec2(ra.x + st(20), py), kit::kKhakiDim, TR("YOUR DEVICES"), st(2));
     const bool keyboard = KeyboardLast();
     auto device_row = [&](float yy, const char* name, bool last, bool open) {
-      d->AddText(f.ui, st(11.5f), ImVec2(ra.x + st(20), yy), open ? kit::kCream : kit::kKhakiText, name);
+      kit::AddText(d, f.ui, st(11.5f), ImVec2(ra.x + st(20), yy), open ? kit::kCream : kit::kKhakiText, name);
       if (last) {
         const std::string last_used = TR("LAST USED");
         const float tw = kit::SpacedWidth(f.typed, st(8), last_used, st(1.6f));

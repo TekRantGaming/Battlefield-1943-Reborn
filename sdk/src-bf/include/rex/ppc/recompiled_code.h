@@ -90,13 +90,26 @@ extern const PPCFuncMapping kPPCFuncMappings[];
 #if REX_PLATFORM_MAC
 #define REX_RECOMPILED_CODE_SECTION \
   __attribute__((section("__TEXT,__rexguest,regular,pure_instructions")))
+#elif REX_PLATFORM_WIN32
+// Windows (Battlefield 1943 Reborn, 18 Dec 2026): inside .text, as a grouped part the linker sorts by the name after
+// "$": the begin marker ($a), the recompiled code ($m), the end marker ($z), as the C runtime's .CRT$XCA..XCZ tables.
+// It was an executable section of its own, "rexguest", until then: an unusual executable section is a packer's mark
+// to some scanners (Gridinsoft's "Trojan.Heur!.02056023" on bf1943.exe 0.4.8.9 to 0.4.8.12-test9, gone with only that
+// section renamed).
+#define REX_RECOMPILED_CODE_SECTION __attribute__((section(".text$rexguest$m")))
 #else
 #define REX_RECOMPILED_CODE_SECTION __attribute__((section("rexguest")))
 #endif
 
 #if REX_PLATFORM_WIN32
-/** The PE header of the image that holds the reference. */
-extern "C" const char __ImageBase;
+/** The first byte before the recompiled code (never called; its body differs from the end's, so nothing folds them). */
+extern "C" __attribute__((section(".text$rexguest$a"), used, noinline)) inline int rex_recompiled_code_begin_mark() {
+  return 0x52455842;
+}
+/** The first byte after the recompiled code (never called). */
+extern "C" __attribute__((section(".text$rexguest$z"), used, noinline)) inline int rex_recompiled_code_end_mark() {
+  return 0x5245585A;
+}
 #elif REX_PLATFORM_MAC
 extern "C" const ::rex::u8 rex_recompiled_code_begin __asm("section$start$__TEXT$__rexguest");
 extern "C" const ::rex::u8 rex_recompiled_code_end __asm("section$end$__TEXT$__rexguest");
@@ -115,7 +128,10 @@ extern "C" __attribute__((weak, visibility("hidden"))) const ::rex::u8 __stop_re
  * @endcode
  */
 #if REX_PLATFORM_WIN32
-#define REX_RECOMPILED_CODE() ::rex::platform::FindImageSection(&__ImageBase, "rexguest")
+#define REX_RECOMPILED_CODE()                                                                    \
+  ::std::span<const ::rex::u8>(                                                                  \
+      reinterpret_cast<const ::rex::u8*>(&rex_recompiled_code_begin_mark),                       \
+      reinterpret_cast<const ::rex::u8*>(&rex_recompiled_code_end_mark))
 #elif REX_PLATFORM_MAC
 #define REX_RECOMPILED_CODE() \
   ::std::span<const ::rex::u8>(&rex_recompiled_code_begin, &rex_recompiled_code_end)

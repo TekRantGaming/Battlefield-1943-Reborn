@@ -24,6 +24,15 @@ updates, the game's files, the logs.
     manager.py promote <host key> [--note TEXT]  that host's servers listed with the Reborn ones, marked
                                                  TRUSTED COMMUNITY SERVER
     manager.py demote <host key> | promoted      back to the Community tab; the promoted list
+    manager.py pin "<server name, game number or address:port>" [--note TEXT] [--hours 24 | --until "2026-12-24 22:00"]
+                                                 that server at the very top of every game's browser, in a Pinned group
+                                                 of its own (an event, a community night); over by itself at its end
+                                                 (--hours 0: until unpinned); --note: a line the players see on it
+    manager.py unpin <name, game number or all> | pinned
+                                                 the pin off now; the pinned servers and their ends
+    manager.py tag <server number> event | community | none
+                                                 an event tag beside the server's name in every game's browser (Event,
+                                                 Community event); from its next start (manager.py restart <n>)
     manager.py maintenance on --preset deploy [--minutes 15] [--allow ADDRESS]
     manager.py maintenance on --text "Back after the new maps are in" | off | status
                                                  maintenance mode on the machine that runs the main backend: new joins
@@ -243,6 +252,9 @@ MAINTENANCE_FILE = os.path.join(DATA, 'maintenance.json')
 # Promoted community servers (TekRantGaming, 16 Nov 2026): their host keys, read by our own main backend
 # (plasma.py --promoted-file, Promoted) within seconds of a change. manager.py promote, demote, promoted.
 PROMOTED_FILE = os.path.join(DATA, 'promoted_servers.json')
+# Servers pinned to the top of every game's browser (TekRantGaming, 18 Dec 2026: events and community nights), read by
+# the main backend (plasma.py --pinned-file, Pinned) within seconds of a change. manager.py pin, unpin, pinned.
+PINNED_FILE = os.path.join(DATA, 'pinned_servers.json')
 # What the main backend last told this host (1 Dec 2026): whether it is a Trusted Community Server's (Manager.trust_known).
 TRUST_FILE = os.path.join(DATA, 'trusted_host.json')
 # Moderation (server/bans.py, docs/MODERATION.md): this manager's own ban list (its servers only), the Reborn network's
@@ -519,6 +531,149 @@ def demote(text):
     return 'host %s is no longer promoted: back on the Community tab within a few seconds' % text[:16]
 
 
+def all_servers():
+    """Every server registered with the main backend now, official ones too (a signed question)."""
+    key = official_key_or_fail('The list of servers')
+    reply = ask_backend(host_module().sign_admin(key, 'servers'))
+    if not reply.get('ok'):
+        raise RuntimeError('The main backend refused the question: %s.' % (reply.get('why') or 'no reason'))
+    return reply.get('servers') or []
+
+
+def read_pinned():
+    try:
+        raw = json.loads(read_text(PINNED_FILE, '') or '{}')
+    except ValueError:
+        raise RuntimeError('%s is not valid JSON: fix it or delete it first.' % PINNED_FILE)
+    rows = raw.get('servers') if isinstance(raw, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def write_pinned(rows):
+    write_atomic(PINNED_FILE, json.dumps({'servers': rows}, indent=1) + '\n')
+
+
+def pin_over(r, now=None):
+    until = float(r.get('until', 0) or 0)
+    return bool(until) and (time.time() if now is None else now) >= until
+
+
+def pick_server(text, servers):
+    """One registered server from what was typed: its game number, its address:port, its whole name (any case), or a
+    part of its name no other server's has."""
+    text = str(text).strip()
+    low = text.lower()
+    hits = [s for s in servers if str(s.get('gid')) == text]
+    if not hits and re.fullmatch(r'[0-9.]+:\d+', text):
+        a, p = text.rsplit(':', 1)
+        hits = [s for s in servers if int(s.get('port', 0)) == int(p) and a in (s.get('address'), s.get('from'))]
+    if not hits:
+        hits = [s for s in servers if s.get('name', '').lower() == low]
+    if not hits:
+        hits = [s for s in servers if low and low in s.get('name', '').lower()]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise RuntimeError('No server registered now matches "%s" (manager.py pinned --all lists them).' % text)
+    raise RuntimeError('"%s" matches %d servers (%s): type more of the name, or its game number.' % (
+        text, len(hits), ', '.join('%s (game %s)' % (s.get('name'), s.get('gid')) for s in hits[:6])))
+
+
+def pin_until(hours=None, until=''):
+    """The pin's end, UTC epoch seconds (0: none): --until "YYYY-MM-DD HH:MM" (UTC), else --hours from now."""
+    if until:
+        import calendar
+        for form in ('%Y-%m-%d %H:%M', '%Y-%m-%dT%H:%M', '%Y-%m-%d'):
+            try:
+                t = calendar.timegm(time.strptime(until.strip().rstrip('Z').replace(' UTC', ''), form))
+                break
+            except ValueError:
+                t = None
+        if t is None:
+            raise RuntimeError('--until "%s": write it as "2026-12-24 22:00" (UTC).' % until)
+        if t <= time.time():
+            raise RuntimeError('--until %s is in the past (UTC).' % until)
+        return int(t)
+    hours = 24.0 if hours is None else float(hours)
+    if hours < 0:
+        raise RuntimeError('--hours cannot be less than 0.')
+    return int(time.time() + hours * 3600) if hours else 0
+
+
+def pin(text, note='', hours=None, until=''):
+    server = pick_server(text, all_servers())
+    end = pin_until(hours, until)
+    row = {'key': server.get('host_key', '') or '', 'addr': '' if server.get('host_key') else server.get('from', ''),
+           'port': int(server.get('port', 0)), 'name': server.get('name', ''), 'note': clean_text(note, 60),
+           'since': time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime()), 'until': end}
+    if not row['key'] and not row['addr']:
+        raise RuntimeError('The backend does not say where "%s" is from: it cannot be pinned.' % row['name'])
+    same = lambda r: int(r.get('port', 0)) == row['port'] and (r.get('key') or '') == row['key'] and \
+        (r.get('addr') or '') == row['addr']
+    rows = [r for r in read_pinned() if not pin_over(r) and not same(r)]
+    rows.append(row)
+    write_pinned(rows)
+    words = 'pinned "%s" (game %s) at the top of the browser' % (row['name'], server.get('gid'))
+    words += time.strftime(' until %Y-%m-%d %H:%M UTC', time.gmtime(end)) if end else ' until you unpin it'
+    if row['note']:
+        words += ', the players see: %s' % row['note']
+    if server.get('hidden') or not server.get('listed', True):
+        words += '. Not shown while it is %s' % (server.get('hidden') or 'not listed')
+    return words + '. Every game shows it within a few seconds.'
+
+
+def unpin(text):
+    rows = read_pinned()
+    text = str(text).strip()
+    if text.lower() == 'all':
+        write_pinned([])
+        return 'every pin is off (%d)' % len(rows)
+    low = text.lower()
+    keep, gone = [], []
+    live = []
+    with contextlib.suppress(RuntimeError):
+        live = all_servers()
+    gids = {str(s.get('gid')): s for s in live}
+    for r in rows:
+        s = gids.get(text)
+        by_gid = s is not None and int(s.get('port', 0)) == int(r.get('port', 0)) and \
+            (r.get('key') and r.get('key') == s.get('host_key') or not r.get('key') and r.get('addr') == s.get('from'))
+        (gone if by_gid or (low and low in str(r.get('name', '')).lower()) else keep).append(r)
+    if not gone:
+        raise RuntimeError('No pinned server matches "%s" (manager.py pinned lists them).' % text)
+    write_pinned(keep)
+    return 'unpinned %s: back in its own group within a few seconds' % ', '.join('"%s"' % r.get('name') for r in gone)
+
+
+def pinned_words(show_all=False):
+    rows = read_pinned()
+    live = []
+    with contextlib.suppress(RuntimeError):
+        live = all_servers()
+    lines = []
+    now = time.time()
+    for r in rows:
+        end = float(r.get('until', 0) or 0)
+        left = 'until unpinned' if not end else 'over (%s)' % time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(end)) \
+            if end <= now else 'until %s (%dh %02dm left)' % (time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(end)),
+                                                             (end - now) // 3600, (end - now) % 3600 // 60)
+        on = [s for s in live if s.get('pinned') and int(s.get('port', 0)) == int(r.get('port', 0)) and
+              ((r.get('key') and s.get('host_key') == r.get('key')) or (not r.get('key') and s.get('from') == r.get('addr')))]
+        state = 'shown, game %s' % on[0].get('gid') if on else 'not shown now' if end == 0 or end > now else 'over'
+        lines.append('%-32s  %s  %s%s' % (str(r.get('name', ''))[:32], left, state,
+                                          ('  "%s"' % r['note']) if r.get('note') else ''))
+    if not rows:
+        lines.append('No server is pinned (%s).' % PINNED_FILE)
+    if show_all:
+        lines.append('')
+        lines.append('Servers registered now (pin one by its game number or name):')
+        for s in live:
+            lines.append('  game %-5s %-32s %s:%s  %s%s' % (s.get('gid'), s.get('name', '')[:32], s.get('address'),
+                                                            s.get('port'), 'official' if s.get('official') else 'community',
+                                                            '  PINNED' if s.get('pinned') else ''))
+    return '\n'.join(lines)
+
+
 def package_version(root=None):
     return (read_text(os.path.join(root or ROOT, 'version.txt')).strip().splitlines() or ['dev'])[0].strip() or 'dev'
 
@@ -564,12 +719,19 @@ def game_installed():
 
 # ---------------------------------------------------------------------------------------------------------- settings
 
+# The browser's event tags a server owner may set (server.json "event_tag"; manager.py tag): their words in the game.
+EVENT_TAGS = {'event': 'Event', 'community': 'Community event'}
+
+
 def new_server(name, port):
     return {'name': name, 'description': '', 'maps': [k for k, _, _ in MAPS], 'round_end_delay': 45, 'listed': True,
             # Reborn Operations (1 Dec 2026): event 'reborn_ops' plays Night Ops and Daybreak rounds (times), dealt by
             # the server's rotation (deck, alternate or the maps' own order: list); '' is Classic. Coral Sea sits out its
             # rounds unless event_coral (bots sit Coral Sea out). night / daybreak: kept for a manager from before.
             'event': '', 'times': ['night', 'dawn'], 'rotation': 'deck', 'rounds': [], 'event_coral': False,
+            # The browser's event tag (18 Dec 2026): 'event' or 'community' ('' none), a chip on the server's row and
+            # card in the game's browser (gmhost.py --event-tag, plasma.py "event_tag"); apart from the Christmas event.
+            'event_tag': '',
             'night': False, 'daybreak': False, 'port': port, 'max_players': DEFAULT_SIZE, 'bots': 0, 'bots_skill': 1, 'tickets': 'auto', 'autostart': True,
             'tick': 0, 'team_balance': True, 'balance_gap': 2, 'balance_min_players': 4, 'balance_delay': 20,
             'balance_block_stacking': True,
@@ -784,6 +946,7 @@ def clean_config(raw):
         # (early access) on a Reborn Operations server's Guadalcanal rounds.
         entry['christmas'] = s.get('christmas') is True
         entry['ctf'] = s.get('ctf') is True and not entry['christmas']
+        entry['event_tag'] = s.get('event_tag') if s.get('event_tag') in EVENT_TAGS else ''
         if entry['christmas']:
             entry['event'] = 'reborn_ops'
         entry['night'] = entry['event'] == 'reborn_ops' and entry['times'] == ['night']
@@ -904,6 +1067,25 @@ def load_config():
 
 def save_config(cfg):
     write_atomic(CONFIG, json.dumps(cfg, indent=2, ensure_ascii=False) + '\n')
+
+
+def set_event_tag(n, kind):
+    """manager.py tag: server n's event tag (EVENT_TAGS, or 'none'), through the running manager when there is one (as
+    the page saves it), else straight into server.json. The host says it from the server's next start."""
+    tag = kind if kind in EVENT_TAGS else ''
+    running = bool(running_manager())
+    cfg = ask('/api/state')['config'] if running else load_config()
+    servers = cfg['servers']
+    if not 1 <= n <= len(servers):
+        raise RuntimeError('There is no server %d (this manager has %d).' % (n, len(servers)))
+    servers[n - 1]['event_tag'] = tag
+    if running:
+        ask('/api/config', {'config': {'servers': servers}})
+    else:
+        save_config(clean_config(dict(cfg, servers=servers)))
+    what = 'tagged %s' % EVENT_TAGS[tag] if tag else 'no event tag'
+    return 'server %d "%s": %s in the browser from its next start (manager.py restart %d)' % (
+        n, servers[n - 1]['name'], what, n)
 
 
 def password_record(password):
@@ -1422,6 +1604,8 @@ class Manager:
                          '--blocked-file', os.path.join(DATA, 'blocked_servers.json'),
                          # Promoted community servers (manager.py promote): the Reborn tab, Trusted Community Servers.
                          '--promoted-file', PROMOTED_FILE,
+                         # Servers pinned to the top of the browser (manager.py pin): events, community nights.
+                         '--pinned-file', PINNED_FILE,
                          # The Reborn network's ban list (the Moderation page's network list, manager.py ban --network)
                          '--network-bans', NETWORK_BANS_FILE,
                          # The shared bot data (server/botdata.py): the official servers' hand-offs and the merged set.
@@ -1526,6 +1710,8 @@ class Manager:
             host += ['--region', self.cfg['region']]
         if s['description']:
             host += ['--description', s['description'].replace('"', "'")]
+        if s.get('event_tag') in EVENT_TAGS:
+            host += ['--event-tag', s['event_tag']]
         if not s['listed']:
             host.append('--unlisted')
         if reborn:  # (the package flag: a game with the events, every package since 0.4.8)
@@ -3538,6 +3724,22 @@ def main():
     de = sub.add_parser('demote', help='a promoted host back to the Community tab')
     de.add_argument('key', help='its host key, or the start of it (8 or more characters)')
     sub.add_parser('promoted', help='the promoted hosts')
+    pn = sub.add_parser('pin', help='a server at the very top of every game\'s browser, in a Pinned group (an event, a '
+                                    'community night)')
+    pn.add_argument('server', help='its game number, address:port, whole name, or a part of its name (manager.py '
+                                   'pinned --all lists them)')
+    pn.add_argument('--note', default='', help='a line the players see on it, at most 60 characters ("Community night '
+                                               'tonight, 8 pm UK")')
+    pn.add_argument('--hours', type=float, default=None, help='its end, this many hours from now (default 24; 0: '
+                                                               'until unpinned)')
+    pn.add_argument('--until', default='', help='its end, a UTC time: "2026-12-24 22:00"')
+    up = sub.add_parser('unpin', help='a pinned server back in its own group')
+    up.add_argument('server', help='its name (or a part of it), its game number, or all')
+    tg = sub.add_parser('tag', help='an event tag beside a server\'s name in the browser: Event or Community event')
+    tg.add_argument('n', type=int, help='the server\'s number (manager.py status)')
+    tg.add_argument('kind', choices=list(EVENT_TAGS) + ['none'], help='event, community, or none to take it off')
+    pd = sub.add_parser('pinned', help='the pinned servers and when each pin ends')
+    pd.add_argument('--all', action='store_true', help='every registered server too, with its game number')
     sub.add_parser('community', help='the community servers registered with the main backend now, with host keys')
     mt = sub.add_parser('maintenance', help='maintenance mode: new joins refused with a message the players see')
     mt.add_argument('action', choices=['on', 'off', 'status'], nargs='?', default='status')
@@ -3634,6 +3836,20 @@ def main():
         if command == 'demote':
             official_key_or_fail('Promotion')
             print(demote(args.key))
+            return 0
+        if command == 'pin':
+            official_key_or_fail('Pinning')
+            print(pin(args.server, args.note, args.hours, args.until))
+            return 0
+        if command == 'unpin':
+            official_key_or_fail('Pinning')
+            print(unpin(args.server))
+            return 0
+        if command == 'tag':
+            print(set_event_tag(args.n, args.kind))
+            return 0
+        if command == 'pinned':
+            print(pinned_words(args.all))
             return 0
         if command == 'promoted':
             rows = read_promoted()

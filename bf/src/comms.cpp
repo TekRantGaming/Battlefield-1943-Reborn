@@ -14,6 +14,7 @@
 // left or right of the listener's camera.
 
 #include "comms.h"
+
 #include "world_sync.h"
 #include "audio_devices.h"
 #include "diagnostics.h"

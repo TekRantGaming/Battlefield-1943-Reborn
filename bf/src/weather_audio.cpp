@@ -40,6 +40,7 @@
 #include <native_x_renderer/native_x_renderer.h>
 #include <rex/cvar.h>
 
+#include "audio_devices.h"
 #include "capture_points.h"
 #include "port/weather_mix.h"  // Resample, StrikeShot, the storm's aim (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "weathersphere.h"     // WeatherSphere's Rust core, through its C interface (LICENSE-WeatherSphere.md)
@@ -724,6 +725,7 @@ void StormSound(bool open) {
         return;
       }
       g_storm.stream = stream;
+      bf1943::audio_devices::FollowMono(stream);  // Accessibility > Mono audio
       SDL_ResumeAudioStreamDevice(stream);
     }
     return;

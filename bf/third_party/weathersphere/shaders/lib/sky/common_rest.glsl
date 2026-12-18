@@ -133,6 +133,32 @@ vec3 high_cloud_light(float height) {
   return mix(vec3(1.0), tint, low);
 }
 #endif
+#ifndef OLD_LAYER_NOISE
+// D1901: the high and middle layers' value noise with its corners hashed exactly (TekRantGaming, 18 Dec 2026: the
+// cirrus "cut off and form strange shapes"). h21's float hash turns a rounding step in its input into a wholly other
+// value, and the GPU's compiler need not round the four corner sums (i + 1) * k alike in every cell; so the cells either
+// side of a corner read it differently and the noise broke at the cell edges: tiles in the fibres, straight cuts and
+// arcs through the bands. Here each corner is an integer (exact however it is added), hashed in integers (pcg2d,
+// Jarzynski and Olano 2020). The same smooth noise, the same sizes; only which cells come out light changes.
+float layer_hash(ivec2 c) {
+  uvec2 v = uvec2(c) * 1664525u + 1013904223u;
+  v.x += v.y * 1664525u;
+  v.y += v.x * 1664525u;
+  v ^= v >> 16u;
+  v.x += v.y * 1664525u;
+  v.y += v.x * 1664525u;
+  v ^= v >> 16u;
+  return float(v.x >> 8u) * (1.0 / 16777216.0);
+}
+float layer_noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  ivec2 c = ivec2(i);
+  return mix(mix(layer_hash(c), layer_hash(c + ivec2(1, 0)), f.x), mix(layer_hash(c + ivec2(0, 1)), layer_hash(c + ivec2(1, 1)), f.x), f.y);
+}
+#else
+float layer_noise(vec2 p) { return vnoise(p); }  // (as before D1901)
+#endif
 #if !defined(OLD_HIGH_CLOUDS) && !defined(OLD_CLOUD_LAYERS) && !defined(OLD_CIRRUS)
 // D655: the light on a layer by its own height (the user, 16 Dec 2026: "The cirrus look wrong", with photographs of one
 // winter sunset). A layer keeps the sun until it is as far under the horizon as the layer sees past it: 1.3 degrees at
@@ -158,23 +184,23 @@ vec3 layer_light(float height, float round_sun) {
 // the sky it takes.
 float cirrus_at(vec2 p, float px, float cover) {
   float level = 0.73 - 0.45 * cover;
-  vec2 q = p + (vec2(vnoise(p / 30.0 + vec2(3.1, 7.7)), vnoise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
+  vec2 q = p + (vec2(layer_noise(p / 30.0 + vec2(3.1, 7.7)), layer_noise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
   vec2 u = vec2(dot(q, vec2(0.9689, 0.2474)), dot(q, vec2(-0.2474, 0.9689)));
-  float d = 0.5 * (vnoise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) + vnoise(u / vec2(17.0, 7.0) + vec2(5.2, 2.4))) - level;
+  float d = 0.5 * (layer_noise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) + layer_noise(u / vec2(17.0, 7.0) + vec2(5.2, 2.4))) - level;
   if (d < -0.33) return 0.0;  // (The fibres reach 0.24 past the edge, the edge 0.09.)
-  vec2 f = q + (vec2(vnoise(p / 7.0 + vec2(21.0, 4.0)), vnoise(p / 7.0 + vec2(2.0, 31.0))) - 0.5) * 3.0;
+  vec2 f = q + (vec2(layer_noise(p / 7.0 + vec2(21.0, 4.0)), layer_noise(p / 7.0 + vec2(2.0, 31.0))) - 0.5) * 3.0;
   f = vec2(dot(f, vec2(0.2190, 0.9757)), dot(f, vec2(-0.9757, 0.2190)));
   // (D657: the sizes and their shares after Landsat's cirrus band, six scenes from above; D656's were 1.45 to 0.11 km.)
-  float fine = (vnoise(f / vec2(2.47, 1.90) + vec2(0.1, 0.0)) - 0.5) * 0.57 * (1.0 - smoothstep(0.418, 1.71, px));
-  if (px < 0.72) fine += (vnoise(f / vec2(1.44, 0.80) + vec2(3.2, 5.3)) - 0.5) * 0.39 * (1.0 - smoothstep(0.176, 0.72, px));
-  if (px < 0.306) fine += (vnoise(f / vec2(0.884, 0.34) + vec2(6.3, 10.6)) - 0.5) * 0.25 * (1.0 - smoothstep(0.075, 0.306, px));
-  if (px < 0.126) fine += (vnoise(f / vec2(0.504, 0.14) + vec2(9.4, 15.9)) - 0.5) * 0.17 * (1.0 - smoothstep(0.031, 0.126, px));
+  float fine = (layer_noise(f / vec2(2.47, 1.90) + vec2(0.1, 0.0)) - 0.5) * 0.57 * (1.0 - smoothstep(0.418, 1.71, px));
+  if (px < 0.72) fine += (layer_noise(f / vec2(1.44, 0.80) + vec2(3.2, 5.3)) - 0.5) * 0.39 * (1.0 - smoothstep(0.176, 0.72, px));
+  if (px < 0.306) fine += (layer_noise(f / vec2(0.884, 0.34) + vec2(6.3, 10.6)) - 0.5) * 0.25 * (1.0 - smoothstep(0.075, 0.306, px));
+  if (px < 0.126) fine += (layer_noise(f / vec2(0.504, 0.14) + vec2(9.4, 15.9)) - 0.5) * 0.17 * (1.0 - smoothstep(0.031, 0.126, px));
   float body = smoothstep(-0.09, 0.20, d + fine * 0.315);
   if (body <= 0.0) return 0.0;
   float grain = 0.0;
   if (px < 0.45) {
-    float gate = smoothstep(0.35, 0.65, vnoise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.45, px));
-    if (gate > 0.0) grain = (vnoise(q / vec2(0.62, 0.46) + vec2(9.0, 2.0)) - 0.5) * 0.30 * gate;
+    float gate = smoothstep(0.35, 0.65, layer_noise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.45, px));
+    if (gate > 0.0) grain = (layer_noise(q / vec2(0.62, 0.46) + vec2(9.0, 2.0)) - 0.5) * 0.30 * gate;
   }
   return body * (0.5 + 0.5 * smoothstep(-0.45, 0.55, fine + grain + (d - 0.1) * 0.5));
 }
@@ -186,24 +212,24 @@ float cirrus_at(vec2 p, float px, float cover) {
 // (D654), drew the pattern out into smears.
 float cirrus_at(vec2 p, float px, float cover) {
   float level = 0.71 - 0.45 * cover;
-  vec2 q = p + (vec2(vnoise(p / 30.0 + vec2(3.1, 7.7)), vnoise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
+  vec2 q = p + (vec2(layer_noise(p / 30.0 + vec2(3.1, 7.7)), layer_noise(p / 30.0 + vec2(11.3, 1.9))) - 0.5) * 16.0;
   vec2 u = vec2(dot(q, vec2(0.9689, 0.2474)), dot(q, vec2(-0.2474, 0.9689)));
-  float big = vnoise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) * 0.55 + vnoise(u / vec2(15.0, 6.0) + vec2(5.2, 2.4)) * 0.45 - level;
+  float big = layer_noise(u / vec2(44.0, 15.0) + vec2(0.3, 0.8)) * 0.55 + layer_noise(u / vec2(15.0, 6.0) + vec2(5.2, 2.4)) * 0.45 - level;
   if (big < -0.31) return 0.0;
-  vec2 h = vec2(vnoise(p / 9.0 + vec2(21.0, 4.0)), vnoise(p / 9.0 + vec2(2.0, 31.0))) - 0.5;
+  vec2 h = vec2(layer_noise(p / 9.0 + vec2(21.0, 4.0)), layer_noise(p / 9.0 + vec2(2.0, 31.0))) - 0.5;
   vec2 f = q + h * 3.2;
   f = vec2(dot(f, vec2(0.5403, 0.8415)), dot(f, vec2(-0.8415, 0.5403)));
-  float fine = (vnoise(f / vec2(3.4, 0.62) + vec2(0.1, 0.0)) - 0.5) * 0.40 * (1.0 - smoothstep(0.15, 0.6, px));
-  if (px < 0.3) fine += (vnoise(f / vec2(1.9, 0.27) + vec2(7.0, 3.0)) - 0.5) * 0.30 * (1.0 - smoothstep(0.06, 0.3, px));
-  if (px < 0.13) fine += (vnoise(f / vec2(1.0, 0.12) + vec2(3.0, 9.0)) - 0.5) * 0.20 * (1.0 - smoothstep(0.03, 0.13, px));
-  if (px < 0.06) fine += (vnoise(f / vec2(0.5, 0.055) + vec2(5.0, 1.0)) - 0.5) * 0.12 * (1.0 - smoothstep(0.015, 0.06, px));
+  float fine = (layer_noise(f / vec2(3.4, 0.62) + vec2(0.1, 0.0)) - 0.5) * 0.40 * (1.0 - smoothstep(0.15, 0.6, px));
+  if (px < 0.3) fine += (layer_noise(f / vec2(1.9, 0.27) + vec2(7.0, 3.0)) - 0.5) * 0.30 * (1.0 - smoothstep(0.06, 0.3, px));
+  if (px < 0.13) fine += (layer_noise(f / vec2(1.0, 0.12) + vec2(3.0, 9.0)) - 0.5) * 0.20 * (1.0 - smoothstep(0.03, 0.13, px));
+  if (px < 0.06) fine += (layer_noise(f / vec2(0.5, 0.055) + vec2(5.0, 1.0)) - 0.5) * 0.12 * (1.0 - smoothstep(0.015, 0.06, px));
   float body = smoothstep(-0.10, 0.26, big + fine * 0.42);
   float t = 0.46 + fine * 1.5;
-  float gate = smoothstep(0.42, 0.66, vnoise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.4, px));
+  float gate = smoothstep(0.42, 0.66, layer_noise(p / 13.0 + vec2(40.0, 13.0))) * (1.0 - smoothstep(0.12, 0.4, px));
   if (gate > 0.0) {
     vec2 r = q + h * 4.0;
     r = vec2(dot(r, vec2(0.3153, 0.9490)), dot(r, vec2(-0.9490, 0.3153)));
-    t += 0.13 * gate * sin(r.x * 6.614 + 9.0 * vnoise(r / vec2(3.4, 1.7))) * (0.4 + 0.6 * vnoise(r / vec2(2.0, 1.3) + vec2(3.0, 0.0)));
+    t += 0.13 * gate * sin(r.x * 6.614 + 9.0 * layer_noise(r / vec2(3.4, 1.7))) * (0.4 + 0.6 * layer_noise(r / vec2(2.0, 1.3) + vec2(3.0, 0.0)));
   }
   float c = body * (0.22 + 0.78 * smoothstep(0.2, 0.8, t));
   return mix(c, 1.0, 0.30 * smoothstep(-0.30, 0.0, big) * smoothstep(0.10, 0.34, fine));
@@ -306,7 +332,7 @@ vec3 sky_color(vec3 rd) {
     float c = there * smoothstep(0.01, 0.12, rd.y) * smoothstep(0.0, 300.0, gap);
     if (c > 0.0) {
       // (Bent by smooth noise: by the map itself, D654, the heaps were drawn out into streaks.)
-      vec2 at = hit + (vec2(vnoise(hit / 8000.0 + 3.7), vnoise(hit / 8000.0 + 17.3)) - 0.5) * 5000.0;
+      vec2 at = hit + (vec2(layer_noise(hit / 8000.0 + 3.7), layer_noise(hit / 8000.0 + 17.3)) - 0.5) * 5000.0;
       mat2 turn = mat2(0.7986, 0.6018, -0.6018, 0.7986);
       vec2 near_at = turn * at;
       // (Far off, where a pixel covers more than the small heaps, their mean: they sparkled low over the horizon.)

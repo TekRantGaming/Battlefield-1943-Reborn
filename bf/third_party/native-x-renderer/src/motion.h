@@ -48,6 +48,15 @@ class ObjectMotion {
   // changed, none of them a matrix's translation beside a rotation's three registers (an object's world matrix moving
   // without turning, D816): a value that follows the camera.
   bool ChangedLikeACameraValue(const uint8_t* constants, const uint8_t* previous) const;
+  // D1004: whether Match would leave a draw of this key to the camera's motion without reading its constants (D812: the
+  // key drawn more than kMaxInstances times last frame). For the render thread, before it copies a draw's constants for
+  // the motion thread: it reads only the last frame's index, which nothing writes until EndFrame (called with the
+  // motion thread idle). False while NXR_MOTION_DUMP records, or with NXR_MOTION_CROWDED_COPY=1 (the copy as before,
+  // for A/B tests).
+  bool Crowded(uint64_t key) const;
+  // D1004: Match for a draw Crowded said is crowded (no constants given): its key kept for the next frame's count,
+  // nothing matched, as Match does for it.
+  void MatchCrowded(uint64_t key);
   // After the frame: its draws become the last frame's.
   void EndFrame();
 
@@ -63,6 +72,7 @@ class ObjectMotion {
     uint32_t longest_key = 0; // the most draws of one key in a frame
     uint64_t crowded = 0;     // draws not matched: their key drawn more than kMaxInstances times (D812)
   };
+  uint64_t CrowdedSoFar() const { return stats_.crowded; }  // (D1004's check: Match's D812 branch taken)
   Stats TakeStats() {
     Stats stats = stats_;
     stats_ = {};

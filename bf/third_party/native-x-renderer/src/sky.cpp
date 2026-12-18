@@ -33,6 +33,7 @@
 #if NXR_COMMUNITY_EXTENSIONS
 #include "community_show.h"
 #include "night_rooms.h"
+#include "screen_comfort.h"  // FlashLevel (D1201)
 #endif
 #include "xmas_boss.h"  // BossQuaking: the Christmas boss's roar shakes the view
 #include <native_x_renderer/native_x_renderer.h>  // LightningStrike
@@ -849,8 +850,13 @@ bool ParityLightning() {
 namespace {
 std::atomic<bool> g_snow_no_lightning{true};   // D457
 std::atomic<float> g_lightning_snow_share{0.0f};
+// D1201: Reduce flashing lights thins the strikes the same way, everyone's own way (the seeds are the world clock's), so
+// what is seen and heard still agree: a share of them dropped, half at Reduced, three quarters at Minimal.
 float LightningSnowShare() {
-  return g_snow_no_lightning.load(std::memory_order_relaxed) ? g_lightning_snow_share.load(std::memory_order_relaxed) : 0.0f;
+  const float snow =
+      g_snow_no_lightning.load(std::memory_order_relaxed) ? g_lightning_snow_share.load(std::memory_order_relaxed) : 0.0f;
+  const int level = FlashLevel();
+  return level ? std::max(snow, level == 2 ? 0.75f : 0.5f) : snow;
 }
 }  // namespace
 void SetSnowNoLightning(bool on) { g_snow_no_lightning.store(on, std::memory_order_relaxed); }
@@ -1283,7 +1289,30 @@ uint32_t LightningStrikes(double from, double to, float weather, LightningStrike
   return kept;
 }
 
+namespace {
+SkyFlash SkyFlashRaw(double seconds, float weather);
+}
+
+// D1201: with Reduce flashing lights, the flash as the mean of the last 0.4 s of it (its strokes and their 10 Hz flicker
+// become one swell that rises over a few tenths of a second), at 40% (Reduced) or 20% (Minimal) of its light; where it
+// lights stays the strike's. Every caller (the scene's light, the clouds and fog) takes the same.
 SkyFlash SkyFlashAt(double seconds, float weather) {
+  const int level = FlashLevel();
+  if (!level) return SkyFlashRaw(seconds, weather);
+  SkyFlash out = SkyFlashRaw(seconds, weather);
+  constexpr int kTaps = 8;
+  float sum = out.light;
+  for (int i = 1; i < kTaps; ++i) {
+    const SkyFlash at = SkyFlashRaw(seconds - 0.4 * double(i) / double(kTaps - 1), weather);
+    sum += at.light;
+    if (out.light <= 0.0f && at.light > 0.0f) out.x = at.x, out.z = at.z;
+  }
+  out.light = sum / float(kTaps) * (level == 2 ? 0.2f : 0.4f);
+  return out;
+}
+
+namespace {
+SkyFlash SkyFlashRaw(double seconds, float weather) {
   SkyFlash out;
   if (!g_lightning.load(std::memory_order_relaxed)) return out;
   // NXR_FLASH=1 (a developer's check): one flash held on, 5 km off.
@@ -1315,6 +1344,7 @@ SkyFlash SkyFlashAt(double seconds, float weather) {
   out.light = f.light, out.x = f.x, out.z = f.z;
   return out;
 }
+}  // namespace
 
 // The same time of day as Apply's (the sun's elevation and what follows from it), for the game's own light.
 SkyLight SkyLightAt(double hour_in, float weather) { return FromWs(ws_sky_light_at(hour_in, weather)); }
@@ -1732,7 +1762,9 @@ void Sky::FillBolt(const Inputs& in, SkyConstantBlock& k, float weather, float s
     ++n;
   }
   if (n == 0) return;
-  k.bolt[0] = float(n), k.bolt[1] = light, k.bolt[2] = per_m;
+  // D1201: the old lightning's bolt in the fog, a third at Reduce flashing lights' Reduced, none at Minimal.
+  const int flash_level = FlashLevel();
+  k.bolt[0] = float(flash_level == 2 ? 0 : n), k.bolt[1] = light * (flash_level == 1 ? 0.33f : 1.0f), k.bolt[2] = per_m;
   k.bolt_box[0] = std::max(box[0], 0.0f), k.bolt_box[1] = std::max(box[1], 0.0f);
   k.bolt_box[2] = std::min(box[2], w), k.bolt_box[3] = std::min(box[3], h);
   if (seed != said_bolt_) {
@@ -5464,6 +5496,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     context->UnmapBuffer(constants_, MAP_WRITE);
   }
   last_fog_.assign(reinterpret_cast<const uint8_t*>(&k), reinterpret_cast<const uint8_t*>(&k) + sizeof(k));  // D434
+  ++fog_constants_made_;  // D1951
   DrawRainMap(context, in);  // D298 (made whether the fog is drawn or not: the wetness goes on)
   DrawWindMap(context, in);  // D299 (before the fog's draw reads it)
   DrawSnowShelter(context, in);  // D495 (likewise)

@@ -156,6 +156,25 @@ class Night {
       k.night[1] = std::clamp(s.bloom, 0.0f, 2.0f);  // D183
       k.extra[0] = seen_pass ? 1.0f : 0.0f;
       k.extra[1] = lights_history ? 1.0f : 0.0f;  // D530
+      // NXR_NIGHT_SKIP=<bits> (tests, D1105): parts of the pass left out, to time each: 1 the lights on the surfaces,
+      // 2 the lighthouses' shafts, 4 the lights in the air, 8 the lamps' glass and glows, 16 the lens flare, 32 the
+      // effects' own light. 0 (unset): all, as players have it.
+      static const float skip = [] {
+        const char* v = std::getenv("NXR_NIGHT_SKIP");
+        return v ? float(std::atoi(v) & 63) : 0.0f;
+      }();
+      // NXR_NIGHT_FACING_OLD=1 (tests, D1006): the surfaces' facing from the pixels' differences under a smaller depth
+      // too, as before D1006 (its stripes), as the 64 bit.
+      static const float facing_old = [] {
+        const char* v = std::getenv("NXR_NIGHT_FACING_OLD");
+        return v && *v == '1' ? 64.0f : 0.0f;
+      }();
+      k.extra[2] = skip + facing_old;
+      static const float air_old = [] {  // NXR_NIGHT_AIR_OLD=1 (tests, D1105): the lights in the air by AirLight
+        const char* v = std::getenv("NXR_NIGHT_AIR_OLD");
+        return v && *v == '1' ? 1.0f : 0.0f;
+      }();
+      k.extra[3] = air_old;
       // D529: the air's scatter (the height scales kept off 0 for the shader's divisions).
       k.air[0] = std::max(s.air[0], 0.0f), k.air[1] = std::max(s.air[1], 1.0f);
       k.air[2] = std::max(s.air[2], 0.0f), k.air[3] = std::max(s.air[3], 1.0f);
@@ -469,7 +488,8 @@ layout(set = 0, binding = 0) uniform NightConstants {
   vec4 glow2;   // x: the coarse mip the effects' lights are found in, y: their strength, z: 1 with them, w: the lens
                 // flare (D183)
   vec4 extra;   // x: 1 with each lamp's visibility found once a frame (spriteSeenTex: LampSeen, GlassAt); y: 1 with last
-                // frame's effects' lights in effectLightsTex for their search (D530)
+                // frame's effects' lights in effectLightsTex for their search (D530); z: NXR_NIGHT_SKIP's parts left
+                // out (+64: NXR_NIGHT_FACING_OLD, D1006), w: 1 with NXR_NIGHT_AIR_OLD (tests, D1105)
   vec4 air;     // D529: the air's scatter per metre: x the haze at the sea, y its height scale, z the storm's low mist, w its
   vec4 air2;    // D529: x the sea's height, y the rain's scatter, z 1 with any (the lights seen in the air), w
                 // the share of a light's range its glow in the air reaches
@@ -499,6 +519,29 @@ vec3 WorldAt(vec2 uv, float depth) {
   vec2 ndc = uv * to_ndc.xy + to_ndc.zw;
   vec3 c = vec3(ndc * w, w) - inv_t.xyz;
   return vec3(dot(inv0.xyz, c), dot(inv1.xyz, c), dot(inv2.xyz, c));
+}
+// D1006: the depth's own size in texels over the part the night target reads (the view's, else the world's).
+vec2 DepthTexels() {
+  return flags.x > 0.5 ? vec2(textureSize(depthTex, 0)) * night.zw : vec2(textureSize(worldDepthTex, 0)) * flags.zw;
+}
+// D1006: a surface's facing from the depth's own neighbours, for a depth smaller than the night target (a temporal
+// upscaler's: 2133x1200 under 3200x1800 at Quality). The pixels' dFdx/dFdy there read the depth point-sampled at 1.5
+// target pixels a texel, so in one 2x2 group of rows (and of columns) in three both pixels share a texel: no
+// difference, no facing (the lights then took the ground's up for a wall): lamp light in stripes 3 pixels apart along
+// every lit wall and ground ("thin, long strips that cover the entire screen", 17 Dec 2026). Here: the texel's centre
+// and its four neighbours, on each axis the side nearer in distance (not across a silhouette).
+vec3 TexelFacing(vec2 uv, vec2 texels) {
+  vec2 t = 1.0 / texels;
+  vec2 c = (floor(uv * texels) + 0.5) * t;
+  float d0 = max(DepthAt(c), 2e-5);
+  vec3 P0 = WorldAt(c, d0);
+  float z0 = 0.1 / d0;
+  vec2 cx0 = c - vec2(t.x, 0.0), cx1 = c + vec2(t.x, 0.0), cy0 = c - vec2(0.0, t.y), cy1 = c + vec2(0.0, t.y);
+  float dx0 = max(DepthAt(cx0), 2e-5), dx1 = max(DepthAt(cx1), 2e-5);
+  float dy0 = max(DepthAt(cy0), 2e-5), dy1 = max(DepthAt(cy1), 2e-5);
+  vec3 ex = abs(0.1 / dx1 - z0) <= abs(0.1 / dx0 - z0) ? WorldAt(cx1, dx1) - P0 : P0 - WorldAt(cx0, dx0);
+  vec3 ey = abs(0.1 / dy1 - z0) <= abs(0.1 / dy0 - z0) ? WorldAt(cy1, dy1) - P0 : P0 - WorldAt(cy0, dy0);
+  return cross(ex, ey);
 }
 // D183: how much of a lamp's middle is in view (0 to 1): the scene's distance at three points across it against the
 // bulb's, with the lamp's own housing (within `tol` metres in front of the bulb) not hiding it.
@@ -577,6 +620,45 @@ float AirLight(vec3 E, vec3 rd, float Lv, vec4 l0, float k, float cos_outer, vec
     float pb = 1.36 - 1.2 * mu;
     float phase = 0.35 + 0.65 * (1.0 - 0.36) / (pb * sqrt(pb)) * 0.25;  // Henyey-Greenstein, g 0.6, mixed
     mean += fall * fall * cone * phase * AirAt(X.y);
+  }
+  return total * mean / 6.0;
+}
+// D1105: AirLight's values with less work a sample: the sample's distance to the light from its place along the ray
+// (d^2 = s^2 + h^2, the ray's direction of length 1), the cos to the eye and the cone's from dot products taken once a
+// light, the scatter's power -1.5 as an inverse root cubed, the air's height scales as exp2 factors found once a pixel
+// (`air_k`: -log2(e) / the two height scales). The same values to 1.2e-4 relative (perf-ally's airtest.py).
+float AirLightFast(vec3 E, vec3 rd, float Lv, vec4 l0, float k, float cos_outer, vec4 l2, vec2 air_k) {
+  vec3 w = l0.xyz - E;
+  float tc = dot(w, rd);
+  float reach = l0.w * air2.w;
+  float h2 = max(dot(w, w) - tc * tc, 0.0), r2 = reach * reach;
+  if (h2 >= r2) return 0.0;
+  float c = sqrt(r2 - h2);
+  float a = max(0.0, tc - c) - tc, b = min(Lv, tc + c) - tc;
+  if (b <= a) return 0.0;
+  float sk = sqrt(k);
+  float A = sqrt(1.0 + k * h2), q = sk / A, iq = A / sk;
+  float t0 = atan(q * a), t1 = atan(q * b);
+  float total = (t1 - t0) * (1.0 / (sk * A));
+  bool spot = cos_outer > -0.5 && dot(l2.xyz, l2.xyz) > 0.5;
+  float rd_l = dot(rd, l2.xyz), w_l = dot(w, l2.xyz);  // the cone's: dot(L, axis) = rd_l (tc + s) - w_l
+  float ir2 = 1.0 / r2;
+  float y0 = E.y + rd.y * tc - air2.x;  // the height over the sea at s = 0
+  float mean = 0.0;
+  float tj = tan(t0 + (t1 - t0) / 12.0), td = tan((t1 - t0) / 6.0);
+  for (int j = 0; j < 6; ++j) {
+    if (j > 0) tj = (tj + td) / max(1.0 - tj * td, 1e-6);
+    float s = tj * iq;
+    float d2 = s * s + h2;
+    float id = inversesqrt(max(d2, 1e-6));
+    float fall = max(1.0 - d2 * ir2, 0.0);
+    float cone = spot ? smoothstep(cos_outer, l2.w, (rd_l * (tc + s) - w_l) * id) : 1.0;
+    float mu = -s * id;  // dot(l, -rd): 1 when the light comes straight on toward the eye
+    float ip = inversesqrt(1.36 - 1.2 * mu);
+    float phase = 0.35 + 0.104 * ip * ip * ip;  // 0.65 (1 - 0.36) / 4 / pb^1.5, Henyey-Greenstein g 0.6, mixed
+    float h = max(y0 + rd.y * s, 0.0);
+    float air_here = min(air.x * exp2(h * air_k.x) + air.z * exp2(h * air_k.y) + air2.y, 0.15);
+    mean += fall * fall * cone * phase * air_here;
   }
   return total * mean / 6.0;
 }
@@ -818,9 +900,14 @@ void main() {
   // silhouettes at night; NVIDIA happens to keep the neighbours running, so this is its picture everywhere).
   vec3 P_all = WorldAt(v_texcoord, max(depth, 2e-5));
   vec3 dPx = dFdx(P_all), dPy = dFdy(P_all);
-  if ((nl > 0 || effect_lights) && inv_t.w > 0.5 && depth > 2e-5) {
+  int skip = int(extra.z + 0.5);  // NXR_NIGHT_SKIP (tests, D1105): 0 for players
+  if ((nl > 0 || effect_lights) && inv_t.w > 0.5 && depth > 2e-5 && (skip & 1) == 0) {
     vec3 P = P_all;
-    vec3 N = cross(dPx, dPy);
+    // D1006: under a smaller depth (a temporal upscaler) the facing from the depth's own texels; at the target's size
+    // the pixels' differences as before (the same picture).
+    vec2 texels = DepthTexels();
+    bool small_depth = texels.x < float(textureSize(colorTex, 0).x) * 0.99 && (skip & 64) == 0;
+    vec3 N = small_depth ? TexelFacing(v_texcoord, texels) : cross(dPx, dPy);
     float nlen = length(N);
     N = nlen > 1e-8 ? N / nlen : vec3(0.0, 1.0, 0.0);
     if (dot(N, eye.xyz - P) < 0.0) N = -N;
@@ -884,7 +971,7 @@ void main() {
   // rotating long light"): each narrow, far reaching light (a cone under 10 degrees, 150 m or more: only the
   // lighthouse's turning beams) is a shaft of light 1.6 km long, widening with its cone, fading along it, seen where
   // the view's ray passes through it before what the pixel shows. From the ray's nearest approach to the beam's axis.
-  if (nl > 0 && inv_t.w > 0.5) {
+  if (nl > 0 && inv_t.w > 0.5 && (skip & 2) == 0) {
     vec3 E = eye.xyz;
     bool sky_px = depth <= 2e-5;
     vec3 Pv = WorldAt(v_texcoord, sky_px ? 1e-5 : depth);
@@ -922,13 +1009,15 @@ void main() {
   // it: explosions, gunfire, lamps, headlights): what the fog, the storm's mist and the rain
   // between the eye and what the pixel shows scatter toward the eye from each light (its cone kept, a spot's), so a
   // lamp in the mist stands in a glow and a lamppost's cone shows under it. Nothing without them (air2.z).
-  if (air2.z > 0.5 && inv_t.w > 0.5) {
+  if (air2.z > 0.5 && inv_t.w > 0.5 && (skip & 4) == 0) {
     vec3 E = eye.xyz;
     bool sky_px = depth <= 2e-5;
     vec3 Pv = WorldAt(v_texcoord, sky_px ? 1e-5 : depth);
     vec3 rd = normalize(Pv - E);
     float Lv = sky_px ? 1e5 : length(Pv - E);
     vec3 glow_air = vec3(0.0);
+    bool air_old = extra.w > 0.5;  // NXR_NIGHT_AIR_OLD=1 (tests, D1105): AirLight as before AirLightFast
+    vec2 air_k = vec2(-1.4426950408889634 / air.y, -1.4426950408889634 / air.w);  // AirLightFast's height scales
     if (nl > 0) {
       ivec2 tile = clamp(ivec2(v_texcoord * vec2(16.0, 9.0)), ivec2(0), ivec2(15, 8));
       uvec4 mine = air_tiles[tile.y * 16 + tile.x];  // (hotfix 0.4.8.11: those whose glow reaches the tile)
@@ -939,7 +1028,7 @@ void main() {
         bits &= bits - 1u;
         vec4 l0 = lights[i * 3], l1 = lights[i * 3 + 1], l2 = lights[i * 3 + 2];
         float k = l0.w > 60.0 ? 100.0 / (l0.w * l0.w) : 0.25;  // as on the surfaces
-        glow_air += l1.rgb * AirLight(E, rd, Lv, l0, k, l1.w, l2);
+        glow_air += l1.rgb * (air_old ? AirLight(E, rd, Lv, l0, k, l1.w, l2) : AirLightFast(E, rd, Lv, l0, k, l1.w, l2, air_k));
        }
       }
       glow_air *= eye.w;
@@ -962,7 +1051,7 @@ void main() {
   int sprite_tile = clamp(int(v_texcoord.y * 9.0), 0, 8) * 16 + clamp(int(v_texcoord.x * 16.0), 0, 15);
   uvec4 sprite_pair = sprite_tiles[sprite_tile >> 1];
   uvec2 sprite_mine = (sprite_tile & 1) == 0 ? sprite_pair.xy : sprite_pair.zw;
-  for (int word = 0; word < 2; ++word) {
+  for (int word = 0; word < ((skip & 8) == 0 ? 2 : 0); ++word) {
    uint sbits = sprite_mine[word];
    while (sbits != 0u) {
     int i = word * 32 + findLSB(sbits);
@@ -995,7 +1084,7 @@ void main() {
   // D183: the camera's lens flare from the brightest few lamps in view (the first sprites, their strength in s2.w's
   // whole pairs, 255ths), stronger the more directly the camera looks at one: faint ghosts along the line through the picture's middle,
   // a soft halo ring and a milky veil round the light (the lens's own haze), in the lamp's colour.
-  if (glow2.w > 0.0) {
+  if (glow2.w > 0.0 && (skip & 16) == 0) {
     vec2 A = vec2(aspect, 1.0);
     for (int i = 0; i < min(ns, 4); ++i) {
       vec4 s0 = sprites[i * 3], s1 = sprites[i * 3 + 1], s2 = sprites[i * 3 + 2];
@@ -1033,7 +1122,7 @@ void main() {
   // D163: the effects' own light (the game's half size layer of its emissive particles: muzzle flashes, tracers,
   // fire, explosions), as drawn and with a soft glow round it; its grey smoke and dust not. The first person weapon,
   // drawn after the effects and over them, keeps covering them (its pixels nearer than 3 m and than the world's depth).
-  if (glowp.x > 0.5) {
+  if (glowp.x > 0.5 && (skip & 32) == 0) {
     vec2 guv = v_texcoord * glowp.zw;
     vec3 e = max(textureLod(glowTex, guv, 0.0).rgb, vec3(0.0));
     vec3 halo = max(textureLod(glowTex, guv, 2.0).rgb * 0.3 + textureLod(glowTex, guv, 4.0).rgb * 0.2, vec3(0.0));
@@ -1160,8 +1249,8 @@ void main() {
   bool LightsPass(Diligent::IRenderDevice* device) {
     using namespace Diligent;
     if (lights_tried_) return lights_pass_.srb != nullptr;
+    if (!constants_) return false;  // (D1105: tried again once PassFor has made them, as SeenPass)
     lights_tried_ = true;
-    if (!constants_) return false;
     TextureDesc t;
     t.Name = "NativeXRenderer night effects' lights";
     t.Type = RESOURCE_DIM_TEX_2D;
@@ -1437,8 +1526,8 @@ void main() {
   bool ComputeLights(Diligent::IRenderDevice* device) {
     using namespace Diligent;
     if (compute_tried_) return compute_lights_.srb != nullptr;
+    if (!constants_ || !effect_lights_) return false;  // (D1105: tried again once they are made, as SeenPass)
     compute_tried_ = true;
-    if (!constants_ || !effect_lights_) return false;
     std::string source = std::string(kCommon) + kComputeLights;
     // NXR_NIGHT_LIGHTS_INF_TEST=1 (a test, D920): the search sees every bright texel of the effects' layer infinite.
     // 2: the same without D920's guard in this search (the before of an A/B in one build).
@@ -1500,8 +1589,12 @@ void main() {
   bool SeenPass(Diligent::IRenderDevice* device) {
     using namespace Diligent;
     if (seen_tried_) return seen_pass_.srb != nullptr;
-    seen_tried_ = true;
+    // D1105: tried only once PassFor has made the constants. Apply asks for this pass before PassFor runs, so when the
+    // first night frame had lamps the pass was marked tried and failed for good: every pixel then found each lamp's
+    // visibility itself, 16 depth reads a lamp for each of the four flares and each glow it is in (4 to 5 ms of the
+    // ROG Ally's frame at dusk and night).
     if (!constants_) return false;
+    seen_tried_ = true;
     TextureDesc t;
     t.Name = "NativeXRenderer night lamps' visibility";
     t.Type = RESOURCE_DIM_TEX_2D;

@@ -47,8 +47,10 @@ std::atomic<uint64_t> g_same_again{0}, g_same_again_us{0};
 std::atomic<uint64_t> g_hd_reused{0}, g_hd_reused_us{0};
 std::atomic<uint64_t> g_stored[3] = {}, g_stored_bytes{0};
 std::atomic<bool> g_storage_failed{false};
-// GPU section times by frame (a ring of the last 512 frames).
-constexpr int kMaxSections = 32;
+// GPU section times by frame (a ring of the last 512 frames). 64: the renderer has about 42 sections (renderer.cpp
+// SectionTimers); with 32 the Christmas ones, the particles and the later ones were never kept (the benchmark, 17 Dec
+// 2026).
+constexpr int kMaxSections = 64;
 constexpr uint64_t kGpuFrames = 512;
 struct GpuFrame {
   uint64_t frame = UINT64_MAX;
@@ -57,6 +59,10 @@ struct GpuFrame {
 std::mutex g_gpu_mutex;
 GpuFrame g_gpu_frames[kGpuFrames];
 const char* g_gpu_names[kMaxSections] = {};
+// Each section's GPU time since the start and the frames it was timed in (GpuSectionTotals: a benchmark's scenes take
+// the difference of two reads).
+double g_gpu_sum[kMaxSections] = {};
+uint64_t g_gpu_timed[kMaxSections] = {}, g_gpu_last[kMaxSections] = {};
 
 void MaxOf(std::atomic<uint64_t>& a, uint64_t v) {
   uint64_t old = a.load(std::memory_order_relaxed);
@@ -260,6 +266,8 @@ void NoteGpuSection(uint64_t frame, int id, const char* name, double ms) {
   if (f.frame != frame) f = GpuFrame{}, f.frame = frame;
   f.ms[id] += float(ms);
   g_gpu_names[id] = name;
+  g_gpu_sum[id] += ms;
+  if (g_gpu_last[id] != frame + 1) g_gpu_last[id] = frame + 1, ++g_gpu_timed[id];
 }
 
 const char* RepatchReason() { return g_repatch_reason.load(std::memory_order_acquire); }
@@ -320,6 +328,14 @@ DiagnosticsTotals GetDiagnosticsTotals() {
   out.play_waited_ms = get(t.play_waited_us) / 1000.0;
   out.bad_constant_draws = get(t.bad_constant_draws);
   return out;
+}
+
+uint32_t GpuSectionTotals(GpuSectionTotal* out, uint32_t max) {
+  std::lock_guard lock(diag::g_gpu_mutex);
+  uint32_t n = 0;
+  for (int i = 0; i < diag::kMaxSections && n < max; ++i)
+    if (diag::g_gpu_names[i] && diag::g_gpu_timed[i]) out[n++] = {diag::g_gpu_names[i], diag::g_gpu_sum[i], diag::g_gpu_timed[i]};
+  return n;
 }
 
 uint32_t GpuSectionsOfFrame(uint64_t frame, GpuSection* out, uint32_t max) {

@@ -105,14 +105,14 @@
       const ImVec2 n0(bx, y), n1(bx + bw, y + st(58));
       d->AddRectFilled(n0, n1, active ? kit::kPaperLight : kit::kPaperDim);
       d->AddRect(n0, n1, active ? kit::kGreen : kit::kInkFaint, 0, 0, st(active ? 3 : 1.5f));
-      d->AddText(f.typed, st(30), ImVec2(bx + st(14), y + st(11)), kit::kInk, text.c_str());
+      kit::AddText(d, f.typed, st(30), ImVec2(bx + st(14), y + st(11)), kit::kInk, text.c_str());
       if (active && blink_on) {
         const float cx = bx + st(16) + kit::TextWidth(f.typed, st(30), text);
         d->AddRectFilled(ImVec2(cx, y + st(12)), ImVec2(cx + st(3), y + st(46)), kit::kInk);
       }
       const size_t shown = &text == &name_text_ ? player_name::Chars(text) : text.size();  // the sign is one
       const std::string count = std::to_string(shown) + " / " + std::to_string(max);
-      d->AddText(f.typed, st(14), ImVec2(bx + bw - st(14) - kit::TextWidth(f.typed, st(14), count), y + st(22)),
+      kit::AddText(d, f.typed, st(14), ImVec2(bx + bw - st(14) - kit::TextWidth(f.typed, st(14), count), y + st(22)),
                  kit::kInkFaint, count.c_str());
       // A click on a box puts the typing there; a right click also opens the box's menu (PASTE, CLEAR).
       if (ImGui::IsMouseHoveringRect(n0, n1) && !menu_click) {

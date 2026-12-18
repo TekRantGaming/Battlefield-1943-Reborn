@@ -159,6 +159,8 @@ class DrawPath {
   // draw is scaled about the screen's point its part of the HUD hangs on (a corner, an edge's middle, the centre), so
   // a group of draws keeps its shape; the bottom left group (the minimap) by its own factor. Not a menu's frames.
   void SetHudScale(float hud, float minimap) { hud_scale_ = hud, minimap_scale_ = minimap; }
+  // native_x_renderer_alpha_to_coverage's value (D69, D114): at the start, and live when it changes (D951).
+  void SetAlphaToCoverage(const std::string& mode);
   // The decisions' tallies and a sample, for the renderer's periodic log; cleared.
   std::string TakeHudLog();
   // D168, the picture in picture sniper scope (scope.h). watch (renderer.cpp, every frame while the game reports its
@@ -573,6 +575,7 @@ class DrawPath {
     uint64_t motion_candidates = 0, motion_summarized = 0, motion_match_ns = 0, motion_draw_ns = 0;
     uint64_t motion_wait_ns = 0, motion_keep_ns = 0;  // D820: the render thread waiting for the motion thread, making the motion draws
     uint64_t motion_crowded = 0;  // D812
+    uint64_t motion_queued = 0, motion_queued_crowded = 0, motion_queue_bytes = 0;  // D1004: draws queued, of them crowded, bytes copied
     uint64_t motion_small_change = 0;  // D813: moved draws without a matrix, changed in 1 or 2 registers
     uint32_t motion_longest_key = 0;
     uint64_t uploaded_bytes = 0;
@@ -990,6 +993,8 @@ class DrawPath {
     uint32_t count = 0;
     size_t at = 0;            // its bytes in the batch's data
     bool no_textures = false; // the vertex shader samples none (a motion pipeline binds none)
+    bool crowded = false;     // D1004: its key left to the camera's motion (ObjectMotion::Crowded): no constants copied
+    bool crowded_check = false;  // NXR_MOTION_CROWDED_CHECK=1: Crowded said so, but copied and matched whole to check it
     float z_min = 0, z_max = 1;
     uint32_t jitter_size[2] = {};  // (set by the render thread during the frame)
     PipelineState state{};
@@ -1050,6 +1055,7 @@ class DrawPath {
   std::unique_ptr<MotionBatch> motion_filling_;                 // the render thread's, not yet given
   std::vector<MotionKept> motion_kept_;                         // the worker's, read after DrainMotion
   MotionCounts motion_counts_;                                  // the worker's
+  uint64_t crowded_checked_ = 0, crowded_wrong_ = 0;             // D1004's check (the worker's, read after DrainMotion)
   bool motion_busy_ = false, motion_stop_ = false;
   bool motion_queued_ = false;  // a job given since the last DrainMotion (render thread)
   std::vector<uint8_t> motion_shared_last_;  // D821: the shared buffers' bytes the last motion draw mapped

@@ -198,6 +198,7 @@ class Upscaler {
   // it), and the GPU time of the whole upscale (motion vectors, depth copy, the provider, the copy out).
   struct Stats {
     uint32_t resets = 0, resources_made = 0, provider_made = 0, depth_flips = 0;
+    uint32_t depth_turns_held = 0;  // D1003: DLSS's one-frame depth turns not passed on
     uint32_t cuts = 0;  // of the resets, camera cuts (D811)
     uint32_t combined = 0;  // upscales given the world's depth put back (D824)
     uint32_t reactive = 0;  // reactive masks made (D825)
@@ -206,6 +207,10 @@ class Upscaler {
     double max_move = 0;  // the largest picture move measured (D811), normalized device units
     GpuSpan::Result gpu;
     GpuSpan::Result provider_gpu;  // D820
+    // NXR_UPSCALE_PARTS=1 (tests, perf-ally 17 Dec 2026): our own parts timed apart: the depth combine and the camera's
+    // motion pass, the objects' motion draws, the copy out (its span also holds the provider's last work finishing:
+    // 0.5 ms on the ROG Ally whether a CopyTexture or a full-screen draw).
+    GpuSpan::Result parts[3];
     double cpu_total_ms = 0, cpu_provider_ms = 0, cpu_provider_max_ms = 0;  // D808
     uint32_t cpu_count = 0;
   };
@@ -289,6 +294,8 @@ class Upscaler {
   Stats stats_;
   uint32_t provider_made_seen_ = 0;  // FSR's and XeSS's own counts at the last TakeStats
   int last_depth_inverted_ = -1;  // DLSS: the last Apply's depth direction (-1 none yet)
+  int depth_turn_frames_ = 0;      // D1003: upscales the other direction has lasted
+  uint32_t depth_turns_logged_ = 0;
   uint32_t cuts_logged_ = 0;  // D811: the first few cuts are logged
   bool cut_next_ = false;
   uint32_t cut_votes_ = 0;
@@ -296,6 +303,7 @@ class Upscaler {
   bool log_dlss_runtime_ = false;  // D805: which DLSS runtime runs, logged after the feature's first Execute
   GpuSpan gpu_span_;
   GpuSpan provider_span_;  // D820: the provider's own call (FSR's and XeSS's with the depth copy before it)
+  GpuSpan part_spans_[3];  // NXR_UPSCALE_PARTS (Stats::parts)
   double last_vote_difference_px_ = -1.0;
   bool frame_inputs_on_ = false;
   FrameInputs frame_inputs_;

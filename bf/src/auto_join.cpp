@@ -35,8 +35,10 @@
 #include <rex/system/kernel_state.h>
 
 #include "world_sync.h"
+#include "input_device.h"  // the rumble stop at a switch to the keyboard and mouse
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
+#include "colour_vision.h"
 #include "compat/sdk_module.h"
 #include "port/buffet_input.h"  // the buffeting's stick nudge (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "clan_tags.h"
@@ -46,6 +48,7 @@
 #include "flash_keys.h"
 #include "squads.h"
 #include "free_cam.h"
+#include "benchmark.h"  // the benchmark: its camera, its spawns
 #include "ctf.h"  // Capture the Flag: the ticket bars hidden (D322)
 
 #include "seat_info.h"
@@ -75,6 +78,9 @@ std::atomic<bool> g_match_script_start{false}, g_match_script_started{false};
 // it): the spawn retry's test, so a value left from the level before (the hook may not run while one loads) never
 // counts for the next.
 std::atomic<int64_t> g_local_in_world_since{0};
+// Levels the game has finished loading in this run (its gameIsReady, a join's and each change of the server's level):
+// the benchmark knows its next scene's level is in (benchmark.cpp).
+std::atomic<uint64_t> g_level_loads{0};
 }  // namespace bf1943
 namespace bf1943 {
 
@@ -253,7 +259,7 @@ uint16_t Step() {
   }
   // The map editor app spawns its soldier itself as each of its levels loads (after every build too): the editor comes
   // on at once, with nothing for the person to press on the spawn screen.
-  if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && (AutoTest() || EditorApp()) && !player_spawn &&
+  if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && (AutoTest() || EditorApp() || benchmark::WantsSpawn()) && !player_spawn &&
       (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > 4.0)) {
     g.spawning = true;
     g.spawn_at = now;
@@ -301,12 +307,24 @@ uint16_t Step() {
       REXLOG_INFO("BF menu driver: in the world ({}): no more deploy screen presses for this level",
                   LocalOnFoot() ? "on foot" : "seated");
     }
-    if ((AutoTest() || EditorApp()) && !player_spawn && g.spawning && !g.exit_chosen && !spawned && g.script.empty() &&
+    if ((AutoTest() || EditorApp() || benchmark::WantsSpawn()) && !player_spawn && g.spawning && !g.exit_chosen &&
+        !spawned && g.script.empty() &&
         Since(g.spawn_at) > 8.0 && SpawnMouseActive() && retries < 10 && Since(retry_at) > 4.0) {
       retry_at = now, ++retries;
       g.script.push_back({0.2, kA});
       g.script_at = now;
       REXLOG_INFO("BF menu driver: still on the deploy screen: A again ({} of 10)", retries);
+    }
+    // The benchmark (benchmark.cpp): a soldier killed during it spawns again (the deploy screen is not its picture).
+    {
+      static Clock::time_point bench_respawn_at{};
+      if (benchmark::WantsSpawn() && g.spawning && spawned && g.script.empty() && SpawnMouseActive() &&
+          Since(bench_respawn_at) > 4.0) {
+        bench_respawn_at = now;
+        g.script.push_back({0.2, kA});
+        g.script_at = now;
+        REXLOG_INFO("BF menu driver: the deploy screen after a death during the benchmark: A");
+      }
     }
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_RESPAWN=1 (tests): after a death too, A every 4 s while the deploy screen is up (the Christmas boss mode's
@@ -691,6 +709,8 @@ bool LoadingScreenShown() {
 }
 
 // The level has loaded (BF's Loading complete, or later): for the dev pause test.
+uint64_t LevelLoadCount() { return g_level_loads.load(); }
+
 bool LevelLoaded() {
   std::lock_guard<std::mutex> lock(g.mutex);
   return g.stage == Stage::kInGame && g.seen_ready && (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > 4.0);
@@ -1020,6 +1040,7 @@ REX_HOOK_RAW(sub_8243BB70) {
       bf1943::g_names_team = 0;  // the level's HUD made its team names again (TeamNamesTick)
       if (!bf1943::g.seen_ready) {
         bf1943::g.seen_ready = true, bf1943::g.ready_at = now;
+        ++bf1943::g_level_loads;
         // The game's own Loading complete (its time from the loading screen is a level load's length; the driver's
         // spawn follows later, after the loading screen's last update).
         REXLOG_INFO("BF menu driver: Loading complete (the game's gameIsReady)");
@@ -1030,6 +1051,7 @@ REX_HOOK_RAW(sub_8243BB70) {
         // press through Loading complete again (without, BF's autokick drops them 20 s later: runs rotperf1,
         // rotplay1).
         bf1943::g.ready_at = now;
+        ++bf1943::g_level_loads;
         bf1943::g.spawning = false;
         bf1943::g.entered = false;
         bf1943::NoteLevelChange();
@@ -1733,12 +1755,16 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       if (key_buttons || key_axes || key_lt || key_rt) bf1943::NoteMatchDevice(true);
       else if (pad_buttons || pad_axes) bf1943::NoteMatchDevice(false);
     }
+    // The keyboard and mouse took over: the controller's motors stopped here, on the thread the game sets them from
+    // (input_device.cpp).
+    bf1943::input_device::PadReadTick();
     bf1943::GameMenuPad(uint16_t(buttons & ~rex::input::mnk::LastKeyButtons()), key_axes ? 0 : int16_t(p[8] << 8 | p[9]),
                         key_axes ? 0 : int16_t(p[10] << 8 | p[11]));
     bf1943::GameMenuPadRaw(p + 4);
     // Start in a match: our pause opens (game_menu.cpp, PausePage), in place of the game's, which never opens (the
     // Start is taken from the game's pad). The keyboard's Esc too (game_menu.cpp sees it while our menu is closed).
     const bool esc = bf1943::TakeEscapePress();
+    if (esc) bf1943::NoteMatchDevice(true);  // the keyboard's Esc is the keyboard in use too (the switch notice, rumble)
     const bool start = ((buttons & 0x0010) && !(last_real & 0x0010)) || esc;
     bf1943::NotePlayerButtons(uint16_t(buttons & ~last_real));
     last_real = buttons;
@@ -1894,11 +1920,14 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::HudGlyphsTick(seated);  // hud_glyphs.cpp: the keyboard prompts follow the seat's keys
   bf1943::SharpTextTick();        // sharp_text.cpp: the HUD's sharper copies drawn or not
   bf1943::SquadColorsTick(base);  // squad_colors.cpp: the squad's icons a brighter green
+  bf1943::cv::Tick();             // colour_vision.cpp: the correction filter to the renderer
   if (!menu && !bf1943::g_walking) bf1943::LookPad(p + 4, seated);
   if (seated && !menu && !bf1943::g_walking) bf1943::SeatZoomPad(p[6]);  // fov.cpp: a gun seat's zoom (the left trigger)
   if (seated && !menu && !bf1943::g_walking) bf1943::SeatKeysPad(p + 4);  // vehicle_binds.cpp: the seat keys (issue 80)
   // The admin's free camera (free_cam.cpp, F9): while it flies it takes the pad and the game gets an empty one.
   bf1943::freecam::Pad(ctx, base, p + 4, !hidden);
+  // The benchmark (benchmark.cpp): its camera, and the pad taken from the game while it runs (B, Back, Start cancel).
+  bf1943::benchmark::Pad(ctx, base, p + 4, menu || hidden);
   // Capture native navigation before the mouse helper adds any kit/button pulses.
   const auto nav_axis = [&](int at) { return std::abs(int(int16_t(p[at] << 8 | p[at + 1]))) > 4915; };
   const bool spawn_navigation = (uint16_t(p[4] << 8 | p[5]) & 0xB01F) != 0 ||
@@ -2517,6 +2546,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     }
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     uint16_t held = 0;
+    bool script_triggers = false;  // the script holds lt or rt now
     // "key=<name>" (the SDK's key names, keybinds.cpp: key=W, key=LMB, key=Space): that key held on the keyboard, through
     // Keyboard & mouse's bindings (tests: BF_TEST_MNK=1), from the next pad read.
     static std::set<std::string> keys_down;
@@ -2589,14 +2619,16 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       held |= w == "a" ? 0x1000 : w == "b" ? 0x2000 : w == "x" ? 0x4000 : w == "y" ? 0x8000 : w == "lb" ? 0x0100
               : w == "rb" ? 0x0200 : w == "up" ? 0x0001 : w == "down" ? 0x0002 : w == "left" ? 0x0004
               : w == "right" ? 0x0008 : w == "ls" ? 0x0040 : w == "rs" ? 0x0080 : w == "back" ? 0x0020 : 0;
-      if (w == "lt") p[6] = 0xFF;
-      if (w == "rt") p[7] = 0xFF;
+      if (w == "lt") p[6] = 0xFF, script_triggers = true;
+      if (w == "rt") p[7] = 0xFF, script_triggers = true;
     }
     ScriptKeys(keys_down, keys_now);
     const uint16_t b = uint16_t(p[4] << 8 | p[5]) | held;
     p[4] = uint8_t(b >> 8), p[5] = uint8_t(b);
     ++packet;
-    if (held) bf1943::NoteMatchDevice(false);  // the script's presses are the controller's (the HUD's prompts)
+    // The script's presses are the controller's (the HUD's prompts, the switch notice and the rumble): its triggers too
+    // (17 Dec 2026: a scripted rt alone never made the controller the device in use again).
+    if (held || script_triggers) bf1943::NoteMatchDevice(false);
   }
   // BF_DEV_PADLOG=1 (tests): each change of the buttons, triggers or left stick the game gets, on foot or seated
   // (the keyboard's mappings; the right stick is left out, the mouse moves it all the time in a vehicle).

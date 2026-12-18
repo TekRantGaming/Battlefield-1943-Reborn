@@ -31,6 +31,8 @@
 #include <utility>
 #include <vector>
 
+#include "benchmark.h"
+#include "input_device.h"
 #include "seat_info.h"
 #include "compat/sdk_module.h"
 #include "vehicle_binds.h"
@@ -477,11 +479,17 @@ extern "C" REX_FUNC(__imp__XamInputSetState) {
   if (vibration) {
     uint8_t* v = base + vibration;
     const double k = REXCVAR_GET(bf_vibration) ? std::clamp(REXCVAR_GET(bf_vibration_strength), 10.0, 200.0) / 100.0 : 0.0;
+    uint16_t s[2];
     for (int i = 0; i < 2; ++i) {
       const double speed = double(uint16_t(v[i * 2] << 8 | v[i * 2 + 1])) * k;
-      const uint16_t s = uint16_t(std::clamp(std::lround(speed), 0L, 65535L));
-      v[i * 2] = uint8_t(s >> 8), v[i * 2 + 1] = uint8_t(s);
+      s[i] = uint16_t(std::clamp(std::lround(speed), 0L, 65535L));
     }
+    // None while the keyboard and mouse are in use (input_device.cpp: TekRantGaming, 17 Dec 2026).
+    bf1943::input_device::FilterRumble(ctx.r3.u32, s[0], s[1]);
+    // None during a benchmark (TekRantGaming, 18 Dec 2026: "during a benchmark there should be no controler
+    // vibrations sent"): its explosions and shells would shake a controller left on the desk all run.
+    if (bf1943::benchmark::Running()) s[0] = s[1] = 0;
+    for (int i = 0; i < 2; ++i) v[i * 2] = uint8_t(s[i] >> 8), v[i * 2 + 1] = uint8_t(s[i]);
   }
   if (original) original(ctx, base);
 }

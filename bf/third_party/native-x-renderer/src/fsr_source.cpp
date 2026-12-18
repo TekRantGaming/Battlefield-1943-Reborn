@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -267,7 +268,13 @@ bool Fsr::Dispatch(IDeviceContext* context, const Inputs& in) {
   dispatch.dilatedMotionVectors = made->backend.fpGetResource(&made->backend, made->shared[1]);
   dispatch.reconstructedPrevNearestDepth = made->backend.fpGetResource(&made->backend, made->shared[2]);
   dispatch.jitterOffset = {in.jitter_x, in.jitter_y};
-  dispatch.motionVectorScale = {1.0f, 1.0f};
+  // NXR_FSR_MV_SCALE=<x> (tests only, perf-ally 17 Dec 2026): the motion vectors scaled (0: none, a wrong picture), to
+  // time FSR 3.1's passes whose cost follows the motion (PREPARE-INPUTS' depth reconstruction, D1102).
+  static const float mv_scale = [] {
+    const char* v = std::getenv("NXR_FSR_MV_SCALE");
+    return v && *v ? float(std::atof(v)) : 1.0f;
+  }();
+  dispatch.motionVectorScale = {mv_scale, mv_scale};
   dispatch.renderSize = {color.Width, color.Height};
   dispatch.upscaleSize = {output.Width, output.Height};
   dispatch.enableSharpening = in.sharpness > 0.0f;

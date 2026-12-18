@@ -9,17 +9,24 @@
   bool browser_events_only_ = false;   // Show: events only (the Christmas Event's servers)
   bool browser_on_filters_ = false;    // a controller's focus in the filter column (left and right move it)
   int browser_filter_row_ = 0;
+  // 17 Dec 2026 (TekRantGaming: the controller "maintained extremely well" here): the list's top bar is a row of its
+  // own for the controller and the arrow keys, Up from the first server: 0 the search, 1 the event on now, 2 the
+  // sort; -1 on the servers. A on the search opens the on screen keyboard (game_menu_keys.inc) for a controller, the
+  // field for typing for a keyboard.
+  int browser_bar_ = -1;
 
-  // The unified list: through the filters and the search; Reborn Official first (ours: official and not a promoted
-  // community one), then the rest; each group the busiest first (or the nearest), one not updated yet last.
-  std::vector<ServerInfo> UnifiedServers(const std::vector<ServerInfo>& all, int& official_n) {
+  // The unified list: through the filters and the search; the pinned servers first (an event or a community night,
+  // manager.py pin: TekRantGaming, 18 Dec 2026), then Reborn Official (ours: official and not a promoted community
+  // one), then the rest; each group the busiest first (or the nearest), one not updated yet last. official_n: Reborn
+  // Official's after the pinned ones.
+  std::vector<ServerInfo> UnifiedServers(const std::vector<ServerInfo>& all, int& official_n, int& pinned_n) {
     const std::vector<std::string> favs = Favourites();
     const std::string search = Lower(browser_search_);
     std::vector<ServerInfo> out;
     for (const ServerInfo& sv : all) {
       if (browser_event_ == kEventClassic && sv.RebornOperations()) continue;
       if (browser_event_ == kEventReborn && !sv.RebornOperations()) continue;
-      if (browser_events_only_ && !sv.christmas) continue;
+      if (browser_events_only_ && !sv.AnyEvent()) continue;
       if (browser_fav_only_ && std::find(favs.begin(), favs.end(), ServerKey(sv)) == favs.end()) continue;
       if (browser_has_players_ && sv.players <= 0) continue;
       if (browser_not_full_ && sv.max_players > 0 && sv.players >= sv.max_players) continue;
@@ -29,6 +36,7 @@
       out.push_back(sv);
     }
     std::stable_sort(out.begin(), out.end(), [this](const ServerInfo& p, const ServerInfo& q) {
+      if (p.pinned != q.pinned) return p.pinned;
       if (p.Reborn() != q.Reborn()) return p.Reborn();
       if (p.needs_update != q.needs_update) return !p.needs_update;
       if (sort_by_ping_) {
@@ -38,14 +46,15 @@
       if (p.players != q.players) return p.players > q.players;
       return p.bots > q.bots;
     });
-    official_n = int(std::count_if(out.begin(), out.end(), [](const ServerInfo& s) { return s.Reborn(); }));
+    pinned_n = int(std::count_if(out.begin(), out.end(), [](const ServerInfo& s) { return s.pinned; }));
+    official_n = int(std::count_if(out.begin(), out.end(), [](const ServerInfo& s) { return s.Reborn() && !s.pinned; }));
     return out;
   }
 
   // Signal bars for a ping (green to red), `at` their left and middle; their width.
   float NewPingBars(ImDrawList* d, const Stage& st, ImVec2 at, int ping_ms) {
     const int bars = ping_ms < 0 ? 0 : ping_ms < 60 ? 4 : ping_ms < 100 ? 3 : ping_ms < 160 ? 2 : 1;
-    const ImU32 on = bars >= 3 ? kit::film::kGreen : bars == 2 ? kit::glass::kYellow : kit::film::kRedText;
+    const ImU32 on = bars >= 3 ? kit::film::kGreen : bars == 2 ? kit::glass::kAccent : kit::film::kRedText;
     for (int k = 0; k < 4; ++k) {
       const float h = st(3.5f) + st(2.4f) * k, x = at.x + k * st(4.3f);
       d->AddRectFilled(ImVec2(x, at.y + st(6) - h), ImVec2(x + st(2.8f), at.y + st(6)), k < bars ? on : IM_COL32(255, 255, 255, 40),
@@ -56,7 +65,7 @@
 
   // One entry of the filter column.
   struct BrowserFilter {
-    int kind;  // 0 a style button, 1 a check, 2 a region, 3 elsewhere
+    int kind;  // 0 a style button, 1 a check, 2 a region, 3 elsewhere, 4 the sort (players or ping)
     int value;
     std::string label, right;
     bool on;
@@ -64,6 +73,9 @@
 
   void BrowserNewUi(ImDrawList* d, ImGuiIO& io, Input in) {
     namespace fm = kit::film;
+    // The on screen keyboard takes the controller while it is up (drawn over the page at its end).
+    Input keys_in;
+    if (osk_.open) keys_in = in, in = {};
     NotePage("server browser");
     UpdateTick();
     const Stage st = StageOf(io);
@@ -104,25 +116,66 @@
     const std::vector<ServerInfo> all = list_.servers();
     if (lan) LanScanTick(in.x && !browser_on_filters_);
     const std::vector<ServerInfo> lan_found = LanServers();
-    int official_n = 0;
-    const std::vector<ServerInfo> unified = UnifiedServers(all, official_n);
+    int official_n = 0, pinned_n = 0;
+    const std::vector<ServerInfo> unified = UnifiedServers(all, official_n, pinned_n);
     const std::vector<ServerInfo>& servers = lan ? lan_found : unified;
-    if (lan) official_n = 0;
+    if (lan) official_n = pinned_n = 0;
     const int christmas_n = int(std::count_if(all.begin(), all.end(), [](const ServerInfo& s) { return s.christmas; }));
+    // Every event on now (the Christmas event's servers and those their owners tag as an event, ServerInfo::event_tag).
+    const int event_n = int(std::count_if(all.begin(), all.end(), [](const ServerInfo& s) { return s.AnyEvent(); }));
+    // ---- the top bar's focus (browser_bar_): left and right along it, Down back to the servers, A acts
+    if (direct || browser_on_filters_ || browser_typing_) browser_bar_ = -1;
+    if (browser_bar_ >= 0) {
+      std::vector<int> bar = {0};
+      if (event_n > 0 && !lan) bar.push_back(1);
+      bar.push_back(2);
+      int at = int(std::find(bar.begin(), bar.end(), browser_bar_) - bar.begin());
+      if (at >= int(bar.size())) at = 0;
+      if (in.right) at = std::min(at + 1, int(bar.size()) - 1);
+      if (in.left) {
+        if (at == 0) browser_on_filters_ = true, at = -1;
+        else --at;
+      }
+      browser_bar_ = at < 0 || in.down || in.back ? -1 : bar[size_t(at)];
+      if (in.accept && browser_bar_ == 0) {
+        if (device_ == Device::kKeyboard) browser_typing_ = true;
+        else OpenKeys();
+      } else if (in.accept && browser_bar_ == 1) {
+        browser_events_only_ = !browser_events_only_, row_ = 0, scroll_ = 0;
+      } else if (in.accept && browser_bar_ == 2) {
+        sort_by_ping_ = !sort_by_ping_, row_ = 0, scroll_ = 0;
+      }
+      if (in.x && browser_bar_ == 0 && !browser_search_.empty()) browser_search_.clear(), row_ = 0, scroll_ = 0, in.x = false;
+      in.left = in.right = in.up = in.down = in.accept = in.back = in.page_up = in.page_down = false;
+    }
 
     // ---- the prompts (first: a click on one is that button's press for the rest of the frame)
     std::vector<Cue> cues;
-    if (direct && direct_keys_)
+    if (osk_.open)
+      cues = OskCues();
+    else if (browser_bar_ >= 0) {
+      cues = {{kit::Button::kA, browser_bar_ == 0 ? TR("SEARCH") : TR("CHANGE")}};
+      if (browser_bar_ == 0 && !browser_search_.empty()) cues.push_back({kit::Button::kX, TR("CLEAR")});
+      cues.push_back({kit::Button::kB, TR("THE LIST")});
+    } else if (direct && direct_keys_)
       cues = {{kit::Button::kA, TR("TYPE")}, {kit::Button::kX, TR("DELETE")}, {kit::Button::kStart, TR("CONNECT"), "Enter"},
               {kit::Button::kB, TR("DONE TYPING")}};
     else if (direct)
       cues = {{kit::Button::kA, TR("TYPE")}, {kit::Button::kStart, TR("CONNECT"), "Enter"}, {kit::Button::kB, TR("BACK")}};
     else if (browser_on_filters_)
-      cues = {{kit::Button::kA, TR("CHOOSE")}, {kit::Button::kB, TR("THE LIST")}};
-    else
-      cues = {{kit::Button::kA, TR("JOIN")}, {kit::Button::kX, TR("REFRESH")}, {kit::Button::kY, TR("SAVE")},
-              {kit::Button::kLB, TR("STYLE")}, {kit::Button::kDpad, TR("FILTERS"), "Left"}, {kit::Button::kB, TR("BACK")}};
-    Prompts(d, st, st.P(43, 670), cues, in, 14);
+      cues = {{kit::Button::kA, TR("CHOOSE")}, {kit::Button::kX, TR("CLEAR")}, {kit::Button::kB, TR("THE LIST")}};
+    else {
+      // The controller's map (TekRantGaming, 18 Dec 2026: "buttons that make sense for the controller to get to the
+      // filters and stuff easily"): X searches at once (the on screen keyboard; on LAN it asks the network again), Start
+      // goes to the filters (D-pad Left too; from the pause Start closes the pause, so Left is shown there), LB and RB
+      // the style. The list refreshes itself every 5 seconds: no button for it.
+      cues = {{kit::Button::kA, TR("JOIN")}, {kit::Button::kX, lan ? TR("REFRESH") : TR("SEARCH")}, {kit::Button::kY, TR("SAVE")},
+              {kit::Button::kLB, TR("STYLE")}};
+      if (servers_from_pause_) cues.push_back({kit::Button::kDpad, TR("FILTERS"), "Left"});
+      else cues.push_back({kit::Button::kStart, TR("FILTERS")});
+      cues.push_back({kit::Button::kB, TR("BACK")});
+    }
+    Prompts(d, st, st.P(43, 670), cues, osk_.open ? keys_in : in, 14);
 
     // ---- the filter column
     const ImVec2 fa = st.P(43, 91), fb = st.P(243, 659);
@@ -144,13 +197,14 @@
     items.push_back({0, kEventReborn, TR("Reborn Ops"), "", browser_event_ == kEventReborn && listing});
     items.push_back({1, 0, TR("Has room"), "", browser_not_full_});
     items.push_back({1, 1, TR("Has players"), "", browser_has_players_});
-    items.push_back({1, 2, TR("Events only"), christmas_n ? std::to_string(christmas_n) : "", browser_events_only_});
+    items.push_back({1, 2, TR("Events only"), event_n ? std::to_string(event_n) : "", browser_events_only_});
     items.push_back({1, 3, TR("Favourites only"), "", browser_fav_only_});
     if (!sizes.empty() && sizes.back() > 24)
       items.push_back({1, 4,
                        browser_size_ ? TRF("Size: {}", browser_size_ == 24 ? std::string(TR("24 or less")) : std::to_string(browser_size_))
                                      : std::string(TR("Size: all")),
                        "", browser_size_ != 0});
+    items.push_back({4, 0, sort_by_ping_ ? TR("Sort: ping") : TR("Sort: players"), "", false});
     if (!regions.empty()) {
       items.push_back({2, -1, TR("All regions"), "", browser_region_.empty()});
       for (int r = 0; r < int(regions.size()) && r < 6; ++r) {
@@ -178,13 +232,14 @@
           const BrowserFilter& it = items[size_t(i)];
           const ImVec2 a(x0 + k * (w + st(2)), y), b(a.x + w, y + st(26));
           const bool hover = ImGui::IsMouseHoveringRect(a, b), focus = browser_on_filters_ && browser_filter_row_ == i;
-          d->AddRectFilled(a, b, it.on ? IM_COL32(245, 241, 230, 240) : hover ? fm::kRowHover : fm::kRow, st(3));
-          if (focus) d->AddRect(a, b, kit::glass::kYellow, st(3), 0, st(1.5f));
+          if (it.on && kit::kFieldGlass) kit::Card(d, a, b, st.u);  // version B: the chosen one paper
+          else d->AddRectFilled(a, b, it.on ? IM_COL32(245, 241, 230, 240) : hover ? fm::kRowHover : fm::kRow, st(3));
+          if (focus) d->AddRect(a, b, kit::glass::kAccent, st(3), 0, st(1.5f));
           float s = st(12);
           if (const float tw = kit::TextWidth(f.ui_bold, s, it.label); tw > w - st(8)) s *= (w - st(8)) / tw;
           const float tw = kit::TextWidth(f.ui_bold, s, it.label);
           kit::PixelText(d, f.ui_bold, s, ImVec2((a.x + b.x - tw) * 0.5f, (a.y + b.y) * 0.5f - s * 0.64f),
-                         it.on ? kit::glass::kInk : fm::kText, it.label.c_str());
+                         it.on ? (kit::kFieldGlass ? kit::paper::kInk : kit::glass::kOnYellow) : fm::kText, it.label.c_str());
           if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) filter_pick = i;
         }
         y += st(26) + st(12);
@@ -197,21 +252,25 @@
         else if (hover || it.on) d->AddRectFilled(a, b, it.on ? fm::kRow : fm::kRowHover, st(3));
         kit::PixelText(d, f.ui_bold, st(13), ImVec2(a.x + st(10), (a.y + b.y) * 0.5f - st(8.5f)), fm::kText, it.label.c_str());
         const ImVec2 c(b.x - st(16), (a.y + b.y) * 0.5f);
-        if (it.kind == 3) {  // elsewhere: its count or IP, no box
+        if (it.kind == 4) {  // the sort: an arrow up and down, no box
+          const ImU32 col = focus ? fm::kText : fm::kText3;
+          d->AddTriangleFilled(ImVec2(c.x - st(4), c.y - st(2)), ImVec2(c.x + st(4), c.y - st(2)), ImVec2(c.x, c.y - st(7)), col);
+          d->AddTriangleFilled(ImVec2(c.x - st(4), c.y + st(2)), ImVec2(c.x + st(4), c.y + st(2)), ImVec2(c.x, c.y + st(7)), col);
+        } else if (it.kind == 3) {  // elsewhere: its count or IP, no box
           if (!it.right.empty()) {
             const float w = kit::TextWidth(f.ui, st(10.5f), it.right);
             kit::PixelText(d, f.ui, st(10.5f), ImVec2(b.x - st(10) - w, c.y - st(7)), fm::kText3, it.right.c_str());
           }
-          if (it.on) d->AddRectFilled(ImVec2(a.x, a.y + st(5)), ImVec2(a.x + st(2.5f), b.y - st(5)), kit::glass::kYellow);
+          if (it.on) d->AddRectFilled(ImVec2(a.x, a.y + st(5)), ImVec2(a.x + st(2.5f), b.y - st(5)), kit::glass::kAccent);
         } else if (radio) {
-          d->AddCircle(c, st(6), it.on ? kit::glass::kYellow : fm::kText3, 16, st(1.3f));
-          if (it.on) d->AddCircleFilled(c, st(3.3f), kit::glass::kYellow, 16);
+          d->AddCircle(c, st(6), it.on ? kit::glass::kAccent : fm::kText3, 16, st(1.3f));
+          if (it.on) d->AddCircleFilled(c, st(3.3f), kit::glass::kAccent, 16);
         } else {
           const ImVec2 q0(c.x - st(6.5f), c.y - st(6.5f)), q1(c.x + st(6.5f), c.y + st(6.5f));
           if (it.on) {
             d->AddRectFilled(q0, q1, kit::glass::kYellow, st(2));
-            d->AddLine(ImVec2(q0.x + st(3), c.y), ImVec2(c.x - st(1), q1.y - st(3.5f)), kit::glass::kInk, st(1.6f));
-            d->AddLine(ImVec2(c.x - st(1), q1.y - st(3.5f)), ImVec2(q1.x - st(3), q0.y + st(3.5f)), kit::glass::kInk, st(1.6f));
+            d->AddLine(ImVec2(q0.x + st(3), c.y), ImVec2(c.x - st(1), q1.y - st(3.5f)), kit::glass::kOnYellow, st(1.6f));
+            d->AddLine(ImVec2(c.x - st(1), q1.y - st(3.5f)), ImVec2(q1.x - st(3), q0.y + st(3.5f)), kit::glass::kOnYellow, st(1.6f));
           } else {
             d->AddRect(q0, q1, fm::kText3, st(2), 0, st(1.3f));
           }
@@ -225,7 +284,7 @@
         ++i;
       };
       section(N_("Show"));
-      while (i < nf && items[size_t(i)].kind == 1) row(false);
+      while (i < nf && (items[size_t(i)].kind == 1 || items[size_t(i)].kind == 4)) row(false);
       if (i < nf && items[size_t(i)].kind == 2) {
         y += st(8);
         section(N_("Region"));
@@ -236,18 +295,26 @@
       while (i < nf) row(false);
     }
     if (browser_on_filters_ && !browser_typing_) {
-      if (in.up) browser_filter_row_ = (browser_filter_row_ + nf - 1) % nf;
-      if (in.down) browser_filter_row_ = (browser_filter_row_ + 1) % nf;
+      // Up and Down take the three style buttons as one row (Left and Right go along it), entering it on the style chosen.
+      const int style_at = browser_event_ == kEventClassic ? 1 : browser_event_ == kEventReborn ? 2 : 0;
+      if (in.up) browser_filter_row_ = browser_filter_row_ < 3 ? nf - 1 : browser_filter_row_ == 3 ? style_at : browser_filter_row_ - 1;
+      if (in.down) browser_filter_row_ = browser_filter_row_ < 3 ? 3 : browser_filter_row_ == nf - 1 ? style_at : browser_filter_row_ + 1;
       if (browser_filter_row_ < 3 && (in.left || in.right))  // along the style buttons
         browser_filter_row_ = (browser_filter_row_ + (in.right ? 1 : 2)) % 3;
       else if (in.right && !direct)
         browser_on_filters_ = false;
       if (in.accept) filter_pick = browser_filter_row_;
-      if (in.back) browser_on_filters_ = false, in.back = false;
-      in.up = in.down = in.accept = in.x = in.y = in.left = in.right = false;
-    } else if (in.left && !direct && !browser_typing_) {
+      if (in.back || in.start) browser_on_filters_ = false, in.back = false;
+      if (in.x) {  // Clear: every filter and the search off, the whole list again
+        browser_event_ = kEventAll, browser_not_full_ = browser_has_players_ = browser_events_only_ = browser_fav_only_ = false;
+        browser_size_ = 0, browser_region_.clear(), browser_search_.clear(), row_ = 0, scroll_ = 0;
+        if (lan) browser_tab_ = kTabOfficial;
+        REXLOG_INFO("BF browser: filters cleared");
+      }
+      in.up = in.down = in.accept = in.x = in.y = in.left = in.right = in.start = false;
+    } else if ((in.left || (in.start && !servers_from_pause_)) && !direct && !browser_typing_) {
       browser_on_filters_ = true;
-      in.left = false;
+      in.left = in.start = false;
     }
     if (filter_pick >= 0) {
       const BrowserFilter& it = items[size_t(filter_pick)];
@@ -264,6 +331,8 @@
           browser_size_ = !browser_size_ ? sizes.front() : at == sizes.end() || at + 1 == sizes.end() ? 0 : *(at + 1);
         }
         if (!listing) browser_tab_ = kTabOfficial;
+      } else if (it.kind == 4) {
+        sort_by_ping_ = !sort_by_ping_;
       } else if (it.kind == 2) {
         browser_region_ = it.value < 0 ? std::string() : regions[size_t(it.value)];
         if (!listing) browser_tab_ = kTabOfficial;
@@ -288,9 +357,9 @@
     kit::FilmGlass(d, ma, mb, st.u);
     {  // the search box, the event pill and the sort, along its top
       const ImVec2 s0(ma.x + st(12), ma.y + st(12)), s1(ma.x + st(262), ma.y + st(40));
-      const bool typing = browser_typing_;
-      d->AddRectFilled(s0, s1, typing ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 14), st(14));
-      d->AddRect(s0, s1, typing ? kit::glass::kYellow : fm::kEdge, st(14), 0, typing ? st(1.5f) : 1.0f);
+      const bool typing = browser_typing_ || osk_.open, lit = typing || browser_bar_ == 0;
+      d->AddRectFilled(s0, s1, lit ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 14), st(14));
+      d->AddRect(s0, s1, lit ? kit::glass::kAccent : fm::kEdge, st(14), 0, lit ? st(2) : 1.0f);
       const ImVec2 mc(s0.x + st(15), (s0.y + s1.y) * 0.5f - st(1));
       d->AddCircle(mc, st(4), fm::kText3, 16, st(1.4f));
       d->AddLine(ImVec2(mc.x + st(3), mc.y + st(3)), ImVec2(mc.x + st(6.5f), mc.y + st(6.5f)), fm::kText3, st(1.6f));
@@ -309,17 +378,25 @@
         d->AddLine(ImVec2(c.x - st(3.5f), c.y + st(3.5f)), ImVec2(c.x + st(3.5f), c.y - st(3.5f)), fm::kText2, st(1.5f));
         cleared = ImGui::IsMouseHoveringRect(x0, x1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
       }
-      if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) browser_typing_ = ImGui::IsMouseHoveringRect(s0, s1) && !cleared;
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !osk_.open) {
+        browser_typing_ = ImGui::IsMouseHoveringRect(s0, s1) && !cleared;
+        if (browser_typing_) browser_bar_ = -1;
+      }
+      // A keyboard: Ctrl+F or / goes to the search.
+      if (!typing && !osk_.open && !direct &&
+          ((io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) || ImGui::IsKeyPressed(ImGuiKey_Slash, false)))
+        browser_typing_ = true, browser_bar_ = -1;
       if (cleared) browser_search_.clear(), row_ = 0, scroll_ = 0;
       const float x = s1.x + st(10);
-      if (christmas_n > 0 && !lan) {  // the event on now: a click shows only its servers
-        const std::string t = TR("Christmas Event");
-        const std::string more = christmas_n == 1 ? TRF("on now \xC2\xB7 {} server", christmas_n) : TRF("on now \xC2\xB7 {} servers", christmas_n);
+      if (event_n > 0 && !lan) {  // the events on now: a click shows only their servers
+        const std::string t = christmas_n == event_n ? TR("Christmas Event") : TR("Events");
+        const std::string more = event_n == 1 ? TRF("on now \xC2\xB7 {} server", event_n) : TRF("on now \xC2\xB7 {} servers", event_n);
         const float w = st(20) + kit::TextWidth(f.ui_bold, st(12), t) + st(6) + kit::TextWidth(f.ui, st(11.5f), more) + st(14);
         const ImVec2 e0(x, s0.y), e1(x + w, s1.y);
         const bool hover = ImGui::IsMouseHoveringRect(e0, e1);
         d->AddRectFilled(e0, e1, browser_events_only_ ? IM_COL32(46, 125, 79, 200) : IM_COL32(46, 125, 79, hover ? 120 : 80), st(14));
-        d->AddRect(e0, e1, IM_COL32(111, 207, 138, 160), st(14), 0, 1.0f);
+        d->AddRect(e0, e1, browser_bar_ == 1 ? kit::glass::kAccent : IM_COL32(111, 207, 138, 160), st(14), 0,
+                   browser_bar_ == 1 ? st(2) : 1.0f);
         d->AddCircleFilled(ImVec2(e0.x + st(12), (e0.y + e1.y) * 0.5f), st(3), fm::kGreen);
         kit::PixelText(d, f.ui_bold, st(12), ImVec2(e0.x + st(20), (e0.y + e1.y) * 0.5f - st(8)), fm::kText, t.c_str());
         kit::PixelText(d, f.ui, st(11.5f), ImVec2(e0.x + st(26) + kit::TextWidth(f.ui_bold, st(12), t), (e0.y + e1.y) * 0.5f - st(7.6f)),
@@ -332,12 +409,13 @@
         const ImVec2 o0(mb.x - st(12) - w, s0.y), o1(mb.x - st(12), s1.y);
         const bool hover = ImGui::IsMouseHoveringRect(o0, o1);
         d->AddRectFilled(o0, o1, hover ? fm::kRowHover : fm::kRow, st(14));
+        if (browser_bar_ == 2) d->AddRect(o0, o1, kit::glass::kAccent, st(14), 0, st(2));
         kit::PixelText(d, f.ui_bold, st(12), ImVec2(o0.x + st(12), (o0.y + o1.y) * 0.5f - st(8)), fm::kText, t.c_str());
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) sort_by_ping_ = !sort_by_ping_, row_ = 0, scroll_ = 0;
       }
     }
     // the column heads
-    const float c_thumb = st(10), c_name = st(96), c_players = st(486), c_flag = st(508), c_ping = st(568);
+    const float c_thumb = st(10), c_name = st(96), c_players = st(436), c_bots = st(486), c_flag = st(508), c_ping = st(568);
     {
       const float hy = ma.y + st(50);
       auto head = [&](const char* t, float x, bool right) {
@@ -346,44 +424,75 @@
       };
       head(N_("Server"), c_name, false);
       head(N_("Players"), c_players, true);
+      {  // Bots (the translated "BOTS" in a sentence's case)
+        const std::string t = kit::Sentence(TR("BOTS"));
+        kit::PixelText(d, f.ui, st(10.5f), ImVec2(ma.x + c_bots - kit::TextWidth(f.ui, st(10.5f), t), hy), fm::kText3, t.c_str());
+      }
       head(N_("Region"), c_flag, false);
       head(N_("Ping"), mb.x - ma.x - st(14), true);
     }
     const float top = ma.y + st(68), bottom = mb.y - st(10);
     const float rh = st(45), gh = st(26);
     const int n = int(servers.size());
-    if (n && !browser_on_filters_) {
-      if (in.up) row_ = (row_ + n - 1) % n;
-      if (in.down) row_ = (row_ + 1) % n;
+    const int page_rows = std::max(1, int((bottom - top) / rh) - 1);
+    if (!browser_on_filters_ && browser_bar_ < 0) {
+      if (in.up && (n == 0 || row_ == 0)) browser_bar_ = 0, in.up = false;  // up to the top bar, not round to the end
+      if (n) {
+        if (in.up) row_ = row_ - 1;
+        if (in.down) row_ = row_ == n - 1 ? 0 : row_ + 1;
+        if (in.page_up) row_ = std::max(0, row_ - page_rows);
+        if (in.page_down) row_ = std::min(n - 1, row_ + page_rows);
+      }
     }
     row_ = std::clamp(row_, 0, std::max(0, n - 1));
-    // The rows' places: each group's head (Reborn Official, Community) before its first row.
+    // The rows' places: each group's head (Pinned, Reborn Official, Community) before its first row.
     const bool groups = !lan && n > 0;
+    const int g_official = pinned_n, g_community = pinned_n + official_n;  // where each group starts
+    std::vector<int> starts;
+    if (groups) {
+      if (pinned_n > 0) starts.push_back(0);
+      if (official_n > 0) starts.push_back(g_official);
+      if (g_community < n) starts.push_back(g_community);
+    }
     auto row_top = [&](int i) {
-      float y = groups ? gh : 0;
-      y += float(i) * rh;
-      if (groups && official_n > 0 && official_n < n && i >= official_n) y += gh + st(6);
+      float y = float(i) * rh;
+      for (const int s : starts)
+        if (i >= s) y += gh + (s > 0 ? st(6) : 0);
       return y;
     };
     const float rows_h = n ? row_top(n - 1) + rh : 0;
     const float area = bottom - top;
     if (ImGui::IsMouseHoveringRect(ImVec2(ma.x, top), mb) && io.MouseWheel != 0) scroll_ -= io.MouseWheel * rh * 2;
-    if ((in.up || in.down) && n) {
-      const float ry = row_top(row_) - (row_ == 0 || row_ == official_n ? gh : 0), rb = row_top(row_) + rh;
+    if ((in.up || in.down || in.page_up || in.page_down) && n) {
+      const bool first = std::find(starts.begin(), starts.end(), row_) != starts.end();
+      const float ry = row_top(row_) - (first ? gh : 0), rb = row_top(row_) + rh;
       if (ry < scroll_) scroll_ = ry;
       if (rb > scroll_ + area) scroll_ = rb - area;
     }
     scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, rows_h - area));
     d->PushClipRect(ImVec2(ma.x, top), ImVec2(mb.x, bottom), true);
     const float lx0 = ma.x + st(8), lx1 = mb.x - st(8);
+    if (groups && pinned_n > 0) {  // the pinned group: green glass with a green edge, under its rows
+      const float y0 = top - scroll_, y1 = top + row_top(pinned_n - 1) + rh - scroll_ + st(4);
+      d->AddRectFilled(ImVec2(lx0, y0), ImVec2(lx1, y1), IM_COL32(93, 138, 50, 56), st(5));
+      d->AddRectFilled(ImVec2(lx0, y0), ImVec2(lx0 + st(2.5f), y1), kit::glass::kAccent, st(5), ImDrawFlags_RoundCornersLeft);
+    }
     if (groups && official_n > 0) {  // the official group: warm red glass with a red edge, under its rows
-      const float y0 = top - scroll_, y1 = top + row_top(official_n - 1) + rh - scroll_ + st(4);
+      const float y0 = top + row_top(g_official) - gh - scroll_, y1 = top + row_top(g_community - 1) + rh - scroll_ + st(4);
       d->AddRectFilled(ImVec2(lx0, y0), ImVec2(lx1, y1), IM_COL32(120, 36, 30, 60), st(5));
       d->AddRectFilled(ImVec2(lx0, y0), ImVec2(lx0 + st(2.5f), y1), kit::glass::kRed, st(5), ImDrawFlags_RoundCornersLeft);
     }
-    auto group_head = [&](float y, const std::string& name, int count, bool ours) {
+    auto group_head = [&](float y, const std::string& name, int count, bool ours, bool pin = false) {
       float x = lx0 + st(12);
-      if (ours) d->AddRectFilled(ImVec2(x, y + st(8)), ImVec2(x + st(7), y + st(18)), kit::glass::kYellow), x += st(13);
+      if (pin) {  // a pin: its head and its point
+        const ImVec2 c(x + st(4), y + st(11));
+        d->AddLine(ImVec2(c.x, c.y + st(2)), ImVec2(c.x, c.y + st(9)), fm::kText, st(1.6f));
+        d->AddCircleFilled(c, st(4), kit::glass::kAccent, 16);
+        d->AddCircle(c, st(4), fm::kText, 16, st(1.2f));
+        x += st(13);
+      } else if (ours) {
+        d->AddRectFilled(ImVec2(x, y + st(8)), ImVec2(x + st(7), y + st(18)), kit::glass::kAccent), x += st(13);
+      }
       const float s = ours ? st(13.5f) : st(12);
       kit::PixelText(d, f.ui_bold, s, ImVec2(x, y + (ours ? st(4) : st(6))), ours ? fm::kText : fm::kText2, name.c_str());
       x += kit::TextWidth(f.ui_bold, s, name) + st(8);
@@ -393,8 +502,9 @@
         d->AddRectFilled(ImVec2(x + kit::TextWidth(f.ui, st(10.5f), c) + st(10), y + st(14)), ImVec2(lx1 - st(10), y + st(15)), fm::kRule);
     };
     if (groups) {
-      if (official_n > 0) group_head(top - scroll_, TR("1943 Reborn Official"), official_n, true);
-      if (official_n < n) group_head(top + row_top(official_n) - gh - scroll_, TR("Community"), n - official_n, false);
+      if (pinned_n > 0) group_head(top - scroll_, TR("Pinned"), pinned_n, true, true);
+      if (official_n > 0) group_head(top + row_top(g_official) - gh - scroll_, TR("1943 Reborn Official"), official_n, true);
+      if (g_community < n) group_head(top + row_top(g_community) - gh - scroll_, TR("Community"), n - g_community, false);
     }
     int clicked = -1;
     bool join = false;
@@ -406,9 +516,11 @@
       const bool sel = i == row_;
       const bool hover = ImGui::IsMouseHoveringRect(r0, r1) && ImGui::IsMouseHoveringRect(ImVec2(ma.x, top), ImVec2(mb.x, bottom));
       const bool full = sv.Full();
-      if (sel) {
-        d->AddRectFilled(r0, r1, IM_COL32(242, 194, 48, 26), st(4));
-        d->AddRect(r0, r1, kit::glass::kYellow, st(4), 0, browser_on_filters_ ? 1.0f : st(1.4f));
+      if (sel && kit::kFieldGlass && !browser_on_filters_ && browser_bar_ < 0) {
+        kit::SelectedRow(d, r0, r1, st.u);  // version B: the released menus' green row with the red tab
+      } else if (sel) {
+        d->AddRectFilled(r0, r1, kit::kFieldGlass ? IM_COL32(93, 138, 50, 40) : IM_COL32(242, 194, 48, 26), st(4));
+        d->AddRect(r0, r1, kit::glass::kAccent, st(4), 0, browser_on_filters_ || browser_bar_ >= 0 ? 1.0f : st(1.4f));
       } else if (hover) {
         d->AddRectFilled(r0, r1, IM_COL32(255, 255, 255, 14), st(4));
       }
@@ -420,8 +532,9 @@
       d->PopClipRect();
       d->AddRect(t0, t1, IM_COL32(255, 255, 255, 40), 0, 0, 1.0f);
       // the name (scrolling while chosen or hovered, when longer than its room), the lock, the event tag
-      const float nx = ma.x + c_name, nroom = ma.x + c_players - st(60) - nx;
-      const std::string tag = sv.christmas ? std::string(TR("Christmas event")) : sv.needs_update ? std::string(TR("Needs update")) : "";
+      const float nx = ma.x + c_name, nroom = ma.x + c_players - st(76) - nx;
+      const char* chip = sv.EventChip();
+      const std::string tag = chip ? std::string(TR(chip)) : sv.needs_update ? std::string(TR("Needs update")) : "";
       const float tag_w = tag.empty() ? 0 : kit::TextWidth(f.ui_bold, st(8.5f), tag) + st(10) + st(6);
       const float lock_w = sv.locked ? st(13) : 0;
       const float room = nroom - tag_w - lock_w;
@@ -450,38 +563,50 @@
       }
       if (!tag.empty()) {
         const ImVec2 g0(ax, y + st(7)), g1(ax + tag_w - st(6), y + st(20));
-        d->AddRectFilled(g0, g1, sv.christmas ? fm::kEvent : kit::glass::kRed, st(2));
+        d->AddRectFilled(g0, g1, chip ? fm::kEvent : kit::glass::kRed, st(2));
         kit::PixelText(d, f.ui_bold, st(8.5f), ImVec2(g0.x + st(5), g0.y + st(1.2f)), IM_COL32(255, 255, 255, 240), tag.c_str());
       }
       {  // the second line: its kind, then the map and the next one, the bots
         float x = nx;
         const float ly = y + st(25);
         const bool reborn = sv.RebornOperations();
-        d->AddRectFilled(ImVec2(x, ly + st(4)), ImVec2(x + st(5), ly + st(9)), reborn ? fm::kCyan : kit::glass::kYellow, st(1));
+        d->AddRectFilled(ImVec2(x, ly + st(4)), ImVec2(x + st(5), ly + st(9)), reborn ? fm::kCyan : kit::glass::kAccent, st(1));
         x += st(9);
         const std::string kind = reborn ? TR("Reborn Ops") : TR("Classic");
         kit::PixelText(d, f.ui_bold, st(10.5f), ImVec2(x, ly), fm::kText2, kind.c_str());
         x += kit::TextWidth(f.ui_bold, st(10.5f), kind) + st(12);
         std::string line = sv.map.empty() ? "Wake Island" : sv.map;
         if (!sv.next_map.empty()) line += " \xE2\x86\x92 " + sv.next_map;
-        if (sv.bots > 0) line += " \xC2\xB7 " + (sv.bots == 1 ? TRF("{} bot", sv.bots) : TRF("{} bots", sv.bots));
         if (sv.Tick() >= 60) line += " \xC2\xB7 " + fmt::format("{} Hz", sv.Tick());
-        d->PushClipRect(ImVec2(x, std::max(y, top)), ImVec2(ma.x + c_players - st(60), std::min(y + rh, bottom)), true);
-        kit::PixelText(d, f.ui, st(10.5f), ImVec2(x, ly), fm::kText2, line.c_str());
+        const bool note = sv.pinned && !sv.pin_note.empty();  // a pinned server's line from TekRantGaming, its map on its picture
+        if (note) line = sv.pin_note;
+        d->PushClipRect(ImVec2(x, std::max(y, top)), ImVec2(ma.x + c_players - st(76), std::min(y + rh, bottom)), true);
+        kit::PixelText(d, note ? f.ui_bold : f.ui, st(10.5f), ImVec2(x, ly), note ? (sel ? fm::kText : fm::kGreen) : fm::kText2, line.c_str());
         d->PopClipRect();
       }
-      {  // the players: "29/32" and a bar under, the queue after
+      {  // the players: "29/32", the bots in brackets before it in a fainter ink as the release has it, "(62) 0/64"
+        // (TekRantGaming, 21 Nov 2026; again 18 Dec), a bar under (the people only), the queue after
         const std::string big = std::to_string(sv.players), of_max = fmt::format("/{}", sv.max_players);
         const float bw = kit::TextWidth(f.ui_bold, st(15), big), sw = kit::TextWidth(f.ui, st(10), of_max);
         const float right = ma.x + c_players;
         kit::PixelText(d, f.ui_bold, st(15), ImVec2(right - sw - st(2) - bw, y + st(4)), full ? fm::kRedText : ink, big.c_str());
+        if (sv.bots > 0) {
+          const std::string bots = fmt::format("({})", sv.bots);
+          const float ow = kit::TextWidth(f.ui, st(13), bots);
+          kit::PixelText(d, f.ui, st(13), ImVec2(right - sw - st(2) - bw - st(5) - ow, y + st(6)), fm::kText3, bots.c_str());
+        }
         kit::PixelText(d, f.ui, st(10), ImVec2(right - sw, y + st(10)), fm::kText3, of_max.c_str());
         const ImVec2 b0(right - st(50), y + st(30)), b1(right, y + st(32.5f));
         d->AddRectFilled(b0, b1, IM_COL32(255, 255, 255, 30), st(1));
         const float fill = sv.max_players > 0 ? std::clamp(float(sv.players) / float(sv.max_players), 0.0f, 1.0f) : 0.0f;
-        if (fill > 0) d->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * fill, b1.y), full ? fm::kRedText : kit::glass::kYellow, st(1));
+        if (fill > 0) d->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * fill, b1.y), full ? fm::kRedText : kit::glass::kAccent, st(1));
         if (sv.queue > 0)
           kit::PixelText(d, f.ui_bold, st(9), ImVec2(right - st(50), y + st(34)), fm::kRedText, TRF("+{} waiting", sv.queue).c_str());
+      }
+      {  // the bots: Yes while the server has bots in it (their count is the bracket in Players), else a faint No
+        const char* b = sv.bots > 0 ? TR("Yes") : TR("No");
+        const float bw = kit::TextWidth(f.ui_bold, st(13), b);
+        kit::PixelText(d, f.ui_bold, st(13), ImVec2(ma.x + c_bots - bw, y + rh * 0.5f - st(9)), sv.bots > 0 ? ink : fm::kText3, b);
       }
       {  // the region's flag, and the ping
         const Region* r = FindRegion(sv.region);
@@ -498,7 +623,7 @@
         const double now = ImGui::GetTime();
         if (browser_click_row_ == i && now - browser_click_at_ < 0.45) join = true;  // a double click
         browser_click_row_ = i, browser_click_at_ = now, clicked = i;
-        browser_on_filters_ = false;
+        browser_on_filters_ = false, browser_bar_ = -1;
       }
     }
     d->PopClipRect();
@@ -538,7 +663,9 @@
     }
 
     // ---- the chosen server's card
-    kit::FilmGlass(d, pa, pb, st.u);
+    // (version B: the card is paper, its ink paper's; ui-themes/out/v12b_browser_field.png)
+    if (kit::kFieldGlass) kit::Card(d, pa, pb, st.u);
+    else kit::FilmGlass(d, pa, pb, st.u);
     const ServerInfo* sv = n ? &servers[size_t(row_)] : nullptr;
     const std::string map = sv && !sv->map.empty() ? sv->map : "Wake Island";
     const ImVec2 p1(pb.x, pa.y + st(170));
@@ -547,39 +674,77 @@
     d->PopClipRect();
     d->AddRectFilledMultiColor(ImVec2(pa.x, p1.y - st(90)), p1, IM_COL32(32, 27, 22, 0), IM_COL32(32, 27, 22, 0),
                                IM_COL32(32, 27, 22, 245), IM_COL32(32, 27, 22, 245));
-    kit::PixelText(d, f.ui_bold, st(30), ImVec2(pa.x + st(17), p1.y - st(44)), fm::kText, map.c_str());
+    if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline)) {  // the brush, cream on the picture's foot
+      float cap = st(26);
+      if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, Upper(map)); w > pb.x - pa.x - st(34)) cap *= (pb.x - pa.x - st(34)) / w;
+      kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(pa.x + st(17), p1.y - st(14) - cap), fm::kText, Upper(map));
+    } else {
+      kit::PixelText(d, f.ui_bold, st(30), ImVec2(pa.x + st(17), p1.y - st(44)), fm::kText, map.c_str());
+    }
+    // The card's inks: paper's under kFieldGlass, the film glass's otherwise.
+    const ImU32 cT = kit::kFieldGlass ? kit::paper::kInk : fm::kText, cT2 = kit::kFieldGlass ? kit::paper::kInk2 : fm::kText2,
+                cT3 = kit::kFieldGlass ? kit::paper::kInk3 : fm::kText3, cRed = kit::kFieldGlass ? kit::paper::kRed : fm::kRedText,
+                cWell = kit::kFieldGlass ? kit::paper::kWell : IM_COL32(255, 255, 255, 13),
+                cRow = kit::kFieldGlass ? IM_COL32(34, 36, 27, 30) : fm::kRow, cHover = kit::kFieldGlass ? IM_COL32(34, 36, 27, 22) : fm::kRowHover,
+                cAccent = kit::kFieldGlass ? kit::paper::kGreen : kit::glass::kAccent,
+                cEdge = kit::kFieldGlass ? IM_COL32(34, 36, 27, 110) : IM_COL32(245, 241, 230, 120);
     const bool fav = sv && IsFavourite(*sv);
     const float px = pa.x + st(17), pw = pb.x - pa.x - st(34);
     if (!sv) {
-      kit::Wrapped(d, kit::BodyFont(), st(12.5f), ImVec2(px, p1.y + st(16)), fm::kText2, TR("Pick a server in the list to see it here."), pw);
+      kit::Wrapped(d, kit::BodyFont(), st(12.5f), ImVec2(px, p1.y + st(16)), cT2, TR("Pick a server in the list to see it here."), pw);
     } else {
       float y = p1.y + st(6);
       {  // the name
         float s = st(16);
         if (const float w = kit::TextWidth(f.ui_bold, s, sv->name); w > pw) s = std::max(st(11), s * pw / w);
         d->PushClipRect(ImVec2(px, y), ImVec2(px + pw, y + st(24)), true);
-        kit::PixelText(d, f.ui_bold, s, ImVec2(px, y), fm::kText, sv->name.c_str());
+        kit::PixelText(d, f.ui_bold, s, ImVec2(px, y), cT, sv->name.c_str());
         d->PopClipRect();
         y += st(25);
       }
       {  // its kind, the round now, a favourite
         float x = px;
         const bool reborn = sv->RebornOperations();
-        d->AddRectFilled(ImVec2(x, y + st(4)), ImVec2(x + st(5), y + st(9)), reborn ? fm::kCyan : kit::glass::kYellow, st(1));
+        d->AddRectFilled(ImVec2(x, y + st(4)), ImVec2(x + st(5), y + st(9)), reborn ? fm::kCyan : cAccent, st(1));
         x += st(9);
         std::string kind = reborn ? TR("Reborn Operations") : TR("Classic");
         if (sv->night && kNightOps) kind += " \xC2\xB7 " + std::string(TR("Night Ops"));
         else if (sv->daybreak && kNightOps) kind += " \xC2\xB7 " + std::string(TR("Daybreak"));
         else if (sv->custom_world) kind += " \xC2\xB7 " + std::string(TR("Custom world"));
-        kit::PixelText(d, f.ui_bold, st(10.5f), ImVec2(x, y), fm::kText2, kind.c_str());
+        kit::PixelText(d, f.ui_bold, st(10.5f), ImVec2(x, y), cT2, kind.c_str());
         x += kit::TextWidth(f.ui_bold, st(10.5f), kind) + st(8);
+        if (const char* chip = sv->EventChip()) {  // an event: the owner's tag or the Christmas event, as on its row
+          const std::string t = TR(chip);
+          const ImVec2 g0(x, y - st(1)), g1(x + kit::TextWidth(f.ui_bold, st(9), t) + st(10), y + st(13));
+          d->AddRectFilled(g0, g1, fm::kEvent, st(2));
+          kit::PixelText(d, f.ui_bold, st(9), ImVec2(g0.x + st(5), g0.y + st(1.5f)), IM_COL32(255, 255, 255, 240), t.c_str());
+          x = g1.x + st(6);
+        }
         if (fav) {
           const std::string t = TR("Saved");
           const ImVec2 g0(x, y - st(1)), g1(x + kit::TextWidth(f.ui_bold, st(9), t) + st(10), y + st(13));
-          d->AddRect(g0, g1, kit::glass::kYellow, st(2), 0, 1.0f);
-          kit::PixelText(d, f.ui_bold, st(9), ImVec2(g0.x + st(5), g0.y + st(1.5f)), kit::glass::kYellow, t.c_str());
+          d->AddRect(g0, g1, cAccent, st(2), 0, 1.0f);
+          kit::PixelText(d, f.ui_bold, st(9), ImVec2(g0.x + st(5), g0.y + st(1.5f)), cAccent, t.c_str());
         }
         y += st(20);
+      }
+      if (sv->pinned) {  // pinned: its line, and how long the pin has left
+        const long long left = sv->pin_until > 0 ? sv->pin_until - (long long)std::time(nullptr) : 0;
+        std::string ends;
+        if (left > 2 * 86400) ends = TRF("for {} more days", left / 86400);
+        else if (left > 2 * 3600) ends = TRF("for {} more hours", left / 3600);
+        else if (left > 60) ends = TRF("for {} more minutes", left / 60);
+        const std::string head = sv->pin_note.empty() ? std::string(TR("Pinned")) : sv->pin_note;
+        const ImVec2 b0(px, y - st(2));
+        const float bw = std::min(pw, std::max(kit::TextWidth(f.ui_bold, st(11.5f), head), kit::TextWidth(f.ui, st(10), ends)) + st(22));
+        const ImVec2 b1(px + bw, y + (ends.empty() ? st(18) : st(32)));
+        d->AddRectFilled(b0, b1, IM_COL32(93, 138, 50, 46), st(3));
+        d->AddRectFilled(b0, ImVec2(b0.x + st(3), b1.y), cAccent, st(3), ImDrawFlags_RoundCornersLeft);
+        d->PushClipRect(b0, b1, true);
+        kit::PixelText(d, f.ui_bold, st(11.5f), ImVec2(px + st(10), y), cT, head.c_str());
+        if (!ends.empty()) kit::PixelText(d, f.ui, st(10), ImVec2(px + st(10), y + st(15)), cT3, ends.c_str());
+        d->PopClipRect();
+        y = b1.y + st(10);
       }
       const std::string desc = !sv->description.empty()                ? sv->description
                                : sv->christmas && sv->Reborn()          ? TR("The Christmas Event, run by TRG Studios.")
@@ -588,7 +753,7 @@
                                                                         : TR("A community server, run by a player.");
       const ImVec2 j0(px, pb.y - st(17) - st(44)), j1(px + pw * 0.62f, pb.y - st(17));
       d->PushClipRect(pa, ImVec2(pb.x, j0.y - st(8)), true);
-      y += kit::Wrapped(d, f.typed, st(11), ImVec2(px, y), fm::kText2, desc, pw) + st(12);
+      y += kit::Wrapped(d, f.typed, st(11), ImVec2(px, y), cT2, desc, pw) + st(12);
       {  // the wells: players, bots, ping; ticks, the next map (or round), the region
         const float ww = (pw - st(12)) / 3, wh = st(44);
         const Region* r = FindRegion(sv->region);
@@ -603,26 +768,26 @@
             {r ? std::string(r->name) : sv->region.empty() ? std::string("?") : sv->region, TR("region")}};
         for (int k = 0; k < 6; ++k) {
           const ImVec2 w0(px + float(k % 3) * (ww + st(6)), y + float(k / 3) * (wh + st(6))), w1(w0.x + ww, w0.y + wh);
-          d->AddRectFilled(w0, w1, IM_COL32(255, 255, 255, 13), st(3));
+          d->AddRectFilled(w0, w1, cWell, st(3));
           float s = st(15);
           if (const float tw = kit::TextWidth(f.ui_bold, s, wells[k].first); tw > ww - st(14)) s = std::max(st(9), s * (ww - st(14)) / tw);
-          kit::PixelText(d, f.ui_bold, s, ImVec2(w0.x + st(7), w0.y + st(5)), fm::kText, wells[k].first.c_str());
-          kit::PixelText(d, f.ui, st(9.5f), ImVec2(w0.x + st(7), w0.y + st(27)), fm::kText3, wells[k].second.c_str());
+          kit::PixelText(d, f.ui_bold, s, ImVec2(w0.x + st(7), w0.y + st(5)), cT, wells[k].first.c_str());
+          kit::PixelText(d, f.ui, st(9.5f), ImVec2(w0.x + st(7), w0.y + st(27)), cT3, wells[k].second.c_str());
         }
         y += wh * 2 + st(6) + st(12);
       }
       if (sv->needs_update)
-        kit::Wrapped(d, kit::BodyFont(), st(11), ImVec2(px, y), fm::kRedText,
+        kit::Wrapped(d, kit::BodyFont(), st(11), ImVec2(px, y), cRed,
                      TRF("This server runs {}; yours is {}. It can be joined once it is updated.",
                          sv->version.empty() ? std::string(TR("an older version")) : sv->version, BfVersion()),
                      pw);
       d->PopClipRect();
       // Join and Save
       if (sv->needs_update || (sv->Full() && !QueueJoinable(*sv, lan))) {
-        d->AddRectFilled(j0, j1, fm::kRow, st(4));
+        d->AddRectFilled(j0, j1, cRow, st(4));
         const std::string t = sv->needs_update ? TR("Needs update") : TR("Full");
         const float tw = kit::TextWidth(f.ui_bold, st(16), t);
-        kit::PixelText(d, f.ui_bold, st(16), ImVec2((j0.x + j1.x - tw) * 0.5f, (j0.y + j1.y) * 0.5f - st(10.5f)), fm::kRedText, t.c_str());
+        kit::PixelText(d, f.ui_bold, st(16), ImVec2((j0.x + j1.x - tw) * 0.5f, (j0.y + j1.y) * 0.5f - st(10.5f)), cRed, t.c_str());
         if (ImGui::IsMouseHoveringRect(j0, j1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) join = true;
       } else if (kit::PrimaryButton(d, j0, j1, st.u, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA),
                                     sv->Full() ? TR("JOIN QUEUE") : TR("JOIN"), 19)) {
@@ -631,20 +796,31 @@
       if (!lan) {
         const ImVec2 s0(j1.x + st(8), j0.y), s1(pb.x - st(17), j1.y);
         const bool sh = ImGui::IsMouseHoveringRect(s0, s1);
-        if (sh) d->AddRectFilled(s0, s1, fm::kRowHover, st(4));
-        d->AddRect(s0, s1, fav ? kit::glass::kYellow : IM_COL32(245, 241, 230, 120), st(4), 0, st(1.2f));
+        if (sh) d->AddRectFilled(s0, s1, cHover, st(4));
+        d->AddRect(s0, s1, fav ? cAccent : cEdge, st(4), 0, st(1.2f));
         const std::string t = fav ? TR("Saved") : TR("Save");
         const float gw = kit::Glyph(nullptr, PromptStyle(), kit::Button::kY, KeyFor(kit::Button::kY), ImVec2(0, 0), st(17), false);
         const float tw = kit::TextWidth(f.ui_bold, st(15), t), x = (s0.x + s1.x - gw - st(6) - tw) * 0.5f;
         kit::Glyph(d, PromptStyle(), kit::Button::kY, KeyFor(kit::Button::kY), ImVec2(x, (s0.y + s1.y) * 0.5f), st(17));
-        kit::PixelText(d, f.ui_bold, st(15), ImVec2(x + gw + st(6), (s0.y + s1.y) * 0.5f - st(10)), fav ? kit::glass::kYellow : fm::kText,
+        kit::PixelText(d, f.ui_bold, st(15), ImVec2(x + gw + st(6), (s0.y + s1.y) * 0.5f - st(10)), fav ? cAccent : cT,
                        t.c_str());
         if (sh && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) in.y = true;
       }
     }
+    // ---- the on screen keyboard, over the page (the list behind follows the search as it is typed)
+    if (osk_.open) {
+      const std::string before = browser_search_;
+      OskDraw(d, io, st, keys_in, browser_search_, 40, TR("Search servers or maps"));
+      if (browser_search_ != before) row_ = 0, scroll_ = 0;
+    }
     // ---- the actions
     if (edit || in.view) return BeginAccount(false);
-    if (in.x) list_.RefreshNow(), BrowserNote(lan ? TR("ASKING YOUR NETWORK") : TR("REFRESHING THE LIST"));
+    if (in.x && lan) list_.RefreshNow(), BrowserNote(TR("ASKING YOUR NETWORK"));
+    else if (in.x) {  // the search at once: the on screen keyboard (a keyboard's F types straight into the field)
+      browser_bar_ = -1;
+      if (device_ == Device::kKeyboard) browser_typing_ = true;
+      else OpenKeys();
+    }
     if (in.y && sv && !lan) ToggleFavourite(*sv);
     if (in.accept && sv) join = true;
     if (join && sv) {

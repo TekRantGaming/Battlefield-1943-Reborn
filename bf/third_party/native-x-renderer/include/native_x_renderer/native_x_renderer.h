@@ -774,6 +774,14 @@ struct FogMover {
 void SetFogMovers(const FogMover* movers, uint32_t count);
 void FogBlast(const float position[3], float radius, float strength);
 void FogShot(const float from[3], const float to[3], float strength);
+
+// D1211 (Battlefield 1943 Reborn's Accessibility > Colour vision, 17 Dec 2026): a 3x3 colour matrix (rows, linear light)
+// for the presented picture, the game's HUD included, our ImGui menus not: the colour-blind mode's correction at the
+// player's strength. Null or the identity: off (no pass at all). Any thread.
+void SetColourFilter(const float matrix[9]);
+// D1201: the Reduce flashing lights level as the renderer has it now (0 off, 1 reduced, 2 minimal), for the game's own
+// effects (cvar native_x_renderer_reduce_flashes).
+int FlashLevel();
 // D322: rings painted on the ground (Capture the Flag's return zones), drawn under what stands on them (ground_rings.h).
 // The game hands in the rings now each frame, at most kMaxGroundRings (a list not renewed for half a second is
 // dropped). From any thread.
@@ -960,6 +968,20 @@ struct VideoMemory {
 };
 bool QueryVideoMemory(VideoMemory* out);
 
+// D1701: what a frame costs the two that can hold the game's frames back, as the medians of the last 9 frames: the
+// GPU's time a frame (the frame timer's duration query, a few frames late) and the renderer's own work a frame on its
+// thread (FrameDiagnostics::renderer_ms). Both are busy times, never the waits between frames, so a frame pacer that
+// holds frames to them does not measure its own holds. False when either has no frame in the last half second (no
+// GPU duration queries, a minimised or loading game). Any thread.
+bool RecentFrameCosts(float* gpu_ms, float* renderer_ms);
+// D1702: the frames the game has ended (its D3D Present has returned, on its own thread) that the renderer has not
+// presented yet: how far the game is ahead of the renderer. Inside the game's VdSwap (its Present still running) the
+// frame being handed over is not counted yet. to_the_gpu: the frames whose present has not returned instead (a present
+// returns once the GPU is at most two frames behind it), so the GPU's backlog counts too. Any thread (two counters,
+// read apart: off by one now and then; a frame ended without a present makes the second drift: the caller allows for
+// it).
+uint32_t FramesAheadOfRenderer(bool to_the_gpu = false);
+
 // The GPU time of the renderer's own passes (sky, fog, GTAO, SSGI, upscaler, ...) in one frame, as the duration
 // queries measured it (native_x_renderer_gpu_sections; read a few frames later, so a recent frame may have none yet):
 // up to `max` (name, ms) pairs, the largest first. The frame is FrameDiagnostics::frame's. Any thread.
@@ -968,6 +990,15 @@ struct GpuSection {
   float ms;
 };
 uint32_t GpuSectionsOfFrame(uint64_t frame, GpuSection* out, uint32_t max);
+// Each section's GPU time summed since the start, and the frames it was timed in (with native_x_renderer_gpu_sections
+// _every above 1, one frame in N): a benchmark's scope takes the difference of two reads, ms / frames a timed frame.
+// Up to `max`, in the renderer's own order. Any thread.
+struct GpuSectionTotal {
+  const char* name;
+  double ms;
+  uint64_t frames;
+};
+uint32_t GpuSectionTotals(GpuSectionTotal* out, uint32_t max);
 // The calling thread's CPU time so far, in ms (-1 not known): for a game's per-frame "ran X ms of the frame" (a clock
 // read; on Windows it moves in scheduler ticks).
 double ThreadCpuMs();

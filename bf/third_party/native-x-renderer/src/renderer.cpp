@@ -37,6 +37,7 @@
 #include "wet_bake.h"
 #include "weapon_skin.h"
 #include "motion_blur.h"
+#include "screen_comfort.h"  // D1201, D1211
 #include "upscaler.h"
 #include "capture.h"
 #include "gpu_span.h"
@@ -976,6 +977,7 @@ Blitter g_blit;
 Overlay& g_overlay = *new Overlay;
 rex::ui::Window* g_window = nullptr;
 DisplayGamma g_gamma;  // the guest's display gamma ramp, applied when presenting (D36)
+ScreenComfort g_comfort;  // reduce flashing lights and colour vision, after the gamma ramp (D1201, D1211)
 Scaling g_scaling;     // the image scaled into the window by FSR 1 or NIS, and sharpened (D115)
 // D158: whether NIS runs on this GPU (-1 not asked, 0 no, 1 yes), and the GPU's name, for the game's menus.
 std::atomic<int> g_nis_support{-1};
@@ -1947,6 +1949,11 @@ uint32_t g_tiled_width = 0, g_tiled_height = 0;
 uint32_t g_frames_presented = 0;
 // Frames the game has ended (OnFrameEnd, its thread): with g_frames_presented, how far the renderer's thread is behind.
 std::atomic<uint32_t> g_frames_captured{0};
+// D1702: g_frames_presented for other threads (the game's frame pacing: FramesAheadOfRenderer).
+std::atomic<uint32_t> g_frames_presented_shared{0};
+// D1702: frames whose present has returned (after the device's wait for the GPU to be at most kMaxFramesInFlight
+// frames behind), or that were ended hidden: with g_frames_captured, how far the game is ahead of the GPU's queue.
+std::atomic<uint32_t> g_frames_shown_shared{0};
 
 // The renderer's thread (D71): the commands the game's thread captures, run in order.
 CommandQueue g_queue;
@@ -2018,9 +2025,41 @@ struct FrameStats {
   uint32_t mirror_writes = 0;  // D140: resolves also written to the guest memory mirror
 } g_stats;
 
+// D1701 (perf-ally-1218, 18 Dec 2026): the GPU's time a frame and the renderer's own work a frame, the medians of the
+// last frames, for a game's frame pacing (RecentFrameCosts): both are busy times, so a pacer holding frames to them
+// never measures its own holds. Written on the renderer's thread, read on any.
+class RecentMedian {
+ public:
+  void Add(double ms) {
+    values_[next_++ % kCount] = float(ms);
+    std::array<float, kCount> sorted = values_;
+    const size_t n = std::min<size_t>(next_, kCount);
+    std::nth_element(sorted.begin(), sorted.begin() + n / 2, sorted.begin() + n);
+    median_.store(sorted[n / 2], std::memory_order_relaxed);
+    stamp_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_release);
+  }
+  // The median, or false when none was added in the last half second.
+  bool Get(float* ms) const {
+    const int64_t at = stamp_.load(std::memory_order_acquire);
+    if (!at || std::chrono::steady_clock::now().time_since_epoch().count() - at >
+                   std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(500)).count())
+      return false;
+    *ms = median_.load(std::memory_order_relaxed);
+    return true;
+  }
+
+ private:
+  static constexpr size_t kCount = 9;
+  std::array<float, kCount> values_{};
+  size_t next_ = 0;
+  std::atomic<float> median_{0.0f};
+  std::atomic<int64_t> stamp_{0};
+};
+RecentMedian g_recent_gpu_ms, g_recent_renderer_ms;
+
 // GPU time per frame: a duration query around each frame's commands (from one Present to the next), read
-// when the query is reused, kQueries frames later. A query not finished by then is counted as late: the
-// GPU is more than kQueries frames behind the CPU.
+// as soon as it is finished (D1701; before, when the query was reused, kQueries frames later). A query not
+// finished when it is wanted again is counted as late: the GPU is more than kQueries frames behind the CPU.
 class FrameTimer {
  public:
   void Initialize(IRenderDevice* device) {
@@ -2036,20 +2075,15 @@ class FrameTimer {
   }
   void Begin(IDeviceContext* context) {
     if (!enabled_) return;
-    if (pending_[index_]) {
-      QueryDataDuration data;
-      if (queries_[index_]->GetData(&data, sizeof(data), true) && data.Frequency) {
-        double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
-        total_ms_ += ms;
-        max_ms_ = std::max(max_ms_, ms);
-        ++frames_;
-        // native_x_renderer_hitch_ms: a frame whose GPU work alone took that long, by the guest frame it followed
-        // (to tell a GPU bound hitch from a wait elsewhere in the present).
-        if (long_ms_ > 0 && ms > long_ms_)
-          REXLOG_INFO("[native_x_renderer] GPU long frame: after frame {}: {:.1f} ms of GPU work", frame_of_[index_], ms);
-      } else {
-        ++late_;
-      }
+    // D1701: every finished frame read now, oldest first (before, each was read when its query was wanted again, 32
+    // frames later): the same sums, and the GPU's recent time a frame (RecentFrameCosts) within a few frames. The GPU
+    // finishes the frames in order, so the first not finished ends the reading.
+    for (uint32_t j = 0; j < kQueries; ++j) {
+      const uint32_t i = (index_ + j) % kQueries;
+      if (pending_[i] && !Read(i)) break;
+    }
+    if (pending_[index_]) {  // its query wanted again and still not finished
+      ++late_;
       pending_[index_] = false;
     }
     context->BeginQuery(queries_[index_]);
@@ -2078,6 +2112,26 @@ class FrameTimer {
   }
 
  private:
+  // A finished frame's time read into the sums (false: not finished yet).
+  bool Read(uint32_t i) {
+    QueryDataDuration data;
+    if (!queries_[i]->GetData(&data, sizeof(data), true)) return false;
+    pending_[i] = false;
+    if (!data.Frequency) {
+      ++late_;
+      return true;
+    }
+    const double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
+    total_ms_ += ms;
+    max_ms_ = std::max(max_ms_, ms);
+    ++frames_;
+    g_recent_gpu_ms.Add(ms);
+    // native_x_renderer_hitch_ms: a frame whose GPU work alone took that long, by the guest frame it followed
+    // (to tell a GPU bound hitch from a wait elsewhere in the present).
+    if (long_ms_ > 0 && ms > long_ms_)
+      REXLOG_INFO("[native_x_renderer] GPU long frame: after frame {}: {:.1f} ms of GPU work", frame_of_[i], ms);
+    return true;
+  }
   static constexpr uint32_t kQueries = 32;
   std::array<RefCntAutoPtr<IQuery>, kQueries> queries_;
   std::array<bool, kQueries> pending_{};
@@ -2315,6 +2369,7 @@ struct MotionCounts {
   uint64_t candidates = 0, summarized = 0, match_ns = 0, draw_ns = 0, longest_key = 0;
   uint64_t wait_ns = 0, keep_ns = 0;  // D820
   uint64_t crowded = 0;  // D812
+  uint64_t queued = 0, queued_crowded = 0, queue_bytes = 0;  // D1004
   uint64_t small_change = 0;  // D813
   uint64_t no_matrix = 0, other_registers = 0, not_camera = 0;  // D806
 } g_motion;
@@ -3340,6 +3395,9 @@ void ExecuteDraw(const Command& c) {
       // D175: the scene as the cycle drew it, with the lights only, as strong as the hour is dark.
       const float amount = NightLightsAmount();
       night.glow = float(std::clamp(REXCVAR_GET(native_x_renderer_night_glow), 0.0, 8.0)) * amount;
+      // D1201: at night the effects' own light on the scene and their glow (muzzle flashes, explosions) at 60% (Reduce
+      // flashing lights' Reduced) or 35% (Minimal).
+      if (const int flash_level = FlashLevel()) night.glow *= flash_level == 2 ? 0.35f : 0.6f;
       // D539: with the Christmas bulbs lit the lamps' light at full strength, the level's own lamps given the darkness's
       // share of it (BuildNightCamera), the bulbs theirs.
       const bool xmas_lights = XmasLightsOn();
@@ -6049,8 +6107,31 @@ bool ApplyWeatherParticles() {
     for (int r = 0; r < 4; ++r) in.view_proj[c * 4 + r] = rows[r][c];
   // The emitters: two bolts (points 0 and 1); D434 to D437: the weather's after them (kinds 3 to 14), while it rains,
   // snows or the surfaces are wet and their switches are on.
+  // D1951 (TekRantGaming, 18 Dec 2026, a Classic match on Wake Island after the Christmas event's: "it was snowing ...
+  // when I started moving my player, the rain effect, but it was snow ... We should never have any of that active
+  // during classic"): the sky's weather only from a fog pass of this frame or the two before (the fog pass comes first
+  // in a frame, ApplyFog). Its constants were taken however old: once the fog pass stopped (a Classic server turns the
+  // sky and the weather system off) the last world's rain or snow went on falling round the eye for the whole match.
+  // NXR_PARTICLES_STALE=1 (a developer's A/B): as before.
+  static const bool stale_ok = [] {
+    const char* v = std::getenv("NXR_PARTICLES_STALE");
+    return v && *v == '1';
+  }();
+  static uint64_t fog_made_seen = 0, fog_made_frame = 0;
+  const uint64_t frame_now = g_device->frames_presented();
+  if (const uint64_t made = g_own_sky.FogConstantsMade(); made != fog_made_seen) fog_made_seen = made, fog_made_frame = frame_now;
+  const bool fog_fresh = fog_made_seen > 0 && frame_now - fog_made_frame <= 2;
+  {
+    static int said = -1;
+    if (int(fog_fresh) != said && (said >= 0 || !fog_fresh)) {
+      REXLOG_INFO("[native_x_renderer] weather particles (D1951): {}", fog_fresh ? "the fog pass's weather (it runs)"
+                  : stale_ok ? "no fog pass: its last weather kept (NXR_PARTICLES_STALE)"
+                             : "no fog pass: no rain, snow or drips (none of the last world's)");
+    }
+    said = int(fog_fresh);
+  }
   Sky::ParticleWorldNow sky_world;
-  const bool have_world = g_own_sky.ParticleWorld(sky_world);
+  const bool have_world = (fog_fresh || stale_ok) && g_own_sky.ParticleWorld(sky_world);
   const bool rain_on = REXCVAR_GET(native_x_renderer_particle_rain);
   const bool splash_on = rain_on && REXCVAR_GET(native_x_renderer_particle_splashes);
   const bool drips_on = REXCVAR_GET(native_x_renderer_particle_drips);
@@ -6384,7 +6465,8 @@ bool ApplyWeatherParticles() {
     g_parity_view.known = true, g_parity_view.base = ParityCloudBase(world, in.eye);
     std::copy(in.eye, in.eye + 3, g_parity_view.eye), std::copy(fwd, fwd + 3, g_parity_view.forward);
   }
-  if (REXCVAR_GET(native_x_renderer_parity_lightning) && REXCVAR_GET(native_x_renderer_lightning)) {
+  // D1201: no bolts at Reduce flashing lights' Minimal (the sky's flash is still there, dimmed and slowed).
+  if (REXCVAR_GET(native_x_renderer_parity_lightning) && REXCVAR_GET(native_x_renderer_lightning) && FlashLevel() < 2) {
     WsParityStrike strikes[2];
     uint32_t n = ws_parity_strikes(seconds, ParityThunder(world), strikes);
     // NXR_PARITY_BOLT=<m>,<degrees> (a developer's check, D439): a strike every 1.2 s, that far, straight ahead, its bolt
@@ -8202,8 +8284,10 @@ bool EnsureFrameImage(FrameImage& image);
 // The guest's picture `srv` (`width` x `height`, of guest texture format `format`, read with `swizzle`) into `target`
 // (the window's size): through the guest's gamma ramp at the picture's size (D36), then scaled into the window,
 // letterboxed to its aspect ratio; the area it covers into g_present_area. Black alone without a picture.
+// `measure`: the frame's own picture (false: frame generation's second picture of the frame, which takes the first's
+// flash limiter gains, D1201).
 void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t format, uint32_t swizzle,
-                    ITextureView* target) {
+                    ITextureView* target, bool measure = true) {
   auto* context = g_device->context();
   Blitter::Options options;
   ITextureView* source = nullptr;
@@ -8215,6 +8299,11 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t
       source = gamma;
       options.swizzle = Blitter::Options{}.swizzle;
       gamma_applied = true;
+      // D1201, D1211: reduce flashing lights and the colour-blind filter, on the picture after the ramp (the game's HUD
+      // included, our menus not). Nothing at all when both are off.
+      if (measure) UpdateFlashLevel();
+      if (ITextureView* comfort = g_comfort.Apply(g_device->device(), context, gamma, width, height, measure))
+        source = comfort;
     }
   }
   const float black[4] = {0, 0, 0, 1};
@@ -8291,7 +8380,7 @@ void PresentFrontBuffer(const Command& c, ITextureView* back_buffer) {
   if (g_frame_generation && g_hudless_this_frame && front && g_hudless_copy && EnsureFrameImage(g_hudless_image)) {
     const TextureDesc& hudless = g_hudless_copy->GetDesc();
     ComposePicture(g_hudless_copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE), hudless.Width, hudless.Height,
-                   fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, g_hudless_image.rtv);
+                   fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, g_hudless_image.rtv, false);
   } else {
     g_hudless_this_frame = false;
   }
@@ -8496,6 +8585,7 @@ void FinishPresent() {
   const auto swap_start = Pacing::Clock::now();
   double submit_ms = 0;
   double wait_ms = g_device->Present(&submit_ms);
+  g_frames_shown_shared.fetch_add(1, std::memory_order_release);  // D1702
   g_pacing.swap_ms += Pacing::Ms(Pacing::Clock::now() - swap_start) - wait_ms;
   g_pacing.submit_ms += submit_ms;
   g_timer.Begin(g_device->context());
@@ -8645,6 +8735,8 @@ void PresentPending(bool room = false) {
 }
 
 void SwitchAntialiasing();  // D804, below
+void SwitchLiveSettings();  // D951 to D953, below
+uint64_t g_aa_switch_frame = UINT64_MAX;  // the frame D804 last switched in (SwitchAntialiasing)
 
 void ExecutePresent(const Command& c) {
   if (g_device) g_sections.End(g_device->context(), SectionTimers::kWholeFrame);  // the frame's GPU work, to its present
@@ -8839,6 +8931,7 @@ void ExecutePresent(const Command& c) {
   g_room_frame = g_device->frames_presented() + 1;  // (the next frame's draws come with this number)
   // D804: a change of the antialiasing or the temporal upscaler in the settings, applied between two frames.
   SwitchAntialiasing();
+  SwitchLiveSettings();  // D951 to D953: transparent edges, the scaling filter and sharpness, the shadow maps' scale
   if (g_temporal) g_upscaler.NextFrame();
   if (!g_device->UpdateSize()) {
     // Minimized: the frame drawn but not shown is still ended (D125). Returning without it left every frame's work
@@ -8846,6 +8939,7 @@ void ExecutePresent(const Command& c) {
     // out within seconds in a song (16 MB host-visible pages created every 30-80 ms, ~1 GB; then a crash in memcpy).
     g_timer.End(g_device->context());
     g_device->FinishHiddenFrame();
+    g_frames_shown_shared.fetch_add(1, std::memory_order_release);  // D1702
     g_timer.Begin(g_device->context());
     if (g_draw) g_draw->TargetsChanged();
     return;
@@ -9545,6 +9639,7 @@ void SwitchAntialiasing() {
   }
   const std::string name = rex::cvar::GetFlagByName("native_x_renderer_antialiasing");  // (under its lock, D814)
   if (name == g_aa_name) return;
+  g_aa_switch_frame = g_frames_presented;  // (D951 to D953 wait for the next frame: SwitchLiveSettings)
   const auto began = std::chrono::steady_clock::now();
   const std::string was = g_temporal ? std::string(g_upscaler.Name()) : g_aa_name;
   const bool temporal_before = g_temporal || g_reduced;
@@ -9568,6 +9663,101 @@ void SwitchAntialiasing() {
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
   REXLOG_INFO("[native_x_renderer] D804: antialiasing switched live from {} to {} in {:.1f} ms",
               was, g_temporal ? std::string(g_upscaler.Name()) : name, ms);
+}
+
+// The shadow maps' scale (D92): at least native_x_renderer_shadow_scale (`asked`) on both axes, when that is above the
+// render scale; at most what the largest texture allows for a 2048x2048 map. At the start, and live (D953).
+void ConfigureShadowScale(IRenderDevice* device, double asked) {
+  uint32_t max_dimension = device->GetAdapterInfo().Texture.MaxTexture2DDimension;
+  double highest = max_dimension ? double(max_dimension) / 2048.0 : 1.0;
+  double shadow = std::min(asked, highest);
+  g_shadow_scaled = shadow > double(std::max(g_scale.x, g_scale.y));
+  g_shadow_scale = g_shadow_scaled ? RenderScale{float(shadow), float(shadow)} : g_scale;
+  g_targets.SetShadowScale(g_shadow_scale);
+  g_resolved.SetShadowScale(g_shadow_scale);
+  if (g_shadow_scaled)
+    REXLOG_INFO("[native_x_renderer] shadow maps at scale {:.4f} (native_x_renderer_shadow_scale; the render scale is "
+                "{:.4f} x {:.4f}): a 1024x1024 map is {}x{} on the host",
+                shadow, g_scale.x, g_scale.y, g_shadow_scale.HostWidth(1024), g_shadow_scale.HostHeight(1024));
+  else
+    REXLOG_INFO("[native_x_renderer] shadow maps at the render scale (native_x_renderer_shadow_scale {:.2f})", asked);
+}
+
+// D951 to D953 (the settings cleanup, 16 Dec 2026; TekRantGaming: "a lot of settings require a total game restart. I
+// don't believe that all of these settings require a game restart"): settings read only at the start until now,
+// applied between two frames when they change, as D804 does for the antialiasing. Each is read under the cvars' lock
+// (D814). What changes the render scale still waits for the next start: the translated shaders carry it (D37).
+void SwitchLiveSettings() {
+  // NXR_LIVE_SETTINGS=0 (tests): none of the three, as before them (an A/B aid).
+  static const bool off = [] {
+    const char* v = std::getenv("NXR_LIVE_SETTINGS");
+    return v && *v == '0';
+  }();
+  if (off) return;
+  // Never in the frame D804 switched the antialiasing in: its switch with one of these after it in one present hung
+  // the read backs (D430's signal gate waited 2 s at every signal; runs pf_tmp3 and pf_hang_on, FXAA to FSR 3.1 with
+  // the shadow scale 0 to 2 in one step, each time; pf_hang_off with these off, and pf_flip02 with the shadow scale
+  // alone, never). The next frame takes them.
+  if (g_aa_switch_frame == g_frames_presented) return;
+  auto flag = [](const char* name) { return rex::cvar::GetFlagByName(name); };
+  // D951: Transparent edges, read by each draw.
+  static std::string alpha_to_coverage = flag("native_x_renderer_alpha_to_coverage");
+  if (std::string now = flag("native_x_renderer_alpha_to_coverage"); now != alpha_to_coverage) {
+    alpha_to_coverage = now;
+    if (g_draw) g_draw->SetAlphaToCoverage(now);
+    REXLOG_INFO("[native_x_renderer] D951: alpha to coverage switched live to {}", now);
+  }
+  IRenderDevice* device = g_device->device();
+  // D952: the filter that scales the picture into the window and its sharpness (D115), at the present. Not while the
+  // render scale it was chosen with waits for the next start (native_x_renderer_upscale_ratio changed with it: FSR 1
+  // switched on or off, or its mode): the old scale with the new filter would be neither.
+  static const std::string ratio_at_start = flag("native_x_renderer_upscale_ratio");
+  static std::string filter_name = flag("native_x_renderer_scaling"), sharpness = flag("native_x_renderer_sharpness");
+  static bool told_waits = false;
+  const std::string filter_now = flag("native_x_renderer_scaling"), sharpness_now = flag("native_x_renderer_sharpness");
+  if (filter_now != filter_name || sharpness_now != sharpness) {
+    const std::string ratio = flag("native_x_renderer_upscale_ratio");
+    if (std::atof(ratio.c_str()) != std::atof(ratio_at_start.c_str())) {
+      if (!told_waits)
+        REXLOG_INFO("[native_x_renderer] D952: scaling {} (sharpness {}) waits for the next start: the render scale "
+                    "changes with it (upscale ratio {} from {})",
+                    filter_now, sharpness_now, ratio, ratio_at_start);
+      told_waits = true;
+    } else {
+      const auto began = std::chrono::steady_clock::now();
+      filter_name = filter_now, sharpness = sharpness_now, told_waits = false;
+      g_device->context();  // the recorder's calls done
+      device->IdleGPU();
+      const Scaling::Filter filter = Scaling::ParseFilter(filter_now);
+      const float sharp = float(std::atof(sharpness_now.c_str()));
+      g_scaling = Scaling();
+      if (!g_scaling.Initialize(device, filter, sharp) && filter == Scaling::Filter::kNis) {
+        REXLOG_WARN("[native_x_renderer] NVIDIA Image Scaling cannot run on this GPU: AMD FSR 1 instead (D158)");
+        g_scaling = Scaling();
+        g_scaling.Initialize(device, Scaling::Filter::kFsr, sharp);
+      }
+      REXLOG_INFO("[native_x_renderer] D952: scaling switched live to {} (sharpness {}) in {:.1f} ms", filter_now,
+                  sharpness_now,
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+    }
+  }
+  // D953: the shadow maps' scale (D92). Their targets and the textures resolved from them are let go, with the GPU
+  // idle; the game draws its shadow maps every frame, so the next frame makes them at the new scale.
+  static std::string shadow = flag("native_x_renderer_shadow_scale");
+  if (std::string now = flag("native_x_renderer_shadow_scale"); now != shadow) {
+    shadow = now;
+    const auto began = std::chrono::steady_clock::now();
+    g_device->context();
+    device->IdleGPU();
+    const Freed targets = g_targets.DropKind(RenderTargets::Kind::kShadow);
+    const Freed resolved = g_resolved.DropShadow();
+    ConfigureShadowScale(device, std::atof(now.c_str()));
+    if (g_draw) g_draw->TargetsChanged();
+    REXLOG_INFO("[native_x_renderer] D953: shadow scale switched live to {} in {:.1f} ms ({} targets and {} resolved "
+                "textures let go, {} MB)",
+                now, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(),
+                targets.count, resolved.count, (targets.bytes + resolved.bytes) >> 20);
+  }
 }
 
 }  // namespace
@@ -9674,23 +9864,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   }
   g_targets.Initialize(device->device(), g_scale);
   g_resolved.Initialize(device->device(), g_scale);
-  // The shadow maps' scale (D92): at least native_x_renderer_shadow_scale on both axes, when that is above the render
-  // scale; at most what the largest texture allows for a 2048x2048 map.
-  {
-    double asked = REXCVAR_GET(native_x_renderer_shadow_scale);
-    uint32_t max_dimension = device->device()->GetAdapterInfo().Texture.MaxTexture2DDimension;
-    double highest = max_dimension ? double(max_dimension) / 2048.0 : 1.0;
-    double shadow = std::min(asked, highest);
-    g_shadow_scaled = shadow > double(std::max(g_scale.x, g_scale.y));
-    if (g_shadow_scaled) {
-      g_shadow_scale.x = g_shadow_scale.y = float(shadow);
-      g_targets.SetShadowScale(g_shadow_scale);
-      g_resolved.SetShadowScale(g_shadow_scale);
-      REXLOG_INFO("[native_x_renderer] shadow maps at scale {:.4f} (native_x_renderer_shadow_scale; the render scale is "
-                  "{:.4f} x {:.4f}): a 1024x1024 map is {}x{} on the host",
-                  shadow, g_scale.x, g_scale.y, g_shadow_scale.HostWidth(1024), g_shadow_scale.HostHeight(1024));
-    }
-  }
+  ConfigureShadowScale(device->device(), REXCVAR_GET(native_x_renderer_shadow_scale));
   // Occlusion queries measured here and answered to the command processor (D32); without them it
   // reports its fake sample count. The SDK's occlusion_query_enable (on by default) decides, as on the Xenos
   // path: a game that turns it off keeps the fake count (D67). Unregistered (no GPU plugin): on.
@@ -10150,6 +10324,7 @@ void WatchDeviceLoss() {
 void ExecuteFrameEnd(const Command& c) {
   uint32_t frame = c.frame;
   ++g_frames_presented;
+  g_frames_presented_shared.store(g_frames_presented, std::memory_order_release);  // D1702
   if (frame % 30 == 0) {
     diag::ScopedSlice slice(kSliceFrameEndDeviceCheck);
     WatchDeviceLoss();
@@ -10285,6 +10460,7 @@ void ExecuteFrameEnd(const Command& c) {
       f.interval_ms = float(g_pacing.last_interval_ms);
       f.gpu_wait_ms = float(g_pacing.last_wait_ms);
       f.renderer_ms = float(renderer_ms);
+      g_recent_renderer_ms.Add(renderer_ms);  // D1701
       f.swap_ms = float(g_pacing.swap_ms), f.submit_ms = float(g_pacing.submit_ms);
       f.draws = draws.draws, f.drawn = draws.drawn;
       f.skipped_translating = draws.translating, f.skipped_compiling = draws.compiling, f.failed_draws = draws.failed;
@@ -10361,6 +10537,9 @@ void ExecuteFrameEnd(const Command& c) {
   g_motion.candidates += draws.motion_candidates;
   g_motion.summarized += draws.motion_summarized;
   g_motion.crowded += draws.motion_crowded;
+  g_motion.queued += draws.motion_queued;
+  g_motion.queued_crowded += draws.motion_queued_crowded;
+  g_motion.queue_bytes += draws.motion_queue_bytes;
   g_motion.match_ns += draws.motion_match_ns;
   g_motion.draw_ns += draws.motion_draw_ns;
   g_motion.wait_ns += draws.motion_wait_ns;
@@ -10507,6 +10686,11 @@ void ExecuteFrameEnd(const Command& c) {
         REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} CPU (D808): {:.3f} ms an upscale on the renderer's "
                     "thread, of it the provider's own call {:.3f} ms ({:.3f} ms the longest)",
                     frame, g_upscaler.Name(), u.cpu_total_ms / un, u.cpu_provider_ms / un, u.cpu_provider_max_ms);
+        if (u.parts[0].spans || u.parts[2].spans)  // NXR_UPSCALE_PARTS (tests)
+          REXLOG_INFO("[native_x_renderer] renderer: frame {}: upscaler parts (NXR_UPSCALE_PARTS): combine and motion "
+                      "{:.3f} ms, objects {:.3f} ms, copy out {:.3f} ms ({} {} {} spans)",
+                      frame, u.parts[0].average_ms, u.parts[1].average_ms, u.parts[2].average_ms, u.parts[0].spans,
+                      u.parts[1].spans, u.parts[2].spans);
         REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} (D803): GPU {:.3f} ms average, {:.3f} ms max over {} "
                     "upscales (the provider's own {:.3f} ms, D820); its history started again {} times ({} at camera cuts, D811; the largest move {:.3f}), the "
                     "world's depth put back in {} (D824), reactive masks {} (D825; the weather's particles in {}, D835; the sea in {}, D837), its image sized resources made {} times, its own "
@@ -10530,9 +10714,11 @@ void ExecuteFrameEnd(const Command& c) {
                   "({:.0f} of the last frame's draws compared, {:.0f} of them ruled out by their summary (D143), at most {} of "
                   "one key), the motion draws {:.2f} ms; {:.0f} draws of keys drawn more than 16 times left to the "
                   "camera's motion (D812); the render thread waited {:.2f} ms for the motion thread and made the motion "
-                  "draws in {:.2f} ms (D820)",
+                  "draws in {:.2f} ms (D820); {:.0f} draws queued for the motion thread, {:.0f} KB copied for it, {:.0f} "
+                  "of them queued without their constants (D1004)",
                   frame, g_motion.match_ns / n / 1e6, g_motion.candidates / n, g_motion.summarized / n, g_motion.longest_key,
-                  g_motion.draw_ns / n / 1e6, g_motion.crowded / n, g_motion.wait_ns / n / 1e6, g_motion.keep_ns / n / 1e6);
+                  g_motion.draw_ns / n / 1e6, g_motion.crowded / n, g_motion.wait_ns / n / 1e6, g_motion.keep_ns / n / 1e6,
+                  g_motion.queued / n, g_motion.queue_bytes / n / 1024.0, g_motion.queued_crowded / n);
       {
         std::array<uint32_t, 256> regs = g_draw ? g_draw->TakeMotionRegisterCounts() : std::array<uint32_t, 256>{};
         std::string top;
@@ -10805,5 +10991,16 @@ bool DeviceLost() { return renderer::g_device_lost.load(std::memory_order_relaxe
 bool QueryVideoMemory(VideoMemory* out) {
   Device* device = renderer::g_device_for_queries.load(std::memory_order_acquire);
   return device && !DeviceLost() && device->QueryVideoMemory(out);
+}
+uint32_t FramesAheadOfRenderer(bool to_the_gpu) {
+  return renderer::g_frames_captured.load(std::memory_order_relaxed) -
+         (to_the_gpu ? renderer::g_frames_shown_shared : renderer::g_frames_presented_shared)
+             .load(std::memory_order_acquire);
+}
+bool RecentFrameCosts(float* gpu_ms, float* renderer_ms) {
+  float g = 0, r = 0;
+  if (!renderer::g_recent_gpu_ms.Get(&g) || !renderer::g_recent_renderer_ms.Get(&r)) return false;
+  *gpu_ms = g, *renderer_ms = r;
+  return true;
 }
 }  // namespace native_x_renderer

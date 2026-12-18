@@ -2,6 +2,9 @@
 // looks worse to Smart App Control and antivirus scanners (KK handover-bf/04-launcher-release.md 3.3).
 #include <winver.h>
 
+// The program's icon (Retro (retrojimmyx)'s art, 18 Dec 2026), the first icon so Explorer and the window use it.
+1 ICON "@BF_ICON_FILE@"
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION @BF_VERSION_MAJOR@,@BF_VERSION_MINOR@,@BF_VERSION_PATCH@,@BF_VERSION_HOTFIX@
  PRODUCTVERSION @BF_VERSION_MAJOR@,@BF_VERSION_MINOR@,@BF_VERSION_PATCH@,@BF_VERSION_HOTFIX@

@@ -195,6 +195,8 @@ void AtExit();
 // The build: version (what servers are told), commit and local changes (as of CMake's configure), dev or release,
 // the SDK's version; the log's first lines.
 std::string BuildLine();
+// The commit the build was made from (as of CMake's configure) and whether it had local changes: the benchmark's report.
+std::string BuildCommit(bool* dirty);
 // SDL's events (an event watch, from AtGameStart): audio devices added and removed, controllers connected and
 // disconnected while in a match, key and mouse presses for the input timing.
 void StartEventWatch();

@@ -145,10 +145,18 @@ foreach ($r in 'bf1943.exe', 'bf1943.toml', 'data/shaders/bf1943-shaders.list', 
                'data/modes/daybreak.jpg', 'data/modes/reborn_night.jpg', 'data/modes/christmas_event.jpg',
                'bf-retired.txt', 'README.txt', 'WebView2Loader.dll',
                'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'recomplauncher.json',
-               # the temporal upscalers' vendor runtimes (NativeXRenderer D801 to D810) and their licences
-               'nvngx_dlss.dll', 'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'libxess.dll',
                'licences/NVIDIA DLSS.txt', 'licences/AMD FSR SDK.txt', 'licences/Intel XeSS.txt') {
     if (!$tree.Contains($r)) { Bad "required file missing: $r" }
+}
+# The temporal upscalers' vendor runtimes (NativeXRenderer D801 to D810): in the package exactly when the game offers
+# them (bf/src/game_menu.cpp kTemporalUpscalers; false since 18 Dec 2026 for 0.4.8.12, the work kept for a later hotfix).
+$temporalLine = Select-String -Path (Join-Path (Split-Path -Parent $PSScriptRoot) "bf\src\game_menu.cpp") `
+    -Pattern '^inline constexpr bool kTemporalUpscalers = (true|false);' | Select-Object -First 1
+if (-not $temporalLine) { Bad "no kTemporalUpscalers line in bf\src\game_menu.cpp" }
+$temporalUpscalers = $temporalLine -and $temporalLine.Matches[0].Groups[1].Value -eq 'true'
+foreach ($r in 'nvngx_dlss.dll', 'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'libxess.dll') {
+    if ($temporalUpscalers -and !$tree.Contains($r)) { Bad "required file missing: $r (the temporal upscalers are offered)" }
+    if (!$temporalUpscalers -and $tree.Contains($r)) { Bad "$r is in the package, but the temporal upscalers are not offered (kTemporalUpscalers false)" }
 }
 # SDK v0.11 (the port): the runtime is one DLL per module and SDL 3's own (with "rd" in a RelWithDebInfo build).
 foreach ($m in 'rexkernel', 'rexapp', 'rexxam', 'rexgpu-xenos-bfnative', 'SDL3') {

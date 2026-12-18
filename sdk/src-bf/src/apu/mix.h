@@ -67,6 +67,16 @@ void MixStereo(f32* output, const f32* planar, size_t count, const StereoWeights
                f32 gain);
 
 /**
+ * (Battlefield 1943 Reborn patch, D1241) Folds six sequential channels to mono in place: the stereo fold's left and
+ * right (StereoWeights' center and surround weights) averaged into the front pair, the center and back channels
+ * silenced, the LFE kept. A sound in the middle keeps its level on a stereo device; one at a side plays in both ears
+ * at half its level there.
+ *
+ * @param count Samples per channel.
+ */
+void FoldMono(f32* planar, size_t count);
+
+/**
  * Multiplies six sequential channels by a gain that moves in equal steps to the new level,
  * reached on the last sample.
  *

@@ -54,6 +54,15 @@ constexpr bool kChristmasMenus = true;
 bool Christmas();
 // The season's drawings and colours: Christmas() and not the new UI (kNewUi; the season's music and its event card stay).
 bool ChristmasLook();
+// The new UI's light Christmas dress (TekRantGaming, 18 Dec 2026: "save the current UI ... we will be going back to it
+// after Christmas. But we now need just a light Christmas theme"): Field glass exactly as it is (its colours, its
+// layout), with snow falling over the backdrop, snow lying along the big panels' top edges, and one string of lights
+// with holly on the home's Quick Play card. false after Christmas gives Field glass back as saved (the git tag
+// ui-field-glass-2026-12-18); BF_DEV_MENU_SEASON=off shows it too (dev builds).
+constexpr bool kChristmasLight = true;
+bool ChristmasLight();
+// The light dress's string of lights and holly under a panel's top edge (nothing out of the light dress).
+void ChristmasGarland(ImDrawList* d, ImVec2 a, ImVec2 b, float u);
 // The night over the snow (our own drawing, no game art): sky, stars, the moon, snowy hills and pines, falling snow.
 void ChristmasBackdrop(ImDrawList* d, ImVec2 size, float u);
 // The falling snow alone (over the match behind the pause).
@@ -93,43 +102,80 @@ class KeepColours {
 // PLACEHOLDER, WORK IN PROGRESS: the new UI is a first pass to try the direction in the game, not the final design;
 // any of its screens, colours, fonts or wording may change or be replaced before a release (docs/UI-REVAMP.md).
 constexpr bool kNewUi = true;
+// 18 Dec 2026, Version B "Field glass" (TekRantGaming: "the ... against the black background doesn't really work that
+// well. So maybe we could go back to something like glass or something transparent", then "Build version B" and
+// "it's the entire UI I want done in version B, the whole thing"; ui-themes/out/v12b_home_field.png and
+// v12b_browser_field.png, ui-themes/menus_v12.py): the released menus' own marks on the new UI's layout. Olive glass
+// you see the sky through (the backdrop frosted under it), the sky graded as the released menus' with their map grid,
+// paper cards with ink, the game's brush lettering for headings, the green selection with the red tab, the inked
+// stamp. The Field Report pages keep their own paper and ink (NewUi() in launcher_season.cpp no longer darkens them).
+// False: the 17 Dec dark film glass.
+constexpr bool kFieldGlass = true;
+// The front end's glass (kFieldGlass: olive, see-through; else the 17 Dec dark film glass) and the ink on it. The
+// names stay: kYellow is the primary action and the selection's colour (the field's green under kFieldGlass), kOnYellow
+// the ink on it.
 namespace glass {
-constexpr ImU32 kTint = IM_COL32(236, 230, 216, 209);      // rgba(236,230,216,.82): a light panel
-constexpr ImU32 kTintList = IM_COL32(236, 230, 216, 219);  // .86: the home's list panel, long lists
-constexpr ImU32 kEdge = IM_COL32(255, 255, 255, 102);      // the 1 px edge
-constexpr ImU32 kHighlight = IM_COL32(255, 255, 255, 128); // the top's inner highlight
-constexpr ImU32 kInk = IM_COL32(30, 27, 22, 255);          // #1E1B16
-constexpr ImU32 kInk2 = IM_COL32(30, 27, 22, 158);         // .62: notes, secondary text
-constexpr ImU32 kInk3 = IM_COL32(30, 27, 22, 115);         // .45: the faintest (a record number, a date)
-constexpr ImU32 kRule = IM_COL32(30, 27, 22, 33);          // .13: separators
-constexpr ImU32 kWell = IM_COL32(255, 255, 255, 82);       // a box on the glass (a stat, a field)
-constexpr ImU32 kSelect = IM_COL32(255, 255, 255, 110);    // the selected row's fill
-constexpr ImU32 kYellow = IM_COL32(242, 194, 48, 255);     // #F2C230: the primary action, the selection
-constexpr ImU32 kYellowHover = IM_COL32(248, 208, 82, 255);
-constexpr ImU32 kRed = IM_COL32(179, 32, 45, 255);         // #B3202D: warnings, Quit, the notice
-constexpr ImU32 kGreen = IM_COL32(46, 125, 70, 255);       // #2E7D46: up to date, done
-constexpr ImU32 kLink = IM_COL32(47, 111, 149, 255);       // #2F6F95
-constexpr ImU32 kPlate = IM_COL32(24, 26, 28, 165);        // the prompts' dark glass on the backdrop
-constexpr ImU32 kPlateEdge = IM_COL32(255, 255, 255, 46);
-constexpr ImU32 kOnPlate = IM_COL32(245, 241, 230, 235);
+constexpr ImU32 kTint = kFieldGlass ? IM_COL32(31, 33, 22, 160) : IM_COL32(26, 22, 18, 199);  // a panel
+constexpr ImU32 kTintList = kFieldGlass ? IM_COL32(31, 33, 22, 172) : IM_COL32(26, 22, 18, 207);  // long lists
+constexpr ImU32 kEdge = kFieldGlass ? IM_COL32(217, 207, 174, 46) : IM_COL32(245, 241, 230, 18);    // the 1 px edge
+constexpr ImU32 kHighlight = kFieldGlass ? IM_COL32(241, 234, 211, 40) : IM_COL32(245, 241, 230, 24);  // the top's highlight
+constexpr ImU32 kInk = kFieldGlass ? IM_COL32(241, 234, 211, 255) : IM_COL32(245, 241, 230, 255);   // cream
+constexpr ImU32 kInk2 = kFieldGlass ? IM_COL32(226, 218, 190, 200) : IM_COL32(245, 241, 230, 166);  // notes
+constexpr ImU32 kInk3 = kFieldGlass ? IM_COL32(217, 207, 174, 150) : IM_COL32(245, 241, 230, 120);  // the faintest
+constexpr ImU32 kRule = kFieldGlass ? IM_COL32(217, 207, 174, 46) : IM_COL32(245, 241, 230, 31);    // separators
+constexpr ImU32 kWell = kFieldGlass ? IM_COL32(241, 234, 211, 22) : IM_COL32(245, 241, 230, 16);    // a box on the glass
+constexpr ImU32 kSelect = kFieldGlass ? IM_COL32(93, 138, 50, 235) : IM_COL32(242, 194, 48, 34);    // the selected row
+constexpr ImU32 kOnYellow = kFieldGlass ? IM_COL32(241, 234, 211, 255) : IM_COL32(30, 27, 22, 255);  // ink on kYellow
+constexpr ImU32 kOnYellow2 = kFieldGlass ? IM_COL32(241, 234, 211, 200) : IM_COL32(30, 27, 22, 190);
+constexpr ImU32 kYellow = kFieldGlass ? IM_COL32(93, 138, 50, 255) : IM_COL32(242, 194, 48, 255);    // the primary action
+constexpr ImU32 kYellowHover = kFieldGlass ? IM_COL32(108, 158, 60, 255) : IM_COL32(248, 208, 82, 255);
+// A focus ring, a small mark, a lit outline on the glass (the field's green is too dark for a thin line on olive).
+constexpr ImU32 kAccent = kFieldGlass ? IM_COL32(150, 190, 82, 255) : IM_COL32(242, 194, 48, 255);
+constexpr ImU32 kYellowShadow = kFieldGlass ? IM_COL32(52, 82, 26, 255) : IM_COL32(120, 90, 0, 60);  // its under edge
+constexpr ImU32 kRed = kFieldGlass ? IM_COL32(232, 128, 111, 255) : IM_COL32(230, 72, 86, 255);      // warnings, Quit
+constexpr ImU32 kGreen = kFieldGlass ? IM_COL32(169, 204, 108, 255) : IM_COL32(88, 186, 116, 255);   // up to date, done
+constexpr ImU32 kLink = IM_COL32(156, 207, 230, 255);
+constexpr ImU32 kPlate = kFieldGlass ? IM_COL32(27, 29, 21, 175) : IM_COL32(24, 26, 28, 165);        // a prompt's plate
+constexpr ImU32 kPlateEdge = kFieldGlass ? IM_COL32(217, 207, 174, 56) : IM_COL32(255, 255, 255, 46);
+constexpr ImU32 kOnPlate = kFieldGlass ? IM_COL32(241, 234, 211, 240) : IM_COL32(245, 241, 230, 235);
 }  // namespace glass
 namespace film {
-constexpr ImU32 kTint = IM_COL32(26, 22, 18, 204);         // #1A1612 .8: a dark panel
-constexpr ImU32 kRow = IM_COL32(42, 36, 30, 230);          // #2A241E: a row, a card
-constexpr ImU32 kRowHover = IM_COL32(54, 47, 40, 235);
-constexpr ImU32 kEdge = IM_COL32(245, 241, 230, 20);
-constexpr ImU32 kText = IM_COL32(245, 241, 230, 255);      // #F5F1E6
-constexpr ImU32 kText2 = IM_COL32(245, 241, 230, 153);     // .6
-constexpr ImU32 kText3 = IM_COL32(245, 241, 230, 100);
-constexpr ImU32 kRule = IM_COL32(245, 241, 230, 38);
-constexpr ImU32 kSelect = IM_COL32(242, 194, 48, 36);      // the selected row's fill (with the yellow edge)
-constexpr ImU32 kRed = IM_COL32(200, 32, 47, 255);         // #C8202F
-constexpr ImU32 kRedText = IM_COL32(255, 138, 126, 255);
-constexpr ImU32 kGreen = IM_COL32(111, 207, 138, 255);
-constexpr ImU32 kEvent = IM_COL32(46, 125, 79, 255);       // the event pill
+constexpr ImU32 kTint = kFieldGlass ? IM_COL32(27, 29, 21, 168) : IM_COL32(26, 22, 18, 204);  // a panel
+constexpr ImU32 kRow = kFieldGlass ? IM_COL32(44, 47, 35, 214) : IM_COL32(42, 36, 30, 230);    // a row, a card
+constexpr ImU32 kRowHover = kFieldGlass ? IM_COL32(58, 62, 46, 222) : IM_COL32(54, 47, 40, 235);
+constexpr ImU32 kEdge = kFieldGlass ? IM_COL32(217, 207, 174, 46) : IM_COL32(245, 241, 230, 20);
+constexpr ImU32 kText = glass::kInk;
+constexpr ImU32 kText2 = kFieldGlass ? IM_COL32(226, 218, 190, 190) : IM_COL32(245, 241, 230, 153);
+constexpr ImU32 kText3 = kFieldGlass ? IM_COL32(217, 207, 174, 140) : IM_COL32(245, 241, 230, 100);
+constexpr ImU32 kRule = kFieldGlass ? IM_COL32(217, 207, 174, 50) : IM_COL32(245, 241, 230, 38);
+constexpr ImU32 kSelect = glass::kSelect;  // the selected row's fill
+constexpr ImU32 kRed = kFieldGlass ? IM_COL32(192, 57, 43, 255) : IM_COL32(200, 32, 47, 255);  // the official servers' mark
+constexpr ImU32 kRedText = glass::kRed;
+constexpr ImU32 kGreen = glass::kGreen;
+constexpr ImU32 kEvent = kFieldGlass ? IM_COL32(47, 94, 122, 255) : IM_COL32(46, 125, 79, 255);  // the event pill
 constexpr ImU32 kLink = IM_COL32(156, 207, 230, 255);
-constexpr ImU32 kCyan = IM_COL32(62, 143, 176, 255);       // #3E8FB0: Reborn Operations
+constexpr ImU32 kCyan = IM_COL32(62, 143, 176, 255);  // #3E8FB0: Reborn Operations
 }  // namespace film
+// Ink on a paper card (Card below; kFieldGlass's cards: the home's, the browser's server, the dialogs').
+namespace paper {
+constexpr ImU32 kFill = IM_COL32(236, 229, 209, 255);
+constexpr ImU32 kInk = IM_COL32(34, 36, 27, 255);
+constexpr ImU32 kInk2 = IM_COL32(90, 84, 64, 255);
+constexpr ImU32 kInk3 = IM_COL32(107, 100, 80, 215);
+constexpr ImU32 kRule = IM_COL32(34, 36, 27, 46);
+constexpr ImU32 kWell = IM_COL32(34, 36, 27, 18);
+constexpr ImU32 kRed = IM_COL32(176, 52, 40, 255);
+constexpr ImU32 kLink = IM_COL32(47, 94, 122, 255);
+constexpr ImU32 kGreen = IM_COL32(61, 107, 34, 255);
+}  // namespace paper
+// The inks of a sheet (Sheet below): a paper card's under kFieldGlass, the glass's otherwise.
+struct Inks {
+  ImU32 ink, ink2, ink3, rule, well, red, link, green, hover;
+};
+constexpr Inks kSheetInks = kFieldGlass ? Inks{paper::kInk, paper::kInk2, paper::kInk3, paper::kRule, paper::kWell, paper::kRed,
+                                               paper::kLink, paper::kGreen, IM_COL32(93, 138, 50, 220)}
+                                        : Inks{glass::kInk, glass::kInk2, glass::kInk3, glass::kRule, glass::kWell, glass::kRed,
+                                               glass::kLink, glass::kGreen, IM_COL32(200, 150, 20, 170)};
 // ---- fonts: the mockups' Big Shoulders Stencil Display, Special Elite and Oswald (all SIL OFL). Each is taken from
 // <exe>\fonts when it is there; otherwise the nearest one on the PC: Windows' Stencil, Courier New Bold, and our
 // Oswald.
@@ -155,9 +201,18 @@ void MatchTextToDisplay(ImGuiIO& io);
 float TextWidth(ImFont* f, float size, const std::string& t);
 // ImDrawList::AddText placed exactly at `at` on the display's own pixel (not at a whole pixel of the scaled size).
 void PixelText(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const char* t);
+// ImDrawList::AddText for the menu pages, at the kit's readable size (TypedScale), as TextWidth measures it.
+void AddText(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const char* t, const char* end = nullptr,
+             float wrap = 0);
 // Text with letter spacing `track` (CSS letter-spacing), optionally squeezed for the stencil stand in.
 float Spaced(ImDrawList* d, ImFont* f, float size, ImVec2 at, ImU32 col, const std::string& t, float track);
 float SpacedWidth(ImFont* f, float size, const std::string& t, float track);
+// While held: the typed captions drawn as given, not put in sentence case (a caption already in sentence case and
+// wrapped over lines, whose later lines start mid sentence).
+struct KeepCase {
+  KeepCase();
+  ~KeepCase();
+};
 // A stencil heading (squeezed if the font is the stand in), fitted to max_w by shrinking. Returns its width.
 float Heading(ImDrawList* d, float size, ImVec2 at, ImU32 col, const std::string& t, float track, float max_w = 0);
 // Wrapped text; returns its height.
@@ -278,6 +333,11 @@ void SoftBackdrop(ImDrawList* d, ImVec2 size, float u);
 void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint = glass::kTint, float radius = 0);
 // A dark glass panel (the browser, the pause): shadow, the warm near-black tint, the edge. `tint` film::kTint or kRow.
 void FilmGlass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint = film::kTint, float radius = 0);
+// A paper card (kFieldGlass): its shadow, the game's card paper (or the plain paper colour), a faint grain; ink on it
+// in paper::. `radius` 0: 3 px at 720 lines.
+void Card(ImDrawList* d, ImVec2 a, ImVec2 b, float u, float radius = 0);
+// A sheet: a paper Card under kFieldGlass, Glass otherwise; its ink kSheetInks.
+void Sheet(ImDrawList* d, ImVec2 a, ImVec2 b, float u);
 // A small dark glass plate (a prompt on the backdrop, the players online, the version).
 void Plate(ImDrawList* d, ImVec2 a, ImVec2 b, float u, bool hovered = false);
 // The selected row: a lighter fill, a yellow edge on its left and a ring (light glass; `dark` for film glass).

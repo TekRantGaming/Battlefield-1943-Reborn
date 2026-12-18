@@ -77,3 +77,24 @@ python tools/bench/bench.py run --preset all --freecam 10,flags
 
 The numbers repeat to within about 1% between runs of the same build (two runs each of the turning and the orbit
 views on Wake Island, uncapped). Compare runs made the same way on the same PC.
+
+## The built-in benchmark's road
+
+`road_route.py` finds a road through a level from the level's own ground (its material map's "Dirt" and its heights,
+read from `terrain-00.fbrb`) and prints its centreline every few metres, with the distance to the road's edge and the
+slope at each point, and as a C++ initializer: the built-in benchmark's scripted assault drives its tank and walks
+its soldiers on these points (`bf/src/benchmark_script.h`, docs/BENCHMARK.md). Give coordinates with `=`:
+
+```
+python -I tools/bench/road_route.py bf/assets --from=-244.7,-259.8 --to=-160,-45 --box=-420,0,-320,60 --upto 262 --png road.png
+```
+
+`tour_route.py` lays a camera's flight round a level from the level's heights: a closed spline through the points
+given (`--via`, in order), 30 m (`--clear`) over the highest ground within 35 m (`--radius`) and eased over the hills,
+printed every 20 m with the ground's height round each point (what the camera looks down at) as a C++ initializer.
+The benchmark's Feature cost scene flies it once round (`kTour` in `bf/src/benchmark_script.h`). `--png` draws it on
+the ground with the flags:
+
+```
+python -I tools/bench/tour_route.py bf/assets "--via=-148,-24;40,-10;41,65;95,208;-60,230;-168,164;-80,54" --png tour.png
+```

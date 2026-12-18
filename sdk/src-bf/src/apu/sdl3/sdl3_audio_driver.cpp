@@ -4,6 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#if defined(_WIN32)
+#include <process.h>  // _getpid, for REX_APU_DEVICE_OUT's file name
+#else
+#include <unistd.h>
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -208,6 +213,32 @@ void SDL3AudioDriver::Pull(SDL_AudioStream* stream, int additional_amount) {
   }
   scratch_.resize(count);
   fill_(std::span<f32>(scratch_.data(), count), channels_);
+  // (Battlefield 1943 Reborn patch, a test aid for D1241's Mono audio) REX_APU_DEVICE_OUT=<file>: what goes to the
+  // device, after the mix's folds, as raw 32-bit float at 48 kHz in the device's channels (the log names the count);
+  // the file is <file>.<process id>.f32. Unset (every player), one check of a static.
+  static SDL_IOStream* device_out = [] {
+    const char* v = SDL_getenv("REX_APU_DEVICE_OUT");
+    if (!v || !*v) return static_cast<SDL_IOStream*>(nullptr);
+    const std::string path = std::format("{}.{}.f32", v,
+#if defined(_WIN32)
+                                         static_cast<long>(_getpid())
+#else
+                                         static_cast<long>(getpid())
+#endif
+    );
+    SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "wb");
+    if (io) REXAPU_INFO("audio device out: {}", path);
+    return io;
+  }();
+  if (device_out) {
+    static u32 logged_channels = 0;
+    if (logged_channels != channels_) {
+      logged_channels = channels_;
+      REXAPU_INFO("audio device out: {} ch from here", channels_);
+    }
+    SDL_WriteIO(device_out, scratch_.data(), count * sizeof(f32));
+    SDL_FlushIO(device_out);
+  }
   SDL_PutAudioStreamData(stream, scratch_.data(), static_cast<int>(count * sizeof(f32)));
 }
 

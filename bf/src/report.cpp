@@ -990,6 +990,14 @@ bool ScrubSelfTest(std::string& failures) {
 
 // ---- gathering
 
+PcFacts Pc(const fs::path& user_dir) {
+  const System& sys = GetSystem(user_dir);
+  PcFacts f;
+  f.os = sys.os, f.cpu = sys.cpu, f.gpu = sys.gpu, f.driver = sys.driver, f.api = sys.api;
+  f.cores = sys.cores, f.threads = sys.threads, f.ram_gb = sys.ram_gb;
+  return f;
+}
+
 std::string SystemLine(const fs::path& user_dir) {
   const System& sys = GetSystem(user_dir);
   char ram[32];

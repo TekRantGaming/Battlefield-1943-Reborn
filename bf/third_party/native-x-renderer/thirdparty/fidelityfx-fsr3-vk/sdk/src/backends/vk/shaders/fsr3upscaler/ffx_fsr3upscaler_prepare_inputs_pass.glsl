@@ -39,6 +39,8 @@
 
 #include "fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h"
 #include "fsr3upscaler/ffx_fsr3upscaler_common.h"
+// NXR D1103: the reconstructed previous depth's atomics gathered in group-shared memory first.
+#define FFX_FSR3UPSCALER_NXR_RECONSTRUCT_LDS 1
 #include "fsr3upscaler/ffx_fsr3upscaler_prepare_inputs.h"
 
 #ifndef FFX_FSR3UPSCALER_THREAD_GROUP_WIDTH

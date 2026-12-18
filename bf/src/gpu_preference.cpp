@@ -153,7 +153,19 @@ void ChooseD3D12() {
 }
 #endif
 
-void ChooseVulkan() {
+// The Vulkan devices as the system's loader lists them, once per process (the GPU choice and the recommended settings
+// share the list: one Vulkan instance at a start, as before).
+struct VulkanList {
+  bool listed = false;  // an instance was made (else the loader or the instance failed: `why`)
+  std::string why;
+  std::vector<Candidate> candidates;
+  std::vector<VulkanGpu> details;  // the same order
+};
+
+const VulkanList& ListVulkan() {
+  static VulkanList result;
+  static std::once_flag once;
+  std::call_once(once, [] {
   // The system's Vulkan loader (SDK v0.11+ port: the SDK's instance class is private to its driver), before the
   // window and SDL's video exist: the same device order as the SDK's driver and DiligentCore's instance in
   // NativeXRenderer, both what vkEnumeratePhysicalDevices gives.
@@ -183,7 +195,7 @@ void ChooseVulkan() {
 #endif
   auto create = get ? reinterpret_cast<PFN_vkCreateInstance>(get(nullptr, "vkCreateInstance")) : nullptr;
   if (!create) {
-    REXLOG_WARN("BF GPU: Vulkan: the loader has no vkCreateInstance; the SDK chooses");
+    result.why = "the loader has no vkCreateInstance";
     return;
   }
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -200,9 +212,10 @@ void ChooseVulkan() {
 #endif
   VkInstance instance = VK_NULL_HANDLE;
   if (create(&info, nullptr, &instance) != VK_SUCCESS) {
-    REXLOG_WARN("BF GPU: Vulkan: no Vulkan instance; the SDK chooses");
+    result.why = "no Vulkan instance";
     return;
   }
+  result.listed = true;
   auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(get(instance, "vkDestroyInstance"));
   auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get(instance, "vkEnumeratePhysicalDevices"));
   auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance, "vkGetPhysicalDeviceProperties"));
@@ -215,7 +228,6 @@ void ChooseVulkan() {
     if (enumerate(instance, &count, devices.data()) != VK_SUCCESS) devices.clear();
     devices.resize(std::min<size_t>(devices.size(), count));
   }
-  std::vector<Candidate> list;
   for (size_t i = 0; i < devices.size() && properties && memory; ++i) {
     VkPhysicalDeviceProperties p{};
     properties(devices[i], &p);
@@ -234,13 +246,43 @@ void ChooseVulkan() {
     for (uint32_t h = 0; h < m.memoryHeapCount; ++h)
       if ((m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && m.memoryHeaps[h].size > c.local_memory)
         c.local_memory = m.memoryHeaps[h].size;
-    list.push_back(c);
+    VulkanGpu g;
+    g.index = c.index;
+    g.name = c.name;
+    g.vendor_id = p.vendorID, g.device_id = p.deviceID;
+    g.api_version = p.apiVersion, g.driver_version = p.driverVersion;
+    g.type = int(p.deviceType);
+    g.local_memory = c.local_memory;
+    result.candidates.push_back(c);
+    result.details.push_back(g);
   }
   if (destroy) destroy(instance, nullptr);
-  Apply("vulkan_device", "Vulkan", list, gpu_choice::Choose(list));
+  });
+  return result;
+}
+
+void ChooseVulkan() {
+  const VulkanList& list = ListVulkan();
+  if (!list.listed) {
+    REXLOG_WARN("BF GPU: Vulkan: {}; the SDK chooses", list.why);
+    return;
+  }
+  Apply("vulkan_device", "Vulkan", list.candidates, gpu_choice::Choose(list.candidates));
 }
 
 }  // namespace
+
+bool GameVulkanGpu(int player_choice, VulkanGpu* out) {
+  const VulkanList& list = ListVulkan();
+  const int index = player_choice >= 0 ? player_choice : gpu_choice::Choose(list.candidates);
+  // A player's device that is not listed: the SDK and the renderer start on device 0 then (device.cpp, D161).
+  for (const VulkanGpu& g : list.details)
+    if (g.index == index || (player_choice >= 0 && index >= int(list.details.size()) && g.index == 0)) {
+      *out = g;
+      return true;
+    }
+  return false;
+}
 
 void PreferHighPerformanceGpu(GpuApi api) {
 #if defined(_WIN32)

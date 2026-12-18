@@ -29,4 +29,9 @@ SDL_AudioStream* OpenStream(Role role, const SDL_AudioSpec& spec, SDL_AudioStrea
 // In place of SDL_DestroyAudioStream for a stream OpenStream gave; its callback has stopped once this returns.
 void CloseStream(SDL_AudioStream* stream);
 
+// Mono audio (Settings > Accessibility > Mono audio, the audio_mono cvar, decision D1241): the game's own sound is
+// folded in the runtime's mix (apu.mono); every playback stream OpenStream gives gets the same fold on its device, read
+// four times a second. A playback stream opened some other way (SDL_OpenAudioDeviceStream) asks for it here.
+void FollowMono(SDL_AudioStream* stream);
+
 }  // namespace bf1943::audio_devices

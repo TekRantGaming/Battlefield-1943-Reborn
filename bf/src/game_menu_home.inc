@@ -17,12 +17,14 @@
   static constexpr MenuRow kMenuRows[] = {{N_("QUICK PLAY"), false},     {N_("SERVER BROWSER"), false},
                                           {N_("CUSTOM MATCH"), false},   {N_("UNLOCKABLES"), false},
                                           {N_("STATS & AWARDS"), false}, {N_("LEADERBOARDS"), false},
-                                          {N_("ACHIEVEMENTS"), false},   {N_("SETTINGS"), false},
+                                          {N_("ACHIEVEMENTS"), false},   {N_("BENCHMARK"), false},
+                                          {N_("SETTINGS"), false},
                                           {N_("HELP"), false},           {N_("NEWS"), true},
                                           {N_("UPDATE"), true},          {N_("REPORT AN ISSUE"), true},
                                           {N_("MORE FROM TRG STUDIOS"), true}, {N_("QUIT"), true}};
   enum MenuRowId {
     kRowQuick, kRowBrowser, kRowPrivateMatch, kRowUnlockables, kRowStats, kRowLeaderboards, kRowAchievements,
+    kRowBenchmark,  // docs/BENCHMARK.md (game_menu_benchmark.inc)
     kRowSettings, kRowHelp, kRowNews, kRowUpdate, kRowReport, kRowProjects, kRowQuit, kMenuRowCount
   };
   std::string menu_error_;      // Quick Play found no server: said on the card until the next press
@@ -75,15 +77,16 @@
       const float w = st(10) + st(30) + st(12) + nw + st(16) + ew + st(14);
       const ImVec2 a(st.P(1237, 0).x - w, st.P(0, 20).y), b(st.P(1237, 0).x, st.P(0, 72).y);
       const bool hover = ImGui::IsMouseHoveringRect(a, b);
-      kit::Glass(d, a, b, st.u);
-      if (hover) d->AddRect(a, b, IM_COL32(200, 150, 20, 170), st(6.67f), 0, st(1.4f));
+      const kit::Inks& k = kit::kSheetInks;
+      kit::Sheet(d, a, b, st.u);
+      if (hover) d->AddRect(a, b, k.hover, st(kit::kFieldGlass ? 2 : 6.67f), 0, st(1.4f));
       RankInsignia(d, st, ImVec2(a.x + st(10) + st(15), (a.y + b.y) * 0.5f), st(30), Rank());
-      clan::DrawTagged(d, f.ui_bold, st(14), ImVec2(a.x + st(52), a.y + st(9)), kit::glass::kInk, name, tag, kit::glass::kRed);
-      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(52), a.y + st(30)), kit::glass::kInk2, rank, 0);
-      d->AddRectFilled(ImVec2(b.x - ew - st(24), a.y + st(13)), ImVec2(b.x - ew - st(24) + 1, b.y - st(13)), kit::glass::kRule);
+      clan::DrawTagged(d, f.ui_bold, st(14), ImVec2(a.x + st(52), a.y + st(9)), k.ink, name, tag, k.red);
+      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(52), a.y + st(30)), k.ink2, rank, 0);
+      d->AddRectFilled(ImVec2(b.x - ew - st(24), a.y + st(13)), ImVec2(b.x - ew - st(24) + 1, b.y - st(13)), k.rule);
       kit::Glyph(d, PromptStyle(), kit::Button::kBack, KeyFor(kit::Button::kBack), ImVec2(b.x - ew - st(14), (a.y + b.y) * 0.5f), gh);
       kit::PixelText(d, f.ui, st(11), ImVec2(b.x - st(14) - kit::TextWidth(f.ui, st(11), edit), (a.y + b.y) * 0.5f - st(7)),
-                     hover ? kit::glass::kInk : kit::glass::kInk2, edit.c_str());
+                     hover ? k.ink : k.ink2, edit.c_str());
       const std::string line = Sentence(status);
       const float sw = kit::SpacedWidth(f.typed, st(10), line, 0);
       const float my = (a.y + b.y) * 0.5f;
@@ -286,7 +289,7 @@
       kit::Glyph(d, PromptStyle(), glyph, KeyFor(glyph), ImVec2(b.x - st(16) - st(20), a.y + st(14) + st(10)), st(20));
     // (Under the icon, which ends 59 units down: at 56 the eyebrow sat behind it, TekRantGaming, 12 Nov 2026.)
     kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(18), a.y + st(70)), kit::kInkSection, eyebrow, st(2));
-    d->AddText(f.ui_bold, st(15), ImVec2(a.x + st(18), a.y + st(84)), kit::kInk, heading.c_str());
+    kit::AddText(d, f.ui_bold, st(15), ImVec2(a.x + st(18), a.y + st(84)), kit::kInk, heading.c_str());
     kit::Wrapped(d, f.ui, st(12.75f), ImVec2(a.x + st(18), a.y + st(108)), kit::kInkFaint, text, b.x - a.x - st(36));
     return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   }
@@ -351,6 +354,12 @@
         L(-0.35f, -0.9f, 0.0f, -0.25f), L(0.35f, -0.9f, 0.0f, -0.25f);
         d->AddCircle(ImVec2(c.x, c.y + 0.3f * s), 0.5f * s, col, 16, t);
         break;
+      case kRowBenchmark: {  // a gauge: its arc and needle
+        d->PathArcTo(ImVec2(c.x, c.y + 0.3f * s), 0.85f * s, 3.14159265f, 6.28318531f, 16);
+        d->PathStroke(col, 0, t);
+        L(-0.85f, 0.3f, 0.85f, 0.3f), L(0.0f, 0.3f, 0.5f, -0.25f);
+        break;
+      }
       case kRowSettings: {  // a gear
         d->AddCircle(c, 0.32f * s, col, 12, t);
         for (int k = 0; k < 8; ++k) {
@@ -407,17 +416,33 @@
 
   // Quick Play as the list's first row: yellow, its line under it, A at its right; a dark ring when chosen.
   void QuickPlayRow(ImDrawList* d, const Stage& st, ImVec2 a, ImVec2 b, bool sel, bool hover) {
+    if (kit::kFieldGlass) {  // version B (ui-themes/out/v12b_home_field.png): paper, the red tab, the brush in ink
+      if (sel) d->AddRect(ImVec2(a.x - st(2.5f), a.y - st(2.5f)), ImVec2(b.x + st(2.5f), b.y + st(2.5f)), kit::kGreenBright, st(3.5f), 0, st(2));
+      kit::Card(d, a, b, st.u);
+      if (hover) d->AddRectFilled(a, b, IM_COL32(255, 255, 255, 30), st(2));
+      d->AddRectFilled(a, ImVec2(a.x + st(4.7f), b.y), kit::kStamp, st(2), ImDrawFlags_RoundCornersLeft);
+      const float my = (a.y + b.y) * 0.5f;
+      const std::string label = TR("QUICK PLAY"), line = TR("The busiest server with room");
+      const float gw = kit::Glyph(nullptr, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), ImVec2(0, 0), st(22), false);
+      float cap = st(21);
+      const float room = b.x - st(14) - gw - st(10) - (a.x + st(18));
+      if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, label); w > room) cap *= room / w;
+      kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(a.x + st(18), a.y + st(9)), kit::paper::kInk, label);
+      kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(a.x + st(18), a.y + st(36)), kit::paper::kInk2, line.c_str());
+      kit::Glyph(d, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), ImVec2(b.x - st(14) - gw, my), st(22));
+      return;
+    }
     if (sel) d->AddRect(ImVec2(a.x - st(2.5f), a.y - st(2.5f)), ImVec2(b.x + st(2.5f), b.y + st(2.5f)), kit::glass::kInk, st(6.5f), 0, st(2));
     d->AddRectFilled(a, b, hover ? kit::glass::kYellowHover : kit::glass::kYellow, st(4.5f));
     const float my = (a.y + b.y) * 0.5f;
     const ImVec2 t0(a.x + st(16), my - st(6.5f)), t1(a.x + st(16), my + st(6.5f)), t2(a.x + st(27), my);
-    d->AddTriangleFilled(t0, t1, t2, kit::glass::kInk);
+    d->AddTriangleFilled(t0, t1, t2, kit::glass::kOnYellow);
     const std::string label = TR("QUICK PLAY"), line = TR("The busiest server with room");
     const float gw = kit::Glyph(nullptr, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), ImVec2(0, 0), st(19), false);
     float ls = st(23);
     const float room = b.x - st(14) - gw - st(10) - (a.x + st(42));
     if (const float w = kit::SpacedWidth(kit::GetFonts().ui_bold, ls, label, st(0.5f)); w > room) ls *= room / w;
-    kit::Spaced(d, kit::GetFonts().ui_bold, ls, ImVec2(a.x + st(42), a.y + st(7)), kit::glass::kInk, label, st(0.5f));
+    kit::Spaced(d, kit::GetFonts().ui_bold, ls, ImVec2(a.x + st(42), a.y + st(7)), kit::glass::kOnYellow, label, st(0.5f));
     kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(a.x + st(42), a.y + st(37)), IM_COL32(30, 27, 22, 190), line.c_str());
     kit::Glyph(d, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), ImVec2(b.x - st(14) - gw, my), st(19));
   }
@@ -428,20 +453,21 @@
                      const std::string& heading, const std::string& text, const std::string& foot_l, const std::string& foot_r) {
     const kit::Fonts& f = kit::GetFonts();
     const bool hover = ImGui::IsMouseHoveringRect(a, b);
-    kit::Glass(d, a, b, st.u);
-    if (hover) d->AddRect(a, b, IM_COL32(200, 150, 20, 170), st(6.67f), 0, st(1.4f));
+    const kit::Inks& k = kit::kSheetInks;
+    kit::Sheet(d, a, b, st.u);
+    if (hover) d->AddRect(a, b, k.hover, st(kit::kFieldGlass ? 2 : 6.67f), 0, st(1.4f));
     DrawCardIcon(d, st, icon, ImVec2(a.x + st(14), a.y + st(14)));
     const float gw = kit::Glyph(nullptr, PromptStyle(), glyph, KeyFor(glyph), ImVec2(0, 0), st(18), false);
     kit::Glyph(d, PromptStyle(), glyph, KeyFor(glyph), ImVec2(b.x - st(16) - gw, a.y + st(23)), st(18));
-    kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(16), a.y + st(69)), kit::glass::kInk2, eyebrow, 0);
-    kit::PixelText(d, f.ui_bold, st(15), ImVec2(a.x + st(16), a.y + st(83)), kit::glass::kInk, heading.c_str());
-    kit::Wrapped(d, kit::BodyFont(), st(11), ImVec2(a.x + st(16), a.y + st(108)), kit::glass::kInk2, text, b.x - a.x - st(32));
-    d->AddRectFilled(ImVec2(a.x + st(16), b.y - st(34)), ImVec2(b.x - st(16), b.y - st(34) + 1), kit::glass::kRule);
+    kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(16), a.y + st(69)), k.ink2, eyebrow, 0);
+    kit::PixelText(d, f.ui_bold, st(15), ImVec2(a.x + st(16), a.y + st(83)), k.ink, heading.c_str());
+    kit::Wrapped(d, kit::BodyFont(), st(11), ImVec2(a.x + st(16), a.y + st(108)), k.ink2, text, b.x - a.x - st(32));
+    d->AddRectFilled(ImVec2(a.x + st(16), b.y - st(34)), ImVec2(b.x - st(16), b.y - st(34) + 1), k.rule);
     if (!foot_l.empty())
-      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(16), b.y - st(25)), icon == 0 ? kit::glass::kLink : kit::glass::kInk2, foot_l, 0);
+      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(16), b.y - st(25)), icon == 0 ? k.link : k.ink2, foot_l, 0);
     if (!foot_r.empty()) {
       const float w = kit::SpacedWidth(f.typed, st(10), foot_r, 0);
-      kit::Spaced(d, f.typed, st(10), ImVec2(b.x - st(16) - w, b.y - st(25)), kit::glass::kInk2, foot_r, 0);
+      kit::Spaced(d, f.typed, st(10), ImVec2(b.x - st(16) - w, b.y - st(25)), k.ink2, foot_r, 0);
     }
     return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   }
@@ -501,7 +527,7 @@
           continue;
         }
         if (sel) kit::SelectedRow(d, a, b, st.u);
-        else if (hover) d->AddRectFilled(a, b, IM_COL32(255, 255, 255, 50), st(3));
+        else if (hover) d->AddRectFilled(a, b, IM_COL32(245, 241, 230, kit::kFieldGlass ? 20 : 14), st(3));
         const bool warn = i == kRowQuit;
         const ImU32 ink = warn ? kit::glass::kRed : kit::glass::kInk;
         RowIcon(d, st, i, ImVec2(a.x + st(19), (a.y + b.y) * 0.5f), row.compact ? st(11) : st(12.5f),
@@ -517,6 +543,7 @@
           const bool have = Truthy(Cvar("bf_skin_electric"));
           note = !have ? TR("0 of 1 unlocked") : Cvar("bf_skin_equipped") == "electric" ? TR("Electric equipped") : TR("1 of 1 unlocked");
         } else if (i == kRowHelp) note = TR("Tutorial, controls, credits");
+        else if (i == kRowBenchmark) note = TR("Test this PC's performance");
         else if (i == kRowUpdate) {
           note = Sentence(UpdateNote());
           if (UpdateNote() == TRF("UP TO DATE \xC2\xB7 {}", BfVersion())) note_col = kit::glass::kGreen;
@@ -536,7 +563,15 @@
         float tw = kit::TextWidth(nf, size, name);
         if (tw > room && nw > 0 && tw * 0.75f > room) note.clear(), badge = 0, nw = 0, room = right - name_x;
         if (tw > room) size *= std::max(0.6f, room / tw);
-        kit::PixelText(d, nf, size, ImVec2(name_x, (a.y + b.y) * 0.5f - size * 0.62f), ink, name.c_str());
+        if (kit::kFieldGlass && !row.compact && kit::GameFontReady(kit::GameFont::kHeadlineMedium)) {
+          // version B: the released menus' brush capitals (cap 14 of the 16.5 the Oswald name had)
+          const std::string caps = Upper(TR(row.name));
+          float cap = st(14);
+          if (const float w = kit::GameTextWidth(kit::GameFont::kHeadlineMedium, cap, caps); w > room) cap *= std::max(0.6f, room / w);
+          kit::GameText(d, kit::GameFont::kHeadlineMedium, cap, ImVec2(name_x, (a.y + b.y) * 0.5f - cap * 0.5f), ink, caps);
+        } else {
+          kit::PixelText(d, nf, size, ImVec2(name_x, (a.y + b.y) * 0.5f - size * 0.62f), ink, name.c_str());
+        }
         if (badge > 0) {
           const ImVec2 p0(right - nw, (a.y + b.y) * 0.5f - st(7.5f)), p1(right, (a.y + b.y) * 0.5f + st(7.5f));
           d->AddRectFilled(p0, p1, kit::glass::kRed, st(7.5f));
@@ -553,8 +588,10 @@
       std::vector<ServerInfo> keep;
       const ServerInfo* best = QuickPlayServer(keep);
       const ImVec2 ha = st.P(416, 91), hb = st.P(1237, 360);
-      kit::Glass(d, ha, hb, st.u);
+      const kit::Inks& k = kit::kSheetInks;
+      kit::Sheet(d, ha, hb, st.u);
       const std::string map = best ? (best->map.empty() ? "Wake Island" : best->map) : "Wake Island";
+      const bool garland = kit::ChristmasLight();  // the light Christmas dress: its one string of lights, over the map
       const ImVec2 pa(ha.x + 1, ha.y + 1), pb(hb.x - 1, ha.y + st(157));
       d->PushClipRect(pa, pb, true);
       MapPicture(d, st.u * 1.5f, pa, pb, map);
@@ -564,15 +601,17 @@
                  st(4.7f));
       d->AddRect(ImVec2(pa.x + st(4.7f), pa.y + st(4.7f)), ImVec2(pb.x - st(4.7f), pb.y - st(4.7f)), IM_COL32(30, 27, 22, 38), 0, 0, 1.0f);
       d->AddLine(ImVec2(pa.x, pb.y), ImVec2(pb.x, pb.y), IM_COL32(255, 255, 255, 128), 1.0f);
-      {  // the typed slip pasted on
+      if (garland) kit::ChristmasGarland(d, ha, hb, st.u);
+      {  // the typed slip pasted on (under the lights while they hang)
         const std::string slip = TR("Quick Play \xC2\xB7 the busiest server with room");
         const float ts = st(10.7f), sw = kit::SpacedWidth(kit::GetFonts().typed, ts, slip, 0);
-        const ImVec2 s0(pa.x + st(20), pa.y + st(17)), s1(s0.x + sw + st(19), s0.y + st(22));
+        const ImVec2 s0(pa.x + st(20), pa.y + st(garland ? 30 : 17)), s1(s0.x + sw + st(19), s0.y + st(22));
         kit::Turn t(d, ImVec2((s0.x + s1.x) * 0.5f, (s0.y + s1.y) * 0.5f), -1.2f);
         d->AddRectFilled(ImVec2(s0.x + st(1), s0.y + st(2)), ImVec2(s1.x + st(1), s1.y + st(2)), IM_COL32(0, 0, 0, 60));
         d->AddRectFilled(s0, s1, IM_COL32(239, 232, 214, 255));
         kit::Fibre(d, s0, s1, st.u, 0.35f);
-        kit::Spaced(d, kit::GetFonts().typed, ts, ImVec2(s0.x + st(9.5f), s0.y + st(4.5f)), kit::glass::kInk, slip, 0);
+        kit::Spaced(d, kit::GetFonts().typed, ts, ImVec2(s0.x + st(9.5f), s0.y + st(4.5f)), kit::paper::kInk,  // dark ink: the slip is paper on the photo
+                    slip, 0);
       }
       if (const std::string at = MapCoordinates(map); !at.empty()) {  // the typed coordinates
         const float ts = st(10), cw = kit::SpacedWidth(kit::GetFonts().typed, ts, at, st(0.3f));
@@ -585,28 +624,34 @@
       const bool reborn = best && best->reborn_ops;
       d->AddRectFilled(ImVec2(x0, y0 + st(3.5f)), ImVec2(x0 + st(6), y0 + st(9.5f)), reborn ? kit::film::kCyan : kit::glass::kYellow, st(1));
       const std::string kind = reborn ? TR("Reborn Operations") : TR("Classic");
-      kit::PixelText(d, kit::GetFonts().ui_bold, st(11), ImVec2(x0 + st(10), y0), kit::glass::kInk, kind.c_str());
+      kit::PixelText(d, kit::GetFonts().ui_bold, st(11), ImVec2(x0 + st(10), y0), k.ink, kind.c_str());
       float ms = st(42);
       const float mroom = hb.x - st(20) - st(185) - x0;
       if (const float mw = kit::TextWidth(kit::GetFonts().ui_bold, ms, map); mw > mroom) ms *= mroom / mw;
-      kit::PixelText(d, kit::GetFonts().ui_bold, ms, ImVec2(x0 - st(1), y0 + st(14)), kit::glass::kInk, map.c_str());
+      if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline)) {  // version B: the brush, the released map titles
+        float cap = st(30);
+        if (const float mw = kit::GameTextWidth(kit::GameFont::kHeadline, cap, Upper(map)); mw > mroom) cap *= mroom / mw;
+        kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(x0, y0 + st(20)), k.ink, Upper(map));
+      } else {
+        kit::PixelText(d, kit::GetFonts().ui_bold, ms, ImVec2(x0 - st(1), y0 + st(14)), k.ink, map.c_str());
+      }
       const float ly = y0 + st(14) + st(42) * 1.22f;
       if (!online_ok || !best) {
         const std::string why = !online_ok ? std::string(TR("The server list is not reachable right now"))
                                            : std::string(TR("No server has room right now"));
-        kit::PixelText(d, kit::GetFonts().ui_bold, st(12.5f), ImVec2(x0, ly), kit::glass::kInk2, why.c_str());
+        kit::PixelText(d, kit::GetFonts().ui_bold, st(12.5f), ImVec2(x0, ly), k.ink2, why.c_str());
       } else {
         const std::string who = best->name;
         const float nw = std::min(kit::TextWidth(kit::GetFonts().ui_bold, st(12.5f), who), mroom * 0.62f);
         d->PushClipRect(ImVec2(x0, ly - st(2)), ImVec2(x0 + nw, ly + st(18)), true);
-        kit::PixelText(d, kit::GetFonts().ui_bold, st(12.5f), ImVec2(x0, ly), kit::glass::kInk, who.c_str());
+        kit::PixelText(d, kit::GetFonts().ui_bold, st(12.5f), ImVec2(x0, ly), k.ink, who.c_str());
         d->PopClipRect();
         const std::string more = TRF("{}/{} players", best->players, best->max_players) +
                                  (best->ping_ms >= 0 ? " \xC2\xB7 " + TRF("{} ms", best->ping_ms) : std::string());
-        kit::Spaced(d, kit::GetFonts().typed, st(11.5f), ImVec2(x0 + nw + st(10), ly + st(1)), kit::glass::kInk2, more, 0);
+        kit::Spaced(d, kit::GetFonts().typed, st(11.5f), ImVec2(x0 + nw + st(10), ly + st(1)), k.ink2, more, 0);
       }
       if (!menu_error_.empty() && ImGui::GetTime() - menu_error_at_ < 8.0)
-        kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(x0, ly + st(19)), kit::glass::kRed, menu_error_.c_str());
+        kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(x0, ly + st(19)), k.red, menu_error_.c_str());
       const ImVec2 q0(hb.x - st(20) - st(171), pb.y + st(25)), q1(hb.x - st(20), pb.y + st(25) + st(51));
       if (kit::PrimaryButton(d, q0, q1, st.u, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), TR("QUICK PLAY"), 21))
         clicked = kRowQuick;
@@ -614,59 +659,63 @@
     // ---- the playtest notice, a strip
     {
       const ImVec2 a = st.P(416, 371), b = st.P(1237, 410);
-      kit::Glass(d, a, b, st.u);
-      d->AddRectFilled(a, ImVec2(a.x + st(2.7f), b.y), kit::glass::kRed, st(6.67f), ImDrawFlags_RoundCornersLeft);
+      const kit::Inks& k = kit::kSheetInks;
+      kit::Sheet(d, a, b, st.u);
+      d->AddRectFilled(a, ImVec2(a.x + st(kit::kFieldGlass ? 4 : 2.7f), b.y), kit::kFieldGlass ? kit::kStamp : k.red,
+                       st(kit::kFieldGlass ? 2 : 6.67f), ImDrawFlags_RoundCornersLeft);
       float x = a.x + st(16);
       const float pw = kit::ArtAt(d, "corsair", ImVec2(x, (a.y + b.y) * 0.5f), st(22), IM_COL32(40, 36, 30, 230));
       x += (pw > 0 ? pw : 0) + st(14);
       const std::string notice = TR("Playtest notice");
-      kit::Spaced(d, kit::GetFonts().typed, st(10.7f), ImVec2(x, (a.y + b.y) * 0.5f - st(6.4f)), kit::glass::kRed, notice, 0);
+      kit::Spaced(d, kit::GetFonts().typed, st(10.7f), ImVec2(x, (a.y + b.y) * 0.5f - st(6.4f)), k.red, notice, 0);
       x += kit::SpacedWidth(kit::GetFonts().typed, st(10.7f), notice, 0) + st(12);
       // (Until 13 Nov 2026 it told players to avoid flying with mouse and keyboard; pull request 11's mouse flying
       // is in, on TekRantGaming's word.)
       const std::string t = TR("New: planes fly with the mouse. Left and right roll, back and forward pitch, A and D the rudder. "
                                "Tell us how it feels.");
       d->PushClipRect(ImVec2(x, a.y), ImVec2(b.x - st(14), b.y), true);
-      kit::PixelText(d, kit::BodyFont(), st(11.3f), ImVec2(x, (a.y + b.y) * 0.5f - st(7.5f)), kit::glass::kInk, t.c_str());
+      kit::PixelText(d, kit::BodyFont(), st(11.3f), ImVec2(x, (a.y + b.y) * 0.5f - st(7.5f)), k.ink, t.c_str());
       d->PopClipRect();
     }
     // ---- the service record, Discord and Steam
     {
       const ImVec2 a = st.P(416, 420), b = st.P(816, 659);
-      kit::Glass(d, a, b, st.u);
+      const kit::Inks& k = kit::kSheetInks;
+      kit::Sheet(d, a, b, st.u);
       d->PushClipRect(a, b, true);
       kit::ArtAt(d, "portrait_us_rifleman", ImVec2(a.x - st(6), b.y - st(98)), st(200));
       d->PopClipRect();
       RankInsignia(d, st, ImVec2(b.x - st(48), a.y + st(124)), st(64), Rank());
       const float tx = a.x + st(128), tr = b.x - st(92);
-      kit::Spaced(d, kit::GetFonts().typed, st(10), ImVec2(tx, a.y + st(17)), kit::glass::kInk2, TR("Service record"), 0);
+      kit::Spaced(d, kit::GetFonts().typed, st(10), ImVec2(tx, a.y + st(17)), k.ink2, TR("Service record"), 0);
       {
         const std::string no = TRF("No. {}", RecordNumber());
         const float w = kit::SpacedWidth(kit::GetFonts().typed, st(10), no, 0);
-        kit::Spaced(d, kit::GetFonts().typed, st(10), ImVec2(tr - w, a.y + st(17)), kit::glass::kInk3, no, 0);
+        // At the card's corner (the insignia is lower down): clear of the label at the larger caption size.
+        kit::Spaced(d, kit::GetFonts().typed, st(10), ImVec2(b.x - st(18) - w, a.y + st(17)), k.ink3, no, 0);
       }
       const std::string name = settings_.Get("player_name", "Soldier");
-      clan::DrawTagged(d, kit::GetFonts().ui_bold, st(15.5f), ImVec2(tx, a.y + st(31)), kit::glass::kInk, name, clan::OwnTag(), kit::glass::kRed);
+      clan::DrawTagged(d, kit::GetFonts().ui_bold, st(15.5f), ImVec2(tx, a.y + st(31)), k.ink, name, clan::OwnTag(), k.red);
       const std::string l1 = TRF("{} \xC2\xB7 rank {} \xC2\xB7 Rifleman", TR(kRanks[Rank() - 1]), Rank());
-      kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(tx, a.y + st(55)), kit::glass::kInk2, l1.c_str());
+      kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(tx, a.y + st(55)), k.ink2, l1.c_str());
       const double seconds = std::atof(settings_.Get("match_seconds", "0").c_str());
       const std::string score = fmt::format("{:.0f}", ScoreTotal());
       const std::string hours = TRF("{} h", int(seconds / 3600));
       const float ww = (tr - tx - st(7)) * 0.5f;
       const std::pair<std::string, std::string> wells[] = {{score, TR("score")}, {hours, TR("in the field")}};
-      for (int k = 0; k < 2; ++k) {
-        const ImVec2 w0(tx + k * (ww + st(7)), a.y + st(78)), w1(w0.x + ww, w0.y + st(41));
-        d->AddRectFilled(w0, w1, kit::glass::kWell, st(4));
-        d->AddRect(w0, w1, IM_COL32(30, 27, 22, 15), st(4), 0, 1.0f);
-        kit::PixelText(d, kit::GetFonts().ui_bold, st(15), ImVec2(w0.x + st(8), w0.y + st(4)), kit::glass::kInk, wells[k].first.c_str());
-        kit::Spaced(d, kit::GetFonts().typed, st(9.3f), ImVec2(w0.x + st(8), w0.y + st(25)), kit::glass::kInk2, wells[k].second, 0);
+      for (int w = 0; w < 2; ++w) {
+        const ImVec2 w0(tx + w * (ww + st(7)), a.y + st(78)), w1(w0.x + ww, w0.y + st(41));
+        d->AddRectFilled(w0, w1, k.well, st(4));
+        if (!kit::kFieldGlass) d->AddRect(w0, w1, IM_COL32(30, 27, 22, 15), st(4), 0, 1.0f);
+        kit::PixelText(d, kit::GetFonts().ui_bold, st(15), ImVec2(w0.x + st(8), w0.y + st(4)), k.ink, wells[w].first.c_str());
+        kit::Spaced(d, kit::GetFonts().typed, st(9.3f), ImVec2(w0.x + st(8), w0.y + st(25)), k.ink2, wells[w].second, 0);
       }
       int left = 0;
       const float progress = RankProgress(left);
       kit::Track(d, ImVec2(tx, a.y + st(130)), ImVec2(tr, a.y + st(133.5f)), progress);
       const std::string next =
           Rank() < int(std::size(kRanks)) ? TRF("{} min to {}", left, TR(kRanks[Rank()])) : std::string(TR("The top rank"));
-      kit::Spaced(d, kit::GetFonts().typed, st(9.5f), ImVec2(tx, a.y + st(140)), kit::glass::kInk2, next, 0);
+      kit::Spaced(d, kit::GetFonts().typed, st(9.5f), ImVec2(tx, a.y + st(140)), k.ink2, next, 0);
     }
     int card = -1;
     if (CommunityCard(d, st, st.P(827, 420), st.P(1027, 659), 0, kit::Button::kX, TR("Community"), TR("Join our Discord"),
@@ -715,6 +764,7 @@
       case kRowStats: page_ = Page::kStats; return;
       case kRowLeaderboards: page_ = Page::kLeaderboards, lb_from_pause_ = false, lb_asked_at_ = -100; return;
       case kRowAchievements: page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false; return;
+      case kRowBenchmark: return OpenBenchmark();
       case kRowSettings:
         // (from Home also while the game starts behind it: a launcher page reads the controller itself)
         page_ = Page::kSettings, from_home_ = home, from_pause_ = false, tab_ = 0, row_ = 0, scroll_ = 0, sub_ = kSubNone;

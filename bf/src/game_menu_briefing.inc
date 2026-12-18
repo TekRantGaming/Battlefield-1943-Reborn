@@ -5,9 +5,10 @@
 // voice-over) is drawn here as it was: the same scenes, timed to the words of data\briefing\two_ways_to_play.wav.
 //
 // Two places show it:
-// - the first start, step 8 of 9, before Ready. Continue works at any time (the user, 12 Dec 2026: "don't make any of
-//   the pages timed. A player should be able to click through all steps manually as fast as they wish"); until then
-//   it opened only once the voice-over had played to its end (TekRantGaming's first rule);
+// - the first start, step 8 of 9, before Ready. Continue works once the page has been open 5 seconds
+//   (kBriefingSkipAfter; TekRantGaming, 18 Dec 2026: "It's unskippable. Can we make it skippable after 5 seconds have
+//   passed?"), the prompt counting down until then. Before: at any time (12 Dec 2026: "don't make any of the pages
+//   timed"), and first only once the voice-over had played to its end;
 // - Quick Play and Server Browser, for a player whose setup was done before this page existed: once, before the
 //   server type page, with Skip ("when the user clicks server browser or quick play ... it will remember if it's been
 //   played before and won't play the next time ... on that version, be a skip option").
@@ -60,9 +61,9 @@
   };
   static constexpr BriefRow kBriefRows[] = {
       {N_("GRAPHICS"), N_("Shadow quality"), N_("High (2x)"), N_("Original")},
-      {N_("ENHANCEMENTS"), N_("Soft shadows"), N_("Soft"), N_("Off")},
-      {N_("ENHANCEMENTS"), N_("Ambient occlusion"), N_("On"), N_("Off")},
-      {N_("ENHANCEMENTS"), N_("Global illumination"), N_("On"), N_("Off")},
+      {N_("GRAPHICS"), N_("Soft shadows"), N_("Soft"), N_("Off")},
+      {N_("GRAPHICS"), N_("Ambient occlusion"), N_("On"), N_("Off")},
+      {N_("GRAPHICS"), N_("Global illumination"), N_("On"), N_("Off")},
       {N_("DISPLAY"), N_("Resolution"), "1920 \xC3\x97 1080", "1280 \xC3\x97 720"},
       {N_("DISPLAY"), N_("Frame rate"), "60", N_("30 (Xbox 360)")},
   };
@@ -75,6 +76,11 @@
   bool briefing_quick_ = false;    // from Quick Play (else Server Browser): where it goes on to
   bool briefing_started_ = false;  // the voice (or the clock) runs from briefing_from_
   bool briefing_done_ = false;     // heard to the end once (Continue works before it too)
+  double briefing_opened_at_ = 0;  // FamilyClock() when the page came up (the first start's 5 seconds before Continue)
+  int briefing_drawn_frame_ = -10;  // the last frame the page was drawn (a gap: it came up again)
+  bool briefing_wait_over_ = false; // the 5 seconds passed once since OpenBriefing (Back from Ready does not wait again)
+  double briefing_wait_said_ = -100;
+  static constexpr double kBriefingSkipAfter = 5.0;
   bool briefing_sound_ = false;    // the voice-over plays (else the clock keeps its time)
   double briefing_from_ = 0;       // where the voice (or the clock) started, seconds into the recording
   double briefing_clock_at_ = 0;   // FamilyClock() when the clock started
@@ -108,6 +114,7 @@
   void OpenBriefing(bool setup, bool quick) {
     page_ = Page::kBriefing, briefing_setup_ = setup, briefing_quick_ = quick;
     briefing_done_ = false, briefing_max_ = 0;
+    briefing_wait_over_ = false;
     double from = 0;
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_BRIEFING_FROM=<seconds> (tests): opened as if heard that far (a scene's screenshot without the wait).
@@ -303,7 +310,7 @@
         if (yes) BriefTick(d, ImVec2(x, y + st(4) + dy), st(12), mark);
         else BriefCross(d, ImVec2(x + st(1), y + st(5) + dy), st(10), mark);
         const ImU32 ink = BriefAlpha(yes ? kit::kInk : kit::kInkFaint, a * s);
-        d->AddText(f.ui, st(15.5f), ImVec2(x + st(25), y + dy), ink, t2.c_str());
+        kit::AddText(d, f.ui, st(15.5f), ImVec2(x + st(25), y + dy), ink, t2.c_str());
         if (!yes) {
           const float tw = kit::TextWidth(f.ui, st(15.5f), t2);
           d->AddLine(ImVec2(x + st(24), y + st(9.5f) + dy), ImVec2(x + st(26) + tw, y + st(9.5f) + dy), BriefAlpha(IM_COL32(206, 62, 48, 190), a * s), st(2));
@@ -469,9 +476,9 @@
            IM_COL32(61, 90, 138, 255), "");
     // The rows' places as Settings names them (its tabs and rows).
     column(508, 245, you, true, TR("BOTH MODES \xC2\xB7 ALL OPTIONAL"), TR("Your picture"),
-           {{TR("Shadows"), Upper(TR("GRAPHICS")) + " \xE2\x80\xBA " + Upper(TR("Shadow quality")) + "\n" + Upper(TR("ENHANCEMENTS")) + " \xE2\x80\xBA " +
+           {{TR("Shadows"), Upper(TR("GRAPHICS")) + " \xE2\x80\xBA " + Upper(TR("Shadow quality")) + "\n" + Upper(TR("GRAPHICS")) + " \xE2\x80\xBA " +
                                 Upper(TR("Soft shadows"))},
-            {TR("Lighting"), Upper(TR("ENHANCEMENTS")) + " \xE2\x80\xBA " + Upper(TR("Ambient occlusion")) + "\n" + Upper(TR("ENHANCEMENTS")) +
+            {TR("Lighting"), Upper(TR("GRAPHICS")) + " \xE2\x80\xBA " + Upper(TR("Ambient occlusion")) + "\n" + Upper(TR("GRAPHICS")) +
                                  " \xE2\x80\xBA " + Upper(TR("Global illumination"))},
             {TR("Resolution"), Upper(TR("DISPLAY")) + " \xE2\x80\xBA " + Upper(TR("Window mode")) + ", " + Upper(TR("Resolution"))},
             {TR("Frame rate"), Upper(TR("DISPLAY")) + " \xE2\x80\xBA " + Upper(TR("Frame rate"))}},
@@ -492,7 +499,7 @@
     d->AddRectFilled(b0, b1, BriefAlpha(IM_COL32(13, 15, 11, 235), a));
     d->AddRect(b0, b1, BriefAlpha(kit::kBorder, a), 0, 0, 1.0f);
     // The tabs as Settings has them; the one of the row the voice is on in front.
-    static constexpr const char* kTabs[] = {N_("DISPLAY"), N_("GRAPHICS"), N_("AUDIO"), N_("CONTROLS"), N_("GAMEPLAY"), N_("ENHANCEMENTS"), N_("DIAGNOSTICS")};
+    static constexpr const char* kTabs[] = {N_("DISPLAY"), N_("GRAPHICS"), N_("AUDIO"), N_("CONTROLS"), N_("GAMEPLAY"), N_("ACCESSIBILITY"), N_("DIAGNOSTICS")};  // as Settings
     const char* front = sel >= 0 ? kBriefRows[sel].tab : "DISPLAY";
     float tx = b0.x + st(8);
     const float tsize = st(7.6f), ttrack = st(1);
@@ -517,12 +524,12 @@
       d->AddRectFilled(ImVec2(a0.x, a1.y - 1), a1, BriefAlpha(IM_COL32(34, 36, 27, 26), a));
       const ImU32 ink = BriefAlpha(on ? kit::kCream : kit::kInk, a);
       kit::Spaced(d, f.typed, st(7.5f), ImVec2(a0.x + st(12), a0.y + st(15)), BriefAlpha(on ? kit::kCream : kit::kInkSection, a), Upper(TR(r.tab)), st(1.2f));
-      d->AddText(f.ui, st(15), ImVec2(a0.x + st(112), a0.y + st(9)), ink, TR(r.name));
+      kit::AddText(d, f.ui, st(15), ImVec2(a0.x + st(112), a0.y + st(9)), ink, TR(r.name));
       const std::string value = TR(low ? r.to : r.from);
       const float vx0 = a1.x - st(168), vx1 = a1.x - st(12), vw = kit::TextWidth(f.ui_bold, st(14), value);
       d->AddTriangleFilled(ImVec2(vx0, a0.y + st(19)), ImVec2(vx0 + st(6), a0.y + st(15)), ImVec2(vx0 + st(6), a0.y + st(23)), BriefAlpha(on ? kit::kCream : kit::kInkFaint, a));
       d->AddTriangleFilled(ImVec2(vx1, a0.y + st(19)), ImVec2(vx1 - st(6), a0.y + st(15)), ImVec2(vx1 - st(6), a0.y + st(23)), BriefAlpha(on ? kit::kCream : kit::kInkFaint, a));
-      d->AddText(f.ui_bold, st(14), ImVec2((vx0 + vx1 - vw) * 0.5f, a0.y + st(10)), on ? ink : BriefAlpha(low ? kit::kGreenShadow : kit::kInk, a), value.c_str());
+      kit::AddText(d, f.ui_bold, st(14), ImVec2((vx0 + vx1 - vw) * 0.5f, a0.y + st(10)), on ? ink : BriefAlpha(low ? kit::kGreenShadow : kit::kInk, a), value.c_str());
     }
     kit::Spaced(d, f.typed, st(8.5f), ImVec2(b0.x + st(20), r1.y + st(10)), BriefAlpha(kit::kKhaki, a),
                 TR("EXAMPLE: HIGH PRESET \xC2\xB7 FULLSCREEN \xC2\xB7 1920 \xC3\x97 1080 \xC2\xB7 60"), st(1.3f));
@@ -595,7 +602,16 @@
     }
     // ---- the prompts (first: a click on one is that button's press this frame)
     std::vector<Cue> cues;
-    cues.push_back({kit::Button::kA, TR("CONTINUE"), "", true});
+    // The first start: Continue once the page has been open kBriefingSkipAfter seconds, counting down until then.
+    // (timed from the frame the page came up: OpenBriefing, Back from Ready and the tests' BF_MENU_PAGE all count)
+    if (ImGui::GetFrameCount() - briefing_drawn_frame_ > 1) briefing_opened_at_ = FamilyClock();
+    briefing_drawn_frame_ = ImGui::GetFrameCount();
+    double wait = briefing_setup_ && !briefing_done_ && !briefing_wait_over_ ? kBriefingSkipAfter - (FamilyClock() - briefing_opened_at_) : 0.0;
+    if (wait <= 0) wait = 0, briefing_wait_over_ = true;
+    if (wait > 0)
+      cues.push_back({kit::Button::kA, std::string(TR("CONTINUE")) + " \xC2\xB7 " + std::to_string(int(std::ceil(wait))), "", false});
+    else
+      cues.push_back({kit::Button::kA, TR("CONTINUE"), "", true});
     if (!briefing_setup_) cues.push_back({kit::Button::kX, TR("SKIP")});
     cues.push_back({kit::Button::kY, TR("REPLAY")});
     int beat = 0, cue = 0;
@@ -692,7 +708,14 @@
       BriefingPlayFrom(0);
       return;
     }
-    if (in.accept) return BriefingFinish(briefing_done_ ? "heard to the end" : "continued before the end");
+    if (in.accept && wait > 0) {
+      if (FamilyClock() - briefing_wait_said_ > 1) {
+        briefing_wait_said_ = FamilyClock();
+        REXLOG_INFO("BF briefing: A in the first {:.0f} s: Continue opens in {:.1f} s", kBriefingSkipAfter, wait);
+      }
+    } else if (in.accept) {
+      return BriefingFinish(briefing_done_ ? "heard to the end" : "continued before the end");
+    }
     if (in.x && !briefing_setup_) return BriefingFinish("skipped");
     if (in.back) {
       BriefingStop();

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -34,6 +35,7 @@
 
 #include "clan_tags.h"
 #include "voice_mute.h"
+#include "colour_vision.h"
 
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DEFINE_BOOL(bf_dev_tag_colours, true, "BF1943/Online",
@@ -128,7 +130,10 @@ void DrawTextRun(PPCContext& __restrict ctx, uint8_t* base) {
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_TEXTLOG=1: the first 60 different texts the game draws through here (what reaches the hook).
   static const bool text_log = std::getenv("BF_DEV_TEXTLOG") != nullptr;
-  if (text_log) {
+  // BF_DEV_A11Y_PROBE=1 (the accessibility run, 17 Dec 2026): each text colour with the first few texts drawn in it,
+  // to find the team colours of the name tags, kill feed and scoreboard.
+  static const bool a11y_probe = std::getenv("BF_DEV_A11Y_PROBE") != nullptr;
+  if (text_log || a11y_probe) {
     static std::set<std::string> seen;
     static uint32_t calls = 0;
     ++calls;
@@ -145,7 +150,16 @@ void DrawTextRun(PPCContext& __restrict ctx, uint8_t* base) {
       }
       text += '|';
     }
-    if (seen.size() < 60 && seen.insert(text).second)
+    if (a11y_probe && Plausible(ctx.r3.u32)) {
+      static std::map<uint32_t, int> per_colour;
+      const uint32_t colour = Load32(base, ctx.r3.u32 + kColour);
+      int& k = per_colour[colour & 0x00FFFFFFu];
+      if (k < 6 && seen.insert(std::to_string(colour & 0x00FFFFFFu) + text).second) {
+        ++k;
+        REXLOG_INFO("BF a11y probe: text colour {:08X} \"{}\"", colour, text);
+      }
+    }
+    if (text_log && seen.size() < 60 && seen.insert(text).second)
       REXLOG_INFO("BF dev text: call {} renderer {:08X} colour {:08X} \"{}\"", calls, ctx.r3.u32,
                   Plausible(ctx.r3.u32) ? Load32(base, ctx.r3.u32 + kColour) : 0u, text);
   }
@@ -212,7 +226,12 @@ void DrawTextRun(PPCContext& __restrict ctx, uint8_t* base) {
 REX_HOOK_RAW(sub_826AB588) {
   const bool rewrote = bf1943::mute::RewriteGameText(base, ctx.r5.u32);
   bf1943::mute::NoteGameText(base, ctx.r3.u32, ctx.r5.u32);
+  // Colour vision (colour_vision.cpp): the team's blue and the enemy's red in the chosen palette, for this run only.
+  uint32_t colour = 0;
+  const uint32_t renderer = ctx.r3.u32;
+  const bool recoloured = bf1943::cv::TextColour(base, renderer, colour);
   DrawTextRun(ctx, base);
+  if (recoloured) Store32(base, renderer + kColour, colour);
   bf1943::mute::EndGameText();
   if (rewrote) bf1943::mute::RestoreGameText(base);
 }

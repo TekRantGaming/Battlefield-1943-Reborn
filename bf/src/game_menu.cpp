@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <cctype>
 #include <condition_variable>
 #include <cmath>
@@ -40,6 +41,7 @@
 #include <rex/input/mnk/mnk_input_driver.h>  // the controller page: the keyboard's share of the pad (GameMenuPadRaw)
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>  // the achievements (AchievementsPage)
+#include <rex/ui/display_mode.h>  // DesktopPixelsAnyTime (StartPicture)
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/window.h>
 #if defined(BF_DEV_TOOLS)
@@ -49,12 +51,14 @@
 #include <native_x_renderer/native_x_renderer.h>
 
 #include "account_key.h"
+#include "input_device.h"  // the device in use: the switch notice, the rumble (input_device.cpp)
 #include "compat/cvar_bridge.h"
 #include "audio_devices.h"
 #include "mnk_actions.h"  // native keyboard and mouse: the action map's rows and their seeding
 #include "briefing_audio.h"  // the "Two ways to play" page's voice-over (game_menu_briefing.inc)
 #include "voiceover_audio.h"  // the first start's narrator (game_menu_voiceover.inc)
 #include "capture_points.h"
+#include "colour_vision.h"  // the colour vision palette in our own maps (game_menu_map.inc)
 #include "ctf.h"
 #include "clan_tags.h"
 #include "display_modes.h"
@@ -65,6 +69,8 @@
 #include "lang.h"
 #include "launcher_kit.h"
 #include "private_match.h"
+#include "benchmark.h"
+#include "benchmark_report.h"
 #include "regions.h"
 #include "vehicle_binds.h"  // each vehicle kind's keys (game_menu_controls.inc)
 #include "scope_pip.h"
@@ -92,6 +98,7 @@
 #include "report.h"  // Report an issue (game_menu_report.inc)
 #include "run_logs.h"  // the logs folder: the join's and the settings' lines
 #include "update.h"
+#include "hardware_info.h"  // the recommended settings for this PC (recommended_settings.h)
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -237,6 +244,26 @@ constexpr const char* kPresetUpscaler = "metalfx";
 #else
 constexpr const char* kPresetUpscaler = "fsr";
 #endif
+// A preset's temporal upscaler: the best this GPU runs (BestTemporal), put in when the preset is applied.
+constexpr const char* kBestTemporal = "best";
+// Whether the temporal upscalers (AMD FSR 3.1, Intel XeSS, NVIDIA DLSS, the renderer's TAA) and frame generation are
+// offered. The history of the switch is at TemporalFallback below.
+// 18 Dec 2026 (TekRantGaming, 0.4.8.12: "remove temporal upscalers from this branch. It's still not ready. Don't delete
+// the work, as we'll attempt to continue it for the next hotfix"): off again. Every piece of the work stays in the code
+// and the renderer (NativeXRenderer D801 to D843) and comes back by setting this true; with it false:
+//  - the Upscaling section's Upscaler, Upscaler mode, Upscaler sharpness and Frame generation rows are not shown;
+//  - the renderer never asks the vendors' libraries (native_x_renderer_check_temporal, native_x_renderer_xess_device);
+//  - every saved choice of one becomes Off (TemporalFallback), once moved to AMD FSR 1 at the same drawn size
+//    (DropTemporalUpscalers);
+//  - the Medium, High and Ultra presets draw with AMD FSR 1 at Quality, as every preset did up to 0.4.8.11 (below);
+//  - the packages leave the vendors' libraries out (tools/make_packages.ps1, tools/check_package.ps1 and
+//    tools/linux/build_appimage.sh read this line: keep its form "inline constexpr bool kTemporalUpscalers = ...;").
+inline constexpr bool kTemporalUpscalers = false;
+// The Medium, High and Ultra presets' upscaling: with the temporal upscalers, the best of them this GPU runs (the
+// spatial upscaler then Bilinear, the display's resolution); without them, AMD FSR 1 as Potato and Low.
+constexpr const char* kPresetTemporal = kTemporalUpscalers ? kBestTemporal : "off";
+constexpr const char* kPresetTemporalMode = kTemporalUpscalers ? "bf_temporal_mode" : "bf_upscaler_mode";
+constexpr const char* kPresetScaling = kTemporalUpscalers ? "bilinear" : kPresetUpscaler;
 const std::vector<GraphicsPreset>& GraphicsPresets() {
   // 0.4.8 (TekRantGaming, 26 Nov 2026: "graphic settings on by default on all presets"): every preset has the spatial
   // upscaler on, AMD FSR 1 at Quality (NVIDIA NIS stands in where this GPU is an NVIDIA card that runs it:
@@ -253,7 +280,64 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
   // trade looks for speed (the clouds' march about halved; ROG Ally storm at Low 34.3 -> 39.1 FPS), and off on Medium
   // to Ultra, so Low then Medium gives back the full clouds. A stock Potato or Low from before has it on once
   // (fast_clouds_potato, NewInstallDefaults).
+  // The settings cleanup (16 Dec 2026; TekRantGaming: "our presets. Need to be better as well, as right now they haven't
+  // been updated in a very long time", and their answers that day): Medium and up draw with the best temporal upscaler
+  // this GPU runs at Quality ("best": NVIDIA DLSS on an RTX card, Intel XeSS on Intel graphics, AMD FSR 3.1 on any
+  // other; BestTemporal), Potato and Low keep AMD FSR 1 at Quality. Frame generation off in every preset (an option of
+  // its own). The settings added since the presets were last made are in them now: Reflections (the setting the row
+  // sets, native_x_renderer_reflection_mode; the presets still set the old native_x_renderer_reflections, which the
+  // renderer stops reading once the row has saved the new one), Sun rays, MSAA, Detail distance, the AO's resolution.
+  // Transparent edges and Animation smoothing stay out (27 Nov 2026 ruling: Smooth and off for every player, at any
+  // preset). Effects on from Medium where cheap (6 Nov 2026 ruling). Measured on an RTX 4070 Ti at 3200x1800 (Wake,
+  // a palm grove held, runs pf_old and pf_new; docs/SETTINGS-LAYOUT.md); no GTX 1060 to time Medium on.
+  // The presets before this (0.4.8 to 0.4.8.11) are kPresets0481 below: a player still on one of them unchanged moves
+  // to its new one once (presets_v2, NewInstallDefaults).
   static const std::vector<GraphicsPreset> kPresets = {
+      {N_("Potato"),
+       {{"bf_temporal", "off"}, {"bf_post_aa", "off"}, {"native_x_renderer_scaling", kPresetUpscaler},
+        {"bf_upscaler_mode", "quality"}, {"native_x_renderer_frame_generation", "false"},
+        {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "0"}, {"native_ao_mode", "0"},
+        {"native_gi_mode", "0"}, {"native_x_renderer_hd_textures", "false"}, {"native_x_renderer_soft_shadows", "off"},
+        {"native_x_renderer_reflection_mode", "0"}, {"native_x_renderer_sun_rays", "0"},
+        {"native_x_renderer_cloud_checkerboard", "true"}, {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "1.000000"}}},
+      {N_("Low"),
+       {{"bf_temporal", "off"}, {"bf_post_aa", "fxaa"}, {"native_x_renderer_scaling", kPresetUpscaler},
+        {"bf_upscaler_mode", "quality"}, {"native_x_renderer_frame_generation", "false"},
+        {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "2"}, {"native_ao_mode", "0"},
+        {"native_gi_mode", "0"}, {"native_x_renderer_hd_textures", "false"}, {"native_x_renderer_soft_shadows", "off"},
+        {"native_x_renderer_reflection_mode", "0"}, {"native_x_renderer_sun_rays", "0"},
+        {"native_x_renderer_cloud_checkerboard", "true"}, {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "1.000000"}}},
+      {N_("Medium"),
+       {{"bf_temporal", kPresetTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
+        {"native_x_renderer_scaling", kPresetScaling}, {"native_x_renderer_frame_generation", "false"},
+        {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "4"}, {"native_ao_mode", "1"},
+        {"native_ao_samples", "1"}, {"native_ao_quality", "half"}, {"native_gi_mode", "1"}, {"native_gi_quality", "1"},
+        {"native_gi_distance", "1"}, {"native_x_renderer_soft_shadows", "off"}, {"native_x_renderer_reflection_mode", "1"},
+        {"native_x_renderer_sun_rays", "1"}, {"native_x_renderer_cloud_checkerboard", "false"},
+        {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "1.000000"}}},
+      {N_("High"),
+       {{"bf_temporal", kPresetTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
+        {"native_x_renderer_scaling", kPresetScaling}, {"native_x_renderer_frame_generation", "false"},
+        {"native_x_renderer_shadow_scale", "2.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
+        {"native_ao_samples", "2"}, {"native_ao_quality", "auto"}, {"native_gi_mode", "1"}, {"native_gi_quality", "2"},
+        {"native_gi_distance", "2"}, {"native_x_renderer_soft_shadows", "soft"}, {"native_x_renderer_reflection_mode", "1"},
+        {"native_x_renderer_sun_rays", "1"}, {"native_x_renderer_cloud_checkerboard", "false"},
+        {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "2.000000"}}},
+      {N_("Ultra"),
+       {{"bf_temporal", kPresetTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
+        {"native_x_renderer_scaling", kPresetScaling}, {"native_x_renderer_frame_generation", "false"},
+        {"native_x_renderer_shadow_scale", "4.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
+        {"native_ao_samples", "3"}, {"native_ao_quality", "full"}, {"native_gi_mode", "1"}, {"native_gi_quality", "3"},
+        {"native_gi_distance", "3"}, {"native_x_renderer_soft_shadows", "soft"}, {"native_x_renderer_reflection_mode", "1"},
+        {"native_x_renderer_sun_rays", "1"}, {"native_x_renderer_cloud_checkerboard", "false"},
+        {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "4.000000"}}},
+  };
+  return kPresets;
+}
+// The presets of 0.4.8 to 0.4.8.11 (GraphicsPresets before the settings cleanup): a player still on one of them, every
+// setting as it set them, moves to its new one once (presets_v2, NewInstallDefaults).
+const std::vector<GraphicsPreset>& GraphicsPresets0481() {
+  static const std::vector<GraphicsPreset> kPresets0481 = {
       {N_("Potato"),
        {{"bf_post_aa", "off"}, {"native_x_renderer_scaling", kPresetUpscaler}, {"bf_upscaler_mode", "quality"},
         {"native_x_renderer_shadow_scale", "0.000000"}, {"anisotropic_override", "0"}, {"native_ao_mode", "0"},
@@ -285,13 +369,47 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
         {"native_x_renderer_soft_shadows", "soft"},
         {"native_x_renderer_reflections", "true"}, {"native_x_renderer_cloud_checkerboard", "false"}}},
   };
-  return kPresets;
+  return kPresets0481;
+}
+// The best temporal upscaler this GPU runs, for a preset's kBestTemporal (the settings cleanup, 16 Dec 2026): NVIDIA
+// DLSS where it runs (an RTX card), Intel XeSS on Intel graphics, AMD FSR 3.1 on any other; `supported` is the
+// renderer's answer as kept (temporal_support, ",fsr,xess,dlss,taa,"), `gpu` its name (temporal_support_gpu). Before
+// the first answer: AMD FSR 3.1 (it runs on every GPU the game does), and `*guessed` is set, so the answer can put
+// the best one in its place (NoteTemporalSupport). None of the three: Off (the preset's spatial row then Off too: the
+// display's resolution).
+// Since the recommended settings (17 Dec 2026): the table's upscaler for this GPU first, where it runs
+// (bf/hardware/recommended-settings.txt's upscaler lines: NVIDIA DLSS on RTX cards, Intel XeSS on Arc cards and
+// Lunar Lake, AMD FSR 3.1 on every other, so Intel graphics without XMX cores take FSR 3.1), when `gpu` is the GPU
+// the start found (the renderer names it as Vulkan does).
+std::string BestTemporal(const std::string& supported, const std::string& gpu, bool* guessed = nullptr) {
+  if (guessed) *guessed = supported.empty();
+  if (supported.empty()) return "fsr";
+  auto has = [&](const char* t) { return supported.find(std::string(",") + t + ",") != std::string::npos; };
+  if (!REXCVAR_GET(server)) {
+    const recommended::Hardware& hw = ThisPcHardware();
+    const std::string& want = ThisPcRecommendation().upscaler;
+    if (!hw.gpu_name.empty() && (gpu.empty() || gpu == hw.gpu_name) && !want.empty() && has(want.c_str())) return want;
+  }
+  std::string lower = gpu;
+  for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (has("dlss")) return "dlss";
+  if (has("xess") && lower.find("intel") != std::string::npos) return "xess";
+  if (has("fsr")) return "fsr";
+  if (has("xess")) return "xess";
+  return "off";
 }
 // A setting's value as a preset has it: "2" and "2.000000" are the same, and NVIDIA NIS stands in for AMD FSR 1 (the
 // upscaler the player picked stays: ApplyGraphicsPreset).
 bool PresetValueMatches(const std::string& name, const std::string& now, const std::string& want) {
   if (now == want) return true;
+  // kBestTemporal: any of the three temporal upscalers (the best on this GPU when the preset was chosen; one the
+  // player picked instead is still the preset's kind, as NIS is for FSR 1).
+  if (want == kBestTemporal) return now == "dlss" || now == "xess" || now == "fsr";
   if (name == "native_x_renderer_scaling" && want == "fsr" && now == "nis") return true;
+  // The upscaler's mode is the screen's, not the preset's (the recommended settings, D1506): a bigger screen takes
+  // Balanced or Performance for the same preset (recommended_settings.h), and that is still the preset.
+  if ((name == "bf_temporal_mode" || name == "bf_upscaler_mode") && want == "quality")
+    return now == "balanced" || now == "performance";
   char* e1 = nullptr;
   char* e2 = nullptr;
   const double a = std::strtod(now.c_str(), &e1), b = std::strtod(want.c_str(), &e2);
@@ -322,7 +440,7 @@ std::string g_plain_sharpness = "-1";
 // vendors' libraries are asked once per GPU, not at every start: the answer is kept with the GPU's name
 // (temporal_support, temporal_support_gpu) and asked again only when the GPU changes (NoteTemporalSupport); the chosen
 // upscaler's own library is loaded only when it runs.
-inline constexpr bool kTemporalUpscalers = true;
+// 18 Dec 2026 (0.4.8.12): off again until the next hotfix (kTemporalUpscalers, defined above the presets).
 std::string TemporalFallback(const std::string& t, const std::string& supported) {
   if (!kTemporalUpscalers) return "off";
   if (t == "fsr4") return supported.empty() || supported.find(",fsr,") != std::string::npos ? "fsr" : "off";
@@ -506,6 +624,7 @@ std::string PadFamily() {
 std::filesystem::path ExecutableDir();  // shader_prep.cpp: the folder of bf1943.exe
 std::string LoadedLevelFolder();        // shader_prep.cpp: the level the game has loaded (wake_island_s...)
 bool LevelVariantLoaded();              // level_variants.cpp: that level is a variant (a custom map)
+std::string MapPictureFolder(const std::string& folder);  // level_variants.cpp: a variant's or custom map's base level
 std::string LastLevelFolder();          // level_variants.cpp: the folder of the level loaded last
 const char* MapIconsFileName();         // shader_prep.cpp: the pause menu map's icons in cache\extracted\minimap
 void PlayMenuMusic(const std::filesystem::path& wav, bool on, float track_gain = 1.0f);  // game_music.cpp
@@ -541,6 +660,17 @@ bool StartMapEditor(const std::string& map_key, const std::string& title, std::s
 REXCVAR_DEFINE_STRING(bf_dev_auto_direct, "", "BF1943",
                       "Tests (BF_AUTO_JOIN=1): join this address by Direct connect at the main menu");
 #endif
+// The benchmark from the command line (docs/BENCHMARK.md "For builds and automation"): started once the main menu is
+// up, never saved in the settings file. In every build (release too): scripts and players run it unattended.
+REXCVAR_DEFINE_STRING(bf_benchmark, "", "BF1943",
+                      "Run the benchmark once the main menu is up: full, classic, reborn, settings or features (empty: no)");
+REXCVAR_DEFINE_INT32(bf_benchmark_passes, 1, "BF1943", "The benchmark's passes from the command line (1 to 5)");
+REXCVAR_DEFINE_BOOL(bf_benchmark_quit, false, "BF1943", "Quit the game once the benchmark's report is written");
+REXCVAR_DEFINE_STRING(bf_benchmark_out, "", "BF1943", "The benchmark's report folder (empty: user/benchmarks/<time>)");
+REXCVAR_DEFINE_BOOL(bf_benchmark_features, false, "BF1943",
+                    "The benchmark's Feature cost after the full run, from the command line (about 3 minutes more)");
+REXCVAR_DEFINE_BOOL(bf_benchmark_keep_limit, false, "BF1943",
+                    "The benchmark from the command line keeps the frame limit and VSync");
 REXCVAR_DEFINE_BOOL(bf_dev_no_auto_join, false, "BF1943",
                     "Tests: no automatic Quick Match on our main menu (one client of two stays there)");
 namespace bf1943 {
@@ -717,7 +847,9 @@ enum class Page {
   kModes,  // the server type page before the server browser and Quick Play (ModesPage, game_menu_modes.inc)
   kLanguage,  // the first start's language page, before the game files (LanguagePage, game_menu_language.inc)
   kBriefing,  // "Two ways to play": the first start's step 8, and once before Quick Play and Server Browser (game_menu_briefing.inc)
-  kEditorHome  // the map editor app's home (EditorHomePage): our backdrop under the editor's start window
+  kEditorHome,  // the map editor app's home (EditorHomePage): our backdrop under the editor's start window
+  kBenchmark,         // the benchmark's choices and Start (BenchmarkPage, game_menu_benchmark.inc)
+  kBenchmarkResults   // a run's results and its comparison (BenchmarkResultsPage)
 };
 
 #if defined(_WIN32)
@@ -830,6 +962,7 @@ struct Input {
   bool up = false, down = false, left = false, right = false, accept = false, back = false;
   bool prev_tab = false, next_tab = false;  // LB and RB (Q and E): the settings' tabs
   bool x = false, y = false, start = false, view = false;  // the launcher's pages (F, R, P and Tab on the keyboard)
+  bool page_up = false, page_down = false;  // LT and RT (Page Up and Page Down): a long list a page at a time
 };
 
 class GameMenu final : public rex::ui::ImGuiDialog {
@@ -855,7 +988,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (auto it = settings_.values.find("cvar.native_x_renderer_antialiasing");
         it == settings_.values.end() || (it->second != "off" && it->second != "fxaa"))
       settings_.values["cvar.native_x_renderer_antialiasing"] = "fxaa";
-    settings_.values.erase("cvar.native_x_renderer_frame_generation");
     NoteStartValues();
     ApplyFrameRate();
     open_ = true;  // the launcher is the main menu: shown from the first frame
@@ -1017,6 +1149,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // StyleSet, checked twice a second), so a player who picks up the mouse mid match sees keys, and the chosen
   // controller's buttons again as soon as the controller is used (TekRantGaming, 12 Nov 2026).
   void NoteMatchDevice(bool keyboard) {
+    input_device::Note(keyboard);  // the notice and the rumble follow the same device (input_device.cpp)
     const Device to = keyboard ? Device::kKeyboard : Device::kPad;
     if (device_.load(std::memory_order_relaxed) == to) return;
     device_.store(to, std::memory_order_relaxed);
@@ -1093,6 +1226,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const int tab = t && *t ? std::atoi(t) : 0;
     row_ = 0, scroll_ = 0;
     if (p == "settings") page_ = Page::kSettings, tab_ = std::clamp(tab, 0, int(kTabCount) - 1), sub_ = kSubNone;
+    // graphics_image: Graphics' Upscaling & image page itself (18 Dec 2026: which upscaling rows it shows).
+    else if (p == "graphics_image") page_ = Page::kSettings, tab_ = kTabGraphics, sub_ = kSubGfxImage;
     else if (p == "private_match") LoadPrivateMatchChoices(), page_ = Page::kPrivateMatch, pm_row_ = kPmTimeLimit, pm_error_.clear();
     else if (p == "stats") page_ = Page::kStats;
     else if (p == "achievements") page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false;
@@ -1103,7 +1238,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     else if (p == "credits") page_ = Page::kCredits;
     else if (p == "projects") page_ = Page::kProjects, project_ = 0;
     else if (p == "report") page_ = Page::kReport;
-    else if (p == "modes") OpenModes(false);
+    else if (p == "modes") OpenModes(true);  // (the server type page is Quick Play's only now)
     else if (p == "servers") OpenBrowser();
     else if (p == "update") page_ = Page::kUpdate;
     else if (p == "language") page_ = Page::kLanguage;
@@ -1242,7 +1377,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       const ImVec2 box = tf.ui_bold->CalcTextSizeA(size, FLT_MAX, 0.0f, tune.c_str());
       const ImVec2 at((ds.x - box.x) * 0.5f, ds.y * 0.14f);
       fd->AddRectFilled(ImVec2(at.x - 12, at.y - 8), ImVec2(at.x + box.x + 12, at.y + box.y + 8), IM_COL32(10, 12, 8, 190));
-      fd->AddText(tf.ui_bold, size, at, IM_COL32(241, 234, 211, 255), tune.c_str());
+      kit::AddText(fd, tf.ui_bold, size, at, IM_COL32(241, 234, 211, 255), tune.c_str());
     }
     {
       std::string name, value;
@@ -1355,6 +1490,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #if defined(BF_DEV_TOOLS)
     DevSwitchTick();  // (in a match too: the menu is closed there)
 #endif
+    BenchmarkTick();  // the benchmark's timeline (in its match too: the menu is closed there)
     if (!open_) {
       was_open_ = false;
       return;
@@ -1458,11 +1594,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       pad_ = {}, test_key_ = {};
       pad_pressed = pad_pressed_;
       pad_pressed_ = false;
+      PadRepeat(pad);
     }
     // The keyboard: arrows, Enter and Esc everywhere; the launcher's letters (F, R, P, Tab, Q and E) where nothing is
     // typed. Not in a scripted test (BF_DEV_SCRIPTED above).
     const bool typing = page_ == Page::kName || !capture_.empty() ||
                         (page_ == Page::kServers && (browser_typing_ || browser_tab_ == kTabDirect)) ||  // its search, an address
+                        (page_ == Page::kSettings && settings_typing_) ||  // the settings' search
                         (page_ == Page::kPrivateMatch && PmTyping()) ||  // the match's name, its port, its password
                         ReportTyping() ||  // Report an issue's fields
                         pw_popup_;  // a match's password
@@ -1472,6 +1610,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       key.left |= ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
       key.right |= ImGui::IsKeyPressed(ImGuiKey_RightArrow);
       key.accept |= ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
+      key.page_up |= ImGui::IsKeyPressed(ImGuiKey_PageUp);
+      key.page_down |= ImGui::IsKeyPressed(ImGuiKey_PageDown);
       // Not while the Esc that cleared a binding's slot is still held (its key repeat backed out of the page: the
       // review of pull request 16).
       if (!ImGui::IsKeyDown(ImGuiKey_Escape)) esc_swallow_ = false;
@@ -1500,8 +1640,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       ClosePause("Start");
       return;
     }
-    // BF's own pages: Start is A, as before. Not on Custom Match's page (21 Nov 2026), where Start hosts the match.
-    if (!LauncherPage(page_) && page_ != Page::kPrivateMatch) in.accept |= in.start;
+    // BF's own pages: Start is A, as before. Not on Custom Match's page (21 Nov 2026), where Start hosts the match, nor
+    // the server browser's (18 Dec 2026), where Start goes to the filters (Direct connect reads Start itself).
+    if (!LauncherPage(page_) && page_ != Page::kPrivateMatch && page_ != Page::kServers) in.accept |= in.start;
 
     const float s = io.DisplaySize.y / 1080.0f;
     io_scale_ = s;
@@ -1579,6 +1720,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kPause: PauseA1Page(d, io, in); break;
         case Page::kLeaving: LeavingPage(d, s, io); break;
         case Page::kEditorHome: EditorHomePage(d, io, in); break;
+        case Page::kBenchmark: BenchmarkPage(d, io, in); break;
+        case Page::kBenchmarkResults: BenchmarkResultsPage(d, io, in); break;
       }
     };
     draw_page(in);
@@ -1766,7 +1909,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       kit::GameText(d, kit::GameFont::kHeadline, size * 0.72f, ImVec2(at.x, at.y + size * 0.14f), col, t);
       return;
     }
-    d->AddText(f, size, at, col, t.c_str());
+    kit::AddText(d, f, size, at, col, t.c_str());
   }
   static float Width(ImFont* f, float size, const std::string& t) {
     if (StencilAsGame(f)) return kit::GameTextWidth(kit::GameFont::kHeadline, size * 0.72f, t);
@@ -1871,7 +2014,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     } else {
       p.where = open_ && (page_ == Page::kServers || page_ == Page::kModes) ? W::kBrowser : W::kMenu;
     }
-    discord::Note(p);
+    if (benchmark::Running()) {  // the benchmark's match is no match to join (Discord shows the run)
+      discord::Presence bench;
+      bench.where = W::kBenchmark;
+      discord::Note(bench);
+    } else {
+      discord::Note(p);
+    }
     // The log's scene (diagnostics.h): the same answer, with the match split into its screens. The deploy screen as
     // the deploy pointer has it (auto_join.cpp): a level in, the soldier in no seat and not on foot.
     using S = diagnostics::Scene;
@@ -2646,7 +2795,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const std::string name = it.name;
     REXLOG_INFO("BF main menu: {}", name);
     if (name == "QUICK MATCH") return OpenModes(true);  // the server type page first (game_menu_modes.inc)
-    if (name == "SERVER BROWSER") return OpenModes(false);
+    if (name == "SERVER BROWSER") return OpenModes(false);  // straight to the list (OpenModes)
     if (name == "PC SETTINGS") {
       page_ = Page::kSettings, row_ = 0, from_pause_ = false, from_home_ = false;
       return;
@@ -2893,7 +3042,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       d->AddRectFilled(c0, c1, sel ? kit::kGreen : kit::kPaperCard);
       if (!sel) d->AddRect(c0, c1, kit::kBorder, 0, 0, st(2));
       const float lw = kit::TextWidth(f.ui_bold, st(20), label);
-      d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - lw) * 0.5f, c0.y + st(8)),
+      kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - lw) * 0.5f, c0.y + st(8)),
                  sel ? IM_COL32(255, 255, 255, 255) : kit::kInk, label);
       if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
       x += st(270);
@@ -2967,7 +3116,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       d->AddRectFilled(box0, box1, kit::kPaperCard);
       d->AddRect(box0, box1, kit::kInk, 0, 0, st(2));
       if (promo_dont_show_) d->AddRectFilled(ImVec2(box0.x + st(5), box0.y + st(5)), ImVec2(box1.x - st(5), box1.y - st(5)), kit::kGreen);
-      d->AddText(f.ui, st(16), ImVec2(box1.x + st(12), box0.y + st(1)), kit::kInkSoft, label);
+      kit::AddText(d, f.ui, st(16), ImVec2(box1.x + st(12), box0.y + st(1)), kit::kInkSoft, label);
       const float gx = hit1.x + st(14);
       kit::Glyph(d, PromptStyle(), kit::Button::kX, KeyFor(kit::Button::kX), ImVec2(gx + st(11), (box0.y + box1.y) * 0.5f), st(22));
       if (in.x || (ImGui::IsMouseHoveringRect(box0, hit1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)))
@@ -2995,7 +3144,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       d->AddRectFilled(c0, c1, sel ? kit::kGreen : off ? kit::kPaperDim : kit::kPaperCard);
       if (!sel) d->AddRect(c0, c1, kit::kBorder, 0, 0, st(2));
       const float tw = kit::TextWidth(f.ui_bold, st(20), label);
-      d->AddText(f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)),
+      kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)),
                  sel ? IM_COL32(255, 255, 255, 255) : off ? kit::kInkFaint : kit::kInk, label.c_str());
       if (hover && !off && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = i;
       x += st(270);
@@ -3065,7 +3214,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     d->AddRectFilled(f0, f1, IM_COL32(34, 36, 27, 22));
     d->AddRect(f0, f1, kit::kInk, 0, 0, 1.0f);
     const std::string shown = std::string(pw_text_.size(), '*') + (std::fmod(MenuTime(), 1.0) < 0.5 ? "_" : "");
-    d->AddText(f.ui_bold, st(14), ImVec2(f0.x + st(10), f0.y + (f1.y - f0.y - st(14) * 1.45f) * 0.5f), kit::kInk, shown.c_str());
+    kit::AddText(d, f.ui_bold, st(14), ImVec2(f0.x + st(10), f0.y + (f1.y - f0.y - st(14) * 1.45f) * 0.5f), kit::kInk, shown.c_str());
     kit::Wrapped(d, f.ui, st(11), ImVec2(a.x + st(28), a.y + st(134)), pw_error_.empty() ? kit::kInkFaint : kit::kRed,
                  pw_error_.empty() ? std::string(TR("Ask the match's host for it. Enter joins, Esc goes back.")) : pw_error_,
                  b.x - a.x - st(56));
@@ -3178,7 +3327,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // whose world is customised is listed as Reborn Operations: plasma.py world_is_custom).
     look_classic_ = !player_match && !sv.RebornOperations();
     world::SetClassicWorld(look_classic_);
-    if (pm_hosting_) {
+    if (const std::string bench = benchmark::SceneSection(); pm_hosting_ && !bench.empty()) {
+      // The benchmark's match: each section as its servers play (Classic the original game's look).
+      BenchApplySection(bench);
+    } else if (pm_hosting_) {
       const bool weather = PmWeatherTab() || pm_event_ != 0;
       ApplyLook(true, weather, weather ? "this PC's Custom Match or LAN, Weather on"
                                        : "this PC's Custom Match or LAN, Weather off");
@@ -3319,10 +3471,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       std::string name = queue_server_.name;  // one line: cut with an ellipsis when too long
       while (name.size() > 4 && kit::TextWidth(f.ui_bold, st(20), name + "...") > w) name.pop_back();
       if (name != queue_server_.name) name += "...";
-      d->AddText(f.ui_bold, st(20), ImVec2(a.x + st(30), y), kit::kInkSoft, name.c_str());
+      kit::AddText(d, f.ui_bold, st(20), ImVec2(a.x + st(30), y), kit::kInkSoft, name.c_str());
       y += st(30);
       const std::string place = TRF("Position {} of {}", pos, total);
-      d->AddText(f.ui_bold, st(36), ImVec2(a.x + st(30), y), kit::kInk, place.c_str());
+      kit::AddText(d, f.ui_bold, st(36), ImVec2(a.x + st(30), y), kit::kInk, place.c_str());
       // The breathing dot: the place is watched (it moves by itself).
       const float pulse = 0.5f + 0.5f * float(std::sin(MenuTime() * 3.0));
       const float px = a.x + st(30) + kit::TextWidth(f.ui_bold, st(36), place) + st(18);
@@ -3360,7 +3512,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const float tw = kit::TextWidth(f.ui_bold, st(20), TR("Close"));
     const float x0 = (c0.x + c1.x - gw - st(8) - tw) * 0.5f;
     kit::Glyph(d, PromptStyle(), kit::Button::kB, KeyFor(kit::Button::kB), ImVec2(x0, (c0.y + c1.y) * 0.5f), st(20));
-    d->AddText(f.ui_bold, st(20), ImVec2(x0 + gw + st(8), c0.y + st(8)), IM_COL32(255, 255, 255, 255), TR("Close"));
+    kit::AddText(d, f.ui_bold, st(20), ImVec2(x0 + gw + st(8), c0.y + st(8)), IM_COL32(255, 255, 255, 255), TR("Close"));
     if (in.back) return LeaveQueue(device_.load() == Device::kPad ? "B" : "Esc");
     if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return LeaveQueue("a click on Close");
     if (in.accept && waited > 0.6) return LeaveQueue("A on Close");  // not the A of the join itself
@@ -3965,6 +4117,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (std::fabs(ScreenRefresh() - applied_hz_) >= 0.01) ApplyFrameRate();
   }
   void ApplyFrameRate() {
+    if (bench_limit_taken_) return SetFrameRate(0);  // the benchmark measures without the limit (BenchmarkTick)
     const std::string fps = EffectiveFrameRate();
     double rate = fps == "unlimited" ? 0.0 : std::atof(fps.c_str());
     const double hz = ScreenRefresh();
@@ -3986,9 +4139,17 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // and runtime settings as "cvar.<name>" (set again at every start, ApplyStartupDisplaySettings). Rows that need
   // more of the game found first are shown, greyed, with a note.
   // Diagnostics last (TekRantGaming, 26 Nov 2026: options for better logs for issue reports; diagnostics.h).
-  enum Tab { kTabDisplay, kTabGraphics, kTabAudio, kTabControls, kTabGameplay, kTabEnhancements, kTabDiagnostics, kTabCount };
+  // The settings cleanup (TekRantGaming, 16 Dec 2026: "a professional, well-designed cleanup of all the settings to be in
+  // the correct locations and in an order that makes sense, within submenus if required"; docs/SETTINGS-LAYOUT.md):
+  // Enhancements is gone, its rows where they belong (Graphics' pages, Gameplay), and Accessibility holds what players
+  // switch off for comfort.
+  enum Tab { kTabDisplay, kTabGraphics, kTabAudio, kTabControls, kTabGameplay, kTabAccessibility, kTabDiagnostics, kTabCount };
   static constexpr const char* kTabNames[kTabCount] = {N_("DISPLAY"), N_("GRAPHICS"), N_("AUDIO"), N_("CONTROLS"), N_("GAMEPLAY"),
-                                                       N_("ENHANCEMENTS"), N_("DIAGNOSTICS")};
+                                                       N_("ACCESSIBILITY"), N_("DIAGNOSTICS")};
+  // Graphics' own pages (sub_ kSubGfxImage...), opened from its front page, which has the preset and a row for each.
+  static constexpr int kGfxPages = 4;
+  static constexpr const char* kGfxPageNames[kGfxPages] = {N_("Upscaling & image"), N_("Lighting & shadows"),
+                                                           N_("Effects & detail"), N_("Advanced")};
   static constexpr const char* kNotYet = N_("Coming in a later version: this needs more of the game's own code found first.");
 
   struct SettingRow {
@@ -4019,6 +4180,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     int slot_cursor = 0, slot_capture = -1;
     std::function<void(int)> slot_click;
     std::function<void(int)> nudge;
+    int gfx_page = 0;       // a Graphics row's page (1 to kGfxPages, kGfxPageNames); 0: not a Graphics page's row
     std::string start_key;  // a setting taken only at the start ("cvar.<name>" or a settings key): NEXT START if changed
     int preview = 0;  // a picture over the row (game_menu_settings.inc): 1 the crosshairs at the HUD's scale, 2 the minimap's sizes
   };
@@ -4028,10 +4190,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // (TekRantGaming, 8 Nov: the setup's DLAA and Ultra shadows only arrived at the second start, which then ran much slower
   // than the first match).
   // 17 Nov 2026: the temporal upscaler and its mode (bf_temporal, bf_temporal_mode) apply at once (NativeXRenderer D804).
-  static constexpr const char* kStartCvars[] = {"native_x_renderer_alpha_to_coverage", "native_x_renderer_frame_generation",
-                                                "native_x_renderer_shadow_scale", "native_x_renderer_sharpness",
-                                                "native_x_renderer_scaling", "bf_upscaler_mode", "user_language",
-                                                "native_x_renderer_fill_screen", "bf_render_scale"};
+  // 16 Dec 2026 (the settings cleanup): Transparent edges, Sharpness, the spatial upscaler's filter and Shadow quality
+  // apply at once too (D951 to D953). What changes the render scale still waits: the upscale ratio (the spatial
+  // upscaler switched on or off, its mode, the render resolution) and Fill screen, as the translated shaders carry it
+  // (D37); the game's own text in its language, read at its start; frame generation, made at the renderer's start.
+  static constexpr const char* kStartCvars[] = {"native_x_renderer_frame_generation", "native_x_renderer_upscale_ratio",
+                                                "user_language", "native_x_renderer_fill_screen"};
   // 27 Nov 2026: the Black box row and Logging verbosity too (without them a change there said nothing and the game ran
   // on at the old verbosity: a Verbose match logged at Normal).
   // The Diagnostics rows apply in the game (diagnostics::ApplyNow, 27 Nov 2026); only the log's size waits for a start.
@@ -4095,7 +4259,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // rows that opened them are left out of the list there.
   bool controls_buttons_ = false;
   std::string Cvar(const std::string& name) {
-    if (defer_graphics_) {
+    // (The upscale ratio is the renderer's, worked out from the Upscaling rows (ApplyUpscaler) and read for their NEXT
+    // START mark only: never one of the page's own settings, so Restore defaults never saves one.)
+    if (defer_graphics_ && name != "native_x_renderer_upscale_ratio") {
       gfx_cvars_.insert(name);
       if (auto it = gfx_pending_.find(name); it != gfx_pending_.end()) return it->second;
     }
@@ -4147,8 +4313,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         rex::cvar::SetFlagByName("bf_temporal_mode", "quality");
       }
     }
-    // The Upscaler's rows and the Sharpness it stands in for: the renderer's settings follow before the game runs (Play
-    // takes them; once it runs, they wait for the next start, as the rows say).
+    // The Upscaler's rows and the Sharpness it stands in for: the renderer's settings follow. It takes the filter and
+    // the sharpness between two frames (D952); a changed render scale (the upscale ratio) waits for the next start.
     if (name == "native_x_renderer_sharpness") g_plain_sharpness = value;
     if (name == "native_x_renderer_scaling" || name == "bf_upscaler_mode" || name == "native_x_renderer_sharpness" ||
         name == "bf_render_scale" || name == "bf_temporal" || name == "bf_temporal_mode" || name == "bf_post_aa")
@@ -4405,7 +4571,66 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     return r;
   }
 
+  // ---- the settings' search (17 Dec 2026, TekRantGaming: "A search bar may also be useful"): every tab's rows whose
+  // name, section or help has the words typed, under their tab's name. Controls' device pages are searched through
+  // the rows that change a value (their sub pages open only from the tab).
+  std::string settings_search_;
+  bool settings_typing_ = false;  // a keyboard types into the search field
+  bool searching_now_ = false;
+  bool SettingsSearching() const { return page_ == Page::kSettings && !settings_search_.empty(); }
+  static std::string AsciiLower(std::string t) {
+    for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return t;
+  }
+  std::vector<SettingRow> SearchRows() {
+    std::vector<std::string> words;
+    {
+      std::string w;
+      for (char c : AsciiLower(settings_search_) + " ") {
+        if (c == ' ') {
+          if (!w.empty()) words.push_back(w), w.clear();
+        } else {
+          w += c;
+        }
+      }
+    }
+    std::vector<SettingRow> out;
+    const Sub sub_was = sub_;
+    sub_ = kSubNone;  // each tab's own rows, as its front page builds them
+    for (int t = 0; t < kTabCount; ++t) {
+      std::vector<SettingRow> rows = t == kTabControls ? ControlsRows() : RowsOf(t);
+      if (t == kTabGraphics) {  // the preset, then every row of Graphics' four pages (not the rows that open them)
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const SettingRow& r) { return bool(r.activate); }), rows.end());
+        for (SettingRow& r : GraphicsPageRows()) rows.push_back(std::move(r));
+      }
+      for (const SettingRow& r : rows) {
+        if (t == kTabControls && (r.activate || !r.slots.empty())) continue;
+        std::string hay = AsciiLower(r.name + " " + TR(r.name.c_str()) + " " + r.section + " " + TR(r.section.c_str()) + " " +
+                                     r.help + " " + TR(kTabNames[t]));
+        // The short names players type for what the rows spell out.
+        static const std::pair<const char*, const char*> kShort[] = {
+            {"field of view", " fov"}, {"antialias", " aa"}, {"ambient occlusion", " ao"}, {"global illumination", " gi"},
+            {"depth of field", " dof"}, {"frame rate", " fps"}, {"vsync", " v-sync vertical sync"}, {"heads up", " hud"}};
+        for (const auto& [long_name, short_name] : kShort)
+          if (hay.find(long_name) != std::string::npos) hay += short_name;
+        bool all = true;
+        for (const std::string& w : words) all = all && hay.find(w) != std::string::npos;
+        if (!all) continue;
+        out.push_back(r);
+        out.back().section = Sentence(TR(kTabNames[t])) + " \xC2\xB7 " + TR(r.section.c_str());
+      }
+    }
+    sub_ = sub_was;
+    return out;
+  }
+
   std::vector<SettingRow> RowsOf(int tab) {
+    if (page_ == Page::kSettings && sub_ == kSubNone && SettingsSearching() && !searching_now_) {
+      searching_now_ = true;  // (SearchRows asks each tab's own rows through here)
+      std::vector<SettingRow> found = SearchRows();
+      searching_now_ = false;
+      return found;
+    }
     switch (tab) {
       case kTabDisplay: return DisplayRows();
       case kTabGraphics: return GraphicsRows();
@@ -4415,7 +4640,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         if (sub_ == kSubNone && (page_ == Page::kSettings || page_ == Page::kSetupSettings) && ctl_device_ >= 0)
           return DeviceControlsRows(ctl_device_);
         return sub_ == kSubRemap ? RemapRows() : sub_ == kSubKeys ? KeyRows() : ControlsRows();
-      case kTabEnhancements: return EnhancementsRows();
+      case kTabAccessibility: return AccessibilityRows();
       case kTabDiagnostics: return DiagnosticsRows();
       default: return GameplayRows();
     }
@@ -4547,19 +4772,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       rex::cvar::SetFlagByName("native_x_renderer_fill_screen", v);
     };
     rows.push_back(aspect);
-    // With Fill screen on a wider screen: the HUD at the screen's edges (the minimap left, the ammo right) or all of it
-    // in 16:9 in the middle. At once.
-    SettingRow hud{N_("Screen"), N_("HUD layout"),
-                   TR("With Fill screen on an ultrawide screen: Edges puts the minimap and ammo at the screen's sides; "
-                   "Centered keeps the whole HUD in 16:9 in the middle."),
-                   {TR("Edges"), TR("Centered")}, Cvar("native_x_renderer_hud_layout") == "centered" ? 1 : 0};
-    hud.choose = [this](int i) {
-      const char* v = i ? "centered" : "edges";
-      settings_.values["cvar.native_x_renderer_hud_layout"] = v;
-      settings_.Save();
-      rex::cvar::SetFlagByName("native_x_renderer_hud_layout", v);
-    };
-    rows.push_back(hud);
 
     // Picture: brightness and gamma of the game's picture, in the GPU plugin's gamma ramp (King Kong's curve), at
     // once; our menus and the overlays stay as they are.
@@ -4629,6 +4841,18 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     return -1;
   }
+  // A preset's value for this PC: kBestTemporal is the best temporal upscaler this GPU runs (BestTemporal); before
+  // the renderer has answered which run, AMD FSR 3.1, noted (temporal_auto) for the answer to change (NoteTemporalSupport).
+  std::string PresetValue(const std::string& name, const std::string& value) {
+    if (value != kBestTemporal) return value;
+    bool guessed = false;
+    const std::string best =
+        BestTemporal(settings_.Get("temporal_support", ""), settings_.Get("temporal_support_gpu", ""), &guessed);
+    if (guessed) settings_.values["temporal_auto"] = "1";
+    else settings_.values.erase("temporal_auto");
+    REXLOG_INFO("BF settings: {} for the preset: {}{}", name, best, guessed ? " (this GPU's upscalers not known yet)" : "");
+    return best;
+  }
   void ApplyGraphicsPreset(size_t i, const char* why) {
     const auto& presets = GraphicsPresets();
     if (i >= presets.size()) return;
@@ -4637,31 +4861,22 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (std::string(name) == "native_x_renderer_scaling" && std::string(value) == "fsr" &&
           Cvar(name) == "nis" && settings_.Get("nis_support", "") == "1")
         continue;
-      SetCvar(name, value);
+      // The upscaler's mode the screen was given (Balanced or Performance) stays: it is the screen's (D1506).
+      if ((std::string(name) == "bf_temporal_mode" || std::string(name) == "bf_upscaler_mode") &&
+          PresetValueMatches(name, Cvar(name), value))
+        continue;
+      SetCvar(name, PresetValue(name, value));
     }
     settings_.values["graphics_preset"] = presets[i].name;  // the one X goes back to once a row made it Custom
     settings_.Save();
     REXLOG_INFO("BF settings: graphics preset {}{}", presets[i].name, why);
   }
 
-  std::vector<SettingRow> GraphicsRows() {
+  // Every row of Graphics' four pages (kGfxPageNames), each with its page (gfx_page, from its section at the end).
+  // Built whole on every page, the front one too: its rows' summaries read them, and Restore defaults knows every
+  // setting they read (Cvar's gfx_cvars_).
+  std::vector<SettingRow> GraphicsPageRows() {
     std::vector<SettingRow> rows;
-    // The preset first: it sets the rows below it (GraphicsPresets); Custom once one of them is changed.
-    {
-      const auto& presets = GraphicsPresets();
-      SettingRow r{N_("Quality"), N_("Graphics preset"),
-                   TR("Sets every setting on this page at once. Potato is for integrated graphics and the oldest "
-                   "cards, Medium for a GTX 1060 or RX 580 at 1080p, Ultra for the fastest cards. Custom means a "
-                   "setting below was changed since. Some of them apply at the next start.")};
-      for (const auto& p : presets) r.options.push_back(p.name);
-      r.index = CurrentGraphicsPreset();
-      if (r.index < 0) {
-        r.options.push_back(N_("Custom"));
-        r.index = int(presets.size());
-      }
-      r.choose = [this](int i) { ApplyGraphicsPreset(size_t(i), ""); };
-      rows.push_back(r);
-    }
     // No Graphics API row: Vulkan, our renderer, is the only one (DECISIONS.md, 5 Nov 2026 evening). The rows set
     // NativeXRenderer's own settings: the presenter's swap_post_effect and present_effect, which these rows set before,
     // are not used when NativeXRenderer draws (they changed nothing).
@@ -4696,15 +4911,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // player's (flashes and a shaking view: some players need them off).
     // (The clock and the weather are not here: "take them out of the graphics settings. Players use what the server
     // sets", 15 Nov 2026. A match's host sets them: Custom match's Weather and time, the admin's F9, a server's page.)
-    rows.push_back(Toggle(N_("Weather"), N_("Lightning"),
-                          TR("A storm's lightning: flashes in the clouds, on the fog and on the ground. Off, the storm "
-                          "keeps its rain, mist and wind without them. Applies at once."),
-                          "native_x_renderer_lightning"));
-    rows.push_back(Toggle(N_("Weather"), N_("Storm shake"),
-                          TR("In a strong storm's wind the view shakes lightly and its edges blur, while you are on "
-                          "foot and outside (not in a vehicle or under a roof). Off, the view stays still. Applies at "
-                          "once."),
-                          "native_x_renderer_storm_sway"));
     // 30 Nov 2026 (ally-0486): the clouds' checkerboard (NativeXRenderer), which only the settings file reached. On a
     // ROG Ally the clouds' march was a quarter of the GPU frame (4.0 of 15.4 ms); on, it took 2.3-2.7 ms (+8.6 % FPS,
     // runs c_cbab_day, c_cb_1/2), stills alike.
@@ -4768,6 +4974,18 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       rows.push_back(mode);
       rows.push_back(sharp);
     }
+    // Frame generation (NativeXRenderer D123), off since 9 Nov 2026 and offered again as an option (TekRantGaming, 6
+    // Nov 2026: "frame generation optional"; the settings cleanup, 16 Dec 2026). Off in every preset. It takes the
+    // temporal upscaler's view and motion, and is made at the renderer's start.
+    {
+      SettingRow fg = Toggle(N_("Upscaling"), N_("Frame generation"),
+                             TR("AMD FSR 3.1 draws a frame between each two the game draws: a smoother picture at up "
+                             "to twice the frame rate, with a little more input delay. VSync is on while it runs. "
+                             "Needs an upscaler above. Applies at the next start."),
+                             "native_x_renderer_frame_generation");
+      if (!temporal || Cvar("bf_temporal") == "taa") fg.disabled = true, fg.note = TR("Choose AMD FSR 3.1, Intel XeSS or NVIDIA DLSS above first.");
+      rows.push_back(fg);
+    }
     }  // kTemporalUpscalers
     // Upscaling: King Kong's Upscaler and Upscaler mode rows and their words (TekRantGaming, 11 Nov 2026, v0.2.1: AMD FSR 1 and
     // NVIDIA NIS, "copy exactly that"). NativeXRenderer scales the drawn picture up to the screen with them (D115, on
@@ -4797,8 +5015,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                             std::string(TR("Scales the picture up to your screen and sharpens it, for a clearer image "
                                         "when the game draws fewer pixels than your screen has.")) + " " +
                                 which + " " +
-                                TR("Off draws the game at your display's resolution. Applies at the next start."),
+                                TR("Off draws the game at your display's resolution. Switching between AMD FSR 1 and "
+                                "NVIDIA NIS applies at once; switching it on or off applies at the next start, as it "
+                                "changes how many pixels the game draws."),
                             "native_x_renderer_scaling", choices);
+      r.start_key = "cvar.native_x_renderer_upscale_ratio";  // NEXT START only when the pixels drawn change
       if (Cvar("native_x_renderer_scaling") == "nis" && !nis_offered) r.index = 1;  // runs as FSR 1 here
       // The player's own pick: no automatic NVIDIA NIS after it (upscaler_auto, NoteNisSupport).
       r.choose = [this, pick = r.choose](int i) {
@@ -4832,16 +5053,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         if (!same.empty()) help += " " + TRF("Same as {} here.", same);
       }
       rows.push_back(Choice(N_("Upscaling"), N_("Spatial upscaler mode"), help, "bf_upscaler_mode", options));
+      rows.back().start_key = "cvar.native_x_renderer_upscale_ratio";
     }
-    rows.push_back(Choice(N_("Image"), N_("Shadow quality"),
-                          TR("The shadow maps' detail. Original draws them at the render resolution. Applies at the "
-                          "next start."),
+    rows.push_back(Choice(N_("Shadows"), N_("Shadow quality"),
+                          TR("The shadow maps' detail. Original draws them at the render resolution. Applies at once."),
                           "native_x_renderer_shadow_scale",
                           {{TR("Original"), "0.000000"}, {TR("High (2x)"), "2.000000"}, {TR("Ultra (4x)"), "4.000000"}}));
     // Sharpness: CAS when presenting (native_x_renderer_sharpness, 0 to 1), at the next start; with FSR 1 or NIS their
     // own sharpening instead (King Kong offers no sharpness for them).
     {
-      SettingRow sharp = Choice(N_("Image"), N_("Sharpness"), TR("Makes fine detail crisper. Applies at the next start."),
+      SettingRow sharp = Choice(N_("Image"), N_("Sharpness"), TR("Makes fine detail crisper. Applies at once."),
                                 "native_x_renderer_sharpness",
                                 {{TR("Off"), "0.000000"}, {TR("Low"), "0.250000"}, {TR("Medium"), "0.500000"}, {TR("High"), "0.800000"}});
       if (upscaler || (temporal && Cvar("bf_temporal") != "taa"))
@@ -4855,11 +5076,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           TR("How leaves, fences and other see-through edges are drawn. Original dithers them in a "
                           "fine dot pattern, as on the console: solid from afar, but it can sparkle as you move. "
                           "Smooth blends them instead: no sparkle, a little softer, and thin leaves can look more "
-                          "see-through. Applies at the next start."),
+                          "see-through. Applies at once; the game can stutter for a moment while it prepares the new "
+                          "look."),
                           "native_x_renderer_alpha_to_coverage", {{TR("Original"), "auto"}, {TR("Smooth"), "blend"}}));
     // 0.4.2 ("can we interpolate animations to the client's frame rate"): tick_blend.cpp's bone blending, which is
     // not finished (the first person weapon and hands still step), offered as an experiment.
-    rows.push_back(Toggle(N_("Image"), N_("Animation smoothing"),
+    rows.push_back(Toggle(N_("Detail"), N_("Animation smoothing"),
                           TR("Experimental. Soldiers, turrets and other animated parts are blended between the game's "
                           "ticks, so their animations move on every frame you draw instead of in the game's steps. "
                           "Your own weapon and hands in first person are not smoothed yet and can still step. "
@@ -4869,6 +5091,113 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "anisotropic_override",
                           {{TR("Game"), "-1"}, {TR("Off"), "0"}, {"2\xC3\x97", "2"}, {"4\xC3\x97", "3"}, {"8\xC3\x97", "4"},
                            {"16\xC3\x97", "5"}}));
+    // From Enhancements and Gameplay > Camera (the settings cleanup, 16 Dec 2026): every row that costs frame time is
+    // on Graphics' pages and waits for Apply.
+    // Soft sun shadows (NativeXRenderer D197; the user, 18 Nov 2026: "Is there a way we can also drastically improve
+    // shadow and lighting quality?").
+    rows.push_back(Choice(N_("Shadows"), N_("Soft shadows"),
+                          TR("Sun shadows with soft edges that widen with the distance to what casts them, as real "
+                          "sunlight does: sharp at a post's foot, blurred under a tree's top. Off keeps the game's "
+                          "hard edges. Applies at once."),
+                          "native_x_renderer_soft_shadows", {{TR("Off"), "off"}, {TR("Soft"), "soft"}, {TR("Softer"), "softer"}}));
+    // The sun's rays (NativeXRenderer D279; the user, 30 Nov 2026: "what existing features can we drastically improve so
+    // this game doesn't look like it's still being held back by those Xbox 360 limitations?", then sun rays first).
+    rows.push_back(Choice(N_("Lighting"), N_("Sun rays"),
+                          TR("Shafts of sunlight round whatever stands before the sun: palms, buildings, clouds, your "
+                          "weapon. Strongest with the sun low and in view; none under an overcast. At night the moon "
+                          "throws fainter ones. Off is the original game's look. Applies at once."),
+                          "native_x_renderer_sun_rays", {{TR("Off"), "0"}, {TR("On"), "1"}}));
+    // Reflections (the user, 19 Nov 2026: "an option for planar reflections. This is be in the enhancements tab as
+    // \"Reflections\" with Off / SSR / Planar"): moved here from Graphics > Sky's Sea reflections. D252: the world drawn
+    // again mirrored in the water (native_x_renderer_reflection_mode). D253 (the user, 28 Nov 2026: "New planar
+    // reflections replace regular SSR as well. And in-game options, \"Reflections\" will just be a simple
+    // \"Original\" for off, and \"Enhanced\" for on"): two choices; a setting saved as SSR shows as Enhanced.
+    {
+      SettingRow reflections = Choice(N_("Lighting"), N_("Reflections"),
+                          TR("How the sea reflects. Enhanced: what is around it from what is on the screen, the shore, "
+                          "ships and the sky as it is now, day or night. Original: the game's own water with the sky "
+                          "of the hour. Needs the volumetric sky. Applies at once."),
+                          // 0.4.8.4: Enhanced is SSR (1) again; planar (2, saved by 0.4.8.3) is drawn as SSR too
+                          // (renderer.cpp: planar's black textures in 0.4.8.3).
+                          "native_x_renderer_reflection_mode", {{TR("Original"), "0"}, {TR("Enhanced"), "1"}});
+      const std::string saved = Cvar("native_x_renderer_reflection_mode");
+      const int mode = saved.empty() || saved == "-1" ? (Truthy(Cvar("native_x_renderer_reflections")) ? 2 : 0)
+                                                      : std::atoi(saved.c_str());
+      reflections.index = mode >= 1 ? 1 : 0;
+      rows.push_back(reflections);
+    }
+    // Ambient occlusion: King Kong's three rows (GTAO, NativeXRenderer D132), all applied at once.
+    rows.push_back(Choice(N_("Ambient occlusion"), N_("Ambient occlusion"),
+                          TR("Soft shadows where objects meet the ground and each other, under vehicles and in "
+                          "corners. Applies at once."),
+                          "native_ao_mode", {{TR("Off"), "0"}, {TR("On"), "1"}}));
+    rows.push_back(Choice(N_("Ambient occlusion"), N_("AO strength"), TR("How dark the ambient occlusion is. Applies at once."),
+                          "native_ao_strength", {{TR("Light"), "1"}, {TR("Medium"), "2"}, {TR("Strong"), "3"}}));
+    rows.push_back(Choice(N_("Ambient occlusion"), N_("AO quality"),
+                          TR("How many samples the ambient occlusion takes. Higher is smoother and costs more. Applies "
+                          "at once."),
+                          "native_ao_samples", {{TR("Low"), "1"}, {TR("Medium"), "2"}, {TR("High"), "3"}}));
+    // 30 Nov 2026 (ally-0486): GTAO's working resolution, which only the settings file reached. Auto works at full
+    // resolution below a render scale of 1.5 (NativeXRenderer D150): on a ROG Ally (1280x720 into 1080p) GTAO took 2.5
+    // ms of a 15.4 ms GPU frame at full resolution.
+    rows.push_back(Choice(N_("Ambient occlusion"), N_("AO resolution"),
+                          TR("The resolution the ambient occlusion works at. Half costs about half as much and looks "
+                          "nearly the same; worth it on handhelds and integrated graphics. Auto: full on smaller "
+                          "pictures, half from 1080p up. Applies at once."),
+                          "native_ao_quality", {{TR("Auto"), "auto"}, {TR("Half"), "half"}, {TR("Full"), "full"}}));
+    // Global illumination: King Kong's SSGI (NativeXRenderer D133), one bounce of light from the lit scene, live.
+    rows.push_back(Choice(N_("Global illumination"), N_("Global illumination"),
+                          TR("Sunlight bouncing off the ground and walls onto what is next to them. Applies at once."),
+                          "native_gi_mode", {{TR("Off"), "0"}, {TR("On"), "1"}}));
+    rows.push_back(Choice(N_("Global illumination"), N_("GI quality"), TR("How many directions the bounce light is gathered from. Applies at once."),
+                          "native_gi_quality", {{TR("Low"), "1"}, {TR("Medium"), "2"}, {TR("High"), "3"}}));
+    // Far is the most this page offers (TekRantGaming, 13 Nov 2026: "the GI option should never expose full on the
+    // settings only the f8 menu the max setting I weant them to be able to ask for in menu is far"). Full stays in the
+    // F8 panel (f8_panel.cpp): one saved there shows here as what is in use, and changing the row leaves it for Near,
+    // Medium or Far.
+    {
+      const bool full = std::atof(Cvar("native_gi_distance").c_str()) >= 4.0;
+      std::vector<std::pair<std::string, std::string>> distances = {{TR("Near"), "1"}, {TR("Medium"), "2"}, {TR("Far"), "3"}};
+      if (full) distances.push_back({TR("Full (F8 panel)"), "4"});
+      SettingRow r = Choice(N_("Global illumination"), N_("GI distance"), TR("How far away the bounce light is drawn. Applies at once."),
+                            "native_gi_distance", distances);
+      if (full) {
+        r.index = 3;
+        r.note = TR("Full was chosen in the F8 panel. This page offers Near, Medium and Far.");
+        r.choose = [this](int i) { SetCvar("native_gi_distance", i <= 0 ? "1" : i == 1 ? "2" : "3"); };
+      }
+      rows.push_back(r);
+    }
+    // The level of detail's distance (frame_rate.cpp: every model's own switch distances times this; D202). Moved here
+    // from Graphics > Image (the user, 19 Nov 2026: "Can we also increase the render distance of LOD too, so that
+    // essentially the full model is rendered farther out?"). Runs lod_w*, lod_g*: 2x costs nothing measurable, 4x up
+    // to 1.7 ms a frame, 8x 2.3 to 2.7 ms (the CPU's: twice the draws), and only 8x draws the far forests' trees as
+    // models instead of flat pictures.
+    rows.push_back(Slider(N_("Detail"), N_("Detail distance"),
+                          TR("How far away buildings, vehicles, soldiers, trees, bushes and rocks keep their full "
+                          "models before they switch to simpler ones, and how far small things are drawn at all. 1x is "
+                          "the original game's. 2x keeps the far islands' buildings and trees at no measurable cost. "
+                          "8x also draws distant forests as full trees instead of flat pictures, at a cost of about 2 "
+                          "to 3 ms a frame. Applies within a second."),
+                          "bf_lod_distance", 1.0f, 8.0f, 1.0f,
+                          [](float v) {
+                            return v < 1.5f ? std::string(TR("1\xC3\x97 (original)")) : fmt::format("{:.0f}\xC3\x97", v);
+                          },
+                          1.0f));
+    // After 0.4.5: the renderer's own depth of field while aiming (NativeXRenderer dof.h); the game's zoom blur is gone.
+    rows.push_back(Toggle(N_("Depth of field"), N_("ADS depth of field"),
+                          TR("While you aim down the sights, the back of the gun near your eye goes softly out of "
+                          "focus, less toward its front; the sights and what you aim at stay sharp. Off: everything "
+                          "stays sharp. Applies at once."),
+                          "native_x_renderer_ads_dof"));
+    rows.push_back(Choice(N_("Depth of field"), N_("ADS depth of field strength"),
+                          TR("How soft the gun goes while you aim: Low a little, Strong more. The sights stay sharp. "
+                          "Applies at once."),
+                          "native_x_renderer_ads_dof_strength", {{TR("Low"), "low"}, {TR("Default"), "default"}, {TR("Strong"), "strong"}}));
+    rows.push_back(Choice(N_("Depth of field"), N_("Depth of field quality"),
+                          TR("How smooth the out of focus blur is: higher takes more samples for each pixel and costs "
+                          "more. Applies at once."),
+                          "native_x_renderer_dof_quality", {{TR("Low"), "low"}, {TR("Medium"), "medium"}, {TR("High"), "high"}}));
     // HD textures (TekRantGaming, 9 Nov 2026: an HD texture pack, imported in the launcher, toggled here; NativeXRenderer D149).
     // Benched since v0.4.7.4 (TekRantGaming, 18 Nov 2026: "Remove the HD textures options in the game settings ... we're
     // benching it for a while"): the two rows are not shown and no pack is given to the renderer (bf1943_app.h).
@@ -4925,6 +5254,83 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (std::find(order.begin(), order.end(), r.section) == order.end()) order.push_back(r.section);
     const auto rank = [&order](const SettingRow& r) { return std::find(order.begin(), order.end(), r.section) - order.begin(); };
     std::stable_sort(rows.begin(), rows.end(), [&rank](const SettingRow& a, const SettingRow& b) { return rank(a) < rank(b); });
+    // Each section's page (kGfxPageNames).
+    for (SettingRow& r : rows) {
+      const std::string& sec = r.section;
+      r.gfx_page = sec == "Upscaling" || sec == "Image"                                                  ? 1
+                   : sec == "Shadows" || sec == "Lighting" || sec == "Ambient occlusion" || sec == "Global illumination" ? 2
+                   : sec == "Detail" || sec == "Depth of field" || sec == "Weather"                           ? 3
+                                                                                                              : 4;
+    }
+    return rows;
+  }
+
+  // Graphics (the settings cleanup, 16 Dec 2026): the front page has the preset and a row for each of the four pages,
+  // each with a summary of what it is set to; a page shows its own rows (sub_). Every change on them waits for Apply.
+  std::vector<SettingRow> GraphicsRows() {
+    std::vector<SettingRow> all = GraphicsPageRows();
+    std::vector<SettingRow> rows;
+    if (GfxSub(sub_)) {
+      for (SettingRow& r : all)
+        if (r.gfx_page == sub_ - kSubGfxImage + 1) rows.push_back(std::move(r));
+      // Upscaling & image: the upscaler first (it decides what the Image rows can do), then the image; Frame generation
+      // last of the upscaling rows, as it builds on the upscaler chosen above it.
+      if (sub_ == kSubGfxImage) {
+        std::stable_partition(rows.begin(), rows.end(), [](const SettingRow& r) { return r.section == "Upscaling"; });
+        std::stable_partition(rows.begin(), rows.end(),
+                              [](const SettingRow& r) { return r.section == "Upscaling" && r.name != "Frame generation"; });
+      }
+      return rows;
+    }
+    // The preset first: it sets the pages' rows (GraphicsPresets); Custom once one of them is changed.
+    {
+      const auto& presets = GraphicsPresets();
+      SettingRow r{N_("Quality"), N_("Graphics preset"),
+                   TR("Sets every setting on Graphics' pages at once. Potato is for integrated graphics and the "
+                   "oldest cards, Medium for a GTX 1060 or RX 580 at 1080p, Ultra for the fastest cards. Custom means "
+                   "a setting was changed since.")};
+      for (const auto& p : presets) r.options.push_back(p.name);
+      r.index = CurrentGraphicsPreset();
+      if (r.index < 0) {
+        r.options.push_back(N_("Custom"));
+        r.index = int(presets.size());
+      }
+      r.choose = [this](int i) { ApplyGraphicsPreset(size_t(i), ""); };
+      rows.push_back(r);
+    }
+    // What a row shows now: its option, or its slider's value ("" without the row).
+    auto shown = [&all](const char* name) -> std::string {
+      for (const SettingRow& r : all) {
+        if (r.name != name) continue;
+        if (r.slider) return r.format ? r.format(r.val) : std::to_string(r.val);
+        if (!r.options.empty()) return TR(r.options[size_t(std::clamp(r.index, 0, int(r.options.size()) - 1))]);
+      }
+      return "";
+    };
+    const std::string off = TR("Off"), dot = " \xC2\xB7 ";
+    std::string summary[kGfxPages];
+    {
+      const std::string temporal = shown("Upscaler"), spatial = shown("Spatial upscaler"), msaa = shown("MSAA");
+      const std::string aa = TRF("Antialiasing {}", shown("Antialiasing"));
+      summary[0] = !temporal.empty() && temporal != off ? temporal + dot + shown("Upscaler mode")
+                   : spatial != off                     ? spatial + dot + aa
+                                                        : aa;
+      if (!msaa.empty() && msaa != off) summary[0] += dot + "MSAA " + msaa;
+    }
+    summary[1] = TRF("Shadows {}", shown("Shadow quality")) + dot + TRF("AO {}", shown("Ambient occlusion")) + dot +
+                 TRF("GI {}", shown("Global illumination"));
+    summary[2] = TRF("Detail {}", shown("Detail distance")) + dot + TRF("Depth of field {}", shown("ADS depth of field"));
+    static const char* kAbout[kGfxPages] = {
+        N_("The upscaler, antialiasing, MSAA, sharpness, see-through edges and texture filtering."),
+        N_("Shadows, soft shadows, sun rays, reflections, ambient occlusion and global illumination."),
+        N_("How far models keep their detail, the depth of field while aiming, fast clouds and animation smoothing."),
+        N_("Rebuild the game's saved shaders.")};
+    for (int p = 0; p < kGfxPages; ++p) {
+      SettingRow r{N_("Settings"), kGfxPageNames[p], TR(kAbout[p])};
+      r.value = summary[p];
+      r.activate = [this, p] { sub_ = Sub(kSubGfxImage + p), row_ = 0, scroll_ = 0; };
+      rows.push_back(r);
+    }
     return rows;
   }
 
@@ -5262,9 +5668,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     keys.value = ">";
     keys.activate = [this] { sub_ = kSubKeys, row_ = 0; };
     if (!controls_buttons_) rows.push_back(keys);
-    SettingRow metrics_key{N_("Keys while playing"), N_("Performance metrics"), TR("F2 switches the performance metrics while you play.")};
-    metrics_key.value = "F2";
-    rows.push_back(metrics_key);
     return rows;
   }
 
@@ -5400,215 +5803,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     return rows;
   }
 
-  // Enhancements (TekRantGaming, 13 Nov 2026: "I think we will have a lot of upcoming features like this so should
-  // probably have them in a new settings category"): features of ours that change how the game looks or plays, each
-  // with its own switch. Not a step of the first start's setup (game_menu_setup.inc has its own list).
-  std::vector<SettingRow> EnhancementsRows() {
-    std::vector<SettingRow> rows;
-    rows.push_back(Toggle(N_("Enhancements"), N_("Lettered flags"),
-                          TR("A letter inside every capture point's flag: in the row under the ticket bars, on the "
-                          "markers in the world, on the minimap, the deploy screen's map and the pause menu's map. The "
-                          "same point has the same letter in every match. Off: the game's own plain flags."),
-                          "bf_flag_letters"));
-    // TekRantGaming, 13 Nov 2026: "add a modern sniper scope implementation ... off by default ... marked as
-    // (experimental)", picture in picture (NativeXRenderer D168, fov.cpp); not in 0.4.1 (scope_pip.h).
-    if (kScopePip)
-      rows.push_back(Toggle(N_("Enhancements"), N_("Sniper scope (experimental)"),
-                            TR("Picture in picture: through a sniper scope only its lens zooms in, and you still see "
-                            "the world around it, darkened. The world around the lens is the one you saw as the scope "
-                            "came up, turned with your aim. Off: the game's own scope, which fills the screen."),
-                            "bf_scope_pip"));
-    // The first person weapon's and the vehicles' own (the user, 18 Nov 2026): off, the gun and the vehicles' views
-    // follow the Field of view (Gameplay > Camera); on, Weapon FOV, ADS FOV and Vehicle FOV set them (fov.cpp). All the
-    // field of view sliders go from 86 to 120 (the user: "change the range from 86-120 for all"). Vehicle FOV was
-    // Gameplay > Camera's own slider (TekRantGaming, 12 Nov 2026), independent of the custom switch.
-    {
-      const bool custom = Truthy(Cvar("bf_weapon_fov_custom"));
-      SettingRow on = Toggle(N_("Field of view"), N_("Custom FOV"),
-                             TR("Off: the gun and hands, and the vehicles' views, follow your Field of view (Gameplay "
-                             "> Camera). On: Weapon FOV, ADS FOV and Vehicle FOV below set them. Applies at once."),
-                             "bf_weapon_fov_custom");
-      // Switched on: a slider still where it starts (86, or the vehicles' 0, the game's own) starts at the Field of view.
-      on.choose = [this](int i) {
-        if (i == 1) {
-          const double fov = std::atof(Cvar("bf_fov").c_str());
-          char b[32];
-          std::snprintf(b, sizeof(b), "%g", std::clamp(std::round(fov > 0.0 ? fov : 86.0), 86.0, 120.0));
-          for (const char* c : {"bf_weapon_fov", "bf_ads_fov", "bf_fov_vehicle", "bf_fov_vehicle_fp"}) {
-            const double v = std::atof(Cvar(c).c_str());
-            if (v <= 0.0 || v == 86.0) SetCvar(c, b);
-          }
-        }
-        SetCvar("bf_weapon_fov_custom", i == 1 ? "true" : "false");
-      };
-      rows.push_back(on);
-      const auto degrees = [](float v) { return std::to_string(int(std::lround(v))) + "\xC2\xB0"; };
-      SettingRow hip = Slider(N_("Field of view"), N_("Weapon FOV"),
-                              TR("How the gun and hands are drawn from the hip: as seen by a camera this wide. "
-                              "86\xC2\xB0 is the game's own look; wider draws them smaller and further from the eye. "
-                              "Your Field of view is not changed. Applies at once."),
-                              "bf_weapon_fov", 86, 120, 1, degrees, 86);
-      SettingRow ads = Slider(N_("Field of view"), N_("ADS FOV"),
-                              TR("How the gun is drawn while you aim down its sights, on the same scale as Weapon FOV. "
-                              "86\xC2\xB0 is the game's own look. Scopes are not changed. Applies at once."),
-                              "bf_ads_fov", 86, 120, 1, degrees, 86);
-      // (The user, 24 Nov 2026: "We should separate 1st-person and 3rd-person Vehicle FOV into two sliders".) Not set yet,
-      // the first person one starts where the one slider was (0 follows it, but would show the game's own 86).
-      if (std::atof(Cvar("bf_fov_vehicle_fp").c_str()) <= 0.0 && std::atof(Cvar("bf_fov_vehicle").c_str()) > 0.0)
-        SetCvar("bf_fov_vehicle_fp", Cvar("bf_fov_vehicle"));
-      SettingRow veh_fp = Slider(N_("Field of view"), N_("Vehicle FOV (1st person)"),
-                                 TR("The camera's width in a vehicle's first person views: a plane's cockpit, a gun or "
-                                 "turret seat, a tank's periscope. In a gun seat hold the left trigger or the right "
-                                 "mouse button to zoom in. 86\xC2\xB0 is the game's own. Applies at once."),
-                                 "bf_fov_vehicle_fp", 86, 120, 1, degrees, 86);
-      SettingRow veh = Slider(N_("Field of view"), N_("Vehicle FOV (3rd person)"),
-                              TR("The camera's width in a vehicle's outside views: behind the tank, jeep, boat or "
-                              "plane. 86\xC2\xB0 is the game's own. Applies at once."),
-                              "bf_fov_vehicle", 86, 120, 1, degrees, 86);
-      if (!custom)
-        hip.disabled = ads.disabled = veh.disabled = veh_fp.disabled = true,
-        hip.note = ads.note = veh.note = veh_fp.note = TR("Switch Custom FOV on to set it. Off, it follows your Field of view.");
-      rows.push_back(hip);
-      rows.push_back(ads);
-      rows.push_back(veh_fp);
-      rows.push_back(veh);
-    }
-    // The level of detail's distance (frame_rate.cpp: every model's own switch distances times this; D202). Moved here
-    // from Graphics > Image (the user, 19 Nov 2026: "Can we also increase the render distance of LOD too, so that
-    // essentially the full model is rendered farther out?"). Runs lod_w*, lod_g*: 2x costs nothing measurable, 4x up
-    // to 1.7 ms a frame, 8x 2.3 to 2.7 ms (the CPU's: twice the draws), and only 8x draws the far forests' trees as
-    // models instead of flat pictures.
-    rows.push_back(Slider(N_("Distance"), N_("Detail distance"),
-                          TR("How far away buildings, vehicles, soldiers, trees, bushes and rocks keep their full "
-                          "models before they switch to simpler ones, and how far small things are drawn at all. 1x is "
-                          "the original game's. 2x keeps the far islands' buildings and trees at no measurable cost. "
-                          "8x also draws distant forests as full trees instead of flat pictures, at a cost of about 2 "
-                          "to 3 ms a frame. Applies within a second."),
-                          "bf_lod_distance", 1.0f, 8.0f, 1.0f,
-                          [](float v) {
-                            return v < 1.5f ? std::string(TR("1\xC3\x97 (original)")) : fmt::format("{:.0f}\xC3\x97", v);
-                          },
-                          1.0f));
-    // The night's lamps (NativeXRenderer D183): Lamp glow and Lens flare, in Enhancements until 20 Nov 2026, are the
-    // server's since then (ApplyServerLook): on at night on Night Ops, off on the regular servers.
-    // Lighting and HD textures, moved here from Graphics (the user, 17 Nov 2026: "we also need to move Lighting and HD
-    // Textures sections to the Enhancements menu tab").
-    // Soft sun shadows (NativeXRenderer D197; the user, 18 Nov 2026: "Is there a way we can also drastically improve
-    // shadow and lighting quality?").
-    rows.push_back(Choice(N_("Lighting"), N_("Soft shadows"),
-                          TR("Sun shadows with soft edges that widen with the distance to what casts them, as real "
-                          "sunlight does: sharp at a post's foot, blurred under a tree's top. Off keeps the game's "
-                          "hard edges. Applies at once."),
-                          "native_x_renderer_soft_shadows", {{TR("Off"), "off"}, {TR("Soft"), "soft"}, {TR("Softer"), "softer"}}));
-    // The sun's rays (NativeXRenderer D279; the user, 30 Nov 2026: "what existing features can we drastically improve so
-    // this game doesn't look like it's still being held back by those Xbox 360 limitations?", then sun rays first).
-    rows.push_back(Choice(N_("Lighting"), N_("Sun rays"),
-                          TR("Shafts of sunlight round whatever stands before the sun: palms, buildings, clouds, your "
-                          "weapon. Strongest with the sun low and in view; none under an overcast. At night the moon "
-                          "throws fainter ones. Off is the original game's look. Applies at once."),
-                          "native_x_renderer_sun_rays", {{TR("Off"), "0"}, {TR("On"), "1"}}));
-    // Reflections (the user, 19 Nov 2026: "an option for planar reflections. This is be in the enhancements tab as
-    // \"Reflections\" with Off / SSR / Planar"): moved here from Graphics > Sky's Sea reflections. D252: the world drawn
-    // again mirrored in the water (native_x_renderer_reflection_mode). D253 (the user, 28 Nov 2026: "New planar
-    // reflections replace regular SSR as well. And in-game options, \"Reflections\" will just be a simple
-    // \"Original\" for off, and \"Enhanced\" for on"): two choices; a setting saved as SSR shows as Enhanced.
-    {
-      SettingRow reflections = Choice(N_("Lighting"), N_("Reflections"),
-                          TR("How the sea reflects. Enhanced: what is around it from what is on the screen, the shore, "
-                          "ships and the sky as it is now, day or night. Original: the game's own water with the sky "
-                          "of the hour. Needs the volumetric sky. Applies at once."),
-                          // 0.4.8.4: Enhanced is SSR (1) again; planar (2, saved by 0.4.8.3) is drawn as SSR too
-                          // (renderer.cpp: planar's black textures in 0.4.8.3).
-                          "native_x_renderer_reflection_mode", {{TR("Original"), "0"}, {TR("Enhanced"), "1"}});
-      const std::string saved = Cvar("native_x_renderer_reflection_mode");
-      const int mode = saved.empty() || saved == "-1" ? (Truthy(Cvar("native_x_renderer_reflections")) ? 2 : 0)
-                                                      : std::atoi(saved.c_str());
-      reflections.index = mode >= 1 ? 1 : 0;
-      rows.push_back(reflections);
-    }
-    // Ambient occlusion: King Kong's three rows (GTAO, NativeXRenderer D132), all applied at once.
-    rows.push_back(Choice(N_("Lighting"), N_("Ambient occlusion"),
-                          TR("Soft shadows where objects meet the ground and each other, under vehicles and in "
-                          "corners. Applies at once."),
-                          "native_ao_mode", {{TR("Off"), "0"}, {TR("On"), "1"}}));
-    rows.push_back(Choice(N_("Lighting"), N_("AO strength"), TR("How dark the ambient occlusion is. Applies at once."),
-                          "native_ao_strength", {{TR("Light"), "1"}, {TR("Medium"), "2"}, {TR("Strong"), "3"}}));
-    rows.push_back(Choice(N_("Lighting"), N_("AO quality"),
-                          TR("How many samples the ambient occlusion takes. Higher is smoother and costs more. Applies "
-                          "at once."),
-                          "native_ao_samples", {{TR("Low"), "1"}, {TR("Medium"), "2"}, {TR("High"), "3"}}));
-    // 30 Nov 2026 (ally-0486): GTAO's working resolution, which only the settings file reached. Auto works at full
-    // resolution below a render scale of 1.5 (NativeXRenderer D150): on a ROG Ally (1280x720 into 1080p) GTAO took 2.5
-    // ms of a 15.4 ms GPU frame at full resolution.
-    rows.push_back(Choice(N_("Lighting"), N_("AO resolution"),
-                          TR("The resolution the ambient occlusion works at. Half costs about half as much and looks "
-                          "nearly the same; worth it on handhelds and integrated graphics. Auto: full on smaller "
-                          "pictures, half from 1080p up. Applies at once."),
-                          "native_ao_quality", {{TR("Auto"), "auto"}, {TR("Half"), "half"}, {TR("Full"), "full"}}));
-    // Global illumination: King Kong's SSGI (NativeXRenderer D133), one bounce of light from the lit scene, live.
-    rows.push_back(Choice(N_("Lighting"), N_("Global illumination"),
-                          TR("Sunlight bouncing off the ground and walls onto what is next to them. Applies at once."),
-                          "native_gi_mode", {{TR("Off"), "0"}, {TR("On"), "1"}}));
-    rows.push_back(Choice(N_("Lighting"), N_("GI quality"), TR("How many directions the bounce light is gathered from. Applies at once."),
-                          "native_gi_quality", {{TR("Low"), "1"}, {TR("Medium"), "2"}, {TR("High"), "3"}}));
-    // Far is the most this page offers (TekRantGaming, 13 Nov 2026: "the GI option should never expose full on the
-    // settings only the f8 menu the max setting I weant them to be able to ask for in menu is far"). Full stays in the
-    // F8 panel (f8_panel.cpp): one saved there shows here as what is in use, and changing the row leaves it for Near,
-    // Medium or Far.
-    {
-      const bool full = std::atof(Cvar("native_gi_distance").c_str()) >= 4.0;
-      std::vector<std::pair<std::string, std::string>> distances = {{TR("Near"), "1"}, {TR("Medium"), "2"}, {TR("Far"), "3"}};
-      if (full) distances.push_back({TR("Full (F8 panel)"), "4"});
-      SettingRow r = Choice(N_("Lighting"), N_("GI distance"), TR("How far away the bounce light is drawn. Applies at once."),
-                            "native_gi_distance", distances);
-      if (full) {
-        r.index = 3;
-        r.note = TR("Full was chosen in the F8 panel. This page offers Near, Medium and Far.");
-        r.choose = [this](int i) { SetCvar("native_gi_distance", i <= 0 ? "1" : i == 1 ? "2" : "3"); };
-      }
-      rows.push_back(r);
-    }
-    // HD textures (TekRantGaming, 9 Nov 2026: an HD texture pack, imported in the launcher, toggled here; NativeXRenderer D149).
-    // Not shown (TekRantGaming, 26 Nov 2026: "remove HD textures and import HD texture pack from being shown in the
-    // settings these are not ready to be used yet"), as on the Graphics page since v0.4.7.4; the code stays.
-    constexpr bool kHdTexturesShown = false;
-    if (kHdTexturesShown) {
-      const fs::path pack = HdPackPath(UserDir());
-      std::error_code ec;
-      const bool have = fs::exists(pack, ec);
-      SettingRow hd = Toggle(N_("Textures"), N_("HD textures"),
-                             TR("The game's textures at twice their size, from an HD texture pack you have imported. "
-                             "Uses more graphics memory. Applies at the next start."),
-                             "native_x_renderer_hd_textures");
-      hd.start_key = "cvar.native_x_renderer_hd_textures";
-      if (!have) hd.disabled = true, hd.note = TR("Import an HD texture pack first");
-      rows.push_back(hd);
-      SettingRow import{N_("Textures"), N_("Import HD texture pack"),
-                        TR("Choose an HD texture pack file (.bfhd) to copy into the game. It replaces one imported "
-                        "before.")};
-      const int percent = hd_import_->percent.load();
-      std::string result;
-      {
-        std::lock_guard lock(hd_import_->mutex);
-        result = TR(hd_import_->result);
-      }
-      import.value = percent >= 0 ? TRF("Copying {}%", percent)
-                     : !result.empty() ? result
-                     : have ? TRF("{} MB imported", fs::file_size(pack, ec) >> 20) : TR("None");
-      import.activate = [this] { ImportHdPack(); };
-      rows.push_back(import);
-    }
-    // HUD scale (the user, 19 Nov 2026; sharp_text.cpp, NativeXRenderer D200): the game's text and HUD pictures, made
-    // for 720p, drawn from sharper copies the game builds from its own files at the start of each level. Nothing is
-    // downloaded or shipped; an HD pack's picture of the HUD comes first where it has one.
-    rows.push_back(Choice(N_("Textures"), N_("HUD scale"),
-                          TR("The game's text, crosshairs, minimap compass and HUD icons. Original: as the game draws "
-                          "them, made for 720p. High-Res: sharp copies your game builds from its own files, at your "
-                          "screen's resolution. Applies at once."),
-                          "bf_hud_scale", {{TR("Original (Xbox 360)"), "original"}, {TR("High-Res"), "high"}}));
-    return rows;
-  }
-
   // Settings > Diagnostics (diagnostics.h): what the log holds for issue reports. Each area is on by default and
   // applies at the next start (the log's anonymizer and size are set before it opens).
   std::vector<SettingRow> DiagnosticsRows() {
@@ -5708,6 +5902,15 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #endif
     };
     rows.push_back(folder);
+    // Sharing, from Gameplay (the settings cleanup, 16 Dec 2026): what leaves this PC, beside what the log holds.
+    rows.push_back(Toggle(N_("Sharing"), N_("Share graphics data"),
+                          TR("Uploads graphics pipeline state, shader hashes, a random install ID, the game version, "
+                          "the renderer API and levels played. Requires a configured upload endpoint."),
+                          "bf_share_pipelines"));
+    rows.push_back(GameChoice(N_("Sharing"), N_("Telemetry"),
+                              TR("The game's own play reports, from its Sound / Image page. They went to EA's servers, "
+                              "which are gone, so this changes nothing you can see."),
+                              "GstGameplay", {"Telemetry"}, "1", {{TR("Off"), "0"}, {TR("On"), "1"}}));
     SettingRow reset{N_("Reset"), N_("Reset page"), TR("Every logging area back on, the log's size Automatic.")};
     reset.activate = [this] {
       for (int a = 0; a < int(Area::kCount); ++a) settings_.values[diagnostics::Key(Area(a))] = "1";
@@ -5718,6 +5921,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     return rows;
   }
 
+  // Gameplay (the settings cleanup, 16 Dec 2026, docs/SETTINGS-LAYOUT.md): who you are, how wide you see, the HUD.
   std::vector<SettingRow> GameplayRows() {
     std::vector<SettingRow> rows;
     SettingRow name{N_("Player"), N_("Name"), name_saved_.empty() ? TR("The name other players see in the game.")
@@ -5758,57 +5962,94 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           TR("Messages top left in a match: T to everyone, Y to your team, U to your squad (Keyboard "
                           "bindings). Off hides them and the chat box."),
                           "bf_text_chat"));
-    // Camera: King Kong's rows, moved here from Display (the user, 18 Nov 2026: "move the Camera settings from Display
-    // to the Gameplay tab").
+    // Field of view (the settings cleanup, 16 Dec 2026): the camera's and, from Enhancements, the gun's and vehicles'.
     // Field of view (fov.cpp): horizontal at 16:9; the game's own is 86. Aiming down sights still narrows it.
-    rows.push_back(Slider(N_("Camera"), N_("Field of view"),
+    rows.push_back(Slider(N_("Field of view"), N_("Field of view"),
                           TR("How wide the camera sees, across the screen at 16:9. The game's own is 86\xC2\xB0. "
                           "Aiming down sights still zooms in. Applies at once."),
                           "bf_fov", 86, 120, 1,
                           [](float v) { return std::to_string(int(std::lround(v))) + "\xC2\xB0"; }, 86));
-    // 0.4.2: the renderer's own motion blur (NativeXRenderer motion_blur.h) in place of the game's camera blur.
-    rows.push_back(Choice(N_("Camera"), N_("Motion blur"),
-                          TR("Blurs the picture along the camera's movement. Low, Medium and High are its quality "
-                          "(how many samples each pixel takes): higher is smoother and costs more. Applies at once."),
-                          "native_x_renderer_motion_blur", {{TR("Off"), "off"}, {TR("Low"), "low"}, {TR("Medium"), "medium"}, {TR("High"), "high"}}));
-    rows.push_back(Slider(N_("Camera"), N_("Motion blur strength"),
-                          TR("How long the blur's streaks are. It is the same at every frame rate. Applies at once."),
-                          "native_x_renderer_motion_blur_strength", 0, 100, 5, Percent, 50));
-    rows.push_back(Toggle(N_("Camera"), N_("Object motion blur"),
-                          TR("With Motion blur on: soldiers, vehicles and other moving things blur by their own "
-                          "movement too, not only the camera's. Applies at once."),
-                          "native_x_renderer_motion_blur_objects"));
-    // After 0.4.5: the renderer's own depth of field while aiming (NativeXRenderer dof.h); the game's zoom blur is gone.
-    rows.push_back(Toggle(N_("Camera"), N_("ADS depth of field"),
-                          TR("While you aim down the sights, the back of the gun near your eye goes softly out of "
-                          "focus, less toward its front; the sights and what you aim at stay sharp. Off: everything "
-                          "stays sharp. Applies at once."),
-                          "native_x_renderer_ads_dof"));
-    rows.push_back(Choice(N_("Camera"), N_("ADS depth of field strength"),
-                          TR("How soft the gun goes while you aim: Low a little, Strong more. The sights stay sharp. "
-                          "Applies at once."),
-                          "native_x_renderer_ads_dof_strength", {{TR("Low"), "low"}, {TR("Default"), "default"}, {TR("Strong"), "strong"}}));
-    rows.push_back(Choice(N_("Camera"), N_("Depth of field quality"),
-                          TR("How smooth the out of focus blur is: higher takes more samples for each pixel and costs "
-                          "more. Applies at once."),
-                          "native_x_renderer_dof_quality", {{TR("Low"), "low"}, {TR("Medium"), "medium"}, {TR("High"), "high"}}));
-    rows.push_back(Toggle(N_("Camera"), N_("Hit and explosion blur"),
-                          TR("The game's screen blur from nearby explosions, bullets and low health. Applies at once."),
-                          "bf_motion_blur"));
-    rows.push_back(Toggle(N_("Camera"), N_("Camera shake"), TR("The camera shaking from explosions and gunfire. Applies at once."),
-                                 "bf_camera_shake"));
-    rows.push_back(Slider(N_("Camera"), N_("Camera shake strength"),
-                                 TR("How hard the camera shakes. 100% is the Xbox 360's; lower it if the shaking "
-                                 "bothers you."),
-                                 "bf_camera_shake_strength", 10, 200, 5, Percent, 100));
-    // The user, 2 Dec 2026: a friend got motion sick; "Low, Medium, and Original (default), for Head Bob"
-    // (game_options.cpp: the first person camera bone's sway, scaled). After Camera shake (the user, 4 Dec 2026).
-    rows.push_back(Choice(N_("Camera"), N_("Head bob"),
-                          TR("How much the view sways and bounces as you walk and run on foot. Lower it if the motion "
-                          "makes you feel sick. Original is the game's own. Applies at once."),
-                          "bf_head_bob", {{TR("Original"), "original"}, {TR("Medium"), "medium"}, {TR("Low"), "low"}}));
-    // 13 Nov 2026: the HUD's size (the soldier's and the vehicles' HUD and the crosshair; NativeXRenderer scales each
-    // part about the screen's corner, edge or centre it hangs on) and, apart from it, the minimap's.
+    // The first person weapon's and the vehicles' own (the user, 18 Nov 2026): off, the gun and the vehicles' views
+    // follow the Field of view (above); on, Weapon FOV, ADS FOV and Vehicle FOV set them (fov.cpp). All the
+    // field of view sliders go from 86 to 120 (the user: "change the range from 86-120 for all"). Vehicle FOV was
+    // Gameplay > Camera's own slider (TekRantGaming, 12 Nov 2026), independent of the custom switch.
+    {
+      const bool custom = Truthy(Cvar("bf_weapon_fov_custom"));
+      SettingRow on = Toggle(N_("Field of view"), N_("Custom FOV"),
+                             TR("Off: the gun and hands, and the vehicles' views, follow your Field of view "
+                             "above. On: Weapon FOV, ADS FOV and Vehicle FOV below set them. Applies at once."),
+                             "bf_weapon_fov_custom");
+      // Switched on: a slider still where it starts (86, or the vehicles' 0, the game's own) starts at the Field of view.
+      on.choose = [this](int i) {
+        if (i == 1) {
+          const double fov = std::atof(Cvar("bf_fov").c_str());
+          char b[32];
+          std::snprintf(b, sizeof(b), "%g", std::clamp(std::round(fov > 0.0 ? fov : 86.0), 86.0, 120.0));
+          for (const char* c : {"bf_weapon_fov", "bf_ads_fov", "bf_fov_vehicle", "bf_fov_vehicle_fp"}) {
+            const double v = std::atof(Cvar(c).c_str());
+            if (v <= 0.0 || v == 86.0) SetCvar(c, b);
+          }
+        }
+        SetCvar("bf_weapon_fov_custom", i == 1 ? "true" : "false");
+      };
+      rows.push_back(on);
+      const auto degrees = [](float v) { return std::to_string(int(std::lround(v))) + "\xC2\xB0"; };
+      SettingRow hip = Slider(N_("Field of view"), N_("Weapon FOV"),
+                              TR("How the gun and hands are drawn from the hip: as seen by a camera this wide. "
+                              "86\xC2\xB0 is the game's own look; wider draws them smaller and further from the eye. "
+                              "Your Field of view is not changed. Applies at once."),
+                              "bf_weapon_fov", 86, 120, 1, degrees, 86);
+      SettingRow ads = Slider(N_("Field of view"), N_("ADS FOV"),
+                              TR("How the gun is drawn while you aim down its sights, on the same scale as Weapon FOV. "
+                              "86\xC2\xB0 is the game's own look. Scopes are not changed. Applies at once."),
+                              "bf_ads_fov", 86, 120, 1, degrees, 86);
+      // (The user, 24 Nov 2026: "We should separate 1st-person and 3rd-person Vehicle FOV into two sliders".) Not set yet,
+      // the first person one starts where the one slider was (0 follows it, but would show the game's own 86).
+      if (std::atof(Cvar("bf_fov_vehicle_fp").c_str()) <= 0.0 && std::atof(Cvar("bf_fov_vehicle").c_str()) > 0.0)
+        SetCvar("bf_fov_vehicle_fp", Cvar("bf_fov_vehicle"));
+      SettingRow veh_fp = Slider(N_("Field of view"), N_("Vehicle FOV (1st person)"),
+                                 TR("The camera's width in a vehicle's first person views: a plane's cockpit, a gun or "
+                                 "turret seat, a tank's periscope. In a gun seat hold the left trigger or the right "
+                                 "mouse button to zoom in. 86\xC2\xB0 is the game's own. Applies at once."),
+                                 "bf_fov_vehicle_fp", 86, 120, 1, degrees, 86);
+      SettingRow veh = Slider(N_("Field of view"), N_("Vehicle FOV (3rd person)"),
+                              TR("The camera's width in a vehicle's outside views: behind the tank, jeep, boat or "
+                              "plane. 86\xC2\xB0 is the game's own. Applies at once."),
+                              "bf_fov_vehicle", 86, 120, 1, degrees, 86);
+      if (!custom)
+        hip.disabled = ads.disabled = veh.disabled = veh_fp.disabled = true,
+        hip.note = ads.note = veh.note = veh_fp.note = TR("Switch Custom FOV on to set it. Off, it follows your Field of view.");
+      rows.push_back(hip);
+      rows.push_back(ads);
+      rows.push_back(veh_fp);
+      rows.push_back(veh);
+    }
+    // With Fill screen on a wider screen: the HUD at the screen's edges (the minimap left, the ammo right) or all of it
+    // in 16:9 in the middle. At once.
+    SettingRow hud{N_("HUD"), N_("HUD layout"),
+                   TR("With Fill screen on an ultrawide screen: Edges puts the minimap and ammo at the screen's sides; "
+                   "Centered keeps the whole HUD in 16:9 in the middle."),
+                   {TR("Edges"), TR("Centered")}, Cvar("native_x_renderer_hud_layout") == "centered" ? 1 : 0};
+    hud.choose = [this](int i) {
+      const char* v = i ? "centered" : "edges";
+      settings_.values["cvar.native_x_renderer_hud_layout"] = v;
+      settings_.Save();
+      rex::cvar::SetFlagByName("native_x_renderer_hud_layout", v);
+    };
+    rows.push_back(hud);
+    rows.push_back(Choice(N_("HUD"), N_("Minimap size"), TR("The minimap's size, apart from the HUD scale (Accessibility). Applies at once."),
+                          "native_x_renderer_minimap_scale",
+                          {{TR("Small"), "75.000000"}, {TR("Medium"), "100.000000"}, {TR("Large"), "125.000000"}}));
+    rows.back().preview = 2;  // the minimap at its three sizes over the row
+    // HUD detail, "HUD scale" until the settings cleanup (16 Dec 2026: two rows had that name; the other is the size)
+    // (the user, 19 Nov 2026; sharp_text.cpp, NativeXRenderer D200): the game's text and HUD pictures, made
+    // for 720p, drawn from sharper copies the game builds from its own files at the start of each level. Nothing is
+    // downloaded or shipped; an HD pack's picture of the HUD comes first where it has one.
+    rows.push_back(Choice(N_("HUD"), N_("HUD detail"),
+                          TR("The game's text, crosshairs, minimap compass and HUD icons. Original: as the game draws "
+                          "them, made for 720p. High-Res: sharp copies your game builds from its own files, at your "
+                          "screen's resolution. Applies at once."),
+                          "bf_hud_scale", {{TR("Original (Xbox 360)"), "original"}, {TR("High-Res"), "high"}}));
     // 0.4.2 ("a toggle-able option above HUD scale for SMG ADS being either Zoom In or Iron Sight"): fov.cpp.
     rows.push_back(Toggle(N_("HUD"), N_("SMG aiming"),
                           TR("What aiming does with a submachine gun. Zoom In is the game's own: the gun is pulled in "
@@ -5829,18 +6070,131 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "show on screen and are saved for that gun. Switch it off when you are done."),
                           "bf_smg_sight_tune"));
 #endif
-    rows.push_back(Slider(N_("HUD"), N_("HUD scale"),
+    rows.push_back(Toggle(N_("HUD"), N_("Lettered flags"),
+                          TR("A letter inside every capture point's flag: in the row under the ticket bars, on the "
+                          "markers in the world, on the minimap, the deploy screen's map and the pause menu's map. The "
+                          "same point has the same letter in every match. Off: the game's own plain flags."),
+                          "bf_flag_letters"));
+    rows.push_back(Choice(N_("HUD"), N_("Performance metrics"),
+                          TR("Readings in the top left corner while you play. F2 switches between them."),
+                          "bf_performance_metrics", {{TR("Off"), "off"}, {TR("FPS only"), "fps"}, {TR("Full"), "full"}}));
+    // TekRantGaming, 13 Nov 2026: "add a modern sniper scope implementation ... off by default ... marked as
+    // (experimental)", picture in picture (NativeXRenderer D168, fov.cpp); not in 0.4.1 (scope_pip.h).
+    if (kScopePip)
+      rows.push_back(Toggle(N_("Experimental"), N_("Sniper scope (experimental)"),
+                            TR("Picture in picture: through a sniper scope only its lens zooms in, and you still see "
+                            "the world around it, darkened. The world around the lens is the one you saw as the scope "
+                            "came up, turned with your aim. Off: the game's own scope, which fills the screen."),
+                            "bf_scope_pip"));
+    return rows;
+  }
+
+  // Accessibility (the settings cleanup, 16 Dec 2026): what players switch off or change for comfort, from Gameplay >
+  // Camera and HUD and Graphics > Weather. Everything applies at once.
+  std::vector<SettingRow> AccessibilityRows() {
+    std::vector<SettingRow> rows;
+    // 0.4.2: the renderer's own motion blur (NativeXRenderer motion_blur.h) in place of the game's camera blur.
+    rows.push_back(Choice(N_("Motion"), N_("Motion blur"),
+                          TR("Blurs the picture along the camera's movement. Low, Medium and High are its quality "
+                          "(how many samples each pixel takes): higher is smoother and costs more. Applies at once."),
+                          "native_x_renderer_motion_blur", {{TR("Off"), "off"}, {TR("Low"), "low"}, {TR("Medium"), "medium"}, {TR("High"), "high"}}));
+    rows.push_back(Slider(N_("Motion"), N_("Motion blur strength"),
+                          TR("How long the blur's streaks are. It is the same at every frame rate. Applies at once."),
+                          "native_x_renderer_motion_blur_strength", 0, 100, 5, Percent, 50));
+    rows.push_back(Toggle(N_("Motion"), N_("Object motion blur"),
+                          TR("With Motion blur on: soldiers, vehicles and other moving things blur by their own "
+                          "movement too, not only the camera's. Applies at once."),
+                          "native_x_renderer_motion_blur_objects"));
+    rows.push_back(Toggle(N_("Motion"), N_("Hit and explosion blur"),
+                          TR("The game's screen blur from nearby explosions, bullets and low health. Applies at once."),
+                          "bf_motion_blur"));
+    rows.push_back(Toggle(N_("Motion"), N_("Camera shake"), TR("The camera shaking from explosions and gunfire. Applies at once."),
+                                 "bf_camera_shake"));
+    rows.push_back(Slider(N_("Motion"), N_("Camera shake strength"),
+                                 TR("How hard the camera shakes. 100% is the Xbox 360's; lower it if the shaking "
+                                 "bothers you."),
+                                 "bf_camera_shake_strength", 10, 200, 5, Percent, 100));
+    // Head bob (pull request 144 by HollywoodExplorer, 2 Dec 2026: a player's friend got motion sick; "Low, Medium, and
+    // Original (default), for Head Bob"): game_options.cpp scales the first person camera bone's sway. Under Camera shake
+    // in Accessibility (TekRantGaming, 17 Dec 2026: "I want it to be under the accessibility settings that we have").
+    rows.push_back(Choice(N_("Motion"), N_("Head bob"),
+                          TR("How much the view sways and bounces as you walk and run on foot. Lower it if the motion "
+                          "makes you feel sick. Original is the game's own. Applies at once."),
+                          "bf_head_bob", {{TR("Original"), "original"}, {TR("Medium"), "medium"}, {TR("Low"), "low"}}));
+    // Reduce flashing lights (TekRantGaming, 17 Dec 2026: "a reduced lighting mode ... the storm lighting, the muzzle
+    // flashes, grenade explosions"; GitHub issue 135): NativeXRenderer's D1201, a limit on how fast the picture may
+    // brighten (WCAG 2.3.1: no more than three flashes a second) and each bright source toned down at its own source.
+    rows.push_back(Choice(N_("Flashing lights"), N_("Reduce flashing lights"),
+                          TR("Tones down sudden bright light: muzzle flashes, explosions and the light they throw, "
+                          "flares, lightning, and the screen brightening quickly. Reduced softens them. Minimal keeps "
+                          "the picture's brightness steady and takes lightning bolts away. Applies at once."),
+                          "native_x_renderer_reduce_flashes",
+                          {{TR("Off"), "off"}, {TR("Reduced"), "reduced"}, {TR("Minimal"), "minimal"}}));
+    // Lightning and Storm shake, from Graphics > Weather (the settings cleanup, 16 Dec 2026): flashes and a shaking view,
+    // which some players need off (20 Nov 2026: they stay the player's while the server decides the weather). Lightning
+    // beside Reduce flashing lights since 17 Dec 2026.
+    rows.push_back(Toggle(N_("Flashing lights"), N_("Lightning"),
+                          TR("A storm's lightning: flashes in the clouds, on the fog and on the ground. Off, the storm "
+                          "keeps its rain, mist and wind without them. Applies at once."),
+                          "native_x_renderer_lightning"));
+    rows.push_back(Toggle(N_("Weather"), N_("Storm shake"),
+                          TR("In a strong storm's wind the view shakes lightly and its edges blur, while you are on "
+                          "foot and outside (not in a vehicle or under a roof). Off, the view stays still. Applies at "
+                          "once."),
+                          "native_x_renderer_storm_sway"));
+    // Colour vision (TekRantGaming, 17 Dec 2026: "colorblind settings"): colour_vision.h. The palettes are checked by
+    // tools/colour_vision_check.py, not by eye; the filter is NativeXRenderer's D1211.
+    rows.push_back(Choice(N_("Colour vision"), N_("Colour vision"),
+                          TR("Draws the HUD's team, enemy and squad colours in a palette that stays easy to tell apart "
+                          "with this kind of colour blindness: names, map and minimap icons, flags and markers. The "
+                          "picture over the row shows the colours. Applies at once."),
+                          "bf_colour_vision",
+                          {{TR("Off"), "off"}, {TR("Protanopia (red)"), "protanopia"},
+                           {TR("Deuteranopia (green)"), "deuteranopia"}, {TR("Tritanopia (blue)"), "tritanopia"}}));
+    rows.back().preview = 3;  // the palette's colours over the row
+    const bool vision = Cvar("bf_colour_vision") != "off" && !Cvar("bf_colour_vision").empty();
+    rows.push_back(Slider(N_("Colour vision"), N_("Colour filter strength"),
+                          TR("Shifts the colours of the whole picture so the ones this colour vision mixes up are "
+                          "easier to tell apart. 0% is off. Applies at once."),
+                          "bf_colour_filter_strength", 0, 100, 5, Percent, 0));
+    if (!vision) rows.back().disabled = true, rows.back().note = TR("Choose a colour vision first");
+    // Mono audio (TekRantGaming, 17 Dec 2026: "we need one more setting and thats monno audio"), decision D1241: the
+    // runtime's mix (apu.mono, mix.cpp FoldMono) and our own streams (audio_devices.cpp) fold left and right into one.
+    rows.push_back(Toggle(N_("Hearing"), N_("Mono audio"),
+                          TR("Plays the same sound in both ears: left and right are mixed into one, so you hear every "
+                          "sound whichever side it comes from. For hearing with one ear or playing with one earbud. "
+                          "Applies at once."),
+                          "audio_mono"));
+    // Sound visualiser (TekRantGaming, 17 Dec 2026: "an audio visualizer"): sound_visualiser.cpp.
+    rows.push_back(Toggle(N_("Sound visualiser"), N_("Sound visualiser"),
+                          TR("Shows the sounds around you as marks on a ring round the crosshair, in the direction "
+                          "they come from: gunfire, explosions, footsteps and vehicles. A nearer sound's mark is "
+                          "larger and stronger. An enemy's is drawn in the enemy's colour, others in white. Applies "
+                          "at once."),
+                          "bf_sound_vis"));
+    const bool sounds = Truthy(Cvar("bf_sound_vis"));
+    auto sound_kind = [&](const char* name, const std::string& help, const char* cvar) {
+      rows.push_back(Toggle(N_("Sound visualiser"), name, help, cvar));
+      if (!sounds) rows.back().disabled = true, rows.back().note = TR("Turn on Sound visualiser first");
+    };
+    sound_kind(N_("Gunfire"), TR("Marks for gunshots."), "bf_sound_vis_gunfire");
+    sound_kind(N_("Explosions"), TR("Marks for grenades, shells, bombs and other explosions."), "bf_sound_vis_explosions");
+    sound_kind(N_("Footsteps"), TR("Marks for soldiers' footsteps nearby."), "bf_sound_vis_footsteps");
+    sound_kind(N_("Vehicles and aircraft"), TR("Marks for moving vehicles, boats and planes."), "bf_sound_vis_vehicles");
+    sound_kind(N_("Team mates' sounds"),
+               TR("Marks for your own team's sounds too. Off, only the enemy's and unknown sounds are shown."),
+               "bf_sound_vis_team");
+    // 13 Nov 2026: the HUD's size (the soldier's and the vehicles' HUD and the crosshair; NativeXRenderer scales each
+    // part about the screen's corner, edge or centre it hangs on). The minimap's own size is in Gameplay > HUD.
+    rows.push_back(Slider(N_("Readability"), N_("HUD scale"),
                           TR("The size of the HUD and the crosshair on foot and in vehicles. 100% is the game's own; "
                           "the three crosshairs over the slider show the size you pick. The minimap has its own size "
-                          "below. Applies at once."),
+                          "(Gameplay > HUD). Applies at once."),
                           "native_x_renderer_hud_scale", 50, 100, 5, Percent));
-    rows.push_back(Choice(N_("HUD"), N_("Minimap size"), TR("The minimap's size, apart from the HUD scale. Applies at once."),
-                          "native_x_renderer_minimap_scale",
-                          {{TR("Small"), "75.000000"}, {TR("Medium"), "100.000000"}, {TR("Large"), "125.000000"}}));
-    rows[rows.size() - 2].preview = 1, rows.back().preview = 2;  // drawn over the rows, at their sizes
+    rows.back().preview = 1;  // the crosshairs over the row, at its size
     // 29 Nov 2026 (GitHub issue 102, a player found the green too loud and offered #7DB1A2 and #606E3A; TekRantGaming:
     // an optional setting): squad_colors.cpp.
-    rows.push_back(Choice(N_("HUD"), N_("Squad colour"),
+    rows.push_back(Choice(N_("Readability"), N_("Squad colour"),
                           TR("The colour of your squad and your own icon on the HUD, the minimap and the maps, and of "
                           "the squad list and squad chat. Radar green is the default. Original is the Xbox 360 "
                           "game's own light blue. Shallow water is a soft green blue and Palm green a darker moss "
@@ -5848,17 +6202,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "bf_hud_squad_colour",
                           {{TR("Radar green"), "green"}, {TR("Original"), "original"}, {TR("Shallow water"), "water"},
                            {TR("Palm green"), "palm"}}));
-    rows.push_back(Choice(N_("Overlay"), N_("Performance metrics"),
-                          TR("Readings in the top left corner while you play. F2 switches between them."),
-                          "bf_performance_metrics", {{TR("Off"), "off"}, {TR("FPS only"), "fps"}, {TR("Full"), "full"}}));
-    rows.push_back(Toggle(N_("Sharing"), N_("Share graphics data"),
-                          TR("Uploads graphics pipeline state, shader hashes, a random install ID, the game version, "
-                          "the renderer API and levels played. Requires a configured upload endpoint."),
-                          "bf_share_pipelines"));
-    rows.push_back(GameChoice(N_("Sharing"), N_("Telemetry"),
-                              TR("The game's own play reports, from its Sound / Image page. They went to EA's servers, "
-                              "which are gone, so this changes nothing you can see."),
-                              "GstGameplay", {"Telemetry"}, "1", {{TR("Off"), "0"}, {TR("On"), "1"}}));
+    rows.back().help += std::string(" ") + TR("With Colour vision on, the squad takes its palette's colour.");
     return rows;
   }
 
@@ -6104,7 +6448,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         tx += tw + gap;
       }
     } else {
-      const std::string t = sub_ == kSubRemap ? TR("CONTROLS  /  BUTTON REMAPPING") : TR("CONTROLS  /  KEYBOARD BINDINGS");
+      const std::string t = GfxSub(sub_)         ? TRF("GRAPHICS  /  {}", Upper(TR(kGfxPageNames[sub_ - kSubGfxImage])))
+                            : sub_ == kSubRemap ? std::string(TR("CONTROLS  /  BUTTON REMAPPING"))
+                                                : std::string(TR("CONTROLS  /  KEYBOARD BINDINGS"));
       Text(d, g_fonts.bf, 28 * s, ImVec2((a.x + b.x - Width(g_fonts.bf, 28 * s, t)) * 0.5f, CapTop(a.y, bar, 28 * s)),
            IM_COL32(242, 242, 238, 255), t);
     }
@@ -6221,16 +6567,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       Text(d, g_fonts.bf_med, 21 * s, ImVec2(x0, bottom + 14 * s), kBfFaint, TR("PRESS A TO CHANGE THE SETTINGS"));
     }
     if (!focused || !in.back) return false;
-    if (sub_ != kSubNone) {
-      const char* back_to = sub_ == kSubRemap ? "Button remapping" : "Keyboard bindings";
-      sub_ = kSubNone;
-      const std::vector<SettingRow> page = ControlsRows();
-      row_ = 0;
-      for (size_t i = 0; i < page.size(); ++i)
-        if (page[i].name == back_to) row_ = int(i);
-      return false;
-    }
-    return true;
+    return !SubPageBack();  // a page under Controls or Graphics: back to its row
   }
 
   // In a match: our menu in place of BF's "Frontline Report". The match keeps running; the soldier stands still
@@ -6275,6 +6612,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       else if (w == "y") pad_.y = true;
       else if (w == "start") pad_.start = true;
       else if (w == "view") pad_.view = true;
+      else if (w == "lt") pad_.page_up = true;
+      else if (w == "rt") pad_.page_down = true;
       // key/<name>: the keyboard's press (enter, esc, up, down, left, right, tab, f, r, p, q, e); type/<text>: typed;
       // move/<x>/<y> and click/<x>/<y>: the mouse at the 1280 x 720 stage's point; mdown/<x>/<y> presses the left
       // button there and keeps it down, mup/<x>/<y> lets it go there (a drag, with move steps between).
@@ -7019,6 +7358,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
 
 #include "game_menu_launcher.inc"
+#include "game_menu_keys.inc"  // the on screen keyboard (the searches)
 #include "game_menu_language.inc"  // the first start's language page (flag cards on the paper)
 #include "game_menu_clan.inc"
 #include "game_menu_account.inc"  // the soldier name page (P2: one page and a briefing)
@@ -7028,6 +7368,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #include "game_menu_report.inc"  // Report an issue, the form that files on GitHub
 #include "game_menu_browser.inc"
 #include "game_menu_browser_new.inc"  // the unified server browser (the new UI)
+#include "game_menu_benchmark.inc"  // the Benchmark's page and its results (docs/BENCHMARK.md)
 #include "game_menu_modes.inc"  // the server type page (All, Classic, Night Ops, Daybreak) before the browser and Quick Play
 #include "game_menu_progress.inc"  // Stats & Rewards, Leaderboards, Achievements
 #include "game_menu_controls.inc"  // Settings > Controls by device: the choice, each device's rows and drawings
@@ -7043,9 +7384,19 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   void TrackDevice(ImGuiIO& io, bool pad_pressed, const Input& key) {
     const bool key_used = key.up || key.down || key.left || key.right || key.accept || key.back || key.prev_tab ||
                           key.next_tab || key.x || key.y || key.start || key.view || io.InputQueueCharacters.Size > 0;
-    mouse_frames_ = io.MouseDelta.x != 0 || io.MouseDelta.y != 0 ? mouse_frames_ + 1 : 0;
-    const bool mouse_used = mouse_frames_ >= 2 || ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                            ImGui::IsMouseClicked(ImGuiMouseButton_Right) || io.MouseWheel != 0;
+    const bool moving = io.MouseDelta.x != 0 || io.MouseDelta.y != 0;
+    mouse_frames_ = moving ? mouse_frames_ + 1 : 0;
+    const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                         io.MouseWheel != 0;
+    const bool mouse_used = mouse_frames_ >= 2 || clicked;  // the hover follows the mouse from here
+    // The device takes a real move (TekRantGaming, 17 Dec 2026: the switch notice and the controller's rumble follow
+    // it, so a nudge of the desk must not take the controller's place): 16 units of the menus' stage (1280 x 720) in a
+    // quarter of a second, or a click or the wheel.
+    const double now = MenuTime();
+    if (now - mouse_window_ > 0.25) mouse_window_ = now, mouse_travel_ = 0;
+    if (moving) mouse_travel_ += std::fabs(io.MouseDelta.x) + std::fabs(io.MouseDelta.y);
+    const bool mouse_device =
+        clicked || (mouse_frames_ >= 2 && mouse_travel_ >= 16.0f * std::max(1.0f, io.DisplaySize.y / 720.0f));
     // Any input: the launcher's pages leave their idle frame rate (LauncherIdle, frame_rate.cpp's bf_menu_idle_fps).
     if (key_used || pad_pressed || io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || io.MouseWheel != 0 ||
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
@@ -7055,20 +7406,47 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (key_used || pad_pressed) mouse_last_ = false;
     const Device was = device_.load(std::memory_order_relaxed);
     Device to = was;
-    if (key_used || mouse_used) to = Device::kKeyboard;
+    if (key_used || mouse_device) to = Device::kKeyboard;
     if (pad_pressed) to = Device::kPad;
+    if (key_used || mouse_device || pad_pressed) input_device::Note(to == Device::kKeyboard);
     if (to == was) return;
     device_.store(to, std::memory_order_relaxed);
     REXLOG_INFO("BF launcher: prompts now the {}'s", to == Device::kPad ? "controller" : "keyboard and mouse");
   }
   // One press per action across the controller and the keyboard: Steam's desktop layout types keys for a controller,
   // so the same action from the other device within 0.25 s is the same press (King Kong's rule).
+  // 17 Dec 2026 (TekRantGaming: "the controller functionality in the server browser is maintained extremely well, as
+  // the game's primarily played with a controller"): a direction held on the controller repeats, as a held arrow key
+  // does (after 0.38 s, then 13 a second), so a long list is walked without a press per row; LT and RT, pressed
+  // past half, are a page up and down. Called with pad_mutex_ held.
+  void PadRepeat(Input& pad) {
+    const double now = MenuTime();
+    bool Input::*dirs[4] = {&Input::up, &Input::down, &Input::left, &Input::right};
+    for (int k = 0; k < 4; ++k) {
+      if (!open_ || !(last_pad_ & (1u << k))) {
+        hold_since_[k] = 0;
+        continue;
+      }
+      if (hold_since_[k] == 0) {
+        hold_since_[k] = now, hold_next_[k] = now + 0.38;
+        continue;
+      }
+      if (now >= hold_next_[k]) pad.*dirs[k] = true, hold_next_[k] = now + 0.075;
+    }
+    const bool fresh = std::chrono::steady_clock::now() - raw_pad_at_ < std::chrono::milliseconds(500);
+    const bool lt = fresh && raw_pad_.lt > 128, rt = fresh && raw_pad_.rt > 128;
+    if (lt && !trigger_held_[0]) pad.page_up = true, pad_pressed_ = true;
+    if (rt && !trigger_held_[1]) pad.page_down = true, pad_pressed_ = true;
+    trigger_held_[0] = lt, trigger_held_[1] = rt;
+  }
+
   Input MergeInput(const Input& pad, const Input& key) {
     const double now = MenuTime();
     Input out;
     int i = 0;
     for (bool Input::*m : {&Input::up, &Input::down, &Input::left, &Input::right, &Input::accept, &Input::back,
-                           &Input::prev_tab, &Input::next_tab, &Input::x, &Input::y, &Input::start, &Input::view}) {
+                           &Input::prev_tab, &Input::next_tab, &Input::x, &Input::y, &Input::start, &Input::view,
+                           &Input::page_up, &Input::page_down}) {
       bool p = pad.*m, k = key.*m;
       if (p) pad_at_[i] = now;
       if (k && now - pad_at_[i] < 0.25) k = false;
@@ -7192,13 +7570,17 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   std::atomic<Device> device_{Device::kPad};  // the UI thread (TrackDevice) and the game's pad reads (NoteMatchDevice)
   std::atomic<bool> game_flip_y_{false};      // GameFlipY: the game's own Vertical look, for the pad hook's thread
   int mouse_frames_ = 0;
+  double mouse_window_ = 0;  // TrackDevice: the quarter second the mouse's travel counts in
+  float mouse_travel_ = 0;
   // The mouse moved or clicked after the last key or controller press (TrackDevice): a pointer left resting over a
   // list is not the player's choice (the server browser's scrolling names).
   bool mouse_last_ = false;
   std::atomic<int64_t> last_input_ms_{SteadyMs()};  // the last key, mouse or controller input (IdleFor)
   bool launcher_idling_ = false;                    // PaceLauncher
   std::chrono::steady_clock::time_point launcher_next_{};
-  double pad_at_[12] = {}, key_at_[12] = {};
+  double pad_at_[14] = {}, key_at_[14] = {};
+  double hold_since_[4] = {}, hold_next_[4] = {};  // the controller's held directions (PadRepeat)
+  bool trigger_held_[2] = {};
   bool pad_pressed_ = false;  // pad_mutex_
   bool release_click_ = false;  // a test's click: the button goes up a frame later
   // A scripted test run's mouse (BF_DEV_SCRIPTED): this frame's place, the next frame's, the last frame's.
@@ -7277,7 +7659,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   double stats_taken_at_ = 0;       // the score events last taken (UpdateWalk)
   bool started_from_launcher_ = false;  // the game started from our launcher (Play, a server on Home): it signs in hidden
   ShaderProgressFn shader_progress_ = nullptr;
-  enum Sub { kSubNone, kSubRemap, kSubKeys };
+  enum Sub { kSubNone, kSubRemap, kSubKeys, kSubGfxImage, kSubGfxLighting, kSubGfxEffects, kSubGfxAdvanced };
+  static bool GfxSub(int sub) { return sub >= kSubGfxImage && sub < kSubGfxImage + kGfxPages; }
   int tab_ = 0;          // the settings' tab (kTabDisplay...)
   Sub sub_ = kSubNone;   // a page under Controls
   float scroll_ = 0;     // the settings' rows scrolled up by
@@ -7645,6 +8028,44 @@ void NewInstallDefaults(Settings& settings) {
     settings.Save();
     if (stock) REXLOG_INFO("BF settings: Fast clouds on, as the {} preset has it now", chosen);
   }
+  // The settings cleanup (16 Dec 2026; TekRantGaming's answer: "players still on an unchanged stock preset are moved to
+  // the new presets once"): a player whose settings are one of 0.4.8's presets as it set them (GraphicsPresets0481,
+  // the last one chosen) has its new one (GraphicsPresets), with this GPU's best temporal upscaler from Medium up
+  // (BestTemporal; AMD FSR 3.1 until the GPU's upscalers are known, then theirs: temporal_auto). Anyone who changed a
+  // row keeps every setting. Before the renderer starts, so nothing waits for the next start. A run without a settings
+  // file writes none here.
+  if (settings.Get("presets_v2", "").empty() && !settings.values.empty() && !REXCVAR_GET(server)) {
+    const std::string chosen = settings.Get("graphics_preset", "");
+    bool stock = false;
+    for (const GraphicsPreset& p : GraphicsPresets0481()) {
+      if (chosen != p.name) continue;
+      stock = true;
+      for (const auto& [name, value] : p.settings)
+        stock = stock && PresetValueMatches(name, settings.Get(std::string("cvar.") + name, ""), value);
+    }
+    if (stock) {
+      for (const GraphicsPreset& p : GraphicsPresets()) {
+        if (chosen != p.name) continue;
+        for (const auto& [name, value] : p.settings) {
+          std::string v = value;
+          if (v == kBestTemporal) {
+            bool guessed = false;
+            v = BestTemporal(settings.Get("temporal_support", ""), settings.Get("temporal_support_gpu", ""), &guessed);
+            if (guessed) settings.values["temporal_auto"] = "1";
+          }
+          // NVIDIA NIS where it was the player's FSR 1 stays (both are the preset's spatial upscaler).
+          if (std::string(name) == "native_x_renderer_scaling" && v == "fsr" &&
+              settings.Get("cvar.native_x_renderer_scaling", "") == "nis")
+            continue;
+          settings.values[std::string("cvar.") + name] = v;
+        }
+      }
+    }
+    settings.values["presets_v2"] = "1";
+    settings.Save();
+    REXLOG_INFO("BF settings: the new graphics presets (settings cleanup): {}", stock ? "the " + chosen + " preset moved to its new settings"
+                                                                                    : std::string("kept (no stock preset)"));
+  }
   if (REXCVAR_GET(server) || !settings.Get("launcher_setup", "").empty() || !settings.Get("install_defaults", "").empty())
     return;
   const std::string start = rex::cvar::GetFlagByName("window_start");
@@ -7672,6 +8093,15 @@ void NewInstallDefaults(Settings& settings) {
   // 0.4.8's graphics defaults (above); Soft shadows and SSR on, as these defaults are the High preset's kind. The first
   // start's auto detect then applies its preset (TierSettings), which sets both for a slower PC.
   for (const auto& [key, value] : GraphicsDefaults048(true)) settings.values[key] = value;
+  // Since the settings cleanup (16 Dec 2026): a new install starts as the High preset (its best temporal upscaler once
+  // the GPU's are known: temporal_auto); the first start's auto detect lowers it on a slower PC (TierSettings).
+  for (const GraphicsPreset& p : GraphicsPresets()) {
+    if (std::string(p.name) != "High") continue;
+    for (const auto& [name, value] : p.settings)
+      settings.values[std::string("cvar.") + name] = value == std::string(kBestTemporal) ? "fsr" : value;
+  }
+  settings.values["temporal_auto"] = "1";
+  settings.values["presets_v2"] = "1";
   settings.values["fullscreen_mode"] = "desktop";  // Borderless (a test window stays a window)
   if (!test_window) settings.values["fullscreen"] = "on";
   settings.values["install_defaults"] = "9";  // 0.4.8.1's: nothing to move (above)
@@ -7701,11 +8131,161 @@ static bool SettingsFileMayChange(const std::string& name) {
   return true;
 }
 
+// The player's own GPU choice (vulkan_device: the command line, else the settings file), -1 when the game chooses.
+static int PlayerVulkanDevice(const Settings& settings) {
+  int chosen = std::atoi(rex::cvar::GetFlagByName("vulkan_device").c_str());
+  if (chosen < 0 || rex::cvar::GetFlagByName("vulkan_device").empty())
+    chosen = std::atoi(settings.Get("cvar.vulkan_device", "-1").c_str());
+  return chosen;
+}
+
+// The recommended settings for this PC (TekRantGaming, 17 Dec 2026: "I want the game to automaticly launch with the
+// recommended settings slected on first start up from a new install and this one time if players update to this
+// version ... if a user changes it it will be saved and let them use thos settings anyways we don't need a warning or
+// a popup"). Once per revision of the table (recommended_rev against its "revision" line, never the version string, so
+// test builds and later hotfixes do not move anyone again): the preset the table gives this PC (hardware_info.h), every
+// setting the preset owns as it sets them (GraphicsPresets), and graphics_preset named, so the Graphics page shows it
+// chosen. A new install (NewInstallDefaults has just written its defaults) and an update alike, before the window and
+// the renderer exist, so the first frame and the shader page's pipelines are the recommended preset's. Nothing else
+// changes: display mode, resolution, monitor, frame rate and VSync, the settings no preset owns (Transparent edges,
+// Animation smoothing, sharpness, AO strength, HD textures above Low, field of view, motion blur), accessibility,
+// controls, audio, language, name and account. No message: the Graphics page marks the preset "Recommended for your
+// hardware". A run without a settings file (a test window's) writes none here.
+// The picture this start shows, in pixels, for the recommendation (recommended_settings.h): in fullscreen (the settings'
+// own, or a new install's, which NewInstallDefaults makes fullscreen) the monitor's desktop or the exclusive mode's
+// size; a window its size times the desktop's scaling, never above the desktop. Asked only on the start that applies
+// the recommendation (SDL's video is started and stopped for it: the window does not exist yet).
+static void StartPicture(const Settings& settings, int* w, int* h, bool* fill) {
+  const std::string start = rex::cvar::GetFlagByName("window_start");
+  const bool test_window = start == "background" || start == "hidden";
+  const auto fs = settings.values.find("fullscreen");
+  const bool full = fs != settings.values.end() ? fs->second == "on"
+                    : test_window                ? rex::cvar::GetFlagByName("fullscreen") == "true"
+                                                 : true;
+  const int monitor = std::atoi(settings.Get("monitor", rex::cvar::GetFlagByName("monitor")).c_str());
+  int dw = 0, dh = 0;
+  float scale = 1.0f;
+  rex::ui::DesktopPixelsAnyTime(monitor, &dw, &dh, &scale);
+  *w = dw, *h = dh;
+  if (full) {
+    int mw = 0, mh = 0;
+    const std::string mode = settings.Get("fullscreen_mode", "desktop");
+    if (mode != "desktop" && std::sscanf(mode.c_str(), "%dx%d", &mw, &mh) == 2 && mw > 0 && mh > 0) *w = mw, *h = mh;
+  } else {
+    int ww = std::atoi(settings.Get("window_width", rex::cvar::GetFlagByName("window_width")).c_str());
+    int wh = std::atoi(settings.Get("window_height", rex::cvar::GetFlagByName("window_height")).c_str());
+    if (ww <= 0 || wh <= 0) ww = 1280, wh = 720;  // the SDK's own window (ui_system.cpp) when none is set
+    {
+      *w = int(std::lround(ww * double(scale))), *h = int(std::lround(wh * double(scale)));
+      if (dw > 0 && dh > 0) *w = std::min(*w, dw), *h = std::min(*h, dh);
+    }
+  }
+  const std::string f = settings.Get("cvar.native_x_renderer_fill_screen", "");
+  *fill = f.empty() ? REXCVAR_GET(native_x_renderer_fill_screen) : f == "true";
+  REXLOG_INFO("BF recommended: this start shows {} x {} ({}; the desktop {} x {} at {:.0f}% scaling{})", *w, *h,
+              full ? "fullscreen" : "a window", dw, dh, scale * 100.0f, *fill ? ", Fill screen" : "");
+}
+
+static void ApplyRecommendedOnce(Settings& settings) {
+  if (REXCVAR_GET(server)) return;
+  const recommended::Recommendation& rec = ThisPcRecommendation(PlayerVulkanDevice(settings));  // (logs it, every start)
+  const recommended::Table& table = RecommendedTable();
+  if (settings.values.empty() || table.revision <= 0) return;
+  const int done = std::atoi(settings.Get("recommended_rev", "0").c_str());
+  if (done >= table.revision) return;
+  const GraphicsPreset* preset = nullptr;
+  for (const GraphicsPreset& p : GraphicsPresets())
+    if (std::string(p.name) == recommended::kPresetNames[rec.preset]) preset = &p;
+  if (!preset) return;
+  const std::string from = settings.Get("last_version", "");
+  const std::string was_preset = settings.Get("graphics_preset", "");
+  std::string changed;
+  for (const auto& [name, value] : preset->settings) {
+    std::string v = value;
+    if (v == kBestTemporal) {
+      bool guessed = false;
+      v = BestTemporal(settings.Get("temporal_support", ""), settings.Get("temporal_support_gpu", ""), &guessed);
+      if (guessed) settings.values["temporal_auto"] = "1";  // the GPU's own once it has answered (NoteTemporalSupport)
+      else settings.values.erase("temporal_auto");
+    }
+    // NVIDIA NIS where it was the player's FSR 1 stays (both are the preset's spatial upscaler, PresetValueMatches).
+    if (std::string(name) == "native_x_renderer_scaling" && v == "fsr" &&
+        settings.Get("cvar.native_x_renderer_scaling", "") == "nis")
+      continue;
+    // The upscaler's mode for this screen (Quality, or deeper on a bigger screen: Recommend).
+    if (std::string(name) == "bf_temporal_mode" || std::string(name) == "bf_upscaler_mode") v = rec.mode;
+    const std::string key = std::string("cvar.") + name;
+    const std::string was = settings.Get(key, "");
+    if (!PresetValueMatches(name, was, v)) changed += fmt::format("{}{} {} -> {}", changed.empty() ? "" : ", ", name,
+                                                                   was.empty() ? "(default)" : was, v);
+    settings.values[key] = v;
+  }
+  settings.values["graphics_preset"] = preset->name;
+  settings.values["recommended_rev"] = std::to_string(table.revision);
+  settings.Save();
+  REXLOG_INFO("BF recommended: {}: the {} preset for this PC at {} x {}, the upscaler at {}, once (revision {}; the "
+              "preset was {}); changed: {}",
+              from.empty() ? std::string("a new install") : "an update from " + from, preset->name, rec.out_w,
+              rec.out_h, rec.mode, table.revision, was_preset.empty() ? std::string("none chosen") : was_preset,
+              changed.empty() ? std::string("nothing") : changed);
+}
+
+// With the temporal upscalers not offered (kTemporalUpscalers false; 18 Dec 2026, 0.4.8.12): a settings file that still
+// chose one (the 0.4.8.12 test builds offered them, and their presets took one from Medium up) moves to AMD FSR 1 at
+// the same drawn size, so the picture costs what it did and its preset still reads as one: the temporal upscaler Off;
+// with the spatial upscaler at Bilinear (the display's resolution, as a temporal upscaler had it) AMD FSR 1 at the
+// temporal mode's nearest (Quality, Balanced, Performance; Native AA and TAA stay at the display's resolution); frame
+// generation off (it needs a temporal upscaler). Once per file: nothing is left to move after. A run without a settings
+// file writes none here.
+static void DropTemporalUpscalers(Settings& settings) {
+  if (kTemporalUpscalers || REXCVAR_GET(server) || settings.values.empty()) return;
+  const std::string t = settings.Get("cvar.bf_temporal", "");
+  const bool temporal = t == "fsr4" || t == "fsr" || t == "dlss" || t == "xess" || t == "taa";
+  const bool fg = settings.Get("cvar.native_x_renderer_frame_generation", "") == "true";
+  if (!temporal && !fg) return;
+  std::string moved;
+  if (temporal) {
+    const std::string mode = settings.Get("cvar.bf_temporal_mode", "native");
+    const std::string fsr1 = mode == "quality" || mode == "ultra_quality" || mode == "ultra_quality_plus" ? "quality"
+                             : mode == "balanced"                                                    ? "balanced"
+                             : mode == "performance" || mode == "ultra_performance"                  ? "performance"
+                                                                                                     : "";
+    settings.values["cvar.bf_temporal"] = "off";
+    const std::string scaling = settings.Get("cvar.native_x_renderer_scaling", "bilinear");
+    if (t != "taa" && !fsr1.empty() && (scaling == "bilinear" || scaling.empty())) {
+      settings.values["cvar.native_x_renderer_scaling"] = kPresetUpscaler;
+      settings.values["cvar.bf_upscaler_mode"] = fsr1;
+      moved = fmt::format("{} {} -> AMD FSR 1 at {}", t, mode, fsr1);
+    } else {
+      moved = fmt::format("{} {} -> off (the display's resolution)", t, mode);
+    }
+  }
+  if (fg) {
+    settings.values["cvar.native_x_renderer_frame_generation"] = "false";
+    moved += moved.empty() ? "frame generation off" : ", frame generation off";
+  }
+  settings.Save();
+  REXLOG_INFO("BF upscaler: the temporal upscalers are not offered in this version: {}", moved);
+}
+
 void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   Settings settings;
   settings.path = user_dir / "bf1943-settings.txt";
   settings.Load();
+  DropTemporalUpscalers(settings);
+  // This PC's hardware first (the player's own GPU choice counts), so every preset below takes the table's upscaler;
+  // on the start that applies the recommendation, with the screen this start shows (StartPicture).
+  if (!REXCVAR_GET(server)) {
+    if (std::atoi(settings.Get("recommended_rev", "0").c_str()) < RecommendedTable().revision) {
+      int w = 0, h = 0;
+      bool fill = true;
+      StartPicture(settings, &w, &h, &fill);
+      SetStartPicture(w, h, fill);
+    }
+    ThisPcRecommendation(PlayerVulkanDevice(settings));
+  }
   NewInstallDefaults(settings);
+  ApplyRecommendedOnce(settings);
 #if defined(BF_DEV_TOOLS)
   // BF_BENCH_PRESET=<Potato|Low|Medium|High|Ultra> (benchmarks, tools/bench): that graphics preset, as choosing it on
   // the Graphics page does (GraphicsPresets), saved in this user folder's settings before they are applied below.
@@ -7718,7 +8298,11 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
     bool found = false;
     for (const GraphicsPreset& p : GraphicsPresets()) {
       if (!same(p.name, want)) continue;
-      for (const auto& [name, value] : p.settings) settings.values[std::string("cvar.") + name] = value;
+      for (const auto& [name, value] : p.settings)
+        settings.values[std::string("cvar.") + name] =
+            value == std::string(kBestTemporal)
+                ? BestTemporal(settings.Get("temporal_support", ""), settings.Get("temporal_support_gpu", ""))
+                : value;
       settings.values["graphics_preset"] = p.name;
       settings.Save();
       REXLOG_INFO("BF settings: graphics preset {} (BF_BENCH_PRESET)", p.name);
@@ -7788,7 +8372,7 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
                                                      aa.rfind("cmaa", 0) == 0
                                                  ? aa
                                                  : "fxaa");
-    rex::cvar::SetFlagByName("native_x_renderer_frame_generation", "false");
+    // (16 Dec 2026: frame generation is an option again, the Frame generation row; it stays as saved.)
   }
   // The Upscaler (ApplyUpscaler): the sharpness as the settings and the command line give it is the one for Off.
   if (!REXCVAR_GET(server)) {
