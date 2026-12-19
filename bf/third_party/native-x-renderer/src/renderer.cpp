@@ -189,6 +189,14 @@ REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_mid, -1.0, "NativeXRenderer",
                       "The middle clouds' cover (altocumulus, altostratus), 0 to 1; below 0, the weather's (D654)");
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_cloud_high, -1.0, "NativeXRenderer",
                       "The high clouds' cover (cirrus, cirrostratus), 0 to 1; below 0, the weather's (D654)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_aurora, 0.0, "NativeXRenderer",
+                      "The aurora in the night sky, 0 none, 0.2 a quiet low arc, 1 surging and pulsing curtains over the "
+                      "whole sky (D658, D661)");
+REXCVAR_DEFINE_INT32(native_x_renderer_date, 0, "NativeXRenderer",
+                     "The day of 1943 the sky is for, 1 to 365: the sun's real path and the moon's, with its phase that "
+                     "night; 0 none, the sun as before and the moon always full (D662)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_latitude, 19.3, "NativeXRenderer",
+                      "The sky's latitude, degrees north (the game sets the map's own; D662)");
 // D298: the rain where the rain cloud is and the ground's wetness from it (the sky's rain map). Not synced to the match.
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_rain_here, -1.0, "NativeXRenderer",
                       "The rain falling everywhere, 0 none to 1 heavy; below 0, where the rain clouds and the storm are (D298)");
@@ -1493,6 +1501,7 @@ std::unique_ptr<DrawPath> g_draw;  // created on the first draw (it needs the tr
 // as the game's (Wake Island's is 35 degrees up: 16:00), and the azimuth that puts it there at that hour, so that
 // at that hour the sky, the light and the game's own shadows agree.
 float SkyNoonAzimuth() {
+  if (SkyDated()) return 0.0f;  // D662: SkyLight::sun_turn then holds the sun's whole azimuth
   const float set = float(REXCVAR_GET(native_x_renderer_sun_azimuth));
   if (set >= 0.0f) return set;
   float dir[3];
@@ -3140,6 +3149,9 @@ void ExecuteDraw(const Command& c) {
                     float(REXCVAR_GET(native_x_renderer_cloud_deck_depth)), float(REXCVAR_GET(native_x_renderer_cloud_shear)));  // D297
       SetCloudLayers(REXCVAR_GET(native_x_renderer_cloud_weather), float(REXCVAR_GET(native_x_renderer_cloud_mid)),
                      float(REXCVAR_GET(native_x_renderer_cloud_high)));  // D654
+      SetAurora(float(REXCVAR_GET(native_x_renderer_aurora)));  // D658
+      SetSkyDate(world.day_night ? int(REXCVAR_GET(native_x_renderer_date)) : 0,
+                 float(REXCVAR_GET(native_x_renderer_latitude)), world.hour);  // D662
       SetOvercastLight(float(REXCVAR_GET(native_x_renderer_overcast_light)));  // D295
       // D317: the Christmas event's preset sets the snow's state quantities while it is on (christmas.h).
       float temperature = float(REXCVAR_GET(native_x_renderer_temperature));
@@ -3263,6 +3275,12 @@ void ExecuteDraw(const Command& c) {
           light.turn = true;
           light.azimuth = (SkyNoonAzimuth() - at.sun_turn + (moon ? 180.0f : 0.0f)) * rad;
           light.elevation = std::max(moon ? -at.sun_elevation : at.sun_elevation, 5.0f) * rad;
+          if (moon && SkyDated()) {  // D662: the moon where it is
+            float to[3], power = 1.0f;
+            NightLightFrom(world.hour, to, power);
+            light.azimuth = std::atan2(to[0], to[2]);
+            light.elevation = std::max(std::asin(std::clamp(to[1], -1.0f, 1.0f)), 5.0f * rad);
+          }
           // While it rains (sky.cpp's rain: from 55% of the weather) the shadows go steep.
           light.steep = std::clamp((world.weather - 0.55f) / 0.4f, 0.0f, 1.0f);
           // D302: and while snow falls here (its sky an overcast): the snow's cover then keeps off what is under
@@ -7943,6 +7961,11 @@ bool ApplySunRays(HostTarget* soft) {
       // 0.65, and little of it over the moon itself (SunRays::Inputs::disc): at 0.95 the glow hid its face (run
       // moonrays2).
       strength = 0.65f * std::clamp((-at.sun_elevation - 4.0f) / 8.0f, 0.0f, 1.0f);
+      if (SkyDated()) {  // D662: from the moon where it is, none once it has set, less from a thin one
+        float power = 1.0f;
+        NightLightFrom(world.hour, to_sun, power);
+        strength *= std::clamp((power - 0.45f) / 0.55f, 0.0f, 1.0f);
+      }
       tint[0] = 0.72f, tint[1] = 0.84f, tint[2] = 1.0f;
     }
   } else {

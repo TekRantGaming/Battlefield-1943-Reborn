@@ -17883,3 +17883,77 @@ against GTAO in the same log line:
 | p4, before | 0.285 | 0.398 | 0.72 |
 
 The same within the noise: at most some 0.01 ms of the frame's 16.7. Every run held its 60 frames a second.
+
+## D658: the aurora in the night sky (2026-12-16)
+
+**Asked for:** "We should also look at implementing aroura borealis and weather for extreme cold locations such as
+Antarctica, Russia, and mountain areas"; then eight photographs of real ones, and "Their shape are quite random. I'm not
+sure if anyone has studied patterns for aurora".
+
+**They have been.** Where a band lies is chance, its sizes are not:
+
+| | Published | Here |
+|---|---|---|
+| Width of a quiet band | 18 km on average, 9 the spread, hardly any under 8 (Knudsen and others 2001, 3126 bands) | wide when weak, narrower when strong |
+| Spirals | 25 to 75 km across, 125 to 175 apart (Partamies and others 2001, 189 spirals) | bends of 150 km |
+| Folds, curls | about 20 km, under 10 | bends of 30 km |
+| Height of the green | brightest near 114 km | the foot at 104 to 113 km, the green brightest just above |
+| Way | along magnetic east and west | along the map's east and west |
+
+Colours from columns through six of the photographs (the light of each taken in eighths from the foot up): green 0.3, 1.0,
+0.4 at the foot, grey lavender, then violet to magenta at a third to a half of the light, fading upward; yellower at the
+horizon through the thick air.
+
+**Decision:** `native_x_renderer_aurora`, 0 (none, the default) to 1. Three bands with a faint veil round each, in the night
+sky behind the moon and the clouds, in the sea's mirror and the sky's light. Weak: wide bands low in the north. Strong:
+folded and rayed ones overhead. The bands' places, speeds and brightness are chosen. The strength goes in wind_fog_b.w.
+
+A ray meets a band between two steps, so the light of the band is summed over each step exactly; a first version that read
+the band at each step showed grain, then stripes.
+
+**Checked:** Wake Island at 23:00, runs aur_c to aur_f: 0.9, 0.5, 0.4, 0.2, 0.15 and 0, facing west, north and east; no grain or
+stripes left to see in the last, no shader errors. The sky pass with it in view, facing north: 1.2 ms more at 0.9, 1.4 at 0.4;
+at 0 nothing is computed.
+
+**Open:** no menu entry, and no map turns it on yet; that comes with the cold maps' weather.
+
+**Back:** the setting at 0, or NXR_SKY_DEFINES=NO_AURORA.
+
+## D660: the aurora without its speckle (2026-12-16)
+
+**Asked for:** "also the aurora has a rough speckle/dither on it".
+
+**Was:** each pixel's steps were shifted by chance (D658), to hide faint ribs from the steps. The shift was the speckle.
+
+**Decision:** no shift. The ribs had two causes, both taken away: a band's light was read at one end or the middle of a step,
+now at the middle of the light that lies in the step; and near the horizon a step passed over whole small folds and rays,
+which now fade where the step is too wide for them. 40 steps (36 before).
+
+**Checked:** outside the game, two views, what is left of the ribs from one row to the next (thousandths of the
+brightness): 1.6 and 1.4 with D658's way unshifted, 0.7 and 0.8 so with 36 steps, 0.6 and 0.7 with 44. Wake Island at
+23:00, facing north, runs aur_g and aur_h: smooth, no shader errors, 1.3 ms more in the sky pass at 0.9.
+
+**Back:** the setting at 0, or NXR_SKY_DEFINES=NO_AURORA.
+
+## D661: the aurora as a setting, with surges and pulses (16 Dec 2026)
+
+The user: "just have a setting for it in Weather. Doesn't need a weather type to be used", with "surges and pulses; add settings
+from calm to radical (keep it realistic though)". An Aurora row in the F9 menu (Off, Calm, Moderate, Strong, Extreme), any weather
+type, off by default, sent by the match's host. A surge runs west at 2 km/s; pulsing patches have a period of about 8 s (published
+measurements). The strength of each level is chosen, not measured. The old, steady aurora: NXR_SKY_DEFINES=STEADY_AURORA.
+
+## D662: the night sky from real data (16 Dec 2026)
+
+The user: "shade the moon for it's phases so it's not always a full moon, and change the sun and moon's azimuth based on month of
+year". Stars from the Bright Star Catalogue and the moon's face from NASA's picture (data/sky), turned by the hour, the date and
+the map's latitude. A Date row in the F9 menu: a day of 1943, or Off (the sun as before, the moon
+full and opposite it). How dark a night without a moon gets: "Something in-between" (the light's share 0.45 to 1 is chosen). The old
+sky: NXR_SKY_DEFINES=OLD_NIGHT_SKY. See D663 for the in-game checks.
+
+## D663: the Moon's and the stars' way round (16 Dec 2026)
+
+The map's positive X points west, while PlaceSky uses east. X is reversed for the dated Sun, Moon and lunar pole, and the view ray
+turned back before it goes into the star map. The Moon's picture is read with its longitude reversed, so its face is not mirrored and
+the light still comes from the Sun. The unlit part of the Moon hides the stars but leaves the air in front of it; the halo goes with
+the square of the lit share (chosen). Checked against 1943: full on 16 August at midnight; on 5 August at 19:30 a crescent in the
+west, 22% lit. A Milky Way was tried in three forms and left out (the user, 19 Dec 2026).

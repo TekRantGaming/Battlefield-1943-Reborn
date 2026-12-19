@@ -204,6 +204,14 @@ void EncodeClimate(std::string& out, const Climate& c) {
   out += char(c.level >= 0 && c.level < kLevelCount ? c.level : kLevelCustom);
   PutBE32(out, c.temperature);
   PutBE32(out, c.dust);
+  out += char(std::clamp(c.aurora, 0, kAuroraLevels - 1));
+  const int date = std::clamp(c.date, 0, 365);
+  out += char(date >> 8), out += char(date & 0xFF);
+}
+
+float AuroraStrength(int level) {
+  static constexpr float kStrength[kAuroraLevels] = {0.0f, 0.2f, 0.45f, 0.7f, 1.0f};
+  return kStrength[std::clamp(level, 0, kAuroraLevels - 1)];
 }
 
 bool DecodeClimate(const uint8_t* buf, size_t n, size_t at, Climate& c) {
@@ -213,6 +221,8 @@ bool DecodeClimate(const uint8_t* buf, size_t n, size_t at, Climate& c) {
   c.level = level < kLevelCount ? level : int(kLevelCustom);
   c.temperature = std::clamp(GetBE32(buf + at + 2), -60.0f, 60.0f);
   c.dust = std::clamp(GetBE32(buf + at + 6), 0.0f, 1.0f);
+  if (n - at > kClimateBytes) c.aurora = std::min(int(buf[at + kClimateBytes]), kAuroraLevels - 1);
+  if (n - at >= kClimateBytes + 3) c.date = std::min(int(buf[at + kClimateBytes + 1]) << 8 | int(buf[at + kClimateBytes + 2]), 365);
   return true;
 }
 

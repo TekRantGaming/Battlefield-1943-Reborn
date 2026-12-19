@@ -127,6 +127,10 @@ REXCVAR_DEFINE_DOUBLE(bf_world_temperature, 15.0, "BF1943/World",
                       "The match's air temperature, degrees C: under about 2 what falls is snow (all of it under -1)");
 REXCVAR_DEFINE_DOUBLE(bf_world_dust, 0.0, "BF1943/World",
                       "The match's dust in the air, 0 none to 1 a sandstorm (kept and sent; not drawn yet)");
+REXCVAR_DEFINE_INT32(bf_world_aurora, 0, "BF1943/World",
+                     "The match's aurora in the night sky: 0 off, 1 calm, 2 moderate, 3 strong, 4 extreme (D661)");
+REXCVAR_DEFINE_INT32(bf_world_date, 0, "BF1943/World",
+                     "The match's date, a day of 1943 (1 to 365), for the sun's path, the moon and the stars; 0 none (D662)");
 // Night Ops and Daybreak in a Custom Match (TekRantGaming, 27 Nov 2026: "custom match screen parity in settings ... a
 // toggle for daybreak and nightops presets like the servers have"): the match runs the event's schedule as the server
 // package's host does (server/gmhost.py World: NIGHT_OPS_STAGES, DAYBREAK_STAGES), and says so to every player's game.
@@ -773,10 +777,10 @@ class Host {
   }
   std::string ClimateSaid() const {
     const auto& c = world.climate;
-    return fmt::format("weather preset {}, temperature {:.1f} C, dust {:.0f}%",
+    return fmt::format("weather preset {}, temperature {:.1f} C, dust {:.0f}%, aurora {}, date {}",
                        c.line == ::weathersphere::kLineCustom ? std::string("none")
                                                                : ::weathersphere::PresetId(c.line, c.level),
-                       c.temperature, c.dust * 100);
+                       c.temperature, c.dust * 100, c.aurora, c.date);
   }
   std::string WorldSaid() const {
     return fmt::format("day and night {}, {:.1f} h, a day in {:.0f} min, clouds {:.0f}% at rate {:.0f}%, weather {:.0f}%, "
@@ -967,6 +971,8 @@ class Host {
       ::weathersphere::PresetFromId(REXCVAR_GET(bf_world_weather_preset), world.climate.line, world.climate.level);
       world.climate.temperature = float(std::clamp(REXCVAR_GET(bf_world_temperature), -60.0, 60.0));
       world.climate.dust = float(std::clamp(REXCVAR_GET(bf_world_dust), 0.0, 1.0));
+      world.climate.aurora = std::clamp(int(REXCVAR_GET(bf_world_aurora)), 0, ::weathersphere::kAuroraLevels - 1);
+      world.climate.date = std::clamp(int(REXCVAR_GET(bf_world_date)), 0, 365);
       world.event = std::clamp(REXCVAR_GET(bf_world_event), 0, 3);
       world.weather_system = world.base_weather_system = REXCVAR_GET(bf_world_weather_system);
       world.base_wind = world.wind, world.base_rate = world.rate, world.base_cloud_height = world.cloud_height;
@@ -1049,7 +1055,11 @@ class Host {
     }
     const double dt = std::chrono::duration<double>(now - world.at).count();
     world.at = now;
-    if (world.day_night && world.day_minutes > 0) world.hour = std::fmod(world.hour + dt / (world.day_minutes * 60) * 24, 24.0);
+    if (world.day_night && world.day_minutes > 0) {
+      const double hour = world.hour + dt / (world.day_minutes * 60) * 24;
+      if (hour >= 24.0 && world.climate.date > 0) world.climate.date = world.climate.date % 365 + 1;  // D662: midnight
+      world.hour = std::fmod(hour, 24.0);
+    }
     world.seconds += dt;
     // D213: the clouds form and change faster under the storm, 1 to 3 times the rate set (native-x-renderer's
     // storm.h RateFactor: the players' games run their clock on between answers the same way).
@@ -1140,7 +1150,8 @@ class Host {
         if (::weathersphere::DecodeClimate(reinterpret_cast<const uint8_t*>(data.data()), data.size(), at, climate)) {
           const bool changed = climate.line != world.climate.line || climate.level != world.climate.level ||
                                std::abs(climate.temperature - world.climate.temperature) > 0.05f ||
-                               std::abs(climate.dust - world.climate.dust) > 0.005f;
+                               std::abs(climate.dust - world.climate.dust) > 0.005f ||
+                               climate.aurora != world.climate.aurora || climate.date != world.climate.date;
           world.climate = climate;
           if (changed) Note(fmt::format("world: {} set {}", name.empty() ? "an admin" : name, ClimateSaid()));
         }

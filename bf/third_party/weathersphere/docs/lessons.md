@@ -604,3 +604,24 @@ sky has its place on a map. Then put our own pattern through the same view and t
 
 **Lesson:** judge a flat layer from above, not in perspective. Compare ratios and how detail grows with size first: they
 hold even when the camera's zoom or the cloud's height is only roughly known.
+
+## The aurora's grain and stripes
+
+**What went wrong:** the aurora's thin bands were read at points along the ray. Where the steps were wider than a band, some
+pixels hit it and others missed: grain with random steps, stripes with even ones. The bands were also far thinner than
+real ones.
+
+**Fix:** between two steps the ray crosses the band from one side to the other, so take the band's light between those two
+places from its sum, not from a point. Rays finer than a step fade out. The widths are the published ones.
+
+**Lesson:** for a thin sheet, add up what lies between the steps; more steps or more noise only change the fault's look.
+
+The last faint ribs were first hidden with a random shift of the steps, and that showed as speckle. Reading the colour at
+the middle of the light within each step, and fading what is finer than a step, took them away with no shift at all.
+
+## Brown clouds at night
+
+**What went wrong:** the high clouds had a fixed neutral grey as their least light at night. Beside blue moonlit clouds a
+neutral grey looks brown.
+
+**Lesson:** a floor of light needs the colour of the light there is, never plain grey.

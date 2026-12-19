@@ -218,6 +218,7 @@ target_link_libraries(native_x_renderer PRIVATE weathersphere::host)
 # WeatherSphere's Rust core through its C interface (weathersphere.h): the sky's CPU maths, the noise, the storm and
 # the lightning (layout plan step 6; sky.cpp, storm.h).
 target_link_libraries(native_x_renderer PRIVATE weathersphere::ffi)
+target_link_libraries(native_x_renderer PRIVATE weathersphere::port)  # D662: port/celestial.h
 # SMAA (thirdparty/smaa, MIT): its lookup textures are headers, and its shader source is compiled at startup
 # (src/aa.cpp), so it is embedded as a string, regenerated when the file changes.
 set(_nxr_smaa_hlsl "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/smaa/SMAA.hlsl")

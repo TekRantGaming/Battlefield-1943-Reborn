@@ -261,9 +261,30 @@ and the moon. The time of day turns the sun and the moon and blends the colours 
 - `native_x_renderer_sky_exposure` (3.0) is the sky's brightness; `native_x_renderer_sun_azimuth` (-1: from the game's
   own sun) where the sun stands at noon.
 
-The night sky first had a style of each level's own (D169: stars, the Milky Way, a moon, per map). That was taken out
-on 16 Nov with the old night look (D176); the renderer's sky now gives the night its stars and moon, and the night's
-lamps stay (see [GRAPHICS-UPGRADES.md](GRAPHICS-UPGRADES.md)).
+## The night sky
+
+Enable **Weather** and **Day and night** on the host to see the renderer's sky. With Weather off, the match
+uses the original sky even if the client enabled the renderer's sky before joining.
+
+The sky turns with the hour and the map's latitude. Wake Island is at 19.3° N, Iwo Jima at 24.8° N,
+Guadalcanal at 9.4° S and the Coral Sea at 15° S. The star map keeps 8,091 stars from the Bright Star
+Catalogue. NASA imagery supplies the Moon's surface. See the
+[sky data credits](../bf/third_party/weathersphere/data/sky/NOTICE.md).
+
+In **F9 → Date**, choose a day of 1943 to set the Sun's path, the star field and the Moon's approximate
+position and phase. With Date off, the Sun follows its usual path and a full Moon stays opposite it.
+A thin Moon or one below the horizon leaves some light for play. The chosen minimum is 45% of full
+strength for the main night light.
+
+The host accepts `bf_world_date` or `--date` (0 for Off, 1–365 for the day of the year). On Wake Island,
+try these match host options with a clear sky.
+
+| Local time | Host options | What to look for |
+| --- | --- | --- |
+| 5 August, 19:30 | `--weather-system --day-night --date 217 --time 19.5 --cloud-cover 0` | A crescent about 22% lit in the west |
+| 16 August, midnight | `--weather-system --day-night --date 228 --time 0 --cloud-cover 0` | A full Moon high in the south |
+
+For a renderer comparison, set `NXR_SKY_DEFINES=OLD_NIGHT_SKY` before launch.
 
 ## The clouds
 
@@ -317,6 +338,22 @@ Since D655 the cirrus is drawn as plumes of short fibres with clear sky between,
 height: after sunset the low clouds go dark first and the cirrus last, through gold, peach and pink.
 Since D656 and D657 the fibres have the shape and size measured from photographs and Landsat pictures.
 `NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES`, `OLD_CIRRUS`, `OLD_SUNSET` and `OLD_CLOUD_FADE` bring back the earlier looks.
+
+## The aurora
+
+With Weather enabled, **F9 → Aurora** works with any weather type. The host can also set
+`bf_world_aurora` or `--aurora` from 0 to 4.
+
+| Value | Setting | Appearance at night |
+| --- | --- | --- |
+| 0 | Off (default) | Leaves the player's own aurora setting in effect |
+| 1 | Calm | A low green arc in the north |
+| 2 | Moderate | Bands of rays |
+| 3 | Strong | Folded curtains with red tops and travelling surges |
+| 4 | Extreme | Curtains overhead, pink lower edges and patches pulsing about every eight seconds |
+
+The renderer's own `native_x_renderer_aurora` uses a strength from 0 to 1. Set
+`NXR_SKY_DEFINES=STEADY_AURORA` before launch to compare the earlier steady bands.
 
 ## The storm: a thunderstorm or a hurricane
 

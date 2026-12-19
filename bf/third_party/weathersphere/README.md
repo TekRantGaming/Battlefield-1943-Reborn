@@ -12,7 +12,7 @@ Engine-agnostic by design:
   renderer's constant blocks: see "Constant blocks" below).
 - `shaders/lib` - the shader maths as GLSL functions; `shaders/vulkan` (and later `shaders/godot`) the per-engine
   entries. See "Shaders" below.
-- `backends/` - one per engine (Diligent first; Godot next). `backends/diligent` holds Battlefield 1943 Reborn's
+- `backends/` - one per engine (Diligent first; Godot next; Bevy planned, see [docs/bevy.md](docs/bevy.md)). `backends/diligent` holds Battlefield 1943 Reborn's
   GPU passes over DiligentCore that are wholly WeatherSphere's (the sun rays, the ground fog's fluid, the cloud mass),
   compiled into the engine's own target by `weathersphere_diligent_backend(<target> HOST_INCLUDE <dir>)`
   (`cmake/WeatherSphereDiligent.cmake`). For now they still include the engine's GLSL compiler (`glsl.h`) and logging

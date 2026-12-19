@@ -25,6 +25,84 @@ vec3 stars(vec3 rd) {
   return tint * smoothstep(0.2, 0.02, d) * mag * mag * twinkle * 2.2;
 #endif
 }
+#ifndef OLD_NIGHT_SKY
+// D662: the two halves of the octahedral star map.
+vec2 star_fold(vec2 p) {
+  return (1.0 - abs(p.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(p, vec2(0.0)));
+}
+vec3 night_rotate(vec3 rd) {
+  vec3 v = vec3(rd.z, rd.y, -rd.x);  // D663: north, up, east in the map's frame.
+  vec4 q = night_sky;
+  return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+// The round spot's shares over the neighbouring pixels add to one.
+float star_share(vec2 at, vec2 dx, vec2 dy, float radius) {
+  vec2 f = at - round(at);
+  float sum = 0.0;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      vec2 d = f + vec2(x, y);
+      vec2 a = dx * d.x + dy * d.y;
+      float w = max(0.0, 1.0 - dot(a, a) / (radius * radius));
+      sum += w * w;
+    }
+  }
+  vec2 a = dx * at.x + dy * at.y;
+  float w = max(0.0, 1.0 - dot(a, a) / (radius * radius));
+  return w * w / max(sum, 1e-6);
+}
+vec3 night_stars(vec3 rd, float rd_px, vec3 ray_dx, vec3 ray_dy) {
+  const float kStarGain = 2.2, kFluxPower = 0.5;  // chosen
+  if (night_moon.w < 0.5) return stars(rd);
+  vec3 v = night_rotate(rd);
+  vec3 light = vec3(0.0);
+  int n = textureSize(starTex, 0).x;
+  if (n > 1 && abs(dot(rd, cross(ray_dx, ray_dy))) > 1e-16) {
+    vec2 p = v.xy / dot(abs(v), vec3(1.0));
+    if (v.z < 0.0) p = star_fold(p);
+    ivec2 cell = clamp(ivec2((p * 0.5 + 0.5) * float(n)), ivec2(0), ivec2(n - 1));
+    vec3 ex = night_rotate(ray_dx), ey = night_rotate(ray_dy);
+    vec3 axis = normalize(ex), other = cross(v, axis);
+    vec2 dx = vec2(length(ex), 0.0), dy = vec2(dot(ey, axis), dot(ey, other));
+    float radius = max(0.8 * rd_px, 1e-7);  // chosen, about 1.2 pixels
+    for (int y = max(0, cell.y - 1); y <= min(n - 1, cell.y + 1); ++y) {
+      for (int x = max(0, cell.x - 1); x <= min(n - 1, cell.x + 1); ++x) {
+        vec4 star = texelFetch(starTex, ivec2(x, y), 0);
+        if (star.b <= 0.0) continue;
+        vec2 a = (vec2(x, y) + star.rg) * (2.0 / float(n)) - 1.0;
+        vec3 s = vec3(a, 1.0 - abs(a.x) - abs(a.y));
+        if (s.z < 0.0) s.xy = star_fold(a);
+        vec3 delta = normalize(s) - v;  // chord equals angle at this scale
+        if (dot(delta, delta) >= radius * radius) continue;
+        float py = dot(delta, other) / dy.y;
+        vec2 at = vec2((dot(delta, axis) - py * dy.x) / dx.x, py);
+        float share = star_share(at, dx, dy, radius);
+        float h = h21(vec2(x, y));
+        float twinkle = 1.0 + mix(0.28, 0.06, rd.y) * sin(eye.w * (2.0 + 3.0 * h) + h * 400.0);
+        vec3 tint = mix(vec3(0.78, 0.87, 1.0), vec3(1.0, 0.81, 0.62), smoothstep(-0.3, 1.8, star.a));
+        light += tint * (kStarGain * pow(star.b, kFluxPower) * share * twinkle);
+      }
+    }
+  }
+  float airmass = 1.0 / max(rd.y, 0.025);
+  light *= exp(-vec3(0.16, 0.20, 0.26) * airmass);
+  if (n == 1) light += stars(rd);
+  return light;
+}
+// D662: the near hemisphere, with the sun and the eye in the local frame.
+vec3 night_lunar_surface(vec2 uv, vec3 right, vec3 top, vec3 md, float rd_px) {
+  uv /= max(1.0, length(uv));
+  float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
+  vec3 normal = right * uv.x + top * uv.y - md * z;
+  float mu = dot(normal, normalize(sun_dir.xyz));
+  float day = smoothstep(-0.035, 0.035, mu);
+  float direct = 2.0 * max(mu, 0.0) / max(max(mu, 0.0) + z, 0.001);
+  // In the game's view cross(pole, md) points left. Reverse longitude only, keeping the light in world space.
+  vec2 st = vec2(0.5 - atan(uv.x, max(z, 1e-6)) / 6.28318531, 0.5 - asin(clamp(uv.y, -1.0, 1.0)) / 3.14159265);
+  float lod = log2(max(1.0, rd_px * 512.0 / (3.14159265 * sin(radians(1.5)) * max(z, 0.12))));
+  return textureLod(moonTex, st, lod).rgb * (direct * day);
+}
+#endif
 // The moon's face without a picture of it: a lit sphere with a few dark seas of noise.
 vec3 lunar_surface(vec2 uv) {
   float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
@@ -247,8 +325,141 @@ vec3 dusk_green(vec3 c, float sun_up) {
   return c;
 }
 #endif
+#ifndef NO_AURORA
+// D658: the aurora (the user, 16 Dec 2026: "We should also look at implementing aroura borealis", then eight photographs).
+// Three bands of light over the +z sky, with a faint veil round each. The forms' sizes are the published ones: bands 18 km
+// wide on average and hardly any under 8, spirals 125 to 175 km apart, folds of some 20 km, the green brightest at about
+// 114 km. The colours are the photographs': green at the foot, grey lavender, then violet to magenta high up, yellower
+// near the horizon through the thick air. Where the bands lie, their speeds and their brightness are chosen.
+// `strength` 0 to 1: quiet wide bands low in the sky, to narrow rayed and folded ones overhead.
+// The place across the bands (x: along them, y: across, km) under the ray's point `d` km along it at the height `h`. The
+// small folds fade where the `pace` km of a step would pass over them (D660).
+vec2 aurora_place(vec3 rd, float d, float h, float pace, float strength, float t) {
+  vec2 p = vec2(rd.x * d, rd.z * d + 0.2 * (h - 100.0));  // (the field lines lean)
+  float a = vnoise(vec2(p.x / 230.0 + t * 0.003, p.y / 230.0 + 3.1)) - 0.5;
+  float c = vnoise(vec2(p.x / 230.0 + 9.7, p.y / 230.0 - t * 0.002)) - 0.5;
+  float e = vnoise(vec2((p.x + 160.0 * a) / 75.0 - t * 0.006, p.y / 75.0 + 5.3)) - 0.5;
+  float f = vnoise(vec2(p.x / 75.0 + 2.9, (p.y + 160.0 * c) / 75.0 + t * 0.005)) - 0.5;
+  float g = vnoise(vec2(p.x / 15.0 + t * 0.03, (p.y + 30.0 * f) / 15.0 + 7.7)) - 0.5;
+  g /= 1.0 + pace * pace / 64.0;
+  return vec2(p.x + 150.0 * a + (45.0 + 50.0 * strength) * e,
+              p.y + 190.0 * c + (50.0 + 65.0 * strength) * f + (3.0 + 11.0 * strength) * g);
+}
+// The share of a band of the half width `r` km, its middle at 0, that lies between two places across it.
+float aurora_share(float v0, float v1, float r) { return abs(smoothstep(-r, r, v1) - smoothstep(-r, r, v0)); }
+// Where in a step, 0 to 1, the middle of that share's light is (D660).
+float aurora_middle(float v0, float v1, float r) {
+  float a = clamp(v0 / r, -1.0, 1.0), b = clamp(v1 / r, -1.0, 1.0);
+  float mass = (b - a) - (b * b * b - a * a * a) / 3.0;
+  float middle = abs(mass) > 0.001 ? ((b * b - a * a) * 0.5 - (b * b * b * b - a * a * a * a) * 0.25) / mass : (a + b) * 0.5;
+  return clamp((middle * r - v0) / (v1 - v0), 0.0, 1.0);
+}
+#ifndef STEADY_AURORA
+// D661: surges and pulses. How lively they are goes with the strength: none in a quiet arc (0.2), whole at 1. Sizes and
+// speeds are the published ones where there are any: a surge runs west along a band at about 2 km/s and passes in minutes;
+// pulsing patches are 10 to 200 km across and go on and off in 2 to 20 s, 8 on average, each in its own time.
+float aurora_lively(float strength) { return clamp((strength - 0.2) / 0.8, 0.0, 1.0); }
+float aurora_surge(float u, float n, float t) {
+  return smoothstep(0.52, 0.80, vnoise(vec2((u + 2.0 * t) / 420.0 + n * 7.3, t / 95.0 + n * 3.9)));
+}
+float aurora_pulse(vec2 at, float t) {
+  float own = 11.0 * vnoise(at / 60.0 + vec2(13.0, 5.0)), other = 7.0 * vnoise(at / 85.0 + vec2(2.0, 17.0));
+  return smoothstep(-0.15, 0.6, 0.65 * sin(t * 0.785 + own) + 0.35 * sin(t * 0.46 + other));
+}
+#endif
+vec3 aurora(vec3 rd, float strength) {
+  const float kEarth = 6371.0;
+  const int kSteps = 40;
+  float t = eye.w, b = kEarth * rd.y;
+  float h0 = 92.0, d0 = sqrt(b * b + h0 * (2.0 * kEarth + h0)) - b;
+  // Nothing can be seen where the bands, at most 290 km from their middles (the folds and the veil), are not reached.
+#ifndef STEADY_AURORA
+  float lively = aurora_lively(strength), pulsing = smoothstep(0.5, 1.0, strength);
+  // The clock starts again each hour: the light is down for that moment, so the jump is not seen.
+  float lull = smoothstep(0.0, 15.0, t) * (1.0 - smoothstep(3585.0, 3600.0, t));
+#endif
+  float north = mix(300.0, 40.0, strength), end = rd.z * (sqrt(b * b + 355.0 * (2.0 * kEarth + 355.0)) - b) + 51.0;
+  float low = north - 400.0, top = north + 385.0;
+  if (max(rd.z * d0, end) < low || min(rd.z * d0, end) > top) return vec3(0.0);
+  vec2 q0 = vec2(0.0);
+  bool kept = false;
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < kSteps; ++i) {
+    float h1 = 92.0 + 260.0 * pow(float(i + 1) / float(kSteps), 1.7);
+    float d1 = sqrt(b * b + h1 * (2.0 * kEarth + h1)) - b;
+    float z0 = rd.z * d0, z1 = rd.z * d1;
+    if (max(z0, z1) + 51.0 < low || min(z0, z1) > top) {
+      h0 = h1;
+      d0 = d1;
+      kept = false;
+      continue;
+    }
+    if (!kept) q0 = aurora_place(rd, d0, h0, d1 - d0, strength, t);
+    kept = true;
+    vec2 q1 = aurora_place(rd, d1, h1, d1 - d0, strength, t);
+    float dv = q1.y - q0.y;
+    if (abs(dv) < 0.05) dv = 0.05;
+    float du = abs(q1.x - q0.x), per_km = (d1 - d0) / abs(dv);
+    float fine = 1.0 / (1.0 + pow(du / 2.0, 4.0)), broad = 1.0 / (1.0 + pow(du / 5.6, 4.0));  // no rays finer than the step
+    for (int k = 0; k < 3; ++k) {
+      float n = float(k);
+      float y = north + (k == 0 ? 0.0 : k == 1 ? 95.0 : -110.0);
+      float r = k == 0 ? 14.0 - 7.0 * strength : k == 1 ? 16.0 - 5.0 * strength : 18.0 - 5.0 * strength;
+      // The band's light is summed over the step exactly, so a step wider than the band leaves no stripes.
+      float v0 = q0.y - y, v1 = v0 + dv;
+      float veil = aurora_share(v0, v1, 60.0) * per_km;
+      if (veil < 0.0005) continue;
+      float core = aurora_share(v0, v1, r) * per_km;
+      float at = aurora_middle(v0, v1, r);
+      float h = mix(h0, h1, at), u = mix(q0.x, q1.x, at);
+      float cover = smoothstep(0.30 - 0.22 * strength, 0.72 - 0.22 * strength, vnoise(vec2(u / 170.0 + n * 5.1 + t * 0.004, n * 3.3 + 1.7)));
+      float foot = 104.0 + 9.0 * vnoise(vec2(u / 60.0, n + 8.5));
+      float up = h - foot, veil_up = mix(h0, h1, aurora_middle(v0, v1, 60.0)) - foot;
+      float ray = 0.5, run = 1.0;
+#ifndef STEADY_AURORA
+      float surge = lively > 0.0 ? lively * aurora_surge(u, n, t) : 0.0;
+      cover = mix(cover, 1.0, 0.7 * surge);
+      run += 2.0 * lively;
+#endif
+      if (core > 0.0)
+        ray = smoothstep(0.15, 0.85, 0.5 + (vnoise(vec2(u / 3.2 + t * 0.25 * run, n + 0.5)) - 0.5) * 0.5 * fine +
+                                         (vnoise(vec2(u / 9.0 - t * 0.12 * run, n + 4.5)) - 0.5) * 0.5 * broad);
+      float green = smoothstep(-7.0, 6.0, up) * exp(-max(up - 4.0, 0.0) / (13.0 + 16.0 * ray));
+      float violet = smoothstep(5.0, 45.0, up) * exp(-max(up - 45.0, 0.0) / (50.0 + 45.0 * ray));
+      float veil_green = smoothstep(-7.0, 6.0, veil_up) * exp(-max(veil_up - 4.0, 0.0) / 21.0);
+      float veil_violet = smoothstep(5.0, 45.0, veil_up) * exp(-max(veil_up - 45.0, 0.0) / 72.5);
+      vec3 high = mix(vec3(0.42, 0.14, 0.74), vec3(0.68, 0.14, 0.50), vnoise(vec2(u / 260.0 + 4.4, n + 2.2)));
+      float much = k == 0 ? 1.0 : k == 1 ? 0.6 : 0.45;
+#ifndef STEADY_AURORA
+      much *= 1.0 - 0.35 * lively + 1.9 * surge;
+      // In a surge the light reaches higher and gets a pink edge under the green; a strong one has red over all of it.
+      violet *= 1.0 + surge;
+      high = mix(high, vec3(0.95, 0.10, 0.16), 0.6 * lively * lively * smoothstep(70.0, 150.0, up));
+      sum += vec3(0.95, 0.30, 0.62) * (0.8 * surge * smoothstep(-10.0, -6.0, up) * (1.0 - smoothstep(-5.0, 2.0, up)) * core * cover * much);
+      if (k == 2 && pulsing > 0.0) {
+        float seen = pulsing / (1.0 + (d1 - d0) * (d1 - d0) / 900.0);
+        veil *= mix(1.0, 0.35 + 2.4 * aurora_pulse(vec2(u, q0.y), t), seen);
+      }
+#endif
+      sum += (vec3(0.26, 1.0, 0.36) * green + high * (violet * (0.16 + 0.5 * ray * strength))) * (core * cover * much * (0.3 + 0.7 * ray)) +
+             (vec3(0.16, 0.85, 0.45) * veil_green + high * (veil_violet * 0.35)) * (veil * (0.2 + 0.8 * cover) * much * 0.3);
+    }
+    h0 = h1;
+    d0 = d1;
+    q0 = q1;
+  }
+  return sum * exp(-vec3(0.05, 0.09, 0.22) / max(rd.y + 0.02, 0.03)) * (0.65 * (0.3 + 0.7 * strength))
+#ifndef STEADY_AURORA
+         * lull
+#endif
+      ;
+}
+#endif
 vec3 sky_color(vec3 rd) {
   float rd_px = length(fwidth(rd));
+#ifndef OLD_NIGHT_SKY
+  vec3 ray_dx = dFdx(rd), ray_dy = dFdy(rd);
+#endif
   float up = clamp(rd.y, 0.0, 1.0);
   vec3 sky = mix(low_haze(), horizon_color.rgb, smoothstep(0.0, 0.1, up));
   sky = mix(sky, mid_color.rgb, smoothstep(0.1, 0.5, up));
@@ -270,20 +481,53 @@ vec3 sky_color(vec3 rd) {
   sky += sun_color.rgb * sun_disc * 6.0 * sun_dir.w * g_sun_keep;
   if (night_amount > 0.0) {
     float vis = smoothstep(0.02, 0.3, rd.y) * night_amount * night_amount;
+#ifndef OLD_NIGHT_SKY
+    vec3 star_light = vec3(0.0);
+    if (vis > 0.0 && g_star_keep > 0.0) star_light = night_stars(rd, rd_px, ray_dx, ray_dy) * vis * g_star_keep;
+    sky += star_light;
+#else
     sky += stars(rd) * vis * g_star_keep;
+#endif
+#ifndef NO_AURORA
+    if (wind_fog_b.w > 0.0 && rd.y > 0.004) sky += aurora(rd, wind_fog_b.w) * smoothstep(0.004, 0.06, rd.y) * night_amount * night_amount;
+#endif
+#ifndef OLD_NIGHT_SKY
+    vec3 md = normalize(night_moon.w >= 0.5 ? night_face.xyz : moon_dir.xyz);
+#else
     vec3 md = normalize(moon_dir.xyz);
+#endif
     float moon_cos = dot(rd, md);
     float edge = max(fwidth(moon_cos), 0.000004);
     float disc = smoothstep(cos(radians(1.5)) - edge, cos(radians(1.5)) + edge, moon_cos);
     vec3 moon_tex = vec3(0.0);
+#ifndef OLD_NIGHT_SKY
+    bool real_moon = night_moon.w >= 0.5 && textureSize(moonTex, 0).x > 1;
+    float lit = real_moon ? clamp(0.5 - 0.5 * dot(md, normalize(sun_dir.xyz)), 0.0, 1.0) : 1.0;
+    if (rd.y <= 0.0) disc = 0.0;
+#endif
     if (disc > 0.0) {
       vec3 right = normalize(cross(abs(md.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0), md));
+#ifndef OLD_NIGHT_SKY
+      if (real_moon) right = normalize(cross(night_moon.xyz, md));
+#endif
       vec3 top = cross(md, right);
       vec2 muv = vec2(dot(rd, right), dot(rd, top)) / sin(radians(1.5));
+#ifndef OLD_NIGHT_SKY
+      if (real_moon) moon_tex = night_lunar_surface(muv, right, top, md, rd_px);
+      else
+#endif
       moon_tex = lunar_surface(muv);
     }
+#ifndef OLD_NIGHT_SKY
+    // The atmosphere is in front of the Moon. Its dark side blocks the stars without drawing a grey face.
+    if (real_moon) sky += disc * (moon_tex * (1.35 * night_amount) - star_light);
+    else sky = mix(sky, moon_tex * 1.35, disc * night_amount);
+    // Chosen: let the halo fall away towards a thin crescent without outlining the dark limb.
+    sky += moon_color.rgb * (0.10 * pow(max(moon_cos, 0.0), 400.0) + 0.035 * pow(max(moon_cos, 0.0), 24.0)) * night_amount * lit * lit;
+#else
     sky = mix(sky, moon_tex * 1.35, disc * night_amount);
     sky += moon_color.rgb * (0.10 * pow(max(moon_cos, 0.0), 400.0) + 0.035 * pow(max(moon_cos, 0.0), 24.0)) * night_amount;
+#endif
   }
   g_open_sky = sky;
 #if !defined(OLD_HIGH_CLOUDS) && !defined(OLD_CLOUD_LAYERS) && !defined(OLD_CIRRUS)
@@ -308,7 +552,11 @@ vec3 sky_color(vec3 rd) {
 #ifndef OLD_NIGHT_HIGH_CLOUDS
       // D659: at night the moon's light on it, as on the low clouds, and forward through the ice round the moon; the
       // night sky's own without a moon. (A flat neutral grey before: brown beside the moonlit low clouds.)
-      float by_moon = pow(max(dot(rd, normalize(moon_dir.xyz)), 0.0), 8.0);
+      vec3 glow_dir = moon_dir.xyz;
+#ifndef OLD_NIGHT_SKY
+      if (night_moon.w >= 0.5) glow_dir = night_face.xyz;
+#endif
+      float by_moon = pow(max(dot(rd, normalize(glow_dir)), 0.0), 8.0);
       lit = max(lit, (moon_light.rgb * (0.65 + 1.2 * by_moon) + mid_color.rgb * 0.8) * night_amount);
 #else
       lit = max(lit, vec3(0.07) * night_amount);
