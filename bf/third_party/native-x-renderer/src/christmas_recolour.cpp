@@ -133,6 +133,23 @@ vec3 RifleWood(vec2 uv, vec3 c, vec3 g, bool type5, bool gamma) {
   return c;
 }
 
+// D671: a grenade's iron body painted, its shade and some of its wear kept; the Americans' lever, cap and pin, and the
+// Japanese one's brass and steel parts and cord, as they are (their places in the two textures).
+vec3 Grenade(vec2 uv, vec3 c, vec3 g, bool jp, bool gamma) {
+  bool body;
+  if (jp)
+    body = uv.x < 0.965 && !(uv.x > 0.488 && uv.x < 0.625 && uv.y > 0.12 && uv.y < 0.65) &&
+           !(uv.x > 0.500 && uv.x < 0.802 && uv.y > 0.665);
+  else
+    body = uv.x < 0.752 && uv.y > 0.442;
+  if (!body) return c;
+  // (Its shade about its own mean, 0.10 and 0.25; the Japanese one's is nearly black.)
+  vec3 paint = (jp ? vec3(0.07, 0.42, 0.15) : vec3(0.70, 0.06, 0.06)) *
+               (jp ? clamp(0.60 + 4.0 * Lum(g), 0.60, 1.25) : clamp(0.35 + 2.6 * Lum(g), 0.40, 1.25));
+  paint = mix(paint, g, 0.12);
+  return gamma ? paint : pow(paint, vec3(2.2));
+}
+
 void main() {
   vec2 uv = gl_FragCoord.xy / k.xy;
   vec4 c = textureLod(srcTex, uv, 0.0);  // (half size: the four texels under the copy's one, averaged)
@@ -143,6 +160,8 @@ void main() {
   vec3 r = c.rgb;
   if (kind == KIND_RIFLE_US || kind == KIND_RIFLE_JP) {
     r = RifleWood(uv, c.rgb, gamma ? c.rgb : pow(c.rgb, vec3(1.0 / 2.2)), kind == KIND_RIFLE_JP, gamma);
+  } else if (kind == KIND_GRENADE_US || kind == KIND_GRENADE_JP) {
+    r = Grenade(uv, c.rgb, gamma ? c.rgb : pow(c.rgb, vec3(1.0 / 2.2)), kind == KIND_GRENADE_JP, gamma);
   } else if (kind == KIND_BAZOOKA_US) {
     // A candy cane: red and white bands wound round the tube (diagonal across its texture), the paint glossy and
     // even, the metal's wear and shade kept; the darkest parts (the bore, the sights' holes) as they were.
@@ -287,11 +306,13 @@ bool Setup(IRenderDevice* device) {
   s.tried = true;
   s.failed = true;
   const std::string ps_source = fmt::format(
-      "#version 450\n#define KIND_BAZOOKA_US {}\n#define KIND_RIFLE_JP {}\n#define KIND_RIFLE_US {}\n#define KIND_UNIFORM_US {}\n"
+      "#version 450\n#define KIND_BAZOOKA_US {}\n#define KIND_RIFLE_JP {}\n#define KIND_RIFLE_US {}\n"
+      "#define KIND_GRENADE_US {}\n#define KIND_GRENADE_JP {}\n#define KIND_UNIFORM_US {}\n"
       "#define KIND_UNIFORM_JP {}\n#define KIND_UNIFORM_1P_US {}\n#define KIND_TNT {}\n#define KIND_GINGERBREAD {}\n"
       "#define KIND_HUT_WALL {}\n#define KIND_HUT_TRIM {}\n#define KIND_HUT_ROOF {}\n#define KIND_HUT_WOOD {}\n"
       "#define KIND_SNOW_GROUND {}\n#define KIND_SNOW_PLANT {}\n{}",
-      int(kXmasBazookaUS), int(kXmasRifleJP), int(kXmasRifleUS), int(kXmasUniformUS), int(kXmasUniformJP), int(kXmasUniform1pUS),
+      int(kXmasBazookaUS), int(kXmasRifleJP), int(kXmasRifleUS), int(kXmasGrenadeUS),
+      int(kXmasGrenadeJP), int(kXmasUniformUS), int(kXmasUniformJP), int(kXmasUniform1pUS),
       int(kXmasTnt), int(kXmasGingerbread), int(kXmasHutWall), int(kXmasHutTrim), int(kXmasHutRoof), int(kXmasHutWoodDf),
       int(kSnowGrassGround), int(kSnowGrassPlant), std::string(kPS).substr(std::strlen("#version 450\n")));
   RefCntAutoPtr<IShader> vs = Compile(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer Christmas recolour VS");

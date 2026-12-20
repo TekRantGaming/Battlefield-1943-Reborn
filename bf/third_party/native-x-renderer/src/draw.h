@@ -1094,6 +1094,7 @@ class DrawPath {
   struct {
     bool msaa = true, one = false;
   } alpha_to_coverage_blend_;
+  bool draw_output_sized_ = false;  // D672: this draw goes into a target of the output's size
   bool skip_game_sky_ = false;
   bool own_sea_reflection_ = false;
   bool sea_mask_wanted_ = false;  // D837

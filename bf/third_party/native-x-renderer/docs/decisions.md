@@ -18024,3 +18024,25 @@ The user: "the fingernails on hands are taking the uniform colors."
 
 Skin was told by its hue, and a nail is nearly grey. The hands' own pieces of the three body textures are now skin as a whole, except
 where they are green (the sleeve and shirt beside them).
+
+## D671: red grenades for the US, green for Japan (19 Dec 2026)
+
+The user: "Let's also make grenades, both thrown and launched, Red for US, and Green for Japanese."
+
+Each army's hand grenade and rifle grenade share one colour texture. Its iron body is recoloured on the GPU during the event
+(christmas_recolour.cpp, `Grenade`); the brass, the steel and the cord stay as they are.
+
+## D672: the trails seen against the renderer's own sky (19 Dec 2026)
+
+The user: "bullet effect trails disappear a very short distance from the player camera, which is not how the default game does it", then
+"It's mainly the trail from grenades, bazookas, plane bullets, and tank shells."
+
+**Cause:** the trails were drawn at their full length all along. The renderer's own sky is drawn at three times the game's light
+(`native_x_renderer_sky_exposure` 3), while the effects' smoke stayed at the light the game made it for, so it was as bright as the sky
+behind it and could not be told from it. With that sky at a third of its light (run bg), or none of it, the trail is there up to the rocket. Ruled
+out: the fog's order (NXR_FOG_EARLY), the half size layer's sky dome, the sky shapes' rule (D201), D195's light.
+
+**What:** the smoke and dust of D195's particle shaders (what they blend over the picture, not what they add) is 1.8 times as bright by
+day: `native_x_renderer_effects_sky_light` (1: as the game has them). The gain goes with the light D195 gives them and is gone when that
+light is, so smoke at night stays dark. Only with the renderer's own sky, and not into a target of the output's size, where the boats' wakes (D311)
+share a shader. 1.8 is chosen: at 1.6 the trail was clear, at 2.2 heavy, at 3 blinding (run bj).

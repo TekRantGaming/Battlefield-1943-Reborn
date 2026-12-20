@@ -651,3 +651,11 @@ and draw still things such as roads once into a map of the level. A screen-space
 **What went wrong:** grass turned wholly white read as flat boxes, and a per-pixel sparkle on snow read as noise.
 
 **Lesson:** dust plants, do not repaint them. Grass blades stand, so use their height over the ground where leaves would use facing up.
+
+## Smoke trails lost against the sky
+
+**What went wrong:** the sky was drawn several times as bright as the one the game's smoke was made for. White smoke came out no brighter
+than the sky, and rocket trails seemed to end a short way from the gun.
+
+**Lesson:** when a new sky changes the scale of the light, scale whatever is seen against it too. If something "disappears", first compare
+its brightness with what is behind it.

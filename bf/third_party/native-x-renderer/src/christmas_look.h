@@ -39,6 +39,9 @@ enum XmasTexture : uint8_t {
   // painted all of it):
   kXmasRifleJP,      // the Type 5 rifle (Jap_Type5_D): red and white
   kXmasRifleUS,      // the M1 Garand: green and white
+  // D671: the grenades, thrown and launched alike (each army's hand and rifle grenades share one colour texture):
+  kXmasGrenadeUS,    // the Americans': red
+  kXmasGrenadeJP,    // the Japanese: green
   kXmasUniformUS,    // the Americans' uniform (US_Body_Color): Santa's red (D420)
   kXmasUniformJP,    // the Japanese uniform (Jap_Body_Color): the elves' green (D420)
   kXmasUniform1pUS,  // the American's own sleeves in first person (US_1pBody_Color) (D420)

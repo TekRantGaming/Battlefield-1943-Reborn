@@ -66,6 +66,10 @@
 #include <x86intrin.h>
 #endif
 
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_effects_sky_light, 1.8, "NativeXRenderer",
+                      "D672: with the renderer's own sky, how much brighter the effects' smoke and dust are by day (the "
+                      "trails of rockets, shells, grenades and bullets, which were no brighter than that sky and were "
+                      "lost against it); 1: as the game has them").range(1.0, 4.0);
 REXCVAR_DEFINE_INT32(native_x_renderer_draw_log, 0, "NativeXRenderer",
                      "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
 REXCVAR_DECLARE(int32_t, anisotropic_override);  // the SDK's: forced anisotropic filtering (textures.cpp)
@@ -1854,6 +1858,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       }
     return keep;
   }();
+  draw_output_sized_ = targets[0] && targets[0]->guest_width == jitter_size_[0] &&
+                       targets[0]->guest_height == jitter_size_[1];  // D672
   if (skip_game_sky_ && pixel_shader && !sky_keep_ps.count(pixel_shader->GetUcodeDataHash())) {
     const uint64_t ps = pixel_shader->GetUcodeDataHash();
     const uint64_t vs = vertex_shader->GetUcodeDataHash();
@@ -7329,7 +7335,12 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // sprites, which share the signature, are dealt with above). What they blend over the picture (smoke, dust, spray)
   // takes the light the sky gives now: colorScale's colour times a mix of the sun's (a third) and the sky's (two
   // thirds) light; what they add (fire, flashes, tracers: their own light) is left as it is.
-  if (stage && outdoor_light_.on && used(0) &&
+  // D672: the renderer's own sky is about three times as bright as the game's (native_x_renderer_sky_exposure), so the
+  // smoke the game made white against its sky was as bright as ours and the trails ended a short way from the gun. By
+  // day it is brightened with it; by night, when that sky is dark, not. Not at the output's size: the boats' wakes
+  // (D311) share E20CB2628975A77D.
+  const bool with_sky = skip_game_sky_ && !draw_output_sized_;
+  if (stage && (outdoor_light_.on || with_sky) && used(0) &&
       (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
        shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
        shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
@@ -7341,8 +7352,16 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     if (over && !adds) {
       float v[4];
       std::memcpy(v, &regs[first], sizeof(v));
-      for (int c = 0; c < 3; ++c)
-        v[c] *= std::clamp(0.35f * outdoor_light_.key[c] + 0.65f * outdoor_light_.sky[c], 0.0f, 1.5f);
+      float light[3] = {1.0f, 1.0f, 1.0f};
+      if (outdoor_light_.on)
+        for (int c = 0; c < 3; ++c)
+          light[c] = std::clamp(0.35f * outdoor_light_.key[c] + 0.65f * outdoor_light_.sky[c], 0.0f, 1.5f);
+      float gain = 1.0f;
+      if (with_sky) {  // whole from a third of the day's light up (chosen)
+        const float day = std::clamp((0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2]) * 3.0f, 0.0f, 1.0f);
+        gain += (float(REXCVAR_GET(native_x_renderer_effects_sky_light)) - 1.0f) * day;
+      }
+      for (int c = 0; c < 3; ++c) v[c] *= light[c] * gain;
       std::memcpy(at(0), v, sizeof(v));
     }
     return;
