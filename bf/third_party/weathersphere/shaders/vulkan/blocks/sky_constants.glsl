@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // Generated from spec/blocks/sky_constants.toml by tools/ws_spec.py: do not edit.
 // The SkyConstants block (std140, 7952 bytes) - The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky.

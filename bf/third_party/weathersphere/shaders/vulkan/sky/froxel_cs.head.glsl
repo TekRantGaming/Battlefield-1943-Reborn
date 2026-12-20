@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/sky/froxel_cs.head.glsl: BF1943 NativeXRenderer sky.cpp's kFroxelCS (with lib/sky/froxel.glsl, vulkan/sky/froxel_cs.glsl):
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.

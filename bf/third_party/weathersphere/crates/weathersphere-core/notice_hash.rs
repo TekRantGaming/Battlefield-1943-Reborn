@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 // The NOTICE's check, shared by build.rs (`include!`) and the crate's tests (`#[path]`): the "Permission:" line and its
@@ -7,7 +7,7 @@
 /// The permission line's SHA-256 (UTF-8, without its line end). Only the copyright holder grants permission: changing
 /// the line needs this and cmake/WeatherSphereNotice.cmake's hash changed with it.
 pub const PERMISSION_SHA256: &str =
-    "1ca5ce3ebea320d602c2ab58e2bc21804a1ec5e35d80b4ca5efd5704d8ef07a1";
+    "7f3966d504880a7eb9cbdc4623714c2e3349e9fd192c54fffea428fb1326add2";
 
 /// The message when the NOTICE is missing or altered.
 pub const NOTICE_FAIL: &str = "WeatherSphere: NOTICE missing or altered; see LICENSE";

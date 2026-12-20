@@ -1,21 +1,17 @@
 WeatherSphere
-Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). All rights reserved.
+Copyright (c) 2026 Bryan J. Amrein (ZALIAS™).
 
 Weather, clouds, atmosphere and lighting for real-time games: the sky and its tables, volumetric clouds, fog and
 ground fog, rain, snow, lightning and wind, with their sounds and sync.
 
-Permission: the Battlefield 1943 Reborn project (https://github.com/TekRantGaming/Battlefield-1943-Reborn), its maintainers and its contributors have explicit permission from the copyright holder to use, copy, modify, build and distribute WeatherSphere, in source and binary form, as part of Battlefield 1943 Reborn.
+Permission: WeatherSphere may be used, copied, modified, built and distributed by anyone, in any project, under the MIT License or the Apache License, Version 2.0, at their option.
 
-Any other use of WeatherSphere, in whole or in part, outside Battlefield 1943 Reborn is unauthorized without the
-copyright holder's written permission.
+Keep this NOTICE, with the copyright line above, with every copy or substantial portion of WeatherSphere.
+WeatherSphere's build checks for it; the program names it at startup.
 
-This NOTICE must be kept, unchanged, with every copy of WeatherSphere, in whole or in part, in source or binary form.
-WeatherSphere's build checks for it and stops without it; the program names it at startup.
+Notice ID: WS-NOTICE-BF1943-7f3966d5 (the first 8 hex digits of the SHA-256 of the "Permission:" line above).
 
-Notice ID: WS-NOTICE-BF1943-1ca5ce3e (the first 8 hex digits of the SHA-256 of the "Permission:" line above).
-
-See LICENSE for the full terms, and LICENSE-EARLIER.md for the versions published before 13 December 2026 (MIT OR
-Apache-2.0).
+See LICENSE, LICENSE-MIT and LICENSE-APACHE for the full terms.
 
 Third-party material, not under WeatherSphere's licence, each with its own notice:
 - data/lens/NOTICE.md: the lens's textures (drops, runs, frost), CC0 1.0.

@@ -104,12 +104,13 @@ function Copy-Licences([string]$dest) {
     Copy-Item (Join-Path $root "LICENSE-MIT-EARLIER.md") (Join-Path $l "Battlefield 1943 Reborn (MIT, before 25 Nov 2026).md")
     Copy-Item (Join-Path $nxr "LICENSE") (Join-Path $l "NativeXRenderer.txt")
     Copy-Item (Join-Path $nxr "THIRD_PARTY_NOTICES.md") (Join-Path $l "NativeXRenderer third party notices.md")
-    # WeatherSphere (bf\third_party\weathersphere; D509, D524): all rights reserved, used with its author's permission,
-    # on the condition that its NOTICE goes, unchanged, with every copy.
+    # WeatherSphere (bf\third_party\weathersphere; D509, D524): MIT or Apache 2.0, at the user's option;
+    # its NOTICE goes with every copy.
     $ws = Join-Path $root "bf\third_party\weathersphere"
     Copy-Item (Join-Path $ws "NOTICE") (Join-Path $l "WeatherSphere NOTICE.txt")
     Copy-Item (Join-Path $ws "LICENSE") (Join-Path $l "WeatherSphere.txt")
-    Copy-Item (Join-Path $ws "LICENSE-EARLIER.md") (Join-Path $l "WeatherSphere (MIT or Apache 2.0, before 13 Dec 2026).md")
+    Copy-Item (Join-Path $ws "LICENSE-MIT") (Join-Path $l "WeatherSphere (MIT).txt")
+    Copy-Item (Join-Path $ws "LICENSE-APACHE") (Join-Path $l "WeatherSphere (Apache 2.0).txt")
     Copy-Item (Join-Path $nxr "LICENSE-WeatherSphere.md") (Join-Path $l "WeatherSphere in NativeXRenderer.md")
     foreach ($p in @(@("diligent-core\License.txt", "DiligentCore.txt"), @("diligent-core\ThirdParty\SPIRV-Cross\LICENSE", "SPIRV-Cross.txt"),
                      @("diligent-core\ThirdParty\volk\LICENSE.md", "volk.txt"), @("fsr1\LICENSE.txt", "AMD FSR 1.txt"),

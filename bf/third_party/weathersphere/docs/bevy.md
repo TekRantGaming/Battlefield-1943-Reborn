@@ -38,8 +38,7 @@ One layer of clouds in a compute shader, drawn on a sky box.
 
 ## To decide first
 
-- **Licence.** WeatherSphere is all rights reserved, with a grant to Battlefield 1943 Reborn only. A crate others can use
-  needs a licence for them, and Bevy's own plugins are usually MIT or Apache 2.0.
+- **Licence.** Decided: MIT OR Apache-2.0, as Bevy's own plugins usually are.
 - **Bevy version.** Bevy changes its renderer's interface with each release: choose one and stay with it until it works.
 - **Extent.** Sky and clouds first, as they need only the camera and its depth; rain, snow and wet ground after, as they
   need the scene's materials.

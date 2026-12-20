@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-WeatherSphere */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE. */
 /* The generated constant blocks compiled as C (their static asserts on every size and offset), and their sizes printed:
    built and run by CMake when WeatherSphere is the top-level project (ctest). */

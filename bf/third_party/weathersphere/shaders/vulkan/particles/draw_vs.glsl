@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/particles/draw_vs.glsl: six vertices a slot, a quad facing the eye (a streak along its velocity where the
 // emitter stretches it; D435: or lying flat, facing up). Slots with nothing alive in them are put off the screen.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE-WeatherSphere.md.
 //
 // NativeXRenderer - WeatherSphere's host for this renderer: see weathersphere_host.h.
@@ -61,7 +61,7 @@ void WeatherSphereHost::SectionEnd(int part) const { renderer::SkySectionEnd(par
 // the log when the host is first asked for, with WeatherSphere's version and the notice's ID.
 static bool AnnounceWeatherSphere() {
   weathersphere_notice_keep(WEATHERSPHERE_NOTICE_MARK("BF1943 host"));
-  REXLOG_INFO("WeatherSphere {} \xE2\x80\x94 {} \xE2\x80\x94 used with permission by Battlefield 1943 Reborn; see NOTICE",
+  REXLOG_INFO("WeatherSphere {} \xE2\x80\x94 {} \xE2\x80\x94 MIT OR Apache-2.0; see NOTICE",
               ws_version(), ws_notice_id());
   return true;
 }

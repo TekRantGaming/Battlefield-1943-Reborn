@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // lib/particles/world.glsl: what the weather particles' simulation reads of the world round the eye (D434 to D437):
 // the terrain's height (its heightmap, as the sky pass's terrain_read.glsl reads it), the blocker map's tops (as its

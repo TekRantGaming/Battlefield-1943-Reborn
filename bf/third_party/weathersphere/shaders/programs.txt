@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 # WeatherSphere's shader programs as Battlefield 1943 Reborn's NativeXRenderer composes them from the constants of
 # manifest.txt (sky.cpp, sun_rays.cpp, fluid.cpp, ground_fog.cpp, cloud_mass.cpp), for tools/ws_glsl.py's standalone

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // Generated from spec/blocks/sun_rays_constants.toml by tools/ws_spec.py: do not edit.
 // The SunRaysConstants block (std140, 128 bytes) - The screen-space sun rays' constants (mask, smear and composite passes).

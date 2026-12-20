@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! A C interface over `weathersphere-core`, built as a static library. The header is `include/weathersphere.h`,
@@ -76,7 +76,7 @@ static NOTICE_MARK: &str = concat!(
     "WeatherSphere ",
     env!("CARGO_PKG_VERSION"),
     " (ffi) - see NOTICE - ",
-    "used with permission by Battlefield 1943 Reborn"
+    "MIT OR Apache-2.0"
 );
 
 /// Reads the notice's marks (the core's and this crate's) so a program keeps them; nothing else is done.
@@ -152,7 +152,7 @@ mod tests {
         assert!(
             notice
                 .lines()
-                .any(|l| l.starts_with("Permission: the Battlefield 1943 Reborn project"))
+                .any(|l| l.starts_with("Permission: WeatherSphere may be used"))
         );
     }
 
