@@ -3235,6 +3235,9 @@ void ExecuteDraw(const Command& c) {
             light.painted[i] += flash * 0.5f * tint[i];
           }
         }
+        // The aurora's glow (the user, 19 Dec 2026: "give it realistic ambient glow into the world").
+        if (float glow[3]; AuroraGlow(at.sun_elevation, world.cloud_seconds, glow))
+          for (int i = 0; i < 3; ++i) light.sky[i] += glow[i], light.ground[i] += 0.4f * glow[i], light.painted[i] += 0.5f * glow[i];
         // Community Night 1's neon80s theme (TekRantGaming, 3 Dec 2026: "the ambient colours, like everything"): the
         // light on the world in neon, as bright as it was and a little more: the moon's a pink violet, the sky's a
         // purple, what the ground gives back a magenta.

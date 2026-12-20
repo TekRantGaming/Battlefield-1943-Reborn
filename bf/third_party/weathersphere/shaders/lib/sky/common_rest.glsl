@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // lib/sky/common_rest.glsl: BF1943 NativeXRenderer sky.cpp's kCommonRest:
 // functions only (no bindings, no main); they read the constant block's fields and the textures the
@@ -326,6 +326,9 @@ vec3 dusk_green(vec3 c, float sun_up) {
 }
 #endif
 #ifndef NO_AURORA
+// The clock starts again each hour: the aurora and its glow are down for that moment, so the jump is not seen.
+float aurora_lull(float t) { return smoothstep(0.0, 15.0, t) * (1.0 - smoothstep(3585.0, 3600.0, t)); }
+#ifdef NEAR_AURORA
 // D658: the aurora (the user, 16 Dec 2026: "We should also look at implementing aroura borealis", then eight photographs).
 // Three bands of light over the +z sky, with a faint veil round each. The forms' sizes are the published ones: bands 18 km
 // wide on average and hardly any under 8, spirals 125 to 175 km apart, folds of some 20 km, the green brightest at about
@@ -354,6 +357,7 @@ float aurora_middle(float v0, float v1, float r) {
   float middle = abs(mass) > 0.001 ? ((b * b - a * a) * 0.5 - (b * b * b * b - a * a * a * a) * 0.25) / mass : (a + b) * 0.5;
   return clamp((middle * r - v0) / (v1 - v0), 0.0, 1.0);
 }
+#endif
 #ifndef STEADY_AURORA
 // D661: surges and pulses. How lively they are goes with the strength: none in a quiet arc (0.2), whole at 1. Sizes and
 // speeds are the published ones where there are any: a surge runs west along a band at about 2 km/s and passes in minutes;
@@ -367,9 +371,104 @@ float aurora_pulse(vec2 at, float t) {
   return smoothstep(-0.15, 0.6, 0.65 * sin(t * 0.785 + own) + 0.35 * sin(t * 0.46 + other));
 }
 #endif
+#ifndef NEAR_AURORA
+// D665: a winding river of light with torn, smoky edges and a fainter curtain of rays beyond it. The light stands in columns,
+// so its wisps, folds and rays depend on where a ray looks, not on the height: they are read once a ray and stay crisp,
+// and the march over the heights only adds smooth profiles. Distances in km. Sizes, speeds, colours and gains are chosen.
+vec3 aurora(vec3 rd, float strength, float rd_px) {
+  const float kNorth = 158.0;                                  // farther: lower in the sky
+  const float kErode = 0.85, kGain = 0.074, kViolet = 0.62;    // how torn, how bright, how violet the tops
+  const int kSteps = 24;
+  float clear = smoothstep(sin(radians(13.0)), sin(radians(20.0)), rd.y);
+  vec2 axis = vec2(rd.x, rd.z + 0.2 * rd.y);
+  float across = length(axis);
+  if (clear <= 0.0 || axis.y <= 0.05 * across) return vec3(0.0);
+  float th = atan(axis.x, axis.y);  // the way looked, 0 north
+  float t = eye.w, b = 6371.0 * rd.y;
+  // Nothing shines nearer than 20 km or farther than 340 km off.
+  float d0 = sqrt(b * b + 100.0 * (12742.0 + 100.0)) - b;
+  if (across * d0 > 340.0 || across * (sqrt(b * b + 195.0 * (12742.0 + 195.0)) - b) < 20.0) return vec3(0.0);
+  float storm = smoothstep(0.7, 1.0, strength), folded = smoothstep(0.2, 0.95, strength);
+  float u = 150.0 * th + 0.05 * t;  // along the river
+  float n0 = layer_noise(vec2(u / 70.0 + 3.1, 0.0012 * t)) - 0.5;
+  float n1 = layer_noise(vec2(u / 27.0 + 9.7, 0.002 * t + 4.0)) - 0.5;
+  float ends = (1.0 - smoothstep(0.7, 1.5, abs(th) + 0.5 * n1)) * (1.0 - smoothstep(1.3, 1.5, abs(th)));
+  if (ends <= 0.0) return vec3(0.0);
+  // The river's middle, as a distance to the north. Near is high in the sky.
+  float middle = kNorth + 30.0 * sin(1.7 * th + 0.5 + 0.1 * sin(0.002 * t)) + 15.0 * sin(4.3 * th + 2.6) +
+                 (16.0 + 30.0 * folded) * n0 + (4.0 + 16.0 * folded) * n1;
+  float knot = smoothstep(-0.1, 0.35, n0 + 0.4 * n1);
+  float reach = sqrt(b * b + 110.0 * (12742.0 + 110.0)) - b, v0 = across * reach - middle;
+  // What a pixel covers at that height; detail finer than it goes to its mean, so it does not shimmer.
+  float px = rd_px * reach / rd.y;
+  // The wisps: three octaves drawn out along the river, each turned from the last, in a bent domain.
+  vec2 q = vec2(u + 26.0 * (layer_noise(vec2(u / 34.0 + 1.7, v0 / 30.0 + 0.003 * t)) - 0.5),
+                v0 + 22.0 * (layer_noise(vec2(u / 30.0 + 8.2, v0 / 24.0 + 5.1 - 0.002 * t)) - 0.5) + 0.22 * u);
+  float wisp = 0.55 * layer_noise(vec2(q.x / 30.0, q.y / 13.0 + 3.0)) +
+               0.30 * layer_noise(vec2((0.9 * q.x + 1.3 * q.y) / 17.0 + 5.0, (q.y - 0.25 * q.x) / 8.5)) +
+               0.15 * mix(layer_noise(vec2((q.x - 1.6 * q.y) / 9.0 + 2.0, (q.y + 0.3 * q.x) / 5.0 + 9.0)), 0.5,
+                          smoothstep(1.2, 4.0, px));
+  wisp = smoothstep(0.24, 0.74, wisp);
+  float ray = 0.6 * layer_noise(vec2(u / 9.0 + 9.6 * n1 + 0.015 * t, v0 / 90.0 + 1.0)) +
+              0.4 * mix(layer_noise(vec2(u / 3.4 + 7.0 + 5.0 * n0 - 0.02 * t, v0 / 70.0 + 3.0)), 0.5,
+                        smoothstep(0.8, 2.7, 150.0 * rd_px / across));
+  ray = smoothstep(0.2, 0.8, ray);
+  // The far curtain, in parts of the sky only.
+  float curtain = 0.5 * smoothstep(0.45, 0.8, strength);
+  if (curtain > 0.0) curtain *= smoothstep(0.25, 0.6, layer_noise(vec2(u / 60.0 + 31.0, 0.002 * t + 8.0)));
+  float far = 246.0 + 16.0 * sin(3.3 * th + 0.4) + 26.0 * n1 + 14.0 * sin(9.0 * th + 3.0 * n0);
+  float activity = aurora_lull(t);
+#ifndef STEADY_AURORA
+  float lively = aurora_lively(strength);
+  // Broad travelling light and pulses, shared by the whole column.
+  vec2 at = axis * (sqrt(b * b + 108.0 * (12742.0 + 108.0)) - b);
+  if (lively > 0.0) activity *= 1.0 + 0.65 * lively * aurora_surge(at.x, 0.0, t);
+  if (storm > 0.0) activity *= 1.0 + 0.24 * storm * (aurora_pulse(at, t) - 0.5);
+#endif
+  // Sharper below (beyond the middle), dissolving slowly above it.
+  float beyond = 7.0 + 5.0 * knot, before = 15.0 + 14.0 * knot;
+  float violet = kViolet * smoothstep(0.15, 0.85, strength), red = 0.05 * smoothstep(0.6, 1.0, strength);
+  float fall = 1.0 / mix(13.0, 21.0, ray), far_fall = 1.0 / mix(12.0, 24.0, ray);
+  float h0 = 100.0;
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < kSteps; ++i) {
+    float f = float(i + 1) / float(kSteps);
+    float h1 = 100.0 + 95.0 * f * (0.45 + 0.55 * f);
+    float d1 = sqrt(b * b + h1 * (12742.0 + h1)) - b;
+    float h = 0.5 * (h0 + h1), r = across * 0.5 * (d0 + d1), ds = d1 - d0;
+    h0 = h1;
+    d0 = d1;
+    // Each band is widened by the step's own length, so a step does not miss a thin one.
+    float spread = across * ds * across * ds / 12.0;
+    float v = r - middle, side = v > 0.0 ? beyond : before;
+    float body = exp(-0.5 * v * v / (side * side + spread));
+    float edge = clamp(body - kErode * (1.0 - body) * (1.0 - wisp) - 0.06, 0.0, 1.0);
+    float river = edge * mix(0.3, 1.0, wisp) * (0.75 + 0.9 * knot);
+    float fv = r - far, fw = 25.0 + spread;
+    float rays = curtain * exp(-0.5 * fv * fv / fw) * 5.0 / sqrt(fw) * mix(0.35, 1.2, ray);
+    // Oxygen's green at the foot, nitrogen's violet over it, a breath of oxygen's red over both. They overlap and add.
+    float green = smoothstep(100.0, 107.0, h) * (river * exp(-max(h - 108.0, 0.0) * fall) * mix(0.8, 1.1, ray) +
+                                                 rays * exp(-max(h - 107.0, 0.0) * far_fall));
+    float high = river * (0.5 + 0.7 * ray) + rays * 1.3 * ray;
+    float blue = violet * smoothstep(108.0, 138.0, h) * exp(-max(h - 136.0, 0.0) / 24.0) * high;
+    float top = red * smoothstep(125.0, 175.0, h) * high;
+    float pink = 0.3 * storm * smoothstep(0.55, 1.1, river) * smoothstep(100.0, 102.0, h) * (1.0 - smoothstep(102.0, 107.0, h));
+    sum += (vec3(0.30, 1.0, 0.38) * green + vec3(0.36, 0.30, 0.95) * blue + vec3(0.75, 0.12, 0.18) * top +
+            vec3(0.95, 0.30, 0.62) * pink) * (ds * (1.0 - smoothstep(160.0, 195.0, h)));
+  }
+  float air = 1.0 / rd.y - 1.0;
+  vec3 through = exp(-vec3(0.05, 0.09, 0.22) - vec3(0.16, 0.22, 0.32) * air);
+  sum *= kGain * strength * activity * ends;
+  // The brightest parts pale, as to an eye or a camera; one shoulder on the brightest channel keeps the hue.
+  float peak = max(sum.r, max(sum.g, sum.b));
+  sum = mix(sum, vec3(peak), 0.14 * (1.0 - folded) + 0.34 * smoothstep(0.6, 2.2, peak));
+  float shoulder = peak > 0.001 ? (1.0 - exp(-peak)) / peak : 1.0 - 0.5 * peak;
+  return through * clear * 1.1 * shoulder * sum;
+}
+#else
 vec3 aurora(vec3 rd, float strength) {
-  const float kEarth = 6371.0;
   const int kSteps = 40;
+  const float kEarth = 6371.0;
   float t = eye.w, b = kEarth * rd.y;
   float h0 = 92.0, d0 = sqrt(b * b + h0 * (2.0 * kEarth + h0)) - b;
   // Nothing can be seen where the bands, at most 290 km from their middles (the folds and the veil), are not reached.
@@ -455,6 +554,15 @@ vec3 aurora(vec3 rd, float strength) {
       ;
 }
 #endif
+#endif
+#if !defined(NO_AURORA) && !defined(NO_AURORA_GLOW)
+// Diffuse light from the northern sky, chosen full-moon scale and southward falloff.
+vec3 aurora_cloud_light(vec3 rd, float night_amount) {
+  float strength = wind_fog_b.w;
+  float north = 0.625 + 0.375 * rd.z;
+  return vec3(0.30, 1.0, 0.42) * (0.13 * strength * strength * north * night_amount * aurora_lull(eye.w));
+}
+#endif
 vec3 sky_color(vec3 rd) {
   float rd_px = length(fwidth(rd));
 #ifndef OLD_NIGHT_SKY
@@ -489,7 +597,11 @@ vec3 sky_color(vec3 rd) {
     sky += stars(rd) * vis * g_star_keep;
 #endif
 #ifndef NO_AURORA
+#ifdef NEAR_AURORA
     if (wind_fog_b.w > 0.0 && rd.y > 0.004) sky += aurora(rd, wind_fog_b.w) * smoothstep(0.004, 0.06, rd.y) * night_amount * night_amount;
+#else
+    if (wind_fog_b.w > 0.0 && rd.y > sin(radians(13.0))) sky += aurora(rd, wind_fog_b.w, rd_px) * night_amount * night_amount;  // chosen
+#endif
 #endif
 #ifndef OLD_NIGHT_SKY
     vec3 md = normalize(night_moon.w >= 0.5 ? night_face.xyz : moon_dir.xyz);
@@ -558,6 +670,9 @@ vec3 sky_color(vec3 rd) {
 #endif
       float by_moon = pow(max(dot(rd, normalize(glow_dir)), 0.0), 8.0);
       lit = max(lit, (moon_light.rgb * (0.65 + 1.2 * by_moon) + mid_color.rgb * 0.8) * night_amount);
+#if !defined(NO_AURORA) && !defined(NO_AURORA_GLOW)
+      if (wind_fog_b.w > 0.0) lit += 0.65 * aurora_cloud_light(rd, night_amount);
+#endif
 #else
       lit = max(lit, vec3(0.07) * night_amount);
 #endif
@@ -598,6 +713,9 @@ vec3 sky_color(vec3 rd) {
       vec3 top = layer_light(5000.0, pow(max(sun_cos, 0.0), 4.0)) * (0.80 + 0.30 * sun_dir.w + 0.5 * round_sun);
 #ifndef OLD_NIGHT_HIGH_CLOUDS
       top = max(top, (moon_light.rgb * 0.75 + mid_color.rgb * 0.8) * night_amount);  // D659
+#if !defined(NO_AURORA) && !defined(NO_AURORA_GLOW)
+      if (wind_fog_b.w > 0.0) top += 0.75 * aurora_cloud_light(rd, night_amount);
+#endif
 #else
       top = max(top, vec3(0.08) * night_amount);
 #endif

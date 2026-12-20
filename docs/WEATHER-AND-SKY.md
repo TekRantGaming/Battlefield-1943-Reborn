@@ -347,13 +347,17 @@ With Weather enabled, **F9 → Aurora** works with any weather type. The host ca
 | Value | Setting | Appearance at night |
 | --- | --- | --- |
 | 0 | Off (default) | Leaves the player's own aurora setting in effect |
-| 1 | Calm | A low green arc in the north |
-| 2 | Moderate | Bands of rays |
-| 3 | Strong | Folded curtains with red tops and travelling surges |
-| 4 | Extreme | Curtains overhead, pink lower edges and patches pulsing about every eight seconds |
+| 1 | Calm | A dim, pale green river of light across the northern sky |
+| 2 | Moderate | Brighter, with torn, smoky edges and the first violet in its tops |
+| 3 | Strong | Tall violet rays, a second curtain farther north and travelling surges |
+| 4 | Extreme | The brightest: a breath of red over the violet, pink in the brightest feet, and slow pulses |
+
+It stands high in the north and fades out toward east and west. It also lights the world (D665): the land, the haze, the
+sea and the clouds turn greener with the level, hardly at all on Calm, and less when clouds cover the sky.
 
 The renderer's own `native_x_renderer_aurora` uses a strength from 0 to 1. Set
-`NXR_SKY_DEFINES=STEADY_AURORA` before launch to compare the earlier steady bands.
+`NXR_SKY_DEFINES=NEAR_AURORA` before launch for the earlier, nearer curtains, `STEADY_AURORA` for no surges or pulses,
+or `NO_AURORA_GLOW` for no light on the world.
 
 ## The storm: a thunderstorm or a hurricane
 
@@ -502,13 +506,10 @@ and D315 to D318) moved the weather work into WeatherSphere and added the system
 | Explosions and bullet strikes pushing the fog and clearing snow | `bf/src/fog_events.cpp` (new) |
 | The Christmas event | `native-x-renderer/src/christmas.cpp`, `christmas.h`; the plan in [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md) |
 
-Building now needs Rust (see [BUILDING.md](../BUILDING.md)). **Licence (since 13 Dec 2026):** WeatherSphere is
-"all rights reserved" by its author, ZALIAS, who gives this project, its maintainers and contributors permission to
-use, copy, change, build and distribute it as part of 1943 Reborn, on the condition that its `NOTICE` goes unchanged
-with every copy. The build stops if the `NOTICE`'s permission line is changed (`build.rs`,
-`cmake/WeatherSphereNotice.cmake`), and the program names it at start. Versions before 13 Dec 2026 were MIT or Apache
-2.0 (`LICENSE-EARLIER.md`; `bf/third_party/native-x-renderer/LICENSE-WeatherSphere-EARLIER.md`). TekRantGaming confirmed
-on 14 Dec 2026 that the project has this permission (ThatZaliaSGuy is its second developer). The submodule's URL is ZALIAS's own
+Building now needs Rust (see [BUILDING.md](../BUILDING.md)). **Licence (since 19 Dec 2026):** WeatherSphere, by
+ZALIAS, is under the MIT License or the Apache License 2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE` in its folder;
+it was "all rights reserved" from 13 to 19 Dec 2026). Its `NOTICE` goes with every copy: the build stops if the
+`NOTICE`'s permission line is changed (`build.rs`, `cmake/WeatherSphereNotice.cmake`), and the program names it at start. The submodule's URL is ZALIAS's own
 repository (`github.com/ThatZaliaSGuy/WeatherSphere`): every change of its pinned commit is new code to check like a
 pull request.
 

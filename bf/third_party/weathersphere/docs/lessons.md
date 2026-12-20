@@ -619,6 +619,18 @@ places from its sum, not from a point. Rays finer than a step fade out. The widt
 The last faint ribs were first hidden with a random shift of the steps, and that showed as speckle. Reading the colour at
 the middle of the light within each step, and fading what is finer than a step, took them away with no shift at all.
 
+## The aurora too near, then a slab, then a tube
+
+**What went wrong:** the first aurora stood so near that it seemed to hang over the trees. Moved away, it was a flat slab with
+straight edges. Given a bend and fine noise at every step of the march, it was still a smooth tube: the light of all the heights
+on a ray is added up, and the noise of the steps cancelled out.
+
+**Fix:** an aurora's light stands in columns, so its detail does not change with the height. Read the folds, wisps and rays
+once for each ray of view, at one height, and march only the smooth profiles. The detail stays crisp, and it costs less.
+
+**Lesson:** before adding detail to a volume, ask what adding up along the ray does to it. Let colours of different lines overlap and add;
+turning one into the next leaves a stripe between them.
+
 ## Brown clouds at night
 
 **What went wrong:** the high clouds had a fixed neutral grey as their least light at night. Beside blue moonlit clouds a

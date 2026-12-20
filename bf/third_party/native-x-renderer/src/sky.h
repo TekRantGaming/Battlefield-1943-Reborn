@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// all rights reserved (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors (among them the Community Night show) stay under LICENSE.
+// the MIT License or Apache-2.0 (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors (among them the Community Night show) stay under LICENSE.
 //
 // NativeXRenderer - a sky of its own: time of day, sun, moon, stars and volumetric clouds (internal; 14 Nov 2026).
 //
@@ -867,6 +867,8 @@ bool SkyDated();
 void NightLightFrom(double hour, float to[3], float& power);
 // D658: the aurora's strength (renderer.cpp's native_x_renderer_aurora), 0 none to 1 a storm of it.
 void SetAurora(float strength);
+// The aurora's light on the world, to add to the sky's (SkyLight's terms); false where there is none.
+bool AuroraGlow(float sun_elevation, double seconds, float out[3]);
 void SetCloudKinds(float deck, float deck_height, float deck_depth, float shear);
 // D298: the rain where the rain cloud is and the ground's wetness from it (the rain map): the rain everywhere
 // (native_x_renderer_rain_here: 0 none to 1 heavy; below 0, where the rain clouds are) and the ground's wetness

@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// all rights reserved (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors stay under LICENSE (the Community Night show and the night rooms:
+// the MIT License or Apache-2.0 (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors stay under LICENSE (the Community Night show and the night rooms:
 // community_show.cpp, night_rooms.cpp).
 //
 // NativeXRenderer - a sky of its own (sky.h).
@@ -429,6 +429,9 @@ bool Sky::SeaSkyColours(float zenith[3], float horizon[3]) const {
     // 0.64, and the sea's far band shone white, run shore_on4.)
     for (int c = 0; c < 3; ++c) out[c] = (in[c] + (lum - in[c]) * g) * k.view[2] * 0.62f;
   }
+  // The aurora over the sea (chosen: half its glow on the land, most of it low in the mirrored sky).
+  if (float glow[3]; AuroraGlow(k.sun_color[3] > 0.5f ? -90.0f : 0.0f, k.eye[3], glow))
+    for (int c = 0; c < 3; ++c) zenith[c] += 0.2f * glow[c] * k.view[2], horizon[c] += 0.3f * glow[c] * k.view[2];
   return true;
 }
 
@@ -1156,6 +1159,23 @@ WorldLight WorldLightFor(float sun_elevation) {
 // Follows `to` over about a second and a half; the first read taken whole.
 float Follow(float was, float to, double dt, bool first) { return ws_follow(was, to, dt, first); }
 }  // namespace
+bool AuroraGlow(float sun_elevation, double seconds, float out[3]) {
+  static const bool off = SkyDefined("NO_AURORA_GLOW") || SkyDefined("NO_AURORA");
+  const float s = g_aurora.load(std::memory_order_relaxed), night = Smooth(4.0f, 12.0f, -sun_elevation);
+  if (off || s <= 0.0f || night <= 0.0f) return false;
+  // The clouds between it and the ground take most of it; as the shader's, it is down as its clock starts again.
+  const float open = std::clamp(g_world_open.load(std::memory_order_relaxed), 0.0f, 1.0f);
+  const float t = float(std::fmod(std::max(seconds, 0.0), 3600.0));
+  const float lull = Smooth(0.0f, 15.0f, t) * (1.0f - Smooth(3585.0f, 3600.0f, t));
+  // Over the whole sky its surges and pulses even out to a slow swell (chosen, 15% at the most).
+  const float swell = 1.0f + 0.15f * s * (0.6f * std::sin(t * 0.21f) + 0.4f * std::sin(t * 0.083f));
+  // Chosen: the strength squared, at 1 two to three times this night's moonlit sky (a real great storm's light passes
+  // the full moon's), at 0.45 half as much again, at 0.2 hardly seen.
+  const float much = 0.25f * s * s * night * lull * swell * Lerp(0.2f, 1.0f, open);
+  static constexpr float kGreen[3] = {0.36f, 1.0f, 0.50f};
+  for (int i = 0; i < 3; ++i) out[i] = kGreen[i] * much;
+  return true;
+}
 void SetOvercastLight(float amount) { g_overcast_set.store(amount, std::memory_order_relaxed); }
 namespace {
 std::atomic<float> g_air_haze_set{-1.0f};  // D296
@@ -2143,6 +2163,9 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   const bool by_weather = !old_layers && !old_types;
   WsCloudLayers layers = {};
   k.wind_fog_b[3] = g_aurora.load(std::memory_order_relaxed);  // D658
+  // The aurora's light in the air: the haze, the horizon and the clouds lit by them (chosen, a tenth of the land's).
+  if (float glow[3]; AuroraGlow(k.sun_color[3] > 0.5f ? -90.0f : 0.0f, in.seconds, glow))
+    for (int c = 0; c < 3; ++c) k.fog[c] += 0.10f * glow[c], k.horizon[c] += 0.10f * glow[c];
   if (by_weather) {
     layers = LayersNow(in, cover_set, outside);
     const float deck_set = g_cloud_deck.load(std::memory_order_relaxed);

@@ -17957,3 +17957,27 @@ turned back before it goes into the star map. The Moon's picture is read with it
 the light still comes from the Sun. The unlit part of the Moon hides the stars but leaves the air in front of it; the halo goes with
 the square of the lit share (chosen). Checked against 1943: full on 16 August at midnight; on 5 August at 19:30 a crescent in the
 west, 22% lit. A Milky Way was tried in three forms and left out (the user, 19 Dec 2026).
+
+## D665: the aurora as a high, wispy river that lights the world (19 Dec 2026)
+
+The user: the aurora "looks way too close to the ground", "Should be smooth and faded up high", "a little too small in length
+across the sky. Let's also give it realistic ambient glow into the world", then "Can we maybe have it photorealistic, but wispy"
+and "I just want it photorealistic".
+
+One winding river of light 100 to 195 km up, off both sides of a view to the north, with a fainter curtain of rays beyond it from
+Strong. The light stands in columns, so the wisps, folds and rays are read once for each ray of view and only smooth height profiles
+are marched (24 steps). Noise read at every step was averaged away along the ray and left a smooth tube. Colours go by height, as
+real ones do: oxygen's green at the foot, nitrogen's violet over it, a faint red on top; they overlap and add, with no stripe.
+The exact shades, sizes and speeds are chosen by eye.
+
+The glow: the sky's, the ground's and the painted light, the haze, the sea's sky colours and the clouds take a green share that goes
+with the square of the strength, less under cloud. The amounts are chosen.
+
+Measured on Wake Island at 1920 x 1080 (test PC): the sky pass 2.7 ms on Extreme, 2.6 on Strong and Moderate, about 2.4 with none; the first
+aurora took 3 to 4.2. Switches: `NEAR_AURORA` (the first look), `STEADY_AURORA`, `NO_AURORA_GLOW`, `NO_AURORA`.
+
+## D666: WeatherSphere is MIT OR Apache-2.0 again (19 Dec 2026)
+
+The user: "WeatherSphere is back to being MIT/Apache now". This ends the all rights reserved of 13 December (D509, D524). Its folder has
+`LICENSE-MIT` and `LICENSE-APACHE`, its files say `MIT OR Apache-2.0`, and its NOTICE no longer limits it to this project. The build
+still checks that the NOTICE is there, and the game still names it in the log. The parts of other contributors keep their own licence.
