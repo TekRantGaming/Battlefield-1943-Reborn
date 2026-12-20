@@ -17981,3 +17981,46 @@ aurora took 3 to 4.2. Switches: `NEAR_AURORA` (the first look), `STEADY_AURORA`,
 The user: "WeatherSphere is back to being MIT/Apache now". This ends the all rights reserved of 13 December (D509, D524). Its folder has
 `LICENSE-MIT` and `LICENSE-APACHE`, its files say `MIT OR Apache-2.0`, and its NOTICE no longer limits it to this project. The build
 still checks that the NOTICE is there, and the game still names it in the log. The parts of other contributors keep their own licence.
+
+## D667: the Christmas rifles' wood only, and normal explosions (19 Dec 2026)
+
+The user: "The Japanese infantry rifle is wrapped in all candy-cane, even the clip and bullets. It should only be the wood. And the US
+garand should be done the same way, but Green and white stripes. Let's also undo the all white snowball burst effect for the explosions,
+and just keep the explosions and muzzle effects normal."
+
+The texture D420 took for a Japanese bazooka is the Type 5 rifle's. Both rifles are now striped on their wood alone: the wood's eight
+pieces of the texture, and in them only what has wood's colour. The stripes are 7 cm, slanted, and run on from one piece to the next
+because each piece's place along the gun is fitted from the mesh. Red and white for the Type 5, green and white for the M1 Garand.
+The snowball bursts (D419) are off: `native_x_renderer_christmas_snow_bursts`, false.
+
+## D668: the snow held by the world, not the view (19 Dec 2026)
+
+The user: "The snow should exist in-world, not as a screen-space effect, which makes carrier decks and road paths glitch in and out."
+
+Three things read the view. Each is now kept over the world:
+- What is open to the sky: the blocker map held only what the view drew, so turning on a carrier emptied parts of it. While snow lies
+  it is drawn straight down, and the tops out of every slice's view are carried on from the last map. The march over the screen's depth
+  is left out.
+- The roads: each road is drawn once, the first time it is seen, into one map of the level (4096 texels over the height map's square,
+  half a metre on Wake Island), with mips. It starts again with another level.
+- The lamps' light on lying snow: a model's place, once seen, is remembered.
+
+Measured on Wake Island at 1920 x 1080 (test PC): on the deck, fog and rain 0.55 ms (0.52 before; limit 0.57) and the whole frame 3.9
+(4.05 before). Switched on and off in one run and one scene over the road: 0.676 against 0.693, the frame 3.70 against 3.73. Switch:
+`native_x_renderer_snow_in_world`, true. Left as it is: a thing never yet in view is not in the maps until it is seen.
+
+## D669: the grass speckled with snow, and no sparkle (19 Dec 2026)
+
+The user: "for the grass, Let's undo the solid white boxing and instead just speckle the grass with snow the same way we did the palm
+trees. Let's also get rid of your inferred pixel-looking snow sparkle."
+
+The grass and the undergrowth keep the game's own colours (this replaces the white of D428, D447, D448 and D533 to D542) and take the
+palms' dusting on their upper part. A blade hardly faces up, so its height over the ground (4 to 35 cm, chosen) stands for that. The
+sparkle is deleted. Switch: `native_x_renderer_snow_grass_speckle`, true.
+
+## D670: the hands' nails are skin (19 Dec 2026)
+
+The user: "the fingernails on hands are taking the uniform colors."
+
+Skin was told by its hue, and a nail is nearly grey. The hands' own pieces of the three body textures are now skin as a whole, except
+where they are green (the sleeve and shirt beside them).

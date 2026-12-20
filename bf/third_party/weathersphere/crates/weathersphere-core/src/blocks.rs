@@ -396,7 +396,7 @@ pub struct SkyConstants {
     pub block_a: [f32; 4],
     /// xy its middle (the leaned world x and z), z a texel's width (m), w its size (texels)
     pub block_b: [f32; 4],
-    /// x its lowest height, y its height range (m)
+    /// x its lowest height, y its height range (m), w flags: 1 the snow held by the world (D668), 2 the grass speckled (D669)
     pub block_c: [f32; 4],
     /// Extension slot `sky.common_block.3` (96 bytes): a program's own fields, or nothing.
     pub ext_3: [[f32; 4]; 6],

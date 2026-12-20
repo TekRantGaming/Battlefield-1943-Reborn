@@ -371,7 +371,7 @@ doc = "xy its middle (the leaned world x and z), z a texel's width (m), w its si
 
 [[field]]
 name = "block_c"
-doc = "x its lowest height, y its height range (m)"
+doc = "x its lowest height, y its height range (m), w flags: 1 the snow held by the world (D668), 2 the grass speckled (D669)"
 
 # An extension slot (6 vec4): its place in the block is kept for a program's own fields, which are not
 # WeatherSphere's (Battlefield 1943 Reborn fills it from its own tree; see tools/ws_spec.py).

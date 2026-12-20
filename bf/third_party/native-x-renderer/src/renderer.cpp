@@ -758,6 +758,18 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_undergrowth_white, true, "NativeXRend
                     "(D428, with D533's tint swap) while it snows (the owner: \"Grass looks neon green, not painted "
                     "white\", \"Yes, grass next\"): with D449's dusting on it was a foliage plant, so the close tufts "
                     "kept their own tan beside the white snow. Off: as D449 (dusted, not white)");
+REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_snow_bursts, false, "NativeXRenderer",
+                    "D667: the Christmas event's explosions, smoke, dust and muzzle flashes white as snow (D419). Off (the "
+                    "owner: \"just keep the explosions and muzzle effects normal\"): the game's own");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_in_world, true, "NativeXRenderer",
+                    "D668: the lying snow held by the world, not by what the view shows (the owner: \"The snow should "
+                    "exist in-world, not as a screen-space effect, which makes carrier decks and road paths glitch in "
+                    "and out\"): the roads from a map of the level seen from above, and what it lies on from a blocker "
+                    "map that keeps what is out of view. Off: as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_snow_grass_speckle, true, "NativeXRenderer",
+                    "D669: the grass in its own colour, speckled with snow as the palms are (the owner: \"Let's undo the "
+                    "solid white boxing and instead just speckle the grass with snow the same way we did the palm "
+                    "trees\"). Off: drawn white (D428, D533, D542)");
 REXCVAR_DEFINE_BOOL(native_x_renderer_christmas_storm, true, "NativeXRenderer",
                     "D545: the Christmas event's weather the host's dynamic storm (the blizzard wandering Storm - Light "
                     "to Medium by default; the owner: \"Christmas event snow weather have dynamic storm enabled "
@@ -1281,6 +1293,7 @@ int g_terrain_probe_state = 0;  // 0 not made, 1 made, -1 could not be
 TerrainFrame g_terrain;  // this frame's terrain draws, for it
 TerrainFrame g_fog_terrain;  // D231: the last terrain seen (its heightmap kept), for the ground fog's ground
 TerrainFrame g_planar_terrain;  // D252: this frame's terrain's depth partitions, for the planar reflection
+uint64_t g_planar_terrain_frame = 0;  // D668: the frame it is of
 bool g_scene_antialiased = false;  // this frame's scene copy antialiased already (Profile::scene_resolve_once, D94)
 Upscaler g_upscaler;   // NVIDIA DLSS (Phase 5, D46)
 // Motion blur (motion_blur.h, 0.4.2): made at its first use; the view's camera vote kept for it (the ambient
@@ -2938,6 +2951,9 @@ void ExecuteDraw(const Command& c) {
     snow_grass_frame = g_device->frames_presented();
     SetSnowFoliageDust(REXCVAR_GET(native_x_renderer_snow_foliage));  // D449
     SetChristmasStorm(REXCVAR_GET(native_x_renderer_christmas_storm));  // D545
+    SetChristmasSnowBursts(REXCVAR_GET(native_x_renderer_christmas_snow_bursts));  // D667
+    const bool speckle = REXCVAR_GET(native_x_renderer_snow_grass_speckle) && REXCVAR_GET(native_x_renderer_snow_foliage);
+    SetSnowGrassSpeckle(speckle);  // D669
     SetSnowUndergrowthWhite(REXCVAR_GET(native_x_renderer_snow_undergrowth_white));  // D542
     SetSnowGroundWhite(!REXCVAR_GET(native_x_renderer_snow_ground_own));  // D536
     SnowGrassStep(REXCVAR_GET(native_x_renderer_snow_grass) ? g_own_sky.SnowGrassTarget() : 0.0f,
@@ -2948,7 +2964,7 @@ void ExecuteDraw(const Command& c) {
     // brighter than the lying snow. Dust: no dust cover builds up in the renderer yet; when one does, its build-up and
     // the dust's colour (halved likewise) go in this row the same way (the larger build-up wins).
     if (g_draw) {
-      const float white = REXCVAR_GET(native_x_renderer_snow_grass_tint) ? SnowGrassWhite() : 0.0f;
+      const float white = REXCVAR_GET(native_x_renderer_snow_grass_tint) && !speckle ? SnowGrassWhite() : 0.0f;
       const float row[4] = {0.76f * 0.5f, 0.79f * 0.5f, 0.84f * 0.5f, white};
       g_draw->SetGrassTint(row, REXCVAR_GET(native_x_renderer_snow_foliage));
     }
@@ -4043,6 +4059,71 @@ void NoteNightCamera() {
 }
 
 // D279: this view's camera from its terrain, kept for the sun's rays (before the terrain's frame is reset).
+// D668: the roads this frame drew for the first time added to the level's map of them (DrawPath::DrawRoadMap), and the
+// map given to the fog pass. Over the heightmap's square, 4096 texels (half a metre on a 2 km level), with mips; begun
+// again with another level's terrain, or after 2 s without a view of one (a level loading).
+void UpdateRoadMap() {
+  static RefCntAutoPtr<ITexture> map;
+  static float of[4] = {};
+  static std::chrono::steady_clock::time_point seen{};
+  if (!g_fog_terrain.valid || !g_fog_terrain.height || !g_fog_terrain.height_size) return;
+  // (uv = (x - offset) / scale x uv.xy + uv.zw; the map's matrix takes it to clip, its rows growing with v.)
+  const float *sc = g_fog_terrain.scale, *off = g_fog_terrain.offset, *uv = g_fog_terrain.uv;
+  if (!(std::abs(sc[0]) > 1e-3f && std::abs(sc[2]) > 1e-3f)) return;
+  const float ax = uv[0] / sc[0], bx = uv[2] - off[0] * ax, az = uv[1] / sc[2], bz = uv[3] - off[2] * az;
+  // (Where the square lies, not the three figures that give it: those are of whichever patch was drawn last.)
+  const float now_of[4] = {ax, bx, az, bz};
+  const auto now = std::chrono::steady_clock::now();
+  bool anew = now - seen > std::chrono::seconds(2);
+  for (int i = 0; i < 4; ++i) anew = anew || std::abs(of[i] - now_of[i]) > (i & 1 ? 1e-4f : 1e-6f);
+  seen = now;
+  auto* context = g_device->context();
+  if (!map) {
+    if (!g_draw->HasRoadDraws()) return;
+    TextureDesc d;
+    d.Name = "NativeXRenderer roads' map";
+    d.Type = RESOURCE_DIM_TEX_2D;
+    d.Width = d.Height = 4096;
+    d.Format = TEX_FORMAT_R8_UNORM;
+    d.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
+    d.MipLevels = 0;
+    d.MiscFlags = MISC_TEXTURE_FLAG_GENERATE_MIPS;
+    g_device->device()->CreateTexture(d, nullptr, &map);
+    if (!map) return;
+    REXLOG_INFO("[native_x_renderer] roads' map (D668): 4096 texels over {:.0f} m", std::abs(sc[0] / std::max(uv[0], 1e-6f)));
+  }
+  TextureViewDesc vd;
+  vd.ViewType = TEXTURE_VIEW_RENDER_TARGET;
+  vd.TextureDim = RESOURCE_DIM_TEX_2D;
+  vd.MostDetailedMip = 0, vd.NumMipLevels = 1;
+  static RefCntAutoPtr<ITextureView> top;
+  if (!top) map->CreateView(vd, &top);
+  if (!top) return;
+  static bool cleared = false;
+  bool changed = false;
+  if (anew || !cleared) {
+    cleared = true, changed = true;
+    std::memcpy(of, now_of, sizeof(of));
+    g_draw->ForgetRoads();
+    const float zero[4] = {};
+    ITextureView* rtv = top;
+    context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->ClearRenderTarget(rtv, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+    g_draw->TargetsChanged();
+  }
+  if (g_draw->HasRoadDraws()) {
+    const float to_map[16] = {2.0f * ax, 0.0f, 0.0f, 2.0f * bx - 1.0f, 0.0f, 0.0f, -2.0f * az, 1.0f - 2.0f * bz,
+                              0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f};
+    if (g_draw->DrawRoadMap(top, to_map) > 0) changed = true;
+  }
+  if (changed) {
+    g_device->context()->GenerateMips(map->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+    g_draw->TargetsChanged();
+  }
+  g_fog_in.road_map = map->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+}
+
 void NoteViewCamera() {
   if (!g_device || !g_terrain.valid || !SunRaysOn()) return;
   NightCamera& cam = g_view_camera;
@@ -5175,8 +5256,14 @@ void ApplyOpaqueEffects() {
   NoteNightCamera();  // D163
   NoteViewCamera();   // D279
   if (g_terrain.valid && g_terrain.height && g_terrain.height_size) g_fog_terrain = g_terrain;  // D231
-  if (g_terrain.partition_count > 0) g_planar_terrain = g_terrain;  // D252 (the fog's pass comes after this)
+  if (g_terrain.partition_count > 0)
+    g_planar_terrain = g_terrain, g_planar_terrain_frame = g_device->frames_presented();  // D252 (the fog's pass comes after this)
   g_terrain.Reset();
+  // D668: the roads seen from above, over the heightmap's square, for the fog pass's lying snow.
+  g_fog_in.snow_in_world = REXCVAR_GET(native_x_renderer_snow_in_world);
+  g_fog_in.grass_speckle = REXCVAR_GET(native_x_renderer_snow_grass_speckle) && REXCVAR_GET(native_x_renderer_snow_foliage);
+  g_fog_in.road_map = nullptr;
+  if (g_fog_in.snow_in_world) UpdateRoadMap();
   // D447 to D450: the surface weather's mask, where the kept draws are the nearest thing, for the fog pass.
   g_fog_in.surface_mask = nullptr;
   if (g_draw->HasSurfaceMask() && g_scene_depth && g_scene_depth->view) {
@@ -5203,7 +5290,8 @@ void ApplyOpaqueEffects() {
       if (Timed(SectionTimers::kSurfaceMask, [&] {
             if (g_draw->DrawSurfaceMask(mask, g_scene_depth->view) == 0) return false;
             // D456: the mask's mips for the roads' smooth look (the fog pass reads them by a B-spline).
-            if (REXCVAR_GET(native_x_renderer_snow_roads_smooth) && REXCVAR_GET(native_x_renderer_snow_roads))
+            if (REXCVAR_GET(native_x_renderer_snow_roads_smooth) && REXCVAR_GET(native_x_renderer_snow_roads) &&
+                !g_fog_in.snow_in_world)  // (D668: the roads' own map)
               g_device->context()->GenerateMips(g_surface_mask->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
             return true;
           }))
@@ -6756,7 +6844,11 @@ void ApplyFog() {
     double to_map[16];
     uint32_t size = 0;
     bool fresh = false;
-    if (g_planar_terrain.partition_count > 0 && g_own_sky.BlockerTarget(g_fog_in, &rtv, &dsv, to_map, &size, &fresh)) {
+    // (D668: with no terrain in this view, up at the sky, g_planar_terrain is an earlier frame's: this frame's draws
+    // placed by that camera stood elsewhere on the map. Then the last map stays.)
+    const bool no_camera = g_fog_in.snow_in_world && g_planar_terrain_frame != g_device->frames_presented();
+    if (no_camera) g_own_sky.BlockerHold();
+    if (!no_camera && g_planar_terrain.partition_count > 0 && g_own_sky.BlockerTarget(g_fog_in, &rtv, &dsv, to_map, &size, &fresh)) {
       uint32_t drawn = 0;
       Timed(SectionTimers::kBlocker, [&] {
         const float zero[4] = {};
@@ -6768,12 +6860,12 @@ void ApplyFog() {
           g_christmas.DrawCraters(g_device->device(), g_device->context(), g_fog_terrain, rtv, dsv, to_map, size);
         if (FrozenIceSet())  // D602: the ice's middle kept free of the lying snow (its drifts along the shores)
           g_ice.DrawCover(g_device->device(), g_device->context(), rtv, dsv, to_map, size);
-        g_draw->TargetsChanged();
         g_device->context();  // (what was recorded is done before the fog reads it, and inside the section)
+        const uint32_t missing = g_draw->TakeBlockerMissing();  // D643
+        g_own_sky.BlockerDrawn(drawn, REXCVAR_GET(native_x_renderer_snow_steady_tops) ? missing : 0, g_device->context(), &g_fog_in);
+        g_draw->TargetsChanged();
         return true;
       });
-      const uint32_t missing = g_draw->TakeBlockerMissing();  // D643
-      g_own_sky.BlockerDrawn(drawn, REXCVAR_GET(native_x_renderer_snow_steady_tops) ? missing : 0);
     } else {
       g_draw->DrawBlockers(nullptr, nullptr, nullptr, 0, nullptr);  // (the kept draws let go)
     }
@@ -8809,6 +8901,7 @@ void ExecutePresent(const Command& c) {
     const bool snow_vehicles = REXCVAR_GET(native_x_renderer_snow_off_vehicles) && g_own_sky.SnowGrassTarget() > 0.001f;
     const bool snow_deck = REXCVAR_GET(native_x_renderer_snow_deck_light) && g_own_sky.SnowGrassTarget() > 0.001f;  // D642
     g_draw->SetSurfaceMaskSnowLight(snow_deck);
+    g_draw->SetSnowInWorld(REXCVAR_GET(native_x_renderer_snow_in_world) && snow_mask);  // D668
     g_draw->SetBlockerSkipGrass(REXCVAR_GET(native_x_renderer_snow_open_above) && g_own_sky.SnowGrassTarget() > 0.001f);  // D647
     g_draw->SetSurfaceMask(snow_mask || runoff_mask || cloth_mask || snow_vehicles || snow_deck,
                            uint8_t((snow_mask ? 7 : 0) | (runoff_mask ? 8 : 0) | (cloth_mask ? 16 : 0) |

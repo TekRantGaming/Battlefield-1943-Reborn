@@ -576,6 +576,8 @@ Most are for testing a look: below 0 means "worked out from the weather", the de
 | `native_x_renderer_fog_glow` | -1 | How strongly lights glow in fog (D301). |
 | `native_x_renderer_temperature` | 15 | The air's temperature, degrees C; snow under about 2 (D302). |
 | `native_x_renderer_snow_cover` | -1 | Snow on the ground everywhere, 0 none to 1 deep (D302). |
+| `native_x_renderer_snow_in_world` | true | Lying snow held by the world, not the view (D668). |
+| `native_x_renderer_snow_grass_speckle` | true | Grass speckled with snow, not white (D669). |
 | `native_x_renderer_overcast_light` | -1 | How overcast the world's light is (D295). |
 | `native_x_renderer_air_haze` | -1 | How hazy the air is (D296). |
 | `native_x_renderer_physical_sky` | on | The physical sky (D277). |

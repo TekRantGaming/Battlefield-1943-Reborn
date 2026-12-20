@@ -637,3 +637,17 @@ turning one into the next leaves a stripe between them.
 neutral grey looks brown.
 
 **Lesson:** a floor of light needs the colour of the light there is, never plain grey.
+
+## Snow that came and went as the view turned
+
+**What went wrong:** three inputs of the lying snow (what is open to the sky, where the roads are, which lamps light it) were gathered
+from what the view drew that frame. Turning on a ship's deck or walking along a road changed them, so the snow changed too.
+
+**Lesson:** anything that decides where snow lies must be kept over the world: carry a top-down map's tops on when they leave the view,
+and draw still things such as roads once into a map of the level. A screen-space test may only add detail, never decide.
+
+## Grass painted white
+
+**What went wrong:** grass turned wholly white read as flat boxes, and a per-pixel sparkle on snow read as noise.
+
+**Lesson:** dust plants, do not repaint them. Grass blades stand, so use their height over the ground where leaves would use facing up.

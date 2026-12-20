@@ -3646,6 +3646,19 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   const auto now = std::chrono::steady_clock::now();
   if (blocker_slice_ > 0 && now - blocker_slice_at_ > std::chrono::milliseconds(250)) blocker_slice_ = 0, blocker_cycle_drawn_ = blocker_cycle_missing_ = 0;
   blocker_slice_at_ = now;
+  {  // D668: this slice's view, for CarryBlockers: u w = (x - ndc.z w) / ndc.x of the clip's x and w, v likewise
+    float (*v)[4] = blocker_views_[std::min<uint32_t>(blocker_slice_, 15u)];
+    double row[3][4];
+    for (int r = 0; r < 3; ++r) {
+      row[r][3] = 0.0;
+      for (int c = 0; c < 3; ++c) row[r][c] = in.forward[r][c], row[r][3] -= double(in.forward[r][c]) * in.eye[c];
+    }
+    for (int c = 0; c < 4; ++c) {
+      v[0][c] = float((row[0][c] - in.to_ndc[2] * row[2][c]) / (in.to_ndc[0] != 0.0f ? in.to_ndc[0] : 1.0f));
+      v[1][c] = float((row[1][c] - in.to_ndc[3] * row[2][c]) / (in.to_ndc[1] != 0.0f ? in.to_ndc[1] : 1.0f));
+      v[2][c] = float(row[2][c]);
+    }
+  }
   *fresh = blocker_slice_ == 0;
   if (!*fresh) {
     std::copy(blocker_to_map_, blocker_to_map_ + 16, to_map);
@@ -3662,7 +3675,10 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   const BlockerPlace& last = blocker_place_[blocker_now_];
   for (int a = 0; a < 2; ++a) {
     const float l = std::isfinite(blocker_lean_[a]) ? std::clamp(blocker_lean_[a], -4.0f, 4.0f) : 0.0f;
-    p.lean[a] = blocker_made_ && std::abs(l - last.lean[a]) < 0.075f ? last.lean[a] : std::round(l / 0.05f) * 0.05f;
+    // D668: straight down while snow lies: what lies was gathered over many gusts, and a roof's bare patch moved with
+    // each step of the lean; and a map seen straight down can be carried into the next one texel for texel.
+    if (in.snow_in_world && snow_grass_ > 0.001f) p.lean[a] = 0.0f;
+    else p.lean[a] = blocker_made_ && std::abs(l - last.lean[a]) < 0.075f ? last.lean[a] : std::round(l / 0.05f) * 0.05f;
   }
   // Its heights: from 48 m under the eye to 80 m over it (in steps of 8 m): a plane far overhead is not a roof, and from
   // high up the ground is past it (the shadow map's cover there, as before).
@@ -3741,7 +3757,118 @@ bool Sky::ParticleWorld(ParticleWorldNow& out) const {
   return true;
 }
 
-void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing) {
+void Sky::BlockerHold() {
+  const auto now = std::chrono::steady_clock::now();
+  if (blocker_made_ && now - blocker_at_ < std::chrono::seconds(2)) blocker_at_ = now;
+}
+
+// D668: the tops the last blocker map had that this one has not, kept where the view did not show their place in every
+// one of its slices. The game draws only what is in view, and the map was made of that alone: turning away from the
+// carrier's deck and back, its snow (which lies only where the map has a top) was gone until a new map was in. What
+// the view did show all along and is not there is gone (a roof destroyed) and is not kept. Only between two maps seen
+// straight down, a whole number of texels apart, so nothing blurs however long it is carried.
+namespace {
+constexpr const char* kCarryPS = R"(#version 450
+layout(set = 0, binding = 0) uniform CarryConstants {
+  vec4 shift;        // x, y the new map's middle less the last one's (texels), z its size, w how many views
+  vec4 place;        // the new map's middle (x, z), a texel (m)
+  vec4 heights;      // its lowest height and range, the last one's
+  vec4 views[48];
+};
+layout(set = 0, binding = 1) uniform sampler2D lastTex;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy), from = at + ivec2(round(shift.xy));
+  int n = int(shift.z);
+  if (any(lessThan(from, ivec2(0))) || any(greaterThanEqual(from, ivec2(n)))) discard;
+  float z = texelFetch(lastTex, from, 0).r;
+  if (z <= 0.0) discard;
+  vec4 p = vec4(place.x + (gl_FragCoord.x - 0.5 * shift.z) * place.z, heights.z + z * heights.w,
+                place.y + (gl_FragCoord.y - 0.5 * shift.z) * place.z, 1.0);
+  bool shown = true;
+  for (int i = 0; i < int(shift.w) && shown; ++i) {
+    float w = dot(views[i * 3 + 2], p);
+    vec2 uv = vec2(dot(views[i * 3], p), dot(views[i * 3 + 1], p)) / max(w, 1e-3);
+    shown = w > 0.5 && all(greaterThan(uv, vec2(0.01))) && all(lessThan(uv, vec2(0.99)));
+  }
+  if (shown) discard;
+  float d = (p.y - heights.x) / heights.y;
+  if (d <= 0.0 || d >= 1.0) discard;
+  gl_FragDepth = d;
+}
+)";
+}  // namespace
+void Sky::CarryBlockers(IDeviceContext* context, int from, int to) {
+  const BlockerPlace &a = blocker_place_[from], &b = blocker_place_[to];
+  if (a.lean[0] != 0.0f || a.lean[1] != 0.0f || b.lean[0] != 0.0f || b.lean[1] != 0.0f || a.texel != b.texel || a.size != b.size)
+    return;
+  struct {
+    float shift[4], place[4], heights[4], views[48][4];
+  } c{};
+  if (!blocker_carry_tried_) {
+    blocker_carry_tried_ = true;
+    RefCntAutoPtr<IShader> ps = MakeShader(device_, SHADER_TYPE_PIXEL, kCarryPS, "NativeXRenderer sky blocker map carried PS");
+    BufferDesc d;
+    d.Name = "NativeXRenderer sky blocker map carried constants";
+    d.Size = sizeof(c);
+    d.Usage = USAGE_DYNAMIC;
+    d.BindFlags = BIND_UNIFORM_BUFFER;
+    d.CPUAccessFlags = CPU_ACCESS_WRITE;
+    device_->CreateBuffer(d, nullptr, &blocker_carry_constants_);
+    GraphicsPipelineStateCreateInfo info;
+    info.PSODesc.Name = "NativeXRenderer sky blocker map carried";
+    info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+    info.GraphicsPipeline.NumRenderTargets = 0;
+    info.GraphicsPipeline.DSVFormat = TEX_FORMAT_D32_FLOAT;
+    info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+    info.GraphicsPipeline.DepthStencilDesc.DepthEnable = True;
+    info.GraphicsPipeline.DepthStencilDesc.DepthWriteEnable = True;
+    info.GraphicsPipeline.DepthStencilDesc.DepthFunc = COMPARISON_FUNC_GREATER;
+    info.pVS = vs_;
+    info.pPS = ps;
+    SamplerDesc point;
+    point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+    point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "lastTex", point}};
+    info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
+    info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+    if (ps && blocker_carry_constants_) device_->CreateGraphicsPipelineState(info, &blocker_carry_pso_);
+    if (blocker_carry_pso_) blocker_carry_pso_->CreateShaderResourceBinding(&blocker_carry_srb_, true);
+    if (blocker_carry_srb_)
+      REXLOG_INFO("[native_x_renderer] sky: the blocker map keeps what is out of view (D668)");
+    else
+      REXLOG_ERROR("[native_x_renderer] sky: the blocker map's carrying over (D668) could not be made");
+  }
+  if (!blocker_carry_srb_) return;
+  c.shift[0] = std::round((b.middle[0] - a.middle[0]) / b.texel), c.shift[1] = std::round((b.middle[1] - a.middle[1]) / b.texel);
+  c.shift[2] = b.size, c.shift[3] = float(std::min(BlockerSlices(), 16u));
+  c.place[0] = b.middle[0], c.place[1] = b.middle[1], c.place[2] = b.texel;
+  c.heights[0] = b.bottom, c.heights[1] = b.range, c.heights[2] = a.bottom, c.heights[3] = a.range;
+  std::memcpy(c.views, blocker_views_, sizeof(blocker_views_));
+  void* data = nullptr;
+  context->MapBuffer(blocker_carry_constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+  if (!data) return;
+  std::memcpy(data, &c, sizeof(c));
+  context->UnmapBuffer(blocker_carry_constants_, MAP_WRITE);
+  if (auto* v = blocker_carry_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "CarryConstants")) v->Set(blocker_carry_constants_);
+  if (auto* v = blocker_carry_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "lastTex"))
+    v->Set(blocker_depth_[from]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  context->SetRenderTargets(0, nullptr, blocker_depth_[to]->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL),
+                            RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = viewport.Height = b.size;
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  const Rect scissor{0, 0, int(b.size), int(b.size)};
+  context->SetScissorRects(1, &scissor, 0, 0);
+  context->SetPipelineState(blocker_carry_pso_);
+  context->CommitShaderResources(blocker_carry_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->Draw(DrawAttribs{3, DRAW_FLAG_NONE});
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+}
+
+void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing, IDeviceContext* context, const Inputs* in) {
   // D306: read once all its slices are in (BlockerSlices).
   blocker_cycle_drawn_ += drawn;
   blocker_cycle_missing_ += missing;
@@ -3762,6 +3889,9 @@ void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing) {
   } else {
     blocker_held_from_ = {};
   }
+  // (D668: not from a map of some time ago: another level's, or another place's.)
+  if (blocker_made_ && context && in && in->snow_in_world && std::chrono::steady_clock::now() - blocker_at_ < std::chrono::seconds(2))
+    CarryBlockers(context, blocker_now_, 1 - blocker_now_);
   blocker_now_ = blocker_made_ ? 1 - blocker_now_ : blocker_now_;
   blocker_made_ = true;
   blocker_at_ = std::chrono::steady_clock::now();
@@ -3806,6 +3936,7 @@ void Sky::BlockerConstants(const Inputs& in, SkyConstantBlock& k) {
       if (std::isfinite(l)) blocker_lean_[a] = l;
     }
   }
+  k.block_c[3] = (in.snow_in_world ? 1.0f : 0.0f) + (in.grass_speckle ? 2.0f : 0.0f);  // D668, D669
   const bool fresh = blocker_made_ && now - blocker_at_ < std::chrono::seconds(2);
   bool on = true;
   if (ab > 0.0) {
@@ -5743,6 +5874,11 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "surfaceMaskTex")) {  // D447 to D450 (black without it)
     ITextureView* none = no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
     if (in.surface_mask) v->Set(in.surface_mask);
+    else if (none) v->Set(none);
+  }
+  if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "roadMapTex")) {  // D668 (black without it: no roads)
+    ITextureView* none = no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
+    if (in.road_map) v->Set(in.road_map);
     else if (none) v->Set(none);
   }
   if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "sceneTex")) {
