@@ -16,7 +16,9 @@ stay as they are, no other file's name may contain them, and the program's own v
 | `BF1943-Reborn-Server-<version>-windows.zip` | the same run | `bin`, `server` (the backend and the hosts), the setup window and its scripts, the server guide, the licences |
 | `BF1943-Reborn-linux-x86_64.AppImage` | `tools/linux/build_linux.sh` and `build_appimage.sh` (WSL), added by `-AppImage` | the Linux game in one file, with `recomplauncher.json` at its top, its name the same in every release (no version): a new download keeps the name a player's Steam shortcut starts, and the updater writes each version over the player's file |
 | `BF1943-Reborn-macos-arm64.zip` | `tools/macos/build_app.sh <version>` on a Mac, added by `-MacApp` | `BF1943 Reborn.app`, signed (ad hoc until there is a Developer ID); its name the same in every release, as the AppImage's. The updater swaps the whole app; the player's `game` and `user` folders are in `~/Library/Application Support/BF1943 Reborn` |
-| `SHA256SUMS.txt` | the same run | the SHA256 of the zips, the AppImage and the game's three Windows binaries |
+| `BF1943-Reborn-Server-<version>-linux.tar.gz`, `BF1943-Reborn-Server-<version>-x86_64.AppImage` | `tools/linux/build_server.sh <version>` (WSL), added by `-LinuxFiles` | the Linux server: the plain archive (also what a running Linux manager updates from: no other file's name may end `-linux.tar.gz`) and the same in one file with its own Python |
+| `BF1943-Reborn-Server-<version>-docker.tar.gz` | `tools/docker/build_image.sh` on that archive (WSL with Docker), added by `-LinuxFiles` | the Docker image `1943-reborn-server:<version>` (`docker load -i`): the Linux server archive unchanged on Ubuntu 24.04; see [DOCKER.md](DOCKER.md). Every release has it since 0.4.8.12; `make_packages.ps1` refuses a Linux server archive without it unless `-NoDocker` |
+| `SHA256SUMS.txt` | the same run | the SHA256 of the zips, the AppImages, the archives, the Docker image and the game's three Windows binaries |
 
 ## Before a release goes up
 
@@ -26,7 +28,7 @@ stay as they are, no other file's name may contain them, and the program's own v
    `bf-files.txt`, the file names and `SHA256SUMS.txt` are right for the updaters, the required files are there and
    nothing stale is. No zip holds any game file (the packaging scripts refuse anything that looks like one).
 3. A play test on the release build: join, play a round, leave, join again (the owner may skip it for a build).
-4. A server test: start, a client joins every map, stop.
+4. A server test: start, a client joins every map, stop. The Docker image's own test is part of `build_image.sh` (the build check digest, a start, a server's ticks with `--game`, the health check, a clean stop).
 5. The updater: an installed copy of the release updates itself to a test build served on the PC (the development
    repository's update test), on Windows, on Linux and on macOS.
 6. Both zips scanned on VirusTotal; the links go in the release notes.

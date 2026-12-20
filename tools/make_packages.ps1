@@ -11,6 +11,8 @@
 #   with -LinuxFiles: the other Linux downloads this version built (WSL, tools\linux\build_flatpak.sh and
 #   build_server.sh): the game's Flatpak, the server's Flatpak, AppImage and plain archive. They are copied in and
 #   summed; a running server manager updates itself from the server's zip (Windows) or plain archive (Linux).
+#   The server's Docker image, BF1943-Reborn-Server-<version>-docker.tar.gz (tools/docker/build_image.sh on that plain
+#   archive, docs/DOCKER.md), comes the same way: every release with a Linux server archive has it (since 0.4.8.12).
 # from the release build (bf\out\build\bf-relwithdebinfo), with the licences of everything in them. No game file goes
 # in: players and hosts bring their own copy, installed once by the first start's setup (or the server's window). Nothing is uploaded: the release itself is made by hand on GitHub (reborn\docs\RELEASES.md).
 # Usage: powershell -File tools\make_packages.ps1 -Version 0.1.0 -OnlineHost <address> (the main backend: the official one, or 127.0.0.1 for local tests)
@@ -20,7 +22,8 @@ param([Parameter(Mandatory = $true)][string]$Version, [string]$Preset = "bf-relw
       [switch]$OldBotData,  # a release with a shared bot data set over 2 days old (it stops without this: fetch the newest)
       [string]$AppImage = "",  # the Linux AppImage this version built (WSL, tools\linux\build_appimage.sh): a release file
       [string]$MacApp = "",  # the macOS app's zip this version built (on a Mac, tools/macos/build_app.sh): a release file
-      [string[]]$LinuxFiles = @(),  # the other Linux downloads (*.flatpak, the server's *.AppImage and *-linux.tar.gz)
+      [string[]]$LinuxFiles = @(),  # the other Linux downloads (*.flatpak, the server's *.AppImage, *-linux.tar.gz and *-docker.tar.gz)
+      [switch]$NoDocker,  # a Linux server archive without its Docker image: only when TekRantGaming says this release goes without one
       # The Python the server package carries is made from this one (python.org's Windows build).
       [string]$Python = $(if ($env:BF_PYTHON) { $env:BF_PYTHON } else { "python" }))  # Python 3.12
 $ErrorActionPreference = "Stop"
@@ -44,6 +47,17 @@ if (-not $nightOps) { throw "the build has no Night Ops (BF_NIGHT_OPS OFF): play
 # only a test build may have it.
 $scopePip = (Select-String -Path (Join-Path $build "CMakeCache.txt") -Pattern '^BF_SCOPE_PIP:BOOL=(ON|TRUE|1)$' -Quiet)
 if ($scopePip -and $Version -notmatch '-test') { throw "the build has the picture in picture scope (BF_SCOPE_PIP ON): not for a release; build it with -DBF_SCOPE_PIP=OFF" }
+# The server's Docker image goes with its Linux archive (TekRantGaming, 19 Dec 2026: every release from 0.4.8.12 on has a
+# Docker package): this version's, made from that archive by tools/docker/build_image.sh, which tested it.
+$linuxNames = @($LinuxFiles | ForEach-Object { Split-Path -Leaf $_ })
+if (($linuxNames -contains "BF1943-Reborn-Server-$Version-linux.tar.gz") -and -not $NoDocker -and
+    -not ($linuxNames -contains "BF1943-Reborn-Server-$Version-docker.tar.gz")) {
+    throw ("no Docker image for the Linux server: make BF1943-Reborn-Server-$Version-docker.tar.gz with " +
+           "tools/docker/build_image.sh (WSL, docs/DOCKER.md) and add it to -LinuxFiles (-NoDocker only on TekRantGaming's word)")
+}
+foreach ($n in $linuxNames) {
+    if ($n -match '^BF1943-Reborn-Server-(.+)-docker\.tar\.gz$' -and $Matches[1] -ne $Version) { throw "the Docker image $n is not version $Version" }
+}
 New-Item -ItemType Directory -Force $out | Out-Null
 
 # Only our binaries: the game exe, its runtime and renderer, and the vendor libraries it loads: NVIDIA's DLSS, AMD's FSR

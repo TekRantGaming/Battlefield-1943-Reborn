@@ -8,6 +8,9 @@
 #
 #   bash build_server.sh <version> [tar|appimage|all|stage] [output folder]
 #
+# Then the Docker image from the plain archive (every release since 0.4.8.12, docs/DOCKER.md):
+#   bash tools/docker/build_image.sh <output folder>/BF1943-Reborn-Server-<version>-linux.tar.gz --manifest <attest json> --game <game>
+#
 # Names: no file may END with "linux-x86_64.AppImage" but the game's (its updater takes the release file that ends
 # so: bf/src/update.cpp; tools/check_package.ps1 refuses a second one).
 set -euo pipefail
