@@ -1,0 +1,43 @@
+# 1943 Reborn community server with Docker Compose (docs/DOCKER.md has the whole guide).
+#
+#   1. docker load -i BF1943-Reborn-Server-<version>-docker.tar.gz      (from the GitHub release)
+#   2. Put your own copy of the game in ./game (the unpacked game folder, or its package file: then set
+#      BF_GAME_PACKAGE below to /import/<that file's name>). No game file comes with the server.
+#   3. Write a password for the manager's page into ./web_password.txt (one line).
+#   4. docker compose up -d     then open http://<this machine>:18280/ and sign in with that password.
+#
+# Players reach each game server on its own UDP port: open it in the firewall (and forward it on the router).
+services:
+  bf1943:
+    image: 1943-reborn-server:latest
+    container_name: bf1943-reborn-server
+    restart: unless-stopped
+    # The manager stops its servers on SIGTERM; a busy server takes some seconds.
+    stop_grace_period: 60s
+    environment:
+      BF_WEB_PASSWORD_FILE: /run/secrets/bf_web_password
+      BF_GAME_PACKAGE: /import            # installed once into the data volume, then not needed any more
+      # BF_SERVER_NAME: "My 1943 Reborn server"   # the first server's name, on the very first start only
+      # BF_REGION: eu-central               # the region players see (codes: docs/DOCKER.md)
+      # BF_AUTO_UPDATE: "0"                 # 0: never update inside the container; load each new image yourself
+      # PUID: "1000"                        # the user and group the servers run as and that own the data volume
+      # PGID: "1000"
+    secrets:
+      - bf_web_password
+    volumes:
+      - bf1943-data:/data                 # server.json, the installed game, logs, bans, stats, updates
+      - ./game:/import:ro                 # your own copy of the game, read only
+    ports:
+      - "18280:18280/tcp"                 # the manager's page (only with the password above)
+      - "18300:18300/udp"                 # game server 1; one more line for each server you add (18301, 18302...)
+    # LAN only mode (players sign in to this machine's own backend instead of the main one: LAN parties, direct IP)
+    # needs the host's network: that backend tells each player the address it reached it on, and behind Docker's own
+    # network that is the container's private address, which no player can reach. Take out "ports:" above, then:
+    # network_mode: host                  # with BF_LAN_ONLY: "1" (BF_UPNP: "1" to let the router forward the ports)
+
+secrets:
+  bf_web_password:
+    file: ./web_password.txt
+
+volumes:
+  bf1943-data:
