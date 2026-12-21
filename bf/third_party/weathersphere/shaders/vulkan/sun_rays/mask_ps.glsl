@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/sun_rays/mask_ps.glsl: BF1943 NativeXRenderer sun_rays.cpp's kMaskPS:
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.

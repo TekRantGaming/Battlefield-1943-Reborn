@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! Rough air in cloud on a pad's sticks (the buffeting): a vehicle's sticks nudged as the bumps come while it is

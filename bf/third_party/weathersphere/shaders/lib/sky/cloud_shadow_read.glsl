@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // lib/sky/cloud_shadow_read.glsl: BF1943 NativeXRenderer sky.cpp's kCloudShadowRead (with vulkan/sky/cloud_shadow_read.glsl):
 // functions only (no bindings, no main); they read the constant block's fields and the textures the

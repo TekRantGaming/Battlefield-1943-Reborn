@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # Writes a C++ header of GLSL sources as raw strings (script mode: cmake -P). WeatherSphereGlsl.cmake runs it at build

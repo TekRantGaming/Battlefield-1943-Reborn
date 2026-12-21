@@ -123,6 +123,11 @@ static float ShowDusk() {
   return dusk;
 }
 
+namespace {
+std::atomic<bool> g_christmas_snow_bursts{false};
+}
+void SetChristmasSnowBursts(bool on) { g_christmas_snow_bursts.store(on, std::memory_order_relaxed); }
+bool ChristmasSnowBursts() { return g_christmas_snow_bursts.load(std::memory_order_relaxed); }
 void SetChristmasStorm(bool on) { g_christmas_storm.store(on, std::memory_order_relaxed); }
 
 void ChristmasWorld(WorldState& w) {

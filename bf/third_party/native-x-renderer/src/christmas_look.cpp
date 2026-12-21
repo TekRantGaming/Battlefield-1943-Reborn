@@ -44,7 +44,10 @@ constexpr KnownTexture kKnown[] = {
     {0xf5fcf3d8cbe0f56cull, 1024, 512, 18, kXmasBomberJP},  // Vehicles/Air/Sally: T_jap_Sally_bomber_D
     {0x201871bd18202e97ull, 256, 512, 18, kXmasBomb},       // Vehicles/Beach/Gen_Bomb: Gen_Bomb_CM (D423)
     {0xee5682a7aa5da043ull, 1024, 1024, 18, kXmasBazookaUS},   // Objects/Weapons/Handheld/Beach/M18: US_M18_CM
-    {0xefb2f07c0cf2773full, 1024, 512, 18, kXmasBazookaJP},    // Objects/Weapons/Handheld/Beach/Jap_Type5: Jap_Type5_D
+    {0xefb2f07c0cf2773full, 1024, 512, 18, kXmasRifleJP},      // Objects/Weapons/Handheld/Beach/Jap_Type5: Jap_Type5_D
+    {0x5afeb8d54d4bb502ull, 1024, 512, 18, kXmasRifleUS},      // the M1 Garand's colour (D667)
+    {0x6f38cbcf9a859c36ull, 256, 512, 18, kXmasGrenadeUS},     // the Americans' grenade's colour, thrown or launched (D671)
+    {0x030fcbe1c0b1b9bcull, 512, 256, 18, kXmasGrenadeJP},     // the Japanese grenade's (D671)
     {0xf2a52840fde6fd8bull, 2048, 2048, 18, kXmasUniformUS},   // Characters/Beach/3P/Us_Shared/US_Body_Color
     {0x2192effd347d5213ull, 2048, 2048, 18, kXmasUniformJP},   // Characters/Beach/3P/Jap_Shared/Jap_Body_Color
     {0x8d59dd41c57a44e5ull, 512, 512, 18, kXmasUniform1pUS},   // Characters/Beach/3P/Us_Shared/US_1pBody_Color
@@ -81,7 +84,7 @@ constexpr KnownTexture kKnown[] = {
 
 constexpr const char* kNames[kXmasTextureCount] = {"none", "palm trunk", "palm crown", "US bomber",
                                                      "Japanese bomber", "particle atlas", "US bazooka",
-                                                     "Japanese bazooka", "US uniform", "Japanese uniform",
+                                                     "Type 5 rifle", "M1 Garand", "US grenade", "Japanese grenade", "US uniform", "Japanese uniform",
                                                      "US first person sleeves", "Scout's charge", "beach house",
                                                      "beach house walls", "beach house frames", "beach house roof",
                                                      "beach house frames' wood", "grey (houses)", "houses' roof tiles",

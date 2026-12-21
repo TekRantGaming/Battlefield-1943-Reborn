@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # WeatherSphere's Diligent backend (backends/diligent, layout plan step 8): its GPU passes over DiligentCore, compiled
@@ -37,16 +37,18 @@ function(weathersphere_diligent_backend target)
         message(FATAL_ERROR "weathersphere_diligent_backend: unknown arguments ${A_UNPARSED_ARGUMENTS}")
     endif()
     set(_sources "${_dir}/sun_rays.cpp" "${_dir}/ground_fog.cpp" "${_dir}/cloud_mass.cpp" "${_dir}/particles.cpp"
-                 "${_dir}/puddle_textures.cpp")
+                 "${_dir}/puddle_textures.cpp" "${_dir}/night_textures.cpp")
     target_sources(${target} PRIVATE ${_sources})
     target_include_directories(${target} PRIVATE "${_dir}")
-    # D433: the puddles' textures as byte arrays (remade when a PNG or the script changes).
+    # The weather's textures as byte arrays (remade when an asset or the script changes).
     set(_data "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../data/puddles")
     cmake_path(NORMAL_PATH _data)
     set(_pdata "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../data/particles")  # D434 to D437
     cmake_path(NORMAL_PATH _pdata)
     set(_ldata "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../data/lens")  # D451, D452
     cmake_path(NORMAL_PATH _ldata)
+    set(_sky "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../data/sky")
+    cmake_path(NORMAL_PATH _sky)
     set(_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/weathersphere_puddle_data")
     set(_gen "${_gen_dir}/weathersphere_puddle_data.h")
     set(_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/embed_data.cmake")
@@ -57,12 +59,14 @@ function(weathersphere_diligent_backend target)
                 "-DDRIPS=${_pdata}/drip_noise.png" "-DSCATTER=${_pdata}/snow_scatter.png"
                 "-DSNOW_NORMAL=${_pdata}/snow_normal.png" "-DSNOW_SWEPT=${_pdata}/snow_swept.png"
                 "-DLENS_DROPS=${_ldata}/lens_droplets.png" "-DLENS_DRIPS=${_ldata}/lens_drips.png"
-                "-DFROST_NORMAL=${_ldata}/frost_normal.png" "-DFROST_SCATTER=${_ldata}/frost_scatter.png" -P "${_script}"
+                "-DFROST_NORMAL=${_ldata}/frost_normal.png" "-DFROST_SCATTER=${_ldata}/frost_scatter.png"
+                "-DSTARS=${_sky}/stars.bin" "-DMOON=${_sky}/moon.jpg" -P "${_script}"
         DEPENDS "${_data}/puddle_noise.png" "${_data}/puddle_ripples.png" "${_pdata}/weather_sprites.png"
                 "${_pdata}/drip_noise.png" "${_pdata}/snow_scatter.png" "${_pdata}/snow_normal.png" "${_pdata}/snow_swept.png"
                 "${_ldata}/lens_droplets.png"
-                "${_ldata}/lens_drips.png" "${_ldata}/frost_normal.png" "${_ldata}/frost_scatter.png" "${_script}"
-        COMMENT "WeatherSphere: embedding the weather's textures (the puddles', the particles', the lens's)"
+                "${_ldata}/lens_drips.png" "${_ldata}/frost_normal.png" "${_ldata}/frost_scatter.png"
+                "${_sky}/stars.bin" "${_sky}/moon.jpg" "${_script}"
+        COMMENT "WeatherSphere: embedding the weather's textures (the puddles', the particles', the lens's, the night sky's)"
         VERBATIM)
     target_sources(${target} PRIVATE "${_gen}")
     target_include_directories(${target} PRIVATE "${_gen_dir}")

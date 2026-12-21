@@ -151,6 +151,9 @@
  "A day lasts": [
   "world_sync.cpp:757"
  ],
+ "A day of 1943: the sun's path, the stars and the moon with its phase. Off: the moon is always full.": [
+  "world_sync.cpp:815"
+ ],
  "A fan project: your own copy of the Xbox 360 game on PC, with its servers, menus and renderer made new.": [
   "game_menu_launcher.inc:4946"
  ],
@@ -606,6 +609,9 @@
  ],
  "Audio logging": [
   "game_menu.cpp:5835"
+ ],
+ "Aurora": [
+  "world_sync.cpp:796"
  ],
  "Auto": [
   "game_menu.cpp:5146"
@@ -1241,6 +1247,9 @@
  "Call in the bombers from an airfield's air raid bunker.": [
   "reborn_achievements.cpp:44"
  ],
+ "Calm": [
+  "world_sync.cpp:942"
+ ],
  "Camera (D-pad up)": [
   "vehicle_binds.cpp:264"
  ],
@@ -1787,6 +1796,9 @@
  "Damn it, I paid for the full CPU": [
   "game_menu_launcher.inc:1164"
  ],
+ "Date": [
+  "world_sync.cpp:814"
+ ],
  "Dawn, ground fog": [
   "benchmark.cpp:271"
  ],
@@ -2165,6 +2177,9 @@
  ],
  "Explosions": [
   "game_menu.cpp:6180"
+ ],
+ "Extreme": [
+  "world_sync.cpp:942"
  ],
  "F CHANGES IT": [
   "game_menu_setup.inc:369"
@@ -4197,6 +4212,9 @@
  ],
  "Mode": [
   "f8_panel.cpp:73"
+ ],
+ "Moderate": [
+  "world_sync.cpp:942"
  ],
  "Modern": [
   "game_menu.cpp:5588"
@@ -7617,6 +7635,9 @@
  "The news is on its way. Try again in a moment.": [
   "game_menu_news.inc:398"
  ],
+ "The northern lights: at night, where clouds leave the sky open. Calm arcs to surging, pulsing curtains.": [
+  "world_sync.cpp:797"
+ ],
  "The online service did not take that name.": [
   "game_menu_launcher.inc:1434"
  ],
@@ -9088,11 +9109,23 @@
  "{} A SIDE": [
   "game_menu_launcher.inc:4072"
  ],
+ "{} Apr": [
+  "world_sync.cpp:960"
+ ],
+ "{} Aug": [
+  "world_sync.cpp:961"
+ ],
  "{} BOT": [
   "game_menu_browser.inc:848"
  ],
  "{} BOTS": [
   "game_menu_browser.inc:848"
+ ],
+ "{} Dec": [
+  "world_sync.cpp:961"
+ ],
+ "{} Feb": [
+  "world_sync.cpp:960"
  ],
  "{} HAS THE GOLDEN PRESENT": [
   "xmas_presents_client.cpp:901"
@@ -9111,6 +9144,15 @@
  ],
  "{} IS PROTECTED": [
   "game_menu_account.inc:383"
+ ],
+ "{} Jan": [
+  "world_sync.cpp:960"
+ ],
+ "{} Jul": [
+  "world_sync.cpp:961"
+ ],
+ "{} Jun": [
+  "world_sync.cpp:960"
  ],
  "{} MAPS IN TURN": [
   "game_menu_launcher.inc:2773"
@@ -9131,8 +9173,20 @@
  "{} MS": [
   "game_menu_browser.inc:850"
  ],
+ "{} Mar": [
+  "world_sync.cpp:960"
+ ],
+ "{} May": [
+  "world_sync.cpp:960"
+ ],
  "{} NEW SINCE YOUR LAST VISIT": [
   "game_menu_news.inc:579"
+ ],
+ "{} Nov": [
+  "world_sync.cpp:961"
+ ],
+ "{} Oct": [
+  "world_sync.cpp:961"
  ],
  "{} PLAYER": [
   "game_menu_launcher.inc:2448"
@@ -9188,6 +9242,9 @@
  "{} SQUAD ({}/{})": [
   "squads_ui.cpp:208",
   "squads_ui.cpp:238"
+ ],
+ "{} Sep": [
+  "world_sync.cpp:961"
  ],
  "{} WAITING": [
   "game_menu_report.inc:214"
@@ -9450,5 +9507,8 @@
  ],
  "{}: {}. A puts it at the end of the rotation; the match plays its maps in turn, the next one after each round.": [
   "game_menu_launcher.inc:4452"
+ ],
+ "moon {}%": [
+  "world_sync.cpp:972"
  ]
 }

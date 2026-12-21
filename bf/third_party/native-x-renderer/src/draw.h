@@ -32,6 +32,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <unordered_set>
 #include <vector>
 
 #include "Buffer.h"
@@ -471,6 +472,13 @@ class DrawPath {
   }
   void SetBlockerSkipGrass(bool on) { blocker_skip_grass_ = on; }  // D647: the undergrowth covers nothing
   void SetSurfaceMaskSnowLight(bool on) { surface_mask_snow_light_ = on; }
+  // D668: the lying snow held by the world: the roads' draws kept for their map (`on` with the mask's roads); a listed
+  // light snow model's place kept for good. DrawRoadMap: the roads not in the map yet drawn into it (R8, a render target
+  // of one mip) by `to_map` (rows, world to clip); their count. ForgetRoads: the map was cleared (another level).
+  void SetSnowInWorld(bool on) { snow_in_world_ = road_map_on_ = on; }
+  bool HasRoadDraws() const { return !road_draws_.empty(); }
+  uint32_t DrawRoadMap(Diligent::ITextureView* map, const float to_map[16]);
+  void ForgetRoads() { road_seen_.clear(); }
   void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
   // D533: the profile's grass tint shaders (Profile::grass_tint_shaders), and once a frame the tint's swap: (hue, amount)
   // for the system constants' soft_shadow[3] of the white grass's draws (amount 0: the game's own tint), and whether
@@ -693,6 +701,21 @@ class DrawPath {
   bool surface_failed_ = false;
   std::vector<XmasDraw> surface_draws_;
   std::vector<uint8_t> surface_data_;
+  void ReplayMaskDraw(const XmasDraw& draw, const uint8_t* data);
+  // D668: the roads' map.
+  struct RoadKey {
+    uint64_t key;
+    uint32_t matrix;
+    bool transposed;
+  };
+  void KeepRoadDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
+                    Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,
+                    uint32_t guest_count, uint32_t vertex_count);
+  bool snow_in_world_ = false, road_map_on_ = false;
+  std::vector<XmasDraw> road_draws_;
+  std::vector<uint8_t> road_data_;
+  std::vector<RoadKey> road_keys_;
+  std::unordered_set<uint64_t> road_seen_;
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_ps_;
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_cloth_ps_;  // D485
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_vehicle_ps_;  // D504
@@ -1071,6 +1094,7 @@ class DrawPath {
   struct {
     bool msaa = true, one = false;
   } alpha_to_coverage_blend_;
+  bool draw_output_sized_ = false;  // D672: this draw goes into a target of the output's size
   bool skip_game_sky_ = false;
   bool own_sea_reflection_ = false;
   bool sea_mask_wanted_ = false;  // D837

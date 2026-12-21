@@ -17883,3 +17883,166 @@ against GTAO in the same log line:
 | p4, before | 0.285 | 0.398 | 0.72 |
 
 The same within the noise: at most some 0.01 ms of the frame's 16.7. Every run held its 60 frames a second.
+
+## D658: the aurora in the night sky (2026-12-16)
+
+**Asked for:** "We should also look at implementing aroura borealis and weather for extreme cold locations such as
+Antarctica, Russia, and mountain areas"; then eight photographs of real ones, and "Their shape are quite random. I'm not
+sure if anyone has studied patterns for aurora".
+
+**They have been.** Where a band lies is chance, its sizes are not:
+
+| | Published | Here |
+|---|---|---|
+| Width of a quiet band | 18 km on average, 9 the spread, hardly any under 8 (Knudsen and others 2001, 3126 bands) | wide when weak, narrower when strong |
+| Spirals | 25 to 75 km across, 125 to 175 apart (Partamies and others 2001, 189 spirals) | bends of 150 km |
+| Folds, curls | about 20 km, under 10 | bends of 30 km |
+| Height of the green | brightest near 114 km | the foot at 104 to 113 km, the green brightest just above |
+| Way | along magnetic east and west | along the map's east and west |
+
+Colours from columns through six of the photographs (the light of each taken in eighths from the foot up): green 0.3, 1.0,
+0.4 at the foot, grey lavender, then violet to magenta at a third to a half of the light, fading upward; yellower at the
+horizon through the thick air.
+
+**Decision:** `native_x_renderer_aurora`, 0 (none, the default) to 1. Three bands with a faint veil round each, in the night
+sky behind the moon and the clouds, in the sea's mirror and the sky's light. Weak: wide bands low in the north. Strong:
+folded and rayed ones overhead. The bands' places, speeds and brightness are chosen. The strength goes in wind_fog_b.w.
+
+A ray meets a band between two steps, so the light of the band is summed over each step exactly; a first version that read
+the band at each step showed grain, then stripes.
+
+**Checked:** Wake Island at 23:00, runs aur_c to aur_f: 0.9, 0.5, 0.4, 0.2, 0.15 and 0, facing west, north and east; no grain or
+stripes left to see in the last, no shader errors. The sky pass with it in view, facing north: 1.2 ms more at 0.9, 1.4 at 0.4;
+at 0 nothing is computed.
+
+**Open:** no menu entry, and no map turns it on yet; that comes with the cold maps' weather.
+
+**Back:** the setting at 0, or NXR_SKY_DEFINES=NO_AURORA.
+
+## D660: the aurora without its speckle (2026-12-16)
+
+**Asked for:** "also the aurora has a rough speckle/dither on it".
+
+**Was:** each pixel's steps were shifted by chance (D658), to hide faint ribs from the steps. The shift was the speckle.
+
+**Decision:** no shift. The ribs had two causes, both taken away: a band's light was read at one end or the middle of a step,
+now at the middle of the light that lies in the step; and near the horizon a step passed over whole small folds and rays,
+which now fade where the step is too wide for them. 40 steps (36 before).
+
+**Checked:** outside the game, two views, what is left of the ribs from one row to the next (thousandths of the
+brightness): 1.6 and 1.4 with D658's way unshifted, 0.7 and 0.8 so with 36 steps, 0.6 and 0.7 with 44. Wake Island at
+23:00, facing north, runs aur_g and aur_h: smooth, no shader errors, 1.3 ms more in the sky pass at 0.9.
+
+**Back:** the setting at 0, or NXR_SKY_DEFINES=NO_AURORA.
+
+## D661: the aurora as a setting, with surges and pulses (16 Dec 2026)
+
+The user: "just have a setting for it in Weather. Doesn't need a weather type to be used", with "surges and pulses; add settings
+from calm to radical (keep it realistic though)". An Aurora row in the F9 menu (Off, Calm, Moderate, Strong, Extreme), any weather
+type, off by default, sent by the match's host. A surge runs west at 2 km/s; pulsing patches have a period of about 8 s (published
+measurements). The strength of each level is chosen, not measured. The old, steady aurora: NXR_SKY_DEFINES=STEADY_AURORA.
+
+## D662: the night sky from real data (16 Dec 2026)
+
+The user: "shade the moon for it's phases so it's not always a full moon, and change the sun and moon's azimuth based on month of
+year". Stars from the Bright Star Catalogue and the moon's face from NASA's picture (data/sky), turned by the hour, the date and
+the map's latitude. A Date row in the F9 menu: a day of 1943, or Off (the sun as before, the moon
+full and opposite it). How dark a night without a moon gets: "Something in-between" (the light's share 0.45 to 1 is chosen). The old
+sky: NXR_SKY_DEFINES=OLD_NIGHT_SKY. See D663 for the in-game checks.
+
+## D663: the Moon's and the stars' way round (16 Dec 2026)
+
+The map's positive X points west, while PlaceSky uses east. X is reversed for the dated Sun, Moon and lunar pole, and the view ray
+turned back before it goes into the star map. The Moon's picture is read with its longitude reversed, so its face is not mirrored and
+the light still comes from the Sun. The unlit part of the Moon hides the stars but leaves the air in front of it; the halo goes with
+the square of the lit share (chosen). Checked against 1943: full on 16 August at midnight; on 5 August at 19:30 a crescent in the
+west, 22% lit. A Milky Way was tried in three forms and left out (the user, 19 Dec 2026).
+
+## D665: the aurora as a high, wispy river that lights the world (19 Dec 2026)
+
+The user: the aurora "looks way too close to the ground", "Should be smooth and faded up high", "a little too small in length
+across the sky. Let's also give it realistic ambient glow into the world", then "Can we maybe have it photorealistic, but wispy"
+and "I just want it photorealistic".
+
+One winding river of light 100 to 195 km up, off both sides of a view to the north, with a fainter curtain of rays beyond it from
+Strong. The light stands in columns, so the wisps, folds and rays are read once for each ray of view and only smooth height profiles
+are marched (24 steps). Noise read at every step was averaged away along the ray and left a smooth tube. Colours go by height, as
+real ones do: oxygen's green at the foot, nitrogen's violet over it, a faint red on top; they overlap and add, with no stripe.
+The exact shades, sizes and speeds are chosen by eye.
+
+The glow: the sky's, the ground's and the painted light, the haze, the sea's sky colours and the clouds take a green share that goes
+with the square of the strength, less under cloud. The amounts are chosen.
+
+Measured on Wake Island at 1920 x 1080 (test PC): the sky pass 2.7 ms on Extreme, 2.6 on Strong and Moderate, about 2.4 with none; the first
+aurora took 3 to 4.2. Switches: `NEAR_AURORA` (the first look), `STEADY_AURORA`, `NO_AURORA_GLOW`, `NO_AURORA`.
+
+## D666: WeatherSphere is MIT OR Apache-2.0 again (19 Dec 2026)
+
+The user: "WeatherSphere is back to being MIT/Apache now". This ends the all rights reserved of 13 December (D509, D524). Its folder has
+`LICENSE-MIT` and `LICENSE-APACHE`, its files say `MIT OR Apache-2.0`, and its NOTICE no longer limits it to this project. The build
+still checks that the NOTICE is there, and the game still names it in the log. The parts of other contributors keep their own licence.
+
+## D667: the Christmas rifles' wood only, and normal explosions (19 Dec 2026)
+
+The user: "The Japanese infantry rifle is wrapped in all candy-cane, even the clip and bullets. It should only be the wood. And the US
+garand should be done the same way, but Green and white stripes. Let's also undo the all white snowball burst effect for the explosions,
+and just keep the explosions and muzzle effects normal."
+
+The texture D420 took for a Japanese bazooka is the Type 5 rifle's. Both rifles are now striped on their wood alone: the wood's eight
+pieces of the texture, and in them only what has wood's colour. The stripes are 7 cm, slanted, and run on from one piece to the next
+because each piece's place along the gun is fitted from the mesh. Red and white for the Type 5, green and white for the M1 Garand.
+The snowball bursts (D419) are off: `native_x_renderer_christmas_snow_bursts`, false.
+
+## D668: the snow held by the world, not the view (19 Dec 2026)
+
+The user: "The snow should exist in-world, not as a screen-space effect, which makes carrier decks and road paths glitch in and out."
+
+Three things read the view. Each is now kept over the world:
+- What is open to the sky: the blocker map held only what the view drew, so turning on a carrier emptied parts of it. While snow lies
+  it is drawn straight down, and the tops out of every slice's view are carried on from the last map. The march over the screen's depth
+  is left out.
+- The roads: each road is drawn once, the first time it is seen, into one map of the level (4096 texels over the height map's square,
+  half a metre on Wake Island), with mips. It starts again with another level.
+- The lamps' light on lying snow: a model's place, once seen, is remembered.
+
+Measured on Wake Island at 1920 x 1080 (test PC): on the deck, fog and rain 0.55 ms (0.52 before; limit 0.57) and the whole frame 3.9
+(4.05 before). Switched on and off in one run and one scene over the road: 0.676 against 0.693, the frame 3.70 against 3.73. Switch:
+`native_x_renderer_snow_in_world`, true. Left as it is: a thing never yet in view is not in the maps until it is seen.
+
+## D669: the grass speckled with snow, and no sparkle (19 Dec 2026)
+
+The user: "for the grass, Let's undo the solid white boxing and instead just speckle the grass with snow the same way we did the palm
+trees. Let's also get rid of your inferred pixel-looking snow sparkle."
+
+The grass and the undergrowth keep the game's own colours (this replaces the white of D428, D447, D448 and D533 to D542) and take the
+palms' dusting on their upper part. A blade hardly faces up, so its height over the ground (4 to 35 cm, chosen) stands for that. The
+sparkle is deleted. Switch: `native_x_renderer_snow_grass_speckle`, true.
+
+## D670: the hands' nails are skin (19 Dec 2026)
+
+The user: "the fingernails on hands are taking the uniform colors."
+
+Skin was told by its hue, and a nail is nearly grey. The hands' own pieces of the three body textures are now skin as a whole, except
+where they are green (the sleeve and shirt beside them).
+
+## D671: red grenades for the US, green for Japan (19 Dec 2026)
+
+The user: "Let's also make grenades, both thrown and launched, Red for US, and Green for Japanese."
+
+Each army's hand grenade and rifle grenade share one colour texture. Its iron body is recoloured on the GPU during the event
+(christmas_recolour.cpp, `Grenade`); the brass, the steel and the cord stay as they are.
+
+## D672: the trails seen against the renderer's own sky (19 Dec 2026)
+
+The user: "bullet effect trails disappear a very short distance from the player camera, which is not how the default game does it", then
+"It's mainly the trail from grenades, bazookas, plane bullets, and tank shells."
+
+**Cause:** the trails were drawn at their full length all along. The renderer's own sky is drawn at three times the game's light
+(`native_x_renderer_sky_exposure` 3), while the effects' smoke stayed at the light the game made it for, so it was as bright as the sky
+behind it and could not be told from it. With that sky at a third of its light (run bg), or none of it, the trail is there up to the rocket. Ruled
+out: the fog's order (NXR_FOG_EARLY), the half size layer's sky dome, the sky shapes' rule (D201), D195's light.
+
+**What:** the smoke and dust of D195's particle shaders (what they blend over the picture, not what they add) is 1.8 times as bright by
+day: `native_x_renderer_effects_sky_light` (1: as the game has them). The gain goes with the light D195 gives them and is gone when that
+light is, so smoke at night stays dark. Only with the renderer's own sky, and not into a target of the output's size, where the boats' wakes (D311)
+share a shader. 1.8 is chosen: at 1.6 the trail was clear, at 2.2 heavy, at 3 blinding (run bj).

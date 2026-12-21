@@ -79,7 +79,12 @@ struct Climate {
   int level = kLevelCustom;   // kLevelCustom: the line's quantities moved on their own
   float temperature = 15.0f;  // degrees C; 15, the renderer's default, changes nothing
   float dust = 0.0f;          // 0 none to 1 a sandstorm
+  int aurora = 0;             // the aurora in the night sky: 0 off, 1 calm, 2 moderate, 3 strong, 4 extreme. No preset sets it
+  int date = 0;               // a day of 1943, 1 to 365, for the sun's path, the moon and the stars; 0 none
 };
+constexpr int kAuroraLevels = 5;
+// An aurora level's strength for the sky, 0 none to 1 (chosen).
+float AuroraStrength(int level);
 
 struct LineInfo {
   const char* id;     // stable text name: settings files and server configs ("thunderstorm")
@@ -120,7 +125,8 @@ void ApplyPreset(int line, int level, WeatherSettings& s, Climate& c);
 // start, then the nearest by weather of the rain's Fair and the thunderstorm's steps (the hurricane's with its type).
 void PresetFromOld(float weather, int storm_type, int& line, int& level);
 
-// The climate part (10 bytes).
+// The climate part (10 bytes), then the aurora's level (a byte) and the date (two bytes, the high one first). A peer from
+// before 16 Dec 2026 sends and reads neither: DecodeClimate then leaves them as they were.
 constexpr size_t kClimateBytes = 10;
 void EncodeClimate(std::string& out, const Climate& c);
 // Reads it at `at` in `buf` (n bytes). Returns false, leaving `c` untouched, when there are not enough bytes.

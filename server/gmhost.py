@@ -1611,6 +1611,8 @@ class World:
         self.storm_type = 0  # D224: 0 a thunderstorm, 1 a hurricane (sent since 13 Dec 2026; 0 before)
         # The weather's preset, temperature and dust (13 Dec 2026, WEATHER_LINES): sent after the rest.
         self.line, self.level, self.temperature, self.dust = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0
+        self.aurora = 0  # D661: the aurora in the night sky, 0 off to 4 extreme
+        self.date = 0  # D662: a day of 1943 (1 to 365) for the sun's path, the moon and the stars; 0 none: sent last of all
         self.weather_system = False  # D254: configure() sets it
         # D545: the Christmas event's dynamic storm (the blizzard wandering Storm - Light to Full while events.json has
         # the event on); what the world was before it, put back when the event ends. configure() sets the switch.
@@ -1936,6 +1938,8 @@ class World:
         self.temperature = clamp(given if given is not None else (row[4] if row else 15.0), -60, 60)
         given = getattr(args, 'dust', None)
         self.dust = clamp(given if given is not None else (row[5] if row else 0.0), 0, 1)
+        self.aurora = int(getattr(args, 'aurora', 0) or 0)  # D661
+        self.date = min(365, max(0, int(getattr(args, 'date', 0) or 0)))  # D662
         # D254 (the user, 28 Nov 2026): the weather system (the renderer's sky, volumetric clouds, rain and storm in
         # every player's game) only when the server's Weather switch is on, or an event has it. Off, players' games
         # draw the game's own sky, graded for the hour, and the world has no rain or fog.
@@ -1962,6 +1966,7 @@ class World:
                 if not (self.plain and key in self.OWNER_KEEPS):  # a first Daytime round keeps the owner's three
                     setattr(self, key, value)
             self.line, self.level, self.temperature, self.dust, self.storm_type = LINE_CUSTOM, LEVEL_CUSTOM, 15.0, 0.0, 0
+            self.aurora = self.date = 0
             self.base_wind = self.wind
         self.round, self.progress, self.stage = None, 0.0, -1
         self.held = set()
@@ -1981,9 +1986,10 @@ class World:
             self.host.note("world: customised (the host's own world): listed as Reborn Operations")
 
     def climate_said(self):
-        return 'weather preset %s, storm type %s, temperature %.1f C, dust %.0f%%' % (
+        return 'weather preset %s, storm type %s, temperature %.1f C, dust %.0f%%, aurora %d, date %d' % (
             preset_id(self.line, self.level) if self.line != LINE_CUSTOM else 'none',
-            'hurricane' if self.storm_type == 1 else 'storm', self.temperature, self.dust * 100)
+            'hurricane' if self.storm_type == 1 else 'storm', self.temperature, self.dust * 100, self.aurora,
+            self.date)
 
     def read_climate(self, name, data, at):
         """An admin's change, after its touched mask (at + 49): the storm's type (at + 38) and, from a game since 13 Dec
@@ -1999,6 +2005,10 @@ class World:
             self.level = level if level < len(WEATHER_LEVELS) else LEVEL_CUSTOM
             self.temperature = max(-60.0, min(60.0, temperature if math.isfinite(temperature) else 15.0))
             self.dust = max(0.0, min(1.0, dust if math.isfinite(dust) else 0.0))
+        if len(data) >= at + 60:  # D661 (a game from before 16 Dec 2026 sends none)
+            self.aurora = min(4, data[at + 59])
+        if len(data) >= at + 62:  # D662 (the same)
+            self.date = min(365, struct.unpack_from('>H', data, at + 60)[0])
         if self.climate_said() != before:
             self.host.note('world: %s set %s' % (name or 'an admin', self.climate_said()))
 
@@ -2183,7 +2193,10 @@ class World:
         if paused:
             self.round_from += dt
         elif self.day_night and self.day_minutes > 0:
-            self.hour = (self.hour + dt / (self.day_minutes * 60) * 24) % 24
+            hour = self.hour + dt / (self.day_minutes * 60) * 24
+            if hour >= 24 and self.date:
+                self.date = self.date % 365 + 1  # D662: midnight
+            self.hour = hour % 24
         self.seconds += dt
         self.evolve += dt * self.rate
 
@@ -2460,6 +2473,8 @@ class World:
             # Then (13 Dec 2026; a game from before reads none): the weather's line and level, the temperature and the
             # dust.
             reply += struct.pack('>BBff', self.line, self.level, self.temperature, self.dust)
+            # (The aurora, D661, and the date, D662: a game from before 16 Dec 2026 reads neither.)
+            reply += struct.pack('>BH', self.aurora, self.date)
             self.host.transport.sendto(reply, addr)
             if flags & 4:
                 self.host.transport.sendto(self.ping_list(), addr)
@@ -3695,6 +3710,10 @@ def main():
                     help="the air's temperature, degrees C: under about 2 what falls is snow (default: the preset's, else 15)")
     ap.add_argument('--dust', type=float, default=None,
                     help="the dust in the air, 0 to 1 (kept and sent; not drawn yet; default: the preset's, else 0)")
+    ap.add_argument('--aurora', type=int, default=0, choices=[0, 1, 2, 3, 4],
+                    help='the aurora in the night sky: 0 off, 1 calm, 2 moderate, 3 strong, 4 extreme')
+    ap.add_argument('--date', type=int, default=0,
+                    help="a day of 1943, 1 to 365, for the sun's path, the moon and the stars (0: none, the moon always full)")
     ap.add_argument('--fog', type=float, default=0.0, help='the distance fog, 0 to 1')
     ap.add_argument('--ground-fog', type=float, default=0.0, help='the ground fog, 0 to 1')
     ap.add_argument('--wind', type=float, default=0.3, help='the wind, 0 calm to 1 a gale: how far the rain leans')

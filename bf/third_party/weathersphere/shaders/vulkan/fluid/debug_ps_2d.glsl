@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/fluid/debug_ps_2d.glsl: BF1943 NativeXRenderer fluid.cpp's kDebugPS2D:
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.

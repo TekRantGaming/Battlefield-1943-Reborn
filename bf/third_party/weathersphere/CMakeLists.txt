@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # WeatherSphere for C and C++ programs built with CMake (add_subdirectory). Three targets:
@@ -29,7 +29,7 @@
 cmake_minimum_required(VERSION 3.25)
 project(WeatherSphere LANGUAGES C CXX)
 
-# ---- the NOTICE (LICENSE's condition: kept, unchanged, with every copy). Checked here, at every configure, and by the
+# ---- the NOTICE (kept with every copy). Checked here, at every configure, and by the
 # shaders' embedding and the Rust core's build.rs; none builds without it. weathersphere::notice: the generated
 # weathersphere_notice.h (the notice's ID and text, and the marks the parts keep in the program).
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/WeatherSphereNotice.cmake")
@@ -37,13 +37,13 @@ set(_ws_notice_dir "${CMAKE_CURRENT_BINARY_DIR}/weathersphere_notice")
 weathersphere_notice_header("${CMAKE_CURRENT_SOURCE_DIR}/NOTICE" "${_ws_notice_dir}/weathersphere_notice.h")
 weathersphere_notice_check("${CMAKE_CURRENT_SOURCE_DIR}/NOTICE" WEATHERSPHERE_NOTICE_ID _ws_notice_line)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE")
-message(STATUS "WeatherSphere: ${WEATHERSPHERE_NOTICE_ID}, used with permission (see NOTICE)")
+message(STATUS "WeatherSphere: ${WEATHERSPHERE_NOTICE_ID}, MIT OR Apache-2.0 (see NOTICE)")
 add_library(weathersphere_notice INTERFACE)
 add_library(weathersphere::notice ALIAS weathersphere_notice)
 target_include_directories(weathersphere_notice INTERFACE "${_ws_notice_dir}")
 # The NOTICE and LICENSE go with every installed copy.
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
-              "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-EARLIER.md"
+              "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-MIT" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-APACHE"
         DESTINATION "share/doc/WeatherSphere" COMPONENT weathersphere_notice)
 
 # ---- the Rust core, through its C interface

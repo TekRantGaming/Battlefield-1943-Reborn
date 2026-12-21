@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // Generated from spec/blocks/*.toml by tools/ws_spec.py: do not edit.
 
@@ -221,7 +221,7 @@ impl Default for ParticleConstants {
 
 /// The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky.
 ///
-/// The GLSL block `SkyConstants` (std140, 7904 bytes; `spec/blocks/sky_constants.toml`).
+/// The GLSL block `SkyConstants` (std140, 7952 bytes; `spec/blocks/sky_constants.toml`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyConstants {
@@ -396,7 +396,7 @@ pub struct SkyConstants {
     pub block_a: [f32; 4],
     /// xy its middle (the leaned world x and z), z a texel's width (m), w its size (texels)
     pub block_b: [f32; 4],
-    /// x its lowest height, y its height range (m)
+    /// x its lowest height, y its height range (m), w flags: 1 the snow held by the world (D668), 2 the grass speckled (D669)
     pub block_c: [f32; 4],
     /// Extension slot `sky.common_block.3` (96 bytes): a program's own fields, or nothing.
     pub ext_3: [[f32; 4]; 6],
@@ -414,17 +414,23 @@ pub struct SkyConstants {
     pub snow_f: [f32; 4],
     /// D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0 to f2): x its intensity (the weather's largest term / 5; 0: none), y 1 with it switched on (D302's blowing snow then gives way to it), zw the shift of its billows beyond the fluid's own drift (m, in the billows' turned frame, wrapped at their 8.75 m tile: the real wind's, where the fluid carries the ground fog's)
     pub wind_fog: [f32; 4],
-    /// D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused
+    /// D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w D658: the aurora's strength (0: none)
     pub wind_fog_b: [f32; 4],
     /// D651: what to add to a cloud's place relative to the eye (world axes, m of the world) for its place relative to the last frame's eye, when it was there: xyz the eye's way since the last frame and the clouds' own drift together; w 1: to be used (0: the clouds' history goes by direction alone)
     pub cloud_move: [f32; 4],
     /// D654: the middle and the high clouds' kinds and where they begin: x the middle layer 0 small heaps in patches to 1 a grey sheet, y the high layer 0 streaks to 1 a thin veil; z the weather map's g and w its r that the middle and the high layer's cover begin at (their covers: layers.x, moon_dir.w)
     pub cloud_high: [f32; 4],
+    /// D662: the turn from the world (x east, y up, z north; read as zyx) to the stars' frame (X RA 0h, Y RA 6h, Z the north pole): a unit quaternion (cpp/port/celestial.h)
+    pub night_sky: [f32; 4],
+    /// D662: xyz the way of the moon's north on the sky; w 1 the night sky from real data, 0 the old one (NXR_SKY_DEFINES=OLD_NIGHT_SKY)
+    pub night_moon: [f32; 4],
+    /// D662: xyz toward the moon's disc (moon_dir is where the night's light comes from: the same while the moon is up); w the share of the disc that is lit
+    pub night_face: [f32; 4],
 }
 
 impl SkyConstants {
     /// Its size in bytes (std140).
-    pub const SIZE: usize = 7904;
+    pub const SIZE: usize = 7952;
 
     /// All zero.
     pub const ZERO: Self = Self {
@@ -520,6 +526,9 @@ impl SkyConstants {
         wind_fog_b: [0.0; 4],
         cloud_move: [0.0; 4],
         cloud_high: [0.0; 4],
+        night_sky: [0.0; 4],
+        night_moon: [0.0; 4],
+        night_face: [0.0; 4],
     };
 }
 
@@ -637,7 +646,7 @@ mod tests {
 
     #[test]
     fn sky_constants_layout() {
-        assert_eq!(size_of::<SkyConstants>(), 7904);
+        assert_eq!(size_of::<SkyConstants>(), 7952);
         assert_eq!(offset_of!(SkyConstants, inv), 0);
         assert_eq!(offset_of!(SkyConstants, eye), 48);
         assert_eq!(offset_of!(SkyConstants, to_ndc), 64);
@@ -730,6 +739,9 @@ mod tests {
         assert_eq!(offset_of!(SkyConstants, wind_fog_b), 7856);
         assert_eq!(offset_of!(SkyConstants, cloud_move), 7872);
         assert_eq!(offset_of!(SkyConstants, cloud_high), 7888);
+        assert_eq!(offset_of!(SkyConstants, night_sky), 7904);
+        assert_eq!(offset_of!(SkyConstants, night_moon), 7920);
+        assert_eq!(offset_of!(SkyConstants, night_face), 7936);
     }
 
     #[test]

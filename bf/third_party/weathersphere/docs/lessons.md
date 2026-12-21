@@ -604,3 +604,58 @@ sky has its place on a map. Then put our own pattern through the same view and t
 
 **Lesson:** judge a flat layer from above, not in perspective. Compare ratios and how detail grows with size first: they
 hold even when the camera's zoom or the cloud's height is only roughly known.
+
+## The aurora's grain and stripes
+
+**What went wrong:** the aurora's thin bands were read at points along the ray. Where the steps were wider than a band, some
+pixels hit it and others missed: grain with random steps, stripes with even ones. The bands were also far thinner than
+real ones.
+
+**Fix:** between two steps the ray crosses the band from one side to the other, so take the band's light between those two
+places from its sum, not from a point. Rays finer than a step fade out. The widths are the published ones.
+
+**Lesson:** for a thin sheet, add up what lies between the steps; more steps or more noise only change the fault's look.
+
+The last faint ribs were first hidden with a random shift of the steps, and that showed as speckle. Reading the colour at
+the middle of the light within each step, and fading what is finer than a step, took them away with no shift at all.
+
+## The aurora too near, then a slab, then a tube
+
+**What went wrong:** the first aurora stood so near that it seemed to hang over the trees. Moved away, it was a flat slab with
+straight edges. Given a bend and fine noise at every step of the march, it was still a smooth tube: the light of all the heights
+on a ray is added up, and the noise of the steps cancelled out.
+
+**Fix:** an aurora's light stands in columns, so its detail does not change with the height. Read the folds, wisps and rays
+once for each ray of view, at one height, and march only the smooth profiles. The detail stays crisp, and it costs less.
+
+**Lesson:** before adding detail to a volume, ask what adding up along the ray does to it. Let colours of different lines overlap and add;
+turning one into the next leaves a stripe between them.
+
+## Brown clouds at night
+
+**What went wrong:** the high clouds had a fixed neutral grey as their least light at night. Beside blue moonlit clouds a
+neutral grey looks brown.
+
+**Lesson:** a floor of light needs the colour of the light there is, never plain grey.
+
+## Snow that came and went as the view turned
+
+**What went wrong:** three inputs of the lying snow (what is open to the sky, where the roads are, which lamps light it) were gathered
+from what the view drew that frame. Turning on a ship's deck or walking along a road changed them, so the snow changed too.
+
+**Lesson:** anything that decides where snow lies must be kept over the world: carry a top-down map's tops on when they leave the view,
+and draw still things such as roads once into a map of the level. A screen-space test may only add detail, never decide.
+
+## Grass painted white
+
+**What went wrong:** grass turned wholly white read as flat boxes, and a per-pixel sparkle on snow read as noise.
+
+**Lesson:** dust plants, do not repaint them. Grass blades stand, so use their height over the ground where leaves would use facing up.
+
+## Smoke trails lost against the sky
+
+**What went wrong:** the sky was drawn several times as bright as the one the game's smoke was made for. White smoke came out no brighter
+than the sky, and rocket trails seemed to end a short way from the gun.
+
+**Lesson:** when a new sky changes the scale of the light, scale whatever is seen against it too. If something "disappears", first compare
+its brightness with what is behind it.

@@ -242,8 +242,8 @@ target_include_directories(bf_recast
 target_compile_definitions(bf_recast PRIVATE DT_POLYREF64 DT_VIRTUAL_QUERYFILTER)
 target_compile_features(bf_recast PRIVATE cxx_std_20)
 target_link_libraries(bf1943 PRIVATE bf_recast)
-# WeatherSphere (third_party/weathersphere, a git submodule: the user's weather, sky and lighting module, all rights
-# reserved and used with permission, in its own repository; see its README, LICENSE and NOTICE: its configure stops
+# WeatherSphere (third_party/weathersphere, a git submodule: the user's weather, sky and lighting module, MIT OR
+# Apache-2.0, in its own repository; see its README, LICENSE and NOTICE: its configure stops
 # without the NOTICE, D524): weathersphere::port, the port's C++ face over its core (included
 # as "port/<name>.h": the sound mix, the weather state's sync encoding, the buffeting's nudge, done by the Rust core),
 # compiled into the game with its own flags; and weathersphere::ffi, its Rust core through the C interface (weathersphere.h), a static library that

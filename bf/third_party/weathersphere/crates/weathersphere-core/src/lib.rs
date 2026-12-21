@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! WeatherSphere's engine-agnostic core: the weather state and what is derived from it. Standard library and serde
@@ -171,18 +171,18 @@ mod tests {
     fn the_notice_has_the_permission_line_and_its_id() {
         let line =
             notice_hash::permission_line(NOTICE).expect("NOTICE's copyright and permission lines");
-        assert!(line.contains("Battlefield 1943 Reborn"));
-        assert!(line.contains("https://github.com/TekRantGaming/Battlefield-1943-Reborn"));
+        assert!(line.contains("MIT License"));
+        assert!(line.contains("Apache License, Version 2.0"));
         assert_eq!(notice_hash::notice_id(line).as_deref(), Some(NOTICE_ID));
-        assert_eq!(NOTICE_ID, "WS-NOTICE-BF1943-1ca5ce3e");
+        assert_eq!(NOTICE_ID, "WS-NOTICE-BF1943-7f3966d5");
         assert!(NOTICE.contains(&format!("Notice ID: {NOTICE_ID} ")));
-        assert!(NOTICE.contains("outside Battlefield 1943 Reborn is unauthorized"));
+        assert!(!NOTICE.contains("unauthorized"));
         assert_eq!(notice_id(), NOTICE_ID);
         assert!(NOTICE_MARKS.iter().all(|m| m.contains(NOTICE_ID)));
         assert_eq!(NOTICE_NUL.strip_suffix('\0'), Some(NOTICE));
         assert_eq!(NOTICE_ID_NUL.strip_suffix('\0'), Some(NOTICE_ID));
         // An altered line is refused; the hash is FIPS 180-4's (its "abc" example).
-        assert_eq!(notice_hash::notice_id(&line.replace("1943", "1942")), None);
+        assert_eq!(notice_hash::notice_id(&line.replace("2.0", "2.1")), None);
         let abc: String = notice_hash::sha256(b"abc")
             .iter()
             .map(|b| format!("{b:02x}"))

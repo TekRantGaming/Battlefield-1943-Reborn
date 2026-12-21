@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/particles/sim_cs.glsl: one step of every slot: spawn into this step's slots, move and age the rest.
 // The spawn shapes (e_spawn.x): 0 a box round the eye, 1 the host's points; D434 to D437: 2 a bubble round the eye

@@ -1,6 +1,8 @@
 // NativeXRenderer - the Christmas event's recoloured copies of the game's textures (D420, docs/CHRISTMAS-EVENT.md
-// pieces 5, 6, 8 and 10): the Infantry's bazookas as candy canes, the soldiers' uniforms as Santa's red and the elves'
+// pieces 5, 6, 8 and 10): the Infantry's bazooka as a candy cane, the soldiers' uniforms as Santa's red and the elves'
 // green, the beach houses as gingerbread, the Scout's charge as a wrapped present.
+// D667: the bazooka a candy cane; the infantry's rifles (the Type 5 red and white, the Garand green and white) on their
+// wood alone.
 //
 // A texture the event knows (christmas_look.h, by its content key) is drawn, while the event is on, with a copy made
 // once from it: the game's own picture (its wear, its light and shade, its shapes) kept as the copy's brightness, its
@@ -77,6 +79,77 @@ float Skin(vec3 c) {
          smoothstep(0.05, 0.12, hi);
 }
 
+// D670: the hands' own pieces of the three body textures, all of them skin: the nails (a pale pink, nearly grey), the
+// creases and the dark at the cuff do not pass Skin's hue and took the uniform's dye. Green (the sleeve and the shirt
+// beside them) is never skin.
+float HandPiece(int kind, vec2 uv, vec3 c) {
+  bool on;
+  if (kind == KIND_UNIFORM_1P_US) {  // (US_1pBody_Color: the hand, all but the sleeve at its lower right)
+    on = uv.y < 0.40 || uv.x < 0.718 + 0.16 * max(uv.y - 0.43, 0.0);
+  } else if (kind == KIND_UNIFORM_US) {  // (US_Body_Color: the forearm, then the hands under it)
+    on = (uv.x > 0.787 + 0.30 * (uv.y - 0.08) && uv.y > 0.078 && uv.y < 0.268) ||
+         (uv.x > 0.766 && uv.y > 0.455 && uv.y < 0.60) || (uv.x > 0.785 && uv.y >= 0.60 && uv.y < 0.764);
+  } else {  // (Jap_Body_Color: the palm beside the puttees, then the hand in the corner)
+    on = (uv.x > 0.712 && uv.x < 0.822 && uv.y > 0.718 && uv.y < 0.872) || (uv.x > 0.764 && uv.y > 0.82);
+  }
+  return on ? smoothstep(-0.02, 0.0, c.r - c.g) : 0.0;
+}
+
+// D667: the rifles' wood in their texture: eight pieces (u from, u to, v from, v to; the first that holds a place), and
+// for each, the Garand's eight then the Type 5's, where along the rifle (m) and how high on it (m) a place of the
+// texture lies: a u + b v + c, fitted to the two models' own vertices, so the stripes run on from piece to piece.
+const vec4 kWood[8] = vec4[8](
+    vec4(0.728, 0.790, 0.355, 0.765), vec4(0.746, 0.881, 0.310, 0.980), vec4(0.876, 1.010, 0.318, 0.980), vec4(0.654, 0.732, 0.352, 0.768),
+    vec4(0.709, 0.821, 0.026, 0.360), vec4(0.815, 1.010, 0.198, 0.322), vec4(0.820, 1.010, -0.010, 0.200), vec4(0.496, 0.602, 0.262, 0.432));
+const vec3 kWoodAlong[16] = vec3[16](
+    vec3(-0.003, -0.698, 1.007), vec3(0.042, -0.566, 0.626), vec3(-0.020, -0.568, 0.682), vec3(0.036, -0.677, 0.969),
+    vec3(-0.076, 0.853, -0.057), vec3(-1.215, 0.000, 1.750), vec3(1.210, 0.000, -0.235), vec3(0.000, -0.390, 0.641),
+    vec3(0.157, -0.847, 0.991), vec3(0.035, -0.574, 0.637), vec3(-0.054, -0.572, 0.714), vec3(-0.013, -0.830, 1.111),
+    vec3(-0.084, 0.802, -0.046), vec3(-1.521, 0.000, 2.052), vec3(1.209, 0.000, -0.181), vec3(0.000, -0.398, 0.643));
+const vec3 kWoodHeight[16] = vec3[16](
+    vec3(-1.277, 0.000, 2.128), vec3(1.052, -0.014, 0.282), vec3(-1.097, 0.000, 2.158), vec3(1.050, 0.000, 0.421),
+    vec3(-1.556, 0.000, 2.277), vec3(0.000, 0.000, 1.200), vec3(0.000, 0.000, 1.200), vec3(0.000, 0.000, 1.200),
+    vec3(-1.152, 0.000, 2.048), vec3(0.806, -0.018, 0.498), vec3(-0.810, -0.013, 1.911), vec3(0.954, 0.000, 0.501),
+    vec3(-1.437, 0.075, 2.179), vec3(0.000, 0.000, 1.200), vec3(0.000, 0.000, 1.200), vec3(0.000, 0.000, 1.200));
+
+// The wood's paint: `c` the texture's colour and `g` the same gamma encoded; what is not wood as it is.
+vec3 RifleWood(vec2 uv, vec3 c, vec3 g, bool type5, bool gamma) {
+  for (int i = 0; i < 8; ++i) {
+    if (uv.x < kWood[i].x || uv.x > kWood[i].y || uv.y < kWood[i].z || uv.y > kWood[i].w) continue;
+    // Wood by its colour: saturated and redder than green (the metal, the plates and the brass beside it are not).
+    float hi = max(g.r, max(g.g, g.b)), lo = min(g.r, min(g.g, g.b));
+    float wood = smoothstep(0.20, 0.32, (hi - lo) / max(hi, 1e-3)) * smoothstep(1.02, 1.10, g.r / max(g.g, 1e-3)) *
+                 smoothstep(0.06, 0.12, hi);
+    vec3 p = vec3(uv, 1.0);
+    int at = i + (type5 ? 8 : 0);
+    float t = (dot(kWoodAlong[at], p) + 0.6 * (dot(kWoodHeight[at], p) - 1.2)) / 0.07;  // (7 cm a pair: chosen)
+    float band = smoothstep(0.22, 0.28, abs(fract(t) - 0.5));
+    vec3 paint = mix(type5 ? vec3(0.66, 0.05, 0.06) : vec3(0.06, 0.36, 0.14), vec3(0.90, 0.91, 0.92), band);
+    // (The grain: the wood's own light and shade about its mean, 0.30 on the Garand and 0.65 on the Type 5.)
+    paint *= clamp(0.35 + 0.65 * Lum(g) / (type5 ? 0.65 : 0.30), 0.45, 1.2);
+    if (!gamma) paint = pow(paint, vec3(2.2));
+    return mix(c, paint, wood);
+  }
+  return c;
+}
+
+// D671: a grenade's iron body painted, its shade and some of its wear kept; the Americans' lever, cap and pin, and the
+// Japanese one's brass and steel parts and cord, as they are (their places in the two textures).
+vec3 Grenade(vec2 uv, vec3 c, vec3 g, bool jp, bool gamma) {
+  bool body;
+  if (jp)
+    body = uv.x < 0.965 && !(uv.x > 0.488 && uv.x < 0.625 && uv.y > 0.12 && uv.y < 0.65) &&
+           !(uv.x > 0.500 && uv.x < 0.802 && uv.y > 0.665);
+  else
+    body = uv.x < 0.752 && uv.y > 0.442;
+  if (!body) return c;
+  // (Its shade about its own mean, 0.10 and 0.25; the Japanese one's is nearly black.)
+  vec3 paint = (jp ? vec3(0.07, 0.42, 0.15) : vec3(0.70, 0.06, 0.06)) *
+               (jp ? clamp(0.60 + 4.0 * Lum(g), 0.60, 1.25) : clamp(0.35 + 2.6 * Lum(g), 0.40, 1.25));
+  paint = mix(paint, g, 0.12);
+  return gamma ? paint : pow(paint, vec3(2.2));
+}
+
 void main() {
   vec2 uv = gl_FragCoord.xy / k.xy;
   vec4 c = textureLod(srcTex, uv, 0.0);  // (half size: the four texels under the copy's one, averaged)
@@ -85,7 +158,11 @@ void main() {
   kind &= 255;
   float l = Lum(c.rgb);
   vec3 r = c.rgb;
-  if (kind == KIND_BAZOOKA_US || kind == KIND_BAZOOKA_JP) {
+  if (kind == KIND_RIFLE_US || kind == KIND_RIFLE_JP) {
+    r = RifleWood(uv, c.rgb, gamma ? c.rgb : pow(c.rgb, vec3(1.0 / 2.2)), kind == KIND_RIFLE_JP, gamma);
+  } else if (kind == KIND_GRENADE_US || kind == KIND_GRENADE_JP) {
+    r = Grenade(uv, c.rgb, gamma ? c.rgb : pow(c.rgb, vec3(1.0 / 2.2)), kind == KIND_GRENADE_JP, gamma);
+  } else if (kind == KIND_BAZOOKA_US) {
     // A candy cane: red and white bands wound round the tube (diagonal across its texture), the paint glossy and
     // even, the metal's wear and shade kept; the darkest parts (the bore, the sights' holes) as they were.
     float t = (uv.x + uv.y * 0.5) * 16.0;
@@ -111,7 +188,7 @@ void main() {
     vec3 stripe = mix(vec3(0.70, 0.06, 0.07), vec3(0.92, 0.92, 0.90), ring) * clamp(l / 0.6, 0.55, 1.2);
     r = mix(r, stripe, puttees);
     r = mix(vec3(0.05, 0.045, 0.04) * clamp(l / 0.05, 0.5, 1.5), r, smoothstep(0.03, 0.06, l));
-    r = mix(r, c.rgb, Skin(c.rgb) * step(0.70, uv.x) * step(0.71, uv.y));
+    r = mix(r, c.rgb, max(Skin(c.rgb) * step(0.70, uv.x) * step(0.71, uv.y), HandPiece(kind, uv, c.rgb)));
   } else if (kind == KIND_UNIFORM_US || kind == KIND_UNIFORM_1P_US) {
     // Santa's red (the Americans): the cloth dyed, its folds kept but the camouflage's
     // blotches mostly gone (the shade's contrast halved, so it reads as one cloth); the darkest leather (belts, boots)
@@ -120,7 +197,7 @@ void main() {
     float shade = mix(0.30, l, 0.5);
     vec3 dyed = cloth * clamp(shade / 0.30, 0.45, 1.4);
     dyed = mix(vec3(0.05, 0.045, 0.04) * clamp(l / 0.05, 0.5, 1.5), dyed, smoothstep(0.03, 0.06, l));
-    r = mix(dyed, c.rgb, Skin(c.rgb));
+    r = mix(dyed, c.rgb, max(Skin(c.rgb), HandPiece(kind, uv, c.rgb)));
   } else if (kind == KIND_TNT) {
     // A present: red paper with small white spots, a gold ribbon both ways round it; the sticks' shade kept.
     vec3 paper = vec3(0.60, 0.07, 0.08);
@@ -202,6 +279,7 @@ struct Copy {
 std::atomic<float> g_snow_grass{0.0f};
 std::atomic<int> g_snow_grass_level{0};
 std::atomic<bool> g_snow_foliage_dust{false};  // D449
+std::atomic<bool> g_snow_grass_speckle{false};  // D669
 std::atomic<bool> g_snow_undergrowth_white{true};  // D542
 std::atomic<bool> g_snow_ground_white{true};    // D536: the terrain's grass layers whitened (D428's ground kind)
 constexpr int kSnowLevels = 16;
@@ -228,11 +306,13 @@ bool Setup(IRenderDevice* device) {
   s.tried = true;
   s.failed = true;
   const std::string ps_source = fmt::format(
-      "#version 450\n#define KIND_BAZOOKA_US {}\n#define KIND_BAZOOKA_JP {}\n#define KIND_UNIFORM_US {}\n"
+      "#version 450\n#define KIND_BAZOOKA_US {}\n#define KIND_RIFLE_JP {}\n#define KIND_RIFLE_US {}\n"
+      "#define KIND_GRENADE_US {}\n#define KIND_GRENADE_JP {}\n#define KIND_UNIFORM_US {}\n"
       "#define KIND_UNIFORM_JP {}\n#define KIND_UNIFORM_1P_US {}\n#define KIND_TNT {}\n#define KIND_GINGERBREAD {}\n"
       "#define KIND_HUT_WALL {}\n#define KIND_HUT_TRIM {}\n#define KIND_HUT_ROOF {}\n#define KIND_HUT_WOOD {}\n"
       "#define KIND_SNOW_GROUND {}\n#define KIND_SNOW_PLANT {}\n{}",
-      int(kXmasBazookaUS), int(kXmasBazookaJP), int(kXmasUniformUS), int(kXmasUniformJP), int(kXmasUniform1pUS),
+      int(kXmasBazookaUS), int(kXmasRifleJP), int(kXmasRifleUS), int(kXmasGrenadeUS),
+      int(kXmasGrenadeJP), int(kXmasUniformUS), int(kXmasUniformJP), int(kXmasUniform1pUS),
       int(kXmasTnt), int(kXmasGingerbread), int(kXmasHutWall), int(kXmasHutTrim), int(kXmasHutRoof), int(kXmasHutWoodDf),
       int(kSnowGrassGround), int(kSnowGrassPlant), std::string(kPS).substr(std::strlen("#version 450\n")));
   RefCntAutoPtr<IShader> vs = Compile(device, SHADER_TYPE_VERTEX, kVS, "NativeXRenderer Christmas recolour VS");
@@ -355,6 +435,8 @@ bool Make(IRenderDevice* device, IDeviceContext* context, Copy& c) {
 
 }  // namespace
 
+void SetSnowGrassSpeckle(bool on) { g_snow_grass_speckle.store(on, std::memory_order_relaxed); }
+
 IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t frame, uint32_t loads) {
   const bool snow = SnowGrassKind(kind);
   if (!view || !(ChristmasRecolourKind(kind) || snow)) return view;
@@ -363,6 +445,7 @@ IDeviceObject* ChristmasRecolourView(IDeviceObject* view, uint8_t kind, uint64_t
   if ((kind == kSnowFoliagePlant || (kind == kSnowUndergrowth && !SnowUndergrowthWhite())) &&
       g_snow_foliage_dust.load(std::memory_order_relaxed))
     return view;  // D449 (D542: the undergrowth white as the grass)
+  if (snow && kind != kSnowGrassGround && g_snow_grass_speckle.load(std::memory_order_relaxed)) return view;  // D669
   if (kind == kSnowGrassGround && !g_snow_ground_white.load(std::memory_order_relaxed)) return view;  // D536
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);

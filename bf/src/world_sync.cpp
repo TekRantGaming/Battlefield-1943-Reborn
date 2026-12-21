@@ -83,6 +83,7 @@
 #include "comms.h"
 #include "diagnostics.h"
 #include "free_cam.h"
+#include "port/celestial.h"
 #include "launcher_kit.h"
 
 REXCVAR_DECLARE(double, native_x_renderer_haze);  // NativeXRenderer renderer.cpp (D444: the Haze row)
@@ -94,6 +95,8 @@ uint32_t OnlinePlayerId();        // live_layers.cpp: the player's ID as a match
 bool InMatch();                   // auto_join.cpp
 bool LauncherShowing();           // game_menu.cpp
 void StartWeatherAudio();         // weather_audio.cpp
+std::string LoadedLevelFolder();   // shader_prep.cpp
+std::string LevelFilesFolder(const std::string& folder);  // level_variants.cpp
 void LoadStormPatterns();         // storm_patterns.cpp (D228)
 void SkinMatchSample(bool night_ops, int time_limit, float time_left);  // fov.cpp
 }  // namespace bf1943
@@ -203,7 +206,19 @@ void ApplyClimate(const Status& s) {
   static HeldFlag temperature("native_x_renderer_temperature"), rain_here("native_x_renderer_rain_here"),
       lightning("native_x_renderer_lightning_step"), ground_wet("native_x_renderer_ground_wet"),
       snow_cover("native_x_renderer_snow_cover"), dust("native_x_renderer_dust"),
-      clouds("native_x_renderer_cloud_weather");
+      clouds("native_x_renderer_cloud_weather"), aurora("native_x_renderer_aurora");
+  // D661: the match's aurora, whatever its weather is. Off leaves the player's own setting (0 unless changed).
+  if (s.climate_told && s.climate.aurora > 0) aurora.Set(fmt::format("{:.2f}", ws::AuroraStrength(s.climate.aurora)));
+  else aurora.Release();
+  // D662: the match's date, for the sun's path, the moon's phase and the stars, and the map's own latitude.
+  static HeldFlag date("native_x_renderer_date"), latitude("native_x_renderer_latitude");
+  if (s.climate_told && s.climate.date > 0) date.Set(std::to_string(s.climate.date));
+  else date.Release();
+  const std::string folder = s.answered ? bf1943::LevelFilesFolder(bf1943::LoadedLevelFolder()) : std::string();
+  const char* north = folder.starts_with("wake") ? "19.3" : folder.starts_with("iwo") ? "24.8" : folder.starts_with("guadal") ? "-9.4"
+                      : folder.starts_with("coral") ? "-15.0" : nullptr;
+  if (north) latitude.Set(north);
+  else latitude.Release();
   static int said_preset = -2;  // the line and level last said (line * 256 + level)
   const bool use = s.climate_told && (!s.weather_told || s.weather_system);
   if (!use) {
@@ -543,13 +558,13 @@ void StartOnce() {
 
 // Where the panel's rows are (in the 720 high stage's units `u`): its top, a row's height (as high as fit the screen
 // with the title and the help below, 44 at most), and a row's track under its label.
-constexpr int kPanelRows = 19;  // (17 before the weather's storm type and intensity rows, 13 Dec 2026)
+constexpr int kPanelRows = 21;  // (17 before the weather's storm type and intensity rows, 13 Dec 2026; the aurora's, D661; the date's, D662)
 struct Layout {
   float y0, rh, track;
 };
 Layout PanelLayout(float u) {
   Layout l;
-  l.y0 = 72 * u;
+  l.y0 = 48 * u;
   l.rh = std::min(44 * u, (720 * u - l.y0 - 48 * u - 64 * u - 6 * u) / kPanelRows);
   l.track = std::min(30 * u, l.rh - 9 * u);
   return l;
@@ -717,6 +732,10 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
                                 ? edit_climate_.level - 1
                                 : ws::kLevelFull - 1;
     float category = float(cat_before), line_pick = float(line_at), level = float(level_shown);
+    const int aurora_before = std::clamp(edit_climate_.aurora, 0, ws::kAuroraLevels - 1);
+    float aurora = float(aurora_before);  // D661
+    const int date_before = std::clamp(edit_climate_.date, 0, 365);
+    float date = float(date_before);  // D662
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_WORLD_PANEL_PRESET=<seconds>,<preset id> (tests): that long after this game became an admin, the panel
     // opens and the preset is chosen through its rows (the weather type, the storm type, the intensity), one a frame,
@@ -739,6 +758,13 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
         }
         REXLOG_INFO("BF world: the panel's test chooses {} (now {})", comma + 1, ws::PresetId(line_before, edit_climate_.level));
       }
+    }
+#endif
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_WORLD_PANEL_AURORA=<level> (tests): chosen through its row as soon as the panel is open.
+    if (const char* v = std::getenv("BF_DEV_WORLD_PANEL_AURORA"); v && *v && cat_on) {
+      static bool chosen = false;
+      if (!chosen) chosen = true, aurora = float(std::clamp(std::atoi(v), 0, ws::kAuroraLevels - 1));
     }
 #endif
     float free_cam = freecam::Wanted() ? 1.0f : 0.0f, hide_ui = freecam::HideUi() ? 1.0f : 0.0f;
@@ -780,17 +806,24 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
             "rain, Blizzard for snow, Sandstorm for dust.")},
         {N_("Intensity"), &level, 0, float(ws::kLevelFull - 1), 1,
          N_("The storm's measured steps, Light to Full. Moving the clouds, weather, wind or fog makes it Custom.")},
+        // D661 (the user, 16 Dec 2026: "just have a setting for it in Weather. Doesn't need a weather type to be used").
+        {N_("Aurora"), &aurora, 0, float(ws::kAuroraLevels - 1), 1,
+         N_("The northern lights: at night, where clouds leave the sky open. Calm arcs to surging, pulsing curtains.")},
+        // D662 (the user, 16 Dec 2026: "shade the moon for it's phases so it's not always a full moon, and change the sun
+        // and moon's azimuth based on month of year").
+        {N_("Date"), &date, 0, 365, 1,
+         N_("A day of 1943: the sun's path, the stars and the moon with its phase. Off: the moon is always full.")},
         // 24 Nov 2026 (free_cam.cpp): this game's own, not the match's: only the admin sees them.
         {N_("Free camera"), &free_cam, 0, 1, 1,
          N_("Sticks fly and look, A up, B down, LT faster, RT slower, L3 fast, LB/RB speed, Y HUD, Back off. Only yours.")},
         {N_("Hide HUD and UI"), &hide_ui, 0, 1, 1,
          N_("The HUD and every on-screen element hidden while this panel is closed (Y in the free camera). Only yours.")},
     };
-    constexpr int kHazeRow = 8, kStormRow = 13, kTypeRow = 14, kLineRow = 15, kLevelRow = 16, kFreeCamRow = 17,
-                  kHideRow = 18;  // (11 and 12: the heights, in metres)
+    constexpr int kHazeRow = 8, kStormRow = 13, kTypeRow = 14, kLineRow = 15, kLevelRow = 16, kAuroraRow = 17,
+                  kDateRow = 18, kFreeCamRow = 19, kHideRow = 20;  // (11 and 12: the heights, in metres)
     static_assert(std::size(rows) == kPanelRows);
     auto is_switch = [&](int i) {
-      return i == 0 || i == kStormRow || i == kTypeRow || i == kLineRow || i == kLevelRow || i >= kFreeCamRow;
+      return i == 0 || i == kStormRow || i == kTypeRow || i == kLineRow || i == kLevelRow || i >= kAuroraRow;
     };
     // Classic (1 Dec 2026): the match's world is the original game's and locked; only this game's own rows (the free
     // camera, Hide HUD) still change. The world's rows are shown greyed with the host's values.
@@ -798,7 +831,7 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     auto fixed = [&](int i) {
       return (locked && i < kFreeCamRow) ||
              (i == kLineRow && (!cat_on || line_n <= 1 || line_before == ws::kLineCustom)) ||
-             (i == kLevelRow && (!cat_on || !storm_line));
+             (i == kLevelRow && (!cat_on || !storm_line)) || ((i == kAuroraRow || i == kDateRow) && !cat_on);
     };
     if (locked && row_ < kFreeCamRow) row_ = kFreeCamRow;
     // A value put on its row's steps: whole seconds, percents, minutes or metres.
@@ -923,6 +956,25 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
                       : lv == ws::kLevelCustom                  ? TR("Custom")
                       : !storm_line                             ? Shown("SOFT").c_str()
                                                                 : TR(kNames[std::clamp(int(std::lround(*r.value)) + 1, 1, 4)]));
+      } else if (i == kDateRow) {
+        static constexpr const char* kDays[] = {N_("{} Jan"), N_("{} Feb"), N_("{} Mar"), N_("{} Apr"), N_("{} May"), N_("{} Jun"),
+                                                N_("{} Jul"), N_("{} Aug"), N_("{} Sep"), N_("{} Oct"), N_("{} Nov"), N_("{} Dec")};
+        static constexpr int kStart[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+        const int day = int(std::lround(*r.value));
+        if (day <= 0) {
+          std::snprintf(value, sizeof(value), "%s", TR("Off"));
+        } else {
+          int m = 11;
+          while (m > 0 && kStart[m] >= day) --m;
+          const double lit = ::weathersphere::MoonLit1943(day - 1 + edit_.hour / 24.0);
+          std::snprintf(value, sizeof(value), "%s",
+                        (bf1943::lang::F(kDays[m], day - kStart[m]) + " \xC2\xB7 " +
+                         TRF("moon {}%", int(std::lround(lit * 100)))).c_str());
+        }
+      } else if (i == kAuroraRow) {
+        static constexpr const char* kNames[] = {N_("Off"), N_("Calm"), N_("Moderate"), N_("Strong"), N_("Extreme")};
+        std::snprintf(value, sizeof(value), "%s",
+                      TR(kNames[std::clamp(int(std::lround(*r.value)), 0, ws::kAuroraLevels - 1)]));
       } else if (i == kTypeRow) {
         std::snprintf(value, sizeof(value), "%s", *r.value > 0.5f ? TR("Hurricane") : TR("Storm"));
       } else if (is_switch(i)) {
@@ -964,7 +1016,7 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
       if (drag_ == i) {
         v = snap(r, r.lo + (r.hi - r.lo) * std::clamp((io.MousePos.x - tx0) / (tx1 - tx0), 0.0f, 1.0f));
       } else if (i == row_ && key_step && typing_ < 0) {
-        const float steps = is_switch(i) ? 1.0f : key_shift ? (i == 1 ? 60.0f : 10.0f) : 1.0f;
+        const float steps = is_switch(i) && i != kDateRow ? 1.0f : key_shift ? (i == 1 ? 60.0f : 10.0f) : 1.0f;
         v = snap(r, std::clamp(snap(r, v) + key_step * steps * r.step, r.lo, std::max(r.hi, v)));
       }
       if (fixed(i)) v = *r.value;  // Classic: the match's world stays
@@ -1010,6 +1062,16 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
         edit_climate_.level = ws::kLevelCustom;
         REXLOG_INFO("BF world: the admin moved the weather by hand: {}", ws::PresetId(line_before, ws::kLevelCustom));
       }
+    }
+    if (cat_on && !locked && int(std::lround(aurora)) != aurora_before) {
+      edit_climate_.aurora = std::clamp(int(std::lround(aurora)), 0, ws::kAuroraLevels - 1);
+      changed = true;
+      REXLOG_INFO("BF world: the admin set the aurora to {}", edit_climate_.aurora);
+    }
+    if (cat_on && !locked && int(std::lround(date)) != date_before) {  // (a date is for the sky by the hour, as the time is)
+      edit_climate_.date = std::clamp(int(std::lround(date)), 0, 365);
+      if (edit_climate_.date > 0) edit_.day_night = true;
+      changed = true;
     }
     if (edit_.dynamic_storm && before.dynamic_storm && edit_.weather != before.weather) edit_.dynamic_storm = false;
     // The wind follows the weather while the two are the same (the user, 19 Nov 2026: "unless it's manually adjusted,

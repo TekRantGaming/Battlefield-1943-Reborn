@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/sky/fog_ps.head.glsl: BF1943 NativeXRenderer sky.cpp's kFogPS (with lib/sky/fog.glsl, vulkan/sky/fog_ps.glsl):
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.
@@ -10,6 +10,7 @@ layout(set = 0, binding = 23) uniform samplerCube skyCubeTex;  // D291: the sky-
 layout(std430, set = 0, binding = 35) readonly buffer RainRings { vec4 g_rain_rings[]; };
 layout(set = 0, binding = 36) uniform sampler2D beadTex;  // D453: the CC0 drops' texture (data/lens: rg normal, b coverage, a phase)
 layout(set = 0, binding = 34) uniform sampler2D surfaceMaskTex;  // D447 to D450: the surface weather's mask (the scene's size: r foliage, g roads, b the white grass; black without it)
+layout(set = 0, binding = 43) uniform sampler2D roadMapTex;  // D668: the level's roads seen from above (r 1 a road, with mips; over the heightmap's own square, terr_uv)
 layout(set = 0, binding = 28) uniform sampler2D glowTex;  // D301: the fog's glow (Sky::DrawGlow): the scene before the fog spread wider mip by mip
 #ifndef OLD_WET_GLOSS
 layout(set = 0, binding = 30) uniform sampler2D puddleNoiseTex;   // D433: the puddles' breakup noise (data/puddles, CC0; 500 m a tile)

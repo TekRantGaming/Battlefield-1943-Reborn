@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // vulkan/sky/cloud_ps.glsl: BF1943 NativeXRenderer sky.cpp's kCloudPS (with lib/sky/cloud.glsl):
 // the Vulkan entry's part: its bindings, inputs and outputs, or its main.
@@ -162,6 +162,9 @@ void main() {
 #if !defined(OLD_CLOUD_STRIPES) && !defined(OLD_CLOUD_LIGHT) && !defined(OLD_SHADE)
   float slant = CloudLightSlant(ls);  // (D652)
 #endif
+#if !defined(NO_AURORA) && !defined(NO_AURORA_GLOW)
+  vec3 aurora_on_clouds = wind_fog_b.w > 0.0 ? aurora_cloud_light(rd, night_amount) : vec3(0.0);  // D665
+#endif
   vec3 scatter = vec3(0.0);
   float trans = 1.0, w_all = 0.0, w_t = 0.0, w_tt = 0.0, t_first = -1.0;
   for (int i = 0; i < n * 4 + 16 + (aloft ? 128 : 0); i++) {
@@ -312,6 +315,9 @@ void main() {
       vec3 sun_part = key_col * ms * mix(1.0, powder, 0.45) * 0.8 * surface;
 #endif
       vec3 light = sun_part + amb + moon_light.rgb * (0.4 + 0.6 * h);
+#if !defined(NO_AURORA) && !defined(NO_AURORA_GLOW)
+      light += (0.35 + 0.4 * h) * aurora_on_clouds;  // chosen
+#endif
       // D270: the light the ground sends back up (after three-geospatial's ground bounce, Takram, MIT; theirs marches
       // down to the ground, this takes the height in the layer for it): the sun on the sea and the land between the
       // clouds' shadows (less of it the more the sky is covered) and the sky's own, a third of it returned, on the

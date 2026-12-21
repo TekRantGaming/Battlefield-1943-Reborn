@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// all rights reserved (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors stay under LICENSE (the Community Night show and the night rooms:
+// the MIT License or Apache-2.0 (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors stay under LICENSE (the Community Night show and the night rooms:
 // community_show.cpp, night_rooms.cpp).
 //
 // NativeXRenderer - a sky of its own (sky.h).
@@ -26,6 +26,7 @@
 #include <type_traits>
 
 #include "glsl.h"
+#include "port/celestial.h"  // D662: where the sun, the moon and the stars are (WeatherSphere)
 #include "weathersphere.h"  // the CPU maths: WeatherSphere's Rust core through its C interface
 #include "weathersphere_glsl.h"  // the GLSL, embedded from WeatherSphere's shaders/ at build time
 #include "weathersphere/extension.h"  // the extensions' hooks (ws::Extension): the Community Night show, the night rooms
@@ -405,7 +406,7 @@ float CoverCycle(float set) {
 }  // namespace
 
 // The block (sky_block.h): WeatherSphere's, the extensions' fields in its slots 2 and 3 (their files assert theirs).
-static_assert(sizeof(SkyConstantBlock) == 7904 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
+static_assert(sizeof(SkyConstantBlock) == 7952 && std::is_standard_layout_v<SkyConstantBlock>, "the sky's block, std140");
 static_assert(sizeof(SkyConstantBlock::wake_seg) == Sky::Inputs::kWakeSegments * 2 * 16, "wake_seg holds two vec4 a piece");
 static_assert(offsetof(::WsSkyConstants, bolt) == 592, "the bolt (WeatherSphere's slot 1 default) at its place");
 
@@ -428,6 +429,9 @@ bool Sky::SeaSkyColours(float zenith[3], float horizon[3]) const {
     // 0.64, and the sea's far band shone white, run shore_on4.)
     for (int c = 0; c < 3; ++c) out[c] = (in[c] + (lum - in[c]) * g) * k.view[2] * 0.62f;
   }
+  // The aurora over the sea (chosen: half its glow on the land, most of it low in the mirrored sky).
+  if (float glow[3]; AuroraGlow(k.sun_color[3] > 0.5f ? -90.0f : 0.0f, k.eye[3], glow))
+    for (int c = 0; c < 3; ++c) zenith[c] += 0.2f * glow[c] * k.view[2], horizon[c] += 0.3f * glow[c] * k.view[2];
   return true;
 }
 
@@ -951,6 +955,72 @@ void SetCloudLayers(int weather, float mid, float high) {
   g_cloud_weather.store(weather, std::memory_order_relaxed), g_cloud_mid.store(mid, std::memory_order_relaxed);
   g_cloud_high.store(high, std::memory_order_relaxed);
 }
+// D662: the date, and the sun's and the moon's places for it (WeatherSphere's cpp/port/celestial.h; sky.h).
+namespace {
+std::atomic<int> g_date{0}, g_date_carry{0};
+std::atomic<float> g_latitude{19.3f};
+::weathersphere::SkyPlaces PlacesAt(double hour_in) {
+  const double hour = std::fmod(std::fmod(hour_in, 24.0) + 24.0, 24.0);
+  const int date = g_date.load(std::memory_order_relaxed);
+  // (No date: the stars of 7 August, the day the landings on Guadalcanal began.)
+  const double day = (date > 0 ? date - 1 + g_date_carry.load(std::memory_order_relaxed) : 218) + hour / 24.0;
+  ::weathersphere::SkyDate at;
+  at.latitude = g_latitude.load(std::memory_order_relaxed);
+  at.day_of_year = day, at.hour = hour;
+  at.moon_age = ::weathersphere::MoonAge1943(day);
+  auto places = ::weathersphere::PlaceSky(at);
+  // D663: PlaceSky uses east, up, north. On the map +X is west and +Z is north.
+  // Keep the quaternion in its original frame. night_rotate converts the view ray.
+  static const bool old_night = SkyDefined("OLD_NIGHT_SKY");
+  if (!old_night) {
+    places.sun[0] = -places.sun[0];
+    places.moon[0] = -places.moon[0];
+    places.moon_north[0] = -places.moon_north[0];
+  }
+  return places;
+}
+float Degrees(double up) { return float(std::asin(std::clamp(up, -1.0, 1.0)) * 180.0 / 3.14159265358979); }
+// The hour at which the core's sun (70 degrees at noon) stands as high: its colours go by the height alone.
+double HourAsHigh(float el) { return 6.0 + 12.0 / 3.14159265358979 * std::asin(std::clamp(el / 70.0f, -1.0f, 1.0f)); }
+// The sun where it really is, and at night less light under a thin moon or none (the user: between today's and a real
+// moonless night's, 16 Dec 2026).
+SkyLight AtDate(SkyLight l, double hour, const ::weathersphere::SkyPlaces& p) {
+  l.sun_elevation = Degrees(p.sun[1]);
+  l.sun_turn = -float(std::atan2(p.sun[0], p.sun[2]) * 180.0 / 3.14159265358979);  // (SkyNoonAzimuth is then 0)
+  float to[3], power = 1.0f;
+  NightLightFrom(hour, to, power);
+  const float n = Smooth(4.0f, 12.0f, -l.sun_elevation), key = Lerp(1.0f, power, n), rest = Lerp(1.0f, 0.5f + 0.5f * power, n);
+  for (int i = 0; i < 3; ++i) l.key[i] *= key, l.sky[i] *= rest, l.ground[i] *= rest, l.painted[i] *= rest;
+  return l;
+}
+}  // namespace
+void SetSkyDate(int date, float latitude, double hour) {
+  static double last = -1.0;
+  if (g_date.exchange(std::clamp(date, 0, 365), std::memory_order_relaxed) != std::clamp(date, 0, 365))
+    g_date_carry.store(0, std::memory_order_relaxed);
+  else if (last > 23.0 && hour < 1.0)
+    g_date_carry.store(1, std::memory_order_relaxed);
+  last = hour;
+  g_latitude.store(std::isfinite(latitude) ? std::clamp(latitude, -89.0f, 89.0f) : 19.3f, std::memory_order_relaxed);
+}
+bool SkyDated() { return g_date.load(std::memory_order_relaxed) > 0; }
+void NightLightFrom(double hour, float to[3], float& power) {
+  const auto p = PlacesAt(hour);
+  // The moon while it is up; as it sets, over to the place opposite the sun, where the night's light always came from.
+  const float up = Smooth(-0.02f, 0.18f, float(p.moon[1]));
+  float n = 0.0f;
+  for (int i = 0; i < 3; ++i) to[i] = Lerp(float(-p.sun[i]), float(p.moon[i]), up), n += to[i] * to[i];
+  n = std::sqrt(std::max(n, 1e-6f));
+  for (int i = 0; i < 3; ++i) to[i] /= n;
+  power = 0.45f + 0.55f * float(p.moon_lit) * up;  // (chosen)
+}
+// D658: the aurora (SetAurora in sky.h).
+namespace {
+std::atomic<float> g_aurora{0.0f};
+}
+void SetAurora(float strength) {
+  g_aurora.store(std::isfinite(strength) ? std::clamp(strength, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+}
 // D298: the rain map's overrides (renderer.cpp's cvars; SetRainMap in sky.h).
 namespace {
 std::atomic<float> g_rain_set{-1.0f}, g_wet_set{-1.0f};
@@ -1089,6 +1159,23 @@ WorldLight WorldLightFor(float sun_elevation) {
 // Follows `to` over about a second and a half; the first read taken whole.
 float Follow(float was, float to, double dt, bool first) { return ws_follow(was, to, dt, first); }
 }  // namespace
+bool AuroraGlow(float sun_elevation, double seconds, float out[3]) {
+  static const bool off = SkyDefined("NO_AURORA_GLOW") || SkyDefined("NO_AURORA");
+  const float s = g_aurora.load(std::memory_order_relaxed), night = Smooth(4.0f, 12.0f, -sun_elevation);
+  if (off || s <= 0.0f || night <= 0.0f) return false;
+  // The clouds between it and the ground take most of it; as the shader's, it is down as its clock starts again.
+  const float open = std::clamp(g_world_open.load(std::memory_order_relaxed), 0.0f, 1.0f);
+  const float t = float(std::fmod(std::max(seconds, 0.0), 3600.0));
+  const float lull = Smooth(0.0f, 15.0f, t) * (1.0f - Smooth(3585.0f, 3600.0f, t));
+  // Over the whole sky its surges and pulses even out to a slow swell (chosen, 15% at the most).
+  const float swell = 1.0f + 0.15f * s * (0.6f * std::sin(t * 0.21f) + 0.4f * std::sin(t * 0.083f));
+  // Chosen: the strength squared, at 1 two to three times this night's moonlit sky (a real great storm's light passes
+  // the full moon's), at 0.45 half as much again, at 0.2 hardly seen.
+  const float much = 0.25f * s * s * night * lull * swell * Lerp(0.2f, 1.0f, open);
+  static constexpr float kGreen[3] = {0.36f, 1.0f, 0.50f};
+  for (int i = 0; i < 3; ++i) out[i] = kGreen[i] * much;
+  return true;
+}
 void SetOvercastLight(float amount) { g_overcast_set.store(amount, std::memory_order_relaxed); }
 namespace {
 std::atomic<float> g_air_haze_set{-1.0f};  // D296
@@ -1111,6 +1198,13 @@ static SkyLight FromWs(const WsSkyLight& w) {
   return l;
 }
 SkyLight SkyLightUnderClouds(double hour, float weather) {
+  if (SkyDated()) {  // D662
+    const auto p = PlacesAt(hour);
+    const double high = HourAsHigh(Degrees(p.sun[1]));
+    const WsSkyLight out = ws_sky_light_at(high, weather);
+    const WorldLight w = WorldLightFor(out.sun_elevation);
+    return AtDate(FromWs(w.on ? ws_sky_light_under_clouds(&out, high, weather, &w) : out), hour, p);
+  }
   const WsSkyLight out = ws_sky_light_at(hour, weather);
   const WorldLight w = WorldLightFor(out.sun_elevation);
   if (!w.on) return FromWs(out);
@@ -1347,7 +1441,13 @@ SkyFlash SkyFlashRaw(double seconds, float weather) {
 }  // namespace
 
 // The same time of day as Apply's (the sun's elevation and what follows from it), for the game's own light.
-SkyLight SkyLightAt(double hour_in, float weather) { return FromWs(ws_sky_light_at(hour_in, weather)); }
+SkyLight SkyLightAt(double hour_in, float weather) {
+  if (SkyDated()) {  // D662
+    const auto p = PlacesAt(hour_in);
+    return AtDate(FromWs(ws_sky_light_at(HourAsHigh(Degrees(p.sun[1])), weather)), hour_in, p);
+  }
+  return FromWs(ws_sky_light_at(hour_in, weather));
+}
 
 // D292: the clouds' light cache's compute shader: the constants, the noises, the storm's look and the clouds' density.
 static std::string CloudLightSource() {
@@ -1848,8 +1948,10 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   const float fog_set = DistFogSet(in.fog, old_dist_fog);
   const float hour = float(std::fmod(std::fmod(in.hour, 24.0) + 24.0, 24.0));
   const float kPi = 3.14159265f;
-  const float el = 70.0f * std::sin(kPi * (hour - 6.0f) / 12.0f);  // the sun's elevation, degrees
-  const float az = (in.sun_azimuth - 15.0f * (hour - 12.0f)) * kPi / 180.0f;
+  const bool dated = SkyDated();  // D662: the sun's real path
+  const ::weathersphere::SkyPlaces places = PlacesAt(in.hour);
+  const float el = dated ? Degrees(places.sun[1]) : 70.0f * std::sin(kPi * (hour - 6.0f) / 12.0f);  // the sun's elevation, degrees
+  const float az = dated ? float(std::atan2(places.sun[0], places.sun[2])) : (in.sun_azimuth - 15.0f * (hour - 12.0f)) * kPi / 180.0f;
   const float ce = std::cos(el * kPi / 180.0f);
   const float to_sun[3] = {ce * std::sin(az), std::sin(el * kPi / 180.0f), ce * std::cos(az)};
   const float day = Smooth(-14.0f, 6.0f, el), direct = Smooth(-3.0f, 6.0f, el);
@@ -1899,8 +2001,10 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
                                      0.8f * (1.0f - Smooth(3.0f, 10.0f, el)));
   }
   k.phys[0] = physical ? 1.0f : 0.0f, k.phys[1] = haze, k.phys[3] = deep;
-  const float moon_up = Smooth(0.0f, 0.2f, -to_sun[1]);
-  const float moon_energy = 0.25f * night * moon_up;
+  float to_moon[3] = {-to_sun[0], -to_sun[1], -to_sun[2]}, moon_power = 1.0f;
+  if (dated) NightLightFrom(in.hour, to_moon, moon_power);  // D662
+  const float moon_up = Smooth(0.0f, 0.2f, to_moon[1]);
+  const float moon_energy = 0.25f * night * moon_up * moon_power;
 
   for (int r = 0; r < 3; ++r)
     for (int c = 0; c < 3; ++c) k.inv[r][c] = in.inverse[r][c];
@@ -1913,7 +2017,18 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   k.eye[3] = float(std::fmod(in.seconds, 3600.0));
   std::memcpy(k.to_ndc, in.to_ndc, sizeof(k.to_ndc));
   k.view[0] = float(in.width), k.view[1] = float(in.height), k.view[2] = in.exposure, k.view[3] = float(in.debug);
-  for (int i = 0; i < 3; ++i) k.sun_dir[i] = to_sun[i], k.moon_dir[i] = -to_sun[i];
+  for (int i = 0; i < 3; ++i) k.sun_dir[i] = to_sun[i], k.moon_dir[i] = to_moon[i];
+  {  // D662: the stars' turn, the moon's disc and its north (with no date, opposite the sun and upright toward the pole)
+    static const bool old_night = SkyDefined("OLD_NIGHT_SKY");
+    const float lat = g_latitude.load(std::memory_order_relaxed) * kPi / 180.0f;
+    const float pole[3] = {0.0f, std::sin(lat), std::cos(lat)};
+    for (int i = 0; i < 4; ++i) k.night_sky[i] = float(places.to_stars[i]);
+    for (int i = 0; i < 3; ++i) {
+      k.night_face[i] = dated ? float(places.moon[i]) : to_moon[i];
+      k.night_moon[i] = dated ? float(places.moon_north[i]) : pole[i];
+    }
+    k.night_moon[3] = old_night ? 0.0f : 1.0f, k.night_face[3] = dated ? float(places.moon_lit) : 1.0f;
+  }
   const float weather = std::clamp(in.weather, 0.0f, 1.0f);
   k.sun_dir[3] = direct * ext * (1.0f - 0.75f * weather);
   StoreLinear(k.sun_color, sun_color, night);
@@ -2047,6 +2162,10 @@ void Sky::Fill(const Inputs& in, SkyConstantBlock& k) {
   static const bool old_layers = SkyDefined("OLD_CLOUD_LAYERS") || SkyDefined("OLD_HIGH_CLOUDS");
   const bool by_weather = !old_layers && !old_types;
   WsCloudLayers layers = {};
+  k.wind_fog_b[3] = g_aurora.load(std::memory_order_relaxed);  // D658
+  // The aurora's light in the air: the haze, the horizon and the clouds lit by them (chosen, a tenth of the land's).
+  if (float glow[3]; AuroraGlow(k.sun_color[3] > 0.5f ? -90.0f : 0.0f, in.seconds, glow))
+    for (int c = 0; c < 3; ++c) k.fog[c] += 0.10f * glow[c], k.horizon[c] += 0.10f * glow[c];
   if (by_weather) {
     layers = LayersNow(in, cover_set, outside);
     const float deck_set = g_cloud_deck.load(std::memory_order_relaxed);
@@ -3527,6 +3646,19 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   const auto now = std::chrono::steady_clock::now();
   if (blocker_slice_ > 0 && now - blocker_slice_at_ > std::chrono::milliseconds(250)) blocker_slice_ = 0, blocker_cycle_drawn_ = blocker_cycle_missing_ = 0;
   blocker_slice_at_ = now;
+  {  // D668: this slice's view, for CarryBlockers: u w = (x - ndc.z w) / ndc.x of the clip's x and w, v likewise
+    float (*v)[4] = blocker_views_[std::min<uint32_t>(blocker_slice_, 15u)];
+    double row[3][4];
+    for (int r = 0; r < 3; ++r) {
+      row[r][3] = 0.0;
+      for (int c = 0; c < 3; ++c) row[r][c] = in.forward[r][c], row[r][3] -= double(in.forward[r][c]) * in.eye[c];
+    }
+    for (int c = 0; c < 4; ++c) {
+      v[0][c] = float((row[0][c] - in.to_ndc[2] * row[2][c]) / (in.to_ndc[0] != 0.0f ? in.to_ndc[0] : 1.0f));
+      v[1][c] = float((row[1][c] - in.to_ndc[3] * row[2][c]) / (in.to_ndc[1] != 0.0f ? in.to_ndc[1] : 1.0f));
+      v[2][c] = float(row[2][c]);
+    }
+  }
   *fresh = blocker_slice_ == 0;
   if (!*fresh) {
     std::copy(blocker_to_map_, blocker_to_map_ + 16, to_map);
@@ -3543,7 +3675,10 @@ bool Sky::BlockerTarget(const Inputs& in, ITextureView** color, ITextureView** d
   const BlockerPlace& last = blocker_place_[blocker_now_];
   for (int a = 0; a < 2; ++a) {
     const float l = std::isfinite(blocker_lean_[a]) ? std::clamp(blocker_lean_[a], -4.0f, 4.0f) : 0.0f;
-    p.lean[a] = blocker_made_ && std::abs(l - last.lean[a]) < 0.075f ? last.lean[a] : std::round(l / 0.05f) * 0.05f;
+    // D668: straight down while snow lies: what lies was gathered over many gusts, and a roof's bare patch moved with
+    // each step of the lean; and a map seen straight down can be carried into the next one texel for texel.
+    if (in.snow_in_world && snow_grass_ > 0.001f) p.lean[a] = 0.0f;
+    else p.lean[a] = blocker_made_ && std::abs(l - last.lean[a]) < 0.075f ? last.lean[a] : std::round(l / 0.05f) * 0.05f;
   }
   // Its heights: from 48 m under the eye to 80 m over it (in steps of 8 m): a plane far overhead is not a roof, and from
   // high up the ground is past it (the shadow map's cover there, as before).
@@ -3622,7 +3757,118 @@ bool Sky::ParticleWorld(ParticleWorldNow& out) const {
   return true;
 }
 
-void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing) {
+void Sky::BlockerHold() {
+  const auto now = std::chrono::steady_clock::now();
+  if (blocker_made_ && now - blocker_at_ < std::chrono::seconds(2)) blocker_at_ = now;
+}
+
+// D668: the tops the last blocker map had that this one has not, kept where the view did not show their place in every
+// one of its slices. The game draws only what is in view, and the map was made of that alone: turning away from the
+// carrier's deck and back, its snow (which lies only where the map has a top) was gone until a new map was in. What
+// the view did show all along and is not there is gone (a roof destroyed) and is not kept. Only between two maps seen
+// straight down, a whole number of texels apart, so nothing blurs however long it is carried.
+namespace {
+constexpr const char* kCarryPS = R"(#version 450
+layout(set = 0, binding = 0) uniform CarryConstants {
+  vec4 shift;        // x, y the new map's middle less the last one's (texels), z its size, w how many views
+  vec4 place;        // the new map's middle (x, z), a texel (m)
+  vec4 heights;      // its lowest height and range, the last one's
+  vec4 views[48];
+};
+layout(set = 0, binding = 1) uniform sampler2D lastTex;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy), from = at + ivec2(round(shift.xy));
+  int n = int(shift.z);
+  if (any(lessThan(from, ivec2(0))) || any(greaterThanEqual(from, ivec2(n)))) discard;
+  float z = texelFetch(lastTex, from, 0).r;
+  if (z <= 0.0) discard;
+  vec4 p = vec4(place.x + (gl_FragCoord.x - 0.5 * shift.z) * place.z, heights.z + z * heights.w,
+                place.y + (gl_FragCoord.y - 0.5 * shift.z) * place.z, 1.0);
+  bool shown = true;
+  for (int i = 0; i < int(shift.w) && shown; ++i) {
+    float w = dot(views[i * 3 + 2], p);
+    vec2 uv = vec2(dot(views[i * 3], p), dot(views[i * 3 + 1], p)) / max(w, 1e-3);
+    shown = w > 0.5 && all(greaterThan(uv, vec2(0.01))) && all(lessThan(uv, vec2(0.99)));
+  }
+  if (shown) discard;
+  float d = (p.y - heights.x) / heights.y;
+  if (d <= 0.0 || d >= 1.0) discard;
+  gl_FragDepth = d;
+}
+)";
+}  // namespace
+void Sky::CarryBlockers(IDeviceContext* context, int from, int to) {
+  const BlockerPlace &a = blocker_place_[from], &b = blocker_place_[to];
+  if (a.lean[0] != 0.0f || a.lean[1] != 0.0f || b.lean[0] != 0.0f || b.lean[1] != 0.0f || a.texel != b.texel || a.size != b.size)
+    return;
+  struct {
+    float shift[4], place[4], heights[4], views[48][4];
+  } c{};
+  if (!blocker_carry_tried_) {
+    blocker_carry_tried_ = true;
+    RefCntAutoPtr<IShader> ps = MakeShader(device_, SHADER_TYPE_PIXEL, kCarryPS, "NativeXRenderer sky blocker map carried PS");
+    BufferDesc d;
+    d.Name = "NativeXRenderer sky blocker map carried constants";
+    d.Size = sizeof(c);
+    d.Usage = USAGE_DYNAMIC;
+    d.BindFlags = BIND_UNIFORM_BUFFER;
+    d.CPUAccessFlags = CPU_ACCESS_WRITE;
+    device_->CreateBuffer(d, nullptr, &blocker_carry_constants_);
+    GraphicsPipelineStateCreateInfo info;
+    info.PSODesc.Name = "NativeXRenderer sky blocker map carried";
+    info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+    info.GraphicsPipeline.NumRenderTargets = 0;
+    info.GraphicsPipeline.DSVFormat = TEX_FORMAT_D32_FLOAT;
+    info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+    info.GraphicsPipeline.DepthStencilDesc.DepthEnable = True;
+    info.GraphicsPipeline.DepthStencilDesc.DepthWriteEnable = True;
+    info.GraphicsPipeline.DepthStencilDesc.DepthFunc = COMPARISON_FUNC_GREATER;
+    info.pVS = vs_;
+    info.pPS = ps;
+    SamplerDesc point;
+    point.MinFilter = point.MagFilter = point.MipFilter = FILTER_TYPE_POINT;
+    point.AddressU = point.AddressV = point.AddressW = TEXTURE_ADDRESS_CLAMP;
+    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "lastTex", point}};
+    info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
+    info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+    if (ps && blocker_carry_constants_) device_->CreateGraphicsPipelineState(info, &blocker_carry_pso_);
+    if (blocker_carry_pso_) blocker_carry_pso_->CreateShaderResourceBinding(&blocker_carry_srb_, true);
+    if (blocker_carry_srb_)
+      REXLOG_INFO("[native_x_renderer] sky: the blocker map keeps what is out of view (D668)");
+    else
+      REXLOG_ERROR("[native_x_renderer] sky: the blocker map's carrying over (D668) could not be made");
+  }
+  if (!blocker_carry_srb_) return;
+  c.shift[0] = std::round((b.middle[0] - a.middle[0]) / b.texel), c.shift[1] = std::round((b.middle[1] - a.middle[1]) / b.texel);
+  c.shift[2] = b.size, c.shift[3] = float(std::min(BlockerSlices(), 16u));
+  c.place[0] = b.middle[0], c.place[1] = b.middle[1], c.place[2] = b.texel;
+  c.heights[0] = b.bottom, c.heights[1] = b.range, c.heights[2] = a.bottom, c.heights[3] = a.range;
+  std::memcpy(c.views, blocker_views_, sizeof(blocker_views_));
+  void* data = nullptr;
+  context->MapBuffer(blocker_carry_constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
+  if (!data) return;
+  std::memcpy(data, &c, sizeof(c));
+  context->UnmapBuffer(blocker_carry_constants_, MAP_WRITE);
+  if (auto* v = blocker_carry_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "CarryConstants")) v->Set(blocker_carry_constants_);
+  if (auto* v = blocker_carry_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "lastTex"))
+    v->Set(blocker_depth_[from]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  context->SetRenderTargets(0, nullptr, blocker_depth_[to]->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL),
+                            RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = viewport.Height = b.size;
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  const Rect scissor{0, 0, int(b.size), int(b.size)};
+  context->SetScissorRects(1, &scissor, 0, 0);
+  context->SetPipelineState(blocker_carry_pso_);
+  context->CommitShaderResources(blocker_carry_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->Draw(DrawAttribs{3, DRAW_FLAG_NONE});
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+}
+
+void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing, IDeviceContext* context, const Inputs* in) {
   // D306: read once all its slices are in (BlockerSlices).
   blocker_cycle_drawn_ += drawn;
   blocker_cycle_missing_ += missing;
@@ -3643,6 +3889,9 @@ void Sky::BlockerDrawn(uint32_t drawn, uint32_t missing) {
   } else {
     blocker_held_from_ = {};
   }
+  // (D668: not from a map of some time ago: another level's, or another place's.)
+  if (blocker_made_ && context && in && in->snow_in_world && std::chrono::steady_clock::now() - blocker_at_ < std::chrono::seconds(2))
+    CarryBlockers(context, blocker_now_, 1 - blocker_now_);
   blocker_now_ = blocker_made_ ? 1 - blocker_now_ : blocker_now_;
   blocker_made_ = true;
   blocker_at_ = std::chrono::steady_clock::now();
@@ -3687,6 +3936,7 @@ void Sky::BlockerConstants(const Inputs& in, SkyConstantBlock& k) {
       if (std::isfinite(l)) blocker_lean_[a] = l;
     }
   }
+  k.block_c[3] = (in.snow_in_world ? 1.0f : 0.0f) + (in.grass_speckle ? 2.0f : 0.0f);  // D668, D669
   const bool fresh = blocker_made_ && now - blocker_at_ < std::chrono::seconds(2);
   bool on = true;
   if (ab > 0.0) {
@@ -4323,7 +4573,7 @@ void Sky::PrepareSnowShelter(const Inputs& in, SkyConstantBlock& k) {
 // blowing snow gives way to it while it is switched on.
 void Sky::PrepareWindFog(const Inputs& in, SkyConstantBlock& k) {
   std::fill(k.wind_fog, k.wind_fog + 4, 0.0f);
-  std::fill(k.wind_fog_b, k.wind_fog_b + 4, 0.0f);
+  std::fill(k.wind_fog_b, k.wind_fog_b + 3, 0.0f);  // (w: the aurora, D658)
   // D548: the dust's share of what the wind carries (the snow falling here against the dust in the air).
   const float carried_snow = std::clamp(k.fog_b[3], 0.0f, 1.0f) * (k.snow[2] > 0.5f ? snow_share_now_ : 0.0f);
   const float dust = std::clamp(in.dust, 0.0f, 1.0f);
@@ -5626,6 +5876,11 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     if (in.surface_mask) v->Set(in.surface_mask);
     else if (none) v->Set(none);
   }
+  if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "roadMapTex")) {  // D668 (black without it: no roads)
+    ITextureView* none = no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
+    if (in.road_map) v->Set(in.road_map);
+    else if (none) v->Set(none);
+  }
   if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "sceneTex")) {
     ITexture* scene = fog_scene_ ? fog_scene_.RawPtr() : no_scene_.RawPtr();
     if (scene) v->Set(scene->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
@@ -6608,6 +6863,8 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
   set(sky_srb_, "SkyConstants", constants_);
   set(sky_srb_, "weatherTex", weather_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   set(sky_srb_, "depthTex", in.depth_srv);
+  if (night_.Load(device_))  // D662
+    set(sky_srb_, "starTex", night_.Stars()), set(sky_srb_, "moonTex", night_.Moon());
   set(sky_srb_, "cloudTex", history_[history_now_]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   set(sky_srb_, "shapeDebugTex", shape_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   set(sky_srb_, "detailDebugTex", detail_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));

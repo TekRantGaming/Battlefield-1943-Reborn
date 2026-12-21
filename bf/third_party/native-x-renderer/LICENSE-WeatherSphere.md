@@ -4,61 +4,60 @@ WeatherSphere is the weather, cloud, atmosphere and lighting work by Bryan J. Am
 all of its sky, clouds, atmosphere, fog, rain, snow, lightning and wind rendering. That is the physical sky and its
 tables; the volumetric clouds, their light, shadows and types; the fog, the ground fog and the air in the world; the
 storms and their fluid; the rain, the drops on the lens and the wetness; the snow and its cover; the lightning; the
-wind round the eye; the sun's rays and lens flare; and the world's light under the sky. It is all rights reserved,
-separately from the licence of the renderer it lives in (`LICENSE`) and from the game port's licence; the author
-grants Battlefield 1943 Reborn permission to use it, as below.
+wind round the eye; the sun's rays and lens flare; and the world's light under the sky. It is licensed under
+either of the MIT License or the Apache License, Version 2.0, at your option, separately from the licence of the renderer
+it lives in (`LICENSE`) and from the game port's licence. SPDX: `MIT OR Apache-2.0`. The Apache licence's text is
+[`../weathersphere/LICENSE-APACHE`](../weathersphere/LICENSE-APACHE); the MIT licence's:
 
 ```
+MIT License
+
 WeatherSphere
-Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). All rights reserved.
+Copyright (c) 2026 Bryan J. Amrein (ZALIAS™)
 
-This software, its source code, shaders, data and documentation ("the Software") may not be used, copied, modified,
-merged, published, distributed, sublicensed or sold, in whole or in part, without the prior written permission of
-the copyright holder, except as granted below.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-Permission granted to Battlefield 1943 Reborn
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-The copyright holder grants the Battlefield 1943 Reborn project
-(https://github.com/TekRantGaming/Battlefield-1943-Reborn), its maintainers and its contributors permission to use,
-copy, modify, build and distribute the Software, in source and binary form, as part of Battlefield 1943 Reborn. This
-permission does not extend to using the Software apart from Battlefield 1943 Reborn, and is given on the condition
-that the NOTICE file is kept, unchanged, with every copy of the Software, in whole or in part.
-
-Versions of the Software published before 13 December 2026 were released under the MIT License or the Apache
-License, Version 2.0; see LICENSE-WeatherSphere-EARLIER.md. Third-party assets keep their own licences.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
-Keep this notice with any copy or substantial portion of WeatherSphere. Its own project, with its licence and a
-NOTICE file, is kept separately by the author.
+Keep this notice with any copy or substantial portion of WeatherSphere. From 13 to 19 December 2026 it was
+all rights reserved.
 
 ## NOTICE
 
 WeatherSphere's `NOTICE` (`bf/third_party/weathersphere/NOTICE`, shipped in the packages' `licences` folder) must be
-kept, unchanged, with every copy. WeatherSphere's build checks it and stops without it ("WeatherSphere: NOTICE
+kept with every copy. WeatherSphere's build checks it and stops without it ("WeatherSphere: NOTICE
 missing or altered; see LICENSE"), and the game names it once in its log at startup. Its text:
 
 ```
 WeatherSphere
-Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). All rights reserved.
+Copyright (c) 2026 Bryan J. Amrein (ZALIAS™).
 
 Weather, clouds, atmosphere and lighting for real-time games: the sky and its tables, volumetric clouds, fog and
 ground fog, rain, snow, lightning and wind, with their sounds and sync.
 
-Permission: the Battlefield 1943 Reborn project (https://github.com/TekRantGaming/Battlefield-1943-Reborn), its maintainers and its contributors have explicit permission from the copyright holder to use, copy, modify, build and distribute WeatherSphere, in source and binary form, as part of Battlefield 1943 Reborn.
+Permission: WeatherSphere may be used, copied, modified, built and distributed by anyone, in any project, under the MIT License or the Apache License, Version 2.0, at their option.
 
-Any other use of WeatherSphere, in whole or in part, outside Battlefield 1943 Reborn is unauthorized without the
-copyright holder's written permission.
+Keep this NOTICE, with the copyright line above, with every copy or substantial portion of WeatherSphere.
+WeatherSphere's build checks for it; the program names it at startup.
 
-This NOTICE must be kept, unchanged, with every copy of WeatherSphere, in whole or in part, in source or binary form.
-WeatherSphere's build checks for it and stops without it; the program names it at startup.
+Notice ID: WS-NOTICE-BF1943-7f3966d5 (the first 8 hex digits of the SHA-256 of the "Permission:" line above).
 
-Notice ID: WS-NOTICE-BF1943-1ca5ce3e (the first 8 hex digits of the SHA-256 of the "Permission:" line above).
-
-See LICENSE for the full terms, and LICENSE-EARLIER.md for the versions published before 13 December 2026 (MIT OR
-Apache-2.0).
+See LICENSE, LICENSE-MIT and LICENSE-APACHE for the full terms.
 
 Third-party material, not under WeatherSphere's licence, each with its own notice:
 - data/lens/NOTICE.md: the lens's textures (drops, runs, frost), CC0 1.0.
@@ -89,13 +88,13 @@ WeatherSphere also covers the author's weather work in the game port itself:
 
 | Files | What of it |
 |---|---|
-| `bf/third_party/weathersphere/` | WeatherSphere's own repository (a git submodule), the author's work throughout, with its own licence files (`LICENSE`, `LICENSE-EARLIER.md`, `NOTICE`): the Rust core and its C interface (`crates/`), with the port's modules in it since the layout plan's step 5: the weather's sound mix (`mix.rs`), the weather state and its wire encoding for the sync (`codec.rs`), and the buffeting's stick nudge (`buffet.rs`); and `cpp/port`, their thin C++ face as the game's callers use it (`weather_mix`, `weather_state_codec`, `buffet_input`); and, since the layout plan's step 8, `backends/diligent`, the renderer's GPU passes that were wholly the author's: the sun's rays (`sun_rays.cpp`, `.h`), the ground fog's fluid (`ground_fog.cpp`, `.h`) and the clouds' mass (`cloud_mass.cpp`, `.h`), formerly this renderer's `src/` files of those names, built into it from there. See its `README.md` |
+| `bf/third_party/weathersphere/` | WeatherSphere's own repository (a git submodule), the author's work throughout, with its own licence files (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`): the Rust core and its C interface (`crates/`), with the port's modules in it since the layout plan's step 5: the weather's sound mix (`mix.rs`), the weather state and its wire encoding for the sync (`codec.rs`), and the buffeting's stick nudge (`buffet.rs`); and `cpp/port`, their thin C++ face as the game's callers use it (`weather_mix`, `weather_state_codec`, `buffet_input`); and, since the layout plan's step 8, `backends/diligent`, the renderer's GPU passes that were wholly the author's: the sun's rays (`sun_rays.cpp`, `.h`), the ground fog's fluid (`ground_fog.cpp`, `.h`) and the clouds' mass (`cloud_mass.cpp`, `.h`), formerly this renderer's `src/` files of those names, built into it from there. See its `README.md` |
 | `bf/src/weather_audio.cpp` | The weather sounds' adapter to the game (decoding, threads, volumes, what the renderer says, calling `port/weather_mix`): the author's parts (the parts by TekRantGaming and contributors, among them the news window's storm and the silence between rounds, stay theirs) |
 | `bf/src/world_sync.cpp`, `bf/src/world_sync.h`, and the weather parts of `bf/src/gm_host.cpp` | The weather sync's adapter (the sockets and framing, the world handed to the renderer, the host's world: its dynamic storm, an admin's change applied, the clouds' clocks), calling `port/weather_state_codec`: the author's parts only |
 | `bf/src/auto_join.cpp` | The thin call that reads the pad and the cloud at the eye, calls `port/buffet_input` and writes the sticks back: the author's parts only |
 
 Those files belong to a program licensed under the GNU GPL version 3. The author's own parts of them are used there
-with the permission above; everyone else's parts of them stay under the port's licence.
+under the licences above; everyone else's parts of them stay under the port's licence.
 
 Ported or third-party code the renderer uses keeps its own licence and is not part of WeatherSphere: see
 `THIRD_PARTY_NOTICES.md` (for example XeGTAO, SMAA, CMAA2 and DiligentCore).
