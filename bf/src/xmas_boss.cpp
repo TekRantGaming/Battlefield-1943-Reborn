@@ -1247,8 +1247,13 @@ REX_HOOK_RAW(sub_82335388) {
   __imp__sub_82335388(ctx, base);
 }
 
-// The server's seating: no boats or planes while the carriers are locked.
+// The server's seating: no boats or planes while the carriers are locked. A bot in the seat a player asks for makes
+// way (bots.cpp).
+namespace bf1943 {
+void SeatOverBot(PPCContext& ctx, uint8_t* base, void (*seat)(PPCContext&, uint8_t*));
+}
 REX_HOOK_RAW(sub_82398B98) {
   if (REXCVAR_GET(server) && bf1943::xmas_boss::RefuseSeat(base, ctx.r3.u32, ctx.r4.u32)) return;
+  if (REXCVAR_GET(server)) return bf1943::SeatOverBot(ctx, base, [](PPCContext& c, uint8_t* b) { __imp__sub_82398B98(c, b); });
   __imp__sub_82398B98(ctx, base);
 }

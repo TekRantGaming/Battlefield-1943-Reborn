@@ -413,6 +413,16 @@ void PadRead(bool hidden, bool in_world) {
 
 bool Active() { return g_active.load(); }
 
+bool Playing() { return g_active.load() && !g_hidden.load(); }
+
+std::string ScoreboardKeys() {
+  std::vector<std::string> keys;
+  const int set = ActiveBindSet();
+  for (const Row& row : kRows)
+    if (row.input_concept == 28 || row.input_concept == 24) AddTokens(keys, rex::cvar::GetFlagByName(RowCvar(set, row)));
+  return Join(keys);
+}
+
 void Apply(uint8_t* base, uint32_t state, uint32_t mapper) {
   ReadLive(base, mapper);
   if (!g_active.load() || g_hidden.load() || !Guest(state)) {

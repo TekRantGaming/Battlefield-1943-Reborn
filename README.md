@@ -217,7 +217,7 @@ Over the holidays a Christmas Event server runs beside them too.
 <table>
 <tr>
 <td width="50%" valign="top"><img src="docs/images/readme/menu-custom-match.jpg" alt="The Custom Match page set to Capture the Flag on Guadalcanal: server type, size, captures to win, bots and the rotation" width="100%"><br><sub><b>Custom Match.</b> Your own match with your own rules, online or on your LAN.</sub></td>
-<td width="50%" valign="top"><img src="docs/images/readme/play-bots.jpg" alt="The scoreboard of a match on Wake Island, each bot marked BOT where a player's ping would be" width="100%"><br><sub><b>Bots.</b> They show as BOT and stay out of your stats.</sub></td>
+<td width="50%" valign="top"><img src="docs/images/readme/play-bots.jpg" alt="The scoreboard of a match on Wake Island, each bot marked BOT where a player's ping would be" width="100%"><br><sub><b>Bots.</b> They show as BOT and never touch your K/D.</sub></td>
 </tr>
 </table>
 
@@ -225,7 +225,7 @@ Over the holidays a Christmas Event server runs beside them too.
   Air Superiority, or Capture the Flag on Guadalcanal), an ordered map rotation, tickets, match time, bots, the time of
   day and the weather. The host gets **F9** for the time and weather while the match runs.
 - **Bots** are the host's choice. They fill the empty slots and give way when you join. They capture Conquest's flags, drive
-  tanks, land on the beaches and talk in the text chat.
+  tanks, land on the beaches, talk in the text chat, and give up a vehicle seat when a player of their team wants it.
 - **Server sizes**: 24 players (the original), 32 (the default) or up to 64, with tickets that scale with the size.
 
 In detail: [docs/BOTS-AND-CUSTOM-MATCH.md](docs/BOTS-AND-CUSTOM-MATCH.md).
@@ -350,11 +350,22 @@ Xbox 360: left trigger throttle, right stick pitch and roll, left stick rudder, 
 <a href="docs/GRAPHICS-UPGRADES.md">The graphics upgrades in detail</a>
 </p>
 
+<a name="new-in-04814"></a>
+
+## New in 0.4.8.14
+
+Released on **23 December 2026**. Your game updates itself to it at its next start.
+
+- **Take a bot's seat**: get into a vehicle that bots of your team hold, and the bot makes room. A real player's seat is
+  never taken
+- **The scoreboard on keyboard**: holding <kbd>Tab</kbd> shows it again
+- **Your chosen sound device** plays the menu's music, sounds and voice-over too
+
 <a name="new-in-04813"></a>
 
 ## New in 0.4.8.13
 
-Released on **23 December 2026**. Your game updates itself to it at its next start.
+Released on **23 December 2026**, a few hours earlier.
 
 - **Ranks and medals**: the original's 50 ranks, 24 postcards and 24 stamps, earned and shown on screen as you play
 - **Two careers**, Classic and Reborn, and every match counts, offline ones too

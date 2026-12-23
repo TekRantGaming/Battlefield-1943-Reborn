@@ -433,6 +433,16 @@ can't figure out how to break fences." The study behind it (bot-research-0486, t
 - **Riding along:** a bot within 6 m of a vehicle of its own side that a human drives (a swimmer next to a passing
   boat too) takes the first free seat other than the driver's, through the server's own seating. Checked twice a
   second.
+- **A player gets a bot's seat** (23 Dec 2026, `bf_bots_give_seats`, on by default): the enter button at a vehicle
+  bots of your side hold gives you its first seat that is free or a bot's, the driver's first. The bot moves to the
+  next free seat; with none free it gets out and leaves that vehicle alone for 30 seconds. The change seat button goes
+  to free seats and bots' seats alike, and a bot there swaps places with you. A real player's seat is never taken:
+  only the free seats and the bots' are open until that player leaves theirs. Vehicles the enemy holds stay shut, a
+  bot never takes another bot's seat, and spawning into a vehicle still takes a free seat only. The rule is the
+  game's own, written for the AI players EA took out (`sub_822F2080`, `sub_82398B98`): it looks for the AI flag at
+  player+532, which our bots cannot carry, so `bots.cpp` sets it on the bot in the asked seat for the length of that
+  check alone. Test: `BF_BOT_SEATTEST=<seats>[,<seats that count as a player's>]` (developer builds) fills the
+  vehicle a player walks up to.
 - **Never with an enemy aboard** (28 Nov 2026): a bot gets into no vehicle, a tank, a plane or a boat to drive or a
   vehicle to ride in, while any of its seats holds a player of the other side, gun seats and passengers included. A
   bot on its way to a boat gives it up if an enemy gets in first.
@@ -659,6 +669,7 @@ names. The backend keeps which official server handed each file in (its folder n
 | Setting | Where | Default | What it does |
 |---|---|---|---|
 | Bots | Custom Match row; `--bf_bots` | 0 | How many bots (0 to 24). |
+| `bf_bots_give_seats` | cvar | on | A player gets the seat a bot of their side holds; the bot moves over or gets out. |
 | `bf_bots_squad_humans` | cvar | off | A human in no squad is put in a squad with its side's bots, as its leader. |
 | `bf_bot_chat` | cvar | on | Bots write in All, Team and Squad, and answer players. |
 | `bf_bots_dynamic_aggression` | cvar | on | Bots press harder when the human players are well ahead (see "Fighting"). |
@@ -818,6 +829,7 @@ A dedicated server takes the same things as command-line flags of the game (`bin
 | `--bf_match_tickets=<n>` | 0 | -1 to 9999 | Each team's tickets. 0: automatic, the map's own scaled to `--bf_gm_max_players` past 24 (below). -1: the map's own at any size. |
 | `--bf_match_time_limit=<minutes>` | 0 | 0 to 600 (0: none) | A round's time limit. |
 | `--bf_world_dynamic_storm=true` | false | | The dynamic storm (run by the match's host, see below). |
+| `--bf_bots_give_seats=false` | true | | Bots keep their vehicle seats, as before 0.4.8.14. |
 | `--bf_bots_squad_humans=true` | false | | Players in no squad are put in squads with bots. |
 | `--bf_bot_chat=false` | true | | Bots stay quiet. |
 | `--bf_bots_dynamic_aggression=false` | true | | Bots do not press harder when the players are ahead. |
