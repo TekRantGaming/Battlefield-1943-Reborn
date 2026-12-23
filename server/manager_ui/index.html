@@ -244,6 +244,13 @@ header { background: url(logo) right center / contain no-repeat, #111; }
         <p class="hint" id="port-hint"></p>
         <div class="row"><button class="btn" id="firewall" style="display:none">Open Windows Firewall for these ports</button></div>
       </div>
+      <div class="paper" id="stats-box" style="display:none">
+        <h3>Player stats</h3>
+        <p class="hint">Every player's rank, medals and numbers are in one database on this machine. A checked backup is made every hour, and kept: all of the last 2 days, one a day for 30 days, one a week for 12 weeks. A restore takes a few seconds, nobody is disconnected, and what is there now is backed up first.</p>
+        <p class="hint" id="stats-where"></p>
+        <table id="stats-table"></table>
+        <div class="row" style="margin-top:14px"><button class="btn go" id="stats-now">Back up now</button><button class="btn" id="stats-newest">Restore the newest</button><button class="btn" id="stats-more" style="display:none">Show all</button><span class="hint" id="stats-note"></span></div>
+      </div>
     </section>
 
     <section id="messages">
@@ -582,6 +589,7 @@ $('nav').addEventListener('click', e => {
   if (tab === 'moderation') loadModeration();
   if (tab === 'dashboard') loadDashboard();
   if (tab === 'community') { cpFilled = false; renderCommunity(); }
+  if (tab === 'network') loadStats();
 });
 function goTab(tab) { document.querySelector('nav button[data-tab="' + tab + '"]').click(); }
 
@@ -610,7 +618,7 @@ function renderServers() {
   const shown = state.servers.map(sv => [sv.n, sv.name, sv.state, sv.players, sv.names, sv.map, sv.next_map, sv.why, sv.reachable, sv.port, sv.listed, sv.wanted, sv.hidden, sv.trusted, sv.trust_approved, sv.trust_why]);
   const ticks = state.config.servers.map(x => x.tick || 0);
   // How the game's browser lists it (1 Dec 2026): Classic, or Reborn Operations (its rounds, or a customised world).
-  const kinds = state.config.servers.map(x => x.christmas ? 'Christmas Event'
+  const kinds = state.config.servers.map(x => (x.christmas ? 'Christmas Event'
     : x.event === 'reborn_ops' ? 'Reborn Operations' + (x.ctf ? ', Capture the Flag (early access)' : '')
     : x.custom_world ? 'Reborn Operations: your own world' : 'Classic')
     + (x.event_tag === 'community' ? ', tagged Community event' : x.event_tag === 'event' ? ', tagged Event' : ''));
@@ -1130,6 +1138,39 @@ $('save-network').onclick = async () => {
   if (r) $('network-note').textContent = state.servers.some(x => x.wanted) ? 'Restart your servers for this to take hold.' : '';
 };
 $('firewall').onclick = () => act('/api/firewall', {}, 'Windows asks for permission on this machine\'s screen');
+
+// ---- the players' stats: their backups (server/career_backup.py; only where the main backend runs)
+let statsAll = false;
+const utc = t => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+async function loadStats() {
+  let s = null;
+  if (state && state.official) try { s = await api('/api/stats'); } catch (e) {}
+  $('stats-box').style.display = s ? '' : 'none';
+  if (!s) return;
+  $('stats-where').textContent = 'In ' + s.folder + (s.second ? ', with a second copy in ' + s.second + '.' : '. There is no second copy yet: set "stats_second" in server.json to a folder on another disk.');
+  const list = s.backups, shown = statsAll ? list : list.slice(0, 8);
+  const kinds = { auto: '', hand: 'Made by hand', before: 'Before a restore', broken: 'Cannot be read' };
+  $('stats-table').replaceChildren(h('tr', {}, ['Made', 'Protected names', 'Careers', 'Points in all', 'Size', '', ''].map(t => h('th', { text: t }))),
+    ...shown.map(b => h('tr', {}, h('td', { text: b.why === 'broken' ? b.name : utc(b.at) }), h('td', { text: b.players.toLocaleString() }), h('td', { text: b.careers.toLocaleString() }),
+      h('td', { text: b.score.toLocaleString() }), h('td', { text: Math.max(1, Math.round(b.size / 1024)).toLocaleString() + ' KB' }), h('td', { text: kinds[b.why] || '' }),
+      h('td', {}, b.why !== 'broken' && h('button', { class: 'btn', onclick: () => restoreStats(b) }, 'Restore'))))
+  );
+  $('stats-more').style.display = list.length > 8 ? '' : 'none';
+  $('stats-more').textContent = statsAll ? 'Show fewer' : 'Show all ' + list.length;
+  $('stats-newest').disabled = !list.length;
+}
+async function statsDo(path, data) {
+  $('stats-note').textContent = 'Working...';
+  const r = await act(path, data);
+  $('stats-note').textContent = r ? r.text : '';
+  loadStats();
+}
+function restoreStats(b) {
+  if (confirm('Put every player\'s stats back to ' + (b ? utc(b.at) : 'the newest good backup') + '? What players earned since then is taken out. What is there now is backed up first, so you can go back.')) statsDo('/api/stats/restore', { name: b ? b.name : '' });
+}
+$('stats-now').onclick = () => statsDo('/api/stats/backup', {});
+$('stats-newest').onclick = () => restoreStats(null);
+$('stats-more').onclick = () => { statsAll = !statsAll; loadStats(); };
 
 // ---- messages
 ['msg-kind', 'msg-time', 'msg-text', 'msg-target'].forEach(id => $(id).addEventListener('input', previewMessage));

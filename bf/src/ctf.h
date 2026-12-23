@@ -19,6 +19,7 @@ namespace bf1943::ctf {
 
 bool On();         // this server plays Capture the Flag (bf_match_mode ctf; the event's on Guadalcanal's rounds)
 bool EventRound();   // a round of the event's CTF (ctf_mode.txt) on Guadalcanal: its own 15 minutes (match_rules.cpp)
+double EventMinutes();  // its length from ctf_mode.txt ("minutes N"): -1 not given (15), 0 none of its own
 void LevelChange();  // server_rotation.cpp: the level changes (the event's CTF looks for Guadalcanal again)
 int Captures();    // the captures that win a round (bf_ctf_captures)
 // From the server's tick (server_rotation.cpp): the level's flags found, the players' places read, the rules stepped.

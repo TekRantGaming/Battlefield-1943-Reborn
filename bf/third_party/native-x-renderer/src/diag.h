@@ -11,6 +11,14 @@
 #include <chrono>
 #include <cstdint>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
+#endif
+
 namespace native_x_renderer::diag {
 
 inline double MsSince(std::chrono::steady_clock::time_point t) {
@@ -87,14 +95,26 @@ void DeliverFrame(FrameDiagnostics& frame);
 void FlushFrame();
 // A part of the renderer's thread's time (the renderer's thread only).
 void AddSlice(int slice, double ms);
+// perf-1219 (D2104): the slices are timed in the processor's time stamp counter (a few cycles to read) and made
+// milliseconds once a frame, by the frame's own wall time over its counter ticks (FlushFrame). A ScopedSlice wraps
+// every command the renderer runs, every draw: two steady_clock reads each (QueryPerformanceCounter on Windows) were
+// 1.2% of the render thread's samples (run pc_reborn).
+inline uint64_t SliceTicks() {
+#if defined(__x86_64__) || defined(_M_X64)
+  return __rdtsc();
+#else
+  return uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+#endif
+}
+void AddSliceTicks(int slice, uint64_t ticks);
 class ScopedSlice {
  public:
-  explicit ScopedSlice(int slice) : slice_(slice), start_(std::chrono::steady_clock::now()) {}
-  ~ScopedSlice() { AddSlice(slice_, MsSince(start_)); }
+  explicit ScopedSlice(int slice) : slice_(slice), start_(SliceTicks()) {}
+  ~ScopedSlice() { AddSliceTicks(slice_, SliceTicks() - start_); }
 
  private:
   int slice_;
-  std::chrono::steady_clock::time_point start_;
+  uint64_t start_;
 };
 
 // RepatchTextures(why): the reason of the last call (a literal), read where the textures are offered again.

@@ -782,7 +782,11 @@ class Comms:
         self.events_sent = now
         flags = self.events_flags
         # A Christmas mode's round still running (switched off mid-round, it plays to its end): its look stays with it.
-        if any(mode and mode.phase != 0 for mode in self.modes()):
+        # Capture the Flag is not one of them (18 Dec 2026, TekRantGaming: a community CTF server "shouldn't be on the
+        # Christmas event ... no Christmas stuff"): its round brought the Christmas look to every player of a
+        # Reborn Operations CTF server; the official event's CTF has its look from the events file's "christmas".
+        ctf = getattr(self.host, 'ctf', None)
+        if any(mode and mode is not ctf and mode.phase != 0 for mode in self.modes()):
             flags |= EVENT_CHRISTMAS
         body = struct.pack('>BB', EVENTS_VERSION, flags)
         for c in self.clients.values():
@@ -3064,7 +3068,7 @@ async def serve(args):
             print('%s host key: %s' % (time.strftime('%H:%M:%S'), e), flush=True)
     while True:
         try:
-            reader, writer = await asyncio.open_connection(*backend)
+            reader, writer = await asyncio.open_connection(*backend, limit=1 << 20)  # (a long career is one line)
         except OSError as e:
             print('%s backend %s:%d not reachable (%s), retrying' % (time.strftime('%H:%M:%S'), *backend, e),
                   flush=True)
@@ -3283,8 +3287,8 @@ async def serve(args):
         stats_at = [None]  # how far into --stats-file has been sent (None: not looked yet)
 
         def stats_lines():
-            """Each player's stats from the game (server_stats.cpp, --bf_stats_file): the lines written since the last
-            look, each a "player_stats" message for the backend. What is there as the host starts is from an earlier
+            """The players' careers from the game (careers.cpp, --bf_stats_file): the lines written since the last
+            look, each a "career_put" message for the backend. What is there as the host starts is from an earlier
             run; a file that shrank started again."""
             if not args.stats_file:
                 return []
@@ -3312,9 +3316,34 @@ async def serve(args):
                     m = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(m, dict) and m.get('op') == 'player_stats' and isinstance(m.get('rows'), list):
-                    out.append({'op': 'player_stats', 'rows': m['rows'][:MOST_PLAYERS]})
+                if isinstance(m, dict) and m.get('op') == 'career_put' and isinstance(m.get('rows'), list):
+                    out.append(m)
             return out
+
+        def to_game(m):
+            """A career line from the backend, for the game (careers.cpp reads <stats file>.in every second)."""
+            if not args.stats_file:
+                return
+            path = args.stats_file + '.in'
+            try:
+                old = os.stat(path)
+                fresh = old.st_size > (1 << 20) and time.time() - old.st_mtime > 5  # the game has read all of it
+            except OSError:
+                fresh = True
+            try:
+                with open(path, 'w' if fresh else 'a', encoding='ascii', newline='\n') as f:
+                    f.write(json.dumps(m) + '\n')
+            except OSError as e:
+                host.note('careers: %s cannot be written: %s' % (path, e))
+
+        async def careers_loop():
+            while True:
+                try:
+                    for m in stats_lines():  # what the players earned (careers.cpp), for the backend
+                        send(m)
+                except OSError:
+                    pass
+                await asyncio.sleep(1)
 
         async def beat_loop():
             while True:
@@ -3359,13 +3388,12 @@ async def serve(args):
                                         round_time=world.round_time, next_time=world.next_time,
                                         names=host.player_names(), roster=host.roster(),
                                         pings={n: v[0] for n, v in host.world.pings.items()}))  # the dashboard
-                for m in stats_lines():  # each player's stats since the last beat (player_stats.py)
-                    send(m)
                 host.world.read_match(every=0)  # the round's progress (match_rules.cpp): Night Ops' storm builds with it
                 await writer.drain()
                 await asyncio.sleep(5)
 
         beat = asyncio.get_running_loop().create_task(heartbeat())
+        careers = asyncio.get_running_loop().create_task(careers_loop())
         try:
             while True:
                 line = await reader.readline()
@@ -3383,6 +3411,8 @@ async def serve(args):
                         else 'this server answers on the backend\'s own machine; whether players outside reach it '
                              'is not checked from there' if m.get('ok') is None
                         else 'players cannot reach this server', m.get('address', '?')))
+                elif str(m.get('op', '')).startswith('career'):
+                    to_game(m)  # a joining player's career, or a message counted
                 elif m.get('op') == 'trust':
                     # A trusted (promoted) host's server (plasma.py refresh_promoted, 1 Dec 2026): listed as trusted
                     # only while it runs the Classic or Reborn Operations preset. The manager's page shows it.
@@ -3446,6 +3476,7 @@ async def serve(args):
         else:
             host.note('backend link lost (closed by the backend)')
         beat.cancel()
+        careers.cancel()
         if share_task:
             share_task.cancel()
         host.backend_send = None
@@ -3667,7 +3698,8 @@ def main():
                          'the main backend lists as running it, 0.4.8.11); by default '
                          'events.json next to --broadcast-file')
     ap.add_argument('--stats-file', default='',
-                    help="each player's stats from the game (its --bf_stats_file): every new line goes to the backend")
+                    help="the players' careers from the game (its --bf_stats_file): every new line goes to the backend, and the "
+                         "backend's lines go to the game in <file>.in")
     ap.add_argument('--squad-inbox', default='',
                     help="the dedicated server's squad request folder (its --bf_squad_inbox; docs/SQUADS.md)")
     ap.add_argument('--squad-events', default='',

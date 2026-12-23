@@ -45,9 +45,9 @@ if (Test-Path $data) { Remove-Item (Join-Path $bin "data") -Recurse -Force -Erro
 $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = "0"  # server windows never take the focus
 $env:SDL_WINDOW_ACTIVATE_WHEN_RAISED = "0"
 $pids = @()
-# Each player's stats (server/player_stats.py): every local server counts, kept in this run's folder.
+# The players' careers (server/careers.py), kept in this run's folder.
 $backend = Start-Process -FilePath $python -ArgumentList "-I", (Join-Path $root "server\plasma.py"), "--log", (Join-Path $dir "plasma.log"),
-    "--player-stats", (Join-Path $dir "player_stats.json"), "--player-stats-from", "all" `
+    "--careers", (Join-Path $dir "careers.db") `
     -WindowStyle Hidden -RedirectStandardOutput (Join-Path $dir "plasma.out") -PassThru
 $pids += "backend $($backend.Id)"
 Start-Sleep 1

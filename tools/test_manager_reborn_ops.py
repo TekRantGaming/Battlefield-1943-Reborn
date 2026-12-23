@@ -102,7 +102,7 @@ check('... and the event\'s files are in the package', all(os.path.exists(os.pat
 s = server(christmas=True, ctf=True)
 check('CTF is never on a Christmas Event server', s['christmas'] and not s['ctf'], s)
 game, host, directory = commands(server(event='reborn_ops', ctf=True))
-check('CTF on a Reborn Operations server with Guadalcanal: the events file says ctf', events_of(host) == {'ctf': True} and
+check('CTF on a Reborn Operations server with Guadalcanal: the events file says ctf', events_of(host) == {'ctf': {'minutes': 0}} and
       '--community-night' not in host, host)
 game, host, directory = commands(server(event='reborn_ops', ctf=True, maps=['wake', 'iwo']))
 check('CTF without Guadalcanal: nothing to play it on, no events file', events_of(host) is None, host)

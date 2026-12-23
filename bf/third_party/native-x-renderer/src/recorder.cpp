@@ -126,7 +126,13 @@ void Recorder::Consume() {
       running_.store(true, std::memory_order_release);
       header->run(header + 1, context_);
       running_.store(false, std::memory_order_release);
-      executed_.store(++run_, std::memory_order_seq_cst);
+      ++run_;
+    }
+    // perf-1219 (D2104): the count published once for the calls run up to `end`, not after each call (a sequentially
+    // consistent store, a locked exchange, and the waiter test per call). A drain waits for all that was published
+    // when it began (its target is recorded_), which is never short of an `end` read before, so it is woken as soon.
+    if (run_ != executed_.load(std::memory_order_relaxed)) {
+      executed_.store(run_, std::memory_order_seq_cst);
       if (drain_waiting_.load(std::memory_order_seq_cst)) executed_.notify_all();
     }
     Block* next = read_block_->next.load(std::memory_order_acquire);

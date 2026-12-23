@@ -1387,6 +1387,13 @@ void SendChat(Channel channel, const std::string& text) {
   std::lock_guard lock(g_mutex);
   if (g_outbox.size() < 8) g_outbox.emplace_back(channel, text);
 }
+bool ShowNotice(const std::string& text, double seconds) {
+  std::lock_guard lock(g_mutex);
+  const double now = NowS(), a = now - g_broadcast.at;
+  if (!g_broadcast.text.empty() && a >= 0 && a <= g_broadcast.seconds) return false;
+  g_broadcast.text = text, g_broadcast.kind = 4, g_broadcast.at = now, g_broadcast.seconds = seconds;
+  return true;
+}
 bool CurrentBroadcast(std::string* text, int* kind, double* age, double* seconds) {
   std::lock_guard lock(g_mutex);
   const double a = NowS() - g_broadcast.at;

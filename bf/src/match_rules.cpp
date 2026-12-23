@@ -115,11 +115,15 @@ double LimitSeconds() {
   if (const double own = bf1943::xmas_presents::LimitSeconds(); own > 0.0) return own;
   // The Christmas event's Capture the Flag on Guadalcanal (TekRantGaming, 14 Dec 2026: "15 min or 3 captures"): at
   // the time, the team whose flag was taken more often loses (the time-up rule below: captures are the tickets).
+  // A community Reborn Operations CTF server (18 Dec 2026, TekRantGaming: "there should be no timer"): ctf_mode.txt's
+  // "minutes 0" leaves the round to its captures (and bf_match_time_limit, 0 by default).
   if (bf1943::ctf::EventRound()) {
 #if defined(BF_DEV_TOOLS)
     if (const char* v = std::getenv("BF_DEV_CTF_MINUTES"); v && std::atof(v) > 0) return std::atof(v) * 60.0;
 #endif
-    return 15.0 * 60.0;
+    const double minutes = bf1943::ctf::EventMinutes();
+    if (minutes < 0.0) return 15.0 * 60.0;
+    if (minutes > 0.0) return minutes * 60.0;
   }
   return std::clamp(REXCVAR_GET(bf_match_time_limit), 0.0, 600.0) * 60.0;
 }

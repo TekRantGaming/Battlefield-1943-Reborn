@@ -300,7 +300,8 @@ class Dashboard:
                                'proc': {n: {r: [v.get('cpu'), v.get('mem')] for r, v in e.items()} for n, e in procs.items()}})
 
     def read_stats(self, folders, now):
-        """Each server's player counts (server_stats.cpp writes lines of "player_stats" every 5 s: new counts only)."""
+        """Each server's player counts: what it sends the backend (careers.cpp "career_put", new counts only, every 10 s), or
+        a server from before 0.4.8.13's lines of "player_stats"."""
         for n, folder in folders.items():
             path = os.path.join(folder, 'stats.txt')
             try:
@@ -334,6 +335,9 @@ class Dashboard:
                     if not name or name.upper().startswith('[BOT]'):
                         continue
                     p = self.player(rec, name)
+                    if isinstance(row.get('add'), dict):
+                        more = {str(k).removeprefix('r_'): v for k, v in row['add'].items() if isinstance(v, (int, float))}
+                        row = dict(more, score=sum(v for k, v in more.items() if k.startswith('sc_')))
                     for k in STAT_KEYS:
                         v = row.get(k)
                         if isinstance(v, (int, float)) and 0 < v <= 100000:

@@ -34,6 +34,7 @@
 #include <rex/logging.h>
 
 #include "server_list.h"  // JsonField; winsock2.h
+#include "careers.h"
 
 REXCVAR_DEFINE_BOOL(bf_lan_backend_local, false, "BF1943",
                     "With bf_lan_backend: answer only this PC (127.0.0.1), for the map editor app's own match");
@@ -466,6 +467,7 @@ std::string Listing(const Game& g, const std::string& ip) {
   return "{\"gid\": " + JsonQ(g.gid) + ", \"name\": " + JsonQ(g.name) + ", \"address\": [" + JsonQ(ip) + ", " +
          std::to_string(g.port) + "], \"map\": " + JsonQ(g.map) + ", \"players\": " + std::to_string(g.players) +
          ", \"bots\": " + std::to_string(g.bots) + ", \"max_players\": " + std::to_string(g.max_players) +
+         ", \"counts\": \"" + (bf1943::careers::Reborn() ? "reborn" : "classic") + "\"" +
          ", \"mode\": " + JsonQ(g.mode) +
          ", \"description\": " + JsonQ(g.description.empty() ? std::string("[player host] A LAN match") : g.description + " A LAN match") +
          ", \"official\": false, \"next_map\": " + JsonQ(g.next_map) +
@@ -546,6 +548,9 @@ void ServeRegistry(Socket s) {
         reply = "{\"op\": \"name\", \"name\": " + JsonQ(Printable(JsonField(m, "name"), 15)) + "}\n";
       } else if (op == "players" || op == "scoreboard") {
         reply = "{\"op\": " + JsonQ(op) + ", \"rows\": []}\n";
+      } else if (op == "career_voucher") {  // a player's signed note: their career comes to this match (careers.cpp)
+        bf1943::careers::HostLine(m);
+        reply = bf1943::careers::LanAnswer() + "\n";
       } else if (op == "leaderboard") {
         reply = "{\"op\": \"leaderboard\", \"rows\": [], \"total\": 0}\n";
       } else if (op == "match_score" || op == "stats_put") {

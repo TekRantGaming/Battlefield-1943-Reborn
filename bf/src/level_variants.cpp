@@ -48,6 +48,7 @@
 
 #include "custom_maps.h"
 #include "level_variants.h"
+#include "progression.h"
 #include "xmas_frozen.h"
 #include "xmas_frozen_shared.h"
 
@@ -196,6 +197,29 @@ std::string LastLevelFolder() {
   return g_last_folder;
 }
 
+namespace {
+// An open's name (a guest ANSI string), for the log.
+std::string LowerName(const uint8_t* base, uint32_t name) {
+  const uint32_t length = uint32_t(base[name]) << 8 | base[name + 1];
+  return Lower(std::string(reinterpret_cast<const char*>(base + Be32(base + name + 4)), length));
+}
+// The open's name swapped for `target`, until RestoreLevelOpen.
+bool Swap(uint8_t* base, uint32_t attributes, uint32_t name, const std::string& target, LevelOpenRedirect& r) {
+  auto* memory = REX_KERNEL_MEMORY();
+  const uint32_t block = memory ? memory->SystemHeapAlloc(uint32_t(8 + target.size() + 1)) : 0;
+  if (!block) return false;
+  uint8_t* p = base + block;
+  Store16(p, uint32_t(target.size())), Store16(p + 2, uint32_t(target.size() + 1)), Store32(p + 4, block + 8);
+  std::memcpy(p + 8, target.data(), target.size());
+  p[8 + target.size()] = 0;
+  r.attributes = attributes, r.old_name = name, r.block = block;
+  Store32(base + attributes + 4, block);
+  static std::atomic<int> logged{0};
+  if (logged.fetch_add(1) < 40) REXLOG_INFO("BF level variants: {} -> {}", LowerName(base, name), target);
+  return true;
+}
+}  // namespace
+
 bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r) {
   r = {};
   if (attributes < 0x10000 || attributes >= 0xF0000000u) return false;
@@ -209,7 +233,15 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   std::string lower = Lower(path);
   for (char& c : lower) c = c == '/' ? '\\' : c;
   const size_t at = lower.find("\\levels\\");
-  if (at == std::string::npos) return false;
+  if (at == std::string::npos) {
+    fs::path game, user;
+    if (lower.find("\\output\\xenon\\") != std::string::npos) {
+      std::lock_guard lock(g_mutex);
+      game = g_game, user = g_user;
+    }
+    const std::string ours = ProgressionFile(path, game, user);  // a server's ranks and medals (progression.cpp)
+    return !ours.empty() && Swap(base, attributes, name, ours, r);
+  }
   const size_t start = at + 8;
   size_t end = lower.find('\\', start);
   const std::string folder = lower.substr(start, end == std::string::npos ? std::string::npos : end - start);
@@ -251,18 +283,7 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   } else {
     target = path.substr(0, start) + v->base_folder + rest;
   }
-  auto* memory = REX_KERNEL_MEMORY();
-  const uint32_t block = memory ? memory->SystemHeapAlloc(uint32_t(8 + target.size() + 1)) : 0;
-  if (!block) return false;
-  uint8_t* p = base + block;
-  Store16(p, uint32_t(target.size())), Store16(p + 2, uint32_t(target.size() + 1)), Store32(p + 4, block + 8);
-  std::memcpy(p + 8, target.data(), target.size());
-  p[8 + target.size()] = 0;
-  r.attributes = attributes, r.old_name = name, r.block = block;
-  Store32(base + attributes + 4, block);
-  static std::atomic<int> logged{0};
-  if (logged.fetch_add(1) < 40) REXLOG_INFO("BF level variants: {} -> {}", path, target);
-  return true;
+  return Swap(base, attributes, name, target, r);
 }
 
 void RestoreLevelOpen(uint8_t* base, const LevelOpenRedirect& r) {

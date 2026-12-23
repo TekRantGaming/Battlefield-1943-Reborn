@@ -295,9 +295,17 @@ class Sky {
     float eye[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // D482: the eye in the mesh's frame, w the reach kept clear (0: none)
     int mode = 3;  // misc.x: 1 D470's flat layer, 2 D473's raised one, 3 D477's (D217's beads and runs in metres)
   };
+  // D2203: relief, the shader's relief of `from` once read back (WetRelief; null: not known yet); timeless (if not null)
+  // set to 1 when this copy is the same at any time (it does not read the clock: the shader's branches that pass the
+  // texture through, and its beadless hands' darkening), 0 when it moves with the clock, -1 when it depends on the
+  // relief and that is not known yet.
   bool WetCopy(Diligent::IDeviceContext* context, Diligent::ITextureView* from, Diligent::ITexture* to, float count,
                float show, bool tint, double seconds, bool skin, bool vehicle = false, bool relief_only = false,
-               const WetSurface* surface = nullptr);
+               const WetSurface* surface = nullptr, const float* relief = nullptr, int* timeless = nullptr);
+  // D2203: the wet copy shader's relief of `from` (textureLod(srcTex, vec2(0.5), 16.0) with its sampler) drawn into
+  // a 1x1 float target and copied into `staging` (made when null), for the CPU to read once the GPU is past it.
+  bool WetRelief(Diligent::IDeviceContext* context, Diligent::ITextureView* from,
+                 Diligent::RefCntAutoPtr<Diligent::ITexture>& staging);
   // How wet what is held in the hand is: it builds up in twelve seconds of rain on the eye (at once when the eye
   // goes under the sea) and dries in thirty. How many beads (the most there were), and how strongly they show.
   float weapon_wet_count() const { return weapon_peak_; }
@@ -694,6 +702,9 @@ class Sky {
  private:
   Diligent::RefCntAutoPtr<Diligent::IShader> wet_ps_;
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> wet_pso_;
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> wet_relief_pso_;         // D2203
+  Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wet_relief_srb_;  // D2203
+  Diligent::RefCntAutoPtr<Diligent::ITexture> wet_relief_target_;             // D2203: 1x1 RGBA32F
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wet_srb_;
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> wet_hdr_pso_;  // a float copy's (the weapon skin's under the wetness)
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wet_hdr_srb_;
@@ -740,6 +751,9 @@ class Sky {
   // loaded, runs fstorm6f, bis_noback, bis_noread).
   uint32_t clouds_over_frame_ = 0;
   Diligent::RefCntAutoPtr<Diligent::ITexture> over_tex_[2];
+  int over_laid_ = -1;        // D2213b: which of the two kept cloud pairs was laid over the view (the fog reads it)
+  bool over_copied_ = false;  // D2213b: copied into over_tex_ first (a march or a new size would have changed it)
+  void KeepLaidClouds(Diligent::IDeviceContext* context, int written);
   float cloud_eye_[3] = {};
   bool cloud_eye_valid_ = false;
   float cloud_drift_then_[2] = {};  // D651: the clouds' drift in the last frame they were marched
@@ -781,7 +795,8 @@ class Sky {
     bool done = false;
   };
   std::string fog_src_;
-  std::map<uint32_t, FogVariant> fog_variants_;
+  std::map<uint64_t, FogVariant> fog_variants_;  // D2212: the parts' key, and the pass's flags + 1 over bit 32
+  uint64_t fog_wider_frames_ = 0, fog_whole_frames_ = 0;  // D2213: frames drawn before their variant was made
   // D624: the clouds' march's variants (sky.cpp's CloudVariantKey), the same way (the view's march only).
   std::string cloud_src_;
   std::map<uint32_t, FogVariant> cloud_variants_;

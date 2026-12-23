@@ -60,7 +60,7 @@ inline constexpr FogTextureSpec kFogTextureSpec[] = {
     {"snowScatterTex", 33, Diligent::TEX_FORMAT_RGBA8_UNORM, {128, 128, 128, 80}},
     {"snowNormalTex", 37, Diligent::TEX_FORMAT_RGBA8_UNORM, {128, 128, 128, 128}},
     {"snowSweptTex", 38, Diligent::TEX_FORMAT_RGBA8_UNORM, {128, 128, 128, 128}},
-    {"snowShelterTex", 39, Diligent::TEX_FORMAT_RGBA16_FLOAT, {-1, 0, 0, 0}},
+    {"snowShelterTex", 39, Diligent::TEX_FORMAT_RGBA32_FLOAT, {-1, 0, 0, 0}},
     {"snowTrailTex", 40, Diligent::TEX_FORMAT_R8_UNORM, {-1, 0, 0, 0}},
 };
 

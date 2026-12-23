@@ -15,6 +15,7 @@
 #include <memory>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -436,7 +437,9 @@ bool Sky::SeaSkyColours(float zenith[3], float horizon[3]) const {
 }
 
 bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, float count, float show, bool tint,
-                  double seconds, bool skin, bool vehicle, bool relief_only, const WetSurface* surface) {
+                  double seconds, bool skin, bool vehicle, bool relief_only, const WetSurface* surface,
+                  const float* relief, int* timeless) {
+  if (timeless) *timeless = 0;
   if (!from || !to || !Ready()) return false;
   const TextureDesc& desc = to->GetDesc();
   // A float copy: the wetness over the player's weapon skin (weapon_skin.h), whose arcs are brighter than white; its
@@ -507,6 +510,29 @@ bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, flo
     std::copy(surface->eye, surface->eye + 4, k.eye_world);  // D482
   }
   k.rain[0] = relief_only ? 2.0f : vehicle ? 1.0f : 0.0f;  // D217 (2: a vehicle's texture that is not its colour)
+  // D2203: whether this copy reads the clock (wet_ps.glsl, branch by branch, with the same float tests). Only the beads
+  // and runs do (Run/RunMetric read eye.w; the layers of D470's path are not trusted to be still). Not over the weapon
+  // skin's float copy (its own arcs move), nor with a developer's check (view.w, misc.w).
+  if (timeless) {
+    const float rx = k.rain[0], rw = k.rain[3], mx = k.misc[0];
+    const bool layered = mx > 0.5f && mx <= 2.5f;  // the shader's `misc.x > 0.5 && !metric_on` path
+    int t = 0;
+    if (hdr || k.view[3] > 0.5f || k.misc[3] > 0.5f) {
+      t = 0;
+    } else if (!layered && rw > 0.5f) {
+      t = 1;  // the hands' (1) or the plain weapon's (2): passed through, or darkened by count and show only
+    } else if (!relief) {
+      t = -1;
+    } else {
+      const bool normal_map = std::abs(relief[0] - 0.5f) < 0.12f && std::abs(relief[1] - 0.5f) < 0.12f && relief[2] > 0.7f;
+      const bool skin_w = rw > 0.5f && rw < 1.5f;
+      bool through = !normal_map && ((k.view[0] < 1000.0f && rx < 0.5f) || rx > 1.5f);
+      if (layered && normal_map && skin_w) through = true;
+      if (layered && !normal_map && skin_w && relief[0] - relief[2] < 0.035f) through = true;
+      t = through ? 1 : 0;
+    }
+    *timeless = t;
+  }
   k.rain[1] = std::clamp(lens_rain_, 0.0f, 1.0f);  // D217: how hard it rains here (the runs' number)
   // D217: the runs' own clock (the user, 19 Nov 2026: "The droplet runs should be a lot more frequent and faster when
   // directly in the rain, but when under cover, the drying begins and the become less frequent and slower"): it runs at
@@ -566,6 +592,83 @@ bool Sky::WetCopy(IDeviceContext* context, ITextureView* from, ITexture* to, flo
   context->Draw(attribs);
   context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
   context->GenerateMips(to->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  return true;
+}
+
+bool Sky::WetRelief(IDeviceContext* context, ITextureView* from, RefCntAutoPtr<ITexture>& staging) {
+  if (!context || !from || !Ready()) return false;
+  if (!wet_relief_pso_) {
+    static bool failed = false;
+    if (failed) return false;
+    failed = true;
+    RefCntAutoPtr<IShader> ps = MakeShader(device_, SHADER_TYPE_PIXEL, std::string(kCommon) +
+        "layout(set = 0, binding = 2) uniform sampler2D srcTex;\n"
+        "layout(location = 0) in vec2 v_uv;\n"
+        "layout(location = 0) out vec4 out_color;\n"
+        "void main() { out_color = vec4(textureLod(srcTex, vec2(0.5), 16.0).rgb, 1.0); }\n",
+        "NativeXRenderer sky wet relief PS");
+    if (!ps) return false;
+    SamplerDesc linear;  // the wet copy's own srcTex sampler (WetCopy)
+    linear.MinFilter = linear.MagFilter = linear.MipFilter = FILTER_TYPE_LINEAR;
+    linear.AddressU = linear.AddressV = linear.AddressW = TEXTURE_ADDRESS_CLAMP;
+    ImmutableSamplerDesc samplers[] = {{SHADER_TYPE_PIXEL, "srcTex", linear}};
+    GraphicsPipelineStateCreateInfo info;
+    info.PSODesc.Name = "NativeXRenderer sky wet relief";
+    info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
+    info.GraphicsPipeline.NumRenderTargets = 1;
+    info.GraphicsPipeline.RTVFormats[0] = TEX_FORMAT_RGBA32_FLOAT;
+    info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
+    info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
+    info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
+    info.pVS = vs_;
+    info.pPS = ps;
+    info.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
+    info.PSODesc.ResourceLayout.ImmutableSamplers = samplers;
+    info.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+    device_->CreateGraphicsPipelineState(info, &wet_relief_pso_);
+    if (wet_relief_pso_) wet_relief_pso_->CreateShaderResourceBinding(&wet_relief_srb_, true);
+    TextureDesc d;
+    d.Name = "NativeXRenderer wet relief";
+    d.Type = RESOURCE_DIM_TEX_2D;
+    d.Width = d.Height = 1;
+    d.Format = TEX_FORMAT_RGBA32_FLOAT;
+    d.BindFlags = BIND_RENDER_TARGET;
+    device_->CreateTexture(d, nullptr, &wet_relief_target_);
+    if (!wet_relief_srb_ || !wet_relief_target_) {
+      wet_relief_pso_.Release();
+      return false;
+    }
+    failed = false;
+  }
+  if (!staging) {
+    TextureDesc d;
+    d.Name = "NativeXRenderer wet relief read back";
+    d.Type = RESOURCE_DIM_TEX_2D;
+    d.Width = d.Height = 1;
+    d.Format = TEX_FORMAT_RGBA32_FLOAT;
+    d.Usage = USAGE_STAGING;
+    d.BindFlags = BIND_NONE;
+    d.CPUAccessFlags = CPU_ACCESS_READ;
+    device_->CreateTexture(d, nullptr, &staging);
+    if (!staging) return false;
+  }
+  if (auto* v = wet_relief_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "srcTex")) v->Set(from);
+  ITextureView* rtv = wet_relief_target_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  context->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  Viewport viewport;
+  viewport.Width = viewport.Height = 1.0f;
+  viewport.MaxDepth = 1.0f;
+  context->SetViewports(1, &viewport, 0, 0);
+  context->SetPipelineState(wet_relief_pso_);
+  context->CommitShaderResources(wet_relief_srb_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  DrawAttribs attribs;
+  attribs.NumVertices = 3;
+  context->Draw(attribs);
+  context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  CopyTextureAttribs copy(wet_relief_target_, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, staging,
+                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->CopyTexture(copy);
   return true;
 }
 
@@ -1536,20 +1639,35 @@ static uint32_t FogVariantKey(const SkyConstantBlock& k) {
   if (debug_at > -1.0f && debug_at < 1.0f && !(k.ground_f2[2] > 0.5f)) key |= kFvDebug;
   return key;
 }
-static std::string FogVariantDefines(uint32_t key) {
+// D2212 (perf-ally-1219): a variant's key holds the pass's flags too (bolt.w, the program's: what the settings and the
+// tests turn on and off, fog_ps.glsl's FOG_FLAGS), plus one, over bit 32 (0 there: the flags read from the constants,
+// NXR_FOG_FLAGS=0, a developer's). They are the same for every frame until a setting changes: given as a constant,
+// the parts they turn off are compiled out and those they leave on need no test, the same result.
+static uint64_t FogVariantFlagsKey(const SkyConstantBlock& k) {
+  static const bool flags_const = [] {
+    const char* v = std::getenv("NXR_FOG_FLAGS");
+    return !(v && *v == '0');
+  }();
+  const float f = k.bolt[3] + 0.5f;
+  if (!flags_const || !(f >= 0.0f && f < 2147483648.0f)) return 0;
+  return (uint64_t(uint32_t(int(f))) + 1) << 32;
+}
+static std::string FogVariantDefines(uint64_t key) {
   std::string out;
+  if (const uint64_t flags = key >> 32) out += "#define FOG_FLAGS " + std::to_string(int64_t(flags) - 1) + "\n";
   for (uint32_t i = 0; i < kFvCount; ++i)
     if (key & (1u << i)) out += std::string("#define ") + kFvNames[i] + " false\n";
   if (key & kFvSnowOut) out += "#define FV_SNOW_OUT true\n#define FV_SNOW_OUT_DECL 1\n";  // D637
   if (key & kFvSnowRead) out += "#define FV_SNOW_READ true\n#define FV_SNOW_READ_DECL 1\n";
   return out;
 }
-static std::string FogVariantNames(uint32_t key) {
+static std::string FogVariantNames(uint64_t key) {
   std::string out;
   for (uint32_t i = 0; i < kFvCount; ++i)
     if (key & (1u << i)) out += (out.empty() ? "" : " ") + std::string(kFvNames[i] + 3);
   if (key & kFvSnowOut) out += " | the lying snow's own pass";  // D637
   if (key & kFvSnowRead) out += " | the lying snow read from its pass";
+  if (const uint64_t flags = key >> 32) out += " | flags " + std::to_string(int64_t(flags) - 1);  // D2212
   return out;
 }
 
@@ -5505,7 +5623,13 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   }
   // D221: 2 when the clouds were laid over the view this frame (their textures bound below).
   // (D229: laid this frame, the textures it laid still the clouds' own.)
-  const bool over_known = clouds_over && clouds_over_frame_ == frames_ && over_tex_[0] && over_tex_[1];
+  ITexture* over_c = nullptr;
+  ITexture* over_w = nullptr;
+  if (clouds_over && clouds_over_frame_ == frames_ && over_laid_ >= 0) {  // D2213b
+    if (over_copied_) over_c = over_tex_[0], over_w = over_tex_[1];
+    else over_c = history_[over_laid_], over_w = where_history_[over_laid_];
+  }
+  const bool over_known = over_c && over_w;
   if (k.layers[2] > 0.5f && over_known) k.layers[2] = 2.0f;
   {
     // D222 and the other extensions' part of the fog pass's constants (layout plan step 7): the night rooms
@@ -5959,7 +6083,9 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
                       : n == "snowTrailTex" ? trail_.View()  // D501
                           : nullptr;
     const TEXTURE_FORMAT got = t && t->GetTexture() ? t->GetTexture()->GetDesc().Format : TEX_FORMAT_UNKNOWN;
-    if (t && got != f.format) {
+    // (D648's switch OLD_SHELTER_HALF makes the shelter map of halves again.)
+    const bool old_half = n == "snowShelterTex" && got == TEX_FORMAT_RGBA16_FLOAT && SkyDefined("OLD_SHELTER_HALF");
+    if (t && got != f.format && !old_half) {
       if (!fog_texture_warned_) REXLOG_ERROR("[native_x_renderer] D498: the fog pass's {} is format {}, the spec's (texture_spec.txt) {}: its neutral texel bound instead",
                                              f.name, int(got), int(f.format));
       fog_texture_warned_ = true;
@@ -5997,8 +6123,8 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
   }
   {  // D221: the clouds as laid over the view (a black texel when they were not)
     ITextureView* none = no_scene_ ? no_scene_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : nullptr;
-    ITextureView* oc = over_known ? over_tex_[0]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : none;
-    ITextureView* ow = over_known ? over_tex_[1]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : none;
+    ITextureView* oc = over_known ? over_c->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : none;
+    ITextureView* ow = over_known ? over_w->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) : none;
     if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "overCloudTex"); v && oc) v->Set(oc);
     if (auto* v = fog_srb_->GetVariableByName(SHADER_TYPE_PIXEL, "overWhereTex"); v && ow) v->Set(ow);
   }
@@ -6055,9 +6181,16 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
     return !(v && *v == '0') && !(d && *d);
   }();
   // The variant for a key, made (on a worker thread) the first time it is asked for: null until it is made.
-  auto variant = [&](uint32_t key, bool snow_targets) -> FogVariant* {
+  const uint64_t flags_key = FogVariantFlagsKey(k);  // D2212
+  auto variant = [&](uint32_t parts, bool snow_targets) -> FogVariant* {
+    const uint64_t key = parts | flags_key;
     auto it = fog_variants_.find(key);
     if (it == fog_variants_.end()) {
+      // D2212: with the flags in the key a changed setting makes new variants: at the limit, the finished ones made for
+      // other flags go (one being made is kept: its future would be waited for here).
+      if (fog_variants_.size() >= 32)
+        for (auto e = fog_variants_.begin(); e != fog_variants_.end();)
+          e = (e->first >> 32) != (flags_key >> 32) && e->second.done ? fog_variants_.erase(e) : std::next(e);
       if (fog_variants_.size() < 32) {
         FogVariant& fv = fog_variants_[key];
         fv.started = std::chrono::steady_clock::now();
@@ -6083,8 +6216,9 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
       auto made = fv.making.get();
       fv.pso = made.first, fv.srb = made.second, fv.done = true;
       const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fv.started).count();
-      REXLOG_INFO("[native_x_renderer] sky: the fog pass's variant {:#x} ({}) {} in {:.0f} ms", key, FogVariantNames(key),
-                  fv.pso && fv.srb ? "made" : "NOT made", ms);
+      REXLOG_INFO("[native_x_renderer] sky: the fog pass's variant {:#x} ({}) {} in {:.0f} ms (D2213: frames drawn meanwhile "
+                  "by a variant leaving out fewer parts {}, by the whole pass {}, so far)",
+                  key, FogVariantNames(key), fv.pso && fv.srb ? "made" : "NOT made", ms, fog_wider_frames_, fog_whole_frames_);
     }
     return fv.pso && fv.srb ? &fv : nullptr;
   };
@@ -6102,6 +6236,22 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in) {
         if (s && m && SnowOutTargets(in.width, in.height)) snow_pass = s, main_v = m;
       }
       if (!main_v) main_v = variant(key, false);
+      // D2213 (perf-ally-1219): until this frame's variant is made (seconds with a cold shader cache: after every
+      // update), a finished variant that leaves out only parts this one leaves out too draws the same picture (the
+      // parts it keeps are off for every pixel by the same constants, as the whole pass's are): the nearest such
+      // one (the most parts left out), with the same flags, in place of the whole pass. Not the lying snow's two
+      // programs (D637).
+      if (!main_v) {
+        int best = -1;
+        for (auto& [k2, fv2] : fog_variants_) {
+          const uint32_t parts2 = uint32_t(k2);
+          if ((k2 >> 32) != (flags_key >> 32) || !fv2.done || !fv2.pso || !fv2.srb || (parts2 & (kFvSnowOut | kFvSnowRead)) ||
+              (parts2 & ~key) != 0)
+            continue;
+          if (const int n = std::popcount(parts2); n > best) best = n, main_v = &fv2;
+        }
+        ++(main_v ? fog_wider_frames_ : fog_whole_frames_);
+      }
       if (main_v) {
         CopyBindings(fog_srb_, main_v->srb);
         fog_pso = main_v->pso, fog_srb = main_v->srb;
@@ -6368,8 +6518,24 @@ bool Sky::CloudsOver(IDeviceContext* context, const Inputs& in) {
   clouds_over_ = true;  // D221
   // D229: the two copied for the fog (sampled only: never a target).
   clouds_over_frame_ = frames_;
-  ITexture* laid[2] = {history_[history_now_], where_history_[history_now_]};
+  // D2213b (perf-ally-1219): the fog reads the laid pair where it is (history_[over_laid_]): nothing writes it before
+  // the fog in this frame (a later march writes the other of the two). Only if a march would write it, or the pair be
+  // made again at a new size, first (KeepLaidClouds) it is copied as before (D229), which keeps the fog's input
+  // exactly what was laid in every case. Saves two 1/4-view RGBA16F copies a frame.
+  over_laid_ = history_now_;
+  over_copied_ = false;
+  return true;
+}
+
+void Sky::KeepLaidClouds(IDeviceContext* context, int written) {
+  if (over_laid_ < 0 || over_copied_ || clouds_over_frame_ != frames_ || (written >= 0 && written != over_laid_)) return;
+  over_copied_ = true;
+  ITexture* laid[2] = {history_[over_laid_], where_history_[over_laid_]};
   for (int i = 0; i < 2; ++i) {
+    if (!laid[i]) {
+      over_laid_ = -1;  // (no pair to keep: the fog then reads none, as when the clouds were not laid)
+      return;
+    }
     const TextureDesc& ld = laid[i]->GetDesc();
     if (!over_tex_[i] || over_tex_[i]->GetDesc().Width != ld.Width || over_tex_[i]->GetDesc().Height != ld.Height ||
         over_tex_[i]->GetDesc().Format != ld.Format) {
@@ -6383,9 +6549,11 @@ bool Sky::CloudsOver(IDeviceContext* context, const Inputs& in) {
       CopyTextureAttribs copy(laid[i], RESOURCE_STATE_TRANSITION_MODE_TRANSITION, over_tex_[i],
                               RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
       context->CopyTexture(copy);
+    } else {
+      over_laid_ = -1;
+      return;
     }
   }
-  return true;
 }
 
 bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
@@ -6473,6 +6641,7 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
   // The clouds at half the view's size.
   const uint32_t cw = std::max(in.width / 2, 1u), ch = std::max(in.height / 2, 1u);
   if (!clouds_ || clouds_->GetDesc().Width != cw || clouds_->GetDesc().Height != ch) {
+    KeepLaidClouds(context, -1);  // D2213b
     clouds_.Release();
     TextureDesc desc;
     desc.Name = "NativeXRenderer sky clouds";
@@ -6834,6 +7003,7 @@ bool Sky::Apply(IDeviceContext* context, const Inputs& in) {
     }
     ProbeCloudAtEye(context, k);  // D269
     // Blended with the frames before, into the other of the two kept textures.
+    KeepLaidClouds(context, history_now_ ^ 1);  // D2213b: before it is written, if the fog is still to read it
     history_now_ ^= 1;
     set(resolve_srb_, "SkyConstants", constants_);
     set(resolve_srb_, "cloudTex", clouds_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));

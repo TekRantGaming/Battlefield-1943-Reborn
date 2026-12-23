@@ -74,6 +74,9 @@
 #include "regions.h"
 #include "vehicle_binds.h"  // each vehicle kind's keys (game_menu_controls.inc)
 #include "scope_pip.h"
+#include "career_book.h"
+#include "careers.h"
+#include "round_medals.h"
 #include "server_list.h"
 #include "projects_art.h"
 #include "steam_shortcut.h"
@@ -704,6 +707,7 @@ bool InMatch();  // auto_join.cpp: the driver's in game stage
 bool SquadColourChosen(uint8_t (&rgb)[3]);  // squad_colors.cpp: the Squad colour chosen (false: Radar green)
 bool PlayerColourChosen(uint8_t (&rgb)[3]);  // squad_colors.cpp: the same for the player's own arrow
 bool LevelReady();
+uint64_t LevelLoadCount();  // auto_join.cpp: levels loaded so far in this run
 void PressStartForPlayer();  // auto_join.cpp
 void MarkExitChosen();
 void LeaveMatch();  // auto_join.cpp: Exit Game, the game's own command (doExitLevel)
@@ -739,9 +743,13 @@ struct AccountNews {
 };
 void SetAccount(const std::string& code, const std::string& name);  // below: the recovery code and its name
 AccountNews TakeAccountNews();                                       // below: once each, from the name check
-bool SignedRegistryRequest(const std::string& code, const std::string& op, const std::string& fields,
-                           std::string& reply);                      // below
+bool SignedRegistryRequest(const std::string& code, const std::string& op, const std::string& fields, std::string& reply,
+                           const std::string& to = {});              // below; to: another backend (host:port)
+std::string CareerCodeFor(const std::string& name);                  // below
 uint32_t OnlinePlayerId();                                           // live_layers.cpp
+void SendCareerVoucher(const std::string& registry);                 // below
+void StopCareerVoucher();                                            // below
+int CareerCounts();                                                  // below
 const std::string& PlayerName();                                     // live_layers.cpp: the name played under
 bool ShadersAfterUpdate();                  // below: the shaders are prepared again after an update
 bool ShadersPreparedAtStart();              // below: this version's shaders were prepared before: no shader page
@@ -832,7 +840,9 @@ struct Settings {
 // BF's own online menu with our list (Play); kPause in a match.
 enum class Page {
   kIntro,  // the startup cards with the logo music (IntroPage), at every launch
-  kStats,  // our Stats & Awards (StatsPage), from the main menu
+  kStats,  // our Stats (StatsPage), from the main menu
+  kMedals,  // the original's postcards and stamps, weapons and vehicles (MedalsPage), from Stats
+  kOldStats,  // adding a record of the original game to Classic (OldStatsPage), from Stats and the setup
   kAchievements,  // our Achievements (AchievementsPage), from the main menu
   kUnlockables,   // our Unlockables (UnlockablesPage), from the main menu: what is unlocked, and worn or not
   kLeaderboards,  // our Leaderboards (LeaderboardsPage), from the main menu and the pause
@@ -1229,7 +1239,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // graphics_image: Graphics' Upscaling & image page itself (18 Dec 2026: which upscaling rows it shows).
     else if (p == "graphics_image") page_ = Page::kSettings, tab_ = kTabGraphics, sub_ = kSubGfxImage;
     else if (p == "private_match") LoadPrivateMatchChoices(), page_ = Page::kPrivateMatch, pm_row_ = kPmTimeLimit, pm_error_.clear();
-    else if (p == "stats") page_ = Page::kStats;
+    else if (p == "stats") page_ = Page::kStats, career_set_ = tab == 1;
+    else if (p == "medals") page_ = Page::kMedals, md_tab_ = std::clamp(tab, 0, 3), career_set_ = tab == 3;
+    else if (p == "old_stats") OpenOldStats(tab == 1);
     else if (p == "achievements") page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false;
     else if (p == "leaderboards") page_ = Page::kLeaderboards, lb_from_pause_ = false, lb_asked_at_ = -100;
     else if (p == "unlockables") page_ = Page::kUnlockables;
@@ -1460,6 +1472,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       PlayMenuMusic(music, want && !music.empty(), track_gain);
     }
     NotePresence();  // Discord Rich Presence, the menu open or not
+    CareerNotice();
     NoteRebornAchievements();  // Reborn's own achievements, once a joined match's level has the soldier
     TickServerLook();  // the joined match's look, as its host says (D254), or an event's that its listing did not say
     MissingMapTick();  // a custom map this game could not have: out of the match, and why
@@ -1603,6 +1616,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                         (page_ == Page::kSettings && settings_typing_) ||  // the settings' search
                         (page_ == Page::kPrivateMatch && PmTyping()) ||  // the match's name, its port, its password
                         ReportTyping() ||  // Report an issue's fields
+                        page_ == Page::kOldStats ||  // the name on the old console
                         pw_popup_;  // a match's password
     if (!scripted) {
       key.up |= ImGui::IsKeyPressed(ImGuiKey_UpArrow);
@@ -1620,7 +1634,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         key.prev_tab |= ImGui::IsKeyPressed(ImGuiKey_Q);
         key.next_tab |= ImGui::IsKeyPressed(ImGuiKey_E);
         if (LauncherPage(page_) || page_ == Page::kMain || page_ == Page::kServers || page_ == Page::kSettings ||
-            page_ == Page::kPrivateMatch) {  // the new look's pages too (Custom Match's own page: 21 Nov 2026)
+            page_ == Page::kPrivateMatch || CareerPage(page_)) {  // the new look's pages too (Custom Match's own page: 21 Nov 2026)
           key.x |= ImGui::IsKeyPressed(ImGuiKey_F, false);
           key.y |= ImGui::IsKeyPressed(ImGuiKey_R, false);
           key.start |= ImGui::IsKeyPressed(ImGuiKey_P, false);
@@ -1642,7 +1656,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     // BF's own pages: Start is A, as before. Not on Custom Match's page (21 Nov 2026), where Start hosts the match, nor
     // the server browser's (18 Dec 2026), where Start goes to the filters (Direct connect reads Start itself).
-    if (!LauncherPage(page_) && page_ != Page::kPrivateMatch && page_ != Page::kServers) in.accept |= in.start;
+    if (!LauncherPage(page_) && page_ != Page::kPrivateMatch && page_ != Page::kServers && !CareerPage(page_)) in.accept |= in.start;
 
     const float s = io.DisplaySize.y / 1080.0f;
     io_scale_ = s;
@@ -1670,7 +1684,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const bool shader_page = page_ == Page::kShaders;
     if (shader_page && news_open_) news::VideoHide();
     if (tutorial_open_ && page_ != Page::kSetup) CloseTutorial("the game files page left");
-    StatsWarnTick();  // the playtest's stats warning, raised as a stats page opens (game_menu_progress.inc)
+    StatsWarnTick();  // the playtest's note, raised as the stats are opened (game_menu_career.inc)
     const bool over_popup =
         !shader_page && (update_popup_ || whats_new_open_ || own_popup_ || tick_popup_ || pw_popup_ || exp_popup_ ||
                          ping_popup_ || new_version_popup_ || notice_popup_ || news_open_ || queue_popup_ || tutorial_open_ ||
@@ -1686,6 +1700,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       switch (page_) {
         case Page::kIntro: IntroPage(d, io, in); break;
         case Page::kStats: StatsPage(d, io, in); break;
+        case Page::kMedals: MedalsPage(d, io, in); break;
+        case Page::kOldStats: OldStatsPage(d, io, in); break;
         case Page::kAchievements: AchievementsPage(d, io, in); break;
         case Page::kUnlockables: UnlockablesPage(d, io, in); break;
         case Page::kLeaderboards: LeaderboardsPage(d, io, in); break;
@@ -1947,6 +1963,31 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
   bool InMatch() const { return MenuDriverStage() == 5 && !(page_ == Page::kJoining); }
 
+  // Whether what is played in this match reaches the player's record (0.4.8.13, TekRantGaming, 22 Dec 2026: "some sort of
+  // on-screen warning about that"): said once, a few seconds into the world, only when it does not or not yet.
+  bool career_nowhere_ = false;     // the joined server's own word (ServerInfo::counts_nowhere)
+  int career_told_ = 0;             // what this match was told: 0 nothing, 2 later, 3 not recorded
+  double career_world_since_ = -1;
+  void CareerNotice() {
+    if (REXCVAR_GET(server)) return;
+    if (!(InMatch() && LevelLoaded() && comms::InWorld())) {
+      career_world_since_ = -1;
+      return;
+    }
+    const double now = MenuTime();
+    if (career_world_since_ < 0) career_world_since_ = now;
+    if (now - career_world_since_ < 5 || !benchmark::SceneSection().empty()) return;
+    const int state = own_backend_.empty() ? (career_nowhere_ ? 3 : 1) : CareerCounts();
+    if (state <= career_told_ || state < 2) return;
+    const char* text = state == 3 ? (own_backend_.empty() ? TR("Your stats are not recorded on this server: it is not on the official Reborn network.")
+                                                          : TR("Your stats are not recorded in this match: its host does not send them to the Reborn network."))
+                       : pm_hosting_ ? TR("No connection to the Reborn servers. Your stats are saved on this PC and added when you are online again.")
+                                     : TR("No connection to the Reborn servers. The host's PC keeps your stats and sends them when it is online again.");
+    if (!comms::ShowNotice(text, 12)) return;
+    career_told_ = state;
+    REXLOG_INFO("BF careers: the player is told that this match's stats are {}", state == 3 ? "not recorded" : "sent later");
+  }
+
   // Reborn's own achievements (reborn_achievements.h), for "loading into" a match: what the join was (Join), then
   // the unlock once its level has loaded and the soldier is in it (on foot or seated) for a second and a half, not
   // at the join's pick nor on the deploy screen. A community server is one not run by Reborn (not official), not this
@@ -1957,7 +1998,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   void NoteRebornAchievements() {
     if (REXCVAR_GET(server)) return;
     // The vehicle ones (Steel Behemoth and the rest): whatever the match, from the seat the soldier sits in.
-    if (reborn_achievements::VehicleTick(InMatch() && LevelLoaded())) SendLeaderboard("an achievement");
+    if (reborn_achievements::VehicleTick(InMatch() && LevelLoaded())) SendAwards("an achievement");
     if (ach_join_ == AchJoin::kNone) return;
     const double now = MenuTime();
     if (!(InMatch() && LevelLoaded() && comms::InWorld())) {
@@ -1973,7 +2014,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (ach_join_ == AchJoin::kCommunity) any |= reborn_achievements::Unlock(reborn_achievements::kForever, kind);
     if (ach_join_ == AchJoin::kOwnMatch) any |= reborn_achievements::Unlock(reborn_achievements::kInevitable, kind);
     ach_join_ = AchJoin::kNone, ach_in_world_since_ = -1;
-    if (any) SendLeaderboard("an achievement");  // the account's awards, which the backend counts
+    if (any) SendAwards("an achievement");  // the account's awards, which the backend counts
   }
 
   // Discord Rich Presence (discord_presence.cpp): what the player is doing, from the menus' own state, a few times a
@@ -2801,7 +2842,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       return;
     }
     if (name == "STATS & AWARDS") {  // ours (StatsPage), in place of the game's screen
-      LoadTestProfile();
       page_ = Page::kStats;
       return;
     }
@@ -2823,7 +2863,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       return;
     }
     if (name == "ACHIEVEMENTS") {  // ours (AchievementsPage): the game's list and this player's unlocks
-      LoadTestProfile();
       page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false;
       return;
     }
@@ -3305,6 +3344,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     ach_join_ = pm_hosting_ ? AchJoin::kOwnMatch : !own_backend_.empty() ? AchJoin::kLan
               : sv.official ? AchJoin::kOfficial : AchJoin::kCommunity;
     ach_in_world_since_ = -1;
+    career_nowhere_ = sv.counts_nowhere && !pm_hosting_ && own_backend_.empty(), career_told_ = 0, career_world_since_ = -1;  // CareerNotice
     joined_gid_ = sv.gid;  // the pause's Scoreboard and the match score sent to the backend
     comms::NoteJoined(sv.address);  // voice and text chat go to this server's host (comms.cpp)
     world::NoteJoined(sv.address);  // and the match's clock and weather come from it (world_sync.cpp)
@@ -3708,6 +3748,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     rex::cvar::SetFlagByName("bf_online_host", main_host_);
     rex::cvar::SetFlagByName("bf_backend_registry", main_registry_);
     own_backend_.clear(), own_match_joined_ = false;
+    StopCareerVoucher();
     list_.BackendChanged();
     bf1943::SwitchOnlineBackend(main_host_);
   }
@@ -3749,6 +3790,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     own_backend_ = host;
     rex::cvar::SetFlagByName("bf_online_host", host);
     rex::cvar::SetFlagByName("bf_backend_registry", host + ":" + std::to_string(fesl_port > 0 ? fesl_port + 9 : 18250));
+    SendCareerVoucher(host + ":" + std::to_string(fesl_port > 0 ? fesl_port + 9 : 18250));
     if (fesl_port > 0) {
       // online_services.cpp OnlinePort: the sign in service (45410004) at that port.
 #if defined(_WIN32)
@@ -6908,7 +6950,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     } else if (row == kPauseLeaderboards) {
       page_ = Page::kLeaderboards, lb_from_pause_ = true, lb_asked_at_ = -100;
     } else if (row == kPauseAchievements) {
-      LoadTestProfile();
       page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = true;
     } else if (row == kPauseReport) {  // the form, as from the main menu; back here after it (RpBackHome)
       REXLOG_INFO("BF pause: Report an issue (the form, in the match)");
@@ -7370,7 +7411,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #include "game_menu_browser_new.inc"  // the unified server browser (the new UI)
 #include "game_menu_benchmark.inc"  // the Benchmark's page and its results (docs/BENCHMARK.md)
 #include "game_menu_modes.inc"  // the server type page (All, Classic, Night Ops, Daybreak) before the browser and Quick Play
-#include "game_menu_progress.inc"  // Stats & Rewards, Leaderboards, Achievements
+#include "game_menu_career.inc"  // the Classic and Reborn careers: Stats, Medals, old stats
+#include "game_menu_progress.inc"  // Leaderboards, Achievements
 #include "game_menu_controls.inc"  // Settings > Controls by device: the choice, each device's rows and drawings
 #include "game_menu_settings.inc"
 #include "game_menu_setup.inc"
@@ -7468,8 +7510,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       default: return false;
     }
   }
-  // Every frame: whether BF may sign in behind the launcher (a name chosen, and the backend's answer to it in), and the
-  // time in matches for the rank.
+  // Stats, Medals, old stats and Leaderboards: every button has its own use there (Start is not A).
+  static bool CareerPage(Page p) { return p == Page::kStats || p == Page::kMedals || p == Page::kOldStats || p == Page::kLeaderboards; }
+  // Every frame: whether BF may sign in behind the launcher (a name chosen, and the backend's answer to it in).
   void UpdateWalk(ImGuiIO& io) {
     if (name_ready_at_ > 0) {
       const bool late = MenuTime() - name_ready_at_ > 3.0;
@@ -7509,27 +7552,28 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     LauncherWalks().store((!launcher_first_ || started_from_launcher_) && !SkipLauncher() && named && name_ready_at_ == 0 &&
                               editor_backend,
                           std::memory_order_relaxed);
-    // The player's score events (auto_join.cpp TakeScoreEvents), kept as stat.<label> = events,points for Stats &
-    // Awards; saved when there are new ones, at most every 10 s.
-    // The totals already in the profile, once a start, as soon as the player has a name.
-    if (!stats_sent_at_start_ && named && !settings_.Get("player_name", "").empty()) {
-      stats_sent_at_start_ = true;
-      bool any = std::atof(settings_.Get("match_seconds", "0").c_str()) > 0;
-      for (const auto& [key, value] : settings_.values) any = any || key.rfind("stat.", 0) == 0;
-      if (any) SendLeaderboard("saved totals at the start");
+    if (!awards_sent_at_start_ && named && NameProtected() && REX_KERNEL_STATE() && !REX_KERNEL_STATE()->achievements().ListAchievements().empty()) {
+      awards_sent_at_start_ = true;
+      SendAwards("the start");
     }
+    // The totals this PC counted by itself until 0.4.8.13 (stat.<label>, match_seconds): the careers are the servers' now,
+    // and everything started again with it (docs/STATS.md). Taken out of the settings file once, a copy kept beside it.
+    if (settings_.Get("career_begun", "") != "1") {
+      std::string kept;
+      const size_t gone = std::erase_if(settings_.values, [&](const auto& kv) {
+        const bool old = kv.first.rfind("stat.", 0) == 0 || kv.first == "match_seconds" || kv.first == "rank" || kv.first == "test_progression";
+        if (old) kept += kv.first + " = " + kv.second + "\n";
+        return old;
+      });
+      if (gone) std::ofstream(UserDir() / "stats-before-0.4.8.13.txt", std::ios::binary) << kept;
+      settings_.values["career_begun"] = "1";
+      settings_.Save();
+      REXLOG_INFO("BF career: {} old totals of this PC taken out", gone);
+    }
+    // The HUD's score events (auto_join.cpp TakeScoreEvents), for this match's score.
     if (MenuTime() - stats_taken_at_ > 10) {
       stats_taken_at_ = MenuTime();
-      const auto events = TakeScoreEvents();
-      for (const auto& [label, v] : events) match_score_ += v.second;
-      for (const auto& [label, v] : events) {
-        const std::string key = "stat." + label, old = settings_.Get(key, "0,0");
-        const size_t comma = old.find(',');
-        const int n = std::atoi(old.c_str()) + v.first;
-        const double pts = (comma == std::string::npos ? 0.0 : std::atof(old.c_str() + comma + 1)) + v.second;
-        settings_.values[key] = fmt::format("{},{:.0f}", n, pts);
-      }
-      if (!events.empty()) settings_.Save(), SendLeaderboard();  // our backend's Leaderboards
+      for (const auto& [label, v] : TakeScoreEvents()) match_score_ += v.second;
     }
     // The match score for the pause's Scoreboard: reset as each match begins, sent every 10 s while in it.
     {
@@ -7537,6 +7581,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       const int stage = MenuDriverStage();
       if (stage == 5 && last_stage != 5) match_score_ = 0, match_began_ = MenuTime();
       last_stage = stage;
+      static uint64_t level = 0;  // "Medals this round" (the pause) starts again with each map
+      if (const uint64_t now = LevelLoadCount(); now != level) level = now, round_medals::Clear();
       if (stage == 5 && !joined_gid_.empty() && MenuTime() - match_score_sent_at_ > 10) {
         match_score_sent_at_ = MenuTime();
         std::string name;
@@ -7554,15 +7600,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     // Clan tags (clan_tags.h): the tags of this server's players every 10 s, and this player's own sent again.
     if (MenuDriverStage() == 5 && !joined_gid_.empty()) clan::MatchTick(joined_gid_, PlayerName(), OnlinePlayerId());
-    if (MenuDriverStage() == 5 && LevelLoaded()) {
-      match_accum_ += io.DeltaTime;
-      if (match_accum_ >= 60) {
-        const double total = std::atof(settings_.Get("match_seconds", "0").c_str()) + match_accum_;
-        settings_.values["match_seconds"] = std::to_string(int64_t(total));
-        settings_.Save();
-        match_accum_ = 0;
-      }
-    }
   }
 
   // ---- the launcher's state (game_menu_launcher.inc)
@@ -7615,7 +7652,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   std::string new_version_shown_, new_version_declined_;
   bool update_asked_ = false;     // Update now was chosen: the update page shows the check and the download too
   bool relaunched_ = false;
-  float match_accum_ = 0;
   static constexpr int kNameMax = 15;
   std::string name_text_, name_error_, name_saved_;
   int name_key_ = 10;
@@ -8429,6 +8465,7 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
 // player_name (letters, digits and spaces, at most 15) and player_id (the XUID's low word). bf_player_name wins.
 void SetPlayerIdentity(const std::string& name, uint32_t id);  // live_layers.cpp
 void StartNameCheck(const std::string& name, uint32_t player_id);  // below
+void SetCareerCode(const std::string& code);                       // below
 void ApplyPlayerIdentity(const fs::path& user_dir) {
   if (REXCVAR_GET(server)) return;  // a dedicated server keeps the runtime's profile
   Settings settings;
@@ -8467,6 +8504,11 @@ void ApplyPlayerIdentity(const fs::path& user_dir) {
     settings.values["player_id"] = text;
     changed = true;
   }
+  // This installation's own career key (0.4.8.13, docs/STATS.md): what a player without a protected name earns waits under
+  // it, and becomes theirs when they protect a name (ProtectName makes it the recovery code then). Never shown before that.
+  if (account::NormalizeCode(settings.Get("career_code", "")).empty()) {
+    if (const std::string code = account::NewCode(); !code.empty()) settings.values["career_code"] = code, changed = true;
+  }
   if (changed) settings.Save();
   if (const std::string forced = clean(REXCVAR_GET(bf_player_name)); !forced.empty()) {
     if (text_filter::NameAllowed(forced)) name = forced;
@@ -8474,6 +8516,7 @@ void ApplyPlayerIdentity(const fs::path& user_dir) {
   }
   SetPlayerIdentity(name, id);
   SetAccount(settings.Get("account_code", ""), settings.Get("account_name", ""));
+  SetCareerCode(settings.Get("career_code", ""));
   clan::SetSavedTag(settings.Get("clan_tag", ""));  // sent once the name check has the name (clan_tags.h)
   StartNameCheck(name, id);
 }
@@ -8501,7 +8544,7 @@ const std::string& PlayerName();   // live_layers.cpp
 // name it protects (settings account_code, account_name), for the name check and the stats, which run off the menu.
 namespace {
 std::mutex g_account_mutex;
-std::string g_account_code, g_account_name;
+std::string g_account_code, g_account_name, g_career_code;
 AccountNews g_account_news;
 bool SameName(const std::string& a, const std::string& b) {
   if (a.size() != b.size()) return false;
@@ -8522,6 +8565,16 @@ std::string AccountCodeFor(const std::string& name) {
   return !g_account_code.empty() && (!g_account_name.empty() || SameName(g_account_name, name)) ? g_account_code
                                                                                                  : std::string();
 }
+void SetCareerCode(const std::string& code) {
+  std::lock_guard lock(g_account_mutex);
+  g_career_code = account::NormalizeCode(code);
+}
+// The code whose key this player's career is kept under: the protected name's, else the installation's own.
+std::string CareerCodeFor(const std::string& name) {
+  const std::string code = AccountCodeFor(name);
+  std::lock_guard lock(g_account_mutex);
+  return code.empty() ? g_career_code : code;
+}
 AccountNews TakeAccountNews() {
   std::lock_guard lock(g_account_mutex);
   AccountNews news = g_account_news;
@@ -8530,9 +8583,10 @@ AccountNews TakeAccountNews() {
 }
 // One signed request: a challenge first, then the op with the account's key, the text signed ("op|nonce|fields") and
 // its signature. False when the backend gave no challenge (a LAN backend, or one from before accounts) or no answer.
-bool SignedRegistryRequest(const std::string& code, const std::string& op, const std::string& fields, std::string& reply) {
+bool SignedRegistryRequest(const std::string& code, const std::string& op, const std::string& fields, std::string& reply,
+                           const std::string& to) {
   std::string first;
-  if (!RegistryRequest("{\"op\": \"challenge\"}", first)) return false;
+  if (!RegistryRequest("{\"op\": \"challenge\"}", first, to)) return false;
   const std::string nonce = JsonField(first, "nonce");
   if (nonce.size() != 32) {
     reply = first;  // its "why": "lan" (a LAN backend keeps no accounts), "too_many"
@@ -8542,7 +8596,7 @@ bool SignedRegistryRequest(const std::string& code, const std::string& op, const
   const std::string text = op + "|" + nonce + (fields.empty() ? "" : "|" + fields);
   const std::string request = "{\"op\": \"" + op + "\", \"key\": \"" + account::PublicHex(key) + "\", \"signed\": \"" +
                               text + "\", \"sig\": \"" + account::Sign(key, text) + "\"}";
-  return RegistryRequest(request, reply);
+  return RegistryRequest(request, reply, to);
 }
 
 void StartNameCheck(const std::string& name, uint32_t player_id) {
@@ -8554,7 +8608,8 @@ void StartNameCheck(const std::string& name, uint32_t player_id) {
   std::snprintf(id, sizeof(id), "%08X", OnlinePlayerId());
   const std::string request = "{\"op\": \"name\", \"name\": \"" + name + "\", \"id\": \"" + id + "\"}";
   // A protected name signs in for it (the backend holds it for this player then, and gives the account's progress).
-  const std::string code = AccountCodeFor(name), signed_fields = name + "|" + id;
+  // Any other name is signed with this installation's own key, so its career is known at a join (server/career_desk.py).
+  const std::string code = CareerCodeFor(name), signed_fields = name + "|" + id;
   std::thread([check, request, code, signed_fields] {
 #if defined(_WIN32)
     WSADATA wsa;
@@ -8589,6 +8644,94 @@ void StartNameCheck(const std::string& name, uint32_t player_id) {
       check->done_cv.notify_all();
     }
     if (!answer.empty()) clan::SendOwnTag(answer, OnlinePlayerId());  // the clan tag, for the name the backend gave
+  }).detach();
+}
+// A LAN match (its own backend, `registry`): a note this player's key signed for its server, so what they earn there counts too
+// (careers.cpp, server/career_desk.py voucher). Good for a few days, for one name, and only to add to this player's career.
+// It is asked again until the match's backend says that what is played there reaches the Reborn servers (CareerCounts).
+std::atomic<int> g_career_counts{0};       // the LAN match: 0 not known, 1 yes, 2 later (kept on the host's disk), 3 not recorded
+std::atomic<uint32_t> g_voucher_turn{0};  // the newest thread below; an older one ends
+int CareerCounts() { return g_career_counts.load(); }
+void StopCareerVoucher() { ++g_voucher_turn, g_career_counts = 0; }  // back on the main servers
+static int64_t UnixNow() { return careers::UnixNow(); }
+// day: since 1970, by the backend's clock when it said (this PC's may be wrong, and a note of another month is refused).
+std::string CareerVoucher(const std::string& name, const std::string& code, int64_t day) {
+  const account::Key key = account::KeyFromCode(code);
+  std::random_device rd;
+  const std::string text = fmt::format("play|{}-{:08x}{:08x}|{}|{:08X}", day, uint32_t(rd()), uint32_t(rd()), name, OnlinePlayerId());
+  return "{\"op\": \"career_voucher\", \"key\": \"" + account::PublicHex(key) + "\", \"signed\": \"" + text + "\", \"sig\": \"" +
+         account::Sign(key, text) + "\"}";
+}
+void SendCareerVoucher(const std::string& registry) {
+  if (REXCVAR_GET(server)) return;
+  const uint32_t turn = ++g_voucher_turn;
+  g_career_counts = 0;
+  std::thread([registry, turn] {
+#if defined(_WIN32)
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    const std::string name = PlayerName(), code = CareerCodeFor(name);
+    if (code.empty()) return;
+    int64_t day = UnixNow() / 86400;
+    std::string voucher = CareerVoucher(name, code, day);
+    std::string said;
+    for (int refused = 0; g_voucher_turn == turn;) {
+      std::string reply, counts;
+      if (RegistryRequest(voucher, reply, registry)) {
+        if (JsonField(reply, "ok") == "true") counts = JsonField(reply, "counts");
+        g_career_counts = counts == "yes" ? 1 : counts == "later" ? 2 : 3;
+        if (counts != said) REXLOG_INFO("BF careers: the LAN match has this player's note; its results reach the Reborn servers: {}", counts);
+        said = counts;
+        if (const int64_t now = std::atoll(JsonField(reply, "now").c_str()); now > 0 && now / 86400 != day) {
+          REXLOG_INFO("BF careers: the note is signed again: the backend's day is {} days from this one's", now / 86400 - day);
+          day = now / 86400, voucher = CareerVoucher(name, code, day);
+          continue;
+        }
+      } else if (reply.empty() && ++refused == 10) {
+        g_career_counts = 3;  // a backend that knows no careers (one that starts answers by then)
+      }
+      for (int i = 0; i < (said.empty() ? 6 : 30) && g_voucher_turn == turn; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+  }).detach();
+}
+// While the game runs, on the main backend `registry` (private_match.cpp, once): this player stays signed in for their career (a
+// join finds it by that: the backend not reached at the start, or a game open for days, must not leave a match uncounted), and
+// what a match hosted here could not send goes as soon as the backend answers.
+void StartCareerKeeper(const std::string& registry) {
+  if (REXCVAR_GET(server)) return;
+  std::thread([registry] {
+#if defined(_WIN32)
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    using Clock = std::chrono::steady_clock;
+    auto sign_at = Clock::now() + std::chrono::seconds(10), send_at = Clock::now();  // (the name check signs in at the start)
+    std::string signed_as;
+    for (;; std::this_thread::sleep_for(std::chrono::seconds(2))) {
+      const auto now = Clock::now();
+      const std::string name = PlayerName(), code = CareerCodeFor(name);
+      if (name.empty() || code.empty()) continue;
+      if (now >= send_at) {
+        const fs::path dir = PrivateMatchUserDir();
+        bool good = true;
+        if (!dir.empty() && !PrivateMatchRuns()) good = careers::TakeLeftovers(dir);
+        if (!dir.empty() && good && careers::Leftovers(dir))
+          good = careers::SendLeftovers(dir, registry, [&](const std::string& key, int64_t today) {
+            return key == account::PublicHex(account::KeyFromCode(code)) ? CareerVoucher(name, code, (today ? today : UnixNow()) / 86400)
+                                                                         : std::string();
+          });
+        send_at = Clock::now() + std::chrono::seconds(good ? 5 : 45);
+      }
+      if (now >= sign_at || (!signed_as.empty() && signed_as != name + code)) {
+        std::string reply;
+        const bool ok = SignedRegistryRequest(code, "name", fmt::format("{}|{:08X}", name, OnlinePlayerId()), reply, registry) &&
+                        !JsonField(reply, "name").empty();
+        if (ok && signed_as.empty()) REXLOG_INFO("BF careers: signed in for this player's career");
+        if (ok) signed_as = name + code, send_at = Clock::now();  // (the servers answer: what waits goes now)
+        sign_at = Clock::now() + (ok ? std::chrono::seconds(1800) : std::chrono::seconds(20));
+      }
+    }
   }).detach();
 }
 uint32_t PlayerId();  // live_layers.cpp

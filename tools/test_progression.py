@@ -1,186 +1,127 @@
-"""Import an editable test fixture into a separate game profile and local leaderboard."""
+"""Made-up careers to look at the stats, medals, leaderboards and old stats screens with: nobody's real numbers.
 
+    python -I tools/test_progression.py <folder> [--name Soldier43] [--players 60]
+
+Makes in <folder>: careers.db and accounts.json for a backend of one's own (server/plasma.py --careers, --accounts),
+originals.db with a few made-up "old records" to claim (--career-archive; try "Old Soldier" on PS3, "Taken Name" for one that
+is taken, "Top Player" for one that waits for approval), and settings.txt: the player's name and recovery code (an example,
+never a real one) to put in the test game's bf1943-settings.txt.
+"""
 import argparse
+import hashlib
 import json
-import math
 import os
-from pathlib import Path
-import socket
-import subprocess
+import random
+import sqlite3
 import sys
 import time
-import tomllib
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'server'))
+import careers as C
+import ed25519
+
+CODE = 'ABCDEFGHJKMNPQRSTVWX'
+FIRST = ('Rusty', 'Island', 'Reef', 'Palm', 'Tide', 'Coral', 'Sandy', 'Ridge', 'Mango', 'Harbour', 'Storm', 'Salty', 'Quiet', 'Lucky')
+LAST = ('Pilot', 'Gunner', 'Scout', 'Marine', 'Sailor', 'Medic', 'Driver', 'Hawk', 'Fox', 'Otter', 'Turtle', 'Crab')
+ONCE = 'p5 p22 op88 op3 op5 op1 op12 op6 op4 p2 p3 p4 p1 p12 p11 op7 pq4 pq2 op2 op9 op10 op11 p7 p10'.split()
+STAMPS = 's5 s7 s8 s4 s3 s2 s6 s1 s20 s23 s22 s18 s21 s17 s19 s9 s24 s16 s10 s11 s13 sq85 sq1 sq564'.split()
+GUNS = 'Thompson Nambu100 garand Type5 Springfield K98 m1911 Nambupistol HGUS HGJAP USrf JAPrf M18US M18JAP ExpackUS Knife'.split()
 
 
-ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "bf/out/build/bf-relwithdebinfo"
-USER = BUILD / "test-user"
-SDK = ROOT / "sdk/src-bf/out/install/win-amd64/bin/rexglue.exe"
-GAME = ROOT / "bf/assets"
-FESL_PORT = 18241
-RANK_MINUTES = (0, 10, 25, 45, 70, 100, 140, 190, 250, 320, 400, 500, 620, 760, 920,
-                1100, 1300, 1550, 1850, 2200, 2600, 3100, 3700)
+def key_of(code):
+    return ed25519.public_key(hashlib.sha512(('BF1943 Reborn account\n' + code).encode()).digest()[:32]).hex()
 
 
-def read_settings(path):
-    if not path.is_file():
-        return {}
-    rows = (line.partition("=") for line in path.read_text(encoding="utf-8-sig").splitlines())
-    return {key.strip(): value.strip() for key, sep, value in rows if sep and not key.lstrip().startswith("#")}
-
-
-def write_save(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    temporary.replace(path)
-
-
-def import_progression(fixture_path):
-    if not fixture_path.is_file():
-        raise ValueError(f"Missing test fixture: {fixture_path}")
-    fixture = read_settings(fixture_path)
-    settings_path = USER / "bf1943-settings.txt"
-    settings = read_settings(settings_path)
-    name = fixture.get("player_name", "Progression QA")
-    if not 1 <= len(name) <= 15 or name != name.strip() or any(
-            not (char.isascii() and (char.isalnum() or char in " _")) for char in name):
-        raise ValueError("player_name must use 1–15 letters, digits, spaces or underscores")
-    seconds = int(fixture.get("match_seconds", "0"))
-    if not 0 <= seconds <= 2_147_483_647:
-        raise ValueError("match_seconds must be between 0 and 2147483647")
-    requested_rank = fixture.get("rank", "")
-    rank = int(requested_rank) if requested_rank else sum(seconds >= minutes * 60 for minutes in RANK_MINUTES)
-    if not 1 <= rank <= 23:
-        raise ValueError("rank must be between 1 and 23")
-
-    stats = {}
-    score = 0.0
-    captures = 0
-    for key, value in fixture.items():
-        if not key.startswith("stat."):
-            continue
-        count, points = value.split(",")
-        count, points = int(count), float(points)
-        if not 0 <= count <= 2_147_483_647 or not math.isfinite(points):
-            raise ValueError(f"Invalid count or points for {key}")
-        stats[key] = f"{count},{points:.15g}"
-        score += points
-        if key == "stat.CQ_StringForFlagCapture":
-            captures = count
-    if not math.isfinite(score) or abs(score) > 2_147_483_647:
-        raise ValueError("Total score is outside the supported range")
-
-    metadata = USER / "achievement-metadata"
-    metadata.mkdir(parents=True, exist_ok=True)
-    xex = str(GAME / "default.xex")
-    subprocess.run([str(SDK), "init", "--project-name", "bf1943-test", "--xex-path", xex,
-                    "achievements", xex, str(metadata)], cwd=metadata, check=True, stdout=subprocess.DEVNULL)
-    definitions = tomllib.loads((metadata / "achievements.toml").read_text(encoding="utf-8"))
-    known_ids = {entry["id"] for entry in definitions["achievements"]}
-    achievement_path = USER / "achievements/5841097E.toml"
-    old_achievements = {}
-    if achievement_path.is_file():
-        existing = tomllib.loads(achievement_path.read_text(encoding="utf-8")).get("unlocked", {})
-        old_achievements = ({int(key): entry.get("filetime", 0) for key, entry in existing.items()}
-                            if isinstance(existing, dict) else dict.fromkeys(existing, 0))
-    default = fixture.get("achievements", "actual")
-    if default not in ("actual", "locked", "unlocked"):
-        raise ValueError("achievements must be actual, locked or unlocked")
-    overrides = {}
-    for key, state in fixture.items():
-        if key.startswith("achievement."):
-            achievement_id = int(key.removeprefix("achievement."))
-            if achievement_id not in known_ids or state not in ("actual", "locked", "unlocked"):
-                raise ValueError(f"Invalid achievement override: {key} = {state}")
-            overrides[achievement_id] = state
-    now = time.time_ns() // 100 + 116444736000000000
-    unlocked = {}
-    for achievement_id in sorted(known_ids):
-        state = overrides.get(achievement_id, default)
-        if state == "unlocked" or (state == "actual" and achievement_id in old_achievements):
-            unlocked[achievement_id] = old_achievements.get(achievement_id) or now
-
-    settings = {key: value for key, value in settings.items() if not key.startswith("stat.")}
-    settings.update(stats, player_name=name, match_seconds=str(seconds), test_progression="1")
-    settings.pop("rank", None)
-    if requested_rank:
-        settings["rank"] = str(rank)
-    write_save(settings_path, "".join(f"{key} = {value}\n" for key, value in sorted(settings.items())))
-    write_save(achievement_path, "".join(f"[unlocked.{key}]\nfiletime = {value}\n\n"
-                                        for key, value in unlocked.items()))
-    return dict(op="stats_put", name=name, score=round(score), seconds=seconds,
-                captures=captures, rank=rank, achievements=list(unlocked))
-
-
-def submit(progression, launch):
-    leaderboard = USER / "leaderboard.json"
-    log_path = USER / "plasma.log"
-    error_path = USER / "plasma-startup-errors.log"
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        registry_port = probe.getsockname()[1]
-    marker = f"server registry on 127.0.0.1:{registry_port}"
-    log_path.write_text("", encoding="utf-8")
-    backend_args = [
-        sys.executable, "-B", str(ROOT / "server/plasma.py"), "--host", "127.0.0.1", "--test-progression",
-        "--registry-port", str(registry_port), "--leaderboard", str(leaderboard), "--log", str(log_path),
-        "--port", str(FESL_PORT if launch else 0), "--stop-on-stdin-eof",
-        *(["--theater-port", "0"] if not launch else []),
-    ]
-    with error_path.open("wb") as errors:
-        server = subprocess.Popen(backend_args, stdin=subprocess.PIPE, stderr=errors,
-                                  creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-    try:
-        for _ in range(100):
-            if server.poll() is not None:
-                details = error_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
-                reason = details[-1] if details else f"exit code {server.returncode}"
-                raise RuntimeError(f"The local backend exited: {reason}\nDetails: {error_path}")
-            if marker in log_path.read_text(encoding="utf-8"):
-                break
-            time.sleep(0.05)
-        else:
-            raise RuntimeError(f"The local backend did not become ready. Check {log_path}")
-        with socket.create_connection(("127.0.0.1", registry_port), timeout=3) as connection:
-            connection.sendall((json.dumps(progression) + "\n").encode())
-            with connection.makefile("rb") as replies:
-                reply = json.loads(replies.readline())
-        if reply != {"op": "stats_put", "ok": True}:
-            raise RuntimeError(f"The local leaderboard rejected the profile: {reply}")
-        saved = next((row for row in json.loads(leaderboard.read_text(encoding="utf-8"))
-                      if row["name"] == progression["name"]), {})
-        if any(saved.get(key) != value for key, value in progression.items() if key != "op"):
-            raise RuntimeError(f"The local leaderboard did not persist the submitted values: {leaderboard}")
-        print(f"Saved progression in {USER}\nSubmitted and verified {progression['name']} in {leaderboard}", flush=True)
-        if launch:
-            # The registry port serves leaderboards. The guest needs the FESL port separately for sign-in.
-            client_env = dict(os.environ, BF_ONLINE_HOST="127.0.0.1", BF_ONLINE_PORT_45410004=str(FESL_PORT),
-                              BF_LOOPBACK_ONLY="1")
-            subprocess.run([str(BUILD / "bf1943.exe"), f"--game_data_root={GAME}", f"--user_data_root={USER}",
-                            "--bf_online_host=127.0.0.1", f"--bf_backend_registry=127.0.0.1:{registry_port}",
-                            f"--log_file={USER / 'bf1943.log'}",
-                            f"--bf_player_name={progression['name']}", "--bf_share_pipelines=false"],
-                           cwd=BUILD, env=client_env, check=True)
-    finally:
-        server.stdin.close()
-        try:
-            server.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            server.terminate()
-            server.wait(timeout=5)
+def career(r, kills, tags=False):
+    """A believable career with that many kills."""
+    today = time.time() / 86400 - 13879     # the game counts days from 1 January 2008
+    v = {'kills': kills, 'deaths': int(kills * r.uniform(.5, 1.6)), 'time': kills * r.randint(40, 90)}
+    wins, rounds = 0, max(1, v['time'] // 900)
+    left = kills
+    for g in GUNS:
+        n = min(left, int(kills * r.uniform(0, .085)))
+        left -= n
+        shots = n * r.randint(12, 40)
+        v.update({'c_%s__kw_g' % g: n, 'c_%s__sfw_g' % g: shots, 'c_%s__shw_g' % g: int(shots * r.uniform(.1, .35)),
+                  'c__%s_hsh_g' % g: int(n * r.uniform(0, .3))})
+    for m in ('Corsair', 'Zero', 'Sherman', 'Chiha', 'Willys', 'Kuregane', 'boav', 'mgstat', 'aav', 'bombers'):
+        n = min(left, int(kills * r.uniform(0, .05)))
+        left -= n
+        v.update({'c__%s_ki_g' % m: n, 'c__%s_db_g' % m: n // 4, 'c_%s__si_g' % m: n * r.randint(20, 90)})
+    for k in ('ass', 'spe', 'sup'):
+        v['c__%s_ko_g' % k] = int(kills * r.uniform(.1, .4))
+    for m in ('wake', 'iwo', 'guadalcanal', 'coral'):
+        won = r.randint(0, rounds // 4 + 1)
+        wins += won
+        v.update({'r_%s_kills' % m: kills // 4, 'r_%s_deaths' % m: v['deaths'] // 4, 'r_%s_wins' % m: won,
+                  'r_%s_losses' % m: max(0, rounds // 4 - won), 'r_map_' + m: v['time'] // 4})
+    v.update(wins=wins, losses=max(0, rounds - wins), r_rounds=rounds, r_captures=kills // 9, r_defends=kills // 14,
+             r_headshots=sum(x for k, x in v.items() if k.endswith('_hsh_g')), r_botkills=kills * 2, r_streak=min(31, 3 + kills // 60),
+             r_repairs=kills // 20, r_heals=kills // 30, r_melee=kills // 25, r_assists=kills // 5, r_vk_plane=v['c__Corsair_ki_g'] + v['c__Zero_ki_g'],
+             r_vk_tank=v['c__Sherman_ki_g'] + v['c__Chiha_ki_g'], r_kit_infantry=v['time'] // 3, r_kit_rifleman=v['time'] // 3,
+             r_kit_scout=v['time'] // 5, c_p2_smg__kw_g=min(41, kills // 6), c_op1___ccp_g=min(26, kills // 9), c_p7___ko_g=min(10000, kills),
+             c_op12___ccp_g=min(44, kills // 9), c_op10___out_g=min(50, rounds), c_op11___out_g=min(130, rounds), c_op3___dk_g=min(13, kills // 14),
+             c_op9_win_wake_out_g=min(2, wins), c_op6_planes__si_g=min(1200, v['c_Corsair__si_g']), c_pq4___sqs_g=min(100, kills // 7))
+    for a in r.sample(ONCE, min(len(ONCE), kills // 70)):
+        v.update({a + '_00': 1, a + '_01': round(today - r.uniform(0, 20), 2)})
+    for a in r.sample(STAMPS, min(len(STAMPS), kills // 12)):
+        v.update({a + '_00': r.randint(1, kills // 40 + 1), a + '_01': round(today - r.uniform(0, 20), 2)})
+    if tags:    # Reborn only
+        v.update(r_tag_bronze=kills // 90, r_tag_silver=kills // 150, r_tag_gold=kills // 400, r_bottags=kills // 30, dogr=kills // 110)
+        v['dogt'] = v['r_tag_bronze'] + v['r_tag_silver'] + v['r_tag_gold']
+    v.update(sc_general=kills * 10, sc_objective=kills * 3, sc_team=kills, sc_squad=kills, sc_bonus=sum(20 * x for k, x in v.items() if k in [
+        s + '_00' for s in STAMPS]))
+    return {k: x for k, x in v.items() if x}
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fixture", type=Path, default=BUILD / "user/bf1943-test-profile.txt")
-    parser.add_argument("--launch", action="store_true", help="start the game with the isolated profile and local backend")
-    args = parser.parse_args()
-    try:
-        submit(import_progression(args.fixture), args.launch)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"{error}\n")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('folder')
+    ap.add_argument('--name', default='Soldier43')
+    ap.add_argument('--players', type=int, default=60)
+    a = ap.parse_args()
+    os.makedirs(a.folder, exist_ok=True)
+    paths = {n: os.path.join(a.folder, n) for n in ('careers.db', 'accounts.json', 'originals.db', 'settings.txt')}
+    for p in paths.values():
+        for end in ('', '-wal', '-shm'):
+            if os.path.exists(p + end):
+                os.remove(p + end)
+    r, now = random.Random(1943), int(time.time())
+    db = sqlite3.connect(paths['originals.db'])
+    db.executescript('create table info(name text primary key, value text); create table record(id integer primary key, '
+                     'platform int, name text, name_key text, place int, data blob);')
+    db.execute("insert into info values('order', ?)", (C.order_id(),))
+    for n, (platform, name, place, kills) in enumerate(((2, 'Old Soldier', 5200, 4100), (3, 'Old Soldier', 91000, 700),
+                                                        (2, 'Taken Name', 7000, 900), (2, 'Top Player', 12, 60000))):
+        v = {k: x for k, x in career(r, kills).items() if k in C.KNOWN}
+        v['score'] = C.score_of(v)
+        v['rank'] = 50 if kills > 10000 else 36 if kills > 4000 else 20
+        db.execute('insert into record values(?,?,?,?,?,?)', (n + 1, platform, name, C.name_key(name), place, C.pack(v)))
+    db.commit()
+    db.close()
+    c = C.Careers(paths['careers.db'], paths['originals.db'], clock=lambda: now)
+    accounts = []
+
+    def player(key, name, n, both):
+        c.account(key, name, True)
+        for kind, kills in both:
+            if kills:
+                v = career(r, kills, kind == 1)
+                with c.step():
+                    c._count(c.account(key), 'test', kind, v, {}, now - r.choice((0, 0, 9, 40)) * 86400 if n else now)
+        accounts.append({'key': key, 'name': name, 'created': now, 'seen': now, 'progress': {'achievements': r.sample(range(1, 13), 4)}})
+    player(key_of(CODE), a.name, 0, ((0, 640), (1, 950)))
+    for n in range(a.players):
+        player(hashlib.sha256(b'%d' % n).hexdigest(), (r.choice(FIRST) + r.choice(LAST))[:12] + str(n), n + 1,
+               ((0, int(r.paretovariate(.8) * 20) % 9000), (1, int(r.paretovariate(.8) * 15) % 5000)))
+    c.claim(accounts[1]['key'], 'ps3', 'Taken Name')
+    c.close()
+    with open(paths['accounts.json'], 'w', encoding='utf-8') as f:
+        json.dump({'accounts': accounts}, f)
+    with open(paths['settings.txt'], 'w', encoding='utf-8') as f:
+        f.write('player_name = %s\nplayer_name_chosen = 1\naccount_code = %s\naccount_name = %s\n' % (a.name, CODE, a.name))
+    print('%d made-up players in %s' % (len(accounts), a.folder))
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

@@ -231,12 +231,20 @@ In detail: [docs/BOTS-AND-CUSTOM-MATCH.md](docs/BOTS-AND-CUSTOM-MATCH.md).
 - **Squads**, **clan tags** as `[TAG]YourName`, and every player's **ping** on the scoreboard
 
 ### Your name and progress
-- **Stats & Awards**: your rank, kills, flags, headshots, repairs, your time in each kit and vehicle and your results
-  on each map, counted by the Reborn servers, for all time, this month and this week
-- **Leaderboards**: Score, Kills, K/D, Flags and Time, with your own row pinned
-- **Achievements**: the game's 12 plus 8 of Reborn's own, with your progress on each and a popup with a chime when
-  you unlock one
-- **Protect your name** with a recovery code, no email or password: your name, rank and stats come back on a new PC
+- **The original ranks and medals**: 50 ranks, 24 postcards and 24 stamps, earned and shown on screen as you play, as on
+  the consoles, with the original points. The pause menu shows this round's medals and which are near
+- **Stats & Awards**: two careers. **Classic** counts what you do on untouched Classic servers, **Reborn** everything else.
+  Official, community, private and LAN servers and Custom Matches all count. Kills of bots count for rank and
+  medals too, and are shown apart from kills of players
+- **Your old stats**: did you play on PlayStation 3 or Xbox 360? With a protected name, look up your old name in the
+  battlefield.rip archive and add that record to your Classic career
+- **Leaderboards**: Classic and Reborn, each with Score, Kills, Bots, K/D, Flags and Time, for all time, this month and this
+  week, with your own row pinned
+- **Achievements**: the game's 12 plus 8 of Reborn's own, with your progress on each, how many players have it, and a
+  popup with a chime when you unlock one
+- **Unlockables**: the electric weapon skin, from one full night round on a Reborn Operations server
+- **Protect your name** with a recovery code, no email or password: the name is yours for good, your stats are kept,
+  and both come back on a new PC with the code. Without one, your stats wait 30 days for you to protect a name
 
 <p align="center">
 <a href="https://bf1943.tekrantgaming.com/guides/join-a-game">Joining a game</a> &nbsp;·&nbsp;
@@ -334,20 +342,19 @@ Xbox 360: left trigger throttle, right stick pitch and roll, left stick rudder, 
 <a href="docs/GRAPHICS-UPGRADES.md">The graphics upgrades in detail</a>
 </p>
 
-<a name="new-in-04812"></a>
+<a name="new-in-04813"></a>
 
-## New in 0.4.8.12
+## New in 0.4.8.13
 
-Released on **18 December 2026**. Your game updates itself to it at its next start.
+Released on **23 December 2026**. Your game updates itself to it at its next start.
 
-- **New settings**: seven tabs with a search box, full controller use, and a graphics preset recommended for your PC
-- **Accessibility**: reduce flashing lights, colour vision palettes and filter, a sound visualiser, mono audio, and
-  head bob by [@HollywoodExplorer](https://github.com/HollywoodExplorer)
-- **A built-in benchmark** on the main menu
-- **A new look**: dark glass menus with readable text, and a Server Browser that opens straight to the list
-- **Weather and sky**: clouds by the weather up to the cirrus and rain rings on the sea, by
+- **Ranks and medals**: the original's 50 ranks, 24 postcards and 24 stamps, earned and shown on screen as you play
+- **Two careers**, Classic and Reborn, and every match counts, offline ones too
+- **Your old stats** from PlayStation 3 or Xbox 360 can join your Classic career
+- **Everyone starts again from zero**; achievements, protected names and clan tags stay
+- **Aurora and a real night sky** for a host's match, and steadier snow, by
   [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy)
-- **Faster and fixed**: smoother frames, smarter bots, fewer flickers, and the game's new icon by Retro
+- **Faster and fixed**: higher frame rates, and the server manager's page works again
 
 Every change: [CHANGELOG.md](CHANGELOG.md).
 
@@ -514,7 +521,7 @@ This is an alpha. The main ones:
   display: if you cannot load into a server, try without them.
 - The first person weapon and hands move with the game's own updates, not every frame, at high frame rates (the view
   itself turns on every frame).
-- Stats, awards and leaderboards count only on Reborn servers, and as this is an alpha they may still be reset.
+- As this is an alpha, stats, medals and leaderboards may still be reset. They started again with 0.4.8.13.
 - No HDR. On 16:10 and 4:3 screens Fill screen crops the picture's sides: Settings > Display > Aspect ratio >
   Letterbox 16:9 shows all of it.
 - Voice chat has no echo cancelling: with Open mic, use headphones. Push to talk and the chat keys are keyboard keys:
@@ -533,8 +540,8 @@ did, what you saw and what you expected, your CPU and graphics card, and the fil
 - **Share graphics data** (on by default, Settings > Gameplay > Sharing) sends the graphics pipelines your game builds
   (render settings and shader numbers: no game files, no name, nothing about you) to our server, at most every 15
   minutes and only when something new was built, so the next update has them ready and everyone gets less stutter.
-- Playing online, the backend sees the name you chose and your IP address, as any game server does. Your stats are
-  kept under your soldier name.
+- Playing online, the backend sees the name you chose and your IP address, as any game server does. Your stats
+  belong to a key your game made for you, and show on the leaderboards only under a protected name.
 - **Protect your name** needs no email or password, and your recovery code never leaves your PC: the game only proves
   it has the code. Keep a copy somewhere safe, as nobody else can give it back to you.
 - **Report an issue** sends only what you ticked, and you see all of it first. Your user name, PC name, addresses,

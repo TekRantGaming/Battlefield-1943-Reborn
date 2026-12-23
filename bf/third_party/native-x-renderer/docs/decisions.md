@@ -17884,6 +17884,45 @@ against GTAO in the same log line:
 
 The same within the noise: at most some 0.01 ms of the frame's 16.7. Every run held its 60 frames a second.
 
+## D2101-D2106 — Less render-thread work per draw on Windows (perf-1219, 19 Dec 2026, Claude for Battlefield 1943 Reborn)
+
+At Ultra 1080 the renderer's thread is the limit in Reborn Operations on this PC (RTX 4070 Ti, Ryzen 7 7800X3D):
+some 3,000-3,800 draws a frame at 1.5-2.0 us each, the GPU at 6-6.5 ms. A sampling profile showed no single hot
+step (DrawInternal's top instruction 0.26%), so the changes are structural:
+
+- **D2101**: the replay workers ask `SpinWaitsAllowed()` once a wait instead of every pause (it read the clock).
+  Same spin policy everywhere (the Ally wants spinning waits kept).
+- **D2102**: the Recorder's and the CommandQueue's fields grouped by the thread that writes them, each group on
+  its own 128-byte span (two cache lines: the adjacent-line prefetcher pairs them). Counters the recorder thread
+  wrote every batch shared lines with fields the render thread read every draw. **This is the measured gain.**
+- **D2103**: the blocker tables (`blocker_slice_of_`, `blocker_still_`) in an open-addressing map (`flat_map64.h`)
+  instead of `std::unordered_map`.
+- **D2104**: the per-command slice timers read the time stamp counter (`SliceTicks`) and become milliseconds once a
+  frame; the wet clock read once a frame; MoveAttached asks AttachedRecent only on a new record or once a frame; the
+  recorder publishes its progress once a batch.
+- **D2106**: ApplyOutdoorLight's per-shader facts (light table row, glass, sky tint, particle, flash, wash, sea)
+  worked out once per (shader hash, stage) and kept in a FlatMap64; the same tests in the same order after it.
+
+**Measured** (bf-dev builds, the built-in benchmark's full run at Ultra 1080, 3 passes, `NXR_FRAME_LOG`; base and
+D2102 each run twice, alternated):
+
+| Build | draws ms a frame, mean / p99 | total FPS avg / 1% / 0.1% |
+| --- | --- | --- |
+| before (two runs) | 5.09 / 9.57, 5.11 / 8.96 | 104.4 / 49.1 / 38.9, 105.3 / 50.6 / 41.7 |
+| D2102 (two runs) | 4.84 / 8.43, 4.55 / 8.16 | 106.4 / 55.4 / 45.8, 106.8 / 54.8 / 46.7 |
+| + D2103, D2104 (two runs) | 4.83 / 8.43, 4.70 / 8.09 | 106.9 / 54.6 / 46.8 |
+| + D2106 | 4.71 / 8.45 | 106.6 / 53.7 / 44.1 |
+
+The averages sit near the driver's 110 FPS cap on this PC. D2103, D2104 and D2106 are within the noise of D2102.
+Frames compared before and after in Reborn Operations (day, night, rain): the same picture.
+
+Also on the branch, off by default: **D2105**, profile-guided optimisation for Windows clang builds
+(`BF_PGO_GENERATE` / `BF_PGO_USE`). The retcomm clang ships only the MinGW profile runtime, linked here under the
+MSVC name with `legacy_stdio_definitions.lib` and the MinGW builtins; its static registration does not run under
+the MSVC runtime, so `src/pgo_writer.cpp` sets the file name from `LLVM_PROFILE_FILE` and writes every 20 s. One
+crash was seen in a PGO build (EA's audio control step calling a guest address that is not a function), so it
+stays off until repeated runs are clean.
+
 ## D658: the aurora in the night sky (2026-12-16)
 
 **Asked for:** "We should also look at implementing aroura borealis and weather for extreme cold locations such as

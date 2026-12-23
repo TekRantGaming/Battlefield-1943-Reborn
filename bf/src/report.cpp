@@ -660,7 +660,7 @@ Scrubber MakeScrubber(const Context& c) {
       keep.push_back(n2);
   }
   s.names = keep;
-  s.code = account::NormalizeCode(c.account_code);
+  s.code = account::NormalizeCode(c.account_code), s.career = account::NormalizeCode(c.career_code);
   if (!c.user_dir.empty()) {
     std::ifstream(c.user_dir / "install-id.txt") >> s.install;
   }
@@ -727,10 +727,11 @@ OwnRules MakeOwnRules(const Scrubber& s) {
     // As a word (not inside a longer one), any case.
     o.list.push_back({std::regex("(^|[^A-Za-z0-9])" + RegexEscape(s.names[i]) + "(?=$|[^A-Za-z0-9])", std::regex::icase),
                       i == 0 ? "$1[user]" : "$1[name]", Lower(s.names[i])});
-  if (s.code.size() == 20) {
+  for (const std::string& code : {s.code, s.career}) {
+    if (code.size() != 20) continue;
     std::string pat;
-    for (size_t i = 0; i < s.code.size(); ++i) pat += (i ? "[\\s-]?" : "") + RegexEscape(std::string(1, s.code[i]));
-    o.list.push_back({std::regex(pat, std::regex::icase), "[recovery code]", Lower(s.code), true});
+    for (size_t i = 0; i < code.size(); ++i) pat += (i ? "[\\s-]?" : "") + RegexEscape(std::string(1, code[i]));
+    o.list.push_back({std::regex(pat, std::regex::icase), "[recovery code]", Lower(code), true});
   }
   if (!s.install.empty())
     o.list.push_back({std::regex(RegexEscape(s.install), std::regex::icase), "[install]", Lower(s.install)});

@@ -52,6 +52,7 @@
 
   // The field report: the server, its map and movement, the time in the field, the squad, the comms and their keys,
   // the last chat lines, a private match hosted here.
+  static constexpr const char* kPausePages[3] = {"map", "field report", "medals"};
   void FieldReport(ImDrawList* d, const Stage& st, const Input& in, const ServerInfo* sv, const std::string& map, int minutes,
                    ImVec2 a, ImVec2 b) {
     const kit::Fonts& f = kit::GetFonts();
@@ -507,14 +508,14 @@
       // Denser than the film's usual .8: the game's own HUD (the ticket bars) stays behind it, not seen through it.
       kit::FilmGlass(d, card0, card1, st.u, IM_COL32(26, 22, 18, 244));
       if (rows_have_input && (in.prev_tab || in.next_tab)) {
-        pause_page_ = 1 - pause_page_;
-        REXLOG_INFO("BF pause: page {}", pause_page_ == 0 ? "map" : "field report");
+        pause_page_ = (pause_page_ + (in.next_tab ? 1 : 2)) % 3;
+        REXLOG_INFO("BF pause: page {}", kPausePages[pause_page_]);
       }
       float tx = card0.x + st(16);
       const float ty = card0.y + st(27);
       tx += kit::Glyph(d, PromptStyle(), kit::Button::kLB, KeyFor(kit::Button::kLB), ImVec2(tx, ty), st(17)) + st(11);
-      const std::string names[2] = {TR("Map"), TR("Field report")};
-      for (int i = 0; i < 2; ++i) {
+      const std::string names[3] = {TR("Map"), TR("Field report"), TR("Medals")};
+      for (int i = 0; i < 3; ++i) {
         const float size = st(17), w = kit::TextWidth(f.ui_bold, size, names[i]);
         const ImVec2 t0(tx, ty - size * 0.68f), t1(tx + w, ty + size * 0.6f);
         const bool on = pause_page_ == i, hover = rows_have_input && ImGui::IsMouseHoveringRect(t0, t1);
@@ -522,7 +523,7 @@
         if (on) d->AddRectFilled(ImVec2(t0.x, t1.y + st(4)), ImVec2(t1.x, t1.y + st(6)), kit::glass::kYellow);
         if (hover && !on && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
           pause_page_ = i;
-          REXLOG_INFO("BF pause: page {} (a click)", i == 0 ? "map" : "field report");
+          REXLOG_INFO("BF pause: page {} (a click)", kPausePages[i]);
         }
         tx = t1.x + st(12);
       }
@@ -530,6 +531,8 @@
       const ImVec2 in0(card0.x + st(15), card0.y + st(52)), in1(card1.x - st(15), card1.y - st(10));
       if (pause_page_ == 1) {
         FieldReport(d, rst, in, sv, map, minutes, in0, in1);  // the report as a sheet on the card, inset all round
+      } else if (pause_page_ == 2) {
+        RoundMedals(d, rst, sv, in0, in1);
       } else {
         const float mw = std::max(st(260), std::min(in1.x - in0.x - st(16), (in1.y - in0.y - st(12) - st(78)) * 4.0f / 3.0f));
         ImVec2 box[2];
@@ -644,8 +647,8 @@
       const float px0 = lst.P(436, 0).x, px1 = rst.P(1232, 0).x;
       const float tab_y = st.P(0, 70).y, top = st.P(0, 100).y, bottom = st.P(0, 640).y;
       if (rows_have_input && (in.prev_tab || in.next_tab)) {
-        pause_page_ = 1 - pause_page_;
-        REXLOG_INFO("BF pause: page {}", pause_page_ == 0 ? "map" : "field report");
+        pause_page_ = (pause_page_ + (in.next_tab ? 1 : 2)) % 3;
+        REXLOG_INFO("BF pause: page {}", kPausePages[pause_page_]);
       }
       // The tabs: LB, MAP, FIELD REPORT, RB; the page shown in cream over a red rule, a click on a name opens it. Over
       // a dark band as the column's, so the game's score bars behind (the HUD's top) do not show through the names.
@@ -654,8 +657,8 @@
       float tx = px0;
       const float gh = st(18);
       tx += kit::Glyph(d, PromptStyle(), kit::Button::kLB, KeyFor(kit::Button::kLB), ImVec2(tx, tab_y + st(10)), gh) + st(12);
-      const char* const names[2] = {TR("MAP"), TR("FIELD REPORT")};
-      for (int i = 0; i < 2; ++i) {
+      const char* const names[3] = {TR("MAP"), TR("FIELD REPORT"), TR("MEDALS")};
+      for (int i = 0; i < 3; ++i) {
         const float size = st(19), w = kit::GameTextWidth(kit::GameFont::kHeadlineMedium, size, names[i], st(1));
         const ImVec2 t0(tx, tab_y), t1(tx + w, tab_y + st(22));
         const bool on = pause_page_ == i, hover = rows_have_input && ImGui::IsMouseHoveringRect(t0, t1);
@@ -663,7 +666,7 @@
         if (on) d->AddRectFilled(ImVec2(t0.x, t1.y + st(3)), ImVec2(t1.x, t1.y + st(6)), kit::kStamp);
         if (hover && !on && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
           pause_page_ = i;
-          REXLOG_INFO("BF pause: page {} (a click)", i == 0 ? "map" : "field report");
+          REXLOG_INFO("BF pause: page {} (a click)", kPausePages[i]);
         }
         tx = t1.x + st(22);
       }
@@ -672,6 +675,8 @@
       kit::PaperArt(d, card0, card1);
       if (pause_page_ == 1) {
         FieldReport(d, rst, in, sv, map, minutes, card0, card1);
+      } else if (pause_page_ == 2) {
+        RoundMedals(d, rst, sv, card0, card1);
       } else {
         // 4:3 ("a large 4:3 aspect, not a 1:1 square"), as large as the card allows, in its middle.
         const float mw = std::max(st(260), std::min(px1 - px0 - st(48), (bottom - top - st(12) - st(78)) * 4.0f / 3.0f));

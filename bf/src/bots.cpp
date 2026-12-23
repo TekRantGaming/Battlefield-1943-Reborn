@@ -88,6 +88,7 @@
 #include "player_limits.h"
 #include "squads.h"
 #include "server_stats.h"
+#include "careers.h"
 #include "xmas_boss.h"
 #include "xmas_coral.h"
 #include "xmas_presents.h"
@@ -9576,7 +9577,11 @@ void BotsTick(PPCContext& ctx, uint8_t* base) {
   // without bots.
   if (static Clock::time_point on_server_at{}; Clock::now() - on_server_at >= std::chrono::seconds(1)) {
     on_server_at = Clock::now();
-    if (const uint32_t manager = Manager(base)) bf1943::server_stats::NoteOnServer(base, ListedPlayers(base, manager));
+    if (const uint32_t manager = Manager(base)) {
+      const std::vector<uint32_t> listed = ListedPlayers(base, manager);
+      bf1943::server_stats::NoteOnServer(base, listed);
+      bf1943::careers::ServerTick(ctx, base, listed);  // the players' careers in and out
+    }
   }
   if (WantedBots() <= 0) return;
 #if defined(BF_DEV_TOOLS)
