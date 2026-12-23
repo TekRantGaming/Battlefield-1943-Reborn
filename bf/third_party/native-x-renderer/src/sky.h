@@ -1,5 +1,5 @@
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the author's parts of this file are under
-// all rights reserved (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors (among them the Community Night show) stay under LICENSE.
+// the MIT License or Apache-2.0 (LICENSE-WeatherSphere.md); the parts by TekRantGaming and contributors (among them the Community Night show) stay under LICENSE.
 //
 // NativeXRenderer - a sky of its own: time of day, sun, moon, stars and volumetric clouds (internal; 14 Nov 2026).
 //
@@ -61,6 +61,7 @@
 #include "Texture.h"
 
 #include "snow_trail.h"  // D501: the snow's trail field
+#include "night_textures.h"    // D662: the stars and the moon's face (the same)
 #include "puddle_textures.h"  // D433: the puddles' textures (WeatherSphere's Diligent backend)
 #include "storm.h"
 #include <native_x_renderer/native_x_renderer.h>
@@ -128,6 +129,9 @@ class Sky {
     bool snow_deck_light = false;  // D642: the snow only a speckle where the surface mask's alpha is 0.2 (carriers' decks)
     bool snow_off_vehicles = false;  // D504: no lying snow where the surface mask's alpha marks a vehicle (0.8)
     bool snow_edges_soft = false;   // D646: the snow's edge on coarse models blended over the faces within 0.45 m
+    bool snow_in_world = false;   // D668: the lying snow from maps of the world (block_c.w's 1)
+    bool grass_speckle = false;   // D669: the grass speckled, not white (block_c.w's 2)
+    Diligent::ITextureView* road_map = nullptr;  // D668: the roads seen from above (null: none)
     bool snow_open_above = false;   // D647: no snow on a face with something close over it
     bool snow_tops_soft = false;     // D508: the snow on what stands found from the blocker map's four texels, blended
     bool snow_march = false;  // D501: the lying snow's parallax through the trail field, its trodden normal and rims (native_x_renderer_snow_march)
@@ -291,9 +295,17 @@ class Sky {
     float eye[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // D482: the eye in the mesh's frame, w the reach kept clear (0: none)
     int mode = 3;  // misc.x: 1 D470's flat layer, 2 D473's raised one, 3 D477's (D217's beads and runs in metres)
   };
+  // D2203: relief, the shader's relief of `from` once read back (WetRelief; null: not known yet); timeless (if not null)
+  // set to 1 when this copy is the same at any time (it does not read the clock: the shader's branches that pass the
+  // texture through, and its beadless hands' darkening), 0 when it moves with the clock, -1 when it depends on the
+  // relief and that is not known yet.
   bool WetCopy(Diligent::IDeviceContext* context, Diligent::ITextureView* from, Diligent::ITexture* to, float count,
                float show, bool tint, double seconds, bool skin, bool vehicle = false, bool relief_only = false,
-               const WetSurface* surface = nullptr);
+               const WetSurface* surface = nullptr, const float* relief = nullptr, int* timeless = nullptr);
+  // D2203: the wet copy shader's relief of `from` (textureLod(srcTex, vec2(0.5), 16.0) with its sampler) drawn into
+  // a 1x1 float target and copied into `staging` (made when null), for the CPU to read once the GPU is past it.
+  bool WetRelief(Diligent::IDeviceContext* context, Diligent::ITextureView* from,
+                 Diligent::RefCntAutoPtr<Diligent::ITexture>& staging);
   // How wet what is held in the hand is: it builds up in twelve seconds of rain on the eye (at once when the eye
   // goes under the sea) and dries in thirty. How many beads (the most there were), and how strongly they show.
   float weapon_wet_count() const { return weapon_peak_; }
@@ -361,7 +373,9 @@ class Sky {
                      uint32_t* size, bool* fresh);
   // (D643: `missing` the draws it should have had whose pipelines were not ready: such a map is not read, the last one
   // kept, for a second at most.)
-  void BlockerDrawn(uint32_t drawn, uint32_t missing = 0);
+  void BlockerDrawn(uint32_t drawn, uint32_t missing = 0, Diligent::IDeviceContext* context = nullptr, const Inputs* in = nullptr);
+  // D668: no slice this frame (the view shows no terrain to place its draws by): the last map stays.
+  void BlockerHold();
 
  private:
   bool MakeTextures();
@@ -386,6 +400,7 @@ class Sky {
   void DrawSkyCubeClouds(Diligent::IDeviceContext* context, const struct SkyConstantBlock& k);
   void ComposeSkyCube(Diligent::IDeviceContext* context, const struct SkyConstantBlock& k, Diligent::TEXTURE_FORMAT format);
   Diligent::RefCntAutoPtr<Diligent::ITexture> sky_cube_, sky_cube_atlas_, sky_cube_clouds_, sky_cube_aux_, sky_cube_none_;
+  NightTextures night_;     // D662
   PuddleTextures puddles_;  // D433: the puddles' noise and ripples (data/puddles, CC0), made on the fog pass's first use
   uint32_t sky_cube_face_ = 0;
   bool sky_cube_ok_ = false;  // the cube holds a whole sky (its six faces composed once at least)
@@ -459,6 +474,14 @@ class Sky {
   uint32_t blocker_cycle_missing_ = 0;                          // D643
   std::chrono::steady_clock::time_point blocker_held_from_{};  // D643: since when the last map is kept (none: not)
   std::chrono::steady_clock::time_point blocker_slice_at_{};
+  // D668: what the last map had and the view has not shown since, carried into the new one (CarryBlockers): each slice's
+  // view (rows giving the picture's u and v times w, and w, of a world's point).
+  float blocker_views_[16][3][4] = {};
+  bool blocker_carry_tried_ = false;
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> blocker_carry_pso_;
+  Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> blocker_carry_srb_;
+  Diligent::RefCntAutoPtr<Diligent::IBuffer> blocker_carry_constants_;
+  void CarryBlockers(Diligent::IDeviceContext* context, int from, int to);
   std::chrono::steady_clock::time_point blocker_at_{}, blocker_wet_at_{};  // when it was last drawn; when it last rained or snowed
   void BlockerConstants(const Inputs& in, struct SkyConstantBlock& k);  // the fog pass's (block_a to block_c), and what is wanted next
   // D305: the precipitation's fall (precip_a to precip_c): its clock, only counting on; the heights the streaks and the
@@ -679,6 +702,9 @@ class Sky {
  private:
   Diligent::RefCntAutoPtr<Diligent::IShader> wet_ps_;
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> wet_pso_;
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> wet_relief_pso_;         // D2203
+  Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wet_relief_srb_;  // D2203
+  Diligent::RefCntAutoPtr<Diligent::ITexture> wet_relief_target_;             // D2203: 1x1 RGBA32F
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wet_srb_;
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> wet_hdr_pso_;  // a float copy's (the weapon skin's under the wetness)
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> wet_hdr_srb_;
@@ -725,6 +751,9 @@ class Sky {
   // loaded, runs fstorm6f, bis_noback, bis_noread).
   uint32_t clouds_over_frame_ = 0;
   Diligent::RefCntAutoPtr<Diligent::ITexture> over_tex_[2];
+  int over_laid_ = -1;        // D2213b: which of the two kept cloud pairs was laid over the view (the fog reads it)
+  bool over_copied_ = false;  // D2213b: copied into over_tex_ first (a march or a new size would have changed it)
+  void KeepLaidClouds(Diligent::IDeviceContext* context, int written);
   float cloud_eye_[3] = {};
   bool cloud_eye_valid_ = false;
   float cloud_drift_then_[2] = {};  // D651: the clouds' drift in the last frame they were marched
@@ -766,7 +795,8 @@ class Sky {
     bool done = false;
   };
   std::string fog_src_;
-  std::map<uint32_t, FogVariant> fog_variants_;
+  std::map<uint64_t, FogVariant> fog_variants_;  // D2212: the parts' key, and the pass's flags + 1 over bit 32
+  uint64_t fog_wider_frames_ = 0, fog_whole_frames_ = 0;  // D2213: frames drawn before their variant was made
   // D624: the clouds' march's variants (sky.cpp's CloudVariantKey), the same way (the view's march only).
   std::string cloud_src_;
   std::map<uint32_t, FogVariant> cloud_variants_;
@@ -855,6 +885,18 @@ void SetCloudSize(float width, float depth, float rain);
 // D654: the weather the cloud layers are for (native_x_renderer_cloud_weather: WS_CLOUDS_*; below 0, from the weather here
 // and the temperature), and the middle and the high layer's covers (0 to 1; below 0, the weather's).
 void SetCloudLayers(int weather, float mid, float high);
+// D662: the date the sky is for (renderer.cpp's native_x_renderer_date: 1 to 365 a day of 1943, 0 none) and the latitude,
+// degrees north. With a date the sun takes its real path for both, and the moon its own with that day's phase; without one
+// the sun goes as before, the moon full and opposite it. The stars turn either way. `hour`: the time now, to carry the
+// date over midnight until the match's host sends the next one.
+void SetSkyDate(int date, float latitude, double hour);
+bool SkyDated();
+// Where the night's light comes from with a date (unit, toward it), and how much of a full moon's there is, 0.45 to 1.
+void NightLightFrom(double hour, float to[3], float& power);
+// D658: the aurora's strength (renderer.cpp's native_x_renderer_aurora), 0 none to 1 a storm of it.
+void SetAurora(float strength);
+// The aurora's light on the world, to add to the sky's (SkyLight's terms); false where there is none.
+bool AuroraGlow(float sun_elevation, double seconds, float out[3]);
 void SetCloudKinds(float deck, float deck_height, float deck_depth, float shear);
 // D298: the rain where the rain cloud is and the ground's wetness from it (the rain map): the rain everywhere
 // (native_x_renderer_rain_here: 0 none to 1 heavy; below 0, where the rain clouds are) and the ground's wetness

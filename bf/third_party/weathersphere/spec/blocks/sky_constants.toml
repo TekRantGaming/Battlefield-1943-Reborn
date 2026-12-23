@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # The sky's constant block (BF1943 NativeXRenderer: sky.cpp's SkyConstantBlock, kCommonBlock).
@@ -12,7 +12,7 @@ c = "WsSkyConstants"
 rust = "SkyConstants"
 set = 0
 binding = 0
-size = 7904
+size = 7952
 doc = "The sky's, clouds', fog's and weather passes' constants (Sky::Fill), one block for every pass of the sky."
 glsl_comments = true
 comment_column = 29
@@ -371,7 +371,7 @@ doc = "xy its middle (the leaned world x and z), z a texel's width (m), w its si
 
 [[field]]
 name = "block_c"
-doc = "x its lowest height, y its height range (m)"
+doc = "x its lowest height, y its height range (m), w flags: 1 the snow held by the world (D668), 2 the grass speckled (D669)"
 
 # An extension slot (6 vec4): its place in the block is kept for a program's own fields, which are not
 # WeatherSphere's (Battlefield 1943 Reborn fills it from its own tree; see tools/ws_spec.py).
@@ -410,7 +410,7 @@ doc = "D503: the wind fog, read from the ground fog's fluid (ground_w, ground_f0
 
 [[field]]
 name = "wind_fog_b"
-doc = "D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w unused"
+doc = "D503: the wind fog's light, the original's Ambient Fog Color x 1.3, exposed as the scene is (rgb); w D658: the aurora's strength (0: none)"
 
 [[field]]
 name = "cloud_move"
@@ -419,3 +419,15 @@ doc = "D651: what to add to a cloud's place relative to the eye (world axes, m o
 [[field]]
 name = "cloud_high"
 doc = "D654: the middle and the high clouds' kinds and where they begin: x the middle layer 0 small heaps in patches to 1 a grey sheet, y the high layer 0 streaks to 1 a thin veil; z the weather map's g and w its r that the middle and the high layer's cover begin at (their covers: layers.x, moon_dir.w)"
+
+[[field]]
+name = "night_sky"
+doc = "D662: the turn from the world (x east, y up, z north; read as zyx) to the stars' frame (X RA 0h, Y RA 6h, Z the north pole): a unit quaternion (cpp/port/celestial.h)"
+
+[[field]]
+name = "night_moon"
+doc = "D662: xyz the way of the moon's north on the sky; w 1 the night sky from real data, 0 the old one (NXR_SKY_DEFINES=OLD_NIGHT_SKY)"
+
+[[field]]
+name = "night_face"
+doc = "D662: xyz toward the moon's disc (moon_dir is where the night's light comes from: the same while the moon is up); w the share of the disc that is lit"

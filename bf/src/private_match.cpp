@@ -9,6 +9,7 @@
 #include <random>
 
 #include "private_match.h"
+#include "careers.h"
 #include "lang.h"
 #include "player_limits.h"
 #include "world_sync.h"
@@ -47,6 +48,7 @@ extern char** environ;
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DECLARE(std::string, bf_backend_registry);
 namespace bf1943 {
+void StartCareerKeeper(const std::string& registry);  // game_menu.cpp
 int TickRate();  // tick_rate.cpp
 }
 REXCVAR_DECLARE(std::string, bf_online_host);
@@ -243,8 +245,11 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
   return block;
 }
 
+bool Running() { return g.process && WaitForSingleObject(g.process, 0) == WAIT_TIMEOUT; }
+
 void StopLocked() {
   if (!g.process) return;
+  if (Running()) careers::AskToFlush({MatchDir() / "user"});  // what was earned in the last seconds
   TerminateProcess(g.process, 0);
   WaitForSingleObject(g.process, 5000);
   CloseHandle(g.process);
@@ -309,6 +314,7 @@ bool Running() {
 // SIGTERM, up to 5 s (as Windows' wait), then SIGKILL; always reaped.
 void StopLocked() {
   if (g.pid <= 0) return;
+  careers::AskToFlush({MatchDir() / "user"});  // what was earned in the last seconds
   kill(g.pid, SIGTERM);
   for (int i = 0; i < 50; ++i) {
     if (waitpid(g.pid, nullptr, WNOHANG) == g.pid) {
@@ -336,6 +342,23 @@ std::string Clean(const std::string& s) {
 void NotePrivateMatchPaths(const fs::path& game, const fs::path& user) {
   std::lock_guard lock(g.mutex);
   g.game = game, g.user = user;
+  // The player's careers (game_menu.cpp): known to the backend while the game runs, and what matches played here without the
+  // internet have to tell it.
+  static bool sent = false;
+  if (sent || EditorApp()) return;
+  sent = true;
+  std::string registry = REXCVAR_GET(bf_backend_registry);
+  if (registry.empty()) registry = REXCVAR_GET(bf_online_host) + ":18250";
+  if (registry != "off" && (!LoopbackOnly() || registry.rfind("127.", 0) == 0))
+    StartCareerKeeper(registry);
+}
+bool PrivateMatchRuns() {
+  std::lock_guard lock(g.mutex);
+  return Running();
+}
+fs::path PrivateMatchUserDir() {
+  std::lock_guard lock(g.mutex);
+  return g.user.empty() ? fs::path() : MatchDir() / "user";
 }
 
 bool StartLocked(const PrivateMatchOptions& o, std::string* why);
@@ -383,6 +406,7 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   }
   std::error_code ec;
   fs::create_directories(MatchDir() / "user", ec);
+  careers::TakeLeftovers(MatchDir() / "user");
   fs::remove(MatchDir() / "status.json", ec);
   fs::remove(MatchDir() / "user" / "current_map.txt", ec);
   fs::remove(MatchDir() / "user" / "rotation_event.txt", ec);  // the round pair the new run writes (gm_host.cpp reads it)
@@ -405,6 +429,10 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
 #endif
   std::string registry = REXCVAR_GET(bf_backend_registry);
   if (registry.empty()) registry = REXCVAR_GET(bf_online_host) + ":18250";
+  // A LAN match counts too (careers.cpp): its server asks the main backend itself, when there is one to reach. A test on
+  // loopback addresses never goes further than those.
+  std::string careers = o.lan && !o.local && o.careers_backend != "off" ? o.careers_backend : std::string();
+  if (LoopbackOnly() && careers.rfind("127.", 0) != 0) careers.clear();
   // The match's own backend, in its own process (lan_backend.cpp): its registry 9 above its FESL port.
   if (o.lan) registry = "127.0.0.1:" + std::to_string(o.lan_port > 0 ? o.lan_port + 9 : 18250);
   std::string rotation;
@@ -452,6 +480,7 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
       {"--job_wait_floor_ms", "20"},
   };
   if (o.lan) args.push_back({"--bf_lan_backend", "true"});
+  if (!careers.empty()) args.push_back({"--bf_careers_backend", careers});
   // The map editor app's match: its backend answers this PC only, on ports of its own (lan_backend.cpp).
   // Test runs and the map editor (BF_LOOPBACK_ONLY, bf1943-editor.exe sets it) too: its LAN backend listened on every
   // address (TCP 18241, UDP 18250) and made Windows add a firewall rule pair for each new program path (slice 16).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 //
 // NativeXRenderer - the ground fog pushed about (internal; D231, 21 Nov 2026), a fluid since D267 (29 Nov 2026).

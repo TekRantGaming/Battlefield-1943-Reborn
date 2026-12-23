@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 
 //! The weather state's wire encoding through the C interface (`weathersphere_core::codec`). The structs are the

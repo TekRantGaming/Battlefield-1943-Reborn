@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 """WeatherSphere's shaders on their own: composed and compiled without any program's pieces (layout plan, step 7).
 
@@ -129,6 +129,14 @@ def check_texture_spec(spec, programs_src):
             slots[key] = name
             if prog in FOG_PROGRAMS and name in spec and spec[name][0] != key[1]:
                 fails.append(f"{prog}: {name} on binding {key[1]}, the spec says {spec[name][0]}")
+    # A texture made at run time by a compute program: the image it is written through has the spec's format. (D648 made the
+    # shelter map of whole floats and left the spec at halves: the renderer refused the map, and snow lay under roofs.)
+    for name, (prog, image) in {"snowShelterTex": ("sky_snow_shelter_cs", "shelterOut")}.items():
+        # (The first one declared: the default, before the older way's #else.)
+        m = re.search(r"layout\s*\([^)]*\b(rgba32f|rgba16f)\s*\)[^;]*\b" + image + r"\s*;", programs_src.get(prog, ""))
+        made = {"rgba32f": "RGBA32_FLOAT", "rgba16f": "RGBA16_FLOAT"}[m.group(1)] if m else None
+        if name in spec and spec[name][1] != made:
+            fails.append(f"{name}: {prog} writes {image} as {made}, the spec says {spec[name][1]}")
     hdr = os.path.join(HERE, "backends", "diligent", "puddle_textures.h")
     if os.path.exists(hdr):
         with open(hdr, encoding="utf-8") as f:

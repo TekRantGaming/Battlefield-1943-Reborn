@@ -1,4 +1,4 @@
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): all rights reserved (LICENSE-WeatherSphere.md).
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the MIT License or Apache-2.0 (LICENSE-WeatherSphere.md).
 //
 // NativeXRenderer - the snow's trail field (internal; D501, 13 Dec 2026).
 //

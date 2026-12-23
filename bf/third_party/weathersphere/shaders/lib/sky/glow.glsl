@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-WeatherSphere
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 // lib/sky/glow.glsl: BF1943 NativeXRenderer sky.cpp's kGlowPS (with vulkan/sky/glow_ps.head.glsl, vulkan/sky/glow_ps.glsl):
 // functions only (no bindings, no main); they read the constant block's fields and the textures the

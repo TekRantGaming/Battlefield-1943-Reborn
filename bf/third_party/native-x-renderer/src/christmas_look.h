@@ -34,8 +34,14 @@ enum XmasTexture : uint8_t {
   kXmasBomberUS,     // the air raid's US bomber's body (mithchell_d, the B-25) (D418)
   kXmasBomberJP,     // the air raid's Japanese bomber's body (T_jap_Sally_bomber_D, the Ki-21) (D418)
   kXmasEmitters,     // the level's particle atlas (Levels/<level>/emittertexturealpha): explosions, smoke, dust (D419)
-  kXmasBazookaUS,    // the Infantry's M18 (US_M18_CM): a candy cane (D420)
-  kXmasBazookaJP,    // the Infantry's Type 5 (Jap_Type5_D): a candy cane (D420)
+  kXmasBazookaUS,    // the Infantry's M18, both armies' (US_M18_CM): a candy cane (D420)
+  // D667: the infantry's rifles, only their wood painted (D420 took the Type 5, Jap_Type5_D, for a bazooka and
+  // painted all of it):
+  kXmasRifleJP,      // the Type 5 rifle (Jap_Type5_D): red and white
+  kXmasRifleUS,      // the M1 Garand: green and white
+  // D671: the grenades, thrown and launched alike (each army's hand and rifle grenades share one colour texture):
+  kXmasGrenadeUS,    // the Americans': red
+  kXmasGrenadeJP,    // the Japanese: green
   kXmasUniformUS,    // the Americans' uniform (US_Body_Color): Santa's red (D420)
   kXmasUniformJP,    // the Japanese uniform (Jap_Body_Color): the elves' green (D420)
   kXmasUniform1pUS,  // the American's own sleeves in first person (US_1pBody_Color) (D420)
@@ -105,6 +111,7 @@ inline bool ChristmasHutKind(uint8_t kind) { return kind >= kXmasHutWall && kind
 // earlier load is made again from this one.
 Diligent::IDeviceObject* ChristmasRecolourView(Diligent::IDeviceObject* view, uint8_t kind, uint64_t frame,
                                                uint32_t loads);
+void SetSnowGrassSpeckle(bool on);  // D669: the grass's plants keep their own colour (the fog pass speckles them)
 bool ChristmasRecolourWaiting();
 bool ChristmasRecolourMake(Diligent::IRenderDevice* device, Diligent::IDeviceContext* context, uint64_t frame);
 

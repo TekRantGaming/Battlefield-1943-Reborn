@@ -49,25 +49,32 @@
     for (float y = std::fmod(st.oy, step); y < sz.y; y += step) d->AddLine(ImVec2(0, y), ImVec2(sz.x, y), line, 1.0f);
   }
 
-  // The rank insignia: the game's own (Awards/images/ranks, 25 of them), our drawn badge until the art is there.
-  void RankInsignia(ImDrawList* d, const Stage& st, ImVec2 centre, float h, int rank) {
+  // The rank insignia: the game's own (Awards/images/ranks, 50 of them; a Recruit's dog tags), our drawn badge until the
+  // art is there. `h` tall, and no wider than `max_w`.
+  bool RankArt(ImDrawList* d, ImVec2 centre, float h, float max_w, int rank, ImU32 tint = IM_COL32(255, 255, 255, 255)) {
     char name[16];
-    std::snprintf(name, sizeof(name), "rank_%02d", std::clamp(rank, 1, 25));
-    const float w = kit::ArtAt(nullptr, name, centre, h, IM_COL32(255, 255, 255, 255), false);
-    if (w > 0) kit::ArtAt(d, name, ImVec2(centre.x - w * 0.5f, centre.y), h);
-    else RankBadge(d, st, centre, rank);
+    std::snprintf(name, sizeof(name), rank <= 0 ? "dogtag_1" : "rank_%02d", std::min(rank, career::kTopRank));
+    float w = kit::ArtAt(nullptr, name, centre, h, IM_COL32(255, 255, 255, 255), false);
+    if (w <= 0) return false;
+    if (w > max_w) h *= max_w / w, w = max_w;
+    kit::ArtAt(d, name, ImVec2(centre.x - w * 0.5f, centre.y), h, tint);
+    return true;
+  }
+  void RankInsignia(ImDrawList* d, const Stage& st, ImVec2 centre, float h, int rank) {
+    if (!RankArt(d, centre, h, h * 1.15f, rank)) RankBadge(d, st, centre, std::max(1, rank));
   }
 
   // The frame every new look page shares: the game's logo with REBORN beside it, the player's card at the right
   // (the insignia, the name, the rank, Edit), the players and servers online under it. Returns true when Edit was
   // pressed with the mouse.
   bool MenuChrome(ImDrawList* d, ImGuiIO& io, const Stage& st, const std::string& status, bool status_ok, bool logo = true) {
+    Career(30);  // the rank on the player's card: the servers' word, also after a match
     const kit::Fonts& f = kit::GetFonts();
     (void)io;
     if (kit::kNewUi) {  // the new UI: the logo with REBORN, the player's glass card, the players online on a plate beside it
       if (logo) kit::Brand(d, st.P(35, 29), st.u);
       const std::string name = settings_.Get("player_name", "Soldier");
-      const std::string rank = TRF("Rank {} \xC2\xB7 {}", Rank(), TR(kRanks[Rank() - 1]));
+      const std::string rank = TRF("Rank {} \xC2\xB7 {}", Rank(), career::RankName(Rank()));
       const std::string tag = clan::OwnTag();
       const float nw = std::max(clan::TaggedWidth(f.ui_bold, st(14), name, tag), kit::SpacedWidth(f.typed, st(10), rank, 0));
       const std::string edit = TR("Edit");
@@ -107,7 +114,7 @@
     }
     // The player's card.
     const std::string name = settings_.Get("player_name", "Soldier");
-    const std::string rank = TRF("RANK {} \xC2\xB7 {}", Rank(), Upper(TR(kRanks[Rank() - 1])));
+    const std::string rank = TRF("RANK {} \xC2\xB7 {}", Rank(), Upper(career::RankName(Rank())));
     const std::string tag = clan::OwnTag();  // [TAG]Name (clan_tags.h)
     const float nw = std::max(clan::TaggedWidth(f.ui_bold, st(14), name, tag), kit::SpacedWidth(f.typed, st(10), rank, st(1.5f)));
     const std::string edit = TR("EDIT");
@@ -170,31 +177,6 @@
     const auto players = list_.players_online();
     return where + (players == 1 ? TRF("{} PLAYER ONLINE", players) : TRF("{} PLAYERS ONLINE", players)) + " \xC2\xB7 " +
            (servers.size() == 1 ? TRF("{} SERVER", servers.size()) : TRF("{} SERVERS", servers.size()));
-  }
-
-  // The total score from the stat.<label> lines (as StatsPage adds them up).
-  double ScoreTotal() {
-    double total = 0;
-    for (const auto& [key, value] : settings_.values) {
-      if (key.rfind("stat.", 0) != 0) continue;
-      const size_t comma = value.find(',');
-      if (comma != std::string::npos) total += std::atof(value.c_str() + comma + 1);
-    }
-    return total;
-  }
-  // How far the player is to the next rank (0 to 1), and the minutes left to it (0 at the top rank).
-  float RankProgress(int& minutes_left) {
-    static constexpr int kMinutes[] = {0,   10,  25,  45,  70,   100,  140,  190,  250,  320,  400, 500,
-                                       620, 760, 920, 1100, 1300, 1550, 1850, 2200, 2600, 3100, 3700};
-    const double minutes = std::atof(settings_.Get("match_seconds", "0").c_str()) / 60.0;
-    const int r = Rank();
-    if (r >= int(std::size(kMinutes))) {
-      minutes_left = 0;
-      return 1;
-    }
-    const double from = kMinutes[r - 1], to = kMinutes[r];
-    minutes_left = int(std::max(0.0, to - minutes) + 0.999);
-    return float(std::clamp((minutes - from) / std::max(1.0, to - from), 0.0, 1.0));
   }
 
   // The busiest server with room (the Quick Play card); null with none listed.
@@ -696,11 +678,10 @@
       }
       const std::string name = settings_.Get("player_name", "Soldier");
       clan::DrawTagged(d, kit::GetFonts().ui_bold, st(15.5f), ImVec2(tx, a.y + st(31)), k.ink, name, clan::OwnTag(), k.red);
-      const std::string l1 = TRF("{} \xC2\xB7 rank {} \xC2\xB7 Rifleman", TR(kRanks[Rank() - 1]), Rank());
+      const std::string l1 = TRF("Rank {} \xC2\xB7 {}", Rank(), career::RankName(Rank()));
       kit::PixelText(d, kit::BodyFont(), st(11), ImVec2(tx, a.y + st(55)), k.ink2, l1.c_str());
-      const double seconds = std::atof(settings_.Get("match_seconds", "0").c_str());
-      const std::string score = fmt::format("{:.0f}", ScoreTotal());
-      const std::string hours = TRF("{} h", int(seconds / 3600));
+      const std::string score = Thousands((long long)CareerScore());
+      const std::string hours = TRF("{} h", int(CareerSeconds() / 3600));
       const float ww = (tr - tx - st(7)) * 0.5f;
       const std::pair<std::string, std::string> wells[] = {{score, TR("score")}, {hours, TR("in the field")}};
       for (int w = 0; w < 2; ++w) {
@@ -710,12 +691,12 @@
         kit::PixelText(d, kit::GetFonts().ui_bold, st(15), ImVec2(w0.x + st(8), w0.y + st(4)), k.ink, wells[w].first.c_str());
         kit::Spaced(d, kit::GetFonts().typed, st(9.3f), ImVec2(w0.x + st(8), w0.y + st(25)), k.ink2, wells[w].second, 0);
       }
-      int left = 0;
-      const float progress = RankProgress(left);
+      long long left = 0;
+      const float progress = career::ToNext(CareerScore(), left);
       kit::Track(d, ImVec2(tx, a.y + st(130)), ImVec2(tr, a.y + st(133.5f)), progress);
       const std::string next =
-          Rank() < int(std::size(kRanks)) ? TRF("{} min to {}", left, TR(kRanks[Rank()])) : std::string(TR("The top rank"));
-      kit::Spaced(d, kit::GetFonts().typed, st(9.5f), ImVec2(tx, a.y + st(140)), k.ink2, next, 0);
+          Rank() < career::kTopRank ? TRF("{} points to {}", Thousands(left), career::RankName(Rank() + 1)) : std::string(TR("The top rank"));
+      kit::Spaced(d, kit::GetFonts().typed, NpFit(kit::GetFonts().typed, st(9.5f), next, tr - tx), ImVec2(tx, a.y + st(140)), k.ink2, next, 0);
     }
     int card = -1;
     if (CommunityCard(d, st, st.P(827, 420), st.P(1027, 659), 0, kit::Button::kX, TR("Community"), TR("Join our Discord"),

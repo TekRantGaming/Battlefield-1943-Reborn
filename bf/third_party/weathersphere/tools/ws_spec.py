@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 """WeatherSphere's spec generator: the constant blocks of spec/blocks/*.toml into each language.
 
@@ -64,7 +64,7 @@ GLSL_DIR = os.path.join(ROOT, 'shaders', 'vulkan', 'blocks')
 C_DIR = os.path.join(ROOT, 'include', 'weathersphere', 'blocks')
 RUST = os.path.join(ROOT, 'crates', 'weathersphere-core', 'src', 'blocks.rs')
 
-LICENCE = ('SPDX-License-Identifier: LicenseRef-WeatherSphere',
+LICENCE = ('SPDX-License-Identifier: MIT OR Apache-2.0',
            'WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.')
 TYPES = {'vec4': ('float', 'f32'), 'uvec4': ('uint32_t', 'u32')}
 

@@ -12,7 +12,7 @@ Engine-agnostic by design:
   renderer's constant blocks: see "Constant blocks" below).
 - `shaders/lib` - the shader maths as GLSL functions; `shaders/vulkan` (and later `shaders/godot`) the per-engine
   entries. See "Shaders" below.
-- `backends/` - one per engine (Diligent first; Godot next). `backends/diligent` holds Battlefield 1943 Reborn's
+- `backends/` - one per engine (Diligent first; Godot next; Bevy planned, see [docs/bevy.md](docs/bevy.md)). `backends/diligent` holds Battlefield 1943 Reborn's
   GPU passes over DiligentCore that are wholly WeatherSphere's (the sun rays, the ground fog's fluid, the cloud mass),
   compiled into the engine's own target by `weathersphere_diligent_backend(<target> HOST_INCLUDE <dir>)`
   (`cmake/WeatherSphereDiligent.cmake`). For now they still include the engine's GLSL compiler (`glsl.h`) and logging
@@ -125,17 +125,13 @@ one differs from what the spec makes. A spec describes a block as it is and is n
 
 ## Licence
 
-All rights reserved. The copyright holder grants Battlefield 1943 Reborn, its maintainers and its contributors
-permission to use, copy, modify, build and distribute WeatherSphere as part of that project; any other use needs the
-copyright holder's written permission. See [LICENSE](LICENSE).
-
-Versions published before 13 December 2026 were released under the MIT License or the Apache License, Version 2.0,
-and keep those grants: see [LICENSE-EARLIER.md](LICENSE-EARLIER.md). Third-party assets keep their own licences:
-see [NOTICE](NOTICE). Keep the NOTICE file, unchanged, with any copy.
+Either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0
+([LICENSE-APACHE](LICENSE-APACHE)), at your option. Third-party assets keep their own licences: see [NOTICE](NOTICE).
+Keep the NOTICE file with any copy. Unless you say otherwise, what you contribute is under the same two licences.
 
 The build checks the NOTICE: CMake's configure (`cmake/WeatherSphereNotice.cmake`), the shaders' embedding
 (`cmake/embed_glsl.cmake`) and the Rust core's `build.rs` stop with "WeatherSphere: NOTICE missing or altered; see
-LICENSE" when it is missing or its permission line is altered. Its ID (`WS-NOTICE-BF1943-1ca5ce3e`, from the line's
+LICENSE" when it is missing or its permission line is altered. Its ID (`WS-NOTICE-BF1943-7f3966d5`, from the line's
 SHA-256) is in the program: `weathersphere_core::NOTICE_ID`, `ws_notice_id()` and `ws_notice()` in the C interface,
 `WEATHERSPHERE_NOTICE_ID` in the generated `weathersphere_notice.h`, a mark in each part, and a line at the top of
 each embedded shader.

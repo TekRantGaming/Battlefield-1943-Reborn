@@ -1343,6 +1343,8 @@
     if (!AccountOnline()) return AccountMessage(TR("Protecting a name needs the online service."), true);
     if (!NameCommit()) return;  // the name line says why
     std::string code = settings_.Get("account_code", "");
+    // The key this installation has earned under so far (career_code), so what waited for a protected name is kept.
+    if (account::NormalizeCode(code).empty()) code = account::NormalizeCode(settings_.Get("career_code", ""));
     if (account::NormalizeCode(code).empty()) code = account::NewCode();
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_EXAMPLE_CODE=1 (tests on a test backend only): the example code the page's pictures may show, never a real one.
@@ -1443,7 +1445,8 @@
       acct_online_ = 1;
       acct_show_code_ = first;
       REXLOG_INFO("BF account: {} is protected{}", r.name, first ? " (a new account)" : " (the account moved to it)");
-      SendLeaderboard("the name protected");  // the totals so far go to the account
+      SendAwards("the name protected");
+      prog_me_.asked_at = -100;  // the career is kept for good now: asked again, and whether old records can be added
       // A new code: its card in the rail, shown once, with the tick before Continue (game_menu_account.inc). A protection
       // moved to the new name keeps its code: Save goes on at once.
       if (first) {
@@ -1495,47 +1498,26 @@
                                    : TRF("Welcome back, {}. Your name and your progress are back on this PC.", r.name),
                    false);
   }
-  // The account's progress (score|seconds|captures|Label=events,points;...|1,7,...) into this PC's: the larger of each
-  // total, the awards together. Never into a test profile.
+  // The account's achievements (its progress line's last part, "1,7,...") unlocked on this PC too. The rest of the line is
+  // from before 0.4.8.13 and counts nowhere: the careers are the servers' (game_menu_career.inc).
   void TakeBackProgress(const std::string& text, const char* from) {
-    if (settings_.Get("test_progression", "") == "1") return;
-    std::vector<std::string> parts;
-    size_t at = 0;
-    for (size_t bar; (bar = text.find('|', at)) != std::string::npos; at = bar + 1) parts.push_back(text.substr(at, bar - at));
-    parts.push_back(text.substr(at));
-    if (parts.size() != 5) return;
-    int raised = 0, unlocked = 0;
-    const double seconds = std::atof(parts[1].c_str());
-    if (seconds > std::atof(settings_.Get("match_seconds", "0").c_str()))
-      settings_.values["match_seconds"] = std::to_string(int64_t(seconds)), ++raised;
-    for (size_t i = 0; i <= parts[3].size();) {
-      size_t end = parts[3].find(';', i);
-      if (end == std::string::npos) end = parts[3].size();
-      const std::string item = parts[3].substr(i, end - i);
-      i = end + 1;
-      const size_t eq = item.find('='), comma = item.find(',');
-      if (eq == std::string::npos || comma == std::string::npos || comma < eq) continue;
-      const std::string key = "stat." + item.substr(0, eq), old = settings_.Get(key, "0,0");
-      const size_t old_comma = old.find(',');
-      const long long n = std::atoll(item.c_str() + eq + 1), pts = std::atoll(item.c_str() + comma + 1);
-      const long long on = std::atoll(old.c_str()),
-                      opts = old_comma == std::string::npos ? 0 : std::atoll(old.c_str() + old_comma + 1);
-      if (n > on || pts > opts) settings_.values[key] = fmt::format("{},{}", std::max(n, on), std::max(pts, opts)), ++raised;
-    }
+    const size_t bar = text.rfind('|');
+    if (bar == std::string::npos) return;
+    const std::string awards = text.substr(bar + 1);
+    int unlocked = 0;
     if (auto* k = REX_KERNEL_STATE()) {
       reborn_achievements::Ensure();  // Reborn's own among the account's awards too
-      for (size_t i = 0; i < parts[4].size();) {
-        size_t end = parts[4].find(',', i);
-        if (end == std::string::npos) end = parts[4].size();
-        const unsigned long id = std::strtoul(parts[4].substr(i, end - i).c_str(), nullptr, 10);
+      for (size_t i = 0; i < awards.size();) {
+        size_t end = awards.find(',', i);
+        if (end == std::string::npos) end = awards.size();
+        const unsigned long id = std::strtoul(awards.substr(i, end - i).c_str(), nullptr, 10);
         i = end + 1;
         if (id && !k->achievements().IsUnlocked(uint32_t(id)) &&
             k->achievements().UnlockAchievement(uint32_t(id)) == rex::system::AchievementUnlockResult::kUnlocked)
           ++unlocked;
       }
     }
-    if (raised) settings_.Save();
-    REXLOG_INFO("BF account: progress from {}: {} totals raised, {} awards unlocked", from, raised, unlocked);
+    REXLOG_INFO("BF account: {} achievements unlocked from {}", unlocked, from);
   }
   // Recovery code typing: letters and digits, upper case, 20 at most (spaces and dashes left out).
   void CodeType(char c) {
@@ -1657,36 +1639,6 @@
     if (in.accept) clicked = key;
     return clicked;
   }
-  // The rank: a first version from the player's own time in matches (Settings file, "match_seconds"), until a stats
-  // service keeps the game's own score. The ranks of the US Marines the game's soldiers wear.
-  static constexpr const char* kRanks[] = {
-      N_("Private"),        N_("Private First Class"), N_("Lance Corporal"),     N_("Corporal"),
-      N_("Sergeant"),       N_("Staff Sergeant"),      N_("Gunnery Sergeant"),   N_("Master Sergeant"),
-      N_("First Sergeant"), N_("Master Gunnery Sergeant"), N_("Sergeant Major"), N_("Warrant Officer"),
-      N_("Chief Warrant Officer"), N_("Second Lieutenant"), N_("First Lieutenant"), N_("Captain"),
-      N_("Major"),          N_("Lieutenant Colonel"),  N_("Colonel"),            N_("Brigadier General"),
-      N_("Major General"),  N_("Lieutenant General"),  N_("General")};
-  int Rank(const Settings& record, double seconds) {
-    const std::string value = record.Get("rank", "");
-    const char* end = value.data() + value.size();
-    int requested = 0;
-    const auto parsed = std::from_chars(value.data(), end, requested);
-    if (parsed.ec == std::errc{} && parsed.ptr == end && requested >= 1 && requested <= int(std::size(kRanks)))
-      return requested;
-    static constexpr int kMinutes[] = {0,   10,  25,  45,  70,   100,  140,  190,  250,  320,  400, 500,
-                                       620, 760, 920, 1100, 1300, 1550, 1850, 2200, 2600, 3100, 3700};
-    const double minutes = seconds / 60.0;
-    int rank = 1;
-    for (int i = 0; i < int(std::size(kMinutes)); ++i)
-      if (minutes >= kMinutes[i]) rank = i + 1;
-    return rank;
-  }
-  int Rank() { return Rank(settings_, std::atof(settings_.Get("match_seconds", "0").c_str())); }
-  std::string RankLine() {
-    const int r = Rank();
-    return TRF("Rank {}, {}", r, TR(kRanks[r - 1]));
-  }
-
   // ---- 4 to 6: the settings pages, and Settings from Home: the rows on paper, the selected row's help beside them.
 
   // True when B leaves it. `tabs`: Home's Settings (LB and RB switch the tab); else one setup page.
@@ -2070,7 +2022,7 @@
     bool edit = false;
     {
       const std::string name = settings_.Get("player_name", "Soldier");
-      const std::string rank = TRF("RANK {} \xC2\xB7 {}", Rank(), Upper(TR(kRanks[Rank() - 1])));
+      const std::string rank = TRF("RANK {} \xC2\xB7 {}", Rank(), Upper(career::RankName(Rank())));
       const std::string tag = clan::OwnTag();  // [TAG]Name (clan_tags.h)
       const float nw = std::max(clan::TaggedWidth(f.ui_bold, st(22), name, tag), kit::SpacedWidth(f.typed, st(13), rank, 0));
       const std::vector<Cue> e = {{kit::Button::kBack, TR("Edit")}};
@@ -2184,27 +2136,10 @@
       default: return;
     }
   }
-  // Stats & Awards, ours (in place of the game's screen, docs/MENUS-PLAN.md): the soldier's rank and time in matches,
-  // and every kind of score event the player has had (auto_join.cpp counts them from the game's own HUD events; the
-  // settings file keeps them as stat.<label> = events,points).
-  Settings test_profile_;
-  bool test_profile_active_ = false;
-
-  // Dev builds only (the review of pull request 16): a player's game never shows a made up rank or awards.
-  void LoadTestProfile() {
-#if defined(BF_DEV_TOOLS)
-    test_profile_ = Settings{settings_.path.parent_path() / "bf1943-test-profile.txt", {}};
-    test_profile_.Load();
-    test_profile_active_ = test_profile_.Get("enabled", "false") == "true";
-#endif
-  }
-
-  // Stats & Awards, Leaderboards and Achievements: game_menu_progress.inc (his picks S1, L1, M1 of 16 Nov 2026).
+  // Stats, Medals: game_menu_career.inc; Leaderboards and Achievements: game_menu_progress.inc (his picks S1, L1, M1 of 16 Nov 2026).
   Input in_copy_;
   int ach_scroll_ = 0;
-  // Leaderboards, ours (in place of the game's EA screen, docs/MENUS-PLAN.md): every player's own totals as their
-  // games send them to our backend (stats_put after each save of Stats & Awards), ranked by score; asked every 15 s
-  // on a worker while the page is open.
+  // One row of the pause's Scoreboard.
   struct LbRow {
     std::string name;
     std::string tag;  // the clan tag the backend says (clan_tags.h)
@@ -2213,88 +2148,32 @@
   double lb_asked_at_ = -100;  // below 0: the board asked again at once (game_menu_progress.inc)
   bool lb_from_pause_ = false;  // opened from the pause: B goes back there
 
-  // Posted at the start (the totals saved in the profile, which before went out only with the next score event in a
-  // match) and after each save of new score events. Tried up to four times (now, then 5, 15 and 30 s later) and each
-  // outcome logged, as nothing showed whether a post had arrived.
-  bool stats_sent_at_start_ = false;
-  void SendLeaderboard(const char* why = "new score events") {
-    double total = 0;
-    int captures = 0;
-    for (const auto& [key, value] : settings_.values) {
-      if (key.rfind("stat.", 0) != 0) continue;
-      const size_t comma = value.find(',');
-      if (comma != std::string::npos) total += std::atof(value.c_str() + comma + 1);
-      if (key == "stat.CQ_StringForFlagCapture") captures = std::atoi(value.c_str());
+  // A protected name's achievements, kept with its account (Protect your name): at the start, when one is unlocked and
+  // when the name is protected. Tried up to four times (now, then 5, 15 and 30 s later) and each outcome logged. Totals
+  // are not sent since 0.4.8.13: only a server counts (careers.cpp); the message keeps its form, the backend's
+  // (server/plasma.py signed_stats) from before.
+  bool awards_sent_at_start_ = false;
+  void SendAwards(const char* why) {
+    if (!NameProtected()) return;
+    reborn_achievements::Ensure();  // with Reborn's own
+    std::string awards;
+    if (auto* k = REX_KERNEL_STATE()) {
+      for (const auto& a : k->achievements().ListAchievements())
+        if (k->achievements().IsUnlocked(a.id)) awards += (awards.empty() ? "" : ",") + std::to_string(a.id);
     }
-    std::string name;
-    for (char c : settings_.Get("player_name", ""))
-      if (std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '_') name += c;
-    if (name.empty()) return;
-    const bool test = settings_.Get("test_progression", "") == "1";
-    reborn_achievements::Ensure();  // the awards below with Reborn's own
-    std::string req = fmt::format(
-        "{{\"op\": \"stats_put\", \"name\": \"{}\", \"score\": {:.0f}, \"seconds\": {:.0f}, \"captures\": {}", name,
-        total, std::atof(settings_.Get("match_seconds", "0").c_str()), captures);
-    if (test) {
-      req += fmt::format(", \"rank\": {}, \"achievements\": [", Rank());
-      bool first = true;
-      if (auto* k = REX_KERNEL_STATE()) {
-        for (const auto& a : k->achievements().ListAchievements()) {
-          if (!k->achievements().IsUnlocked(a.id)) continue;
-          req += (first ? "" : ",") + std::to_string(a.id);
-          first = false;
-        }
-      }
-      req += "]";
-    }
-    req += "}";
-    const double seconds = std::atof(settings_.Get("match_seconds", "0").c_str());
-    // A protected name (Protect your name): its totals go signed, with each stat and the awards, to its account too.
-    std::string code, fields;
-    if (!test && NameProtected()) {
-      code = settings_.Get("account_code", "");
-      std::string stats, awards;
-      for (const auto& [key, value] : settings_.values) {
-        if (key.rfind("stat.", 0) != 0 || key.size() > 5 + 48) continue;
-        const std::string label = key.substr(5);
-        if (label.empty() || !std::all_of(label.begin(), label.end(), [](char c) {
-              return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-            }))
-          continue;
-        const size_t comma = value.find(',');
-        const long long n = std::atoll(value.c_str()),
-                        pts = comma == std::string::npos ? 0 : std::llround(std::atof(value.c_str() + comma + 1));
-        stats += fmt::format("{}{}={},{}", stats.empty() ? "" : ";", label, std::max(0LL, n), pts);
-      }
-      if (auto* k = REX_KERNEL_STATE()) {
-        for (const auto& a : k->achievements().ListAchievements())
-          if (k->achievements().IsUnlocked(a.id)) awards += (awards.empty() ? "" : ",") + std::to_string(a.id);
-      }
-      fields = fmt::format("{}|{:.0f}|{:.0f}|{}|{}|{}", settings_.Get("account_name", name), total, seconds, captures,
-                           stats, awards);
-    }
-    std::thread([req, test, name, total, seconds, why, code, fields] {
+    if (awards.empty()) return;
+    const std::string code = settings_.Get("account_code", ""), fields = settings_.Get("account_name", "") + "|0|0|0||" + awards;
+    std::thread([why, code, fields, to = CareerBackend()] {
       static constexpr int kWait[] = {0, 5, 15, 30};
       for (int attempt = 0; attempt < int(std::size(kWait)); ++attempt) {
         if (kWait[attempt]) std::this_thread::sleep_for(std::chrono::seconds(kWait[attempt]));
         std::string reply;
-        // A test profile's made-up rank and awards go to a backend on this PC only.
-        const bool local = std::string(REXCVAR_GET(bf_backend_registry)).rfind("127.", 0) == 0;
-        const bool answered = code.empty() ? (!test || local) && RegistryRequest(req, reply)
-                                           : SignedRegistryRequest(code, "stats_put", fields, reply);
-        const bool ok = answered && reply.find("\"ok\": true") != std::string::npos;
-        if (ok) {
-          REXLOG_INFO("BF leaderboard: stats posted for {} ({}: score {:.0f}, {:.0f} s played{})", name, why, total,
-                      seconds, test ? ", test profile, local backend only" : code.empty() ? "" : ", signed, to the account");
+        if (SignedRegistryRequest(code, "stats_put", fields, reply, to)) {
+          const bool ok = reply.find("\"ok\": true") != std::string::npos;
+          REXLOG_INFO("BF account: the achievements {} ({})", ok ? "are kept with the account" : "were refused by the backend", why);
           return;
         }
-        if (answered) {  // the backend refused it: sending the same again will not help
-          REXLOG_WARN("BF leaderboard: stats for {} refused by the backend ({}): {}", name, why,
-                      reply.substr(0, 200));
-          return;
-        }
-        REXLOG_WARN("BF leaderboard: no answer from the backend posting stats for {} ({}), try {} of {}", name, why,
-                    attempt + 1, std::size(kWait));
+        REXLOG_WARN("BF account: no answer from the backend for the achievements ({}), try {} of {}", why, attempt + 1, std::size(kWait));
       }
     }).detach();
   }
@@ -3076,20 +2955,16 @@
       o.rotation_style = kPmRoundOrders[pm_round_order_];
     }
     o.upnp = pm_upnp_;
-    // The test launcher (tools	est_progression.py: the test_progression setting, its own backend on this PC's
-    // loopback) already answers sign-in, matchmaking and the server list on the ports a LAN match's own backend
-    // needs (TCP 18241 and 18246), and the game is signed in to it: a LAN match is hosted through that backend there,
-    // not through one of its own (16 Nov 2026: hosting from the test launcher was refused, "another program on this PC
-    // already uses TCP 18241").
-    const bool test_backend = settings_.Get("test_progression", "") == "1" &&
-                              rex::cvar::GetFlagByName("bf_backend_registry").rfind("127.0.0.1:", 0) == 0;
-    if (pm_lan_ && test_backend) REXLOG_INFO("BF private match: a LAN match under the test launcher: through its backend");
-    o.lan = pm_lan_ && !test_backend;
+    o.lan = pm_lan_;
     if (o.lan) {
       // The game signs in to the match's own backend. Already running, signed in to the main one, it signs in again
       // there once the match's server (and its backend) is up (PrivateMatchTick; 0.4.2 started the game again).
       lan_switch_ = !pre_game_ && own_backend_ != "127.0.0.1";
-      UseOwnBackend("127.0.0.1");
+#if defined(BF_DEV_TOOLS)
+      if (std::getenv("BF_DEV_LAN_FREE_PORTS")) o.lan_port = std::max(0, bf1943::FreeLocalBackendPort());  // (tests: beside others)
+#endif
+      UseOwnBackend("127.0.0.1", o.lan_port);
+      o.careers_backend = !main_registry_.empty() ? main_registry_ : main_host_.empty() ? std::string() : main_host_ + ":18250";
     }
     const std::string me = settings_.Get("player_name", "");
     // Through our profanity filter (text_filter.h): a listed match's name is everybody's to read.
@@ -3405,7 +3280,7 @@
                   "ticket bars. Off, a round ends only when a team has no tickets left.");
       case kPmBots:
         return TR("Computer players who fill the match, half on each side, up to its size: they take flags, drive, fly and fight "
-                  "like players and keep out of everybody's stats. A player who joins takes a bot's place (two places are always "
+                  "like players. Kills of bots count for rank and medals, and are shown apart from kills of players. A player who joins takes a bot's place (two places are always "
                   "kept free). They sit out Coral Sea.");
       case kPmTick:
         return TR("How many times a second the match is simulated. 60 is the default; 30 is the original game's and asks less of your "

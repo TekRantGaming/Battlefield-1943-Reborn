@@ -8,6 +8,9 @@
 #
 #   bash build_server.sh <version> [tar|appimage|all|stage] [output folder]
 #
+# Then the Docker image from the plain archive (every release since 0.4.8.12, docs/DOCKER.md):
+#   bash tools/docker/build_image.sh <output folder>/BF1943-Reborn-Server-<version>-linux.tar.gz --manifest <attest json> --game <game>
+#
 # Names: no file may END with "linux-x86_64.AppImage" but the game's (its updater takes the release file that ends
 # so: bf/src/update.cpp; tools/check_package.ps1 refuses a second one).
 set -euo pipefail
@@ -53,7 +56,7 @@ stage() {
   # Every module plasma.py imports (16 Nov 2026: player_stats.py was missing, so the package's own backend, LAN only
   # mode and the manager's commands that load plasma.py, stopped at the start); as tools/make_packages.ps1 copies.
   cp "$WT/server/manager.py" "$WT/server/gmhost.py" "$WT/server/plasma.py" "$WT/server/ed25519.py" "$WT/server/stats.py" \
-    "$WT/server/player_stats.py" "$WT/server/text_filter.py" "$WT/server/bans.py" "$WT/server/dashboard.py" \
+    "$WT/server/player_stats.py" "$WT/server/careers.py" "$WT/server/career_desk.py" "$WT/server/career_backup.py" "$WT/server/career_keys.py" "$WT/server/text_filter.py" "$WT/server/bans.py" "$WT/server/dashboard.py" \
     "$WT/server/botdata.py" "$T/server/"
   # The Christmas event's modes, Capture the Flag, Community Night (the Wake Island light show) and the event's music:
   # in every server package since 0.4.8.11, as tools/make_packages.ps1 copies (TekRantGaming, 15 Dec 2026).
@@ -134,14 +137,14 @@ python_into() {
   mkdir -p "$P/bin" "$P/lib/$V"
   cp -L "$R$PY" "$P/bin/python3"
   rsync -a --exclude test --exclude tests --exclude idle_test --exclude tkinter --exclude idlelib --exclude turtledemo \
-    --exclude ensurepip --exclude lib2to3 --exclude pydoc_data --exclude venv --exclude sqlite3 --exclude unittest \
+    --exclude ensurepip --exclude lib2to3 --exclude pydoc_data --exclude venv --exclude unittest \
     --exclude __pycache__ --exclude "config-*" --exclude sitecustomize.py --exclude dist-packages --exclude site-packages \
     "$R$LIBDIR/" "$P/lib/$V/"
   { in_root ldd "$PY"; for m in "$R$LIBDIR/lib-dynload"/*.so; do in_root ldd "${m#"$R"}"; done; } 2>/dev/null |
     awk '/=> \// {print $3}' | sort -u |
     { grep -Ev "/(libc|libm|libdl|libpthread|librt|libutil|libresolv|libnsl|ld-linux[^/]*)\.so" || true; } |
     while read -r f; do cp -L "$R$f" "$P/lib/"; done
-  LD_LIBRARY_PATH="$P/lib" "$P/bin/python3" -c "import ssl, json, asyncio, zipfile, tarfile, http.server, ctypes, hashlib, lzma, bz2, sys; print('bundled Python', sys.version.split()[0], ssl.OPENSSL_VERSION, sys.prefix)"
+  LD_LIBRARY_PATH="$P/lib" "$P/bin/python3" -c "import ssl, json, asyncio, sqlite3, zipfile, tarfile, http.server, ctypes, hashlib, lzma, bz2, sys; print('bundled Python', sys.version.split()[0], ssl.OPENSSL_VERSION, sys.prefix)"
 }
 
 appimage() {

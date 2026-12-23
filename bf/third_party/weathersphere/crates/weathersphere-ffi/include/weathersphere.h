@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-WeatherSphere */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE. */
 /*
  * The C interface of WeatherSphere's core (crates/weathersphere-ffi, a static library). Written by hand and kept in

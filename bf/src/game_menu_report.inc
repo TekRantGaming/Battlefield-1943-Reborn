@@ -489,7 +489,7 @@
     report::Context c;
     c.user_dir = UserDir();
     c.player_name = settings_.Get("player_name", "");
-    c.account_code = settings_.Get("account_code", "");
+    c.account_code = settings_.Get("account_code", ""), c.career_code = settings_.Get("career_code", "");
     c.tick_rate = TickRate();
     const ImVec2 sz = ImGui::GetIO().DisplaySize;
     const bool full = settings_.Get("fullscreen", "off") == "on";

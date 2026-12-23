@@ -93,6 +93,8 @@ class Recorder {
 
  private:
   static constexpr size_t kAlign = 16;
+  // perf-1219 (D2102): a cache line, doubled (the neighbouring line is fetched with it on Intel's processors).
+  static constexpr size_t kLine = 128;
   static constexpr uint32_t kBlockSize = 4u << 20;
   using RunFn = void (*)(void*, Diligent::IDeviceContext*);
   struct Header {
@@ -104,7 +106,8 @@ class Recorder {
     ~Block() { ::operator delete[](data, std::align_val_t(kAlign)); }
     const uint32_t capacity;
     uint8_t* const data;
-    std::atomic<uint32_t> published{0};
+    // perf-1219 (D2102): what the two threads write, on lines of its own (Allocate reads capacity at every call).
+    alignas(kLine) std::atomic<uint32_t> published{0};
     std::atomic<Block*> next{nullptr};
   };
 
@@ -120,23 +123,32 @@ class Recorder {
   std::atomic<bool> stop_{false};
   bool inline_ = false;
 
-  Block* write_block_ = nullptr;
+  // perf-1219 (D2102): the fields are grouped by the thread that writes them, each group on lines of its own. Before,
+  // all of them shared one or two cache lines: the recorder's thread wrote read_pos_, run_, executed_ and running_
+  // (twice) at every call it ran while the render thread wrote write_pos_ and recorded_ at every call it recorded, so
+  // the lines went back and forth between the two cores (Allocate's ++recorded_ and its capacity test were 3.7% of
+  // the render thread's samples, run pc_reborn).
+  // The render thread's (the producer's):
+  alignas(kLine) Block* write_block_ = nullptr;
   uint32_t write_pos_ = 0;
   uint64_t recorded_ = 0;
-  std::atomic<uint64_t> published_{0};
-  // D250: set while the recorder's thread sleeps on published_: only then does Publish wake it.
-  std::atomic<bool> consumer_sleeping_{false};
   std::atomic<uint64_t> direct_uses_{0};
-
-  Block* read_block_ = nullptr;
+  // win-0486: Drain's statistics (relaxed: any thread may drain, the render thread reads them).
+  std::atomic<uint64_t> drains_{0}, drain_waits_{0}, drain_wait_ns_{0}, drain_wait_max_ns_{0};
+  // The producer's signals to the consumer (written at each publish and each waiting drain):
+  alignas(kLine) std::atomic<uint64_t> published_{0};
+  alignas(kLine) std::atomic<bool> drain_waiting_{false};
+  // The recorder thread's (the consumer's):
+  alignas(kLine) Block* read_block_ = nullptr;
   Block* retired_ = nullptr;
   uint32_t read_pos_ = 0;
   uint64_t run_ = 0;
-  std::atomic<uint64_t> executed_{0};
-  std::atomic<bool> drain_waiting_{false};
-  // win-0486: Drain's statistics (relaxed: any thread may drain, the render thread reads them).
-  std::atomic<uint64_t> drains_{0}, drain_waits_{0}, drain_wait_ns_{0}, drain_wait_max_ns_{0};
   std::atomic<bool> running_{false};  // D229: a call is running on the thread
+  // D250: set while the recorder's thread sleeps on published_: only then does Publish wake it.
+  std::atomic<bool> consumer_sleeping_{false};
+  // The consumer's progress, read by Drain:
+  alignas(kLine) std::atomic<uint64_t> executed_{0};
+  alignas(kLine) char tail_pad_ = 0;  // (the mutex below off executed_'s line)
 
   std::mutex free_mutex_;
   std::vector<Block*> free_;

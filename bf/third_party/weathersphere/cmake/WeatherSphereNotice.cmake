@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-WeatherSphere
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE.
 #
 # WeatherSphere's NOTICE, checked whenever WeatherSphere is built (the licence's condition: the NOTICE is kept, unchanged,
@@ -17,7 +17,7 @@
 function(weathersphere_notice_check notice out_id out_line)
     # The "Permission:" line's SHA-256 (UTF-8, without its line end). Changing the line needs this and build.rs's
     # PERMISSION_SHA256 changed with it: only the copyright holder grants permission.
-    set(_want "1ca5ce3ebea320d602c2ab58e2bc21804a1ec5e35d80b4ca5efd5704d8ef07a1")
+    set(_want "7f3966d504880a7eb9cbdc4623714c2e3349e9fd192c54fffea428fb1326add2")
     set(_fail "WeatherSphere: NOTICE missing or altered; see LICENSE")
     if(NOT EXISTS "${notice}" OR IS_DIRECTORY "${notice}")
         message(FATAL_ERROR "${_fail} (no file ${notice})")
@@ -64,7 +64,7 @@ function(weathersphere_notice_header notice header)
         set(_text " \"\"")
     endif()
     set(_h "/* Generated from WeatherSphere's NOTICE by cmake/WeatherSphereNotice.cmake: do not edit. */\n")
-    string(APPEND _h "/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS). All rights reserved. See LICENSE and NOTICE. */\n")
+    string(APPEND _h "/* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS). MIT OR Apache-2.0. See LICENSE and NOTICE. */\n")
     string(APPEND _h "#ifndef WEATHERSPHERE_NOTICE_H\n#define WEATHERSPHERE_NOTICE_H\n\n")
     string(APPEND _h "/* The notice's ID: WS-NOTICE-BF1943-<the first 8 hex digits of the permission line's SHA-256>. */\n")
     string(APPEND _h "#define WEATHERSPHERE_NOTICE_ID \"${_id}\"\n")

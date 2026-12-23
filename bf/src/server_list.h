@@ -120,6 +120,8 @@ struct ServerInfo {
   // A customised world (1 Dec 2026, plasma.py world_is_custom): the host's own time of day and weather, so it is
   // listed as Reborn Operations (reborn_ops too), never as Classic; not Night Ops or Daybreak rounds.
   bool custom_world = false;
+  bool counts_classic = false;  // its matches count for the Classic stats ("counts", 0.4.8.13), else for the Reborn ones
+  bool counts_nowhere = false;  // nothing is recorded there ("counts": "none", or a backend that knows no careers): said in the match
   // The browser's two kinds: Classic, or Reborn Operations (one of these servers, or a Night Ops or Daybreak server of
   // before, which lists with them).
   bool RebornOperations() const { return reborn_ops || night || daybreak; }
@@ -682,6 +684,8 @@ class ServerList {
     s.daybreak = kNightOps && !s.night && JsonField(obj, "daybreak") == "true";  // the same build switch
     s.reborn_ops = kNightOps && JsonField(obj, "event") == "reborn_ops";
     if (s.reborn_ops) s.times = JsonField(obj, "times"), s.next_time = JsonField(obj, "next_time");
+    const std::string counts = JsonField(obj, "counts");
+    s.counts_classic = counts == "classic", s.counts_nowhere = counts != "classic" && counts != "reborn";
     s.custom_world = s.reborn_ops && JsonField(obj, "custom_world") == "true";
     s.christmas = JsonField(obj, "christmas") == "true";
     if (const std::string t = JsonField(obj, "event_tag"); t == "event" || t == "community") s.event_tag = t;

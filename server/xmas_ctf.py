@@ -60,6 +60,10 @@ class XmasCtf:
         captures = (self.cfg or {}).get('captures')
         if isinstance(captures, (int, float)) and not isinstance(captures, bool) and 1 <= captures <= 99:
             lines.append('captures %d' % int(captures))
+        # Its round's length (18 Dec 2026): {"ctf": {"minutes": 0}} no time limit; none given, the event's 15 (ctf.cpp).
+        minutes = (self.cfg or {}).get('minutes')
+        if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and 0 <= minutes <= 600:
+            lines.append('minutes %g' % minutes)
         return '\n'.join(lines) + '\n'
 
     def write_mode(self):

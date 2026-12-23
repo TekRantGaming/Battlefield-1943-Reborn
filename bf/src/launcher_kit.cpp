@@ -25,12 +25,12 @@ REXCVAR_DEFINE_BOOL(bf_playtest_watermark, false, "BF1943", "The EARLY PLAYTEST 
 #else
 REXCVAR_DEFINE_BOOL(bf_playtest_watermark, true, "BF1943", "The EARLY PLAYTEST stamp on our menus");
 #endif
-// The playtest's warning on the Stats & Rewards, Leaderboards and Achievements pages (TekRantGaming, 1 Dec 2026: stats
-// are not counted correctly during playtesting and are all reset when it ends); off with the stamp after the playtest.
+// The playtest's note on the stats, medals and leaderboards (TekRantGaming, 22 Dec 2026: "we should have a note we are still
+// in playtesting the stats are not final and could be reset at anytime"); off with the stamp after the playtest.
 #if defined(BF_NO_PLAYTEST_WATERMARK)
-REXCVAR_DEFINE_BOOL(bf_playtest_stats_notice, false, "BF1943", "The playtest's stats warning on the stats pages");
+REXCVAR_DEFINE_BOOL(bf_playtest_stats_notice, false, "BF1943", "The playtest's note on the stats pages");
 #else
-REXCVAR_DEFINE_BOOL(bf_playtest_stats_notice, true, "BF1943", "The playtest's stats warning on the stats pages");
+REXCVAR_DEFINE_BOOL(bf_playtest_stats_notice, true, "BF1943", "The playtest's note on the stats pages");
 #endif
 
 namespace bf1943 {
@@ -1281,6 +1281,9 @@ std::string Sentence(const std::string& t) {
   int caps = 0, lows = 0;
   for (char c : t) caps += c >= 'A' && c <= 'Z', lows += c >= 'a' && c <= 'z';
   if (lows >= caps) return t;
+  bool word = false;  // "K / D" and its translations: letters, no word to make small
+  for (size_t i = 1; i < t.size() && !word; ++i) word = std::isalpha(static_cast<unsigned char>(t[i])) && std::isalpha(static_cast<unsigned char>(t[i - 1]));
+  if (!word) return t;
   std::string out = t;
   bool first = true;
   for (size_t i = 0; i < out.size(); ++i) {
@@ -1303,7 +1306,7 @@ std::string Sentence(const std::string& t) {
   for (const char* keep : {"TRG", "LAN", "IP", "EU", "US", "UK", "Hz", "CTF", "FOV", "HUD", "HDR", "DLSS", "FSR", "FXAA", "TAA", "FPS", "VSync", "UI", "ID", "OK", "PC",
                            "UPnP", "GitHub", "Discord", "Steam", "Reborn Operations", "Reborn", "Quick Play", "Big Picture",
                            "Night Ops", "Daybreak", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
-                           "Christmas", "Xbox", "PlayStation", "Windows"}) {
+                           "Christmas", "Xbox", "PlayStation", "Windows", "Classic", "K/D"}) {
     std::string low = keep;
     for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
     for (size_t at = 0; (at = cmp.find(low, at)) != std::string::npos; at += low.size()) {

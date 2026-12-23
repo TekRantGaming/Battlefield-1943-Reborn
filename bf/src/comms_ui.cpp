@@ -269,13 +269,14 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
     ImFont* bold = MenuFont(0) ? MenuFont(0) : ImGui::GetFont();
     ImFont* font = MenuFont(1) ? MenuFont(1) : ImGui::GetFont();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    const float size = 42.0f * s, head = 20.0f * s, pad = 30.0f * s;
+    const float size = (kind == 4 ? 30.0f : 42.0f) * s, head = 20.0f * s, pad = 30.0f * s;
     // Its width from a 16:9 screen of this height: on 21:9 and 32:9 the box no longer runs across most of the screen.
-    const float max_w = std::min(io.DisplaySize.x, io.DisplaySize.y * 16.0f / 9.0f) * 0.66f, wrap = max_w - 2 * pad;
+    const float max_w = std::min(io.DisplaySize.x, io.DisplaySize.y * 16.0f / 9.0f) * (kind == 4 ? 0.45f : 0.66f), wrap = max_w - 2 * pad;
     const ImVec2 ts = bold->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str());
     const char* label = kind == 1   ? TR("GAME UPDATE")
                          : kind == 2 ? TR("SERVER RESTART")
                          : kind == 3 ? TR("MAINTENANCE")
+                         : kind == 4 ? TR("YOUR STATS")
                                      : TR("SERVER MESSAGE");
     const float w = std::max(std::max(ts.x, 520.0f * s) + 2 * pad, font->CalcTextSizeA(head, FLT_MAX, 0, label).x + 2 * pad);
     const float h = pad * 0.7f + head + 10.0f * s + ts.y + pad * 0.8f;
@@ -285,7 +286,7 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
     // 1080 lines), so neither is hidden while the message is up.
     const float x0 = (io.DisplaySize.x - w) * 0.5f, y0 = 172.0f * s - (1.0f - in) * 30.0f * s;
     const ImU32 accent = kind == 2 ? IM_COL32(206, 62, 48, int(255 * alpha)) : kind == 1 ? IM_COL32(143, 179, 79, int(255 * alpha))
-                         : kind == 3 ? IM_COL32(217, 160, 58, int(255 * alpha))  // maintenance: amber
+                         : kind >= 3 ? IM_COL32(217, 160, 58, int(255 * alpha))  // maintenance, stats: amber
                                      : IM_COL32(201, 183, 122, int(255 * alpha));
     dl->AddRectFilled(ImVec2(x0 + 4 * s, y0 + 5 * s), ImVec2(x0 + w + 4 * s, y0 + h + 5 * s), IM_COL32(0, 0, 0, int(110 * alpha)), 4 * s);
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), IM_COL32(16, 18, 14, int(238 * alpha)), 4 * s);

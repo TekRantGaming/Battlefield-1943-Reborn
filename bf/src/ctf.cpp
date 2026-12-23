@@ -204,6 +204,9 @@ std::atomic<bool> g_asked{false};
 // come back as files in <user data>/ctf_asks (kinds 22 and 23).
 std::atomic<bool> g_event_wanted{false};   // ctf_mode.txt says so (read every 2 s)
 std::atomic<int> g_event_captures{0};      // its captures, 0: the cvar's
+// Its round's length (18 Dec 2026, TekRantGaming on the Capture the Flag Community Night server: "there should be no
+// timer"): "minutes N" in ctf_mode.txt, 0 none (bf_match_time_limit's, 0 by default); no line, the event's own 15.
+std::atomic<double> g_event_minutes{-1.0};
 std::atomic<bool> g_event_level{false};    // this level is Guadalcanal: the event's CTF plays here
 bool CvarOn() {
   const std::string m = REXCVAR_GET(bf_match_mode);
@@ -218,6 +221,7 @@ bool EventWanted() {
     read_at.store(now, std::memory_order_relaxed);
     bool on = false;
     int captures = 0;
+    double minutes = -1.0;
     const std::filesystem::path dir = EventDir();
     if (REXCVAR_GET(server) && !dir.empty()) {
       std::ifstream f(dir / "ctf_mode.txt");
@@ -226,12 +230,16 @@ bool EventWanted() {
       while (f >> key >> value) {
         if (key == "ctf") on = value > 0.5;
         else if (key == "captures") captures = int(value);
+        else if (key == "minutes") minutes = std::clamp(value, 0.0, 600.0);
       }
     }
     if (on != g_event_wanted.exchange(on))
       REXLOG_INFO("BF ctf: the event server's Capture the Flag is {} (ctf_mode.txt): {}", on ? "on" : "off",
                   on ? "Guadalcanal's rounds play it" : "Conquest on every map");
     g_event_captures.store(std::clamp(captures, 0, 99));
+    if (minutes != g_event_minutes.exchange(minutes))
+      REXLOG_INFO("BF ctf: the event server's Capture the Flag round: {}", minutes < 0.0 ? "15 minutes (the event's)"
+                  : minutes == 0.0 ? "no time limit of its own" : std::to_string(minutes) + " minutes");
   }
   return g_event_wanted.load(std::memory_order_relaxed);
 }
@@ -487,6 +495,7 @@ int Captures() {
 }
 
 bool EventRound() { return !CvarOn() && g_event_level.load(std::memory_order_relaxed) && EventWanted(); }
+double EventMinutes() { return g_event_minutes.load(std::memory_order_relaxed); }
 
 void LevelChange() {
   if (!g_event_level.exchange(false)) return;

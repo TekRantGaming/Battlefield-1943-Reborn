@@ -1,4 +1,4 @@
-// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): all rights reserved (LICENSE-WeatherSphere.md).
+// WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™): the MIT License or Apache-2.0 (LICENSE-WeatherSphere.md).
 //
 // NativeXRenderer - the snow's trail field (D501): see snow_trail.h.
 #include "snow_trail.h"

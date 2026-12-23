@@ -36,6 +36,9 @@ void SendChat(Channel channel, const std::string& text);
 // box at the top of the screen (comms_ui.cpp). False when none is up. `kind`: 0 an admin's message, 1 a game
 // update, 2 a server restart; `age` seconds since it arrived, `seconds` how long it stays.
 bool CurrentBroadcast(std::string* text, int* kind, double* age, double* seconds);
+// The game's own notice in the same box (kind 4: whether the player's stats are recorded in this match), without the chime.
+// False while a server's message is up: tried again later.
+bool ShowNotice(const std::string& text, double seconds);
 std::vector<std::string> Speaking();  // the players heard now
 // Moderation (server/gmhost.py C_KICKED, docs/MODERATION.md): the server took this player off it (a kick, a ban of
 // that server or of the Reborn network). Its title and message once, then false until it happens again.

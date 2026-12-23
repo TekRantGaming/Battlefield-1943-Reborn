@@ -195,8 +195,10 @@ class CommandQueue {
   alignas(64) std::atomic<uint64_t> produced_{0};
   alignas(64) std::atomic<uint64_t> consumed_{0};
   alignas(64) uint64_t consumed_seen_ = 0;  // the producer's last reading of consumed_
+  // perf-1219 (D2102): the renderer's own, off consumed_seen_'s line (the game's thread reads that at every command;
+  // the renderer wrote running_index_ beside it at every command it ran).
+  alignas(64) uint64_t running_index_ = 0;  // the renderer's thread only: the command it runs (D98)
   bool (*idle_work_)() = nullptr;
-  uint64_t running_index_ = 0;              // the renderer's thread only: the command it runs (D98)
   // Waking: the renderer's thread when it sleeps on an empty queue; the waiters for `wake_at_` commands run.
   alignas(64) std::atomic<bool> consumer_sleeping_{false};
   std::atomic<bool> wake_requested_{false};  // Wake

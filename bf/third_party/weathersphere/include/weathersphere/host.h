@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-WeatherSphere */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* WeatherSphere - Copyright (c) 2026 Bryan J. Amrein (ZALIAS™). See LICENSE and NOTICE. */
 /* The host: what WeatherSphere's renderer side asks of the engine it draws in (layout plan step 7). Engine-agnostic:
    no graphics API's types, textures by opaque handles the engine's own adapter gives and takes back. The engine

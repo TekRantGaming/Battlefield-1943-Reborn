@@ -205,16 +205,13 @@ async def backend_checks(port, accounts_file, proc_log):
     check('unsigned stats for a protected name are refused', r.get('ok') is False, r)
     r = (await thief.signed('stats_put', 'Kestrel_7|999999|1|0||'))[0]
     check('signed stats by another account for it are refused', r.get('ok') is False, r)
-    lb = await a.ask({'op': 'leaderboard'})
-    row = [x for x in lb.get('rows', []) if x['name'] == 'Kestrel_7']
-    check('the leaderboard shows the owner\'s score', bool(row) and row[0]['score'] == 1200, lb)
-    # recovery on a new PC: the code alone gives the name and the progress back
+    lb = await a.ask({'op': 'leaderboard'})  # since 0.4.8.13 only what servers counted (test_career_desk.py)
+    check('a score a game sends is on no leaderboard', lb.get('rows') == [], lb)
+    # recovery on a new PC: the code alone gives the name and the achievements back (what the game counted itself: never)
     b = Player(port, code=a.code)
     r = (await b.signed('recover', ''))[0]
-    prog = r.get('progress') or {}
-    check('the recovery code gives the name and progress back', r.get('ok') is True and r.get('name') == 'Kestrel_7'
-          and prog.get('stats', {}).get('Kill') == '30,800' and prog.get('seconds') == 3600 and
-          prog.get('achievements') == [1, 7], r)
+    check('the recovery code gives the name and achievements back, no old totals', r.get('ok') is True and
+          r.get('name') == 'Kestrel_7' and r.get('progress_text') == '0|0|0||1,7', r)
     r = (await thief.signed('recover', ''))[0]
     check('a code with no account recovers nothing', r.get('ok') is False, r)
     r = await b.name('Kestrel_7')
@@ -281,10 +278,10 @@ def backend():
                             'ok' if 'Kestrel_8' in names else 'FAILED %s' % names))
         if 'Kestrel_8' not in names:
             bad.append('file')
-        # a restart reads the file: the name is still protected; and one unused 181 days is free again
+        # a restart reads the file: the name is still protected, and so is one unused for two years (permanent: 21 Dec 2026)
         for x in saved['accounts']:
             if x.get('name') == 'Spam_0':
-                x['seen'] = int(time.time()) - 181 * 86400
+                x['seen'] = int(time.time()) - 730 * 86400
         json.dump(saved, open(accounts, 'w', encoding='utf-8'))
         p = start()
         try:
@@ -300,7 +297,7 @@ def backend():
             p.terminate()
             p.wait()
         for what, ok, got in (('after a restart the name is still protected', r1.get('name') != 'Kestrel_8', r1),
-                              ('a name unused for 181 days is free again', r2.get('name') == 'Spam_0', r2)):
+                              ('a name unused for two years is still protected', r2.get('name') != 'Spam_0', r2)):
             print('%-62s %s' % (what, 'ok' if ok else 'FAILED %s' % (got,)))
             if not ok:
                 bad.append(what)
@@ -561,7 +558,7 @@ def team():
         report(bad, '... ZALIAS kept', r2.get('name') != 'ZALIAS', r2)
         report(bad, '... the owner code still works (Zalias3)', r3.get('name') == 'Zalias3' and
                r3.get('protected') is True, r3)
-        report(bad, '... while Gamer123, unused 400 days, is free again', r4.get('name') == 'Gamer123', r4)
+        report(bad, '... and so is Gamer123, a protected name like any other (permanent)', r4.get('name') != 'Gamer123', r4)
     print('FAILED: %s' % bad if bad else 'ALL PASSED')
     return not bad
 

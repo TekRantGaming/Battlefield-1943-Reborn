@@ -60,12 +60,12 @@ def simulate(d, folders, start, end, step=30):
                             'state': 'running', 'map': MAPS[maps[n]], 'next_map': MAPS[(maps[n] + 1) % 3],
                             'players': len(roster), 'max': 24, 'roster': roster, 'tick': 60, 'region': 'eu-central',
                             'since': start})
-            if roster and int(t) % 300 < step:  # the game's stats lines (server_stats.cpp)
-                rows = [{'name': r['name'], 'kills': rnd.randint(0, 6), 'deaths': rnd.randint(0, 5),
-                         'captures': rnd.randint(0, 1)} for r in roster]
-                rows.append({'name': '[BOT]Bot1', 'kills': 99})
+            if roster and int(t) % 300 < step:  # what the game sends the backend (careers.cpp)
+                rows = [{'pass': 'x', 'name': r['name'], 'add': {'kills': rnd.randint(0, 6), 'deaths': rnd.randint(0, 5),
+                         'r_captures': rnd.randint(0, 1), 'sc_general': 10}} for r in roster]
+                rows.append({'name': '[BOT]Bot1', 'add': {'kills': 99}})
                 with open(os.path.join(folders[n], 'stats.txt'), 'a') as f:
-                    f.write(json.dumps({'op': 'player_stats', 'rows': rows}) + '\n')
+                    f.write(json.dumps({'op': 'career_put', 'rows': rows}) + '\n')
         d.tick(servers, {}, now=t, folders=folders)
         t += step
 
@@ -99,6 +99,7 @@ def unit(tmp):
     check('kills and deaths from the game\'s stats lines, never the lines from before the manager started, never bots',
           sum(r['kills'] for r in board) > 0 and not any(r['name'] in ('Before', '[BOT]Bot1') for r in board),
           [(r['name'], r['kills']) for r in board[:3]])
+    check('flags captured come under their old name', sum(r['captures'] for r in board) > 0)
     check('a favourite map for each player', all(r['map'] in MAPS for r in board))
     check('the cards: peak, hours, sessions, tracked players', v['cards']['peak24'] > 0 and v['cards']['hours24'] > 0 and
           v['cards']['sessions24'] > 0 and v['cards']['tracked'] >= len(board), v['cards'])

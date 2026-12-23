@@ -83,12 +83,56 @@ ADMIT_WINDOW = 90      # a player let in from the queue counts as on the way thi
 SERVER_GONE_GRACE = 30
 GONE = {}  # GID -> when its server's link ended
 NAMES = {}  # a name, lower case -> (player id, held until: None while its player is online), see free_name
-LEADERBOARD = {}  # a name, lower case -> {'name', 'score', 'seconds', 'captures', 'at'}: the players' own totals
 MATCH_SCORES = {}  # a game's GID -> {name, lower case -> {'name', 'score', 'at'}}: the scoreboard, from the players' games
-LEADERBOARD_FILE = None  # where it is kept (--leaderboard), loaded at the start
 # The website's totals (server/stats.py): players who joined a match, this month's, hours played. Kept in --stats.
 STATS = stats.Stats()
-PLAYER_STATS = player_stats.PlayerStats()  # each player's stats as the servers count them (player_stats.py)
+# Each player's career, Classic and Reborn (career_desk.py, careers.py), with --careers (the main backend). None on a LAN or
+# a package's own backend: its hosts ask the main backend themselves (gmhost.py, a voucher the player's game signs).
+CAREERS = None
+CAREERS_WRONG = [0.0, 0.0]  # when the careers' database last failed a question, and when a failed question was last noted
+
+
+def careers(what, *args, **more):
+    """A question to the careers (career_desk.py), or None when it fails: a database that cannot answer (a full disk, a damaged
+    file) must never end a server's or a game's connection. The upkeep looks at the database soon after (careers_kept)."""
+    try:
+        return getattr(CAREERS, what)(*args, **more)
+    except Exception as e:
+        now = time.time()
+        if type(e).__module__ == 'sqlite3':
+            CAREERS_WRONG[0] = now
+        if now - CAREERS_WRONG[1] > 60:
+            CAREERS_WRONG[1] = now
+            print('careers: %s FAILED: %r' % (what, e), flush=True)
+        return None
+
+
+CAREERS_SYNC = {'n': 0, 'task': None}
+
+
+async def careers_on_disk():
+    """True once everything counted until now is on the disk itself (careers.py sync), False when the disk refuses. One write
+    for everybody who waits; nobody else's connection waits for it."""
+    before = CAREERS_SYNC['n']  # (a write that already runs may have begun before what we counted)
+    while CAREERS_SYNC['n'] == before:
+        task = CAREERS_SYNC['task']
+        if task and not task.done():
+            await asyncio.wait({task})
+        elif CAREERS:
+            CAREERS_SYNC.update(n=before + 1, task=asyncio.ensure_future(asyncio.to_thread(CAREERS.c.sync)))
+        else:
+            return False
+    try:
+        await asyncio.shield(CAREERS_SYNC['task'])
+        return True
+    except Exception as e:
+        print('careers: THE DISK REFUSED: %r' % e, flush=True)
+        return False
+
+# A LAN backend's word for its players' games: 'yes' (its servers reach the main backend, --careers-main), 'later' (no answer
+# from there now: what is played waits on its servers' disk), 'no' (nothing is recorded).
+LAN_COUNTS = 'no'
+LAN_NOW = None          # the main backend's clock less ours, in seconds, once it said
 
 # ---- Protect your name (TekRantGaming, 15 Nov 2026: "a secure your username option ... prevents anyone else from
 # taking that name ... store long term progression tracking for the user", with no email and no setup from players).
@@ -96,7 +140,8 @@ PLAYER_STATS = player_stats.PlayerStats()  # each player's stats as the servers 
 # with a name and the player's progress. Every account request is signed over a one time challenge from here
 # ({"op": "challenge"}), so a request seen on the network cannot be used again and the code never leaves the player's
 # PC. A protected name is the account's alone: a name check or a login under it from anyone who did not sign in for
-# it gets a number (Name2), and stats for it are only taken signed. A name unused for NAME_UNUSED_DAYS is free again.
+# it gets a number (Name2), and stats for it are only taken signed. A protected name is its owner's for good (TekRantGaming,
+# 21 Dec 2026: "Protected name should now be permanent"; until 0.4.8.12 one unused for 180 days was free again).
 ACCOUNTS = {}       # public key (hex) -> {'key', 'name', 'created', 'seen', 'progress': {'stats', 'seconds',
                     #                      'score', 'captures', 'achievements'}}
 ACCOUNT_NAMES = {}  # a protected name, lower case -> its account's key
@@ -107,15 +152,14 @@ CHALLENGES_BY_IP = {}  # address -> [times]: at most 120 a minute
 VERIFIED = {}       # key -> (player id, address, until): who signed in for the account's name, and from where
 CLAIMS = {}         # address -> [times]: new and renamed names, at most CLAIMS_AN_HOUR
 CLAIMS_AN_HOUR = 5
-NAME_UNUSED_DAYS = 180
 VERIFIED_FOR = 12 * 3600  # a sign in holds the name for the game's FESL login for this long (same id and address)
 
 # ---- Team names (TekRantGaming, 16 Nov 2026: "permanently secure TekRantGaming and ZALIAS names and all variations of
 # these names ... and provide a key for both users to keep that will allow them to use their names in the launcher").
 # Each owner's account is the public half of the key their recovery code makes (the codes are only with them). It holds
 # the owner's name, every name below and every lookalike of them (team_owner): nobody else can protect, sign in for or
-# log in under one (they get Soldier with a number), stats for them come only signed by the owner, they never expire
-# (account_active), and the owner plays under any of them with the same code (signed_name, claim). Lookalikes: any case,
+# log in under one (they get Soldier with a number), stats for them come only signed by the owner, they never
+# expire, and the owner plays under any of them with the same code (signed_name, claim). Lookalikes: any case,
 # underscores, leetspeak (0 o, 1 i, l i, 3 e, 4 a, @ a, 5 s, 7 t, 2 z), doubled letters, anything before or after a
 # "contains" stem, up to "typos" edits of a stem once prefixes and suffixes (xX, The, Real, Its, digits, TV...) are
 # off, and "parts": a name made of a "before" word (or none), a "middle" word and an "after" word, with a slip in each
@@ -431,45 +475,6 @@ def notice_row(notice):
             'maps': [], 'night': False, 'region': '', 'tick': 60, 'description': notice['text']}
 
 
-def leaderboard_put(m, test_progression=False):
-    """A player's totals from their game (our Stats & Awards): kept by name, the newest wins, at most 5,000 names."""
-    name = player_stats.clean_name(m.get('name', ''))
-    if not name:
-        return False
-    try:
-        entry = {'name': name, 'score': int(float(m.get('score', 0))), 'seconds': int(float(m.get('seconds', 0))),
-                 'captures': int(float(m.get('captures', 0))), 'at': int(time.time())}
-    except (TypeError, ValueError, OverflowError):
-        return False
-    if test_progression and ('rank' in m or 'achievements' in m):
-        rank, achievements = m.get('rank'), m.get('achievements')
-        if (type(rank) is not int or not 1 <= rank <= 23 or not isinstance(achievements, list)
-                or len(achievements) > 256
-                or any(type(i) is not int or not 0 < i <= 0xffffffff for i in achievements)):
-            return False
-        entry.update(rank=rank, achievements=sorted(set(achievements)))
-    if len(LEADERBOARD) >= 5000 and name.lower() not in LEADERBOARD:
-        return False
-    LEADERBOARD[name.lower()] = entry
-    save_leaderboard()
-    return True
-
-
-def save_leaderboard():
-    if LEADERBOARD_FILE:
-        try:
-            with open(LEADERBOARD_FILE + '.tmp', 'w', encoding='utf-8') as f:
-                json.dump(list(LEADERBOARD.values()), f)
-            os.replace(LEADERBOARD_FILE + '.tmp', LEADERBOARD_FILE)
-        except OSError:
-            pass
-
-
-def leaderboard_top(count=50):
-    rows = sorted(LEADERBOARD.values(), key=lambda e: (-e['score'], e['name'].lower()))
-    return rows[:count], len(rows)
-
-
 def who_asks(m, address):
     """The key of the player asking with "reserve" or "queue" (RESERVATIONS and the rest)."""
     return (address, bans.clean_id(m.get('id')))
@@ -612,20 +617,14 @@ def free_name(name, pid, address=None):
 
 
 # ---- accounts (Protect your name, above)
-def account_active(acct, now=None):
-    if acct.get('key') in TEAM['by_key']:
-        return True  # team names never expire
-    return (now or time.time()) - acct.get('seen', 0) < NAME_UNUSED_DAYS * 86400
-
-
 def protected_by(name):
-    """The account whose protected name this is, or None (none, or unused for NAME_UNUSED_DAYS). A team name (any of an
+    """The account whose protected name this is, or None. A team name (any of an
     owner's, team_owner) is always its owner's account."""
     owner = team_owner(name)
     if owner:
         return team_account(owner)
     acct = ACCOUNTS.get(ACCOUNT_NAMES.get(name.lower(), ''))
-    if acct and acct.get('name', '').lower() == name.lower() and account_active(acct):
+    if acct and acct.get('name', '').lower() == name.lower():
         return acct
     return None
 
@@ -796,7 +795,7 @@ def _in_parts(skel, parts):
 
 
 def team_account(owner):
-    """The owner's account, made the first time (it never expires: account_active)."""
+    """The owner's account, made the first time (it never expires)."""
     acct = ACCOUNTS.get(owner['key'])
     if acct is None:
         now = int(time.time())
@@ -952,29 +951,15 @@ def parse_progress(fields):
 
 
 def progress_text(p):
-    """The account's progress for the game, as one line it reads easily: score|seconds|captures|stats|achievements,
-    the stats and awards as in a signed stats_put."""
-    return '%d|%d|%d|%s|%s' % (int(p.get('score', 0)), int(p.get('seconds', 0)), int(p.get('captures', 0)),
-                               ';'.join('%s=%s' % kv for kv in sorted(p.get('stats', {}).items())),
-                               ','.join(str(a) for a in p.get('achievements', [])))
+    """The account's achievements for the game: score|seconds|captures|stats|achievements, as games since 0.4.7 read it. The
+    first four are always empty: what a game counted by itself counts nowhere since 0.4.8.13 (careers.py keeps the careers),
+    and an older game must not take old totals back."""
+    return '0|0|0||%s' % ','.join(str(a) for a in p.get('achievements', []))
 
 
 def merge_progress(acct, got):
-    """The account's progress and the totals a game sent: the larger of each (totals only grow; a new PC that has not
-    yet taken the account's progress back must not lower it), the awards together."""
+    """The achievements a game sent, joined with the account's."""
     p = acct.setdefault('progress', {})
-    p['seconds'] = max(int(p.get('seconds', 0)), got['seconds'])
-    p['captures'] = max(int(p.get('captures', 0)), got['captures'])
-    p['score'] = max(int(p.get('score', 0)), got['score'])
-    stats = p.setdefault('stats', {})
-    for label, value in got['stats'].items():
-        n, pts = (int(x) for x in value.split(','))
-        if label in stats:
-            on, opts = (int(x) for x in stats[label].split(','))
-            n, pts = max(n, on), max(pts, opts)
-        elif len(stats) >= 256:
-            continue
-        stats[label] = '%d,%d' % (n, pts)
     p['achievements'] = sorted(set(p.get('achievements', [])) | set(got['achievements']))
     return p
 
@@ -1210,11 +1195,16 @@ class Client:
                                                         'telemetryToken': token})
         elif key == 'rank/GetStats':
             count = min(int(f.get('keys.[]', '0') or 0), MAX_STAT_KEYS)
+            # The player's own career for the game's medal screens (no owner: its own; owner type 11: the whole game's).
+            career = {}
+            if CAREERS and not f.get('owner'):
+                at = self.peer.split(':')[0]
+                career = careers('get_stats', careers('key_of', player_id_of(Client.xuids.get(self.lkey, '0')), at) or '') or {}
             out = {'TXN': txn, 'stats.[]': count}
             for i in range(count):
                 stat = f.get('keys.%d' % i, '')
                 out['stats.%d.key' % i] = stat
-                out['stats.%d.value' % i] = STAT_DEFAULTS.get(stat, '0.0')
+                out['stats.%d.value' % i] = STAT_DEFAULTS[stat] if stat in STAT_DEFAULTS else '%.1f' % career.get(stat, 0.0)
             await self.send(kind, RESPONSE, packet_id, out)
         elif key == 'pnow/Start':
             # Play now (Quick Match): the session id first, then the result. resultType is one of NOMATCH,
@@ -1390,6 +1380,10 @@ class TheaterClient(Client):
                 # the ticket.
                 if g.get('gmhost'):
                     g['gmhost'].expect(ticket, pid, self.name, self.xuid, self.xnaddr, account)
+                    key = CAREERS and (account or careers('key_of', player_id_of(self.xuid), address))
+                    career = careers('career', key, self.name, pid, career_kind(g)) if key and isinstance(g['gmhost'], RemoteHost) else None
+                    if career:
+                        g['gmhost'].career(career)
                 await self.send_egeg(g, pid, ticket)
         elif kind in ('PENT', 'PLVT'):
             # Player entered (or left) the host's game; the host looks the player up by the PID in the reply
@@ -1434,6 +1428,61 @@ class RemoteHost:
         if account:
             m['account'] = account  # the player's Protect your name key (public): its host's ban list matches it too
         self.writer.write((json.dumps(m) + '\n').encode())
+
+
+    def career(self, m):
+        """The joining player's career for the server's game (career_desk.py)."""
+        self.writer.write((json.dumps(m) + '\n').encode())
+
+
+def note_identity(key, pid, address, name, protected):
+    if CAREERS:
+        careers('signed_in', key, pid, address, name, protected)
+
+
+def kind_of(g, preset):
+    """The set a server counts for: "classic" for an untouched Classic server playing the original's mode, else "reborn".
+    preset: plasma.world_preset's word for it at its registration. Once not Classic it stays so while registered.
+    A match hosted from the game says itself whether its host changed anything (gm_host.cpp, "original_match"): listed as
+    customised in any case, for its clock is always on."""
+    if 'original_match' in g:
+        if g['original_match'] is not True or g.get('night') or g.get('daybreak') or g.get('event') or g.get('christmas') \
+                or g.get('match_mode', 'conquest') != 'conquest':
+            return 'reborn'
+        return 'classic'
+    if preset != 'classic' or g.get('custom_world') or g.get('night') or g.get('daybreak') or g.get('event') \
+            or g.get('christmas') or g.get('match_mode', 'conquest') != 'conquest':
+        return 'reborn'
+    return 'classic'
+
+
+def career_kind(g):
+    """The set a server counts for now, Classic or Reborn: Classic only while it is one, untouched."""
+    if g.get('counts_as') != 'reborn':
+        g['counts_as'] = kind_of(g, g.get('preset', ''))
+    return g['counts_as']
+
+
+def tell_kind(g):
+    """A LAN backend's word to a server of its own, which has a link to the main backend (careers.cpp OwnLinkThread) and waits
+    for this first: at once, when it changes, and every minute (its game may have started again)."""
+    kind, now = career_kind(g), time.monotonic()
+    if isinstance(g.get('gmhost'), RemoteHost) and (g.get('kind_told') != kind or now - g.get('kind_told_at', 0) > 60):
+        g['kind_told'], g['kind_told_at'] = kind, now
+        g['gmhost'].career({'op': 'career_kind', 'kind': kind})
+
+
+def career_refused(g):
+    """Why a server's counts are not taken, or '': its host is blocked. Any other server counts, listed or not (TekRantGaming,
+    22 Dec 2026: "Players playing on any server must have their stats recorded. As long as that server is connected to our
+    backend"); what one of them made up is taken back with careers_admin.py forget."""
+    why = g.get('hidden_why', '')
+    return why if 'blocked' in why else ''
+
+
+def key_of_name(name):
+    acct = protected_by(name)
+    return acct['key'] if acct else None
 
 
 def signed_host_key(m, name, digest):
@@ -1915,15 +1964,11 @@ class Registry:
       player:  {"op": "recover", signed "recover|nonce"} -> {"op": "recover", "ok", "name", "progress"}  a recovery
                code typed on a new PC: the account's name and progress
       player:  {"op": "stats_put", signed "stats_put|nonce|name|score|seconds|captures|Label=events,points;...|1,7"}
-               -> {"op": "stats_put", "ok"}  totals for the leaderboard and the account (unsigned stats for a protected
-               name are refused)
-    Each player's stats as the servers count them (player_stats.py, server_stats.cpp):
-      server:  {"op": "player_stats", "rows": [{"name", "kills", "deaths", ...}]}  each player's new counts; kept only
-               from official servers (or every server with --player-stats-from all)
-      anyone:  {"op": "leaderboard", "sort", "period", "me"} -> {"op": "leaderboard", "rows", "total", "me"?}  a board
-               by score, kills, kd, captures, seconds, ... for all time, this month or this week (without sort, period
-               and me: the old reply, by score)
-      anyone:  {"op": "player_card", "name"} -> {"op": "player_card", "found", every count, "maps", "places", ...}
+               -> {"op": "stats_put", "ok"}  the account's achievements; its totals count nowhere (careers.py)
+    Careers, Classic and Reborn (career_desk.py says every message; only with --careers, the main backend):
+      server:  career_put, career_voucher            backend to a server: career, career_ok
+      player:  career_board, career_card, and signed: career_me, career_look, career_claim, career_report
+      anyone:  {"op": "leaderboard"} -> the Classic board, for a game from before 0.4.8.13
       anyone:  {"op": "achievement_share"} -> {"op": "achievement_share", "players", "have": {id: count}}
     """
     ids = itertools.count(1)
@@ -1968,7 +2013,6 @@ class Registry:
         self.log = log
         self.public = getattr(args, 'theater_host', '127.0.0.1') if args else '127.0.0.1'
         self.args = args
-        self.test_progression = getattr(args, 'test_progression', False)
         self.key = None
         if args and getattr(args, 'official_key_file', ''):
             self.key = gmhost.read_key(args.official_key_file)
@@ -2244,10 +2288,12 @@ class Registry:
             ACCOUNT_NAMES[acct['name'].lower()] = key
             accounts_changed()
             VERIFIED[key] = (pid, address, now + VERIFIED_FOR)
+            note_identity(key, pid, address, acct['name'], True)
             return self.name_reply(acct['name'], pid, address,
-                                   {'protected': True, 'progress': acct.get('progress', {}),
+                                   {'protected': True,
                                     'progress_text': progress_text(acct.get('progress', {}))})
         if pid:
+            note_identity(key, pid, address, asked, False)  # no protected name yet: their career waits for them
             return self.name_reply(player_stats.clean_name(asked) or 'Soldier',
                                    pid, address, {'protected': False})
         return {'op': 'name', 'name': asked}
@@ -2288,13 +2334,14 @@ class Registry:
         acct['seen'] = int(now)
         ACCOUNT_NAMES[name.lower()] = key
         VERIFIED[key] = (pid, address, now + VERIFIED_FOR)
+        note_identity(key, pid, address, acct['name'], True)
         NAMES[name.lower()] = (pid, now + 600)
         accounts_changed()
         return {'op': 'claim', 'ok': True, 'name': acct['name']}
 
     def move_name(self, acct, name, address):
         """The account moves to another name (a claim, or a team owner's name check under another of their names): its
-        old name is free at once, its leaderboard row moves with it."""
+        old name is free at once."""
         key = acct['key']
         old = ACCOUNT_NAMES.get(name.lower())
         if old and old != key and old in ACCOUNTS:
@@ -2304,19 +2351,11 @@ class Registry:
         held = NAMES.get(acct.get('name', '').lower())
         if held and held[1] is not None:  # the old name's hold from its name checks: free at once
             del NAMES[acct['name'].lower()]
-        row = LEADERBOARD.pop(acct.get('name', '').lower(), None)  # the leaderboard row moves with it
-        if row:
-            other = LEADERBOARD.get(name.lower())
-            if other and other.get('score', 0) > row.get('score', 0):  # a team owner back on a name with its own row
-                row = other
-            row['name'] = name
-            LEADERBOARD[name.lower()] = row
-            save_leaderboard()
-        if acct.get('name'):
-            PLAYER_STATS.rename(acct['name'], name)  # and the stats the servers counted
         self.note('%s moved the account of %s to %s' % (address, acct.get('name') or '(no name)', name))
         acct['name'] = name
         ACCOUNT_NAMES[name.lower()] = key
+        if CAREERS:
+            careers('protected', key, name)  # a career is the account's: the new name shows on the leaderboards
         accounts_changed()
 
     def signed_stats(self, m):
@@ -2326,15 +2365,14 @@ class Registry:
         if not progress or not acct or acct.get('name', '').lower() != progress['name'].lower() \
                 or protected_by(acct['name']) is not acct:
             return {'op': 'stats_put', 'ok': False, 'why': 'bad' if not progress else 'not_yours'}
-        p = merge_progress(acct, progress)
+        merge_progress(acct, progress)
         acct['seen'] = int(time.time())
         accounts_changed()
-        ok = leaderboard_put({'name': acct['name'], 'score': p['score'], 'seconds': p['seconds'],
-                              'captures': p['captures']})
-        return {'op': 'stats_put', 'ok': ok}
+        return {'op': 'stats_put', 'ok': True}
 
     async def client(self, reader, writer):
         gid = None
+        linked = None  # a LAN match's server ("career_link")
         peer = '%s:%d' % writer.get_extra_info('peername')[:2]
         address = writer.get_extra_info('peername')[0]
         try:
@@ -2344,6 +2382,7 @@ class Registry:
                     break
                 m = json.loads(line)
                 op = m.get('op')
+                await asyncio.sleep(0)  # (lines already here are read without a pause: everybody else gets their turn too)
                 if op == 'register' and not gid:
                     name = ''.join(c for c in str(m.get('name', 'Server')) if c.isprintable())[:48] or 'Server'
                     official = 'official' in m and self.official(m['official'], m.get('name', 'Server'))
@@ -2393,6 +2432,7 @@ class Registry:
                                   'next_time': '',
                                   # A customised world (world_is_custom): listed as Reborn Operations.
                                   'custom_world': world_is_custom(m),
+                                  **({'original_match': m['original_match'] is True} if 'original_match' in m else {}),
                                   # The Christmas event now (christmas_said): the Christmas Event card's server.
                                   'christmas': bool(christmas_said(m, official)),
                                   # The owner's event tag (18 Dec 2026): Event or Community event in the browser.
@@ -2413,7 +2453,8 @@ class Registry:
                                   'maps': [str(x)[:32] for x in m.get('maps', []) if isinstance(x, str)][:8],
                                   'next_map': '', 'official': official,
                                   'listed': bool(m.get('listed', True)) and not hidden,
-                                  'hidden': hidden if m.get('listed', True) else '',
+                                  'hidden': hidden if m.get('listed', True) else '', 'hidden_why': hidden,
+                                  'match_mode': str(m.get('match_mode') or 'conquest')[:16],
                                   'from': writer.get_extra_info('peername')[0], 'host_key': host_key,
                                   'build_digest': str((m.get('build') or {}).get('digest', ''))[:64].lower()
                                   if isinstance(m.get('build'), dict) else '',
@@ -2480,6 +2521,8 @@ class Registry:
                     STATS.status(gid, GAMES[gid]['AP'])  # the website's hours played (server/stats.py)
                     GAMES[gid]['map'] = m.get('map', GAMES[gid]['map'])
                     GAMES[gid]['next_map'] = str(m.get('next_map', ''))[:32]
+                    if m.get('original_match') is False:  # (a match hosted from the game: its host changed something)
+                        GAMES[gid]['original_match'] = False
                     if GAMES[gid].get('event') == 'reborn_ops':
                         # Reborn Operations: the round now running (the row's icon, the look a joining game sets)
                         # and the next round's time, as the server's rotation dealt them.
@@ -2502,6 +2545,11 @@ class Registry:
                         GAMES[gid]['christmas'] = xmas
                         self.note('game %s: the Christmas event is %s: listed %s' % (
                             gid, 'on' if xmas else 'off', 'as the Christmas Event' if xmas else 'by its kind again'))
+                    if m.get('match_mode'):
+                        GAMES[gid]['match_mode'] = str(m['match_mode'])[:16]
+                    career_kind(GAMES[gid])  # a server that stops being Classic counts for Reborn from now on
+                    if not CAREERS:
+                        tell_kind(GAMES[gid])
                     names = m.get('names', [])
                     GAMES[gid]['names'] = [str(n)[:15] for n in names][:MOST_PLAYERS] if isinstance(names, list) else []
                 elif op == 'players':
@@ -2562,14 +2610,8 @@ class Registry:
                     reply = self.signed_stats(m)
                     writer.write((json.dumps(reply) + '\n').encode())
                 elif op == 'stats_put':
-                    local_test = (self.test_progression and
-                                  writer.get_extra_info('peername')[0].startswith('127.'))
-                    name = player_stats.clean_name(m.get('name', ''))
-                    if name and protected_by(name):  # a protected name's stats come signed by its account only
-                        writer.write((json.dumps({'op': 'stats_put', 'ok': False, 'why': 'protected'}) + '\n').encode())
-                    else:
-                        ok = leaderboard_put(m, test_progression=local_test)
-                        writer.write((json.dumps({'op': 'stats_put', 'ok': ok}) + '\n').encode())
+                    # A game's own word for its totals counts nowhere since 0.4.8.13: only what servers counted does.
+                    writer.write((json.dumps({'op': 'stats_put', 'ok': False, 'why': 'not_signed'}) + '\n').encode())
                 elif op == 'challenge':
                     nonce = challenge(address)
                     writer.write((json.dumps({'op': 'challenge', 'nonce': nonce} if nonce else
@@ -2586,7 +2628,6 @@ class Registry:
                             acct['name'] = ''  # unused too long, and another player has it now
                         accounts_changed()
                         writer.write((json.dumps({'op': 'recover', 'ok': True, 'name': acct.get('name', ''),
-                                                  'progress': acct.get('progress', {}),
                                                   'progress_text': progress_text(acct.get('progress', {}))}) +
                                       '\n').encode())
                         self.note('%s recovered the account of %s' % (peer, acct.get('name') or '(no name)'))
@@ -2621,18 +2662,76 @@ class Registry:
                 elif op == 'stats':
                     # The website's totals (server/stats.py, read by its feed): counts only, nothing about anyone.
                     writer.write((json.dumps(dict(STATS.totals(), op='stats')) + '\n').encode())
-                elif op == 'player_stats' and gid in GAMES:
-                    # A dedicated server's counts (server_stats.cpp): only a server we trust counts (player_stats.py).
-                    trusted = GAMES[gid].get('official') or getattr(self.args, 'player_stats_from', '') == 'all'
-                    if trusted:
-                        PLAYER_STATS.add(m.get('rows'))
-                elif op == 'leaderboard' and ('sort' in m or 'period' in m or 'me' in m):
-                    # Leaderboards (game_menu_progress.inc): a board by any stat and period, with the asker's own row.
-                    board = PLAYER_STATS.board(str(m.get('sort', 'score')), str(m.get('period', 'all')), 50,
-                                               str(m.get('me', ''))[:15], LEADERBOARD)
+                elif op == 'career_voucher' and not CAREERS:
+                    # A LAN backend: a player's note goes to its servers' games, which ask the main backend (careers.cpp).
+                    for g in list(GAMES.values()):
+                        if isinstance(g.get('gmhost'), RemoteHost) and len(line) < 2000:
+                            tell_kind(g)
+                            g['gmhost'].career({k: str(m.get(k, '')) for k in ('op', 'key', 'signed', 'sig')})
+                    said = {'op': 'career_voucher', 'ok': True, 'counts': LAN_COUNTS}
+                    if LAN_NOW is not None:  # a player's PC with a wrong clock signs its note again by this
+                        said['now'] = int(time.time() + LAN_NOW)
+                    writer.write((json.dumps(said) + '\n').encode())
+                elif str(op).startswith('career_') and not CAREERS:
+                    writer.write((json.dumps({'op': op, 'ok': False, 'found': False, 'why': 'off'}) + '\n').encode())
+                elif op == 'career_link':
+                    # A LAN match's server (careers.cpp), or a player's game with results of one: not listed, only counts.
+                    linked = {'N': str(m.get('name', ''))[:48], 'from': address, 'P': 'lan', 'preset': 'classic', 'listed': False}
+                    linked['original_match'] = m.get('kind') == 'classic'
+                    linked['hidden_why'] = self.check.block_reason('', address, '', '') if self.check else ''
+                    writer.write((json.dumps({'op': 'career_link', 'ok': True, 'now': int(time.time())}) + '\n').encode())
+                elif op in ('career_put', 'career_voucher') and linked:
+                    if op == 'career_put':
+                        reply = {'op': 'career_ok', 'stream': str(m.get('stream', ''))[:40], 'n': m.get('n', 0), 'why': 'blocked'} \
+                            if career_refused(linked) else careers('put', m, linked, career_kind(linked))
+                    else:
+                        reply = careers('voucher', m, career_kind(linked), ed25519.verify, address) or \
+                            {'op': 'career_voucher', 'ok': False, 'why': 'busy'}
+                    if reply and (op != 'career_put' or await careers_on_disk()):  # (else the server sends it again)
+                        writer.write((json.dumps(reply) + '\n').encode())
+                elif op == 'career_put' and gid in GAMES:
+                    # What the players of a server earned since its last message (server_stats.cpp, careers.cpp).
+                    why = career_refused(GAMES[gid])
+                    if why:
+                        reply = {'op': 'career_ok', 'stream': str(m.get('stream', ''))[:40], 'n': m.get('n', 0), 'why': 'blocked'}
+                    else:
+                        reply = careers('put', m, GAMES[gid], career_kind(GAMES[gid]))
+                    if reply and await careers_on_disk():
+                        writer.write((json.dumps(reply) + '\n').encode())
+                elif op == 'career_voucher' and gid in GAMES:
+                    # A LAN match's player (career_desk.py): their career, for the match's server.
+                    reply = careers('voucher', m, career_kind(GAMES[gid]), ed25519.verify, address)
+                    if reply:
+                        writer.write((json.dumps(reply) + '\n').encode())
+                elif op == 'career_board':
+                    board = careers('board', m, key_of_name) or {'op': 'career_board', 'rows': [], 'total': 0, 'why': 'busy'}
                     board['rows'] = with_tags(board['rows'])
                     if 'me' in board:
                         board['me'] = with_tags([board['me']])[0]
+                    writer.write((json.dumps(board) + '\n').encode())
+                elif op == 'career_card':
+                    card = careers('card', m.get('name', ''), m.get('set'), key_of_name) or {'op': op, 'found': False, 'why': 'busy'}
+                    writer.write((json.dumps(card) + '\n').encode())
+                elif op in ('career_me', 'career_look', 'career_claim', 'career_report'):
+                    # Signed by the player's account key: their own record, and the original records they claim.
+                    got = check_signed(m, op)
+                    want = {'career_me': 1, 'career_look': 2, 'career_claim': 2, 'career_report': 3}[op]
+                    if not got or len(got[1]) != want:
+                        reply = {'op': op, 'ok': False, 'found': False, 'why': 'bad'}
+                    elif op == 'career_me':
+                        reply = careers('me', got[0], got[1][0])
+                    elif op == 'career_look':
+                        reply = careers('look', got[1][0], got[1][1], address)
+                    elif op == 'career_claim':
+                        reply = careers('claim', got[0], *got[1])
+                    else:
+                        reply = careers('report', got[0], *got[1])
+                    reply = reply or {'op': op, 'ok': False, 'found': False, 'why': 'busy'}
+                    writer.write((json.dumps(reply) + '\n').encode())
+                elif op == 'leaderboard':
+                    # A game from before 0.4.8.13 (and the website): the Classic board, in the shape it reads.
+                    board = CAREERS and careers('board', dict(m, set='classic', original=False), key_of_name) or {'rows': [], 'total': 0}
+                    board['rows'] = with_tags(board['rows'])
                     writer.write((json.dumps(dict(board, op='leaderboard')) + '\n').encode())
                 elif op == 'achievement_share':
                     # Achievements (game_menu_progress.inc): how many players with an account have each one. Counts
@@ -2647,14 +2746,6 @@ class Registry:
                             if type(i) is int and 0 < i < 1000:
                                 have[str(i)] = have.get(str(i), 0) + 1
                     writer.write((json.dumps({'op': 'achievement_share', 'players': players, 'have': have}) +
-                                  '\n').encode())
-                elif op == 'player_card':
-                    # Stats & Rewards, and a leaderboard row's card: one player's record (counts only, by name).
-                    card = PLAYER_STATS.card(str(m.get('name', ''))[:15], LEADERBOARD)
-                    writer.write((json.dumps(dict(card, op='player_card')) + '\n').encode())
-                elif op == 'leaderboard':
-                    rows, total = leaderboard_top()
-                    writer.write((json.dumps({'op': 'leaderboard', 'rows': with_tags(rows), 'total': total}) +
                                   '\n').encode())
                 elif op == 'reserve' and maintenance_now(address):
                     # Maintenance mode (maintenance_now): every join refused with its text, whatever server was picked.
@@ -3340,6 +3431,9 @@ def _listing_row(g):
             # The Christmas event now (15 Dec 2026): a game from then lists it under the Christmas Event card only; an
             # older game takes it by "event" as before (the event server is a Reborn Operations one).
             'christmas': bool(g.get('christmas')) and not g.get('hidden'),
+            # The stats a match there counts for: 'classic' or 'reborn' (careers.py); 'none' where nothing is recorded (its
+            # counts are refused, or this backend keeps no careers): the game says so in the match.
+            'counts': 'none' if career_refused(g) or not CAREERS and LAN_COUNTS == 'no' else career_kind(g),
             # The owner's event tag (18 Dec 2026, manager.py tag): "event" or "community", '' none. A game before
             # 0.4.8.12 does not read it and lists the server as before. Never a hidden server's, as for christmas.
             'event_tag': '' if g.get('hidden') else g.get('event_tag', ''),
@@ -3355,7 +3449,7 @@ def public(g):
     return {k: v for k, v in g.items()
             if k not in ('host', 'gmhost', 'XNKID', 'XNKEY', 'XNADDR', 'map', 'mode', 'night', 'daybreak', 'region', 'tick',
                          'event', 'times', 'next_time',
-                         'server_version', 'local', 'hidden', 'from', 'host_key', 'build_digest', 'promoted',
+                         'server_version', 'local', 'hidden', 'hidden_why', 'match_mode', 'counts_as', 'from', 'host_key', 'build_digest', 'promoted',
                          'status_at', 'bots', 'has_bots', 'preset', 'preset_why', 'trust_paused', 'trust_said',
                          'pinned', 'pin_note', 'pin_until', 'event_tag')}
 
@@ -3449,11 +3543,18 @@ async def main():
     ap.add_argument('--bot-data-every', type=float, default=600.0,
                     help='seconds between two merges of the bot data (only when something came in)')
     ap.add_argument('--log', default='runs/plasma.log')
-    ap.add_argument('--leaderboard', default='', help="a file keeping the players' totals (our Leaderboards)")
-    ap.add_argument('--player-stats', default='',
-                    help="a file keeping each player's stats as the servers count them (server/player_stats.py)")
-    ap.add_argument('--player-stats-from', default='official', choices=('official', 'all'),
-                    help="whose counts are kept: official servers only, or every server (a test backend)")
+    ap.add_argument('--leaderboard', default='', help='unused since 0.4.8.13 (--careers)')
+    ap.add_argument('--careers', default='',
+                    help="the players' careers, Classic and Reborn (careers.py, one SQLite file; empty: not kept here)")
+    ap.add_argument('--careers-main', default='', help="a LAN backend: the main backend's registry (host:port) its servers "
+                    'send the careers to, so the players are told when it cannot be reached')
+    ap.add_argument('--careers-second', default='',
+                    help='a folder for a second copy of every backup of the careers (career_backup.py): another disk')
+    ap.add_argument('--careers-backup-every', type=float, default=3600.0, help='seconds between two backups of the careers')
+    ap.add_argument('--career-archive', default='',
+                    help='our copy of the original records players can claim (tools/stats_archive_import.py; empty: no claims)')
+    ap.add_argument('--player-stats', default='', help='unused since 0.4.8.13 (--careers)')
+    ap.add_argument('--player-stats-from', default='', help='unused since 0.4.8.13')
     ap.add_argument('--accounts', default='',
                     help="a file keeping the players' accounts (Protect your name: protected names and progress)")
     ap.add_argument('--team-names', default='',
@@ -3466,24 +3567,19 @@ async def main():
                          "and hours played; totals only, ids kept hashed)")
     ap.add_argument('--stats-save-every', type=float, default=30.0,
                     help='seconds between two writes of the stats file (only when something changed)')
-    ap.add_argument('--test-progression', action='store_true',
-                    help='store rank and achievement IDs submitted by local test clients')
     ap.add_argument('--seconds', type=int, default=0, help='stop after this many seconds (0: run until stopped)')
     ap.add_argument('--stop-on-stdin-eof', action='store_true', help='stop when the launcher closes its input pipe')
     args = ap.parse_args()
-    if args.test_progression and (args.host != '127.0.0.1' or
-                                  args.registry_host not in ('', '127.0.0.1')):
-        ap.error('--test-progression requires a loopback backend and registry')
-    global LEADERBOARD_FILE
-    LEADERBOARD_FILE = args.leaderboard or None
-    if LEADERBOARD_FILE and os.path.exists(LEADERBOARD_FILE):
-        try:
-            for e in json.load(open(LEADERBOARD_FILE, encoding='utf-8')):
-                LEADERBOARD[str(e['name']).lower()] = e
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
     global ACCOUNTS_FILE
     ACCOUNTS_FILE = args.accounts or None
+    vault, healed = None, []
+    if args.careers:
+        import career_backup  # (sqlite3: only the main backend needs it)
+        vault = career_backup.Vault(args.careers, args.accounts, args.careers_second, healed.append)
+        try:
+            vault.heal()  # a damaged database or accounts file comes from the newest good backup, before it is opened
+        except (OSError, career_backup.Bad) as e:
+            healed.append('careers: THE FILES COULD NOT BE LOOKED AT: %r' % e)
     if ACCOUNTS_FILE and os.path.exists(ACCOUNTS_FILE):
         load_accounts(ACCOUNTS_FILE)
     if args.team_names:
@@ -3493,8 +3589,7 @@ async def main():
     keep_team_names()
     STATS.path = args.stats or None
     STATS.load()
-    global PLAYER_STATS
-    PLAYER_STATS = player_stats.PlayerStats(args.player_stats or None)
+    global CAREERS
     for n, address in enumerate(args.game, 1):
         host, port = address.rsplit(':', 1)
         GAMES[str(n)] = {'GID': str(n), 'LID': '1', 'I': host, 'P': int(port), 'HU': n, 'HN': 'bf1943-server-%d' % n,
@@ -3549,11 +3644,109 @@ async def main():
             bans_task = asyncio.ensure_future(watch_network_bans(gate_note))
         accounts_task = asyncio.ensure_future(keep_accounts_saved(max(0.5, args.accounts_save_every)))
         stats_task = asyncio.ensure_future(keep_stats_saved(max(0.5, args.stats_save_every)))
-        async def keep_player_stats_saved():  # each player's stats (player_stats.py), when something changed
+        async def main_reached():
+            global LAN_COUNTS, LAN_NOW
+            host, _, port = args.careers_main.rpartition(':')
             while True:
-                await asyncio.sleep(10)
-                PLAYER_STATS.save(force=True)
-        player_stats_task = asyncio.ensure_future(keep_player_stats_saved())
+                try:
+                    r, w = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 5)
+                    try:
+                        w.write(b'{"op": "career_link", "name": "LAN backend"}\n')
+                        said = json.loads(await asyncio.wait_for(r.readline(), 5) or b'{}')
+                    finally:
+                        w.close()
+                    LAN_COUNTS = 'yes' if said.get('ok') else 'later'
+                    LAN_NOW = int(said['now']) - time.time() if 'now' in said else None
+                except (OSError, ValueError, TypeError, AttributeError, asyncio.TimeoutError):
+                    LAN_COUNTS = 'later'
+                await asyncio.sleep(30)
+        reach_task = asyncio.ensure_future(main_reached()) if args.careers_main and not args.careers else None
+        careers_task = None
+        if args.careers:
+            global ed25519
+            import career_desk  # (sqlite3: only the main backend needs it)
+            import ed25519
+
+        def careers_open():
+            """The careers' database opened. One that does not open is no reason for nobody to play: tried again every minute, and
+            the servers keep what is earned meanwhile."""
+            global CAREERS
+            try:
+                desk = CAREERS or career_desk.Desk(args.careers, args.career_archive, gate_note)
+                if CAREERS:
+                    desk.open()
+                with desk.c.step():  # (one write to the disk for all of them)
+                    for acct in ACCOUNTS.values():
+                        if acct.get('name'):
+                            desk.protected(acct['key'], acct['name'])
+                CAREERS = desk
+            except Exception as e:
+                gate_note('careers: THE DATABASE DOES NOT OPEN: %r' % e)
+        if args.careers:
+            careers_open()
+
+        def careers_restore(name=''):
+            """The database as in a backup, while the backend runs: nothing else happens meanwhile."""
+            try:
+                return vault.restore(name, close=CAREERS.c.close if CAREERS else lambda: None)
+            finally:
+                try:
+                    CAREERS.c.db.execute('select 1')
+                except Exception:  # closed for it: whatever is there now is opened
+                    careers_open()
+
+        async def careers_kept():
+            """A checked backup now and every hour, a restore when a person asks for one (career_backup.py), and once a day
+            what waited too long goes."""
+            backup_at = daily_at = 0
+            opened_at = tidy_at = time.monotonic()
+            looked_at = -600.0
+            while True:
+                try:
+                    request = vault.asked()
+                    if request:
+                        try:
+                            ok, text = True, careers_restore(str(request.get('name') or ''))
+                        except career_backup.Bad as e:
+                            ok, text = False, str(e)
+                        gate_note('careers: %s: %s' % ('RESTORED on request' if ok else 'a restore was asked for and not done', text))
+                        vault.told(request, ok, text)
+                    now = time.monotonic()
+                    if not CAREERS:
+                        if now - opened_at >= 60:
+                            opened_at = now
+                            careers_open()
+                        await asyncio.sleep(1)
+                        continue
+                    if backup_at and CAREERS_WRONG[0] and now - backup_at >= 30 and now - looked_at >= 600:
+                        CAREERS_WRONG[0], backup_at, looked_at = 0.0, 0, now  # it failed a question: looked at now, not in an hour
+                    if not backup_at or now - backup_at >= args.careers_backup_every:
+                        backup_at = now
+                        try:
+                            name = await asyncio.to_thread(vault.make)
+                            gate_note('careers: backup %s made' % name)
+                        except career_backup.Bad as e:
+                            gate_note('careers: THE BACKUP FAILED: %s' % e)
+                            wrong = await asyncio.to_thread(career_backup.damage, vault.careers)
+                            if wrong:
+                                gate_note('careers: THE DATABASE IS DAMAGED: %s' % wrong)
+                                gate_note('careers: RESTORED: ' + careers_restore())
+                    if now - tidy_at >= 60:  # (claims and sign ins, on a day without a match)
+                        tidy_at = now
+                        await careers_on_disk()
+                    if not daily_at or now - daily_at >= 86400:
+                        daily_at = now
+                        CAREERS.daily()
+                except Exception as e:  # never the end of the backups
+                    gate_note('careers: the upkeep stumbled: %r' % e)
+                await asyncio.sleep(1)
+        for text in healed:
+            gate_note(text)
+        if vault:
+            vault.note = gate_note
+            careers_task = asyncio.ensure_future(careers_kept())
+        gate_note('careers: %s%s' % (args.careers or 'not kept here',
+                                     ', original records can be claimed' if CAREERS and CAREERS.c.archive else ''))
         log.write('%s accounts: %d%s\n' % (time.strftime('%H:%M:%S'), len(ACCOUNTS),
                                              ' (%s)' % ACCOUNTS_FILE if ACCOUNTS_FILE else ' (kept in memory only)'))
         log.write('%s team names: %s\n' % (time.strftime('%H:%M:%S'),
@@ -3581,10 +3774,13 @@ async def main():
             bans_task.cancel()
         accounts_task.cancel()
         stats_task.cancel()
-        player_stats_task.cancel()
+        for t in (careers_task, reach_task):
+            if t:
+                t.cancel()
         save_accounts()
         STATS.save()
-        PLAYER_STATS.save(force=True)
+        if CAREERS:
+            CAREERS.c.close()
 
 
 if __name__ == '__main__':

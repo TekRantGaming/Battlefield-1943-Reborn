@@ -1,8 +1,7 @@
 // Each player's stats on our dedicated server (server_stats.h).
 //
-// The counts are kept by player name, added up between two of the server's status beats (gm_host.cpp, every 5 s) and
-// sent then as one message; the backend (server/player_stats.py) adds them to each player's all time, month and week
-// totals and keeps them only from servers it trusts (official ones).
+// What the original game does not count itself (kills with each kind of vehicle, time in each kit, bots killed, ...): kept by
+// player name and taken every 10 s by careers.cpp, which sends them with the original's own values as "r_..." counters.
 //
 // Where they come from: the game's own bookkeeping on the server, read from the generated code on 16 Nov 2026
 // (docs/STATS.md). Every hook below acts on the dedicated server only (players' games run the same code).
@@ -16,10 +15,12 @@
 // A player the game marks at +532 (it gets no score record) is left out. The best kill streak is counted here.
 
 #include "server_stats.h"
+#include "careers.h"
 #include "xmas_coral.h"
 #include "xmas_presents.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -43,8 +44,9 @@
 
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DEFINE_STRING(bf_stats_file, "", "BF1943/Server",
-                      "Each player's stats: the file their counts go to every 5 s, one JSON line each, for the server's "
-                      "host to send to the backend (gmhost.py --stats-file; the server manager sets both)");
+                      "The players' careers: the file the messages for the backend go to, one JSON line each, for the "
+                      "server's host to send (gmhost.py --stats-file; the server manager sets both). The backend's "
+                      "lines come back in the same name with .in");
 
 namespace bf1943 {
 std::string CurrentMapTitle();  // server_rotation.cpp
@@ -57,10 +59,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 struct Counts {
-  std::map<std::string, long long> n;  // player_stats.py COUNTS
+  std::map<std::string, long long> n;
   int streak = 0;                      // kills since the last death (this life)
   int best = 0;                        // the best streak since the last message
-  double score = 0;                    // points not sent yet (fractions, and a team kill's minus)
 };
 // A player's life: the kit since the spawn, the vehicle since getting in.
 struct Life {
@@ -78,12 +79,6 @@ void AddLocked(const std::string& name, const std::string& what, long long n) {
   if (g_players.size() >= 256 && !g_players.count(name)) return;  // (a guard: names leave the table, above)
   Counts& c = g_players[name];
   c.n[what] += n;
-  if (what == "kills") {
-    c.streak += int(n);
-    c.best = std::max(c.best, c.streak);
-  } else if (what == "deaths") {
-    c.streak = 0;
-  }
 }
 
 // Whole seconds from `since` to `now` into `what`; `since` moves on by them.
@@ -116,15 +111,6 @@ std::string MapKey(const std::string& title) {
   if (t.find("guadal") != std::string::npos) return "guadalcanal";
   if (t.find("coral") != std::string::npos) return "coral";
   return "";
-}
-
-std::string Quote(const std::string& s) {
-  std::string out = "\"";
-  for (char c : s) {
-    if (c == '"' || c == '\\') out += '\\';
-    if (static_cast<unsigned char>(c) >= 32) out += c;
-  }
-  return out + "\"";
 }
 
 // ---- guest memory
@@ -207,56 +193,76 @@ void server_stats::Add(const std::string& name, const char* what, long long n) {
   AddLocked(name, what, n);
 }
 
-std::string TakeServerStatsMessage(const std::string& map) {
-  if (!REXCVAR_GET(server)) return {};
-  std::map<std::string, Counts> taken;
-  {
-    std::lock_guard lock(g_mutex);
-    const auto now = Clock::now();
-    for (auto& [name, l] : g_lives) TimeSoFar(name, l, now);  // the lives still going, so far
-    for (auto& [name, c] : g_players) {
-      if (c.score >= 1) {
-        const long long whole = (long long)c.score;
-        c.n["score"] += whole, c.score -= double(whole);
-      }
-      if (c.n.empty()) continue;
-      taken[name] = c;
-      c.n.clear(), c.best = c.streak;  // the streak goes on in this life
-    }
-    // A name with nothing left to send that is no longer on the server is dropped (opt-server, 14 Dec 2026): the table
-    // kept every name the process ever saw, the bots' too, and refused new ones past its cap, so on a busy server the
-    // newest players' kills, deaths, times and wins were never sent once it had seen that many names.
-    for (auto it = g_players.begin(); it != g_players.end();) {
-      if (it->second.n.empty() && !g_lives.count(it->first))  // (a whole score was taken above)
-        it = g_players.erase(it);
-      else
-        ++it;
-    }
-  }
-  if (taken.empty()) return {};
-  const std::string key = MapKey(map);
-  std::string rows;
-  for (const auto& [name, c] : taken) {
-    std::string row = "{\"name\": " + Quote(name);
-    if (!key.empty()) row += ", \"map\": \"" + key + "\"";
-    for (const auto& [k, v] : c.n) row += fmt::format(", \"{}\": {}", k, std::min(v, 100000LL));
-    if (c.best > 0) row += fmt::format(", \"streak\": {}", c.best);
-    rows += (rows.empty() ? "" : ", ") + row + "}";
-  }
-  return "{\"op\": \"player_stats\", \"rows\": [" + rows + "]}";
+std::string server_stats::MapNow() {
+  if (const std::string title = CurrentMapTitle(); !title.empty()) return MapKey(title);
+  // No rotation: the one map the server was started with (--cl="-dedicated -level Levels/Iwo_Jima_s").
+  static const std::string started = [] {
+    const std::string line = rex::cvar::GetFlagByName("cl");
+    const size_t at = line.find("-level ");
+    return at == std::string::npos ? std::string() : MapKey(line.substr(at + 7));
+  }();
+  return started;
 }
 
-void ServerStatsTick() {
-  static Clock::time_point last{};
+std::map<std::string, std::map<std::string, long long>> server_stats::TakeCounts() {
+  std::map<std::string, std::map<std::string, long long>> taken;
+  const std::string map = MapNow();
+  std::lock_guard lock(g_mutex);
   const auto now = Clock::now();
-  if (now - last < std::chrono::seconds(5)) return;
-  last = now;
+  for (auto& [name, l] : g_lives) TimeSoFar(name, l, now);  // the lives still going, so far
+  for (auto& [name, c] : g_players) {
+    if (c.n.empty()) continue;
+    if (const auto secs = c.n.find("seconds"); secs != c.n.end()) {
+      if (!map.empty()) c.n["map_" + map] = secs->second;
+      c.n.erase(secs);  // (the game's own "time" counts the whole time)
+    }
+    if (c.best > 0) c.n["streak"] = c.best;
+    taken[name] = std::move(c.n);
+    c.n.clear(), c.best = c.streak;  // the streak goes on in this life
+  }
+  // A name with nothing left to send that is no longer on the server is dropped (opt-server, 14 Dec 2026).
+  for (auto it = g_players.begin(); it != g_players.end();)
+    it = it->second.n.empty() && !g_lives.count(it->first) ? g_players.erase(it) : std::next(it);
+  return taken;
+}
+
+// The server manager's servers: careers.cpp's messages go by a file to our host (gmhost.py --stats-file), and the backend's
+// lines come back in <file>.in.
+static std::atomic<uintmax_t> g_from{UINTMAX_MAX};  // what was in <file>.in as this process began is an earlier run's
+void careers::StatsFileFromHere() {
   const std::string file = REXCVAR_GET(bf_stats_file);
   if (file.empty() || !REXCVAR_GET(server)) return;
-  const std::string line = TakeServerStatsMessage(CurrentMapTitle());
+  std::error_code ec;
+  const uintmax_t size = std::filesystem::file_size(file + ".in", ec);
+  g_from = ec ? 0 : size;
+}
+void StatsFileTurn() {  // once a second, on the careers' own thread
+  const std::string file = REXCVAR_GET(bf_stats_file);
+  if (file.empty() || !REXCVAR_GET(server)) return;
+  std::error_code ec;
+  static uintmax_t read_to = g_from.load();
+  const std::string back = file + ".in";
+  const uintmax_t size = std::filesystem::file_size(back, ec);
+  if (read_to == UINTMAX_MAX) read_to = ec ? 0 : size;
+  if (!ec && size < read_to) read_to = 0;
+  if (!ec && size > read_to) {
+    std::ifstream f(back, std::ios::binary);
+    f.seekg(std::streamoff(read_to));
+    std::string text(size_t(std::min<uintmax_t>(size - read_to, 1u << 20)), '\0');
+    f.read(text.data(), std::streamsize(text.size()));
+    text.resize(size_t(std::max<std::streamsize>(0, f.gcount())));
+    const size_t whole = text.rfind('\n') + 1;
+    read_to += whole;
+    for (size_t at = 0; at < whole;) {
+      const size_t nl = text.find('\n', at);
+      careers::HostLine(text.substr(at, nl - at));
+      at = nl + 1;
+    }
+  }
+  if (careers::OwnLink()) return;
+  const std::string line = careers::NextMessage();
   if (line.empty()) return;
   // Kept small: past 1 MB the file starts again (the host reads from its start when it shrinks).
-  std::error_code ec;
   const bool fresh = std::filesystem::file_size(file, ec) > (1u << 20) && !ec;
   std::ofstream f(file, fresh ? std::ios::trunc : std::ios::app);
   f << line << '\n';
@@ -288,10 +294,12 @@ void NoteOnServer(const uint8_t* base, const std::vector<uint32_t>& players) {
 
 // ---- the hooks
 
-// Set while the game handles a kill whose victim is a bot (the server thread's, as the awards it gives meanwhile).
-bool g_bot_victim = false;
 // Set while a mode's own kill runs (server_stats::ModeKill): its awards and its death are not the player's.
 thread_local int g_mode_kill = 0;
+// While a melee kill of an enemy is handled (dog tags, below): the player who gets the tag, and whether the kill earned anything
+// (one from inside the own base earns nothing, the original's rule against camping).
+thread_local std::string g_tag_for;
+thread_local bool g_tag_earned = false;
 namespace bf1943::server_stats {
 ModeKill::ModeKill() { ++g_mode_kill; }
 ModeKill::~ModeKill() { --g_mode_kill; }
@@ -316,6 +324,7 @@ REX_HOOK_RAW(sub_823F8960) {
       const double points = ctx.f1.f64;
       const std::string label = Squash(Eastl(base, ctx.r6.u32));
       const char* what = nullptr;
+      if (label == "pestringformeleekill") g_tag_earned = true;
       if (label == "meleekill") what = "melee";
       else if (label == "killassist" || label == "squadkillassist") what = "assists";
       else if (label == "flagcapture" || label == "capturedcapturepoint") what = "captures";
@@ -323,8 +332,6 @@ REX_HOOK_RAW(sub_823F8960) {
       else if (label.find("repair") != std::string::npos) what = "repairs";
       else if (label.find("healing") != std::string::npos) what = "heals";
       std::lock_guard lock(g_mutex);
-      if (g_bot_victim) what = nullptr;  // a bot's death: no score, no counts (the kill counts as a bot kill)
-      if (!g_bot_victim && std::isfinite(points) && std::abs(points) < 10000) g_players[name].score += points;
       if (what) AddLocked(name, what, 1);
       static std::set<std::string> logged;
       if (logged.size() < 64 && logged.insert(label).second)
@@ -332,6 +339,96 @@ REX_HOOK_RAW(sub_823F8960) {
     }
   }
   __imp__sub_823F8960(ctx, base);
+}
+
+// Dog tags for melee kills: in the original's code, never given; on for Reborn's matches (TekRantGaming, 22 Dec 2026), off for
+// Classic's. The kill handler gives the killer "dogt", the victim "dogr",
+// points for the victim's rank and tells both games, when the weapon is a member of the category pointsystemparams names
+// ("melee"), and that one lists its weapons only in categories of its own (knife, bayonets, wrenches, sword: + 56), none in
+// itself (+ 76). While a kill with one of those is handled, the parameters (+ 456) name the weapon's own category.
+// A bot has no record, so the handler gives nothing for one but the 3 points; the message for it is ours (GiveBotTag).
+struct MeleeTags {
+  uint8_t* base;
+  uint32_t slot = 0, was = 0;
+  MeleeTags(uint8_t* b, uint32_t scoring, uint32_t weapon) : base(b) {
+    if (!REXCVAR_GET(server) || !On() || !Readable(scoring, 4)) return;
+    const uint32_t params = L32(base, scoring), melee = Readable(params, 460) ? L32(base, params + 456) : 0;
+    const std::string name = Eastl(base, weapon);
+    if (!melee || name.empty() || !Readable(melee, 96)) return;
+    const uint32_t n = L32(base, melee + 68), list = L32(base, melee + 72);
+    for (uint32_t i = 0; i < n && i < 32 && Readable(list + i * 4, 4); ++i) {
+      const uint32_t kind = L32(base, list + i * 4);
+      if (!Readable(kind, 96)) continue;
+      for (uint32_t m = L32(base, kind + 84), end = L32(base, kind + 88); m < end && Readable(m, 12); m += 12)
+        if (Eastl(base, m) == name) {
+          slot = params + 456, was = melee;
+          Put(slot, kind);
+          return;
+        }
+    }
+  }
+  ~MeleeTags() {
+    if (slot) Put(slot, was);
+  }
+  void Put(uint32_t a, uint32_t v) {
+    for (int i = 0; i < 4; ++i) base[a + i] = uint8_t(v >> (24 - 8 * i));
+  }
+  static bool On() {
+    return g_mode_kill == 0 && bf1943::careers::Reborn();
+  }
+};
+
+void CallAt(PPCContext& ctx, uint8_t* base, uint32_t target) { REX_CALL_INDIRECT_FUNC(target); }
+
+// The dog tag a player just took is counted by its metal, from the victim's rank as the original's message has it (the words
+// "from rank 10" and "from rank 20" on the Medals page).
+REX_EXTERN(__imp__sub_8239DD30);  // r3 a player's connection, r4 the other's name, r5 their rank, r6: 1 taken, 0 lost
+REX_HOOK_RAW(sub_8239DD30) {
+  if (REXCVAR_GET(server)) {
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_TAG_RANKS=9,10,...: the ranks of the players whose tags are taken, in turn (tests).
+    static const std::string ranks = [] { const char* v = std::getenv("BF_DEV_TAG_RANKS"); return std::string(v ? v : ""); }();
+    static size_t at = 0;
+    if (!ranks.empty() && ctx.r6.u32 == 1) {
+      ctx.r5.s64 = std::atoi(ranks.c_str() + at);
+      at = ranks.find(',', at) == std::string::npos ? 0 : ranks.find(',', at) + 1;
+    }
+#endif
+    if (ctx.r6.u32 == 1 && !g_tag_for.empty()) {
+      const int rank = ctx.r5.s32;
+      std::lock_guard lock(g_mutex);
+      if (rank >= 20) AddLocked(g_tag_for, "tag_gold", 1);
+      else if (rank >= 10) AddLocked(g_tag_for, "tag_silver", 1);
+      else AddLocked(g_tag_for, "tag_bronze", 1);
+      static int logged = 0;
+      if (logged++ < 20) REXLOG_INFO("BF server stats: a dog tag taken, of a rank {} player", rank);
+    }
+  }
+  __imp__sub_8239DD30(ctx, base);
+}
+
+// A bot's dog tag: bronze, with the original's message, counted apart from the players' ones.
+REX_EXTERN(sub_823EEA10);
+void GiveBotTag(PPCContext& ctx, uint8_t* base, uint32_t scoring, uint32_t killer, uint32_t bot) {
+  const std::string name = PlayerName(base, killer);
+  if (name.empty() || !Readable(killer, 4) || !Readable(L32(base, killer), 48) || AnyPlayerName(base, bot).empty()) return;
+  {
+    std::lock_guard lock(g_mutex);
+    AddLocked(name, "bottags", 1);
+    static int logged = 0;
+    if (logged++ < 20) REXLOG_INFO("BF server stats: a dog tag taken, of a bot");
+  }
+  const PPCContext saved = ctx;
+  ctx.r1.u64 = ctx.r1.u32 - 512;
+  ctx.r3.u64 = killer;
+  CallAt(ctx, base, L32(base, L32(base, killer) + 44));  // its index
+  ctx.r4.u64 = ctx.r3.u32, ctx.r3.u64 = scoring;
+  sub_823EEA10(ctx, base);  // its connection
+  if (ctx.r3.u32) {
+    ctx.r4.u64 = bot + 24, ctx.r5.u64 = 0, ctx.r6.u64 = 1;
+    __imp__sub_8239DD30(ctx, base);
+  }
+  ctx = saved;
 }
 
 REX_EXTERN(__imp__sub_82409708);
@@ -343,23 +440,22 @@ REX_HOOK_RAW(sub_82409708) {
     const std::string vname = PlayerName(base, victim);
     const auto now = Clock::now();
     std::lock_guard lock(g_mutex);
-    // A bot killed is no kill for the stats and no score (the user, 18 Nov 2026: "We also don't want bot kills to
-    // count toward player's overall service record score. There should be a dedicated Bots counter"): it counts as
-    // a bot kill, and the awards the game gives for it while handling this kill add no score (g_bot_victim).
-    if (!kname.empty() && killer != victim && bf1943::BotIsPlayer(victim)) AddLocked(kname, "botkills", 1);
-    if (!kname.empty() && killer != victim && !bf1943::BotIsPlayer(victim)) {
-      if (!vname.empty() && L32(base, killer + 48) == L32(base, victim + 48)) {
-        AddLocked(kname, "teamkills", 1);
-      } else {
-        AddLocked(kname, "kills", 1);
+    // Players and bots are counted apart (TekRantGaming, 22 Dec 2026: "you can see how many real players you killed, how many
+    // bots"), and so is the streak of kills. Headshots and kills from a vehicle are of both, as the original's medals for them.
+    if (!kname.empty() && killer != victim) {
+      const bool bot = bf1943::BotIsPlayer(victim);
+      if (bot) AddLocked(kname, "botkills", 1);
+      if (L32(base, killer + 48) != L32(base, victim + 48)) {  // (the game's own "teamkills" counts those)
+        if (!bot) g_players[kname].best = std::max(g_players[kname].best, ++g_players[kname].streak);
         if (headshot) AddLocked(kname, "headshots", 1);
         if (auto it = g_lives.find(kname); it != g_lives.end() && it->second.vehicle)
           AddLocked(kname, std::string("vk_") + it->second.vehicle, 1);
       }
     }
-    // A death to a bot is no death for the stats either (a player's K/D stays the players' own).
+    // A death to a bot is no death for the stats either (a player's K/D stays the players' own), but it ends a streak.
+    if (!vname.empty() && killer && bf1943::BotIsPlayer(killer)) AddLocked(vname, "botdeaths", 1), g_players[vname].streak = 0;
     if (!vname.empty() && !(killer && bf1943::BotIsPlayer(killer))) {
-      if (g_mode_kill == 0) AddLocked(vname, "deaths", 1);
+      if (g_mode_kill == 0) g_players[vname].streak = 0;
       if (killer == victim && g_mode_kill == 0) AddLocked(vname, "suicides", 1);
       CloseLife(vname, g_lives[vname], now);
     }
@@ -400,9 +496,14 @@ REX_HOOK_RAW(sub_82409708) {
     }
   }
   bf1943::BotsNoteKill(ctx, base, ctx.r4.u32, ctx.r5.u32);  // where it happened: what the bots learn
-  g_bot_victim = REXCVAR_GET(server) && bf1943::BotIsPlayer(ctx.r5.u32);
+  const uint32_t scoring = ctx.r3.u32, killer = ctx.r4.u32, victim = ctx.r5.u32;
+  const bool enemies = killer && victim && killer != victim && L32(base, killer + 48) != L32(base, victim + 48);
+  const MeleeTags tags(base, scoring, ctx.r7.u32);
+  if (tags.slot && enemies && !bf1943::BotIsPlayer(killer)) g_tag_for = PlayerName(base, killer);
+  g_tag_earned = false;
   __imp__sub_82409708(ctx, base);
-  g_bot_victim = false;
+  const bool taken = !std::exchange(g_tag_for, {}).empty() && g_tag_earned;
+  if (taken && bf1943::BotIsPlayer(victim)) GiveBotTag(ctx, base, scoring, killer, victim);
 }
 
 REX_EXTERN(__imp__sub_823F7518);
@@ -413,7 +514,6 @@ REX_HOOK_RAW(sub_823F7518) {
       const bool lost = (ctx.r5.u32 & 0xFF) != 0;
       std::lock_guard lock(g_mutex);
       AddLocked(name, "rounds", 1);
-      AddLocked(name, lost ? "losses" : "wins", 1);
       REXLOG_INFO("BF server stats: round over, {} {}", name, lost ? "lost" : "won");
     }
   }
@@ -423,6 +523,7 @@ REX_HOOK_RAW(sub_823F7518) {
 REX_EXTERN(__imp__sub_824144A0);
 REX_HOOK_RAW(sub_824144A0) {
   if (REXCVAR_GET(server)) {
+    bf1943::careers::NoteServer(ctx.r3.u32);
     const uint32_t ev = ctx.r4.u32;
     if (Plausible(ev) && Readable(ev, 192)) {
       const uint32_t type = L32(base, ev + 136);

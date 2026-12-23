@@ -424,6 +424,14 @@ def backend_registry():
     return (BACKEND_BIND or '127.0.0.1', REGISTRY_PORT)
 
 
+def stats_module():
+    """career_backup.py: the backups of the players' stats (sqlite3: loaded only on the main backend's machine)."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import career_backup
+    return career_backup
+
+
 def ask_backend(obj, timeout=10):
     """One request to the main backend's registry (one JSON line each way)."""
     address = backend_registry()
@@ -785,7 +793,9 @@ def event_files(s):
                 'coral': True, 'presents': True, 'frozen': True, 'ctf': False}
     # (Windows servers only for now: the Linux server's game has no CTF rules yet, bf/src/ctf.cpp.)
     if s.get('ctf') and WINDOWS and s.get('event') == 'reborn_ops' and 'guadalcanal' in (s.get('maps') or []):
-        return {'ctf': True}
+        # No time limit (18 Dec 2026, TekRantGaming: "there should be no timer"): only the official event's CTF has
+        # its 15 minutes; a community one ends on its captures.
+        return {'ctf': {'minutes': 0}}
     return None
 
 
@@ -1045,6 +1055,8 @@ def clean_config(raw):
     out['start_servers'] = raw.get('start_servers') is not False
     out['version_gate'] = raw.get('version_gate') is not False
     out['required_version'] = clean_text(raw.get('required_version'), 24)
+    # official: a folder for a second copy of every backup of the players' stats (career_backup.py), on another disk
+    out['stats_second'] = clean_text(raw.get('stats_second'), 240)
     # The shared bot data (bf/src/bots.cpp, server/botdata.py): bots start from the official servers' merged learning,
     # shipped with each update. On unless the owner turns it off (their bots then learn only from their own servers).
     out['shared_bot_data'] = raw.get('shared_bot_data') is not False
@@ -1201,6 +1213,22 @@ def spawn(args, env=None, cwd=None, output=None):
     finally:
         if output:
             out.close()
+
+
+def flush_careers(server_dir, wait=1.2):
+    """The players' last seconds onto the server's disk before it ends (bf/src/careers.cpp Worker takes the file away)."""
+    ask = os.path.join(server_dir, 'user', 'careers', 'flush')
+    try:
+        os.makedirs(os.path.dirname(ask), exist_ok=True)
+        with open(ask, 'w'):
+            pass
+        end = time.monotonic() + wait
+        while os.path.exists(ask) and time.monotonic() < end:
+            time.sleep(0.05)
+        if os.path.exists(ask):
+            os.remove(ask)
+    except OSError:
+        pass
 
 
 def stop_process(proc, grace=3.0):
@@ -1563,6 +1591,27 @@ class Manager:
             return 'official' if self.flags['main_backend'] else ''  # a second official machine: the main backend's
         return 'lan' if self.cfg['lan_only'] else ''
 
+    def stats_vault(self):
+        """The backups of the players' stats: only on the machine that runs the main backend."""
+        if self.own_backend() != 'official':
+            raise RuntimeError('The players\' stats are kept on the machine that runs the main backend.')
+        return stats_module().Vault(os.path.join(DATA, 'careers.db'), os.path.join(DATA, 'accounts.json'), self.cfg['stats_second'])
+
+    def stats_backups(self):
+        v = self.stats_vault()
+        return {'backups': [{k: x for k, x in b.items() if k != 'path'} for b in v.list()], 'folder': v.folder, 'second': v.second}
+
+    def stats_do(self, what, name):
+        """A backup now, or back to one ('' the newest good one)."""
+        v = self.stats_vault()
+        try:
+            text = 'Backup made: ' + v.make('hand') if what == 'backup' else 'Restored: ' + v.ask(name)
+        except Exception as e:
+            self.note('player stats: %s not done: %s' % (what, e))
+            raise RuntimeError(str(e))
+        self.note('player stats: ' + text)
+        return {'text': text}
+
     def public_address(self):
         return self.cfg['public_address'] or self.upnp.external or ''
 
@@ -1579,21 +1628,28 @@ class Manager:
             public = self.public_address()
             if mode == 'lan':
                 args.append('--lan')
+                if not BACKEND_BIND:  # what is played here counts too, through the main backend (see --bf_careers_backend)
+                    args += ['--careers-main', '%s:%d' % (self.cfg['backend'], REGISTRY_PORT)]
                 if public:
                     args += ['--theater-host', public]
             else:
                 if not os.path.exists(self.official_key()):
                     raise RuntimeError('This is the official server package, and official.key is not in %s. Copy it in '
                                        'from your own copy (it is never in a download).' % DATA)
-                # The players' accounts (Protect your name) and the leaderboard: kept in this package's data folder, so
-                # a restart of the backend loses neither.
+                # The players' accounts (Protect your name) and careers: kept in this package's data folder, so
+                # a restart of the backend loses nothing.
                 args += ['--theater-host', public or (lan_addresses() or ['127.0.0.1'])[0],
                          '--official-key-file', self.official_key(),
                          '--accounts', os.path.join(DATA, 'accounts.json'),
-                         '--leaderboard', os.path.join(DATA, 'leaderboard.json'),
                          # the website's totals (server/stats.py): players who joined a match, hours played
                          '--stats', os.path.join(DATA, 'stats.json'),
-                         '--player-stats', os.path.join(DATA, 'player_stats.json')]
+                         # the players' careers, Classic and Reborn (server/careers.py; career_backup.py), and our copy
+                         # of the original records they can claim, when it is there (tools/stats_archive_import.py)
+                         '--careers', os.path.join(DATA, 'careers.db')]
+                if self.cfg['stats_second']:
+                    args += ['--careers-second', self.cfg['stats_second']]
+                if os.path.exists(os.path.join(DATA, 'originals.db')):
+                    args += ['--career-archive', os.path.join(DATA, 'originals.db')]
                 if self.cfg['required_version']:
                     args += ['--required-version', self.cfg['required_version']]
                 elif self.cfg['version_gate']:
@@ -1675,8 +1731,11 @@ class Manager:
                  # Squad management (docs/SQUADS.md): the players' requests in, the answers out, through the host.
                  '--bf_squad_inbox=' + os.path.join(directory, 'squads'),
                  '--bf_squad_events=' + os.path.join(directory, 'squads.txt'),
-                 # Each player's stats (server_stats.cpp), for the host to send to the backend.
+                 # The players' careers (careers.cpp), for the host to send to the backend.
                  '--bf_stats_file=' + os.path.join(directory, 'stats.txt')]
+        if self.own_backend() == 'lan' and not BACKEND_BIND:
+            # LAN only: matches count too. The game asks the main backend itself, when there is internet.
+            game.append('--bf_careers_backend=%s:%d' % (self.cfg['backend'], REGISTRY_PORT))
         # The game simulates at the rate set here: the server's own, else the manager's.
         tick = s.get('tick') or self.cfg['tick']
         game.append('--bf_tick_rate=%d' % tick)
@@ -1802,6 +1861,8 @@ class Manager:
             for name in ('server.log', 'game.out'):
                 with contextlib.suppress(OSError):
                     os.replace(os.path.join(directory, name), os.path.join(directory, name + '.prev'))
+            with contextlib.suppress(OSError):  # the backend's lines for the last run's players (server_stats.cpp)
+                os.remove(os.path.join(directory, 'stats.txt.in'))
             for name in ('host.log', 'host.out'):
                 rotate_big(os.path.join(directory, name))
             state = self.run.setdefault(n, {'restarts': [], 'wait_until': 0})
@@ -1820,6 +1881,8 @@ class Manager:
             if not state:
                 return
             running = any(state.get(k) and state[k].poll() is None for k in ('game', 'host'))
+            if state.get('game') and state['game'].poll() is None:
+                flush_careers(self.server_dir(n))
             for key in ('host', 'game'):
                 stop_process(state.get(key))
                 state[key] = None
@@ -3153,6 +3216,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, m.moderation())
         if path == '/api/dashboard':
             return self.send(200, m.dashboard())
+        if path == '/api/stats':
+            try:
+                return self.send(200, m.stats_backups())
+            except RuntimeError as e:
+                return self.send(400, {'error': str(e)})
         return self.send(404, {'error': 'not found'})
 
     def do_POST(self):
@@ -3232,6 +3300,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                     data.get('minutes') or 0, data.get('allow') or [])
             m.note(words)
             return {'maintenance': words}
+        elif path in ('/api/stats/backup', '/api/stats/restore'):
+            return m.stats_do(path.rpartition('/')[2], str(data.get('name') or ''))
         elif path == '/api/broadcast/cancel':
             m.cancel_countdown(str(data.get('id', '')))
         elif path == '/api/update/check':
@@ -3775,6 +3845,9 @@ def main():
     lk = sub.add_parser('lookup', help='players seen in the last week by name or player id')
     lk.add_argument('text', nargs='?', default='')
     lk.add_argument('--network', action='store_true', help='official: everyone online, or names seen on the network')
+    sb = sub.add_parser('stats', help='the players\' stats (the main backend\'s machine): their backups, one more now, or back to one')
+    sb.add_argument('do', choices=['list', 'backup', 'restore'], nargs='?', default='list')
+    sb.add_argument('name', nargs='?', default='', help='restore: which one (as listed); none: the newest good one')
     sub.add_parser('update', help='look for a new release now, and install it')
     i = sub.add_parser('install', help='the game\'s files from your own copy of the game')
     i.add_argument('path')
@@ -3939,6 +4012,14 @@ def main():
             for r in ask('/api/moderation/lookup', {'text': args.text, 'network': args.network})['players']:
                 print('  %-16s id %-8s %-15s %s %s' % (r['name'], r['id'] or '?', r['ip'], r.get('server', ''),
                                                        'online' if r.get('online') else ''))
+            return 0
+        if command == 'stats':
+            if args.do == 'list':
+                got = ask('/api/stats')
+                print('\n'.join(stats_module().line(b) for b in got['backups']) or 'no backups yet')
+                print('in %s%s' % (got['folder'], ', second copies in ' + got['second'] if got['second'] else ', NO SECOND COPY (stats_second in server.json)'))
+            else:
+                print(ask('/api/stats/' + args.do, {'name': args.name}, timeout=180)['text'])
             return 0
         if command == 'update':
             reply = ask('/api/update/apply', {}, timeout=600)

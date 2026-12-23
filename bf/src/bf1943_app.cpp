@@ -5,6 +5,7 @@
 #include "xmas_coral_client.h"
 #include "xmas_presents_client.h"
 #include "sound_visualiser.h"
+#include "careers.h"
 
 #include <atomic>
 #include <cstdio>
@@ -259,6 +260,7 @@ rex::Result<void> Bf1943App::OnSettingsSettled(rex::SettingsRegistry& settings) 
   // Before the SDK starts its modules: a crash while the graphics driver, the window or audio start leaves a report
   // (v0.10 installed them first in OnPreSetup; the port had them only from OnInit, after every module was up).
   bf1943::InstallCrashReports(UserRoot());
+  if (server) bf1943::careers::StatsFileFromHere();
   // The logs folder (run_logs.h, 2 Dec 2026): a player's game whose log file is the game's own choice (not given on the
   // command line, in the environment or bf1943.toml: tests, the server package) writes this run's log into
   // <user>\logs, named by its start and version, the last runs kept; bf1943.log stays as this run's second name.

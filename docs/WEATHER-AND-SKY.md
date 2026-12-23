@@ -261,9 +261,30 @@ and the moon. The time of day turns the sun and the moon and blends the colours 
 - `native_x_renderer_sky_exposure` (3.0) is the sky's brightness; `native_x_renderer_sun_azimuth` (-1: from the game's
   own sun) where the sun stands at noon.
 
-The night sky first had a style of each level's own (D169: stars, the Milky Way, a moon, per map). That was taken out
-on 16 Nov with the old night look (D176); the renderer's sky now gives the night its stars and moon, and the night's
-lamps stay (see [GRAPHICS-UPGRADES.md](GRAPHICS-UPGRADES.md)).
+## The night sky
+
+Enable **Weather** and **Day and night** on the host to see the renderer's sky. With Weather off, the match
+uses the original sky even if the client enabled the renderer's sky before joining.
+
+The sky turns with the hour and the map's latitude. Wake Island is at 19.3° N, Iwo Jima at 24.8° N,
+Guadalcanal at 9.4° S and the Coral Sea at 15° S. The star map keeps 8,091 stars from the Bright Star
+Catalogue. NASA imagery supplies the Moon's surface. See the
+[sky data credits](../bf/third_party/weathersphere/data/sky/NOTICE.md).
+
+In **F9 → Date**, choose a day of 1943 to set the Sun's path, the star field and the Moon's approximate
+position and phase. With Date off, the Sun follows its usual path and a full Moon stays opposite it.
+A thin Moon or one below the horizon leaves some light for play. The chosen minimum is 45% of full
+strength for the main night light.
+
+The host accepts `bf_world_date` or `--date` (0 for Off, 1–365 for the day of the year). On Wake Island,
+try these match host options with a clear sky.
+
+| Local time | Host options | What to look for |
+| --- | --- | --- |
+| 5 August, 19:30 | `--weather-system --day-night --date 217 --time 19.5 --cloud-cover 0` | A crescent about 22% lit in the west |
+| 16 August, midnight | `--weather-system --day-night --date 228 --time 0 --cloud-cover 0` | A full Moon high in the south |
+
+For a renderer comparison, set `NXR_SKY_DEFINES=OLD_NIGHT_SKY` before launch.
 
 ## The clouds
 
@@ -317,6 +338,26 @@ Since D655 the cirrus is drawn as plumes of short fibres with clear sky between,
 height: after sunset the low clouds go dark first and the cirrus last, through gold, peach and pink.
 Since D656 and D657 the fibres have the shape and size measured from photographs and Landsat pictures.
 `NXR_SKY_DEFINES=OLD_CIRRUS_FIBRES`, `OLD_CIRRUS`, `OLD_SUNSET` and `OLD_CLOUD_FADE` bring back the earlier looks.
+
+## The aurora
+
+With Weather enabled, **F9 → Aurora** works with any weather type. The host can also set
+`bf_world_aurora` or `--aurora` from 0 to 4.
+
+| Value | Setting | Appearance at night |
+| --- | --- | --- |
+| 0 | Off (default) | Leaves the player's own aurora setting in effect |
+| 1 | Calm | A dim, pale green river of light across the northern sky |
+| 2 | Moderate | Brighter, with torn, smoky edges and the first violet in its tops |
+| 3 | Strong | Tall violet rays, a second curtain farther north and travelling surges |
+| 4 | Extreme | The brightest: a breath of red over the violet, pink in the brightest feet, and slow pulses |
+
+It stands high in the north and fades out toward east and west. It also lights the world (D665): the land, the haze, the
+sea and the clouds turn greener with the level, hardly at all on Calm, and less when clouds cover the sky.
+
+The renderer's own `native_x_renderer_aurora` uses a strength from 0 to 1. Set
+`NXR_SKY_DEFINES=NEAR_AURORA` before launch for the earlier, nearer curtains, `STEADY_AURORA` for no surges or pulses,
+or `NO_AURORA_GLOW` for no light on the world.
 
 ## The storm: a thunderstorm or a hurricane
 
@@ -465,13 +506,10 @@ and D315 to D318) moved the weather work into WeatherSphere and added the system
 | Explosions and bullet strikes pushing the fog and clearing snow | `bf/src/fog_events.cpp` (new) |
 | The Christmas event | `native-x-renderer/src/christmas.cpp`, `christmas.h`; the plan in [CHRISTMAS-EVENT.md](CHRISTMAS-EVENT.md) |
 
-Building now needs Rust (see [BUILDING.md](../BUILDING.md)). **Licence (since 13 Dec 2026):** WeatherSphere is
-"all rights reserved" by its author, ZALIAS, who gives this project, its maintainers and contributors permission to
-use, copy, change, build and distribute it as part of 1943 Reborn, on the condition that its `NOTICE` goes unchanged
-with every copy. The build stops if the `NOTICE`'s permission line is changed (`build.rs`,
-`cmake/WeatherSphereNotice.cmake`), and the program names it at start. Versions before 13 Dec 2026 were MIT or Apache
-2.0 (`LICENSE-EARLIER.md`; `bf/third_party/native-x-renderer/LICENSE-WeatherSphere-EARLIER.md`). TekRantGaming confirmed
-on 14 Dec 2026 that the project has this permission (ThatZaliaSGuy is its second developer). The submodule's URL is ZALIAS's own
+Building now needs Rust (see [BUILDING.md](../BUILDING.md)). **Licence (since 19 Dec 2026):** WeatherSphere, by
+ZALIAS, is under the MIT License or the Apache License 2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE` in its folder;
+it was "all rights reserved" from 13 to 19 Dec 2026). Its `NOTICE` goes with every copy: the build stops if the
+`NOTICE`'s permission line is changed (`build.rs`, `cmake/WeatherSphereNotice.cmake`), and the program names it at start. The submodule's URL is ZALIAS's own
 repository (`github.com/ThatZaliaSGuy/WeatherSphere`): every change of its pinned commit is new code to check like a
 pull request.
 
@@ -538,6 +576,8 @@ Most are for testing a look: below 0 means "worked out from the weather", the de
 | `native_x_renderer_fog_glow` | -1 | How strongly lights glow in fog (D301). |
 | `native_x_renderer_temperature` | 15 | The air's temperature, degrees C; snow under about 2 (D302). |
 | `native_x_renderer_snow_cover` | -1 | Snow on the ground everywhere, 0 none to 1 deep (D302). |
+| `native_x_renderer_snow_in_world` | true | Lying snow held by the world, not the view (D668). |
+| `native_x_renderer_snow_grass_speckle` | true | Grass speckled with snow, not white (D669). |
 | `native_x_renderer_overcast_light` | -1 | How overcast the world's light is (D295). |
 | `native_x_renderer_air_haze` | -1 | How hazy the air is (D296). |
 | `native_x_renderer_physical_sky` | on | The physical sky (D277). |

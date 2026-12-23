@@ -15,6 +15,7 @@
 #pragma once
 
 #include <native_x_renderer/native_x_renderer.h>
+#include "flat_map64.h"
 #include "wet_bake.h"
 #include <rex/graphics/pipeline/shader/spirv_translator.h>
 
@@ -32,7 +33,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <unordered_set>
 #include <vector>
+#include <type_traits>
+#include <utility>
 
 #include "Buffer.h"
 #include "DeviceContext.h"
@@ -55,6 +59,30 @@ class Memory;
 }  // namespace rex::memory
 
 namespace native_x_renderer {
+
+// perf-1219 (D2108): an allocator whose resize leaves new elements default-initialised (bytes not zeroed). The draw's
+// kept constants are resized every draw and then written whole by the copies that follow: the zeroing std::vector
+// does first was 0.9% of the render thread (a memset per draw: run pm_reborn).
+template <typename T>
+struct NoZeroAllocator : std::allocator<T> {
+  using value_type = T;
+  template <typename U>
+  struct rebind {
+    using other = NoZeroAllocator<U>;
+  };
+  NoZeroAllocator() noexcept = default;
+  template <typename U>
+  NoZeroAllocator(const NoZeroAllocator<U>&) noexcept {}
+  template <typename U>
+  void construct(U* p) noexcept(std::is_nothrow_default_constructible_v<U>) {
+    ::new (static_cast<void*>(p)) U;
+  }
+  template <typename U, typename... Args>
+  void construct(U* p, Args&&... args) {
+    ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
+  }
+};
+using ByteBuffer = std::vector<uint8_t, NoZeroAllocator<uint8_t>>;
 
 class Device;
 struct DrawContext;
@@ -200,11 +228,22 @@ class DrawPath {
   // pixel shader's texture 2, 1024 x 1024 DXT1) is drawn with a wet copy of itself in its place: darker, with beads
   // of water that stay where they are on the model, since they are in its texture. The copies are made by the
   // renderer (Sky::WetCopy) between draws: what is wanted is asked here, and given back with SetWetCopy.
+  // D2203 (perf-ally-1219): the wet copy shader's `relief` of a texture (its colour on the whole, the shader's own
+  // textureLod(srcTex, 0.5, 16)), read back once from the GPU: with it the renderer knows whether the copy is the same
+  // at any time (a normal map or other texture the shader passes through, or the hands' copy without beads), and such
+  // a copy is made again only when the wetness or the texture's data changes, not 60 times a second.
+  struct WetRelief {
+    Diligent::RefCntAutoPtr<Diligent::ITexture> staging;  // the 1x1 float read back
+    uint64_t frame = 0;  // the frame it was asked in
+    int state = 0;       // 0 not asked, 1 asked (copied to staging), 2 known, 3 failed
+    float rgb[3] = {};
+  };
   struct WetRequest {
     Diligent::RefCntAutoPtr<Diligent::ITextureView> original, copy;  // copy: the one to draw over, if there is one
     bool skin = false;  // the hands': wet, without drops
     bool vehicle = false;  // D217: a vehicle's: its copy twice as fine, its drops raindrop-sized
     bool relief_only = false;  // D217: a vehicle's other texture: drops raised only if it is a normal map
+    std::shared_ptr<WetRelief> relief;  // D2203
   };
   // How many beads there are (0 to 1) and how strongly the wetness shows (0 to 1; drying fades it); tint_slot (a
   // developer's check, -1: none): that texture of the weapon's pixel shaders is drawn red instead.
@@ -213,7 +252,16 @@ class DrawPath {
   }
   double wet_seconds() const { return wet_seconds_; }
   bool TakeWetRequests(std::vector<WetRequest>& out);
-  void SetWetCopy(Diligent::ITextureView* original, Diligent::ITextureView* copy);
+  // timeless (D2203): 1 the copy is the same at any time (made again only when the wetness or the texture changes),
+  // 0 it moves with the clock, -1 not known yet.
+  void SetWetCopy(Diligent::ITextureView* original, Diligent::ITextureView* copy, int timeless = -1);
+  // D2203: the settings the copies' class depends on (the wet shader's mode, the plain weapon, the developer's
+  // check), as one key: a change forgets every copy's class.
+  void SetWetClassKey(int key) {
+    if (key == wet_class_key_) return;
+    wet_class_key_ = key;
+    for (WetCopy& w : wet_copies_) w.timeless = -1, w.asked = true;
+  }
   float wet_count() const { return wet_count_; }
   float wet_show() const { return wet_show_; }
   // The first person weapon's view's projection, as its last draw had it (the weapon skin's particles; 0: none yet).
@@ -471,6 +519,13 @@ class DrawPath {
   }
   void SetBlockerSkipGrass(bool on) { blocker_skip_grass_ = on; }  // D647: the undergrowth covers nothing
   void SetSurfaceMaskSnowLight(bool on) { surface_mask_snow_light_ = on; }
+  // D668: the lying snow held by the world: the roads' draws kept for their map (`on` with the mask's roads); a listed
+  // light snow model's place kept for good. DrawRoadMap: the roads not in the map yet drawn into it (R8, a render target
+  // of one mip) by `to_map` (rows, world to clip); their count. ForgetRoads: the map was cleared (another level).
+  void SetSnowInWorld(bool on) { snow_in_world_ = road_map_on_ = on; }
+  bool HasRoadDraws() const { return !road_draws_.empty(); }
+  uint32_t DrawRoadMap(Diligent::ITextureView* map, const float to_map[16]);
+  void ForgetRoads() { road_seen_.clear(); }
   void SetSurfaceMaskNear(bool on) { surface_mask_near_ = on; }  // D527: at or a hair nearer, not equal alone
   // D533: the profile's grass tint shaders (Profile::grass_tint_shaders), and once a frame the tint's swap: (hue, amount)
   // for the system constants' soft_shadow[3] of the white grass's draws (amount 0: the game's own tint), and whether
@@ -693,6 +748,21 @@ class DrawPath {
   bool surface_failed_ = false;
   std::vector<XmasDraw> surface_draws_;
   std::vector<uint8_t> surface_data_;
+  void ReplayMaskDraw(const XmasDraw& draw, const uint8_t* data);
+  // D668: the roads' map.
+  struct RoadKey {
+    uint64_t key;
+    uint32_t matrix;
+    bool transposed;
+  };
+  void KeepRoadDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
+                    Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,
+                    uint32_t guest_count, uint32_t vertex_count);
+  bool snow_in_world_ = false, road_map_on_ = false;
+  std::vector<XmasDraw> road_draws_;
+  std::vector<uint8_t> road_data_;
+  std::vector<RoadKey> road_keys_;
+  std::unordered_set<uint64_t> road_seen_;
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_ps_;
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_cloth_ps_;  // D485
   Diligent::RefCntAutoPtr<Diligent::IShader> surface_vehicle_ps_;  // D504
@@ -919,6 +989,9 @@ class DrawPath {
   uint64_t tick_blended_ = 0, tick_blended_frame_ = 0;  // draws blended since the last log, this frame
   // D154: a draw of a model placed from another camera moved onto the frame's (in the mapped constants).
   void MoveAttached(const uint32_t* regs, uint32_t first, const uint64_t* float_bitmap, uint8_t* mapped);
+  // D2104: MoveAttached's last reading of AttachedRecent, and the record count and frame it was read at.
+  uint64_t attached_records_seen_ = ~0ull, attached_checked_frame_ = ~0ull;
+  bool attached_recent_ = false;
   void MoveWeaponLayer(const uint32_t* regs, uint32_t first, const uint64_t* float_bitmap, uint8_t* mapped);
   void ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uint32_t* regs, uint32_t first,
                          const uint64_t* float_bitmap, uint8_t* mapped);
@@ -1071,6 +1144,7 @@ class DrawPath {
   struct {
     bool msaa = true, one = false;
   } alpha_to_coverage_blend_;
+  bool draw_output_sized_ = false;  // D672: this draw goes into a target of the output's size
   bool skip_game_sky_ = false;
   bool own_sea_reflection_ = false;
   bool sea_mask_wanted_ = false;  // D837
@@ -1103,7 +1177,7 @@ class DrawPath {
   std::vector<uint8_t> planar_data_;
   std::vector<Diligent::IDeviceObject*> planar_objects_;
   std::vector<Diligent::IDeviceObject*> planar_set_objects_;  // (one draw's, for FindSet)
-  std::vector<uint8_t> pixel_constants_;  // this draw's pixel shader float constants, packed (while planar_on_)
+  ByteBuffer pixel_constants_;  // this draw's pixel shader float constants, packed (while planar_on_)
   uint32_t planar_no_matrix_ = 0, planar_not_ready_ = 0, planar_under_ = 0, planar_culled_ = 0;
   bool planar_cull_ = true;  // native_x_renderer_planar_cull
   // D304: the blocker map's kept draws, as the planar reflection's (their pipeline: the draw's shaders, depth only into
@@ -1116,7 +1190,7 @@ class DrawPath {
   // D306: the slices (SetBlockerKeep): each model's (its shaders, its vertex count, its indices' place in the guest's
   // memory), and how many draws each slice had this frame and the last (a new model goes to the lightest).
   uint32_t blocker_slice_ = 0, blocker_slices_ = 1;
-  std::unordered_map<uint64_t, uint8_t> blocker_slice_of_;
+  FlatMap64<uint8_t> blocker_slice_of_;  // D2103: a flat table
   uint32_t blocker_load_[2][16] = {};
   uint32_t blocker_other_slices_ = 0;  // draws left for their own slice's frame, since the last line
   // D427: each model at each place (its key and its world matrix's place, to 5 cm): the frames it was first and last
@@ -1125,7 +1199,7 @@ class DrawPath {
     uint64_t first = 0, last = 0;
     bool rested = false;  // D643: it stood still half a second at this place once
   };
-  std::unordered_map<uint64_t, BlockerStill> blocker_still_;
+  FlatMap64<BlockerStill> blocker_still_;  // D2103: a flat table
   uint32_t blocker_missing_ = 0;  // D643
   uint32_t blocker_moving_ = 0;  // draws left out as moving, since the last line
   void KeepBlockerDraw(rex::graphics::SpirvShader& vertex_shader, const rex::graphics::SpirvShader* pixel_shader,
@@ -1181,6 +1255,7 @@ class DrawPath {
   float frame_shadow_[3][3][4] = {};
   uint64_t frame_shadow_frame_ = ~0ull;
   std::unordered_map<uint64_t, uint32_t> unlisted_receivers_;
+  FlatMap64<uint32_t> light_facts_[2];  // perf-1219 (D2106): ApplyOutdoorLight's facts of a shader, by stage
   float shadow_turn_keep_ = 1.0f;  // D218: how much of the turn is kept at the camera's height (1 low, 0 high up)
   uint64_t shadow_turn_frame_ = 0;
   bool shadow_turn_frame_valid_ = false;
@@ -1196,7 +1271,11 @@ class DrawPath {
     uint64_t used = 0;                  // the frame it was last drawn with or asked for
     double seconds = -1.0;              // and when: the water runs, so the copy is made anew 60 times a second (D217; 15 before)
     bool asked = false;
+    uint32_t loads = 0;                 // D2203: the original's data loads when it was asked (a new load: asked again)
+    int8_t timeless = -1;               // D2203 (SetWetCopy)
+    std::shared_ptr<WetRelief> relief;  // D2203
   };
+  int wet_class_key_ = -1;  // D2203
   std::vector<WetCopy> wet_copies_;
   float wet_count_ = 0.0f, wet_show_ = 0.0f;
   double wet_seconds_ = 0.0;
@@ -1249,8 +1328,8 @@ class DrawPath {
   bool EnsureMotionPixelShader();
   bool motion_pixel_shader_failed_ = false;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> motion_constants_buffer_;
-  std::vector<uint8_t> vertex_constants_;  // this draw's vertex shader float constants, packed
-  std::vector<uint8_t> vertex_registers_;  // the registers they come from
+  ByteBuffer vertex_constants_;  // this draw's vertex shader float constants, packed
+  ByteBuffer vertex_registers_;  // the registers they come from (D2108: not zeroed when resized)
   std::vector<MotionDraw> motion_draws_;
   // The weapon skin's mesh pass (DrawSkinOver): this draw's skinned copy (SkinView; null: not a skinned draw), the
   // draws kept and their constants, its pixel shader and its texture's sampler.

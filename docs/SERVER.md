@@ -4,6 +4,9 @@ The server download runs Battlefield 1943 dedicated servers on a Windows PC, wit
 needed once they are set up. Your servers show in every player's in game server browser under Community, each with
 its name, its map, its players, its region and its tick rate.
 
+The same server runs on Linux (`BF1943-Reborn-Server-<version>-linux.tar.gz` or the server AppImage) and, from
+0.4.8.12, in Docker (`BF1943-Reborn-Server-<version>-docker.tar.gz`, see [DOCKER.md](DOCKER.md)).
+
 - **The server** (`bin\bf1943.exe --server`): the game itself running as a dedicated server, playing your maps in
   turn. When a round ends, the next map loads after the end of round screen, and the players stay.
 - **Its host** (`server\gmhost.py`): links the players to the server, keeps it listed and passes on voice and text

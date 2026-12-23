@@ -12,3 +12,4 @@ tools/linux/ally/* text eol=lf
 
 # The levels' navigation meshes (bots2-0486, bf/data/bots/navmesh): binary.
 *.nav binary
+tools/docker/* text eol=lf

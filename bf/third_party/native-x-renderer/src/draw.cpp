@@ -45,6 +45,8 @@
 #include <bit>
 #include <cmath>
 #include <chrono>
+#include <cstdio>
+#include <unordered_map>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -66,6 +68,10 @@
 #include <x86intrin.h>
 #endif
 
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_effects_sky_light, 1.8, "NativeXRenderer",
+                      "D672: with the renderer's own sky, how much brighter the effects' smoke and dust are by day (the "
+                      "trails of rockets, shells, grenades and bullets, which were no brighter than that sky and were "
+                      "lost against it); 1: as the game has them").range(1.0, 4.0);
 REXCVAR_DEFINE_INT32(native_x_renderer_draw_log, 0, "NativeXRenderer",
                      "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
 REXCVAR_DECLARE(int32_t, anisotropic_override);  // the SDK's: forced anisotropic filtering (textures.cpp)
@@ -1160,6 +1166,44 @@ void DrawPath::EndAheadWindow() {
 void DrawPath::Draw(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
                     std::span<const Copy> copies, const std::array<HostTarget*, 5>& targets, bool tiled) {
   ++stats_.draws;
+  {  // NXR_SHADER_COUNTS=<first frame>,<frames> (perf-1219, a diagnosis aid): the draws of that window of presented
+     // frames counted by vertex and pixel shader and first target's guest size, the busiest 48 logged once at its end.
+    static const std::array<uint64_t, 2> window = [] {
+      std::array<uint64_t, 2> w{0, 0};
+      if (const char* v = std::getenv("NXR_SHADER_COUNTS")) {
+        unsigned long long a = 0, b = 0;
+        if (std::sscanf(v, "%llu,%llu", &a, &b) == 2) w = {a, b};
+      }
+      return w;
+    }();
+    if (window[1]) {
+      static std::unordered_map<uint64_t, std::array<uint64_t, 4>> counts;  // key -> vs, ps, size, draws
+      static bool told = false;
+      const uint64_t frame = device_->frames_presented();
+      if (frame >= window[0] && frame < window[0] + window[1]) {
+        uint32_t size = 0;
+        for (const HostTarget* t : targets)
+          if (t) {
+            size = (t->guest_width & 0xFFFF) << 16 | (t->guest_height & 0xFFFF);
+            break;
+          }
+        const uint64_t key = vertex_program.hash * 0x9E3779B97F4A7C15ull ^ pixel_program.hash ^ (uint64_t(size) << 7);
+        auto& c = counts[key];
+        c[0] = vertex_program.hash, c[1] = pixel_program.hash, c[2] = size, ++c[3];
+      } else if (frame >= window[0] + window[1] && !told) {
+        told = true;
+        std::vector<std::array<uint64_t, 4>> all;
+        uint64_t total = 0;
+        for (const auto& [k, c] : counts) all.push_back(c), total += c[3];
+        std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a[3] > b[3]; });
+        REXLOG_INFO("[native_x_renderer] shader counts (NXR_SHADER_COUNTS): frames {}..{}: {} draws, {:.1f} a frame, {} "
+                    "kinds", window[0], window[0] + window[1] - 1, total, double(total) / double(window[1]), all.size());
+        for (size_t i = 0; i < all.size() && i < 48; ++i)
+          REXLOG_INFO("[native_x_renderer] shader counts: {:7.1f} a frame  VS {:016X} PS {:016X} target {}x{}",
+                      double(all[i][3]) / double(window[1]), all[i][0], all[i][1], all[i][2] >> 16, all[i][2] & 0xFFFF);
+      }
+    }
+  }
   ScopedRegisters overrides(*registers_);
   rg::RegisterFile& regs = *registers_;
   // Host targets have one sample (D60): the translated shaders (alpha to coverage) and the interpolation
@@ -1854,6 +1898,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       }
     return keep;
   }();
+  draw_output_sized_ = targets[0] && targets[0]->guest_width == jitter_size_[0] &&
+                       targets[0]->guest_height == jitter_size_[1];  // D672
   if (skip_game_sky_ && pixel_shader && !sky_keep_ps.count(pixel_shader->GetUcodeDataHash())) {
     const uint64_t ps = pixel_shader->GetUcodeDataHash();
     const uint64_t vs = vertex_shader->GetUcodeDataHash();
@@ -2413,7 +2459,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // level's particle atlas, emittertexturealpha, now that the textures are this draw's) with that shader made snow:
   // its colour a cold white of its own light, its alpha (shape, fading) the game's. Until the snow shader and its
   // pipeline are ready, the game's own colours. Nothing more is drawn: the same draw, its colour changed.
-  if (xmas_on_ && pixel_shader && !weapon_draw_ && state.targets[0].blend_enable) {
+  // (D667: only with native_x_renderer_christmas_snow_bursts; the atlas is the muzzle's, the smoke's and the dust's too.)
+  if (xmas_on_ && ChristmasSnowBursts() && pixel_shader && !weapon_draw_ && state.targets[0].blend_enable) {
     bool snow = false;
     for (const auto& b : pixel_shader->GetTextureBindingsAfterTranslation())
       if (ChristmasSnowKind(guest_textures_->ChristmasKind(b.fetch_constant))) {
@@ -2624,7 +2671,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                             (hud_classify_ && aspect_box_))) ||
                 planar_on_ || blocker_keep_ || held_range ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
-    std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
+    ByteBuffer& kept_constants = stage ? pixel_constants_ : vertex_constants_;  // (D2108)
     uint8_t* const mapped_start = out;
     // A constant that holds the size of a resolved texture the shader samples, as the game wrote it for the guest
     // texture: its host size instead (D93).
@@ -3904,6 +3951,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     uint8_t channels = 0;
     for (const auto& e : surface_mask_)
       if (e.hash && (e.by_pixel ? ps == e.hash : vs == e.hash)) channels |= e.channels;
+    if (road_map_on_ && (channels & 2))  // D668
+      KeepRoadDraw(*vertex_shader, vertex_modification.value, state, index_buffer, index_offset, index_type,
+                   primitives.guest_draw_vertex_count, primitives.host_draw_vertex_count);
+    if (road_map_on_) channels &= uint8_t(~2u);  // (the roads' own map in the mask's place)
     if (surface_mask_vehicles_ && vehicle_draw_) channels |= 8;  // (D481: a vehicle is not the ground)
     channels &= surface_mask_channels_;  // (D475; D485's 16, the cloth's)
     if (surface_mask_snow_vehicles_ && snow_vehicle_draw_) channels |= 32;  // (D504: a vehicle, no lying snow on it)
@@ -4837,8 +4888,7 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
       const uint64_t key = still_key(blocker_by_place_);
       const uint64_t frame = device_->frames_presented();
       if (blocker_still_.size() > 32768) {
-        for (auto it = blocker_still_.begin(); it != blocker_still_.end();)
-          it = it->second.last + 120 < frame ? blocker_still_.erase(it) : std::next(it);
+        blocker_still_.Prune([frame](const BlockerStill& b) { return b.last + 120 >= frame; });
         if (blocker_still_.size() > 32768) blocker_still_.clear();
       }
       BlockerStill& s = blocker_still_[key];
@@ -4882,14 +4932,14 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
           0xBF58476D1CE4E5B9ull;
     key ^= key >> 31;
     if (blocker_slice_of_.size() > 65536) blocker_slice_of_.clear();
-    auto [it, fresh] = blocker_slice_of_.try_emplace(key, uint8_t(0));
+    auto [slice_of, fresh] = blocker_slice_of_.FindOrInsert(key);
     if (fresh) {
       uint32_t lightest = 0;
       for (uint32_t s = 1; s < blocker_slices_; ++s)
         if (blocker_load_[1][s] + blocker_load_[0][s] < blocker_load_[1][lightest] + blocker_load_[0][lightest]) lightest = s;
-      it->second = uint8_t(lightest);
+      slice_of = uint8_t(lightest);
     }
-    const uint32_t slice = it->second % blocker_slices_;
+    const uint32_t slice = slice_of % blocker_slices_;
     ++blocker_load_[0][slice];
     if (slice != blocker_slice_) {
       ++blocker_other_slices_;
@@ -6191,7 +6241,8 @@ bool DrawPath::SnowLightDraw(uint64_t vs, uint32_t vertex_count) {
     return true;
   }
   for (const auto& p : snow_light_places_)
-    if (p.frame && p.frame + 2 >= frame && std::abs(p.at[0] - c[3]) < 0.01f && std::abs(p.at[1] - c[7]) < 0.01f &&
+    // (D668: a listed model does not move: its place is known for good, not only while it was drawn a moment ago.)
+    if (p.frame && (snow_in_world_ || p.frame + 2 >= frame) && std::abs(p.at[0] - c[3]) < 0.01f && std::abs(p.at[1] - c[7]) < 0.01f &&
         std::abs(p.at[2] - c[11]) < 0.01f)
       return true;
   return false;
@@ -6312,6 +6363,148 @@ void DrawPath::KeepSurfaceMaskDraw(rg::SpirvShader& vertex_shader, uint64_t vert
                 vertex_shader.GetUcodeDataHash(), asked, state.depth_write, state.depth_func);
 }
 
+// A kept draw of the surface mask's (or the roads' map's) recorded again with its own constants.
+void DrawPath::ReplayMaskDraw(const XmasDraw& draw, const uint8_t* data) {
+  Recorder& recorder = device_->recorder();
+  Pipeline& pipeline = *draw.pipeline;
+  auto upload = [&](IBuffer* buffer, size_t size) {
+    MappedBuffer map(recorder, buffer);
+    std::memcpy(map.data(), data, size);
+    data += size;
+  };
+  {
+    MappedBuffer map(recorder, pipeline.previous_float_constants);  // (the motion copy's: not used here)
+    std::memcpy(map.data(), data, draw.constants_size);
+  }
+  upload(pipeline.float_constants[0], draw.constants_size);
+  upload(system_constants_buffer_, sizeof(system_constants_));
+  upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
+  upload(fetch_constants_buffer_, kFetchConstantsSize);
+  recorder.Do([pso = pipeline.pso.RawPtr(), srb = pipeline.srb.RawPtr(), viewport = draw.viewport,
+               scissor = draw.scissor, index_buffer = draw.index_buffer, index_offset = draw.index_offset,
+               index_type = draw.index_type, vertex_count = draw.vertex_count](IDeviceContext* context) {
+    context->SetPipelineState(pso);
+    context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->SetViewports(1, &viewport, 0, 0);
+    context->SetScissorRects(1, &scissor, 0, 0);
+    if (index_buffer) {
+      context->SetIndexBuffer(index_buffer, index_offset, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      DrawIndexedAttribs attribs{vertex_count, index_type, DRAW_FLAG_NONE};
+      context->DrawIndexed(attribs);
+    } else {
+      DrawAttribs attribs{vertex_count, DRAW_FLAG_NONE};
+      context->Draw(attribs);
+    }
+  });
+}
+
+// D668 (the owner: "The snow should exist in-world, not as a screen-space effect, which makes carrier decks and road
+// paths glitch in and out"): the level's roads seen from above, for the fog pass's lying snow. D450 to D456 blurred the
+// picture's own mask of the road decals, so the gun, a soldier or the picture's edge cut into the road's clearing and
+// it moved with them. Now each road's draw (Battlefield 1943's are meshes in the world's own coordinates) is drawn
+// once, whole, into a map over the heightmap's square, when it is first seen; nothing more until another is.
+void DrawPath::KeepRoadDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
+                            IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type, uint32_t guest_count,
+                            uint32_t vertex_count) {
+  if (surface_failed_ || !surface_ps_ || road_draws_.size() >= 1024) return;
+  const rg::RegisterFile& regs = *registers_;
+  struct {
+    uint64_t vertex_shader;
+    uint32_t vertex_address, index_address, vertex_count, zero;
+  } id{vertex_shader.GetUcodeDataHash(), 0, regs[rg::XE_GPU_REG_VGT_DMA_BASE], guest_count, 0};
+  if (!vertex_shader.GetVertexBindings().empty())
+    id.vertex_address = regs.GetVertexFetch(vertex_shader.GetVertexBindings()[0].fetch_constant).address;
+  const uint64_t key = XXH3_64bits(&id, sizeof(id));
+  if (road_seen_.count(key)) return;
+  uint32_t matrix = 0;
+  bool transposed = false;
+  if (!CameraVote::FindCameraMatrix(draw_vertex_shader_, vertex_constants_.data(), vertex_registers_.data(),
+                                    uint32_t(vertex_registers_.size()), matrix, transposed))
+    return;
+  bool pending = false;
+  IShader* own_vertex_shader = shaders_->GetMotionShader(vertex_shader, vertex_modification, pending);
+  if (!own_vertex_shader) return;
+  PipelineState over = state;
+  over.vertex_shader = own_vertex_shader;
+  over.pixel_shader = surface_ps_.RawPtr();
+  std::fill(std::begin(over.rtv_formats), std::end(over.rtv_formats), uint16_t(0));
+  over.rtv_formats[0] = uint16_t(TEX_FORMAT_R8_UNORM);
+  over.render_target_count = 1;
+  over.dsv_format = 0;
+  over.samples = 1;
+  over.cull_mode = uint8_t(CULL_MODE_NONE);
+  over.wireframe = 0;
+  over.depth_clip = 0;
+  over.depth_enable = over.depth_write = 0;
+  over.depth_func = uint8_t(COMPARISON_FUNC_ALWAYS);
+  over.depth_bias = 0;
+  over.slope_scaled_depth_bias = 0.0f;
+  over.stencil_enable = 0;
+  over.stencil_read_mask = over.stencil_write_mask = 0;
+  std::memset(over.stencil_front, 0, sizeof(over.stencil_front));
+  std::memset(over.stencil_back, 0, sizeof(over.stencil_back));
+  std::memset(over.targets, 0, sizeof(over.targets));
+  over.targets[0].write_mask = uint8_t(COLOR_MASK_RED);
+  bool created = false;
+  Pipeline* pipeline = pipelines_->Get(over, vertex_shader, nullptr, &created, true);
+  if (created) ++pipelines_unsaved_, frames_since_created_ = 0;
+  if (!pipeline || !pipelines_->Ready(*pipeline)) return;  // (asked for again at its next draw)
+  XmasDraw draw{pipeline, road_data_.size(), uint32_t(vertex_constants_.size()), Viewport{}, Rect{}, index_buffer,
+                index_offset, index_type, vertex_count, uint16_t(TEX_FORMAT_R8_UNORM), 1, {}};
+  Translator::SystemConstants sys = system_constants_;  // (no viewport transform: the map's matrix gives NDC itself)
+  for (int i = 0; i < 3; ++i) sys.ndc_scale[i] = 1.0f, sys.ndc_offset[i] = 0.0f;
+  sys.flags &= ~(((1u << xenos::kMSAASamplesBits) - 1u) << Translator::kSysFlagMSAASamplesShift);
+  const auto* system = reinterpret_cast<const uint8_t*>(&sys);
+  const auto* bool_loop = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]);
+  const auto* fetch = reinterpret_cast<const uint8_t*>(&regs[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]);
+  road_data_.insert(road_data_.end(), vertex_constants_.begin(), vertex_constants_.end());
+  road_data_.insert(road_data_.end(), system, system + sizeof(sys));
+  road_data_.insert(road_data_.end(), bool_loop, bool_loop + kBoolLoopConstantsSize);
+  road_data_.insert(road_data_.end(), fetch, fetch + kFetchConstantsSize);
+  road_draws_.push_back(draw);
+  road_keys_.push_back({key, matrix, transposed});
+}
+
+uint32_t DrawPath::DrawRoadMap(ITextureView* map, const float to_map[16]) {
+  uint32_t drawn = 0;
+  if (map && to_map && !road_draws_.empty()) {
+    const float size = float(map->GetTexture()->GetDesc().Width);
+    device_->recorder().Do([map](IDeviceContext* context) mutable {
+      context->SetRenderTargets(1, &map, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    });
+    TargetsChanged();
+    uploaded_frame_ = UINT64_MAX;
+    memory_->PrepareForRead();
+    for (size_t i = 0; i < road_draws_.size(); ++i) {
+      XmasDraw& draw = road_draws_[i];
+      const RoadKey& key = road_keys_[i];
+      if (!road_seen_.insert(key.key).second) continue;
+      draw.viewport = Viewport{};
+      draw.viewport.Width = draw.viewport.Height = size;
+      draw.viewport.MaxDepth = 1.0f;
+      draw.scissor = Rect{0, 0, int32_t(size), int32_t(size)};
+      uint8_t* data = road_data_.data() + draw.data;
+      if (size_t(key.matrix) * 16 + 64 > draw.constants_size) continue;
+      float m[16];
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) m[key.transposed ? c * 4 + r : r * 4 + c] = to_map[r * 4 + c];
+      std::memcpy(data + size_t(key.matrix) * 16, m, sizeof(m));
+      ReplayMaskDraw(draw, data);
+      ++drawn;
+    }
+    device_->recorder().Do([](IDeviceContext* context) {
+      context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+    });
+    static uint32_t said = 0;
+    if (drawn && said++ < 16)
+      REXLOG_INFO("[native_x_renderer] roads' map (D668): {} more roads drawn into it, {} in all", drawn, road_seen_.size());
+  }
+  road_draws_.clear();
+  road_data_.clear();
+  road_keys_.clear();
+  return drawn;
+}
+
 uint32_t DrawPath::DrawSurfaceMask(ITextureView* mask, ITextureView* depth) {
   uint32_t drawn = 0;
   if (mask && depth && !surface_draws_.empty()) {
@@ -6326,37 +6519,7 @@ uint32_t DrawPath::DrawSurfaceMask(ITextureView* mask, ITextureView* depth) {
       uploaded_frame_ = UINT64_MAX;  // its own bool/loop and fetch constants go into the draws' buffers (D81)
       memory_->PrepareForRead();
       for (const XmasDraw& draw : surface_draws_) {
-        const uint8_t* data = surface_data_.data() + draw.data;
-        Pipeline& pipeline = *draw.pipeline;
-        auto upload = [&](IBuffer* buffer, size_t size) {
-          MappedBuffer map(recorder, buffer);
-          std::memcpy(map.data(), data, size);
-          data += size;
-        };
-        {
-          MappedBuffer map(recorder, pipeline.previous_float_constants);  // (the motion copy's: not used here)
-          std::memcpy(map.data(), data, draw.constants_size);
-        }
-        upload(pipeline.float_constants[0], draw.constants_size);
-        upload(system_constants_buffer_, sizeof(system_constants_));
-        upload(bool_loop_constants_buffer_, kBoolLoopConstantsSize);
-        upload(fetch_constants_buffer_, kFetchConstantsSize);
-        recorder.Do([pso = pipeline.pso.RawPtr(), srb = pipeline.srb.RawPtr(), viewport = draw.viewport,
-                     scissor = draw.scissor, index_buffer = draw.index_buffer, index_offset = draw.index_offset,
-                     index_type = draw.index_type, vertex_count = draw.vertex_count](IDeviceContext* context) {
-          context->SetPipelineState(pso);
-          context->CommitShaderResources(srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-          context->SetViewports(1, &viewport, 0, 0);
-          context->SetScissorRects(1, &scissor, 0, 0);
-          if (index_buffer) {
-            context->SetIndexBuffer(index_buffer, index_offset, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-            DrawIndexedAttribs attribs{vertex_count, index_type, DRAW_FLAG_NONE};
-            context->DrawIndexed(attribs);
-          } else {
-            DrawAttribs attribs{vertex_count, DRAW_FLAG_NONE};
-            context->Draw(attribs);
-          }
-        });
+        ReplayMaskDraw(draw, surface_data_.data() + draw.data);
         ++drawn;
       }
       recorder.Do([](IDeviceContext* context) { context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE); });
@@ -6622,6 +6785,9 @@ std::atomic<bool> g_attached_any{false};
 // camera ever set g_attached_any, every draw near the eye was searched for nothing: MoveAttached and
 // CameraVote::FindMatrix 6.8% of the render thread's samples on foot, run p1_gdawn_z1_0486).
 std::atomic<int64_t> g_attached_newest_ns{0};
+// perf-1219 (D2104): bumped with each record, so MoveAttached reads the clock again only when there is a newer record
+// or, while one is recent, once a frame (it read the clock at every draw: 0.5% of the render thread, run pc_reborn).
+std::atomic<uint64_t> g_attached_records{0};
 bool AttachedRecent() {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -6668,6 +6834,7 @@ void RecordAttachedCameraMove(const float* position, const float* move, const fl
   m.at = std::chrono::steady_clock::now();
   g_attached_newest_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(m.at.time_since_epoch()).count(),
                              std::memory_order_relaxed);
+  g_attached_records.fetch_add(1, std::memory_order_release);
   g_attached_any.store(true, std::memory_order_relaxed);
 }
 
@@ -7057,6 +7224,49 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
                                  const uint64_t* float_bitmap, uint8_t* mapped) {
   auto used = [&](uint32_t reg) { return reg < 255 && (float_bitmap[reg >> 6] & (uint64_t(1) << (reg & 63))); };
   if (!stage) draw_shadow_valid_ = false;
+  // perf-1219 (D2106): what this function asks of the shader's hash, found once a shader and stage: which of the special
+  // cases' lists below it is in, and its row of the light table (1,042 rows, a binary search). Each draw asked again,
+  // up to four times (both stages, and the planar copy's): some forty compares and the search, 2% of the render
+  // thread (run pi_reborn). The tests below are the same, in the same order, on these bits.
+  enum : uint32_t {
+    kFactRow = 0xFFFFu,  // the light table's row + 1 (0: not listed for this stage)
+    kFactGlass = 1u << 16,
+    kFactSkyTint = 1u << 17,
+    kFactFlash = 1u << 18,
+    kFactParticle = 1u << 19,
+    kFactWash = 1u << 20,
+    kFactSea = 1u << 21,
+  };
+  uint32_t facts;
+  {
+    auto [slot, fresh] = light_facts_[stage ? 1 : 0].FindOrInsert(shader_hash);
+    if (fresh) {
+      const uint64_t h = shader_hash;
+      uint32_t f = 0;
+      if (h == 0xA98B19DAA168DDAEull || h == 0x5FD03DF368EEF02Eull) f |= kFactGlass;
+      if (h == 0x8ABF56776060E64Cull || h == 0xE059F66662ECF0A4ull || h == 0x471C5A0705715DB7ull ||
+          h == 0x10FA030CD9308DE2ull || h == 0xE20CB2628975A77Dull || h == 0x1CE8C9384750D860ull ||
+          h == 0x062964B870D68445ull || h == 0x1106AB346E573399ull)
+        f |= kFactSkyTint;
+      if (h == 0x0F79C07341B8A6DAull || h == 0x2787E655836200FEull || h == 0x56764E04420DC7EFull ||
+          h == 0x66C95D39154FF344ull || h == 0x92E4718A17BA7DE8ull || h == 0xCB44050787464809ull ||
+          h == 0xDE60E17F72CE8181ull || h == 0xE20CB2628975A77Dull)
+        f |= kFactParticle | kFactFlash;
+      if (h == 0x1AA831CDF5B75782ull || h == 0xCECF4C44CCC81788ull) f |= kFactFlash;
+      if (h == 0xEE301688055DFECBull || h == 0x3206097F1E8CC042ull) f |= kFactWash;
+      if (h == 0x60BD629ABC6BFCFCull || h == 0xBEAD02FECCE1E2EAull || h == 0x2715129AEB1C7AE7ull ||
+          h == 0xED75062BA2E66F5Dull || h == 0xC7F420106FAD9628ull || h == 0xFEFCD04010C7CA86ull ||
+          h == 0x1139C2856EADF277ull || h == 0xF819F26C2C47D01Bull)
+        f |= kFactSea;
+      const LightRegisters* end = std::end(kLightRegisters);
+      const LightRegisters* row = std::lower_bound(std::begin(kLightRegisters), end, h,
+                                                   [](const LightRegisters& a, uint64_t x) { return a.hash < x; });
+      if (row != end && row->hash == h && row->pixel == stage) f |= uint32_t(row - std::begin(kLightRegisters)) + 1;
+      static_assert(std::size(kLightRegisters) < kFactRow, "the light table's rows fit the facts' low bits");
+      slot = f;
+    }
+    facts = slot;
+  }
   // NXR_WEAPON_DUMP=<seconds> (a diagnosis aid, 19 Nov 2026: do the shadows and the day's light reach the first
   // person arms and gun?): on two frames from that many seconds after the first draw, each stage of every draw
   // ClassifyWeapon takes for the weapon's: its shader, its light table row, and the float constants c0 to c11 (where
@@ -7158,8 +7368,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // night): its two shaders take no outdoor light at all. Each reflects a cube map of a day's sky (sampler_Texture19)
   // with a dirt texture and multiplies the colour by colorScale.x, pixel constant 0, and nothing else (the
   // disassembly of A98B19DAA168DDAE; alpha, the pane's see-through, is not scaled): that x dimmed as D182's.
-  if (stage && outdoor_light_.on && used(0) &&
-      (shader_hash == 0xA98B19DAA168DDAEull || shader_hash == 0x5FD03DF368EEF02Eull)) {
+  if (stage && outdoor_light_.on && (facts & kFactGlass) && used(0)) {
     float v[4];
     std::memcpy(v, &regs[first], sizeof(v));
     // D191: none of the day's cube map while the renderer reflects on the glass itself (its colour is that alone).
@@ -7172,11 +7381,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // opaque, its colour times colorScale.x (their disassembly, run gsky4: mul oC0.xyz1, r0.xyzz, c0.xxxx), as the dome
   // does. Left out, with the renderer's sky off and day and night on (a server's Weather off, D254), the dome was
   // dimmed for the night under them and those maps showed a daylit painted sky over the dark ground at 23 h.
-  if (stage && outdoor_light_.on && outdoor_light_.game_sky && used(0) &&
-      (shader_hash == 0x8ABF56776060E64Cull || shader_hash == 0xE059F66662ECF0A4ull ||
-       shader_hash == 0x471C5A0705715DB7ull || shader_hash == 0x10FA030CD9308DE2ull ||
-       shader_hash == 0xE20CB2628975A77Dull || shader_hash == 0x1CE8C9384750D860ull ||
-       shader_hash == 0x062964B870D68445ull || shader_hash == 0x1106AB346E573399ull)) {
+  if (stage && outdoor_light_.on && outdoor_light_.game_sky && (facts & kFactSkyTint) && used(0)) {
     float v[4];
     std::memcpy(v, &regs[first], sizeof(v));
     v[0] *= outdoor_light_.painted[0], v[1] *= outdoor_light_.painted[1], v[2] *= outdoor_light_.painted[2];
@@ -7187,12 +7392,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // tracers, sparks), at 55% (Reduced) or 30% (Minimal). The particle shaders of D195 below with additive blending, the
   // muzzle flash on foot (1AA831CDF5B75782) and a plane's guns (CECF4C44CCC81788, D834). What they blend over the
   // picture (smoke, dust) is left to D195. Off: one compare per draw.
-  if (stage && used(0) && FlashLevel() > 0 &&
-      (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
-       shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
-       shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
-       shader_hash == 0xDE60E17F72CE8181ull || shader_hash == 0xE20CB2628975A77Dull ||
-       shader_hash == 0x1AA831CDF5B75782ull || shader_hash == 0xCECF4C44CCC81788ull)) {
+  if (stage && (facts & kFactFlash) && used(0) && FlashLevel() > 0) {
     const uint32_t blend = regs[rg::XE_GPU_REG_RB_BLENDCONTROL0];
     if (((blend >> 8) & 0x1F) == 1) {  // ONE: light of its own
       float v[4];
@@ -7211,11 +7411,12 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // sprites, which share the signature, are dealt with above). What they blend over the picture (smoke, dust, spray)
   // takes the light the sky gives now: colorScale's colour times a mix of the sun's (a third) and the sky's (two
   // thirds) light; what they add (fire, flashes, tracers: their own light) is left as it is.
-  if (stage && outdoor_light_.on && used(0) &&
-      (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
-       shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
-       shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
-       shader_hash == 0xDE60E17F72CE8181ull || shader_hash == 0xE20CB2628975A77Dull)) {
+  // D672: the renderer's own sky is about three times as bright as the game's (native_x_renderer_sky_exposure), so the
+  // smoke the game made white against its sky was as bright as ours and the trails ended a short way from the gun. By
+  // day it is brightened with it; by night, when that sky is dark, not. Not at the output's size: the boats' wakes
+  // (D311) share E20CB2628975A77D.
+  const bool with_sky = skip_game_sky_ && !draw_output_sized_;
+  if (stage && (outdoor_light_.on || with_sky) && (facts & kFactParticle) && used(0)) {
     const uint32_t blend = regs[rg::XE_GPU_REG_RB_BLENDCONTROL0];
     const uint32_t src = blend & 0x1F, dst = (blend >> 8) & 0x1F;
     const bool adds = dst == 1;                 // ONE: light of its own
@@ -7223,8 +7424,16 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     if (over && !adds) {
       float v[4];
       std::memcpy(v, &regs[first], sizeof(v));
-      for (int c = 0; c < 3; ++c)
-        v[c] *= std::clamp(0.35f * outdoor_light_.key[c] + 0.65f * outdoor_light_.sky[c], 0.0f, 1.5f);
+      float light[3] = {1.0f, 1.0f, 1.0f};
+      if (outdoor_light_.on)
+        for (int c = 0; c < 3; ++c)
+          light[c] = std::clamp(0.35f * outdoor_light_.key[c] + 0.65f * outdoor_light_.sky[c], 0.0f, 1.5f);
+      float gain = 1.0f;
+      if (with_sky) {  // whole from a third of the day's light up (chosen)
+        const float day = std::clamp((0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2]) * 3.0f, 0.0f, 1.0f);
+        gain += (float(REXCVAR_GET(native_x_renderer_effects_sky_light)) - 1.0f) * day;
+      }
+      for (int c = 0; c < 3; ++c) v[c] *= light[c] * gain;
       std::memcpy(at(0), v, sizeof(v));
     }
     return;
@@ -7234,8 +7443,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // so at night it was a bright line on the dark sand (the user, 7 Dec 2026: "the wakes are too bright at night").
   // It is the sea's foam washed up the sand, so it takes the sea's light (D245, D295: one factor, 1 by day, the hour's
   // and the clouds' below), the foam out on the water's; with the sea's own light off, the effects' mix above.
-  if (stage && outdoor_light_.on && used(0) &&
-      (shader_hash == 0xEE301688055DFECBull || shader_hash == 0x3206097F1E8CC042ull)) {
+  if (stage && outdoor_light_.on && (facts & kFactWash) && used(0)) {
     float by[3];
     if (REXCVAR_GET(native_x_renderer_sea_game_light)) {
       const float* k = outdoor_light_.key;
@@ -7252,10 +7460,8 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     std::memcpy(at(0), v, sizeof(v));
     return;
   }
-  const LightRegisters* end = std::end(kLightRegisters);
-  const LightRegisters* r = std::lower_bound(std::begin(kLightRegisters), end, shader_hash,
-                                             [](const LightRegisters& a, uint64_t h) { return a.hash < h; });
-  const bool listed = r != end && r->hash == shader_hash && r->pixel == stage;
+  const bool listed = (facts & kFactRow) != 0;
+  const LightRegisters* r = listed ? &kLightRegisters[(facts & kFactRow) - 1] : nullptr;
   // D218: a vertex shader the light table does not list (its runtime name cannot be made from the game's files, only
   // recorded in a run: those seen only from the air were missing) that receives the sun's shadows still gets the
   // turn. The user, 19 Nov 2026: "the ground shadows dislocate from their objects and follow the plane camera" (from a
@@ -7400,10 +7606,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     std::memcpy(v, at(r->specular), sizeof(v));
     // D190: the sea's shaders (their water textures, sampler_Diffuse_Water2 with the depth and a distortion: two a
     // level) reflect nothing of the cube map while the renderer's own reflection is on (the fog pass's).
-    const bool sea = shader_hash == 0x60BD629ABC6BFCFCull || shader_hash == 0xBEAD02FECCE1E2EAull ||
-                     shader_hash == 0x2715129AEB1C7AE7ull || shader_hash == 0xED75062BA2E66F5Dull ||
-                     shader_hash == 0xC7F420106FAD9628ull || shader_hash == 0xFEFCD04010C7CA86ull ||
-                     shader_hash == 0x1139C2856EADF277ull || shader_hash == 0xF819F26C2C47D01Bull;
+    const bool sea = (facts & kFactSea) != 0;  // (D2106: the eight sea shaders' hashes, in the facts)
     // D240: without it, the sea's cube map is the renderer's sky of the hour (SeaSkyView), already as dark as the
     // hour's sky: not dimmed for the hour, but 0.6 of it (whole, the sea by day was a pale glare of the horizon's
     // colour: run hz_after_1050).
@@ -7653,7 +7856,16 @@ void DrawPath::MoveAttached(const uint32_t* regs, uint32_t first, const uint64_t
     return std::pair<double, int>{std::atof(v), colon ? std::atoi(colon + 1) : 2000};
   }();
   if (!g_attached_any.load(std::memory_order_relaxed) && gun_trace.first < 0) return;
-  if (gun_trace.first < 0 && !AttachedRecent()) return;  // perf-04861: nothing it could be moved by
+  if (gun_trace.first < 0) {  // perf-04861: nothing it could be moved by
+    // D2104: a record older than 500 ms only gets older, so "none recent" holds until the next record.
+    const uint64_t records = g_attached_records.load(std::memory_order_acquire);
+    const uint64_t frame = device_->frames_presented();
+    if (records != attached_records_seen_ || (attached_recent_ && frame != attached_checked_frame_)) {
+      attached_recent_ = AttachedRecent();
+      attached_records_seen_ = records, attached_checked_frame_ = frame;
+    }
+    if (!attached_recent_) return;
+  }
   // The used registers in order: the mapped buffer holds them so, 16 bytes each.
   uint8_t numbers[256];
   uint32_t n = 0;
@@ -8414,12 +8626,23 @@ IDeviceObject* DrawPath::WetView(uint32_t stage, uint32_t fetch_constant, IDevic
   }
   // D470: its colour (not the hands', not a vehicle's other maps) is baked with this draw's mesh after it.
   if (wet_surface_model_ && !tint && !skin_shader && !vehicle_relief_) wet_bake_view_ = original;
+  // D2203: the original's data loads so far (a copy of an earlier load is made again, and its class found again).
+  uint32_t loads = 0;
+  if (guest_textures_) guest_textures_->ChristmasKind(fetch_constant, &loads);
   for (WetCopy& w : wet_copies_) {
     if (w.original != original) continue;
     w.used = device_->frames_presented();
-    if (skin_shader && !w.skin) w.skin = true, w.asked = true;  // a texture any skin shader draws with is skin's
-    if (!w.asked && (!w.copy || std::abs(w.count - wet_count_) > 0.02f || std::abs(w.show - wet_show_) > 0.03f ||
-                     std::abs(wet_seconds_ - w.seconds) > 0.0165)) {  // (D217: 60 times a second, 15 before: "The wetness shaders should all animate at a smooth 60fps")
+    if (skin_shader && !w.skin) w.skin = true, w.asked = true, w.timeless = -1;  // a texture any skin shader draws with is skin's
+    if (w.loads != loads) {
+      w.loads = loads, w.timeless = -1, w.asked = true;
+      w.relief = std::make_shared<WetRelief>();
+    }
+    // D2203: a copy that is the same at any time is made again only when the wetness it was made with changed (to the
+    // last bit: while it builds or dries that is every frame, as before); the others as D217 has it.
+    if (!w.asked && (!w.copy ||
+                     (w.timeless == 1 ? w.count != wet_count_ || w.show != wet_show_
+                                      : std::abs(w.count - wet_count_) > 0.02f || std::abs(w.show - wet_show_) > 0.03f ||
+                                            std::abs(wet_seconds_ - w.seconds) > 0.0165))) {  // (D217: 60 times a second, 15 before: "The wetness shaders should all animate at a smooth 60fps")
       w.asked = true;
     }
     static int used = 0;
@@ -8441,6 +8664,8 @@ IDeviceObject* DrawPath::WetView(uint32_t stage, uint32_t fetch_constant, IDevic
   // The hands' skin shaders (Battlefield 1943: runs wet1 and wlog2), whose texture gets no drops.
   w.skin = skin_shader;
   w.asked = true;
+  w.loads = loads;                              // D2203
+  w.relief = std::make_shared<WetRelief>();     // D2203
   wet_copies_.push_back(std::move(w));
   return view;
 }
@@ -8451,15 +8676,16 @@ bool DrawPath::TakeWetRequests(std::vector<WetRequest>& out) {
   for (WetCopy& w : wet_copies_) {
     if (!w.asked) continue;
     w.asked = false;
-    out.push_back({w.original, w.copy, w.skin, w.vehicle, w.relief_only});
+    out.push_back({w.original, w.copy, w.skin, w.vehicle, w.relief_only, w.relief});
   }
   return !out.empty();
 }
-void DrawPath::SetWetCopy(ITextureView* original, ITextureView* copy) {
+void DrawPath::SetWetCopy(ITextureView* original, ITextureView* copy, int timeless) {
   for (WetCopy& w : wet_copies_) {
     if (w.original != original) continue;
     w.copy = copy;
     w.count = wet_count_, w.show = wet_show_, w.seconds = wet_seconds_;
+    w.timeless = int8_t(timeless);  // D2203
   }
 }
 

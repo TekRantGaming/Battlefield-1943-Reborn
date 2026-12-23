@@ -189,7 +189,7 @@ class Clients(threading.Thread):
         out = open(os.path.join(d, 'stdout-%03d.txt' % n), 'wb')
         # Below normal: the clients' shader builds and rendering (several cores each at first) must not take the processor
         # from the server under test (churn1: the machine at 100 %, the server's ticks waiting) or from other sessions.
-        flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS else 0
+        flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS and not self.a.client_normal else 0
         p = subprocess.Popen(args, cwd=self.cbin, env=env, stdout=out, stderr=subprocess.STDOUT, startupinfo=si,
                              creationflags=flags)
         self.procs[slot] = p
@@ -332,7 +332,9 @@ def run_locked(a, root, run_dir):
 
     procs = {}
     plasma = [PY, '-I', os.path.join(root, 'server', 'plasma.py'), '--host', BACKEND, '--theater-host', BACKEND,
-              '--official-key-file', key, '--log', os.path.join(run_dir, 'backend.log')]
+              '--official-key-file', key, '--log', os.path.join(run_dir, 'backend.log'),
+              *(['--careers-main', a.careers_main] if a.careers_main else  # as a server manager's own backend on a LAN
+                ['--careers', os.path.join(run_dir, 'careers.db')])]  # the players' careers, to look at after the run
     procs['backend'] = subprocess.Popen(plasma, stdout=open(os.path.join(run_dir, 'backend.out'), 'wb'),
                                         stderr=subprocess.STDOUT)
     time.sleep(1.5)
@@ -563,6 +565,10 @@ def main():
     r.add_argument('--host-arg', action='append', default=[], help="an argument for gmhost.py (e.g. --host-arg=--admin-key=K)")
     r.add_argument('--client-arg', action='append', default=[])
     r.add_argument('--name-per-life', action='store_true', help='each client life joins under a new name')
+    r.add_argument('--careers-main', default='', help='the backend keeps no careers: the main one is here (host:port), and '
+                   'the server gets --bf_careers_backend by --server-arg')
+    r.add_argument('--client-normal', action='store_true', help='the clients at normal priority: on a busy PC they never start '
+                   'otherwise (for what happens in a match, not for timing)')
     r.add_argument('--soak', action='store_true', help='memory over hours: no timing lock, the server below normal priority (no clients)')
     r.add_argument('--seed-bots', default='', help="a bots folder copied into the server's user data first")
     r.add_argument('--env', action='append', default=[], help='K=V for every process of the run')

@@ -9,8 +9,8 @@ it: what is done, what is left, how each piece should work, and the rules every 
 
 Every 1943 map, over the holidays: a snowy, overcast dusk with light snowfall; snow that blasts clear; Christmas
 trees in the huts and houses; snowmen; tinsel and lights on the lamp posts' power lines and lights in the palms. Then
-the fun part: Santa-suited USMC and elf-themed Japanese, candy-cane bazookas, gingerbread huts, explosions as giant
-snowball bursts, and Santa's sleigh in place of the bomber run, dropping presents with a "Ho, ho, ho!".
+the fun part: Santa-suited USMC and elf-themed Japanese, candy-cane bazookas, rifles with striped wood, gingerbread
+huts, and Santa's sleigh in place of the bomber run, dropping presents with a "Ho, ho, ho!".
 
 ## Rules for every piece
 
@@ -73,8 +73,8 @@ official with a test key and `{"christmas": true}`; the pictures are in `runs\ev
 | 1 | Lights in the palms | D416, 19bd7bdf5 | The palms' draws found by their trunk and crown textures (content keys), drawn again with emissive bulbs wound round them, twinkling; Wake and Guadalcanal |
 | 2 | A model loader | D417, c98723536 | glTF binary (.glb) meshes with PBR textures, read off the frame, drawn instanced after the opaque world; our own procedural models from `tools/xmas_models.py` (CC0). Presents under the trees |
 | 3 | Sounds and music | D418, 9bda9cd2d | Four public-domain carols and sleigh bells made as the game runs, quiet under the battle; a "Ho, ho, ho!" with bells when the air raid comes. Nothing recorded or downloaded |
-| 4 | Snowball explosions | D419, d096d0eff | The particles of the level's particle atlas drawn as snow (their pixel shader patched): white bursts and shaded snow clouds |
-| 5 | Candy-cane bazooka | D420, cc231be80 | Both sides' bazooka textures recoloured on the GPU as red and white bands |
+| 4 | Snowball explosions | D419, d096d0eff | The particles of the level's particle atlas drawn as snow (their pixel shader patched): white bursts and shaded snow clouds Off since 19 Dec (D667): explosions and muzzle flashes are the game's own |
+| 5 | Candy-cane bazooka | D420, cc231be80 | Both sides' bazooka textures recoloured on the GPU as red and white bands. Since D667 the Type 5 rifle's and the M1 Garand's wood too, red and green with white; D670: the nails are skin; D671: the grenades, thrown and launched, red (US) and green (Japan) |
 | 6 | Uniforms | D420, cc231be80; D424, 73d3b5fca | USMC in Santa's red; the Japanese as elves: green cloth, red leather, red and white striped stockings; skin and folds kept |
 | 7 | Hats | D421, f5651596a; D424, 73d3b5fca | A Santa hat on every soldier's head or helmet, found from the head and kit draws' own vertices and bones; red for the USMC, green for the elves. **Off since 0.4.8.10-test2** (TekRantGaming's playtest, 10 Dec 2026): `native_x_renderer_christmas_hats=true` turns them on again (D427) |
 | 8 | Gingerbread huts | D422, 7108a68a3 | The beach houses' walls, frames and roof recoloured only in draws at a building with rooms: gingerbread walls, white icing, gumdrops on the roof |
@@ -206,6 +206,9 @@ Security checked first: nothing harmful (`F:\1943 Reborn\Recomp\review\krampus12
 - **The bulbs light the world (D539):** the tinsel's and the palms' bulbs are coloured lights in the night pass while
   the event is on, at any hour, twinkling with their glass; the falling snow shows them in the air.
   `native_x_renderer_xmas_lights` (1.0; 0 off). Measured 0.055 ms a frame for 25 palms.
+- **Since 19 Dec (D668, D669)** the lying snow is held by the world, so decks and roads no longer change as the view turns;
+  the grass is speckled as the palms are, not white, and the snow's sparkle is gone. The white grass below shows only with
+  `native_x_renderer_snow_grass_speckle` off.
 - **White snow grass (D533, D534, D542):** the grass's and the undergrowth's colour maps taken toward the snow's white
   as it builds, and lifted to the lying snow's brightness.
 - **No yellow glow under thin snow (D535, D536, D543):** the haze taken to grey; the terrain's grass layers keep their
