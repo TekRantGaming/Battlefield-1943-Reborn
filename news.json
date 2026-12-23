@@ -1,13 +1,13 @@
 {
-  "edition": "0.4.8.13 edition",
+  "edition": "0.4.8.14 edition",
   "status": "",
   "items": [
     {
       "id": "release-04813",
       "kind": "video",
-      "kicker": "New trailer · 0.4.8.13",
+      "kicker": "New trailer · 0.4.8.14",
       "title": "The new trailer is here",
-      "text": "Watch the new trailer. Update 0.4.8.13 is out and you are already on it: the original ranks and medals, your old PS3 and Xbox 360 stats, and northern lights over the islands.",
+      "text": "Watch the new trailer. Update 0.4.8.14 is out and you are already on it: take a bot's vehicle seat, and the scoreboard is back on Tab.",
       "date": "2026-12-23",
       "youtube": "04lMljcXYnw",
       "lead": true,
@@ -26,6 +26,28 @@
       "link": "https://bf1943.tekrantgaming.com/servers",
       "button": "See the servers",
       "priority": 80
+    },
+    {
+      "id": "04814-seats",
+      "kind": "update",
+      "kicker": "0.4.8.14 · Vehicles",
+      "title": "Take a bot's seat",
+      "text": "Get in and the bot makes room. Real players keep their seats.",
+      "date": "2026-12-23",
+      "link": "https://bf1943.tekrantgaming.com/guides/servers-and-bots",
+      "button": "Read the guide",
+      "priority": 79
+    },
+    {
+      "id": "04814-tab",
+      "kind": "update",
+      "kicker": "0.4.8.14 · Keyboard",
+      "title": "Tab shows the score again",
+      "text": "Hold Tab in a match for the scoreboard, as before 0.4.8.10.",
+      "date": "2026-12-23",
+      "link": "https://bf1943.tekrantgaming.com/updates",
+      "button": "Read more",
+      "priority": 78
     },
     {
       "id": "04813-ranks",
@@ -83,6 +105,17 @@
       "priority": 71
     },
     {
+      "id": "04814-sound",
+      "kind": "update",
+      "kicker": "0.4.8.14 · Sound",
+      "title": "Your sound device",
+      "text": "Menu music and voices now play on the device you chose too.",
+      "date": "2026-12-23",
+      "link": "https://bf1943.tekrantgaming.com/updates",
+      "button": "Read more",
+      "priority": 70
+    },
+    {
       "id": "04813-performance",
       "kind": "update",
       "kicker": "0.4.8.13 · Speed",
@@ -91,14 +124,14 @@
       "date": "2026-12-23",
       "link": "https://bf1943.tekrantgaming.com/updates",
       "button": "Read more",
-      "priority": 70
+      "priority": 69
     },
     {
-      "id": "04813-servers",
+      "id": "04814-servers",
       "kind": "update",
-      "kicker": "0.4.8.13 · Hosts",
+      "kicker": "0.4.8.14 · Hosts",
       "title": "For server hosts",
-      "text": "The manager's page works again. Please update your server.",
+      "text": "Update your server, so bots make room for your players.",
       "date": "2026-12-23",
       "link": "https://bf1943.tekrantgaming.com/updates",
       "button": "Read more",
@@ -123,11 +156,7 @@
     },
     {
       "label": "Now",
-      "text": "Update 0.4.8.13 out for everyone"
-    },
-    {
-      "label": "Soon",
-      "text": "Kick bots out of vehicles"
+      "text": "Update 0.4.8.14 out for everyone"
     }
   ]
 }
