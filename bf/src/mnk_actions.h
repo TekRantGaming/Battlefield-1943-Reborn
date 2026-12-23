@@ -42,6 +42,10 @@ bool Enabled();
 void PadRead(bool hidden, bool in_world);
 // True while the keys are the game's through the concepts (feed off).
 bool Active();
+// Whether the keys are the soldier's now (Active, and no menu or chat of ours has them), and the keys that show the
+// scoreboard while held in the set the seat uses: the Command / score row's and the Scoreboard row's.
+bool Playing();
+std::string ScoreboardKeys();
 // The mapper hook (native_input.cpp), after the game's own mapping and the mouse's writes: the active set's keys into
 // the state (guest address), and the live mapping read for the prompts.
 void Apply(uint8_t* base, uint32_t state, uint32_t mapper);

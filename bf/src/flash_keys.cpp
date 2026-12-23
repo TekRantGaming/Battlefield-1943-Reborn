@@ -12,8 +12,12 @@
 // read. The pad gets none of it (the SDK's feed of the pad is off while this has the keys, mnk_actions.cpp PadRead).
 // The controller is read by the game as before and reaches the same scripts. (The listeners' own handlers were tried
 // first, at +48 of the UI as their classes' constructors place them; the game's UI there is not one of those objects,
-// run mnk_fk_deploy, so the events are posted as the listeners post them. Start's and Back's own say in the in-game
-// listener, sub_8243A038, is not made by a key.)
+// run mnk_fk_deploy, so the events are posted as the listeners post them.)
+//
+// In the world the keys are the soldier's actions (mnk_actions.cpp), all but one: the scoreboard held with Back is no
+// action but the HUD movie's own, on Back's key event. PlayTick gives that event for the keys of the Command / score
+// row (Tab), by the in-game listener's own press and release (sub_8243A038, sub_8241B468: for Back they read nothing
+// of the listener), and while it is held the scoreboard's row cursor (up, down) and its Y (mute).
 //
 // Keys: each button's "Menu keys" row (the SDK's keybind_a ... keybind_start, and the shoulders and triggers), and,
 // whatever those say, Enter is A (accept), Esc is B (back) and the arrows are the d-pad, as on a PC's menus. The mouse
@@ -50,6 +54,8 @@ REXCVAR_DECLARE(bool, mnk_mode);
 
 REX_EXTERN(sub_82417238);  // a UI button number to its Flash key code
 REX_EXTERN(sub_8269CC08);  // post a key event {code, 0 down or 1 up, 2 a key} to the UI's Flash player
+REX_EXTERN(sub_8243A038);  // the in-game listener's press of a UI button (r4)
+REX_EXTERN(sub_8241B468);  // the in-game listener's release of a UI button (r4): Back's alone does anything
 
 namespace bf1943 {
 void NoteMatchDevice(bool keyboard);      // game_menu.cpp: the prompts follow the device used
@@ -132,6 +138,11 @@ struct State {
   Clock::time_point next_click{};
   bool logged = false;
   uint32_t scratch = 0;
+  // In the world (PlayTick): the scoreboard's keys.
+  bool playing = false;
+  bool play_key = false;                 // the key held at the last read
+  bool play_back = false;                // Back's press given, its release not yet
+  std::array<bool, 3> play_rows{};       // up, down and Y at the last read, while it is held
 } g;
 std::atomic<bool> g_active{false};
 std::atomic<bool> g_navigation{false};
@@ -161,6 +172,18 @@ void Send(PPCContext& ctx, uint8_t* base, uint32_t ui, Button button, bool down)
   call.r3.u64 = ui;
   call.r4.u64 = g.scratch;
   sub_8269CC08(call, base);
+}
+
+// Back's press or release in a match, as the in-game listener takes the controller's.
+void SendPlayBack(PPCContext& ctx, uint8_t* base, bool down) {
+  const uint32_t ui = Load32(base, kGameUi);
+  if (!Guest(ui) || !Guest(Load32(base, ui + 20))) return;  // (as Send: nothing without the player)
+  PPCContext call = ctx;
+  call.r3.u64 = ui;
+  call.r4.u64 = uint64_t(kBack);
+  if (down) sub_8243A038(call, base);
+  else sub_8241B468(call, base);
+  if (REXCVAR_GET(bf_debug_flash_keys)) REXLOG_INFO("BF flash keys: the scoreboard's key {}", down ? "down" : "up");
 }
 
 void Pressed(Button button, const char* how) {
@@ -197,6 +220,9 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool screen) {
                                             : "the game's own screens do not have the keys");
     // Whatever is held now stays with what it was pressed for (the click that chose a page of our pause, the key that
     // spawned): only a press after this counts.
+    // (Back held as the world comes: its release here, the scoreboard would wait for it for ever.)
+    if (!active && g.held[size_t(kBack)]) Send(ctx, base, ui, kBack, false);
+    if (!active) g.held[size_t(kBack)] = false;
     g.seed = true;
     g.click_down = -1;
     std::lock_guard lock(g.mutex);
@@ -252,6 +278,37 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool screen) {
       Pressed(click, "click");
       g.click_down = int(click);
     }
+  }
+}
+
+void PlayTick(PPCContext& ctx, uint8_t* base, bool playing, const std::string& keys) {
+  const bool down = playing && !keys.empty() && rex::input::mnk::KeysHeld(keys);
+  // A key held as play begins (the spawn, our menu or the chat closing) is no press.
+  const bool seed = playing && !g.playing;
+  g.playing = playing;
+  const bool pressed = down && !g.play_key && !seed;
+  g.play_key = down;
+  if (pressed && !g.play_back) {
+    g.play_back = true;
+    SendPlayBack(ctx, base, true);
+  } else if (!down && g.play_back) {
+    g.play_back = false;
+    SendPlayBack(ctx, base, false);
+  }
+  // The scoreboard's own buttons, only while it is held: everywhere else in play these keys are the soldier's alone.
+  constexpr Button kRowButtons[] = {kUp, kDown, kY};
+  for (size_t i = 0; i < std::size(kRowButtons); ++i) {
+    bool held = false;
+    if (g.play_back)
+      for (const Binding& b : kBindings) {
+        if (b.button != kRowButtons[i]) continue;
+        std::string k = ScreenKeys(rex::cvar::GetFlagByName(b.bind));
+        if (b.fixed) k = k.empty() ? std::string(b.fixed) : k + "," + b.fixed;
+        held = !k.empty() && rex::input::mnk::KeysHeld(k);
+      }
+    if (held == g.play_rows[i]) continue;
+    g.play_rows[i] = held;
+    if (!pressed) Send(ctx, base, 0, kRowButtons[i], held);  // (held already as the scoreboard opens: no press)
   }
 }
 

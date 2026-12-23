@@ -53,6 +53,9 @@ constexpr std::pair<std::string_view, std::string_view> kNames[] = {
     // Settings > Accessibility > Mono audio (D1241). The SDK's old name (aliases.cpp) is followed by SetText only, so
     // without this every read (the menu's row, audio_devices.cpp's fold of our own streams) gave nothing: run mono1.
     {"audio_mono", "apu.mono"},
+    // Settings > Audio > Game sound (audio_devices.cpp). The same gap: written it reached the game's sound, read it was empty, so the
+    // menu's row said System default and the menu's music, its sounds and the voice-over stayed there (found 23 Dec 2026).
+    {"audio_device", "apu.device"},
 };
 
 void WarnOnce(std::string_view name, std::string_view what) {

@@ -161,6 +161,8 @@ REXCVAR_DEFINE_BOOL(bf_bots_navmesh, true, "BF1943/Server",
 REXCVAR_DEFINE_BOOL(bf_bots_bail_hold, true, "BF1943/Server",
                     "Bots: stay in a doomed tank, jeep or boat while the enemy keeps hitting it, and a few seconds in "
                     "any case, so the player wearing it down gets the kill (off: out at once)");
+REXCVAR_DEFINE_BOOL(bf_bots_give_seats, true, "BF1943/Server",
+                    "Bots: a player gets the seat a bot of their side holds (enter, change seat); the bot moves over or gets out");
 REXCVAR_DEFINE_BOOL(bf_bots_squad_humans, false, "BF1943/Server",
                     "Bots: a human in no squad is put into a squad with bots (off: players choose their own; bots fill "
                     "theirs)");
@@ -251,6 +253,8 @@ REX_EXTERN(sub_82399AE8);  // the game's team pick (player, team, find a squad, 
 REX_EXTERN(sub_8236B688);  // ServerSoldierSpawnEntity: spawn this player's soldier here (entity, player, 1, 1, 0)
 REX_EXTERN(sub_82398B98);  // a player into a vehicle's seat (player, vehicle, seat): free seats only, as a client's
 REX_EXTERN(sub_822A7BB0);  // an entity's transform (4 x 4 floats, the position at +48)
+REX_EXTERN(sub_822EE5C0);  // the first seat of a vehicle a player may have (vehicle, player), -1 none
+REX_EXTERN(sub_8238EE60);  // the game's change of seat (player): the next seat it may have, swapped with who holds it
 REX_EXTERN(sub_8237B320);  // a player's squad (player, squad; 24: none): the first into an empty squad leads it
 REX_EXTERN(sub_82375280);  // a player made squad leader or not (player, leader, r5 the player's +132 bit 0x10)
 
@@ -9040,6 +9044,209 @@ REX_HOOK_RAW(sub_822FF5B0) {
   __imp__sub_822FF5B0(ctx, base);
 }
 
+// A bot gives its seat to a real player (TekRantGaming, 23 Dec 2026: "when a bot has occupied a vehicle, there's no way
+// for a real player to take over that vehicle"; a real player's seat is never taken, only a free one joined).
+// The game has the rule itself, for the AI players EA took out: its seat check (sub_822F2080) and its seating
+// (sub_82398B98) let a player with +532 clear have a seat whose player has it set, who first changes seat
+// (sub_8238EE60) or, with none free, is put out (sub_82394D48). Our bots cannot carry +532 (it stops their movement,
+// see the top of this file), so to the game they were players like any other and their seats were taken. Here a bot in
+// the asked seat counts as an AI player for that check and that seating alone. Only for a player's own buttons (enter
+// and change seat, read in the player's server tick sub_8239CEE8): a spawn into a vehicle (sub_82399318) still takes a
+// free seat, and a bot never takes another bot's. The side is the game's own check: an enemy's vehicle stays shut.
+namespace {
+thread_local uint32_t seat_asker = 0;  // the real player whose buttons are being read
+int SeatOf(PPCContext& ctx, uint8_t* base, uint32_t vehicle, uint32_t player) {
+  const uint32_t n = SeatCount(ctx, base, vehicle);
+  for (uint32_t i = 0; i < n; ++i)
+    if (SeatPlayer(base, vehicle, i) == player) return int(i);
+  return -1;
+}
+#if defined(BF_DEV_TOOLS)
+// BF_BOT_SEATTEST=<seats>[,<seats that count as a real player's>] (tests, "01" or "012,0"): bots of the player's side
+// get into those seats of the vehicle the player walks up to, once a vehicle.
+struct SeatTest {
+  std::string fill, held;
+  std::set<uint32_t> done;
+  std::unordered_set<uint32_t> as_human;  // bots that count as real players
+  SeatTest() {
+    const char* v = std::getenv("BF_BOT_SEATTEST");
+    if (!v) return;
+    fill = v;
+    if (const size_t c = fill.find(','); c != std::string::npos) held = fill.substr(c + 1), fill.resize(c);
+  }
+} seat_test;
+#endif
+#if defined(BF_DEV_TOOLS)
+// Once a second, while a player on foot is within 12 m of a vehicle it has not sat in: its seats filled as asked. And
+// who sits where in the vehicles near players, as it changes.
+void SeatTestTick(PPCContext& ctx, uint8_t* base, const std::vector<uint32_t>& listed, Clock::time_point now) {
+  static Clock::time_point next{};
+  static std::map<uint32_t, std::string> told;
+  if (now < next) return;
+  next = now + std::chrono::milliseconds(200);
+  std::vector<uint32_t> vs;
+  {
+    std::lock_guard lock(g.mutex);
+    vs.assign(g.vehicles.begin(), g.vehicles.end());
+  }
+  for (uint32_t p : listed) {
+    if (IsBot(p) || !Readable(p, 0x220)) continue;
+    const uint32_t so = Load32(base, p + 288), ctl = Load32(base, p + 312), side = Load32(base, p + 48);
+    float me[3];
+    if (!so || !CachedPosition(ctx, base, so, me)) continue;
+    for (uint32_t v : vs) {
+      float at[3];
+      if (!CachedPosition(ctx, base, v, at) || Dist2D(at, me) > 12.0f) continue;
+      if (ctl == v) seat_test.done.insert(v);
+      // BF_BOT_SEATTEST_MATE=1: another real player of the side on foot, wherever it is, asks for this player's own seat
+      // (never given) and then gets in as the enter button would: the game's pick of a seat, and its seating.
+      static const bool mate_test = std::getenv("BF_BOT_SEATTEST_MATE") != nullptr;
+      static std::set<uint32_t> mates;
+      const int own = mate_test && ctl == v ? SeatOf(ctx, base, v, p) : -1;
+      for (uint32_t m : listed) {
+        if (own < 0 || m == p || IsBot(m) || !Readable(m, 0x220) || mates.count(m) || mates.count(p)) continue;
+        const uint32_t ms = Load32(base, m + 288);
+        if (!ms || Load32(base, m + 312) != ms || Load32(base, m + 48) != side) continue;
+        mates.insert(m);
+        seat_asker = m;
+        PPCContext call = ctx;
+        call.r3.u64 = m, call.r4.u64 = v, call.r5.u64 = uint32_t(own);
+        sub_82398B98(call, base);
+        const bool kept = SeatPlayer(base, v, uint32_t(own)) == p;
+        call = ctx;
+        call.r3.u64 = v, call.r4.u64 = m;
+        sub_822EE5C0(call, base);
+        const int pick = int(call.r3.s32);
+        if (pick >= 0) {
+          call = ctx;
+          call.r3.u64 = m, call.r4.u64 = v, call.r5.u64 = uint32_t(pick);
+          sub_82398B98(call, base);
+        }
+        seat_asker = 0;
+        REXLOG_INFO("BF seat test: a second player asked for the first one's seat {}: the first {} it; the game's pick "
+                    "for the second: seat {}", own, kept ? "keeps" : "LOST", pick);
+      }
+      if (ctl == so && !seat_test.done.count(v) && !EnemyAboard(base, v, side)) {
+        const uint32_t n = SeatCount(ctx, base, v);
+        for (const char c : seat_test.fill) {
+          const uint32_t seat = uint32_t(c - '0');
+          if (seat >= n) continue;
+          for (Bot& b : g.bots) {
+            if (SeatPlayer(base, v, seat)) break;
+            if (Load32(base, b.player + 48) != side || !OnFoot(base, b)) continue;
+            PPCContext call = ctx;
+            call.r3.u64 = b.player, call.r4.u64 = v, call.r5.u64 = seat;
+            sub_82398B98(call, base);
+          }
+          if (const uint32_t in = SeatPlayer(base, v, seat); in && seat_test.held.find(c) != std::string::npos)
+            seat_test.as_human.insert(in);
+        }
+      }
+      const uint32_t data = Load32(base, v + 20);
+      const std::string text = fmt::format("{} seats, cap {},{}", SeatCount(ctx, base, v),
+                                           Readable(data + 448, 4) ? int(Load32(base, data + 448)) : -2, SeatsText(ctx, base, v, 0));
+      if (told[v] != text) {
+        told[v] = text;
+        REXLOG_INFO("BF seat test: {} {:08X}: {}", VehicleName(base, v), v, text);
+      }
+    }
+  }
+}
+#endif
+// The bot in that seat, when `player` may have it; else 0.
+uint32_t BotToMove(const uint8_t* base, uint32_t player, uint32_t vehicle, uint32_t seat) {
+  if (!player || player != seat_asker || !Readable(vehicle, 0x100)) return 0;
+  const uint32_t entries = Load32(base, vehicle + 144), end = Load32(base, vehicle + 148);
+  if (seat > 15 || !Readable(entries, 4) || entries + seat * 4 >= end) return 0;
+  const uint32_t in = SeatPlayer(base, vehicle, seat);
+  if (!in || in == player || !Readable(in, 0x220) || !IsBot(in)) return 0;
+#if defined(BF_DEV_TOOLS)
+  if (seat_test.as_human.count(in)) return 0;
+#endif
+  return in;
+}
+// While it lives, that bot is an AI player to the game.
+struct AsAi {
+  uint8_t* flag = nullptr;
+  uint8_t before = 0;
+  AsAi(uint8_t* base, uint32_t bot) {
+    if (bot) flag = base + bot + 532, before = *flag, *flag = 1;
+  }
+  ~AsAi() {
+    if (flag) *flag = before;
+  }
+  AsAi(const AsAi&) = delete;
+  AsAi& operator=(const AsAi&) = delete;
+};
+}  // namespace
+REX_EXTERN(__imp__sub_8239CEE8);
+REX_HOOK_RAW(sub_8239CEE8) {
+  const uint32_t p = ctx.r3.u32;
+  const bool real = REXCVAR_GET(server) && !g.bots.empty() && REXCVAR_GET(bf_bots_give_seats) && Readable(p, 0x220) &&
+                    !base[p + 532] && !IsBot(p);
+  seat_asker = real ? p : 0;
+  __imp__sub_8239CEE8(ctx, base);
+  seat_asker = 0;
+}
+// May this player have that seat (vehicle, player, seat): free, not the enemy's, not burnt out.
+REX_EXTERN(__imp__sub_822F2080);
+REX_HOOK_RAW(sub_822F2080) {
+  const AsAi ai(base, seat_asker ? BotToMove(base, ctx.r4.u32, ctx.r3.u32, ctx.r5.u32) : 0);
+  __imp__sub_822F2080(ctx, base);
+}
+// The vehicle's own check, over the one above: its type may cap the players aboard (data +448, -1: no cap). A bot that
+// makes way is no player more.
+REX_EXTERN(__imp__sub_82305298);
+REX_HOOK_RAW(sub_82305298) {
+  const uint32_t bot = seat_asker ? BotToMove(base, ctx.r4.u32, ctx.r3.u32, ctx.r5.u32) : 0;
+  const uint32_t data = bot ? Load32(base, ctx.r3.u32 + 20) : 0;
+  const bool capped = data && Readable(data + 448, 4) && Load32(base, data + 448) != 0xFFFFFFFFu;
+  const uint32_t cap = capped ? Load32(base, data + 448) : 0;
+  if (capped) Store32(base, data + 448, 0xFFFFFFFFu);
+  __imp__sub_82305298(ctx, base);
+  if (capped) Store32(base, data + 448, cap);
+}
+// The change of seat: the game swaps the two. Told here only.
+REX_EXTERN(__imp__sub_8238EE60);
+REX_HOOK_RAW(sub_8238EE60) {
+  const uint32_t p = ctx.r3.u32;
+  if (!seat_asker || p != seat_asker) return __imp__sub_8238EE60(ctx, base);
+  const uint32_t vehicle = Load32(base, p + 296);
+  PPCContext call = ctx;
+  const int from = Readable(vehicle, 0x100) ? SeatOf(call, base, vehicle, p) : -1;
+  __imp__sub_8238EE60(ctx, base);
+  if (from < 0 || !ctx.r3.u8 || !Readable(vehicle, 0x100)) return;
+  call = ctx;
+  const int to = SeatOf(call, base, vehicle, p);
+  if (const Bot* b = BotOf(SeatPlayer(base, vehicle, uint32_t(from))))
+    REXLOG_INFO("BF bots: {} changes seat with a player in the {} (seat {} for {})", b->name, VehicleName(base, vehicle),
+                from, to);
+}
+
+namespace bf1943 {
+// The server's seating (sub_82398B98, hooked in xmas_boss.cpp): the bot that has to make way, marked for the game while
+// `seat` runs. It gets the seat after the player's, or gets out and leaves that vehicle alone for 30 s.
+void SeatOverBot(PPCContext& ctx, uint8_t* base, void (*seat)(PPCContext&, uint8_t*)) {
+  const uint32_t player = ctx.r3.u32, vehicle = ctx.r4.u32, at = ctx.r5.u32;
+  const uint32_t in = seat_asker ? BotToMove(base, player, vehicle, at) : 0;
+  if (!in) return seat(ctx, base);
+  const PPCContext before = ctx;
+  {
+    const AsAi ai(base, in);
+    seat(ctx, base);
+  }
+  Bot* b = BotOf(in);
+  if (!b) return;
+  PPCContext call = before;
+  const int now_at = SeatOf(call, base, vehicle, in);
+  const bool got = SeatPlayer(base, vehicle, at) == player;
+  b->press_until = {};
+  if (got && now_at < 0) b->off_vehicle = vehicle, b->off_until = Clock::now() + std::chrono::seconds(30);
+  REXLOG_INFO("BF bots: a player {} {}'s seat {} in the {}: the bot {}", got ? "takes" : "did not get", b->name, at,
+              VehicleName(base, vehicle), now_at < 0 ? std::string("got out") : fmt::format("has seat {}", now_at));
+}
+}  // namespace bf1943
+
 // A player's entry tracker (player+228) as it moves to a new entity (sub_823EEBC8(tracker, entity, seat): the soldier at
 // a spawn, a vehicle's seat): it first leaves the one it was in (+76), through that entity's listener list (+68). A
 // vehicle destroyed with the player still on record there left that pointer to freed memory, and the next spawn wrote
@@ -10706,6 +10913,9 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       REXLOG_INFO("BF bots: no players and the level not mapped: {} spawns for the mapping", mapper->name);
     }
   }
+#if defined(BF_DEV_TOOLS)
+  if (!seat_test.fill.empty()) SeatTestTick(ctx, base, listed, now);
+#endif
   for (Bot& bot : g.bots) {
     const uint32_t soldier = Load32(base, bot.player + 288);
     if (pause && &bot != mapper) {
@@ -10895,6 +11105,10 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         botchat::Bail(ChatWho(base, bot.player), IsPlane(VehicleName(base, controls)));
       if (Load32(base, bot.player + 292) == 0) {
         const std::string kind = VehicleName(base, controls);
+#if defined(BF_DEV_TOOLS)
+        // The seat test: tanks and planes wait for the player, who has to get there on foot.
+        if (!seat_test.fill.empty() && !seat_test.done.count(controls) && (IsTank(kind) || IsPlane(kind))) continue;
+#endif
         if (IsTank(kind)) {
           TankTick(ctx, base, bot, controls, soldier, listed, now, dt);
           continue;

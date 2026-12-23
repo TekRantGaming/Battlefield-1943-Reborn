@@ -1869,6 +1869,9 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   }
   // Native keyboard and mouse (mnk_actions.cpp): in the world the keys stop pressing the pad, from the next read.
   bf1943::mnk::PadRead(hidden, seated || bf1943::LocalOnFoot());
+  // And the scoreboard's key held (Tab) is the controller's Back to the game's HUD, which shows it (flash_keys.cpp).
+  bf1943::flash_keys::PlayTick(ctx, base, bf1943::mnk::Playing(),
+                               bf1943::mnk::Playing() ? bf1943::mnk::ScoreboardKeys() : std::string());
   native_x_renderer::NightVehicleSeated(seated);  // D178: a vehicle's lamps are on while someone is in it
   native_x_renderer::SetEyeOnFoot(!seated && bf1943::LocalOnFoot());  // D193: the storm shakes the view only on foot
   native_x_renderer::SetEyeInWorld(seated || bf1943::LocalOnFoot());  // the sea splashes only on a living player's view
