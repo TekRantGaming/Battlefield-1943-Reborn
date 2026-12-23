@@ -201,12 +201,32 @@ void AddSlice(int slice, double ms) {
   if (slice >= 0 && slice < kSliceCount) g_slices[slice] += ms;
 }
 
+// D2104: the slices' counter ticks this frame (the render thread's own, as g_slices), and the counter at the last flush.
+uint64_t g_slice_ticks[kSliceCount] = {};
+uint64_t g_last_flush_ticks = 0;
+double g_ms_per_tick = 0.0;
+
+void AddSliceTicks(int slice, uint64_t ticks) {
+  if (slice >= 0 && slice < kSliceCount) g_slice_ticks[slice] += ticks;
+}
+
 void FlushFrame() {
   const auto now = std::chrono::steady_clock::now();
+  const uint64_t ticks_now = SliceTicks();
   const double wall = g_last_flush.time_since_epoch().count()
                           ? std::chrono::duration<double, std::milli>(now - g_last_flush).count()
                           : 0.0;
+  // The counter's rate from this frame's wall time (smoothed, so one frame's late read moves it little).
+  if (g_last_flush_ticks && ticks_now > g_last_flush_ticks && wall > 0.0) {
+    const double rate = wall / double(ticks_now - g_last_flush_ticks);
+    g_ms_per_tick = g_ms_per_tick > 0.0 ? g_ms_per_tick + (rate - g_ms_per_tick) * 0.05 : rate;
+  }
   g_last_flush = now;
+  g_last_flush_ticks = ticks_now;
+  for (int i = 0; i < kSliceCount; ++i) {
+    g_slices[i] += double(g_slice_ticks[i]) * g_ms_per_tick;
+    g_slice_ticks[i] = 0;
+  }
   if (!g_have_pending) {
     std::fill(std::begin(g_slices), std::end(g_slices), 0.0);
     return;

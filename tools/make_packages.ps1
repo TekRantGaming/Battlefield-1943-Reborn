@@ -400,7 +400,7 @@ function New-ServerPackage([string]$sname, [bool]$official) {
     Copy-Licences $s
     $sv = Join-Path $s "server"
     New-Item -ItemType Directory -Force (Join-Path $sv "manager_ui") | Out-Null
-    Copy-Item (Join-Path $root "server\plasma.py"), (Join-Path $root "server\ed25519.py"), (Join-Path $root "server\stats.py"), (Join-Path $root "server\player_stats.py"), (Join-Path $root "server\text_filter.py"), (Join-Path $root "server\gmhost.py"), (Join-Path $root "server\manager.py"), (Join-Path $root "server\bans.py"), (Join-Path $root "server\dashboard.py"), (Join-Path $root "server\botdata.py") $sv
+    Copy-Item (Join-Path $root "server\plasma.py"), (Join-Path $root "server\ed25519.py"), (Join-Path $root "server\stats.py"), (Join-Path $root "server\player_stats.py"), (Join-Path $root "server\careers.py"), (Join-Path $root "server\career_desk.py"), (Join-Path $root "server\career_backup.py"), (Join-Path $root "server\career_keys.py"), (Join-Path $root "server\text_filter.py"), (Join-Path $root "server\gmhost.py"), (Join-Path $root "server\manager.py"), (Join-Path $root "server\bans.py"), (Join-Path $root "server\dashboard.py"), (Join-Path $root "server\botdata.py") $sv
     # The Christmas event's modes (server\xmas_boss.py, the Wake Island boss; server\xmas_coral.py, Santa's Air Raid;
     # server\xmas_presents.py, Present Run on Iwo Jima; server\xmas_frozen.py, Wake Island Frozen's switch), Capture
     # the Flag (server\xmas_ctf.py) and Community Night (server\community_night.py, the Wake Island light show), with

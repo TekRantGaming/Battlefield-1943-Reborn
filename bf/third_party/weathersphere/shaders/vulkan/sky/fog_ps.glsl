@@ -6,6 +6,13 @@
 // (cmake/embed_glsl.cmake). With none given, a lone line is left out and a "//@ext <name> begin" ... "//@ext end"
 // block keeps its lines, WeatherSphere's own (a piece for the point takes the whole block's place).
 
+// D2212 (perf-ally-1219): the pass's flags (bolt.w, the program's) read once in a macro, so that a variant of the pass
+// (sky.cpp FogVariantDefines) can give them as the constant they are for its frames: what they turn off is compiled
+// out and what they leave on needs no test (the same work for every pixel otherwise, the same result).
+#ifndef FOG_FLAGS
+#define FOG_FLAGS int(bolt.w + 0.5)
+#endif
+
 // D290: the air's volume (kFroxelCS) along this pixel up to the view depth w (m): r, g how much of the haze's and the
 // horizon's haze's light reaching the eye from there was scattered in cloud shade (0 to 1; 0 without the volume).
 vec2 FroxelShade(float w) {
@@ -311,7 +318,7 @@ float SnowMapAt(vec2 xz) {
   vec2 e = min(uv, 1.0 - uv);
   float inside = smoothstep(0.0, 0.1, min(e.x, e.y));
   if (inside <= 0.0) return 0.0;
-  float a = (int(bolt.w + 0.5) & 262144) != 0 ? TexBSpline(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0))).a
+  float a = (FOG_FLAGS & 262144) != 0 ? TexBSpline(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0))).a
                                               : textureLod(rainMapTex, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).a;
   return clamp(a, 0.0, 1.0) * inside;
 }
@@ -473,7 +480,7 @@ float WetGlintReach(vec3 P, vec3 l, mat3 to_clip, float j) {
 // Dec 2026: "make sure wetness and snow on ground doesn't show those weird blocky artifacts"). A bilinear field is
 // linear within each texel, so any level line through it is a polygon on the texel grid. A cubic B-spline is smooth
 // to its second difference: level lines through it are curves.
-bool SmoothGround() { return (int(bolt.w + 0.5) & 262144) != 0; }
+bool SmoothGround() { return (FOG_FLAGS & 262144) != 0; }
 // The cubic B-spline's weights for a fraction f, for texels -1 .. +2, and their first and second derivatives.
 void BSplineW(float f, out vec4 w, out vec4 d, out vec4 dd) {
   float g = 1.0 - f;
@@ -540,7 +547,7 @@ float CoveredSoft(vec3 p) {
 // native_x_renderer_soft_cover). The blocker map is a grid of texels a few tens of centimetres across; one look at it
 // per pixel cuts a wall's wetness, or the snow by a fence, along that grid (the owner, 12 Dec 2026, of runs pp_r4 and
 // pp_blk3: light rectangles on the corrugated wall, angular green strips along the fence).
-bool SoftCover() { return (int(bolt.w + 0.5) & 524288) != 0; }
+bool SoftCover() { return (FOG_FLAGS & 524288) != 0; }
 // A domain turned 37 degrees off the world's axes (value noise's lattice would line its features up with x and z).
 vec2 SoftCoverTurn(vec2 xz) { return vec2(0.7986 * xz.x - 0.6018 * xz.y, 0.6018 * xz.x + 0.7986 * xz.y); }
 // How open a wall's face at P is to the rain, softly: the cover looked up in the air in front of the face (out along
@@ -596,7 +603,7 @@ float SnowCoverSoftR(vec3 q0, float radius) {
 }
 // D447 to D450: the surface weather's mask at a pixel (the renderer's DrawSurfaceMask, pixel for pixel with the view's
 // depth): r foliage the snow dusts, g roads it keeps off, b the grass drawn white in snow; 0 without it.
-bool SurfaceFlag(int bit) { return (int(bolt.w + 0.5) & bit) != 0; }
+bool SurfaceFlag(int bit) { return (FOG_FLAGS & bit) != 0; }
 vec4 SurfaceMaskAt(vec2 px) {
   ivec2 n = textureSize(surfaceMaskTex, 0);
   if (n.x <= 1) return vec4(0.0);
@@ -1185,7 +1192,7 @@ vec4 WetGloss(vec3 P, vec3 rd, vec3 facing, float seen, float sea, float puddle,
   }
   // D252's planar reflection, where it is on and the water lies within a few metres of the sea's level (the world
   // mirrored in the sea's plane: what is reflected D away along r, mirrored in that plane and so seen in it).
-  if (puddle > 0.0 && (int(bolt.w + 0.5) & 256) != 0 && P.y - sea < 4.0 && P.y - sea > -0.5) {
+  if (puddle > 0.0 && (FOG_FLAGS & 256) != 0 && P.y - sea < 4.0 && P.y - sea > -0.5) {
     float D = 20.0 + 0.2 * seen;
     vec3 X = P + r * D;
     X.y = 2.0 * sea - X.y;
@@ -1415,7 +1422,7 @@ void main() {
   float tau_low = 0.0;
   float top = fog_a.w;
 //@ext sky.fog_ps.5 begin
-  int fog_off = int(bolt.w + 0.5);  // the fog pass's flags (bolt.w, the program's): 16 no shafts, 32 no rain or snow, 128 no horizon haze (D238), 256 a planar reflection (D252), 512 its view; 8192 the shafts' march halved (16384 not); 1024 the puddles (D433); 2048 the near rain, 4096 the near snow drawn as particles (D434, D437); 32768 the walls' run-off (D436); 65536 the snow's build-up (D438); 131072 the rain's rings on the puddles and the sea (D435, D446); 262144 the ground's maps read smoothly (D442); 524288 the cover's edges soft on walls and under the snow (D445); 1048576, 2097152, 4194304, 8388608 the surface weather's mask's grass neutral, grass match, foliage dust, roads (D447 to D450)
+  int fog_off = FOG_FLAGS;  // the fog pass's flags (bolt.w, the program's): 16 no shafts, 32 no rain or snow, 128 no horizon haze (D238), 256 a planar reflection (D252), 512 its view; 8192 the shafts' march halved (16384 not); 1024 the puddles (D433); 2048 the near rain, 4096 the near snow drawn as particles (D434, D437); 32768 the walls' run-off (D436); 65536 the snow's build-up (D438); 131072 the rain's rings on the puddles and the sea (D435, D446); 262144 the ground's maps read smoothly (D442); 524288 the cover's edges soft on walls and under the snow (D445); 1048576, 2097152, 4194304, 8388608 the surface weather's mask's grass neutral, grass match, foliage dust, roads (D447 to D450)
   if (fog_a.z > 0.0 && fog_b.z > 0.5) {
 //@ext end
     float floor_h = nothing ? 0.0 : max(eye_h + rd.y * L - 2.0, 0.0) * gale.x;
@@ -2458,7 +2465,7 @@ void main() {
   vec3 surf_rgb = vec3(0.0);
   float surf_w = 0.0;
   if (FV_SNOW_LYING && snow.z > 0.5 && snow_b.z > 0.5 && rain_map_on && !nothing && seen > 1.2 &&
-      (int(bolt.w + 0.5) & (1048576 | 2097152 | 4194304 | 8388608)) != 0) {
+      (FOG_FLAGS & (1048576 | 2097152 | 4194304 | 8388608)) != 0) {
     vec4 sm = SurfaceMaskAt(gl_FragCoord.xy);
     float lie_here = snow.y >= 0.0 ? clamp(snow.y, 0.0, 1.0) : SnowMapAt(P.xz);
     vec3 here = texelFetch(sceneTex, ivec2(gl_FragCoord.xy), 0).rgb;

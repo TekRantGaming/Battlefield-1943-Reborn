@@ -38,6 +38,7 @@
 #include "map_transfer.h"   // custom maps asked for by players' games (BF43MAPQ)
 #include "custom_maps.h"    // a custom map's own world (map_file.h World)
 #include "server_stats.h"   // each player's counts, sent with the status
+#include "careers.h"
 #include "squads.h"         // the players' squad requests (docs/SQUADS.md)
 #include "ctf.h"  // Capture the Flag's state to every player (D322)
 #include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere: LICENSE-WeatherSphere.md)
@@ -73,6 +74,8 @@ REXCVAR_DEFINE_STRING(bf_gm_password, "", "BF1943",
 // the create match menu ... in-game admin controls for whoever creates a custom match ... giving player IDs admin
 // panel access in-game". server/gmhost.py keeps the same for the server package.
 REXCVAR_DEFINE_BOOL(bf_world_day_night, false, "BF1943/World", "The match has day and night: the light follows its clock");
+REXCVAR_DECLARE(int32_t, bf_match_tickets);     // match_rules.cpp
+REXCVAR_DECLARE(double, bf_match_time_limit);
 REXCVAR_DEFINE_DOUBLE(bf_world_time, 16.0, "BF1943/World", "The match's time of day at its start, 0 to 24");
 REXCVAR_DEFINE_DOUBLE(bf_world_day_minutes, 0.0, "BF1943/World",
                       "Minutes a whole day and night take in the match; 0: the time stands still");
@@ -606,6 +609,21 @@ class Host {
   bool CustomWorld() const {
     if (REXCVAR_GET(bf_world_event) != 0) return false;
     return (world.started ? world.day_night : REXCVAR_GET(bf_world_day_night)) || REXCVAR_GET(bf_world_weather_system);
+  }
+  // Whether the match is the original game's, for the players' careers (careers.h: Classic or Reborn): Conquest under the
+  // original's own afternoon with its own tickets and time. Every match hosted from the game has its clock on ("CustomWorld"
+  // above), also one whose host changed nothing: still there at 16:00 in clear weather, it counts as Classic.
+  bool OriginalMatch() const {
+    if (REXCVAR_GET(bf_world_event) != 0 || REXCVAR_GET(bf_world_weather_system) || bf1943::ctf::On() ||
+        REXCVAR_GET(bf_match_tickets) > 0 || REXCVAR_GET(bf_match_time_limit) > 0)
+      return false;
+    if (!CustomWorld()) return true;
+    const auto is = [](double x, double want) { return std::abs(x - want) < 0.02; };
+    if (!world.started)
+      return is(REXCVAR_GET(bf_world_time), 16) && is(REXCVAR_GET(bf_world_day_minutes), 0) && is(REXCVAR_GET(bf_world_weather), 0) &&
+             is(REXCVAR_GET(bf_world_fog), 0) && is(REXCVAR_GET(bf_world_ground_fog), 0) && !REXCVAR_GET(bf_world_dynamic_storm);
+    return is(world.hour, 16) && is(world.day_minutes, 0) && is(world.weather, 0) && is(world.fog, 0) && is(world.ground_fog, 0) &&
+           !world.storm;
   }
   struct World {
     bool started = false, day_night = false;
@@ -2046,6 +2064,7 @@ void WatchParent(uint32_t pid) {
   std::thread([parent, pid] {
     WaitForSingleObject(parent, INFINITE);
     REXLOG_INFO("BF GM host: the game that started this server (PID {}) ended: the server ends", pid);
+    bf1943::careers::Flush();
     TerminateProcess(GetCurrentProcess(), 0);
   }).detach();
 }
@@ -2059,6 +2078,7 @@ void WatchParent(uint32_t pid) {
   std::thread([pid] {
     while (getppid() == pid_t(pid)) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     REXLOG_INFO("BF GM host: the game that started this server (PID {}) ended: the server ends", pid);
+    bf1943::careers::Flush();
     _exit(0);
   }).detach();
 }
@@ -2145,6 +2165,9 @@ void Serve() {
     // A customised world (1 Dec 2026, plasma.py world_is_custom): day and night or the weather system on, listed as
     // Reborn Operations, never as Classic. A status says so too once an admin's change has made it one.
     else if (host.CustomWorld()) reg += ", \"custom_world\": true";
+    if (bf1943::ctf::On()) reg += ", \"match_mode\": \"ctf\"";
+    bf1943::careers::WorldIs(host.OriginalMatch());
+    reg += host.OriginalMatch() ? ", \"original_match\": true" : ", \"original_match\": false";
     // A host on one address of its own (tests) says where; one on every address is found by the backend.
     if (host.listen.sin_addr.s_addr != htonl(INADDR_ANY)) {
       char ip[32] = {};
@@ -2178,7 +2201,9 @@ void Serve() {
                           FormatAddress(host.listen), FormatAddress(host.game_server), st.gid,
                           st.listed ? "" : " (not listed: Direct connect only)"));
 
-    auto beat_at = Clock::now(), tick_at = Clock::now();
+    auto beat_at = Clock::now(), tick_at = Clock::now(), career_at = Clock::now();
+    const bool own_careers = bf1943::careers::OwnLink();
+    if (!own_careers) bf1943::careers::LinkIsNew();
     bool alive = true;
     std::vector<char> buffer(65536);  // a datagram of any size, as gmhost.py reads them
     while (alive) {
@@ -2242,6 +2267,8 @@ void Serve() {
                         JsonField(line, "name"), std::strtoull(JsonField(line, "xuid").c_str(), nullptr, 10),
                         JsonField(line, "xnaddr"));
             host.Note(fmt::format("backend: {} joins (PID {})", JsonField(line, "name"), JsonField(line, "pid")));
+          } else if (op.starts_with("career")) {
+            bf1943::careers::HostLine(line);
           }
         }
       }
@@ -2275,14 +2302,21 @@ void Serve() {
         if (!link.Send(fmt::format("{{\"op\": \"status\", \"players\": {}, \"bots\": {}, \"map\": {}, \"next_map\": {}, "
                                    "\"names\": [{}]{}{}}}",
                                    st.players, bf1943::BotsPlaying(), JsonQuote(current), JsonQuote(upcoming), names,
-                                   host.CustomWorld() ? ", \"custom_world\": true" : "", reborn))) {
+                                   std::string(host.CustomWorld() ? ", \"custom_world\": true" : "") +
+                                       (bf1943::ctf::On() ? ", \"match_mode\": \"ctf\"" : "") +
+                                       (host.OriginalMatch() ? "" : ", \"original_match\": false"),
+                                   reborn))) {
           host.Note("backend link lost (status)");
           alive = false;
         }
         WriteStatus(st);
-        // Each player's stats since the last beat (server_stats.cpp), for Stats & Rewards and the Leaderboards.
-        if (const std::string counts = bf1943::TakeServerStatsMessage(current); alive && !counts.empty() && !link.Send(counts)) {
-          host.Note("backend link lost (player stats)");
+        bf1943::careers::WorldIs(host.OriginalMatch());
+      }
+      // The players' careers (careers.cpp): what they earned since the last message.
+      if (alive && now - career_at >= std::chrono::seconds(1)) {
+        career_at = now;
+        if (const std::string m = own_careers ? std::string() : bf1943::careers::NextMessage(); !m.empty() && !link.Send(m)) {
+          host.Note("backend link lost (careers)");
           alive = false;
         }
       }

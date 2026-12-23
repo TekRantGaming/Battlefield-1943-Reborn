@@ -51,6 +51,7 @@ struct Context {
   std::vector<std::pair<std::string, std::string>> settings;  // the graphics settings, by the settings file's keys
   std::string player_name;    // the soldier name (the contact part may offer it)
   std::string account_code;   // the name's recovery code: never sent (scrubbed)
+  std::string career_code;    // the installation's own career key: never sent either
   int tick_rate = 0;
 };
 
@@ -85,6 +86,7 @@ PcFacts Pc(const fs::path& user_dir);
 struct Scrubber {
   std::vector<std::string> names;  // the user name, the PC name
   std::string code;                // the recovery code (20 characters, no separators)
+  std::string career;              // the installation's own career key, of the same kind
   std::string install;             // the install id
 };
 Scrubber MakeScrubber(const Context& c);

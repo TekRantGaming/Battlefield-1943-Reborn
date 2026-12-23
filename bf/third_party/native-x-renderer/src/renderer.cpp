@@ -2865,11 +2865,30 @@ void ExecuteDraw(const Command& c) {
         (REXCVAR_GET(native_x_renderer_wet_surface_model) || REXCVAR_GET(native_x_renderer_wet_beads_metric)) && tint < 0;
     g_draw->SetWetSurfaceModel(surface_model);
     static const auto wet_start = std::chrono::steady_clock::now();
+    // perf-1219 (D2104): the drops' clock read once a frame (it was read at every draw; the draws of a frame share it).
+    static uint64_t wet_frame = ~0ull;
+    static double wet_seconds = 0.0;
+    if (wet_frame != g_device->frames_presented()) {
+      wet_frame = g_device->frames_presented();
+      wet_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - wet_start).count();
+    }
     g_draw->SetWeaponWet(on ? g_own_sky.weapon_wet_count() : 0.0f, on ? g_own_sky.weapon_wet_show() : 0.0f, on ? tint : -1,
-                         std::chrono::duration<double>(std::chrono::steady_clock::now() - wet_start).count());
+                         wet_seconds);
+    // NXR_WET_STATS=1 (D2203, a measuring aid): the wet copies made, by class, every 600 frames.
+    static const bool wet_stats = [] {
+      const char* v = std::getenv("NXR_WET_STATS");
+      return v && *v == '1';
+    }();
+    static uint64_t wet_made[3] = {}, wet_texels[3] = {}, wet_frames = 0, wet_reliefs = 0;
     static std::vector<DrawPath::WetRequest> wanted;
     if (on && g_draw->TakeWetRequests(wanted)) {
       RendererTime time(&g_phase.effects);
+      // D2203: what the copies' class (the same at any time or not) depends on besides the texture (asked here, where
+      // copies are made, not at every draw; a change has every copy found and made again).
+      g_draw->SetWetClassKey((surface_model ? 1 : 0) | (REXCVAR_GET(native_x_renderer_wet_surface_model) ? 2 : 0) |
+                             (REXCVAR_GET(native_x_renderer_wet_beads_3d) ? 4 : 0) |
+                             (REXCVAR_GET(native_x_renderer_weapon_wet_plain) ? 8 : 0) | (tint >= 0 ? 16 : 0) |
+                             (g_own_sky.whole_colour_ ? 32 : 0));
       for (DrawPath::WetRequest& w : wanted) {
         RefCntAutoPtr<ITextureView> copy = w.copy;
         if (!copy) {
@@ -2914,12 +2933,41 @@ void ExecuteDraw(const Command& c) {
                          : REXCVAR_GET(native_x_renderer_wet_beads_3d)    ? 2
                                                                            : 1;  // D477, D473, D470
         }
+        // D2203: the relief, once read back (asked once per texture load; read two frames on, when the GPU is past it).
+        DrawPath::WetRelief* relief = w.relief.get();
+        if (relief && relief->state == 1 && g_device->frames_completed() >= relief->frame + 2) {
+          MappedTextureSubresource mapped;
+          g_device->context()->MapTextureSubresource(relief->staging, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, mapped);
+          if (mapped.pData) {
+            std::memcpy(relief->rgb, mapped.pData, sizeof(relief->rgb));
+            relief->state = 2;
+          } else {
+            relief->state = 3;
+          }
+          g_device->context()->UnmapTextureSubresource(relief->staging, 0, 0);
+          relief->staging.Release();
+        }
+        int timeless = 0;
         if (from && Timed(SectionTimers::kWet, [&] {
               return g_own_sky.WetCopy(g_device->context(), from, copy->GetTexture(), g_draw->wet_count(),
                                        g_draw->wet_show(), g_draw->wet_tint() >= 0, g_draw->wet_seconds(), w.skin,
-                                       w.vehicle, w.relief_only, surface_model ? &surface : nullptr);
+                                       w.vehicle, w.relief_only, surface_model ? &surface : nullptr,
+                                       relief && relief->state == 2 ? relief->rgb : nullptr, &timeless);
             })) {
-          g_draw->SetWetCopy(w.original, copy);
+          if (timeless < 0) {
+            if (relief && relief->state == 0 && g_own_sky.WetRelief(g_device->context(), from, relief->staging)) {
+              relief->state = 1, relief->frame = g_device->frames_presented();
+              ++wet_reliefs;
+            } else if (!relief || relief->state == 3) {
+              timeless = 0;  // (no relief to be had: as before, made 60 times a second)
+            }
+          }
+          g_draw->SetWetCopy(w.original, copy, timeless);
+          if (wet_stats) {
+            const int c = timeless < 0 ? 2 : timeless;
+            const TextureDesc& cd = copy->GetTexture()->GetDesc();
+            ++wet_made[c], wet_texels[c] += uint64_t(cd.Width) * cd.Height;
+          }
         } else {
           static bool said_failed = false;
           if (!said_failed) {
@@ -2929,6 +2977,15 @@ void ExecuteDraw(const Command& c) {
         }
       }
       g_draw->TargetsChanged();
+    }
+    if (wet_stats && g_device->frames_presented() >= wet_frames + 600) {
+      wet_frames = g_device->frames_presented();
+      REXLOG_INFO("[native_x_renderer] wet copies (D2203) in the last 600 frames: {} moving ({:.1f} Mtexels), {} the same "
+                  "at any time ({:.1f} Mtexels), {} not known yet ({:.1f} Mtexels); {} reliefs read",
+                  wet_made[0], double(wet_texels[0]) / 1e6, wet_made[1], double(wet_texels[1]) / 1e6, wet_made[2],
+                  double(wet_texels[2]) / 1e6, wet_reliefs);
+      std::fill(std::begin(wet_made), std::end(wet_made), 0), std::fill(std::begin(wet_texels), std::end(wet_texels), 0);
+      wet_reliefs = 0;
     }
   }
   // The player's own weapon skin (weapon_skin.h): its copies made between draws, as the wet copies are.
@@ -9307,7 +9364,10 @@ void RunReplayWorker() {
   rex::thread::set_current_thread_name("NXRReplay");
   for (;;) {
     const uint32_t wake = g_replay_wake.load();
-    for (uint32_t i = 0; SpinWaitsAllowed() && i < 4096 && !ReplayQueued(); ++i) Pause();
+    // perf-1219 (D2101): the spin's allowance asked once a wait, not once a pause (each ask read the clock: three
+    // workers' RtlQueryPerformanceCounter + AvailableCores + SpinWaitsAllowed were 6% of their samples, run pf_reborn).
+    const uint32_t spins = SpinWaitsAllowed() ? 4096 : 0;
+    for (uint32_t i = 0; i < spins && !ReplayQueued(); ++i) Pause();
     if (RunOneReplay()) continue;
     std::unique_lock lock(g_replay_mutex);
     g_replay_sleepers.fetch_add(1);
@@ -10609,13 +10669,24 @@ void ExecuteFrameEnd(const Command& c) {
     static std::FILE* const frame_log = [] {
       const char* path = std::getenv("NXR_FRAME_LOG");
       std::FILE* f = path && *path ? std::fopen(path, "w") : nullptr;
-      if (f) std::fprintf(f, "interval wait renderer draws clears resolves effects present swap submit motion_draws\n");
+      if (f)
+        std::fprintf(f, "interval wait renderer draws clears resolves effects present swap submit motion_draws "
+                        "draw_count pipelines pipelines_ms waited uploaded_kb texture_loads game_waited_ms\n");
       return f;
     }();
-    if (frame_log)
-      std::fprintf(frame_log, "%.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u\n", g_pacing.last_interval_ms,
-                   g_pacing.last_wait_ms, renderer_ms, g_phase.draws, g_phase.clears, g_phase.resolves, g_phase.effects,
-                   g_phase.present, g_pacing.swap_ms, g_pacing.submit_ms, unsigned(draws.motion_drawn));
+    // (perf-1219: and the frame's draws, pipelines made, draws that waited, bytes uploaded, texture loads and the
+    // game's wait for the queue, to tell what a slow frame had more of.)
+    if (frame_log) {
+      static uint64_t last_logged_producer_ns = 0;
+      const uint64_t producer_now_ns = g_queue.producer_total_ns();
+      std::fprintf(frame_log, "%.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %.3f %u %u %u %.3f\n",
+                   g_pacing.last_interval_ms, g_pacing.last_wait_ms, renderer_ms, g_phase.draws, g_phase.clears,
+                   g_phase.resolves, g_phase.effects, g_phase.present, g_pacing.swap_ms, g_pacing.submit_ms,
+                   unsigned(draws.motion_drawn), unsigned(draws.draws), unsigned(draws.pipelines.count),
+                   draws.pipelines.ms, unsigned(draws.waited), unsigned(draws.uploaded_bytes >> 10),
+                   unsigned(loads - last_loads), (producer_now_ns - last_logged_producer_ns) / 1e6);
+      last_logged_producer_ns = producer_now_ns;
+    }
     // D808: the phases summed for the periodic log.
     g_phase_sum.draws += g_phase.draws, g_phase_sum.clears += g_phase.clears, g_phase_sum.resolves += g_phase.resolves;
     g_phase_sum.effects += g_phase.effects, g_phase_sum.present += g_phase.present;

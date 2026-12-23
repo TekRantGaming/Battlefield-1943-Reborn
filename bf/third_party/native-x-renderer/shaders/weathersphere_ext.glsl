@@ -223,7 +223,7 @@ layout(set = 0, binding = 7) uniform sampler2D wherePrevTex;
 //@end
 
 //@insert sky.fog_ps.5  (sky.cpp.kFogPS, line 2927 at 063ccf5a; class 2; 82cc841e 0.4.8.6 testing, 2c553afc Night Ops performance: the storm's fog and rain look up only where it )
-  int fog_off = int(bolt.w + 0.5);  // BF_FOG_PARTS (tests): 8 the ground fog off, 16 the shafts, 32 the rain here, 64 the sea, 128 the horizon's haze (D238); 256: the planar reflection is there (D252); 8192: Fast clouds (the shafts' march halved)
+  int fog_off = FOG_FLAGS;  // BF_FOG_PARTS (tests): 8 the ground fog off, 16 the shafts, 32 the rain here, 64 the sea, 128 the horizon's haze (D238); 256: the planar reflection is there (D252); 8192: Fast clouds (the shafts' march halved)
   if (!FV_SNOW_OUT && fog_a.z > 0.0 && fog_b.z > 0.5 && (fog_off & 8) == 0) {  // (D637: not in the lying snow's own pass)
 //@end
 
@@ -271,7 +271,7 @@ layout(set = 0, binding = 7) uniform sampler2D wherePrevTex;
       // between its thin streaks, and the shadow map's look up was made for every one of them (the Night Ops
       // performance pass, 20 Nov 2026: the fog and rain pass 0.5 ms at the clear night, 1.85 in the full storm).
       float drop_here = on * along * across;
-      if ((int(bolt.w + 0.5) & 4) != 0) {  // BF_FOG_AB's old order, for comparisons: the look up first, for all
+      if ((FOG_FLAGS & 4) != 0) {  // BF_FOG_AB's old order, for comparisons: the look up first, for all
         if (Covered(eye_world.xyz + rd * t) > 0.5) continue;
       } else if (drop_here <= 0.0 || Covered(eye_world.xyz + rd * t) > 0.5) {
         continue;
@@ -281,7 +281,7 @@ layout(set = 0, binding = 7) uniform sampler2D wherePrevTex;
 
 //@insert sky.fog_ps.15  (sky.cpp.kFogPS, line 3412 at 063ccf5a; class 2; 611ef2e1 Night Ops performance: two fog and cloud changes taken back (slower th)
     // BF_FOG_AB's old way: looked up for every pixel, as it was.
-    bool old_way = (int(bolt.w + 0.5) & 4) != 0;
+    bool old_way = (FOG_FLAGS & 4) != 0;
     float open_all = old_way ? (facing.y < -0.5 ? 0.0 : 1.0 - Covered(P + vec3(0.0, 0.3, 0.0))) : 0.0;
 //@end
 

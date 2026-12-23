@@ -740,6 +740,7 @@ bool NoBuckets(uint8_t* base, uint32_t object, const char* where, uint32_t calle
 }
 }  // namespace
 
+namespace bf1943::careers { void NoteValue(PPCContext& ctx, const uint8_t* base, bool set); }  // careers.cpp
 REX_EXTERN(__imp__sub_821DC048);
 REX_HOOK_RAW(sub_821DC048) {
   if (!GuestLive(ctx.r3.u32, 72)) {
@@ -751,6 +752,7 @@ REX_HOOK_RAW(sub_821DC048) {
     ctx.r3.u64 = 0;
     return;
   }
+  bf1943::careers::NoteValue(ctx, base, true);  // careers.cpp: the player's career
   __imp__sub_821DC048(ctx, base);
 }
 
@@ -765,6 +767,7 @@ REX_HOOK_RAW(sub_821DC178) {
     ctx.r3.u64 = 0;
     return;
   }
+  bf1943::careers::NoteValue(ctx, base, false);
   __imp__sub_821DC178(ctx, base);
 }
 

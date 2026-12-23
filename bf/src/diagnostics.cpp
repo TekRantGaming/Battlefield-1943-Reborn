@@ -557,7 +557,7 @@ void ApplyAtStart(const fs::path& user_dir) {
   // id), with the soldier name. Lines go through it on the SDK's log writer thread.
   report::Context c;
   c.user_dir = user_dir;
-  c.account_code = get("account_code", "");
+  c.account_code = get("account_code", ""), c.career_code = get("career_code", "");
   try {
     g_rules = report::MakeLogScrub(report::MakeScrubber(c));
   } catch (...) {

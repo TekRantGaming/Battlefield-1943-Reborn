@@ -55,6 +55,7 @@
 #include "../third_party/miniz/miniz.h"
 #include "compat/sdk_module.h"
 #include "capture_points.h"
+#include "career_book.h"
 #include "ctf.h"
 #include "dbx_tree.h"
 #include "theme_chime.h"
@@ -862,8 +863,9 @@ void BfFontPrepare(const fs::path& game_dir, const fs::path& user_dir);  // bf_f
 
 namespace {
 
-constexpr int kMenuArtVersion = 4;  // 2: the Xbox bumpers and triggers (12 Nov 2026); 3: the crosshairs, the minimap's ring;
+constexpr int kMenuArtVersion = 5;  // 2: the Xbox bumpers and triggers (12 Nov 2026); 3: the crosshairs, the minimap's ring;
                                     // 4: the HUD's pieces for the Christmas event (13 Dec 2026, xmas_hud.cpp)
+                                    // 5: all 50 ranks, the postcards, stamps and dog tags, their names (career_book.h)
 constexpr const char* kMapIconsFile = "icons-2.png";  // the pause menu map's icons; its number follows the letters' look
                                                      // (2: Capture the Flag's national flags, ctf_ui.cpp)
 
@@ -1111,6 +1113,33 @@ int CutHudPieces(const Archive& a, const fs::path& dir) {
   return made;
 }
 
+// The original's 50 ranks, 24 postcards, 24 stamps and three dog tags, and their names in our six languages (career_book.h).
+int CutAwards(const fs::path& xenon, const fs::path& dir) {
+  int made = 0;
+  if (Archive a; !LoadArchive(xenon / "async" / "ondemand_awards-00.fbrb", a)) {
+    REXLOG_WARN("BF menu art: the awards archive could not be read");
+  } else {
+    for (int i = 1; i <= career::kTopRank; ++i)
+      if (CutWhole(a, dir, fmt::format("awards/images/ranks/r{:03d}.res", i), fmt::format("rank_{:02d}", i), true)) ++made;
+    for (const career::Award& w : career::Awards())
+      if (CutWhole(a, dir, fmt::format("awards/images/{}.res", w.picture), career::AwardArt(w), true)) ++made;
+    for (int i = 1; i <= 3; ++i)
+      if (CutWhole(a, dir, fmt::format("awards/images/dt{}.res", i), fmt::format("dogtag_{}", i), true)) ++made;
+  }
+  std::vector<std::string> names;
+  static constexpr std::pair<const char*, const char*> kLanguages[] = {{"en", "english"}, {"fr", "french"},  {"de", "german"},
+                                                                       {"it", "italian"}, {"es", "spanish"}, {"ja", "japanese"}};
+  for (const auto& [code, name] : kLanguages)
+    for (const char* part : {"normal", "histogram"})
+      names.push_back(fmt::format("Output/xenon/Localization/bin/language_{}_{}.bin", name, part));
+  std::string words;
+  if (std::vector<std::vector<uint8_t>> tables; ReadFbrbEntries(xenon / "build_overlay-00.fbrb", names, tables))
+    for (size_t i = 0; i < std::size(kLanguages); ++i) words += career::WordsFrom(kLanguages[i].first, tables[i * 2], tables[i * 2 + 1]);
+  if (words.empty()) REXLOG_WARN("BF menu art: the names of the ranks and awards could not be read");
+  else WriteFileAtomic(dir / "career_text.tsv", std::vector<uint8_t>(words.begin(), words.end()));
+  return made;
+}
+
 void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
   const auto t0 = std::chrono::steady_clock::now();
   const fs::path dir = out_dir / "menu";
@@ -1147,12 +1176,6 @@ void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
                               // (55, 61, 48 and 47 beside them are the PlayStation set: L1, R1, L2, R2)
                               {kCommon, kCommonMeta, "57", "glyph_lb"},    {kCommon, kCommonMeta, "63", "glyph_rb"},
                               {kCommon, kCommonMeta, "51", "glyph_lt"},    {kCommon, kCommonMeta, "50", "glyph_rt"}});
-      for (int i = 1; i <= 25; ++i) {
-        char entry[64], out[16];
-        std::snprintf(entry, sizeof(entry), "awards/images/ranks/r%03d.res", i);
-        std::snprintf(out, sizeof(out), "rank_%02d", i);
-        if (CutWhole(a, dir, entry, out, true)) ++made;
-      }
       if (CutWhole(a, dir, "menu/images/mainnav/mp_anypic.res", "polaroid", false)) ++made;
     }
   }
@@ -1167,9 +1190,9 @@ void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
                               {kCq, kCqMeta, "273", "class_rifleman"}, {kCq, kCqMeta, "278", "class_infantry"},
                               {kCq, kCqMeta, "283", "class_scout"},    {kCq, kCqMeta, "311", "icon_tank"},
                               {kCq, kCqMeta, "313", "icon_plane"},     {kCq, kCqMeta, "319", "icon_jeep"},
-                              {kCq, kCqMeta, "315", "icon_boat"},      {kCq, kCqMeta, "339", "icon_tank_w"},
-                              {kCq, kCqMeta, "329", "icon_plane_w"},   {kCq, kCqMeta, "337", "icon_jeep_w"},
-                              {kCq, kCqMeta, "333", "icon_boat_w"}});
+                              {kCq, kCqMeta, "325", "icon_boat"},      {kCq, kCqMeta, "329", "icon_tank_w"},
+                              {kCq, kCqMeta, "331", "icon_plane_w"},   {kCq, kCqMeta, "337", "icon_jeep_w"},
+                              {kCq, kCqMeta, "343", "icon_boat_w"}});
       if (CutWhole(a, dir, "textures/ui/minimap/minimapcompass.res", "compass", true)) ++made;
       // 0.4.2: the game's own crosshairs and minimap ring, for the pictures over Gameplay's HUD scale and Minimap
       // size rows (game_menu_settings.inc): every sprite of the crosshair movie's atlas by its number.
@@ -1186,6 +1209,7 @@ void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
       made += CutHudPieces(a, dir);
     }
   }
+  made += CutAwards(xenon, dir);
   if (MakePaper(out_dir)) ++made;
   else REXLOG_WARN("BF menu art: the card paper was not made (the startup cards are not in the cache yet)");
   {

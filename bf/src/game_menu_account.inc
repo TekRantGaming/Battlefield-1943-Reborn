@@ -38,8 +38,10 @@
 
   // The size at which `t` in `f` is no wider than `w` (at most `size`).
   static float NpFit(ImFont* f, float size, const std::string& t, float w, float track = 0) {
-    const float tw = track > 0 ? kit::SpacedWidth(f, size, t, track) : kit::TextWidth(f, size, t);
-    return tw > w && tw > 0 ? size * w / tw : size;
+    // In steps: small text is drawn larger than its size says (kit's TypedScale), so its width does not follow the size.
+    const float least = size * 0.3f;
+    while (size > least && (track > 0 ? kit::SpacedWidth(f, size, t, track) : kit::TextWidth(f, size, t)) > w) size *= 0.95f;
+    return size;
   }
   static float NpFitGame(kit::GameFont g, float cap, const std::string& t, float w, float track = 0) {
     const float tw = kit::GameTextWidth(g, cap, t, track);
@@ -334,7 +336,7 @@
               TR("A protected name is yours on every Reborn server. Not protected, someone else could take it, and you "
                  "would join with a number added.")},
              {1, TR("Your rank goes with it"),
-              TR("Your rank, stats and awards are kept on the Reborn servers too, not only on this PC.")},
+              TR("Your rank, stats and medals are kept on the Reborn servers. Not protected, they are kept for 30 days only. Your old PS3 or Xbox 360 stats can join them.")},
              {2, TR("A recovery code, not a password"),
               TR("No email, no password. Save shows a 20 character code once and keeps a copy in the game folder. On a "
                  "new PC: the I HAVE A RECOVERY CODE tab.")},
@@ -523,7 +525,10 @@
 
   void NpFinish() {  // the page done: the setup's question (the rest of it, or the menu), or back where it was opened from
     np_pending_save_ = false;
-    if (name_setup_) {
+    if (name_setup_ && NameProtected() && OldStatsOpen(Career())) {
+      settle_until_ = ImGui::GetTime() + 0.25;
+      OpenOldStats(true);  // the old PlayStation 3 or Xbox 360 record, with Skip; then the question below (OldLeave)
+    } else if (name_setup_) {
       setup_skip_ask_ = true, popup_row_ = 0;
       settle_until_ = ImGui::GetTime() + 0.25;  // the press that saved does not answer the question
       REXLOG_INFO("BF launcher: the name saved: the rest of the setup, or the main menu?");

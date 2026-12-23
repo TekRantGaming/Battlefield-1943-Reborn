@@ -7,6 +7,8 @@
 // BF_DEV_PROFILE=<start s>,<seconds>,<ms>: also the samples taken during frames longer than <ms> (from one of the
 // game's swaps to the next: frame_stats.cpp), by function and by call chain (the five innermost frames), to see what a
 // thread did in the long frames alone (a stall of the game's thread, or the renderer waiting in its present).
+// BF_DEV_PROFILE_INCLUSIVE=1: also, for the busiest six threads, each function's share with its callees counted in
+// (the whole stack walked, 32 frames) and the callers of the busiest functions, two levels up (perf-1219).
 
 #if defined(BF_DEV_TOOLS) && defined(_WIN32)
 
@@ -95,6 +97,15 @@ struct Thread {
   std::unordered_map<DWORD64, uint32_t> hitch_pcs;
   std::map<std::array<DWORD64, 5>, uint32_t> hitch_chains;
   uint32_t hitch_samples = 0;
+  // BF_DEV_PROFILE_INCLUSIVE=1 (perf-1219): every function on the stack (by its start), once a sample, and each
+  // function's callers (callee start, caller start): where a thread's time goes with what it calls counted in.
+  std::unordered_map<DWORD64, uint32_t> inclusive;
+  std::unordered_map<DWORD64, uint32_t> self_fn;
+  struct Edge {
+    DWORD64 callee = 0, caller = 0;
+    uint32_t n = 0;
+  };
+  std::unordered_map<DWORD64, Edge> edges;
   uint64_t cpu_start = 0;  // its CPU time when the window began (100 ns units)
   double cpu_share = 0;    // its CPU time over the first second, a share of one processor
 };
@@ -148,6 +159,10 @@ void Run(double start, double seconds, double hitch_ms) {
   }
   REXLOG_INFO("BF profile: threads using {:.1f}% of a processor or more over a second:{}", min_share * 100, shares);
   REXLOG_INFO("BF profile: sampling {} threads for {:.0f} s", threads.size(), seconds);
+  static const bool inclusive = [] {
+    const char* v = std::getenv("BF_DEV_PROFILE_INCLUSIVE");
+    return v && *v == '1';
+  }();
   timeBeginPeriod(1);
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   uint32_t rounds = 0;
@@ -166,15 +181,30 @@ void Run(double start, double seconds, double hitch_ms) {
         sample.chain[0] = c.Rip;
         bool caller_found = false;
         CONTEXT u = c;
-        for (int depth = 0; depth < 24; ++depth) {
+        DWORD64 seen[32];
+        int seen_count = 0;
+        DWORD64 below = 0;  // the function the previous (inner) frame was in
+        for (int depth = 0; depth < (inclusive ? 32 : 24); ++depth) {
           DWORD64 image = 0;
           PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(u.Rip, &image, nullptr);
           if (depth > 0 && depth < 5) sample.chain[depth] = u.Rip;
+          if (inclusive) {
+            const DWORD64 start = fn ? image + fn->BeginAddress : u.Rip;
+            if (!depth) ++t.self_fn[start];
+            bool again = false;
+            for (int k = 0; k < seen_count; ++k) again |= seen[k] == start;
+            if (!again && seen_count < 32) seen[seen_count++] = start, ++t.inclusive[start];
+            if (below && below != start) {
+              Thread::Edge& e = t.edges[below * 0x9E3779B97F4A7C15ull ^ start];
+              e.callee = below, e.caller = start, ++e.n;
+            }
+            below = start;
+          }
           if (depth > 0 && image && IsOurs(image) && !caller_found) {
             ++t.callers[u.Rip];
             caller_found = true;
           }
-          if (caller_found && (hitch_ms <= 0 || depth >= 4)) break;
+          if (caller_found && !inclusive && (hitch_ms <= 0 || depth >= 4)) break;
           if (!fn) {
             u.Rip = *reinterpret_cast<DWORD64*>(u.Rsp);
             u.Rsp += 8;
@@ -295,6 +325,77 @@ void Run(double start, double seconds, double hitch_ms) {
     if (!callers.empty()) text += "\n    called from (first frame in our modules):";
     for (size_t k = 0; k < callers.size() && k < 8; ++k)
       text += fmt::format("\n    {:5.1f}%  {}", 100.0 * callers[k].first / std::max(1u, t.samples), callers[k].second);
+    if (inclusive && i < 6 && t.samples) {
+      const double all = double(t.samples);
+      std::vector<std::pair<uint32_t, DWORD64>> incl;
+      for (const auto& [fn, n] : t.inclusive) incl.push_back({n, fn});
+      std::sort(incl.rbegin(), incl.rend());
+      text += "\n    inclusive (the function or what it calls):";
+      for (size_t k = 0; k < incl.size() && k < 40; ++k) {
+        const uint32_t self = t.self_fn.count(incl[k].second) ? t.self_fn[incl[k].second] : 0;
+        text += fmt::format("\n    {:5.1f}% (self {:4.1f}%)  {}", 100.0 * incl[k].first / all, 100.0 * self / all,
+                            name_of(incl[k].second));
+      }
+      std::vector<std::pair<uint32_t, DWORD64>> selfs;
+      for (const auto& [fn, n] : t.self_fn) selfs.push_back({n, fn});
+      std::sort(selfs.rbegin(), selfs.rend());
+      // The busiest three threads' six busiest functions in our own code: their busiest instructions, as
+      // module+offset (llvm-symbolizer --obj=<module> <offset> names the source line from the PDB beside it).
+      if (i < 3) {
+        text += "\n    busiest instructions of the busiest functions (module+offset):";
+        size_t listed = 0;
+        for (size_t k = 0; k < selfs.size() && listed < 6; ++k) {
+          DWORD64 image = 0;
+          if (!RtlLookupFunctionEntry(selfs[k].second, &image, nullptr) || !IsOurs(image)) continue;
+          ++listed;
+          std::vector<std::pair<uint32_t, DWORD64>> at;
+          for (const auto& [pc, n] : t.pcs) {
+            DWORD64 pc_image = 0;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(pc, &pc_image, nullptr);
+            if (f && pc_image + f->BeginAddress == selfs[k].second) at.push_back({n, pc});
+          }
+          std::sort(at.rbegin(), at.rend());
+          text += fmt::format("\n    {:5.1f}%  {}:", 100.0 * selfs[k].first / all, name_of(selfs[k].second));
+          // BF_DEV_PROFILE_PCS=<n>: that many instructions a function instead of 30 (perf-1219: to sum a large
+          // function's samples by source line).
+          static const size_t pcs_listed = [] {
+            const char* v = std::getenv("BF_DEV_PROFILE_PCS");
+            const long n = v ? std::strtol(v, nullptr, 10) : 0;
+            return n > 0 ? size_t(n) : size_t(30);
+          }();
+          for (size_t j = 0; j < at.size() && j < pcs_listed; ++j) {
+            HMODULE module = nullptr;
+            char path[MAX_PATH] = {};
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(at[j].second), &module))
+              GetModuleFileNameA(module, path, MAX_PATH);
+            const char* file = std::strrchr(path, '\\');
+            text += fmt::format("\n            {:5.2f}%  {}+0x{:x}", 100.0 * at[j].first / all, file ? file + 1 : path,
+                                at[j].second - DWORD64(module));
+          }
+        }
+      }
+      std::unordered_map<DWORD64, std::vector<std::pair<uint32_t, DWORD64>>> callers_of;
+      for (const auto& [key, e] : t.edges) callers_of[e.callee].push_back({e.n, e.caller});
+      // Who calls the busiest functions (self time), and who calls those callers: two levels.
+      text += "\n    callers of the busiest (self) functions:";
+      for (size_t k = 0; k < selfs.size() && k < 16; ++k) {
+        text += fmt::format("\n    {:5.1f}%  {}", 100.0 * selfs[k].first / all, name_of(selfs[k].second));
+        auto found = callers_of.find(selfs[k].second);  // (find, never [], so no list moves while one is read)
+        if (found == callers_of.end()) continue;
+        auto& list = found->second;
+        std::sort(list.rbegin(), list.rend());
+        for (size_t j = 0; j < list.size() && j < 4; ++j) {
+          text += fmt::format("\n            {:5.1f}% < {}", 100.0 * list[j].first / all, name_of(list[j].second));
+          auto above = callers_of.find(list[j].second);
+          if (above == callers_of.end()) continue;
+          auto& up = above->second;
+          std::sort(up.rbegin(), up.rend());
+          for (size_t m = 0; m < up.size() && m < 2; ++m)
+            text += fmt::format("\n                    {:5.1f}% < {}", 100.0 * up[m].first / all, name_of(up[m].second));
+        }
+      }
+    }
     REXLOG_INFO("BF profile: {} ({:.0f}% busy, {} samples):{}", t.name, t.cpu_share * 100, t.samples, text);
   }
   for (auto& [id, t] : threads) CloseHandle(t.handle);

@@ -45,6 +45,8 @@
 #include <bit>
 #include <cmath>
 #include <chrono>
+#include <cstdio>
+#include <unordered_map>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -1164,6 +1166,44 @@ void DrawPath::EndAheadWindow() {
 void DrawPath::Draw(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
                     std::span<const Copy> copies, const std::array<HostTarget*, 5>& targets, bool tiled) {
   ++stats_.draws;
+  {  // NXR_SHADER_COUNTS=<first frame>,<frames> (perf-1219, a diagnosis aid): the draws of that window of presented
+     // frames counted by vertex and pixel shader and first target's guest size, the busiest 48 logged once at its end.
+    static const std::array<uint64_t, 2> window = [] {
+      std::array<uint64_t, 2> w{0, 0};
+      if (const char* v = std::getenv("NXR_SHADER_COUNTS")) {
+        unsigned long long a = 0, b = 0;
+        if (std::sscanf(v, "%llu,%llu", &a, &b) == 2) w = {a, b};
+      }
+      return w;
+    }();
+    if (window[1]) {
+      static std::unordered_map<uint64_t, std::array<uint64_t, 4>> counts;  // key -> vs, ps, size, draws
+      static bool told = false;
+      const uint64_t frame = device_->frames_presented();
+      if (frame >= window[0] && frame < window[0] + window[1]) {
+        uint32_t size = 0;
+        for (const HostTarget* t : targets)
+          if (t) {
+            size = (t->guest_width & 0xFFFF) << 16 | (t->guest_height & 0xFFFF);
+            break;
+          }
+        const uint64_t key = vertex_program.hash * 0x9E3779B97F4A7C15ull ^ pixel_program.hash ^ (uint64_t(size) << 7);
+        auto& c = counts[key];
+        c[0] = vertex_program.hash, c[1] = pixel_program.hash, c[2] = size, ++c[3];
+      } else if (frame >= window[0] + window[1] && !told) {
+        told = true;
+        std::vector<std::array<uint64_t, 4>> all;
+        uint64_t total = 0;
+        for (const auto& [k, c] : counts) all.push_back(c), total += c[3];
+        std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a[3] > b[3]; });
+        REXLOG_INFO("[native_x_renderer] shader counts (NXR_SHADER_COUNTS): frames {}..{}: {} draws, {:.1f} a frame, {} "
+                    "kinds", window[0], window[0] + window[1] - 1, total, double(total) / double(window[1]), all.size());
+        for (size_t i = 0; i < all.size() && i < 48; ++i)
+          REXLOG_INFO("[native_x_renderer] shader counts: {:7.1f} a frame  VS {:016X} PS {:016X} target {}x{}",
+                      double(all[i][3]) / double(window[1]), all[i][0], all[i][1], all[i][2] >> 16, all[i][2] & 0xFFFF);
+      }
+    }
+  }
   ScopedRegisters overrides(*registers_);
   rg::RegisterFile& regs = *registers_;
   // Host targets have one sample (D60): the translated shaders (alpha to coverage) and the interpolation
@@ -2631,7 +2671,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                             (hud_classify_ && aspect_box_))) ||
                 planar_on_ || blocker_keep_ || held_range ||  // (D304: the blocker map's as the planar's; D551)
                 (!stage && xmas_on_);           // D416: the Christmas look's draws drawn again
-    std::vector<uint8_t>& kept_constants = stage ? pixel_constants_ : vertex_constants_;
+    ByteBuffer& kept_constants = stage ? pixel_constants_ : vertex_constants_;  // (D2108)
     uint8_t* const mapped_start = out;
     // A constant that holds the size of a resolved texture the shader samples, as the game wrote it for the guest
     // texture: its host size instead (D93).
@@ -4848,8 +4888,7 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
       const uint64_t key = still_key(blocker_by_place_);
       const uint64_t frame = device_->frames_presented();
       if (blocker_still_.size() > 32768) {
-        for (auto it = blocker_still_.begin(); it != blocker_still_.end();)
-          it = it->second.last + 120 < frame ? blocker_still_.erase(it) : std::next(it);
+        blocker_still_.Prune([frame](const BlockerStill& b) { return b.last + 120 >= frame; });
         if (blocker_still_.size() > 32768) blocker_still_.clear();
       }
       BlockerStill& s = blocker_still_[key];
@@ -4893,14 +4932,14 @@ void DrawPath::KeepBlockerDraw(rg::SpirvShader& vertex_shader, const rg::SpirvSh
           0xBF58476D1CE4E5B9ull;
     key ^= key >> 31;
     if (blocker_slice_of_.size() > 65536) blocker_slice_of_.clear();
-    auto [it, fresh] = blocker_slice_of_.try_emplace(key, uint8_t(0));
+    auto [slice_of, fresh] = blocker_slice_of_.FindOrInsert(key);
     if (fresh) {
       uint32_t lightest = 0;
       for (uint32_t s = 1; s < blocker_slices_; ++s)
         if (blocker_load_[1][s] + blocker_load_[0][s] < blocker_load_[1][lightest] + blocker_load_[0][lightest]) lightest = s;
-      it->second = uint8_t(lightest);
+      slice_of = uint8_t(lightest);
     }
-    const uint32_t slice = it->second % blocker_slices_;
+    const uint32_t slice = slice_of % blocker_slices_;
     ++blocker_load_[0][slice];
     if (slice != blocker_slice_) {
       ++blocker_other_slices_;
@@ -6746,6 +6785,9 @@ std::atomic<bool> g_attached_any{false};
 // camera ever set g_attached_any, every draw near the eye was searched for nothing: MoveAttached and
 // CameraVote::FindMatrix 6.8% of the render thread's samples on foot, run p1_gdawn_z1_0486).
 std::atomic<int64_t> g_attached_newest_ns{0};
+// perf-1219 (D2104): bumped with each record, so MoveAttached reads the clock again only when there is a newer record
+// or, while one is recent, once a frame (it read the clock at every draw: 0.5% of the render thread, run pc_reborn).
+std::atomic<uint64_t> g_attached_records{0};
 bool AttachedRecent() {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -6792,6 +6834,7 @@ void RecordAttachedCameraMove(const float* position, const float* move, const fl
   m.at = std::chrono::steady_clock::now();
   g_attached_newest_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(m.at.time_since_epoch()).count(),
                              std::memory_order_relaxed);
+  g_attached_records.fetch_add(1, std::memory_order_release);
   g_attached_any.store(true, std::memory_order_relaxed);
 }
 
@@ -7181,6 +7224,49 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
                                  const uint64_t* float_bitmap, uint8_t* mapped) {
   auto used = [&](uint32_t reg) { return reg < 255 && (float_bitmap[reg >> 6] & (uint64_t(1) << (reg & 63))); };
   if (!stage) draw_shadow_valid_ = false;
+  // perf-1219 (D2106): what this function asks of the shader's hash, found once a shader and stage: which of the special
+  // cases' lists below it is in, and its row of the light table (1,042 rows, a binary search). Each draw asked again,
+  // up to four times (both stages, and the planar copy's): some forty compares and the search, 2% of the render
+  // thread (run pi_reborn). The tests below are the same, in the same order, on these bits.
+  enum : uint32_t {
+    kFactRow = 0xFFFFu,  // the light table's row + 1 (0: not listed for this stage)
+    kFactGlass = 1u << 16,
+    kFactSkyTint = 1u << 17,
+    kFactFlash = 1u << 18,
+    kFactParticle = 1u << 19,
+    kFactWash = 1u << 20,
+    kFactSea = 1u << 21,
+  };
+  uint32_t facts;
+  {
+    auto [slot, fresh] = light_facts_[stage ? 1 : 0].FindOrInsert(shader_hash);
+    if (fresh) {
+      const uint64_t h = shader_hash;
+      uint32_t f = 0;
+      if (h == 0xA98B19DAA168DDAEull || h == 0x5FD03DF368EEF02Eull) f |= kFactGlass;
+      if (h == 0x8ABF56776060E64Cull || h == 0xE059F66662ECF0A4ull || h == 0x471C5A0705715DB7ull ||
+          h == 0x10FA030CD9308DE2ull || h == 0xE20CB2628975A77Dull || h == 0x1CE8C9384750D860ull ||
+          h == 0x062964B870D68445ull || h == 0x1106AB346E573399ull)
+        f |= kFactSkyTint;
+      if (h == 0x0F79C07341B8A6DAull || h == 0x2787E655836200FEull || h == 0x56764E04420DC7EFull ||
+          h == 0x66C95D39154FF344ull || h == 0x92E4718A17BA7DE8ull || h == 0xCB44050787464809ull ||
+          h == 0xDE60E17F72CE8181ull || h == 0xE20CB2628975A77Dull)
+        f |= kFactParticle | kFactFlash;
+      if (h == 0x1AA831CDF5B75782ull || h == 0xCECF4C44CCC81788ull) f |= kFactFlash;
+      if (h == 0xEE301688055DFECBull || h == 0x3206097F1E8CC042ull) f |= kFactWash;
+      if (h == 0x60BD629ABC6BFCFCull || h == 0xBEAD02FECCE1E2EAull || h == 0x2715129AEB1C7AE7ull ||
+          h == 0xED75062BA2E66F5Dull || h == 0xC7F420106FAD9628ull || h == 0xFEFCD04010C7CA86ull ||
+          h == 0x1139C2856EADF277ull || h == 0xF819F26C2C47D01Bull)
+        f |= kFactSea;
+      const LightRegisters* end = std::end(kLightRegisters);
+      const LightRegisters* row = std::lower_bound(std::begin(kLightRegisters), end, h,
+                                                   [](const LightRegisters& a, uint64_t x) { return a.hash < x; });
+      if (row != end && row->hash == h && row->pixel == stage) f |= uint32_t(row - std::begin(kLightRegisters)) + 1;
+      static_assert(std::size(kLightRegisters) < kFactRow, "the light table's rows fit the facts' low bits");
+      slot = f;
+    }
+    facts = slot;
+  }
   // NXR_WEAPON_DUMP=<seconds> (a diagnosis aid, 19 Nov 2026: do the shadows and the day's light reach the first
   // person arms and gun?): on two frames from that many seconds after the first draw, each stage of every draw
   // ClassifyWeapon takes for the weapon's: its shader, its light table row, and the float constants c0 to c11 (where
@@ -7282,8 +7368,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // night): its two shaders take no outdoor light at all. Each reflects a cube map of a day's sky (sampler_Texture19)
   // with a dirt texture and multiplies the colour by colorScale.x, pixel constant 0, and nothing else (the
   // disassembly of A98B19DAA168DDAE; alpha, the pane's see-through, is not scaled): that x dimmed as D182's.
-  if (stage && outdoor_light_.on && used(0) &&
-      (shader_hash == 0xA98B19DAA168DDAEull || shader_hash == 0x5FD03DF368EEF02Eull)) {
+  if (stage && outdoor_light_.on && (facts & kFactGlass) && used(0)) {
     float v[4];
     std::memcpy(v, &regs[first], sizeof(v));
     // D191: none of the day's cube map while the renderer reflects on the glass itself (its colour is that alone).
@@ -7296,11 +7381,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // opaque, its colour times colorScale.x (their disassembly, run gsky4: mul oC0.xyz1, r0.xyzz, c0.xxxx), as the dome
   // does. Left out, with the renderer's sky off and day and night on (a server's Weather off, D254), the dome was
   // dimmed for the night under them and those maps showed a daylit painted sky over the dark ground at 23 h.
-  if (stage && outdoor_light_.on && outdoor_light_.game_sky && used(0) &&
-      (shader_hash == 0x8ABF56776060E64Cull || shader_hash == 0xE059F66662ECF0A4ull ||
-       shader_hash == 0x471C5A0705715DB7ull || shader_hash == 0x10FA030CD9308DE2ull ||
-       shader_hash == 0xE20CB2628975A77Dull || shader_hash == 0x1CE8C9384750D860ull ||
-       shader_hash == 0x062964B870D68445ull || shader_hash == 0x1106AB346E573399ull)) {
+  if (stage && outdoor_light_.on && outdoor_light_.game_sky && (facts & kFactSkyTint) && used(0)) {
     float v[4];
     std::memcpy(v, &regs[first], sizeof(v));
     v[0] *= outdoor_light_.painted[0], v[1] *= outdoor_light_.painted[1], v[2] *= outdoor_light_.painted[2];
@@ -7311,12 +7392,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // tracers, sparks), at 55% (Reduced) or 30% (Minimal). The particle shaders of D195 below with additive blending, the
   // muzzle flash on foot (1AA831CDF5B75782) and a plane's guns (CECF4C44CCC81788, D834). What they blend over the
   // picture (smoke, dust) is left to D195. Off: one compare per draw.
-  if (stage && used(0) && FlashLevel() > 0 &&
-      (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
-       shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
-       shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
-       shader_hash == 0xDE60E17F72CE8181ull || shader_hash == 0xE20CB2628975A77Dull ||
-       shader_hash == 0x1AA831CDF5B75782ull || shader_hash == 0xCECF4C44CCC81788ull)) {
+  if (stage && (facts & kFactFlash) && used(0) && FlashLevel() > 0) {
     const uint32_t blend = regs[rg::XE_GPU_REG_RB_BLENDCONTROL0];
     if (((blend >> 8) & 0x1F) == 1) {  // ONE: light of its own
       float v[4];
@@ -7340,11 +7416,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // day it is brightened with it; by night, when that sky is dark, not. Not at the output's size: the boats' wakes
   // (D311) share E20CB2628975A77D.
   const bool with_sky = skip_game_sky_ && !draw_output_sized_;
-  if (stage && (outdoor_light_.on || with_sky) && used(0) &&
-      (shader_hash == 0x0F79C07341B8A6DAull || shader_hash == 0x2787E655836200FEull ||
-       shader_hash == 0x56764E04420DC7EFull || shader_hash == 0x66C95D39154FF344ull ||
-       shader_hash == 0x92E4718A17BA7DE8ull || shader_hash == 0xCB44050787464809ull ||
-       shader_hash == 0xDE60E17F72CE8181ull || shader_hash == 0xE20CB2628975A77Dull)) {
+  if (stage && (outdoor_light_.on || with_sky) && (facts & kFactParticle) && used(0)) {
     const uint32_t blend = regs[rg::XE_GPU_REG_RB_BLENDCONTROL0];
     const uint32_t src = blend & 0x1F, dst = (blend >> 8) & 0x1F;
     const bool adds = dst == 1;                 // ONE: light of its own
@@ -7371,8 +7443,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
   // so at night it was a bright line on the dark sand (the user, 7 Dec 2026: "the wakes are too bright at night").
   // It is the sea's foam washed up the sand, so it takes the sea's light (D245, D295: one factor, 1 by day, the hour's
   // and the clouds' below), the foam out on the water's; with the sea's own light off, the effects' mix above.
-  if (stage && outdoor_light_.on && used(0) &&
-      (shader_hash == 0xEE301688055DFECBull || shader_hash == 0x3206097F1E8CC042ull)) {
+  if (stage && outdoor_light_.on && (facts & kFactWash) && used(0)) {
     float by[3];
     if (REXCVAR_GET(native_x_renderer_sea_game_light)) {
       const float* k = outdoor_light_.key;
@@ -7389,10 +7460,8 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     std::memcpy(at(0), v, sizeof(v));
     return;
   }
-  const LightRegisters* end = std::end(kLightRegisters);
-  const LightRegisters* r = std::lower_bound(std::begin(kLightRegisters), end, shader_hash,
-                                             [](const LightRegisters& a, uint64_t h) { return a.hash < h; });
-  const bool listed = r != end && r->hash == shader_hash && r->pixel == stage;
+  const bool listed = (facts & kFactRow) != 0;
+  const LightRegisters* r = listed ? &kLightRegisters[(facts & kFactRow) - 1] : nullptr;
   // D218: a vertex shader the light table does not list (its runtime name cannot be made from the game's files, only
   // recorded in a run: those seen only from the air were missing) that receives the sun's shadows still gets the
   // turn. The user, 19 Nov 2026: "the ground shadows dislocate from their objects and follow the plane camera" (from a
@@ -7537,10 +7606,7 @@ void DrawPath::ApplyOutdoorLight(uint64_t shader_hash, uint32_t stage, const uin
     std::memcpy(v, at(r->specular), sizeof(v));
     // D190: the sea's shaders (their water textures, sampler_Diffuse_Water2 with the depth and a distortion: two a
     // level) reflect nothing of the cube map while the renderer's own reflection is on (the fog pass's).
-    const bool sea = shader_hash == 0x60BD629ABC6BFCFCull || shader_hash == 0xBEAD02FECCE1E2EAull ||
-                     shader_hash == 0x2715129AEB1C7AE7ull || shader_hash == 0xED75062BA2E66F5Dull ||
-                     shader_hash == 0xC7F420106FAD9628ull || shader_hash == 0xFEFCD04010C7CA86ull ||
-                     shader_hash == 0x1139C2856EADF277ull || shader_hash == 0xF819F26C2C47D01Bull;
+    const bool sea = (facts & kFactSea) != 0;  // (D2106: the eight sea shaders' hashes, in the facts)
     // D240: without it, the sea's cube map is the renderer's sky of the hour (SeaSkyView), already as dark as the
     // hour's sky: not dimmed for the hour, but 0.6 of it (whole, the sea by day was a pale glare of the horizon's
     // colour: run hz_after_1050).
@@ -7790,7 +7856,16 @@ void DrawPath::MoveAttached(const uint32_t* regs, uint32_t first, const uint64_t
     return std::pair<double, int>{std::atof(v), colon ? std::atoi(colon + 1) : 2000};
   }();
   if (!g_attached_any.load(std::memory_order_relaxed) && gun_trace.first < 0) return;
-  if (gun_trace.first < 0 && !AttachedRecent()) return;  // perf-04861: nothing it could be moved by
+  if (gun_trace.first < 0) {  // perf-04861: nothing it could be moved by
+    // D2104: a record older than 500 ms only gets older, so "none recent" holds until the next record.
+    const uint64_t records = g_attached_records.load(std::memory_order_acquire);
+    const uint64_t frame = device_->frames_presented();
+    if (records != attached_records_seen_ || (attached_recent_ && frame != attached_checked_frame_)) {
+      attached_recent_ = AttachedRecent();
+      attached_records_seen_ = records, attached_checked_frame_ = frame;
+    }
+    if (!attached_recent_) return;
+  }
   // The used registers in order: the mapped buffer holds them so, 16 bytes each.
   uint8_t numbers[256];
   uint32_t n = 0;
@@ -8551,12 +8626,23 @@ IDeviceObject* DrawPath::WetView(uint32_t stage, uint32_t fetch_constant, IDevic
   }
   // D470: its colour (not the hands', not a vehicle's other maps) is baked with this draw's mesh after it.
   if (wet_surface_model_ && !tint && !skin_shader && !vehicle_relief_) wet_bake_view_ = original;
+  // D2203: the original's data loads so far (a copy of an earlier load is made again, and its class found again).
+  uint32_t loads = 0;
+  if (guest_textures_) guest_textures_->ChristmasKind(fetch_constant, &loads);
   for (WetCopy& w : wet_copies_) {
     if (w.original != original) continue;
     w.used = device_->frames_presented();
-    if (skin_shader && !w.skin) w.skin = true, w.asked = true;  // a texture any skin shader draws with is skin's
-    if (!w.asked && (!w.copy || std::abs(w.count - wet_count_) > 0.02f || std::abs(w.show - wet_show_) > 0.03f ||
-                     std::abs(wet_seconds_ - w.seconds) > 0.0165)) {  // (D217: 60 times a second, 15 before: "The wetness shaders should all animate at a smooth 60fps")
+    if (skin_shader && !w.skin) w.skin = true, w.asked = true, w.timeless = -1;  // a texture any skin shader draws with is skin's
+    if (w.loads != loads) {
+      w.loads = loads, w.timeless = -1, w.asked = true;
+      w.relief = std::make_shared<WetRelief>();
+    }
+    // D2203: a copy that is the same at any time is made again only when the wetness it was made with changed (to the
+    // last bit: while it builds or dries that is every frame, as before); the others as D217 has it.
+    if (!w.asked && (!w.copy ||
+                     (w.timeless == 1 ? w.count != wet_count_ || w.show != wet_show_
+                                      : std::abs(w.count - wet_count_) > 0.02f || std::abs(w.show - wet_show_) > 0.03f ||
+                                            std::abs(wet_seconds_ - w.seconds) > 0.0165))) {  // (D217: 60 times a second, 15 before: "The wetness shaders should all animate at a smooth 60fps")
       w.asked = true;
     }
     static int used = 0;
@@ -8578,6 +8664,8 @@ IDeviceObject* DrawPath::WetView(uint32_t stage, uint32_t fetch_constant, IDevic
   // The hands' skin shaders (Battlefield 1943: runs wet1 and wlog2), whose texture gets no drops.
   w.skin = skin_shader;
   w.asked = true;
+  w.loads = loads;                              // D2203
+  w.relief = std::make_shared<WetRelief>();     // D2203
   wet_copies_.push_back(std::move(w));
   return view;
 }
@@ -8588,15 +8676,16 @@ bool DrawPath::TakeWetRequests(std::vector<WetRequest>& out) {
   for (WetCopy& w : wet_copies_) {
     if (!w.asked) continue;
     w.asked = false;
-    out.push_back({w.original, w.copy, w.skin, w.vehicle, w.relief_only});
+    out.push_back({w.original, w.copy, w.skin, w.vehicle, w.relief_only, w.relief});
   }
   return !out.empty();
 }
-void DrawPath::SetWetCopy(ITextureView* original, ITextureView* copy) {
+void DrawPath::SetWetCopy(ITextureView* original, ITextureView* copy, int timeless) {
   for (WetCopy& w : wet_copies_) {
     if (w.original != original) continue;
     w.copy = copy;
     w.count = wet_count_, w.show = wet_show_, w.seconds = wet_seconds_;
+    w.timeless = int8_t(timeless);  // D2203
   }
 }
 

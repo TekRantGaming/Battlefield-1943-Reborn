@@ -1,0 +1,60 @@
+"""The original game's career values by how each one is saved (its own MP_Template): names only.
+Made by stats-04813's investigation; tools/test_careers.py checks the counts."""
+INCREMENT = frozenset("""
+c_Chiha__si_g c_Corsair__si_g c_ExpackJAP__dwa_g c_ExpackJAP__kw_g c_ExpackJAP__sfw_g c_ExpackJAP__shw_g
+c_ExpackJAP__sw_g c_ExpackUS__dwa_g c_ExpackUS__kw_g c_ExpackUS__sfw_g c_ExpackUS__shw_g c_ExpackUS__sw_g
+c_HGJAP__dwa_g c_HGJAP__kw_g c_HGJAP__sfw_g c_HGJAP__shw_g c_HGJAP__sw_g c_HGUS__dwa_g c_HGUS__kw_g c_HGUS__sfw_g
+c_HGUS__shw_g c_HGUS__sw_g c_JAPrf__dwa_g c_JAPrf__kw_g c_JAPrf__sfw_g c_JAPrf__shw_g c_JAPrf__sw_g c_K98__dwa_g
+c_K98__kw_g c_K98__sfw_g c_K98__shw_g c_K98__sw_g c_Knife__dwa_g c_Knife__kw_g c_Knife__sfw_g c_Knife__shw_g
+c_Knife__sw_g c_Kuregane__si_g c_M18JAP__dwa_g c_M18JAP__kw_g c_M18JAP__sfw_g c_M18JAP__shw_g c_M18JAP__sw_g
+c_M18US__dwa_g c_M18US__kw_g c_M18US__sfw_g c_M18US__shw_g c_M18US__sw_g c_Nambu100__dwa_g c_Nambu100__kw_g
+c_Nambu100__sfw_g c_Nambu100__shw_g c_Nambu100__sw_g c_Nambupistol__dwa_g c_Nambupistol__kw_g c_Nambupistol__sfw_g
+c_Nambupistol__shw_g c_Nambupistol__sw_g c_Sherman__si_g c_Shingunto__dwa_g c_Shingunto__kw_g c_Shingunto__sfw_g
+c_Shingunto__shw_g c_Shingunto__sw_g c_Springfield__dwa_g c_Springfield__kw_g c_Springfield__sfw_g
+c_Springfield__shw_g c_Springfield__sw_g c_Thompson__dwa_g c_Thompson__kw_g c_Thompson__sfw_g c_Thompson__shw_g
+c_Thompson__sw_g c_Type5__dwa_g c_Type5__kw_g c_Type5__sfw_g c_Type5__shw_g c_Type5__sw_g c_USrf__dwa_g c_USrf__kw_g
+c_USrf__sfw_g c_USrf__shw_g c_USrf__sw_g c_Willys__si_g c_Wrenchjap__dwa_g c_Wrenchjap__kw_g c_Wrenchjap__sfw_g
+c_Wrenchjap__shw_g c_Wrenchjap__sw_g c_Wrenchus__dwa_g c_Wrenchus__kw_g c_Wrenchus__sfw_g c_Wrenchus__shw_g
+c_Wrenchus__sw_g c_Zero__si_g c__Chiha_db_g c__Chiha_di_g c__Chiha_ki_g c__Corsair_db_g c__Corsair_di_g
+c__Corsair_ki_g c__ExpackJAP_hsa_g c__ExpackJAP_hsh_g c__ExpackUS_hsa_g c__ExpackUS_hsh_g c__HGJAP_hsa_g
+c__HGJAP_hsh_g c__HGUS_hsa_g c__HGUS_hsh_g c__JAPrf_hsa_g c__JAPrf_hsh_g c__K98_hsa_g c__K98_hsh_g c__Knife_hsa_g
+c__Knife_hsh_g c__Kuregane_db_g c__Kuregane_di_g c__Kuregane_ki_g c__M18JAP_hsa_g c__M18JAP_hsh_g c__M18US_hsa_g
+c__M18US_hsh_g c__Nambu100_hsa_g c__Nambu100_hsh_g c__Nambupistol_hsa_g c__Nambupistol_hsh_g c__Sherman_db_g
+c__Sherman_di_g c__Sherman_ki_g c__Shingunto_hsa_g c__Shingunto_hsh_g c__Springfield_hsa_g c__Springfield_hsh_g
+c__Thompson_hsa_g c__Thompson_hsh_g c__Type5_hsa_g c__Type5_hsh_g c__USrf_hsa_g c__USrf_hsh_g c__Willys_db_g
+c__Willys_di_g c__Willys_ki_g c__Wrenchjap_hsa_g c__Wrenchjap_hsh_g c__Wrenchus_hsa_g c__Wrenchus_hsh_g c__Zero_db_g
+c__Zero_di_g c__Zero_ki_g c__aav_db_g c__aav_di_g c__aav_ki_g c__ass_d_g c__ass_ko_g c__bayonetJAP_hsa_g
+c__bayonetJAP_hsh_g c__bayonetUS_hsa_g c__bayonetUS_hsh_g c__boav_db_g c__boav_di_g c__boav_ki_g c__bombers_db_g
+c__bombers_di_g c__bombers_ki_g c__garand_hsa_g c__garand_hsh_g c__m1911_hsa_g c__m1911_hsh_g c__mgstat_db_g
+c__mgstat_di_g c__mgstat_ki_g c__parachute_db_g c__parachute_di_g c__parachute_ki_g c__road_hsa_g c__road_hsh_g
+c__spe_d_g c__spe_ko_g c__sup_d_g c__sup_ko_g c_aav__si_g c_ass__da_g c_bayonetJAP__dwa_g c_bayonetJAP__kw_g
+c_bayonetJAP__sfw_g c_bayonetJAP__shw_g c_bayonetJAP__sw_g c_bayonetUS__dwa_g c_bayonetUS__kw_g c_bayonetUS__sfw_g
+c_bayonetUS__shw_g c_bayonetUS__sw_g c_boav__si_g c_bombers__si_g c_garand__dwa_g c_garand__kw_g c_garand__sfw_g
+c_garand__shw_g c_garand__sw_g c_loss_att_out_g c_loss_def_out_g c_m1911__dwa_g c_m1911__kw_g c_m1911__sfw_g
+c_m1911__shw_g c_m1911__sw_g c_mgstat__si_g c_parachute__si_g c_road__dwa_g c_road__kw_g c_road__sfw_g c_road__shw_g
+c_road__sw_g c_rok_Chiha_kwi_g c_rok_Corsair_kwi_g c_rok_Kuregane_kwi_g c_rok_Sherman_kwi_g c_rok_Willys_kwi_g
+c_rok_Zero_kwi_g c_rok_aav_kwi_g c_rok_boav_kwi_g c_rok_bombers_kwi_g c_rok_mgstat_kwi_g c_rok_parachute_kwi_g
+c_spe__da_g c_sup__da_g c_win_att_out_g c_win_def_out_g deaths dogr dogt games kills losses sc_bonus sc_general
+sc_objective sc_squad sc_team srank teamkills time udogt wins
+""".split())
+HIGH = frozenset("""
+ac10_00 ac10_01 ac11_00 ac11_01 ac12_00 ac12_01 ac2_00 ac2_01 ac3_00 ac3_01 ac4_00 ac4_01 ac5_00 ac5_01 ac6_00 ac6_01
+ac7_00 ac7_01 ac8_00 ac8_01 c_ac10___dk_g c_ac11___ccp_g c_ac12___ccp_g c_ac2_win_gcanal_out_g c_ac2_win_iwo_out_g
+c_ac2_win_wake_out_g c_ac3___out_g c_ac5__ass_kw_g c_ac5__spe_kw_g c_ac5__sup_kw_g c_ac6__air_ki_g c_ac6__jeep_ki_g
+c_ac6__tank_ki_g c_ac7_parachute__si_g c_ac8_planes__si_g c_op10___out_g c_op11___out_g c_op12___ccp_g c_op1___ccp_g
+c_op2_gcanal__bc_g c_op2_iwo__bc_g c_op2_wake__bc_g c_op3___dk_g c_op4__ass_kw_g c_op4__spe_kw_g c_op4__sup_kw_g
+c_op5_melee__kw_g c_op6_planes__si_g c_op7__air_ki_g c_op7__jeep_ki_g c_op7__tank_ki_g c_op88_parachute__si_g
+c_op9_win_gcanal_out_g c_op9_win_iwo_out_g c_op9_win_wake_out_g c_p10___ru_g c_p11__planes_ki_g c_p12__all_ki_g
+c_p1_ex__kw_g c_p2_smg__kw_g c_p3_rifles__kw_g c_p4_Sniperrifle__kw_g c_p6___out_g c_p7___ko_g c_pq2___sqa_g
+c_pq3_gcanal__bc_g c_pq3_iwo__bc_g c_pq3_wake__bc_g c_pq4___sqs_g gm_coralsea op10_00 op10_01 op11_00 op11_01 op12_00
+op12_01 op1_00 op1_01 op2_00 op2_01 op3_00 op3_01 op4_00 op4_01 op5_00 op5_01 op6_00 op6_01 op7_00 op7_01 op88_00
+op88_01 op9_00 op9_01 p10_00 p10_01 p11_00 p11_01 p12_00 p12_01 p1_00 p1_01 p22_00 p22_01 p2_00 p2_01 p3_00 p3_01
+p4_00 p4_01 p5_00 p5_01 p6_00 p6_01 p7_00 p7_01 pq2_00 pq2_01 pq3_00 pq3_01 pq4_00 pq4_01 s10_00 s10_01 s11_00 s11_01
+s13_00 s13_01 s16_00 s16_01 s17_00 s17_01 s18_00 s18_01 s19_00 s19_01 s1_00 s1_01 s20_00 s20_01 s21_00 s21_01 s22_00
+s22_01 s23_00 s23_01 s24_00 s24_01 s2_00 s2_01 s3_00 s3_01 s4_00 s4_01 s5_00 s5_01 s6_00 s6_01 s7_00 s7_01 s8_00 s8_01
+s9_00 s9_01 sq1_00 sq1_01 sq564_00 sq564_01 sq85_00 sq85_01
+""".split())
+SET = frozenset("""
+accuracy elo elo0 elo1 form kdratio level rank score slevel spm spm0 spm1 sveteran veteran webvet
+""".split())
+DEFAULTS = {'elo': 1000.0, 'rank': -1.0, 'elo0': 1000.0, 'elo1': 1000.0, 'srank': -1.0, 'form': 2.0}

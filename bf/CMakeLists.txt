@@ -77,6 +77,10 @@ set(BF1943_SOURCES
     src/theme_chime.cpp
     src/reborn_achievements.cpp
     src/server_stats.cpp
+    src/progression.cpp
+    src/careers.cpp
+    src/career_book.cpp
+    src/round_medals.cpp
     src/steam_shortcut.cpp
     src/projects_art.cpp
     src/news.cpp
@@ -526,4 +530,80 @@ if(WIN32)
 endif()
 if(APPLE)
     target_link_libraries(bf1943 PRIVATE "-framework CoreGraphics")  # src/sharp_text.cpp: the display's height
+endif()
+
+# perf-1219 (D2105): profile-guided optimisation of the program's own code on Windows (clang): the game's sources
+# (bf1943) and the renderer (native_x_renderer, native_x_renderer_sdk), whose per-draw work is branchy and spread
+# thin (no hot spot over 11% of the render thread), where clang's layout and inlining by measured counts pay most.
+# The recompiled game code and the SDK's libraries are left as they are.
+#   BF_PGO_GENERATE=ON (a measuring build only): instrumented; src/pgo_writer.cpp writes the counts every 20 s to
+#     LLVM_PROFILE_FILE. This toolchain carries clang's profile runtime only as MinGW archives: they are linked from a
+#     folder that names them as the MSVC target asks (clang_rt.profile.lib), with legacy_stdio_definitions.lib for
+#     snprintf and the MinGW builtins for ___chkstk_ms.
+#   BF_PGO_USE=<file.profdata>: optimised with those counts (code the profile does not cover stays optimised for
+#     speed: -pgso=false).
+option(BF_PGO_GENERATE "Instrument the game's and the renderer's code for PGO (a measuring build only)" OFF)
+set(BF_PGO_USE "" CACHE FILEPATH "A merged clang profile (.profdata) to optimise the game's and the renderer's code with")
+set(_bf_pgo_targets bf1943 native_x_renderer native_x_renderer_sdk)
+if(WIN32 AND BF_PGO_GENERATE)
+    get_filename_component(_bf_clang_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    file(GLOB _bf_rt_profile "${_bf_clang_dir}/../lib/clang/*/lib/windows/libclang_rt.profile-x86_64.a")
+    file(GLOB _bf_rt_builtins "${_bf_clang_dir}/../lib/clang/*/lib/windows/libclang_rt.builtins-x86_64.a")
+    if(NOT _bf_rt_profile OR NOT _bf_rt_builtins)
+        message(FATAL_ERROR "BF_PGO_GENERATE: clang's profile runtime was not found beside ${CMAKE_CXX_COMPILER}")
+    endif()
+    list(GET _bf_rt_profile 0 _bf_rt_profile)
+    list(GET _bf_rt_builtins 0 _bf_rt_builtins)
+    set(_bf_pgo_lib_dir "${CMAKE_CURRENT_BINARY_DIR}/pgo_runtime")
+    file(MAKE_DIRECTORY "${_bf_pgo_lib_dir}")
+    configure_file("${_bf_rt_profile}" "${_bf_pgo_lib_dir}/clang_rt.profile.lib" COPYONLY)
+    configure_file("${_bf_rt_builtins}" "${_bf_pgo_lib_dir}/bf_pgo_builtins.lib" COPYONLY)
+    foreach(_bf_target ${_bf_pgo_targets})
+        target_compile_options(${_bf_target} PRIVATE -fprofile-instr-generate)
+    endforeach()
+    target_sources(bf1943 PRIVATE src/pgo_writer.cpp)
+    target_compile_definitions(bf1943 PRIVATE BF_PGO_GENERATE)
+    target_link_options(bf1943 PRIVATE "LINKER:/LIBPATH:${_bf_pgo_lib_dir}" "LINKER:clang_rt.profile.lib"
+                        "LINKER:legacy_stdio_definitions.lib" "LINKER:bf_pgo_builtins.lib")
+elseif(BF_PGO_USE)
+    foreach(_bf_target ${_bf_pgo_targets})
+        target_compile_options(${_bf_target} PRIVATE "-fprofile-instr-use=${BF_PGO_USE}" -Wno-profile-instr-unprofiled
+                               -Wno-profile-instr-out-of-date -Wno-backend-plugin "SHELL:-mllvm -pgso=false")
+    endforeach()
+endif()
+
+# perf-1219 (D2107): ThinLTO for the renderer on Windows clang builds. The render thread's per-draw path
+# (DrawPath::DrawInternal) calls many small functions in other files of the renderer (Textures::View, the recorder,
+# the feature hooks); compiled one file at a time none of them can be inlined into it. With BF_THINLTO=ON the
+# renderer's two libraries are compiled to LLVM bitcode and optimised together at the game's link (lld-link does
+# the ThinLTO step; its cache keeps unchanged modules between builds). The game's own and recompiled code are not
+# included (their size would multiply the link's time for code the render thread does not run). Linux release
+# builds already use CMAKE_INTERPROCEDURAL_OPTIMIZATION (CMakePresets.json linux-amd64-release).
+option(BF_THINLTO "ThinLTO for the renderer's libraries (Windows clang builds)" OFF)
+if(WIN32 AND BF_THINLTO AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    foreach(_bf_target native_x_renderer native_x_renderer_sdk)
+        target_compile_options(${_bf_target} PRIVATE -flto=thin)
+        # The SDK's GPU classes linked statically, as the SDK's own targets declare them (REX_GPU_XENOS_STATIC):
+        # without it the renderer's references are dllimport ones, which lld-link fixes up for objects but not for
+        # bitcode (undefined __imp_ symbols for PrimitiveProcessor).
+        target_compile_definitions(${_bf_target} PRIVATE REX_GPU_XENOS_STATIC)
+    endforeach()
+    # The link needs an lld of the compiler's own version (bitcode from a newer LLVM is refused by an older
+    # reader: Visual Studio's lld-link is LLVM 19). The retcomm toolchain ships lld only as ld.lld, a multi-call
+    # binary that acts as lld-link under that name: copied beside its DLLs into the build folder, found first
+    # through -B.
+    get_filename_component(_bf_tc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(_bf_lto_linker "${CMAKE_BINARY_DIR}/thinlto_linker")
+    if(EXISTS "${_bf_tc_bin}/ld.lld.exe" AND NOT EXISTS "${_bf_tc_bin}/lld-link.exe")
+        file(GLOB _bf_tc_dlls "${_bf_tc_bin}/libLLVM-*.dll" "${_bf_tc_bin}/libc++.dll")
+        file(MAKE_DIRECTORY "${_bf_lto_linker}")
+        file(COPY_FILE "${_bf_tc_bin}/ld.lld.exe" "${_bf_lto_linker}/lld-link.exe" ONLY_IF_DIFFERENT)
+        foreach(_bf_dll ${_bf_tc_dlls})
+            get_filename_component(_bf_dll_name "${_bf_dll}" NAME)
+            file(COPY_FILE "${_bf_dll}" "${_bf_lto_linker}/${_bf_dll_name}" ONLY_IF_DIFFERENT)
+        endforeach()
+        target_link_options(bf1943 PRIVATE "-B${_bf_lto_linker}/")
+    endif()
+    target_link_options(bf1943 PRIVATE -flto=thin "LINKER:/lldltocache:${CMAKE_BINARY_DIR}/thinlto_cache"
+                        "LINKER:/opt:lldltojobs=all")
 endif()

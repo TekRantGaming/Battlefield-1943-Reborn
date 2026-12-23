@@ -14,5 +14,5 @@ dripTex           32       RGBA8_UNORM    data/particles/drip_noise.png         
 snowScatterTex    33       RGBA8_UNORM    data/particles/snow_scatter.png       128 128 128 80
 snowNormalTex     37       RGBA8_UNORM    data/particles/snow_normal.png        128 128 128 128
 snowSweptTex      38       RGBA8_UNORM    data/particles/snow_swept.png         128 128 128 128
-snowShelterTex    39       RGBA16_FLOAT   -                                     -
+snowShelterTex    39       RGBA32_FLOAT   -                                     -
 snowTrailTex      40       R8_UNORM       -                                     -

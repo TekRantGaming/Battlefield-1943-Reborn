@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.4.8.13 (23 December 2026): ranks, medals and your old stats
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start.
+
+**Everyone starts again from zero.** The old numbers were wrong and mixed, so ranks, stats and leaderboards begin again
+with this version. Your achievements, your protected name and your clan tag stay. While we are in playtesting, stats are not
+final and may be reset again.
+
+**Ranks and medals**
+- **The original's progression is back:** 50 ranks, 24 postcards and 24 stamps, earned and shown on screen as you play,
+  with the original points.
+- **Two careers:** Classic counts what you do on untouched Classic servers, Reborn counts everything else, each with its
+  own service record, medals and leaderboards.
+- **Every match counts:** official, community, private and LAN servers and Custom Match. A match you host offline is kept on your
+  PC and added when you are online again. The game tells you when a match does not count.
+- **Bots count too,** for rank and medals, so you can progress when few players are on. Players and bots are shown as
+  separate numbers, and bots never touch your K/D.
+- **Dog tags** for knife kills on Reborn servers.
+- **This round's medals** and the ones you are close to are in the pause menu.
+- **Leaderboards** for Classic and Reborn: all time, this month and this week.
+
+**Your old stats**
+- **Played on PlayStation 3 or Xbox 360?** With a protected name you can look up your old name among two and a half million
+  records from battlefield.rip and add yours to your Classic career.
+- **Protected names are permanent,** and are needed to keep your stats. Without one, your stats wait 30 days for you to
+  protect a name.
+
+**Weather and sky**
+- **Aurora:** northern lights over a night match, from Calm to Extreme (the host's F9 menu, off by default).
+- **A real night sky:** real stars and the moon's real face, and a Date setting for the sun's path and the moon's phase
+  (the host's F9 menu, off by default).
+- **Smoke trails** of rockets, grenades, plane guns and tank shells can be seen against the sky again.
+- **Snow** stays in place when you look around, speckles the grass, and builds up slowly where a roof was destroyed.
+- **Christmas:** red grenades for the US and green for Japan, and rifles striped on their wood only.
+- Sky, snow and Christmas work by ThatZaliaSGuy.
+
+**Faster**
+- **Higher frame rates** where the processor is the limit, and on Linux handhelds.
+- **Rain and fog** cost less, with fewer stutters when the weather changes.
+
+**Servers**
+- **The server manager's page works again.** In 0.4.8.12 its buttons and lists did nothing.
+- **Community Capture the Flag** no longer shows the Christmas look, and its rounds have no time limit.
+- **Smarter bots:** the newest learning from the official servers.
+- General bug fixes.
+
 ## 0.4.8.12 (18 December 2026): an update
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your

@@ -19,6 +19,7 @@ struct PrivateMatchOptions {
   // for this network's players, with no internet: nothing is registered with the main backend, no router is asked.
   bool lan = false;
   bool local = false;  // with lan: its backend answers this PC only (the map editor app's match, nobody else joins)
+  std::string careers_backend;  // with lan: the main backend's registry, where its players' careers are (careers.h)
   int lan_port = 0;    // with lan: its backend's FESL port (lan_backend.cpp bf_lan_backend_port); 0: 18241
   bool listed = false;  // Online: shown in everybody's server browser (Community), not only joined by its address
   uint16_t port = 0;    // the UDP port players reach it on; 0: the first free one from 18300
@@ -85,6 +86,8 @@ void NotePrivateMatchPaths(const std::filesystem::path& game, const std::filesys
 // Starts the server (an earlier one is stopped first); false with the reason when it cannot start.
 bool StartPrivateMatch(const PrivateMatchOptions& options, std::string* why);
 void StopPrivateMatch();
+bool PrivateMatchRuns();                    // our server's process is alive
+std::filesystem::path PrivateMatchUserDir();  // its user folder (careers.h), empty before the game's folders are known
 // lan_backend.cpp: FESL ports for the map editor app's own backend that nothing on this PC holds (18241 when free;
 // Theater 5 above, the registry 9 above); 0: none free.
 int FreeLocalBackendPort();

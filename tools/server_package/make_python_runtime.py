@@ -15,11 +15,11 @@ import shutil
 import sys
 import zipfile
 
-# Not for a server: the test suites, the Tk user interface, IDLE, the installers, the documentation's data.
+# Not for a server (sqlite3 is: the careers, server/careers.py, since 0.4.8.13): the test suites, the Tk user interface, IDLE, the installers, the documentation's data.
 SKIP_LIB = {'test', 'tests', 'tkinter', 'idlelib', 'turtledemo', 'ensurepip', 'lib2to3', 'pydoc_data', 'site-packages',
-            'venv', 'sqlite3', 'unittest', 'msilib', 'curses', '__pycache__', 'distutils', 'idle_test'}
+            'venv', 'unittest', 'msilib', 'curses', '__pycache__', 'distutils', 'idle_test'}
 SKIP_FILES = {'turtle.py', 'doctest.py', 'pydoc.py', 'this.py', 'antigravity.py'}
-SKIP_DLLS = ('_tkinter', 'tcl', 'tk8', '_test', '_ctypes_test', 'sqlite3', '_sqlite3', '_msi', 'winsound', 'zlib1',
+SKIP_DLLS = ('_tkinter', 'tcl', 'tk8', '_test', '_ctypes_test', '_msi', 'winsound', 'zlib1',
              '_zoneinfo', '_decimal', '_multiprocessing', 'pyexpat', '_elementtree', '_uuid', '_wmi')
 
 
