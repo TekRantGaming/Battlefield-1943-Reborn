@@ -31,8 +31,16 @@
 Windows and Linux: planes, tanks and landing boats on four Pacific maps, with online play back on servers that anyone
 can run. It is **free, unofficial and open source**, and it ships **no game files**: you bring your own Xbox 360 copy.
 
-**Every picture on this page is a real screenshot of the game**, taken on the Ultra preset on our own test servers,
-with bots.
+<div align="center">
+
+<a href="https://www.youtube.com/watch?v=04lMljcXYnw"><img src="docs/images/readme/trailer.jpg" alt="Watch the 1943 Reborn trailer on YouTube" width="80%"></a>
+
+**[Watch the new trailer on YouTube](https://www.youtube.com/watch?v=04lMljcXYnw)**
+
+</div>
+
+**Apart from the trailer's cover, every picture on this page is a real screenshot of the game**, taken on the Ultra
+preset on our own test servers, with bots.
 
 <table>
 <tr>
