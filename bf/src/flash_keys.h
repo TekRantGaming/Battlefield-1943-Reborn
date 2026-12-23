@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include <rex/ppc/context.h>
 
@@ -23,6 +24,9 @@ bool Enabled();
 // (from its own calls), `screen` whether one of the game's own screens has the input (our menu closed, no chat, out
 // of the world or the game's own page from our pause). The keys held become the UI's presses and releases.
 void Tick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool screen);
+// The same read in the world, where the keys are the soldier's actions (mnk_actions.h): `playing` whether they are now,
+// `keys` the ones that show the scoreboard (mnk::ScoreboardKeys). Held, they are the controller's Back to the HUD.
+void PlayTick(PPCContext& ctx, uint8_t* base, bool playing, const std::string& keys);
 // True while the game's screens take the keys (the pad gets none of them).
 bool Active();
 // A press and its release of a button, queued for the next reads (the deploy screen's pointer). False when the keys

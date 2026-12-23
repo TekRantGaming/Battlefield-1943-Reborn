@@ -171,13 +171,20 @@ keys post the events as the listeners do.
 **N10: the keys are the UI's own key events.** Out of the world (neither on foot nor in a vehicle's seat, as the log's
 scene has it, or on the game's own page from our pause), with our menu, the chat, the editor and the free camera away,
 `flash_keys.cpp` turns the keys held into those buttons' key events, down and up, posted by the game's own two calls on
-the game's thread at its pad read: the events the controller's buttons make, below the pad. Start's and Back's native
-say is not made by a key. The SDK's feed of the pad is off while the screens have the keys (`mnk_actions.cpp` PadRead),
+the game's thread at its pad read: the events the controller's buttons make, below the pad. The SDK's feed of the pad is off while the screens have the keys (`mnk_actions.cpp` PadRead),
 so no key presses the pad anywhere in a match. The keys: each button's Menu keys row (`keybind_a` ...
 `keybind_start`, the shoulders and triggers), and whatever those say, Enter is A, Esc is B and the arrows are the
 d-pad, as on a PC's menus. A key already held when a screen takes the keys is not a press. Our pause follows the keys
 on the game's own pages (`GameMenuPassingKey`), as it follows the controller there. `bf_flash_keys` false puts the keys
 back on the pad there.
+
+**N13: the scoreboard held in a match (23 Dec 2026).** The controller's Back does two things there: the GiveOrder concept
+(c28, the command) and Back's key event to the HUD's movie, which shows the scoreboard while it is held. The action map
+gives only the concept, so from 0.4.8.10 to 0.4.8.13 Tab held showed nothing. `flash_keys.cpp` PlayTick now gives the
+HUD Back's press and release for the keys of the Command / score row and the Scoreboard row of the seat's set, by the
+in-game listener's own two handlers (`sub_8243A038` press, `sub_8241B468` release: for Back they read nothing of the
+listener). While it is held, up, down and Y (the row cursor and the mute, docs/VOICE-MUTE.md) reach the scoreboard too;
+otherwise no key press in play is a Flash event. A menu, the chat or a death lets it go.
 
 **N11: the mouse.** On the deploy screen the pointer is `flash_mouse.cpp`'s, as before, its clicks now the UI's own
 presses too (a kit card: left or right; Set to flag spawn, Enter battle, Back: Y, A, B; a spawn point: the screen's
@@ -238,6 +245,7 @@ Not covered by these runs: rebinding in the menu (the capture is the SDK's, unch
 | N10 | On the game's own screens the keys are the UI's own key events, posted as its input listener posts them, never the pad; Enter, Esc and the arrows always confirm, back and move | The screens read only the key events the UI makes from its buttons; that layer is the game's own, as Bad Company 2's menus take the keyboard's events |
 | N11 | The mouse: the deploy screen's pointer as before, its clicks the UI's presses; elsewhere left A, right B, the wheel up and down | The screens have no mouse code; hit-testing each list's rows is its own step |
 | N12 | No row hover on the game's own screens | None that a player meets has rows any more: the lists are our pages; the deploy screen has its pointer, the end of round and the dialogs only A and B |
+| N13 | In the world the scoreboard's key is also Back's key event to the HUD | The scoreboard is the HUD movie's, not an action: no concept shows it |
 
 ## Found in the merge check (9 Dec 2026, 0.4.8.10)
 

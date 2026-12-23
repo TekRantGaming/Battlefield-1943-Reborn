@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.8.14 (23 December 2026): bots give up their seats
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
+shaders again from scratch at the first start. Ranks, stats and medals carry on from 0.4.8.13.
+
+**Vehicles**
+- **Take a bot's seat:** get into a vehicle that bots of your team hold and you get the first seat that is free or a bot's,
+  the driver's first. The bot moves to a free seat, or gets out when there is none.
+- **Changing seat** swaps places with a bot too.
+- **Real players keep their seats.** You can join them in a free seat or a bot's, and take theirs once they leave it.
+
+**Fixed**
+- **Scoreboard on keyboard:** holding Tab shows it again. It had stopped working in 0.4.8.10.
+- **Game sound device:** the menu's music, its sounds and the voice-over play on the device you chose in
+  Settings > Audio too, and the menu shows your choice instead of "System default".
+
+**Bots**
+- **Smarter bots:** the newest learning from the official servers.
+
 ## 0.4.8.13 (23 December 2026): ranks, medals and your old stats
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your
