@@ -13,6 +13,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include <imgui.h>
@@ -21,6 +22,7 @@
 #include <fmt/format.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
+#include <bf/reborn/resting_menu.h>  // ours: a notice moves
 #include <rex/system/kernel_state.h>
 #include <rex/filesystem/xdbf.h>
 
@@ -432,26 +434,24 @@ void SetAchievementUserDir(const fs::path& user_dir) {
   if (g_user_dir != user_dir) g_user_dir = user_dir;  // the Achievements page sets it each frame
 }
 
-void PlayAchievementSound() {
-  // (The user, 23 Nov 2026: "Add an option to toggle the Achievement sound": the popup without its chime.)
-  if (!REXCVAR_GET(bf_achievement_sound)) return;
-  const int volume = int(std::clamp(REXCVAR_GET(bf_achievement_volume), 0.0, 100.0) + 0.5);
-  if (volume <= 0) return;
+namespace {
+
+// Reads the chime and plays it, on a thread of its own (patch 0043): on a busy PC Windows held the file for 4.6 s. The
+// popup's frame waited for it with the popups' lock in its hand, and the game's thread stood still at its next unlock.
+void ReadAndPlayChime(const fs::path& own, const fs::path& achievements, int volume, double master) {
   // SDL's audio, as the menu sounds (game_music.cpp): a stream of its own, replaced by the next chime.
   static std::mutex mutex;
   static SDL_AudioStream* stream = nullptr;
   std::lock_guard lock(mutex);
-  fs::path own;
-  {
-    std::lock_guard dir_lock(g_dir_mutex);
-    if (!g_user_dir.empty()) own = g_user_dir / "sounds" / "achievement.wav";
-  }
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_SLOW_CHIME=<ms> (tests): the file takes that long.
+  if (const char* ms = std::getenv("BF_DEV_SLOW_CHIME")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
+#endif
   std::error_code ec;
   std::vector<uint8_t> wav = !own.empty() && fs::exists(own, ec) ? LoadOwnWav(own, volume / 100.0f) : std::vector<uint8_t>{};
   // The player's own first; then the Battlefield theme's chime from their game files (kept in the cache by the
   // first start, made now if it is not there yet); then the plain chime.
   if (wav.empty()) {
-    const fs::path achievements = AchievementCacheDir();
     if (!achievements.empty() && MakeAchievementChime(achievements.parent_path())) {
       const fs::path made = (achievements.parent_path() / theme_chime::kMade).make_preferred();
       wav = LoadOwnWav(made, volume / 100.0f);
@@ -473,13 +473,8 @@ void PlayAchievementSound() {
   // Under the master volume too, as the menu sounds are (game_menu.cpp's MenuSoundGain: master x menu sounds): it
   // played at its own volume whatever the master said, so a game muted at Master 0 (and every test run, which keeps
   // the PC silent that way) still chimed at 80% on the default device.
-  const double master = std::clamp(REXCVAR_GET(bf_master_volume), 0.0, 100.0) / 100.0;
   if (master <= 0.0) {
     REXLOG_INFO("BF achievements: the chime not played (the master volume is 0)");
-    return;
-  }
-  if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-    REXLOG_WARN("BF achievements: SDL's audio did not start ({})", SDL_GetError());
     return;
   }
   SDL_AudioSpec spec{};
@@ -499,6 +494,26 @@ void PlayAchievementSound() {
     REXLOG_WARN("BF achievements: no sound device for the chime ({})", SDL_GetError());
   }
   SDL_free(pcm);
+}
+
+}  // namespace
+
+void PlayAchievementSound() {
+  // (The user, 23 Nov 2026: "Add an option to toggle the Achievement sound": the popup without its chime.)
+  if (!REXCVAR_GET(bf_achievement_sound)) return;
+  const int volume = int(std::clamp(REXCVAR_GET(bf_achievement_volume), 0.0, 100.0) + 0.5);
+  if (volume <= 0) return;
+  fs::path own;
+  {
+    std::lock_guard dir_lock(g_dir_mutex);
+    if (!g_user_dir.empty()) own = g_user_dir / "sounds" / "achievement.wav";
+  }
+  const double master = std::clamp(REXCVAR_GET(bf_master_volume), 0.0, 100.0) / 100.0;
+  if (master > 0.0 && !SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    REXLOG_WARN("BF achievements: SDL's audio did not start ({})", SDL_GetError());
+    return;
+  }
+  std::thread(ReadAndPlayChime, own, AchievementCacheDir(), volume, master).detach();
 }
 
 fs::path AchievementIconFile(uint32_t image_id) {
@@ -610,6 +625,7 @@ void AchievementToast::OnDraw(ImGuiIO& io) {
     }
     toast = queue_.front();
   }
+  bf::reborn::resting_menu::playing();  // ours
   const float t = float(now - toast.started);
   // The menus' stage (1280 x 720, scaled to the screen), the slip at the screen's top right.
   const float u = std::max(0.1f, std::min(io.DisplaySize.y / 720.0f, io.DisplaySize.x / 1280.0f));

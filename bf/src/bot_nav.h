@@ -91,6 +91,9 @@ bool Load(const std::string& path, std::string* why);
 struct ReadMesh;
 std::shared_ptr<ReadMesh> Read(const std::string& path, std::string* why);  // null: refused (why says why)
 void Use(const std::shared_ptr<ReadMesh>& mesh);
+// Ours: the mesh as a picture of w x h places, `step` metres apart, the first one's middle half a step from x0, z0: 1 ground, with
+// its height, 3 water (0 stays where there is neither).
+void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, uint8_t* kind, float* y);
 void Unload();
 bool Loaded();
 std::string Describe();  // tiles, polygons, the file's map (for the log)
@@ -113,12 +116,21 @@ bool FindPath(const float start[3], const float end[3], const CostFn& cost, std:
               int* miss = nullptr);
 // Whether a point is on the mesh (within r across and 2 m up or down).
 bool OnMesh(const float p[3], float r);
+// Whether a soldier can walk straight from a to b over the mesh, without a wall or a corner between (the decomp's bots).
+bool Straight(const float a[3], const float b[3]);
+// What a metre of a fence's area costs a route (the decomp's bots). At 4, as it was, a fence 0.2 m thick cost less than a metre of
+// the way, and three seconds with the knife, or for good where it was sandbags.
+void FenceCost(float a_metre);
 // The mesh's nearest point to p within r across (and r up or down): false when there is none.
 bool Nearest(const float p[3], float r, float out[3]);
 
 // Places the routes keep off (a fence that would not break, a spot a bot was stuck at) for `seconds`; Unblock removes
 // those within r of (x, z) (a fence that broke after all).
 void Block(float x, float y, float z, float r, float seconds);
+// Ours: a soldier was held here although the mesh is open: a gap too tight for one. Ways through this very spot cost 12 m more from
+// then on, 60 m more after the second time, until the level ends. (Block makes whole polygons dear, and a wide one says
+// nothing.) How often it was that spot.
+int Tight(float x, float y, float z);
 void Unblock(float x, float z, float r);
 
 // Every polygon of the loaded mesh (tests and the developers' picture of a level: its area, its corners x y z).

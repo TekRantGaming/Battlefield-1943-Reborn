@@ -38,6 +38,19 @@ bool VideoFailed();
 // Esc pressed while the player had the keyboard (the view takes it on a click): the window's Close. Taken once.
 bool VideoTakeEscape();
 
+// Ours, for the films under EXTRAS (docs/r2d/extras.md): the same player with the words of YouTube's own interface for it. Where a
+// new video begins, in seconds; it holds for the next one that VideoShow starts.
+void VideoBeginAt(double seconds);
+void VideoPlay(bool on);
+void VideoSeek(double seconds);
+void VideoVolume(int percent);
+void VideoCaptions(bool on);  // in the language of the video, where it has any
+struct VideoTime {
+  double at = 0, length = 0;
+  int state = -1;  // as YouTube numbers them: 0 ended, 1 playing, 2 paused, 3 waiting, -1 not begun
+};
+VideoTime VideoNow();  // told four times a second
+
 // The news window's storm (TekRantGaming, 23 Nov 2026, the Storm look for 0.4.8: "when it first shows rain wind and the
 // lightning sounds ... with a slow fade out until mute", so the trailer's sound is not covered): the weather's own
 // recordings (weather_audio.cpp, data\sounds\weather) on a sound stream of their own, as the menus' sounds are. Every

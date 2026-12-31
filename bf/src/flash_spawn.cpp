@@ -4,7 +4,10 @@
 // embedded.
 #include "flash_spawn.h"
 #include "capture_points.h"
+#include "level_variants.h"  // ours: LastLevelFolder
 #include "spawn_selection.h"
+
+#include <bf/reborn/large_conquest.h>  // ours
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +46,17 @@ std::mutex g_mutex;
 spawn_selection::Requests g_requests;
 std::atomic<bool> g_focused{false};
 std::vector<SpawnMouseMarker> g_markers;
+// Ours: a step that the controller or the keys asked for.
+struct SpawnStep {
+  float right = 0, down = 0;
+  int next = 0;
+};
+std::optional<SpawnStep> g_step;
+// Large Conquest's picture on the deploy screen: a place in the world (metres) in stage units, measured on a picture of it
+// (30 December 2026) from eleven flags and a carrier, to within a unit.
+SpawnMouseMarker OnLargeMap(const CapturePoint &p) {
+  return {p.name, p.entity, 901.2f + 0.2019f * p.x, 307.2f + 0.2010f * p.z};
+}
 
 class AptUi {
 public:
@@ -101,6 +115,11 @@ public:
   }
   std::vector<SpawnMouseMarker> Markers(const std::vector<CapturePoint> &points) {
     std::vector<SpawnMouseMarker> markers;
+    if (SpawnByOwnMap()) {  // ours
+      for (const auto &point : points)
+        markers.push_back(OnLargeMap(point));
+      return markers;
+    }
     const uint32_t map = Lookup(screen_, "m_activeSpawnMap");
     if (!Value(map) || (Load(map + 4) & 0x7F) == 3)
       return markers;
@@ -147,6 +166,11 @@ public:
       entries.push_back(std::move(entry));
     }
     return true;
+  }
+  // Ours: the number of the point that the screen is on, or -1.
+  int Current() {
+    int id = -1;
+    return Integer("currentSpawnPoint", id) ? id : -1;
   }
   bool Commit(const spawn_selection::Plan &plan) {
     // Pin both old values and prepare both new typed values before changing any
@@ -480,6 +504,57 @@ std::vector<SpawnMouseMarker> SpawnMouseMarkers() {
   std::lock_guard lock(g_mutex);
   return g_markers;
 }
+bool SpawnByOwnMap() {
+  return bf::reborn::large_conquest::is_folder(LastLevelFolder());
+}
+void StepSpawnSelection(float right, float down, int next) {
+  std::lock_guard lock(g_mutex);
+  g_step = SpawnStep{right, down, next};
+}
+// The point that a step leads to, among those one can spawn at: the nearest in that direction, or the next one from the left of the map to
+// its right. Empty: none.
+static std::string StepTo(const SpawnStep &step, const std::vector<spawn_selection::Entry> &entries, int current,
+                          const std::vector<CapturePoint> &points) {
+  struct Spot {
+    std::string name;
+    float x, y;
+    bool here;
+  };
+  std::vector<Spot> spots;
+  for (const auto &entry : entries) {
+    if (!entry.eligible || entry.excluded)
+      continue;
+    for (const auto &point : points)
+      if (point.name == entry.name) {
+        const SpawnMouseMarker at = OnLargeMap(point);
+        spots.push_back({entry.name, at.x, at.y, entry.id == current});
+        break;
+      }
+  }
+  if (spots.empty())
+    return {};
+  std::sort(spots.begin(), spots.end(), [](const Spot &a, const Spot &b) { return a.x < b.x; });
+  const auto here = std::find_if(spots.begin(), spots.end(), [](const Spot &s) { return s.here; });
+  if (step.next) {
+    const int n = int(spots.size()), at = here == spots.end() ? (step.next > 0 ? -1 : 0) : int(here - spots.begin());
+    return spots[size_t(((at + step.next) % n + n) % n)].name;
+  }
+  const float x = here == spots.end() ? 901.2f : here->x, y = here == spots.end() ? 307.2f : here->y;
+  const float length = std::hypot(step.right, step.down);
+  float least = 1e9f;
+  std::string to;
+  for (const Spot &s : spots) {
+    const float dx = s.x - x, dy = s.y - y, far = std::hypot(dx, dy);
+    if (s.here || far < 1 || length <= 0)
+      continue;
+    const float straight = (dx * step.right + dy * step.down) / (far * length);  // 1: exactly that way
+    if (straight < 0.45f)
+      continue;
+    if (const float cost = far / (straight * straight); cost < least)
+      least = cost, to = s.name;
+  }
+  return to;
+}
 void CancelSpawnSelection() {
   std::lock_guard lock(g_mutex);
   g_requests.Cancel();
@@ -518,6 +593,7 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
     std::lock_guard lock(g_mutex);
     g_requests.Observe(0, false);
     g_markers.clear();
+    g_step.reset();
     return;
   }
   static thread_local bool processing = false;
@@ -564,6 +640,7 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
     marker_time = now;
   }
   std::optional<spawn_selection::Request> request;
+  std::optional<SpawnStep> step;
   {
     std::lock_guard lock(g_mutex);
     g_requests.Observe(screen, screen != 0);
@@ -573,6 +650,19 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
       g_requests.Cancel(); // a deliberate native navigation takes precedence;
                            // input is not suppressed
     request = g_requests.Take();
+    step = std::exchange(g_step, {});
+  }
+  if (!request && step && screen && SpawnByOwnMap()) {  // ours
+    std::vector<spawn_selection::Entry> entries;
+    std::vector<std::string> modes;
+    if (!apt.Snapshot(entries, modes))
+      return;
+    const std::string to = StepTo(*step, entries, apt.Current(), points);
+    for (const auto &point : points)
+      if (!to.empty() && point.name == to)
+        request = spawn_selection::Request{to, point.entity, screen, 0};
+  } else {
+    step.reset();
   }
   if (!request)
     return;
@@ -604,7 +694,7 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
   }
   {
     std::lock_guard lock(g_mutex);
-    if (!g_requests.Current(*request))
+    if (!step && !g_requests.Current(*request))
       return;
   }
   const bool committed =

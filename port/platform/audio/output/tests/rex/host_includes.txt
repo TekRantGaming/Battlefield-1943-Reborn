@@ -1,0 +1,4 @@
+# This folder's test uses the headers of ReXGlue's SDK and compiles its own audio system in.
+rex
+rex-sdk src
+port/platform/audio/output

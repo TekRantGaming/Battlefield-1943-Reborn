@@ -38,6 +38,7 @@
 #include <set>
 #include <string>
 
+#include <bf/reborn/exports.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
@@ -67,12 +68,7 @@ constexpr uint32_t kGetNatType = 0x00058006;
 constexpr uint32_t kLogonConnectionEstablished = 0x001510F0;  // XONLINE_S_LOGON_CONNECTION_ESTABLISHED
 
 PPCFunc* RuntimeExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  return ::bf::reborn::original_export(name);
 }
 
 uint32_t Load32(const uint8_t* base, uint32_t address) {

@@ -62,13 +62,23 @@
   // words for the nine counted ones are lifetime totals ("Capture five flags", "Play 30 matches"), as ours are. Every
   // 10 s while a menu is open (a match ends in one), once the game's list is in; with its popup, as the game's own.
   double counted_checked_at_ = -100;
-  void CountedAchievementsTick() {
-    if (ImGui::GetTime() - counted_checked_at_ < 10) return;
+  // Ours: in a match as well. Its host gives the game's own by one career alone, Classic's or Reborn's, and only this count has
+  // both, so such a one came up back in the menu. The match's results are with the servers every 10 s.
+  bool counted_left_ = true;  // one of them is still locked
+  void CountedAchievementsTick(bool in_match = false) {
+    if (ImGui::GetTime() - counted_checked_at_ < (in_match ? 4 : 10) || (in_match && !counted_left_)) return;
     counted_checked_at_ = ImGui::GetTime();
-    const MyCareer& c = Career(60);  // (the rank on Home and in the menus' corner follows it too)
+    const MyCareer& c = Career(in_match ? 15 : 60);  // (the rank on Home and in the menus' corner follows it too)
     auto* k = REX_KERNEL_STATE();
-    if (!c.ok || !k || k->achievements().ListAchievements().empty()) return;
+#if defined(BF_DEV_TOOLS)
+    if (std::getenv("BF_DEV_CAREER_FILE"))
+      REXLOG_INFO("BF achievements: counted now ({}): answered {}, ok {}, this PC's copy {}, captures {} and {}", in_match ? "in a match" : "in a menu",
+                  c.answered, c.ok, c.local, c.set[0].Own("captures"), c.set[1].Own("captures"));
+#endif
+    if (!(in_match ? c.known() : c.ok) || !k || k->achievements().ListAchievements().empty()) return;
+    counted_left_ = false;
     for (const AchRow& r : AchievementRows(c)) {
+      if (!r.got && r.need > 0) counted_left_ = true;
       if (r.got || r.need <= 0 || r.have < r.need) continue;
       const auto result = k->achievements().UnlockAchievement(r.info.id, rex::system::AchievementNotification::kShow);
       REXLOG_INFO("BF achievements: {} unlocked from its counted progress ({} of {}): {}", r.info.label, r.have,

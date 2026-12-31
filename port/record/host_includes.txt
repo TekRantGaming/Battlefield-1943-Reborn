@@ -1,0 +1,2 @@
+# Host include paths for check_cpp.py (relative to the repository): bf_swap.h for the route runtime.
+port/swap

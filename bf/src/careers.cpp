@@ -41,6 +41,7 @@
 #include "guest_readable.h"
 
 #include <fmt/format.h>
+#include <bf/reborn/player_file.h>  // ours: to_the_disk
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
@@ -257,6 +258,7 @@ bool WriteFile(const fs::path& file, const std::string& text) {  // whole or not
     f.close();
     if (!f) return false;
   }
+  bf::reborn::to_the_disk(fresh);  // ours: a PC that loses its power keeps the old one or this one. On the writer's thread
   fs::rename(fresh, file, ec);
   return !ec;
 }

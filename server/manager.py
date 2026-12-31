@@ -99,8 +99,30 @@ REGIONS = [
 ]
 MAPS = [('wake', 'Wake Island', 'Levels/Wake_island_s'), ('guadalcanal', 'Guadalcanal', 'Levels/Guadal_Canal'),
         ('iwo', 'Iwo Jima', 'Levels/Iwo_Jima_s'), ('coral', 'Coral Sea', 'Levels/Coral_sea')]
+ORIGINAL_MAPS = [k for k, _, _ in MAPS]
+MODE_MAPS = ('wake-ctf', 'guadalcanal-ctf', 'iwo-ctf', 'wake-air', 'guadalcanal-air', 'iwo-air', 'large')  # since 0.4.9
+# The modes (0.4.9). A server's maps may mix them: "wake-ctf" is Capture the Flag on Wake Island, "wake-air" Air
+# Superiority over it, and "large" the three islands in one sea with Large Conquest for 64 players. The game makes the
+# levels of the last two from the owner's own game files, the first time that it needs them (server_rotation.cpp kMaps).
+MODES = {'conquest': 'Conquest', 'ctf': 'Capture the Flag', 'air': 'Air Superiority', 'large': 'Large Conquest'}
+MAPS += [('wake-ctf', 'Wake Island', 'Levels/Wake_island_s'), ('guadalcanal-ctf', 'Guadalcanal', 'Levels/Guadal_Canal'),
+         ('iwo-ctf', 'Iwo Jima', 'Levels/Iwo_Jima_s'), ('wake-air', 'Wake Island', 'Levels/Wake_island_air'),
+         ('guadalcanal-air', 'Guadalcanal', 'Levels/Guadal_Canal_air'), ('iwo-air', 'Iwo Jima', 'Levels/Iwo_Jima_air'),
+         ('large', 'Large Conquest', 'Levels/Large_Conquest')]
 MAP_TITLE = {k: t for k, t, _ in MAPS}
 MAP_LEVEL = {k: l for k, _, l in MAPS}
+
+
+def map_mode(key):
+    """A map's mode by its key: one of MODES."""
+    return 'air' if key == 'coral' or key.endswith('-air') else 'ctf' if key.endswith('-ctf') else 'large' if key == 'large' else 'conquest'
+
+
+def map_label(key):
+    """A map as an owner reads it, its mode behind it."""
+    return MAP_TITLE[key] if key == 'large' or key.startswith('custom:') else '%s, %s' % (MAP_TITLE[key], MODES[map_mode(key)])
+
+
 # 60 Hz by default since 14 Nov 2026 (TekRantGaming: "all servers are going to be 60 Hertz", and dedicated servers "30,60
 # and above ... recommend 60hz"); 30 the original game's, 75 and 100 experimental.
 BASE_PORT, MAX_SERVERS, WEB_PORT, TICK_HZ = 18300, 16, 18280, 60
@@ -732,11 +754,16 @@ EVENT_TAGS = {'event': 'Event', 'community': 'Community event'}
 
 
 def new_server(name, port):
-    return {'name': name, 'description': '', 'maps': [k for k, _, _ in MAPS], 'round_end_delay': 45, 'listed': True,
+    return {'name': name, 'description': '', 'maps': [k for k, _, _ in MAPS if k in ORIGINAL_MAPS or k.startswith('custom:')],
+            'round_end_delay': 45, 'listed': True,
             # Reborn Operations (1 Dec 2026): event 'reborn_ops' plays Night Ops and Daybreak rounds (times), dealt by
             # the server's rotation (deck, alternate or the maps' own order: list); '' is Classic. Coral Sea sits out its
-            # rounds unless event_coral (bots sit Coral Sea out). night / daybreak: kept for a manager from before.
-            'event': '', 'times': ['night', 'dawn'], 'rotation': 'deck', 'rounds': [], 'event_coral': False,
+            # rounds with event_coral false: the default until 0.4.9, when bots learned to fly. A saved server keeps its
+            # own. night / daybreak: kept for a manager from before.
+            'event': '', 'times': ['night', 'dawn'], 'rotation': 'deck', 'rounds': [], 'event_coral': True,
+            # The match's rules (0.4.9; as Custom Match's): minutes until a round ends by its time (0: no limit), and the
+            # captures that win a round of Capture the Flag.
+            'time_limit': 0, 'ctf_captures': 3,
             # The browser's event tag (18 Dec 2026): 'event' or 'community' ('' none), a chip on the server's row and
             # card in the game's browser (gmhost.py --event-tag, plasma.py "event_tag"); apart from the Christmas event.
             'event_tag': '',
@@ -768,10 +795,9 @@ def new_server(name, port):
             # Air Raid on Coral Sea at dawn, Present Run on Iwo Jima, Guadalcanal with the Christmas look. Listed under
             # the browser's Christmas Event card (gmhost.py christmas_listed, plasma.py).
             'christmas': False,
-            # Capture the Flag (0.4.8.11, early access; TekRantGaming, 15 Dec 2026: "only available on Reborn operations,
-            # and it's only available for now on Guadalcanal ... It's in early access and is planned to be a full
-            # feature soon. Bots are not working correctly on this mode yet"): a Reborn Operations server's Guadalcanal
-            # rounds play CTF (server/xmas_ctf.py); its other maps play as before.
+            # Capture the Flag as 0.4.8.11 to 0.4.8.14 had it, on a Reborn Operations server's Guadalcanal alone. Since
+            # 0.4.9 the mode is a choice of the maps (wake-ctf, guadalcanal-ctf, iwo-ctf) on any server: clean_config turns
+            # an older server.json's true into the map guadalcanal-ctf. Kept, always off, for a manager from before.
             'ctf': False}
 
 
@@ -782,20 +808,14 @@ EVENT_DIR = os.path.join(HERE, 'event')
 def christmas_rounds(maps):
     """A Christmas event server's rounds, in its maps' order: Coral Sea at dawn (Santa's Air Raid's own light), every
     other map in the original game's daytime with the event's look, as the official event server plays them."""
-    return [m + (':dawn' if m == 'coral' else ':plain') for m in maps]
+    return [m + (':dawn' if m == 'coral' else ':plain') for m in maps if m in ORIGINAL_MAPS or m.startswith('custom:')]
 
 
 def event_files(s):
-    """The events file a server's settings call for (gmhost.py --events-file), or None: the Christmas event's modes,
-    or Capture the Flag on a Reborn Operations server's Guadalcanal rounds."""
+    """The events file a server's settings call for (gmhost.py --events-file), or None: the Christmas event's modes."""
     if s.get('christmas'):
         return {'christmas': True, 'boss': {'music': os.path.join(EVENT_DIR, 'xmas_boss_music.json')},
                 'coral': True, 'presents': True, 'frozen': True, 'ctf': False}
-    # (Windows servers only for now: the Linux server's game has no CTF rules yet, bf/src/ctf.cpp.)
-    if s.get('ctf') and WINDOWS and s.get('event') == 'reborn_ops' and 'guadalcanal' in (s.get('maps') or []):
-        # No time limit (18 Dec 2026, TekRantGaming: "there should be no timer"): only the official event's CTF has
-        # its 15 minutes; a community one ends on its captures.
-        return {'ctf': {'minutes': 0}}
     return None
 
 
@@ -951,11 +971,20 @@ def clean_config(raw):
             if key in MAP_TITLE and (not when or when in entry['times']):
                 rounds.append(key + (':' + when if when else ''))
         entry['rounds'] = rounds  # played only on a Reborn Operations server with the list rotation (commands)
-        entry['event_coral'] = s.get('event_coral') is True
-        # The Christmas event (0.4.8.11): a Reborn Operations server of the event's own (new_server); Capture the Flag
-        # (early access) on a Reborn Operations server's Guadalcanal rounds.
+        entry['event_coral'] = s.get('event_coral') is not False
+        # The Christmas event (0.4.8.11): a Reborn Operations server of the event's own (new_server).
         entry['christmas'] = s.get('christmas') is True
-        entry['ctf'] = s.get('ctf') is True and not entry['christmas']
+        # Capture the Flag from before 0.4.9 (new_server): Guadalcanal's rounds play it now by their own map.
+        if s.get('ctf') is True and entry['event'] == 'reborn_ops' and not entry['christmas']:
+            entry['maps'] = list(dict.fromkeys('guadalcanal-ctf' if m == 'guadalcanal' else m for m in entry['maps']))
+            entry['rounds'] = [re.sub('^guadalcanal(?=:|$)', 'guadalcanal-ctf', r) for r in rounds]
+        # Large Conquest is made for 64 players, half on each side.
+        if 'large' in entry['maps'] or any(round_key(r) == 'large' for r in entry['rounds']):
+            entry['max_players'] = 64
+        with contextlib.suppress(TypeError, ValueError):
+            entry['time_limit'] = max(0, min(600, int(s.get('time_limit') or 0)))
+        with contextlib.suppress(TypeError, ValueError):
+            entry['ctf_captures'] = max(1, min(99, int(s.get('ctf_captures') or 3)))
         entry['event_tag'] = s.get('event_tag') if s.get('event_tag') in EVENT_TAGS else ''
         if entry['christmas']:
             entry['event'] = 'reborn_ops'
@@ -1065,19 +1094,74 @@ def clean_config(raw):
     return out
 
 
+def settings_module():
+    if HERE not in sys.path:  # (server\\python has an isolated search path)
+        sys.path.insert(0, HERE)
+    import settings
+    return settings
+
+
+class SettingsError(RuntimeError):
+    """server.json is no JSON: nothing starts, and the file stays as its owner wrote it."""
+
+
+def read_settings(path):
+    """(what the file holds, its settings as the manager uses them, what is wrong in it: a list of sentences)."""
+    module = settings_module()
+    try:
+        raw = module.parse(read_text(path, '{}') or '{}')
+    except module.Broken as e:
+        raise SettingsError('The settings cannot be read: %s\n  %s\nNothing was changed. Correct that line, or put the '
+                            'file aside to begin with new settings.' % (path, e)) from None
+    # What a settings file of the owner's own does not say is as the package begins with: above all the main backend.
+    try:
+        first = json.loads(read_text(os.path.join(ROOT, 'server.default.json'), '{}') or '{}')
+    except ValueError:
+        first = {}
+    raw = dict({k: v for k, v in first.items() if k != 'servers'}, **raw)
+    used = clean_config(raw)
+    return raw, used, module.notes(raw, used, {k: map_label(k) for k in MAP_TITLE}, [c for c, _, _ in REGIONS])
+
+
+def settings_example():
+    """Every setting as a server.json with comments (manager.py settings, and the package's examples)."""
+    first = clean_config({})
+    server = dict(new_server('My server', BASE_PORT), maps=list(ORIGINAL_MAPS))
+    return settings_module().listing(first, server, [(k, map_label(k)) for k in MAP_TITLE if not k.startswith('custom:')],
+                                     [c for c, _, _ in REGIONS])
+
+
+def settings_words(path):
+    """(is it all right, the words) for manager.py check."""
+    if not os.path.exists(path):
+        return False, 'There is no %s. The manager makes it at its first start.' % path
+    _, used, wrong = read_settings(path)
+    out = [path]
+    for n, s in enumerate(used['servers'], 1):
+        rounds = s['rounds'] if s['event'] == 'reborn_ops' and s['rotation'] == 'list' and s['rounds'] else s['maps']
+        kind = 'Christmas event' if s['christmas'] else 'Reborn Operations' if s['event'] == 'reborn_ops' or s['custom_world'] else 'Classic'
+        out.append('  server %d "%s": %s, UDP %d, %d places, %d bots' % (n, s['name'], kind, s['port'], s['max_players'], s['bots']))
+        for r in rounds:
+            key = round_key(r)
+            out.append('      %-18s %s' % (r, map_label(key)))
+    out += ['', 'Every setting counts as it is written.'] if not wrong else \
+        ['', '%d thing%s to look at:' % (len(wrong), '' if len(wrong) == 1 else 's')] + ['  ' + w for w in wrong]
+    return not wrong, '\n'.join(out)
+
+
 def load_config():
     default = os.path.join(ROOT, 'server.default.json')
     if not os.path.exists(CONFIG) and os.path.exists(default):
         os.makedirs(DATA, exist_ok=True)
         shutil.copy(default, CONFIG)
-    try:
-        raw = json.loads(read_text(CONFIG, '{}') or '{}')
-    except ValueError:
-        raw = {}
-    return clean_config(raw)
+    return read_settings(CONFIG)[1]
 
 
 def save_config(cfg):
+    # The page writes the file without its owner's comments: the one with them stays beside it.
+    before = read_text(CONFIG, '')
+    if before and settings_module().has_comments(before):
+        write_atomic(CONFIG + '.before', before)
     write_atomic(CONFIG, json.dumps(cfg, indent=2, ensure_ascii=False) + '\n')
 
 
@@ -1213,6 +1297,15 @@ def spawn(args, env=None, cwd=None, output=None):
     finally:
         if output:
             out.close()
+
+
+def how_it_ended(code):
+    """What an ended program's code says, for the log."""
+    code &= 0xFFFFFFFF if WINDOWS else -1
+    known = {0: 'by itself', 1: 'an error, or ended from outside', 3: 'it gave up', 70: 'an error, in backend.out',
+             0xC0000005: 'a fault in memory', 0xC00000FD: 'no stack left', 0xC0000409: 'it stopped itself after a fault',
+             0xC0000374: 'its memory was damaged', 0xC000013A: 'closed with its window', 0x40010004: 'Windows closed it'}
+    return 'code %s%s' % ('0x%08X' % code if code > 255 else code, ', ' + known[code] if code in known else '')
 
 
 def flush_careers(server_dir, wait=1.2):
@@ -1453,6 +1546,7 @@ class Manager:
     def __init__(self):
         self.lock = threading.RLock()
         self.cfg = load_config()
+        self.wrong = read_settings(CONFIG)[2] if os.path.exists(CONFIG) else []  # until the page saves: then all is in range
         self.flags = package_flags()
         self.version = package_version()
         self.token = secrets.token_urlsafe(24)       # this machine's command line tools (STATE)
@@ -1678,9 +1772,9 @@ class Manager:
         if s.get('christmas'):
             # The Christmas event (0.4.8.11): played as the official event server plays it, on the owner's own maps
             # (christmas_rounds): its rounds in their order, Coral Sea at dawn, the weather system, the event's world.
-            own = [m for m in s['maps'] if m in MAP_LEVEL] or ['wake']
+            own = [m for m in s['maps'] if m in ORIGINAL_MAPS or m.startswith('custom:') and m in MAP_LEVEL] or ['wake']
             s = dict(s, event='reborn_ops', times=['plain', 'dawn'], rotation='list', rounds=christmas_rounds(own),
-                     event_coral=True, weather_system=True, custom_world=False, day_night=False)
+                     event_coral=True, weather_system=True, custom_world=False, day_night=False, maps=own)
         maps = [m for m in s['maps'] if m in MAP_LEVEL] or ['wake']
         # A list rotation's own rounds (clean_config): the game plays them in order; it starts on the first's map.
         listed = s.get('event') == 'reborn_ops' and s.get('rotation') == 'list'
@@ -1688,8 +1782,7 @@ class Manager:
         if rounds:
             maps = list(dict.fromkeys(round_key(r) for r in rounds))
         # Reborn Operations: its rounds' times, dealt with the maps by the server's rotation (server_rotation.cpp).
-        # Coral Sea (Air Superiority; bots sit it out) is left out of its rounds unless the owner put it in, and the
-        # server never starts on it then.
+        # Coral Sea is left out of its rounds when the owner turned it off there, and the server never starts on it then.
         reborn = s.get('event') == 'reborn_ops' and self.flags['night_ops']
         skip_coral = reborn and not s.get('event_coral') and 'coral' in maps and any(m != 'coral' for m in maps)
         if skip_coral and maps[0] == 'coral':
@@ -1704,7 +1797,9 @@ class Manager:
                 # Its size: the game's own cap (Game.MaxPlayerCount) is raised to it past 64, and its bots fill to it.
                 '--bf_gm_max_players=%d' % s['max_players'],
                 # Each team's tickets: automatic (scaled to the size above), the map's own, or the owner's count.
-                '--bf_match_tickets=%d' % tickets_flag(s.get('tickets', 'auto'))]
+                '--bf_match_tickets=%d' % tickets_flag(s.get('tickets', 'auto')),
+                # A round's time (0: none), and the captures that win one of Capture the Flag.
+                '--bf_match_time_limit=%d' % s.get('time_limit', 0), '--bf_ctf_captures=%d' % s.get('ctf_captures', 3)]
         if reborn:
             game += ['--bf_rotation_times=' + ','.join(s.get('times') or ['night', 'dawn']),
                      '--bf_rotation_style=' + s.get('rotation', 'deck')]
@@ -1753,7 +1848,8 @@ class Manager:
         host = [sys.executable, '-I', os.path.join(HERE, 'gmhost.py'), '--backend', backend + ':18250',
                 '--listen', '0.0.0.0:%d' % s['port'], '--game-server', '%s:%d' % (address, GAME_PORT),
                 '--name', s['name'].replace('"', "'"), '--map', MAP_TITLE[maps[0]],
-                '--maps', ','.join(MAP_TITLE[m] for m in maps),
+                '--maps', ','.join(dict.fromkeys(MAP_TITLE[m] for m in maps)), '--match-mode', map_mode(maps[0]),
+                *(['--needs-version', '0.4.9'] if any(m in MODE_MAPS for m in maps) else []),
                 '--map-file', os.path.join(directory, 'user', 'current_map.txt'),
                 '--match-file', os.path.join(directory, 'user', 'match.txt'),
                 '--maps-dir', os.path.join(ROOT, 'bin', 'maps'),
@@ -1841,7 +1937,8 @@ class Manager:
             os.makedirs(os.path.join(directory, 'user'), exist_ok=True)
             # (Reborn Operations' rotation_event.txt too: the new run writes its own first round; its deck stays.)
             for old in (os.path.join(directory, 'user', 'current_map.txt'), os.path.join(directory, 'status.json'),
-                        os.path.join(directory, 'broadcast.json'), os.path.join(directory, 'user', 'rotation_event.txt')):
+                        os.path.join(directory, 'broadcast.json'), os.path.join(directory, 'user', 'rotation_event.txt'),
+                        os.path.join(directory, 'user', 'rotation_now.txt'), os.path.join(directory, 'user', 'ctf_state.bin')):
                 with contextlib.suppress(OSError):
                     os.remove(old)
             # The last run's log and error output kept for one more start (14 Nov 2026: a crash of the US server left
@@ -1872,7 +1969,7 @@ class Manager:
             write_atomic(os.path.join(directory, 'pids.txt'), '%d\n%d\n' % (state['game'].pid, state['host'].pid))
             self.note('server %d (%s) %s: UDP %d, %s' % (n, self.cfg['servers'][n - 1]['name'], why,
                                                          self.cfg['servers'][n - 1]['port'],
-                                                         ', '.join(MAP_TITLE[m] for m in self.cfg['servers'][n - 1]['maps'])))
+                                                         '; '.join(map_label(m) for m in self.cfg['servers'][n - 1]['maps'])))
         self.save_wanted()
 
     def stop_server(self, n, keep_wanted=False):
@@ -2054,6 +2151,9 @@ class Manager:
             out['state'] = 'running'
         elif status.get('state') == 'refused':
             out['state'], out['why'] = 'refused', str(status.get('why', ''))
+        words = host_module().map_words  # the maps with their modes (0.4.9)
+        status['map'], status['next_map'] = (words(status.get('map') or '', status.get('mode', '')),
+                                             words(status.get('next_map') or '', status.get('next_mode', '')))
         for key in ('players', 'map', 'next_map', 'reachable', 'reachable_local', 'address', 'official', 'hidden'):
             if key in status:
                 out[key] = status[key]
@@ -2116,7 +2216,7 @@ class Manager:
                     recent = [t for t in self.backend_restarts if t > now - 600]
                     if len(recent) < 3 or now - recent[-1] >= 60:
                         self.backend_restarts = recent + [now]
-                        self.note('the backend ended; starting it again' + (
+                        self.note('the backend ended (%s); starting it again' % how_it_ended(self.backend.returncode) + (
                             ' (%d times in 10 minutes: once a minute now)' % (len(recent) + 1) if len(recent) >= 2 else ''))
                         with contextlib.suppress(RuntimeError):
                             self.ensure_backend()
@@ -2294,7 +2394,9 @@ class Manager:
                 env.setdefault('SDL_VIDEO_DRIVER', 'offscreen')
                 env.setdefault('SDL_VIDEODRIVER', 'offscreen')
             proc = spawn([game_exe(), '--install_game=' + source, '--game_data_root=' + game,
-                          '--user_data_root=' + os.path.join(LOGS, 'install'), '--server'], env=env,
+                          '--user_data_root=' + os.path.join(LOGS, 'install'), '--server',
+                          # Not beside the program: a file there fails the backend's check of the package.
+                          '--log_file=' + os.path.join(LOGS, 'install', 'install.log')], env=env,
                          cwd=os.path.dirname(game_exe()), output=out)
             while proc.poll() is None:
                 done = 0
@@ -2816,7 +2918,9 @@ class Manager:
                 'countdowns': countdowns, 'sent': list(reversed(self.sent[-20:])),
                 'addresses': {'lan': lan_addresses(), 'public': self.public_address(), 'upnp': self.ports_note},
                 'regions': [{'code': c, 'name': n} for c, n, _ in REGIONS],
-                'maps': [{'key': k, 'title': t} for k, t, _ in MAPS],
+                'wrong': list(self.wrong),
+                'maps': [{'key': k, 'title': t, 'label': map_label(k), 'mode': map_mode(k),
+                          'original': k in ORIGINAL_MAPS or k.startswith('custom:')} for k, t, _ in MAPS],
                 'presets': PRESETS, 'network_presets': NETWORK_PRESETS,
                 'network': self.flags['official'] and os.path.exists(self.official_key()), 'tick': self.cfg['tick'], 'data': DATA, 'root': ROOT, 'max_servers': MAX_SERVERS,
                 'backend_ports': list(BACKEND_PORTS), 'now': int(time.time()),
@@ -2853,6 +2957,7 @@ class Manager:
                     self.stop_server(n)
             self.cfg = cleaned
             save_config(cleaned)
+            self.wrong = []
         self.public_page()  # the public stats page on, off or moved
         return cleaned
 
@@ -2941,8 +3046,8 @@ def install_package(archive, target, note=None):
                     os.replace(destination, old)
                     os.replace(source, destination)
                 count += 1
-        remove_retired_files(target)
         dropped = remove_dropped_files(new_files, target)
+        remove_retired_files(target)  # after it: an older package put back has no settings.py, and keeps its libraries
         if dropped and note:
             note('update: %d program files the new package no longer has removed (%s)' % (
                 len(dropped), ', '.join(dropped[:8]) + (' ...' if len(dropped) > 8 else '')))
@@ -2955,6 +3060,8 @@ def install_package(archive, target, note=None):
 # the new files over the old and leaves these, and the main backend's build check then hid the server (27 Nov 2026:
 # every community server updated from 0.4.8 to 0.4.8.2 kept SDK v0.10's runtime). gmhost.py's RETIRED_FILES leaves
 # the same ones out of the build digest.
+# 0.4.9 has none of ReXGlue's libraries: who unpacks it over an older folder has them still.
+RETIRED_LIBRARIES = re.compile(r'(lib)?rex[a-z0-9-]*\.(dll|so)|SDL3rd\.dll|bf1943\.toml')
 RETIRED_PROGRAM_FILES = ('bin/rexruntime.dll', 'bin/rexgpu-bfnative.dll', 'bin/librexruntime.so',
                          'bin/librexgpu-bfnative.so', 'bin/amd_fidelityfx_vk.dll')
 
@@ -2996,7 +3103,19 @@ def remove_dropped_files(new, target):
 
 def remove_retired_files(root):
     """The retired program files in `root` removed, when its own program is SDK v0.11's (a rolled back older package
-    still needs them). Returns the paths removed."""
+    still needs them), and every library of ReXGlue when it is 0.4.9 or newer. Returns the paths removed."""
+    if os.path.exists(os.path.join(root, 'server', 'settings.py')) and os.path.isdir(os.path.join(root, 'bin')):
+        gone = []
+        for name in sorted(os.listdir(os.path.join(root, 'bin'))):
+            if RETIRED_LIBRARIES.fullmatch(name):
+                path = os.path.join(root, 'bin', name)
+                try:
+                    os.remove(path)
+                except OSError:  # held by a program that ends: aside, and removed at the next start
+                    with contextlib.suppress(OSError):
+                        os.replace(path, path + '.old')
+                gone.append('bin/' + name)
+        return gone
     if not any(os.path.exists(os.path.join(root, 'bin', n)) for n in ('rexapprd.dll', 'rexapp.dll', 'librexapp.so')):
         return []
     gone = []
@@ -3674,6 +3793,9 @@ def run(args):
             return 1
     write_atomic(STATE, json.dumps({'pid': os.getpid(), 'port': port, 'token': m.token}), mode=0o600)
     m.note('manager %s started: http://127.0.0.1:%d/ (data in %s)' % (m.version, port, DATA))
+    for words in m.wrong:
+        m.note('server.json: %s' % words)
+        print('server.json: %s' % words, flush=True)
     m.clear_leftovers()
     remove_update_leftovers(m.note)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -3857,12 +3979,24 @@ def main():
     sub.add_parser('code', help='the code that signs in to the page while no password is set (SSH tunnels)')
     sub.add_parser('broadcast-key', help='official package: the public key community servers check network '
                                          'broadcasts with (for gmhost.py OFFICIAL_BROADCAST_KEYS)')
+    ck = sub.add_parser('check', help='reads server.json and says what is wrong in it; starts nothing')
+    ck.add_argument('file', nargs='?', default='', help='another file than this package\'s own')
+    sub.add_parser('settings', help='every setting with what it can be, as a server.json with comments')
     sub.add_parser('open', help='the page in a browser; starts the manager in the background when it is not running')
     args = ap.parse_args()
     command = args.command or 'run'
     try:
         if command == 'run':
             return run(args)
+        if command == 'check':
+            good, words = settings_words(os.path.abspath(args.file) if args.file else CONFIG)
+            print(words)
+            return 0 if good else 1
+        if command == 'settings':
+            print(settings_example(), end='')
+            return 0
+        if command in ('open', 'start') and not running_manager():
+            load_config()  # a file that cannot be read is said here, not in a log
         if command == 'where':
             print(DATA)
             return 0

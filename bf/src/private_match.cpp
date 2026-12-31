@@ -9,6 +9,8 @@
 #include <random>
 
 #include "private_match.h"
+#include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/large_conquest.h>  // ours
 #include "careers.h"
 #include "lang.h"
 #include "player_limits.h"
@@ -24,6 +26,8 @@
 #include <sstream>
 #include <string>
 
+#include <bf/reborn/christmas_host.h>  // ours: the Christmas event in a match of this PC
+#include <bf/reborn/match_address.h>  // ours: match_address
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
@@ -98,6 +102,8 @@ const char* LevelOf(const std::string& key) {
   if (key == "guadalcanal") return "Levels/Guadal_Canal";
   if (key == "iwo") return "Levels/Iwo_Jima_s";
   if (key == "coral") return "Levels/Coral_sea";
+  if (const auto* air = bf::reborn::air_levels::of_key(key)) return air->level;  // ours
+  if (key == bf::reborn::large_conquest::kKey) return bf::reborn::large_conquest::kLevel;  // ours
   if (key.rfind("custom:", 0) == 0) {  // a custom map (custom_maps.cpp): Levels/Custom_<id>
     static thread_local std::string level;
     level = "Levels/Custom_" + key.substr(7);
@@ -196,7 +202,7 @@ std::wstring Wide(const std::string& s) {
 
 // This process's environment for the server, without our test settings (BF_*: the developer pad, the join driver, a
 // test's own loopback address), plus the server's own loopback address and a window that never takes the focus.
-std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0) {
+std::wstring ServerEnvironment(const bf::reborn::MatchAddress& loopback, int backend_port = 0) {
   std::wstring block;
   if (wchar_t* env = GetEnvironmentStringsW()) {
     for (const wchar_t* at = env; *at; at += wcslen(at) + 1) {
@@ -210,6 +216,7 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_DEV_EVENT_RAMP=", 18) == 0 ||  // Night Ops' build, fast
                               _wcsnicmp(entry.c_str(), L"BF_DEV_MOVE_LOW_PORTS=", 22) == 0 ||  // under Wine (0.4.8.6)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_DEADOBJ_TEST=", 20) == 0 ||  // a fault: the restart test
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_LOOPBACK_CUT=", 20) == 0 ||  // ours: a VPN (cut_loopback.cpp)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_SQUAD_AS=", 16) == 0 ||  // squads' tests (squads.cpp)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_STORM_WANDER=", 20) == 0 ||  // D522's timer, short
                               _wcsnicmp(entry.c_str(), L"BF_DEV_CTF_NEAR=", 16) == 0 ||  // Capture the Flag's (ctf.cpp)
@@ -218,6 +225,12 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
                               _wcsnicmp(entry.c_str(), L"BF_BENCH_EXPLODE=", 17) == 0 ||  // the props blown up on cue
                               _wcsnicmp(entry.c_str(), L"BF_BENCH_DIR=", 13) == 0 ||      // (bench_explode.cpp, D528)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_HUMANS_TEAM=", 19) == 0 ||  // the player's side (team_balance.cpp)
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_LEVEL_ARCHIVE=", 21) == 0 ||  // ours: a level made by a test
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_BOSS_", 12) == 0 ||  // ours: the event's rounds, short
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_CORAL_MINUTES=", 21) == 0 ||
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_PRESENTS_MINUTES=", 24) == 0 ||
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_CHRISTMAS_MUSIC=", 23) == 0 ||
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_ROTATE_EVERY=", 20) == 0 ||
                               _wcsnicmp(entry.c_str(), L"BF_BOT_", 7) == 0;
 #else
       const bool for_server = false;
@@ -229,9 +242,13 @@ std::wstring ServerEnvironment(const std::string& loopback, int backend_port = 0
     }
     FreeEnvironmentStringsW(env);
   }
-  const std::wstring addr = L"BF_LOOPBACK_ADDR=" + Wide(loopback);
+  const std::wstring addr = L"BF_LOOPBACK_ADDR=" + Wide(loopback.address);
   for (const wchar_t* add : {L"BF_LOOPBACK_ONLY=1", addr.c_str(), L"SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"}) {
     block += add;
+    block += L'\0';
+  }
+  if (loopback.shift) {  // ours: beside a VPN, and port 1003 is held (match_address.h)
+    block += L"BF_LOOPBACK_SHIFT=" + std::to_wstring(loopback.shift);
     block += L'\0';
   }
   // A match with its own backend: the server's connects to the usual backend ports moved to it too, as the game's
@@ -261,7 +278,10 @@ std::wstring CommandLine(const std::string& exe, const std::vector<Arg>& args) {
   std::string line = "\"" + exe + "\"";
   for (const Arg& a : args) {
     line += " " + a.flag;
-    if (!a.value.empty() || a.quoted) line += "=" + (a.quoted ? "\"" + a.value + "\"" : a.value);
+    // Backslashes at the end count twice before the closing quote (ours): a game in the top folder of a drive, "D:\", took
+    // the rest of the line with it, and the server did not start.
+    const std::string ends(a.value.size() - (a.value.find_last_not_of('\\') + 1), '\\');
+    if (!a.value.empty() || a.quoted) line += "=" + (a.quoted ? "\"" + a.value + ends + "\"" : a.value);
   }
   return Wide(line);
 }
@@ -282,15 +302,20 @@ std::string OwnExecutable() {
 }
 
 // As Windows' ServerEnvironment: ours without the test settings, plus the server's loopback address.
-std::vector<std::string> ServerEnvironment(int backend_port = 0) {
+std::vector<std::string> ServerEnvironment(const bf::reborn::MatchAddress& loopback, int backend_port = 0) {
   std::vector<std::string> env;
   for (char** at = environ; at && *at; ++at) {
     const std::string entry = *at;
+#if defined(BF_DEV_TOOLS)
+    if (entry.rfind("BF_DEV_LOOPBACK_CUT=", 0) == 0) env.push_back(entry);  // ours: a VPN (cut_loopback.cpp)
+#endif
     if (entry.rfind("BF_", 0) == 0 || entry.rfind("SDL_WINDOW_ACTIVATE_WHEN_SHOWN=", 0) == 0) continue;
     env.push_back(entry);
   }
-  for (const char* add : {"BF_LOOPBACK_ONLY=1", "BF_LOOPBACK_ADDR=127.0.0.11", "SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"})
+  for (const char* add : {"BF_LOOPBACK_ONLY=1", "SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0"})
     env.push_back(add);
+  env.push_back("BF_LOOPBACK_ADDR=" + loopback.address);  // ours: 127.0.0.11, or beside a VPN 127.0.0.1 (match_address.h)
+  if (loopback.shift) env.push_back("BF_LOOPBACK_SHIFT=" + std::to_string(loopback.shift));
   // A match with its own backend (the map editor app's): the server's connects to the usual backend ports moved to it
   // too, as on Windows (socket_fixes.cpp BF_BACKEND_PORTS; stripped with the other BF_ settings above).
   if (backend_port > 0) env.push_back("BF_BACKEND_PORTS=" + std::to_string(backend_port));
@@ -367,10 +392,22 @@ bool StartPrivateMatch(const PrivateMatchOptions& o, std::string* why) {
   std::lock_guard lock(g.mutex);
   StopLocked();
   g.options = o, g.have_options = true, g.restarts = 0, g.restart_times.clear();
+#if defined(BF_DEV_TOOLS)
+  // Ours, tests: the next LAN match from Custom Match is the Christmas event, on "all" its maps or the ones named.
+  if (const char* v = std::getenv("BF_DEV_PM_CHRISTMAS"); v && *v && o.lan && o.maps_dir.empty()) {
+    g.options.christmas = true, g.options.maps.clear();
+    std::istringstream in(v);
+    for (std::string map; std::getline(in, map, ',');)
+      if (map != "all") g.options.maps.push_back(map);
+#if defined(_WIN32)
+    _putenv_s("BF_DEV_PM_CHRISTMAS", "");
+#endif
+  }
+#endif
   // A new match: Reborn Operations' deck and round from an earlier one are not this one's (a restart keeps the deck).
   std::error_code ec;
   if (!g.user.empty()) fs::remove(MatchDir() / "user" / "rotation_deck.txt", ec);
-  return StartLocked(o, why);
+  return StartLocked(g.options, why);
 }
 
 // The server ended. Exit code 3 is a server whose crash guards passed over damage ending at a round's end so that it
@@ -398,7 +435,34 @@ void RestartAfterExitLocked(int code) {
   }
 }
 
-bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
+#if defined(_WIN32)
+// The priorities Windows gives a program, the lowest first.
+struct PriorityClass {
+  DWORD flag;
+  const char* name;
+};
+constexpr PriorityClass kPriorities[] = {
+    {IDLE_PRIORITY_CLASS, "idle"},     {BELOW_NORMAL_PRIORITY_CLASS, "below normal"},
+    {NORMAL_PRIORITY_CLASS, "normal"}, {ABOVE_NORMAL_PRIORITY_CLASS, "above normal"},
+    {HIGH_PRIORITY_CLASS, "high"},     {REALTIME_PRIORITY_CLASS, "real time"},
+};
+const PriorityClass& PriorityOf(HANDLE process) {
+  const DWORD flag = GetPriorityClass(process);
+  for (const PriorityClass& p : kPriorities)
+    if (p.flag == flag) return p;
+  return kPriorities[2];  // it did not say: what a program has that nobody changed
+}
+#endif
+
+bool StartLocked(const PrivateMatchOptions& asked, std::string* why) {
+  // Ours: the Christmas event brings its own rounds, each with its time, and a world with weather (christmas_host.h).
+  PrivateMatchOptions o = asked;
+  if (o.christmas) {
+    o.maps = bf::reborn::christmas_host::rotation(asked.maps);
+    o.event = 3, o.rotation_times = "plain,dawn", o.rotation_style = "list";
+    o.weather_system = true, o.dynamic_storm = false, o.day_night = false;
+    o.mode.clear(), o.weather_preset.clear();
+  }
   StopLocked();
   if (g.game.empty() || g.user.empty()) {
     if (why) *why = TR("The game's folders are not known yet.");
@@ -412,8 +476,9 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   fs::remove(MatchDir() / "user" / "rotation_event.txt", ec);  // the round pair the new run writes (gm_host.cpp reads it)
   // The Christmas modes' switches the benchmark writes for its Christmas scenes (benchmark.cpp ModeFiles): never left
   // on for the next match, even after a run that ended in a crash.
-  for (const char* f : {"frozen_mode.txt", "event_mode.txt", "coral_mode.txt", "presents_mode.txt"})
-    fs::remove(MatchDir() / "user" / f, ec);
+  // Ours: with Capture the Flag's, and written again for a match that is the event.
+  bf::reborn::christmas_host::remove_modes(MatchDir() / "user");
+  if (o.christmas) bf::reborn::christmas_host::write_modes(MatchDir() / "user");
 #if defined(_WIN32)
   wchar_t exe_w[MAX_PATH * 2] = {};
   GetModuleFileNameW(nullptr, exe_w, DWORD(std::size(exe_w)));
@@ -431,7 +496,7 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   if (registry.empty()) registry = REXCVAR_GET(bf_online_host) + ":18250";
   // A LAN match counts too (careers.cpp): its server asks the main backend itself, when there is one to reach. A test on
   // loopback addresses never goes further than those.
-  std::string careers = o.lan && !o.local && o.careers_backend != "off" ? o.careers_backend : std::string();
+  std::string careers = o.lan && (!o.local || o.offline) && o.careers_backend != "off" ? o.careers_backend : std::string();
   if (LoopbackOnly() && careers.rfind("127.", 0) != 0) careers.clear();
   // The match's own backend, in its own process (lan_backend.cpp): its registry 9 above its FESL port.
   if (o.lan) registry = "127.0.0.1:" + std::to_string(o.lan_port > 0 ? o.lan_port + 9 : 18250);
@@ -490,7 +555,7 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   if (!o.maps_dir.empty()) args.push_back({"--bf_maps_dir", o.maps_dir, true});
   if (!o.editor_control.empty()) args.push_back({"--bf_editor_control", o.editor_control, true});
   if (!o.benchmark_dir.empty()) args.push_back({"--bf_benchmark_dir", o.benchmark_dir, true});
-  for (const auto& [flag, value] : o.extra) args.push_back({flag, value});
+  for (const auto& [flag, value] : o.extra) args.push_back({flag, value, value.find(' ') != std::string::npos});  // ours: a path in quotes
   if (!o.password.empty()) args.push_back({"--bf_gm_password", Clean(o.password), true});
   // Reborn Operations (0.4.8.9): the server's rotation deals each round's map and time (server_rotation.cpp), as the
   // server manager's --bf_rotation_times and --bf_rotation_style; gm_host.cpp switches the world from its pair file.
@@ -525,6 +590,7 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
            {"--bf_match_time_limit", std::to_string(std::clamp(o.time_limit, 0, 600))},
            {"--bf_match_mode", o.mode == "ctf" ? "ctf" : "conquest"},                  // D322
            {"--bf_ctf_captures", std::to_string(std::clamp(o.captures, 1, 99))},
+           {"--bf_match_christmas", o.christmas ? "true" : "false"},  // ours
            {"--bf_world_admin_key", admin_key},
            {"--bf_gm_status_file", (dir / "status.json").string(), true},
            {"--bf_gm_parent_pid", std::to_string(own_pid)},
@@ -532,15 +598,21 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
     args.push_back(std::move(a));
 #if defined(_WIN32)
   std::wstring command = CommandLine(exe, args);
-  std::wstring environment = ServerEnvironment(ServerLoopbackAddress(), o.lan && o.lan_port > 0 ? o.lan_port : 0);
+  std::wstring environment = ServerEnvironment(bf::reborn::match_address(ServerLoopbackAddress()), o.lan && o.lan_port > 0 ? o.lan_port : 0);
   const std::wstring work = fs::path(exe).parent_path().wstring();
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
   PROCESS_INFORMATION pi{};
-  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
-                      CREATE_UNICODE_ENVIRONMENT | (o.below_normal ? BELOW_NORMAL_PRIORITY_CLASS : 0),
+  // The server gets the priority of the game beside it. The game runs one step above normal while it draws
+  // (port/app/src/bind_render.cpp), Windows gives a new program normal priority, and one step below the game the server
+  // got no processor on a PC with three cores: the match stood still for up to 2.4 s. It is never above the game, and
+  // the match's own setting puts it below normal as before.
+  const PriorityClass& game_has = PriorityOf(GetCurrentProcess());
+  const bool lowered = o.below_normal && &game_has > &kPriorities[1];
+  const PriorityClass& wanted = lowered ? kPriorities[1] : game_has;
+  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | wanted.flag,
                       environment.data(), work.c_str(),
                       &si, &pi)) {
     if (why) *why = TRF("The server could not start (error {}).", GetLastError());
@@ -550,10 +622,16 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   CloseHandle(pi.hThread);
   g.process = pi.hProcess;
   const uint32_t server_pid = pi.dwProcessId;
+  const PriorityClass& got = PriorityOf(pi.hProcess);
+  const char* const because = lowered ? "this match's setting" : "the same as the game's";
+  if (&got == &wanted)
+    REXLOG_INFO("BF private match: the server's priority is {}: {}", got.name, because);
+  else
+    REXLOG_WARN("BF private match: the server's priority is {}: Windows did not give it {}, {}", got.name, wanted.name, because);
 #else
   std::vector<std::string> argv_text = {exe};
   for (const Arg& a : args) argv_text.push_back(a.value.empty() && !a.quoted ? a.flag : a.flag + "=" + a.value);
-  std::vector<std::string> env_text = ServerEnvironment(o.lan && o.lan_port > 0 ? o.lan_port : 0);
+  std::vector<std::string> env_text = ServerEnvironment(bf::reborn::match_address("127.0.0.11"), o.lan && o.lan_port > 0 ? o.lan_port : 0);
   std::vector<char*> argv, envp;
   for (auto& t : argv_text) argv.push_back(t.data());
   for (auto& t : env_text) envp.push_back(t.data());
@@ -576,6 +654,9 @@ bool StartLocked(const PrivateMatchOptions& o, std::string* why) {
   g.pid = pid;
   const uint32_t server_pid = uint32_t(pid);
   if (o.below_normal) setpriority(PRIO_PROCESS, id_t(pid), 5);
+  const int game_nice = getpriority(PRIO_PROCESS, 0), server_nice = getpriority(PRIO_PROCESS, id_t(pid));
+  REXLOG_INFO("BF private match: the server's priority is nice {}: {}", server_nice,
+              server_nice == game_nice ? "the same as the game's" : "this match's setting");
 #endif
   REXLOG_INFO("BF private match: our server started (PID {}, maps {}, UDP {}, size {}, {} bots, {}{})", server_pid,
               rotation, g.port, MatchSize(o.size), std::clamp(o.bots, 0, MatchSize(o.size)),
@@ -653,6 +734,7 @@ PrivateMatchStatus ReadPrivateMatchStatus() {
   st.address = JsonField(json, "address");
   st.map = JsonField(json, "map");
   st.why = JsonField(json, "why");
+  st.round_time = JsonField(json, "round_time");
   st.reachable = JsonField(json, "reachable");
   if (st.reachable.empty()) st.reachable = "null";
   st.players = std::atoi(JsonField(json, "players").c_str());

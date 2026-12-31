@@ -40,6 +40,8 @@
 #include "xmas_boss.h"
 #include "xmas_coral.h"
 #include "xmas_coral_shared.h"
+#include <bf/reborn/christmas_host.h>  // ours: the Christmas event in a match of this PC
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DECLARE(std::string, user_data_root);
@@ -216,14 +218,7 @@ void ReadConfig() {
   if (const char* v = std::getenv("BF_DEV_CORAL"); v && *v == '1') text = "coral 1\n";
 #endif
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
-  if (text.empty() && !dir.empty()) {
-    std::ifstream f(dir / "coral_mode.txt");
-    if (f) {
-      std::stringstream ss;
-      ss << f.rdbuf();
-      text = ss.str();
-    }
-  }
+  if (text.empty() && !dir.empty()) text = bf::reborn::tick_files::read(dir / "coral_mode.txt");
   std::istringstream in(text);
   std::string key;
   double value;
@@ -260,14 +255,9 @@ void WriteState(bool force) {
   if (dir.empty()) return;
   ++m.st.seq;
   const std::string body = Encode(m.st);
-  const std::filesystem::path file = dir / "coral_state.bin", tmp = dir / "coral_state.bin.new";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return;
-    f.write(body.data(), std::streamsize(body.size()));
-  }
-  std::error_code ec;
-  std::filesystem::rename(tmp, file, ec);
+  // Ours: the host is in this program when the match is of this PC, and needs no file.
+  if (!bf::reborn::christmas_host::state(bf::reborn::christmas_host::kCoral, body))
+    bf::reborn::tick_files::write_bytes(dir / "coral_state.bin", body);
 }
 
 // ---- depots: the next site, fair to both teams: of the sites free, the one that keeps the standing depots' sum of

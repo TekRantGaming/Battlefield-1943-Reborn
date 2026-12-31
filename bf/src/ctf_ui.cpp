@@ -21,6 +21,8 @@
 //     and 225, cut by shader_prep.cpp into cache\extracted\menu); none for the flag the player carries himself;
 //   - a line in the middle of the screen for each event (taken, dropped, returned, home by itself, captured), 4 s.
 
+#include <bf/reborn/flag_letters.h>  // ours
+#include <bf/reborn/large_conquest.h>  // ours
 #include "ctf.h"
 
 #include <algorithm>
@@ -43,6 +45,7 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/ui/display_mode.h>  // ours: the monitors
 
 #include "bf1943_pch.h"
 #include "colour_vision.h"
@@ -50,6 +53,7 @@
 #include "flash_spawn.h"
 #include "lang.h"
 #include "launcher_kit.h"
+#include "level_variants.h"  // ours
 #include "picture_decode.h"
 
 REXCVAR_DECLARE(std::string, user_data_root);
@@ -140,8 +144,9 @@ bool MakeCam(Cam& c, const ImGuiIO& io) {
     const double across = REXCVAR_GET(bf_fov);
     fov = float(across > 1.0 ? 2.0 * std::atan(std::tan(across * 0.008726646) * 9.0 / 16.0) : 55.0 * 0.017453293);
   }
-  const float aspect = float(16.0 / 9.0 * native_x_renderer::AspectFactor());
   const float w = io.DisplaySize.x, h = io.DisplaySize.y;
+  // Ours: over several monitors these marks have the one with the menus, whose part of the view is as wide as it is.
+  const float aspect = bf::screens::spread() ? w / h : float(16.0 / 9.0 * native_x_renderer::AspectFactor());
   const float pw = std::min(w, h * aspect), ph = pw / aspect;
   c.center = ImVec2(w * 0.5f, h * 0.5f);
   c.half_w = pw * 0.5f, c.half_h = ph * 0.5f;
@@ -393,6 +398,15 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
     const int mine = comms::Team();
     for (int t = 0; t < 2 && (mine == 1 || mine == 2); ++t) {
       const Flag& fl = v.flags[t];
+      // Ours: a team mate that is a bot carries it: the use key takes it off the bot (the host allows 4 m; what it said of
+      // the bot's place is up to half a second old).
+      if (fl.team != mine && fl.state == kCarried && fl.carrier_bot) {
+        const float x = fl.pos[0] - cam.pos[0], z = fl.pos[2] - cam.pos[2], y = fl.pos[1] - cam.pos[1];
+        if (x * x + z * z > 3.5f * 3.5f || y < -4.0f || y > 2.0f) continue;
+        TakePromptShown();
+        prompt.value = 1;
+        break;
+      }
       if (fl.team == mine || (fl.state != kHome && fl.state != kDropped)) continue;
       if (fl.state == kDropped && v.returners[t] > 0) continue;  // held by its team
       const float dx = fl.pos[0] - cam.pos[0], dz = fl.pos[2] - cam.pos[2], dy = fl.pos[1] - cam.pos[1];
@@ -514,10 +528,11 @@ void HudTick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool level_loaded) {
 // ---- the flags on the maps
 
 namespace {
-// Where the national flags go in the icon atlas: the lettered flags' H row, its white and its blue cell (32 x 32 at
-// 400, 224 and 436, 224; capture_points.cpp Lettered), the picture 22 x 14 (the HUD's 44 x 28 flag halved) inside.
-constexpr AtlasRect kNational[2] = {{405, 233, 22, 14}, {441, 233, 22, 14}};
-constexpr AtlasRect kNationalCell[2] = {{400, 224, 32, 32}, {436, 224, 32, 32}};
+// Where the national flags go in the icon atlas (ours: beside the seventeen lettered flags, bf/reborn/flag_letters.h; they were in
+// the H flag's place), the picture 22 x 14 (the HUD's 44 x 28 flag halved) inside a border of one.
+using bf::reborn::flag_letters::kNationalPlaces;
+constexpr AtlasRect kNational[2] = {{kNationalPlaces[0].x, kNationalPlaces[0].y, 22, 14}, {kNationalPlaces[1].x, kNationalPlaces[1].y, 22, 14}};
+constexpr AtlasRect kNationalCell[2] = {{kNationalPlaces[0].x - 1, kNationalPlaces[0].y - 1, 24, 16}, {kNationalPlaces[1].x - 1, kNationalPlaces[1].y - 1, 24, 16}};
 std::atomic<bool> g_atlas_flags{false};  // the game's atlas has them (the runtime patch)
 
 struct Rgba {
@@ -675,6 +690,17 @@ namespace {
 void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp);
 }  // namespace
 }  // namespace bf1943::ctf
+
+// Ours: the deploy screen's map. sub_8241FE38 turns the distance of a map's camera into the part of the picture that is shown, and
+// never gives more than the picture's own width (0.95). The frame is half as wide again as high, so on Large Conquest flags and
+// carriers in the north and the south were cut off. There the far camera (large_objects.h) shows all of it.
+REX_EXTERN(__imp__sub_8241FE38);
+REX_HOOK_RAW(sub_8241FE38) {
+  const double off = ctx.f1.f64;
+  __imp__sub_8241FE38(ctx, base);
+  if (off > 7500.0 && bf::reborn::large_conquest::is_folder(bf1943::LastLevelFolder()))
+    ctx.f1.f64 = float(ctx.f1.f64 * (1.0 + 0.42 * std::min((off - 7500.0) / 2900.0, 1.0)));
+}
 
 REX_EXTERN(sub_8241FA58);  // a map's sprite (map, colour, matrix, rectangle, word, byte): queued
 REX_EXTERN(__imp__sub_824354B0);

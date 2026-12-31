@@ -1,0 +1,37 @@
+address	verdict	what the hits are
+0x8245D798	false	The base is the function's own object from r3, not the device.
+0x8245DF70	false	The base is the function's own object from r3, not the device.
+0x8245E030	false	The base is the function's own object from r3, not the device.
+0x8245E148	false	The base is the function's own object from r3, not the device.
+0x8245E208	false	The base is the function's own object from r3, not the device.
+0x8245E2C8	false	The base is the function's own object from r3, not the device.
+0x824707B8	false	The base is the function's own object from r3, not the device. The load at 0x82470C68 reads the result of 0x8241D650.
+0x82583C08	real	Fetch constant dwords 0 and 3, and the fetch dirty mask +24. The scan saw only a part: the three indexed pairs were missed. The hits at +1632 to +1760 and +12000 are the cache.
+0x82584310	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x825844E0	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x82586100	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x82586240	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x82586450	false	The base is the stack frame.
+0x82586680	false	The six words of the argument in r4, the renderer's copy at +192 and the cache's at +12092.
+0x825927C8	false	The base is the stack frame. The other hits are the state cache. The function does store the device in 0x82AF7D00.
+0x82596080	false	The base is the stack frame.
+0x825983F8	real	Fetch constant dword 5 and the fetch dirty mask +24. The other hits are the cache and the renderer.
+0x825987B8	real	Fetch constant dwords 0 and 3, and the fetch dirty mask +24. The three indexed pairs were missed by the scan.
+0x82598A68	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x82598E30	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields. It is the cache's own method.
+0x8259C520	real	Fetch constant dwords 3 and 5, and the fetch dirty mask +24. The other hits are the cache and the renderer.
+0x8259CAB8	false	The hits are the renderer at +6024. The function does write constants through GpuBeginShaderConstantF4.
+0x8259D0B0	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x825A4F08	false	The engine's state cache, whose +0 is the device. The scan took its fields for device fields.
+0x825A7E10	false	The hit is the renderer at +6008. The function does write constants through GpuBeginShaderConstantF4.
+0x825A8FC0	false	The renderer, two objects of the view at [renderer+712+100] and [renderer+712+104], the stack frame and the cache.
+0x825B03E8	false	The base is the stack frame. The hit at +12000 is the state cache.
+0x825B4D78	false	The base is the stack frame. One of the copies reads its source from the argument in r4.
+0x825B8A90	false	The base is the stack frame.
+0x825B8ED0	real	The four dirty masks +0, +8, +16 and +32. The hits at +6008, +6016 and +1776 are the renderer and the cache.
+0x825EEED0	false	The argument in r5 (an object with a table at +0, slot 36 is called), the result of a call through a pointer and the stack frame. The device has a dirty mask at +0, no table.
+0x8279E738	false	The base is the function's own object from r3, not the device.
+0x827A11E8	false	The object at +216 of the function's own object.
+0x827A2850	false	The base is the function's own object from r3, not the device.
+0x827B8558	false	The base is the function's own object from r3, not the device. The other hits are results of calls, memory of the frame allocator and the stack frame.
+0x8285AB38	false	The base is the stack frame.

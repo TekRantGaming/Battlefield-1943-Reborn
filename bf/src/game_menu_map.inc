@@ -24,16 +24,21 @@
     const std::vector<CapturePoint> points = CapturePoints();
     if (points.empty()) return;  // no level's world yet, or one without capture points
     const kit::Fonts& f = kit::GetFonts();
-    const std::string folder = LoadedLevelFolder();
+    // Ours: Air Superiority shows the whole of its picture and upright: its carriers lie in the picture's corners. An island
+    // with that mode (bf/reborn/air_levels.h) also opens files of the island it is made from, so the level loaded last names it.
+    // Large Conquest fills its whole picture too.
+    const bool on_island = bf::reborn::air_levels::of_folder(LastLevelFolder()) != nullptr || bf::reborn::large_conquest::is_folder(LastLevelFolder());
+    const std::string folder = on_island ? LastLevelFolder() : LoadedLevelFolder();
+    const bool air = on_island || folder == "coral_sea";
     const ImVec2 a = box ? box[0] : st.P(436, 120), b = box ? box[1] : st.P(788, 534);  // box: the pause page's own
     if (paper) kit::PaperArt(d, a, b);  // not on the pause's map page, whose card is drawn under it
     // 0.4.2: the pause page's map is 4:3 (ar: its width over its height); the older square one is 1.
     const float x0 = a.x + st(8), x1 = b.x - st(8), ar = box ? 4.0f / 3.0f : 1.0f, side = (x1 - x0) / ar;
     float y = a.y + st(9);
     // The map's own axes (metres to the right and down), from the world's x and z, and back.
-    static const float kCos = std::cos(27.0f * 3.14159265f / 180.0f), kSin = std::sin(27.0f * 3.14159265f / 180.0f);
-    auto turned = [](float wx, float wz) { return ImVec2(wx * kCos + wz * kSin, -wx * kSin + wz * kCos); };
-    auto world = [](ImVec2 m) { return ImVec2(m.x * kCos - m.y * kSin, m.x * kSin + m.y * kCos); };
+    const float kCos = air ? 1.0f : std::cos(27.0f * 3.14159265f / 180.0f), kSin = air ? 0.0f : std::sin(27.0f * 3.14159265f / 180.0f);
+    auto turned = [kCos, kSin](float wx, float wz) { return ImVec2(wx * kCos + wz * kSin, -wx * kSin + wz * kCos); };
+    auto world = [kCos, kSin](ImVec2 m) { return ImVec2(m.x * kCos - m.y * kSin, m.x * kSin + m.y * kCos); };
     // What the map shows now: the points a team can take, or every point (the carriers and bases too).
     float lx0 = 1e9f, lx1 = -1e9f, ly0 = 1e9f, ly1 = -1e9f, ax0 = 1e9f, ax1 = -1e9f, ay0 = 1e9f, ay1 = -1e9f;
     int lettered = 0;
@@ -46,13 +51,13 @@
     }
     const bool can_zoom = lettered >= 2 && lettered < int(points.size());
     const bool wide = pause_map_wide_ || lettered < 2;
-    const float cx = wide ? (ax0 + ax1) * 0.5f : (lx0 + lx1) * 0.5f, cy = wide ? (ay0 + ay1) * 0.5f : (ly0 + ly1) * 0.5f;
+    const float cx = air ? 0.0f : wide ? (ax0 + ax1) * 0.5f : (lx0 + lx1) * 0.5f, cy = air ? 0.0f : wide ? (ay0 + ay1) * 0.5f : (ly0 + ly1) * 0.5f;
     // half: half the view's height in metres (its width is ar times that)
     float half = wide ? std::max((ax1 - ax0) / ar, ay1 - ay0) * 0.5f + 130.0f : std::max((lx1 - lx0) / ar, ly1 - ly0) * 0.5f + 280.0f;  // the island whole, past its outer flags
-    half = std::clamp(half, 220.0f, 1024.0f);
+    half = air ? 1024.0f : std::clamp(half, 220.0f, 1024.0f);
     // Never past the picture (it covers 1024 m each way from the level's middle): the view is drawn in from its
     // edge until its four corners are on the picture. What is then outside stays at the map's edge (below).
-    for (int i = 0; i < 60; ++i) {
+    for (int i = 0; i < 60 && !air; ++i) {
       float reach = 0;
       for (const ImVec2 corner : {ImVec2(-half * ar, -half), ImVec2(half * ar, -half), ImVec2(half * ar, half), ImVec2(-half * ar, half)}) {
         const ImVec2 w = world(ImVec2(cx + corner.x, cy + corner.y));
@@ -90,7 +95,8 @@
       picture_of = folder, picture_folder = folder.empty() ? std::string() : MapPictureFolder(folder);
       if (picture_folder != folder) REXLOG_INFO("BF pause map: {} shows {}'s map picture", folder, picture_folder);
     }
-    d->AddRectFilled(m0, m1, IM_COL32(27, 49, 74, 255));
+    d->AddRectFilled(m0, m1, air ? IM_COL32(14, 27, 43, 255) : IM_COL32(27, 49, 74, 255));  // (ours: the picture's own edge)
+    const float across = air ? half : half * ar, px0 = m0.x + (half * ar - across) * scale, px1 = m1.x - (half * ar - across) * scale;
     ImVec2 uv0, uv1;
     int pw = 0, ph = 0;
     if (!picture_folder.empty() && kit::ImageFileUv(dir / (picture_folder + ".png"), uv0, uv1, pw, ph) && pw > 1 && ph > 1) {
@@ -102,8 +108,8 @@
         const float u = 0.5f - w.x / 2048.0f, v = 0.5f - w.y / 2048.0f;
         return ImVec2(uv0.x + (uv1.x - uv0.x) * std::clamp(u, eu, 1.0f - eu), uv0.y + (uv1.y - uv0.y) * std::clamp(v, ev, 1.0f - ev));
       };
-      d->AddImageQuad(io.Fonts->TexRef, m0, ImVec2(m1.x, m0.y), m1, ImVec2(m0.x, m1.y), at(-half * ar, -half), at(half * ar, -half),
-                      at(half * ar, half), at(-half * ar, half));
+      d->AddImageQuad(io.Fonts->TexRef, ImVec2(px0, m0.y), ImVec2(px1, m0.y), ImVec2(px1, m1.y), ImVec2(px0, m1.y), at(-across, -half), at(across, -half),
+                      at(across, half), at(-across, half));
     }
     d->PushClipRect(m0, m1, true);
     // ---- the game's own map icons, then the capture points' flags over them
@@ -164,7 +170,7 @@
     };
     const bool ctf_flags = ctf::HideConquestFlags();  // Capture the Flag: no capture points, the two flags below
     for (const CapturePoint& p : points) {
-      if (p.letter < 0 || ctf_flags) continue;
+      if (p.letter < 0 || (ctf_flags && !bf::reborn::ctf_places::made())) continue;  // ours: free points on Wake Island, Iwo Jima
       const int kind = kind_of(p);
       if (p.contested && int(ImGui::GetTime() * 4.0) % 2 == 1) continue;  // being taken: it blinks, as in the game
       const ImVec2 c = kept(to_screen(p.x, p.z), st(10));

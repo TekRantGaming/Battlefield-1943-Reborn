@@ -413,7 +413,7 @@
         clashes += std::string(clashes.empty() ? "" : " ") + TRF("Both of the mouse's axes fly {}.", TR(a.axis));
         if (a.sign < 0) all_clashes.push_back(TRF("the mouse's two axes (both {})", TR(a.axis)));
       }
-      if (!clashes.empty()) r.note = TRF("CLASH: {} Both work at once; change one if that is not meant.", clashes);
+      if (!clashes.empty()) r.note = TRF("CLASH: {} Both happen at once. Change one if you do not want that.", clashes);
       const bool chosen = int(rows.size()) == row_;
       r.slot_cursor = chosen ? std::clamp(slot_cursor_, 0, 4) : -1;
       r.slot_capture = capture_ == "flight:" + std::to_string(i) ? 0
@@ -505,7 +505,8 @@
       if (device != 1) return "";
       if (invert || n == "Left stick" || n == "Camera horizontal") return "Invert";
       if (n == "Aim" || n == "Aim assist" || n == "Aim assist strength") return "Aim";
-      if (n.rfind("Vibration", 0) == 0) return "Vibration";
+      if (n == "Aiming sensitivity" || n == "Scope sensitivity" || n.rfind("Gyro", 0) == 0) return "Aim";  // ours
+      if (n.rfind("Vibration", 0) == 0 || n == "DualSense effects") return "Vibration";
       return "Look";
     }
     if (r.section == "Game controls") {
@@ -1178,11 +1179,11 @@
         {{N_("MOUSE"), N_("Sensitivity, aiming, vehicles, hold or toggle aim")},
          {N_("INVERT"), N_("On foot, vehicles, planes")},
          {N_("PLANE FLIGHT"), N_("Pitch, yaw, roll on keys or the mouse")},
-         {N_("BINDINGS"), N_("28 actions \xC2\xB7 two keys, two mouse buttons")}},
+         {N_("BINDINGS"), N_("Change your keys and mouse buttons")}},
         {{N_("LOOK"), N_("Sensitivity, response, dead zone, invert")},
          {N_("AIM"), N_("Hold or toggle, aim assist and its strength")},
-         {N_("FEEL"), N_("Vibration, the game's own layouts")},
-         {N_("BUTTONS"), N_("16 buttons, each to any action")}}};
+         {N_("FEEL"), N_("Vibration and button layouts")},
+         {N_("BUTTONS"), N_("Change what each button does")}}};
     for (int k = 0; k < 2; ++k) {
       const ImVec2 c0(a.x + float(k) * (w + gap), a.y), c1(c0.x + w, b.y);
       const bool over = ImGui::IsMouseHoveringRect(c0, c1);

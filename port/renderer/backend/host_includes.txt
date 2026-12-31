@@ -1,0 +1,4 @@
+# Include paths for the host syntax check (scripts/ci/check_cpp.py). The line "rex" only makes it take the
+# compiler of our build, Visual Studio's clang. Nothing here reads a header of ReXGlue.
+rex
+port/third_party/Vulkan-Headers/include

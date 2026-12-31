@@ -14,6 +14,7 @@
   bool lang_page_shown_ = false;
 
   // Into the language page (BeginSetup, when no language was ever confirmed): the PC's own language preselected.
+#if 0  // ours: of the old first start, which setup_page.inc has replaced
   void BeginLanguagePage() {
     page_ = Page::kLanguage, row_ = 0, open_ = true;
     lang_sel_ = int(lang::SystemLanguage());
@@ -23,6 +24,7 @@
   }
 
   // The player's language for both the game and our menus (this page, and Settings > Gameplay > Language).
+#endif
   void ChooseLanguage(lang::Lang l, const char* where) {
     SetCvar("user_language", std::to_string(lang::GameValue(l)));  // our menus follow in SetCvar
     settings_.values["language_chosen"] = "1";
@@ -118,6 +120,7 @@
     }
   }
 
+#if 0  // ours: of the old first start, which setup_page.inc has replaced
   void LanguagePage(ImDrawList* d, ImGuiIO& io, Input in) {
     NotePage("language");
     const Stage st = StageOf(io);
@@ -236,3 +239,4 @@
       REXLOG_INFO("BF launcher: the language page done, the game files next");
     }
   }
+#endif

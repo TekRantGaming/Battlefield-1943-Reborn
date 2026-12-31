@@ -1,0 +1,37 @@
+address	name	sites	fields
+8245D798	fn_8245D798	8245DB38:lwz	vs_constants[1]
+8245DF70	fn_8245DF70	8245DF94:lwz 8245DFFC:stb	vs_constants[1] fetch_constants[28]
+8245E030	fn_8245E030	8245E04C:lwz 8245E110:stb	vs_constants[1] fetch_constants[28]
+8245E148	fn_8245E148	8245E164:lwz 8245E1D4:stb	vs_constants[1] fetch_constants[28]
+8245E208	fn_8245E208	8245E224:lwz 8245E294:stb	vs_constants[1] fetch_constants[28]
+8245E2C8	fn_8245E2C8	8245E2E0:lwz	vs_constants[1]
+824707B8	fn_824707B8	82470808:lwz 82470C68:ld 82471B40:ld 82471B50:lfs	vs_constants[1] dirty_vs_constants vs_constants[104]
+82583C08	fn_82583C08	82583C50:lbz 82583D00:stb 82583D68:lwz 82583DA0:ld 82583DA8:std 82583DAC:stw 82583E08:lwz 82583E40:ld 82583E48:std 82583E4C:stw 82583EA8:lwz 82583EE0:ld 82583EE8:std 82583EEC:stw 82583F34:lwz 82583F50:stw 82583F98:lwz 82583FB4:stw 82583FFC:lwz 8258402C:lwz 82584034:stw 82584038:ld 82584040:std 82584044:stw 82584054:lwz 82584070:stw	sampler_bytes_b[16] fetch_constants[20] dirty_fetch fetch_constants[21] fetch_constants[23] fetch_constants[22] fetch_constants[24] fetch_constants[0] fetch_constants[25]
+82584310	fn_82584310	8258434C:lbz 82584400:stb	sampler_bytes_b[16]
+825844E0	fn_825844E0	8258451C:lwz 82584538:stw	fetch_constants[16]
+82586100	fn_82586100	8258615C:lbz 82586204:stb	sampler_bytes_b[16]
+82586240	fn_82586240	82586264:lwz 82586280:stw 825862FC:lwz 82586314:stw 82586320:lwz 82586338:stw	fetch_constants[6] fetch_constants[15] fetch_constants[16]
+82586450	fn_82586450	82586570:ld 82586574:ld 82586578:ld 8258657C:ld	dirty_fetch dirty_vs_constants dirty_ps_constants dirty_state
+82586680	fn_82586680	82586694:ld 825866AC:ld 825866B4:ld 825866BC:ld 825866D0:ld 825866D4:ld 825866E0:ld 825866E4:ld	dirty_vs_constants dirty_ps_constants dirty_state dirty_fetch
+825927C8	fn_825927C8	825928E4:stdu 82592B00:ld 82592B04:ld 82592B08:ld 82592B0C:ld 82592B70:lwz 82592B8C:stw 82592B98:lwz 82592BB4:stw 82592BC0:lwz 82592BDC:stw 82592BE8:lwz 82592C00:stw	dirty_ps_constants dirty_fetch dirty_vs_constants dirty_state fetch_constants[4] fetch_constants[5] fetch_constants[6]
+82596080	fn_82596080	8259689C:std 825968A0:std	dirty_vs_constants dirty_ps_constants
+825983F8	fn_825983F8	82598500:lwz 82598518:stw 825985C0:lwz 825985E4:lwz 825985EC:stw 825985F0:ld 825985F8:std 825985FC:stw 8259860C:lwz 82598628:stw 825986C4:lwz 825986E0:stw 825986F4:lwz 825986F8:lwz 82598734:ld 82598744:ld	fetch_constants[8] fetch_constants[29] fetch_constants[0] dirty_fetch fetch_constants[24] fetch_constants[16] ps_constants[0] dirty_ps_constants dirty_state
+825987B8	fn_825987B8	825987F4:ld 8259883C:lwz 82598854:stw 82598878:lwz 82598890:stw 825988B4:lwz 825988E4:lwz 825988EC:stw 825988F0:ld 825988F8:std 825988FC:stw 82598920:lwz 82598958:ld 82598960:std 82598964:stw 82598988:lwz 825989C0:ld 825989C8:std 825989CC:stw 825989F0:lwz 82598A28:ld 82598A30:std 82598A34:stw	dirty_vs_constants fetch_constants[23] fetch_constants[22] fetch_constants[24] fetch_constants[0] dirty_fetch fetch_constants[20] fetch_constants[21]
+82598A68	fn_82598A68	82598B48:lbz 82598C1C:stb	sampler_bytes_b[16]
+82598E30	fn_82598E30	82598E58:lwz 82598E74:stw 82598E9C:lwz 82598EC0:stw 82598EC4:lwz 82598EE4:stw 82598EE8:lwz 82598F08:stw 82598F0C:lwz 82598F28:stw	fetch_constants[6] fetch_constants[4] fetch_constants[5]
+8259C520	fn_8259C520	8259C554:lwz 8259C568:lwz 8259C834:lwz 8259C850:stw 8259C870:lwz 8259C894:lwz 8259C89C:stw 8259C8A0:ld 8259C8A8:std 8259C8AC:stw 8259C8C4:lwz 8259C8E8:lwz 8259C8F0:stw 8259C8F4:ld 8259C8FC:std 8259C900:stw 8259C918:lwz 8259C93C:lwz 8259C944:stw 8259C948:ld 8259C950:std 8259C954:stw 8259C96C:lwz 8259C990:lwz 8259C998:stw 8259C99C:ld 8259C9A4:std 8259C9A8:stw 8259C9C4:lwz 8259C9E4:stw 8259CA04:lwz 8259CA20:stw 8259CA30:lwz 8259CA4C:stw 8259CA5C:lwz 8259CA80:lwz 8259CA88:stw 8259CA8C:ld 8259CA94:std 8259CA98:stw	ps_constants[0] fetch_constants[26] fetch_constants[29] fetch_constants[0] dirty_fetch fetch_constants[24] fetch_constants[23] fetch_constants[22]
+8259CAB8	fn_8259CAB8	8259D008:lwz 8259D00C:lwz	ps_constants[0]
+8259D0B0	fn_8259D0B0	8259D194:lbz 8259D268:stb	sampler_bytes_b[16]
+825A4F08	fn_825A4F08	825A4FA0:lbz 825A5074:stb	sampler_bytes_b[16]
+825A7E10	fn_825A7E10	825A7EF4:ld	vs_constants[255]
+825A8FC0	fn_825A8FC0	825A9030:stw 825A903C:stw 825A90B0:ld 825A90B4:std 825A90B8:ld 825A90BC:std 825A90C0:ld 825A90C4:std 825A90C8:ld 825A90CC:std 825A9148:ld 825A9158:ld 825A91A4:ld 825A91B0:ld 825A91B4:ld 825A91C0:ld 825A91C4:ld 825A9238:ld 825A9288:ld 825A928C:std 825A9290:ld 825A9294:std 825A9588:lbz 825A9C44:lwz 825A9C5C:stw 825A9CD8:lwz 825A9CF4:stw 825A9D18:stw 825A9D78:lbz 825A9DC0:lwz 825A9DD8:stw	fetch_constants[30] fetch_constants[28] dirty_vs_constants dirty_ps_constants dirty_state dirty_fetch ps_constants[0] fetch_constants[8] fetch_constants[16]
+825B03E8	fn_825B03E8	825B04F8:std 825B0500:std 825B08FC:lbz 825B0968:stb	dirty_vs_constants dirty_ps_constants sampler_bytes_b[16]
+825B4D78	fn_825B4D78	825B5378:ldu 825B537C:stdu 825B54FC:ldu 825B5500:stdu 825B5814:ldu 825B5818:stdu 825B5964:ldu 825B5968:stdu	dirty_ps_constants
+825B8A90	fn_825B8A90	825B8C38:std	dirty_vs_constants
+825B8ED0	fn_825B8ED0	825B8F14:std 825B8F20:std 825B8F2C:ld 825B8F38:std 825B8F4C:std 825B8F60:std 825B8F68:ld 825B8F74:std 825B8F78:ld 825B8F88:std 825B8F98:std 825B8FA4:std 825B8FB4:stw 825B8FD4:lwz 825B9000:stw 825B9094:std	dirty_vs_constants dirty_ps_constants dirty_state dirty_misc ps_constants[0] fetch_constants[26] vs_constants[255]
+825EEED0	fn_825EEED0	825EEF40:lwz 825EEF48:lwz 825F0330:ld 825F0628:ldu 825F062C:stdu 825F07D8:lwz 825F07E0:lwz 825F07FC:lwz 825F0808:lwz 825F0818:stw	vs_constants[221] dirty_vs_constants dirty_ps_constants vs_constants[220]
+8279E738	fn_8279E738	8279E744:lwz 8279E78C:lwz 8279E7E0:lwz 8279E834:lwz 8279E8B8:lwz	vs_constants[89]
+827A11E8	fn_827A11E8	827A128C:lwz 827A12FC:lwz	vs_constants[89] vs_constants[88]
+827A2850	fn_827A2850	827A28C0:stb	vs_constants[9]
+827B8558	fn_827B8558	827B8584:lwz 827B8594:stb 827B85D4:lwz 827B85D8:lwz 827B8868:lwz 827B8928:lwz 827B892C:lwz 827B8930:lwz 827B895C:stw 827B8A14:lwz 827B8A20:lwz 827B8A28:lwz 827B8A38:ld 827B8A4C:std 827B8A58:ld 827B8A70:std 827B8A84:ld 827B8AB0:std 827B8ACC:ld 827B8AE4:lwz 827B8AE8:std 827B8B18:ld 827B8B2C:std 827B8B88:ld 827B8B8C:std 827B8B90:ld 827B8B94:std 827B8B98:ld 827B8B9C:std 827B8BA0:ld 827B8BA4:std 827B8BBC:lwz 827B8BC8:lwz 827B8C34:lwz 827B8ED8:std 827B90AC:ld 827B90BC:std 827B910C:ld 827B9110:ld 827B9114:ld 827B9118:ld 827B9120:std 827B9124:std 827B9128:std 827B912C:std 827B9134:ld 827B9148:std	vs_constants[89] vs_constants[134] vs_constants[98] vs_constants[99] dirty_ps_constants vs_constants[135] dirty_vs_constants dirty_state dirty_fetch dirty_tile
+8285AB38	fn_8285AB38	8285AB60:stdu	dirty_ps_constants

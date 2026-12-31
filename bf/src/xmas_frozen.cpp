@@ -37,6 +37,7 @@
 
 #include "bf1943_pch.h"
 
+#include <bf/reborn/whole_files.h>  // ours: note_level
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -500,6 +501,7 @@ bool BuildLevel(const fs::path& game, const fs::path& out) {
     fs::remove(out, ec);
     return false;
   }
+  bf::reborn::note_level(out);  // ours: what the archives are, for whoever opens them (level_variants.cpp)
   std::ofstream(stamp_file, std::ios::trunc) << stamp;
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
   REXLOG_INFO("BF Wake Island Frozen: built {} ({}) in {} ms", out.parent_path().string(), friction, ms.count());

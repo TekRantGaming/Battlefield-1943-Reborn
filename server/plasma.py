@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import base64
 import datetime
+import faulthandler
 import itertools
 import json
 import os
@@ -29,6 +30,7 @@ import random
 import struct
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder out
 import bans  # noqa: E402
@@ -2455,6 +2457,9 @@ class Registry:
                                   'listed': bool(m.get('listed', True)) and not hidden,
                                   'hidden': hidden if m.get('listed', True) else '', 'hidden_why': hidden,
                                   'match_mode': str(m.get('match_mode') or 'conquest')[:16],
+                                  # The oldest version of the game that knows the maps and modes it plays (0.4.9), '' any.
+                                  'needs_version': ''.join(c for c in str(m.get('needs_version') or '')
+                                                           if c.isdigit() or c == '.')[:16],
                                   'from': writer.get_extra_info('peername')[0], 'host_key': host_key,
                                   'build_digest': str((m.get('build') or {}).get('digest', ''))[:64].lower()
                                   if isinstance(m.get('build'), dict) else '',
@@ -2769,9 +2774,13 @@ class Registry:
                     tell_refused(GAMES[m['gid']], who, network, entry)
                 elif op == 'reserve' and m.get('gid') in GAMES:
                     yours, platform = str(m.get('version', ''))[:24], str(m.get('platform', ''))[:16]
-                    if outdated(yours, platform):
+                    # Also on a backend without the gate (LAN only): a server with maps or modes that this game does not
+                    # know (0.4.9) would leave the player in a broken match.
+                    knows = GAMES[m['gid']].get('needs_version', '')
+                    if outdated(yours, platform) or knows and (not yours or is_newer(knows, yours)):
                         # (No word of the reply may hold "reserved": a game from before the gate looks for it.)
                         need = required_version(platform)
+                        need = knows if not need or knows and is_newer(knows, need) else need
                         RESERVATIONS.pop(who_asks(m, address), None)
                         writer.write((json.dumps({'op': 'outdated', 'required': need, 'yours': yours}) + '\n').encode())
                         self.note('%s refused game %s: its version %s, players need v%s' %
@@ -3375,11 +3384,13 @@ def fill_first(rows):
     """Fill one server first (1 Dec 2026, with Reborn Operations: players are few and should meet on one server): of
     the official servers (ours, not trusted community ones) of one kind (Classic or Reborn Operations) and region, an
     empty one is listed only while none of them with players has room under FILL_FIRST_SHARE; of several empty ones,
-    one. Servers with players in them are always listed; bots are not players. BF_FILL_FIRST=0 lists every server.
+    one. Servers with players in them are always listed; bots are not players. BF_FILL_FIRST=1 turns it on.
+    Off since the release of 0.4.9 (30 Dec 2026): it knows two kinds, so of five official servers with a mode each it
+    hid Classic, Capture the Flag and Large Conquest behind an empty Air Superiority.
     Servers with bots and servers without are apart (TekRantGaming, 4 Dec 2026: "one with bots and one without bots for
     each of the two modes"): a server is one with bots once it has said it has any (has_bots, kept), so a no-bots
     server is never hidden behind an empty one with bots, nor the other way round."""
-    if os.environ.get('BF_FILL_FIRST', '1') == '0':
+    if os.environ.get('BF_FILL_FIRST', '0') == '0':
         return rows
     groups = {}
     for r in rows:
@@ -3421,6 +3432,9 @@ def _listing_row(g):
     return {'gid': g['GID'], 'name': g['N'], 'address': [g['I'], g['P']], 'map': g.get('map', ''),
             'players': g['AP'], 'bots': g.get('bots', 0), 'max_players': g['MAX-PLAYERS'],
             'mode': g.get('mode', 'classic'),
+            # The round's mode (0.4.9): 'conquest' the map's own, 'ctf' Capture the Flag, 'air' Air Superiority on an
+            # island, 'large' Large Conquest. The game's browser writes it behind the server's kind.
+            'match_mode': g.get('match_mode', 'conquest'),
             'description': g.get('description', ''), 'official': bool(g.get('official') or g.get('promoted')),
             'promoted': bool(g.get('promoted') and not g.get('official')),  # Promoted: on the Reborn tab, marked
             'next_map': g.get('next_map', ''), 'maps': g.get('maps', []), 'night': bool(g.get('night')),
@@ -3783,5 +3797,35 @@ async def main():
             CAREERS.c.close()
 
 
+def run():
+    """main, and a last word about how it ended in the output (the manager's logs/backend.out). On 31 December 2026 the
+    official backend ended after seven hours and nothing said why. faulthandler writes where every thread was when the
+    program itself faults, which no try sees. An end without a word here came from outside, and the manager has its code."""
+    def say(words):
+        if sys.stderr:  # none under pythonw without an output
+            sys.stderr.write('%s backend: %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), words))
+            sys.stderr.flush()
+    if sys.stderr:
+        faulthandler.enable()
+    begun = time.monotonic()
+    say('starts, program %d' % os.getpid())
+    how = 'its work is done'
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        how = 'asked to stop'
+        raise
+    except SystemExit as e:
+        how = 'it left by itself: %s' % e
+        raise
+    except BaseException as e:
+        how = '%s: %s' % (type(e).__name__, e)
+        if sys.stderr:
+            traceback.print_exc()
+        raise SystemExit(70)
+    finally:
+        say('ends after %d min: %s' % ((time.monotonic() - begun) / 60, how))
+
+
 if __name__ == '__main__':
-    asyncio.run(main())
+    run()

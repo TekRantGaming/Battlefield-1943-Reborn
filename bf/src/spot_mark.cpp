@@ -1,11 +1,12 @@
 // The spot marker (F4), a test build's tool for placing things in a level (TekRantGaming, 15 Dec 2026: an Easter egg
 // drawn in the sand on Wake Island "in one very specific spot ... How can I get you the exact coordinates?").
 //
-// Only with bf_spot_mark = true (a test package's toml; never a release's). While it is on, a line at the bottom left
-// shows where the local soldier's feet are and the way he faces, live. F4 marks the spot: the line
+// Only with bf_spot_mark = true (a test package's toml; never a release's). F4 marks the spot, and for some seconds a
+// line at the bottom left shows where the local soldier's feet are and the way he faces (ours: not all the time). The line
 //   <local time>  <level folder>  spot <n>  x=<x> y=<y> z=<z>  facing=<degrees>  forward=<fx> <fz>
-// is added to <user folder>\spot_marks.txt, copied to the clipboard and written to the log ("BF spot mark"), and the
-// line says "Spot <n> saved" for a few seconds. Marks need the soldier on foot in a level (in a vehicle, dead or on
+// is added to <user folder>\spot_marks.txt and written to the log ("BF spot mark"), and the line says "Spot <n> saved".
+// Ours: the numbers go on from the file's last after a new start, and the clipboard holds every spot since the start.
+// Marks need the soldier on foot in a level (in a vehicle, dead or on
 // the deploy screen there is no soldier to read).
 //
 // Where the soldier is (map_players.cpp): the player manager (the global at 0x82AF3AE4) holds the local player at
@@ -40,7 +41,7 @@
 #include "level_variants.h"
 
 REXCVAR_DEFINE_BOOL(bf_spot_mark, false, "BF1943/Dev",
-                    "Test builds: F4 marks where the soldier stands (spot_marks.txt, the clipboard), with a live position line");
+                    "Test builds: F4 marks where the soldier stands (spot_marks.txt, the clipboard)");
 
 namespace bf1943 {
 
@@ -110,7 +111,22 @@ class Overlay final : public rex::ui::ImGuiDialog {
     }
     const auto now = Clock::now();
     const bool here = s.valid && now - s.at < std::chrono::seconds(1);
-    if (ImGui::IsKeyPressed(ImGuiKey_F4, false) && !GameMenuOpen() && !comms::Typing()) Mark(s, here);
+    bool pressed = ImGui::IsKeyPressed(ImGuiKey_F4, false);
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_SPOT_AT=30,34 (tests): marked by itself, seconds after the first moment on foot.
+    static const std::string marks = [] { const char* v = std::getenv("BF_DEV_SPOT_AT"); return std::string(v ? v : ""); }();
+    static size_t next = 0;
+    static Clock::time_point first{};
+    if (here && first == Clock::time_point{}) first = now;
+    if (next < marks.size() && first != Clock::time_point{} &&
+        std::chrono::duration<double>(now - first).count() >= std::atof(marks.c_str() + next)) {
+      pressed = true;
+      const size_t comma = marks.find(',', next);
+      next = comma == std::string::npos ? marks.size() : comma + 1;
+    }
+#endif
+    if (pressed && !GameMenuOpen() && !comms::Typing()) Mark(s, here);
+    if (std::chrono::duration<double>(now - status_at_).count() >= 6.0) return;
 
     std::string text;
     if (here)
@@ -118,7 +134,7 @@ class Overlay final : public rex::ui::ImGuiDialog {
                          Facing(s.fx, s.fz));
     else
       text = "SPOT MARKER (F4)   no soldier on foot";
-    const bool fresh_status = std::chrono::duration<double>(now - status_at_).count() < 5.0;
+    const bool fresh_status = std::chrono::duration<double>(now - status_at_).count() < 6.0;
     const float u = io.DisplaySize.y / 720.0f;
     const kit::Fonts& f = kit::GetFonts();
     const float size = 15 * u;
@@ -142,12 +158,20 @@ class Overlay final : public rex::ui::ImGuiDialog {
       REXLOG_INFO("BF spot mark: no soldier on foot");
       return;
     }
+    const std::filesystem::path file = MenuUserDir() / "spot_marks.txt";
+    if (!count_) {  // the file's last number
+      if (FILE* in = std::fopen(file.string().c_str(), "r")) {
+        char old[512];
+        while (std::fgets(old, sizeof(old), in))
+          if (const char* n = std::strstr(old, " spot ")) count_ = std::max(count_, std::atoi(n + 6));
+        std::fclose(in);
+      }
+    }
     ++count_;
     const std::string level = LastLevelFolder();
     const std::string line =
         fmt::format("{}  {}  spot {}  x={:.3f} y={:.3f} z={:.3f}  facing={:.1f}  forward={:.4f} {:.4f}", Stamp(),
                     level.empty() ? "unknown" : level, count_, s.x, s.y, s.z, Facing(s.fx, s.fz), s.fx, s.fz);
-    const std::filesystem::path file = MenuUserDir() / "spot_marks.txt";
     bool saved = false;
     if (FILE* out = std::fopen(file.string().c_str(), "a")) {
       saved = std::fprintf(out, "%s\n", line.c_str()) > 0;
@@ -158,7 +182,8 @@ class Overlay final : public rex::ui::ImGuiDialog {
     // A scripted test (BF_AUTO_JOIN=1) never takes the person's clipboard while they use the PC.
     if (const char* v = std::getenv("BF_AUTO_JOIN"); v && *v == '1') clipboard = false;
 #endif
-    if (clipboard) ImGui::SetClipboardText(line.c_str());
+    all_ += line + "\n";
+    if (clipboard) ImGui::SetClipboardText(all_.c_str());
     REXLOG_INFO("BF spot mark: {} ({})", line, saved ? file.string() : "not saved: the file could not be opened");
     status_ok_ = saved;
     status_ = saved ? fmt::format("Spot {} saved to spot_marks.txt and copied", count_)
@@ -166,6 +191,7 @@ class Overlay final : public rex::ui::ImGuiDialog {
   }
 
   int count_ = 0;
+  std::string all_;  // every spot since the start
   std::string status_;
   bool status_ok_ = true;
   Clock::time_point status_at_{};

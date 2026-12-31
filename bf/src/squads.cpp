@@ -38,6 +38,7 @@
 #include "guest_readable.h"
 #include "lang.h"
 #include "player_limits.h"
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DEFINE_BOOL(bf_squads, true, "BF1943/Server",
@@ -206,14 +207,14 @@ void SetPrivate(int team, int squad, bool on) {
 void WriteEvent(const std::string& json_body) {
   const std::string path = REXCVAR_GET(bf_squad_events);
   if (path.empty()) return;
-  std::error_code ec;
   // Begun again past kEventsFileMax: gmhost.py takes a smaller file for a new one and reads it from the start; the
   // state is written again within 10 s, so at most a note is lost at that moment.
-  const bool restart = !s.events_started ||
-                       std::filesystem::file_size(std::filesystem::u8path(path), ec) > kEventsFileMax;
-  std::ofstream f(std::filesystem::u8path(path), restart ? std::ios::trunc : std::ios::app);
+  static std::uintmax_t size = 0;  // of the file, which nobody else writes
+  const bool restart = !s.events_started || size > kEventsFileMax;
   s.events_started = true;
-  if (f) f << "{\"seq\": " << ++s.seq << ", " << json_body << "}\n";
+  const std::string line = "{\"seq\": " + std::to_string(++s.seq) + ", " + json_body + "}\n";
+  size = (restart ? 0 : size) + line.size();
+  bf::reborn::tick_files::append_text(std::filesystem::u8path(path), line, restart);
 }
 std::string JsonText(const std::string& t) {
   std::string out = "\"";
@@ -565,7 +566,7 @@ void Request(const std::string& name, uint8_t op, int squad, const std::string& 
 void ServerTick(PPCContext& ctx, uint8_t* base) {
   if (!REXCVAR_GET(server) || !REXCVAR_GET(bf_squads)) return;
   const double now = NowS();
-  if (now - s.inbox_at > 0.25) s.inbox_at = now, ReadInbox();
+  if (!REXCVAR_GET(bf_squad_inbox).empty()) bf::reborn::tick_files::repeat(ReadInbox, std::chrono::milliseconds(250));
   std::deque<Req> requests;
   {
     std::lock_guard lock(s.mutex);

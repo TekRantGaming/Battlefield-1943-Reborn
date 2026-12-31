@@ -1,0 +1,83 @@
+kind	address	function	instruction	caller	first_offset	last_offset	routes	our_state
+engine	0x82583D94	0x82583C08	lwzx r7,r9,r11		1152	1512	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82583D9C	0x82583C08	stwx r7,r9,r11		1152	1512	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82583DA0	0x82583C08	ld r6,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82583DA8	0x82583C08	std r5,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82583E34	0x82583C08	lwzx r8,r9,r11		1152	1512	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82583E3C	0x82583C08	stwx r8,r9,r11		1152	1512	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82583E40	0x82583C08	ld r6,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82583E48	0x82583C08	std r5,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82583ED4	0x82583C08	lwzx r8,r9,r11		1152	1512	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82583EDC	0x82583C08	stwx r8,r9,r11		1152	1512	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82583EE0	0x82583C08	ld r6,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82583EE8	0x82583C08	std r5,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x8258402C	0x82583C08	lwz r3,1164(r11)		1164	1524	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82584034	0x82583C08	stw r3,1164(r11)		1164	1524	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82584038	0x82583C08	ld r11,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82584040	0x82583C08	std r8,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825985E4	0x825983F8	lwz r5,1172(r11)		1172	1772	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x825985EC	0x825983F8	stw r4,1172(r11)		1172	1772	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x825985F0	0x825983F8	ld r3,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825985F8	0x825983F8	std r11,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825988E4	0x825987B8	lwz r7,1164(r11)		1164	1692	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x825988EC	0x825987B8	stw r7,1164(r11)		1164	1692	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x825988F0	0x825987B8	ld r6,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825988F8	0x825987B8	std r5,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x8259894C	0x825987B8	lwzx r8,r10,r11		1152	1680	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82598954	0x825987B8	stwx r8,r10,r11		1152	1680	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82598958	0x825987B8	ld r6,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82598960	0x825987B8	std r5,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825989B4	0x825987B8	lwzx r8,r10,r11		1152	1680	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x825989BC	0x825987B8	stwx r8,r10,r11		1152	1680	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x825989C0	0x825987B8	ld r6,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825989C8	0x825987B8	std r5,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82598A1C	0x825987B8	lwzx r8,r10,r11		1152	1680	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82598A24	0x825987B8	stwx r8,r10,r11		1152	1680	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x82598A28	0x825987B8	ld r6,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x82598A30	0x825987B8	std r5,24(r11)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x8259C990	0x8259C520	lwz r5,1172(r11)		1172	1772	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x8259C998	0x8259C520	stw r4,1172(r11)		1172	1772	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	fetch constants: kept, decoded for the dirty slots at the draw
+engine	0x8259C99C	0x8259C520	ld r3,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x8259C9A4	0x8259C520	std r11,24(r10)		24	24	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F14	0x825B8ED0	std r20,0(r11)		0	0	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F20	0x825B8ED0	std r20,8(r9)		8	8	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F2C	0x825B8ED0	ld r7,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F38	0x825B8ED0	std r6,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F4C	0x825B8ED0	std r11,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F60	0x825B8ED0	std r9,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F68	0x825B8ED0	ld r8,32(r3)		32	32	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F74	0x825B8ED0	std r7,32(r3)		32	32	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F78	0x825B8ED0	ld r6,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F88	0x825B8ED0	std r5,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8F98	0x825B8ED0	std r10,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+engine	0x825B8FA4	0x825B8ED0	std r8,16(r3)		16	16	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	dirty masks: kept, read at the draw
+library	0x827BE32C	0x827BE2D0	stw r6,0(r3)	0x821608FC	14844	14844	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE32C	0x827BE2D0	stw r6,0(r3)	0x82164368	15004	15004	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE32C	0x827BE2D0	stw r6,0(r3)	0x82167E98	13724	13724	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE378	0x827BE2D0	stdu r7,8(r3)	0x821608FC	14848	14888	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE378	0x827BE2D0	stdu r7,8(r3)	0x8216C1D0	13544	13656	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE3BC	0x827BE2D0	stw r5,8(r3)	0x8216C1D0	13664	13664	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE540	0x827BE2D0	lwzu r7,4(r4)	0x82167BD8	13724	13776	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE544	0x827BE2D0	stwu r7,4(r3)	0x82164368	16512	16536	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE544	0x827BE2D0	stwu r7,4(r3)	0x82167E98	13728	13776	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE594	0x827BE2D0	stwu r7,4(r3)	0x82164368	15008	15100	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE604	0x827BE2D0	stw r0,4(r3)	0x82164368	15104	16496	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE60C	0x827BE2D0	stw r7,8(r3)	0x82164368	15108	16500	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE610	0x827BE2D0	stw r8,12(r3)	0x82164368	15112	16504	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BE614	0x827BE2D0	stwu r0,16(r3)	0x82164368	15116	16508	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE68	0x827BEE30	stw r4,0(r6)	0x82160D88	13668	13700	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE68	0x827BEE30	stw r4,0(r6)	0x8216450C	1896	1896	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE68	0x827BEE30	stw r4,0(r6)	0x82177668	1152	1904	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE6C	0x827BEE30	stw r4,4(r6)	0x82160D88	13672	13704	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE6C	0x827BEE30	stw r4,4(r6)	0x8216450C	1900	1900	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE6C	0x827BEE30	stw r4,4(r6)	0x82177668	1156	1908	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE70	0x827BEE30	stw r4,8(r6)	0x82160D88	13676	13708	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE70	0x827BEE30	stw r4,8(r6)	0x8216450C	1904	1904	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE70	0x827BEE30	stw r4,8(r6)	0x82177668	1160	1912	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE74	0x827BEE30	stw r4,12(r6)	0x82160D88	13680	13712	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE74	0x827BEE30	stw r4,12(r6)	0x8216450C	1908	1908	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE74	0x827BEE30	stw r4,12(r6)	0x82177668	1164	1916	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE8C	0x827BEE30	stw r4,0(r6)	0x82160D88	13716	13716	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE8C	0x827BEE30	stw r4,0(r6)	0x8216450C	1912	1912	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE98	0x827BEE30	stw r4,0(r6)	0x82160D88	13720	13720	bf_menus,coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call
+library	0x827BEE98	0x827BEE30	stw r4,0(r6)	0x8216450C	1916	1916	coral_infantry,guadalcanal_infantry,iwo_infantry,wake_infantry	the library's own: goes with the part that answers the call

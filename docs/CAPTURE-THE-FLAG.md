@@ -1,5 +1,7 @@
 # Capture the Flag
 
+> Since 0.4.9 it plays on Wake Island and Iwo Jima too, and bots play for the flags. This page is about Guadalcanal, where it began.
+
 A Custom Match game mode on Guadalcanal, by ThatZaliaSGuy (pull requests 160 and 162, December 2026). It plays
 Battlefield 1942's Capture the Flag as that game's manual and community pages describe the rules; nothing of
 Battlefield 1942's code, data or art is used. The full design notes, with every hook and measurement, are in

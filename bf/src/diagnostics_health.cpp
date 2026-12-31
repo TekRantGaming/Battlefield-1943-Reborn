@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <cstdlib>
 #include <filesystem>
@@ -49,7 +50,7 @@
 #include <windows.h>
 #include <powerbase.h>
 #include <psapi.h>
-#include <tlhelp32.h>
+#include <bf/reborn/own_threads.h>  // ours
 #else
 #include <unistd.h>
 #endif
@@ -256,10 +257,37 @@ using ThreadMap = std::map<uint64_t, ThreadTimes>;  // by the OS's thread id
 // ReadThreads), about 0.26 cores with the rest of the diagnostics on a Wake Island benchmark. So the list is taken
 // again only every 5 s (a new thread's first 5 s go uncounted; a gone one's handle is closed then); each read in
 // between is one GetThreadTimes a thread.
+// Ours: once in 5 s it still was a picture of 30 to 70 ms on a full PC or on one with few processors, as long as the
+// call took. Now Windows is asked for this program's threads alone (own_threads.h).
 struct ThreadEntry {
   HANDLE handle = nullptr;
   std::string name;
 };
+// The name of a thread that has none: "unnamed", and the module its first function lies in. The graphics driver and
+// Windows start threads of their own in this process, and some of them work in every frame.
+std::string NameWithoutName(DWORD tid) {
+  using QueryThread = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  static const auto query = reinterpret_cast<QueryThread>(
+      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread")));
+  constexpr ULONG kStartAddress = 9;  // ThreadQuerySetWin32StartAddress
+  std::string name = "unnamed";
+  const HANDLE thread = query ? OpenThread(THREAD_QUERY_INFORMATION, FALSE, tid) : nullptr;
+  if (!thread) return name;
+  void* start = nullptr;
+  HMODULE module = nullptr;
+  wchar_t path[1024] = {};
+  if (query(thread, kStartAddress, &start, sizeof(start), nullptr) >= 0 && start &&
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         static_cast<LPCWSTR>(start), &module) &&
+      GetModuleFileNameW(module, path, 1023)) {
+    const wchar_t* const slash = std::wcsrchr(path, L'\\');
+    char utf8[128] = {};
+    WideCharToMultiByte(CP_UTF8, 0, slash ? slash + 1 : path, -1, utf8, sizeof(utf8) - 1, nullptr, nullptr);
+    if (utf8[0]) name += std::string(" of ") + utf8;
+  }
+  CloseHandle(thread);
+  return name;
+}
 std::mutex g_thread_list_mutex;
 std::map<uint64_t, ThreadEntry> g_thread_list;
 std::chrono::steady_clock::time_point g_thread_list_at{};
@@ -268,24 +296,15 @@ void RefreshThreadList() {
   using GetDescription = HRESULT(WINAPI*)(HANDLE, PWSTR*);
   static const auto get_description = reinterpret_cast<GetDescription>(
       reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription")));
-  const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-  if (snap == INVALID_HANDLE_VALUE) return;
   std::map<uint64_t, ThreadEntry> list;
-  THREADENTRY32 te{};
-  te.dwSize = sizeof(te);
-  const DWORD pid = GetCurrentProcessId();
-  for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
-    if (te.th32OwnerProcessID != pid) continue;
+#if defined(BF_DEV_TOOLS)
+  static const bool of_all = std::getenv("BF_DEV_OLD_THREAD_LIST") != nullptr;  // tests: as before, to compare
+#else
+  constexpr bool of_all = false;
+#endif
+  const auto take = [&](HANDLE handle, DWORD tid) {
     ThreadEntry e;
-    DWORD code = 0;
-    if (auto it = g_thread_list.find(te.th32ThreadID);
-        it != g_thread_list.end() && GetExitCodeThread(it->second.handle, &code) && code == STILL_ACTIVE) {
-      e = it->second;  // the handle kept; the name read again (a thread names itself after it starts)
-      it->second.handle = nullptr;
-    } else {  // a new thread (or its id taken again by one: the old handle is closed below)
-      e.handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-      if (!e.handle) continue;
-    }
+    e.handle = handle;  // the old one is closed below; the name is read again (a thread names itself after it starts)
     PWSTR desc = nullptr;
     if (get_description && SUCCEEDED(get_description(e.handle, &desc)) && desc) {
       char utf8[128] = {};
@@ -293,12 +312,11 @@ void RefreshThreadList() {
       e.name = utf8;
       LocalFree(desc);
     }
-    if (e.name.empty()) e.name = "unnamed";
-    list[te.th32ThreadID] = std::move(e);
-  }
-  CloseHandle(snap);
-  for (auto& [tid, e] : g_thread_list)
-    if (e.handle) CloseHandle(e.handle);  // threads gone since the last list
+    if (e.name.empty()) e.name = NameWithoutName(tid);
+    list[tid] = std::move(e);
+  };
+  bf::each_own_thread(THREAD_QUERY_LIMITED_INFORMATION, take, of_all);
+  for (auto& [tid, e] : g_thread_list) CloseHandle(e.handle);
   g_thread_list = std::move(list);
 }
 

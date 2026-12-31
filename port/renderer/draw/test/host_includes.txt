@@ -1,0 +1,4 @@
+# The clear test builds the decompiled library's ClearF and reads its views, so it needs the repository's
+# include and src folders.
+include
+src

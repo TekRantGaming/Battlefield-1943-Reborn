@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -44,6 +46,8 @@
 #include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "port/weather_presets.h"      // the weather's presets by category, and the climate part (WeatherSphere)
 #include "port/storm_wander.h"         // D522: a dynamic storm's intensity on a timer (WeatherSphere)
+#include <bf/reborn/christmas_host.h>  // ours: the Christmas event in a match of this PC
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 #if defined(_WIN32)
 #include <natupnp.h>
@@ -172,6 +176,7 @@ REXCVAR_DEFINE_INT32(bf_gm_parent_pid, 0, "BF1943",
                      "End this server when that process (the player's game that started it) ends");
 
 namespace bf1943 {
+std::filesystem::path ExecutableDir();  // shader_prep.cpp
 const char* BfVersion();  // pipeline_upload.cpp
 int TickRate();           // tick_rate.cpp: the simulation rate this server runs at (bf_tick_rate)
 std::vector<std::string> RotationTitles();  // server_rotation.cpp: the maps in turn, by title
@@ -185,6 +190,9 @@ struct MatchClock {  // match_rules.cpp: the match's rules and the round's clock
   float left = 1;
 };
 MatchClock CurrentMatchClock();
+bool RequestMapSkip(const std::string& who);  // ours: match_rules.cpp, an admin ends the match; false: it ends already
+bool MapSkipComing();                         // ours: match_rules.cpp, the next map is on its way
+std::string NextMapSaid();                    // ours: server_rotation.cpp
 // bots.cpp: a player's chat line as this host relayed it (a bot may answer it).
 void BotsHeardChat(const std::string& name, int team, int squad, int channel, const std::string& text);
 std::string LastLevelFolder();              // level_variants.cpp: the level loaded last
@@ -348,6 +356,102 @@ Socket UdpSocket(const sockaddr_in& address) {
   }
   return s;
 }
+
+// The host's files, on a thread of their own: the status for the game that started this server, written, and the two
+// files the server's rotation leaves in its user folder, read. A file can hold whoever uses it for seconds (a busy
+// disk, a scanner that looks at what was just written), and while the host's own thread is held no packet of any player
+// passes. After 1.6 s of that a player's game and the server both have 31 packets out and stop.
+class HostFiles {
+ public:
+  static HostFiles& Get() {
+    static HostFiles* const one = new HostFiles;  // never freed: its thread runs until the process ends
+    return *one;
+  }
+  // The first look at both files, by the caller: nobody plays yet, and what is there is of the server's earlier run.
+  void Watch(const std::filesystem::path& dir) {
+    if (dir.empty()) return;
+    std::string event = ReadEvent(dir);
+    const auto notice = ReadNotice(dir);
+    std::lock_guard lock(mutex_);
+    dir_ = dir, event_ = std::move(event), notice_ = notice;
+    Start();
+  }
+  // The newest one wins: a status that waits while another is written is passed over.
+  void Write(const std::string& path, std::string text) {
+    {
+      std::lock_guard lock(mutex_);
+      path_ = path, text_ = std::move(text), write_ = true;
+      Start();
+    }
+    wake_.notify_one();
+  }
+  // rotation_event.txt's first line ("" none) and the time restart_notice.txt was written, a second old at most.
+  std::string Event() {
+    std::lock_guard lock(mutex_);
+    return event_;
+  }
+  std::filesystem::file_time_type Notice() {
+    std::lock_guard lock(mutex_);
+    return notice_;
+  }
+
+ private:
+  void Start() {
+    if (running_) return;
+    running_ = true;
+    std::thread([this] { Run(); }).detach();
+  }
+  void Run() {
+    std::unique_lock lock(mutex_);
+    for (;;) {
+      wake_.wait_for(lock, std::chrono::seconds(1), [this] { return write_; });
+      const bool write = std::exchange(write_, false);
+      const std::string path = path_, text = std::move(text_);
+      const std::filesystem::path dir = dir_;
+      lock.unlock();
+#if defined(BF_DEV_TOOLS)
+      // BF_DEV_SLOW_FILES=<ms> (tests): each turn takes so long, as on a disk that does not answer.
+      static const int slow = [] {
+        const char* v = std::getenv("BF_DEV_SLOW_FILES");
+        return v ? std::atoi(v) : 0;
+      }();
+      if (slow > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slow));
+#endif
+      if (write) WriteWhole(path, text);
+      std::string event = dir.empty() ? std::string() : ReadEvent(dir);
+      const auto notice = dir.empty() ? std::filesystem::file_time_type{} : ReadNotice(dir);
+      lock.lock();
+      event_ = std::move(event), notice_ = notice;
+    }
+  }
+  static void WriteWhole(const std::string& path, const std::string& text) {
+    std::error_code ec;
+    const std::filesystem::path p(path), tmp = p.string() + ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::trunc);
+      out << text;
+    }
+    std::filesystem::rename(tmp, p, ec);
+  }
+  static std::string ReadEvent(const std::filesystem::path& dir) {
+    std::ifstream in(dir / "rotation_event.txt", std::ios::binary);
+    std::string line;
+    if (!in || !std::getline(in, line)) return {};
+    return line;
+  }
+  static std::filesystem::file_time_type ReadNotice(const std::filesystem::path& dir) {
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(dir / "restart_notice.txt", ec);
+    return ec ? std::filesystem::file_time_type{} : written;
+  }
+
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  bool running_ = false, write_ = false;
+  std::string path_, text_, event_;
+  std::filesystem::path dir_;
+  std::filesystem::file_time_type notice_{};
+};
 
 struct Player {
   uint32_t pid = 0;
@@ -699,6 +803,8 @@ class Host {
     if (!world.reborn) return "";
     return world.event == 1 ? "night" : world.event == 2 ? "dawn" : "plain";
   }
+  // Ours: the same, but nothing before the rotation has dealt the first round (the server is registered before that).
+  std::string DealtTime() const { return world.event_seq < 0 ? "" : RoundTime(); }
   std::string NextSaid() const {
     const char* name = TimeName(world.next_time);
     return *name && !world.next_map.empty() ? fmt::format("{} on {}", name, world.next_map) : std::string();
@@ -749,11 +855,8 @@ class Host {
     const auto now = Clock::now();
     if (now < world.event_read_at) return;
     world.event_read_at = now + std::chrono::seconds(1);
-    const std::filesystem::path dir = REXCVAR_GET(user_data_root);
-    if (dir.empty()) return;
-    std::ifstream in(dir / "rotation_event.txt", std::ios::binary);
-    std::string line;
-    if (!in || !std::getline(in, line)) return;
+    std::string line = HostFiles::Get().Event();
+    if (line.empty()) return;
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
     std::vector<std::string> parts;
     for (size_t at = 0;;) {
@@ -778,8 +881,21 @@ class Host {
     world.announced_round = world.announce_round;
     std::string text = fmt::format("Reborn Operations: {} on {}.", TimeName(RoundTime()),
                                    world.round_map.empty() ? std::string("this map") : world.round_map);
-    if (const std::string next = NextSaid(); !next.empty()) text += " Next round: " + next + ".";
+    std::string next = NextSaid();
+    if (bf::reborn::christmas_host::on()) {  // ours: the event's rounds by their modes
+      namespace event = bf::reborn::christmas_host;
+      const std::string map = world.round_map.empty() ? bf1943::CurrentMapTitle() : world.round_map;
+      if (const std::string name = event::round_name(map); !name.empty()) text = "The Christmas event: " + name + ".";
+      if (const std::string name = event::round_name(world.next_map); !name.empty()) next = name;
+    }
+    if (!next.empty()) text += " Next round: " + next + ".";
     ServerChat(text);
+  }
+  // Ours: what comes after this match, for the admin's skip; the event's rounds by their modes.
+  std::string NextRoundSaid() {
+    if (bf::reborn::christmas_host::on())
+      if (const std::string name = bf::reborn::christmas_host::round_name(world.next_map); !name.empty()) return name;
+    return bf1943::NextMapSaid();
   }
   std::string HeldList() const {
     std::string s;
@@ -1086,6 +1202,7 @@ class Host {
     StormStep(dt);
     RebornRead();
     EventStep();
+    ChristmasWeather(dt);  // ours
   }
   // A joined player from that address (the game's own socket has another port: the IP and the name) whose ID, the
   // low half of its XUID as eight hex digits, is in bf_world_admins.
@@ -1143,6 +1260,18 @@ class Host {
       }
     }
     if ((flags & 8) && admin) EventBack(name);  // Night Ops / Daybreak: "Back to Night Ops" (24 Nov 2026)
+    // Ours: "Skip to the next map" (flag 16, then the ask's own number: it comes three times, UDP may lose one).
+    if ((flags & 16) && admin && at + 4 <= data.size() && Get32(data, at) != map_skip_id) {
+      map_skip_id = Get32(data, at);
+      const std::string next = NextRoundSaid();
+      if (bf1943::RequestMapSkip(name)) {
+        const std::string said = "An admin ended this match." + (next.empty() ? std::string() : " Next: " + next + ".");
+        ServerChat(said);
+        Broadcast(said, 0, 8);
+        Note(fmt::format("match: {} skips the map; next {}", name.empty() ? "an admin" : name, next));
+      }
+    }
+    if ((flags & 1) && admin && world.event == 0) christmas.admin = true;  // ours: the event's storm ends (D609)
     if ((flags & 1) && admin) {
       // The weather's fields (weather_state_codec.cpp DecodeChange): those an older game does not send stay as they are.
       ::weathersphere::HostChange c;
@@ -1275,6 +1404,12 @@ class Host {
       if (REXCVAR_GET(bf_weather_categories)) ::weathersphere::EncodeClimate(reply, world.climate);
     }
     sendto(sock, reply.data(), int(reply.size()), 0, reinterpret_cast<const sockaddr*>(&from), sizeof(from));
+    if (admin) {  // ours: this host can skip the map, whether the next one is on its way, and its name
+      const std::string next = NextRoundSaid().substr(0, 80);
+      Bytes skip = "BF43SKIP";
+      skip += char(1), skip += char(bf1943::MapSkipComing() ? 1 : 0), skip += char(next.size()), skip += next;
+      sendto(sock, skip.data(), int(skip.size()), 0, reinterpret_cast<const sockaddr*>(&from), sizeof(from));
+    }
     if (flags & 4) {
       // BF43PNGL (server/gmhost.py's ping_list): version, a count, then each joined player's ping (u16 ms, 0xFFFF not
       // known) and name (a length byte and text). Version 2: every joined player is on it, so a scoreboard row that is
@@ -1554,6 +1689,7 @@ class Host {
   // sent three times 0.35 s apart, and again to a player who links while it is on screen).
   static constexpr int kCBroadcast = 11;
   uint16_t server_msg = 0, broadcast_id = 0;
+  uint32_t map_skip_id = 0;  // ours: the last "Skip to the next map" taken
   std::vector<std::pair<Clock::time_point, Bytes>> broadcast_due;
   Bytes broadcast_last;
   Clock::time_point broadcast_until{};
@@ -1584,11 +1720,7 @@ class Host {
   void ReadRestartNotice(Clock::time_point now) {
     if (now - notice_looked < std::chrono::seconds(2)) return;
     notice_looked = now;
-    const std::filesystem::path dir = REXCVAR_GET(user_data_root);
-    if (dir.empty()) return;
-    std::error_code ec;
-    auto seen = std::filesystem::last_write_time(dir / "restart_notice.txt", ec);
-    if (ec) seen = {};
+    const auto seen = HostFiles::Get().Notice();
     if (!notice_looked_once) {  // as the host starts: a notice already there was for the server's earlier run
       notice_looked_once = true, notice_seen = seen;
       return;
@@ -1648,6 +1780,7 @@ class Host {
     ctf_sent = version, ctf_at = now;
     for (const CommsClient& c : comms) CommsSend(kCCtf, body, c.addr);
   }
+#include <bf/reborn/christmas_host.inc>  // ours: ChristmasWeather, ChristmasTick, ChristmasMusic
   void CommsTick(Clock::time_point now) {
     ReadRestartNotice(now);
     for (auto it = broadcast_due.begin(); it != broadcast_due.end();) {
@@ -1681,6 +1814,7 @@ class Host {
     }
     SquadsTick(now);
     CtfTick(now);
+    ChristmasTick(now);  // ours
     if (!comms.empty() && now - roster_at > std::chrono::seconds(5)) {
       roster_at = now;
       Bytes body(1, char(std::min<size_t>(comms.size(), 64)));
@@ -1976,6 +2110,7 @@ struct Status {
   std::string reachable = "null";  // true, false, or null (not known yet, or a server on the backend's own machine)
   bool listed = false;
   int players = 0;
+  std::string round_time;  // ours: Reborn Operations' round that is played now, for the screen of the host's own join
 };
 
 void WriteStatus(const Status& st) {
@@ -1983,17 +2118,11 @@ void WriteStatus(const Status& st) {
   if (path.empty()) return;
   const std::string json = fmt::format(
       "{{\"state\": {}, \"gid\": {}, \"listed\": {}, \"address\": {}, \"reachable\": {}, \"players\": {}, \"map\": {}, "
-      "\"why\": {}, \"at\": {}}}",
+      "\"why\": {}, \"round_time\": {}, \"at\": {}}}",
       JsonQuote(st.state), JsonQuote(st.gid), st.listed ? "true" : "false", JsonQuote(st.address), st.reachable,
-      st.players, JsonQuote(st.map), JsonQuote(st.why),
+      st.players, JsonQuote(st.map), JsonQuote(st.why), JsonQuote(st.round_time),
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-  std::error_code ec;
-  const std::filesystem::path p(path), tmp = p.string() + ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    out << json;
-  }
-  std::filesystem::rename(tmp, p, ec);
+  HostFiles::Get().Write(path, json);
 }
 
 #if defined(_WIN32)
@@ -2055,16 +2184,20 @@ std::string LocalAddressToward(const std::string& target) {
 
 // bf_gm_parent_pid: this server ends with the player's game that started it (a match nobody hosts any more).
 void WatchParent(uint32_t pid) {
-  HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
+  HANDLE parent = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (!parent) {
     REXLOG_WARN("BF GM host: the game that started this server (PID {}) is not running: the server ends", pid);
     TerminateProcess(GetCurrentProcess(), 0);
     return;
   }
   std::thread([parent, pid] {
-    WaitForSingleObject(parent, INFINITE);
+    // Ours: a game one of whose threads the graphics driver never lets go does not signal its end, but it has an exit code.
+    DWORD code = STILL_ACTIVE;
+    while (WaitForSingleObject(parent, 500) == WAIT_TIMEOUT && (!GetExitCodeProcess(parent, &code) || code == STILL_ACTIVE)) {
+    }
     REXLOG_INFO("BF GM host: the game that started this server (PID {}) ended: the server ends", pid);
     bf1943::careers::Flush();
+    bf::reborn::tick_files::finish_all();  // what the tick handed over
     TerminateProcess(GetCurrentProcess(), 0);
   }).detach();
 }
@@ -2079,6 +2212,7 @@ void WatchParent(uint32_t pid) {
     while (getppid() == pid_t(pid)) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     REXLOG_INFO("BF GM host: the game that started this server (PID {}) ended: the server ends", pid);
     bf1943::careers::Flush();
+    bf::reborn::tick_files::finish_all();  // what the tick handed over
     _exit(0);
   }).detach();
 }
@@ -2095,6 +2229,12 @@ void Serve() {
   }
   host.public_addr = host.listen;
   host.name = REXCVAR_GET(bf_gm_name);
+  HostFiles::Get().Watch(REXCVAR_GET(user_data_root));
+#if defined(_WIN32)
+  // Every packet of every player goes through this thread, and it needs a few microseconds for one: it comes before
+  // the work of a full PC.
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
   // The dedicated server's game socket: its own loopback address (BF_LOOPBACK_ADDR, private_match.cpp), port 1003.
   {
     const char* v = std::getenv("BF_LOOPBACK_ADDR");
@@ -2195,7 +2335,7 @@ void Serve() {
     host.ident = TunnelIdent(host.user_id);
     host.xuid = 0x0009000000000000ull + host.user_id;
     st.state = "registered", st.gid = JsonField(reply, "gid"), st.address = JsonField(reply, "address");
-    st.listed = JsonField(reply, "listed") != "false", st.reachable = "null", st.why.clear(), st.map = current;
+    st.listed = JsonField(reply, "listed") != "false", st.reachable = "null", st.why.clear(), st.map = current, st.round_time = host.DealtTime();
     WriteStatus(st);
     host.Note(fmt::format("listening on {} for game server {}; registered with the backend as game {}{}",
                           FormatAddress(host.listen), FormatAddress(host.game_server), st.gid,
@@ -2218,7 +2358,17 @@ void Serve() {
         top = std::max(top, p->server);
       }
       timeval tv{0, 50000};
+      // A turn of this loop takes far less than a millisecond. One that takes long holds every packet of every player:
+      // the log says which part of it did.
+      auto since = Clock::now();
+      const auto held = [&since](const char* what) {
+        const auto at = Clock::now();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(at - since).count();
+        if (ms > 350) REXLOG_WARN("BF GM host: no packet passed for {} ms: {}", ms, what);
+        since = at;
+      };
       const int ready = select(int(top) + 1, &read, nullptr, nullptr, &tv);
+      held("this thread waited for its turn");
       if (ready > 0 && FD_ISSET(host.sock, &read)) {
         for (int i = 0; i < 256; ++i) {  // everything queued, not one datagram a wake
           sockaddr_in from{};
@@ -2241,6 +2391,7 @@ void Serve() {
           }
         }
       }
+      held("the packets themselves");
       if (ready > 0 && FD_ISSET(link.s, &read)) {
         if (!link.Fill()) {
           host.Note("backend link lost");
@@ -2272,11 +2423,20 @@ void Serve() {
           }
         }
       }
+      held("the backend's messages");
       const auto now = Clock::now();
       if (now - tick_at >= std::chrono::milliseconds(100)) {
         tick_at = now;
         host.Tick();
+        // Ours: the first round's time and map as soon as they are dealt, not at the next beat: the host's own join shows them.
+        if (const std::string time = host.DealtTime(); time != st.round_time) {
+          if (st.round_time.empty() && !host.world.round_map.empty()) st.map = host.world.round_map;
+          st.round_time = time;
+          WriteStatus(st);
+        }
       }
+      host.ChristmasMusic();  // ours
+      held("the chat, the squads and the world");
       if (alive && now - beat_at >= std::chrono::seconds(5)) {
         beat_at = now;
         // The map now running (server_rotation.cpp) and the next of the rotation.
@@ -2294,6 +2454,7 @@ void Serve() {
         std::string reborn;
         if (host.world.reborn) {
           host.WorldAdvance();
+          st.round_time = host.DealtTime();
           if (!host.world.next_map.empty()) upcoming = host.world.next_map;
           reborn = fmt::format(", \"night\": {}, \"daybreak\": {}, \"round_time\": {}, \"next_time\": {}",
                                host.world.event == 1 ? "true" : "false", host.world.event == 2 ? "true" : "false",
@@ -2303,7 +2464,7 @@ void Serve() {
                                    "\"names\": [{}]{}{}}}",
                                    st.players, bf1943::BotsPlaying(), JsonQuote(current), JsonQuote(upcoming), names,
                                    std::string(host.CustomWorld() ? ", \"custom_world\": true" : "") +
-                                       (bf1943::ctf::On() ? ", \"match_mode\": \"ctf\"" : "") +
+                                       (bf1943::ctf::On() ? ", \"match_mode\": \"ctf\"" : bf1943::ctf::RotationHasRounds() ? ", \"match_mode\": \"conquest\"" : "") +
                                        (host.OriginalMatch() ? "" : ", \"original_match\": false"),
                                    reborn))) {
           host.Note("backend link lost (status)");
@@ -2320,6 +2481,7 @@ void Serve() {
           alive = false;
         }
       }
+      held("the status for the backend");
     }
     host.DropAll();
     host.players.clear();

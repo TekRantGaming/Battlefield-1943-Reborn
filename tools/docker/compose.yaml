@@ -6,6 +6,9 @@
 #   3. Write a password for the manager's page into ./web_password.txt (one line).
 #   4. docker compose up -d     then open http://<this machine>:18280/ and sign in with that password.
 #
+# Your own server.json (docker cp server.json bf1943-reborn-server:/data/server.json, then docker compose restart) and
+# the examples of it for every mode: README.txt beside this file in the image.
+#
 # Players reach each game server on its own UDP port: open it in the firewall (and forward it on the router).
 services:
   bf1943:

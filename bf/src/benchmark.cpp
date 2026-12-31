@@ -38,6 +38,7 @@
 
 #include "benchmark_script.h"
 #include "camera_path.h"
+#include <bf/reborn/menu_scene.h>  // ours
 #include "capture_points.h"
 #include "comms.h"
 #include "diagnostics.h"
@@ -243,6 +244,13 @@ SceneDef LadderScene() {
   return def;
 }
 
+// ours: the preset test's (benchmark.h FitTime): the settings ladder's view and weather, but it does not turn, so that every step
+// is measured in the same picture.
+SceneDef FitScene() {
+  return {"fit", "fit.guadalcanal", "Settings for this PC", "guadalcanal", 1, {{"fit", "", 900.0, Cam::kStill, 0, 20, &kLadderWorld}}};
+}
+std::atomic<bool> g_fit_over{false};
+
 // One map, Guadalcanal (the game's busiest: jungle, a village, tanks and jeeps), loaded once a pass: the settings
 // ladder, then Classic as its servers play it and Reborn Operations in the same level (docs/BENCHMARK.md, the run of
 // 17 Dec 2026: TekRantGaming, "The full benchmark should take no longer than 2 to 3 minutes").
@@ -250,7 +258,7 @@ const std::vector<SceneDef>& Scenes() {
   static const std::vector<SceneDef> scenes = [] {
     // The settings ladder first: the bots' battle forms while it plays (the bots spawn 350 to 400 m from the middle
     // flags), so it is in full swing for Classic's close-up.
-    std::vector<SceneDef> v = {LadderScene()};
+    std::vector<SceneDef> v = {LadderScene(), FitScene()};
     v.insert(v.end(), {
       // Classic: the original world. A new view every 7 to 12 s (TekRantGaming, 18 Dec 2026: "Move around the map. Go
       // to different perspectives"): over the island at speed, the destruction, in the battle, the scripted assault on
@@ -704,9 +712,9 @@ void DestructionCues(const ShotDef& shot, double t) {
   if (key != g.ruin_shot_key) g.ruin_shot_key = key, g.ruin_asked = 0, g.ruin_props_asked = 0;
   const double every = shot.a > 0 ? shot.a : 1.0;
   const int due = t < 1.0 ? 0 : int((t - 1.0) / every) + 1;
-  std::ofstream out(g.match_dir / "trigger.txt", std::ios::app);
+  std::string out;  // the file is opened only when something is due: this runs in every frame of the scene
   while (g.ruin_asked < std::min<int>(due, int(g.ruin.size()))) {
-    out << g.ruin[size_t(g.ruin_asked++)] << '\n';
+    out += std::to_string(g.ruin[size_t(g.ruin_asked++)]) + '\n';
     REXLOG_INFO("BF benchmark: destruction: building {} of {} brought down ({:.1f} s into the shot)", g.ruin_asked,
                 g.ruin.size(), t);
   }
@@ -719,7 +727,8 @@ void DestructionCues(const ShotDef& shot, double t) {
     props_due = g.ruin.empty() ? falls + 1 : 2 * falls + (into >= 0.3 * every) + (into >= 0.6 * every);
   }
   while (g.ruin_props_asked < std::min<int>(props_due, int(g.ruin_props.size())))
-    out << g.ruin_props[size_t(g.ruin_props_asked++)] << '\n';
+    out += std::to_string(g.ruin_props[size_t(g.ruin_props_asked++)]) + '\n';
+  if (!out.empty()) std::ofstream(g.match_dir / "trigger.txt", std::ios::app) << out;
 }
 
 // Every player of the match but the local one (map_players.cpp's reading: the player manager's list, a player's team at
@@ -944,7 +953,8 @@ void Pose(const ShotDef& shot, double t, V3* place, V3* look) {
                          // eased over 3 s to round the firefight, not cut to it.
       V3 c = g.middle;
       if (g.stage_ready) c = camera_path::Lerp(g.middle, g.stage_at, camera_path::Ease(float(Since(g.stage_ready_at) / 3.0)));
-      const float angle = float(std::fmod(shot.b / 60.0, 1.0)) * 2 * kPi + float(g.scene_t) * (kPi / 90);
+      const float turned = std::string(shot.id) == "fit" ? 0.f : float(g.scene_t);  // ours
+      const float angle = float(std::fmod(shot.b / 60.0, 1.0)) * 2 * kPi + turned * (kPi / 90);
       *place = c + V3{std::cos(angle) * 70.f, 35.f, std::sin(angle) * 70.f};
       *look = c + V3{0, 2.f, 0};
       return;
@@ -1216,12 +1226,22 @@ bool WriteFile(const fs::path& path, const std::string& text) {
   out << text;
   return bool(out);
 }
+// ours: beside the old one first, then in its place: a game that ends in the middle leaves the old one whole.
+void WriteWhole(const fs::path& path, const std::string& text) {
+  fs::path coming = path;
+  coming += ".coming";
+  std::error_code ec;
+  if (WriteFile(coming, text)) fs::rename(coming, path, ec);
+  else ec = std::make_error_code(std::errc::io_error);
+  if (ec) fs::remove(coming, ec);
+}
+constexpr const char* kUnseen = "unseen.txt";  // ours: in a report's folder until its page has been up (benchmark.h)
 
 // The report from what was measured (under the lock), and its files.
 std::vector<FeatureCost> FeatureCosts();
 void FeaturesBack();
 
-void WriteReport(bool complete) {
+std::shared_ptr<Report> MakeReport(bool complete) {  // ours: apart from the files, for KeepSoFar
   auto r = std::make_shared<Report>();
   r->started = g.started_text;
   r->folder = g.out.filename().string();
@@ -1248,7 +1268,9 @@ void WriteReport(bool complete) {
   // A cancelled run: the pass it was in, as far as it went.
   if (!complete && g.pass < int(g.runs.size())) {
     Pass partial = BuildPass(g.pass);
-    if (partial.total.frames.count) r->pass_results.push_back(std::move(partial));
+    // (The ladder's presets are not in the total: alone they are worth keeping too.)
+    if (partial.total.frames.count || (r->pass_results.empty() && !partial.sections.empty()))
+      r->pass_results.push_back(std::move(partial));
   }
   Summarize(*r);
   r->features = FeatureCosts();
@@ -1262,10 +1284,15 @@ void WriteReport(bool complete) {
   for (const Summary& s : r->summaries)
     if (s.busy && s.id == "total") r->notes.push_back("Other programs used the processor or graphics card during the run: "
                                                        "its figures are lower than this PC can do.");
+  return r;
+}
+
+void WriteFiles(const Report& r) {
   std::error_code ec;
   fs::create_directories(g.out, ec);
-  WriteFile(g.out / "results.json", ToJson(*r));
-  WriteFile(g.out / "results.txt", ToText(*r));
+  WriteFile(g.out / kUnseen, "These results have not been on the screen yet. The game shows them at its next start.\n");
+  WriteWhole(g.out / "results.json", ToJson(r));
+  WriteWhole(g.out / "results.txt", ToText(r));
   // frames.csv and the graph: the scene and shot ids of the timeline.
   std::vector<std::string> scene_ids, scene_titles;
   std::vector<std::vector<std::string>> shot_ids;
@@ -1276,6 +1303,22 @@ void WriteReport(bool complete) {
   }
   WriteFile(g.out / "frames.csv", FramesCsv(g.frames, scene_ids, shot_ids));
   WriteFile(g.out / "frame-times.svg", FrameTimesSvg(g.frames, scene_titles));
+}
+
+// ours: after each scene that is not the last (under the lock, nothing is measured now): a game that does not get to the
+// run's end leaves this.
+void KeepSoFar() {
+  const auto at = Clock::now();
+  auto r = MakeReport(false);
+  if (r->pass_results.empty()) return;
+  r->notes.push_back("The game ended before this run was over: these are the parts that it had measured.");
+  WriteFiles(*r);
+  REXLOG_INFO("BF benchmark: what is measured so far is kept ({:.0f} ms)", Since(at) * 1000);
+}
+
+void WriteReport(bool complete) {
+  auto r = MakeReport(complete);
+  WriteFiles(*r);
   REXLOG_INFO("BF benchmark: the report is in {} ({}; {:.1f} FPS average over the run)", g.out.string(),
               complete ? "complete" : "cancelled", r->Find("total") ? r->Find("total")->median.average_fps : 0.0);
   g.finished = r;
@@ -1507,6 +1550,7 @@ void AskLevel(const SceneDef& scene) {
 bool InRun(const Options& o, const SceneDef& s) {
   const bool asked = std::find(o.sections.begin(), o.sections.end(), s.section) != o.sections.end();
   if (std::string(s.section) == "features") return asked || (o.sections.empty() && o.features);
+  if (std::string(s.section) == "fit") return asked;  // ours
   return o.sections.empty() || asked;
 }
 
@@ -1524,6 +1568,7 @@ void NextScene() {
     ++g.pass, g.scene = 0;
     if (g.pass >= g.opt.passes) return Finish(true);
   }
+  KeepSoFar();  // ours
   // A scene on the level the last one played goes on in it (no load): the world and the camera change, the battle
   // and the ruins stay. The first scene of each pass loads its level again, so every pass starts the same.
   if (g.scene > 0 && std::string(g.timeline[g.scene]->map) == g.timeline[g.scene - 1]->map) {
@@ -1593,7 +1638,10 @@ bool Begin(const Options& options, const fs::path& user_dir, const Picture& pict
   g.finished.reset(), g.finished_ready = false;
   g.run_start = Clock::now();
   g_cancel_asked = false;
+  g_fit_over = false;  // ours
   TakeOverSettings();
+  // ours: measured as the game is played, without the clocks of the card's passes.
+  if (std::string(g.timeline.front()->section) == "fit") rex::cvar::SetFlagByName("native_x_renderer_gpu_sections", "false");
   match->map = g.timeline.front()->map;
   match->event = 0;
   // A full server (TekRantGaming, 17 Dec 2026: "close-ups of actual battles happening between bots ... grenades being
@@ -1620,6 +1668,9 @@ void Tick() {
     if (phase == Phase::kFinished && g_sampler.joinable() && g_sampler_stop.load()) g_sampler.join();
     return;
   }
+  // ours: the picture stands and the game runs on behind it, for 30 s when the card is gone for good. No scene ends then, or its
+  // pictures that nobody saw would be a result. What KeepSoFar wrote after the last whole scene is the report of such a run.
+  if (native_x_renderer::CardStands()) return;
   if (g_cancel_asked.exchange(false)) return Cancel("cancelled by the player");
   std::lock_guard lock(g.mutex);
   // Out of the match for 15 s once in it (the server or the connection gone): the run ends with what it has.
@@ -1681,7 +1732,7 @@ void Tick() {
       break;
     case Phase::kMeasuring: {
       const SceneDef& def = *g.timeline[g.scene];
-      if (Since(g.measure_at) < def.Seconds()) break;
+      if (Since(g.measure_at) < def.Seconds() && !g_fit_over) break;  // ours: or the preset test has its answer
       SceneRun& run = g.runs[g.pass][g.scene];
       while (run.marks.size() < def.shots.size() + 1) run.marks.push_back(MarkNow());
       for (size_t k = 0; k < def.shots.size() && k + 1 < run.marks.size(); ++k)
@@ -1697,6 +1748,22 @@ void Tick() {
       break;
   }
 }
+
+// ours: see benchmark.h
+double FitTime() {
+  if (PhaseOf() != Phase::kMeasuring) return -1;
+  std::lock_guard lock(g.mutex);
+  if (g.shot < 0 || g.scene >= int(g.timeline.size()) || std::string(g.timeline[g.scene]->section) != "fit") return -1;
+  return Since(g.measure_at);
+}
+std::vector<float> FitFrames(double from, double to) {
+  std::vector<float> out;
+  std::lock_guard lock(g.mutex);
+  for (size_t i = g.frames.size(); i-- > 0 && g.frames[i].t >= from;)
+    if (g.frames[i].t < to) out.push_back(g.frames[i].ms);
+  return out;
+}
+void FitEnd() { g_fit_over = true; }
 
 void Cancel(const std::string& why) {
   {
@@ -1770,7 +1837,8 @@ double EstimateSeconds(const Options& options) {
 std::vector<std::string> Sections() {
   std::vector<std::string> out;
   for (const SceneDef& s : Scenes())
-    if (std::find(out.begin(), out.end(), s.section) == out.end()) out.push_back(s.section);
+    if (std::string(s.section) != "fit" &&  // ours
+        std::find(out.begin(), out.end(), s.section) == out.end()) out.push_back(s.section);
   return out;
 }
 
@@ -1820,11 +1888,36 @@ std::shared_ptr<const Report> LoadReport(const fs::path& folder, std::string* wh
   return r ? std::make_shared<const Report>(std::move(*r)) : nullptr;
 }
 
+// ours: see benchmark.h.
+bool TakeUnseen(const fs::path& user_dir, fs::path* folder, std::shared_ptr<const Report>* report) {
+  bool found = false;
+  for (const fs::path& at : SavedReports(user_dir, 1000)) {  // the newest first
+    std::error_code ec;
+    if (!fs::remove(at / kUnseen, ec) || found) continue;  // none there, or it cannot be taken away
+    if (auto r = LoadReport(at)) *folder = at, *report = std::move(r), found = true;
+  }
+  return found;
+}
+
+void NoteSeen(const fs::path& folder) {
+  std::error_code ec;
+  fs::remove(folder / kUnseen, ec);
+}
+
+void NoteClosed() {
+  if (native_x_renderer::CardStands()) return;  // ours: the card ended the run and not the player
+  const Phase phase = PhaseOf();
+  if (phase == Phase::kIdle || phase == Phase::kWriting || phase == Phase::kFinished) return;
+  std::unique_lock lock(g.mutex, std::try_to_lock);  // (the threads end around it: never wait for one)
+  if (lock) NoteSeen(g.out);
+}
+
 // ----------------------------------------------------------------------------------------------- the hooks
 
 void Frame() {
   const Phase phase = PhaseOf();
   if (phase == Phase::kIdle) return;
+  if (native_x_renderer::CardStands()) return;  // ours: the first picture after a stop has the whole of it as its time
   const auto now = Clock::now();
   std::lock_guard lock(g.mutex);
   const float ms = g.last_frame == Clock::time_point{} ? 0.f
@@ -1843,7 +1936,15 @@ void Frame() {
   g.frames.push_back({uint16_t(g.pass + 1), uint16_t(g.scene), uint16_t(shot), float(t), ms});
 }
 
+namespace {
+#include <bf/reborn/game/menu_scene_pad.inc>  // ours: the main menu's scene
+}  // namespace
+
 void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool hidden) {
+  if (bf::reborn::menu_scene::mine()) {
+    if (InMatch()) ScenePad(ctx, base, pad);
+    return;
+  }
   const Phase phase = PhaseOf();
   if (phase != Phase::kLoading && phase != Phase::kSettling && phase != Phase::kMeasuring) return;
   if (!InMatch()) return;
@@ -1853,7 +1954,8 @@ void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool hidden) {
     std::lock_guard lock(g.mutex);
     const uint16_t pressed = buttons & ~g.last_buttons;
     g.last_buttons = buttons;
-    if (!hidden && (pressed & (0x2000 | 0x0020 | 0x0010))) g_cancel_asked = true;
+    const bool fit = g.scene < int(g.timeline.size()) && std::string(g.timeline[g.scene]->section) == "fit";  // ours: no way out of it
+    if (!hidden && !fit && (pressed & (0x2000 | 0x0020 | 0x0010))) g_cancel_asked = true;
   }
   std::memset(pad, 0, 12);
   // The server's idle kick (free_cam.cpp's way): every 600 reads the look stick goes right and left for four reads each.
@@ -1915,6 +2017,7 @@ void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool hidden) {
 }
 
 bool WantsSpawn() {
+  if (bf::reborn::menu_scene::mine()) return true;  // ours: the free view needs a soldier in the world
   const Phase p = PhaseOf();
   return p == Phase::kJoining || p == Phase::kLoading || p == Phase::kSettling || p == Phase::kMeasuring;
 }

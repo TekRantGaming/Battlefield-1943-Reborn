@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -21,7 +22,9 @@
 #include <rex/apu/diagnostics.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
+#include <bf/reborn/player_file.h>  // ours: what the menu saved a moment ago may not be on the disk yet
 
+#include "benchmark.h"  // ours
 #include "report.h"
 #include "run_logs.h"
 #include "world_sync.h"
@@ -56,7 +59,9 @@ std::chrono::steady_clock::time_point g_req_minute = std::chrono::steady_clock::
 // bf1943-settings.txt as the menu writes it ("key = value"), read before the menu is made.
 std::map<std::string, std::string> ReadSettings(const fs::path& file) {
   std::map<std::string, std::string> out;
-  std::ifstream f(file);
+  std::string text;
+  bf::reborn::read_player_file(file, text);
+  std::istringstream f(text);
   std::string line;
   auto trim = [](std::string s) {
     s.erase(0, s.find_first_not_of(" \t"));
@@ -699,7 +704,9 @@ void AtGameStart() {
     }
   }
 #endif
-  LogSystem(g_user_dir);
+  // Ours: beside the start. The line has the card's name out of this run's log, and to open a file that is being written
+  // took Windows 0.1 s.
+  std::thread([folder = g_user_dir] { LogSystem(folder); }).detach();
   StartEventWatch();
   if (On(Area::kRender)) LogSettings("rendering", {"NativeXRenderer", "BF1943/Renderer", "BF1943/Performance", "GPU"});
   if (On(Area::kAudio)) LogSettings("audio", {"Audio", "BF1943/Audio", "BF1943/Voice"});
@@ -838,6 +845,7 @@ void AtExit() {
   if (!line.empty()) REXLOG_INFO("{}", line);
   REXLOG_INFO("BF diagnostics: the game closed; marks {}, black box dumps {}", Marks(), BlackBoxDumps());
   LogRunSummary();
+  benchmark::NoteClosed();  // ours: a benchmark left in its middle, on purpose
   run_logs::NoteClosed();  // the last banner: a log without it was killed or crashed
 }
 

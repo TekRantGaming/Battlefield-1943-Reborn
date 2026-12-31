@@ -174,6 +174,7 @@
     settings_.values["two_ways_heard"] = "1";
     settings_.Save();
     REXLOG_INFO("BF briefing: {} ({})", how, briefing_setup_ ? "on to Ready" : briefing_quick_ ? "on to Quick Play" : "on to the Server Browser");
+    if (FirstBack()) return;  // ours
     if (briefing_setup_) {
       SetupNext();
       return;
@@ -720,6 +721,7 @@
     if (in.back) {
       BriefingStop();
       REXLOG_INFO("BF briefing: back ({})", briefing_setup_ ? "to step 7" : "to the menu, to be shown again next time");
+      if (FirstBack()) return;  // ours
       if (briefing_setup_) {
         briefing_max_ = 0, briefing_done_ = false;
         SetupBack();

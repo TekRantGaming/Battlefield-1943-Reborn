@@ -637,6 +637,7 @@ void Preload() {
   static std::once_flag once;
   std::call_once(once, [] {
     std::thread([] {
+      SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);  // ours: a match is played meanwhile
       for (int id = 0; id < kSndCount; ++id) {
         auto sound = std::make_shared<const Sound>(MakeSound(id));
         std::lock_guard lock(g_mix.mutex);

@@ -1,0 +1,8 @@
+# The include roots of the host of Reborn's layer (task T-0166). port/app/build/app_build.py uses the same.
+port
+port/app/include
+port/loader/include
+port/loader/start/include
+port/reborn/include
+port/runtime/include
+port/platform/net

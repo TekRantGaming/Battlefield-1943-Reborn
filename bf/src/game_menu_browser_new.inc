@@ -711,6 +711,8 @@
         if (sv->night && kNightOps) kind += " \xC2\xB7 " + std::string(TR("Night Ops"));
         else if (sv->daybreak && kNightOps) kind += " \xC2\xB7 " + std::string(TR("Daybreak"));
         else if (sv->custom_world) kind += " \xC2\xB7 " + std::string(TR("Custom world"));
+        if (sv->ctf) kind += " \xC2\xB7 " + std::string(TR("Capture the Flag"));
+        if (sv->air) kind += " \xC2\xB7 " + std::string(TR("Air Superiority"));
         kit::PixelText(d, f.ui_bold, st(10.5f), ImVec2(x, y), cT2, kind.c_str());
         x += kit::TextWidth(f.ui_bold, st(10.5f), kind) + st(8);
         if (const char* chip = sv->EventChip()) {  // an event: the owner's tag or the Christmas event, as on its row

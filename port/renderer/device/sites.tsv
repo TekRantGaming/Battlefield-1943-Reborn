@@ -1,0 +1,170 @@
+kind	address	function	runs	instruction
+access	0x82583D94	0x82583C08	yes	lwzx r7,r9,r11
+access	0x82583D9C	0x82583C08	yes	stwx r7,r9,r11
+access	0x82583DA0	0x82583C08	yes	ld r6,24(r11)
+access	0x82583DA8	0x82583C08	yes	std r5,24(r11)
+access	0x82583E34	0x82583C08	yes	lwzx r8,r9,r11
+access	0x82583E3C	0x82583C08	yes	stwx r8,r9,r11
+access	0x82583E40	0x82583C08	yes	ld r6,24(r11)
+access	0x82583E48	0x82583C08	yes	std r5,24(r11)
+access	0x82583ED4	0x82583C08	yes	lwzx r8,r9,r11
+access	0x82583EDC	0x82583C08	yes	stwx r8,r9,r11
+access	0x82583EE0	0x82583C08	yes	ld r6,24(r11)
+access	0x82583EE8	0x82583C08	yes	std r5,24(r11)
+access	0x8258402C	0x82583C08	yes	lwz r3,1164(r11)
+access	0x82584034	0x82583C08	yes	stw r3,1164(r11)
+access	0x82584038	0x82583C08	yes	ld r11,24(r10)
+access	0x82584040	0x82583C08	yes	std r8,24(r10)
+access	0x825985E4	0x825983F8	yes	lwz r5,1172(r11)
+access	0x825985EC	0x825983F8	yes	stw r4,1172(r11)
+access	0x825985F0	0x825983F8	yes	ld r3,24(r10)
+access	0x825985F8	0x825983F8	yes	std r11,24(r10)
+access	0x825988E4	0x825987B8	yes	lwz r7,1164(r11)
+access	0x825988EC	0x825987B8	yes	stw r7,1164(r11)
+access	0x825988F0	0x825987B8	yes	ld r6,24(r10)
+access	0x825988F8	0x825987B8	yes	std r5,24(r10)
+access	0x8259894C	0x825987B8	yes	lwzx r8,r10,r11
+access	0x82598954	0x825987B8	yes	stwx r8,r10,r11
+access	0x82598958	0x825987B8	yes	ld r6,24(r11)
+access	0x82598960	0x825987B8	yes	std r5,24(r11)
+access	0x825989B4	0x825987B8	yes	lwzx r8,r10,r11
+access	0x825989BC	0x825987B8	yes	stwx r8,r10,r11
+access	0x825989C0	0x825987B8	yes	ld r6,24(r11)
+access	0x825989C8	0x825987B8	yes	std r5,24(r11)
+access	0x82598A1C	0x825987B8	yes	lwzx r8,r10,r11
+access	0x82598A24	0x825987B8	yes	stwx r8,r10,r11
+access	0x82598A28	0x825987B8	yes	ld r6,24(r11)
+access	0x82598A30	0x825987B8	yes	std r5,24(r11)
+access	0x8259C894	0x8259C520	yes	lwz r5,1172(r11)
+access	0x8259C89C	0x8259C520	yes	stw r4,1172(r11)
+access	0x8259C8A0	0x8259C520	yes	ld r3,24(r10)
+access	0x8259C8A8	0x8259C520	yes	std r11,24(r10)
+access	0x8259C8E8	0x8259C520	yes	lwz r5,1172(r11)
+access	0x8259C8F0	0x8259C520	yes	stw r5,1172(r11)
+access	0x8259C8F4	0x8259C520	yes	ld r4,24(r10)
+access	0x8259C8FC	0x8259C520	yes	std r3,24(r10)
+access	0x8259C93C	0x8259C520	yes	lwz r5,1172(r11)
+access	0x8259C944	0x8259C520	yes	stw r5,1172(r11)
+access	0x8259C948	0x8259C520	yes	ld r4,24(r10)
+access	0x8259C950	0x8259C520	yes	std r3,24(r10)
+access	0x8259C990	0x8259C520	yes	lwz r5,1172(r11)
+access	0x8259C998	0x8259C520	yes	stw r4,1172(r11)
+access	0x8259C99C	0x8259C520	yes	ld r3,24(r10)
+access	0x8259C9A4	0x8259C520	yes	std r11,24(r10)
+access	0x8259CA80	0x8259C520	yes	lwz r5,1164(r11)
+access	0x8259CA88	0x8259C520	yes	stw r4,1164(r11)
+access	0x8259CA8C	0x8259C520	yes	ld r3,24(r10)
+access	0x8259CA94	0x8259C520	yes	std r11,24(r10)
+access	0x825B8F14	0x825B8ED0	yes	std r20,0(r11)
+access	0x825B8F20	0x825B8ED0	yes	std r20,8(r9)
+access	0x825B8F2C	0x825B8ED0	yes	ld r7,16(r3)
+access	0x825B8F38	0x825B8ED0	yes	std r6,16(r3)
+access	0x825B8F4C	0x825B8ED0	yes	std r11,16(r3)
+access	0x825B8F60	0x825B8ED0	yes	std r9,16(r3)
+access	0x825B8F68	0x825B8ED0	yes	ld r8,32(r3)
+access	0x825B8F74	0x825B8ED0	yes	std r7,32(r3)
+access	0x825B8F78	0x825B8ED0	yes	ld r6,16(r3)
+access	0x825B8F88	0x825B8ED0	yes	std r5,16(r3)
+access	0x825B8F98	0x825B8ED0	yes	std r10,16(r3)
+access	0x825B8FA4	0x825B8ED0	yes	std r8,16(r3)
+handed	0x825839CC	0x82583978	yes	bctrl with the device in r4
+handed	0x82583A3C	0x825839E8	no	bctrl with the device in r4
+handed	0x82583AAC	0x82583A58	no	bctrl with the device in r4
+handed	0x82583B1C	0x82583AC8	yes	bctrl with the device in r4
+handed	0x82583B8C	0x82583B38	yes	bctrl with the device in r4
+handed	0x82583BEC	0x82583B98	yes	bctrl with the device in r4
+handed	0x825840D4	0x82584080	no	bctrl with the device in r4
+handed	0x82584144	0x825840F0	no	bctrl with the device in r4
+handed	0x825841B4	0x82584160	no	bctrl with the device in r4
+handed	0x82584224	0x825841D0	yes	bctrl with the device in r4
+handed	0x82584294	0x82584240	no	bctrl with the device in r4
+handed	0x825842F4	0x825842A0	no	bctrl with the device in r4
+kept	0x825929E0	0x825927C8	yes	stw r11,32000(r27)
+kept	0x825BA624	0x825B9FE8	yes	stw r10,224(r25)
+no_row	0x82160000	0x8228F9D8	yes	called by 8228F9D8
+no_row	0x82160000	0x82378080	yes	called by 82378080
+no_row	0x82160000	0x823CE6E8	yes	called by 823CE6E8
+no_row	0x82160000	0x825A80E0	no	called by 825A80E0
+no_row	0x82160000	0x825D52A0	yes	called by 825D52A0
+no_row	0x82160000	0x82604F28	yes	called by 82604F28
+no_row	0x82166368	0x8244FBE0	yes	called by 8244FBE0
+no_row	0x82166368	0x827093F0	yes	called by 827093F0
+no_row	0x82167EF8	0x8283D890	no	called by 8283D890
+no_row	0x82170720	0x82487B20	yes	called by 82487B20
+no_row	0x82170720	0x82488110	no	called by 82488110
+no_row	0x82170720	0x8283B7B8	yes	called by 8283B7B8
+no_row	0x82170840	0x824878A0	yes	called by 824878A0
+no_row	0x82170840	0x82487F58	no	called by 82487F58
+no_row	0x82170840	0x8283EDA0	no	called by 8283EDA0
+no_row	0x82170CD0	0x824878A0	yes	called by 824878A0
+no_row	0x82170CD0	0x82487B20	yes	called by 82487B20
+no_row	0x82170E08	0x82487F58	no	called by 82487F58
+no_row	0x82171530	0x82487800	no	called by 82487800
+no_row	0x82171BA0	0x8283B7B8	yes	called by 8283B7B8
+no_row	0x82172108	0x8280EB68	no	called by 8280EB68
+no_row	0x82172108	0x8280F440	no	called by 8280F440
+no_row	0x82172108	0x8283BB80	yes	called by 8283BB80
+no_row	0x82172200	0x8280F440	no	called by 8280F440
+no_row	0x821722B8	0x8280EB68	no	called by 8280EB68
+no_row	0x821722C0	0x8280EB68	no	called by 8280EB68
+no_row	0x821722E8	0x82487B20	yes	called by 82487B20
+no_row	0x821722E8	0x8280F440	no	called by 8280F440
+no_row	0x821722F0	0x8280F440	no	called by 8280F440
+no_row	0x821723B8	0x8280EB68	no	called by 8280EB68
+no_row	0x821723C0	0x82487B20	yes	called by 82487B20
+no_row	0x821723C0	0x8280F440	no	called by 8280F440
+no_row	0x82172650	0x82487B20	yes	called by 82487B20
+no_row	0x82172650	0x8281AC28	no	called by 8281AC28
+no_row	0x82172650	0x8281AE80	no	called by 8281AE80
+no_row	0x82172720	0x82487B20	yes	called by 82487B20
+no_row	0x82172720	0x8281B3B0	no	called by 8281B3B0
+no_row	0x82172768	0x8281B3B0	no	called by 8281B3B0
+no_row	0x821764C0	0x8280EB68	no	called by 8280EB68
+no_row	0x821764C0	0x8281AE80	no	called by 8281AE80
+no_row	0x82176528	0x82487B20	yes	called by 82487B20
+no_row	0x82176528	0x8280F440	no	called by 8280F440
+no_row	0x82176528	0x8283BBE8	yes	called by 8283BBE8
+no_row	0x8217AF10	0x828106C0	no	called by 828106C0
+no_row	0x8217AF10	0x828106E8	no	called by 828106E8
+no_row	0x8217AF10	0x82810740	no	called by 82810740
+no_row	0x8217AF70	0x828109E0	no	called by 828109E0
+no_row	0x8217AF70	0x82810A08	no	called by 82810A08
+no_row	0x8217AF70	0x82810A60	no	called by 82810A60
+no_row	0x8217AFD0	0x828107A8	no	called by 828107A8
+no_row	0x8217AFD0	0x82810800	no	called by 82810800
+no_row	0x8217AFD0	0x82810828	no	called by 82810828
+no_row	0x8217B020	0x82810AC8	no	called by 82810AC8
+no_row	0x8217B020	0x82810B20	no	called by 82810B20
+no_row	0x8217B020	0x82810B48	no	called by 82810B48
+no_row	0x8217B980	0x828145B0	yes	called by 828145B0
+no_row	0x8217B990	0x82296630	yes	called by 82296630
+no_row	0x8217B990	0x822C1478	yes	called by 822C1478
+no_row	0x8217B990	0x822C1518	yes	called by 822C1518
+no_row	0x8217B990	0x82385070	yes	called by 82385070
+no_row	0x8217B990	0x823DC4C8	yes	called by 823DC4C8
+no_row	0x8217B990	0x8242F358	yes	called by 8242F358
+no_row	0x8217B990	0x82436DA8	yes	called by 82436DA8
+no_row	0x8217B990	0x82457190	yes	called by 82457190
+no_row	0x8217B990	0x82576890	yes	called by 82576890
+no_row	0x8217B990	0x825B6468	yes	called by 825B6468
+no_row	0x8217B990	0x825D6158	yes	called by 825D6158
+no_row	0x8217B990	0x825DB0E0	yes	called by 825DB0E0
+no_row	0x8217B990	0x825DB770	yes	called by 825DB770
+no_row	0x8217B990	0x825F2430	yes	called by 825F2430
+no_row	0x8217B990	0x82607738	yes	called by 82607738
+no_row	0x8217B990	0x82608050	yes	called by 82608050
+no_row	0x8217B990	0x82608570	yes	called by 82608570
+no_row	0x8217B990	0x826B0F00	yes	called by 826B0F00
+no_row	0x8217B990	0x826B72E0	yes	called by 826B72E0
+no_row	0x8217B990	0x8270BCA0	yes	called by 8270BCA0
+no_row	0x8217B990	0x8279FC68	yes	called by 8279FC68
+no_row	0x8217B990	0x8279FFC8	yes	called by 8279FFC8
+no_row	0x8217B990	0x829EA2F8	yes	called by 829EA2F8
+write	0x8259CC54	0x8259CAB8	yes	bl 0x82180220
+write	0x8259CE10	0x8259CAB8	yes	bl 0x82180220
+write	0x8259CFAC	0x8259CAB8	yes	bl 0x82180220
+write	0x8259D314	0x8259D290	yes	bl 0x82180220
+write	0x8259D320	0x8259D290	yes	bl 0x82180220
+write	0x825A7F7C	0x825A7E10	yes	bl 0x82180220
+write	0x825A7F8C	0x825A7E10	yes	bl 0x82180220
+write	0x825B7B70	0x825B79B0	yes	bl 0x82180220

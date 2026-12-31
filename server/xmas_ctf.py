@@ -13,6 +13,11 @@ one, so the server and it talk through files in the server's user data folder (n
 - The server writes its state (ctf.cpp HostBody) to ctf_state.bin every 100 ms while a CTF round runs; this sends it
   to every player as comms kind 21 (C_CTF), as it is, while it is fresh (3 s).
 - A player's drop and take keys (kinds 22 and 23) go to the server as files in ctf_asks/ ("drop<TAB>name").
+
+Capture the Flag in a server's own rotation (0.4.9: the maps wake-ctf, guadalcanal-ctf and iwo-ctf, on any server) needs no
+switch: the server writes the mode of its round to rotation_now.txt before the level loads, and the state in
+ctf_state.bin is that round's from then on. So it is sent while the server loads too, when it writes nothing: the
+players' games ask for the mode as they make their level. A round of another mode is the one byte 5.
 """
 import os
 import time
@@ -23,6 +28,7 @@ C_CTF_TAKE = 23
 STATE_FRESH = 3.0
 ASKS_MAX = 64          # files waiting in ctf_asks: past this the server is not reading them, none more
 ASKS_PER_SECOND = 4    # a player's asks a second (a game asks twice a key press)
+NOT_CTF = b'\x05'      # the state of a round that is another mode (the server's rotation mixes them)
 
 
 class XmasCtf:
@@ -32,6 +38,7 @@ class XmasCtf:
         self.mode_file = ''      # ctf_mode.txt in the server's user data folder
         self.state_file = ''     # ctf_state.bin there
         self.inbox = ''          # ctf_asks there
+        self.round_mode = lambda: ''  # the mode of the round by rotation_now.txt ('' the server does not say it)
         self.mode_written = None
         self.state, self.state_stamp, self.state_at = b'', None, 0.0
         self.sent, self.sent_at = b'', 0.0
@@ -108,18 +115,27 @@ class XmasCtf:
             self.state_stamp = stamp
             if data:
                 self.state, self.state_at = data, now
+        said = self.round_mode()
+        if said and not self.on():  # the rotation's own: true until the next round's (the server loads: no new state)
+            live = bool(self.state) and self.state != NOT_CTF
+            if live != self.live:
+                self.host.note('ctf: %s' % ('a Capture the Flag round: its state to every player' if live
+                                            else 'this round is another mode'))
+            self.live = live
+            self.phase = 0  # (the event's own weather and look are not for it)
+            return
         live = bool(self.state) and now - self.state_at <= STATE_FRESH and time.time() - st.st_mtime <= STATE_FRESH
         if live != self.live:
             self.host.note('ctf: %s' % ('a Capture the Flag round: its state to every player' if live
                                         else 'the server\'s state is stale: nothing sent'))
         self.live = live
-        self.phase = 1 if live else 0
+        self.phase = 1 if live and self.on() else 0
         if not live:
             self.state = b''
 
     def relay(self, now):
         # Twice a second, and at once on a change (as gm_host.cpp's CtfTick).
-        if not self.state or (self.state == self.sent and now - self.sent_at < 0.5):
+        if not self.state or (self.state == self.sent and now - self.sent_at < (2.0 if self.state == NOT_CTF else 0.5)):
             return
         self.sent, self.sent_at = self.state, now
         for c in list(self.host.comms.clients.values()):
@@ -127,7 +143,7 @@ class XmasCtf:
 
     # ---- a player's drop or take key (gmhost.Comms, kinds 22 and 23)
     def ask(self, kind, name, now):
-        if not self.on() or not self.inbox or not name:
+        if not (self.on() or self.live) or not self.inbox or not name:
             return
         times = [t for t in self.asks.get(name, []) if now - t < 1.0]
         if len(times) >= ASKS_PER_SECOND:

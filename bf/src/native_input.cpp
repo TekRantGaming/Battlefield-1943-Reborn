@@ -29,6 +29,7 @@
 
 #include <fmt/format.h>
 
+#include <bf/reborn/seat_look.h>
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -45,6 +46,9 @@ REXCVAR_DEFINE_BOOL(bf_native_input, true, "BF1943/Controls",
                     "not given as a controller's stick (false: the stick, as in 0.3)");
 REXCVAR_DEFINE_BOOL(bf_debug_native_input, false, "BF1943/Controls",
                     "Log the local player's input concepts after each mapping where they changed (bf1943.log)");
+REXCVAR_DEFINE_BOOL(bf_soldier_of_player, true, "BF1943/Controls",
+                    "The player's own soldier is the one that the game's player object names (false: the one whose view "
+                    "turned last, as in 0.4.8.14: no mouse and no keys after a spawn on a mate inside a vehicle)");
 
 namespace bf1943 {
 // plane_mouse.cpp: the mouse's stick for concepts 6 (a plane's roll, a gun's turn) and 5 (pitch), as the game has them
@@ -53,6 +57,7 @@ bool PlaneMouseConcepts(float& roll6, float& pitch5, float& yaw4, unsigned& axes
 // vehicle_mouse.cpp: the axes the seat's gun has (the same bits), 0 in a seat without one.
 unsigned VehicleMouseAxes();
 double TickSeconds();  // tick_rate.cpp
+void NoteLocalSoldier(uint32_t entity);  // look.cpp (ours)
 bool FlightMouseInverted();  // plane_mouse.cpp: Invert flight (the mouse's up and down in planes)
 }  // namespace bf1943
 
@@ -283,6 +288,37 @@ static void ProbeObject(const uint8_t* base, const char* what, uint32_t obj) {
 }
 #endif
 
+// Ours: a player gets into the bomber and sees it from behind. The player's own game picks the view of a seat by itself (sub_821D6348, the twin
+// of the server's sub_822E6310 in bots.cpp), from the number at the player's +92, and a seat keeps the view that it was left in. The bomber's
+// views are the look back (0), the one from behind (1) and the bomb sight (2). sub_821D0B00(seat, 0) is the game's own choice of the first one
+// that is no look back, and sub_821D41B8(seat, view) its own way to change it. The number that the player had before comes back
+// when he gets out, so a jeep or a tank keeps his choice.
+REX_EXTERN(__imp__sub_821D41B8);
+REX_EXTERN(__imp__sub_821D0B00);
+static void BomberFromBehind(PPCContext& ctx, uint8_t* base, uint32_t seat, uint32_t player, bool in) {
+  static uint32_t of = 0, kept = 0;
+  if (!in) {
+    if (of && of == player && ProbeReadable(player, 0x60)) StoreF(base, player + 92, std::bit_cast<float>(kept));  // (the word as it is)
+    of = 0;
+    return;
+  }
+  if ((seat & 3) || !ProbeReadable(seat, 0x190) || !ProbeReadable(player, 0x60)) return;
+  const uint32_t views = Load32(base, seat + 288), at = ProbeReadable(views, 0x24) ? Load32(base, views + 32) : 0;
+  if (!at || at == views + 8 || !ProbeReadable(at, 0x14)) return;
+  const uint32_t was = Load32(base, at + 16);
+  of = player, kept = Load32(base, player + 92);
+  PPCContext ask = ctx;
+  ask.r3.u64 = seat, ask.r4.u64 = 0;
+  __imp__sub_821D0B00(ask, base);
+  const uint32_t behind = ask.r3.u32;
+  REXLOG_INFO("BF bomber: the player gets in: seen from behind, view {} (the seat's view was {}, the player's {}{})", behind, was, kept,
+              Load32(base, seat + 312) == player ? "" : ", but the seat knows another player");
+  if (was == behind) return;
+  PPCContext call = ctx;
+  call.r3.u64 = seat, call.r4.u64 = behind;
+  __imp__sub_821D41B8(call, base);
+}
+
 // The mapper, sub_822BDB90(mapper, state): the pad to concepts (docs/input-concepts.md).
 REX_EXTERN(__imp__sub_822BDB90);
 REX_HOOK_RAW(sub_822BDB90) {
@@ -292,6 +328,7 @@ REX_HOOK_RAW(sub_822BDB90) {
   const uint32_t player = ctx.r31.u32, ctrl = ctx.r29.u32, input_type = ctx.r23.u32, flip_y = ctx.r27.u32;
   __imp__sub_822BDB90(ctx, base);
   if (lr != kMapCaller || !Guest(state)) return;
+  if (Guest(player)) bf::reborn::seat_look_input(Load32(base, player + 320));  // ours: his input, to know his camera by it
   bf1943::diagnostics::NoteInputRead();  // Settings > Diagnostics: presses timed to the game's read
   static bool checked = false;
   if (!checked) {
@@ -300,6 +337,13 @@ REX_HOOK_RAW(sub_822BDB90) {
                 Load32(base, 0x8200E4A0 + 12));
   }
   const uint32_t mapper = mapper_at_call;
+  // ours: the player's soldier, a weak reference at player+296: it points at a word with the soldier's address + 12 (the
+  // game's own "sits in a vehicle", sub_82253238, reads it so). It is there in a vehicle's seat too.
+  if (REXCVAR_GET(bf_soldier_of_player) && Guest(player)) {
+    const uint32_t ref = Load32(base, player + 296), at = Guest(ref) ? Load32(base, ref) : 0;
+    if (Guest(at)) bf1943::NoteLocalSoldier(at - 12);
+  }
+  bool into_bomber = false, seat_changed = false;  // ours
   // The seat (seat_info.h): the scheme number at controllable+256 (1 on foot, 2 land and sea, 3 planes), the vehicle and
   // the seat's index at player+304 and +308.
   {
@@ -326,6 +370,8 @@ REX_HOOK_RAW(sub_822BDB90) {
     const bool changed = s.controllable != g_info.controllable || s.vehicle != g_info.vehicle ||
                          s.seat != g_info.seat || s.scheme != g_info.scheme || s.cls != g_info.cls;
     s.key = g_info.key + (changed || !g_info.key ? 1 : 0);
+    seat_changed = changed;
+    into_bomber = changed && s.kind == bf1943::SeatKind::kPlane && s.seat == 0 && s.vehicle_name.find("omber") != std::string::npos;
     if (s.key != g_info.key || s.bound != g_info.bound) {
       REXLOG_INFO("BF seat: #{} {}: scheme {}, class {:08X}, controllable {:08X}, vehicle {:08X} ({}, {}{}), seat {}, "
                   "binds analog concepts {:02X} (throttle {}, fire {}), input type {}, flip y {}",
@@ -348,6 +394,7 @@ REX_HOOK_RAW(sub_822BDB90) {
     g_info = s;
     g_info_at = std::chrono::steady_clock::now();
   }
+  if (seat_changed) BomberFromBehind(ctx, base, ctrl, player, into_bomber);  // ours
   if (REXCVAR_GET(bf_debug_native_input)) LogBindings(base, mapper);
   const char* note = "";
   if (REXCVAR_GET(bf_native_input)) {

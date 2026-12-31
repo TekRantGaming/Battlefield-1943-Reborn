@@ -316,7 +316,7 @@ std::string Account(const GameRec& g, const RenderSum& r) {
   if (g.cpu_ms >= 0) out += fmt::format("; its CPU {:.1f}", g.cpu_ms);
   if (g.ea_steps || g.callbacks)
     out += fmt::format(" | the audio threads: EA's control step {}x {:.1f} ms (the longest {:.1f}), the render callback {}x "
-                       "{:.1f} ms (the longest {:.1f}), the XMA decoder {:.1f} ms",
+                       "{:.1f} ms (the longest {:.1f}), our sound decoder {:.1f} ms",
                        g.ea_steps, g.ea_ms, g.ea_max, g.callbacks, g.callback_ms, g.callback_max, g.xma_ms);
   return out;
 }

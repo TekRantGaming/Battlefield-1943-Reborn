@@ -53,7 +53,10 @@
 #include <rex/logging.h>
 
 #include "bf1943_pch.h"
+
+#include <bf/reborn/guest_walk.h>
 #include "ctf.h"
+#include <bf/reborn/ctf_places.h>  // ours: Wake Island's and Iwo Jima's bases
 
 namespace bf1943::ctf {
 namespace {
@@ -101,28 +104,19 @@ struct Donors {
 };
 Donors FindDonors(const uint8_t* base, uint32_t data) {
   Donors d;
-#if defined(_WIN32)
+  // Ours: on Linux too (bf/reborn/guest_walk.h). The search names each place once, so this point goes by that name too:
+  // without it nothing lay near Guadalcanal's points, and no pole stood at a base or in a carrier's hands (28 to 30 Dec 2026).
+  data = bf::reborn::held_address(data);
   constexpr uint32_t kSpan = 4u << 20;
   const uint64_t lo = data > kSpan ? data - kSpan : 0x00100000u, hi = std::min<uint64_t>(uint64_t(data) + kSpan, 0xFFF00000u);
-  for (uint64_t a = lo; a < hi;) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (!VirtualQuery(base + a, &mbi, sizeof(mbi))) break;
-    const uint64_t region = uint64_t(static_cast<const uint8_t*>(mbi.BaseAddress) - base);
-    const uint64_t end = std::min<uint64_t>(region + mbi.RegionSize, hi);
-    if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-      for (uint64_t p = (std::max<uint64_t>(region, a) + 3) & ~3ull; p + 0x140 <= end; p += 4) {
-        const uint32_t at = uint32_t(p);
-        if (at == data || Load32(base, at) != kPointDataVtable) continue;
-        if (!d.full && HasPole(base, at) && HasFlags(base, at)) d.full = at;
-        if (!d.empty && IsTeamBase(base, at) && !HasFlags(base, at)) d.empty = at;
-        if (d.full && d.empty) return d;
-      }
-    if (end <= a) break;
-    a = end;
-  }
-#else
-  (void)base, (void)data;  // (Linux: CTF's server rules are Windows-only for now, ctf.cpp)
-#endif
+  bf::reborn::each_held_run(base, lo, hi, [&](uint64_t start, uint64_t end) {
+    for (uint64_t p = (start + 3) & ~3ull; p + 0x140 <= end && !(d.full && d.empty); p += 4) {
+      const uint32_t at = uint32_t(p);
+      if (at == data || Load32(base, at) != kPointDataVtable) continue;
+      if (!d.full && HasPole(base, at) && HasFlags(base, at)) d.full = at;
+      if (!d.empty && IsTeamBase(base, at) && !HasFlags(base, at)) d.empty = at;
+    }
+  });
   return d;
 }
 
@@ -336,6 +330,19 @@ REX_HOOK_RAW(sub_82240728) {
   const uint32_t data = Plausible(entity) ? Load32(base, entity + kData) : 0;
   if (!IsPointData(base, data) || !WorldIsCtf()) {
     __imp__sub_82240728(ctx, base);
+    return;
+  }
+  // Ours: a level with a table of places. Its points have their own poles; the data is as the table has it now.
+  namespace places = bf::reborn::ctf_places;
+  if (const places::Point* place = places::prepare(base, data)) {
+    __imp__sub_82240728(ctx, base);
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(g_poles_mutex);
+    if (now - last > std::chrono::seconds(10)) g_loose[0] = g_loose[1] = {}, g_poles[0] = g_poles[1] = {};
+    last = now;
+    if (place->role == places::Role::kBase) g_poles[place->team - 1] = {entity, data, 0, false};
+    if (place->loose_pole) g_loose[place->loose_pole - 1] = {entity, data};
     return;
   }
   const bool team_base = IsTeamBase(base, data);

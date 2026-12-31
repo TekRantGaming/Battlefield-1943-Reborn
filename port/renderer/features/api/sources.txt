@@ -1,0 +1,53 @@
+# The features of this folder's track that the program is built with, by their paths under port/renderer. The API's own
+# three files (api.cpp, compat.cpp, settings.cpp) are in port/reborn/build/reborn_build.py. test/program/run.py builds
+# them as the program does: no BF_FEATURES_CHECK, and port/reborn/include on the include path for <rex/cvar.h>. The
+# files under a game folder add their feature to the frame's list with a static object, so they are linked as objects,
+# never from a library.
+features/api/cpu_reads.cpp
+features/api/gpu_benchmark.cpp
+features/api/gpu_sections.cpp
+features/api/session_features.cpp
+features/aa/aa.cpp
+features/aa/game/aa_game.cpp
+features/ao/src/compute.cpp
+features/ao/src/gtao.cpp
+features/ao/src/keep_out.cpp
+features/ao/src/opaque_effects.cpp
+features/ao/src/ssgi.cpp
+features/ao/game/ao_glue.cpp
+features/extras/hd_pack.cpp
+features/extras/mesh.cpp
+features/extras/overlay.cpp
+features/extras/patcher.cpp
+features/extras/scope.cpp
+features/extras/skin.cpp
+features/extras/game/extras_game.cpp
+features/shadows/game/shadows_glue.cpp
+features/hud/crosshair.cpp
+features/hud/hud_place.cpp
+features/hud/game/hud_game.cpp
+features/hud/game/totals.cpp
+features/hud/comfort.cpp
+features/ground/marks.cpp
+features/ground/rings.cpp
+features/ground/decal.cpp
+features/ground/sign.cpp
+features/ground/game/ground_game.cpp
+features/motion/camera_vote.cpp
+features/motion/object_motion.cpp
+features/motion/view_motion.cpp
+features/motion/view_moves.cpp
+features/motion/screen_passes.cpp
+features/motion/motion_blur.cpp
+features/dof/depth_of_field.cpp
+features/motion/game/motion_game.cpp
+features/motion/game/moved_draws.cpp
+features/motion/game/moves_game.cpp
+features/temporal/moving.cpp
+features/temporal/motion_vectors.cpp
+features/temporal/reactive_mask.cpp
+features/temporal/fsr.cpp
+features/temporal/fsr_source.cpp
+features/temporal/xess.cpp
+features/temporal/dlss.cpp
+features/temporal/game/temporal_game.cpp

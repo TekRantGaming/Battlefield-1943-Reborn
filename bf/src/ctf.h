@@ -36,6 +36,42 @@ void AskedToDrop(const std::string& name);
 // gm_host.cpp: a player's use key at a flag (comms kind 23), by his name; for a second he takes a flag within reach.
 void AskedToTake(const std::string& name);
 
+// ---- the bots (bots.cpp), on the server's thread
+
+// The round as the bots need it. Read it as often as you like: it is a copy of what the last tick of the rules left
+// (ten a second).
+struct BotFlag {
+  int team = 0;            // the team it belongs to (1 US, 2 Japan)
+  float home[3] = {};      // its place at its base: a carrier scores at his OWN team's home, while that flag stands there
+  float pos[3] = {};       // where it is now: home, at its carrier, or where it lies
+  State state = kHome;     // kHome, kCarried, kDropped
+  uint32_t carrier = 0;    // the player object that carries it (0: nobody), as IsBotPlayer and the bots know it
+  bool carrier_bot = false;     // and it is a bot
+  bool carrier_seated = false;  // and sits in a vehicle or a gun
+  float return_left = 0;     // kDropped: seconds until it goes home by itself
+  float return_progress = 0;  // kDropped: how far its own team has returned it (0 to 1)
+  int returners = 0;       // kDropped: how many of its own team stand in its zone now (more than 0: the others cannot take it)
+};
+struct BotRound {
+  BotFlag flags[2];  // [0] the US's, [1] Japan's
+  float reach = 3;          // metres across the ground at which a flag can be taken, and at which a carrier scores at his own
+  float reach_up = 4;       // and up or down
+  float return_radius = 2;  // the zone round a dropped flag in which its own team returns it by standing there
+  double return_hold = 10;  // seconds that takes one player (two take half, three a third)
+  int captures_to_win = 0;
+  int captured[2] = {};     // each team's captures
+};
+// This round is Capture the Flag and both flags are known; `out` is filled then.
+bool ForBots(BotRound* out);
+// This bot wants to take the other team's flag, or one that lies there: holds for a second, so call it as it comes near
+// and until the flag is its own. It gets it under the rules for everybody (within reach, on foot or a passenger, none of
+// the flag's own team in its zone); never one that a team mate carries.
+void BotWantsTake(uint32_t player);
+// This bot lets its flag go, 0.75 m in front of it. It cannot take that flag again for 3 seconds. To hand it to a
+// real team mate nothing is needed: he takes it off the bot with the use key within 4 metres (a bot that stands still
+// for him makes that easier).
+void BotWantsDrop(uint32_t player);
+
 // ---- a player's game
 
 // comms.cpp: the host's state (kind 21).
@@ -52,6 +88,8 @@ struct View {
   float return_radius = 2.0f;     // that zone's radius (metres)
   uint16_t event_id = 0;
   Event event{kTaken, 0, "", 0};
+  bool places = false;  // ours: the server goes by the table of places (PlacesOn)
+  bool every_round = false;  // ours: its next round is Capture the Flag too (the page between two rounds)
 };
 View Current();
 // The HUD (ctf_ui.cpp), every frame from the overlay (flash_mouse.cpp): the ticket bars' segments and the flags'
@@ -118,5 +156,17 @@ std::vector<MapFlag> MapFlags();
 // The level is being made for Capture the Flag in this game (ctf_world.cpp builds the poles by it): a server by its
 // mode, a player's game by the host's word (kind 21, which comes a few seconds before its level is made).
 bool WorldIsCtf();
+// Ours: a level whose own bases are aircraft carriers plays it by the table in bf/reborn/ctf_places.h (bf_ctf_places on the
+// server; its players' games by the host's word).
+bool PlacesOn();
+bool ServerSide();  // this program is the match's server
+// Ours, on a player's game: what the host says of the round that runs or loads: 1 Capture the Flag, 0 another mode, -1 it has
+// not said (a server that plays one mode only, or one of 0.4.8.14).
+int HostSays();
+// Ours, on a server whose map rotation mixes the modes (server_rotation.cpp): this round is Capture the Flag; any is; and the
+// next round is about to load.
+bool RotationRound();
+bool RotationHasRounds();
+void RoundChange();
 
 }  // namespace bf1943::ctf

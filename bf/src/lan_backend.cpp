@@ -33,6 +33,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include <bf/reborn/menu_scene.h>  // ours
 #include "server_list.h"  // JsonField; winsock2.h
 #include "careers.h"
 
@@ -171,6 +172,7 @@ struct Game {
   int port = 0, players = 0, max_players = 24;
   int bots = 0;  // the bots playing (its status, gm_host.cpp): the browser shows them as "(4) 0 / 24"
   bool listed = false;
+  bool ctf = false;  // ours: Capture the Flag
   Socket host = kNoSocket;  // its registry connection: joiners are announced there
 };
 struct Session {
@@ -468,7 +470,7 @@ std::string Listing(const Game& g, const std::string& ip) {
          std::to_string(g.port) + "], \"map\": " + JsonQ(g.map) + ", \"players\": " + std::to_string(g.players) +
          ", \"bots\": " + std::to_string(g.bots) + ", \"max_players\": " + std::to_string(g.max_players) +
          ", \"counts\": \"" + (bf1943::careers::Reborn() ? "reborn" : "classic") + "\"" +
-         ", \"mode\": " + JsonQ(g.mode) +
+         ", \"mode\": " + JsonQ(g.mode) + (g.ctf ? ", \"match_mode\": \"ctf\"" : "") +
          ", \"description\": " + JsonQ(g.description.empty() ? std::string("[player host] A LAN match") : g.description + " A LAN match") +
          ", \"official\": false, \"next_map\": " + JsonQ(g.next_map) +
          ", \"maps\": [], \"night\": false, \"region\": \"\", \"tick\": " + std::to_string(g.tick) + "}";
@@ -504,6 +506,7 @@ void ServeRegistry(Socket s) {
         g.description = Printable(JsonField(m, "description"), 200);
         if (const int most = std::atoi(JsonField(m, "max_players").c_str()); most > 0) g.max_players = most;
         g.mode = JsonField(m, "mode") == "modern" ? "modern" : "classic";
+        g.ctf = JsonField(m, "match_mode") == "ctf";
         g.tick = uint32_t(std::atoi(JsonField(m, "tick").c_str()));
         g.listed = true;  // on its own network every match is listed: there is no other way to find it
         g.xnkid = Base64(RandomBytes(8)), g.xnkey = Base64(RandomBytes(16));
@@ -527,6 +530,7 @@ void ServeRegistry(Socket s) {
           it->second.bots = std::max(0, std::atoi(JsonField(m, "bots").c_str()));
           if (const std::string map = JsonField(m, "map"); !map.empty()) it->second.map = map;
           it->second.next_map = JsonField(m, "next_map");
+          it->second.ctf = JsonField(m, "match_mode") == "ctf";
         }
       } else if (op == "list" || op == "find") {
         std::lock_guard lock(g_mutex);
@@ -692,7 +696,9 @@ bool StartLanBackend() {
 // exclusively, and let go at once. A server package's backend on this PC holds 18241 on every address, so the first
 // set fails there; with those ports the game would sign in to that backend instead of its own.
 int FreeLocalBackendPort() {
-  for (int base : {18241, 28241, 38241, 48241}) {
+  // Ours: the main menu's scene takes others, so that a match that the player hosts finds these free.
+  const int more = bf::reborn::menu_scene::mine() ? 10200 : 0;
+  for (int base : {18241 + more, 28241 + more, 38241 + more, 48241}) {
     bool free = true;
     for (int k : {0, 5, 9})
       for (int type : {SOCK_STREAM, SOCK_DGRAM}) {

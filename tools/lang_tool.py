@@ -21,6 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'bf', 'src')
 LANG_DIR = os.path.join(ROOT, 'bf', 'lang')
 OUT_INC = os.path.join(SRC, 'lang_strings.inc')
+# Texts of ours outside bf/src: the menus that came with 0.4.9.
+MORE = [os.path.join(ROOT, 'port', 'reborn', *p) for p in (('include', 'bf', 'reborn', 'menu'), ('include', 'bf', 'reborn'), ('src',))]
 CODES = ['fr', 'de', 'it', 'es', 'ja']
 MACRO = re.compile(r'\b(TRF|TR|N_)\s*\(')
 FIELD = re.compile(r'\{(\d*)(:[^{}]*)?\}')
@@ -85,10 +87,10 @@ def literals_at(text, pos):
 
 def extract():
     keys = {}
-    for name in sorted(os.listdir(SRC)):
+    for folder, name in [(f, n) for f in [SRC] + MORE for n in sorted(os.listdir(f))]:
         if not name.endswith(('.cpp', '.inc', '.h')) or name in ('lang_strings.inc', 'lang.h', 'lang.cpp'):
             continue
-        text = open(os.path.join(SRC, name), encoding='utf-8', errors='replace').read()
+        text = open(os.path.join(folder, name), encoding='utf-8', errors='replace').read()
         for m in MACRO.finditer(text):
             # skip the macros' own definitions and comments' mentions
             line_start = text.rfind('\n', 0, m.start()) + 1

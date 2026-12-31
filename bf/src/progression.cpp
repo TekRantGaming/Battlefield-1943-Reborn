@@ -27,6 +27,7 @@
 #include "bf1943_pch.h"
 #include "guest_readable.h"
 
+#include <bf/reborn/whole_files.h>  // ours: note_whole, still_whole
 #include <rex/cvar.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/filesystem/mount.h>
@@ -75,14 +76,14 @@ bool Prepare(const fs::path& game, const fs::path& dir) {
   if (std::ifstream f(marker); f) {
     std::string was;
     std::getline(f, was);
-    if (was == made_from) return true;
+    if (was == made_from && bf::reborn::still_whole(dir / "whole.txt")) return true;  // ours: and none of them is broken
   }
   std::map<std::string, std::vector<uint8_t>> entries;
   if (!ReadFbrbMatching(archive, "", ".dbx", entries)) {
     REXLOG_ERROR("BF progression: {} could not be read: this server runs without ranks and medals", archive.string());
     return false;
   }
-  int written = 0;
+  std::vector<fs::path> files;
   for (const auto& [name, data] : entries) {
     const std::string ours = OurName(Lower(name));
     if (ours.empty() || ours.find("..") != std::string::npos) continue;
@@ -94,11 +95,12 @@ bool Prepare(const fs::path& game, const fs::path& dir) {
       REXLOG_ERROR("BF progression: {} could not be written", out.string());
       return false;
     }
-    ++written;
+    files.push_back(out);
   }
-  if (!written) return false;
+  if (files.empty()) return false;
+  bf::reborn::note_whole(dir / "whole.txt", files);
   std::ofstream(marker, std::ios::trunc) << made_from << "\n";
-  REXLOG_INFO("BF progression: {} files taken from the game's own {}", written, archive.filename().string());
+  REXLOG_INFO("BF progression: {} files taken from the game's own {}", files.size(), archive.filename().string());
   return true;
 }
 

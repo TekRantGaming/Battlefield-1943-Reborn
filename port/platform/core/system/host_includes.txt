@@ -1,0 +1,8 @@
+# The include roots of the system group's app binding (task T-0173), the same as port/app's (task T-0166).
+port
+port/app/include
+port/loader/include
+port/loader/start/include
+port/reborn/include
+port/runtime/include
+port/platform/net

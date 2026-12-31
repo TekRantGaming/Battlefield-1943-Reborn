@@ -27,6 +27,7 @@
 #endif
 #endif
 
+#include <bf/reborn/player_file.h>  // ours: to_the_disk
 #include <rex/logging.h>
 
 #include "http.h"
@@ -292,8 +293,15 @@ bool WriteAtomically(const fs::path& p, const std::vector<uint8_t>& data) {
   temp += ".bf-new";
   {
     std::ofstream f(temp, std::ios::binary | std::ios::trunc);
-    if (!f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) return false;
+    f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    f.close();  // ours: a full disk says so here at the latest, and Steam keeps its list
+    if (!f) {
+      std::error_code ec;
+      fs::remove(temp, ec);
+      return false;
+    }
   }
+  bf::reborn::to_the_disk(temp);  // ours: it is Steam's list of the player's other games too, and a power cut must not empty it
 #if defined(_WIN32)
   return MoveFileExW(temp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 #else

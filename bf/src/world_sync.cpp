@@ -69,6 +69,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <random>  // ours
 #include <string>
 #include <thread>
 #include <vector>
@@ -99,6 +100,7 @@ std::string LoadedLevelFolder();   // shader_prep.cpp
 std::string LevelFilesFolder(const std::string& folder);  // level_variants.cpp
 void LoadStormPatterns();         // storm_patterns.cpp (D228)
 void SkinMatchSample(bool night_ops, int time_limit, float time_left);  // fov.cpp
+double NextLevelLoads();  // ours, auto_join.cpp: the server's next level loads, for so many seconds; or -1
 }  // namespace bf1943
 
 namespace bf1943::world {
@@ -128,9 +130,14 @@ unsigned g_request_touched = 0;  // every setting moved since the last change we
 ::weathersphere::Climate g_request_climate;  // the preset, temperature and dust with it (bf_weather_categories)
 bool g_request_has_climate = false;
 int g_request_sends = 0;
+int g_skip_sends = 0;       // ours: "Skip to the next map", asked three times under one number
+uint32_t g_skip_id = 0;
+MapSkip g_skip;             // ours: what the host says about it
+double g_skip_at = -100;
 int g_back_sends = 0;  // Night Ops' "Back to Night Ops": asked until an answer says nothing is held (at most 3)
 std::atomic<bool> g_started{false};
 std::atomic<bool> g_classic_world{false};  // SetClassicWorld: the joined server was listed as Classic
+std::atomic<bool> g_joined_near{false};    // ours, SetJoinedNear: a match of this PC or of one beside it
 std::atomic<bool> g_joined_reborn{false};  // SetJoinedReborn: the joined server is a Reborn (official) one
 std::atomic<bool> g_joined_event{false};   // SetJoinedEvent: the joined server runs the Christmas event (0.4.8.11)
 
@@ -301,15 +308,20 @@ void Run() {
     ::weathersphere::Climate request_climate;
     bool request_has_climate = false;
     unsigned touched = 0;
-    bool have_request = false, back = false;
+    bool have_request = false, back = false, skip = false;
+    uint32_t skip_id = 0;
     {
       std::lock_guard lock(g_mutex);
       joined = g_joined, key = g_key;
+#if defined(BF_DEV_TOOLS)
+      if (const char* v = std::getenv("BF_DEV_ADMIN_KEY"); v && key.empty()) key = v;  // ours, tests: an admin of a server
+#endif
       if (g_have_request && g_request_sends > 0) {
         have_request = true, request = g_request, touched = g_request_touched;
         request_climate = g_request_climate, request_has_climate = g_request_has_climate;
       }
       back = !have_request && g_back_sends > 0;
+      skip = !have_request && !back && g_skip_sends > 0, skip_id = g_skip_id;
     }
     const double now = Now();
     if (joined != target) {
@@ -358,6 +370,7 @@ void Run() {
       ApplyClimate(Status{});  // the player's own temperature again
       std::lock_guard lock(g_mutex);
       g_status = Status{};
+      g_skip = MapSkip{};
       REXLOG_INFO("BF world: the match's host no longer answers: the player's own sky settings again");
     }
     if (sock == kNoSocket) continue;
@@ -372,16 +385,22 @@ void Run() {
       pings_out.emplace_back(id, Now());
       if (pings_out.size() > 8) pings_out.erase(pings_out.begin());
     }
-    if (now >= next_ask || have_request || back) {
-      next_ask = now + (have_request || back ? 0.3 : 2.0);
+    // Ours: while the server's next level loads, sooner: the loading screen shows the hour that is played there.
+    const bool level_loads = NextLevelLoads() >= 0;
+    if (now >= next_ask || have_request || back || skip || (level_loads && now > next_ask - 1.5)) {
+      next_ask = now + (have_request || back || skip ? 0.3 : 2.0);
       std::string ask = "BF43WRLD";
       ask += char(1);
-      ask += char(have_request ? 1 : back ? 8 : 4);  // 4: the ping follows the key; 8: Back to Night Ops
+      ask += char(have_request ? 1 : back ? 8 : skip ? 16 : 4);  // (16, ours: the map skipped) 4: the ping follows the key; 8: Back to Night Ops
       PutText(ask, PlayerName());
       PutText(ask, key);
       if (back) {
         std::lock_guard lock(g_mutex);
         --g_back_sends;
+      } else if (skip) {
+        for (int s = 24; s >= 0; s -= 8) ask += char((skip_id >> s) & 0xFF);
+        std::lock_guard lock(g_mutex);
+        --g_skip_sends;
       } else if (!have_request) {
         const int own = g_own_ping.load();
         const uint32_t ms = own < 0 ? 0xFFFF : uint32_t(std::min(own, 0xFFFE));
@@ -400,7 +419,7 @@ void Run() {
         if (--g_request_sends <= 0) g_have_request = false, g_request_touched = 0;
       }
       sendto(sock, ask.data(), int(ask.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
-      if (have_request || back) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      if (have_request || back || skip) std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
     for (;;) {
       uint8_t buf[2048];
@@ -455,6 +474,13 @@ void Run() {
         }
         std::lock_guard lock(g_mutex);
         g_board = std::move(board), g_board_at = got_at, g_board_complete = buf[8] == 2;
+        continue;
+      }
+      // Ours: this game may skip the map there, and what comes next (gm_host.cpp, server/gmhost.py).
+      if (n >= 11 && std::memcmp(buf, "BF43SKIP", 8) == 0 && buf[8] == 1 && 11 + int(buf[10]) <= n) {
+        std::lock_guard lock(g_mutex);
+        g_skip = {true, buf[9] != 0, std::string(reinterpret_cast<const char*>(buf + 11), size_t(buf[10]))};
+        g_skip_at = got_at;
         continue;
       }
       ::weathersphere::WorldAnswer a;  // the weather's fields (WeatherSphere)
@@ -560,12 +586,13 @@ void StartOnce() {
 // with the title and the help below, 44 at most), and a row's track under its label.
 constexpr int kPanelRows = 21;  // (17 before the weather's storm type and intensity rows, 13 Dec 2026; the aurora's, D661; the date's, D662)
 struct Layout {
-  float y0, rh, track;
+  float y0, rh, track, skip;
 };
 Layout PanelLayout(float u) {
   Layout l;
   l.y0 = 48 * u;
-  l.rh = std::min(44 * u, (720 * u - l.y0 - 48 * u - 64 * u - 6 * u) / kPanelRows);
+  l.skip = CurrentMapSkip().can ? 38 * u : 0.0f;  // ours: the row of "Skip to the next map" at the foot
+  l.rh = std::min(44 * u, (720 * u - l.y0 - 48 * u - 64 * u - 6 * u - l.skip) / kPanelRows);
   l.track = std::min(30 * u, l.rh - 9 * u);
   return l;
 }
@@ -579,6 +606,29 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override {
     const Status status = Current();
 #if defined(BF_DEV_TOOLS)
+    // Ours, tests: BF_DEV_SKIP_MAP=<seconds>[,<seconds>...]: that long after this game became an admin the panel opens,
+    // and the button is clicked twice with a pretend pointer, as a player would.
+    if (const char* v = std::getenv("BF_DEV_SKIP_MAP"); v && *v && status.admin) {
+      static const double since = ImGui::GetTime();
+      static const char* at = v;
+      static int stage = 0;
+      const double after = ImGui::GetTime() - since - std::atof(at);
+      const float du = io.DisplaySize.y / 720.0f;
+      const Layout lay = PanelLayout(du);
+      const float by = lay.y0 + 48 * du + lay.rh * kPanelRows + (6 + 60 + 14) * du;
+      static constexpr double kAt[] = {0, 3, 3.2, 5, 5.2, 9};
+      if (*at && after > kAt[stage]) {
+        if (stage == 0) open = true, edit_ = status.now, edited_at_ = -100;
+        if (stage == 1 || stage == 3) io.AddMousePosEvent(120 * du, by), io.AddMouseButtonEvent(0, true);
+        if (stage == 2 || stage == 4) io.AddMouseButtonEvent(0, false);
+        if (stage == 5) open = false;
+        if (++stage == int(std::size(kAt))) {
+          stage = 0;
+          const char* comma = std::strchr(at, ',');
+          at = comma ? comma + 1 : "";
+        }
+      }
+    }
     // BF_DEV_WORLD_PANEL=<seconds> (a test run has no keyboard or mouse): that long after this game became an admin
     // the panel opens by itself and is used as a player would, with a pretend pointer and keys: the weather's track
     // is clicked at 60% and dragged to 40%, the cloud height's box clicked and 777 typed, the time's box clicked and
@@ -672,6 +722,8 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
         kit::Spaced(d, f.stencil, size, ImVec2(at.x + o.x, at.y + o.y), IM_COL32(12, 14, 10, 220), clock, track);
       kit::Spaced(d, f.stencil, size, at, IM_COL32(240, 238, 228, 255), clock, track);
     }
+    // Ours: the match that this admin skipped has ended, so the panel gives way to the end screen.
+    if (open && CurrentMapSkip().coming && std::strcmp(diagnostics::SceneName(), "end of round") == 0) open = false;
     if (!open) {
       // F9 without the right: said for four seconds, with the ID a server's owner would add.
       if (ImGui::GetTime() - told_at_ < 4 && told_at_ > 0) {
@@ -777,47 +829,46 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     // hour is kept in hours, so a second is 1/3600 of one; the last second of a day is 23:59:59).
     static constexpr float kSecond = 1.0f / 3600.0f, kLastHour = 86399.0f / 3600.0f;
     Row rows[] = {
-        {N_("Time passes"), &passes, 0, 1, 1, N_("On, the match's clock runs. Off, the time stands still at the time of day.")},
+        {N_("Time passes"), &passes, 0, 1, 1, N_("Day turns into night while you play. Off keeps the time of day you set below.")},
         {N_("Time of day"), &edit_.hour, 0, kLastHour, kSecond,
          N_("12 is noon, 18 sunset, 0 midnight. Click the value to type it (18:30 or 18:30:15).")},
-        {N_("A day lasts"), &edit_.day_minutes, 0, 240, 1, N_("Minutes a whole day and night take (typed: up to 1440). 0: the time stands still.")},
-        {N_("Cloud cover"), &edit_.cloud_cover, 0, 1, 0.01f, N_("How much of the sky the volumetric clouds take.")},
-        {N_("Cloud change rate"), &edit_.cloud_rate, 0, 1, 0.01f, N_("How fast the clouds form and dissolve.")},
-        {N_("Weather"), &edit_.weather, 0, 1, 0.01f, N_("From fair to a storm: overcast, mist, rain, lightning.")},
-        {N_("Distance fog"), &edit_.fog, 0, 1, 0.01f, N_("A haze that hides what is far.")},
+        {N_("Length of a day"), &edit_.day_minutes, 0, 240, 1, N_("How many real minutes a full day and night take. You can type up to 1440. 0 stops the time.")},
+        {N_("Cloud cover"), &edit_.cloud_cover, 0, 1, 0.01f, N_("How much of the sky is covered by clouds.")},
+        {N_("Cloud speed"), &edit_.cloud_rate, 0, 1, 0.01f, N_("How fast the clouds change shape.")},
+        {N_("Weather"), &edit_.weather, 0, 1, 0.01f, N_("From clear skies to a full storm.")},
+        {N_("Distance fog"), &edit_.fog, 0, 1, 0.01f, N_("Hides things that are far away.")},
         {N_("Haze"), &haze, 0, 1, 0.01f,
-         N_("Far things soften and pale into the sky's colour: at 100% the sight is about a kilometre. Only yours.")},
+         N_("Makes far away things softer and paler. At 100% you can see about 1 km. Only on your screen.")},
         {N_("Ground fog"), &edit_.ground_fog, 0, 1, 0.01f,
-         N_("How thick the fog lying on the ground and the water is. What moves through it pushes it about.")},
+         N_("How thick the fog on the ground and the water is.")},
         {N_("Ground fog sparseness"), &edit_.ground_fog_sparse, 0, 1, 0.01f,
-         N_("From everywhere (0) to a few small drifting patches (100).")},
-        {N_("Wind"), &edit_.wind, 0, 1, 0.01f, N_("From calm to a gale: how far the rain leans. Follows the weather until set apart.")},
-        {N_("Cloud height"), &edit_.cloud_height, 100, 1500, 1, N_("The cloud base over the sea. Low, the planes fly through the clouds.")},
+         N_("0 is fog everywhere, 100 is only a few small patches.")},
+        {N_("Wind"), &edit_.wind, 0, 1, 0.01f, N_("How strong the wind is. It follows the weather until you change it here.")},
+        {N_("Cloud height"), &edit_.cloud_height, 100, 1500, 1, N_("How high the clouds are above the sea. Set it low and planes fly through them.")},
         {N_("Ground fog height"), &edit_.ground_fog_height, 0.2f, 5, 0.1f,
-         N_("How deep the ground fog is, metres: 0.5 is shin high.")},
+         N_("How high the ground fog reaches, in metres. 0.5 is about knee high.")},
         {N_("Dynamic storm"), &storm, 0, 1, 1,
-         N_("On, the weather builds to a storm over the match and eases again (shown live above). Weather moved: off.")},
+         N_("The weather builds up to a storm and then calms down again. Moving Weather turns this off.")},
         cat_on ? Row{N_("Weather type"), &category, 0, float(ws::kCategoryCount - 1), 1,
-                     N_("Fair, Rain, Snow or Dust: sets the clouds, weather, wind and fog for it. Dust is not drawn yet.")}
+                     N_("Sets the clouds, weather, wind and fog for you. Dust is not finished yet.")}
                : Row{N_("Storm type"), &storm_type, 0, 1, 1,
-                     N_("What the weather builds: a thunderstorm, or a hurricane with its eye and spiral rain bands.")},
+                     N_("A thunderstorm brings heavy rain and lightning. A hurricane has a calm centre with the storm turning around it.")},
         {cat_on ? N_("Storm type") : N_("Weather type"), &line_pick, 0, float(std::max(line_n - 1, 1)), 1,
-         N_("Off (no storm: wet and dripping, a rare few flakes or settled dust), or the weather's storm: Thunderstorm or Hurricane for "
-            "rain, Blizzard for snow, Sandstorm for dust.")},
+         N_("Adds a storm that fits the weather type: a thunderstorm or hurricane for rain, a blizzard for snow, a sandstorm for dust.")},
         {N_("Intensity"), &level, 0, float(ws::kLevelFull - 1), 1,
-         N_("The storm's measured steps, Light to Full. Moving the clouds, weather, wind or fog makes it Custom.")},
+         N_("How strong the storm is. It changes to Custom when you move the clouds, weather, wind or fog.")},
         // D661 (the user, 16 Dec 2026: "just have a setting for it in Weather. Doesn't need a weather type to be used").
         {N_("Aurora"), &aurora, 0, float(ws::kAuroraLevels - 1), 1,
-         N_("The northern lights: at night, where clouds leave the sky open. Calm arcs to surging, pulsing curtains.")},
+         N_("Northern lights in the night sky. Clouds can hide them.")},
         // D662 (the user, 16 Dec 2026: "shade the moon for it's phases so it's not always a full moon, and change the sun
         // and moon's azimuth based on month of year").
         {N_("Date"), &date, 0, 365, 1,
-         N_("A day of 1943: the sun's path, the stars and the moon with its phase. Off: the moon is always full.")},
+         N_("Sets the sun, the stars and the moon for a day of 1943. Off always shows a full moon.")},
         // 24 Nov 2026 (free_cam.cpp): this game's own, not the match's: only the admin sees them.
         {N_("Free camera"), &free_cam, 0, 1, 1,
-         N_("Sticks fly and look, A up, B down, LT faster, RT slower, L3 fast, LB/RB speed, Y HUD, Back off. Only yours.")},
+         N_("Sticks fly and look, A up, B down, LT faster, RT slower, L3 fast, LB/RB speed, Y HUD, Back off. Only for you.")},
         {N_("Hide HUD and UI"), &hide_ui, 0, 1, 1,
-         N_("The HUD and every on-screen element hidden while this panel is closed (Y in the free camera). Only yours.")},
+         N_("Hides the HUD while this panel is closed. Y does the same in the free camera. Only on your screen.")},
     };
     constexpr int kHazeRow = 8, kStormRow = 13, kTypeRow = 14, kLineRow = 15, kLevelRow = 16, kAuroraRow = 17,
                   kDateRow = 18, kFreeCamRow = 19, kHideRow = 20;  // (11 and 12: the heights, in metres)
@@ -846,7 +897,7 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
     // Rows as high as fit the screen (24 Nov 2026: sixteen rows of 44 reached past its foot), 44 at most.
     const Layout lay = PanelLayout(u);
     const float w = 420 * u, x0 = 16 * u, x1 = x0 + w, y0 = lay.y0, rh = lay.rh;
-    const float y1 = y0 + 48 * u + rh * count + 64 * u;
+    const float y1 = y0 + 48 * u + rh * count + 64 * u + lay.skip;
     d->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(18, 22, 14, 225));
     d->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(201, 183, 122, 102), 0, 0, u);
     d->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 40 * u), IM_COL32(93, 138, 50, 90));
@@ -1106,6 +1157,30 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
                                 : TR("Every player of the match sees a change within two seconds."));
     d->AddText(f.ui, 12 * u, ImVec2(x0 + 12 * u, fy + 40 * u), IM_COL32(207, 198, 168, 255),
                TR("Drag a slider, click a value to type it, or use the arrows \xC2\xB7 F9 or Esc: close"));
+    // Ours: the match ended and the server's next map, with everybody in it. Asked twice: it ends the match for all.
+    if (lay.skip > 0) {
+      const MapSkip skip = CurrentMapSkip();
+      const ImVec2 b0(x0 + 12 * u, fy + 60 * u), b1(b0.x + 214 * u, b0.y + 28 * u);
+      if (ImGui::GetTime() - skip_asked_ > 5.0) skip_asked_ = -100;
+      const bool sure = skip_asked_ > 0 && !skip.coming, hot = !skip.coming && over(b0, b1);
+      const char* label = skip.coming ? TR("THE NEXT MAP IS COMING") : sure ? TR("PRESS AGAIN TO END THE MATCH") : TR("SKIP TO THE NEXT MAP (M)");
+      d->AddRectFilled(b0, b1, skip.coming ? IM_COL32(18, 22, 14, 80) : sure ? IM_COL32(176, 58, 38, hot ? 255 : 220)
+                                                                  : hot ? IM_COL32(201, 183, 122, 90) : IM_COL32(18, 22, 14, 160));
+      d->AddRect(b0, b1, skip.coming ? IM_COL32(232, 226, 204, 60) : kit::kGold, 0, 0, u);
+      const float size = std::min(12 * u, 12 * u * 202 * u / std::max(1.0f, kit::TextWidth(f.ui_bold, 12 * u, label)));
+      d->AddText(f.ui_bold, size, ImVec2((b0.x + b1.x - kit::TextWidth(f.ui_bold, size, label)) * 0.5f, b0.y + 14 * u - size * 0.62f),
+                 skip.coming ? IM_COL32(207, 198, 168, 160) : kit::kCream, label);
+      const float tx = b1.x + 10 * u, tw = x1 - 12 * u - tx;
+      const std::string next = skip.next.empty() ? std::string() : TRF("Next map: {}", skip.next);
+      const char* help = TR("Everybody comes along, bots too.");
+      const auto fit = [&](const char* text) { return std::min(12 * u, 12 * u * tw / std::max(1.0f, kit::TextWidth(f.ui, 12 * u, text))); };
+      d->AddText(f.ui, fit(next.c_str()), ImVec2(tx, b0.y), kit::kCream, next.c_str());
+      d->AddText(f.ui, fit(help), ImVec2(tx, b0.y + 15 * u), IM_COL32(207, 198, 168, 255), help);
+      if (!skip.coming && ((hot && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) || ImGui::IsKeyPressed(ImGuiKey_M, false))) {
+        if (sure) skip_asked_ = -100, SkipMap();
+        else skip_asked_ = ImGui::GetTime();
+      }
+    }
   }
 
  private:
@@ -1114,6 +1189,7 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
   bool locked_world_dev_done_ = false;     // BF_DEV_WORLD_PANEL_PRESET: chosen
   bool dev_preset_opened_ = false;         // and the panel opened for it
   double edited_at_ = -100, told_at_ = 0;
+  double skip_asked_ = -100;  // ours: "Skip to the next map" pressed once
   int row_ = 0, drag_ = -1;
   int typing_ = -1;       // the row whose value is typed in
   std::string typed_;
@@ -1129,8 +1205,10 @@ void NoteJoined(const std::string& address) {
     std::lock_guard lock(g_mutex);
     g_joined = address;
     g_status.classic = false;
+    g_skip = MapSkip{}, g_skip_sends = 0;
   }
   if (address.empty()) g_classic_world = false;
+  g_joined_near = false;  // ours
   g_joined_reborn = false, g_joined_event = false;  // (the join's SetJoinedReborn and SetJoinedEvent follow)
   if (!address.empty()) StartOnce();
 }
@@ -1156,6 +1234,9 @@ void SetJoinedEvent(bool event) {
 }
 
 bool JoinedEvent() { return g_joined_event.load(); }
+
+void SetJoinedNear(bool near_by) { g_joined_near = near_by; }
+bool JoinedNear() { return g_joined_near.load(); }
 
 std::string JoinedHost() {
   std::lock_guard lock(g_mutex);
@@ -1190,6 +1271,18 @@ void Request(const Settings& settings, unsigned touched) {
 void BackToNightOps() {
   std::lock_guard lock(g_mutex);
   g_back_sends = 3, g_have_request = false, g_request_touched = 0;
+}
+
+MapSkip CurrentMapSkip() {
+  std::lock_guard lock(g_mutex);
+  return Now() - g_skip_at > 10.0 ? MapSkip{} : g_skip;
+}
+void SkipMap() {
+  static std::mt19937 number{std::random_device{}()};
+  std::lock_guard lock(g_mutex);
+  g_skip_id = std::max<uint32_t>(1, uint32_t(number())), g_skip_sends = 3;
+  g_skip.coming = true;
+  REXLOG_INFO("BF world: the admin skips to the next map ({})", g_skip.next);
 }
 
 bool AdminPanelOpen() { return g_panel && g_panel->open.load(); }

@@ -50,6 +50,16 @@
     return -1;
   }
 
+  // Ours: the map that is played. The one the player joined for was named, so the name was wrong after every change of map
+  // and when the server list was behind. The level itself says which of the four it is; the list and the join only add the
+  // name of a map made from it (Wake Island Frozen) or of a custom map.
+  std::string MapPlayed(const ServerInfo* sv) {
+    const std::string level = MapOfLevel(), custom = maps::LoadedMapId();
+    for (const std::string& name : {sv ? sv->map : std::string(), joining_map_})
+      if (!custom.empty() ? !name.empty() && MapIndexOf(name) < 0 : !level.empty() && (name == level || name.rfind(level + " ", 0) == 0)) return name;
+    return !custom.empty() ? custom : !level.empty() ? level : joining_map_.empty() ? "Wake Island" : joining_map_;
+  }
+
   // The field report: the server, its map and movement, the time in the field, the squad, the comms and their keys,
   // the last chat lines, a private match hosted here.
   static constexpr const char* kPausePages[3] = {"map", "field report", "medals"};
@@ -135,7 +145,7 @@
       }
     }
     // A private match hosted on this PC: its players, its reach, the address for friends (Y copies it).
-    if (pm_hosting_ && pm_joining_) {
+    if (pm_hosting_ && pm_joining_ && !pm_offline_) {  // (ours: nobody can join a match of Offline with Bots)
       const bf1943::PrivateMatchStatus& pm = pm_status_;
       y += st(4);
       rule((pm.players == 1 ? TRF("HOSTED ON THIS PC \xC2\xB7 {} PLAYER", pm.players)
@@ -399,7 +409,7 @@
     {
       float x = lst.P(56, 0).x;
       const float y = lst.P(0, 38).y;
-      const bool reborn = sv && sv->reborn_ops;
+      const bool reborn = pm_hosting_ ? OwnHour() != JoinHour::kOriginal : sv && sv->reborn_ops;  // ours: a match of one's own has no such line
       d->AddRectFilled(ImVec2(x, y + st(3.5f)), ImVec2(x + st(6), y + st(9.5f)), reborn ? fm::kCyan : kit::glass::kYellow, st(1));
       x += st(10);
       const std::string kind = reborn ? TR("Reborn Operations") : TR("Classic");
@@ -487,7 +497,7 @@
         RowIcon(d, st, icon, ImVec2(a.x + st(24), (a.y + b.y) * 0.5f), big ? st(10.5f) : st(9), warn ? fm::kRedText : fm::kText2);
         std::string note;
         if (i == kPauseSuicide) note = TR("Respawn at a flag");
-        else if (i == kPauseExit) note = pm_hosting_ ? TR("Ends your custom match") : TR("To the main menu");
+        else if (i == kPauseExit) note = pm_hosting_ ? TR("Ends your custom match") : bf::reborn::split_screen::second() ? TR("Player 1 plays on") : TR("To the main menu");
         else if (i == kPauseSquad)
           note = comms::Squad() > 0 ? Sentence(TRF("{} SQUAD", squads::Shown(comms::Team(), comms::Squad() - 1))) : TR("No squad");
         else if (i == kPauseTeam) note = TR("To the other side");
@@ -579,7 +589,7 @@
                     "REBORN");
     std::vector<ServerInfo> keep;
     const ServerInfo* sv = JoinedServer(keep);
-    const std::string map = joining_map_.empty() ? "Wake Island" : joining_map_;
+    const std::string map = MapPlayed(sv);
     const int minutes = match_began_ > 0 ? int((ImGui::GetTime() - match_began_) / 60) : 0;
     if (kit::kNewUi) return PauseNewUi(d, io, in, st, lst, rst, sv, map, minutes);
     const bool edit = MenuChrome(d, io, rst, TRF("MATCH RUNNING \xC2\xB7 {} MIN IN THE FIELD", minutes), true, false);
@@ -732,7 +742,9 @@
       const int r = PauseCard(d, io, st, in, clicked >= 0, exit ? TR("EXIT GAME") : TR("REDEPLOY"),
                               exit ? TR("LEAVE THIS MATCH?") : TR("REDEPLOY NOW?"),
                               exit ? (pm_hosting_ ? TR("You go back to the main menu, and your custom match ends for everyone in it.")
-                                                  : TR("You go back to the main menu. Your score in this round stays with the server."))
+                                      : bf::reborn::split_screen::second()  // ours
+                                          ? TR("Player 1 plays on, and you can come back at any time. Your score in this round stays with the server.")
+                                          : TR("You go back to the main menu. Your score in this round stays with the server."))
                                    : TR("Your soldier leaves the field and you pick a new spawn point. It counts as a death."),
                               TR("YES"), kit::Button::kA, TR("NO"), kit::Button::kB);
       if (r == 1) {

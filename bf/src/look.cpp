@@ -40,6 +40,9 @@
 #include <string>
 #include <vector>
 
+#include <bf/reborn/pads_now.h>
+#include <bf/reborn/seat_look.h>
+#include <bf/reborn/stick_look.h>
 #include <native_x_renderer/native_x_renderer.h>
 #include <rex/cvar.h>
 #include "seat_info.h"
@@ -74,6 +77,9 @@ REXCVAR_DEFINE_DOUBLE(bf_mouse_zoom_sensitivity, 100.0, "BF1943/Controls",
 REXCVAR_DEFINE_BOOL(bf_vehicle_free_look, true, "BF1943/Controls",
                     "In seats without a gun or turret (drivers, passengers) the mouse turns the view like on foot, one "
                     "to one, and it stays where it is left (false: the mouse pushes the game's free look stick)");
+REXCVAR_DEFINE_DOUBLE(bf_vehicle_look_rest, 1.0, "BF1943/Controls",
+                      "First person in such a seat: the mouse turns the head as far as the controller's stick does, and so "
+                      "many seconds after it last moved the head turns back ahead (0: it stays where it is left)");
 REXCVAR_DEFINE_BOOL(bf_look_tick_clock, true, "BF1943/Controls",
                     "Camera turning: each game tick takes its own tick's share of the controller's turn, whatever the "
                     "frame rate (false: the turn up to the last frame, uneven when frames and ticks differ)");
@@ -86,6 +92,25 @@ REXCVAR_DEFINE_BOOL(bf_mouse_raw, true, "BF1943/Controls",
                     "(false: macOS's pointer speed and acceleration apply)");
 #endif
 REXCVAR_DECLARE(double, bf_camera_sensitivity);  // input_settings.cpp
+// Ours: the controller while aiming, and the Reborn controller input (docs/r2d/controller.md of the decomp).
+REXCVAR_DEFINE_DOUBLE(bf_camera_zoom_sensitivity, 100.0, "BF1943/Controls",
+                      "Right stick sensitivity while aiming down sights, on top of the camera's, 25 to 500 (%)");
+REXCVAR_DEFINE_DOUBLE(bf_camera_scope_sensitivity, 100.0, "BF1943/Controls",
+                      "Right stick sensitivity through a scope, on top of the camera's, 25 to 500 (%)");
+REXCVAR_DEFINE_DOUBLE(bf_camera_vertical_scale, 100.0, "BF1943/Controls",
+                      "Reborn controller input: up and down against left and right, 50 to 200 (%)");
+REXCVAR_DEFINE_INT32(bf_stick_curve, 2, "BF1943/Controls",
+                     "Reborn controller input: how the turn grows with the push. 0 linear, 1 standard, 2 precise");
+REXCVAR_DEFINE_DOUBLE(bf_turn_boost, 40.0, "BF1943/Controls",
+                      "Reborn controller input: so much faster while the stick is held at its edge, 0 to 100 (%)");
+REXCVAR_DEFINE_INT32(bf_gyro, 0, "BF1943/Controls", "Turning the controller turns the camera: 0 off, 1 while aiming, 2 always");
+REXCVAR_DEFINE_DOUBLE(bf_gyro_sensitivity, 200.0, "BF1943/Controls",
+                      "The camera's turn for the controller's own, 50 to 600 (%, 100 is the same angle)");
+REXCVAR_DECLARE(bool, bf_controller_reborn);  // input_settings.cpp
+REXCVAR_DECLARE(bool, bf_aim_assist);         // below
+namespace bf1943 {
+bool LookStickNow(const bf::reborn::PadNow& pad, bf::reborn::Push& out);  // input_settings.cpp
+}
 namespace bf1943 {
 double VehicleCameraGain();  // input_settings.cpp: the controller's camera gain in a vehicle's seat, 0 on foot
 }
@@ -213,6 +238,23 @@ double CameraGain() {
   return std::clamp(REXCVAR_GET(bf_camera_sensitivity), 25.0, 300.0) / 100.0;
 }
 
+// Ours: how much a zoom narrows the view, 1 without one (the tangents of half the angles, as MouseZoom).
+double ZoomRatio(double hip) {
+  const double cur = bf1943::g_game_fov.load(std::memory_order_relaxed);
+  if (!(cur > 0.01 && hip > 0.01 && cur < 3.1 && hip < 3.1)) return 1.0;
+  return std::clamp(std::tan(cur * 0.5) / std::tan(hip * 0.5), 0.02, 1.0);
+}
+// The player's aiming sensitivity: the sights' own, a scope's own, and between the two while a scope is brought up.
+double AimingGain(double ratio) {
+  const double sight = std::clamp(REXCVAR_GET(bf_camera_zoom_sensitivity), 25.0, 500.0) / 100.0;
+  const double scope = std::clamp(REXCVAR_GET(bf_camera_scope_sensitivity), 25.0, 500.0) / 100.0;
+  const double part = std::clamp((0.75 - ratio) / 0.25, 0.0, 1.0);
+  return sight + (scope - sight) * part;
+}
+// The Reborn controller input's own share while aiming: a stick held at its edge follows a running man at the distance
+// that a sight is made for. The console's is 0.2.
+constexpr double kStickAimShare = 0.4, kStickAimBlend = 0.12;
+
 #if defined(BF_DEV_TOOLS)
 bool DevLog() {
   static const bool on = std::getenv("BF_DEV_LOOK") != nullptr;
@@ -291,6 +333,7 @@ struct State {
   double hip_fov = 0;
 #if defined(BF_DEV_TOOLS)
   double dbg_blend = 0;  // BF_DEV_LOOK: the zoom fields as the last aim update saw them
+  bool dbg_stick_log = false;
   int dbg_flag54 = 0, dbg_zoom_flag = 0;
   double dbg_now_deg = 0, dbg_own_deg = 0;  // the field of view controller's +0x30 and +0x28
 #endif
@@ -301,6 +344,7 @@ struct State {
   uint64_t read_update = ~0ull, read_frame = 0;  // PrepareAim: the client update and our frame its readers share
   Clock::time_point read_at{};
   uint64_t foot_camera_frame = ~0ull >> 1;  // the last frame the on foot camera controller ran (kFootCameraCaller)
+  Clock::time_point foot_camera_at{};       // and that frame's time
   uint64_t ticks_total = 0;  // BF_DEV_CAMFRAMES
   Clock::time_point last_aim{};   // last aim update
   Clock::time_point tick_at{};    // the frame time of the last aim update
@@ -310,6 +354,14 @@ struct State {
   // Turn not yet handed to the game: the mouse part (radians) and the stick's speed (radians a second).
   double mouse_yaw = 0, mouse_pitch = 0;
   double rate_yaw = 0, rate_pitch = 0;
+  // Ours, the Reborn controller input: the stick is read for each frame, not once a tick, and its turn is kept here in
+  // place of rate_yaw and rate_pitch. `reborn` as the last aim update found it: on foot with the setting on.
+  bf::reborn::StickLook stick;
+  bf::reborn::Blend aiming;
+  bool reborn = false;
+  double push = 0;             // this frame's, after the dead zones
+  double assist_slows = 1.0;   // the game's aim assist slows the turn over an enemy
+  double game_sensitivity = 1.0;
   // This frame's offsets for the getters.
   double off_yaw = 0, off_pitch = 0;
   // Pitch limits and the zoom's scale from the last aim update.
@@ -397,7 +449,9 @@ class Listener : public rex::ui::WindowInputListener {
     if (ScriptedRun()) return;
 #endif
     if (!e.scroll_y() || !MouseLook() || bf1943::GameMenuOpen() || bf1943::comms::Typing()) return;
-    bf1943::WheelNotch(e.scroll_y() > 0 ? 1 : -1);
+    // Ours: a touch pad and a wheel without notches send one notch in many small steps, and each counted as a whole one.
+    static bf::reborn::WheelNotches wheel;
+    if (const int notch = wheel.add(e.scroll_y())) bf1943::WheelNotch(notch);
   }
 };
 Listener g_listener;
@@ -494,9 +548,15 @@ void LookFrame() {
 #endif
   const double dx = g.raw_dx, dy = g.raw_dy;
   g.raw_dx = g.raw_dy = 0;
+  // Ours: the controller as it is now. Asked for in vehicles and menus too, so that the gyro's turn meanwhile is not kept.
+  const bool reborn = g.reborn && REXCVAR_GET(bf_look) && REXCVAR_GET(bf_controller_reborn);
+  const int gyro = REXCVAR_GET(bf_gyro);
+  bf::reborn::PadNow pad;
+  const bool held = reborn && bf::reborn::pad_now(gyro != 0, pad);
   if (!REXCVAR_GET(bf_look) || g.vehicle_pad_seated || !Alive(g, now) || menu) {
     g.mouse_yaw = g.mouse_pitch = g.off_yaw = g.off_pitch = 0;
     g.rate_yaw = g.rate_pitch = 0;
+    g.stick.reset(), g.aiming.reset(), g.push = 0;
     return;
   }
   g.pad_moves.clear();  // on foot the mouse turns the soldier, not the stick
@@ -506,13 +566,46 @@ void LookFrame() {
   g.mouse_yaw += dx * k;
   g.mouse_pitch += -dy * k * (REXCVAR_GET(bf_mouse_invert_y) ? -1.0 : 1.0);
   const double el = std::min(std::chrono::duration<double>(now - g.tick_at).count(), kMaxStep);
-  g.off_yaw = g.mouse_yaw + g.rate_yaw * el;
+  if (reborn) {  // ours
+    bf::reborn::Push push;
+    if (!LookStickNow(pad, push)) push = {};
+    g.push = push.length();
+    if (g.stick.stopped()) push = {};
+    bf::reborn::StickFeel feel;
+    const int curve = REXCVAR_GET(bf_stick_curve);
+    feel.curve = curve == 0 ? bf::reborn::kCurveLinear : curve == 2 ? bf::reborn::kCurvePrecise : bf::reborn::kCurveStandard;
+    feel.pitch *= std::clamp(REXCVAR_GET(bf_camera_vertical_scale), 50.0, 200.0) / 100.0;
+    feel.boost = std::clamp(REXCVAR_GET(bf_turn_boost), 0.0, 100.0) / 100.0;
+    const double step = std::min(since, kMaxStep), ratio = g.zooming ? ZoomRatio(g.hip_fov) : 1.0;
+    const double aim = g.aiming.step(g.zooming, step, kStickAimBlend);
+    const double scale = CameraGain() * ratio * (1.0 + (kStickAimShare * AimingGain(ratio) - 1.0) * aim) * g.assist_slows * g.game_sensitivity;
+    bf::reborn::Turn moved;
+    if (held && pad.has_gyro && !g.stick.stopped() && (gyro == 2 || (gyro == 1 && g.zooming))) {
+      const double k = std::clamp(REXCVAR_GET(bf_gyro_sensitivity), 50.0, 600.0) / 100.0 * ratio;
+      moved = {pad.moved.yaw * k, pad.moved.pitch * k};
+    }
+    g.stick.frame(now, g.stick.speed(push, feel, scale, g.zooming, step), moved);
+  }
+  const bf::reborn::Turn stick = g.stick.ahead();
+  g.off_yaw = g.mouse_yaw + g.rate_yaw * el + stick.yaw;
   // The pitch stays inside the limits; mouse movement past a limit is dropped.
-  const double want = g.pitch_now + g.mouse_pitch + g.rate_pitch * el;
+  const double want = g.pitch_now + g.mouse_pitch + g.rate_pitch * el + stick.pitch;
   const double got = ClampPitch(g, want);
-  g.mouse_pitch -= want - got;
+  if (g.stick.idle())
+    g.mouse_pitch -= want - got;
+  else
+    g.stick.drop_pitch(want - got);
   g.off_pitch = got - g.pitch_now;
 #if defined(BF_DEV_TOOLS)
+  // BF_DEV_STICK=1: the first picture whose view turns, for the time from a push to it. For both controller inputs.
+  if (static const bool log = std::getenv("BF_DEV_STICK") != nullptr; log) {
+    static double last = 0;
+    static bool turning = false;
+    const double view = g.wrote_yaw + g.off_yaw, by = std::fabs(AngleDiff(view, last));
+    last = view;
+    if (by > 1e-4 && !turning) REXLOG_INFO("BF stick: the view begins to turn, {:.3f} deg", by * 180.0 / kPi);
+    turning = by > 1e-4;
+  }
   g.frames++;
   g.counts += dx / Density(g);
   g.count_y += dy / Density(g);
@@ -527,6 +620,7 @@ bool VehicleMouseInverted();  // vehicle_mouse.cpp: Mouse vertical in vehicles (
 bool AirLookInverted();       // plane_mouse.cpp: Free-Look's own up and down in a plane (never Invert vehicle's)
 bool GameVerticalLookInverted();  // game_menu.cpp: the game's own Vertical look (it negates the stick's y in vehicles)
 bool TickBlendVehicleView();                                                             // tick_blend.cpp
+int FirstPersonView();  // fov.cpp: 1 first person, 0 an outside view, -1 not known
 void NoteSeatLook(double dx, double dy);                                                 // native_input.cpp
 
 // Vehicle free look (bf_vehicle_free_look): the view's turn from where the game points it, yaw right and pitch up in
@@ -667,6 +761,7 @@ void LookPad(uint8_t* gamepad, bool seated) {
     if (std::max(std::fabs(axis(8)), std::fabs(axis(10))) > 0.3f &&
         std::chrono::duration<double>(now - g.vehicle_moved).count() > 0.25) {
       g_free_yaw.store(0.0), g_free_pitch.store(0.0), g_free_at.store(0);
+      bf::reborn::seat_look_let_go();
       return;
     }
     const double k = kRadiansPerCount * std::clamp(REXCVAR_GET(bf_mouse_vehicle_sensitivity), 0.05, 10.0) / d;
@@ -675,6 +770,20 @@ void LookPad(uint8_t* gamepad, bool seated) {
     SeatInfo look_seat;
     const bool air = LocalSeat(look_seat) && (look_seat.kind == SeatKind::kPlane || look_seat.kind == SeatKind::kBomber);
     const double iy = (air ? AirLookInverted() : VehicleMouseInverted()) ? -1.0 : 1.0;
+    // First person in a jeep, a landing boat or as a passenger (TekRantGaming, 30 Dec 2026: "the orbit camera is still
+    // enabled as if you were in the external third person view"): the head turns, as far as the controller's stick turns
+    // it, and the game draws all of it. The picture's own turn below is the outside view's, all the way round.
+    static int first_person = 0;  // the game's last word on it; it has none for a moment now and then
+    if (const int first = FirstPersonView(); first >= 0) first_person = first;
+    if (first_person == 1 && !g_free_hold && !air) {
+      constexpr double kDegrees = 360.0 / kTwoPi;
+      if (bf::reborn::seat_look_turned(pdx * k * kDegrees, -pdy * k * iy * kDegrees, REXCVAR_GET(bf_vehicle_look_rest))) {
+        g_free_yaw.store(0.0), g_free_pitch.store(0.0), g_free_at.store(0);
+        return;
+      }
+    } else {
+      bf::reborn::seat_look_let_go();
+    }
     double yaw = g_free_yaw.load(), pitch = g_free_pitch.load();
     if (std::isfinite(pdx)) yaw = std::remainder(yaw + pdx * k, kTwoPi);
     if (std::isfinite(pdy)) pitch = std::clamp(pitch - pdy * k * iy, -kFreePitch, kFreePitch);
@@ -817,20 +926,42 @@ REX_HOOK_RAW(sub_822B0B18) {
   }
 #endif
 
-  // The game's own turn this update.
-  const double turn_yaw = AngleDiff(yaw1, yaw0) * CameraGain(), turn_pitch = (pitch1 - pitch0) * CameraGain();
+  // The game's own turn this update. Ours: aiming has a sensitivity of its own.
+  const bool vehicle = bf1943::VehicleCameraGain() > 0.0;
+  const double gain = CameraGain() * (g.zooming && !vehicle ? AimingGain(ZoomRatio(g.hip_fov)) : 1.0);
+  const double turn_yaw = AngleDiff(yaw1, yaw0) * gain, turn_pitch = (pitch1 - pitch0) * gain;
+  // Ours: with the Reborn controller input the frames' own turn takes the place of the game's (LookFrame). The game
+  // gives the stick no turn while it holds the player still, and then the frames give none either.
+  // The game's own sensitivity (its options): 1.25 at 50%, where it starts.
+  if (const double own = LoadF(base, input + 0x20); std::isfinite(own) && own > 0) g.game_sensitivity = std::clamp(own / 1.25, 0.1, 4.0);
+  g.assist_slows = REXCVAR_GET(bf_aim_assist) ? g.zoom : 1.0;
+  const double game_push = std::max(std::fabs(LoadF(base, input + 0xC)), std::fabs(LoadF(base, input + 0x10)));
+  g.stick.tick(game_push > 1e-3, g.push);
+  g.reborn = REXCVAR_GET(bf_controller_reborn) && !vehicle && !g.stick.from_elsewhere();
 #if defined(BF_DEV_TOOLS)
+  // BF_DEV_STICK=1: each update of a pushed stick, what the game made of it and what the frames did.
+  static const bool stick_log = std::getenv("BF_DEV_STICK") != nullptr;
+  if (stick_log && (game_push > 1e-3 || g.push > 0))
+    REXLOG_INFO("BF stick: game sees {:.3f} {:.3f}, scale {:.3f}, sensitivity {:.3f}, assist {:.3f}, dt {:.4f}, turns {:.1f} "
+                "{:.1f} deg/s; ours {} push {:.3f} zooming {} ratio {:.3f} ahead {:.3f} deg, stopped {}",
+                LoadF(base, input + 0xC), LoadF(base, input + 0x10), LoadF(base, input + 0x1C), LoadF(base, input + 0x20),
+                g.zoom, dt, dt > 0 ? turn_yaw / dt * 180.0 / kPi : 0.0, dt > 0 ? turn_pitch / dt * 180.0 / kPi : 0.0,
+                g.reborn, g.push, g.zooming, ZoomRatio(g.hip_fov), g.stick.ahead().yaw * 180.0 / kPi, g.stick.stopped());
+#endif
+#if defined(BF_DEV_TOOLS)
+  g.dbg_stick_log = stick_log && g.push > 0;
   g.game_turn += turn_yaw;
   g.game_pitch += turn_pitch;
 #endif
   if (!REXCVAR_GET(bf_look) || bf1943::GameMenuOpen()) {
     // The Xbox 360's turning, scaled by the camera sensitivity.
-    if (CameraGain() != 1.0) {
+    if (gain != 1.0) {
       StoreF(base, aim + 8, float(Wrap(yaw0 + turn_yaw)));
       StoreF(base, aim + 0xC, float(std::clamp(pitch0 + turn_pitch, lo, hi)));
     }
     g.wrote = false;
     g.mouse_yaw = g.mouse_pitch = g.rate_yaw = g.rate_pitch = g.off_yaw = g.off_pitch = 0;
+    g.stick.reset();
     return;
   }
   // The game set the aim itself since our last update (a spawn, leaving a vehicle): start again from its value.
@@ -838,6 +969,7 @@ REX_HOOK_RAW(sub_822B0B18) {
   if (fresh || moved || !g.frame_valid) {
     g.mouse_yaw = g.mouse_pitch = g.off_yaw = g.off_pitch = 0;
     g.rate_yaw = g.rate_pitch = 0;
+    g.stick.reset();
   }
   // Hand the frames' turn since the last update to the game in place of its own, and turn at the game's new speed
   // from now on.
@@ -866,9 +998,19 @@ REX_HOOK_RAW(sub_822B0B18) {
     // FPS) every update ran past the two ticks, started again from the frame, and the stick turned 13% fast.
     const double out = 2.0 * std::max(dt, std::min(g.frame_gap, kMaxStep));
     if (ahead <= out && ahead >= -out) next_tick_at = at, el = dt;
+    // Ours: this clock keeps whatever distance it had from the pictures, up to two ticks, and a shot goes where the game
+    // aims, not where the view is. With the Reborn controller input it draws near the picture, a twelfth each tick.
+    if (g.reborn && next_tick_at == at)
+      next_tick_at -= std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(ahead / 12.0));
   }
-  const double give_yaw = g.mouse_yaw + g.rate_yaw * std::max(el, 0.0);
-  const double give_pitch_want = pitch0 + g.mouse_pitch + g.rate_pitch * std::max(el, 0.0);
+  const bool stick_rested = g.reborn && g.stick.idle();
+  const bf::reborn::Turn stick = g.stick.take(next_tick_at);  // nothing with the Classic controller input
+#if defined(BF_DEV_TOOLS)
+  if (g.dbg_stick_log)
+    REXLOG_INFO("BF stick: gave {:.3f} deg, the view is {:.3f} ahead now", stick.yaw * 180.0 / kPi, g.stick.ahead().yaw * 180.0 / kPi);
+#endif
+  const double give_yaw = g.mouse_yaw + g.rate_yaw * std::max(el, 0.0) + stick.yaw;
+  const double give_pitch_want = pitch0 + g.mouse_pitch + g.rate_pitch * std::max(el, 0.0) + stick.pitch;
   const double new_yaw = Wrap(yaw0 + give_yaw), new_pitch = std::clamp(give_pitch_want, lo, hi);
   // The view as the getters gave it since the last frame (the game's value plus the offset), kept: what the game did
   // not take stays in the offset.
@@ -905,10 +1047,10 @@ REX_HOOK_RAW(sub_822B0B18) {
     g.off_yaw = view_yaw_off - AngleDiff(g.wrote_yaw, Wrap(yaw0 + give_yaw));  // (the float store's rounding)
     g.off_pitch = ClampPitch(g, view_pitch) - g.wrote_pitch;
   }
-  g.tick_at = next_tick_at;
+  g.tick_at = stick_rested ? g.frame_at : next_tick_at;  // nothing to hand over: the next push starts at the picture
   g.pitch_now = g.wrote_pitch;
-  g.rate_yaw = dt > 1e-4 ? turn_yaw / dt : 0.0;
-  g.rate_pitch = dt > 1e-4 ? turn_pitch / dt : 0.0;
+  g.rate_yaw = dt > 1e-4 && !g.reborn ? turn_yaw / dt : 0.0;
+  g.rate_pitch = dt > 1e-4 && !g.reborn ? turn_pitch / dt : 0.0;
 #if defined(BF_DEV_TOOLS) && defined(_WIN32)
   // BF_DEV_WATCH=<aim updates>[:<offset>[:char]]: a hardware watch on the aim's yaw (offset 8, or the offset given in
   // hex; with "char", in the soldier's movement object) for 3 seconds: every function that reads or writes it.
@@ -1203,6 +1345,7 @@ void DevAimNan(const uint8_t* base, uint32_t entity, uint32_t out, const char* r
 // along the walk. Done only in the camera before, the gun read the matrix a frame behind, or the game's own tick
 // values on tick frames, and shook against the view (TekRantGaming, third watched test: "the first person hands with the gun
 // still significantly shakes"). Returns whether it rebuilt.
+std::atomic<uint64_t> g_aim_built{~0ull};  // ours: the client update it was last built anew in (AimBuiltUpdate)
 bool PrepareAim(PPCContext& ctx, uint8_t* base, uint32_t entity, const char* reader) {
   bool refresh = false;
   {
@@ -1274,6 +1417,7 @@ bool PrepareAim(PPCContext& ctx, uint8_t* base, uint32_t entity, const char* rea
     __imp__sub_822047F8(ctx, base);
     ctx = saved;
     SanitizeAimPads(base, entity);
+    g_aim_built.store(bf1943::ClientUpdates(), std::memory_order_relaxed);  // ours
   }
 #if defined(BF_DEV_TOOLS)
   if (refresh) DevAimNan(base, entity, 0, reader, "after the rebuild");
@@ -1638,7 +1782,7 @@ REX_HOOK_RAW(sub_82201188) {
 #endif
   if (uint32_t(ctx.lr) == kFootCameraCaller && entity) {
     std::lock_guard lock(g.mutex);
-    if (entity == g.entity) g.foot_camera_frame = g.frame_id;
+    if (entity == g.entity) g.foot_camera_frame = g.frame_id, g.foot_camera_at = g.frame_at;
   }
   const uint32_t out = ctx.r4.u32;
   __imp__sub_82201188(ctx, base);
@@ -1826,8 +1970,13 @@ namespace bf1943 {
 // or in a menu it does not). For the developer vehicle seeker (auto_join.cpp).
 bool LocalOnFoot() {
   std::lock_guard lock(g.mutex);
-  return g.entity && g.frame_id - g.foot_camera_frame <= 3;
+  // Or in the last 100 ms, three frames of the game's own 30 a second: under another camera (the free one, a
+  // benchmark's) it runs only with the game's steps, and above 120 frames a second the player counted as dead
+  // between two of them: the deploy screen's pointer and the squads' bar came and went.
+  return g.entity && (g.frame_id - g.foot_camera_frame <= 3 || g.frame_at - g.foot_camera_at < std::chrono::milliseconds(100));
 }
+
+uint64_t AimBuiltUpdate() { return g_aim_built.load(std::memory_order_relaxed); }  // ours: for tick_blend.cpp
 
 // The local soldier sits in a vehicle (any seat).
 bool LocalSeated(const uint8_t* base) {
@@ -1845,6 +1994,18 @@ void DevLookTurn(double yaw, double pitch) {
   g.raw_dy += pitch / kRadiansPerCount * d;
 }
 #endif
+
+// ours: the local soldier as the game's player object names it (native_input.cpp, at each input mapping). The yaw getter's
+// hook above learns it only from a soldier whose view turns, and in a vehicle's gunner and passenger seats none does. A life
+// that began there, by a spawn on a squad mate, had no soldier here, or still the dead one, whose memory held other things
+// by then. Neither says "in a vehicle", so the deploy screen counted as open: the mouse, the keys and Escape did nothing for
+// as long as the player sat there (a jeep on Guadalcanal, in both programs, 24 Dec 2026).
+void NoteLocalSoldier(uint32_t entity) {
+  std::lock_guard lock(g.mutex);
+  if (entity == g.entity) return;
+  REXLOG_INFO("BF look: the player's soldier is {:08X} (it was {:08X})", entity, g.entity);
+  g.entity = entity;
+}
 
 // The local soldier's entity (the yaw getter's self - 288), 0 before the first.
 uint32_t LocalSoldierEntity() {

@@ -525,6 +525,7 @@
 
   void NpFinish() {  // the page done: the setup's question (the rest of it, or the menu), or back where it was opened from
     np_pending_save_ = false;
+    if (first_on_ && page_ == Page::kSetup) return FirstNamed();  // ours: on to voice chat
     if (name_setup_ && NameProtected() && OldStatsOpen(Career())) {
       settle_until_ = ImGui::GetTime() + 0.25;
       OpenOldStats(true);  // the old PlayStation 3 or Xbox 360 record, with Skip; then the question below (OldLeave)

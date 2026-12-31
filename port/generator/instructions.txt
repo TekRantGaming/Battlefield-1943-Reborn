@@ -1,0 +1,945 @@
+# The instructions of the console's processor (PowerPC with VMX128) that Battlefield 1943 uses, and the C++ each one
+# becomes. Read by ppc.py (names, bits, operands) and translate.py (C++ lines).
+#
+# An entry is one line for each name that shares the C++, "name  bits  mask  operands", and the C++ lines behind a tab.
+# Names with an empty line after them become nothing. In the lines:
+#
+#   {0} {1} ...     the operands: a register's name in the C++ (r31 when the function keeps it to itself, else ctx.r3),
+#                   or a number
+#   {at}            the address of a load or store: "ctx.r1.u32 + 8" or "r11.u32 + r9.u32"
+#   {next} {base}   the same for the forms that also move the base register, and that register
+#   {load32} ...    REX_LOAD_U32, or its form for the stack (the base is r1) and for the hardware's registers
+#   ?line           instead of the other lines, when a value that was just written to the stack is still at hand: {held}
+#   .line           only in the forms whose name ends in a dot, which compare the result with 0
+#   =fpu =vmx       how the processor must treat tiny numbers here: kept for the FPU, by VSCR for the vectors
+#   =when test      the lines after it are for operands o[0], o[1] ... that pass the test
+#   =let name = x   a number worked out from the operands
+#   =each n         the line n times, {i} = 0, 1 ...
+#
+# Not here: the branches, and the ten that translate.py writes itself (mfcr mfocrf mtcr mtfsf, the traps, vupkd3d128).
+#
+# The C++ lines follow the builders of ReXGlue SDK 0.12, BSD 3 Clause: see LICENSE-ReXGlue.
+
+# whole numbers
+add          7C000214 FC0007FF RT RA RB
+add.         7C000215 FC0007FF RT RA RB
+	{0}.u64 = {1}.u64 + {2}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+addc         7C000014 FC0007FF RT RA RB
+	xer.ca = {1}.u32 + {2}.u32 < {1}.u32;
+	{0}.u64 = {1}.u64 + {2}.u64;
+adde         7C000114 FC0007FF RT RA RB
+	temp.u8 = ({1}.u32 + {2}.u32 < {1}.u32) | ({1}.u32 + {2}.u32 + xer.ca < xer.ca);
+	{0}.u64 = {1}.u64 + {2}.u64 + xer.ca;
+	xer.ca = temp.u8;
+addme        7C0001D4 FC00FFFF RT RA
+	temp.u8 = ({1}.u32 + 0xFFFFFFFFu < {1}.u32) | ({1}.u32 + 0xFFFFFFFFu + xer.ca < xer.ca);
+	{0}.u64 = {1}.u64 + xer.ca + 0xFFFFFFFFFFFFFFFFull;
+	xer.ca = temp.u8;
+addze        7C000194 FC00FFFF RT RA
+addze.       7C000195 FC00FFFF RT RA
+	temp.s64 = {1}.s64 + xer.ca;
+	xer.ca = temp.u32 < {1}.u32;
+	{0}.s64 = temp.s64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+li           38000000 FC1F0000 RT SI
+	{0}.s64 = {1};
+lis          3C000000 FC1F0000 RT SISIGNOPT
+	{0}.s64 = {high};
+	=let high = signed(o[1] << 16)
+addi         38000000 FC000000 RT RA0 SI
+	{0}.s64 = {1}.s64 + {2};
+addis        3C000000 FC000000 RT RA0 SISIGNOPT
+	{0}.s64 = {1}.s64 + {high};
+	=let high = signed(o[2] << 16)
+addic        30000000 FC000000 RT RA SI
+addic.       34000000 FC000000 RT RA SI
+	xer.ca = {1}.u32 > {limit};
+	{0}.s64 = {1}.s64 + {2};
+	=let limit = ~o[2] & 0xFFFFFFFF
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+subf         7C000050 FC0007FF RT RA RB
+subf.        7C000051 FC0007FF RT RA RB
+	{0}.u64 = {2}.u64 - {1}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+subfc        7C000010 FC0007FF RT RA RB
+subfc.       7C000011 FC0007FF RT RA RB
+	xer.ca = {2}.u32 >= {1}.u32;
+	{0}.u64 = {2}.u64 - {1}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+subfe        7C000110 FC0007FF RT RA RB
+subfe.       7C000111 FC0007FF RT RA RB
+	temp.u8 = (~{1}.u32 + {2}.u32 < ~{1}.u32) | (~{1}.u32 + {2}.u32 + xer.ca < xer.ca);
+	{0}.u64 = ~{1}.u64 + {2}.u64 + xer.ca;
+	xer.ca = temp.u8;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+subfic       20000000 FC000000 RT RA SI
+	xer.ca = {1}.u32 <= {limit};
+	{0}.u64 = static_cast<u64>({2}) - {1}.u64;
+	=let limit = o[2] & 0xFFFFFFFF
+subfze       7C000190 FC00FFFF RT RA
+subfze.      7C000191 FC00FFFF RT RA
+	temp.u8 = ~{1}.u32 + xer.ca < ~{1}.u32;
+	{0}.u64 = ~{1}.u64 + xer.ca;
+	xer.ca = temp.u8;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+neg          7C0000D0 FC00FFFF RT RA
+neg.         7C0000D1 FC00FFFF RT RA
+	{0}.s64 = static_cast<i64>(-{1}.u64);
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+mulli        1C000000 FC000000 RT RA SI
+	{0}.s64 = static_cast<i64>({1}.u64 * static_cast<u64>({2}));
+mullw        7C0001D6 FC0007FF RT RA RB
+mullw.       7C0001D7 FC0007FF RT RA RB
+	{0}.s64 = static_cast<i64>({1}.s32) * static_cast<i64>({2}.s32);
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+mulld        7C0001D2 FC0007FF RT RA RB
+	{0}.s64 = static_cast<i64>({1}.u64 * {2}.u64);
+mulhw        7C000096 FC0007FF RT RA RB
+	{0}.s64 = (static_cast<i64>({1}.s32) * static_cast<i64>({2}.s32)) >> 32;
+mulhwu       7C000016 FC0007FF RT RA RB
+	{0}.u64 = (static_cast<u64>({1}.u32) * static_cast<u64>({2}.u32)) >> 32;
+mulhd        7C000092 FC0007FF RT RA RB
+	{0}.s64 = static_cast<i64>((static_cast<__int128>(static_cast<i64>({1}.s64)) * static_cast<__int128>(static_cast<i64>({2}.s64))) >> 64);
+mulhdu       7C000012 FC0007FF RT RA RB
+	{0}.u64 = static_cast<u64>((static_cast<__uint128_t>({1}.u64) * static_cast<__uint128_t>({2}.u64)) >> 64);
+divw         7C0003D6 FC0007FF RT RA RB
+divw.        7C0003D7 FC0007FF RT RA RB
+	{0}.u64 = static_cast<u32>(({2}.s32 && !({1}.s32 == INT32_MIN && {2}.s32 == -1)) ? {1}.s32 / {2}.s32 : 0);
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+divwu        7C000396 FC0007FF RT RA RB
+divwu.       7C000397 FC0007FF RT RA RB
+	{0}.u64 = static_cast<u32>({2}.u32 ? {1}.u32 / {2}.u32 : 0);
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+divd         7C0003D2 FC0007FF RT RA RB
+	{0}.s64 = ({2}.s64 && !({1}.s64 == INT64_MIN && {2}.s64 == -1)) ? {1}.s64 / {2}.s64 : 0;
+divdu        7C000392 FC0007FF RT RA RB
+	{0}.u64 = {2}.u64 ? {1}.u64 / {2}.u64 : 0;
+
+# comparisons
+cmpw         7C000000 FC6007FF OBF RA RB
+	{0}.Compare<i32>({1}.s32, {2}.s32, xer);
+cmpwi        2C000000 FC200000 OBF RA SI
+	{0}.Compare<i32>({1}.s32, {2}, xer);
+cmplw        7C000040 FC6007FF OBF RA RB
+	{0}.Compare<u32>({1}.u32, {2}.u32, xer);
+cmplwi       28000000 FC200000 OBF RA UI
+	{0}.Compare<u32>({1}.u32, {2}, xer);
+cmpd         7C200000 FC6007FF OBF RA RB
+	{0}.Compare<i64>({1}.s64, {2}.s64, xer);
+cmpdi        2C200000 FC200000 OBF RA SI
+	{0}.Compare<i64>({1}.s64, {2}, xer);
+cmpld        7C200040 FC6007FF OBF RA RB
+	{0}.Compare<u64>({1}.u64, {2}.u64, xer);
+cmpldi       28200000 FC200000 OBF RA UI
+	{0}.Compare<u64>({1}.u64, {2}, xer);
+
+# bits
+and          7C000038 FC0007FF RA RS RB
+and.         7C000039 FC0007FF RA RS RB
+	{0}.u64 = {1}.u64 & {2}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+andc         7C000078 FC0007FF RA RS RB
+andc.        7C000079 FC0007FF RA RS RB
+	{0}.u64 = {1}.u64 & ~{2}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+andi.        70000000 FC000000 RA RS UI
+	{0}.u64 = {1}.u64 & {2};
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+andis.       74000000 FC000000 RA RS UI
+	{0}.u64 = {1}.u64 & {high};
+	=let high = o[2] << 16
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+or           7C000378 FC0007FF RA RS RB
+or.          7C000379 FC0007FF RA RS RB
+	{0}.u64 = {1}.u64 | {2}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+orc          7C000338 FC0007FF RA RS RB
+	{0}.u64 = {1}.u64 | ~{2}.u64;
+ori          60000000 FC000000 RA RS UI
+	{0}.u64 = {1}.u64 | {2};
+oris         64000000 FC000000 RA RS UI
+	{0}.u64 = {1}.u64 | {high};
+	=let high = o[2] << 16
+xor          7C000278 FC0007FF RA RS RB
+xor.         7C000279 FC0007FF RA RS RB
+	{0}.u64 = {1}.u64 ^ {2}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+xori         68000000 FC000000 RA RS UI
+	{0}.u64 = {1}.u64 ^ {2};
+xoris        6C000000 FC000000 RA RS UI
+	{0}.u64 = {1}.u64 ^ {high};
+	=let high = o[2] << 16
+eqv          7C000238 FC0007FF RA RS RB
+	{0}.u64 = ~({1}.u64 ^ {2}.u64);
+nand         7C0003B8 FC0007FF RA RS RB
+	{0}.u64 = ~({1}.u64 & {2}.u64);
+nor          7C0000F8 FC0007FF RA RS RB
+	{0}.u64 = ~({1}.u64 | {2}.u64);
+not          7C0000F8 FC0007FF RA RS RBS
+not.         7C0000F9 FC0007FF RA RS RBS
+	{0}.u64 = ~{1}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+mr           7C000378 FC0007FF RA RS RBS
+mr.          7C000379 FC0007FF RA RS RBS
+	{0}.u64 = {1}.u64;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+cntlzw       7C000034 FC00FFFF RA RS
+	{0}.u64 = {1}.u32 == 0 ? 32 : __builtin_clz({1}.u32);
+cntlzd       7C000074 FC00FFFF RA RS
+	{0}.u64 = {1}.u64 == 0 ? 64 : __builtin_clzll({1}.u64);
+extsb        7C000774 FC00FFFF RA RS
+extsb.       7C000775 FC00FFFF RA RS
+	{0}.s64 = {1}.s8;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+extsh        7C000734 FC00FFFF RA RS
+extsh.       7C000735 FC00FFFF RA RS
+	{0}.s64 = {1}.s16;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+extsw        7C0007B4 FC00FFFF RA RS
+extsw.       7C0007B5 FC00FFFF RA RS
+	{0}.s64 = {1}.s32;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+
+# rotations and shifts
+rotlwi       5400003E FC0007FF RA RS SH
+rotlwi.      5400003F FC0007FF RA RS SH
+	{0}.u64 = __builtin_rotateleft32({1}.u32, {2});
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+clrlwi       5400003E FC00F83F RA RS MB
+clrlwi.      5400003F FC00F83F RA RS MB
+	{0}.u64 = {1}.u32 & 0x{keep:X};
+	=let keep = (1 << (32 - o[2])) - 1
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+clrldi       78000000 FC00F81F RA RS MB6
+	{0}.u64 = {1}.u64 & 0x{keep:X};
+	=let keep = (1 << (64 - o[2])) - 1
+rotlw        5C00003E FC0007FF RA RS RB
+	{0}.u64 = __builtin_rotateleft32({1}.u32, {2}.u8 & 0x1F);
+rotldi       78000000 FC0007FD RA RS SH6
+	{0}.u64 = __builtin_rotateleft64({1}.u64, {2});
+rlwinm       54000000 FC000001 RA RS SH MBE ME
+rlwinm.      54000001 FC000001 RA RS SH MBE ME
+	{0}.u64 = __builtin_rotateleft64({1}.u32 | ({1}.u64 << 32), {2}) & 0x{keep:X};
+	=let keep = bits(o[3] + 32, o[4] + 32)
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+rlwimi       50000000 FC000001 RA RS SH MBE ME
+	{0}.u64 = (__builtin_rotateleft64({1}.u32 | ({1}.u64 << 32), {2}) & 0x{keep:X}) | ({0}.u64 & 0x{rest:X});
+	=let keep = bits(o[3] + 32, o[4] + 32)
+	=let rest = ~bits(o[3] + 32, o[4] + 32) & 0xFFFFFFFFFFFFFFFF
+rldicl       78000000 FC00001D RA RS SH6 MB6
+	{0}.u64 = __builtin_rotateleft64({1}.u64, {2}) & 0x{keep:X};
+	=let keep = bits(o[3], 63)
+rldicr       78000004 FC00001D RA RS SH6 ME6
+	{0}.u64 = __builtin_rotateleft64({1}.u64, {2}) & 0x{keep:X};
+	=let keep = bits(0, o[3])
+rldimi       7800000C FC00001D RA RS SH6 MB6
+	{0}.u64 = (__builtin_rotateleft64({1}.u64, {2}) & 0x{keep:X}) | ({0}.u64 & 0x{rest:X});
+	=let keep = bits(o[3], ~o[2])
+	=let rest = ~bits(o[3], ~o[2]) & 0xFFFFFFFFFFFFFFFF
+slw          7C000030 FC0007FF RA RS RB
+slw.         7C000031 FC0007FF RA RS RB
+	{0}.u64 = {2}.u8 & 0x20 ? 0 : ({1}.u32 << ({2}.u8 & 0x3F));
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+sld          7C000036 FC0007FF RA RS RB
+	{0}.u64 = {2}.u8 & 0x40 ? 0 : ({1}.u64 << ({2}.u8 & 0x7F));
+srw          7C000430 FC0007FF RA RS RB
+srw.         7C000431 FC0007FF RA RS RB
+	{0}.u64 = {2}.u8 & 0x20 ? 0 : ({1}.u32 >> ({2}.u8 & 0x3F));
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+srd          7C000436 FC0007FF RA RS RB
+	{0}.u64 = {2}.u8 & 0x40 ? 0 : ({1}.u64 >> ({2}.u8 & 0x7F));
+sraw         7C000630 FC0007FF RA RS RB
+sraw.        7C000631 FC0007FF RA RS RB
+	temp.u32 = {2}.u32 & 0x3F;
+	if (temp.u32 > 0x1F) temp.u32 = 0x1F;
+	xer.ca = ({1}.s32 < 0) & ((({1}.s32 >> temp.u32) << temp.u32) != {1}.s32);
+	if ({2}.u8 & 0x20) xer.ca = {1}.s32 < 0;
+	{0}.s64 = {1}.s32 >> temp.u32;
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+srad         7C000634 FC0007FF RA RS RB
+	temp.u64 = {2}.u64 & 0x7F;
+	if (temp.u64 > 0x3F) temp.u64 = 0x3F;
+	xer.ca = ({1}.s64 < 0) & ((({1}.s64 >> temp.u64) << temp.u64) != {1}.s64);
+	if ({2}.u8 & 0x40) xer.ca = {1}.s64 < 0;
+	{0}.s64 = {1}.s64 >> temp.u64;
+srawi        7C000670 FC0007FF RA RS SH
+srawi.       7C000671 FC0007FF RA RS SH
+	=when o[2] == 0
+	xer.ca = 0;
+	{0}.s64 = {1}.s32;
+	=when o[2] != 0
+	xer.ca = ({1}.s32 < 0) & (({1}.u32 & 0x{lost:X}) != 0);
+	{0}.s64 = {1}.s32 >> {2};
+	=let lost = bits(64 - o[2], 63)
+	.cr0.Compare<i32>({0}.s32, 0, xer);
+sradi        7C000674 FC0007FD RA RS SH6
+	=when o[2] == 0
+	xer.ca = 0;
+	{0}.s64 = {1}.s64;
+	=when o[2] != 0
+	xer.ca = ({1}.s64 < 0) & (({1}.u64 & 0x{lost:X}) != 0);
+	{0}.s64 = {1}.s64 >> {2};
+	=let lost = bits(64 - o[2], 63)
+
+# loads
+lbz          88000000 FC000000 RT D RA0
+	?{0}.u64 = {held}.u8;
+	{0}.u64 = {load8}({at});
+lbzx         7C0000AE FC0007FF RT RA0 RB
+	{0}.u64 = {load8}({at});
+lbzu         8C000000 FC000000 RT D RAL
+lbzux        7C0000EE FC0007FF RT RAL RB
+	ea = {next};
+	{0}.u64 = {load8}(ea);
+	{base}.u32 = ea;
+lhz          A0000000 FC000000 RT D RA0
+	?{0}.u64 = {held}.u16;
+	{0}.u64 = {load16}({at});
+lhzx         7C00022E FC0007FF RT RA0 RB
+	{0}.u64 = {load16}({at});
+lhzu         A4000000 FC000000 RT D RAL
+lhzux        7C00026E FC0007FF RT RAL RB
+	ea = {next};
+	{0}.u64 = {load16}(ea);
+	{base}.u32 = ea;
+lha          A8000000 FC000000 RT D RA0
+	?{0}.s64 = i16({held}.u16);
+	{0}.s64 = i16({load16}({at}));
+lhax         7C0002AE FC0007FF RT RA0 RB
+	{0}.s64 = i16({load16}({at}));
+lhau         AC000000 FC000000 RT D RAL
+lhaux        7C0002EE FC0007FF RT RAL RB
+	ea = {next};
+	{0}.s64 = i16({load16}(ea));
+	{base}.u32 = ea;
+lwz          80000000 FC000000 RT D RA0
+	?{0}.u64 = {held}.u32;
+	{0}.u64 = {load32}({at});
+lwzx         7C00002E FC0007FF RT RA0 RB
+	{0}.u64 = {load32}({at});
+lwzu         84000000 FC000000 RT D RAL
+	ea = {next};
+	{0}.u64 = {load32}(ea);
+	{base}.u32 = ea;
+lwbrx        7C00042C FC0007FF RT RA0 RB
+	{0}.u64 = __builtin_bswap32({load32}({at}));
+lwa          E8000002 FC000003 RT DS RA0
+	?{0}.s64 = i32({held}.u32);
+	{0}.s64 = i32({load32}({at}));
+lwax         7C0002AA FC0007FF RT RA0 RB
+	{0}.s64 = i32({load32}({at}));
+ld           E8000000 FC000003 RT DS RA0
+	?{0}.u64 = {held}.u64;
+	{0}.u64 = {load64}({at});
+ldx          7C00002A FC0007FF RT RA0 RB
+	{0}.u64 = {load64}({at});
+ldu          E8000001 FC000003 RT DS RAL
+	ea = {next};
+	{0}.u64 = {load64}(ea);
+	{base}.u32 = ea;
+lwarx        7C000028 FC0007FE RT RA0 RB EH
+	ea = {at};
+	reserved.u32 = *(u32*)REX_RAW_ADDR(ea);
+	{0}.u64 = __builtin_bswap32(reserved.u32);
+ldarx        7C0000A8 FC0007FE RT RA0 RB EH
+	ea = {at};
+	reserved.u64 = *(u64*)REX_RAW_ADDR(ea);
+	{0}.u64 = __builtin_bswap64(reserved.u64);
+lfs          C0000000 FC000000 FRT D RA0
+	=fpu
+	?{0}.f64 = f64({held}.f32);
+	temp.u32 = {load32}({at});
+	{0}.f64 = f64(temp.f32);
+lfsx         7C00042E FC0007FF FRT RA0 RB
+	=fpu
+	temp.u32 = {load32}({at});
+	{0}.f64 = f64(temp.f32);
+lfsu         C4000000 FC000000 FRT D RAS
+lfsux        7C00046E FC0007FF FRT RAS RB
+	=fpu
+	ea = {next};
+	temp.u32 = {load32}(ea);
+	{0}.f64 = f64(temp.f32);
+	{base}.u32 = ea;
+lfd          C8000000 FC000000 FRT D RA0
+	=fpu
+	?{0}.u64 = {held}.u64;
+	{0}.u64 = {load64}({at});
+lfdx         7C0004AE FC0007FF FRT RA0 RB
+	=fpu
+	{0}.u64 = {load64}({at});
+lfdu         CC000000 FC000000 FRT D RAS
+	=fpu
+	ea = {next};
+	{0}.u64 = {load64}(ea);
+	{base}.u32 = ea;
+
+# stores
+stb          98000000 FC000000 RS D RA0
+	?{held}.u8 = {0}.u8;
+	?{store8}({at}, {held}.u8);
+	{store8}({at}, {0}.u8);
+stbx         7C0001AE FC0007FF RS RA0 RB
+	{store8}({at}, {0}.u8);
+stbu         9C000000 FC000000 RS D RAS
+stbux        7C0001EE FC0007FF RS RAS RB
+	ea = {next};
+	{store8}(ea, {0}.u8);
+	{base}.u32 = ea;
+sth          B0000000 FC000000 RS D RA0
+	?{held}.u16 = {0}.u16;
+	?{store16}({at}, {held}.u16);
+	{store16}({at}, {0}.u16);
+sthx         7C00032E FC0007FF RS RA0 RB
+	{store16}({at}, {0}.u16);
+sthu         B4000000 FC000000 RS D RAS
+sthux        7C00036E FC0007FF RS RAS RB
+	ea = {next};
+	{store16}(ea, {0}.u16);
+	{base}.u32 = ea;
+sthbrx       7C00072C FC0007FF RS RA0 RB
+	{store16}({at}, __builtin_bswap16({0}.u16));
+stw          90000000 FC000000 RS D RA0
+	?{held}.u32 = {0}.u32;
+	?{store32}({at}, {held}.u32);
+	{store32}({at}, {0}.u32);
+stwx         7C00012E FC0007FF RS RA0 RB
+	{store32}({at}, {0}.u32);
+stwu         94000000 FC000000 RS D RAS
+stwux        7C00016E FC0007FF RS RAS RB
+	ea = {next};
+	{store32}(ea, {0}.u32);
+	{base}.u32 = ea;
+stwbrx       7C00052C FC0007FF RS RA0 RB
+	{store32}({at}, __builtin_bswap32({0}.u32));
+std          F8000000 FC000003 RS DS RA0
+	?{held}.u64 = {0}.u64;
+	?{store64}({at}, {held}.u64);
+	{store64}({at}, {0}.u64);
+stdx         7C00012A FC0007FF RS RA0 RB
+	{store64}({at}, {0}.u64);
+stdu         F8000001 FC000003 RS DS RAS
+stdux        7C00016A FC0007FF RS RAS RB
+	ea = {next};
+	{store64}(ea, {0}.u64);
+	{base}.u32 = ea;
+stwcx.       7C00012D FC0007FF RS RA0 RB
+	ea = {at};
+	cr0.lt = 0;
+	cr0.gt = 0;
+	cr0.eq = reinterpret_cast<std::atomic<u32>*>(REX_RAW_ADDR(ea))->compare_exchange_strong(reserved.u32, __builtin_bswap32({0}.u32), std::memory_order_acq_rel, std::memory_order_acquire);
+stdcx.       7C0001AD FC0007FF RS RA0 RB
+	ea = {at};
+	cr0.lt = 0;
+	cr0.gt = 0;
+	cr0.eq = reinterpret_cast<std::atomic<u64>*>(REX_RAW_ADDR(ea))->compare_exchange_strong(reserved.u64, __builtin_bswap64({0}.u64), std::memory_order_acq_rel, std::memory_order_acquire);
+stfs         D0000000 FC000000 FRS D RA0
+	=fpu
+	?{held}.f32 = f32({0}.f64);
+	?{store32}({at}, {held}.u32);
+	temp.f32 = f32({0}.f64);
+	{store32}({at}, temp.u32);
+stfsx        7C00052E FC0007FF FRS RA0 RB
+	=fpu
+	temp.f32 = f32({0}.f64);
+	{store32}({at}, temp.u32);
+stfsu        D4000000 FC000000 FRS D RAS
+	=fpu
+	ea = {next};
+	temp.f32 = f32({0}.f64);
+	{store32}(ea, temp.u32);
+	{base}.u32 = ea;
+stfsux       7C00056E FC0007FF FRS RAS RB
+	=fpu
+	temp.f32 = f32({0}.f64);
+	ea = {next};
+	{store32}(ea, temp.u32);
+	{base}.u32 = ea;
+stfd         D8000000 FC000000 FRS D RA0
+	=fpu
+	?{held}.u64 = {0}.u64;
+	?{store64}({at}, {held}.u64);
+	{store64}({at}, {0}.u64);
+stfdx        7C0005AE FC0007FF FRS RA0 RB
+	=fpu
+	{store64}({at}, {0}.u64);
+stfdu        DC000000 FC000000 FRS D RAS
+	=fpu
+	ea = {next};
+	{store64}(ea, {0}.u64);
+	{base}.u32 = ea;
+stfiwx       7C0007AE FC0007FF FRS RA0 RB
+	=fpu
+	{store32}({at}, {0}.u32);
+dcbz         7C0007EC FFE007FF RA RB
+dcbzl        7C2007EC FFE007FF RA RB
+	ea = ({at}) & ~127;
+	memset((void*)REX_RAW_ADDR(ea), 0, 128);
+
+# floating point
+fabs         FC000210 FC1F07FF FRT FRB
+	=fpu
+	{0}.u64 = {1}.u64 & ~0x8000000000000000;
+fnabs        FC000110 FC1F07FF FRT FRB
+	=fpu
+	{0}.u64 = {1}.u64 | 0x8000000000000000;
+fneg         FC000050 FC1F07FF FRT FRB
+	=fpu
+	{0}.u64 = {1}.u64 ^ 0x8000000000000000;
+fmr          FC000090 FC1F07FF FRT FRB
+	=fpu
+	{0}.f64 = {1}.f64;
+fcfid        FC00069C FC1F07FF FRT FRB
+	=fpu
+	{0}.f64 = f64({1}.s64);
+fctid        FC00065C FC1F07FF FRT FRB
+	=fpu
+	{0}.s64 = std::isnan({1}.f64) ? i64(0x8000000000000000ULL) : ({1}.f64 >= 0x1p63) ? LLONG_MAX : simde_mm_cvtsd_si64(simde_mm_load_sd(&{1}.f64));
+fctidz       FC00065E FC1F07FF FRT FRB
+	=fpu
+	{0}.s64 = std::isnan({1}.f64) ? i64(0x8000000000000000ULL) : ({1}.f64 >= 0x1p63) ? LLONG_MAX : simde_mm_cvttsd_si64(simde_mm_load_sd(&{1}.f64));
+fctiwz       FC00001E FC1F07FF FRT FRB
+	=fpu
+	{0}.s64 = std::isnan({1}.f64) ? i64(INT_MIN) : ({1}.f64 >= f64(INT_MAX)) ? INT_MAX : simde_mm_cvttsd_si32(simde_mm_load_sd(&{1}.f64));
+frsp         FC000018 FC1F07FF FRT FRB
+	=fpu
+	{0}.f64 = f64(f32({1}.f64));
+fcmpu        FC000000 FC6007FF BF FRA FRB
+	=fpu
+	{0}.Compare({1}.f64, {2}.f64);
+fadd         FC00002A FC0007FF FRT FRA FRB
+	=fpu
+	{0}.f64 = {1}.f64 + {2}.f64;
+fadds        EC00002A FC0007FF FRT FRA FRB
+	=fpu
+	{0}.f64 = f64(f32({1}.f64 + {2}.f64));
+fsub         FC000028 FC0007FF FRT FRA FRB
+	=fpu
+	{0}.f64 = {1}.f64 - {2}.f64;
+fsubs        EC000028 FC0007FF FRT FRA FRB
+	=fpu
+	{0}.f64 = f64(f32({1}.f64 - {2}.f64));
+fmul         FC000032 FC00F83F FRT FRA FRC
+	=fpu
+	{0}.f64 = {1}.f64 * {2}.f64;
+fmuls        EC000032 FC00F83F FRT FRA FRC
+	=fpu
+	{0}.f64 = f64(f32({1}.f64 * {2}.f64));
+fdiv         FC000024 FC0007FF FRT FRA FRB
+	=fpu
+	{0}.f64 = {1}.f64 / {2}.f64;
+fdivs        EC000024 FC0007FF FRT FRA FRB
+	=fpu
+	{0}.f64 = f64(f32({1}.f64 / {2}.f64));
+fmadd        FC00003A FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = std::fma({1}.f64, {2}.f64, {3}.f64);
+fmadds       EC00003A FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = f64(f32(std::fma({1}.f64, {2}.f64, {3}.f64)));
+fmsub        FC000038 FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = std::fma({1}.f64, {2}.f64, -{3}.f64);
+fmsubs       EC000038 FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = f64(f32(std::fma({1}.f64, {2}.f64, -{3}.f64)));
+fnmadds      EC00003E FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = f64(f32(-std::fma({1}.f64, {2}.f64, {3}.f64)));
+fnmsub       FC00003C FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = -std::fma({1}.f64, {2}.f64, -{3}.f64);
+fnmsubs      EC00003C FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = f64(f32(-std::fma({1}.f64, {2}.f64, -{3}.f64)));
+fres         EC000030 FC1E07FF FRT FRB A_L
+	=fpu
+	{0}.f64 = f64(f32(1.0 / {1}.f64));
+frsqrte      FC000034 FC1E07FF FRT FRB A_L
+	=fpu
+	{0}.f64 = f64(f32(1.0 / std::sqrt({1}.f64)));
+fsqrt        FC00002C FC1F07FF FRT FRB
+	=fpu
+	{0}.f64 = sqrt({1}.f64);
+fsqrts       EC00002C FC1F07FF FRT FRB
+	=fpu
+	{0}.f64 = f64(f32(sqrt({1}.f64)));
+fsel         FC00002E FC00003F FRT FRA FRC FRB
+	=fpu
+	{0}.f64 = {1}.f64 >= 0.0 ? {2}.f64 : {3}.f64;
+mffs         FC00048E FC1FFFFF FRT
+	{0}.u64 = ctx.fpscr.LoadFromHost();
+
+# the processor itself
+nop          60000000 FFFFFFFF
+dcbt         7C00022C FC0007FF CT RA RB
+dcbtst       7C0001EC FC0007FF CT RA RB
+dcbf         7C0000AC FF8007FF RA RB L
+dcbst        7C00006C FFE007FF RA RB
+db16cyc      7FFFFB78 FFFFFFFF
+cctpl        7C210B78 FFFFFFFF
+cctpm        7C421378 FFFFFFFF
+
+sync         7C0004AC FF9FFFFF LS
+eieio        7C0006AC FFFFFFFF
+	std::atomic_thread_fence(std::memory_order_seq_cst);
+lwsync       7C2004AC FFFFFFFF
+	std::atomic_thread_fence(std::memory_order_acq_rel);
+mflr         7C0802A6 FC1FFFFF RT
+	{0}.u64 = ctx.lr;
+mtlr         7C0803A6 FC1FFFFF RS
+	ctx.lr = {0}.u64;
+mtctr        7C0903A6 FC1FFFFF RS
+	ctr.u64 = {0}.u64;
+mtxer        7C0103A6 FC1FFFFF RS
+	xer.so = ({0}.u64 & 0x80000000) != 0;
+	xer.ov = ({0}.u64 & 0x40000000) != 0;
+	xer.ca = ({0}.u64 & 0x20000000) != 0;
+mftb         7C0002E6 FC0007FF RT TBR
+	{0}.u64 = REX_QUERY_TIMEBASE();
+mfmsr        7C0000A6 FC1FFFFF RT
+	{0}.u64 = REX_CHECK_GLOBAL_LOCK();
+mtmsrd       7C000164 FC1EFFFF RS A_L
+	ctx.msr = ({0}.u32 & 0x8002) | (ctx.msr & ~0x8002);
+	=when o[0] == 13
+	REX_ENTER_GLOBAL_LOCK();
+	=when o[0] != 13
+	REX_LEAVE_GLOBAL_LOCK();
+
+# vectors: loads and stores
+lvx          7C0000CE FC0007FF VD RA RB
+lvx128       100000C3 FC0007F3 VD128 RA RB
+lvewx        7C00008E FC0007FF VD RA RB
+	ea = ({at}) & ~0xF;
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea)), simde_mm_load_si128((simde__m128i*)kVectorMaskL)));
+lvlx         7C00040E FC0007FF VD RA0 RB
+lvlx128      10000403 FC0007F3 VD128 RA RB
+	temp.u32 = {at};
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(temp.u32 & ~0xF)), simde_mm_load_si128((simde__m128i*)&kVectorMaskL[(temp.u32 & 0xF) * 16])));
+lvrx         7C00044E FC0007FF VD RA0 RB
+lvrx128      10000443 FC0007F3 VD128 RA RB
+	temp.u32 = {at};
+	simde_mm_store_si128((simde__m128i*){0}.u8, temp.u32 & 0xF ? simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(temp.u32 & ~0xF)), simde_mm_load_si128((simde__m128i*)&kVectorMaskR[(temp.u32 & 0xF) * 16])) : simde_mm_setzero_si128());
+lvsl         7C00000C FC0007FF VD RA RB
+	temp.u32 = {at};
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_load_si128((simde__m128i*)&kVectorShiftTableL[(temp.u32 & 0xF) * 16]));
+lvsr         7C00004C FC0007FF VD RA RB
+	temp.u32 = {at};
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_load_si128((simde__m128i*)&kVectorShiftTableR[(temp.u32 & 0xF) * 16]));
+stvx         7C0001CE FC0007FF VS RA RB
+stvx128      100001C3 FC0007F3 VS128 RA RB
+	ea = ({at}) & ~0xF;
+	simde_mm_store_si128((simde__m128i*)REX_RAW_ADDR(ea), simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*){0}.u8), simde_mm_load_si128((simde__m128i*)kVectorMaskL)));
+stvehx       7C00014E FC0007FF VS RA RB
+	ea = ({at}) & ~0x1;
+	REX_STORE_U16(ea, {0}.u16[7 - ((ea & 0xF) >> 1)]);
+stvewx       7C00018E FC0007FF VS RA RB
+stvewx128    10000183 FC0007F3 VS128 RA RB
+	ea = ({at}) & ~0x3;
+	REX_STORE_U32(ea, {0}.u32[3 - ((ea & 0xF) >> 2)]);
+stvlx        7C00050E FC0007FF VS RA0 RB
+stvlx128     10000503 FC0007F3 VS128 RA RB
+	ea = {at};
+	rex::ppc::simd::StoreVectorLeft(REX_RAW_ADDR(ea), ea, simde_mm_load_si128((simde__m128i*){0}.u8));
+stvrx        7C00054E FC0007FF VS RA0 RB
+stvrx128     10000543 FC0007F3 VS128 RA RB
+	ea = {at};
+	rex::ppc::simd::StoreVectorRight(REX_RAW_ADDR(ea & ~0xF), ea, simde_mm_load_si128((simde__m128i*){0}.u8));
+
+# vectors: floating point
+vaddfp       1000000A FC0007FF VD VA VB
+vaddfp128    14000010 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_add_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+vsubfp       1000004A FC0007FF VD VA VB
+vsubfp128    14000050 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_sub_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+vmulfp128    14000090 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+vmaxfp       1000040A FC0007FF VD VA VB
+vmaxfp128    18000280 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_max_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+vminfp       1000044A FC0007FF VD VA VB
+vminfp128    180002C0 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_min_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+vmaddfp      1000002E FC00003F VD VA VC VB
+vmaddfp128   140000D0 FC0003D0 VD128 VA128 VB128 VS128
+vmaddcfp128  14000110 FC0003D0 VD128 VA128 VS128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)), simde_mm_load_ps({3}.f32)));
+vnmsubfp     1000002F FC00003F VD VA VC VB
+vnmsubfp128  14000150 FC0003D0 VD128 VA128 VB128 VS128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)), simde_mm_load_ps({3}.f32)), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));
+vmsum3fp128  14000190 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_dp_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32), 0xEF));
+vmsum4fp128  140001D0 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_dp_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32), 0xFF));
+vrefp        1000010A FC0007FF VD VB
+vrefp128     18000630 FC0007F0 VD128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_load_ps({1}.f32)));
+vrsqrtefp    1000014A FC0007FF VD VB
+vrsqrtefp128 18000670 FC0007F0 VD128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_sqrt_ps(simde_mm_load_ps({1}.f32))));
+vexptefp128  180006B0 FC0007F0 VD128 VB128
+	=vmx
+	{{
+		simde__m128 x = simde_mm_load_ps({1}.f32);
+		simde__m128 n = simde_mm_round_ps(x, SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);
+		simde__m128 f = simde_mm_sub_ps(x, n);
+		simde__m128 p = simde_mm_set1_ps(1.8775767e-3f);
+		p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(8.9893397e-3f));
+		p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(5.5826318e-2f));
+		p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(2.4015361e-1f));
+		p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(6.9315308e-1f));
+		p = simde_mm_add_ps(simde_mm_mul_ps(p, f), simde_mm_set1_ps(1.0f));
+		simde__m128i e = simde_mm_slli_epi32(simde_mm_add_epi32(simde_mm_cvttps_epi32(n), simde_mm_set1_epi32(127)), 23);
+		simde_mm_store_ps({0}.f32, simde_mm_mul_ps(p, simde_mm_castsi128_ps(e)));
+	}}
+vlogefp128   180006F0 FC0007F0 VD128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, rex::ppc::simd::Log2Estimate(simde_mm_load_ps({1}.f32), ctx.vscr.nj));
+vrfim128     18000330 FC0007F0 VD128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_round_ps(simde_mm_load_ps({1}.f32), SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC));
+vrfin128     18000370 FC0007F0 VD128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_round_ps(simde_mm_load_ps({1}.f32), SIMDE_MM_FROUND_TO_NEAREST_INT | SIMDE_MM_FROUND_NO_EXC));
+vrfiz        1000024A FC0007FF VD VB
+vrfiz128     180003F0 FC0007F0 VD128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_round_ps(simde_mm_load_ps({1}.f32), SIMDE_MM_FROUND_TO_ZERO | SIMDE_MM_FROUND_NO_EXC));
+vcfsx        1000034A FC0007FF VD VB UIMM
+vcsxwfp128   180002B0 FC0007F0 VD128 VB128 UIMM
+	=vmx
+	=when o[2] == 0
+	simde_mm_store_ps({0}.f32, simde_mm_cvtepi32_ps(simde_mm_load_si128((simde__m128i*){1}.u32)));
+	=when o[2] != 0
+	simde_mm_store_ps({0}.f32, simde_mm_mul_ps(simde_mm_cvtepi32_ps(simde_mm_load_si128((simde__m128i*){1}.u32)), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x{scale:X})))));
+	=let scale = (127 - o[2]) << 23
+vcfux        1000030A FC0007FF VD VB UIMM
+vcuxwfp128   180002F0 FC0007F0 VD128 VB128 UIMM
+	=vmx
+	=when o[2] == 0
+	simde_mm_store_ps({0}.f32, rex::ppc::simd::Convert<f32, u32>(simde_mm_load_si128((simde__m128i*){1}.u32)));
+	=when o[2] != 0
+	simde_mm_store_ps({0}.f32, simde_mm_mul_ps(rex::ppc::simd::Convert<f32, u32>(simde_mm_load_si128((simde__m128i*){1}.u32)), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x{scale:X})))));
+	=let scale = (127 - o[2]) << 23
+vctsxs       100003CA FC0007FF VD VB UIMM
+vcfpsxws128  18000230 FC0007F0 VD128 VB128 UIMM
+	=vmx
+	=when o[2] == 0
+	ctx.vscr.sat |= u8(rex::ppc::simd::IsConvertSaturating<true>(simde_mm_load_ps({1}.f32)));
+	simde_mm_store_si128((simde__m128i*){0}.s32, rex::ppc::simd::ConvertSaturate<i32, f32>(simde_mm_load_ps({1}.f32)));
+	=when o[2] != 0
+	ctx.vscr.sat |= u8(rex::ppc::simd::IsConvertSaturating<true>(simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_set1_ps({scale}))));
+	simde_mm_store_si128((simde__m128i*){0}.s32, rex::ppc::simd::ConvertSaturate<i32, f32>(simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_set1_ps({scale}))));
+	=let scale = 1 << o[2]
+vctuxs       1000038A FC0007FF VD VB UIMM
+vcfpuxws128  18000270 FC0007F0 VD128 VB128 UIMM
+	=vmx
+	=when o[2] == 0
+	ctx.vscr.sat |= u8(rex::ppc::simd::IsConvertSaturating<false>(simde_mm_load_ps({1}.f32)));
+	simde_mm_store_si128((simde__m128i*){0}.u32, rex::ppc::simd::ConvertSaturate<u32, f32>(simde_mm_load_ps({1}.f32)));
+	=when o[2] != 0
+	ctx.vscr.sat |= u8(rex::ppc::simd::IsConvertSaturating<false>(simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_set1_ps({scale}))));
+	simde_mm_store_si128((simde__m128i*){0}.u32, rex::ppc::simd::ConvertSaturate<u32, f32>(simde_mm_mul_ps(simde_mm_load_ps({1}.f32), simde_mm_set1_ps({scale}))));
+	=let scale = 1 << o[2]
+
+# vectors: comparisons
+vcmpbfp      100003C6 FC0007FF VD VA VB
+	=vmx
+	simde_mm_store_ps(vTemp.f32, simde_mm_andnot_ps(simde_mm_cmple_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));
+	simde_mm_store_ps({0}.f32, simde_mm_andnot_ps(simde_mm_cmpge_ps(simde_mm_load_ps({1}.f32), simde_mm_xor_ps(simde_mm_load_ps({2}.f32), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000))))), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x40000000)))));
+	simde_mm_store_ps({0}.f32, simde_mm_or_ps(simde_mm_load_ps(vTemp.f32), simde_mm_load_ps({0}.f32)));
+vcmpeqfp     100000C6 FC0007FF VD VA VB
+vcmpeqfp.    100004C6 FC0007FF VD VA VB
+vcmpeqfp128  18000000 FC0003D0 VD128 VA128 VB128
+vcmpeqfp128. 18000040 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_cmpeq_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+	.cr6.SetFromMask(simde_mm_load_ps({0}.f32), 0xF);
+vcmpgefp     100001C6 FC0007FF VD VA VB
+vcmpgefp.    100005C6 FC0007FF VD VA VB
+vcmpgefp128  18000080 FC0003D0 VD128 VA128 VB128
+vcmpgefp128. 180000C0 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_cmpge_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+	.cr6.SetFromMask(simde_mm_load_ps({0}.f32), 0xF);
+vcmpgtfp     100002C6 FC0007FF VD VA VB
+vcmpgtfp.    100006C6 FC0007FF VD VA VB
+vcmpgtfp128  18000100 FC0003D0 VD128 VA128 VB128
+vcmpgtfp128. 18000140 FC0003D0 VD128 VA128 VB128
+	=vmx
+	simde_mm_store_ps({0}.f32, simde_mm_cmpgt_ps(simde_mm_load_ps({1}.f32), simde_mm_load_ps({2}.f32)));
+	.cr6.SetFromMask(simde_mm_load_ps({0}.f32), 0xF);
+vcmpequw     10000086 FC0007FF VD VA VB
+vcmpequw.    10000486 FC0007FF VD VA VB
+vcmpequw128. 18000240 FC0003D0 VD128 VA128 VB128
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_cmpeq_epi32(simde_mm_load_si128((simde__m128i*){1}.u32), simde_mm_load_si128((simde__m128i*){2}.u32)));
+	.cr6.SetFromMask(simde_mm_load_ps({0}.f32), 0xF);
+vcmpgtuh     10000246 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, rex::ppc::simd::CompareGreater<u16>(simde_mm_load_si128((simde__m128i*){1}.u16), simde_mm_load_si128((simde__m128i*){2}.u16)));
+vcmpgtuw     10000286 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_cmpgt_epi32(simde_mm_xor_si128(simde_mm_load_si128((simde__m128i*){1}.u32), simde_mm_set1_epi32((i32)0x80000000)), simde_mm_xor_si128(simde_mm_load_si128((simde__m128i*){2}.u32), simde_mm_set1_epi32((i32)0x80000000))));
+
+# vectors: whole numbers and bits
+vaddubm      10000000 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_add_epi8(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+vadduhm      10000040 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u16, simde_mm_add_epi16(simde_mm_load_si128((simde__m128i*){1}.u16), simde_mm_load_si128((simde__m128i*){2}.u16)));
+vadduwm      10000080 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_add_epi32(simde_mm_load_si128((simde__m128i*){1}.u32), simde_mm_load_si128((simde__m128i*){2}.u32)));
+vadduws      10000280 FC0007FF VD VA VB
+	ctx.vscr.sat |= u8(rex::ppc::simd::IsAddSaturating<32, false>(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+	simde_mm_store_si128((simde__m128i*){0}.u32, rex::ppc::simd::AddSaturate<u32>(simde_mm_load_si128((simde__m128i*){1}.u32), simde_mm_load_si128((simde__m128i*){2}.u32)));
+vsubuhm      10000440 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u16, simde_mm_sub_epi16(simde_mm_load_si128((simde__m128i*){1}.u16), simde_mm_load_si128((simde__m128i*){2}.u16)));
+vmaxsw       10000182 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.s32, simde_mm_max_epi32(simde_mm_load_si128((simde__m128i*){1}.s32), simde_mm_load_si128((simde__m128i*){2}.s32)));
+vavgsb       10000502 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, rex::ppc::simd::Average<i8>(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+vavgsh       10000542 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u16, rex::ppc::simd::Average<i16>(simde_mm_load_si128((simde__m128i*){1}.u16), simde_mm_load_si128((simde__m128i*){2}.u16)));
+vand         10000404 FC0007FF VD VA VB
+vand128      14000210 FC0003D0 VD128 VA128 VB128
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_and_si128(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+vandc        10000444 FC0007FF VD VA VB
+vandc128     14000250 FC0003D0 VD128 VA128 VB128
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_andnot_si128(simde_mm_load_si128((simde__m128i*){2}.u8), simde_mm_load_si128((simde__m128i*){1}.u8)));
+vor          10000484 FC0007FF VD VA VB
+vor128       140002D0 FC0003D0 VD128 VA128 VB128
+	=when o[1] == o[2]
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_load_si128((simde__m128i*){1}.u8));
+	=when o[1] != o[2]
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_or_si128(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+vxor         100004C4 FC0007FF VD VA VB
+vxor128      14000310 FC0003D0 VD128 VA128 VB128
+	=when o[1] == o[2]
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_setzero_si128());
+	=when o[1] != o[2]
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_xor_si128(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+vnor         10000504 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_xor_si128(simde_mm_or_si128(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)), simde_mm_set1_epi32(-1)));
+vsel         1000002A FC00003F VD VA VB VC
+vsel128      14000350 FC0003D0 VD128 VA128 VB128 VS128
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_or_si128(simde_mm_andnot_si128(simde_mm_load_si128((simde__m128i*){3}.u8), simde_mm_load_si128((simde__m128i*){1}.u8)), simde_mm_and_si128(simde_mm_load_si128((simde__m128i*){3}.u8), simde_mm_load_si128((simde__m128i*){2}.u8))));
+vslb         10000104 FC0007FF VD VA VB
+	{{
+		simde__m128i a = simde_mm_load_si128((simde__m128i*){1}.u8);
+		simde__m128i b = simde_mm_load_si128((simde__m128i*){2}.u8);
+		simde__m128i shift = simde_mm_and_si128(b, simde_mm_set1_epi8(0x7));
+		simde_mm_store_si128((simde__m128i*){0}.u8, rex::ppc::simd::ShiftLeftLanes<u8>(a, shift));
+	}}
+vslh         10000144 FC0007FF VD VA VB
+	{{
+		simde__m128i a = simde_mm_load_si128((simde__m128i*){1}.u8);
+		simde__m128i b = simde_mm_load_si128((simde__m128i*){2}.u8);
+		simde__m128i shift = simde_mm_and_si128(b, simde_mm_set1_epi16(0xF));
+		simde_mm_store_si128((simde__m128i*){0}.u8, rex::ppc::simd::ShiftLeftLanes<u16>(a, shift));
+	}}
+vslw         10000184 FC0007FF VD VA VB
+vslw128      180000D0 FC0003D0 VD128 VA128 VB128
+	{{
+		simde__m128i a = simde_mm_load_si128((simde__m128i*){1}.u8);
+		simde__m128i b = simde_mm_load_si128((simde__m128i*){2}.u8);
+		simde__m128i shift = simde_mm_and_si128(b, simde_mm_set1_epi32(0x1F));
+		simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_sllv_epi32(a, shift));
+	}}
+vsr          100002C4 FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, rex::ppc::simd::ShiftRightBits(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+vsrb         10000204 FC0007FF VD VA VB
+	=each 16
+	{0}.u8[{i}] = {1}.u8[{i}] >> ({2}.u8[{i}] & 0x7);
+vsrw         10000284 FC0007FF VD VA VB
+vsrw128      180001D0 FC0003D0 VD128 VA128 VB128
+	=each 4
+	{0}.u32[{i}] = {1}.u32[{i}] >> ({2}.u8[{i4}] & 0x1F);
+vsraw128     18000150 FC0003D0 VD128 VA128 VB128
+	=each 4
+	{0}.s32[{i}] = {1}.s32[{i}] >> ({2}.u8[{i4}] & 0x1F);
+
+# vectors: moving parts
+vmrghb       1000000C FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_unpackhi_epi8(simde_mm_load_si128((simde__m128i*){2}.u8), simde_mm_load_si128((simde__m128i*){1}.u8)));
+vmrghh       1000004C FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u16, simde_mm_unpackhi_epi16(simde_mm_load_si128((simde__m128i*){2}.u16), simde_mm_load_si128((simde__m128i*){1}.u16)));
+vmrghw       1000008C FC0007FF VD VA VB
+vmrghw128    18000300 FC0003D0 VD128 VA128 VB128
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_unpackhi_epi32(simde_mm_load_si128((simde__m128i*){2}.u32), simde_mm_load_si128((simde__m128i*){1}.u32)));
+vmrglb       1000010C FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_unpacklo_epi8(simde_mm_load_si128((simde__m128i*){2}.u8), simde_mm_load_si128((simde__m128i*){1}.u8)));
+vmrglh       1000014C FC0007FF VD VA VB
+	simde_mm_store_si128((simde__m128i*){0}.u16, simde_mm_unpacklo_epi16(simde_mm_load_si128((simde__m128i*){2}.u16), simde_mm_load_si128((simde__m128i*){1}.u16)));
+vmrglw       1000018C FC0007FF VD VA VB
+vmrglw128    18000340 FC0003D0 VD128 VA128 VB128
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_unpacklo_epi32(simde_mm_load_si128((simde__m128i*){2}.u32), simde_mm_load_si128((simde__m128i*){1}.u32)));
+vperm        1000002B FC00003F VD VA VB VC
+vperm128     14000000 FC000210 VD128 VA128 VB128 VC128
+	simde_mm_store_si128((simde__m128i*){0}.u8, rex::ppc::simd::PermuteBytes(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8), simde_mm_load_si128((simde__m128i*){3}.u8)));
+vpermwi128   18000210 FC000630 VD128 VB128 VPERM128
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_shuffle_epi32(simde_mm_load_si128((simde__m128i*){1}.u32), 0x{order:X}));
+	=let order = o[2] ^ 0xFF
+vrlimi128    18000710 FC000730 VD128 VB128 UIMM VD3D2
+	simde_mm_store_ps({0}.f32, simde_mm_blend_ps(simde_mm_load_ps({0}.f32), simde_mm_permute_ps(simde_mm_load_ps({1}.f32), {order}), {2}));
+	=let order = (0xE4, 0x93, 0x4E, 0x39)[o[3]]
+vsldoi       1000002C FC00003F VD VA VB SHB
+vsldoi128    10000010 FC000010 VD128 VA128 VB128 SHB
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_alignr_epi8(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8), {count}));
+	=let count = 16 - o[3]
+vspltb       1000020C FC0007FF VD VB UIMM
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_set1_epi8(char(0x{order:X}))));
+	=let order = 15 - o[2]
+vsplth       1000024C FC0007FF VD VB UIMM
+	simde_mm_store_si128((simde__m128i*){0}.u16, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*){1}.u16), simde_mm_set1_epi16(short(0x{order:X}))));
+	=let order = 0x202 * (7 - o[2]) + 0x100
+vspltw       1000028C FC0007FF VD VB UIMM
+vspltw128    18000730 FC0007F0 VD128 VB128 UIMM
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_shuffle_epi32(simde_mm_load_si128((simde__m128i*){1}.u32), 0x{order:X}));
+	=let order = 0x55 * (3 - o[2])
+vspltisb     1000030C FC0007FF VD SIMM
+	simde_mm_store_si128((simde__m128i*){0}.u8, simde_mm_set1_epi8(char(0x{value:X})));
+	=let value = o[1] & 0xFF
+vspltisw     1000038C FC0007FF VD SIMM
+vspltisw128  18000770 FC0007F0 VD128 SIMM
+	simde_mm_store_si128((simde__m128i*){0}.u32, simde_mm_set1_epi32(int(0x{value:X})));
+	=let value = o[1] & 0xFFFFFFFF
+vupkhsh      1000024E FC0007FF VD VB
+	simde_mm_store_si128((simde__m128i*){0}.s32, simde_mm_cvtepi16_epi32(simde_mm_unpackhi_epi64(simde_mm_load_si128((simde__m128i*){1}.s16), simde_mm_load_si128((simde__m128i*){1}.s16))));
+vupkhsb128   18000380 FC0003D0 VD128 VB128 VA128
+	=when o[2] == 0x60
+	simde_mm_store_si128((simde__m128i*){0}.s32, simde_mm_cvtepi16_epi32(simde_mm_unpackhi_epi64(simde_mm_load_si128((simde__m128i*){1}.s16), simde_mm_load_si128((simde__m128i*){1}.s16))));
+	=when o[2] != 0x60
+	simde_mm_store_si128((simde__m128i*){0}.s16, simde_mm_cvtepi8_epi16(simde_mm_unpackhi_epi64(simde_mm_load_si128((simde__m128i*){1}.s8), simde_mm_load_si128((simde__m128i*){1}.s8))));
+vupklsb128   180003C0 FC0003D0 VD128 VB128 VA128
+	=when o[2] == 0x60
+	simde_mm_store_si128((simde__m128i*){0}.s32, simde_mm_cvtepi16_epi32(simde_mm_load_si128((simde__m128i*){1}.s16)));
+	=when o[2] != 0x60
+	simde_mm_store_si128((simde__m128i*){0}.s32, simde_mm_cvtepi8_epi16(simde_mm_load_si128((simde__m128i*){1}.s16)));
+vpkswss128   14000280 FC0003D0 VD128 VA128 VB128
+	ctx.vscr.sat |= u8(rex::ppc::simd::IsPackSaturating<32, true>(simde_mm_load_si128((simde__m128i*){1}.u8), simde_mm_load_si128((simde__m128i*){2}.u8)));
+	simde_mm_store_si128((simde__m128i*){0}.s16, simde_mm_packs_epi32(simde_mm_load_si128((simde__m128i*){2}.s32), simde_mm_load_si128((simde__m128i*){1}.s32)));
+vpkd3d128    18000610 FC000730 VD128 VB128 VD3D0 VD3D1 VD3D2
+	=vmx
+	ctx.vscr.sat |= rex::ppc::simd::PackD3D<{2}, {3}, {4}>({0}, {1});
+
+# written by translate.py itself
+mfcr         7C000026 FC1FFFFF RT
+mfocrf       7C100026 FC100FFF RT FXM
+mtcr         7C0FF120 FC1FFFFF RS
+mtfsf        FC00058E FC0007FF FLM FRB XFL_L W
+tdlgei       08A00000 FFE00000 RA SI
+tdllei       08C00000 FFE00000 RA SI
+twi          0C000000 FC000000 TO RA SI
+twlgei       0CA00000 FFE00000 RA SI
+twllei       0CC00000 FFE00000 RA SI
+vupkd3d128   180007F0 FC0007F0 VD128 VB128 UIMM

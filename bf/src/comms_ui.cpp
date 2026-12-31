@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>  // ours
 #include <string>
+#include <string_view>  // ours
 #include <vector>
 
 #include <imgui.h>
@@ -19,6 +21,8 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ui/imgui_dialog.h>
+#include <bf/reborn/resting_menu.h>  // ours: a notice moves
+#include <bf/reborn/split_screen.h>  // ours
 
 #include "clan_tags.h"
 #include "comms.h"
@@ -28,6 +32,7 @@
 #include "lang.h"
 #include "voice_mute.h"
 #include "paste_keys.h"
+#include "xmas_hud.h"  // ours: the game's brush plate, over a skipped match's headline
 
 REXCVAR_DEFINE_STRING(keybind_chat_all, "T", "Input/Keybinds/Chat", "Text chat to everyone on the server");
 // Settings > Diagnostics: the player marks a problem for the log (diagnostics.h MarkProblem: a line and the black
@@ -42,6 +47,7 @@ REXCVAR_DECLARE(std::string, bf_voice_mode);
 REXCVAR_DECLARE(bool, bf_text_chat);
 
 namespace bf1943 {
+double NextLevelLoads();  // ours, auto_join.cpp: the next level loads, for so many seconds; or -1
 
 bool GameMenuOpen();          // game_menu.cpp
 bool InMatch();               // auto_join.cpp
@@ -196,7 +202,8 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
       if (bf1943::diagnostics::Marks() != before) MarkExtras();
     }
     DrawMarkNotice(io);
-    DrawBroadcast(io);  // over everything, our menus too: a restart's warning is for a player in the pause as well
+    if (!DrawSkipped(io))  // ours
+      DrawBroadcast(io);  // over everything, our menus too: a restart's warning is for a player in the pause as well
     if (!InMatch() || GameMenuOpen()) {
       if (comms::Typing()) Close();
       comms::SetPushToTalk(false);
@@ -260,23 +267,63 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
   // big enough to see it should remain on screen for 10s and play a sound when it appears"): a dark plate with a
   // coloured bar and what it is about (a game update, a restart, the server's own message), the words large, and a
   // line that runs out with its time. It slides in and fades out. The chime is the mixer's (comms.cpp).
+  // Ours: a match that an admin skipped (F9). The game's end of round screen always names a winner, also where nobody has
+  // lost a ticket yet. Its brush plate over that headline says what happened and what comes next, and the message's own
+  // box stays away meanwhile. The plate's place is Santa's Air Raid's for a drawn round (xmas_coral_client.cpp).
+  double skipped_at_ = -1000;
+  std::string skipped_next_;
+  bool DrawSkipped(ImGuiIO& io) {
+    static constexpr std::string_view kSaid = "An admin ended this match.", kNext = " Next: ";
+    std::string text;
+    double age = 0;
+    if (comms::CurrentBroadcast(&text, nullptr, &age, nullptr) && text.starts_with(kSaid)) {
+      skipped_at_ = ImGui::GetTime() - age;
+      skipped_next_ = text.substr(kSaid.size());
+      if (skipped_next_.starts_with(kNext)) skipped_next_.erase(0, kNext.size());
+      if (skipped_next_.ends_with('.')) skipped_next_.pop_back();
+    }
+    if (ImGui::GetTime() - skipped_at_ > 40 || NextLevelLoads() >= 0 || !InMatch() || GameMenuOpen() ||
+        std::strcmp(diagnostics::SceneName(), "end of round") != 0) return false;
+    namespace hud = xmas_hud;
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    const float W = io.DisplaySize.x, H = io.DisplaySize.y, k = std::min(W / 1280.0f, H / 720.0f);
+    const float ox = 0.5f * (W - 1280.0f * k), oy = 0.5f * (H - 720.0f * k);
+    const auto at = [&](float x, float y) { return ImVec2(ox + x * k, oy + y * k); };
+    const ImVec2 q[4] = {at(436, 168), at(1290, 74), at(1296, 199), at(442, 230)};
+    hud::PlateQuad(d, q, true);
+    const ImVec2 mid = at(818, 164);
+    const int first = d->VtxBuffer.Size;
+    hud::Centred(d, hud::Face::kHeadline, 34 * k, mid.x, mid.y - 32 * k, hud::kGold, TR("MATCH SKIPPED!"), 1.5f * k, 560 * k);
+    if (!skipped_next_.empty())
+      hud::Centred(d, hud::Face::kText, 13 * k, mid.x, mid.y + 14 * k, hud::kWhite, TRF("Next map: {}", skipped_next_), 0.4f * k, 520 * k);
+    const float turn = std::atan2(96.0f - 168.0f, 1092.0f - 436.0f), cs = std::cos(turn), sn = std::sin(turn);
+    for (int i = first; i < d->VtxBuffer.Size; ++i) {
+      ImVec2& p = d->VtxBuffer[i].pos;
+      const float x = p.x - mid.x, y = p.y - mid.y;
+      p = ImVec2(mid.x + x * cs - y * sn, mid.y + x * sn + y * cs);
+    }
+    return true;
+  }
+
   void DrawBroadcast(ImGuiIO& io) {
     std::string text;
     int kind = 0;
     double age = 0, seconds = 10;
     if (!comms::CurrentBroadcast(&text, &kind, &age, &seconds)) return;
+    bf::reborn::resting_menu::playing();  // ours
     const float s = io.DisplaySize.y / 1080.0f;
     ImFont* bold = MenuFont(0) ? MenuFont(0) : ImGui::GetFont();
     ImFont* font = MenuFont(1) ? MenuFont(1) : ImGui::GetFont();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    const float size = (kind == 4 ? 30.0f : 42.0f) * s, head = 20.0f * s, pad = 30.0f * s;
+    const float size = (kind >= 4 ? 30.0f : 42.0f) * s, head = 20.0f * s, pad = 30.0f * s;
     // Its width from a 16:9 screen of this height: on 21:9 and 32:9 the box no longer runs across most of the screen.
-    const float max_w = std::min(io.DisplaySize.x, io.DisplaySize.y * 16.0f / 9.0f) * (kind == 4 ? 0.45f : 0.66f), wrap = max_w - 2 * pad;
+    const float max_w = std::min(io.DisplaySize.x, io.DisplaySize.y * 16.0f / 9.0f) * (kind >= 4 ? 0.45f : 0.66f), wrap = max_w - 2 * pad;
     const ImVec2 ts = bold->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str());
     const char* label = kind == 1   ? TR("GAME UPDATE")
                          : kind == 2 ? TR("SERVER RESTART")
                          : kind == 3 ? TR("MAINTENANCE")
                          : kind == 4 ? TR("YOUR STATS")
+                         : kind == 5 ? TR("TEAMS")  // ours
                                      : TR("SERVER MESSAGE");
     const float w = std::max(std::max(ts.x, 520.0f * s) + 2 * pad, font->CalcTextSizeA(head, FLT_MAX, 0, label).x + 2 * pad);
     const float h = pad * 0.7f + head + 10.0f * s + ts.y + pad * 0.8f;
@@ -345,6 +392,11 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
         laid.push_back(std::move(d));
       }
       const float typing_h = typing ? line + 26 * s : 0.0f;
+      // Ours: in the narrow half of a split screen the kill messages and the ticket bar are where the lines are. In a match the
+      // lines stand on the map there, with room for the names of who speaks between; the deploy screen has its buttons in that place.
+      if (io.DisplaySize.x < io.DisplaySize.y * 1.25f && comms::InWorld() &&
+          (bf::reborn::split_screen::first() || bf::reborn::split_screen::second()))
+        y = std::max(172.0f * s, 866.0f * s - total - typing_h);
       if (!laid.empty() || typing)
         dl->AddRectFilled(ImVec2(x0 - 8 * s, y - 5 * s), ImVec2(x0 + wrap + 12 * s, y + total + typing_h + 1 * s),
                           IM_COL32(0, 0, 0, int(80 * strongest)), 5 * s);

@@ -36,6 +36,7 @@
 #include <set>
 #include <string>
 
+#include <bf/reborn/exports.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
@@ -62,12 +63,7 @@ constexpr uint32_t kSignedInToLive = 2;
 
 // The runtime DLL's own export of an import, the one our definition hides.
 PPCFunc* Original(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  auto* f = reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  auto* f = reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  auto* f = ::bf::reborn::original_export(name);
   if (!f) REXLOG_ERROR("BF LIVE: runtime export {} not found", name);
   return f;
 }

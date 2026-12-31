@@ -38,7 +38,7 @@ void SendChat(Channel channel, const std::string& text);
 bool CurrentBroadcast(std::string* text, int* kind, double* age, double* seconds);
 // The game's own notice in the same box (kind 4: whether the player's stats are recorded in this match), without the chime.
 // False while a server's message is up: tried again later.
-bool ShowNotice(const std::string& text, double seconds);
+bool ShowNotice(const std::string& text, double seconds, int kind = 4);  // ours: 5, why this player is not in the first one's team
 std::vector<std::string> Speaking();  // the players heard now
 // Moderation (server/gmhost.py C_KICKED, docs/MODERATION.md): the server took this player off it (a kick, a ban of
 // that server or of the Reborn network). Its title and message once, then false until it happens again.

@@ -1,0 +1,18 @@
+// Every mode on one server, one round after the other. Players stay on the server when the mode changes.
+// Copy this file beside the manager, or into its data folder, and name it server.json.
+{
+  "region": "",
+  "servers": [
+    {
+      "name": "My server with every mode",
+      "description": "Conquest, Capture the Flag, Air Superiority",
+      "port": 18300,
+      "maps": ["wake", "guadalcanal-ctf", "coral", "iwo", "wake-ctf", "iwo-air"],
+      "ctf_captures": 3,
+      "time_limit": 30,               // minutes, for the rounds of every mode. 0: no limit
+      "max_players": 32,              // a server with "large" in its maps always has 64
+      "bots": 24,
+      "admins": ""                    // player IDs with commas between them: they may skip the map with F9
+    }
+  ]
+}

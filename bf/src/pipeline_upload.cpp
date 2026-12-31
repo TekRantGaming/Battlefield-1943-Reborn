@@ -1,6 +1,6 @@
 // Every level's pipelines for the next update's shader list (TekRantGaming, 7 Nov 2026: "make sure we are capturing pipelines
 // and shaders to pre compile from all levels ... log them to the cloudflair server"). A player's game keeps the
-// pipelines it builds in NativeXRenderer's storage (<cache>\native_x_renderer\5841097E.pipelines); this sends that
+// pipelines it builds in the renderer's storage (<cache>\renderer\5841097E.pipelines); this sends that
 // storage, without the game's shader code (its 'S' records: the same file as our shipped list, 5841097E.nxr), to our
 // Cloudflare Worker (King Kong's, its own BF route and tables: server-api e1a440b), which keeps the two newest
 // versions' files. At a release they are fetched (fetch-bf-pipelines.mjs) and merged into the shipped list; a new
@@ -199,7 +199,7 @@ void UploadOnce(const fs::path& user_dir, const fs::path& cache_dir) {
   if (!REXCVAR_GET(bf_share_pipelines)) return;
   const std::string url = UploadUrl();
   if (url.empty()) return;
-  const fs::path storage = cache_dir / "native_x_renderer" / "5841097E.pipelines";
+  const fs::path storage = cache_dir / "renderer" / "5841097E.pipelines";
   std::ifstream in(storage, std::ios::binary);
   if (!in) return;
   const std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

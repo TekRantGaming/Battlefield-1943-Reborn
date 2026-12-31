@@ -1,0 +1,18 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The texels of a tiled resolve of four 32 bit floats in the order of their bytes, for a fetch that reads the same memory
+// as if it lay in rows (src/vertex_writer.h, write_rows). One thread a guest texel. The rows are as long as the pitch.
+// What lies past the last row, where the tiling goes further than the texels, is left out.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "vertex_common.glsl"
+
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2D rows;
+
+void main()
+{
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= place.y || p.y >= place.z) return;
+    int n = tiled_offset(int(p.x), int(p.y), place.w, 4) >> 4;
+    ivec2 to = ivec2(n % int(place.w), n / int(place.w));
+    if (to.y < int(place.z)) imageStore(rows, to, texel_of(p));
+}

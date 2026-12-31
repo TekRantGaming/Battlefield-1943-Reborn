@@ -22,7 +22,12 @@
 //     gunner seats, but cannot drive"): its first seat (the driver's or pilot's) drops the flag where he got in; a
 //     stationary gun's one seat is a gunner's (ctf.cpp tells them by the vehicle's class). A player in a first seat takes no flag, and the one who dropped a flag cannot take it again for
 //     kRetakeSeconds (he stands on it);
-//   - the team with more captures wins (here: the captures to win, or the time limit, match_rules.cpp).
+//   - the team with more captures wins (here: the captures to win, or the time limit, match_rules.cpp);
+//   - bots play it too (TekRantGaming, 28 Dec 2026): a bot may take a flag at any time, but "if a real player goes up to
+//     that bot carrying the flag, they should be able to take the flag off of the bot": a real team mate within
+//     hand_reach of a bot that carries it gets it with the use key, at once and without it touching the ground. No bot
+//     gets a flag that a real player carries, and where a bot and a real player ask for a flag in one tick the player
+//     has it.
 #pragma once
 
 #include <cmath>
@@ -46,6 +51,7 @@ struct Who {
   bool seated = false;      // in any seat of a vehicle or a gun
   bool wants_drop = false;  // his game asked to drop the flag he carries (the drop key)
   bool wants_take = false;  // his game asked to take a flag within reach (the use key, Interact), a moment ago
+  bool bot = false;         // the server's own player (bots.cpp)
 };
 
 struct Flag {
@@ -56,6 +62,7 @@ struct Flag {
   uint32_t carrier = 0;
   std::string carrier_name;
   bool carrier_seated = false;  // its carrier sits in a vehicle or a gun (his game shows the flag on his back)
+  bool carrier_bot = false;     // its carrier is a bot: a real team mate may take it off it
   double dropped_at = 0;  // seconds (the caller's clock)
   float return_progress = 0;    // how far its own team has returned it, 0 to 1 (0 again when the zone is left empty)
   double return_at = -1;        // the tick that last added to it (-1: no one of its team in the zone)
@@ -75,11 +82,13 @@ struct Event {
   int flag_team;     // whose flag
   std::string name;  // the player who did it ("" for a return by time)
   int team;          // that player's team (0 for a return by time)
+  std::string from = {};  // kTaken: the bot he took it off ("" from its base or the ground)
 };
 
 struct Rules {
   float reach = 3.0f;          // metres across the ground a player must come to a flag
   float reach_up = 4.0f;       // and up or down
+  float hand_reach = 4.0f;     // to a bot that carries it: more, for the bot runs on while the ask is under way
   bool take_by_key = true;     // a flag is taken only by a player whose game asked (the use key); false: by a touch
   float jump = 40.0f;          // a carrier's place moving farther in a tick: a respawn, not a run
   double return_seconds = 30;  // a dropped flag left alone goes home after this
@@ -107,6 +116,7 @@ struct Rules {
   void Reset() {
     for (Flag& f : flags) {
       f.state = kHome, f.carrier = 0, f.carrier_name.clear(), f.carrier_seated = false, f.dropped_at = 0;
+      f.carrier_bot = false;
       f.ClearReturn();
       f.dropped_by = 0, f.retake_after = 0;
       for (int i = 0; i < 3; ++i) f.pos[i] = f.home[i];
@@ -124,9 +134,14 @@ struct Rules {
       return nullptr;
     };
     auto send_home = [&](Flag& f) {
-      f.state = kHome, f.carrier = 0, f.carrier_name.clear(), f.carrier_seated = false;
+      f.state = kHome, f.carrier = 0, f.carrier_name.clear(), f.carrier_seated = false, f.carrier_bot = false;
       f.ClearReturn();
       for (int i = 0; i < 3; ++i) f.pos[i] = f.home[i];
+    };
+    auto carries = [&](uint32_t id) {
+      for (const Flag& g : flags)
+        if (g.state == kCarried && g.carrier == id) return true;
+      return false;
     };
     // Carriers first: still carrying, or the flag dropped where he was.
     for (Flag& f : flags) {
@@ -136,7 +151,7 @@ struct Rules {
       const bool let_go = c && c->alive && !moved_far && (c->wants_drop || c->driving);
       if (!c || !c->alive || c->team == f.team || c->team == 0 || moved_far || let_go) {
         out.push_back({kDrop, f.team, f.carrier_name, 3 - f.team});
-        f.state = kDropped, f.dropped_at = now, f.carrier = 0, f.carrier_seated = false;
+        f.state = kDropped, f.dropped_at = now, f.carrier = 0, f.carrier_seated = false, f.carrier_bot = false;
         f.ClearReturn();
         f.carrier_name.clear();
         if (let_go) {
@@ -150,6 +165,21 @@ struct Rules {
       }
       for (int i = 0; i < 3; ++i) f.pos[i] = c->pos[i];
       f.carrier_seated = c->seated;
+      f.carrier_bot = c->bot;
+      if (!c->bot) continue;
+      // A real team mate beside a bot that carries it takes it over: the nearest who asks.
+      const Who* next = nullptr;
+      float nearest = 0;
+      for (const Who& w : players) {
+        if (w.bot || !w.wants_take || !w.alive || w.driving || w.team != c->team || carries(w.id)) continue;
+        if (!Near(w.pos, f.pos, hand_reach, reach_up)) continue;
+        const float dx = w.pos[0] - f.pos[0], dz = w.pos[2] - f.pos[2], d = dx * dx + dz * dz;
+        if (!next || d < nearest) next = &w, nearest = d;
+      }
+      if (!next) continue;
+      out.push_back({kTaken, f.team, next->name, next->team, f.carrier_name});
+      f.carrier = next->id, f.carrier_name = next->name, f.carrier_seated = next->seated, f.carrier_bot = false;
+      for (int i = 0; i < 3; ++i) f.pos[i] = next->pos[i];
     }
     // A dropped flag left alone too long goes home.
     for (Flag& f : flags)
@@ -173,16 +203,16 @@ struct Rules {
             ++in_zone;
           }
       bool taken = false;
-      for (const Who& w : players) {
+      for (size_t n = 0; n < players.size() * 2; ++n) {  // the real players first, then the bots
+        const Who& w = players[n % players.size()];
+        if (w.bot != (n >= players.size())) continue;
         if (in_zone > 0) break;  // held by its team
         if (!w.alive || (w.team != 1 && w.team != 2) || w.team == f.team) continue;
         if (!Near(w.pos, at, reach, reach_up) || w.driving) continue;
         if (take_by_key && !w.wants_take) continue;  // within reach, but no use key pressed
         if (w.id == f.dropped_by && now < f.retake_after) continue;
-        bool carrying = false;  // one flag a player (the only other one is his own team's)
-        for (const Flag& g : flags) carrying = carrying || (g.state == kCarried && g.carrier == w.id);
-        if (carrying) continue;
-        f.state = kCarried, f.carrier = w.id, f.carrier_name = w.name, f.carrier_seated = w.seated;
+        if (carries(w.id)) continue;  // one flag a player (the only other one is his own team's)
+        f.state = kCarried, f.carrier = w.id, f.carrier_name = w.name, f.carrier_seated = w.seated, f.carrier_bot = w.bot;
         f.ClearReturn();
         for (int i = 0; i < 3; ++i) f.pos[i] = w.pos[i];
         out.push_back({kTaken, f.team, w.name, w.team});

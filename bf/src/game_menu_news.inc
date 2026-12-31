@@ -339,6 +339,8 @@
 
   // Every frame on the main menu (MenuPage): the feed's worker once, the automatic opening.
   void NewsTick() {
+    // Ours: nobody sees the second player's own menu, so nobody could close it there: it lay over their match.
+    if (bf::reborn::split_screen::second()) news_auto_done_ = true;
     const double now = ImGui::GetTime();
     if (!news_started_) {
       news_started_ = true, news_menu_first_ = now;

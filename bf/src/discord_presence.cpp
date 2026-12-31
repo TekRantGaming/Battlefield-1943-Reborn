@@ -371,7 +371,8 @@ const MapArt* ArtFor(const std::string& map) {
   static constexpr MapArt kMaps[] = {{"map_wake", "Wake Island", "Conquest"},
                                      {"map_guadalcanal", "Guadalcanal", "Conquest"},
                                      {"map_iwo", "Iwo Jima", "Conquest"},
-                                     {"map_coral", "Coral Sea", "Air Superiority"}};
+                                     {"map_coral", "Coral Sea", "Air Superiority"},
+                                     {"map_wake", "Large Conquest", "Large Conquest"}};  // ours
   for (const MapArt& m : kMaps)
     if (map == m.title) return &m;
   return nullptr;
