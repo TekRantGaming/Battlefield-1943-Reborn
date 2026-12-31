@@ -1,0 +1,113 @@
+// ReXGlue's side of the differential of task T-0165: ReXGlue's own Runtime and KernelState make the kernel state,
+// load default.xex and prepare the main thread, as Reborn's ReXApp does, and the state is written with dump.h.
+// Windows only: it links rexruntime.dll of the private build. The other side is start_tests --dump; the two files
+// are compared by compare_dumps.py.
+//
+// Usage: start_dump_rex <folder of default.xex> <output file>
+//
+// The setup is Reborn's with no graphics and no audio: kernel_init = rex::kernel::InitializeKernel, as ReXApp
+// gives it. Audio and the GPU are not part of our kernel state (docs/loader-start.md).
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include <rex/kernel/init.h>
+#include <rex/runtime.h>
+#include <rex/system/export_resolver.h>
+#include <rex/system/kernel_module.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/user_module.h>
+#include <rex/system/xmemory.h>
+#include <rex/system/xthread.h>
+
+#include "../dump.h"
+
+namespace {
+
+void entry_stub(PPCContext &, uint8_t *) {}
+
+PPCFuncMapping g_mappings[] = {{0x827D78B0, entry_stub}, {0, nullptr}};
+
+const bf_start_dump::u8 *translate(void *context, bf_start_dump::u32 address)
+{
+    return static_cast<rex::memory::Memory *>(context)->TranslateVirtual(address);
+}
+
+bool query(void *context, bf_start_dump::u32 address, bf_start_dump::HeapRegion *out)
+{
+    auto *heap = static_cast<rex::memory::Memory *>(context)->LookupHeap(address);
+    rex::memory::HeapAllocationInfo info{};
+    if (!heap || !heap->QueryRegionInfo(address, &info))
+        return false;
+    *out = {info.base_address, info.allocation_base, info.allocation_protect, info.allocation_size,
+            info.region_size, info.state, info.protect};
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) {
+        std::printf("usage: start_dump_rex <folder of default.xex> <output file>\n");
+        return 2;
+    }
+    rex::Runtime runtime(argv[1]);
+    rex::PPCImageInfo image{};
+    image.code_base = 0x82160000;
+    image.code_size = 0x94A1BC;
+    image.image_base = 0x82000000;
+    image.image_size = 0xDB0000;
+    image.func_mappings = g_mappings;
+    rex::RuntimeConfig config;
+    config.kernel_init = rex::kernel::InitializeKernel;
+    if (runtime.Setup(image, std::move(config)) != 0) {
+        std::printf("FAIL Runtime::Setup\n");
+        return 1;
+    }
+    if (runtime.LoadXexImage("game:\\default.xex") != 0) {
+        std::printf("FAIL LoadXexImage\n");
+        return 1;
+    }
+    auto thread = runtime.PrepareModuleLaunch();
+    if (!thread) {
+        std::printf("FAIL PrepareModuleLaunch\n");
+        return 1;
+    }
+    rex::system::KernelState *kernel = runtime.kernel_state();
+    rex::runtime::ExportResolver *exports = runtime.export_resolver();
+
+    bf_start_dump::Inputs in;
+    in.translate = translate;
+    in.query = query;
+    in.context = runtime.memory();
+    in.globals = kernel->GetKernelGuestGlobals();
+    std::size_t count = 0;
+    const bf_start_dump::u16 *ordinals = bf_start_dump::variable_ordinals(&count);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto *e = exports->GetExportByOrdinal("xboxkrnl.exe", ordinals[i]);
+        in.variables.push_back({ordinals[i], e ? e->variable_ptr : 0});
+    }
+    in.ldr_xboxkrnl = kernel->GetKernelModule("xboxkrnl.exe")->hmodule_ptr();
+    in.ldr_xam = kernel->GetKernelModule("xam.xex")->hmodule_ptr();
+    in.ldr_xbdm = kernel->GetKernelModule("xbdm.xex")->hmodule_ptr();
+    in.ldr_default = kernel->GetExecutableModule()->hmodule_ptr();
+    for (auto &t : kernel->object_table()->GetObjectsByType<rex::system::XThread>()) {
+        if (t.get() == thread.get())
+            in.main_thread = t->guest_object();
+        else if (!t->is_guest_thread())
+            in.dispatch_thread = t->guest_object();
+    }
+    std::printf("main thread %08X handle %08X id %u, dispatch thread %08X\n", in.main_thread, thread->handle(),
+                thread->thread_id(), in.dispatch_thread);
+    std::FILE *out = std::fopen(argv[2], "w");
+    if (!out) {
+        std::printf("FAIL cannot write %s\n", argv[2]);
+        return 1;
+    }
+    bf_start_dump::Writer(in, out).write();
+    std::fclose(out);
+    std::fflush(stdout);
+    // Not shut down: the main thread stays suspended, and the process ends here.
+    std::_Exit(0);
+}

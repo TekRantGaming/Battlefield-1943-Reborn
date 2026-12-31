@@ -1,0 +1,3 @@
+# The differential test: the Level 1 harness copy of the recompiler macros and the SDK headers.
+rex
+scripts/verify

@@ -1,0 +1,28 @@
+# The files of the sky, the weather and the night, by their paths under port/renderer/features. weather.cmake (the tests'
+# library) and program_build.py (the program) read this list. The files of weather/game are the program's alone: they
+# stand on the draw path and on the API of features/api.
+weather/gfx/gfx.cpp
+weather/gfx/gfx_ahead.cpp
+weather/gfx/gfx_context.cpp
+weather/common.cpp
+weather/ground_fog.cpp
+weather/particles.cpp
+weather/pipelines.cpp
+weather/night_textures.cpp
+weather/puddle_textures.cpp
+weather/snow_trail.cpp
+weather/weather_emitters.cpp
+weather/weathersphere_host.cpp
+weather/wet_bake.cpp
+weather/white_grass.cpp
+sky/cloud_mass.cpp
+sky/cloud_reach.cpp
+sky/community_show.cpp
+sky/fluid.cpp
+sky/game_sky.cpp
+sky/sky.cpp
+sky/strikes.cpp
+sky/sun_rays.cpp
+sky/sun_rays_view.cpp
+night/night.cpp
+night/night_rooms.cpp

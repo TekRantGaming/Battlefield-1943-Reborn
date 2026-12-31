@@ -1,0 +1,3 @@
+# The test of the AO feature's hooks (task T-0224) builds ao_glue.cpp with a stand in for rex/cvar.h (stub/rex/cvar.h),
+# as its run.py does. This folder comes before the ones above it.
+port/renderer/features/ao/game/test/stub

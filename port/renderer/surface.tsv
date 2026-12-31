@@ -1,0 +1,149 @@
+address	name	role	group	kind	sites	runs	task	native
+829FA84C	VdPersistDisplay	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA85C	VdSwap	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA86C	VdGetSystemCommandBuffer	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA87C	VdSetSystemCommandBufferGpuIdentifierAddress	kernel video call	video	import	2	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA8CC	VdEnableRingBufferRPtrWriteBack	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA8DC	VdInitializeRingBuffer	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA8FC	VdQueryVideoMode	kernel video call	video	import	3	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA90C	VdInitializeScalerCommandBuffer	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA91C	VdQueryVideoFlags	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA93C	VdCallGraphicsNotificationRoutines	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA97C	VdGetCurrentDisplayInformation	kernel video call	video	import	3	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA9AC	VdSetDisplayMode	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA9BC	VdSetGraphicsInterruptCallback	kernel video call	video	import	2	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA9CC	VdInitializeEngines	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA9DC	VdIsHSIOTrainingSucceeded	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FA9EC	VdShutdownEngines	kernel video call	video	import	2	no	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FAA0C	VdGetCurrentDisplayGamma	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FAA4C	VdRetrainEDRAM	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FAA5C	VdRetrainEDRAMWorker	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+829FAA6C	VdEnableDisableClockGating	kernel video call	video	import	1	caller	T-0020-6	our code: display mode, gamma and swap answered; ring, EDRAM and engine calls do nothing
+82160848	D3DDevice_Synchronize	Synchronize (known: Swap with r4 = 0)	sync	library	1	yes	T-0020-6	host: wait for the frame fence the original waits for
+82160850	D3DDevice_Present	Present (known)	sync	library	2	yes	T-0020-6	host present of the front buffer through the gamma ramp; present count as the original
+82160FF0	fn_82160FF0	stores r4 at +16544 (known store, role unknown)	device	library	1	no	T-0020-1	store as the original; find the reader first
+82161700	fn_82161700	render state setter: writes PA_SU_SC_MODE_CNTL(2205) (known store)	state	library	4	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161730	fn_82161730	render state setter: writes PA_SU_SC_MODE_CNTL(2205) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161760	fn_82161760	render state setter: writes RB_COLORCONTROL(2202) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161798	fn_82161798	render state setter: writes RB_BLENDCONTROL2(220A) RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL3(220B) packed_render_state (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161828	fn_82161828	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) +11856 (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821618B8	fn_821618B8	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) +11856 (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161948	fn_82161948	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) +11856 (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821619D8	fn_821619D8	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) +11856 (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161A48	fn_82161A48	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) +11856 (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161AB8	fn_82161AB8	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) +11856 (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161B28	fn_82161B28	render state setter: writes RB_BLENDCONTROL0(2201) RB_BLENDCONTROL1(2209) RB_BLENDCONTROL2(220A) RB_BLENDCONTROL3(220B) packed_render_state (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161BC0	fn_82161BC0	render state setter: writes RB_ALPHA_REF(210E) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161C20	fn_82161C20	render state setter: writes RB_COLORCONTROL(2202) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161E38	fn_82161E38	render state setter: writes RB_DEPTHCONTROL(2200) depth_enable (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161E78	fn_82161E78	render state setter: writes RB_DEPTHCONTROL(2200) (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161EA8	fn_82161EA8	render state setter: writes RB_DEPTHCONTROL(2200) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161EE0	fn_82161EE0	render state setter: writes RB_DEPTHCONTROL(2200) stencil_enable (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161F58	fn_82161F58	render state setter: writes RB_DEPTHCONTROL(2200) (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161F88	fn_82161F88	render state setter: writes RB_DEPTHCONTROL(2200) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161FC0	fn_82161FC0	render state setter: writes RB_DEPTHCONTROL(2200) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82161FF8	fn_82161FF8	render state setter: writes RB_DEPTHCONTROL(2200) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821620F8	fn_821620F8	render state setter: writes RB_STENCILREFMASK(210D) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162118	fn_82162118	render state setter: writes RB_STENCILREFMASK(210D) (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162138	fn_82162138	render state setter: writes RB_STENCILREFMASK(210D) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821621B8	fn_821621B8	render state setter: writes COHER_DEST_BASE_7(200D) PA_CL_CLIP_CNTL(2204) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162210	d3d_set_scissor_test_enable	scissor test enable, then SetScissorRect (known)	target	library	2	yes	T-0020-1	native state
+82162228	fn_82162228	render state setter: writes PA_SU_SC_MODE_CNTL(2205) PA_SU_POLY_OFFSET_FRONT_SCALE(2380) PA_SU_POLY_OFFSET_BACK_SCALE(2382) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821622F0	fn_821622F0	render state setter: writes PA_SU_SC_MODE_CNTL(2205) PA_SU_POLY_OFFSET_FRONT_OFFSET(2381) PA_SU_POLY_OFFSET_BACK_OFFSET(2383) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821623F0	fn_821623F0	render state setter: writes RB_COLOR_MASK(2104) rt_color_masks[0] (known store)	state	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821629C0	fn_821629C0	render state setter: writes RB_COLOR_INFO(2001) +12036 (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162A58	fn_82162A58	render state setter: writes RB_COLOR1_INFO(2003) +12040 (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162AF0	fn_82162AF0	render state setter: writes RB_COLOR2_INFO(2004) +12044 (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162B88	fn_82162B88	render state setter: writes RB_COLOR3_INFO(2005) +12048 (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162C20	fn_82162C20	render state setter: writes VGT_HOS_MIN_TESS_LEVEL(2287) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162C58	fn_82162C58	render state setter: writes VGT_HOS_MAX_TESS_LEVEL(2286) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162C90	fn_82162C90	render state setter: writes VGT_HOS_CNTL(2285) (known store)	state	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162CC8	fn_82162CC8	render state setter: writes PA_SU_VTX_CNTL(2302) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162D58	fn_82162D58	render state setter: writes RB_COLORCONTROL(2202) (known store)	state	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82162E68	fn_82162E68	setter of the packed render state word +11860 (known store, which bits: read first)	state	library	3	yes	T-0020-1	native state
+82162FB0	d3d_set_present_interval	present interval setter (known)	sync	library	1	yes	T-0020-6	native state: present interval
+82162FC0	fn_82162FC0	present immediate threshold: bits 23 to 29 of +11860 (known store)	sync	library	1	yes	T-0020-6	native state
+82162FE0	fn_82162FE0	sampler state setter: a fetch constant dword of a slot through a computed address, and the fetch dirty bit (known shape; which field: read first)	sampler	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82163188	fn_82163188	sampler state setter: a fetch constant dword of a slot through a computed address, and the fetch dirty bit (known shape; which field: read first)	sampler	library	3	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82163428	fn_82163428	sampler state setter: a fetch constant dword of a slot through a computed address, and the fetch dirty bit (known shape; which field: read first)	sampler	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82163548	fn_82163548	sampler state setter: a fetch constant dword of a slot through a computed address, and the fetch dirty bit (known shape; which field: read first)	sampler	library	2	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+821635F0	fn_821635F0	sampler state setter: a fetch constant dword of a slot through a computed address, and the fetch dirty bit (known shape; which field: read first)	sampler	library	1	yes	T-0020-1	native state field; the stores and dirty bits the engine reads stay in the guest device
+82163A10	D3DDevice_SetScissorRect	SetScissorRect (known)	target	library	4	yes	T-0020-1	native state: scissor, clipped to the viewport when the scissor test enable says so
+82163B08	D3DDevice_SetViewport	SetViewport (known)	target	library	6	yes	T-0020-1	native state: viewport floats converted as the original does
+82163B88	D3DDevice_SetIndices	SetIndices (known)	shader	library	3	yes	T-0020-1	native state: index buffer object; old buffer fenced as the original
+82163C18	D3DDevice_SetRenderTarget_thunk	SetRenderTarget, the alias the engine calls (known)	target	library	5	yes	T-0020-1	native state: target slot and its surface; the guest device fields the engine reads stay
+82163F70	D3DDevice_SetDepthStencilSurface	SetDepthStencilSurface (known)	target	library	9	yes	T-0020-1	native state: depth surface
+82164248	D3DDevice_GetRenderTarget	GetRenderTarget (likely)	target	library	2	yes	T-0020-1	returns the slot with AddRef, as the original
+82164288	D3DDevice_GetDepthStencilSurface	GetDepthStencilSurface (likely)	target	library	2	yes	T-0020-1	returns the depth surface with AddRef, as the original
+82164460	fn_82164460	clip plane setter (likely SetClipPlane: 16 bytes at +10272 + 16 * i, a misc dirty bit)	state	library	1	no	T-0020-1	native state: clip plane i
+821644B0	D3DDevice_SetStreamSource	SetStreamSource, short form with no stride (known)	shader	library	1	yes	T-0020-1	native state; vertex fetch constant 95 minus stream kept in the guest device
+82165D60	D3DDevice_BlockUntilIdle	BlockUntilIdle (likely)	sync	library	8	no	T-0020-6	host: wait for the queue to be idle
+82165DE0	D3DDevice_InsertFence	InsertFence (likely)	sync	library	1	yes	T-0020-6	host fence; the guest fence counter and write back block move as the GPU would move them
+82165EA8	D3DDevice_InsertCallback	InsertCallback (Reborn map)	sync	library	3	yes	T-0020-6	host: run the callback when the host GPU passes that point
+821685D0	D3DDevice_Resolve	Resolve (known)	target	library	12	yes	T-0020-2	host copy into the texture registered at the destination (registry by address, size and format)
+8216B890	Direct3D_CreateDevice	Direct3D_CreateDevice (known: type 1 main, type 2 command buffer device)	device	library	2	yes	T-0020-1	allocates the guest device as the original; type 1 also makes the host device; no ring and no engine start
+8216B9D0	fn_8216B9D0	device init part called from CreateDevice (guess)	device	library	5	no	T-0020-1	read first: guest fields stay, the ring and engine setup go
+8216BA28	D3DDevice_AcquireThreadOwnership	AcquireThreadOwnership (likely)	device	library	5	yes	T-0020-1	as the original: owner at +10888
+8216BA68	D3DDevice_ReleaseThreadOwnership	ReleaseThreadOwnership (likely)	device	library	5	yes	T-0020-1	as the original
+8216BA78	fn_8216BA78	EVENT_WRITE 15, a wait for idle when r4 is 1 (Reborn map)	sync	library	2	no	T-0020-6	host: nothing, or a wait for idle when r4 is 1
+8216BB10	d3d_reset_bindings	bindings reset (likely)	device	library	4	yes	T-0020-1	native: unbind everything, as the original
+8216BD20	fn_8216BD20	stores r5 at +13436 (known store, role unknown)	device	library	1	yes	T-0020-1	store as the original; find the reader first
+82172118	fn_82172118	texture or surface create (guess: physical alloc with flags 0x64800000)	resource	library	3	no	T-0020-3	keep the guest object and memory; the host texture is made at first use
+821721E8	D3DTexture_LockRect	texture LockRect (likely)	resource	library	5	yes	T-0020-3	as the original (a pointer into guest memory); remembers the locked range
+821722D0	D3DTexture_UnlockRect	texture UnlockRect (known)	resource	library	4	yes	T-0020-3	marks the locked range written; the host texture loads again before its next use
+821723C8	fn_821723C8	texture create (guess: physical alloc, then 82171BA0)	resource	library	4	yes	T-0020-3	keep the guest object and memory; the host texture is made at first use
+821724E8	fn_821724E8	texture create under a critical section (guess: 82171E98)	resource	library	4	yes	T-0020-3	keep the guest object and memory; the host texture is made at first use
+821726E8	D3DSurface_LockRect	surface LockRect (likely)	resource	library	3	no	T-0020-3	as texture LockRect
+82172708	D3DSurface_UnlockRect	surface UnlockRect (known)	resource	library	4	no	T-0020-3	as texture UnlockRect
+82172788	D3DDevice_SetTexture	SetTexture (known)	shader	library	9	yes	T-0020-1	native state: texture object; fetch constant copied into the guest slot as the original (the engine patches it there)
+82172A28	D3DDevice_SetPredication	SetPredication (known)	target	library	7	yes	T-0020-2	native state: tile mask; ignored by host draws outside a tiled pass
+82172B98	D3DDevice_BeginTiling	BeginTiling (known)	target	library	1	no	T-0020-2	one host pass over the whole tiled area, with the clear of the original
+82172F10	D3DDevice_EndTiling	EndTiling (known)	target	library	1	no	T-0020-2	the resolves of the original, each from the one host target
+821734E8	D3DDevice_CreateQuery	CreateQuery (likely)	sync	library	1	yes	T-0020-6	guest object as the original, with a host query beside it
+821735D0	D3DQuery_AddRef	query AddRef (likely)	sync	library	6	no	T-0020-6	as the original
+821735E8	D3DQuery_Release	query Release (likely)	sync	library	7	yes	T-0020-6	as the original; frees the host query
+82173830	D3DQuery_Issue	QueryIssue (known)	sync	library	1	yes	T-0020-6	host occlusion query begin and end
+82173AB8	D3DQuery_GetData	QueryGetData (known)	sync	library	1	yes	T-0020-6	host result when ready, never a wait; pending as the original until then
+821763C8	D3DResource_AddRef	resource AddRef (known)	resource	library	17	yes	T-0020-1	as the original: atomic count at +4
+82176440	D3DResource_Release	resource Release (known)	resource	library	36	yes	T-0020-3	as the original; the host object goes when the count reaches zero
+82177110	D3DDevice_CreateCommandBuffer	CreateCommandBuffer (likely)	cmdbuf	library	1	yes	T-0020-5	guest object as the original, with a host command list beside it
+82177190	D3DDevice_BeginCommandBuffer	BeginCommandBuffer (likely)	cmdbuf	library	1	yes	T-0020-5	native: start recording native commands for the command buffer device
+82177780	D3DDevice_EndCommandBuffer	EndCommandBuffer (likely)	cmdbuf	library	1	yes	T-0020-5	native: close the native command list
+82177B58	D3DDevice_SetCommandBufferPredication	SetCommandBufferPredication (likely)	cmdbuf	library	4	no	T-0020-5	native: tile mask of the recorded list
+82177CF8	D3DDevice_RunCommandBuffer	RunCommandBuffer (likely)	cmdbuf	library	1	yes	T-0020-5	native: replay the recorded native commands on the main device in order
+8217A758	fn_8217A758	shader object helper that writes vs+872 (guess)	shader	library	2	yes	T-0020-4	read first; likely object setup that stays as code
+8217AD60	D3DDevice_SetVertexShaderConstantF	SetVertexShaderConstantF (known)	shader	library	6	yes	T-0020-1	constants stay in the guest device at +1920 with the dirty mask; the draw reads them
+8217AE38	D3DDevice_SetPixelShaderConstantF	SetPixelShaderConstantF (known)	shader	library	6	yes	T-0020-1	constants stay in the guest device at +6016 with the dirty mask; the draw reads them
+8217B0A8	fn_8217B0A8	shader object create (guess: physical alloc with flags 0x24800000, then a copy)	shader	library	2	yes	T-0020-4	keep the guest object; register its microcode with the prepared set
+8217B198	D3DDevice_SetPixelShader	SetPixelShader (known)	shader	library	3	yes	T-0020-1	native state: pixel shader object; its literal constants from the object
+8217B450	fn_8217B450	shader object create (guess: physical alloc, then a copy)	shader	library	2	yes	T-0020-4	keep the guest object; register its microcode with the prepared set
+8217B540	D3DDevice_SetVertexShader	SetVertexShader (known)	shader	library	4	yes	T-0020-1	native state: vertex shader object; its literal constants from the object
+8217B710	D3DDevice_SetVertexDeclaration	SetVertexDeclaration (known)	shader	library	6	yes	T-0020-1	native state: declaration object, read for the vertex input layout
+8217B818	fn_8217B818	vertex declaration create (guess: alloc, then 8217B728)	shader	library	2	yes	T-0020-4	keep the guest object; the native input layout is built from it once
+8217B898	D3DDevice_SetShaderGPRAllocation	SetShaderGPRAllocation (known)	sync	library	8	yes	T-0020-6	native: nothing to draw (no GPR split on the host); store +10920 as the original
+8217F260	D3DDevice_ClearF	ClearF (known)	target	library	3	yes	T-0020-2	host clear of the bound targets with the rect rules of the original (NULL rect is the surface or tiled size)
+8217F820	D3DDevice_DrawVerticesUP	DrawVerticesUP (known)	draw	library	6	yes	T-0020-2	host draw with the caller data copied to a transient host buffer; no BeginVertices packets
+8217F868	D3DDevice_DrawVertices	DrawVertices (known)	draw	library	1	yes	T-0020-2	host draw from the native state
+8217FC58	D3DDevice_DrawIndexedVertices	DrawIndexedVertices (known)	draw	library	1	yes	T-0020-2	host indexed draw from the native state; index data from the bound buffer range
+82180200	D3DDevice_GpuDisownAll	GpuDisownAll (likely)	shader	library	1	yes	T-0020-1	native: leave the GPU ownership mode; masks all ones as the original
+82180220	D3DDevice_GpuBeginShaderConstantF4	GpuBeginShaderConstantF4 (likely)	shader	library	4	yes	T-0020-1	native: return a pointer into a guest scratch area; the next draw reads what the engine wrote
+821802A8	D3DDevice_GpuLoadShaders	GpuLoadShaders (likely)	shader	library	1	yes	T-0020-1	native state: the two shader objects (microcode from the objects, no IM_LOAD packets)
+821805F8	fn_821805F8	not Direct3D: a helper after the library end (Reborn map: no D3D from 0x821805F0); data/systems.tsv says rwaudio	notd3d	library	1	yes		nothing for the renderer: it belongs to its own system
+82180620	fn_82180620	not Direct3D: a helper after the library end (Reborn map: no D3D from 0x821805F0); data/systems.tsv says rwaudio	notd3d	library	1	yes		nothing for the renderer: it belongs to its own system
+82180648	fn_82180648	not Direct3D: a helper after the library end (Reborn map: no D3D from 0x821805F0); data/systems.tsv says rwaudio	notd3d	library	3	yes		nothing for the renderer: it belongs to its own system
+82180670	fn_82180670	not Direct3D: a helper after the library end (Reborn map: no D3D from 0x821805F0); data/systems.tsv says rwaudio	notd3d	library	3	yes		nothing for the renderer: it belongs to its own system
+8280E9A8	fn_8280E9A8	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8280F9C8	fn_8280F9C8	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	no	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283B690	fn_8283B690	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283B728	fn_8283B728	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283B9C0	fn_8283B9C0	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	2	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283BA38	fn_8283BA38	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	2	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283BAB0	fn_8283BAB0	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283BB18	fn_8283BB18	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	no	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+8283BBE8	fn_8283BBE8	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	4	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+82844B00	fn_82844B00	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+82844B60	fn_82844B60	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	1	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+82856700	fn_82856700	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	12	yes	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+828596D8	fn_828596D8	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	4	no	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+82859780	fn_82859780	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	2	no	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)
+82859CE0	fn_82859CE0	XGraphics or D3DX helper in the texture and shader compiler ranges of data/systems.tsv (guess)	xgraphics	library	4	no	T-0020-3	plain CPU code on guest memory: stays as code, no GPU work (read each first)

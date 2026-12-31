@@ -1,0 +1,4 @@
+# The tests of Reborn's layer (task T-0100). Guarded by BF_REBORN_LAYER: run_tests.py builds them.
+port
+port/reborn/include
+port/runtime/include

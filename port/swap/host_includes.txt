@@ -1,0 +1,2 @@
+# Host include paths for check_cpp.py (relative to the repository): ppc_fp.h of the Level 1 harness.
+scripts/verify

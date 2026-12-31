@@ -1,0 +1,6 @@
+# Include paths for the host check of the setup tool (scripts/ci/check_cpp.py), task T-0253.
+# The SDK 0.12 headers of the translator and the shaders are private to the SDK (src/gpu/xenos).
+rex-sdk src
+rex-sdk thirdparty/Vulkan-Headers/include
+rex-sdk thirdparty/glslang
+rex-sdk thirdparty/renderdoc

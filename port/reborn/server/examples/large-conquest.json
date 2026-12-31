@@ -1,0 +1,17 @@
+// Large Conquest: one huge map with many islands, 64 players. It is played on its own map alone.
+// The server makes that map from your own game files at its first start. That takes a moment, once.
+// Copy this file beside the manager, or into its data folder, and name it server.json.
+{
+  "region": "",
+  "servers": [
+    {
+      "name": "My Large Conquest server",
+      "description": "A huge map, 64 players",
+      "port": 18300,
+      "maps": ["large"],
+      "max_players": 64,              // always 64 with this map
+      "bots": 48,                     // they fill the teams until players come
+      "bots_skill": 1                 // 0 recruit, 1 regular, 2 veteran, 3 elite
+    }
+  ]
+}
