@@ -1,5 +1,5 @@
 {
-  "edition": "0.4.9 edition",
+  "edition": "0.4.9.1 edition",
   "status": "",
   "items": [
     {
@@ -15,6 +15,17 @@
       "priority": 90
     },
     {
+      "id": "release-0491",
+      "kind": "update",
+      "kicker": "0.4.9.1 · Out now",
+      "title": "Fixes for AMD and Intel",
+      "text": "Fixes for AMD and Intel cards, clearer settings, and unbinding keys.",
+      "date": "2026-12-31",
+      "link": "https://bf1943.tekrantgaming.com/updates",
+      "button": "Read everything new",
+      "priority": 85
+    },
+    {
       "id": "049-large",
       "kind": "update",
       "kicker": "Large Conquest",
@@ -24,18 +35,6 @@
       "link": "https://bf1943.tekrantgaming.com/servers",
       "button": "See the servers",
       "priority": 80
-    },
-    {
-      "id": "04813-xmas-event",
-      "kind": "event",
-      "kicker": "Until 31 December",
-      "title": "The Christmas Event",
-      "text": "Frozen Wake, Santa's Air Raid and Present Run: the last days.",
-      "date": "2026-12-23",
-      "until": "2026-12-31",
-      "link": "https://bf1943.tekrantgaming.com/servers",
-      "button": "See the servers",
-      "priority": 79
     },
     {
       "id": "049-modes",
