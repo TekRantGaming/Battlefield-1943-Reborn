@@ -1,5 +1,8 @@
 # How a release is made
 
+> This page is about the releases up to 0.4.8.14. The names of the files and what the updaters read are the same since 0.4.9. The
+> scripts and checks that it names for the old base are at the tag `v0.4.8.14`.
+
 A release is a git tag (`v<version>`, for example `v0.2.0`) with its files attached on the Releases page, published
 as a normal release: GitHub's `releases/latest`, which the game's updater reads, never returns a prerelease or a draft.
 The files are built from the development repository with its packaging scripts; this repository holds the public

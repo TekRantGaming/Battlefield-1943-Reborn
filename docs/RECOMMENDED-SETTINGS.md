@@ -30,13 +30,12 @@ ntB (an update from 0.4.8.11 got Ultra with FSR 1 Quality, and Ultra reads as ch
 
 | Part | Where |
 |---|---|
-| The table (GPUs, scores, thresholds, caps, fallbacks, upscalers) | [bf/hardware/recommended-settings.txt](../bf/hardware/recommended-settings.txt), built into the game (`bf/CMakeLists.txt` embeds it as `kRecommendedSettingsText`) |
+| The table (GPUs, scores, thresholds, caps, fallbacks, upscalers) | [bf/hardware/recommended-settings.txt](../bf/hardware/recommended-settings.txt), built into the game (`port/reborn/build/reborn_build.py` embeds it as `kRecommendedSettingsText`) |
 | The lookup (pure, no game code) | [bf/src/recommended_settings.h](../bf/src/recommended_settings.h) |
 | Detection (the Vulkan device the game uses; the processor) | [bf/src/hardware_info.cpp](../bf/src/hardware_info.cpp), `GameVulkanGpu` in [bf/src/gpu_preference.cpp](../bf/src/gpu_preference.cpp) |
 | The one-time apply | `ApplyRecommendedOnce` in [bf/src/game_menu.cpp](../bf/src/game_menu.cpp) (called from `ApplyStartupDisplaySettings`) |
 | The label, the PC card | `game_menu_settings.inc` (the preset strip; `RecommendationAt` in `hardware_info.cpp` for the size shown) |
 | Auto detect (first start setup's Start / Skip) | `AutoDetect` in `game_menu_launcher.inc`: the table's preset; GPU timing only for a GPU the table does not know |
-| Unit tests | [bf/tests/recommended_settings_tests.cpp](../bf/tests/recommended_settings_tests.cpp) |
 
 ## Detection (D1501)
 

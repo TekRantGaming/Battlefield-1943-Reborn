@@ -1,159 +1,123 @@
 # Building Battlefield 1943 Reborn from source
 
-**No game files are in this repository, and none of the game's code.** The code generator translates the game's
-program on your own PC, from your own copy. You need Battlefield 1943 for Xbox 360 (Xbox Live Arcade, title ID
-`5841097E`): its package file from your console's storage, the single file in `5841097E\000D0000`. Please do not
-share game files, and never commit anything made from them (`bf/assets`, `bf/generated`, extracted pictures or sounds).
+**No game files are in this repository, and none of the game's code.** Our generator translates the game's program on your
+own PC, from your own copy. You need Battlefield 1943 for Xbox 360 (Xbox Live Arcade, title ID `5841097E`): its package file
+from your console's storage, the single file in `5841097E\000D0000`. Please do not share game files, and never commit
+anything made from them. Git ignores the folders `local` and `build`, where all of it goes.
 
 ## What is where
 
 | Folder | What it holds |
 |---|---|
-| `bf/src` | The port: our menus and launcher, online services, the server mode, fixes and hooks into the recompiled code |
-| `bf/native-renderer` | `rexgpu-bfnative`, the Vulkan GPU plugin, built inside the SDK |
-| `bf/third_party/native-x-renderer` | NativeXRenderer (MIT, Gustavo Garcia) with this project's changes; DiligentCore is a submodule |
-| `bf/third_party/weathersphere` | WeatherSphere (ZALIAS; MIT or Apache 2.0, at your option; its `NOTICE` goes unchanged with every copy), a submodule: the weather, sky and clouds' core in Rust, its shaders, its GPU passes, and its CC0 textures and sounds ([docs/WEATHER-AND-SKY.md](docs/WEATHER-AND-SKY.md#weathersphere)). The build checks that `NOTICE`'s permission line is unchanged and stops otherwise. |
-| `bf/data`, `bf/fonts`, `bf/glyphs` | Our shader list (where each shader is in your game files, and pipeline descriptions; no shader code), the Oswald font, the CC0 button prompts |
-| `bf/*.toml` | The code generator's manifest, and the functions it cannot find by itself |
-| `sdk/src-bf` | Our copy of the ReXGlue SDK (BSD 3 Clause, derived from Xenia) with its third party libraries, among them the FFmpeg and libmspack sources (LGPL 2.1) |
+| `bf/src` | Our menus and launcher, online services, the server mode, bots, modes, fixes and hooks into the game's code. `bf/sources.txt` lists what is compiled |
+| `bf/data`, `bf/fonts`, `bf/glyphs`, `bf/lang` | What lies beside the program, the fonts, the drawings of controllers, the menus' texts in six languages |
+| `bf/third_party` | WeatherSphere (weather, sky and clouds), Recast and Detour, miniz, WebView2 |
+| `port/generator` | Translates the game's program to C++ |
+| `port/runtime`, `port/loader`, `port/platform` | What the game asked of the console: threads, memory, files, sound, controllers, windows, network |
+| `port/renderer` | Our Vulkan renderer |
+| `port/reborn` | The layer under `bf/src`, our newer menus, the pictures of buttons, and the pages of the server packages |
+| `port/app` | The program: it joins all of these. Its build is [port/app/README.md](port/app/README.md) |
+| `port/third_party` | The libraries of others, as source |
 | `server` | The backend (`plasma.py`: login, server list, stats) and the dedicated server's host (`gmhost.py`), Python 3.12 |
-| `tools` | Packaging, the server package's scripts, the Linux build, and the helpers used to study the game |
+| `tools` | The server package's scripts and the helpers used to study the game |
 | `docs` | The players' guides and the technical notes |
 
-Third party code and its licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Many comments in `port` name a page under `docs/r2d` or a task number such as T-0243. Those are working notes from the time
+before the code came here, and they are not public.
 
 ## Windows
 
 You need:
 
-- Visual Studio 2022 Build Tools with **Desktop development with C++**, **C++ Clang Compiler for Windows** and
-  **C++ CMake tools for Windows** (CMake and Ninja). The build scripts load Visual Studio's environment and put its
-  clang first on the path; another clang on the path breaks the build.
-- Git and Python 3.12.
-- Rust's stable toolchain from [rustup](https://rustup.rs) (Rust 1.85 or newer, with `cargo` on the path). The build
-  runs `cargo build --release --locked` for WeatherSphere's core. The first build downloads its seven crates from
-  crates.io (serde and what it needs), so it needs the internet once.
+- Windows 10 or 11 (64 bit), a graphics card with a current driver (Vulkan 1.1 or newer), 4 GB of free space beside the tools, and
+  the internet for the first build.
 - Your own Battlefield 1943 package.
+- The tools. A command prompt can install them:
 
-From a command prompt:
+```bat
+winget install -e --id Git.Git
+winget install -e --id Python.Python.3.12
+winget install -e --id Rustlang.Rustup
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --includeRecommended"
+```
 
-1. Get the code with its submodules (DiligentCore and its own, and WeatherSphere). Some of the SDK's third party files have long names
-   (167 characters inside the repository), so either clone into a short folder such as `C:\src`, or let git use long
-   paths first, as below:
+The last one is Visual Studio 2022 Build Tools with **Desktop development with C++** and **C++ Clang Compiler for
+Windows**. Open a new command prompt after the tools are installed, so that it finds them.
+
+Open a **Command Prompt** and run everything in it. Start in a folder with a short path, such as `C:\src`. `--jobs 2`
+behind the compile lines of step 4 runs no more than two compilers at once, for a PC with little memory.
+
+1. Get the code:
 
    ```bat
-   git config --global core.longpaths true
-   git clone --recursive https://github.com/TekRantGaming/Battlefield-1943-Reborn.git
+   git clone https://github.com/TekRantGaming/Battlefield-1943-Reborn.git
    cd Battlefield-1943-Reborn
    ```
 
-2. Build the SDK. It installs into `sdk\src-bf\out\install\win-amd64` (the code generator `rexglue.exe`, the runtime
-   and the GPU plugin):
+2. Unpack your game:
 
    ```bat
-   sdk\src-bf\build_bf.bat
+   python -I tools\stfs_extract.py "<your package file>" local\game-pkg
+   mkdir local\pkg
+   copy local\game-pkg\default.xex local\pkg
    ```
 
-3. Unpack your package and give the code generator the game's program. Both folders are ignored by git:
+3. Translate the game's code from your `default.xex` to C++:
 
    ```bat
-   python -I tools\stfs_extract.py "<your package file>" input\pkg
-   mklink /J bf\assets input\pkg
+   python -I port\generator\generate.py --take
    ```
 
-4. Translate the game's code. This writes `bf\generated` (about 170 MB, ignored by git):
+   It must say `frozen` twice: the C++ is the one that our program was tested with.
+
+4. Build the program:
 
    ```bat
-   cd bf
-   ..\sdk\src-bf\out\install\win-amd64\bin\rexglue.exe codegen bf1943_manifest.toml
+   python -I port\runtime\build\runtime_build.py compile
+   python -I port\reborn\build\reborn_build.py compile --variant release
+   python -I port\app\build\app_build.py compile
+   python -I port\app\build\app_build.py link --variant release
    ```
 
-5. Build the game:
+   The last line must say `link release: ok, no library of ReXGlue`. After a `git pull` run steps 3 and 4 again. They
+   compile only what changed.
+
+5. Start it:
 
    ```bat
-   build.bat bf-relwithdebinfo
+   build\app\windows\release\bf1943.exe
    ```
 
-   The first configure applies NativeXRenderer's patches (`bf/third_party/native-x-renderer/diligent_patches`) to the
-   DiligentCore submodule, which must be at its pinned commit. The game is in `bf\out\build\bf-relwithdebinfo`:
-   `bf1943.exe`, its libraries, `data`, `fonts` and `glyphs`. `build.bat bf-dev` adds the developer aids that
-   release builds leave out.
+   The first start asks for your package and installs the game in `game` beside the program. Your own settings are in
+   `user`, beside it too. A build from source looks for the main backend at `127.0.0.1`: run your own with
+   `python -I server\plasma.py` ([docs/SERVER.md](docs/SERVER.md)), or copy `bf1943.toml` from a release download next to
+   `bf1943.exe` to play on the public servers.
 
-6. Start `bf1943.exe`. The first start asks for your package and installs the game into a `game` folder beside the
-   program. A build from source looks for the main backend at `127.0.0.1`: run your own with
-   `python -I server\plasma.py` ([docs/SERVER.md](docs/SERVER.md)), or copy `bf1943.toml` from a release download
-   next to `bf1943.exe` to play on the Project-Official Servers.
+`--variant dev` in place of `release` makes the program with the developer tools.
 
-Release packages: `powershell -File tools\make_packages.ps1 -Version <version> -OnlineHost <address>` (add
-`-AppImage <file>` for the Linux file). They go to `runs\release\<version>`; see [docs/RELEASES.md](docs/RELEASES.md).
+**The upscalers.** NVIDIA DLSS and AMD FSR 3.1 and 4 on Windows are libraries of their makers, which are not in this
+repository. A build without them works, and its menu leaves them out.
+[port/third_party/upscaler-libraries/README.md](port/third_party/upscaler-libraries/README.md) says where they go.
 
-## Linux (WSL)
+## Linux
 
-The Linux build runs in WSL from the Windows checkout, after Windows steps 1 to 5: they unpack the game, generate
-the code and patch DiligentCore, and the Linux build uses all three.
+[port/app/README.md](port/app/README.md), "For Linux", has the steps. The program is built with clang 20 and starts on every
+Linux with glibc 2.35 or newer. Windows can make the generated code and WeatherSphere's library for it.
 
-You need WSL with Ubuntu 24.04 (`wsl -d Ubuntu-24.04`), clang 20, lld 20, CMake, Ninja, rsync, git, g++, Rust's
-stable toolchain (rustup, Rust 1.85 or newer, `cargo` on the path, for WeatherSphere) and the ReXGlue SDK's Linux
-prerequisites (its [wiki](https://github.com/rexglue/rexglue-sdk/wiki)). Release builds made in the Ubuntu 22.04 root
-(`tools/linux/build_in_ubuntu2204.sh`) need Rust installed inside that root too.
+## macOS
 
-```bash
-export BF_LINUX_MAIN="/mnt/f/1943 Reborn/Recomp/BF-1942-MP-Decomp"   # your checkout as WSL sees it (this one is the default)
-bash tools/linux/build_linux.sh all Release
+0.4.9 has no build for macOS. The one for Apple silicon belongs to the old base: it is at the tag `v0.4.8.14`.
+
+## Checks
+
+```bat
+python -I port\reborn\tests\run_tests.py
+python tools\lang_tool.py check
 ```
 
-The script copies the sources to `~/bf-linux` (much faster than building on `/mnt`), builds the SDK, then the game.
-Logs: `~/bf-linux/*.log`.
+The first runs the tests of the layer after step 4. The second says whether every text of the menus has its translations.
 
-The AppImage:
+## The code up to 0.4.8.14
 
-```bash
-export BF_ONLINE_HOST=<main backend address>
-export BF_LICENCES=<the licences folder of a Windows package>
-export BF_APPIMAGETOOL=<appimagetool-x86_64.AppImage>
-bash tools/linux/build_appimage.sh <version> Release
-```
-
-It writes `~/bf-linux/dist/BF1943-Reborn-linux-x86_64.AppImage`. The name has no version, so Steam shortcuts keep
-working after an update.
-
-## macOS (Apple silicon)
-
-You need a Mac with Apple silicon (M1 or newer) and macOS 14.4 or newer, and:
-
-- Xcode or its command line tools (`xcode-select --install`), CMake and Ninja (`brew install cmake ninja`), Git and
-  Python 3.12. Built with Xcode 27.2.
-- Rust's stable toolchain (rustup, Rust 1.85 or newer) for WeatherSphere's core.
-- The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#mac) 1.4.328 or newer: its loader and MoltenVK draw the game
-  through Metal, and the build puts both beside the program. Install it system wide, or source its `setup-env.sh`
-  in the shell you build from.
-- Your own Battlefield 1943 package.
-
-```bash
-git clone --recursive https://github.com/TekRantGaming/Battlefield-1943-Reborn.git
-cd Battlefield-1943-Reborn
-python3 -I tools/stfs_extract.py "<your package file>" input/pkg
-ln -s ../input/pkg bf/assets
-cd bf
-cmake --preset mac-arm64-relwithdebinfo
-cmake --build out/build/mac-arm64-relwithdebinfo
-```
-
-The build generates the game's code itself (`bf/generated`) and applies NativeXRenderer's patches to DiligentCore, as
-on Windows. The game is in `bf/out/build/mac-arm64-relwithdebinfo`: `bf1943`, its libraries, `vulkan` (the loader and
-MoltenVK), `data`, `fonts` and `glyphs`. Add `-DBF_DEV_TOOLS=ON` to the configure for the developer aids
-(`tools/bench` needs them). With the Vulkan SDK somewhere CMake does not look, give it `-DVulkan_LIBRARY=`,
-`-DVulkan_MoltenVK_LIBRARY=` and `-DVulkan_MoltenVK_INCLUDE_DIR=`.
-
-The app and its release zip, from a build of the `mac-arm64-release` preset (or RelWithDebInfo) configured with
-`-DBF_VERSION=<version> -DREXGLUE_ENABLE_TRACY=OFF` (Tracy, the SDK's profiler, listens on the network: the script
-refuses a build that has it):
-
-```bash
-BF_ONLINE_HOST=<main backend address> bash tools/macos/build_app.sh <version>
-```
-
-It writes `runs/macos/BF1943 Reborn.app` and `runs/macos/BF1943-Reborn-macos-arm64.zip`, signed ad hoc. Run from the
-app, the game keeps its `game` and `user` folders in `~/Library/Application Support/BF1943 Reborn`, so an update can
-replace the app whole. The icon is made from the Linux one with `swift tools/macos/make_icon.swift
-bf/data/linux/bf1943-reborn.png bf/data/macos/bf1943-reborn.icns`.
+It stood on the ReXGlue SDK and was drawn by NativeXRenderer. Both are at the tag `v0.4.8.14`, with their
+own BUILDING page.

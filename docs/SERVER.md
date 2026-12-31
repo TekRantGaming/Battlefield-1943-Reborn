@@ -86,6 +86,8 @@ Each server is one of three kinds, the **Kind of server** choice in its settings
   - **Your own world**: every setting under [Time of day and weather](#time-of-day-and-weather) is yours: day and night
     or a fixed hour, storms, light weather or none, the original game's sky (Weather off), fog, clouds and wind. The
     browser lists it under Reborn Operations. (Before 0.4.8.9 this was Classic's **Customise the world**.)
+  - **Since 0.4.9** every mode can stand in a server's rotation, Capture the Flag on Wake Island, Guadalcanal and Iwo
+    Jima too, and bots play for the flags. The next point is how it was in 0.4.8.11.
   - **Capture the Flag on Guadalcanal (early access, 0.4.8.11)**: tick it and Guadalcanal rounds play Capture the
     Flag instead of Conquest: 15 minutes, or the first team to 3 captures; equal captures at the end is a draw. Your
     other maps play as before. **It is in early access**: only on Reborn Operations servers, only on Guadalcanal for

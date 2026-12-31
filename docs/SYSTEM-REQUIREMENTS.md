@@ -4,6 +4,9 @@ What Battlefield 1943 Reborn needs, from what its programs ask of a PC (measured
 was used for the measurements (an AMD Ryzen 7 7800X3D with an NVIDIA RTX 4070 Ti); weaker processors were imitated by
 holding the game to two or four of its cores. You also need your own copy of the Xbox 360 game's files.
 
+> Measured with versions up to 0.4.8.14. Version 0.4.9 has a new base: it needs about half the memory and makes more frames, so
+> these numbers are on the safe side for it. The part about macOS is about the old base.
+
 ## Processor
 
 - **64-bit with SSE4.2 and POPCNT (x86-64-v2):** an Intel Core i3, i5 or i7 from 2008 on (Nehalem and newer), or an
@@ -34,8 +37,8 @@ holding the game to two or four of its cores. You also need your own copy of the
 - **Windows 10 (version 1607 or newer) or Windows 11, 64-bit.** The Visual C++ runtime the game needs comes with it
   (from version 0.4.7); nothing else to install.
 - **Linux, 64-bit, glibc 2.35 or newer** (Ubuntu 22.04, Linux Mint 21, Pop!_OS 22.04, Zorin 17, Debian 12, Fedora,
-  Arch, SteamOS and newer), from version 0.4.7: the AppImage is built on Ubuntu 22.04
-  ([tools/linux/build_in_ubuntu2204.sh](../tools/linux/build_in_ubuntu2204.sh)). Versions up to 0.4.6 need glibc 2.38
+  Arch, SteamOS and newer), from version 0.4.7: the AppImage asks for no newer glibc
+  than that. Versions up to 0.4.6 need glibc 2.38
   (Ubuntu 24.04 and newer).
 
 ## macOS
