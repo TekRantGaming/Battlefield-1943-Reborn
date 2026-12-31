@@ -1,0 +1,15 @@
+// Conquest on the four original maps, as the original game had it, with bots until players come.
+// Copy this file beside the manager, or into its data folder, and name it server.json.
+{
+  "region": "",                       // where the server is, for example "gb" or "us-east"
+  "servers": [
+    {
+      "name": "My Conquest server",
+      "description": "The original maps",
+      "port": 18300,
+      "maps": ["wake", "guadalcanal", "iwo", "coral"],
+      "max_players": 24,              // 24 is the original game's size. 32 and 64 are bigger
+      "bots": 16                      // they leave as players join. 0: none
+    }
+  ]
+}

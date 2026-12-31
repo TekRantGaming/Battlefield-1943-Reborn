@@ -1,0 +1,5 @@
+# The include roots of the kernel state and the start (task T-0165).
+port
+port/loader/include
+port/loader/start/include
+port/runtime/include

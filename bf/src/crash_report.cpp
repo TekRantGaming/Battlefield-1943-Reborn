@@ -21,6 +21,7 @@
 #include <map>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -33,11 +34,16 @@
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
+#include "generated/default/bf1943_init.h"
 #include <rex/ppc/context.h>
 #include <rex/system/flags.h>
 #include <rex/ppc/func.h>
 #include <rex/system/thread_state.h>
 #include <rex/system/xmemory.h>
+
+#include <bf/reborn/game_files.h>  // ours: note_game_picture
+#include <bf/reborn/crash_memory.h>  // ours: what stood in the game's memory
+#include <bf/reborn/shortcut_keys.h>
 
 #include "diagnostics.h"
 #include "run_logs.h"
@@ -58,6 +64,7 @@ std::filesystem::path g_dir;
 std::atomic<int64_t> g_last_frame_ms{0};
 std::atomic<bool> g_writing{false};
 std::atomic<bool> g_hang_written{false};
+std::atomic<bool> g_crashed{false};  // a crash is written down: no frame comes any more, and that is no hang
 constexpr int64_t kHangMs = 20000;
 int64_t g_start_ms = 0;             // InstallCrashReports
 std::wstring g_exe_dir, g_windows;  // the game's own folder and Windows' (ThirdParty)
@@ -194,7 +201,7 @@ std::string ReportText(const char* kind, EXCEPTION_POINTERS* ep, const std::stri
   // The callers, by the x64 unwind data from the exception's context (a function without unwind data ends the walk).
   CONTEXT context = *ep->ContextRecord;
   std::vector<std::wstring> others;  // the stack's modules neither the game's own nor Windows', each once
-  for (int i = 0; i < 16 && context.Rip; ++i) {
+  for (int i = 0; i < 40 && context.Rip; ++i) {
     bool approximate = false;
     const uint32_t guest = GuestFunctionOf(context.Rip, &approximate);
     std::wstring path;
@@ -249,11 +256,13 @@ std::string ReportText(const char* kind, EXCEPTION_POINTERS* ep, const std::stri
     calls += " " + Hex(LoadGuest32(membase, back - 8));
     sp = back;
   }
-  return out + calls + "\n";
+  return out + calls + "\n" + bf::reborn::words_at_registers(*ctx, const_cast<uint8_t*>(membase));  // ours: the last part
 }
 
 void WriteReport(const char* kind, EXCEPTION_POINTERS* ep, const std::string& reason, const std::string* body = nullptr) {
   if (g_dir.empty() || g_writing.exchange(true)) return;
+  if (std::string(kind) == "crash") g_crashed = true;
+  if (g_crashed) bf::reborn::shortcut_keys().back();  // Windows' own setting: no window gives it back any more
   std::error_code ec;
   std::filesystem::create_directories(g_dir, ec);
   const std::string stem = std::string(kind) + "-" + Stamp();
@@ -280,10 +289,7 @@ void WriteReport(const char* kind, EXCEPTION_POINTERS* ep, const std::string& re
   HANDLE file = CreateFileW(dmp.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
                             nullptr);
   if (file != INVALID_HANDLE_VALUE) {
-    MINIDUMP_EXCEPTION_INFORMATION info{GetCurrentThreadId(), ep, FALSE};
-    MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
-                      MINIDUMP_TYPE(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory),
-                      ep ? &info : nullptr, nullptr, nullptr);
+    bf::reborn::write_crash_dump(file, ep);  // ours: the same dump, with the game's memory round the registers
     CloseHandle(file);
   }
   g_writing = false;
@@ -292,6 +298,19 @@ void WriteReport(const char* kind, EXCEPTION_POINTERS* ep, const std::string& re
 LONG WINAPI OnUnhandled(EXCEPTION_POINTERS* ep) {
   WriteReport("crash", ep, "unhandled exception");
   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// abort(): a call through an empty pointer of the game's, an exception nobody caught, a check of a library that failed.
+// It ends the program with a fail fast that no handler sees, so there was no report and the log lost its last lines
+// (23 Dec 2026). Its signal comes first, on the thread that called it.
+void OnAbort(int) {
+  CONTEXT context{};
+  RtlCaptureContext(&context);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = 0xC0000409;
+  record.ExceptionAddress = reinterpret_cast<void*>(context.Rip);
+  EXCEPTION_POINTERS ep{&record, &context};
+  WriteReport("crash", &ep, "the program ended itself (abort)");
 }
 
 // Fatal codes no normal handler sees (fail fast, heap corruption), noted before anything can swallow them.
@@ -329,6 +348,7 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
   }
   SetUnhandledExceptionFilter(OnUnhandled);
   AddVectoredExceptionHandler(0, OnVectored);
+  std::signal(SIGABRT, OnAbort);
   std::thread([] {
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -336,7 +356,7 @@ void InstallCrashReports(const std::filesystem::path& user_root) {
       // line when the set changes.
       LogOverlays(", " + std::to_string((NowMs() - g_start_ms) / 1000) + " s after the start", true);
       const int64_t last = g_last_frame_ms.load();
-      if (!last) continue;
+      if (!last || g_crashed) continue;  // Windows can keep a crashed program for 20 s and more
       const int64_t stalled = NowMs() - last;
       if (stalled > kHangMs && !g_hang_written.exchange(true)) {
         REXLOG_ERROR("BF hang: no game frame for {} s, writing a hang report", stalled / 1000);
@@ -541,6 +561,7 @@ void InstallNullPageGuardOnce() {
 // Each game frame (VdSwap): the hang watchdog's clock.
 void NoteGuestFrame() {
   g_last_frame_ms = NowMs();
+  bf::reborn::note_game_picture();  // ours
   InstallNullPageGuardOnce();
   // The overlays once more at the first game frame, beside the renderer's first present (where a hook's crash comes).
   static const bool overlays = (LogOverlays(" at the first game frame", false), true);
@@ -608,6 +629,7 @@ void NoteGuestFrame() {
 #include <string>
 #include <thread>
 
+#include <bf/reborn/game_files.h>  // ours: note_game_picture
 #include <fmt/format.h>
 #include <rex/platform/exception_handler.h>
 
@@ -860,6 +882,7 @@ void InstallNullPageGuardOnce();  // below
 // a dedicated server had the guard (its first tick, server_rotation.cpp), so a player's game had none and died.)
 void NoteGuestFrame() {
   g_last_frame_ms = NowMs();
+  bf::reborn::note_game_picture();  // ours
   InstallNullPageGuardOnce();
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_NULL_READ_AT=<s> (tests of the guard, as on Windows): a read of the guest's 0x0 that long after the first

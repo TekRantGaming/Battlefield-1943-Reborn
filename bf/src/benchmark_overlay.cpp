@@ -36,7 +36,9 @@ bool g_hidden = false;  // F2 while a run plays
 
 // From the UI hider (free_cam.cpp), every frame, right after it has wiped our other overlays: so the order the
 // overlays are drawn in cannot hide this one.
+bool DrawPresetTest(ImGuiIO& io);  // ours, game_menu.cpp
 void DrawBenchmarkOverlay(ImGuiIO& io) {
+  if (DrawPresetTest(io)) return;  // ours: nothing is seen of the battle while the settings are tried out
   {
     using benchmark::Phase;
     const Phase phase = benchmark::PhaseNow();

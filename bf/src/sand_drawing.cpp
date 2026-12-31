@@ -12,12 +12,17 @@
 // of a finger, the pushed aside sand as a low ragged rim, a few crumbs, the turned up sand a little darker inside. The
 // renderer lights that shape with the sky's sun over the game's own sand. Nothing changes the level, its physics or the
 // server; a server never makes it. bf_sand_drawing = false turns it off.
+//
+// Ours (TekRantGaming, 30 Dec 2026): four more names on that beach, each at a spot he marked with F4 and in the design he
+// chose: Charles & Daniel, Anthoni R Easterwood, TekRantGaming and ZALIAS (TM). Under the third lies a code to scan, its
+// dark squares dug out and wet. Their strokes and places are in <bf/reborn/sand_names.inc>.
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <future>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -34,7 +39,24 @@ REXCVAR_DECLARE(bool, server);
 namespace bf1943 {
 namespace {
 
+namespace leotseil {
 #include "sand_drawing_lines.inc"
+}
+#include <bf/reborn/sand_names.inc>
+
+// Ours: what a drawing is made of; it was one, now there are five.
+struct Drawing {
+  int width, height;                 // texels
+  float span_right, span_up;         // metres
+  const float *middle, *up, *right;  // x, z
+  const int16_t (*runs)[3];
+  int run_count;
+  float thick;                       // a stroke's width, 1: a finger's
+  float damp;                        // how much darker the turned up sand is
+  float (*ground)(float x, float z);
+  const uint32_t* code = nullptr;    // the squares to scan, a row a word
+  int code_squares = 0, code_cell = 0, code_x = 0, code_y = 0;
+};
 
 uint32_t Hash(int32_t x, int32_t y, uint32_t seed) {
   uint32_t h = uint32_t(x) * 0x8DA6B343u ^ uint32_t(y) * 0xD8163841u ^ seed * 0xCB1AB31Fu;
@@ -53,17 +75,17 @@ float Noise(float x, float y, float scale, uint32_t seed) {
 }
 
 // The texture: sand.py's grooves (its 1600 px design at 0.64 of the size: its lengths times 0.64).
-std::vector<uint8_t> MakeTexture() {
-  constexpr int W = kWidth, H = kHeight;
+std::vector<uint8_t> MakeTexture(const Drawing& drawing) {
+  const int W = drawing.width, H = drawing.height;
   constexpr float kScale = 0.64f;
-  constexpr float kRadius = 7.5f * kScale;     // the groove's half width: about 3.7 cm
+  const float kRadius = 7.5f * kScale * drawing.thick;  // the groove's half width: about 3.7 cm
   constexpr float kDepth = 6.0f, kRidge = 2.6f;  // sand.py's heights (its own units)
-  constexpr float kReach = kRadius * 3.2f;
+  const float kReach = kRadius * 3.2f;
   std::vector<float> dist(size_t(W) * H, 1e9f);
   const int reach = int(std::ceil(kReach));
-  for (const auto& run : kRuns)
-    for (int c = run[1]; c <= run[2]; ++c) {
-      const int r = run[0];
+  for (int n = 0; n < drawing.run_count; ++n)
+    for (int c = drawing.runs[n][1]; c <= drawing.runs[n][2]; ++c) {
+      const int r = drawing.runs[n][0];
       for (int dy = -reach; dy <= reach; ++dy) {
         const int y = r + dy;
         if (y < 0 || y >= H) continue;
@@ -91,6 +113,25 @@ std::vector<uint8_t> MakeTexture() {
       h[i] = -trough + rim + (Rand(x, y, 31) - 0.5f) * 1.1f;  // (and the sand's grains)
       if (q > 0.9f && q < 2.6f && Rand(x, y, 32) < 0.03f) h[i] += 3.5f;  // a crumb thrown aside
     }
+  // Ours: how much of a texel is in a dark square of the code, its edges a little ragged; there the sand is taken out.
+  std::vector<float> wet(size_t(W) * H, 0.0f);
+  if (drawing.code) {
+    const auto dark = [&drawing](int x, int y) {
+      x -= drawing.code_x, y -= drawing.code_y;
+      if (x < 0 || y < 0 || x >= drawing.code_squares * drawing.code_cell || y >= drawing.code_squares * drawing.code_cell) return false;
+      return ((drawing.code[y / drawing.code_cell] >> (x / drawing.code_cell)) & 1u) != 0;
+    };
+    for (int y = 1; y < H - 1; ++y)
+      for (int x = 1; x < W - 1; ++x) {
+        float sum = 0;
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) sum += dark(x + dx, y + dy) ? (dx ? 1.0f : 2.0f) * (dy ? 1.0f : 2.0f) : 0.0f;
+        if (sum <= 0) continue;
+        const float in = std::clamp((sum / 16.0f + Noise(x, y, 4, 41) * 0.05f - 0.3f) / 0.4f, 0.0f, 1.0f);
+        wet[size_t(y) * W + x] = in;
+        h[size_t(y) * W + x] -= in * 4.0f;
+      }
+  }
   // Softened a little (sand.py's blur of 0.8 px), then the normal from the slopes (per sand.py px: its 2.2 up).
   std::vector<float> s(h.size());
   for (int y = 0; y < H; ++y)
@@ -113,8 +154,8 @@ std::vector<uint8_t> MakeTexture() {
       const float len = std::sqrt(gx * gx + gy * gy + 2.2f * 2.2f);
       const float nu = -gx / len, nv = -gy / len;
       const float inside = std::clamp(1.15f - t[i], 0.0f, 1.0f) * 0.55f;
-      const float shade = 1.0f - 0.33f * inside;  // (sand.py's damp sand: 0.82 of the dry; a little more in the game)
-      const float strength = std::clamp(3.0f - t[i], 0.0f, 1.0f);
+      const float shade = (1.0f - drawing.damp * inside) * (1.0f - 0.78f * wet[i]);  // (sand.py's damp sand: 0.82 of the dry; a little more in the game)
+      const float strength = std::max(std::clamp(3.0f - t[i], 0.0f, 1.0f), std::min(wet[i] * 4.0f, 1.0f));
       uint8_t* p = &rgba[i * 4];
       p[0] = uint8_t(std::lround(std::clamp(nu * 0.5f + 0.5f, 0.0f, 1.0f) * 255));
       p[1] = uint8_t(std::lround(std::clamp(nv * 0.5f + 0.5f, 0.0f, 1.0f) * 255));
@@ -126,6 +167,7 @@ std::vector<uint8_t> MakeTexture() {
 
 // Wake Island's ground at x, z (the heightfield's samples round the drawing, between them as the terrain is).
 float Ground(float x, float z) {
+  using namespace leotseil;
   const double c = (x - kBoxMin) / kCell - kCol0, r = (z - kBoxMin) / kCell - kRow0;
   const int c0 = std::clamp(int(std::floor(c)), 0, kCols - 2), r0 = std::clamp(int(std::floor(r)), 0, kRows - 2);
   const double fc = std::clamp(c - c0, 0.0, 1.0), fr = std::clamp(r - r0, 0.0, 1.0);
@@ -136,14 +178,15 @@ float Ground(float x, float z) {
 }
 
 // The mesh: 25 cm squares over the drawing, each corner 5 cm over the ground; x, y, z, u, v per vertex.
-std::vector<float> MakeMesh() {
+std::vector<float> MakeMesh(const Drawing& drawing) {
   // (The renderer lays it on the terrain it draws, 4 cm over it; these heights are its fallback.)
   constexpr float kStep = 0.25f, kOver = 0.05f;
-  const int nu = int(std::lround(kSpanRight / kStep)), nv = int(std::lround(kSpanUp / kStep));
-  auto vertex = [](std::vector<float>& out, float u, float v) {
-    const float along = (u - 0.5f) * kSpanRight, up = (0.5f - v) * kSpanUp;
-    const float x = kMiddle[0] + kRight[0] * along + kUp[0] * up, z = kMiddle[1] + kRight[1] * along + kUp[1] * up;
-    const float q[5] = {x, Ground(x, z) + kOver, z, u, v};
+  const int nu = int(std::lround(drawing.span_right / kStep)), nv = int(std::lround(drawing.span_up / kStep));
+  auto vertex = [&drawing](std::vector<float>& out, float u, float v) {
+    const float along = (u - 0.5f) * drawing.span_right, up = (0.5f - v) * drawing.span_up;
+    const float x = drawing.middle[0] + drawing.right[0] * along + drawing.up[0] * up;
+    const float z = drawing.middle[1] + drawing.right[1] * along + drawing.up[1] * up;
+    const float q[5] = {x, drawing.ground(x, z) + kOver, z, u, v};
     out.insert(out.end(), q, q + 5);
   };
   std::vector<float> out;
@@ -156,6 +199,46 @@ std::vector<float> MakeMesh() {
   return out;
 }
 
+// Ours: a name's drawing. The beach under it is a plane here; the renderer lays it on the terrain itself.
+#define BF_NAME_IN_THE_SAND(n)                                                                                       \
+  Drawing {                                                                                                          \
+    n::kWidth, n::kHeight, n::kWidth / 128.0f, n::kHeight / 128.0f, n::kMiddle, n::kUp, n::kRight, n::kRuns,         \
+        n::kRunCount, n::kThick, 0.55f, [](float x, float z) {                                                       \
+          const float dx = x - n::kMiddle[0], dz = z - n::kMiddle[1];                                                \
+          return n::kPlane[0] + n::kPlane[1] * (dx * n::kRight[0] + dz * n::kRight[1]) +                             \
+                 n::kPlane[2] * (dx * n::kUp[0] + dz * n::kUp[1]);                                                   \
+        }                                                                                                            \
+  }
+
+std::vector<Drawing> Drawings() {
+  std::vector<Drawing> all;
+  all.push_back({leotseil::kWidth, leotseil::kHeight, leotseil::kSpanRight, leotseil::kSpanUp, leotseil::kMiddle, leotseil::kUp,
+                 leotseil::kRight, leotseil::kRuns, leotseil::kRunCount, 1.0f, 0.33f, Ground});
+  all.push_back(BF_NAME_IN_THE_SAND(charles_daniel));
+  all.push_back(BF_NAME_IN_THE_SAND(anthoni));
+  all.push_back(BF_NAME_IN_THE_SAND(tekrantgaming));
+  all.back().code = tekrantgaming::kCode, all.back().code_squares = tekrantgaming::kCodeSquares;
+  all.back().code_cell = tekrantgaming::kCodeCell;
+  all.back().code_x = tekrantgaming::kCodeX, all.back().code_y = tekrantgaming::kCodeY;
+  all.push_back(BF_NAME_IN_THE_SAND(zalias));
+  return all;
+}
+
+struct Made {
+  Drawing drawing;
+  std::vector<uint8_t> texture;
+  std::vector<float> mesh;
+};
+std::vector<Made> MakeAll() {
+  const auto from = std::chrono::steady_clock::now();
+  std::vector<Made> out;
+  for (const Drawing& drawing : Drawings()) out.push_back({drawing, MakeTexture(drawing), MakeMesh(drawing)});
+  REXLOG_INFO("BF sand drawing: {} made in {} ms", out.size(),
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count());
+  return out;
+}
+std::vector<Made> g_made;
+
 std::atomic<int> g_given{-1};  // -1 never said, 0 none, 1 given
 
 void Give(bool on) {
@@ -163,22 +246,18 @@ void Give(bool on) {
     native_x_renderer::SetGroundDecal(nullptr);
     return;
   }
-  static std::vector<uint8_t> texture;
-  static std::vector<float> mesh;
-  if (texture.empty()) {
-    const auto from = std::chrono::steady_clock::now();
-    texture = MakeTexture();
-    mesh = MakeMesh();
-    REXLOG_INFO("BF sand drawing: made in {} ms ({} strokes' runs, {} vertices)",
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count(),
-                kRunCount, mesh.size() / 5);
+  bool first = true;
+  for (const Made& made : g_made) {
+    native_x_renderer::GroundDecal d;
+    d.vertices = made.mesh.data(), d.vertex_count = uint32_t(made.mesh.size() / 5);
+    d.rgba = made.texture.data(), d.width = uint32_t(made.drawing.width), d.height = uint32_t(made.drawing.height);
+    d.right[0] = made.drawing.right[0], d.right[1] = made.drawing.right[1];
+    d.up[0] = made.drawing.up[0], d.up[1] = made.drawing.up[1];
+    d.fade_from = 45.0f, d.fade_to = 70.0f;
+    if (first) native_x_renderer::SetGroundDecal(&d);
+    else native_x_renderer::AddGroundDecal(d);
+    first = false;
   }
-  native_x_renderer::GroundDecal d;
-  d.vertices = mesh.data(), d.vertex_count = uint32_t(mesh.size() / 5);
-  d.rgba = texture.data(), d.width = kWidth, d.height = kHeight;
-  d.right[0] = kRight[0], d.right[1] = kRight[1], d.up[0] = kUp[0], d.up[1] = kUp[1];
-  d.fade_from = 45.0f, d.fade_to = 70.0f;
-  native_x_renderer::SetGroundDecal(&d);
 }
 
 }  // namespace
@@ -192,9 +271,16 @@ void SandDrawingTick() {
   last = now;
   std::string level = LastLevelFolder();
   std::transform(level.begin(), level.end(), level.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-  const bool on = REXCVAR_GET(bf_sand_drawing) && (level == "wake_island_s" || level == "wake_island_frozen");
+  const bool on = REXCVAR_GET(bf_sand_drawing) && (level == "wake_island_s" || level == "wake_island_frozen" || level == "wake_island_air");
+  // Ours: they are made once, beside the game's own work, so that loading the island does not wait for five of them.
+  if (on && g_made.empty()) {
+    static std::future<std::vector<Made>> making;
+    if (!making.valid()) making = std::async(std::launch::async, MakeAll);
+    if (making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    g_made = making.get();
+  }
   if (g_given.exchange(on ? 1 : 0) != (on ? 1 : 0)) {
-    REXLOG_INFO("BF sand drawing: {}", on ? "Wake Island: on its east beach" : "not this level");
+    REXLOG_INFO("BF sand drawing: {}", on ? "Wake Island: on its beaches" : "not this level");
     Give(on);
   }
 }

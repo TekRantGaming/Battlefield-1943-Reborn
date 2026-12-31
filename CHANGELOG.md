@@ -1,5 +1,100 @@
 # Changelog
 
+## 0.4.9.1 (31 December 2026): fixes for AMD and Intel cards, clearer settings, and unbinding keys
+
+A quick update with fixes for what you reported after 0.4.9. The game gets it by itself, and the servers only let the newest version
+in. Ranks, stats, medals and settings carry on.
+
+**Graphics cards**
+- **AMD Radeon RX 6000:** a fix for the "graphics driver reset" crash. A player with an RX 6750 XT confirmed it.
+- **AMD:** a fix for the loading screen that never ended, from the second start on.
+- **Intel Arc:** a fix for the game running at about 1 FPS.
+- We have no AMD or Intel card of these kinds here. If you still see one of these problems, please send a report.
+
+**Settings and controls**
+- **New descriptions for every setting,** in plain words and in all six languages.
+- **You can unbind keys and buttons.** Choose a box and press Delete, Backspace, the right mouse button, or X on a controller.
+
+**Large Conquest**
+- **Bombers:** the engine sound stops when it should and gets quieter with distance. New bombs are ready after 50 seconds, before it
+  was 75.
+- **The flags at the top** of the screen stand evenly.
+- **Supply Depot:** pieces of old wheel tracks no longer hang in the air at the landing.
+
+**Also**
+- **Bots** aim less well with mounted guns and anti aircraft guns.
+- **Air Superiority:** the single flag stands in the middle.
+- **Planes:** the marker on an enemy plane no longer shows flags.
+- **EXTRAS** has one more film in Looking Back.
+
+**Thank you**
+- **l_bigred_l** and **birdbrain7** on Discord, for helping us test and fix the AMD problem.
+- **Ashratt** on Reddit, for the feedback on the descriptions in the menus.
+- **Anthoni R. Easterwood,** for extensive playtesting and feedback before the launch of 0.4.9.
+
+## 0.4.9 (30 December 2026): Large Conquest, new modes, and the game runs natively on your PC
+
+Earlier versions update to it by themselves, and the servers only let the newest version in. The update builds your shaders again
+from scratch at the first start. Ranks, stats, medals and settings carry on from 0.4.8.14.
+
+**New ways to play**
+- **Large Conquest:** a huge new map built for all out war. Wake Island, Guadalcanal, Iwo Jima and smaller
+  islands between them, for 64 players, with twice the tickets of a normal match.
+- **Air Superiority** on Wake Island, Guadalcanal and Iwo Jima, and **Capture the Flag** on all three islands.
+- **Two bombers** in Large Conquest, the Mitchell for the USMC and the Sally for Japan. One flies and drops the bombs, a
+  second player has the gun.
+- **Offline with Bots:** every mode with one press and no internet.
+- **Split screen** for one to four players, and one game across several monitors.
+- **Bots rebuilt from the ground up.** They fly, drive boats, aim the guns of their vehicles, and carry and guard the flag.
+
+**New menus**
+- **A new main menu, new settings pages, a new first start** and new loading screens.
+- **EXTRAS:** trailers, interviews and reviews to watch inside the game, a gallery, the game's music and its story.
+- **Your old Xbox 360 or PlayStation 3 stats** can come back in the first start.
+- **Custom Match** has one page for everything. An admin can skip to the next map in the F9 panel.
+- **New controller settings:** gyro aiming, stick response, sliders for aiming and scope, and DualSense effects. Gyro aiming and
+  the DualSense effects are off until you turn them on.
+
+**A new base under the game**
+- **The game's drawing, sound and system code is new.** The layer that stood in for the Xbox 360 is gone. The game, the menus, the
+  modes, the weather and the event are the same.
+
+**Upscalers**
+- **NVIDIA DLSS** from 4K up, and **AMD FSR 3.1 and FSR 4**, on Windows. **AMD FSR 3.1** on Linux.
+
+**Faster**
+- **More frames:** about one and a half times to twice as many as 0.4.8.14 on the PCs we tried, and more than that on a PC with few
+  processor cores.
+- **About half the memory.**
+- **Fewer stutters** at the start of a match, at the first change from controller to keyboard, and when an achievement is unlocked.
+- **Exit Game** takes less than a second. It took ten.
+
+**Fixed**
+- **Servers** no longer stop for everybody when a player leaves and is back within 30 seconds.
+- **Joining:** a rare start could join no match at all until the game was started again.
+- **Loading a map** could crash the game, seldom.
+- **Smoke and dust** no longer flicker.
+- **Passengers of a moving boat or jeep** who look around: the view and the gun no longer shake.
+- **Capture the Flag:** your weapon stays in your hands when a team mate with the flag stands beside you.
+- **The deploy screen:** a quick press there could end the game, seldom.
+- **Short network trouble** of a second or two no longer throws you out of a match.
+- **Mouse in jeeps and landing boats:** the first person view turns the driver's head, as with a controller.
+- **Windows 11 Auto HDR** works with V-Sync off too, on NVIDIA cards.
+- **Squad spawn in a vehicle:** mouse, keys and Esc work right after it.
+- **Custom Match:** a second one in the same start works.
+- **Home** stays when you go back to it before the sign in is through. The game's old menu took its place.
+- **The pause menu** names the map that you play, also after a change of the map.
+- **Your name, career and settings** are safe when the PC loses power or the disk is full while the game saves.
+- **Overlays and recorders** that fail no longer end the game at every start.
+- **Updates** work for Windows user names with letters such as C with a caron or Cyrillic ones.
+- **Help's tutorial** no longer hangs when the network cannot be reached.
+
+**For hosts**
+- **Fewer stops:** a server with bots stood still for a moment every three minutes, and when its disk was busy. Both are gone.
+- **Every mode in one rotation:** Capture the Flag, Air Superiority and Large Conquest too, map by map.
+- **server.json** may have comments, and the package has examples. A wrong setting is named, with what is used in its place.
+- Your settings, bans, careers and files stay as they are.
+
 ## 0.4.8.14 (23 December 2026): bots give up their seats
 
 Earlier versions update to it by themselves, and the servers only let the newest version in. Every update builds your

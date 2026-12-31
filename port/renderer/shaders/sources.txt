@@ -1,0 +1,14 @@
+# The files of port/renderer/shaders that a program needs which draws with our renderer, besides every .cpp of
+# shaders/translate: one a line, from port/renderer. For the build scripts (port/app/build/render_build.py reads such
+# lists as FEATURE_LISTS). They need xxHash's header.
+shaders/prepared_set.cpp
+shaders/modification.cpp
+shaders/storage_reader.cpp
+shaders/shader_list.cpp
+shaders/shader_maker.cpp
+shaders/shader_store.cpp
+shaders/stored_pipeline.cpp
+shaders/driver_cache.cpp
+shaders/variants.cpp
+shaders/matched.cpp
+shaders/matched_list.cpp

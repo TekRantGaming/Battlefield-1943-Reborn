@@ -38,9 +38,9 @@
        "reborn_night", "daybreak", kEventReborn},
       // (15 Dec 2026; its picture TekRantGaming's, christmas_event.jpg: "use this image as the christmas event image on
       // the listing". Without the file, our own drawing, kit::ChristmasCardArt.)
-      {N_("CHRISTMAS EVENT"), N_("LIMITED TIME \xC2\xB7 FOUR CHRISTMAS MODES"),
-       // (Its words TekRantGaming's, 15 Dec 2026.)
-       N_("Experience the 1943 Reborn Christmas Event until December 31st. Unique game modes and experiences inside."),
+      {N_("CHRISTMAS EVENT"), N_("Four modes in the snow"),
+       // ours: no date, the words of the offline page
+       N_("A boss fight on frozen Wake Island, Santa's Air Raid, the Present Run and Capture the Flag. Open all year."),
        "christmas_event", "", kEventChristmas},
   };
   // The cards shown now: the first two always, the Christmas Event's while ChristmasCardShown().
@@ -64,8 +64,6 @@
   // without Night Ops have only one kind of server: straight on, as before.
   void OpenModes(bool quick) {
     if (!kNightOps) return quick ? QuickPlay() : OpenBrowser();
-    // "Two ways to play" first, once, for a player whose first start came before it (game_menu_briefing.inc).
-    if (!BriefingHeard() && BriefingOnEntry()) return OpenBriefing(false, quick);
     // Server Browser: straight to the one list, its kinds a filter at its left (TekRantGaming, 18 Dec 2026: "we no
     // longer need this pop-up selection screen to come up when clicking into the server browser, as we have unified the
     // server browser ... Although I do find it still has use potentially for the quick play"). The kind chosen last

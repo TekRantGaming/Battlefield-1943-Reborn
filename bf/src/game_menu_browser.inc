@@ -296,13 +296,10 @@
   void BackFromBrowser() {
     browser_typing_ = false, direct_keys_ = false;
     if (servers_from_pause_) servers_from_pause_ = false, page_ = Page::kPause;
-    else if (browser_from_modes_) {
-      browser_from_modes_ = false, servers_from_home_ = false, page_ = Page::kModes;
-      return;
-    }
     else page_ = pre_game_ ? Page::kHome : Page::kMain;
     servers_from_home_ = false;
     home_row_ = kRowBrowser;
+    if (page_ != Page::kPause) SplitBack();  // ours
   }
 
   // A full server whose backend has the join queue (its list says "queue", 0.4.7.4): JOIN QUEUE waits for a place in
@@ -839,6 +836,8 @@
                   kit::kStripText, false) + st(6);
       else if (sv->custom_world)
         x += Chip(d, st, ImVec2(x, cy), st(18), TR("CUSTOM WORLD"), IM_COL32(70, 92, 110, 255), kit::kStripText, false) + st(6);
+      if (sv->ctf) x += Chip(d, st, ImVec2(x, cy), st(18), TR("CAPTURE THE FLAG"), kit::kGold, kit::kInk, false) + st(6);
+      if (sv->air) x += Chip(d, st, ImVec2(x, cy), st(18), TR("AIR SUPERIORITY"), kit::kGold, kit::kInk, false) + st(6);
       if (sv->needs_update) x += Chip(d, st, ImVec2(x, cy), st(18), TR("NEEDS UPDATE"), kit::kStamp, kit::kCream, false) + st(6);
       if (fav) Chip(d, st, ImVec2(x, cy), st(18), TR("FAVOURITE"), kit::kGold, kit::kInk, false);
       y += kh + st(14);

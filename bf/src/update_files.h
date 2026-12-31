@@ -25,8 +25,6 @@ namespace fs = std::filesystem;
 
 inline constexpr const char* kFilesList = "bf-files.txt";
 inline constexpr const char* kRetiredList = "bf-retired.txt";
-// The first start check hashes only files up to this size (cheap); larger ones are checked by their size.
-inline constexpr uint64_t kCheapHashLimit = 4ull << 20;
 
 struct FileEntry {
   std::string path;  // relative, '/' separated
@@ -106,8 +104,8 @@ InstallResult InstallFiles(const fs::path& src_root, const fs::path& dst_root, c
 std::vector<std::string> RetireFiles(const fs::path& root, const Manifest& retired, const Manifest& current,
                                      const Protected& keep, const Log& log = {});
 
-// Removes <path>.old beside every listed file (what a swap left behind).
-void RemoveOldCopies(const fs::path& root, const Manifest& m);
+// Removes <path>.old beside every listed file (what a swap left behind). Ours: .old2 and .old3 too. Returns how many are held.
+int RemoveOldCopies(const fs::path& root, const Manifest& m);
 
 // The first start check's install: of `needed`, the files whose copy in src_root (an unpacked copy of the same
 // release) matches `m` are installed with InstallFiles; the rest are `unavailable`.

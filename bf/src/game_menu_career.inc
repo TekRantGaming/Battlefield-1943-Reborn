@@ -164,6 +164,14 @@
     const std::string me = settings_.Get("player_name", ""), code = CareerCodeFor(me);
     if (!me.empty() && !code.empty() && AccountOnline())
       ProgRun(prog_me_, account::PublicHex(account::KeyFromCode(code)), [code, to = CareerBackend()](std::string& reply) {
+#if defined(BF_DEV_TOOLS)
+        // Ours (tests): the servers' answer out of a file.
+        if (const char* file = std::getenv("BF_DEV_CAREER_FILE"); file && *file) {
+          std::ifstream in(file, std::ios::binary);
+          reply.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+          return reply.find("\"career_me\"") != std::string::npos;
+        }
+#endif
         return SignedRegistryRequest(code, "career_me", "both", reply, to) && reply.find("\"career_me\"") != std::string::npos;
       }, every);
     std::string reply, key;
@@ -210,6 +218,11 @@
       settings_.values["career_score"] = score, settings_.values["career_seconds"] = seconds;
       settings_.Save();
       REXLOG_INFO("BF career: Classic {} points, Reborn {}: rank {}", my_career_.set[0].Get("score"), my_career_.set[1].Get("score"), Rank());
+    }
+    // Ours: the class played the most, for the soldier in the main menu (menu_scene_page.inc).
+    if (const long long i = top.Get("as_infantry"), r = top.Get("as_rifleman"), s = top.Get("as_scout"); i || r || s) {
+      const std::string kit = r > i && r >= s ? "1" : s > i && s > r ? "2" : "0";
+      if (settings_.Get("career_kit", "") != kit) settings_.values["career_kit"] = kit, settings_.Save();
     }
     return my_career_;
   }

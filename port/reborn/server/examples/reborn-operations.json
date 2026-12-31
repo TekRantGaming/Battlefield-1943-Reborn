@@ -1,0 +1,20 @@
+// Reborn Operations: night, dawn and the original daytime, in an order of your own.
+// "rounds" is that order. Each round is a map and its hour. A map can stand there more than once.
+// Copy this file beside the manager, or into its data folder, and name it server.json.
+{
+  "region": "",
+  "servers": [
+    {
+      "name": "My Reborn Operations server",
+      "description": "Night, dawn and day",
+      "port": 18300,
+      "event": "reborn_ops",
+      "times": ["night", "dawn", "plain"],     // plain is the original daytime
+      "rotation": "list",                      // "deck" deals the hours like cards, "alternate" takes turns
+      "maps": ["wake", "guadalcanal", "iwo", "wake-ctf", "iwo-ctf"],
+      "rounds": ["wake:night", "iwo-ctf:dawn", "guadalcanal:night", "wake-ctf:plain", "iwo:dawn"],
+      "max_players": 32,
+      "bots": 24
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+# The files of Reborn's src whose work our program does itself: those of src/compat (task T-0243, item 2: SDK 0.10's
+# names) and those that change what ReXGlue's sockets and online services do. choice: answered (the build leaves the file
+# out) or built (the file builds on our layer). A file of src/compat needs a row; every other file of src without one is
+# built. state: done, or left with what is missing.
+file	choice	our answer	state
+compat/cvar.cpp	answered	src/settings.cpp: the rex::cvar registry, the command line, the environment, the config file	done
+compat/cvar_bridge.cpp	answered	src/settings_bridge.cpp: rex::cvar::bridge on the one registry	done
+compat/sdk_cvars.cpp	answered	src/shared_settings.cpp and src/keyboard_mouse.cpp define mnk_mode, mnk_mouse, anisotropic_override, cache_root, user_data_root, protect_zero as settings	done
+compat/kernel_state.cpp	answered	src/kernel.cpp: rex::system::kernel_state()	done
+compat/display_mode.cpp	answered	src/window_sdl.cpp: the calls of bf/reborn/display_mode.h; ReapplyFullscreenDisplayMode and LogFullscreenDisplayMode are called only inside compat	done
+compat/input_compat.cpp	answered	src/keyboard_mouse.cpp: rex::input::mnk::SetBindSource	done
+compat/graphics_hooks.cpp	answered	src/graphics.cpp: IGraphicsSystem with the answers of our render layer (bf::reborn::set_render_calls), bfnative_graphics(), the picture curve on the gamma ramp; bf_brightness and bf_gamma in src/shared_settings.cpp. It now compiles on our layer, so only leaving it out keeps the names defined once	done
+compat/ui_compat.cpp	answered	src/title_app.cpp: rex::ui::compat (Attach, Detach, GetWindow, GetDrawer, GetUI) on the one UI system of our TitleApp	done
+compat/fmt	built	maps fmt onto std::format; found after our include roots	done
+socket_fixes.cpp	answered	port/platform/net/sockets, bound by port/app/src/bind_sockets.cpp; what the rest of Reborn calls of it is in port/app/reborn_side/net_reborn.cpp	done
+socket_overlapped.cpp	answered	port/platform/net/sockets (the receives that end later)	done
+net_trace.cpp	answered	nothing: a developer's log of the net imports (BF_NET_TRACE=1), whose calls went to ReXGlue's own imports	left out
+online_services.cpp	answered	port/platform/net/xnet, bound by port/app/src/bind_xnet.cpp, and the change of the backend in port/app/src/online_backend.cpp	done
+live_layers.cpp	answered	port/platform/net/xam_user (the player signed in to LIVE, the notifications), bound by port/app/src/bind_xam.cpp; the player's name and number for the rest of Reborn are in port/app/reborn_side/net_reborn.cpp	done

@@ -37,6 +37,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -52,6 +53,8 @@
 
 #include "bf1943_pch.h"
 
+#include <bf/reborn/guest_walk.h>
+
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
@@ -60,12 +63,18 @@
 #include "comms.h"
 #include "guest_readable.h"
 #include "player_limits.h"
+#include <bf/reborn/ctf_places.h>  // ours: Wake Island's and Iwo Jima's bases
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
+REXCVAR_DECLARE(std::string, bf_gm_backend);  // empty: this program is not the players' host
 REXCVAR_DEFINE_STRING(bf_match_mode, "", "BF1943/Server",
                       "The match's mode: empty or conquest, the level's own (Conquest, Air Superiority); ctf, Capture the "
                       "Flag at the two teams' bases (D322)");
+REXCVAR_DEFINE_BOOL(bf_ctf_places, true, "BF1943/Server",
+                    "Capture the Flag on Wake Island and Iwo Jima: bases on land, as bf/reborn/ctf_places.h has them; false: "
+                    "the level's own bases, the two aircraft carriers");
 REXCVAR_DEFINE_INT32(bf_ctf_captures, 3, "BF1943/Server", "Capture the Flag: the captures that win a round (1 to 99)");
 REXCVAR_DEFINE_DOUBLE(bf_ctf_return_seconds, 30.0, "BF1943/Server",
                       "Capture the Flag: seconds a dropped flag lies before it goes home by itself");
@@ -139,24 +148,10 @@ std::string GuestText(const uint8_t* base, uint32_t b, uint32_t e, size_t most =
 const char* TeamName(int team) { return team == 1 ? "the US" : team == 2 ? "Japan" : "nobody"; }
 const char* FlagName(int team) { return team == 1 ? "the US flag" : "the Japanese flag"; }
 
-// Every committed range of guest memory outside the image (as modern_mode.cpp walks it).
+// Ours: what the game holds (bf/reborn/guest_walk.h), on Linux too, so a server there plays Capture the Flag as well.
 template <typename Fn>
 void ForEachGuestRange(const uint8_t* base, Fn&& fn) {
-#if defined(_WIN32)
-  for (uint64_t a = 0x00010000; a < 0x100000000ull;) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (!VirtualQuery(base + a, &mbi, sizeof(mbi))) break;
-    const uint64_t start = std::max<uint64_t>(uint64_t(static_cast<const uint8_t*>(mbi.BaseAddress) - base), a);
-    const uint64_t end = std::min<uint64_t>(uint64_t(static_cast<const uint8_t*>(mbi.BaseAddress) - base) + mbi.RegionSize,
-                                            0x100000000ull);
-    const bool image = start >= 0x80000000ull && start < 0xA0000000ull;
-    if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && !image && end > start) fn(start, end);
-    if (end <= a) break;
-    a = end;
-  }
-#else
-  (void)base, (void)fn;  // (Linux servers: no CTF yet; the flags are never found, so the rules never start)
-#endif
+  bf::reborn::each_held_run(base, 0x00010000, 0x100000000ull, fn);
 }
 
 // ---- the server's state
@@ -183,6 +178,7 @@ struct Server {
   std::map<uint32_t, std::string> names;  // last seen names by player (a carrier who left)
   std::map<std::string, double> drop_asks;  // (under the mutex) the players' drop keys, by plain name, and when
   std::map<std::string, double> take_asks;  // (under the mutex) the players' use keys at a flag (kind 22), the same way
+  std::map<uint32_t, double> bot_takes, bot_drops;  // the bots' own (BotWantsTake, BotWantsDrop), by player object
 #if defined(BF_DEV_TOOLS)
   bool near_done = false;
 #endif
@@ -210,8 +206,12 @@ std::atomic<double> g_event_minutes{-1.0};
 std::atomic<bool> g_event_level{false};    // this level is Guadalcanal: the event's CTF plays here
 bool CvarOn() {
   const std::string m = REXCVAR_GET(bf_match_mode);
-  return m == "ctf" || m == "CTF";
+  return m == "ctf" || m == "CTF" || (REXCVAR_GET(server) && RotationRound());  // ours: or the rotation's round is one
 }
+// Ours: counts the rounds that the rotation began. A scan that began before one says nothing about the level after it.
+std::atomic<uint32_t> g_round_change{0};
+std::atomic<double> g_look_often{0};  // until then the scan looks for the new level's flags every 2 s
+constexpr char kNoCtf = 5;  // ours: the host's word to the players' games that this round is another mode
 std::filesystem::path EventDir() { return std::filesystem::path(REXCVAR_GET(user_data_root)); }
 bool EventWanted() {
   static std::atomic<int64_t> read_at{0};
@@ -224,7 +224,7 @@ bool EventWanted() {
     double minutes = -1.0;
     const std::filesystem::path dir = EventDir();
     if (REXCVAR_GET(server) && !dir.empty()) {
-      std::ifstream f(dir / "ctf_mode.txt");
+      std::istringstream f(bf::reborn::tick_files::read(dir / "ctf_mode.txt"));
       std::string key;
       double value;
       while (f >> key >> value) {
@@ -248,6 +248,12 @@ std::atomic<bool> g_allow{false};
 // The scan: the capture points' data (the bases, and the Conquest points to hold), the ticket counters' data (their
 // bleed) and the server's counters. Every value written is checked again before each write (the class's vtable).
 void Scan(uint8_t* base) {
+  const uint32_t change = g_round_change.load();  // ours
+  if (!CvarOn() && !g_event_wanted.load()) {  // ours: another mode's round: nothing to look for, nothing to write
+    std::lock_guard lock(s.mutex);
+    s.found = false;
+    return;
+  }
   struct PointSeen {
     uint32_t a;
     std::string name;
@@ -279,8 +285,19 @@ void Scan(uint8_t* base) {
   Base bases[2];
   std::set<uint32_t> point_set;
   std::vector<uint32_t> points;
+  // Ours: on a level with a table of places its bases are the table's, and its free points go on being taken.
+  namespace places = bf::reborn::ctf_places;
+  const places::Level* table = CvarOn() ? places::wanted() : nullptr;
   for (const PointSeen& p : seen) {
-    point_set.insert(p.a), points.push_back(p.a);
+    point_set.insert(p.a);
+    if (table) {
+      const places::Point* place = places::point_of(table, p.name);
+      const places::Role role = place ? place->role : places::Role::kNone;
+      if (role != places::Role::kFree) points.push_back(p.a);
+      if (role == places::Role::kBase) bases[place->team - 1].name = p.name, std::memcpy(bases[place->team - 1].pos, p.pos, sizeof(p.pos));
+      continue;
+    }
+    points.push_back(p.a);
     if (!p.fixed || (p.team != 1 && p.team != 2) || p.name.empty()) continue;
     Base& b = bases[p.team - 1];
     // A level with more than one fixed point a team: the one named a base.
@@ -290,6 +307,7 @@ void Scan(uint8_t* base) {
     }
   }
   std::lock_guard lock(s.mutex);
+  if (change != g_round_change.load()) return;  // ours: the next round began meanwhile
   const bool found = !bases[0].name.empty() && !bases[1].name.empty();
   // The event's CTF (ctf_mode.txt): Guadalcanal's two airfields alone; any other level stays Conquest, untouched.
   const bool canal = found && bases[0].name.find("_CANAL_") != std::string::npos &&
@@ -331,8 +349,10 @@ void Scanner() {
       std::lock_guard lock(s.mutex);
       found = s.found;
     }
-    for (int i = 0; i < (found ? 40 : 10) && !g_asked.exchange(false); ++i)
+    for (int i = 0; i < (found ? 40 : 10) && !g_asked.exchange(false); ++i) {
+      if (i >= 4 && NowS() < g_look_often.load()) break;  // ours
       std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
   }
 }
 
@@ -402,6 +422,7 @@ std::vector<Who> ReadPlayers(PPCContext& ctx, uint8_t* base, std::vector<uint32_
     w.name = GuestText(base, Load32(base, p + 0x18), Load32(base, p + 0x1C));
     const uint32_t team = Load32(base, p + 48);
     w.team = team <= 2 ? int(team) : 0;
+    w.bot = IsBotPlayer(p);
     const uint32_t soldier = Load32(base, p + 288), ctl = Load32(base, p + 312);
     if (soldier && Readable(soldier, 0x140)) {
       const uint32_t at_entity = ctl && Readable(ctl, 0x20) ? ctl : soldier;
@@ -483,6 +504,10 @@ void Rebuild() {
   u16(s.has_event ? s.event_id : 0);
   u8(s.last.kind), u8(s.last.flag_team), u8(s.last.team);
   text(s.last.name);
+  // Ours, after all that 0.4.8.14's games read: which flags a bot carries (a real team mate may take them off it), and
+  // whether the level goes by the table of places, and whether every round here is Capture the Flag (the event's is not).
+  u8((s.rules.flags[0].state == kCarried && s.rules.flags[0].carrier_bot ? 1 : 0) |
+     (s.rules.flags[1].state == kCarried && s.rules.flags[1].carrier_bot ? 2 : 0) | (REXCVAR_GET(bf_ctf_places) ? 4 : 0) | (CvarOn() ? 8 : 0));
   if (b != s.body) s.body = b, ++s.version;
 }
 
@@ -505,6 +530,39 @@ void LevelChange() {
   REXLOG_INFO("BF ctf: the level changes: the event's Capture the Flag waits for Guadalcanal's airfields again");
 }
 
+// Ours: the rotation's next round is about to load, or the first one runs. Its mode is known now: the state that the
+// players' games get is the new round's at once, so they know the mode before they make their level.
+void RoundChange() {
+  const bool on = CvarOn();
+  std::string body;
+  {
+    std::lock_guard lock(s.mutex);
+    g_round_change.fetch_add(1);
+    g_look_often.store(NowS() + 60.0);
+    s.found = false;
+    s.point_set.clear(), s.points.clear(), s.ticket_data.clear(), s.counters.clear();
+    s.drop_asks.clear(), s.take_asks.clear();
+    if (on) {
+      for (int t = 0; t < 2; ++t) s.rules.flags[t].team = t + 1;
+      s.rules.Reset();
+      s.captured[0] = s.captured[1] = 0, s.has_event = false;
+      Rebuild();
+      body = s.body;
+    } else if (RotationHasRounds()) {
+      body = kNoCtf;
+    }
+  }
+  // The players' host is a program of its own (gmhost.py): the same through its file.
+  const std::filesystem::path dir = EventDir();
+  if (dir.empty() || !REXCVAR_GET(bf_gm_backend).empty()) return;
+  if (!body.empty()) {
+    bf::reborn::tick_files::write_bytes(dir / "ctf_state.bin", body);
+  } else {
+    std::error_code ec;
+    std::filesystem::remove(dir / "ctf_state.bin", ec);
+  }
+}
+
 bool HoldsTicketChange() {
   if (!On() || g_allow.load(std::memory_order_relaxed)) return false;
   const int held = ++s.held;  // (the server's thread only)
@@ -514,46 +572,42 @@ bool HoldsTicketChange() {
 void AllowTicketChange(bool allow) { g_allow.store(allow, std::memory_order_relaxed); }
 
 namespace {
+// The players' asks from gmhost.py (EventFiles), on the thread of the files.
+void ReadAsks() {
+  if (!CvarOn() && !EventWanted()) return;
+  std::error_code ec;
+  const std::filesystem::path inbox = EventDir() / "ctf_asks";
+  if (!std::filesystem::is_directory(inbox, ec)) return;
+  int n = 0;
+  for (const auto& e : std::filesystem::directory_iterator(inbox, ec)) {
+    if (++n > 64) break;
+    if (e.path().extension() != ".txt") continue;
+    std::string what, name;
+    {
+      std::ifstream f(e.path());
+      std::getline(f, what, '\t');
+      std::getline(f, name);
+    }
+    std::filesystem::remove(e.path(), ec);
+    if (name.empty()) continue;
+    if (what == "drop") AskedToDrop(name);
+    else if (what == "take") AskedToTake(name);
+  }
+}
+
 // The event's files (EventWanted): the players' asks from gmhost.py in, the state out (every 100 ms, the body as the
 // players' games read it from our own host).
 void EventFiles(double now) {
-  static double asks_at = 0, written_at = 0;
+  static double written_at = 0;
   static uint32_t written = 0;
   const std::filesystem::path dir = EventDir();
   if (dir.empty()) return;
-  std::error_code ec;
-  if (now - asks_at >= 0.1) {
-    asks_at = now;
-    const std::filesystem::path inbox = dir / "ctf_asks";
-    if (std::filesystem::is_directory(inbox, ec)) {
-      int n = 0;
-      for (const auto& e : std::filesystem::directory_iterator(inbox, ec)) {
-        if (++n > 64) break;
-        if (e.path().extension() != ".txt") continue;
-        std::string what, name;
-        {
-          std::ifstream f(e.path());
-          std::getline(f, what, '\t');
-          std::getline(f, name);
-        }
-        std::filesystem::remove(e.path(), ec);
-        if (name.empty()) continue;
-        if (what == "drop") AskedToDrop(name);
-        else if (what == "take") AskedToTake(name);
-      }
-    }
-  }
+  bf::reborn::tick_files::repeat(ReadAsks, std::chrono::milliseconds(100));
   uint32_t version = 0;
   const std::string body = HostBody(&version);
   if (body.empty() || (version == written && now - written_at < 1.0)) return;
   written = version, written_at = now;
-  const std::filesystem::path file = dir / "ctf_state.bin", tmp = dir / "ctf_state.bin.new";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return;
-    f.write(body.data(), std::streamsize(body.size()));
-  }
-  std::filesystem::rename(tmp, file, ec);
+  bf::reborn::tick_files::write_bytes(dir / "ctf_state.bin", body);
 }
 }  // namespace
 
@@ -578,7 +632,9 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
     bases[0] = s.bases[0], bases[1] = s.bases[1], level = s.level, found = s.found;
   }
   if (!found || !On()) return;
-  if (!CvarOn()) EventFiles(now);
+  // Ours: also with --bf_match_mode=ctf when no host of this program tells the players (the server packages' host is a
+  // program of its own, gmhost.py): without the files nobody saw a flag there and no key reached the server.
+  if (!CvarOn() || REXCVAR_GET(bf_gm_backend).empty()) EventFiles(now);
   s.rules.return_seconds = std::clamp(double(REXCVAR_GET(bf_ctf_return_seconds)), 3.0, 600.0);
   s.rules.return_hold = std::clamp(double(REXCVAR_GET(bf_ctf_return_hold_seconds)), 0.5, 120.0);
   s.rules.return_reach = float(std::clamp(double(REXCVAR_GET(bf_ctf_return_radius)), 0.2, 10.0));
@@ -634,6 +690,13 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
       ++it;
     }
   }
+  for (Who& w : players) {
+    if (!w.bot) continue;
+    if (const auto it = s.bot_takes.find(w.id); it != s.bot_takes.end()) w.wants_take = now - it->second <= 1.0;
+    if (const auto it = s.bot_drops.find(w.id); it != s.bot_drops.end()) w.wants_drop = now - it->second <= 1.0;
+  }
+  s.bot_drops.clear();
+  std::erase_if(s.bot_takes, [&](const auto& ask) { return now - ask.second > 1.0; });
   static std::map<uint32_t, int> was_seat;  // 0 on foot, 1 a gunner's or passenger's seat, 2 driving
   for (const Who& w : players) {
     bool carrying = false;
@@ -676,7 +739,9 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
       const float ahead = float(std::atof(near_m));
       Flag& own = s.rules.Of(w.team);
       Flag& other = s.rules.Of(3 - w.team);
-      std::memcpy(own.home, w.pos, sizeof(w.pos));
+      // Ours, BF_DEV_CTF_OWN_KEPT=1: his own flag stays at its base, so he scores at the real pole.
+      static const char* kept = std::getenv("BF_DEV_CTF_OWN_KEPT");
+      if (!kept || *kept != '1') std::memcpy(own.home, w.pos, sizeof(w.pos));
       other.home[0] = w.pos[0] + fx * ahead, other.home[1] = w.pos[1], other.home[2] = w.pos[2] + fz * ahead;
       s.rules.Reset();
       s.near_done = true;
@@ -694,6 +759,32 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
       break;
     }
   }
+  // Ours, BF_DEV_CTF_BOT_CARRIES=1 (tests of the prompt at a bot): until a real player has it, the other team's flag is
+  // with whichever bot of his team is nearest to the first real player. =2: the rules see that bot 2 m in front of him.
+  if (static const char* bot = std::getenv("BF_DEV_CTF_BOT_CARRIES"); bot && (*bot == '1' || *bot == '2')) {
+    static bool taken = false;
+    for (const Who& w : players) {
+      if (!w.alive || w.bot || (w.team != 1 && w.team != 2)) continue;
+      Flag& other = s.rules.Of(3 - w.team);
+      taken = taken || (other.state == kCarried && !other.carrier_bot);
+      const Who* near_bot = nullptr;
+      float best = 60.0f * 60.0f;
+      for (const Who& b : players) {
+        const float dx = b.pos[0] - w.pos[0], dz = b.pos[2] - w.pos[2], d = dx * dx + dz * dz;
+        if (b.alive && b.bot && b.team == w.team && !b.seated && !b.driving && d < best) near_bot = &b, best = d;
+      }
+      if (taken || !near_bot) break;
+      if (*bot == '2') {
+        const float away[3] = {w.pos[0] + 2 * w.fwd[0], w.pos[1], w.pos[2] + 2 * w.fwd[2]};
+        std::memcpy(const_cast<Who*>(near_bot)->pos, away, sizeof(away));
+      }
+      if (other.state == kCarried && other.carrier == near_bot->id) break;
+      other.state = kCarried, other.carrier = near_bot->id, other.carrier_name = near_bot->name, other.carrier_bot = true;
+      for (int i = 0; i < 3; ++i) other.pos[i] = near_bot->pos[i];
+      REXLOG_INFO("BF ctf: test (BF_DEV_CTF_BOT_CARRIES): {} carries the flag, {:.1f} m from {}", near_bot->name, std::sqrt(best), w.name);
+      break;
+    }
+  }
 #endif
   const std::vector<Event> events = s.rules.Step(now, players);
   static int zone_said[2] = {0, 0};
@@ -708,7 +799,12 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
   for (const Event& e : events) {
     switch (e.kind) {
       case kTaken: {
-        REXLOG_INFO("BF ctf: {} ({}) took {} (the use key)", e.name, TeamName(e.team), FlagName(e.flag_team));
+        if (e.from.empty())
+          REXLOG_INFO("BF ctf: {} ({}) took {} ({})", e.name, TeamName(e.team), FlagName(e.flag_team),
+                      s.rules.Of(e.flag_team).carrier_bot ? "a bot" : "the use key");
+        else
+          REXLOG_INFO("BF ctf: {} ({}) took {} off the bot {} (the use key)", e.name, TeamName(e.team),
+                      FlagName(e.flag_team), e.from);
         std::lock_guard lock(s.mutex);
         s.take_asks.erase(comms::PlainName(e.name));  // used
         break;
@@ -741,6 +837,34 @@ void ServerTick(PPCContext& ctx, uint8_t* base) {
   Rebuild();
 }
 
+bool ForBots(BotRound* out) {
+  if (!On() || s.rules.flags[0].team != 1 || s.level_seen == 0) return false;
+  {
+    std::lock_guard lock(s.mutex);
+    if (!s.found || s.level != s.level_seen) return false;  // (the next level's flags are not set yet)
+  }
+  if (!out) return true;
+  const double now = NowS();
+  for (int t = 0; t < 2; ++t) {
+    const Flag& f = s.rules.flags[t];
+    BotFlag& b = out->flags[t];
+    b.team = f.team, b.state = f.state;
+    std::memcpy(b.home, f.home, sizeof(b.home));
+    std::memcpy(b.pos, f.pos, sizeof(b.pos));
+    b.carrier = f.carrier, b.carrier_bot = f.carrier_bot, b.carrier_seated = f.carrier_seated;
+    b.return_left = f.state == kDropped ? float(std::max(0.0, s.rules.return_seconds - (now - f.dropped_at))) : 0.0f;
+    b.return_progress = f.ReturnProgress();
+    b.returners = f.state == kDropped ? f.returners : 0;
+  }
+  out->reach = s.rules.reach, out->reach_up = s.rules.reach_up;
+  out->return_radius = s.rules.return_reach, out->return_hold = s.rules.return_hold;
+  out->captures_to_win = Captures();
+  out->captured[0] = s.captured[0], out->captured[1] = s.captured[1];
+  return true;
+}
+void BotWantsTake(uint32_t player) { s.bot_takes[player] = NowS(); }
+void BotWantsDrop(uint32_t player) { s.bot_drops[player] = NowS(); }
+
 void AskedToDrop(const std::string& name) {
   if (!On()) return;
   std::lock_guard lock(s.mutex);
@@ -754,7 +878,10 @@ void AskedToTake(const std::string& name) {
 }
 
 std::string HostBody(uint32_t* version) {
-  if (!On()) return {};
+  if (!On()) {
+    if (version) *version = 0xFFFFFFFF;  // ours
+    return RotationHasRounds() ? std::string(1, kNoCtf) : std::string();
+  }
   std::lock_guard lock(s.mutex);
   if (version) *version = s.version;
   return s.body;
@@ -767,6 +894,8 @@ struct Client {
   std::mutex mutex;
   View view;
   double at = -100;
+  int says = -1;  // ours: HostSays, and when
+  double says_at = -100;
 } c;
 std::atomic<int> g_drop_asks{0};  // the drop key's asks for comms.cpp to send
 std::atomic<int> g_take_asks{0};  // the use key's asks at a flag, the same way
@@ -871,7 +1000,14 @@ void NoteFromHost(const uint8_t* p, size_t n) {
     at += k;
     return t;
   };
-  if (u8() != 4) return;
+  const int kind = u8();
+  if (kind == kNoCtf) {  // ours: this round is another mode
+    std::lock_guard lock(c.mutex);
+    if (c.view.on) REXLOG_INFO("BF ctf: this round is not Capture the Flag");
+    c.view = View{}, c.at = -100, c.says = 0, c.says_at = NowS();
+    return;
+  }
+  if (kind != 4) return;
   View v;
   v.on = true;
   v.captures_to_win = u8();
@@ -893,6 +1029,8 @@ void NoteFromHost(const uint8_t* p, size_t n) {
   v.event.flag_team = u8(), v.event.team = u8();
   v.event.name = text();
   if (!ok) return;
+  const int more = at < n ? p[at] : 0;  // ours: a server of 0.4.8.14 ends here
+  v.flags[0].carrier_bot = more & 1, v.flags[1].carrier_bot = more & 2, v.places = more & 4, v.every_round = more & 8;
   std::lock_guard lock(c.mutex);
   if (!c.view.on) REXLOG_INFO("BF ctf: this match plays Capture the Flag ({} captures win)", v.captures_to_win);
   if (v.event_id && v.event_id != c.view.event_id) {
@@ -900,8 +1038,14 @@ void NoteFromHost(const uint8_t* p, size_t n) {
     REXLOG_INFO("BF ctf: the host says: {} {} the {} flag", v.event.name.empty() ? std::string("-") : v.event.name,
                 kWhat[std::min<int>(v.event.kind, 5)], v.event.flag_team == 1 ? "US" : "Japanese");
   }
+  c.says = v.every_round ? 1 : -1, c.says_at = NowS();  // ours
   c.view = std::move(v);
   c.at = NowS();
+}
+
+int HostSays() {
+  std::lock_guard lock(c.mutex);
+  return NowS() - c.says_at > 60.0 ? -1 : c.says;
 }
 
 View Current() {
@@ -916,5 +1060,11 @@ bool HideConquestFlags() {
 }
 
 bool WorldIsCtf() { return (REXCVAR_GET(server) && On()) || HideConquestFlags(); }
+bool ServerSide() { return REXCVAR_GET(server); }
+bool PlacesOn() {
+  if (REXCVAR_GET(server)) return REXCVAR_GET(bf_ctf_places);
+  std::lock_guard lock(c.mutex);
+  return c.view.places;
+}
 
 }  // namespace bf1943::ctf

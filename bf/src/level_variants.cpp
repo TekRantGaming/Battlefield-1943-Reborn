@@ -27,6 +27,9 @@
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL_thread.h>
+#include <bf/reborn/exports.h>
+#include <bf/reborn/whole_files.h>  // ours: level_whole
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/filesystem/file_system.h>
@@ -48,6 +51,7 @@
 
 #include "custom_maps.h"
 #include "level_variants.h"
+#include <bf/reborn/next_level.h>
 #include "progression.h"
 #include "xmas_frozen.h"
 #include "xmas_frozen_shared.h"
@@ -63,7 +67,11 @@ bool g_device = false;                // BFLEVELS: registered
 std::string g_device_link = "BFLEVELS:";  // the newest device's name (RegisterDevice)
 std::string g_device_sig;                 // the cache folder's files when it was made
 std::atomic<bool> g_variant_loaded{false};  // the level now loaded is a variant (its archive was opened last)
-std::string g_last_folder;  // the folder of the level archive opened last (under g_mutex)
+std::string g_last_folder;  // the folder of the level archive opened last (under g_last_mutex)
+// Its own: a worker holds g_mutex for a second or more while it makes the variants' archives, and the game's thread asks
+// for the level. g_game and g_user change under both locks, so either is enough to read them.
+std::mutex g_last_mutex;
+std::atomic<bool> g_missed{false};  // ours: an archive could not be made when the program began
 
 uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 void Store32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v); }
@@ -140,6 +148,9 @@ bool EnsureArchive(const LevelVariant& v) {
     std::error_code ec;
     fs::create_directories(out.parent_path(), ec);
     fs::copy_file(p, out, fs::copy_options::overwrite_existing, ec);
+    // Ours: and its ground, a file beside it with ".ground" behind its name.
+    if (std::error_code none; !ec && fs::exists(std::string(p) + ".ground", none))
+      fs::copy_file(std::string(p) + ".ground", out.parent_path() / "terrain-00.fbrb", fs::copy_options::overwrite_existing, ec);
     REXLOG_INFO("BF level variants: {} from {} (BF_DEV_LEVEL_ARCHIVE){}", v.folder, p, ec ? ": copy failed" : "");
     return !ec;
   }
@@ -148,12 +159,7 @@ bool EnsureArchive(const LevelVariant& v) {
 }
 
 PPCFunc* RuntimeKernelExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = GetModuleHandleA("rexruntime.dll");
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  return ::bf::reborn::original_export(name);
 }
 
 }  // namespace
@@ -161,15 +167,27 @@ PPCFunc* RuntimeKernelExport(const char* name) {
 void SetLevelVariantRoots(const fs::path& game, const fs::path& user) {
   maps::SetCustomMapRoots(game, user);
   {
-    std::lock_guard lock(g_mutex);
-    if (g_game == game && g_user == user) return;
+    // Every start says it twice. The second time must not wait for the worker: the window stayed black until the first
+    // start's archive was made, 3 seconds on a fast PC and 40 on a busy one.
+    std::lock_guard lock(g_last_mutex);
+    // Ours: a new player's start names the folder before the game is in it, and once more when it was installed there. The
+    // archives are made then, not in the first loading of Wake Island Frozen, which would stand for them.
+    if (g_game == game && g_user == user && !g_missed.exchange(false)) return;
+  }
+  {
+    std::scoped_lock lock(g_mutex, g_last_mutex);
     g_game = game, g_user = user;
   }
   // Built now, on a worker, so a server's first load or a player's join does not wait for it (a few seconds).
   std::thread([] {
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);  // ours: a first start has the shaders to make meanwhile
     std::lock_guard lock(g_mutex);
     for (const LevelVariant& v : LevelVariants()) {
-      if (!EnsureArchive(v)) REXLOG_WARN("BF level variants: {} could not be made now (tried again when loaded)", v.folder);
+      if (v.when_loaded) continue;  // ours: 60 MB each, for a mode that many never play
+      if (!EnsureArchive(v)) {
+        g_missed.store(true);
+        REXLOG_WARN("BF level variants: {} could not be made now (tried again when loaded)", v.folder);
+      }
     }
   }).detach();
 }
@@ -182,6 +200,8 @@ bool LevelVariantLoaded() { return g_variant_loaded.load(); }
 // a level, never each frame.
 std::string MapPictureFolder(const std::string& folder) {
   const LevelVariant* v = Find(folder);
+  std::error_code ec;  // ours: Air Superiority's islands have one of their own, once they are built
+  if (v && v->when_loaded && !g_user.empty() && fs::exists(g_user / "cache" / "extracted" / "minimap" / (folder + ".png"), ec)) return folder;
   return v && v->base_folder ? std::string(v->base_folder) : folder;
 }
 
@@ -191,9 +211,18 @@ std::string LevelFilesFolder(const std::string& folder) {
   return folder;
 }
 
+fs::path VariantArchive(const std::string& folder) {  // ours
+  for (const LevelVariant& v : LevelVariants())
+    if (folder == v.folder) {
+      std::lock_guard lock(g_last_mutex);
+      return g_user.empty() ? fs::path() : g_user / "cache" / "levels" / folder / "reduced-level-00.fbrb";
+    }
+  return {};
+}
+
 // The map editor (map_editor.cpp): the folder of the level loaded last ("wake_island_s", "custom_<id>").
 std::string LastLevelFolder() {
-  std::lock_guard lock(g_mutex);
+  std::lock_guard lock(g_last_mutex);
   return g_last_folder;
 }
 
@@ -236,7 +265,7 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   if (at == std::string::npos) {
     fs::path game, user;
     if (lower.find("\\output\\xenon\\") != std::string::npos) {
-      std::lock_guard lock(g_mutex);
+      std::lock_guard lock(g_last_mutex);
       game = g_game, user = g_user;
     }
     const std::string ours = ProgressionFile(path, game, user);  // a server's ranks and medals (progression.cpp)
@@ -245,8 +274,9 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   const size_t start = at + 8;
   size_t end = lower.find('\\', start);
   const std::string folder = lower.substr(start, end == std::string::npos ? std::string::npos : end - start);
+  if (end != std::string::npos) bf::reborn::next_level::opened(folder);  // ours: the next map's name
   if (end != std::string::npos && lower.compare(end, std::string::npos, "\\reduced-level-00.fbrb") == 0) {
-    std::lock_guard lock(g_mutex);
+    std::lock_guard lock(g_last_mutex);
     g_last_folder = folder;
   }
   const LevelVariant* v = Find(folder);
@@ -264,6 +294,16 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
     // A custom map is checked at each load: the map editor builds it again after each change (its stamp says when).
     const bool custom = folder.rfind("custom_", 0) == 0;
     if (custom || built.find("|" + folder + "|") == std::string::npos) {
+      // Ours: an archive that is not as it was built ended the game in the loading of it, at each start again, for its stamp
+      // was right. So it is read once here, and the game finds it in memory. Broken by whatever: it is built anew.
+      const fs::path archive = ArchiveDir() / folder / "reduced-level-00.fbrb";
+      fs::path stamp = archive;
+      stamp += ".stamp";
+      std::error_code ec;
+      if (fs::exists(stamp, ec) && !bf::reborn::level_whole(archive)) {
+        REXLOG_WARN("BF level variants: {} is not as it was built: it is built anew", folder);
+        fs::remove(stamp, ec);
+      }
       if (!EnsureArchive(*v)) {
         REXLOG_ERROR("BF level variants: {} could not be made: the level will not load", folder);
         return false;
@@ -293,12 +333,17 @@ void RestoreLevelOpen(uint8_t* base, const LevelOpenRedirect& r) {
 }
 
 const std::vector<LevelVariant>& LevelVariants() {
-  static const std::vector<LevelVariant> variants = {
+  static const std::vector<LevelVariant> variants = [] {
+    std::vector<LevelVariant> all = {
       // Wake Island Frozen (xmas_frozen.cpp): in every build, so every player's game can load it when an event server
       // plays it; only the event's switch ever loads it. (0.4.8.11: this list was empty in the public source, so a
       // build from it had no Wake Island Frozen and its servers crashed loading the event's first round.)
       {frozen::kFolder, frozen::kBaseFolder, frozen::kLevel, frozen::kTitle, frozen::BuildLevel},
-  };
+    };
+    for (const LevelVariant& v : maps::AirLevels()) all.push_back(v);  // ours: Air Superiority on the islands
+    for (const LevelVariant& v : maps::LargeLevels()) all.push_back(v);  // ours: Large Conquest
+    return all;
+  }();
   return variants;
 }
 }  // namespace bf1943

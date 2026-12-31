@@ -6,6 +6,8 @@
 #include "xmas_presents_client.h"
 #include "sound_visualiser.h"
 #include "careers.h"
+#include <bf/reborn/game_files.h>  // ours: watch_game_files
+#include <bf/reborn/menu_scene.h>  // ours: note_front
 
 #include <atomic>
 #include <cstdio>
@@ -28,6 +30,8 @@
 #include <rex/cli.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
+#include <bf/reborn/player_folder.h>  // ours: where the player's files can be written
+#include <bf/reborn/start_parts.h>    // ours: which part of a slow start took the time
 
 // SDK v0.12: the game's own debug text (DbgPrint, OutputDebugString, the debug print trap) is logged as whole lines at
 // Info, under the kernel category unless the title names another. v0.11 logged it at Dev level (hidden). It goes to
@@ -137,7 +141,7 @@ std::filesystem::path PlayerUserDir() {
     return dir;
   }
 #endif
-  return beside;
+  return bf::reborn::player_folder(beside);  // Program Files, a protected folder: the account's own
 }
 #endif
 
@@ -260,6 +264,7 @@ rex::Result<void> Bf1943App::OnSettingsSettled(rex::SettingsRegistry& settings) 
   // Before the SDK starts its modules: a crash while the graphics driver, the window or audio start leaves a report
   // (v0.10 installed them first in OnPreSetup; the port had them only from OnInit, after every module was up).
   bf1943::InstallCrashReports(UserRoot());
+  if (!server && !InstallOnly()) bf1943::ListGpusAhead();  // for PreferHighPerformanceGpu below
   if (server) bf1943::careers::StatsFileFromHere();
   // The logs folder (run_logs.h, 2 Dec 2026): a player's game whose log file is the game's own choice (not given on the
   // command line, in the environment or bf1943.toml: tests, the server package) writes this run's log into
@@ -321,6 +326,7 @@ void Bf1943App::WindowEvents::OnUIEvent(const rex::ui::UIEvent& event) {
   switch (event.GetType()) {
     case rex::ui::UIEvent::Type::kMinimized:
       bf1943::NoteWindowMinimized(true);
+      bf::reborn::menu_scene::note_front(false);  // ours: the preset test waits (preset_test.inc)
       bf1943::diagnostics::NoteWindow("minimised");
       break;
     case rex::ui::UIEvent::Type::kRestored:
@@ -333,6 +339,7 @@ void Bf1943App::WindowEvents::OnUIEvent(const rex::ui::UIEvent& event) {
       // v0.10's OnWindowFocusChanged(true) did (bf_minimized_fps on Linux and the ROG Ally).
       const bool focused = !ui_ || ui_->IsFocused();
       bf1943::diagnostics::NoteFocus(focused);
+      bf::reborn::menu_scene::note_front(focused);  // ours: the preset test waits (preset_test.inc)
       if (focused) bf1943::NoteWindowMinimized(false);
       break;
     }
@@ -458,6 +465,7 @@ void Bf1943App::ExtractArt(const std::filesystem::path& game) const {
   const auto cache = CacheRoot();
   // Pictures and the menu music for our menus from the player's game files, once (shader_prep.cpp, game_music.cpp).
   bf1943::ExtractGameArt(game, cache / "extracted");
+  bf::reborn::watch_game_files(game);  // ours: the words when one of them is broken
   bf1943::SetLevelGameRoot(game);  // the level's water height and lamps
   bf1943::HdExport(game);          // developer: BF_DEV_HD_EXPORT, the HD pack's source pictures
   bf1943::HdExportUi(game);        // BF_HD_EXPORT_UI: the menu and HUD pictures for the pack
@@ -483,6 +491,9 @@ bool Bf1943App::BeginPreGame() {
   auto then_name = [this, start, name, launcher, installed](std::filesystem::path game) {
     game_dir_ = std::move(game);
     if (!installed) ExtractArt(game_dir_);  // just installed by the first start's setup
+    // Ours: once more, for the player may have chosen another folder. The server of their own match and of the benchmark was
+    // sent to the one of before the setup, where there is no game, and ended at once.
+    bf1943::NotePrivateMatchPaths(game_dir_, UserRoot());
     bf1943::SetLevelVariantRoots(game_dir_, UserRoot());  // level_variants.cpp
     if (name && bf1943::NameNeeded(UserRoot())) bf1943::BeginNameSetup(start);
     else if (launcher) bf1943::BeginLauncher(start);
@@ -520,12 +531,16 @@ rex::Result<void> Bf1943App::OnTitleLaunch(rex::kernel::TitleRuntime& title) {
                                     rex::ui::compat::GetWindow(), CacheRoot());
     });
   }
+  bf::reborn::start_part("the answer about the player's name");
   bf1943::FinishNameCheck();  // the backend's answer to the player's name, so the game only ever sees one name
   const auto cache = CacheRoot();
   // First, from the marker and the storage as they were: after an update the old shader cache is deleted and the
   // shader page builds a fresh set (game_menu.cpp, update.cpp).
+  bf::reborn::start_part("the clearing of an older version's shaders");
   if (!REXCVAR_GET(server)) bf1943::CheckShadersAfterUpdate(UserRoot(), cache);
+  bf::reborn::start_part("the reading of the shaders out of the game's files", std::chrono::seconds(4));
   bf1943::PrepareShaders(bf1943::ExecutableDir() / "data" / "shaders", game_dir_, cache);
+  bf::reborn::start_part("the rest of the launch");
   // The pipelines this game builds, for the next update's shader list (Settings > Gameplay > Share graphics data).
   bf1943::StartPipelineUploads(UserRoot(), cache);
   if (toast_) {
@@ -553,6 +568,8 @@ void Bf1943App::TellFailure(rex::SelfQuitCause cause, const char* reason) {
 void Bf1943App::OnTitleExit(rex::kernel::TitleExitReason reason) {
   if (reason == rex::kernel::TitleExitReason::kNormalExit)
     TellFailure(rex::SelfQuitCause::kGuestExited, "the game's main thread ended");
+  else if (reason == rex::kernel::TitleExitReason::kTitleDataError)
+    TellFailure(rex::SelfQuitCause::kDataUnreadable, "the game could not read one of its files");
   rex::app::RequestShutdown(reason == rex::kernel::TitleExitReason::kNormalExit ? 0 : 1);
 }
 
@@ -614,9 +631,12 @@ int Bf1943Main(Bf1943App& app, const rex::CLIArgList& args) {
   if (app.Init(rex::CLIArgList::Parse(rest))) {
     // The pages' frames on the window (NativeXRenderer's pre-game presenter: under v0.11 no presenter draws them
     // before the renderer starts with the title). A dedicated server shows none.
+    bf::reborn::start_part("the graphics card's driver for the first pages", std::chrono::seconds(3));
     const bool present = !REXCVAR_GET(server) &&
                          native_x_renderer::StartPreGamePresenter(rex::ui::compat::GetWindow());
+    bf::reborn::start_part("the first page");
     if (app.BeginPreGame()) {
+      bf::reborn::start_part("the pages before the game", {});  // the player's own time
       while (!app.PreGameDone() && app.RunFrame()) {
         if (present) native_x_renderer::PresentPreGameFrame();
       }

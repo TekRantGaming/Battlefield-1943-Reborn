@@ -1159,6 +1159,63 @@ REX_HOOK_RAW(sub_82410950) {
                 player, other, n);
 }
 
+// ours: one entry for a player in the list of medals on the way. The list (the scoring's +36) has for each player with a
+// career the medals they are close to, out of the player's own object, and the server looks at one entry every 30 ticks
+// (sub_82410048). An entry is made when a career is given (sub_82411DD0 > sub_8240EFA0), to the first player with that
+// account. After a rejoin inside the silent timeout that is the held copy, so careers.cpp gives the career again every second
+// until the held copy has left, and each time one more entry came. The held copy's teardown (sub_82410950) frees its medals and
+// takes one entry out, the first (sub_823FD470): the others led into freed memory, and the server crashed there within a second
+// (sub_823F9338 under sub_82410048; three of three rejoins of 24 Dec 2026, with the normal Reborn's game as with ours). Now a
+// career that comes again takes the place of the entry that is there.
+REX_EXTERN(sub_823FD470);
+REX_EXTERN(__imp__sub_8240EFA0);
+REX_HOOK_RAW(sub_8240EFA0) {
+  const uint32_t list = ctx.r3.u32, player = ctx.r4.u32;
+  const uint32_t begin = REX_LOAD_U32(list + 4), end = REX_LOAD_U32(list + 8);
+  for (uint32_t at = begin; at < end; at += 4) {
+    if (REX_LOAD_U32(REX_LOAD_U32(at)) != player) continue;
+    PPCContext take = ctx;
+    sub_823FD470(take, base);
+    static std::atomic<uint32_t> again{0};
+    if (const uint32_t n = ++again; n <= 10 || n % 1000 == 0)
+      REXLOG_INFO("BF game fix: a career came again for player {}: their entry in the list of medals replaced (time {})", player,
+                  n);
+    break;
+  }
+  __imp__sub_8240EFA0(ctx, base);
+}
+
+// ours: an entry of the network library's idle list is whole before the list counts it. The library (DirtySDK, NetLibCreate:
+// sub_8248FAD8) starts a thread of its own that calls every entry of a list every 50 ms (sub_824943A0: the list 0x82AF66E0,
+// 8 bytes each, a function and its argument; the count behind it). The list has one entry for as long as the program runs: the
+// pass through the sockets (sub_82495E88), and in it the game's own connection sends its first packet and what it sends again.
+// sub_824962B8 starts the thread and adds that entry right after, and the game's code (sub_824942D0) raised the count first and
+// wrote the entry then, with no lock. A pass between the two found an entry with no function and took it off the list, for good:
+// no connection of that program ever sent a packet, so each join ended after 30 seconds in the main menu, until the next start.
+// Now the count comes last. bf_net_idle_whole false: the game's own order.
+REXCVAR_DEFINE_BOOL(bf_net_idle_whole, true, "BF1943",
+                    "An entry of the network library's idle list is written before it is counted (false: the game's own order, in "
+                    "which a start can lose it and join nothing)");
+REX_HOOK_RAW(sub_824942D0) {
+  const uint32_t call = ctx.r3.u32, argument = ctx.r4.u32;
+  if (!call) return;
+  constexpr uint32_t kList = 0x82AF66E0, kCount = kList + 256;
+  const uint32_t n = REX_LOAD_U32(kCount), at = kList + 8 * n;
+  const bool whole = REXCVAR_GET(bf_net_idle_whole);
+  if (!whole) REX_STORE_U32(kCount, n + 1);
+#if defined(BF_DEV_TOOLS)
+  // For the test of both orders: this many ms between the two, so that a pass (every 50 ms) surely comes in between.
+  if (const char* ms = std::getenv("BF_DEV_IDLE_GAP")) {
+    if (whole) REX_STORE_U32(at + 4, argument), REX_STORE_U32(at, call);
+    std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
+  }
+#endif
+  REX_STORE_U32(at + 4, argument);
+  REX_STORE_U32(at, call);
+  std::atomic_thread_fence(std::memory_order_release);
+  if (whole) REX_STORE_U32(kCount, n + 1);
+}
+
 // The replication record's bit mask (the 12:21:37 crash on Community Night #1, and official servers on 13 Nov 17:21,
 // 14 Nov 08:53 and 13:11, 15 Nov 07:36): sub_82762020(manager, object) makes a 60 byte record for an object, its bit
 // mask sized from the object's last state entry (entry+8: its high half plus its low half), and sub_8275B400(object,

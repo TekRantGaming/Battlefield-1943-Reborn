@@ -774,9 +774,14 @@ void SkeletonBegin(uint8_t* base, uint32_t first_bone, uint32_t count, uint32_t 
   if (on) {
     std::lock_guard lock(g_carriers.mutex);
     // The local carrier on foot: his first person skeleton (its root within 2.5 m of the eye).
-    if (g_carriers.local && OnFoot() && have_cam && Len(root_pos - cam) < 2.5f) mode = 1;
+    // Ours: the player's own skeleton stands under the eye, to 7 cm (run ctf-bones, 30 Dec 2026), and no other body gets that
+    // near. So a team mate beside the player with the flag is no longer posed by the player's view, and the player's own arms
+    // are never a carrier seen: their weapon was gone while another carrier was within 1.3 m, until he was 3 m away.
+    const float side = std::hypot(root_pos.x - cam.x, root_pos.z - cam.z);
+    const bool own = have_cam && OnFoot() && side < 0.6f && Len(root_pos - cam) < 2.5f;
+    if (g_carriers.local && own) mode = 1;
     // (While the free camera flies the first person arms still follow the view: never a carrier seen, run ctfsway3.)
-    const bool arms = freecam::Active() && have_cam && Len(root_pos - cam) < 2.5f;
+    const bool arms = own || (freecam::Active() && have_cam && Len(root_pos - cam) < 2.5f);
     for (int i = 0; i < g_carriers.n && !mode && !arms; ++i) {
       const V3 d = root_pos - g_carriers.pos[i];
       if (d.x * d.x + d.z * d.z < reach * reach && std::abs(d.y) < 2.5f) mode = 2;

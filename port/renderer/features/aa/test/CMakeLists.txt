@@ -1,0 +1,17 @@
+# The test build of the post antialiasing (task T-0211): the backend core (backend.cmake), aa.cpp and the test, with
+# the compiler of Reborn's private build (test/run.py configures it) and every warning an error.
+cmake_minimum_required(VERSION 3.20)
+project(bf_render_aa_test CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT TARGET Vulkan::Headers AND BF_VULKAN_HEADERS)
+    add_library(bf_vulkan_headers INTERFACE)
+    target_include_directories(bf_vulkan_headers INTERFACE "${BF_VULKAN_HEADERS}")
+    add_library(Vulkan::Headers ALIAS bf_vulkan_headers)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../../../backend/backend.cmake")
+add_executable(bf_render_aa_test "${CMAKE_CURRENT_LIST_DIR}/test_aa.cpp" "${CMAKE_CURRENT_LIST_DIR}/../aa.cpp")
+target_link_libraries(bf_render_aa_test PRIVATE bf_render_backend)
+foreach(_bf_target bf_render_backend bf_render_aa_test)
+    target_compile_options(${_bf_target} PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers)
+endforeach()

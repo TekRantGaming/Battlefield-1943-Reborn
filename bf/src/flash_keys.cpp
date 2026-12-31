@@ -26,6 +26,7 @@
 // hit-tested yet, so a click takes the row the screen has chosen).
 
 #include "flash_keys.h"
+#include "flash_spawn.h"  // ours: StepSpawnSelection
 
 #include <algorithm>
 #include <array>
@@ -246,6 +247,10 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t ui, bool screen) {
       continue;
     }
     was = down;
+    if ((b.button == kUp || b.button == kDown) && SpawnMouseActive() && SpawnByOwnMap()) {  // ours: the next flag to spawn at
+      if (down) NoteMatchDevice(true), StepSpawnSelection(0, 0, b.button == kDown ? 1 : -1);
+      continue;
+    }
     Send(ctx, base, ui, b.button, down);
     if (down) Pressed(b.button, "key");
   }

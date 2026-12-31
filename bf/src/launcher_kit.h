@@ -49,7 +49,7 @@ constexpr ImU32 kRed = IM_COL32(176, 52, 40, 255);          // an error on the p
 // completely bin the original UI"; the mockups in Recomp\ui-xmas). Switched by a game update, never by date or
 // server: true for the Christmas update's builds, false again in the update after it. With it off every menu is the
 // Field Report look exactly as before (nothing below draws, nothing is recoloured).
-constexpr bool kChristmasMenus = true;
+constexpr bool kChristmasMenus = false;  // ours: the season is over (TekRantGaming, 29 Dec 2026)
 // kChristmasMenus, or (dev builds) BF_DEV_MENU_SEASON=off for the original look.
 bool Christmas();
 // The season's drawings and colours: Christmas() and not the new UI (kNewUi; the season's music and its event card stay).
@@ -59,7 +59,7 @@ bool ChristmasLook();
 // layout), with snow falling over the backdrop, snow lying along the big panels' top edges, and one string of lights
 // with holly on the home's Quick Play card. false after Christmas gives Field glass back as saved (the git tag
 // ui-field-glass-2026-12-18); BF_DEV_MENU_SEASON=off shows it too (dev builds).
-constexpr bool kChristmasLight = true;
+constexpr bool kChristmasLight = false;
 bool ChristmasLight();
 // The light dress's string of lights and holly under a panel's top edge (nothing out of the light dress).
 void ChristmasGarland(ImDrawList* d, ImVec2 a, ImVec2 b, float u);

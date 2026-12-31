@@ -14,6 +14,8 @@
 #include "map_file.h"
 #include "terrain_shape.h"
 
+namespace bf1943::lvl { struct Partition; }  // level_build.h
+
 namespace bf1943::maps {
 
 // One of the game's objects the editor can place, from what the four levels place.
@@ -138,7 +140,19 @@ const LevelVariant* CustomMapVariant(const std::string& folder);
 // `edit` may change any of the base level's own entries on the way (its lower case name, its bytes): Wake Island
 // Frozen's ice friction in the level's materials.
 using EntryEdit = std::function<void(const std::string& name, std::vector<uint8_t>& bytes)>;
-bool BuildRenamedLevel(const std::string& base_folder, const std::filesystem::path& out, const EntryEdit& edit = {});
+// Ours: `change` may change the level itself, with another of the four at hand to take from (bf/reborn/game/air_levels.inc).
+struct LevelChange {
+  const char* from;  // that other level's folder
+  // The level, the other one, the space of the new ids, and what brings a partition of the other level; false: it failed.
+  std::function<bool(lvl::Partition& level, lvl::Partition& other, const std::string& space, const std::function<void(const std::string&)>& bring)> run;
+  // One of the archive's entries on its way (its lower case name, its bytes), with the other level's entries to look into.
+  std::function<void(const std::string& name, std::vector<uint8_t>& bytes, const std::function<std::vector<uint8_t>(const std::string&)>& other)> entry;
+};
+bool BuildRenamedLevel(const std::string& base_folder, const std::filesystem::path& out, const EntryEdit& edit = {}, const LevelChange* change = nullptr);
+// Ours: Air Superiority on the islands, for LevelVariants().
+std::vector<LevelVariant> AirLevels();
+// Ours: Large Conquest, the three islands in one sea (bf/reborn/game/large_conquest.inc).
+std::vector<LevelVariant> LargeLevels();
 // Builds the level archive for map `id` now (the editor's Build); false with the reason.
 bool BuildNow(const std::string& id, std::string* why, const std::string& folder = "");
 // The level loaded last was built from map `id`'s file with this hash ("" when no custom map is loaded).

@@ -73,6 +73,7 @@ uint32_t RoundNumber();  // counts the rounds started
 void ServerTick(PPCContext& ctx, uint8_t* base);  // server_rotation.cpp: every server tick
 void RoundOver();                                  // server_rotation.cpp: the game's end of round
 bool FightOn();  // the carriers are locked (phase 2 to the round's end)
+bool SkipRound(PPCContext& ctx, uint8_t* base);  // ours: a match's admin skips it; false: no such round runs
 // game_fixes.cpp, the spawn hook: the spawn point to use for `player` instead of `entity` (entity itself if no
 // change).
 uint32_t SpawnInstead(PPCContext& ctx, uint8_t* base, uint32_t entity, uint32_t player);

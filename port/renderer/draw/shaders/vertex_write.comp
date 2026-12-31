@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The texels of a resolve written into the guest buffer as the guest's resolve lays them out, for the draws that read
+// them as vertices (src/vertex_writer.h). One thread a guest texel. The rules are NativeXRenderer's kMirrorWriteShader
+// (its blit.cpp, D140), and src/vertex_resolves.cpp does the same on the CPU, which the test compares.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "vertex_common.glsl"
+
+layout(std430, set = 0, binding = 1) writeonly buffer Guest { uint guest_words[]; };
+
+uint swap_word(uint v)
+{
+    if (form.y == 1u) return ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+    if (form.y == 2u) return (v << 24) | ((v & 0xFF00u) << 8) | ((v >> 8) & 0xFF00u) | (v >> 24);
+    if (form.y == 3u) return (v << 16) | (v >> 16);
+    return v;
+}
+
+void main()
+{
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= place.y || p.y >= place.z) return;
+    uvec4 texel = floatBitsToUint(texel_of(p));
+    uint words = form.z;
+    uint offset = form.x != 0u ? uint(tiled_offset(int(p.x), int(p.y), place.w, int(form.w)))
+                               : (p.y * place.w + p.x) * words * 4u;
+    uint at = place.x + offset / 4u;
+    for (uint w = 0u; w < words; ++w) guest_words[at + w] = swap_word(texel[w]);
+}

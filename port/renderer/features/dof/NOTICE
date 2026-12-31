@@ -1,0 +1,5 @@
+The depth of field while aiming in this folder
+
+The rules, the numbers and the shaders are those of NativeXRenderer 0.4.8.12 (src/dof.cpp and its call in
+src/renderer.cpp), written again on our own backend. NativeXRenderer is under the MIT licence, Copyright (c) 2026
+Gustavo Garcia: LICENSE-NativeXRenderer.

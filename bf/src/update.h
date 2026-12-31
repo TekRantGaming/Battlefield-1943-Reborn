@@ -53,6 +53,9 @@ struct Status {
   std::atomic<uint64_t> bytes{0}, total{0};
   // The first start check is downloading this version's files again (bytes / total).
   std::atomic<bool> finishing{false};
+  // The files that check found missing or damaged, with no update address to fetch them from (our program's default):
+  // the menu tells the player.
+  std::atomic<int> damaged{0};
   std::mutex mutex;
   std::string version;  // the newer release's, once found
   std::string message;

@@ -258,14 +258,14 @@ const char* kSceneNames[] = {"starting", "menus", "loading", "deploy screen", "p
 
 std::string BuildLine() {
   return fmt::format("version {} (what servers are told), commit {}{} (as of the build's configure), {} build, "
-                     "ReXGlue SDK {}",
+                     "{}",
                      BfVersion(), BF_GIT_COMMIT, BF_GIT_DIRTY ? " with local changes" : "",
 #if defined(BF_DEV_TOOLS)
                      "dev",
 #else
                      "release",
 #endif
-                     REXGLUE_VERSION_STRING);
+                     "our own runtime and renderer");
 }
 
 std::string BuildCommit(bool* dirty) {
@@ -509,7 +509,7 @@ std::string TakeExtraRollup(int scene, double secs) {
   const int64_t ea_max = take(g_scene.ea_max_us), cb_max = take(g_scene.callback_max_us), xma = take(g_scene.xma_us);
   if (On(Area::kAudio) && (ea_max || cb_max))
     out += fmt::format("; the audio threads: EA's control step the longest {:.1f} ms, the render callback the longest "
-                       "{:.1f} ms, the XMA decoder {:.1f} ms a second",
+                       "{:.1f} ms, our sound decoder {:.1f} ms a second",
                        ea_max / 1000.0, cb_max / 1000.0, secs > 0 ? xma / 1000.0 / secs : 0.0);
   const int64_t near = take(g_scene.culled_near_slow);
   if (On(Area::kAudio) && near) out += fmt::format("; EA's mixer looked overloaded {} time(s) within 0.2 s of a slow frame", near);

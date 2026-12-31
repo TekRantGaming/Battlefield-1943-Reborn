@@ -393,8 +393,15 @@ header { background: url(logo) right center / contain no-repeat, #111; }
     <label class="field"><span>Tick rate</span><select id="e-tick"></select></label>
   </div>
   <p class="hint" id="e-tickets-note"></p>
-  <p class="hint" id="e-bots-note">Bots sit out Coral Sea, because they can't fly. They come back on the next map.</p>
-  <div class="field"><span style="display:block;font:600 11px var(--body);letter-spacing:.12em;text-transform:uppercase;color:#6b6450;margin-bottom:5px">Maps, in the order they are played</span><div class="maps" id="e-maps"></div></div>
+  <p class="hint" id="e-bots-note">Bots play every mode. In Air Superiority they all fly.</p>
+  <div class="field"><span style="display:block;font:600 11px var(--body);letter-spacing:.12em;text-transform:uppercase;color:#6b6450;margin-bottom:5px">Maps and modes, in the order they are played</span>
+    <p class="hint" style="margin-top:0">Tick any mix. A map stands here once for each mode it has. A button ticks a whole set: <span id="e-map-sets"></span></p>
+    <div class="maps" id="e-maps"></div></div>
+  <p class="hint" id="e-large-note" style="display:none">Large Conquest is made for 64 players, half on each side, so this server has 64 places. It needs more of a processor and more upload than the other maps.</p>
+  <div class="grid2">
+    <label class="field"><span>Time limit of a round, in minutes</span><input type="number" id="e-timelimit" min="0" max="600"><small class="hint">0: none. When the time is up, the team with more tickets left or more captures wins.</small></label>
+    <label class="field" id="e-captures-box"><span>Capture the Flag: captures that win</span><input type="number" id="e-captures" min="1" max="99"></label>
+  </div>
   <label class="check"><input type="checkbox" id="e-listed"><span>Listed in the server browser<br><small>Off: players join only with Direct connect, by the address you give them.</small></span></label>
   <div class="hint trust-note" id="e-trust-note" style="display:none"></div>
   <label class="field" id="e-night-box"><span>Kind of server</span><select id="e-event"><option value="">Classic: the original game as it was in 2009</option><option value="reborn_ops">Reborn Operations: new graphics, weather and time of day, with our Night Ops, Daybreak and Daytime (Classic) rounds or a world all your own</option><option value="christmas">Christmas Event: the official Christmas event on your maps, with its modes, snow, lights and music</option></select></label>
@@ -421,13 +428,7 @@ header { background: url(logo) right center / contain no-repeat, #111; }
         <div class="maps rounds" id="e-roundlist"></div>
         <p class="hint" id="e-roundlist-note"></p>
         <button class="btn small" type="button" id="e-round-add">Add a round</button></div>
-      <label class="check"><input type="checkbox" id="e-event-coral"><span>Coral Sea in its rounds<br><small>Off by default: Coral Sea is air only, and bots sit it out.</small></span></label>
-    </div>
-    <label class="check" id="e-ctf-box"><input type="checkbox" id="e-ctf"><span>Capture the Flag on Guadalcanal <b style="color:#a3402a">(early access)</b><br><small>Guadalcanal rounds play Capture the Flag instead of Conquest: 15 minutes, or the first team to 3 captures; equal captures at the end is a draw. Your other maps play as before.</small></span></label>
-    <div class="hint" id="e-ctf-note" style="display:none;border-left:3px solid #a3402a;padding-left:8px">
-      <b>Capture the Flag is in early access.</b> It's only on Reborn Operations servers, and only on Guadalcanal for now, on Windows servers (not yet the Linux server package). It's planned to be a full feature soon.
-      <b>Bots don't play it properly yet,</b> so it's best with players.
-      <span id="e-ctf-map"></span>
+      <label class="check"><input type="checkbox" id="e-event-coral"><span>Coral Sea in its rounds<br><small>Off: its rounds leave Coral Sea out, though it is ticked above.</small></span></label>
     </div>
   </div>
   <label class="field"><span>Event tag in the server browser</span><select id="e-event-tag"><option value="">None</option><option value="event">Event</option><option value="community">Community event</option></select>
@@ -603,8 +604,9 @@ function render() {
   mode.className = 'pill ' + (running ? 'green' : '');
   // banners
   const newer = s.update.state === 'available' || s.update.state === 'downloaded';
-  sync($('banners'), [s.game_installed, newer, s.update.latest, c.auto_update, s.official, s.countdowns.map(cd => [cd.id, cd.text])], () => [
+  sync($('banners'), [s.wrong, s.game_installed, newer, s.update.latest, c.auto_update, s.official, s.countdowns.map(cd => [cd.id, cd.text])], () => [
     !s.game_installed && h('div', { class: 'banner' }, 'The game is not installed yet, so no server can start. ', h('a', { href: '#', style: 'color:inherit', onclick: e => { e.preventDefault(); goTab('game'); } }, 'Install it from your own copy on the Game files page.')),
+    ...(s.wrong || []).map(words => h('div', { class: 'banner' }, 'server.json: ' + words)),
     newer && h('div', { class: 'banner info' }, 'Version ' + s.update.latest + ' is out. ', h('a', { href: '#', style: 'color:inherit', onclick: e => { e.preventDefault(); goTab('updates'); } }, 'Open Updates.')),
     !c.auto_update && !s.official && s.version !== 'dev' && h('div', { class: 'banner' }, 'Automatic updates are off: players on a newer game may be refused by these servers. ', h('a', { href: '#', style: 'color:inherit', onclick: e => { e.preventDefault(); goTab('settings'); } }, 'Turn them on in Settings.')),
     ...s.countdowns.map(cd => h('div', { class: 'banner info' }, cd.text + (cd.update ? ' The update installs then.' : cd.restart ? ' The server restarts then.' : '')))]);
@@ -785,7 +787,7 @@ function openEdit(n) {
   const fresh = n > state.config.servers.length;
   const used = state.config.servers.map(x => x.port);
   let port = 18300; while (used.includes(port)) port++;
-  const sv = fresh ? { name: 'Battlefield 1943 Reborn ' + n, description: '', maps: state.maps.map(m => m.key), round_end_delay: 45, listed: true, night: false, daybreak: false, port: port, max_players: 32, autostart: true, team_balance: true } : state.config.servers[n - 1];
+  const sv = fresh ? { name: 'Battlefield 1943 Reborn ' + n, description: '', maps: state.maps.filter(m => m.original).map(m => m.key), round_end_delay: 45, listed: true, night: false, daybreak: false, port: port, max_players: 32, autostart: true, team_balance: true } : state.config.servers[n - 1];
   $('edit-title').textContent = fresh ? 'A new server' : 'Server ' + n;
   $('e-name').value = sv.name; $('e-description').value = sv.description; $('e-port').value = sv.port;
   // Server sizes (docs/SERVER-SIZES.md): the game's own 24 (the original) and smaller, 32 (the default since 20 Nov
@@ -822,10 +824,10 @@ function openEdit(n) {
   const own = !reborn && sv.custom_world === true;
   const times = Array.isArray(sv.times) && sv.times.length ? sv.times : sv.night ? ['night'] : sv.daybreak ? ['dawn'] : ['night', 'dawn'];
   $('e-event').value = sv.christmas === true && state.night_ops ? 'christmas' : reborn || (own && state.night_ops) ? 'reborn_ops' : ''; $('e-reborn-world').value = own ? 'own' : 'rounds';
-  $('e-ctf').checked = sv.ctf === true;
+  $('e-timelimit').value = sv.time_limit ?? 0; $('e-captures').value = sv.ctf_captures ?? 3;
   $('e-event-tag').value = ['event', 'community'].includes(sv.event_tag) ? sv.event_tag : '';
   for (const t of TIMES) $('e-time-' + t).checked = times.includes(t);
-  $('e-rotation').value = ['deck', 'alternate', 'list'].includes(sv.rotation) ? sv.rotation : 'deck'; $('e-event-coral').checked = sv.event_coral === true;
+  $('e-rotation').value = ['deck', 'alternate', 'list'].includes(sv.rotation) ? sv.rotation : 'deck'; $('e-event-coral').checked = sv.event_coral !== false;
   drawRounds((Array.isArray(sv.rounds) ? sv.rounds : []).map(parseRound));
   $('e-listed').checked = sv.listed; $('e-autostart').checked = sv.autostart; $('e-balance').checked = sv.team_balance !== false;
   $('e-daynight').checked = sv.day_night === true; $('e-weathersystem').checked = sv.weather_system === true; $('e-time').value = sv.time ?? 16; $('e-dayminutes').value = sv.day_minutes ?? 0;
@@ -840,6 +842,7 @@ function openEdit(n) {
   $('e-remove').style.display = fresh || state.config.servers.length < 2 ? 'none' : '';
   $('e-save-restart').style.display = fresh ? 'none' : '';
   const order = sv.maps.concat(state.maps.map(m => m.key).filter(k => !sv.maps.includes(k)));
+  drawMapSets();
   drawMaps(order.map(k => ({ key: k, on: sv.maps.includes(k) })));
   botsNote();
   $('e-note').textContent = fresh ? '' : 'A running server takes its new settings when it is restarted.';
@@ -871,21 +874,38 @@ function ticketsNote() {
     : 'Each team starts every map, Coral Sea too, with ' + v + ' tickets.';
 }
 $('e-tickets').addEventListener('change', ticketsNote);
-// Said only where it matters: a server with bots and Coral Sea among its maps (bots.cpp SitsOut).
+// Said only where it matters: a server with bots and a round of Air Superiority; Capture the Flag; Large Conquest, whose
+// server has 64 places (manager.py clean_config).
 function botsNote() {
-  const coral = readMaps().some(r => r.key === 'coral' && r.on);
-  $('e-bots-note').style.display = coral && Number($('e-bots').value) ? '' : 'none';
+  const on = readMaps().filter(r => r.on).map(r => state.maps.find(m => m.key === r.key).mode);
+  $('e-bots-note').style.display = on.includes('air') && Number($('e-bots').value) ? '' : 'none';
+  $('e-captures-box').style.display = on.includes('ctf') ? '' : 'none';
+  const large = on.includes('large');
+  $('e-large-note').style.display = large ? '' : 'none';
+  if (large && $('e-max').value !== '64') { $('e-max').value = '64'; $('e-max').onchange(); }
+  $('e-max').disabled = large;
 }
 $('e-bots').addEventListener('change', botsNote);
 $('e-maps').addEventListener('change', botsNote);
 function drawMaps(rows) {
   const box = $('e-maps'); box.replaceChildren();
   rows.forEach((row, i) => {
-    const title = state.maps.find(m => m.key === row.key).title;
+    const title = state.maps.find(m => m.key === row.key).label;
     box.append(h('div', { 'data-key': row.key }, h('input', { type: 'checkbox', checked: row.on, 'aria-label': title }), h('span', { text: title }),
       h('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => { const r = readMaps(); [r[i - 1], r[i]] = [r[i], r[i - 1]]; drawMaps(r); } }, 'Up'),
       h('button', { class: 'btn small', type: 'button', disabled: i === rows.length - 1, onclick: () => { const r = readMaps(); [r[i + 1], r[i]] = [r[i], r[i + 1]]; drawMaps(r); } }, 'Down')));
   });
+}
+// A whole set of maps at once, first in the order.
+const MAP_SETS = [['Original maps', m => m.original], ['Conquest', m => m.mode === 'conquest'], ['Capture the Flag', m => m.mode === 'ctf'],
+  ['Air Superiority', m => m.mode === 'air'], ['Large Conquest', m => m.mode === 'large'], ['Everything', () => true]];
+function drawMapSets() {
+  $('e-map-sets').replaceChildren(...MAP_SETS.filter(([, has]) => state.maps.some(has)).flatMap(([words, has]) => [
+    h('button', { class: 'btn small', type: 'button', onclick: () => {
+      const inside = m => has(m);
+      drawMaps(state.maps.filter(inside).map(m => ({ key: m.key, on: true })).concat(state.maps.filter(m => !inside(m)).map(m => ({ key: m.key, on: false }))));
+      botsNote();
+    } }, words), ' ']));
 }
 function readMaps() { return [...$('e-maps').children].map(d => ({ key: d.dataset.key, on: d.querySelector('input').checked })); }
 // Reborn Operations (1 Dec 2026): the kind, its times (at least one), its rotation, a list rotation's own rounds and
@@ -894,15 +914,6 @@ const TIMES = ['night', 'dawn', 'plain'], TIME_WORDS = { night: 'Night Ops', daw
 function rebornKind() { return state.night_ops && $('e-event').value === 'reborn_ops'; }
 // The Christmas Event (0.4.8.11): a Reborn Operations server of the event's own (manager.py christmas_rounds).
 function christmasKind() { return state.night_ops && $('e-event').value === 'christmas'; }
-// Capture the Flag (0.4.8.11, early access): Reborn Operations only, on Guadalcanal's rounds.
-function ctfNote() {
-  // Windows servers only for now: the Linux server's game has no CTF rules yet (bf/src/ctf.cpp).
-  $('e-ctf-box').style.display = rebornKind() && state.platform !== 'linux' ? '' : 'none';
-  const on = rebornKind() && $('e-ctf').checked && state.platform !== 'linux';
-  $('e-ctf-note').style.display = on ? '' : 'none';
-  const guadal = readMaps().some(r => r.key === 'guadalcanal' && r.on);
-  $('e-ctf-map').textContent = on && !guadal ? ' Guadalcanal is not in your maps above, so no round will play it: tick Guadalcanal.' : '';
-}
 function ownWorld() { return rebornKind() ? $('e-reborn-world').value === 'own' : !state.night_ops && $('e-customworld').checked; }
 function rebornRounds() { return rebornKind() && !ownWorld(); }
 function tickedTimes() { const t = TIMES.filter(x => $('e-time-' + x).checked); return t.length ? t : ['night', 'dawn']; }
@@ -912,7 +923,7 @@ function eventFields() {
   // only on a Reborn Operations server with the list rotation).
   const rounds = readRounds().map(r => r.key + (r.time ? ':' + r.time : ''));
   const xmas = christmasKind();
-  return { event_tag: $('e-event-tag').value, event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, ctf: rebornKind() && $('e-ctf').checked && state.platform !== 'linux', times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
+  return { event_tag: $('e-event-tag').value, event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, time_limit: Number($('e-timelimit').value) || 0, ctf_captures: Number($('e-captures').value) || 3, times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
            night: reborn && t.length === 1 && t[0] === 'night', daybreak: reborn && t.length === 1 && t[0] === 'dawn' };
 }
 // A list rotation's own rounds (manager.py clean_config "rounds"; Community Night 1's "wake:night", "custom:tanksonly:plain"):
@@ -926,7 +937,7 @@ function drawRounds(rows) {
   const box = $('e-roundlist'); box.replaceChildren();
   const times = tickedTimes();
   rows.forEach((row, i) => {
-    const maps = state.maps.map(m => h('option', { value: m.key, text: m.title }));
+    const maps = state.maps.map(m => h('option', { value: m.key, text: m.label }));
     if (!state.maps.some(m => m.key === row.key)) maps.push(h('option', { value: row.key, text: row.key + ' (not installed)' }));
     const when = times.map(t => h('option', { value: t, text: TIME_WORDS[t] }));
     if (row.time && !times.includes(row.time)) when.push(h('option', { value: row.time, text: (TIME_WORDS[row.time] || row.time) + ' (not ticked above)' }));
@@ -1038,7 +1049,6 @@ function worldLock() {
   const reborn = rebornKind(), own = ownWorld(), rounds = reborn && !own, xmas = christmasKind(), locked = !reborn && !own;
   $('e-reborn-box').style.display = reborn ? '' : 'none';
   $('e-christmas-box').style.display = xmas ? '' : 'none';
-  ctfNote();
   $('e-rounds-box').style.display = rounds ? '' : 'none';
   $('e-roundlist-box').style.display = rounds && $('e-rotation').value === 'list' ? '' : 'none';
   $('e-classic-box').style.display = reborn || xmas ? 'none' : '';
@@ -1082,8 +1092,6 @@ function trustNote() {
     paused ? ' It is listed as a normal community server now (' + (sv.trust_why || 'the main server list could not tell what it runs') + '): restart it with this package to be listed as trusted again.' : '');
 }
 $('e-customworld').addEventListener('change', worldLock);
-$('e-ctf').addEventListener('change', ctfNote);
-$('e-maps').addEventListener('change', ctfNote);
 for (const t of TIMES)  // one time at least: another is ticked again when all would be off
   $('e-time-' + t).addEventListener('change', () => { if (!TIMES.some(x => $('e-time-' + x).checked)) $('e-time-' + (t === 'night' ? 'dawn' : 'night')).checked = true; drawRounds(readRounds()); });
 async function saveEdit(restart) {
@@ -1100,7 +1108,7 @@ async function saveEdit(restart) {
   if (servers.some((x, i) => i !== editing - 1 && x.port === port)) return toast('Another server has port ' + port + '.', true);
   // The balance's numbers are kept as server.json has them (no fields here); its switch is the checkbox.
   const kept = {};
-  for (const k of ['balance_gap', 'balance_min_players', 'balance_delay', 'balance_block_stacking'])
+  for (const k of ['balance_gap', 'balance_min_players', 'balance_delay', 'balance_block_stacking', 'bots_total'])
     if (servers[editing - 1] && servers[editing - 1][k] !== undefined) kept[k] = servers[editing - 1][k];
   servers[editing - 1] = { ...kept, team_balance: $('e-balance').checked, name: name, description: $('e-description').value.trim(), maps: maps, round_end_delay: Number($('e-delay').value), listed: $('e-listed').checked,
     ...eventFields(), port: port, max_players: Number($('e-max').value), bots: Number($('e-bots').value) || 0, bots_skill: Number($('e-bots-skill').value),

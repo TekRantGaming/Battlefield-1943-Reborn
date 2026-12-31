@@ -73,6 +73,7 @@
 
 #include "ctf.h"
 #include "sound_visualiser.h"
+#include <bf/reborn/carried_models.h>
 
 REXCVAR_DECLARE(bool, bf_debug_vehicle_mouse);  // vehicle_mouse.cpp
 REXCVAR_DEFINE_BOOL(bf_smooth_motion, true, "BF1943",
@@ -126,6 +127,7 @@ bool VehicleCameraFrame();  // vehicle_camera.cpp: the camera manager is running
 uint32_t LocalSoldierEntity();  // look.cpp
 bool LocalOnFoot();             // look.cpp
 bool LocalSeated(const uint8_t* base);  // look.cpp
+uint64_t AimBuiltUpdate();              // look.cpp, ours: the update that last built the aim anew for the mouse
 double TickBlendPhase();        // below
 double FramePhase();            // below
 uint32_t OwnShots();            // recoil.cpp: the local player's shots so far
@@ -363,7 +365,8 @@ bool BlendChecked(const Xf& a, const Xf& b, double t, Xf& out, bool move, bool t
     if (!Split(a, pa) || !Split(b, pb) || pa.mirrored != pb.mirrored) return false;
     double dot = pa.q.w * pb.q.w + pa.q.x * pb.q.x + pa.q.y * pb.q.y + pa.q.z * pb.q.z;
     if (dot < 0) pb.q = {-pb.q.w, -pb.q.x, -pb.q.y, -pb.q.z}, dot = -dot;
-    if (2 * std::acos(std::min(1.0, dot)) > kMaxTurn) return false;
+    // Over 0.95534 the turn is under kMaxTurn for certain (cos 0.3 is 0.955336): no arc cosine for the many.
+    if (dot <= 0.95534 && 2 * std::acos(std::min(1.0, dot)) > kMaxTurn) return false;
     Quat q{pa.q.w + (pb.q.w - pa.q.w) * t, pa.q.x + (pb.q.x - pa.q.x) * t, pa.q.y + (pb.q.y - pa.q.y) * t,
            pa.q.z + (pb.q.z - pa.q.z) * t};
     const double n = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
@@ -419,6 +422,15 @@ struct State {
   Track seat;
   uint32_t seat_entity = 0;
   uint64_t camera_frame = ~0ull;  // the last frame the vehicle camera was handed over (in a vehicle)
+  // Ours (PassengerShift): the passenger's eye at each tick, and this frame's shift.
+  Track eye;
+  uint32_t eye_entity = 0;
+  double eye_at = 1, eye_at_before = 1;  // where between its two ticks the vehicle was when the eye was put on it (1: the tick's)
+  double aim_at = 1;                     // and when the aim was last built
+  Xf eye_put{};
+  uint64_t shift_update = ~0ull, shift_tick = ~0ull;
+  bool shift_ok = false;
+  Xf shift{};
   Xf camera_shown{};               // the camera handed to the view this frame
   bool camera_shown_valid = false;
   // The camera manager's own transforms (+0x50, +0x90) while they hold ours, and the game's values to put back.
@@ -1197,6 +1209,11 @@ struct TreeTrack {
   uint32_t spun = 0;  // parts that turned too far in the last tick to blend (a propeller, a fast wheel): carried
   bool was_own = false;          // carried ahead at the last publish
   uint64_t published_frame = 0;  // the frame of the last publish
+  // What the last publish worked out for each part, and the fraction it was for (0102: a frame writes the trees two or
+  // three times with the same one). Good until a tick changes prev or cur.
+  std::vector<Xf> out;
+  double out_at = 0;
+  bool out_ready = false;
 };
 std::unordered_map<uint32_t, TreeTrack> g_trees;  // by the tree's address
 std::atomic<int> g_trees_window{0};  // 1 between a publish and the next restore (BF_DEV_TREEWINDOW)
@@ -1551,7 +1568,7 @@ void TickBlendAfterTick(uint8_t* base) {
       t.prev.resize(t.count), t.cur.resize(t.count), t.shown.resize(t.count);
     }
     if (t.have) t.prev = t.cur;
-    t.moved = false;
+    t.moved = false, t.out_ready = false;
     for (uint32_t i = 0; i < t.count; ++i) {
       t.cur[i] = LoadXf(base + worlds + i * 64);
       t.moved |= t.have && !Same(t.prev[i], t.cur[i]);
@@ -1571,7 +1588,7 @@ void TickBlendAfterTick(uint8_t* base) {
   }
   for (auto& [tree, t] : g_trees)  // not updated in this tick: standing still
     if (t.have && t.seen_tick != tick) {
-      if (t.seen_tick == tick - 1) t.prev = t.cur, t.step = true, t.seen_tick = tick, t.moved = false;
+      if (t.seen_tick == tick - 1) t.prev = t.cur, t.step = true, t.seen_tick = tick, t.moved = false, t.out_ready = false;
       Follow(t.base, t.cur[0], tick, t.frame, kRootTolerance);
     }
   g_trees_updated.clear();
@@ -1844,19 +1861,28 @@ void PublishTreesLocked(uint8_t* base, bool final) {
       }
     }
 #endif
+    // Worked out before for this same fraction: only looked at against the memory, written where it is not there.
+    // BF_AB_TREES_NOCACHE=1: worked out every time.
+    static const bool nocache = [] {
+      const char* v = std::getenv("BF_AB_TREES_NOCACHE");
+      return v && *v == '1';
+    }();
+    const bool again = !nocache && t.out_ready && t.out_at == tt;
     // The base's move from its tick value to the one shown: a part that cannot be blended rides on it.
     Xf base_move{};
     bool have_move = false;
-    {
+    if (!again) {
       Xf shown_base, inverse;
       if (!Same(t.prev[0], t.cur[0]) && Blend(t.prev[0], t.cur[0], tt, shown_base) && Inverse(t.cur[0], inverse))
         base_move = Mul(inverse, shown_base), have_move = true;
     }
-    t.spun = 0;
+    if (!again) t.spun = 0, t.out.resize(t.count), t.out_at = tt, t.out_ready = true;
     for (uint32_t i = 0; i < t.count; ++i) {
       uint8_t* at = base + t.worlds + i * 64;
       Xf out;
-      if (Same(t.prev[i], t.cur[i])) {
+      if (again) {
+        out = t.out[i];
+      } else if (Same(t.prev[i], t.cur[i])) {
         out = t.cur[i];
       } else if (!Blend(t.prev[i], t.cur[i], tt, out)) {
         // Turned too far in one tick to blend (a propeller, a wheel at speed: runs planeseek1, jeepfinal1): its pose on
@@ -1866,6 +1892,7 @@ void PublishTreesLocked(uint8_t* base, bool final) {
         else if (!Blend(t.prev[i], t.cur[i], tt, out, true, false)) out = t.cur[i];
         ++t.spun;
       }
+      if (!again) t.out[i] = out;
       const Xf now_xf = LoadXf(at);
       if (!Same(now_xf, t.cur[i]) && !(t.published && Same(now_xf, t.shown[i]))) {  // the game changed it
 #if defined(BF_DEV_TOOLS)
@@ -1908,8 +1935,8 @@ void PublishTreesLocked(uint8_t* base, bool final) {
         }
       }
 #endif
-      StoreXf(at, out);
-      t.shown[i] = LoadXf(at);
+      if (!Same(now_xf, out)) StoreXf(at, out);
+      t.shown[i] = out;
     }
     t.published = true;
   }
@@ -2181,6 +2208,7 @@ REX_HOOK_RAW(sub_823961E8) {
     PublishCameraEstimateLocked(base);
     bf1943::GunBlendPublish(base);
   }
+  bf::reborn::carried_models::update(ctx, base);  // ours: the models of Large Conquest's boats go where those are
 #if defined(BF_DEV_TOOLS)
   if (!bf1943::DevClientUpdate(ctx, base))
 #endif
@@ -2719,6 +2747,125 @@ bool RootUnderEye(const uint8_t* base, uint32_t entity, const Xf& root, bool wor
 }
 }  // namespace
 
+// Ours (TekRantGaming, 30 Dec 2026: "when you're a passenger on a moving boat, the camera shakes violently and your
+// first-person gun shakes violently"; it shows while the passenger looks around). A passenger with a weapon of its own
+// sees through the soldier's camera, which turns with the mouse on every frame, in a vehicle that the game moves at
+// its ticks. A root turned between ticks is not blended (Follow), so the arms and gun stood where the last tick put
+// them while the camera went on with the vehicle: 11 cm back and forth, every second frame at 120 a second. And the
+// camera took the mouse at the ticks alone, spread over the frames between, which hold no even share of it.
+// And look.cpp builds the aim anew on every frame the mouse turned, and the game then puts the passenger on the vehicle
+// from its parts, which hold what we show by then: the first frame after a tick took the seat's place from between the
+// ticks (runs boat10hund, boat11fast: the seat at -0.600 2.080 2.000 of the boat as shown then, to the millimetre;
+// without the mouse, of the boat at the tick). Blended once more, the eye jumped up to 9 cm against the boat at 100
+// frames a second.
+// Now both are what the game makes for this frame, moved as the vehicle moved from where the eye was put on it
+// to where this frame shows it: the gun keeps its place in the view, the eye its place in the vehicle, and the mouse is the frame's. Of
+// the vehicle's turning only the deck's tilt goes in: the game keeps a
+// passenger's view in the direction it looks while the boat turns under it (run boat8: the boat's whole turn added to it
+// shook the view by 0.16 degrees), and tilts it with the deck at the ticks (run boat9: a boat swinging on its crane).
+//
+namespace {
+// The local soldier while it rides in a seat with its own camera, else 0. Asked before g.mutex (look.cpp's lock).
+uint32_t PassengerOnFootCamera(const uint8_t* base) {
+  return REXCVAR_GET(bf_fp_frame_root) && bf1943::LocalOnFoot() && bf1943::LocalSeated(base) ? bf1943::LocalSoldierEntity() : 0;
+}
+// This frame's shift, the same for all who ask in one update.
+bool PassengerShift(const uint8_t* base, uint32_t entity, Xf& shift) {
+  const uint64_t update = g_updates.load(std::memory_order_relaxed), tick = bf1943::ClientTicks();
+  if (g.shift_update == update && g.shift_tick == tick && g.eye_entity == entity) {
+    shift = g.shift;
+    return g.shift_ok;
+  }
+  if (g.eye_entity != entity) g.eye = Track{}, g.eye_entity = entity;
+  g.shift_update = update, g.shift_tick = tick, g.shift_ok = false;
+  const Xf aim = LoadXf(base + entity + 688);
+  if (!FiniteXf(aim)) return false;
+  const double f = bf1943::FramePhase();
+  const bool built = bf1943::AimBuiltUpdate() == update;  // by look.cpp, with our values in the vehicle's parts
+  const bool ticked = !g.eye.have || g.eye.seen_tick != tick;
+  Follow(g.eye, aim, tick, g_frame.load(std::memory_order_relaxed), kCameraTolerance);
+  double step = 0, again = 0;
+  for (int c = 0; c < 3; ++c) {
+    step += std::pow(double(g.eye.cur.m[3][c]) - g.eye.prev.m[3][c], 2);
+    again += std::pow(double(aim.m[3][c]) - g.eye_put.m[3][c], 2);
+  }
+  step = std::sqrt(step);
+  if (ticked) g.eye_at_before = g.eye_at, g.eye_at = built ? f : 1.0, g.aim_at = g.eye_at, g.eye_put = aim;
+  else if (built) {
+    g.aim_at = f;
+    if (again > 0.02 * 0.02) g.eye_at = f, g.eye_put = aim;  // put there again: the mouse began to turn in this tick
+  }
+  if (!g.eye.step) return false;
+  if (step > 5.0) return false;  // put somewhere else, not carried
+  Xf move{};
+  for (int r = 0; r < 3; ++r) move.m[r][r] = 1.0f;
+  // The vehicle: the nearest tree of 8 parts or more whose deck, as it was then, the view stands level on (the game
+  // turns the view about the deck's up, so its right row lies in the deck).
+  const TreeTrack* deck = nullptr;
+  Xf then{}, shown{};
+  double deck_d2 = 15.0 * 15.0;
+  for (const auto& [tree, t] : g_trees) {
+    if (!t.have || !t.step || t.count < 9 || t.seen_tick != tick || Same(t.prev[0], t.cur[0])) continue;
+    double d2 = 0, tilt = 0;
+    for (int c = 0; c < 3; ++c) d2 += std::pow(double(t.cur[0].m[3][c]) - g.eye.cur.m[3][c], 2);
+    Xf at;
+    if (d2 >= deck_d2 || !Blend(t.prev[0], t.cur[0], g.aim_at, at)) continue;
+    for (int c = 0; c < 3; ++c) tilt += double(at.m[1][c]) * aim.m[0][c];
+    if (std::abs(tilt) < 0.004) deck_d2 = d2, deck = &t, then = at;
+  }
+  double to[3] = {};  // the eye, where this frame shows it
+  Xf put, inverse;
+  if (deck && Blend(deck->prev[0], deck->cur[0], f, shown) && Blend(deck->prev[0], deck->cur[0], g.eye_at, put) && Inverse(put, inverse)) {
+    const Xf eye = Mul(Mul(aim, inverse), shown);
+    for (int c = 0; c < 3; ++c) to[c] = eye.m[3][c];
+  } else {  // none known: the eye's own way, by the time between its two places
+    deck = nullptr;
+    const double ticks = 1.0 - g.eye_at_before + g.eye_at;
+    const double share = ticks > 0.25 ? (f - g.eye_at) / ticks : 0.0;
+    for (int c = 0; c < 3; ++c)
+      to[c] = aim.m[3][c] + share * (double(g.eye.cur.m[3][c]) - g.eye.prev.m[3][c]);
+  }
+  if (deck) {
+    // The least turn that brings that deck's up to the one shown now.
+    const float* a = then.m[1];
+    const float* b = shown.m[1];
+    const double v[3] = {double(a[1]) * b[2] - double(a[2]) * b[1], double(a[2]) * b[0] - double(a[0]) * b[2],
+                         double(a[0]) * b[1] - double(a[1]) * b[0]};
+    const double k = 1.0 / (1.0 + std::max(0.0, double(a[0]) * b[0] + double(a[1]) * b[1] + double(a[2]) * b[2]));
+    for (int r = 0; r < 3; ++r) {
+      const double e[3] = {r == 0 ? 1.0 : 0.0, r == 1 ? 1.0 : 0.0, r == 2 ? 1.0 : 0.0};
+      const double x[3] = {v[1] * e[2] - v[2] * e[1], v[2] * e[0] - v[0] * e[2], v[0] * e[1] - v[1] * e[0]};
+      const double y[3] = {v[1] * x[2] - v[2] * x[1], v[2] * x[0] - v[0] * x[2], v[0] * x[1] - v[1] * x[0]};
+      for (int c = 0; c < 3; ++c) move.m[r][c] = float(e[c] + x[c] + k * y[c]);
+    }
+  }
+  for (int c = 0; c < 3; ++c) {  // about the eye
+    double turned = 0;
+    for (int r = 0; r < 3; ++r) turned += double(aim.m[3][r]) * move.m[r][c];
+    move.m[3][c] = float(to[c] - turned);
+  }
+  if (!FiniteXf(move)) return false;
+  g.shift = shift = move, g.shift_ok = true;
+#if defined(BF_DEV_TOOLS)
+  {  // BF_DEV_RIDERLOG: the vehicle as this frame shows it, to hold the camera against it
+    static const bool on = std::getenv("BF_DEV_RIDERLOG") != nullptr;
+    static int lines = 0;
+    if (on && lines < 4000 && step > 0.02) {
+      const TreeTrack* best = deck;
+      if (Xf v; best && Blend(best->prev[0], best->cur[0], f, v)) {
+        ++lines;
+        REXLOG_INFO("BF ride: frame {} tick {} f {:.3f} {} parts off {:.4f} shown {:.5f} {:.5f} {:.5f} {:.5f} {:.5f} {:.5f} "
+                    "{:.5f} {:.5f} {:.5f} {:.5f} {:.5f} {:.5f}", g_frame.load(std::memory_order_relaxed), tick, f,
+                    int(best->count) - 1, 0.0, v.m[0][0], v.m[0][1], v.m[0][2], v.m[1][0], v.m[1][1], v.m[1][2], v.m[2][0],
+                    v.m[2][1], v.m[2][2], v.m[3][0], v.m[3][1], v.m[3][2]);
+      }
+    }
+  }
+#endif
+  return true;
+}
+}  // namespace
+
 REX_EXTERN(__imp__sub_826D41B8);
 REX_HOOK_RAW(sub_826D41B8) {
   const uint32_t root = ctx.r9.u32;
@@ -2790,6 +2937,11 @@ REX_HOOK_RAW(sub_826D41B8) {
     const uint32_t entity = bf1943::LocalSoldierEntity();
     fp_root = entity && RootUnderEye(base, entity, now_xf);
   }
+  // Ours: the arms and gun of a passenger with its own camera go with that camera (PassengerShift).
+  uint32_t passenger = bones && ctx.r5.u32 ? PassengerOnFootCamera(base) : 0;
+  if (passenger && !RootUnderEye(base, passenger, now_xf)) passenger = 0;
+  Xf ride_shift{};
+  bool ride = false;
   {
     std::lock_guard lock(g.mutex);
     Track& t = g.tracks[key];
@@ -2857,7 +3009,8 @@ REX_HOOK_RAW(sub_826D41B8) {
       }
     }
 #endif
-    if (plan.any() && !skip_rider && !(fp_root && !InVehicleView(frame))) {
+    if (passenger) ride = PassengerShift(base, passenger, ride_shift);  // ours
+    if (plan.any() && !skip_rider && !ride && !(fp_root && !InVehicleView(frame))) {
       const double f = bf1943::FramePhase() + (t_own ? 1.0 : 0.0);
       if (Blend(t.prev, t.cur, f, out, plan.move, plan.turn)) {
         copy = Copy(base, out);
@@ -2944,6 +3097,7 @@ REX_HOOK_RAW(sub_826D41B8) {
   }
 #endif
   __imp__sub_826D41B8(ctx, base);
+  uint32_t last_root = steady_saved.r9.u32;  // ours: the root as the steadying leaves it, moved with the vehicle below
   if (steady_entity) {
     // A second pass with the root turned about the eye: the bones and their skinning built from it this frame.
     double up[3], right[3], turn_yaw = 0, turn_pitch = 0;
@@ -2962,13 +3116,28 @@ REX_HOOK_RAW(sub_826D41B8) {
         std::lock_guard lock(g.mutex);
         turned = Copy(base, x);
       }
-      if (turned) {
+      if (turned && ride) last_root = turned;  // ours
+      else if (turned) {
         ctx = steady_saved;
         ctx.r9.u64 = turned;
         t_steady_relog = true;
         __imp__sub_826D41B8(ctx, base);
         t_steady_relog = false;
       }
+    }
+  }
+  if (ride) {  // ours: once more, where this frame shows the vehicle (the steadying above works at the tick's place)
+    uint32_t moved = 0;
+    {
+      std::lock_guard lock(g.mutex);
+      moved = Copy(base, Mul(LoadXf(base + last_root), ride_shift));
+    }
+    if (moved) {
+      ctx = steady_saved;
+      ctx.r9.u64 = moved;
+      t_steady_relog = true;
+      __imp__sub_826D41B8(ctx, base);
+      t_steady_relog = false;
     }
   }
 #if defined(BF_DEV_TOOLS)
@@ -3504,6 +3673,7 @@ REX_HOOK_RAW(sub_82583348) {
     const bool free_look = bf1943::VehicleFreeLook(free_yaw, free_pitch) && (free_yaw != 0 || free_pitch != 0);
     const Xf now_xf = LoadXf(base + ctx.r4.u32);
     const uint64_t tick = bf1943::ClientTicks();
+    const uint32_t passenger = PassengerOnFootCamera(base);  // ours
     uint32_t copy = 0;
     {
       std::lock_guard lock(g.mutex);
@@ -3515,7 +3685,13 @@ REX_HOOK_RAW(sub_82583348) {
       const Plan plan = Follow(g.camera, now_xf, tick, frame, kCameraTolerance);
       const bool follow = plan.any();
       const double f = bf1943::FramePhase() + (REXCVAR_GET(bf_smooth_motion_predict) ? 1.0 : 0.0);
-      const bool blend = follow && Blend(g.camera.prev, g.camera.cur, f, out, plan.move, plan.turn);
+      bool blend = follow && Blend(g.camera.prev, g.camera.cur, f, out, plan.move, plan.turn);
+      // Ours: a passenger's own camera (at its eye), as the game made it for this frame, moved with the vehicle.
+      if (passenger) {
+        double away = 0;
+        for (int c = 0; c < 3; ++c) away += std::pow(double(BeF(base + passenger + 736 + 4 * c)) - now_xf.m[3][c], 2);
+        if (Xf shift; away < 0.5 * 0.5 && PassengerShift(base, passenger, shift)) out = Mul(now_xf, shift), blend = true;
+      }
       if (blend) copy = Copy(base, out);
       if (copy) RecordAttachedMove(out);
       g.camera_shown = out, g.camera_shown_valid = blend;
@@ -3531,11 +3707,13 @@ REX_HOOK_RAW(sub_82583348) {
       {  // BF_DEV_RIDERLOG: the camera handed to the view this frame, to pair with the riders' lines
         static const bool on = std::getenv("BF_DEV_RIDERLOG") != nullptr;
         static int lines = 0;
-        if (on && lines < 1500) {
+        if (on && lines < 6000) {
           ++lines;
           const Xf& shown = blend ? out : now_xf;
-          REXLOG_INFO("BF rider cam: frame {} tick {} pos {:.4f} {:.4f} {:.4f} {}", frame, tick, shown.m[3][0],
-                      shown.m[3][1], shown.m[3][2], blend ? "blended" : "the game's");
+          REXLOG_INFO("BF rider cam: frame {} tick {} pos {:.4f} {:.4f} {:.4f} {} f {:.3f} rows {:.5f} {:.5f} {:.5f} {:.5f} "
+                      "{:.5f} {:.5f} {:.5f} {:.5f} {:.5f}", frame, tick, shown.m[3][0], shown.m[3][1], shown.m[3][2],
+                      blend ? "blended" : "the game's", f, shown.m[0][0], shown.m[0][1], shown.m[0][2], shown.m[1][0],
+                      shown.m[1][1], shown.m[1][2], shown.m[2][0], shown.m[2][1], shown.m[2][2]);
         }
       }
 #endif

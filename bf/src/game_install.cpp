@@ -24,6 +24,7 @@
 #include <bcrypt.h>
 #endif
 
+#include <bf/reborn/player_file.h>  // ours: to_the_disk
 #include <rex/logging.h>
 
 #include "lang.h"
@@ -262,9 +263,13 @@ bool Extract(const fs::path& package, const fs::path& out, Progress& progress) {
       progress.done += chunk;
       n = e.consecutive ? n + 1 : next;
     }
+    o.close();  // ours: what is still in its buffer may be what the disk has no room for
     if (!o)
       return fail("Cannot write " + paths[i].string() + " (is the disk full?).",
                   TRF("Cannot write {} (is the disk full?).", paths[i].string()));
+    // Ours: the system writes it to the disk seconds later, and nobody looks at the game's files again. So a PC whose power
+    // went would have an installed game with files full of zeros. default.xex, the last, says that all are there.
+    bf::reborn::to_the_disk(dest);
   }
   if (bad) {
     fs::remove(part, ec);
@@ -277,6 +282,7 @@ bool Extract(const fs::path& package, const fs::path& out, Progress& progress) {
     if (ec)
       return fail("Cannot write default.xex (" + ec.message() + ").",
                   TRF("Cannot write default.xex ({}).", ec.message()));
+    bf::reborn::name_to_the_disk(out / "default.xex");
   }
   REXLOG_INFO("BF install: {} files, {} MB from {} into {}", original.size(), total >> 20, package.filename().string(),
               out.string());
@@ -336,6 +342,7 @@ int CopyGame(const fs::path& from, const fs::path& out, Line line) {
       std::printf("error: Cannot write %s (is the folder writable and the disk not full?).\n", rel.string().c_str());
       return 1;
     }
+    bf::reborn::to_the_disk(to);  // ours, as above
     done += fs::file_size(from / rel, ec);
   }
   fs::rename(part, out / "default.xex", ec);
@@ -345,6 +352,7 @@ int CopyGame(const fs::path& from, const fs::path& out, Line line) {
     std::printf("error: Cannot write default.xex (%s).\n", why.c_str());
     return 1;
   }
+  bf::reborn::name_to_the_disk(out / "default.xex");
   line(1, "The game is installed");
   std::printf("installed: %s\n", out.string().c_str());
   return 0;

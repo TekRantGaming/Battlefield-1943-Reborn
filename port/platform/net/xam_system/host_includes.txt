@@ -1,0 +1,3 @@
+# Include paths for the host syntax check (scripts/ci/check_cpp.py), relative to the repository.
+port/platform/net
+port/platform/net/xam_system

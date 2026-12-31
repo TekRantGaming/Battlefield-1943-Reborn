@@ -31,6 +31,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,22 +45,40 @@
 #include <rex/ui/display_mode.h>  // DesktopPixelsAnyTime (StartPicture)
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/window.h>
+#include <bf/reborn/christmas_host.h>  // ours: the Christmas event in a match of this PC
+#include <bf/reborn/pad_in_hand.h>  // ours: the kind of controller on Linux (ClassifyPadPress)
+#include <bf/reborn/pointer.h>      // ours: the mouse's arrow while a controller is used
+#include <bf/reborn/player_file.h>  // ours: the settings file is whole or as it was
+#include <bf/reborn/scripted_run.h>  // ours: a test opens no dialog of the system
+#include <bf/reborn/event_countdown.h>
+#include <bf/reborn/next_level.h>
+#include <bf/reborn/menu_scene.h>    // ours: the main menu's live picture (MenuSceneTick)
+#include <bf/reborn/split_screen.h>  // ours: two players, each with a game of their own (SplitScreenTick)
+#include <bf/reborn/start_guard.h>  // ours: a start without the overlays of other programs (OverlaysTick)
+#include <bf/reborn/upscaler_files.h>  // ours: the upscalers' libraries beside the program
 #if defined(BF_DEV_TOOLS)
 #include <SDL3/SDL.h>  // the tests' mouse side buttons, pushed into the window's own SDL queue
 #endif
 
 #include <native_x_renderer/native_x_renderer.h>
+#include <bf/reborn/resting_menu.h>  // ours: nobody is at the PC
 
 #include "account_key.h"
 #include "input_device.h"  // the device in use: the switch notice, the rumble (input_device.cpp)
 #include "compat/cvar_bridge.h"
 #include "audio_devices.h"
 #include "mnk_actions.h"  // native keyboard and mouse: the action map's rows and their seeding
-#include "briefing_audio.h"  // the "Two ways to play" page's voice-over (game_menu_briefing.inc)
 #include "voiceover_audio.h"  // the first start's narrator (game_menu_voiceover.inc)
 #include "capture_points.h"
 #include "colour_vision.h"  // the colour vision palette in our own maps (game_menu_map.inc)
 #include "ctf.h"
+#include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/ctf_places.h>  // ours
+#include <bf/reborn/media/decoders.h>  // ours: what EXTRAS plays
+#include <bf/reborn/media/film.h>
+#include <bf/reborn/media/pictures.h>
+#include <bf/reborn/media/tune.h>
 #include "clan_tags.h"
 #include "display_modes.h"
 #include "player_limits.h"
@@ -68,6 +87,7 @@
 #include "reborn_achievements.h"  // Reborn's own achievements (NoteRebornAchievements)
 #include "lang.h"
 #include "launcher_kit.h"
+#include "level_build.h"  // ours: the four maps' folders and names (MapOfLevel)
 #include "private_match.h"
 #include "benchmark.h"
 #include "benchmark_report.h"
@@ -111,6 +131,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <shlobj.h>  // ours: SHGetKnownFolderPath (BrowseKnownFolder)
 #else
 #include <dlfcn.h>
 #include <unistd.h>  // fork and exec for the desktop's link opener (OpenUrl)
@@ -141,12 +162,15 @@ REXCVAR_DEFINE_BOOL(bf_wheel_bindable, false, "BF1943/Controls",
                     "false, as before the bindings had mouse columns: Toggle Weapon on foot");
 REXCVAR_DEFINE_INT32(bf_menu_max_fps, 60, "BF1943",
                      "The launcher's pages before the game runs, at this many frames a second at most (0: no limit)");
+REXCVAR_DEFINE_STRING(bf_menu_scene_mode, "", "BF1943",
+                      "Ours: behind the main menu: live (the beach of Wake Island at sunrise, drawn by a second game), still (its "
+                      "last picture), off (the menu as it was); empty: live where the PC has room for it");
 REXCVAR_DEFINE_INT32(bf_menu_idle_fps, 30, "BF1943",
                      "The launcher's pages before the game runs, after 10 s without input (0: as bf_menu_max_fps)");
 REXCVAR_DEFINE_STRING(bf_temporal, "off", "BF1943",
                       "The temporal upscaler: off, fsr (AMD FSR 3.1), xess (Intel XeSS), dlss (NVIDIA DLSS) or taa (the "
                       "renderer's own); fsr4 (AMD FSR 4) is no longer offered and becomes fsr");
-REXCVAR_DEFINE_STRING(bf_temporal_mode, "native", "BF1943",
+REXCVAR_DEFINE_STRING(bf_temporal_mode, "quality", "BF1943",
                       "The temporal upscaler's mode: native (antialiasing at the display's resolution), "
                       "ultra_quality_plus and ultra_quality (Intel XeSS only), quality, "
                       "balanced, performance or ultra_performance");
@@ -174,7 +198,11 @@ void SetFrameRate(double fps);  // frame_rate.cpp
 namespace bf1943 {
 void SwitchOnlineBackend(const std::string& host);  // online_services.cpp: another backend, the game signs in again
 bool OnlineBackendReady();                          // signed in again since the last switch
+void SignInOnlineAgain(const char* why);            // ours: signed in anew at the same address
+bool OnlineConnected();                             // ours: the connection to Theater stands
+bool JoinStandsStill();                             // ours: auto_join.cpp, the game says nothing to a join
 bool GameDialogsOpen();                             // auto_join.cpp: one of the game's dialogs is up
+void CloseGameDialog();                             // auto_join.cpp: A for it
 
 namespace {
 // The menu's clock, in seconds: Dear ImGui's time inside a frame, as before. SDK v0.11+ makes the UI system's ImGui
@@ -261,12 +289,16 @@ constexpr const char* kBestTemporal = "best";
 //  - the Medium, High and Ultra presets draw with AMD FSR 1 at Quality, as every preset did up to 0.4.8.11 (below);
 //  - the packages leave the vendors' libraries out (tools/make_packages.ps1, tools/check_package.ps1 and
 //    tools/linux/build_appimage.sh read this line: keep its form "inline constexpr bool kTemporalUpscalers = ...;").
-inline constexpr bool kTemporalUpscalers = false;
+inline constexpr bool kTemporalUpscalers = true;
 // The Medium, High and Ultra presets' upscaling: with the temporal upscalers, the best of them this GPU runs (the
 // spatial upscaler then Bilinear, the display's resolution); without them, AMD FSR 1 as Potato and Low.
-constexpr const char* kPresetTemporal = kTemporalUpscalers ? kBestTemporal : "off";
-constexpr const char* kPresetTemporalMode = kTemporalUpscalers ? "bf_temporal_mode" : "bf_upscaler_mode";
-constexpr const char* kPresetScaling = kTemporalUpscalers ? "bilinear" : kPresetUpscaler;
+// Ours, 28 Dec 2026 (TekRantGaming: off by default, AMD FSR 1 stays the standard): no preset takes a temporal upscaler, a
+// player who wants one chooses it. 29 Dec 2026 (TekRantGaming: "when the temporal stuff is working correctly, it's planned
+// to have them turned on automatically"): High and Ultra take AMD FSR 3.1 at Performance where that is at least as fast
+// as AMD FSR 1 at Quality and the better picture, a picture from 4K up (UpscalerPays); all others stay on AMD FSR 1.
+constexpr const char* kPresetTemporal = "off";
+constexpr const char* kPresetTemporalMode = "bf_upscaler_mode";
+constexpr const char* kPresetScaling = kPresetUpscaler;
 const std::vector<GraphicsPreset>& GraphicsPresets() {
   // 0.4.8 (TekRantGaming, 26 Nov 2026: "graphic settings on by default on all presets"): every preset has the spatial
   // upscaler on, AMD FSR 1 at Quality (NVIDIA NIS stands in where this GPU is an NVIDIA card that runs it:
@@ -319,7 +351,7 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
         {"native_x_renderer_sun_rays", "1"}, {"native_x_renderer_cloud_checkerboard", "false"},
         {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "1.000000"}}},
       {N_("High"),
-       {{"bf_temporal", kPresetTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
+       {{"bf_temporal", kBestTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
         {"native_x_renderer_scaling", kPresetScaling}, {"native_x_renderer_frame_generation", "false"},
         {"native_x_renderer_shadow_scale", "2.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "2"}, {"native_ao_quality", "auto"}, {"native_gi_mode", "1"}, {"native_gi_quality", "2"},
@@ -327,7 +359,7 @@ const std::vector<GraphicsPreset>& GraphicsPresets() {
         {"native_x_renderer_sun_rays", "1"}, {"native_x_renderer_cloud_checkerboard", "false"},
         {"native_x_renderer_msaa", "1"}, {"bf_lod_distance", "2.000000"}}},
       {N_("Ultra"),
-       {{"bf_temporal", kPresetTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
+       {{"bf_temporal", kBestTemporal}, {kPresetTemporalMode, "quality"}, {"bf_post_aa", "fxaa"},
         {"native_x_renderer_scaling", kPresetScaling}, {"native_x_renderer_frame_generation", "false"},
         {"native_x_renderer_shadow_scale", "4.000000"}, {"anisotropic_override", "5"}, {"native_ao_mode", "1"},
         {"native_ao_samples", "3"}, {"native_ao_quality", "full"}, {"native_gi_mode", "1"}, {"native_gi_quality", "3"},
@@ -385,20 +417,10 @@ const std::vector<GraphicsPreset>& GraphicsPresets0481() {
 // Lunar Lake, AMD FSR 3.1 on every other, so Intel graphics without XMX cores take FSR 3.1), when `gpu` is the GPU
 // the start found (the renderer names it as Vulkan does).
 std::string BestTemporal(const std::string& supported, const std::string& gpu, bool* guessed = nullptr) {
-  if (guessed) *guessed = supported.empty();
-  if (supported.empty()) return "fsr";
-  auto has = [&](const char* t) { return supported.find(std::string(",") + t + ",") != std::string::npos; };
-  if (!REXCVAR_GET(server)) {
-    const recommended::Hardware& hw = ThisPcHardware();
-    const std::string& want = ThisPcRecommendation().upscaler;
-    if (!hw.gpu_name.empty() && (gpu.empty() || gpu == hw.gpu_name) && !want.empty() && has(want.c_str())) return want;
-  }
-  std::string lower = gpu;
-  for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
-  if (has("dlss")) return "dlss";
-  if (has("xess") && lower.find("intel") != std::string::npos) return "xess";
-  if (has("fsr")) return "fsr";
-  if (has("xess")) return "xess";
+  // Ours: what is told before the menus is Off, always. The screen and the upscalers of this GPU are known in the main
+  // menu, and there it is chosen (UpscalerItself).
+  (void)supported, (void)gpu;
+  if (guessed) *guessed = false;
   return "off";
 }
 // A setting's value as a preset has it: "2" and "2.000000" are the same, and NVIDIA NIS stands in for AMD FSR 1 (the
@@ -407,7 +429,8 @@ bool PresetValueMatches(const std::string& name, const std::string& now, const s
   if (now == want) return true;
   // kBestTemporal: any of the three temporal upscalers (the best on this GPU when the preset was chosen; one the
   // player picked instead is still the preset's kind, as NIS is for FSR 1).
-  if (want == kBestTemporal) return now == "dlss" || now == "xess" || now == "fsr";
+  // Ours: and Off, since the screen decides it and not the preset.
+  if (want == kBestTemporal) return now == "off" || now == "dlss" || now == "xess" || now == "fsr" || now == "fsr4";
   if (name == "native_x_renderer_scaling" && want == "fsr" && now == "nis") return true;
   // The upscaler's mode is the screen's, not the preset's (the recommended settings, D1506): a bigger screen takes
   // Balanced or Performance for the same preset (recommended_settings.h), and that is still the preset.
@@ -446,8 +469,11 @@ std::string g_plain_sharpness = "-1";
 // 18 Dec 2026 (0.4.8.12): off again until the next hotfix (kTemporalUpscalers, defined above the presets).
 std::string TemporalFallback(const std::string& t, const std::string& supported) {
   if (!kTemporalUpscalers) return "off";
-  if (t == "fsr4") return supported.empty() || supported.find(",fsr,") != std::string::npos ? "fsr" : "off";
-  if (supported.empty() || t == "off" || t == "taa" || supported.find("," + t + ",") != std::string::npos) return t;
+  // Ours: AMD FSR 4 where AMD's library says so, else FSR 3.1. No TAA: our renderer has none of its own.
+  if (t == "taa") return "off";
+  if (t != "off" && bf::reborn::upscalers_with_files("," + t + ",", bf::reborn::upscaler_files()) == ",none,") return "off";
+  if (supported.empty() || supported == ",?," || t == "off" || supported.find("," + t + ",") != std::string::npos) return t;
+  if (t == "fsr4" && supported.find(",fsr,") != std::string::npos) return "fsr";
   return "off";
 }
 bool TemporalUpscalerOn() {
@@ -456,6 +482,14 @@ bool TemporalUpscalerOn() {
 }
 void ApplyUpscaler(bool log, const std::string& nis_support) {
   const bool temporal = TemporalUpscalerOn();
+  // Ours: the spatial upscaler that a temporal one stands in for comes back when that is off again.
+  static std::string spatial;
+  if (const std::string now = rex::cvar::GetFlagByName("native_x_renderer_scaling"); !temporal) {
+    if (!spatial.empty() && now == "bilinear") rex::cvar::SetFlagByName("native_x_renderer_scaling", spatial);
+    spatial.clear();
+  } else if (now != "bilinear") {
+    spatial = now;
+  }
   if (temporal) {
     const std::string t = rex::cvar::GetFlagByName("bf_temporal");
     std::string mode = rex::cvar::GetFlagByName("bf_temporal_mode");
@@ -584,6 +618,8 @@ bool XInputPressed() {
     if (!m) m = LoadLibraryA("xinput9_1_0.dll");
     return m ? reinterpret_cast<GetStateFn>(GetProcAddress(m, "XInputGetState")) : nullptr;
   }();
+  // Ours: in a split screen Windows' own numbers say nothing of whose a controller is.
+  if (bf::reborn::split_screen::first() || bf::reborn::split_screen::second()) return false;
   if (!get_state) return false;
   for (DWORD i = 0; i < 4; ++i) {
     struct {
@@ -602,18 +638,23 @@ bool XInputPressed() {
 // A controller press was seen (by the game's read, or the launcher's own XInput read): which kind made it.
 void ClassifyPadPress(bool from_xinput) {
 #if defined(_WIN32)
+  const bool split = bf::reborn::split_screen::first() || bf::reborn::split_screen::second();
   const double now = FamilyClock();
-  if (now - g_hid_scanned_at.load() > 3.0 && !g_hid_scanning.exchange(true)) {
+  if (!split && now - g_hid_scanned_at.load() > 3.0 && !g_hid_scanning.exchange(true)) {
     g_hid_scanned_at = now;
     std::thread([] {
       g_hid_family = ScanHidFamily();
       g_hid_scanning = false;
     }).detach();
   }
-  const int family = from_xinput || XInputPressed() ? 0 : g_hid_family.load();
+  const int family = split ? bf::reborn::pad_in_hand(g_pad_family.load())  // ours: as SDL tells it of this game's own controllers
+                     : from_xinput || XInputPressed() ? 0 : g_hid_family.load();
+#else
+  // Ours: on Linux too, as SDL tells it. The release shows an Xbox controller's pictures there, whatever the player holds.
+  const int family = bf::reborn::pad_in_hand(g_pad_family.load());
+#endif
   if (family != g_pad_family.exchange(family))
     REXLOG_INFO("BF prompts: the controller in use is {}", family == 1 ? "a PlayStation one" : family == 2 ? "a Steam Deck" : "an Xbox one");
-#endif
 }
 }  // namespace
 
@@ -628,6 +669,7 @@ std::filesystem::path ExecutableDir();  // shader_prep.cpp: the folder of bf1943
 std::string LoadedLevelFolder();        // shader_prep.cpp: the level the game has loaded (wake_island_s...)
 bool LevelVariantLoaded();              // level_variants.cpp: that level is a variant (a custom map)
 std::string MapPictureFolder(const std::string& folder);  // level_variants.cpp: a variant's or custom map's base level
+std::string MapPictureFolder(const std::string& folder);
 std::string LastLevelFolder();          // level_variants.cpp: the folder of the level loaded last
 const char* MapIconsFileName();         // shader_prep.cpp: the pause menu map's icons in cache\extracted\minimap
 void PlayMenuMusic(const std::filesystem::path& wav, bool on, float track_gain = 1.0f);  // game_music.cpp
@@ -703,6 +745,7 @@ void PressBfTimed(const std::vector<std::pair<double, uint16_t>>& presses);  // 
 bool BfPressesDone();
 constexpr uint16_t kPadA = 0x1000, kPadB = 0x2000, kPadDown = 0x0002, kPadUp = 0x0001, kPadStart = 0x0010;
 int MenuDriverStage();
+bool MenuDriverCutOff();  // ours
 bool InMatch();  // auto_join.cpp: the driver's in game stage
 bool SquadColourChosen(uint8_t (&rgb)[3]);  // squad_colors.cpp: the Squad colour chosen (false: Radar green)
 bool PlayerColourChosen(uint8_t (&rgb)[3]);  // squad_colors.cpp: the same for the player's own arrow
@@ -710,6 +753,7 @@ bool LevelReady();
 uint64_t LevelLoadCount();  // auto_join.cpp: levels loaded so far in this run
 void PressStartForPlayer();  // auto_join.cpp
 void MarkExitChosen();
+void DropFailedJoin();  // ours, auto_join.cpp: back from a join that did not go through
 void LeaveMatch();  // auto_join.cpp: Exit Game, the game's own command (doExitLevel)
 void LeaveWhenLoaded();  // auto_join.cpp: Exit Game as soon as the level loading now is loaded
 void SuicideNow();  // the game's own suicide command
@@ -729,6 +773,8 @@ void GameCommand(const std::string& name, const std::string& args);  // auto_joi
 std::map<std::string, std::pair<int, double>> TakeScoreEvents();  // auto_join.cpp: the HUD's score events
 bool LevelLoaded();
 bool LocalOnFoot();  // look.cpp: the soldier's on foot camera ran in the last frames
+double NextLevelLoads();     // ours, auto_join.cpp: the server's next level loads, for so many seconds; or -1
+bool GameDialogsOpen();
 bool LoadingScreenShown();  // auto_join.cpp: the level's loading screen is up after a join's load began
 
 void NameChosen(const std::string& name);  // below: the name the player chose on the first start, in use at once
@@ -809,8 +855,11 @@ struct Fonts {
 struct Settings {
   fs::path path;
   std::map<std::string, std::string> values;
+  bool held = false;  // the file is there and could not be read: never written over with what a new player has
   void Load() {
-    std::ifstream f(path);
+    std::string text;
+    held = bf::reborn::read_player_file(path, text) == bf::reborn::PlayerFile::held;
+    std::istringstream f(text);
     std::string line;
     while (std::getline(f, line)) {
       const size_t eq = line.find('=');
@@ -824,9 +873,10 @@ struct Settings {
     }
   }
   void Save() const {
-    std::ofstream f(path, std::ios::trunc);
-    f << "# Battlefield 1943 PC settings (our menu)\n";
-    for (const auto& [k, v] : values) f << k << " = " << v << "\n";
+    if (held) return;
+    std::string text = "# Battlefield 1943 PC settings (our menu)\n";
+    for (const auto& [k, v] : values) text += k + " = " + v + "\n";
+    bf::reborn::save_player_file(path, text);
   }
   std::string Get(const std::string& k, const std::string& def) const {
     auto it = values.find(k);
@@ -849,14 +899,15 @@ enum class Page {
   kFriends,  // our Join Match With Friends (FriendsPage), from the main menu
   kScoreboard,  // our Scoreboard (ScoreboardPage), from the pause
   kPrivateMatch,  // our Create Private Match (PrivateMatchPage), from the main menu
+  kExtras,        // ours: films, a gallery, the music, the story (bf/reborn/menu/extras_page.inc)
+  kOffline,       // ours: matches against bots, one press away (bf/reborn/menu/offline_page.inc)
   kHelp,          // our Help (HelpPage): the game's tutorial, its controls, the credits
+  kSplitScreen,   // ours: two players on this PC (bf/reborn/menu/split_screen_page.inc)
   kControls,      // the game's controller layouts (ControlsPage), from Help and the pause
   kCredits,       // the credits (CreditsPage), from Help
   kSetup, kName, kShaders, kMain, kServers, kSettings, kJoining, kPause, kLeaving,
   kSetupSettings, kPrompts, kVoice, kAllSet, kHome, kProjects, kReport, kStarting, kUpdate,
-  kModes,  // the server type page before the server browser and Quick Play (ModesPage, game_menu_modes.inc)
   kLanguage,  // the first start's language page, before the game files (LanguagePage, game_menu_language.inc)
-  kBriefing,  // "Two ways to play": the first start's step 8, and once before Quick Play and Server Browser (game_menu_briefing.inc)
   kEditorHome,  // the map editor app's home (EditorHomePage): our backdrop under the editor's start window
   kBenchmark,         // the benchmark's choices and Start (BenchmarkPage, game_menu_benchmark.inc)
   kBenchmarkResults   // a run's results and its comparison (BenchmarkResultsPage)
@@ -879,6 +930,41 @@ std::wstring Filter(std::initializer_list<std::pair<std::string, const wchar_t*>
   std::wstring f;
   for (const auto& [name, pattern] : parts) f += Wide(name), f += L'\0', f += pattern, f += L'\0';
   return f + L'\0';
+}
+// ours: the PC's drives for our own list of files ("C:", its name), without those that are empty, as card readers are.
+std::vector<std::pair<fs::path, std::string>> BrowseDrives() {
+  std::vector<std::pair<fs::path, std::string>> out;
+  DWORD before = 0;
+  SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &before);  // no box of Windows about an empty drive
+  const DWORD there = GetLogicalDrives();
+  for (int i = 0; i < 26; ++i) {
+    if (!(there >> i & 1)) continue;
+    const wchar_t root[] = {wchar_t(L'A' + i), L':', L'\\', 0};
+    const UINT type = GetDriveTypeW(root);
+    if (type == DRIVE_UNKNOWN || type == DRIVE_NO_ROOT_DIR) continue;
+    wchar_t name[MAX_PATH + 1] = L"";
+    // A drive in the network is not asked: one that is away would hold the page up.
+    if (type != DRIVE_REMOTE && !GetVolumeInformationW(root, name, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0)) continue;
+    std::string label = {char('A' + i), ':'};
+    if (*name) label += "   " + fs::path(name).string();
+    out.push_back({fs::path(root), std::move(label)});
+  }
+  SetThreadErrorMode(before, nullptr);
+  return out;
+}
+fs::path BrowseKnownFolder(int which) {  // 0 the player's own folder, 1 Downloads, 2 Desktop, also where they were moved to
+  PWSTR text = nullptr;
+  fs::path out;
+  if (SUCCEEDED(SHGetKnownFolderPath(which == 0 ? FOLDERID_Profile : which == 1 ? FOLDERID_Downloads : FOLDERID_Desktop, 0, nullptr, &text))) out = text;
+  CoTaskMemFree(text);
+  return out;
+}
+// What Windows itself keeps out of sight ($Recycle.Bin). Not "Content": a console hides that folder on its own drives, and the
+// game is in it.
+bool BrowseLeavesOut(const fs::path& path) {
+  constexpr DWORD kBoth = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+  const DWORD a = GetFileAttributesW(path.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && (a & kBoth) == kBoth && _wcsicmp(path.filename().c_str(), L"Content") != 0;
 }
 fs::path BrowseForPackage(void* owner) {
   wchar_t file[MAX_PATH] = L"";
@@ -948,24 +1034,7 @@ struct ShaderProgress {
 };
 using ShaderProgressFn = void (*)(uint32_t*, uint32_t*, uint32_t*, uint32_t*);
 ShaderProgressFn FindShaderProgress() {
-  for (const char* name : {"xenos", "bfnative"}) {
-#if defined(_WIN32)
-    if (HMODULE m = GetModuleHandleA((std::string("rexgpu-") + name + ".dll").c_str()))
-      if (auto f = reinterpret_cast<ShaderProgressFn>(GetProcAddress(m, "rex_gpu_shader_storage_progress"))) return f;
-#else
-#if defined(__APPLE__)
-    constexpr const char* kLibrarySuffix = ".dylib";
-#else
-    constexpr const char* kLibrarySuffix = ".so";
-#endif
-    if (void* m = dlopen((std::string("librexgpu-") + name + kLibrarySuffix).c_str(), RTLD_NOW | RTLD_NOLOAD)) {
-      auto f = reinterpret_cast<ShaderProgressFn>(dlsym(m, "rex_gpu_shader_storage_progress"));
-      dlclose(m);
-      if (f) return f;
-    }
-#endif
-  }
-  return nullptr;
+  return nullptr;  // no plugin: our renderer's own is native_x_renderer::StorageProgress
 }
 
 struct Input {
@@ -1006,10 +1075,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // start) made at its first draw (D134).
     shader_progress_ = REXCVAR_GET(native_x_renderer) ? &native_x_renderer::StorageProgress : FindShaderProgress();
     page_ = Page::kShaders;  // until the storage's pipelines are made; then the setup or Home (AfterShaders)
-    // A setup closed half way counts as done once a name was chosen (TekRantGaming's rule for King Kong). Not saved here:
-    // the settings file is never written from the constructor (King Kong's pitfall 3).
-    if (settings_.Get("launcher_setup", "") == "started" && settings_.Get("player_name_chosen", "") == "1")
-      settings_.values["launcher_setup"] = "done";
+    // Ours: a setup closed half way goes on with the first sheet that has no answer yet (setup_page.inc, FirstBegin).
     // Started again to join a server of the other tick rate (TickPopup, OwnBackendPopup): this run is at it.
     if (const char* tick = std::getenv("BF_JOIN_TICK"); tick && *tick) SetTickRate(std::atoi(tick));
     if (const char* address = std::getenv("BF_JOIN_ADDRESS"); address && *address) tick_join_address_ = address;
@@ -1050,6 +1116,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // that loses the focus) and back after; the picker is owned by our window, so the focus comes back to it.
   template <typename Browse>
   fs::path Pick(Browse browse) {
+    if (bf::reborn::scripted_run()) {  // it would stand on the screen of whoever uses this PC; BF_DEV_SETUP_PICK picks
+      setup_error_ = "A scripted run: the dialog of the system would open here.";
+      REXLOG_INFO("BF launcher: a scripted run: the file picker of the system stays shut");
+      return {};
+    }
     rex::ui::Window* window = window_ ? window_() : nullptr;
     const std::string mode = settings_.Get("fullscreen_mode", "desktop");
     const int monitor = std::atoi(settings_.Get("monitor", "0").c_str());
@@ -1114,7 +1185,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // For the graphics panel (f8_panel.cpp): the launcher's own pages are up; the settings file.
   bool ShowingLauncher() const { return open_ && LauncherPage(page_); }
   // The shader page is up: nothing else is drawn over it (achievement_toast.cpp waits).
-  bool ShowingShaders() const { return open_ && page_ == Page::kShaders; }
+  bool ShowingShaders() const { return open_ && (page_ == Page::kShaders || first_on_); }  // ours: nor over the first start
+  bool DrawFit(ImGuiIO& io) { return FitOn() && (FitCover(ImGui::GetForegroundDrawList(), io), true); }  // ours: menu/preset_test.inc
+  bool LoadingCovers() const { return open_ && loading_ == Loading::kUp && load_over_ >= 1; }  // ours: menu/loading_page.inc
   void QuitNow() {  // the map editor app's Quit
     REXLOG_INFO("BF map editor app: quit");
     settings_.Save();
@@ -1137,7 +1210,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const int menu = REXCVAR_GET(bf_menu_max_fps);
     if (menu <= 0 || !ShowingLauncher() || SteadyMs() - LastGuestPresentMs() < 250) return;
     const int idle = REXCVAR_GET(bf_menu_idle_fps);
-    const bool idling = idle > 0 && idle < menu && IdleFor(10.0);
+    const bool idling = idle > 0 && idle < menu && IdleFor(10.0) && bf::reborn::menu_scene::shown() <= 0;  // ours: a picture that moves
     if (idling != launcher_idling_) {
       launcher_idling_ = idling;
       REXLOG_INFO("BF launcher: {}", idling ? fmt::format("idle (no input for 10 s): {} frames a second", idle)
@@ -1153,6 +1226,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool KeyboardLast() const { return device_.load(std::memory_order_relaxed) == Device::kKeyboard; }
   // The game's own Vertical look is Inverted (GstInput Scheme2FlipY; RefreshGameFlipY keeps it), for look.cpp.
   bool GameFlipY() const { return game_flip_y_.load(std::memory_order_relaxed); }
+  bool FootFlipY() const { return foot_flip_y_.load(std::memory_order_relaxed); }
+  bool FootSouthpaw() const { return foot_southpaw_.load(std::memory_order_relaxed); }
   // In a match with our menu closed (open, TrackDevice decides): the device the player uses, from the game's own pad
   // reads (auto_join.cpp: a press or a push on the controller itself, or a key or mouse button through the keyboard
   // and mouse driver) and the mouse's movement (look.cpp). The prompts in the game's HUD follow it (hud_glyphs.cpp
@@ -1160,6 +1235,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // controller's buttons again as soon as the controller is used (TekRantGaming, 12 Nov 2026).
   void NoteMatchDevice(bool keyboard) {
     input_device::Note(keyboard);  // the notice and the rumble follow the same device (input_device.cpp)
+    if (!keyboard) bf::reborn::pointer::controller_used();  // ours
     const Device to = keyboard ? Device::kKeyboard : Device::kPad;
     if (device_.load(std::memory_order_relaxed) == to) return;
     device_.store(to, std::memory_order_relaxed);
@@ -1238,7 +1314,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (p == "settings") page_ = Page::kSettings, tab_ = std::clamp(tab, 0, int(kTabCount) - 1), sub_ = kSubNone;
     // graphics_image: Graphics' Upscaling & image page itself (18 Dec 2026: which upscaling rows it shows).
     else if (p == "graphics_image") page_ = Page::kSettings, tab_ = kTabGraphics, sub_ = kSubGfxImage;
-    else if (p == "private_match") LoadPrivateMatchChoices(), page_ = Page::kPrivateMatch, pm_row_ = kPmTimeLimit, pm_error_.clear();
+    else if (p == "private_match") OpenCustomMatch(), pm_row_ = kPmTimeLimit;  // ours
+    else if (p == "offline") OpenOffline();  // ours
+    else if (p == "extras") OpenExtras(kRowWatch + std::clamp(tab, 0, 3));  // ours
     else if (p == "stats") page_ = Page::kStats, career_set_ = tab == 1;
     else if (p == "medals") page_ = Page::kMedals, md_tab_ = std::clamp(tab, 0, 3), career_set_ = tab == 3;
     else if (p == "old_stats") OpenOldStats(tab == 1);
@@ -1246,21 +1324,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     else if (p == "leaderboards") page_ = Page::kLeaderboards, lb_from_pause_ = false, lb_asked_at_ = -100;
     else if (p == "unlockables") page_ = Page::kUnlockables;
     else if (p == "help") page_ = Page::kHelp, help_row_ = 0;
+    else if (p == "split") OpenSplitScreen();
     else if (p == "controls") page_ = Page::kControls;
     else if (p == "credits") page_ = Page::kCredits;
     else if (p == "projects") page_ = Page::kProjects, project_ = 0;
     else if (p == "report") page_ = Page::kReport;
-    else if (p == "modes") OpenModes(true);  // (the server type page is Quick Play's only now)
+    else if (p == "modes") OpenModes(true);
     else if (p == "servers") OpenBrowser();
     else if (p == "update") page_ = Page::kUpdate;
-    else if (p == "language") page_ = Page::kLanguage;
     else if (p == "files") page_ = Page::kSetup;
     else if (p == "name") page_ = Page::kName;
-    else if (p == "setup_settings") page_ = Page::kSetupSettings, setup_tab_ = std::clamp(tab, 0, 2);
-    else if (p == "prompts") page_ = Page::kPrompts;
-    else if (p == "voice") page_ = Page::kVoice;
-    else if (p == "briefing") page_ = Page::kBriefing;
-    else if (p == "allset") page_ = Page::kAllSet;
     else if (p == "news") OpenNews("BF_MENU_PAGE");
     else if (p == "quit") quit_popup_ = true, popup_row_ = 0;
     REXLOG_INFO("BF menu: BF_MENU_PAGE={} tab {}", p, tab);
@@ -1270,13 +1343,24 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override {
     kit::MatchTextToDisplay(io);  // before any of our text this frame (the menus, the chat boxes, the overlays)
     PaceLauncher();
+    // Ours: Home and the main menu may be drawn more slowly while nobody is there (bf_menu_rest_fps, frame_rate.cpp), once
+    // the game's own menu is up behind them and as long as it loads nothing. Without a server to sign in to the scene
+    // stays "starting". A film that plays counts as somebody.
+    const std::string_view scene_now = diagnostics::SceneName();
+    const bool may_rest = scene_now == "menus" || (scene_now == "starting" && SecondsSinceGameMenuSignal() < 1e8);
+    bf::reborn::resting_menu::page(may_rest && open_ && (page_ == Page::kHome || page_ == Page::kMain)
+                                       ? int(page_)
+                                       : bf::reborn::resting_menu::kNone,
+                                   bf::reborn::menu_scene::shown() > 0 ? bf::reborn::resting_menu::Clock::duration(bf::reborn::menu_scene::kRest)
+                                                                       : bf::reborn::resting_menu::kAfter);
+    if (news::VideoPlaying()) bf::reborn::resting_menu::playing();
     FollowScreenRefresh();
     // The keyboard's Esc in a match with our menu closed opens the pause, as the controller's Start does (auto_join.cpp
     // takes it at the next pad read; only with the soldier in the world, as Start).
-    if (!open_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !comms::TypingOrJustClosed())
+    if (!open_ && !FitOn() && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !comms::TypingOrJustClosed())
       g_escape_press.store(true, std::memory_order_relaxed);  // not the chat box's Esc (comms_ui.cpp)
     // F12: a screenshot for a report (game_menu_report.inc); not on the shader page, which nothing is drawn over.
-    if (!(open_ && page_ == Page::kShaders)) ReportShotTick(ImGui::GetForegroundDrawList(), io);
+    if (!ShowingShaders()) ReportShotTick(ImGui::GetForegroundDrawList(), io);
     UpdateWalk(io);
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_CVAR_AT=<seconds>:<cvar>=<value>[;...] (rendering plan stage 3 A2's test): a setting changed that many
@@ -1348,6 +1432,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       else if (MenuTime() >= gpu_benchmark_at_) gpu_benchmark_started_ = true, native_x_renderer::GpuBenchmarkStart();
     }
     if (!REXCVAR_GET(server)) AutoDetectWhenTimed(), NoteNisSupport(), NoteTemporalSupport();
+    if (!REXCVAR_GET(server)) TakeUpscalerBack(), UpscalerItself();  // ours
 #if defined(BF_DEV_TOOLS)
     // BF_DEV_HD_IMPORT=<pack> (tests): Settings > Graphics > Import HD texture pack, as if chosen, once.
     {
@@ -1407,11 +1492,19 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     QueueTick();  // a place in a full server's queue: its answers, its turn
     if (page_ == Page::kJoining && !queue_popup_) {
       const int stage = MenuDriverStage();
-      if (!pending_.empty() && stage == 2 && !StoredSetHoldsJoin()) {  // the game is at its menu now, signed in
+      if (!pending_.empty() && stage == 2 && !StoredSetHoldsJoin() && SignedInForJoin()) {  // the game is at its menu now, signed in
         if (ReserveSignedIn()) StartAutoJoin(pending_);
         pending_.clear();
       }
-      if (tutorial_pending_ && stage == 2) {  // Help's tutorial picked before the game ran: it is at its menu now
+      // Help's tutorial picked before the game ran. It is played offline and needs no sign in. Waiting for the game's
+      // menu (stage 2, signed in online) hung for good where the backend cannot be reached: the sign in fails every
+      // 16 s, the autosave notice comes back and stage 2 never does. So 10 s at the sign in (stage 1) are enough: a
+      // sign in that works reaches stage 2 long before that.
+      static double at_sign_in = -1;
+      if (!tutorial_pending_ || stage != 1) at_sign_in = -1;
+      else if (at_sign_in < 0) at_sign_in = MenuTime();
+      if (tutorial_pending_ && (stage == 2 || (at_sign_in >= 0 && MenuTime() - at_sign_in > 10)) &&
+          !StoredSetHoldsJoin()) {
         tutorial_pending_ = false;
         REXLOG_INFO("BF help: the tutorial (the game's startTutorial) after the game's start");
         bf1943::StartTutorial();
@@ -1423,17 +1516,25 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       // page stays over it until the load's first progress, 10 s at most.
       if (stage == 5) {
         if (joining_load_at_ < 0) joining_load_at_ = MenuTime();
-        if (LoadingScreenShown() || MenuTime() - joining_load_at_ > 10)
+        if (JoinGivesWay())  // ours
           open_ = false, page_ = Page::kMain, joining_load_at_ = -1;
       } else {
         joining_load_at_ = -1;
       }
       if (stage == 6) failed_ = true;  // kFailed
+      JoinAgainTick();  // ours
     }
     // Until BF's online menu is up our menu stays closed: the game's own films, title and sign in show as they are,
     // and the player presses Start (TekRantGaming, 7 Nov 2026: no bare menu over them). Its first start's setup and shader
     // screens come first.
-    if (open_ && page_ == Page::kMain && MenuDriverStage() < 2) open_ = false;
+    // Ours: Home stands over all that when the game was started behind the shader page (the first start after an update).
+    // Back from any page of it led to the main page, so to here, and the player stood before the game's old menu until the
+    // sign in was through. Without servers that is never: no settings, no custom match, no benchmark until the next start.
+    const bool behind_home = launcher_first_ && !signed_in_once_;
+    if (open_ && page_ == Page::kMain && MenuDriverStage() < 2) {
+      if (behind_home) page_ = Page::kHome;
+      else open_ = false;
+    }
     // A click is Start there too (the keyboard's Return already is: the SDK's keybind_start), and the autosave
     // notice's OK after it.
     if (!open_ && MenuDriverStage() <= 1 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) PressStartForPlayer();
@@ -1448,8 +1549,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         const char* v = std::getenv("BF_DEV_MENU_MUSIC");
         return v && *v == '1';
       }();
-      const bool in_match = MenuDriverStage() == 5 && page_ != Page::kJoining;  // the joining page is ours to its end
-      const bool our_menus = page_ != Page::kIntro && !in_match && (pre_game_ || open_);
+      const bool in_match = MenuDriverStage() == 5 && page_ != Page::kJoining && !FitOn();  // the joining page is ours to its end
+      const bool our_menus = page_ != Page::kIntro && !in_match && (pre_game_ || open_ || FitOn());  // ours: nothing is heard of the battle
       bf1943::SetGameAudioMuted(our_menus && !pre_game_);
       // Our menus play the original menus' sounds (MenuSounds): BF's own copies, from the presses we send its hidden
       // menus, are kept quiet meanwhile. BF's own screens that have the real pad (passing_) play their own.
@@ -1457,23 +1558,24 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       // Quiet while the news' video plays with its sound (game_menu_news.inc); back once it ends or pauses, or the
       // window closes (TekRantGaming, 16 Nov 2026).
       const bool want = our_menus && !bf1943::EditorApp() && (Cvar("bf_menu_music") != "false" || dev_music) &&
-                        !(news_open_ && !news_muted_ && news::VideoPlaying()) && !(tutorial_open_ && news::VideoPlaying());
+                        !(news_open_ && !news_muted_ && news::VideoPlaying()) && !(tutorial_open_ && news::VideoPlaying()) &&
+                        !ExtrasSounds();  // ours: the films and the music under EXTRAS
       // The briefing's voice-over stops when its page is left by any other way than its own buttons; the first
       // start's narrator follows the screen on show (game_menu_voiceover.inc). Under either voice the music is
       // faded out to silence and brought back smoothly after (MusicDuck).
-      if (page_ != Page::kBriefing && briefing_started_) BriefingStop();
       VoiceFrame();
-      const bool voice = voiceover::Active() || (page_ == Page::kBriefing && briefing_sound_ && !briefing_done_);
+      const bool voice = voiceover::Active();
       SetMusicGain(MenuMusicGain() * MusicDuck(voice));  // before any music starts (the startup cards' too: IntroPage)
-      // The Christmas menus play ZALIAS's Holiday Mayhem instead (launcher_kit.h kChristmasMenus, game_music.cpp).
+      // The game's own again (TekRantGaming, 27 Dec 2026). (true: ZALIAS's Holiday Mayhem of the event, game_music.cpp.)
       float track_gain = 1.0f;
       const fs::path music = MenuMusicFile(UserDir(), UserDir() / "cache" / "extracted" / "music" / "menu.wav",
-                                           kit::Christmas(), track_gain);
+                                           false, track_gain);
       PlayMenuMusic(music, want && !music.empty(), track_gain);
     }
     NotePresence();  // Discord Rich Presence, the menu open or not
     CareerNotice();
     NoteRebornAchievements();  // Reborn's own achievements, once a joined match's level has the soldier
+    if (InMatch() && LevelLoaded()) CountedAchievementsTick(true);  // ours: in the match too, not only back in the menu
     TickServerLook();  // the joined match's look, as its host says (D254), or an event's that its listing did not say
     MissingMapTick();  // a custom map this game could not have: out of the match, and why
     // Every frame, the menu open or not (Yes closes the pause: the check never ran, run v41team1).
@@ -1496,7 +1598,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (InMatch() && page_ != Page::kLeaving) open_ = true, Leave();
     }
     if (removed_pending_ && open_ && !InMatch() && !notice_popup_ &&
-        (page_ == Page::kMain || page_ == Page::kHome || page_ == Page::kServers || page_ == Page::kModes)) {
+        (page_ == Page::kMain || page_ == Page::kHome || page_ == Page::kServers)) {
       removed_pending_ = false;
       ShowNotice(removed_notice_, "the match");
     }
@@ -1504,6 +1606,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     DevSwitchTick();  // (in a match too: the menu is closed there)
 #endif
     BenchmarkTick();  // the benchmark's timeline (in its match too: the menu is closed there)
+    FirstTick();        // ours: the work behind the first start's sheets
+    FitTick();          // ours: the settings tried out in the battle
+    MenuSceneTick();    // ours: the main menu's live picture
+    SplitScreenTick();  // ours: the second player's game follows the first (in a match too)
+    NextMapTick(io);    // ours: the server's next map, while the game loads it (join_page.inc)
     if (!open_) {
       was_open_ = false;
       return;
@@ -1534,6 +1641,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     OwnSwitchJoinTick();    // a join on another backend, once the game signed in there
     OwnBackendIdleTick();   // on another backend with no match to play there: back on the main servers
     HostLanAtStartTick();   // a LAN match asked for before a restart
+    // Ours: started again from the split screen's page: back to it, where the players are asked for, as the page has them.
+    if (page_ != Page::kIntro && bf::reborn::split_screen::to_ask_in_menu()) {
+      bf::reborn::split_screen::ask_as_before(SplitPlayer());
+      if (page_ == Page::kHome) OpenSplitScreen();
+    }
 #if defined(BF_DEV_TOOLS)
     DevWeatherTabTick();    // BF_DEV_PM_WEATHER: Custom Match's Weather tab for a test
 #endif
@@ -1583,7 +1695,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // controller (11 Nov 2026: Home's cursor moved to Report an issue, so a scripted A opened its links).
     static const bool scripted = [] {
       const char* v = std::getenv("BF_DEV_SCRIPTED");
-      return v && *v == '1';
+      return v && *v == '1' && !std::getenv("BF_DEV_HAND");  // ours: a hand that the test plays (played_hand.cpp)
     }();
     if (scripted) {
       // The mouse is the scripted steps' only (move/, click/, mdown/, mup/: MenuSteps), where they put it, moved on
@@ -1598,7 +1710,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #else
     constexpr bool scripted = false;
 #endif
-    if (host_reads && !scripted) HostPad();
+    if (host_reads && (!scripted || std::getenv("BF_SPLIT_PADS"))) HostPad();  // ours: but controllers that a test makes up
     Input pad, key;
     bool pad_pressed = false;
     {
@@ -1617,6 +1729,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                         (page_ == Page::kPrivateMatch && PmTyping()) ||  // the match's name, its port, its password
                         ReportTyping() ||  // Report an issue's fields
                         page_ == Page::kOldStats ||  // the name on the old console
+                        FirstTypes() ||  // ours: the first start's name or code
                         pw_popup_;  // a match's password
     if (!scripted) {
       key.up |= ImGui::IsKeyPressed(ImGuiKey_UpArrow);
@@ -1634,7 +1747,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         key.prev_tab |= ImGui::IsKeyPressed(ImGuiKey_Q);
         key.next_tab |= ImGui::IsKeyPressed(ImGuiKey_E);
         if (LauncherPage(page_) || page_ == Page::kMain || page_ == Page::kServers || page_ == Page::kSettings ||
-            page_ == Page::kPrivateMatch || CareerPage(page_)) {  // the new look's pages too (Custom Match's own page: 21 Nov 2026)
+            page_ == Page::kPrivateMatch || page_ == Page::kOffline || page_ == Page::kExtras || CareerPage(page_)) {  // the new look's pages too (Custom Match's own page: 21 Nov 2026)
           key.x |= ImGui::IsKeyPressed(ImGuiKey_F, false);
           key.y |= ImGui::IsKeyPressed(ImGuiKey_R, false);
           key.start |= ImGui::IsKeyPressed(ImGuiKey_P, false);
@@ -1646,17 +1759,20 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (const int c = classify_press_.exchange(0)) ClassifyPadPress(c == 2);
     TrackDevice(io, pad_pressed, key);
     Input in = MergeInput(pad, key);
+    if (bf::reborn::split_screen::hidden() || FitOn()) in = {};  // ours: nobody sees this menu (the first player's has the window)
     // The pause button closes our pause from any of its pages and cards, as it opened it (TekRantGaming, 10 Nov 2026: a second
     // Start showed the game's own pause). Never A there: on the Exit Game question it was YES. auto_join.cpp keeps the
     // press from the game until it is let go.
-    if (in.start && InPause()) {
+    if (in.start && InPause() && !SettingsTakeStart()) {
       PlayMenuSound(kSoundBack, "Start closed the pause");
       ClosePause("Start");
       return;
     }
     // BF's own pages: Start is A, as before. Not on Custom Match's page (21 Nov 2026), where Start hosts the match, nor
     // the server browser's (18 Dec 2026), where Start goes to the filters (Direct connect reads Start itself).
-    if (!LauncherPage(page_) && page_ != Page::kPrivateMatch && page_ != Page::kServers && !CareerPage(page_)) in.accept |= in.start;
+    if (!LauncherPage(page_) && page_ != Page::kPrivateMatch && page_ != Page::kServers && !CareerPage(page_) &&
+        !SettingsStartAlone())  // ours
+      in.accept |= in.start;
 
     const float s = io.DisplaySize.y / 1080.0f;
     io_scale_ = s;
@@ -1686,9 +1802,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (tutorial_open_ && page_ != Page::kSetup) CloseTutorial("the game files page left");
     StatsWarnTick();  // the playtest's note, raised as the stats are opened (game_menu_career.inc)
     const bool over_popup =
+        FitOn() ? false :  // ours
+        !shader_page && first_on_ ? tutorial_open_ :  // ours: nothing but its own video over the first start
         !shader_page && (update_popup_ || whats_new_open_ || own_popup_ || tick_popup_ || pw_popup_ || exp_popup_ ||
                          ping_popup_ || new_version_popup_ || notice_popup_ || news_open_ || queue_popup_ || tutorial_open_ ||
                          server_outdated_popup_ || stats_warn_popup_);
+    ExtrasTick(over_popup);  // ours: before anything of it is drawn, and when its page was left
     const Input popup_in = in;
     const bool popup_down = io.MouseDown[0];
     const ImVec2 popup_delta = io.MouseDelta;
@@ -1707,22 +1826,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kLeaderboards: LeaderboardsPage(d, io, in); break;
         case Page::kFriends: FriendsPage(d, io, in); break;
         case Page::kScoreboard: ScoreboardPage(d, io, in); break;
-        case Page::kPrivateMatch: PrivateMatchPage(d, io, in); break;
+        case Page::kPrivateMatch: CustomMatchPage(d, io, in); break;  // ours (custom_match_page.inc), or Reborn's
+        case Page::kOffline: OfflinePage(d, io, in); break;            // ours
+        case Page::kExtras: ExtrasPage(d, io, in); break;              // ours
         case Page::kHelp: HelpPage(d, io, in); break;
+        case Page::kSplitScreen: SplitScreenPage(d, io, in); break;
         case Page::kControls: ControlsPage(d, io, in); break;
         case Page::kCredits: CreditsPage(d, io, in); break;
-        case Page::kLanguage: LanguagePage(d, io, in); break;
-        case Page::kSetup: FilesPage(d, io, in); break;
-        case Page::kName:
-          if (setup_skip_ask_) SetupSkipPage(d, io, in);  // the name saved: the rest of the setup, or the menu
-          else AccountPage(d, io, in);
-          break;
+        case Page::kSetup: FirstPage(d, io, in); break;  // ours: the first start, all of it (setup_page.inc)
+        case Page::kName: AccountPage(d, io, in); break;
         case Page::kShaders: ShadersPage(d, io, in); break;
-        case Page::kSetupSettings: SetupSettingsA1Page(d, io, in); break;
-        case Page::kPrompts: PromptsA1Page(d, io, in); break;
-        case Page::kVoice: VoicePage(d, io, in); break;
-        case Page::kAllSet: ReadyPage(d, io, in); break;
-        case Page::kBriefing: BriefingPage(d, io, in); break;
         case Page::kHome: MenuPage(d, io, in); break;
         case Page::kProjects: ProjectsPage(d, io, in); break;
         case Page::kReport: ReportPage(d, io, in); break;
@@ -1730,8 +1843,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kUpdate: UpdatePage(d, io, in); break;
         case Page::kMain: MenuPage(d, io, in); break;
         case Page::kServers: BrowserPage(d, io, in); break;
-        case Page::kModes: ModesPage(d, io, in); break;
-        case Page::kSettings: SettingsA1Page(d, io, in); break;
+        case Page::kSettings: SettingsPages(d, io, in); break;  // ours: the graphics as one list (graphics_page.inc)
         case Page::kJoining: JoiningPage(d, s, io, in); break;
         case Page::kPause: PauseA1Page(d, io, in); break;
         case Page::kLeaving: LeavingPage(d, s, io); break;
@@ -1740,7 +1852,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         case Page::kBenchmarkResults: BenchmarkResultsPage(d, io, in); break;
       }
     };
-    draw_page(in);
+    GfxKeepTick();  // ours: a screen that nobody kept goes back
+    AfterLoading(d, io, in, draw_page);  // ours: the loading screen before any page of the menu (loading_page.inc)
     // The shader page done in this frame (it draws nothing then, AfterShaders): the page after it is drawn in the
     // same frame, so no frame shows the game's own picture between the two (its LOADING screen, run shC_t3).
     if (shader_page && page_ != Page::kShaders && LauncherPage(page_)) draw_page(Input{});
@@ -1777,7 +1890,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // sat over the profile card at the top right, its name and the players online.
     if (kit::WatermarkOn() && open_ &&
         (page_ == Page::kFriends ||
-         page_ == Page::kScoreboard || page_ == Page::kJoining || page_ == Page::kLeaving ||
+         page_ == Page::kScoreboard ||
          page_ == Page::kControls || page_ == Page::kCredits)) {  // the new look's pages stamp their own foot
       const Stage st = StageOf(io);
       kit::Stamp(d, ImVec2(io.DisplaySize.x - st(36) - st(130), st(34) + st(32)), st.u, 5, 1.0f, true);
@@ -1819,15 +1932,20 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     for (int v : {row_, tab_, pm_row_, pm_map_, direct_key_, popup_row_, pause_row_, home_row_, news_focus_,
                   news_first_card_, setup_tab_, prompts_row_, help_row_, ctl_tab_, browse_row_, browser_tab_,
                   preset_cursor_, voice_choice_, fr_row_, slot_cursor_, files_card_, allset_row_, name_key_,
-                  pm_edit_key_, project_, capture_slot_, ctl_device_, pause_page_, modes_row_})  // ctl_device_: Settings > Controls' card
+                  pm_edit_key_, project_, capture_slot_, ctl_device_, pause_page_})  // ctl_device_: Settings > Controls' card
       HashIn(h, uint64_t(int64_t(v)));
+    HashIn(h, uint64_t(PanelPlace()));  // ours: the main menu's panel (main_menu_page.inc)
+    if (page_ == Page::kExtras) HashIn(h, uint64_t(ExtrasPlace()));  // ours
+    HashIn(h, uint64_t(FirstPlace()));  // ours: the first start's sheet and its row
+    HashIn(h, uint64_t(MatchPlace()));  // ours: where one is on Custom Match and on Offline with Bots
+    HashIn(h, uint64_t(int64_t(gfx_open_.empty() ? -1 : gfx_pick_)));  // ours: a row's open choices (graphics_page.inc)
     HashIn(h, pause_focus_panel_);
     l.selection = h;
     h = 0xCBF29CE484222325ull;
     for (bool b : {update_popup_, whats_new_open_, whats_new_all_, own_popup_, tick_popup_, pw_popup_, exp_popup_, ping_popup_,
                    new_version_popup_, notice_popup_, news_open_, tutorial_open_, queue_popup_, quit_popup_, skip_popup_, files_help_, browsing_,
                    browser_typing_, browser_has_players_, browser_not_full_, quick_waiting_ > 0,
-                   direct_keys_, direct_letters_, name_keys_})
+                   direct_keys_, direct_letters_, name_keys_, panel_in_, !gfx_open_.empty(), gfx_hidden_, gfx_defaults_ask_})  // panel_in_: ours, its sheet
       HashIn(h, b);
     for (int v : {pause_confirm_, handing_over_, passing_, browser_size_, browser_event_}) HashIn(h, uint64_t(int64_t(v)));
     HashIn(h, capture_), HashIn(h, browser_region_);
@@ -1976,6 +2094,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     const double now = MenuTime();
     if (career_world_since_ < 0) career_world_since_ = now;
+    if (open_) return;  // ours: it waits until the menu is closed; it lay over player 2's page for its 12 s
     if (now - career_world_since_ < 5 || !benchmark::SceneSection().empty()) return;
     const int state = own_backend_.empty() ? (career_nowhere_ ? 3 : 1) : CareerCounts();
     if (state <= career_told_ || state < 2) return;
@@ -1996,7 +2115,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   AchJoin ach_join_ = AchJoin::kNone;
   double ach_in_world_since_ = -1;
   void NoteRebornAchievements() {
-    if (REXCVAR_GET(server)) return;
+    if (REXCVAR_GET(server) || bf::reborn::menu_scene::mine()) return;  // ours: nobody plays in the menu's scene
     // The vehicle ones (Steel Behemoth and the rest): whatever the match, from the seat the soldier sits in.
     if (reborn_achievements::VehicleTick(InMatch() && LevelLoaded())) SendAwards("an achievement");
     if (ach_join_ == AchJoin::kNone) return;
@@ -2023,15 +2142,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool presence_private_ = false;  // a player hosted match: "Private match"
   int presence_max_ = 0;           // the joined server's player limit
   double presence_at_ = -1;
-  // The level's map from its capture points (CQ_MP_BASE_WAKE_AIRFIELD), so a server's map rotation shows too.
+  // The level's map, so a server's map rotation shows too. Ours: by the level that the game has loaded (of a custom map the
+  // one that it was made from). The names of its capture points said it before, and the airfield of Iwo Jima is named
+  // CQ_MP_BASE_WAKE_AIRFIELD: Iwo Jima was called Wake Island.
   static std::string MapOfLevel() {
-    for (const CapturePoint& c : CapturePoints()) {
-      if (c.name.find("WAKE") != std::string::npos) return "Wake Island";
-      if (c.name.find("CANAL") != std::string::npos) return "Guadalcanal";
-      if (c.name.find("IWO") != std::string::npos) return "Iwo Jima";
-      if (c.name.find("CORAL") != std::string::npos || c.name.find("AIRSUPERIORITY") != std::string::npos) return "Coral Sea";
-    }
-    return "";
+    const bf1943::lvl::BaseLevel* level =
+        bf1943::lvl::FindBaseLevel(bf1943::MapPictureFolder(bf1943::LoadedLevelFolder()));
+    return level ? level->title : "";
   }
   void NotePresence() {
     if (REXCVAR_GET(server) || MenuTime() - presence_at_ < 0.25) return;
@@ -2041,7 +2158,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const int stage = MenuDriverStage();
     const bool loading = page_ == Page::kJoining || (stage == 5 && !LevelLoaded());
     if (pre_game_ && page_ != Page::kJoining) {
-      p.where = page_ == Page::kServers || page_ == Page::kModes ? W::kBrowser : W::kLauncher;
+      p.where = page_ == Page::kServers ? W::kBrowser : W::kLauncher;
     } else if (stage == 5 || page_ == Page::kJoining) {
       p.where = tutorial_ ? W::kTutorial : loading ? W::kJoining : W::kMatch;
       if (!tutorial_) {
@@ -2053,7 +2170,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     } else if (page_ == Page::kIntro || stage < 2) {
       p.where = W::kStarting;
     } else {
-      p.where = open_ && (page_ == Page::kServers || page_ == Page::kModes) ? W::kBrowser : W::kMenu;
+      p.where = open_ && page_ == Page::kServers ? W::kBrowser : W::kMenu;
     }
     if (benchmark::Running()) {  // the benchmark's match is no match to join (Discord shows the run)
       discord::Presence bench;
@@ -2311,9 +2428,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   void BeginSetup(fs::path game_dir, std::function<void(fs::path)> done) {
     setup_dir_ = std::move(game_dir);
     setup_done_ = std::move(done);
-    page_ = Page::kSetup, row_ = 0, open_ = true, pre_game_ = true;
-    // The language page first, once (TekRantGaming, 1 Dec 2026): until a language was confirmed there or in Settings.
-    if (settings_.Get("language_chosen", "") != "1") BeginLanguagePage();
+    row_ = 0, open_ = true, pre_game_ = true;
+    FirstBegin(true);  // ours
   }
   // The launcher before the game (TekRantGaming, 8 Nov evening: "When the launcher is opened the game is not to be loaded in
   // the background"): bf1943_app.h holds the runtime's start (OnFinalizePaths) and hands the start here; the setup or
@@ -2331,6 +2447,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // (TekRantGaming, 16 Nov 2026; AfterIntro).
     if (!just_installed_ && fs::exists(UserDir() / "cache" / "extracted" / "startup" / "card5.png") &&
         settings_.Get("bf_startup_cards", "true") != "false" && !(restarted && *restarted == '1') &&
+        !bf::reborn::split_screen::second() && !bf::reborn::split_screen::asks_in_menu() &&  // ours: these players wait for nothing
         !bf1943::EditorApp()) {
       page_ = Page::kIntro, intro_at_ = -1;
       return;
@@ -2353,6 +2470,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       return;
     }
     const bool setup_done = settings_.Get("launcher_setup", "") == "done" && settings_.Get("player_name_chosen", "") == "1";
+    // Ours: the first start (setup_page.inc): the game starts behind its sheets, whichever of them is up.
+    if (!first_on_ && !setup_done && !SkipLauncher() && !bf::reborn::split_screen::second() && settings_.Get("player_name_refused", "") != "1") FirstBegin(false);
+    if (first_on_) return FirstStart();
     const std::string prepared_for = settings_.Get("shaders_prepared_for", "");
     if (PrepareShadersAtStart(just_installed_                                   ? "right after the game files, before the onboarding"
                               : !prepared_for.empty() && prepared_for != BfVersion() ? "the first start after an update, before the main menu"
@@ -2479,6 +2599,20 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // The controller, read here while nothing else does (the first start's pages). XInput's buttons are the console's,
   // so Pad() takes them as the game's reads.
   void HostPad() {
+    // Ours: in a split screen this game's own controllers alone, as SDL has them (split_screen.h).
+    // So are they where XInput knows of none (below): a PlayStation controller found no way through these pages.
+    const auto by_sdl = [this] {
+      bf::reborn::split_screen::Controller now;
+      if (!bf::reborn::split_screen::read_controllers(now)) return;
+      RawPad raw;
+      raw.buttons = now.buttons, raw.lt = now.left_trigger, raw.rt = now.right_trigger;
+      for (int a = 0; a < 4; ++a) raw.axis[a] = now.sticks[a];
+      host_last_ = now.buttons;
+      PadRaw(raw);
+      Pad(now.buttons, now.sticks[0], now.sticks[1]);
+    };
+    static const bool made_up = std::getenv("BF_SPLIT_PADS") != nullptr;  // a test's controllers are SDL's
+    if (made_up || bf::reborn::split_screen::first() || bf::reborn::split_screen::second()) return by_sdl();
 #if defined(_WIN32)
     using GetStateFn = DWORD(WINAPI*)(DWORD, void*);
     static const GetStateFn get_state = [] {
@@ -2497,7 +2631,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // With none, the slots are tried again once a second (a read of an empty slot is slow).
     static DWORD slot = 0;
     static double none_at = -10;
-    if (slot == 4 && MenuTime() - none_at < 1.0) return;
+    if (slot == 4 && MenuTime() - none_at < 1.0) return by_sdl();
     if (slot == 4 || get_state(slot, &state) != 0) {
       DWORD i = 0;
       while (i < 4 && get_state(i, &state) != 0) ++i;
@@ -2835,7 +2969,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const ListItem& it = kMainItems[clicked];
     const std::string name = it.name;
     REXLOG_INFO("BF main menu: {}", name);
-    if (name == "QUICK MATCH") return OpenModes(true);  // the server type page first (game_menu_modes.inc)
+    if (name == "QUICK MATCH") return OpenModes(true);
     if (name == "SERVER BROWSER") return OpenModes(false);  // straight to the list (OpenModes)
     if (name == "PC SETTINGS") {
       page_ = Page::kSettings, row_ = 0, from_pause_ = false, from_home_ = false;
@@ -2850,8 +2984,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       return;
     }
     if (name == "CUSTOM MATCH") {  // ours (PrivateMatchPage): our own server on this PC, then joined
-      page_ = Page::kPrivateMatch, pm_row_ = 0, pm_error_.clear();
-      LoadPrivateMatchChoices();
+      OpenCustomMatch();  // ours: its page as one list
       return;
     }
     if (name == "JOIN MATCH WITH FRIENDS") {  // ours (FriendsPage): the players online and their servers
@@ -2918,8 +3051,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
           result = N_("Could not copy it");
           fs::remove(tmp, ec);
         } else {
+          bf::reborn::to_the_disk(tmp);  // ours: a power cut leaves no pack full of zeros, which nobody would look at again
           fs::rename(tmp, to, ec);
           if (ec) result = N_("Could not copy it");
+          else bf::reborn::name_to_the_disk(to);
         }
       }
       if (result == "Imported") {
@@ -2949,6 +3084,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     for (const auto& sv : servers)
       if (EventPasses(quick_event_, sv) && QuickBetter(sv, best)) best = &sv;
     if (!best) return false;
+    REXLOG_INFO("BF menu: Quick Play joins {} ({} of {} players, {} servers listed)", best->name, best->players, best->max_players,
+                servers.size());  // ours
     ServerInfo sv = *best;
     // Its ping, when the list has none (the browser pings only while it is open): the far server warning needs it.
     // At most a second, usually one round trip.
@@ -2972,9 +3109,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if ((sv.Tick() != 30 && sv.Tick() != 60) || (sv.players >= sv.max_players && !join_full)) return false;
     if (sv.needs_update) return false;  // a community server not updated to this game's version yet (server_list.h)
     if (!best) return true;
+    // ours: the most players first (the rate decided before them); with as many, the one at this run's rate, then the nearer.
+    if (sv.players != best->players) return sv.players > best->players;
     const bool own = sv.Tick() == TickRate(), best_own = best->Tick() == TickRate();
     if (own != best_own) return own;
-    return sv.players > best->players;
+    return sv.ping_ms >= 0 && (best->ping_ms < 0 || sv.ping_ms < best->ping_ms);
   }
 
   // An experimental server (0.4.1: any tick rate but 30; since 14 Nov 2026, every server at 60, only 75 and 100:
@@ -3325,11 +3464,130 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     JoinReserved(sv);
   }
+  // Ours: in a split screen (split_screen.h) the second game goes where the first one plays, and leaves with it. Each is
+  // a player of its own to the server.
+  uint32_t split_place_ = 0;   // the first game's place that this one has followed
+  double split_since_ = 0;     // the first game: since when it plays nowhere
+  bool split_there_ = false;   // the first game told of a place that it is at
+  void SplitScreenTick() {
+    namespace split = bf::reborn::split_screen;
+    if (split::first()) {
+      const int stage = MenuDriverStage();  // past 5 it has failed, or is on the way back to the menus
+      const bool there = (stage > 2 && stage < 6) || (page_ == Page::kJoining && !failed_) || queue_popup_;
+      if (there) split_since_ = MenuTime();
+      if (split_there_ && !there && MenuTime() - split_since_ > 2) split_there_ = false, split::tell_place("");
+      split::tell_team(InMatch() && settings_.Get("split_teams", "together") != "server" ? comms::Team() : 0);
+      SplitView((stage > 2 && stage < 6) || (page_ == Page::kJoining && !failed_), InMatch());
+      SplitHint();
+      return;
+    }
+    if (!split::second() || bf::reborn::menu_scene::mine()) return;
+    SplitDevice();
+    SplitHidden();
+    const bool joining = page_ == Page::kJoining && !failed_;
+    split::tell_state(InMatch() ? split::Second::kPlays : joining ? split::Second::kJoins : split::Second::kMenu);
+    uint32_t number = 0;
+    const std::string place = split::place(&number);
+    SplitTeam(number);
+    if (number == split_place_) {
+      // This player left the match alone, or was not let in: Start goes back to the first one.
+      if (!place.empty() && !InMatch() && !joining && open_ && MayFollow() && SplitRejoin()) split_place_ = split_teamed_ = 0;
+      return;
+    }
+    if (InMatch()) {  // the first game left, or plays elsewhere now
+      if (page_ != Page::kLeaving) {
+        REXLOG_INFO("BF split screen: the first player left the match");
+        if (place.empty()) split_place_ = number;
+        open_ = true;
+        Leave();
+      }
+      return;
+    }
+    if (joining || !MayFollow()) return;
+    split_place_ = number;
+    if (place.empty()) return;
+    ServerInfo sv;
+    std::string backend, key, value;
+    int fesl_port = 0;
+    for (size_t at = 0; at < place.size();) {
+      const size_t end = std::min(place.find('\n', at), place.size());
+      const std::string line = place.substr(at, end - at);
+      at = end + 1;
+      const size_t is = line.find('=');
+      if (is == std::string::npos) continue;
+      key = line.substr(0, is), value = line.substr(is + 1);
+      const bool yes = value == "1";
+      if (key == "gid") sv.gid = value;
+      else if (key == "name") sv.name = value;
+      else if (key == "address") sv.address = value;
+      else if (key == "map") sv.map = value;
+      else if (key == "backend") backend = value;
+      else if (key == "port") fesl_port = std::atoi(value.c_str());
+      else if (key == "max") sv.max_players = std::atoi(value.c_str());
+      else if (key == "tick") sv.tick_hz = std::atoi(value.c_str());
+      else if (key == "official") sv.official = yes;
+      else if (key == "promoted") sv.promoted = yes;
+      else if (key == "night") sv.night = yes;
+      else if (key == "daybreak") sv.daybreak = yes;
+      else if (key == "reborn_ops") sv.reborn_ops = yes;
+      else if (key == "custom_world") sv.custom_world = yes;
+      else if (key == "ctf") sv.ctf = yes;
+      else if (key == "christmas") sv.christmas = yes;
+      else if (key == "player_hosted") sv.player_hosted = yes;
+      else if (key == "counts_classic") sv.counts_classic = yes;
+      else if (key == "counts_nowhere") sv.counts_nowhere = yes;
+      else if (key == "locked") sv.locked = yes;
+    }
+    // The first player has read the questions before a join, and typed the password.
+    us_accepted_address_ = promo_accepted_address_ = exp_accepted_address_ = ping_accepted_address_ = sv.address;
+    pw_passed_ = sv.gid + "@" + sv.address;
+    REXLOG_INFO("BF split screen: joining {}, where the first player is", sv.name);
+    if (backend != own_backend_) {
+      if (backend.empty()) {
+        own_leave_ = true, split_place_ = number - 1;  // back on the main servers first
+        return;
+      }
+      // Each match of the first player's has a backend of its own, at the same address as the one before. Without internet the
+      // main servers stand for that address too, so the change is none to the game, and nobody would sign it in. The join waits
+      // for the sign in, behind the loading page (SignedInForJoin).
+      UseOwnBackend(backend, fesl_port);
+      if (!pre_game_) {
+        bf1943::SwitchOnlineBackend(backend);
+        if (!bf1943::OnlineConnected()) bf1943::SignInOnlineAgain("the first player's next match");
+      }
+      Join(sv);
+      return;
+    }
+    Join(sv);
+  }
+  // The second game follows from its menus, but not while its player is at something that a join would throw away.
+  bool MayFollow() const {
+    return page_ != Page::kLeaving && page_ != Page::kShaders && page_ != Page::kName && !own_leave_ && !tick_popup_;
+  }
+  void TellSplitPlace(const ServerInfo& sv) {
+    if (!bf::reborn::split_screen::first()) return;
+    split_there_ = true, split_since_ = MenuTime();
+    const char* port = std::getenv("BF_ONLINE_PORT_45410004");
+    std::string out;
+    const auto add = [&out](const char* key, const std::string& value) { out += std::string(key) + "=" + value + "\n"; };
+    add("gid", sv.gid), add("name", sv.name), add("address", sv.address), add("map", sv.map), add("backend", own_backend_);
+    add("port", own_backend_.empty() || !port ? "0" : port);
+    add("max", std::to_string(sv.max_players)), add("tick", std::to_string(sv.tick_hz));
+    for (const auto& [key, value] : std::initializer_list<std::pair<const char*, bool>>{
+             {"official", sv.official}, {"promoted", sv.promoted}, {"night", sv.night}, {"daybreak", sv.daybreak},
+             {"reborn_ops", sv.reborn_ops}, {"custom_world", sv.custom_world}, {"ctf", sv.ctf}, {"christmas", sv.christmas},
+             {"player_hosted", sv.player_hosted}, {"counts_classic", sv.counts_classic},
+             {"counts_nowhere", sv.counts_nowhere}, {"locked", sv.locked}})
+      add(key, value ? "1" : "0");
+    bf::reborn::split_screen::tell_place(out);
+  }
   // The join once the backend keeps the server for this game: at once, or at its turn in the server's queue.
   void JoinReserved(const ServerInfo& sv) {
+    TellSplitPlace(sv);  // ours
     reserved_at_ = MenuTime();
     joining_ = sv.name;
-    joining_map_ = sv.map;
+    joining_map_ = sv.map, join_hour_ = HourOf(sv), join_ctf_ = sv.ctf;
+    native_x_renderer::SetNextMap(sv.map);  // what it is drawn with is made first
     report::NoteLastMatch(UserDir(), sv.name, sv.Reborn(), sv.map, sv.players, sv.max_players, sv.ping_ms);  // a report's Last match
     // The log's banner (run_logs.h): the server by its name and kind, never its address.
     run_logs::NoteJoin(sv.name, sv.map,
@@ -3352,6 +3610,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     world::SetJoinedReborn(sv.Reborn() && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
     // A server running the Christmas event as the main backend lists it, a community one too (0.4.8.11): its event.
     world::SetJoinedEvent(sv.christmas && !sv.player_hosted && !pm_hosting_ && own_backend_.empty());
+    // Ours: a match of this PC or of a PC beside it plays the event too when its host says so (christmas_host.h).
+    world::SetJoinedNear(pm_hosting_ || bf::reborn::christmas_host::near_by(own_backend_) ||
+                         bf::reborn::christmas_host::near_by(sv.address));
     // The server's look (TekRantGaming, 20 Nov 2026): a regular server plays as the released game, with the server's
     // look settings off; a Night Ops server turns them on (none is one in a build without Night Ops, night_ops.h), and
     // since 26 Nov 2026 a Daybreak server too (its sunrise, lamps, lens flare, rain and wet hands are the same look). A
@@ -3371,7 +3632,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       // The benchmark's match: each section as its servers play (Classic the original game's look).
       BenchApplySection(bench);
     } else if (pm_hosting_) {
-      const bool weather = PmWeatherTab() || pm_event_ != 0;
+      const bool weather = PmWeatherTab() || pm_event_ != 0 || bf::reborn::menu_scene::mine();  // ours: the menu's scene
       ApplyLook(true, weather, weather ? "this PC's Custom Match or LAN, Weather on"
                                        : "this PC's Custom Match or LAN, Weather off");
     } else {
@@ -3390,7 +3651,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     failed_ = false;
     page_ = Page::kJoining;
     main_cursor_ = 0;  // the join reloads BF's menu (StartAutoJoin)
-    if (MenuDriverStage() == 2) StartAutoJoin(sv.name);
+    // The shader page of a first start waits for what the menu is drawn with alone, so what this map is drawn with may
+    // still be in the making here too.
+    join_again_ = 0, join_wait_at_ = -1;  // ours
+    if (MenuDriverStage() == 2 && !StoredSetHoldsJoin() && SignedInForJoin()) StartAutoJoin(sv.name);
     else pending_ = sv.name;  // still starting: OnDraw joins once BF's online menu is up
     // Picked on Home before the game runs (TekRantGaming, 10 Nov 2026, as King Kong's chapter select): the game starts now,
     // its films, title and sign in hidden behind this Joining page, and the join follows the sign in.
@@ -3405,6 +3669,43 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // game stayed on "Joining game"; run banfix_red, 22 Nov 2026). Asked now it answers as for any refusal, and the join
   // ends with its pop-up. It also renews the reservation a long start would lose (five minutes; the version gate gives
   // a server only to a game that has one). False: the join is off. No answer leaves the first reservation standing.
+  // Ours: a join waits until the game is signed in. After a match of one's own it signs in to the main servers again, which takes
+  // some seconds, and a join in that time was asked of nobody. A notice of the game's that stays open means a lost connection.
+  int join_again_ = 0;         // how often this join has signed in anew
+  double join_wait_at_ = -1;   // since when it waits for a sign in, or for a notice to go
+  bool SignedInForJoin() {
+    if (bf1943::OnlineBackendReady() && bf1943::OnlineConnected() && !bf1943::GameDialogsOpen()) {
+      if (join_wait_at_ >= 0) REXLOG_INFO("BF join: signed in after {:.1f} s: it goes on", MenuTime() - join_wait_at_);
+      join_wait_at_ = -1;
+      return true;
+    }
+    if (join_wait_at_ < 0) join_wait_at_ = MenuTime();
+    return false;
+  }
+  void JoinAgainTick() {
+    if (failed_) {
+      pending_.clear(), join_wait_at_ = -1;
+      return;
+    }
+    const auto anew = [this](const char* why) {
+      ++join_again_, join_wait_at_ = MenuTime();
+      bf1943::SignInOnlineAgain(why);
+    };
+    if (bf1943::JoinStandsStill() && join_again_ < 2) {
+      bf1943::DropFailedJoin();
+      pending_ = joining_;
+      anew("the join stands still");
+    } else if (!pending_.empty() && MenuDriverStage() == 2 && join_wait_at_ >= 0) {
+      const double waits = MenuTime() - join_wait_at_;
+      // A split screen's further game has just signed in, and the notice about the match before goes by itself (auto_join.cpp).
+      const double patience = bf::reborn::split_screen::second() && bf1943::OnlineConnected() ? 12 : 3;
+      if (waits > patience && join_again_ == 0 && bf1943::OnlineBackendReady()) anew(bf1943::OnlineConnected() ? "a notice of the game's is open before the join" : "the last sign in has ended");
+      else if (waits > 60) {
+        REXLOG_WARN("BF join: no sign in for {:.0f} s: given up", waits);
+        failed_ = true, pending_.clear(), join_wait_at_ = -1;
+      }
+    }
+  }
   bool ReserveSignedIn() {
     if (joined_gid_.empty()) return true;
     std::string needs;
@@ -3446,7 +3747,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     queue_from_page_ = page_ == Page::kJoining ? (pre_game_ ? Page::kHome : Page::kMain) : page_;
     queue_server_ = sv, queue_place_ = place;
     queue_popup_ = true, queue_since_ = MenuTime(), popup_row_ = 0;
-    joining_ = sv.name, joining_map_ = sv.map;
+    joining_ = sv.name, joining_map_ = sv.map, join_hour_ = HourOf(sv), join_ctf_ = sv.ctf;
+    native_x_renderer::SetNextMap(sv.map);
     joined_from_start_ = MenuDriverStage() < 2;
     failed_ = false, tutorial_ = false;
     page_ = Page::kJoining;
@@ -3649,6 +3951,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // ExtractGameArt) into the user's cache.
     std::string key = map.empty() ? "Wake Island" : map;
     for (char& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (key == "large conquest" && kit::DrawImageFile(d, ExecutableDir() / "data" / "loading" / "maps" / "large-day.jpg", a, b))  // ours: no picture of the game's
+      return d->AddRect(a, b, IM_COL32(30, 32, 27, 255), 0, 0, 2 * s);
     const char* file = key.find("iwo") != std::string::npos ? "iwo" : key.find("guadal") != std::string::npos ? "guadalcanal"
                        : key.find("coral") != std::string::npos ? "coral" : "wake";
     if (kit::DrawImageFile(d, UserDir() / "cache" / "extracted" / "maps" / (std::string(file) + ".png"), a, b)) {
@@ -4192,7 +4496,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   static constexpr int kGfxPages = 4;
   static constexpr const char* kGfxPageNames[kGfxPages] = {N_("Upscaling & image"), N_("Lighting & shadows"),
                                                            N_("Effects & detail"), N_("Advanced")};
-  static constexpr const char* kNotYet = N_("Coming in a later version: this needs more of the game's own code found first.");
+  static constexpr const char* kNotYet = N_("This cannot be changed yet.");
 
   struct SettingRow {
     std::string section, name, help;
@@ -4236,12 +4540,14 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // apply at once too (D951 to D953). What changes the render scale still waits: the upscale ratio (the spatial
   // upscaler switched on or off, its mode, the render resolution) and Fill screen, as the translated shaders carry it
   // (D37); the game's own text in its language, read at its start; frame generation, made at the renderer's start.
-  static constexpr const char* kStartCvars[] = {"native_x_renderer_frame_generation", "native_x_renderer_upscale_ratio",
+  // Ours, 28 Dec 2026: the render scale applies at once, and so do all the upscalers. Theirs are here for a graphics
+  // card that refuses a device made for all of them (UpscalerBack::next_start): only then they wait.
+  static constexpr const char* kStartCvars[] = {"native_x_renderer_frame_generation", "bf_temporal", "bf_temporal_mode",
                                                 "user_language", "native_x_renderer_fill_screen"};
   // 27 Nov 2026: the Black box row and Logging verbosity too (without them a change there said nothing and the game ran
   // on at the old verbosity: a Verbose match logged at Normal).
   // The Diagnostics rows apply in the game (diagnostics::ApplyNow, 27 Nov 2026); only the log's size waits for a start.
-  static constexpr const char* kStartKeys[] = {"monitor", "window_width", "window_height", "diag_log_size"};
+  static constexpr const char* kStartKeys[] = {/* ours: "monitor" goes at once (graphics_page.inc) */ "window_width", "window_height", "diag_log_size"};
   std::map<std::string, std::string> started_with_;
   // A start key's value as it takes effect: Diagnostics' keys are on (and Automatic) when missing (diagnostics.h).
   std::string StartKeyValue(const std::string& key) {
@@ -4261,6 +4567,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   bool StartChanged(const std::string& key) {
     // Before the game runs the renderer's settings are not taken yet: they apply at Play.
     if (pre_game_ && key.rfind("cvar.", 0) == 0) return false;
+    if (key.rfind("cvar.bf_temporal", 0) == 0 && !bf::reborn::upscaler_back().next_start.load()) return false;  // ours
     const auto it = started_with_.find(key);
     if (it == started_with_.end()) return false;
     const std::string now = StartValue(key);
@@ -4284,6 +4591,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     for (const auto& [key, value] : started_with_)
       if (StartChanged(key)) changed += (changed.empty() ? "" : ", ") + key;
     REXLOG_INFO("BF launcher: restarting for the settings taken at the start ({}; {})", changed, why);
+    // Ours: out of a match with a backend of its own: the next start is on the main servers (as OwnBackendLeaveTick).
+    if (!own_backend_.empty() && !main_host_.empty())
+      for (const char* name : {"BF_OWN_BACKEND", "BF_OWN_BACKEND_JOIN", "BF_ONLINE_HOST", "BF_JOIN_TICK", "BF_JOIN_ADDRESS"}) SetEnv(name, "");
     settings_.Save();
     if (update::RestartSelf() && quit_) quit_();
   }
@@ -4406,16 +4716,49 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                 weather ? "on" : day_night ? "on but the weather system's (the game's own sky)" : "off", changed, now);
   }
 
-  // The Upscaler row's choices: Off and TAA always, the others only where this GPU runs them (the renderer's answer,
-  // NoteTemporalSupport); before the first answer, Off and TAA alone. The one chosen stays listed until it is changed.
+  // Ours: the upscaler chosen last did not start here, or failed while it ran. The renderer goes on with the one of
+  // before, and the two rows say so.
+  void TakeUpscalerBack() {
+    bf::reborn::UpscalerBack& back = bf::reborn::upscaler_back();
+    std::string upscaler, mode;
+    {
+      std::lock_guard lock(back.mutex);
+      if (!back.waits) return;
+      back.waits = false;
+      upscaler = back.upscaler, mode = back.mode;
+    }
+    REXLOG_WARN("BF upscaler: {} at {} does not run here: {} again", Cvar("bf_temporal"), Cvar("bf_temporal_mode"),
+                upscaler);
+    settings_.values["cvar.bf_temporal"] = upscaler;
+    if (const std::string s = settings_.Get("upscaler_itself", ""); s == "1" || s == "2") settings_.values["upscaler_itself"] = "no";
+    if (!mode.empty()) settings_.values["cvar.bf_temporal_mode"] = mode;
+    settings_.Save();
+    rex::cvar::SetFlagByName("bf_temporal", upscaler);
+    if (!mode.empty()) rex::cvar::SetFlagByName("bf_temporal_mode", mode);
+    ApplyUpscaler(true, settings_.Get("nis_support", ""));
+  }
+
+  // The Upscaler row's choices: Off always, the others only where this GPU runs them (the renderer's answer,
+  // NoteTemporalSupport); before the first answer, Off alone. The one chosen stays listed until it is changed. NVIDIA
+  // DLSS only with a picture from 4K on (upscaler_files.h).
+  static bool DlssPays() {
+    const ImGuiIO& io = ImGui::GetIO();
+    return bf::reborn::dlss_pays(int(std::lround(io.DisplaySize.x * io.DisplayFramebufferScale.x)),
+                                 int(std::lround(io.DisplaySize.y * io.DisplayFramebufferScale.y)));
+  }
   std::vector<std::pair<std::string, std::string>> TemporalChoices() {
-    const std::string supported = settings_.Get("temporal_support", "");
+    std::string supported = settings_.Get("temporal_support", "");
     const std::string chosen = Cvar("bf_temporal");
+    // Ours: AMD FSR 3.1 runs on nearly every card, so it is offered before AMD's library was asked too (nothing asked yet, or by
+    // an older version). Where it does not run after all the game says so and goes back.
+    const std::string files = bf::reborn::upscaler_files();
+    if (supported != ",?,?," && (supported.empty() || supported == ",?," || settings_.Get("temporal_support_files", "") != files))
+      supported = bf::reborn::upscalers_with_files(",fsr,", files);
     std::vector<std::pair<std::string, std::string>> out = {{TR("Off"), "off"}};
     for (const auto& [title, value] : std::vector<std::pair<std::string, std::string>>{
-             {"AMD FSR 3.1", "fsr"}, {"Intel XeSS", "xess"}, {"NVIDIA DLSS", "dlss"}})
-      if (supported.find("," + value + ",") != std::string::npos || value == chosen) out.push_back({title, value});
-    out.push_back({"TAA", "taa"});
+             {"NVIDIA DLSS", "dlss"}, {"AMD FSR 4", "fsr4"}, {"AMD FSR 3.1", "fsr"}, {"Intel XeSS", "xess"}})
+      if ((supported.find("," + value + ",") != std::string::npos && (value != "dlss" || DlssPays())) || value == chosen)
+        out.push_back({title, value});
     return out;
   }
   SettingRow Choice(const std::string& section, const std::string& name, const std::string& help,
@@ -4559,6 +4902,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
   void RefreshGameFlipY() {
     game_flip_y_.store(GameValue("GstInput", "Scheme2FlipY", "0") == "1", std::memory_order_relaxed);
+    // Ours, on foot: for the Reborn controller input (input_settings.cpp LookStickNow).
+    foot_flip_y_.store(GameValue("GstInput", "Scheme1FlipY", "0") == "1", std::memory_order_relaxed);
+    const std::string layout = GameValue("GstInput", "Scheme1InputType", "0");
+    foot_southpaw_.store(layout == "1" || layout == "3", std::memory_order_relaxed);
   }
   void SetGameValue(const std::string& category, const std::vector<std::string>& keys, const std::string& value) {
     for (const auto& k : keys) settings_.values["game." + category + "." + k] = value;
@@ -4640,10 +4987,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const Sub sub_was = sub_;
     sub_ = kSubNone;  // each tab's own rows, as its front page builds them
     for (int t = 0; t < kTabCount; ++t) {
+      if (GfxListOn() && t == kTabDisplay) continue;  // ours: its rows are with the graphics
       std::vector<SettingRow> rows = t == kTabControls ? ControlsRows() : RowsOf(t);
       if (t == kTabGraphics) {  // the preset, then every row of Graphics' four pages (not the rows that open them)
         rows.erase(std::remove_if(rows.begin(), rows.end(), [](const SettingRow& r) { return bool(r.activate); }), rows.end());
-        for (SettingRow& r : GraphicsPageRows()) rows.push_back(std::move(r));
+        for (SettingRow& r : GfxListOn() ? GfxSearchRows() : GraphicsPageRows()) rows.push_back(std::move(r));
       }
       for (const SettingRow& r : rows) {
         if (t == kTabControls && (r.activate || !r.slots.empty())) continue;
@@ -4667,6 +5015,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   }
 
   std::vector<SettingRow> RowsOf(int tab) {
+    if (own_rows_) return OwnRows();  // ours: the second player's page (menu/second_player_page.inc)
     if (page_ == Page::kSettings && sub_ == kSubNone && SettingsSearching() && !searching_now_) {
       searching_now_ = true;  // (SearchRows asks each tab's own rows through here)
       std::vector<SettingRow> found = SearchRows();
@@ -4684,7 +5033,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         return sub_ == kSubRemap ? RemapRows() : sub_ == kSubKeys ? KeyRows() : ControlsRows();
       case kTabAccessibility: return AccessibilityRows();
       case kTabDiagnostics: return DiagnosticsRows();
-      default: return GameplayRows();
+      default: return GfxListOn() ? GfxGameplayRows() : GameplayRows();  // ours
     }
   }
 
@@ -4692,7 +5041,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     std::vector<SettingRow> rows;
     rex::ui::Window* window = window_ ? window_() : nullptr;
     const int monitor = std::atoi(settings_.Get("monitor", "0").c_str());
-    if (modes_monitor_ != monitor || !modes_listed_) {
+    if (modes_monitor_ != monitor || !modes_listed_ || displays_.size() != rex::ui::GetDisplays().size()) {  // ours: one came or went
       modes_ = ListDisplayModes(monitor, window);
       displays_ = ListDisplays();
       modes_monitor_ = monitor, modes_listed_ = true;
@@ -4718,15 +5067,21 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     };
     rows.push_back(mode);
 
-    SettingRow mon{N_("Screen"), N_("Monitor"), TR("Which display the game opens on. Applies at the next start."), {TR("Default")}, 0};
+    SettingRow mon{N_("Screen"), N_("Monitor"), TR("Which screen the game opens on."), {TR("Default")}, 0};
     for (size_t i = 0; i < displays_.size(); ++i)
       mon.options.push_back((displays_[i].primary ? TRF("Display {} (main)", i + 1) : TRF("Display {}", i + 1)) +
                             "  \xC2\xB7  " + size(displays_[i].width, displays_[i].height));
     mon.index = std::clamp(monitor, 0, int(mon.options.size()) - 1);
-    mon.start_key = "monitor";
-    mon.choose = [this](int i) {
+    mon.choose = [this, exclusive](int i) {  // ours: at once
       settings_.values["monitor"] = std::to_string(i);
+      if (exclusive) {  // the new screen's own size
+        const DisplayMode there = DesktopDisplayMode(i, nullptr);
+        settings_.values["fullscreen_mode"] = DisplayMode{there.width, there.height, HighestRefreshAt(ListDisplayModes(i, nullptr), there.width, there.height)}.Value();
+      }
       settings_.Save();
+      if (!window_ || !window_()) return;
+      if (exclusive) ApplyFullscreenMode(window_(), i, settings_.Get("fullscreen_mode", "desktop"));
+      rex::ui::ShowOn(window_(), i, Cvar("monitors_across") == "true");
     };
     rows.push_back(mon);
 
@@ -4791,10 +5146,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       } else {
         const float highest = HighestRefreshAt(modes_, desktop.width, desktop.height);
         rate.help = DesktopBelowHighest(desktop, highest)
-                        ? TRF("Windows runs your screen at {}, but it can run at {}. Your screen shows at most {} "
-                              "pictures a second until then.", desktop.RateLabel(),
+                        ? TRF("Windows is set to {}, but your monitor supports {}. Until you change that in Windows, you see "
+                              "at most {} FPS.", desktop.RateLabel(),
                               DisplayMode{0, 0, highest}.RateLabel(), int(std::lround(desktop.refresh)))
-                        : TR("The game uses the refresh rate Windows has set for your screen.");
+                        : TR("The game uses the refresh rate that is set in Windows.");
       }
       rows.push_back(rate);
     }
@@ -4814,6 +5169,15 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       rex::cvar::SetFlagByName("native_x_renderer_fill_screen", v);
     };
     rows.push_back(aspect);
+
+    // Ours: the picture behind the main menu (menu_scene_page.inc).
+    if (!bf::reborn::split_screen::second())
+      rows.push_back(Choice(N_("Screen"), N_("Main menu background"),
+                            TR("What is behind the main menu. Live: a beach of Wake Island at sunrise, drawn by the game while you are in "
+                               "the menus. It ends as soon as you play. Still picture: one picture of it, which costs nothing. "
+                               "Off: the menu as it was before. Automatic takes what suits this PC."),
+                            "bf_menu_scene_mode",
+                            {{TR("Automatic"), ""}, {TR("Live"), "live"}, {TR("Still picture"), "still"}, {TR("Off"), "off"}}));
 
     // Picture: brightness and gamma of the game's picture, in the GPU plugin's gamma ramp (King Kong's curve), at
     // once; our menus and the overlays stay as they are.
@@ -4887,13 +5251,67 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // the renderer has answered which run, AMD FSR 3.1, noted (temporal_auto) for the answer to change (NoteTemporalSupport).
   std::string PresetValue(const std::string& name, const std::string& value) {
     if (value != kBestTemporal) return value;
-    bool guessed = false;
-    const std::string best =
-        BestTemporal(settings_.Get("temporal_support", ""), settings_.Get("temporal_support_gpu", ""), &guessed);
-    if (guessed) settings_.values["temporal_auto"] = "1";
-    else settings_.values.erase("temporal_auto");
-    REXLOG_INFO("BF settings: {} for the preset: {}{}", name, best, guessed ? " (this GPU's upscalers not known yet)" : "");
-    return best;
+    // Ours: in the first start Off, as its preset is timed there; the main menu chooses then.
+    const bool pays = settings_.Get("launcher_setup", "") == "done" && UpscalerPays();
+    if (pays) {
+      SetCvar("bf_temporal_mode", "performance");
+      if (settings_.Get("upscaler_itself", "").empty()) settings_.values["upscaler_itself"] = "1";
+    }
+    REXLOG_INFO("BF settings: {} for the preset: {}", name, pays ? "fsr" : "off");
+    return pays ? "fsr" : "off";
+  }
+  // Ours. AMD FSR 3.1 at Performance in the place of AMD FSR 1 at Quality: on a card of its own with the memory for it,
+  // where AMD's library runs, and with a picture from 4K up (upscaler_files.h). Not where the player, or the recommended
+  // settings on a slower card, took a deeper step of AMD FSR 1: that one is faster still.
+  bool UpscalerPays() {
+    const recommended::Hardware& hw = ThisPcHardware();
+    const ImGuiIO& io = ImGui::GetIO();
+    return settings_.Get("temporal_support", "").find(",fsr,") != std::string::npos &&
+           settings_.Get("upscaler_itself", "") != "no" && hw.kind == recommended::GpuKind::kDiscrete &&
+           Cvar("bf_upscaler_mode") == "quality" &&
+           bf::reborn::fsr_pays(int(std::lround(io.DisplaySize.x * io.DisplayFramebufferScale.x)),
+                                int(std::lround(io.DisplaySize.y * io.DisplayFramebufferScale.y)), hw.vram_bytes);
+  }
+  // Ours. In the menus before a match, once: a player on High or Ultra whose screen and card it pays on gets it. Which upscalers run
+  // is known after the first match, and the game's renderer is made later, so nothing changes while it runs. `upscaler_itself`
+  // in the settings: missing, not looked at; "1" and "2", chosen, and that many starts without a sign that it ran; "ok",
+  // it ran; "hand", the player had chosen one before; "no", it did not run here (never again by itself).
+  void UpscalerItself() {
+    static double since = -1;
+    const std::string state = settings_.Get("upscaler_itself", "");
+    if ((state == "1" || state == "2") && bf::reborn::upscaler_back().ran.load()) {
+      settings_.values["upscaler_itself"] = "ok";
+      settings_.Save();
+      return;
+    }
+    if (!state.empty()) return;
+    const bool menus = page_ == Page::kHome || page_ == Page::kMain || page_ == Page::kOffline ||
+                       page_ == Page::kServers || page_ == Page::kPrivateMatch || page_ == Page::kFriends;
+    static const bool test = [] {
+      const std::string start = rex::cvar::GetFlagByName("window_start");
+      const char* const asked = std::getenv("BF_DEV_UPSCALER_ITSELF");
+      return (start == "background" || start == "hidden") && !(asked && *asked == '1');
+    }();
+    const auto save = [&](const char* to) { settings_.values["upscaler_itself"] = to, settings_.Save(); };
+    if (test || !open_ || !menus || first_on_ || defer_graphics_ || MenuDriverStage() >= 2 ||
+        settings_.Get("launcher_setup", "") != "done" || settings_.Get("auto_detect_gpu", "") == "pending" ||
+        settings_.Get("temporal_support", "").empty()) {
+      since = -1;
+      return;
+    }
+    if (Cvar("bf_temporal") != "off") return save("hand");
+    const int preset = CurrentGraphicsPreset();
+    if (preset < 0 || GraphicsPresets()[size_t(preset)].settings.front().second != std::string(kBestTemporal) || !UpscalerPays()) {
+      since = -1;
+      return;
+    }
+    if (since < 0) since = MenuTime();
+    if (MenuTime() - since < 1.0) return;
+    save("1");
+    SetCvar("bf_temporal_mode", "performance");
+    SetCvar("bf_temporal", "fsr");
+    REXLOG_INFO("BF upscaler: AMD FSR 3.1 at Performance by itself: the {} preset, a picture from 4K up on {}",
+                GraphicsPresets()[size_t(preset)].name, ThisPcHardware().gpu_name);
   }
   void ApplyGraphicsPreset(size_t i, const char* why) {
     const auto& presets = GraphicsPresets();
@@ -4976,18 +5394,20 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     msaa.disabled = true;
     msaa.note = TR("Not on a Mac: Apple's shader compiler cannot build the game's shaders with MSAA.");
 #endif
+    if (temporal) msaa.disabled = true, msaa.note = TR("The upscaler below antialiases the picture itself.");  // ours
     rows.push_back(msaa);
     // The Upscaling section (13 Nov 2026): the temporal upscalers, their mode and their own sharpness. They work on
     // the 3D view before the game's post-processing, with the picture's motion, so they also steady shimmer that the
     // antialiasing above cannot. Not offered since 0.4.4 (kTemporalUpscalers): FSR 1 and NIS below stay.
     if (kTemporalUpscalers) {
     rows.push_back(Choice(N_("Upscaling"), N_("Upscaler"),
-                          TR("Antialiases, and in the modes below Native upscales, with what the last frames showed: "
-                          "the steadiest picture. Only the upscalers your graphics card runs are listed: AMD FSR 3.1 "
-                          "and Intel XeSS where AMD's and Intel's libraries run on your card, NVIDIA DLSS on a GeForce "
-                          "RTX. TAA is the game's own plain temporal antialiasing, at your display's resolution only, "
-                          "on any card. Replaces Antialiasing and the spatial upscaler. Applies at once."),
+                          TR("Scales a smaller picture up to your screen with what the last frames showed: sharper "
+                          "and steadier than the spatial upscaler below, for more work of the graphics card. Only "
+                          "what its maker says runs on your graphics card is listed. Takes the place of Antialiasing, "
+                          "MSAA and the spatial upscaler. Applies at once."),
                           "bf_temporal", TemporalChoices()));
+    if (settings_.Get("temporal_support", "").find(",dlss,") != std::string::npos && !DlssPays())
+      rows.back().help += std::string(" ") + TR("NVIDIA DLSS needs 4K or higher. Below that it does not raise your FPS.");
     {
       // Each vendor's own modes (17 Nov 2026, D807): Intel XeSS has two above Quality, with Intel's names and ratios.
       std::vector<std::pair<std::string, std::string>> modes = {{TR("Native AA"), "native"}};
@@ -5016,18 +5436,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       rows.push_back(mode);
       rows.push_back(sharp);
     }
-    // Frame generation (NativeXRenderer D123), off since 9 Nov 2026 and offered again as an option (TekRantGaming, 6
-    // Nov 2026: "frame generation optional"; the settings cleanup, 16 Dec 2026). Off in every preset. It takes the
-    // temporal upscaler's view and motion, and is made at the renderer's start.
-    {
-      SettingRow fg = Toggle(N_("Upscaling"), N_("Frame generation"),
-                             TR("AMD FSR 3.1 draws a frame between each two the game draws: a smoother picture at up "
-                             "to twice the frame rate, with a little more input delay. VSync is on while it runs. "
-                             "Needs an upscaler above. Applies at the next start."),
-                             "native_x_renderer_frame_generation");
-      if (!temporal || Cvar("bf_temporal") == "taa") fg.disabled = true, fg.note = TR("Choose AMD FSR 3.1, Intel XeSS or NVIDIA DLSS above first.");
-      rows.push_back(fg);
-    }
     }  // kTemporalUpscalers
     // Upscaling: King Kong's Upscaler and Upscaler mode rows and their words (TekRantGaming, 11 Nov 2026, v0.2.1: AMD FSR 1 and
     // NVIDIA NIS, "copy exactly that"). NativeXRenderer scales the drawn picture up to the screen with them (D115, on
@@ -5039,7 +5447,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // a NIS chosen before on a GPU that does not run it shows and runs as FSR 1 (ApplyUpscaler). King Kong's sentences
     // for both lists. No Render resolution row (TekRantGaming, 11 Nov 2026): Off draws the display's resolution.
     std::string scaling = Cvar("native_x_renderer_scaling");
-    const bool nis_offered = settings_.Get("nis_support", "") == "1";
+    // Ours: on NVIDIA's cards alone, whatever an older version noted (TekRantGaming, 30 December 2026).
+    const std::string& card = ThisPcHardware().gpu_name;
+    const bool nis_offered = settings_.Get("nis_support", "") == "1" && (card.empty() || card.find("NVIDIA") != std::string::npos || card.find("GeForce") != std::string::npos);
     if (scaling == "nis" && !nis_offered) scaling = "fsr";
     const bool upscaler = scaling == "fsr" || scaling == "nis" || scaling == "metalfx";
     {
@@ -5057,9 +5467,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                             std::string(TR("Scales the picture up to your screen and sharpens it, for a clearer image "
                                         "when the game draws fewer pixels than your screen has.")) + " " +
                                 which + " " +
-                                TR("Off draws the game at your display's resolution. Switching between AMD FSR 1 and "
-                                "NVIDIA NIS applies at once; switching it on or off applies at the next start, as it "
-                                "changes how many pixels the game draws."),
+                                TR("Off draws the game at your display's resolution. Applies at once."),
                             "native_x_renderer_scaling", choices);
       r.start_key = "cvar.native_x_renderer_upscale_ratio";  // NEXT START only when the pixels drawn change
       if (Cvar("native_x_renderer_scaling") == "nis" && !nis_offered) r.index = 1;  // runs as FSR 1 here
@@ -5078,7 +5486,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       const int out_h = int(std::lround(io.DisplaySize.y * io.DisplayFramebufferScale.y));
       const std::string mode = Cvar("bf_upscaler_mode");
       std::string help = TR("How many pixels the game draws before the upscaler scales them to your screen. Applies at "
-                         "the next start.");
+                         "once.");
       std::vector<std::pair<std::string, std::string>> options;
       for (const auto& m : kUpscalerModes) options.push_back({TR(m.label), m.value});
       for (const auto& m : kUpscalerModes) {
@@ -5212,15 +5620,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     // The level of detail's distance (frame_rate.cpp: every model's own switch distances times this; D202). Moved here
     // from Graphics > Image (the user, 19 Nov 2026: "Can we also increase the render distance of LOD too, so that
-    // essentially the full model is rendered farther out?"). Runs lod_w*, lod_g*: 2x costs nothing measurable, 4x up
-    // to 1.7 ms a frame, 8x 2.3 to 2.7 ms (the CPU's: twice the draws), and only 8x draws the far forests' trees as
-    // models instead of flat pictures.
+    // essentially the full model is rendered farther out?"). Only 8x draws the far forests' trees as models instead of
+    // flat pictures. (ours: what follows the setting, and what it costs, is in docs/r2d/view-distance.md)
     rows.push_back(Slider(N_("Detail"), N_("Detail distance"),
                           TR("How far away buildings, vehicles, soldiers, trees, bushes and rocks keep their full "
-                          "models before they switch to simpler ones, and how far small things are drawn at all. 1x is "
-                          "the original game's. 2x keeps the far islands' buildings and trees at no measurable cost. "
-                          "8x also draws distant forests as full trees instead of flat pictures, at a cost of about 2 "
-                          "to 3 ms a frame. Applies within a second."),
+                          "models before they switch to simpler ones, how far small things are drawn at all, how "
+                          "far the ground keeps its fine shape and how far grass grows. 1x is the original game's. "
+                          "Grass reaches twice as far from 2x on and no farther: an enemy who lies in it far away "
+                          "is harder to see then. With shadow quality on Ultra the sun's shadows reach twice as far "
+                          "too. 8x also draws distant forests as full trees instead of flat pictures. The higher, the "
+                          "more work for the processor and the graphics card. Applies within a second."),
                           "bf_lod_distance", 1.0f, 8.0f, 1.0f,
                           [](float v) {
                             return v < 1.5f ? std::string(TR("1\xC3\x97 (original)")) : fmt::format("{:.0f}\xC3\x97", v);
@@ -5339,6 +5748,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       }
       r.choose = [this](int i) { ApplyGraphicsPreset(size_t(i), ""); };
       rows.push_back(r);
+      rows.push_back(FitRow());  // ours (preset_test.inc)
     }
     // What a row shows now: its option, or its slider's value ("" without the row).
     auto shown = [&all](const char* name) -> std::string {
@@ -5420,12 +5830,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // lines, 1 Dec 2026). Off (or a volume of 0): nothing plays and the music is not lowered. The on/off row is the
     // user's (12 Dec 2026), the same switch as the VOICE-OVER chip on the pages that speak.
     rows.push_back(Toggle(N_("Menu"), N_("Voice-over"),
-                          TR("The narrator on the first start's pages and on Two ways to play. Off: none of it "
-                          "plays. Applies at once."),
+                          TR("The narrator on the first start's pages. Off: none of it plays. Applies at once."),
                           "bf_voiceover"));
     rows.push_back(Slider(N_("Menu"), N_("Voice-over volume"),
-                          TR("How loud the narrator is on the first start's pages and on Two ways to play (with the "
-                          "master volume). 0 turns it off. Applies at once."),
+                          TR("How loud the narrator is on the first start's pages (with the master volume). 0 turns it off. Applies at once."),
                           "bf_voiceover_volume", 0, 100, 5, Percent, 100));
     // The achievement popup and its chime (achievement_toast.h).
     rows.push_back(Toggle(N_("Achievements"), N_("Achievement popups"),
@@ -5499,7 +5907,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           "Xbox 360."),
                           "bf_look", TR("Original"), TR("Every frame")));
     const bool mnk = Truthy(Cvar("mnk_mode"));
-    const std::string mnk_note = TR("Used when Keyboard & mouse is on.");
+    const std::string mnk_note = mnk ? TR("Turn on Mouse camera first") : TR("Turn on Keyboard & mouse first");
     {
       SettingRow r = Slider(N_("Keyboard & mouse"), N_("Mouse sensitivity"),
                             TR("How far the camera turns as you move the mouse. It turns the same however fast you "
@@ -5618,20 +6026,65 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       }
       // The flight rows (game_menu_controls.inc FlightRows) are in the bindings' Air vehicles tab since 24 Nov 2026.
     }
+    // Ours: the Reborn controller input (look.cpp, input_settings.cpp).
+    const bool reborn = Truthy(Cvar("bf_controller_reborn"));
+    rows.push_back(Toggle(N_("Controller"), N_("Controller input"),
+                          TR("Reborn reads the right stick for every frame, with dead zones, a response and speeds "
+                          "made for today's controllers. Classic is the stick as on the Xbox 360. On foot, and the "
+                          "stick's dead zone in vehicles too."),
+                          "bf_controller_reborn", TR("Classic"), TR("Reborn")));
     rows.push_back(Slider(N_("Controller"), N_("Camera sensitivity"),
                           TR("How fast the right stick turns the camera and moves your aim."), "bf_camera_sensitivity", 25,
                           300, 5, Percent));
+    {
+      SettingRow r = Slider(N_("Controller"), N_("Vertical sensitivity"),
+                          TR("How fast the right stick turns up and down against left and right. 100% is a little "
+                          "calmer than left and right, as most games have it."),
+                          "bf_camera_vertical_scale", 50, 200, 5, Percent);
+      if (!reborn) r.disabled = true, r.note = TR("Only works when Controller input is set to Reborn.");
+      rows.push_back(r);
+    }
     rows.push_back(Slider(N_("Controller"), N_("Vehicle camera sensitivity"),
                           TR("How fast the right stick turns the camera and the guns in a vehicle's or a boat's seats, "
                           "apart from the sensitivity on foot. Planes keep the game's own. Applies at once."),
                           "bf_vehicle_camera_sensitivity", 25, 300, 5, Percent, 100));
-    rows.push_back(Toggle(N_("Controller"), N_("Camera response"),
+    {
+      SettingRow r = Choice(N_("Controller"), N_("Stick response"),
+                          TR("How the turn grows as you push the right stick. Linear: half a push is half the speed. "
+                          "Standard: calm near the centre and fast at the edge. Precise: calmer still for fine "
+                          "aiming."),
+                          "bf_stick_curve", {{TR("Linear"), "0"}, {TR("Standard"), "1"}, {TR("Precise"), "2"}});
+      if (!reborn) r.disabled = true, r.note = TR("Only works when Controller input is set to Reborn.");
+      rows.push_back(r);
+    }
+    {
+      SettingRow r = Slider(N_("Controller"), N_("Turn boost"),
+                          TR("How much faster you turn round while the right stick is held all the way to the side. "
+                          "It rests while you aim. 0% is off."),
+                          "bf_turn_boost", 0, 100, 5, Percent);
+      if (!reborn) r.disabled = true, r.note = TR("Only works when Controller input is set to Reborn.");
+      rows.push_back(r);
+    }
+    {
+      SettingRow r = Toggle(N_("Controller"), N_("Camera response"),
                           TR("Modern turns the camera the same way in every direction, so circles and diagonals feel "
                           "even. Original passes the stick to the game as the Xbox 360 did."),
-                          "bf_camera_modern", TR("Original"), TR("Modern")));
+                          "bf_camera_modern", TR("Original"), TR("Modern"));
+      if (reborn) r.disabled = true, r.note = TR("Only works when Controller input is set to Classic.");
+      rows.push_back(r);
+    }
+    // The Classic one comes on top of the game's own 15%, the Reborn one is the whole of it. The left stick keeps the first.
     rows.push_back(Slider(N_("Controller"), N_("Stick deadzone"),
-                          TR("Ignores small stick movements. Raise it if the camera or cursor drifts."), "bf_deadzone", 0,
-                          40, 1, Percent));
+                          TR("Ignores small stick movements. Raise it if the camera or cursor drifts."),
+                          reborn ? "bf_stick_inner" : "bf_deadzone", 0, 40, 1, Percent));
+    {
+      SettingRow r = Slider(N_("Controller"), N_("Outer deadzone"),
+                          TR("How far from its edge the right stick already counts as pushed all the way. Raise it if "
+                          "a full push does not reach full speed."),
+                          "bf_stick_outer", 0, 30, 1, Percent);
+      if (!reborn) r.disabled = true, r.note = TR("Only works when Controller input is set to Reborn.");
+      rows.push_back(r);
+    }
     rows.push_back(Toggle(N_("Controller"), N_("Camera horizontal"),
                           TR("Which way the camera turns when you push the right stick left or right."), "bf_invert_rs_x",
                           TR("Normal"), TR("Inverted")));
@@ -5659,6 +6112,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       };
       rows.push_back(ls);
     }
+    rows.push_back(Slider(N_("Controller"), N_("Aiming sensitivity"),
+                          TR("How fast the right stick turns while you aim down sights, apart from the camera's own "
+                          "speed."),
+                          "bf_camera_zoom_sensitivity", 25, 500, 5, Percent));
+    rows.push_back(Slider(N_("Controller"), N_("Scope sensitivity"),
+                          TR("The same through a scope."),
+                          "bf_camera_scope_sensitivity", 25, 500, 5, Percent));
     rows.push_back(Toggle(N_("Controller"), N_("Aim"),
                           TR("Hold: keep the left trigger held to aim, as on the console. Toggle: press it once to aim "
                           "and again to stop. Opening the menu stops aiming."),
@@ -5671,15 +6131,41 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     rows.push_back(Slider(N_("Controller"), N_("Aim assist strength"),
                           TR("How strongly the aim assist pulls your aim. 100% is the console's."), "bf_aim_assist_strength",
                           0, 100, 5, Percent));
+    rows.push_back(Choice(N_("Controller"), N_("Gyro aiming"),
+                          TR("Turning the controller itself turns your view, on foot. For controllers with a motion "
+                          "sensor, like a DualSense, a Switch Pro Controller or a handheld PC. An Xbox controller "
+                          "has none."),
+                          "bf_gyro", {{TR("Off"), "0"}, {TR("While aiming"), "1"}, {TR("Always on"), "2"}}));
+    {
+      SettingRow r = Slider(N_("Controller"), N_("Gyro sensitivity"),
+                          TR("How far your view turns for a turn of the controller. At 100% it turns by the same "
+                          "angle."),
+                          "bf_gyro_sensitivity", 50, 600, 10, Percent);
+      if (Cvar("bf_gyro") == "0" || !reborn) r.disabled = true;
+      if (!reborn) r.note = TR("Only works when Controller input is set to Reborn.");
+      rows.push_back(r);
+    }
     rows.push_back(Toggle(N_("Controller"), N_("Vibration"), TR("Controller rumble."), "bf_vibration"));
     {
       SettingRow strength = Slider(N_("Controller"), N_("Vibration strength"),
                                    TR("How strong the rumble is. Above 100% it is stronger than on the Xbox 360, up to "
                                    "the controller's full strength."),
                                    "bf_vibration_strength", 10, 200, 5, Percent);
-      if (!Truthy(Cvar("bf_vibration"))) strength.disabled = true, strength.note = "Switch Vibration on to set its strength.";
+      if (!Truthy(Cvar("bf_vibration"))) strength.disabled = true, strength.note = TR("Turn on Vibration first");
       rows.push_back(strength);
     }
+    {  // ours (the decomp's pads_sdl.cpp)
+      SettingRow r = Toggle(N_("Controller"), N_("Vibration in the trigger"),
+                          TR("A shot is felt in the right trigger too. For controllers with motors in their triggers, as "
+                          "an Xbox One or Xbox Series controller has them."),
+                          "bf_trigger_rumble");
+      if (!Truthy(Cvar("bf_vibration"))) r.disabled = true;
+      rows.push_back(r);
+    }
+    rows.push_back(Toggle(N_("Controller"), N_("DualSense effects"),
+                          TR("The triggers of a PlayStation 5 controller resist like a gun's, and its light turns red with "
+                          "a strong rumble. Not tried on a real one yet."),
+                          "bf_dualsense"));
     // The game's own Controls page, row for row, with its names and choices.
     rows.push_back(GameChoice(N_("Game controls"), N_("Soldier controls"),
                               TR("The game's own button layouts for playing on foot, from its Controls page."),
@@ -6060,7 +6546,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                               "bf_fov_vehicle", 86, 120, 1, degrees, 86);
       if (!custom)
         hip.disabled = ads.disabled = veh.disabled = veh_fp.disabled = true,
-        hip.note = ads.note = veh.note = veh_fp.note = TR("Switch Custom FOV on to set it. Off, it follows your Field of view.");
+        hip.note = ads.note = veh.note = veh_fp.note = TR("Turn on Custom FOV to change this.");
       rows.push_back(hip);
       rows.push_back(ads);
       rows.push_back(veh_fp);
@@ -6199,7 +6685,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                           TR("Shifts the colours of the whole picture so the ones this colour vision mixes up are "
                           "easier to tell apart. 0% is off. Applies at once."),
                           "bf_colour_filter_strength", 0, 100, 5, Percent, 0));
-    if (!vision) rows.back().disabled = true, rows.back().note = TR("Choose a colour vision first");
+    if (!vision) rows.back().disabled = true, rows.back().note = TR("Turn on Colour vision first");
     // Mono audio (TekRantGaming, 17 Dec 2026: "we need one more setting and thats monno audio"), decision D1241: the
     // runtime's mix (apu.mono, mix.cpp FoldMono) and our own streams (audio_devices.cpp) fold left and right into one.
     rows.push_back(Toggle(N_("Hearing"), N_("Mono audio"),
@@ -6638,6 +7124,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (release_click_) ImGui::GetIO().AddMouseButtonEvent(0, false), release_click_ = false;
     while (next < steps.size() && MenuTime() > steps[next].first) {
       const std::string& w = steps[next++].second;
+#if defined(BF_DEV_TOOLS)
+      // BF_MENU_STEPS_PAGE=<page of the log>: a press of the mouse on any other page ends the steps (a test clicked on Audio).
+      static const char* const only = std::getenv("BF_MENU_STEPS_PAGE");
+      if (only && *only && (w.rfind("click/", 0) == 0 || w.rfind("rclick/", 0) == 0 || w.rfind("mdown/", 0) == 0) &&
+          (!open_ || logged_page_ != only)) {
+        REXLOG_WARN("BF menu steps: {} not done, the page is \"{}\" and not \"{}\": no more steps", w, open_ ? logged_page_ : "none", only);
+        next = steps.size();
+        return;
+      }
+#endif
       REXLOG_INFO("BF menu steps: {}", w);
       std::lock_guard<std::mutex> lock(pad_mutex_);
       // A controller's press for the prompts (the keyboard's, typing and the mouse's steps are theirs).
@@ -6674,6 +7170,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         else if (k == "p") t.start = true;
         else if (k == "q") t.prev_tab = true;
         else if (k == "e") t.next_tab = true;
+        else if (k == "pageup") t.page_up = true;  // ours, and the wheel
+        else if (k == "pagedown") t.page_down = true;
+      } else if (w.rfind("wheel/", 0) == 0) {
+        ImGui::GetIO().AddMouseWheelEvent(0, float(std::atof(w.c_str() + 6)));
       } else if (w.rfind("press/", 0) == 0 || w.rfind("hold/", 0) == 0 || w.rfind("release/", 0) == 0) {
         // press/<key>, hold/<key>, release/<key>: f6, f7, f8 and the arrows as ImGui sees them (the graphics panel)
         const std::string k = w.substr(w.find('/') + 1);
@@ -6724,6 +7224,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         const size_t slash = w.find('/', 4);
         rex::cvar::SetFlagByName(w.substr(4, slash - 4), w.substr(slash + 1));
       }
+      // Ours, hostlan: Custom Match with what was chosen last, on LAN (a second match after one that was left).
+      else if (w == "hostlan") {
+        page_ = Page::kPrivateMatch, pm_error_.clear();
+        LoadPrivateMatchChoices();
+        HostPrivateMatch();
+      }
       // cmd/<name>/<args>: one of the game's own menu commands (selectTeam, leaveSquad...), as its menu sends them.
       else if (w.rfind("cmd/", 0) == 0) {
         const size_t slash = w.find('/', 4);
@@ -6743,14 +7249,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         open_ = true, page_ = Page::kReport;
       }
       else if (w == "page/voice") {
-        open_ = true, page_ = Page::kVoice;
-      } else if (w == "page/setupbriefing") {
-        open_ = true;
-        OpenBriefing(true, false);
-      } else if (w == "forget/briefing") {
-        settings_.values.erase("two_ways_heard");
-        settings_.Save();
-        REXLOG_INFO("BF briefing: forgotten (test)");
+        open_ = true, FirstBegin(false), FirstPrepared(), FirstGo(First::kVoice);  // ours
       }
 #endif
       else if (w == "bfb") PressBf({kPadB}), Passing(kPadB);  // the player's B on BF's own screen
@@ -7264,8 +7763,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 
   // The map a join or a match is on, by its title, as MainBackdrop's index (-1: not one of the four).
   static int MapIndexOf(const std::string& title) {
-    static constexpr const char* kTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea"};
-    for (int i = 0; i < 4; ++i)
+    static constexpr const char* kTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
+    for (int i = 0; i < int(std::size(kTitles)); ++i)
       if (title == kTitles[i]) return i;
     return -1;
   }
@@ -7321,11 +7820,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                     now ? kit::kInk : done ? kit::kKhaki : kit::kKhakiDim, label);
     }
     // ---- the picture card at the right: the map from the air, the paper band under it
-    static constexpr const char* kMapTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea"};
+    static constexpr const char* kMapTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
     const ImVec2 ha = st.P(427, 93), hb = st.P(1232, 380);
     const ImVec2 band(ha.x, hb.y - st(110));
     d->PushClipRect(ha, hb, true);
-    MapPicture(d, st.u * 1.5f, ha, ImVec2(hb.x, band.y), map >= 0 && map < 4 ? kMapTitles[map] : "Wake Island");
+    MapPicture(d, st.u * 1.5f, ha, ImVec2(hb.x, band.y), map >= 0 && map < 5 ? kMapTitles[map] : "Wake Island");
     d->PopClipRect();
     kit::PaperArt(d, band, hb);
     kit::Spaced(d, f.typed, st(9), ImVec2(band.x + st(20), band.y + st(14)), kit::kInkSection, Upper(caption), st(2));
@@ -7347,7 +7846,15 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // A map that could not be had: the page opens as its stand in starts loading, so the load's time on top.
     const double give_up = map_notice_.text.empty() ? 30 : 90;
     if (MenuDriverStage() == 5 && MenuTime() - leaving_at_ > give_up) open_ = false, page_ = Page::kMain;
+    if (FitOn()) return;  // ours: its own pictures are over this
     const int map = MapIndexOf(joining_map_);
+    // Ours: one loading screen from the end of the match to the main menu (loading_page.inc).
+    if (SceneKind() != bf::reborn::menu_scene::Kind::kOff && !bf::reborn::split_screen::second()) {
+      Input in;
+      load_told_ = lost_ ? TR("The connection to the server was lost") : !map_notice_.text.empty() ? TR("The map could not be loaded") : "";
+      LoadingPage(d, io, 1, in, !load_told_.empty() ? load_told_ : tutorial_ ? TR("Leaving the tutorial") : MenuDriverStage() == 5 ? TR("Leaving the match") : TR("Preparing the main menu"));
+      return;
+    }
     if (lost_) {
       TransitPage(d, io, map, TR("The connection to the server was lost"), TR("Disconnected"), joining_,
                   {TR("Back to the main menu")}, 0, "");
@@ -7363,7 +7870,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                   MenuDriverStage() == 5 ? 0 : 1, "");
       return;
     }
-    TransitPage(d, io, map, TR("Exit game"), TR("Leaving the match"), joining_, {TR("Leaving the server"), TR("Back to the main menu")},
+    const bool two = bf::reborn::split_screen::second();  // ours: this player has no main menu
+    TransitPage(d, io, map, TR("Exit game"), TR("Leaving the match"), joining_, {TR("Leaving the server"), two ? TR("Back to player 1") : TR("Back to the main menu")},
                 MenuDriverStage() == 5 ? 0 : 1, "");
   }
 
@@ -7373,6 +7881,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // The steps of a join: the game's hidden start and sign in first when it was not running yet (a server picked on
     // Home), then connecting, the server's own join, and the map's load.
     std::vector<std::string> steps;
+    if (JoinScreenOn()) return JoiningScreen(d, io, in);
     if (queue_popup_) {  // in a full server's queue (QueuePopup over this page): the wait is the first step
       TransitPage(d, io, MapIndexOf(joining_map_), TR("Waiting for a place"), joining_map_.empty() ? "Battlefield 1943" : joining_map_,
                   joining_, {TR("Waiting for a place"), TR("Connecting"), TR("Joining the server"),
@@ -7389,13 +7898,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (tutorial_) {  // the game's tutorial: no server, its training level only
       TransitPage(d, io, 0, failed_ ? TR("The tutorial did not start") : TR("Training"), "Wake Island", TR("The game's tutorial"),
                   {TR("Loading the training ground")}, 0, failed_ ? TR("The training level did not load.") : "");
-      if (failed_ && in.back) page_ = Page::kHelp, help_row_ = 0, tutorial_ = false;
+      if (failed_ && in.back) page_ = Page::kHelp, help_row_ = 0, tutorial_ = false, bf1943::DropFailedJoin();
       return;
     }
     TransitPage(d, io, MapIndexOf(joining_map_), failed_ ? TR("The join did not go through") : TR("Joining"),
                 joining_map_.empty() ? "Battlefield 1943" : joining_map_, joining_, steps, at,
                 failed_ ? TR("Could not join the server. It may be full, or it stopped.") : "");
-    if (failed_ && in.back) page_ = Page::kMain, row_ = 1;
+    if (failed_ && in.back) page_ = Page::kMain, row_ = 1, bf1943::DropFailedJoin();
   }
 
 #include "game_menu_launcher.inc"
@@ -7404,19 +7913,37 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #include "game_menu_clan.inc"
 #include "game_menu_account.inc"  // the soldier name page (P2: one page and a briefing)
 #include "game_menu_home.inc"
+#include <bf/reborn/menu/split_screen_page.inc>  // ours: two players on this PC
+#include <bf/reborn/menu/menu_scene_page.inc>    // ours: the main menu's live picture
+#include <bf/reborn/menu/loading_page.inc>       // ours: the pictures before it
+#include <bf/reborn/menu/join_page.inc>          // ours: the screen of a join
+#include <bf/reborn/menu/preset_test.inc>        // ours: the settings tried out in the battle
+#include <bf/reborn/menu/setup_page.inc>         // ours: the first start
 #include "game_menu_news.inc"
 #include "game_menu_tutorial.inc"  // the first start's video tutorial (the news' video player)
 #include "game_menu_report.inc"  // Report an issue, the form that files on GitHub
 #include "game_menu_browser.inc"
 #include "game_menu_browser_new.inc"  // the unified server browser (the new UI)
 #include "game_menu_benchmark.inc"  // the Benchmark's page and its results (docs/BENCHMARK.md)
-#include "game_menu_modes.inc"  // the server type page (All, Classic, Night Ops, Daybreak) before the browser and Quick Play
+  // ours: no page between Quick Play and its server any more (TekRantGaming, 29 Dec 2026: "just make it so that Quick
+  // Play loads you into the most populated server by players at the time").
+  void OpenModes(bool quick) { quick ? QuickPlay() : OpenBrowser(); }
+  bool ChristmasCardShown() {  // a listed server runs the Christmas event
+    for (const ServerInfo& sv : list_.servers())
+      if (sv.christmas) return true;
+    return false;
+  }
 #include "game_menu_career.inc"  // the Classic and Reborn careers: Stats, Medals, old stats
 #include "game_menu_progress.inc"  // Leaderboards, Achievements
 #include "game_menu_controls.inc"  // Settings > Controls by device: the choice, each device's rows and drawings
 #include "game_menu_settings.inc"
+#include <bf/reborn/menu/graphics_page.inc>       // ours: Display and Graphics as one list
+#include <bf/reborn/menu/custom_match_page.inc>   // ours: Custom Match as one list
+#include <bf/reborn/menu/offline_page.inc>        // ours: Offline with Bots
+#include <bf/reborn/menu/extras_page.inc>         // ours: EXTRAS, the bonus disc
+#include <bf/reborn/menu/extras_gallery.inc>
+#include <bf/reborn/menu/extras_music.inc>
 #include "game_menu_setup.inc"
-#include "game_menu_briefing.inc"  // "Two ways to play": Classic and Reborn Operations, narrated
 #include "game_menu_voiceover.inc"  // the first start's narrator: a line per screen, the music under it
 #include "game_menu_map.inc"
 #include "game_menu_pause.inc"
@@ -7443,6 +7970,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (key_used || pad_pressed || io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || io.MouseWheel != 0 ||
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
       last_input_ms_.store(SteadyMs(), std::memory_order_relaxed);
+      bf::reborn::resting_menu::touched();  // ours: a test's own input, too
     }
     if (mouse_used) mouse_last_ = true;
     if (key_used || pad_pressed) mouse_last_ = false;
@@ -7451,6 +7979,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (key_used || mouse_device) to = Device::kKeyboard;
     if (pad_pressed) to = Device::kPad;
     if (key_used || mouse_device || pad_pressed) input_device::Note(to == Device::kKeyboard);
+    if (pad_pressed) bf::reborn::pointer::controller_used();  // ours: the mouse's arrow goes
     if (to == was) return;
     device_.store(to, std::memory_order_relaxed);
     REXLOG_INFO("BF launcher: prompts now the {}'s", to == Device::kPad ? "controller" : "keyboard and mouse");
@@ -7506,7 +8035,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       case Page::kVoice: case Page::kAllSet: case Page::kHome: case Page::kProjects: case Page::kReport:
       case Page::kStarting: case Page::kUpdate: case Page::kEditorHome: return true;
       case Page::kSettings: return from_home_;
-      case Page::kBriefing: return briefing_setup_;
       default: return false;
     }
   }
@@ -7605,6 +8133,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // ---- the launcher's state (game_menu_launcher.inc)
   enum class Device { kPad, kKeyboard };
   std::atomic<Device> device_{Device::kPad};  // the UI thread (TrackDevice) and the game's pad reads (NoteMatchDevice)
+  std::atomic<bool> foot_flip_y_{false}, foot_southpaw_{false};  // ours: the game's own Invert camera and layout on foot
   std::atomic<bool> game_flip_y_{false};      // GameFlipY: the game's own Vertical look, for the pad hook's thread
   int mouse_frames_ = 0;
   double mouse_window_ = 0;  // TrackDevice: the quarter second the mouse's travel counts in
@@ -7756,7 +8285,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     const fs::path set = rex::cvar::GetFlagByName("cache_root");
     const fs::path cache = set.empty() ? UserDir() / "cache" : set;
     return settings_.Get("shaders_prepared_for", "") == BfVersion() &&
-           fs::is_regular_file(cache / "native_x_renderer" / "5841097E.pipelines", ec);
+           fs::is_regular_file(cache / "renderer" / "5841097E.pipelines", ec);
   }
   std::mutex pad_mutex_;
   Input pad_;
@@ -8134,9 +8663,8 @@ void NewInstallDefaults(Settings& settings) {
   for (const GraphicsPreset& p : GraphicsPresets()) {
     if (std::string(p.name) != "High") continue;
     for (const auto& [name, value] : p.settings)
-      settings.values[std::string("cvar.") + name] = value == std::string(kBestTemporal) ? "fsr" : value;
+      settings.values[std::string("cvar.") + name] = value == std::string(kBestTemporal) ? "off" : value;  // ours: Off
   }
-  settings.values["temporal_auto"] = "1";
   settings.values["presets_v2"] = "1";
   settings.values["fullscreen_mode"] = "desktop";  // Borderless (a test window stays a window)
   if (!test_window) settings.values["fullscreen"] = "on";
@@ -8413,10 +8941,28 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   // The Upscaler (ApplyUpscaler): the sharpness as the settings and the command line give it is the one for Off.
   if (!REXCVAR_GET(server)) {
     g_plain_sharpness = rex::cvar::GetFlagByName("native_x_renderer_sharpness");
-    // A temporal upscaler the last start found this GPU does not run: one it does (TemporalFallback).
+    // Ours: the upscaler that chose itself and in two starts never came to run (they ended before): Off, for good.
+    if (const std::string s = settings.Get("upscaler_itself", ""); s == "1" || s == "2") {
+      settings.values["upscaler_itself"] = s == "1" ? "2" : "no";
+      if (s == "2") {
+        REXLOG_WARN("BF upscaler: the one that chose itself did not run in two starts: off");
+        settings.values["cvar.bf_temporal"] = "off";
+        rex::cvar::SetFlagByName("bf_temporal", "off");
+      }
+      settings.Save();
+    }
+    // A temporal upscaler the last start found this GPU does not run: one it does (TemporalFallback). Ours: or one whose
+    // library is not beside the program any more.
     const std::string t = rex::cvar::GetFlagByName("bf_temporal");
-    if (const std::string to = TemporalFallback(t, settings.Get("temporal_support", "")); to != t) {
-      REXLOG_INFO("BF upscaler: {} does not run on this GPU (its last start found): {} instead", t, to);
+    // (An answer from before our rule changed or with other libraries says nothing: it is asked again.)
+    const std::string runs = settings.Get("temporal_support_files", "") != bf::reborn::upscaler_files()
+        ? std::string()
+        : bf::reborn::upscalers_with_files(settings.Get("temporal_support", ""), bf::reborn::upscaler_files());
+    if (const std::string to = TemporalFallback(t, runs); to != t) {
+      REXLOG_INFO("BF upscaler: {} does not run here (its last start found, or its library is missing): {} instead", t,
+                  to);
+      settings.values["cvar.bf_temporal"] = to;  // ours: so the row does not ask for a restart
+      settings.Save();
       rex::cvar::SetFlagByName("bf_temporal", to);
     }
     ApplyUpscaler(true, settings.Get("nis_support", ""));
@@ -8439,9 +8985,25 @@ void ApplyStartupDisplaySettings(const fs::path& user_dir) {
   // is kept for this GPU (15 Nov 2026: loading them at every start cost about 110 MB, and a vendor library's start on
   // a driver it was never tried with is a crash risk). NoteTemporalSupport keeps the answer with the GPU's name and
   // drops it when the GPU changes, so the next start asks again.
-  const bool temporal_known = kTemporalUpscalers && !settings.Get("temporal_support", "").empty() &&
+  // Ours: a library that ends the program while it is asked would do so at every start. So the settings say before that
+  // it is asked (",?,"), and after two such starts without an answer nothing is asked again on this GPU.
+  // An answer that other libraries gave does not count (upscaler_files.h).
+  const std::string libraries = bf::reborn::upscaler_files();
+  const std::string answer =
+      settings.Get("temporal_support_files", "") == libraries ? settings.Get("temporal_support", "") : std::string();
+  const bool temporal_known = kTemporalUpscalers && !answer.empty() && answer != ",?," &&
                               !settings.Get("temporal_support_gpu", "").empty();
+  if (kTemporalUpscalers && !temporal_known && !REXCVAR_GET(server) && !settings.values.empty() &&
+      !ThisPcHardware().gpu_name.empty()) {
+    settings.values["temporal_support"] = answer.empty() ? ",?," : ",?,?,";
+    settings.values["temporal_support_gpu"] = ThisPcHardware().gpu_name;
+    settings.values["temporal_support_files"] = libraries;
+    settings.Save();
+  }
   rex::cvar::SetFlagByName("native_x_renderer_check_temporal", kTemporalUpscalers && !temporal_known ? "true" : "false");
+  // Ours: the device is made for each upscaler that runs here, so that any of them can be chosen while playing.
+  rex::cvar::SetFlagByName("bf_upscaler_device",
+                           !kTemporalUpscalers ? "none" : temporal_known ? bf::reborn::upscalers_with_files(answer, libraries) : "all");
   // Intel XeSS can be chosen live (NativeXRenderer D804) only on a Vulkan device made with its extensions: made so
   // wherever XeSS may be offered (this GPU's kept answer lists it, or none is kept yet).
   const std::string kept_support = settings.Get("temporal_support", "");
@@ -8506,7 +9068,8 @@ void ApplyPlayerIdentity(const fs::path& user_dir) {
   }
   // This installation's own career key (0.4.8.13, docs/STATS.md): what a player without a protected name earns waits under
   // it, and becomes theirs when they protect a name (ProtectName makes it the recovery code then). Never shown before that.
-  if (account::NormalizeCode(settings.Get("career_code", "")).empty()) {
+  // Ours: a guest in a split screen has none, so nothing of theirs is kept anywhere (split-screen.md).
+  if (!bf::reborn::split_screen::guest() && account::NormalizeCode(settings.Get("career_code", "")).empty()) {
     if (const std::string code = account::NewCode(); !code.empty()) settings.values["career_code"] = code, changed = true;
   }
   if (changed) settings.Save();
@@ -8796,12 +9359,17 @@ bool GameMenuOpen() {
 }
 bool LauncherShowing() { return g_menu && g_menu->ShowingLauncher(); }
 bool ShaderScreenShowing() { return g_menu && g_menu->ShowingShaders(); }
+bool LoadingPageCovers() { return g_menu && g_menu->LoadingCovers(); }  // ours, for frame_rate.cpp
+bool DrawPresetTest(ImGuiIO& io) { return g_menu && g_menu->DrawFit(io); }  // ours, for benchmark_overlay.cpp
 void QuitEditorApp() {  // map_editor.cpp: the editor app's Quit
   if (g_menu) g_menu->QuitNow();
 }
 bool LauncherKeyboardLast() { return g_menu && g_menu->KeyboardLast(); }
 // look.cpp (the vehicle mouse's stick): the game's own Vertical look is Inverted (GstInput Scheme2FlipY).
 bool GameVerticalLookInverted() { return g_menu && g_menu->GameFlipY(); }
+// input_settings.cpp: the game's own Invert camera and its layouts that look around with the left stick, on foot.
+bool GameLookInverted() { return g_menu && g_menu->FootFlipY(); }
+bool GameLookOnLeft() { return g_menu && g_menu->FootSouthpaw(); }
 // auto_join.cpp (the game's pad reads) and look.cpp (the mouse): the device used in the match, for the HUD's prompts.
 void NoteMatchDevice(bool keyboard) {
   if (g_menu && !g_menu->open()) g_menu->NoteMatchDevice(keyboard);
@@ -8831,7 +9399,7 @@ void CheckShadersAfterUpdate(const fs::path& user_dir, const fs::path& cache) {
   const std::string prepared_for = settings.Get("shaders_prepared_for", "");
   g_shaders_after_update = update::PrepareShadersAfterUpdate(cache, prepared_for);
   std::error_code ec;
-  const bool storage = fs::is_regular_file(cache / "native_x_renderer" / "5841097E.pipelines", ec);
+  const bool storage = fs::is_regular_file(cache / "renderer" / "5841097E.pipelines", ec);
   g_shaders_prepared = !g_shaders_after_update && prepared_for == BfVersion() && storage;
   if (g_shaders_prepared)
     REXLOG_INFO("BF shaders: prepared for v{} already: no shader page, the stored pipelines are made behind the menus",

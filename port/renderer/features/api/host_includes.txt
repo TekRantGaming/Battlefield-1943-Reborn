@@ -1,0 +1,5 @@
+# The include folders of the host files of the API (task T-0244). Reborn's code finds the API through
+# include/native_x_renderer, and settings.cpp finds <rex/cvar.h> in our layer, as the SDK of Reborn 0.4.8.12
+# has no cvar.h of its own (Reborn keeps it in bf/src/compat).
+port/renderer/features/api/include
+port/reborn/include

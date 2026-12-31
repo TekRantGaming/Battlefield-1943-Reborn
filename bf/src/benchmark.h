@@ -83,6 +83,11 @@ void Tick();
 void Cancel(const std::string& why);
 // A run whose match could not even be hosted: dropped, no report, the settings back.
 void Abort();
+// ours: the scene of the preset test (menu/preset_test.inc), one view of the battle for as long as it is wanted. The seconds
+// since it is measured (-1: not yet, or no longer), its frames' times in ms between two of those seconds, and its end.
+double FitTime();
+std::vector<float> FitFrames(double from, double to);
+void FitEnd();
 Phase PhaseNow();
 bool Running();  // from Begin until the report is written and taken (any phase but kIdle)
 // The run is over (finished or cancelled, its report written): the folder, and the report to show. Once.
@@ -103,6 +108,13 @@ Options LastOptions();
 // The newest earlier reports in <user>/benchmarks, newest first (the page's Last results and Compare with).
 std::vector<std::filesystem::path> SavedReports(const std::filesystem::path& user_dir, size_t max = 20);
 std::shared_ptr<const Report> LoadReport(const std::filesystem::path& folder, std::string* why = nullptr);
+// ours: the results wait in the run's folder until the results page has been up (a file unseen.txt beside them), and what
+// is measured is written after every scene. So a run whose page never came up, because the game crashed or was closed on
+// the way there, still has its results: the menu shows the newest of them at the next start. Once: a page that itself
+// ended the game must not do it at every start.
+bool TakeUnseen(const std::filesystem::path& user_dir, std::filesystem::path* folder, std::shared_ptr<const Report>* report);
+void NoteSeen(const std::filesystem::path& folder);  // the page has been up
+void NoteClosed();  // the game closes as it should: results of a run in its middle wait for nobody
 
 // ---- The game's hooks
 void Frame();  // frame_stats.cpp: each presented frame (the game's swap), on the game's thread

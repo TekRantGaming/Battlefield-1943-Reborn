@@ -43,6 +43,8 @@
 #include "xmas_coral.h"  // RoundElapsed (match_rules.cpp)
 #include "xmas_presents.h"
 #include "xmas_presents_shared.h"
+#include <bf/reborn/christmas_host.h>  // ours: the Christmas event in a match of this PC
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DECLARE(std::string, user_data_root);
@@ -171,14 +173,7 @@ void ReadConfig() {
   if (const char* v = std::getenv("BF_DEV_PRESENTS"); v && *v == '1') text = "presents 1\n";
 #endif
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
-  if (text.empty() && !dir.empty()) {
-    std::ifstream f(dir / "presents_mode.txt");
-    if (f) {
-      std::stringstream ss;
-      ss << f.rdbuf();
-      text = ss.str();
-    }
-  }
+  if (text.empty() && !dir.empty()) text = bf::reborn::tick_files::read(dir / "presents_mode.txt");
   std::istringstream in(text);
   std::string key;
   double value;
@@ -233,14 +228,9 @@ void WriteState(bool force) {
     m.st.carriers.push_back(k);
   }
   const std::string body = Encode(m.st);
-  const std::filesystem::path file = dir / "presents_state.bin", tmp = dir / "presents_state.bin.new";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return;
-    f.write(body.data(), std::streamsize(body.size()));
-  }
-  std::error_code ec;
-  std::filesystem::rename(tmp, file, ec);
+  // Ours: the host is in this program when the match is of this PC, and needs no file.
+  if (!bf::reborn::christmas_host::state(bf::reborn::christmas_host::kPresents, body))
+    bf::reborn::tick_files::write_bytes(dir / "presents_state.bin", body);
 }
 
 // ---- the trees (the level's flags; a fixed one is a team's home tree)

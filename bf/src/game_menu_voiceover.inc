@@ -72,7 +72,7 @@
   // The line of the screen on show: its file name in data/voice/<code>/ without .mp3, or "" (no line there).
   std::string VoiceLineOfScreen() const {
     switch (page_) {
-      case Page::kSetup: return settings_.Get("launcher_setup", "") == "done" ? "" : "onboarding_first_screen_game_files";
+      case Page::kSetup: return FirstVoice();  // ours
       case Page::kName: return name_setup_ ? "onboarding_soldier_name" : "";
       case Page::kSetupSettings: return setup_tab_ == 0 ? "display_settings" : setup_tab_ == 1 ? "graphics_settings" : "control_settings";
       case Page::kPrompts: return "button_prompts";
@@ -141,8 +141,8 @@
   // taken before the page is drawn (VoiceOverChipClick), the chip drawn over it after (VoiceOverChip).
   bool VoiceOverOn() { return Cvar("bf_voiceover") != "false"; }
   bool VoiceOverChipShown() {
-    if (!open_ || bf1943::EditorApp()) return false;
-    return page_ == Page::kLanguage || page_ == Page::kBriefing || !VoiceLineOfScreen().empty();
+    if (!open_ || bf1943::EditorApp() || first_on_) return false;  // ours: no place on the first start's pictures
+    return page_ == Page::kLanguage || !VoiceLineOfScreen().empty();
   }
   void VoiceOverChipRect(const Stage& st, ImVec2& a, ImVec2& b) {
     const kit::Fonts& f = kit::GetFonts();
@@ -160,8 +160,6 @@
     SetCvar("bf_voiceover", on ? "true" : "false");
     settings_.Save();
     REXLOG_INFO("BF voice: the voice-over turned {} (the chip)", on ? "on" : "off");
-    // Two ways to play's narration follows at once: from where it is, by the clock when off (BriefingPlayFrom).
-    if (page_ == Page::kBriefing && briefing_started_) BriefingPlayFrom(briefing_t_);
     return true;
   }
   void VoiceOverChip(ImDrawList* d, ImGuiIO& io) {

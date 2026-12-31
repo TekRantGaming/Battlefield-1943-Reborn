@@ -17,6 +17,7 @@
 
 #include <fmt/format.h>
 
+#include <bf/reborn/exports.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
@@ -39,12 +40,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 PPCFunc* RuntimeExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  return ::bf::reborn::original_export(name);
 }
 }  // namespace
 

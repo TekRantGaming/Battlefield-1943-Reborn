@@ -63,7 +63,7 @@ preset on our own test servers, with bots.
 <tr>
 <td width="33%" valign="top"><img src="docs/images/readme/icons/people.png" width="40" alt=""><br><b>Online play is back</b><br>Press Quick Play and you are in. Reborn servers and the community's run around the clock at 60 Hz, twice the console's tick rate.</td>
 <td width="33%" valign="top"><img src="docs/images/readme/icons/map.png" width="40" alt=""><br><b>All four maps</b><br>Wake Island, Guadalcanal, Iwo Jima and Coral Sea, with the air raid, as in the original.</td>
-<td width="33%" valign="top"><img src="docs/images/readme/icons/star.png" width="40" alt=""><br><b>Capture the Flag</b><br>A new permanent game mode on Guadalcanal: take the other team's flag from its airfield and bring it home.</td>
+<td width="33%" valign="top"><img src="docs/images/readme/icons/star.png" width="40" alt=""><br><b>Capture the Flag</b><br>A permanent game mode on all three islands: take the other team's flag from its airfield and bring it home.</td>
 </tr>
 <tr>
 <td valign="top"><img src="docs/images/readme/icons/moon.png" width="40" alt=""><br><b>Reborn Operations</b><br>New weather and time of day: night battles under a building storm, and rounds that start at sunrise in the mist.</td>
@@ -94,9 +94,9 @@ preset on our own test servers, with bots.
 
 ## Capture the Flag
 
-**New, and here to stay.** Capture the Flag is a permanent game mode in 1943 Reborn, made by
-[@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy). It plays on Guadalcanal, where each team's flag flies at its
-airfield, 790 metres apart.
+Capture the Flag is a permanent game mode in 1943 Reborn, made by [@ThatZaliaSGuy](https://github.com/ThatZaliaSGuy).
+It began on Guadalcanal, where each team's flag flies at its airfield, 790 metres apart, and plays on Wake Island and
+Iwo Jima too since 0.4.9. Bots play for the flags as well.
 
 <table>
 <tr>
@@ -118,9 +118,8 @@ airfield, 790 metres apart.
 - **On screen:** the ticket bars are split into one segment for each capture, with AT BASE, TAKEN by the carrier's
   name, DROPPED with its countdown or RETURNING under each. Both flags show on the minimap wherever they are.
 
-**Where to play it:** choose **Game mode: Capture the Flag** in Custom Match, or join a Reborn Operations server whose
-owner has turned it on for its Guadalcanal rounds (early access). More maps, and bots that play for the flags, are
-still to come. The rules in full: [docs/CAPTURE-THE-FLAG.md](docs/CAPTURE-THE-FLAG.md).
+**Where to play it:** choose **Game mode: Capture the Flag** in Custom Match or Offline with Bots, or join a server whose
+owner has it in the rotation. The rules in full: [docs/CAPTURE-THE-FLAG.md](docs/CAPTURE-THE-FLAG.md).
 
 <a name="reborn-operations"></a>
 
@@ -190,18 +189,17 @@ clock.
 <td width="50%" valign="top">
 
 ### Reborn servers
-Run by TekRantGaming at 60 Hz in Europe (EU Central), on Wake Island, Guadalcanal and Iwo Jima:
+Run by TekRantGaming at 60 Hz in Europe (EU Central). Bots fill the free seats:
 
-| Server | Players | Bots |
-| :--- | :---: | :---: |
-| **1943 Reborn: Classic** | 24 | Yes |
-| **1943 Reborn: Classic (No Bots)** | 24 | No |
-| **1943 Reborn: Reborn Operations** | 24 | Yes |
-| **1943 Reborn: Reborn Operations (No Bots)** | 24 | No |
+| Server | Players |
+| :--- | :---: |
+| **1943 Reborn: Classic** | 24 |
+| **1943 Reborn: Reborn Operations** | 32 |
+| **1943 Reborn: Capture the Flag** | 24 |
+| **1943 Reborn: Air Superiority** | 24 |
+| **1943 Reborn: Large Conquest** | 64 |
 
 Community servers sit beside them under **Community**.
-<!-- The line below is for the Christmas event only: take it out when the event ends. -->
-Over the holidays a Christmas Event server runs beside them too.
 
 </td>
 </tr>
@@ -350,6 +348,28 @@ Xbox 360: left trigger throttle, right stick pitch and roll, left stick rudder, 
 <a href="docs/GRAPHICS-UPGRADES.md">The graphics upgrades in detail</a>
 </p>
 
+<a name="new-in-0491"></a>
+
+## New in 0.4.9.1
+
+- **AMD and Intel cards:** fixes for a crash on Radeon RX 6000 cards, for a loading screen that never ended on AMD, and for
+  very low frame rates on Intel Arc.
+- **Clearer settings:** every setting has a new description, in six languages.
+- **Keys and buttons can be unbound,** and bots aim less well with mounted guns.
+
+<a name="new-in-049"></a>
+
+## New in 0.4.9
+
+- **Large Conquest:** a huge new map built for all out war, for 64 players, with two bombers.
+- **More modes:** Air Superiority and Capture the Flag on all three islands, and every mode offline with bots.
+- **Split screen** for one to four players, and one game across several monitors.
+- **New menus,** a new first start, new controller settings, and trailers, interviews and music under EXTRAS.
+- **A new base:** the game's drawing, sound and system code is new and our own. It needs about half the memory of
+  0.4.8.14 and makes more frames.
+
+Everything: [CHANGELOG.md](CHANGELOG.md).
+
 <a name="new-in-04814"></a>
 
 ## New in 0.4.8.14
@@ -405,8 +425,8 @@ Every change: [CHANGELOG.md](CHANGELOG.md).
 | **Graphics** | Vulkan. NVIDIA GTX 10 series, AMD RX 5000 series, Intel Arc or newer recommended | Vulkan: Mesa's RADV or NVIDIA's driver |
 | **Online** | An internet connection to play online | the same, and `curl` for updates |
 
-The measurements behind them: [docs/SYSTEM-REQUIREMENTS.md](docs/SYSTEM-REQUIREMENTS.md). A macOS app for Apple
-silicon is on its way; it is not in a release yet.
+The measurements behind them: [docs/SYSTEM-REQUIREMENTS.md](docs/SYSTEM-REQUIREMENTS.md). There is no macOS app
+in the releases, and the new base of 0.4.9 has no macOS build yet.
 
 <a name="install-on-windows"></a>
 <details>
@@ -590,12 +610,13 @@ The whole policy: [Privacy](https://bf1943.tekrantgaming.com/privacy) and [Terms
 
 ## How it works
 
-- **Static recompilation.** The Xbox 360 program is translated ahead of time into native 64 bit code for Windows and
-  Linux with the ReXGlue SDK (derived from the Xenia emulator), and runs on its runtime, which stands in for the
-  console's system services. The game's own code runs natively; it is not emulated.
-- **NativeXRenderer.** The game's Xbox 360 graphics work is drawn with Vulkan by NativeXRenderer, with this project's
-  additions: ambient occlusion, global illumination, sharper and soft shadows, the sky, clouds and weather, the lights
-  at night, and motion between the game's updates.
+- **Translated ahead of time.** Our own generator turns the Xbox 360 program into C++ on the PC that builds it, and that
+  becomes native 64 bit code for Windows and Linux. The game's own code runs natively; it is not emulated.
+- **Our own base.** What the game asked of the console, its threads, files, sound, controllers and network, is answered
+  by the code in `port`. Until 0.4.8.14 the ReXGlue SDK did this. No part of it is built or read any more.
+- **Our own renderer.** The game is drawn with Vulkan by the renderer in `port/renderer`, with ambient occlusion, global
+  illumination, soft shadows, the sky, clouds and weather, the lights at night, and motion between the game's updates.
+  Rules, numbers and shaders in it come from NativeXRenderer, which drew the game until 0.4.8.14.
 - **Online.** The game talked to EA's servers and Xbox LIVE. Reborn answers it with its own backend
   (`server\plasma.py`: login, server list, stats), and each dedicated server has a host (`server\gmhost.py`) that links
   players to it. A dedicated server is the game itself, run as a server with no window.
@@ -608,33 +629,21 @@ The whole policy: [Privacy](https://bf1943.tekrantgaming.com/privacy) and [Terms
 
 This repository holds the source code, next to the releases, the changelog and the guides. It contains no game files
 and none of the game's code: the code generator translates the game's program on your PC, from your own copy.
-Pull requests go to the **in-dev** branch; **main** holds the released code.
+Pull requests go to the **indev** branch; **main** holds the released code. The game as it was up to 0.4.8.14, on the
+ReXGlue SDK, is at the tag `v0.4.8.14`.
 
 | Folder | What it holds |
 |---|---|
-| `bf` | The port itself: our menus and launcher, online services, the server mode, the renderer's game profile, and NativeXRenderer with our changes |
-| `sdk/src-bf` | Our copy of the ReXGlue SDK, with its third party libraries |
+| `bf` | The game's own additions: menus and launcher, online services, the server mode, bots, modes, fixes, and their data |
+| `port` | What the game runs on: our renderer, sound, input, windows, network, the generator, and the program itself |
 | `server` | The backend and the dedicated server's host (Python) |
-| `tools` | Packaging, the server package's scripts, the Linux build, and the helpers used to study the game |
+| `tools` | The server package's scripts and the helpers used to study the game |
+| `scripts` | A few helpers that the build in `port` reads, and two checks |
 | `docs` | The players' guides and the technical notes |
 
-You need Visual Studio 2022 Build Tools with clang, CMake and Ninja, Git, Python 3.12, and your own copy of the game's
-package.
-
-```bat
-git config --global core.longpaths true
-git clone --recursive https://github.com/TekRantGaming/Battlefield-1943-Reborn.git
-cd Battlefield-1943-Reborn
-sdk\src-bf\build_bf.bat
-python -I tools\stfs_extract.py "<your package file>" input\pkg
-mklink /J bf\assets input\pkg
-cd bf
-..\sdk\src-bf\out\install\win-amd64\bin\rexglue.exe codegen bf1943_manifest.toml
-build.bat bf-relwithdebinfo
-```
-
-The game is in `bf\out\build\bf-relwithdebinfo`. Linux builds run in WSL with the scripts in `tools/linux`; macOS
-builds on a Mac with Apple silicon, with the Vulkan SDK. All the steps: [BUILDING.md](BUILDING.md). Third party code and its licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+You need Visual Studio 2022 Build Tools with clang, Git, Python 3.12, Rust, and your own copy of the game's package.
+All the steps, for Windows and Linux: [BUILDING.md](BUILDING.md). Third party code and its licences:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 </details>
 
@@ -672,20 +681,21 @@ builds on a Mac with Apple silicon, with the Vulkan SDK. All the steps: [BUILDIN
 - **Retro** (retrojimmyx on our Discord): the game's icon, the tank and plane over 1943 REBORN, on the program and
   the Linux AppImages from 0.4.8.12.
 - [**ReXGlue SDK**](https://github.com/rexglue/rexglue-sdk) (BSD 3 Clause), derived from
-  [**Xenia**](https://github.com/xenia-project/xenia): the recompiler and runtime.
-- **NativeXRenderer** by Gustavo Garcia (MIT): the Vulkan renderer. **GHMetalRecomp** (MIT): its NativeXRenderer
-  profile, which ours started from.
+  [**Xenia**](https://github.com/xenia-project/xenia): 1943 Reborn ran on it until 0.4.8.14, and our own base answers the
+  game as it did.
+- **NativeXRenderer** by Gustavo Garcia (MIT): drew the game until 0.4.8.14, and much of our renderer follows it.
+  **GHMetalRecomp** (MIT): its NativeXRenderer profile, which ours started from.
 - [**King Kong Recompiled**](https://github.com/TekRantGaming/king-kong-recompiled) by TekRantGaming and contributors
   (MIT): the ambient occlusion, global illumination and camera work, and much of what we learned.
-- **DiligentCore** (Apache 2.0), **SPIRV Cross** (Apache 2.0), **volk** (MIT): the renderer's foundations.
 - **XeGTAO** by Intel (MIT), **AMD FidelityFX** (MIT), **NVIDIA Image Scaling** (MIT) and **SMAA** (MIT style).
 - The Christmas event's textures from [**ambientCG**](https://ambientcg.com) and its sound effects from
   [**Freesound**](https://freesound.org)'s recordings, all CC0; every author is named in
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- **FFmpeg** (its decoders only) and **libmspack**, both LGPL 2.1, in the runtime. **vgmstream** (ISC): the layout of
+- **FFmpeg** (its sound decoders only, LGPL 2.1), a library of its own beside the program. **vgmstream** (ISC): the layout of
   the game's menu music. **Oswald** (SIL Open Font Licence): the menus' font.
-- Button prompts: **Input Prompts** by [Kenney](https://kenney.nl/assets/input-prompts) (CC0); our controller
-  drawings in Settings > Controls follow its outlines. The Discord and Steam marks from **Simple Icons** (CC0).
+- Button prompts: **Xelu's Free Controllers and Keyboard Prompts** by Nicolae Berbece (CC0). The controller drawings in
+  Settings > Controls follow the outlines of **Input Prompts** by [Kenney](https://kenney.nl/assets/input-prompts) (CC0).
+  The Discord and Steam marks from **Simple Icons** (CC0).
 - Add to Steam's artwork and More from TRG Studios' pictures from [**SteamGridDB**](https://www.steamgriddb.com),
   downloaded when used.
 - This page's pictures are screenshots of 1943 Reborn running on our own test servers, with bots and made-up server

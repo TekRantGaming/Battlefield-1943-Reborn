@@ -1,0 +1,17 @@
+Button prompts
+
+The pictures of controller buttons, keys and the mouse (keyboard, xbox360, xbox_series, ps2, ps5, steam_deck) come from
+"Free Controllers & Keyboard Prompts" by Nicolae (Xelu) Berbece, Those Awesome Guys, https://thoseawesomeguys.com/prompts/
+
+Released under Creative Commons Zero (CC0), http://creativecommons.org/publicdomain/zero/1.0/
+Free to use in any project. Thank you, Xelu.
+
+They are cut to size by port/reborn/data/make_glyphs.py of this program's source. It also makes, from the pack's own
+pixels, what the pack has not: the slash, the comma, the full stop, WASD, the mouse's side buttons, and the sticks with
+arrows for the way they are moved. Grey print on dark buttons and keys is made nearly white, so that it can be read
+where it is small.
+
+devices/ (the whole controllers, the keyboard and the mouse in Settings > Controls) are drawings made for Battlefield
+1943 Reborn. Each controller's outline and the places of its buttons come from the controller silhouettes in "Input
+Prompts" by Kenney (CC0, https://kenney.nl/assets/input-prompts); no picture from any maker and no maker's logo.
+Kenney's own licence file is kenney-LICENSE.txt beside this one. devices/anchors.txt gives each picture's button places.

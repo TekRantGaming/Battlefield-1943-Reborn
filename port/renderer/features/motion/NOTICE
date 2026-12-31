@@ -1,0 +1,8 @@
+The camera's motion, the matching of draws and the motion blur in this folder
+
+The rules, the sums and the shaders are those of NativeXRenderer 0.4.8.12 (src/camera_vote.cpp, src/motion.cpp,
+src/motion_blur.cpp and the calls of them in src/draw.cpp, src/draw.h and src/renderer.cpp), written again on our own
+backend. NativeXRenderer is under the MIT licence, Copyright (c) 2026 Gustavo Garcia: LICENSE-NativeXRenderer.
+
+The vote over the draws' camera matrices and the test for a perspective matrix come from King Kong Recompiled, MIT
+licence, Copyright (c) 2026 TekRantGaming and contributors: LICENSE-KingKongRecompiled.

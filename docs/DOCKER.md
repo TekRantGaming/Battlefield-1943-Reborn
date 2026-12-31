@@ -1,5 +1,7 @@
 # The server in Docker
 
+> The packaging scripts that this page names (`make_packages.ps1`, `build_server.sh`) are at the tag `v0.4.8.14`.
+
 From 0.4.8.12 every release has a Docker image of the community server beside the other downloads:
 `BF1943-Reborn-Server-<version>-docker.tar.gz`. It is the release's Linux server archive
 (`BF1943-Reborn-Server-<version>-linux.tar.gz`) unpacked unchanged on Ubuntu 24.04, with a small start script around

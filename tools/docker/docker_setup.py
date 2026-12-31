@@ -95,13 +95,17 @@ def main():
         if name and cfg.get('servers'):
             cfg['servers'][0]['name'] = name
     else:
+        # As the manager reads it (server/settings.py, 0.4.9): an owner's own file may have comments.
+        sys.path.insert(0, os.path.join(PROGRAM, 'server'))
+        import settings
         try:
             with open(CONFIG, encoding='utf-8') as f:
-                cfg = json.load(f)
-        except (OSError, ValueError) as e:
-            sys.exit('bf1943-docker: %s cannot be read (%s): fix or remove it' % (CONFIG, e))
-        if not isinstance(cfg, dict):
-            sys.exit('bf1943-docker: %s is not a settings file: fix or remove it' % CONFIG)
+                before = f.read()
+            cfg = settings.parse(before)
+        except (OSError, ValueError, settings.Broken) as e:
+            sys.exit('bf1943-docker: %s cannot be read: %s\nNothing was changed. Correct that line and start the container '
+                     'again.' % (CONFIG, e))
+        cfg.setdefault('upnp', False)
 
     changed = []
     for name, key in (('BF_UPNP', 'upnp'), ('BF_AUTO_UPDATE', 'auto_update'), ('BF_LAN_ONLY', 'lan_only'),
@@ -129,6 +133,9 @@ def main():
             changed.append('page %s' % ('on every address' if want_remote else 'inside the container only'))
 
     if first or changed:
+        if not first and settings.has_comments(before):  # the owner's own file with its comments stays beside it
+            with open(CONFIG + '.before', 'w', encoding='utf-8', newline='\n') as f:
+                f.write(before)
         tmp = '%s.tmp%d' % (CONFIG, os.getpid())
         with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
             f.write(json.dumps(cfg, indent=2, ensure_ascii=False) + '\n')

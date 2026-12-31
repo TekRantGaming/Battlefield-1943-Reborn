@@ -10,8 +10,8 @@
 // get their letters here (capture_points.cpp: lettered copies drawn into its empty side), whatever the prompt style.
 // King Kong found its sheet by scanning guest memory (its freezes, issue 11). Here nothing is scanned: NativeXRenderer
 // hands each k_8_8_8_8 texture it loads (D142); one of those sizes is hashed, and a known atlas gets the chosen
-// style's pictures (bf/glyphs, Kenney's CC0 Input Prompts) drawn over its Xbox 360 ones. The Xbox 360 style
-// leaves them as they are.
+// style's pictures (port/reborn/data/glyphs, Xelu's CC0 prompts) drawn over its own, in the Xbox 360 style too
+// (TekRantGaming, 28 Dec 2026).
 // The keyboard style names the key that presses each button where the player is (GitHub issue 1: in a landing boat
 // "THROTTLE TO RELEASE BOAT" showed the mouse, the zoom key on foot, while W throttles there): of the controller
 // buttons the remapping turns into that button, the keys bound to them, on foot or in a vehicle (input_settings.cpp's
@@ -33,8 +33,11 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
+#include <bf/reborn/disk_turn.h>  // ours
+#include <bf/reborn/smaller_picture.h>  // ours
 #include <native_x_renderer/native_x_renderer.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -129,16 +132,73 @@ struct Picture {
 };
 std::mutex g_mutex;
 std::map<std::string, Picture> g_pictures;
-const Picture* Load(const std::string& set, const std::string& name) {
-  const std::string key = set + "/" + name;
-  auto it = g_pictures.find(key);
-  if (it != g_pictures.end()) return it->second.rgba.empty() ? nullptr : &it->second;
+std::atomic<bool> g_read{false};  // ReadPictures is through: what is not in g_pictures has no file
+
+// Windows finds a file whatever the case of its name, so the map does too.
+std::string PictureKey(const std::string& set, std::string name) {
+  for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  return set + "/" + name;
+}
+
+Picture ReadPicture(const std::filesystem::path& file, bool by_turns = false) {
   Picture p;
-  std::ifstream f(ExecutableDir() / "glyphs" / set / (name + ".png"), std::ios::binary);
-  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::vector<uint8_t> bytes;
+  {
+    const bf::reborn::DiskTurn turn(by_turns);  // on a hard disk one after the other with whoever reads the archives
+    std::ifstream f(file, std::ios::binary);
+    bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  }
   if (!bytes.empty()) p.rgba = rex::ui::DecodeImageRGBA(bytes.data(), bytes.size(), p.w, p.h);
-  auto& slot = g_pictures[key] = std::move(p);
-  return slot.rgba.empty() ? nullptr : &slot;
+  return p;
+}
+
+// BF_DEV_GLYPHS_NOT_AHEAD=1 (tests, developer builds): as before, each picture read where it is first asked for.
+bool NotAhead() {
+#if defined(BF_DEV_TOOLS)
+  static const bool off = std::getenv("BF_DEV_GLYPHS_NOT_AHEAD") != nullptr;
+  return off;
+#else
+  return false;
+#endif
+}
+
+const Picture* Load(const std::string& set, const std::string& name) {
+  const std::string key = PictureKey(set, name);
+  auto it = g_pictures.find(key);
+  if (it == g_pictures.end()) {
+    if (g_read.load(std::memory_order_acquire)) return nullptr;
+    it = g_pictures.emplace(key, ReadPicture(ExecutableDir() / "glyphs" / set / (name + ".png"))).first;
+  }
+  return it->second.rgba.empty() ? nullptr : &it->second;
+}
+
+// Every style's pictures, on a thread of its own at the program's start. The game's main thread asks for them inside
+// its read of the pad (HudGlyphsTick): at the first change from a controller to the keyboard it opened some sixty files
+// one after the other there, and stood 1.35 s in the middle of a match while other programs kept the disk busy.
+void ReadPictures() {
+  const auto began = std::chrono::steady_clock::now();
+  const bool by_turns = bf::reborn::reads_by_turns(ExecutableDir());
+  int count = 0;
+  for (const char* set : {"keyboard", "xbox_series", "ps5", "ps2", "steam_deck", "xbox360"}) {
+    std::error_code error;
+    std::filesystem::directory_iterator it(ExecutableDir() / "glyphs" / set, error), end;
+    for (; !error && it != end; it.increment(error)) {
+      if (it->path().extension() != ".png") continue;
+      const std::u8string name = it->path().stem().u8string();
+      const std::string key = PictureKey(set, std::string(name.begin(), name.end()));
+      {
+        std::lock_guard lock(g_mutex);
+        if (g_pictures.count(key)) continue;
+      }
+      Picture p = ReadPicture(it->path(), by_turns);  // with nothing held
+      std::lock_guard lock(g_mutex);
+      g_pictures.emplace(key, std::move(p));
+      ++count;
+    }
+  }
+  g_read.store(true, std::memory_order_release);
+  REXLOG_INFO("BF prompts: {} pictures read ahead in {} ms", count,
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
 }
 
 // A key's picture name: the SDK's key names (rex/ui keybinds.cpp), a few as the set calls them.
@@ -262,12 +322,23 @@ bool Choose(const std::string& set, const std::string& button, bool seated, Choi
 // left clear on each side (18 Nov 2026, the user: "Press B to enter boat"'s round B was cut flat at its top, bottom and
 // sides): our pictures are trimmed to their edges, and the HUD shows a little less than the atlas's rectangle (the
 // game's own B leaves a pixel clear round it in its 26 pixels).
-void Draw(std::vector<uint8_t>& rgba, uint32_t width, const Rect& r, const Picture& p, int turns) {
+void Draw(std::vector<uint8_t>& rgba, uint32_t width, const Rect& r, const Picture& whole, int turns) {
   for (int y = r.y; y < r.y + r.h; ++y)
     for (int x = r.x; x < r.x + r.w; ++x) std::fill_n(&rgba[(size_t(y) * width + x) * 4], 4, uint8_t(0));
-  const int pw = turns & 1 ? p.h : p.w, ph = turns & 1 ? p.w : p.h;
   const float margin = 0.1f * float(std::min(r.w, r.h));
-  const float k = std::min((float(r.w) - 2 * margin) / pw, (float(r.h) - 2 * margin) / ph);
+  const auto fit = [&](const Picture& p) {
+    return std::min((float(r.w) - 2 * margin) / float(turns & 1 ? p.h : p.w),
+                    (float(r.h) - 2 * margin) / float(turns & 1 ? p.w : p.h));
+  };
+  // A larger picture is brought to its size first: four of its pixels for one of the atlas would leave the most out.
+  Picture small;
+  if (const float less = fit(whole); less < 1.0f) {
+    small.w = std::max(1, int(std::lround(float(whole.w) * less))), small.h = std::max(1, int(std::lround(float(whole.h) * less)));
+    small.rgba = bf::reborn::smaller_picture(whole.rgba, whole.w, whole.h, small.w, small.h);
+  }
+  const Picture& p = small.w ? small : whole;
+  const int pw = turns & 1 ? p.h : p.w, ph = turns & 1 ? p.w : p.h;
+  const float k = fit(p);
   const float dw = pw * k, dh = ph * k, ox = r.x + (r.w - dw) * 0.5f, oy = r.y + (r.h - dh) * 0.5f;
   auto texel = [&](int sx, int sy, int c) -> float {  // the picture turned by `turns` quarter turns clockwise
     sx = std::clamp(sx, 0, pw - 1), sy = std::clamp(sy, 0, ph - 1);
@@ -305,7 +376,7 @@ std::string StyleSet() {
   else if (v == "auto") v = PadFamily();  // the controller in use
   if (v == "ps3" || v == "ps2") return "ps2";  // King Kong's DualShock set
   if (v == "ps5" || v == "xbox_series" || v == "steam_deck" || v == "keyboard") return v;
-  return {};  // Xbox 360: the game's own pictures
+  return "xbox360";
 }
 
 // What the prompts show now, every atlas's buttons in the style for the seat: drawn again when it changes (a seat
@@ -512,13 +583,17 @@ std::string PromptKeyName(const char* row, const char* button) {
 
 bool LocalSeatedNow() { return g_seated.load(std::memory_order_relaxed); }  // fov.cpp: the vehicle's own field of view
 
-void InstallHudGlyphs() { native_x_renderer::SetTexturePatcher(&Patch); }
+void InstallHudGlyphs() {
+  native_x_renderer::SetTexturePatcher(&Patch);
+  if (!NotAhead()) std::thread(ReadPictures).detach();
+}
 
 // From the pad hook (auto_join.cpp), at each of the game's pad reads: whether the local soldier sits in a vehicle. What
 // the prompts show is checked at once when the seat changes and twice a second otherwise (a key, a remap or the style
 // changed in our menus); a change has NativeXRenderer offer the atlases again (D160).
 void HudGlyphsTick(bool seated) {
   using Clock = std::chrono::steady_clock;
+  if (!g_read.load(std::memory_order_acquire) && !NotAhead()) return;  // the style stays until the pictures are there
   static std::mutex mutex;
   std::unique_lock lock(mutex, std::try_to_lock);  // the game reads the pad from more than one thread
   if (!lock.owns_lock()) return;
@@ -537,11 +612,14 @@ void HudGlyphsTick(bool seated) {
   was_seated = seated, checked = now;
   g_seated.store(seated, std::memory_order_relaxed);
   std::string next;
+  const auto began = Clock::now();
   {
     std::lock_guard pictures(g_mutex);
     next = Shown(StyleSet(), seated);
   }
   if (next == shown) return;
+  REXLOG_INFO("BF prompts: the pictures chosen in {} ms",
+              std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count());
   shown = std::move(next);
   const std::string style = StyleSet();
   REXLOG_INFO("BF prompts: the game's atlases drawn again in the {} style{}", style.empty() ? "xbox360" : style,

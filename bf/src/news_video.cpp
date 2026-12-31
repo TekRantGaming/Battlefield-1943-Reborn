@@ -14,6 +14,10 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#if defined(BF_DEV_TOOLS)
+#include <shlwapi.h>  // ours: the tests' pictures
+#pragma comment(lib, "shlwapi")
+#endif
 
 #include <WebView2.h>
 
@@ -50,7 +54,8 @@ function onYouTubeIframeAPIReady() {
   if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return;
   player = new YT.Player('p', {
     width: '100%', height: '100%', videoId: id, host: 'https://www.youtube-nocookie.com',
-    playerVars: {autoplay: 1, mute: muted ? 1 : 0, playsinline: 1, rel: 0, origin: location.origin},
+    playerVars: {autoplay: 1, mute: muted ? 1 : 0, playsinline: 1, rel: 0, origin: location.origin,
+                 start: parseInt(q.get('from') || '0', 10), fs: q.get('fs') === '0' ? 0 : 1},
     events: {
       onReady: function (e) { if (muted) e.target.mute(); else e.target.unMute(); e.target.playVideo(); say('ready'); },
       onStateChange: function (e) { say('state ' + e.data); },
@@ -61,6 +66,28 @@ function onYouTubeIframeAPIReady() {
 // The player's state for the game's log (1 playing, 2 paused, 0 ended, 3 buffering; errors as YouTube numbers them).
 function say(what) {
   try { window.chrome.webview.postMessage(what + (player && player.isMuted ? (player.isMuted() ? ' muted' : ' sound on') : '')); } catch (e) {}
+}
+// Ours: where it is, four times a second, and what the menu's own buttons do.
+setInterval(function () {
+  if (!player || !player.getCurrentTime) return;
+  try { window.chrome.webview.postMessage('time ' + player.getCurrentTime() + ' ' + (player.getDuration() || 0) + ' ' + player.getPlayerState());
+    // The player loads its captions by itself, also after a jump: not while the menu says none.
+    if (captions === false && player.getOptions && (player.getOptions() || []).indexOf('captions') >= 0) player.unloadModule('captions');
+  } catch (e) {}
+}, 250);
+var captions = null;
+function bfPlay(on) { if (player && player.playVideo) { if (on) player.playVideo(); else player.pauseVideo(); } }
+function bfSeek(to) { if (player && player.seekTo) player.seekTo(to, true); }
+function bfVolume(to) { if (player && player.setVolume) player.setVolume(to); }
+function bfCaptions(on) {
+  captions = on;
+  if (!player || !player.loadModule) return;
+  if (!on) return player.unloadModule('captions');
+  player.loadModule('captions');
+  setTimeout(function () {
+    var all = player.getOption('captions', 'tracklist') || [];
+    if (all.length) player.setOption('captions', 'track', {languageCode: all[0].languageCode});
+  }, 700);
 }
 function bfMute(on) { muted = on; if (player && player.mute) { if (on) player.mute(); else player.unMute(); } }
 // No internet, or YouTube out of reach: the player's API never comes (the game shows its own message instead).
@@ -189,6 +216,8 @@ struct State {
   bool escape = false, refocus = false;
   std::filesystem::path page_dir;
   std::filesystem::path data_dir;
+  double begin = -1;  // ours: where the next one begins, and only then is it one of EXTRAS
+  VideoTime time;
 };
 State g;
 
@@ -201,6 +230,7 @@ void OpenOutside(const wchar_t* uri) {
   const std::string u = Narrow(uri);
   if (u.rfind("https://", 0) != 0) return;
   REXLOG_INFO("BF news video: {} opens in the browser", u);
+  if (const char* v = std::getenv("BF_DEV_NO_OPEN"); v && *v == '1') return;  // ours: tests: logged only, as the other links
   ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
@@ -215,7 +245,9 @@ void ReleaseView() {
 
 void Navigate() {
   if (!g.view) return;
-  const std::wstring url = std::wstring(kPageBase) + L"player.html?v=" + Wide(g.id) + L"&mute=" + (g.muted ? L"1" : L"0");
+  const std::wstring url = std::wstring(kPageBase) + L"player.html?v=" + Wide(g.id) + L"&mute=" + (g.muted ? L"1" : L"0") +
+                           (g.begin >= 0 ? L"&fs=0&from=" + std::to_wstring((long long)g.begin) : std::wstring());  // ours
+  g.time = {}, g.time.at = std::max(0.0, g.begin);
   const HRESULT hr = g.view->Navigate(url.c_str());
   g.shown_id = g.id, g.shown_muted = g.muted, g.ended = false, g.broken = false;
   REXLOG_INFO("BF news video: playing {} ({}{})", g.id, g.muted ? "muted" : "with sound", SUCCEEDED(hr) ? "" : ", the navigation failed");
@@ -296,6 +328,12 @@ void SetupView() {
         LPWSTR text = nullptr;
         if (SUCCEEDED(args->TryGetWebMessageAsString(&text)) && text) {
           const std::string said = Narrow(text);
+          if (said.rfind("time ", 0) == 0) {  // ours: not a line of the log each time
+            CoTaskMemFree(text);
+            char* end = nullptr;
+            g.time.at = std::strtod(said.c_str() + 5, &end), g.time.length = std::strtod(end, &end), g.time.state = int(std::strtod(end, nullptr));
+            return S_OK;
+          }
           REXLOG_INFO("BF news video: the player says: {}", said);
           CoTaskMemFree(text);
           // 0 ended, 2 paused, an error: no longer playing; 1 playing, 3 buffering: playing again.
@@ -442,6 +480,7 @@ void VideoShow(void* parent, const std::filesystem::path& cache_dir, const std::
 
 void VideoHide() {
   g.want = false;
+  g.begin = -1, g.time = {};  // ours
   if (g.ctl) {
     ReleaseView();
     REXLOG_INFO("BF news video: stopped");
@@ -456,6 +495,38 @@ void VideoSetMuted(bool muted) {
   auto* done = new Handler<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>([](HRESULT, LPCWSTR) { return S_OK; });
   g.view->ExecuteScript(muted ? L"bfMute(true)" : L"bfMute(false)", done);
   done->Release();
+}
+
+// Ours.
+static void Run(const std::wstring& script) {
+  if (!g.view) return;
+  auto* done = new Handler<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>([](HRESULT, LPCWSTR) { return S_OK; });
+  g.view->ExecuteScript(script.c_str(), done);
+  done->Release();
+}
+void VideoBeginAt(double seconds) { g.begin = seconds; }
+void VideoPlay(bool on) { Run(on ? L"bfPlay(true)" : L"bfPlay(false)"); }
+void VideoSeek(double seconds) { g.time.at = seconds, Run(L"bfSeek(" + std::to_wstring(seconds) + L")"); }
+void VideoVolume(int percent) { Run(L"bfVolume(" + std::to_wstring(std::clamp(percent, 0, 100)) + L")"); }
+void VideoCaptions(bool on) { Run(on ? L"bfCaptions(true)" : L"bfCaptions(false)"); }
+VideoTime VideoNow() {
+#if defined(BF_DEV_TOOLS)
+  // Tests: BF_DEV_VIDEO_SHOTS=<folder>: the view's own picture every 4 s. It is a window of its own, so no picture of ours has it.
+  static const char* const folder = std::getenv("BF_DEV_VIDEO_SHOTS");
+  static ULONGLONG last = 0;
+  static int number = 0;
+  if (folder && *folder && g.view && g.time.state >= 0 && GetTickCount64() - last > 4000) {
+    last = GetTickCount64();
+    IStream* to = nullptr;
+    const std::filesystem::path file = std::filesystem::path(folder) / ("video_" + std::to_string(++number) + ".png");
+    if (SUCCEEDED(SHCreateStreamOnFileEx(file.c_str(), STGM_CREATE | STGM_WRITE, FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &to))) {
+      auto* done = new Handler<ICoreWebView2CapturePreviewCompletedHandler, HRESULT>([to](HRESULT) { return to->Release(), S_OK; });
+      g.view->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, to, done);
+      done->Release();
+    }
+  }
+#endif
+  return g.time;
 }
 
 bool VideoShowing() { return g.ctl && g.visible; }
@@ -476,6 +547,12 @@ bool VideoAvailable() { return false; }
 void VideoShow(void*, const std::filesystem::path&, const std::string&, float, float, float, float, float, float, bool) {}
 void VideoHide() {}
 void VideoSetMuted(bool) {}
+void VideoBeginAt(double) {}  // ours, and the next five
+void VideoPlay(bool) {}
+void VideoSeek(double) {}
+void VideoVolume(int) {}
+void VideoCaptions(bool) {}
+VideoTime VideoNow() { return {}; }
 bool VideoShowing() { return false; }
 bool VideoPlaying() { return false; }
 bool VideoFailed() { return false; }

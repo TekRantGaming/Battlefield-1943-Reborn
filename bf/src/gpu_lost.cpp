@@ -16,6 +16,8 @@
 
 #include <rex/logging.h>
 
+#include <bf/reborn/message_box.h>
+
 #include <native_x_renderer/native_x_renderer.h>
 
 #include "lang.h"
@@ -69,7 +71,7 @@ void WatchGpuDeviceLoss(std::function<void(std::function<void()>)> in_ui, std::f
         MessageBoxW(nullptr, Wide(TR(kText)).c_str(), Wide(TR(kTitle)).c_str(),
                     MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
 #else
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TR(kTitle), TR(kText), nullptr);
+        if (bf::reborn::can_show_a_box()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TR(kTitle), TR(kText), nullptr);
 #endif
       }
       REXLOG_INFO("BF GPU: closing after the lost device");

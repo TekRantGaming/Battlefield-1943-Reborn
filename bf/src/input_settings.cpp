@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <cmath>
@@ -32,10 +33,17 @@
 #include <vector>
 
 #include "benchmark.h"
+
+namespace bf1943 {
+bool RumbleBelongs();  // auto_join.cpp
+}
 #include "input_device.h"
 #include "seat_info.h"
 #include "compat/sdk_module.h"
 #include "vehicle_binds.h"
+#include <bf/reborn/pads_now.h>
+#include <bf/reborn/stick_look.h>
+#include <bf/reborn/exports.h>
 #include <rex/cvar.h>
 #include <rex/input/mnk/mnk_input_driver.h>
 #include <rex/logging.h>
@@ -72,6 +80,13 @@ double VehicleCameraGain() {
 // Original by default: the game's own feel (TekRantGaming, 5 Nov); Modern is a choice.
 REXCVAR_DEFINE_BOOL(bf_camera_modern, false, "BF1943/Controls", "Camera response: true Modern, false Original");
 REXCVAR_DEFINE_DOUBLE(bf_deadzone, 0.0, "BF1943/Controls", "Stick dead zone, 0 to 40 (%)");
+// Ours (docs/r2d/controller.md of the decomp): the right stick read for each frame, with dead zones, curve and speeds of its
+// own (look.cpp). Classic is everything above, as the Xbox 360 had it.
+REXCVAR_DEFINE_BOOL(bf_controller_reborn, true, "BF1943/Controls", "Controller input: true Reborn, false Classic");
+REXCVAR_DEFINE_DOUBLE(bf_stick_inner, 8.0, "BF1943/Controls",
+                      "Reborn controller input: the right stick's dead zone round its centre, 0 to 40 (%)");
+REXCVAR_DEFINE_DOUBLE(bf_stick_outer, 3.0, "BF1943/Controls",
+                      "Reborn controller input: the right stick counts as pushed all the way this far from its edge, 0 to 30 (%)");
 REXCVAR_DEFINE_BOOL(bf_invert_rs_x, false, "BF1943/Controls", "Camera horizontal inverted");
 REXCVAR_DEFINE_BOOL(bf_invert_rs_y, false, "BF1943/Controls", "Camera vertical inverted");
 REXCVAR_DEFINE_BOOL(bf_invert_ls_x, false, "BF1943/Controls", "Left stick X inverted");
@@ -141,12 +156,7 @@ constexpr ButtonName kButtons[] = {
 namespace {
 
 PPCFunc* RuntimeExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  return ::bf::reborn::original_export(name);
 }
 
 uint32_t BitOf(const std::string& name) {
@@ -234,14 +244,28 @@ void Stick(uint8_t* x, uint8_t* y, double scale, bool invert_x, bool invert_y) {
 // 0x82AB3500, then the rest rescaled from its edge).
 constexpr double kGameDeadzone = 0.15;
 
+// Ours: the push of a stick after the Reborn controller input's dead zones.
+bf::reborn::Push RebornPush(double x, double y) {
+  return bf::reborn::shaped({x, y}, std::clamp(REXCVAR_GET(bf_stick_inner), 0.0, 40.0) / 100.0,
+                            std::clamp(REXCVAR_GET(bf_stick_outer), 0.0, 30.0) / 100.0);
+}
+// What to send so that the game's own dead zone on each axis gives `a`.
+double ThroughGameDeadzone(double a) {
+  return a == 0 ? 0.0 : std::copysign(kGameDeadzone + std::fabs(a) * (1.0 - kGameDeadzone), a);
+}
+std::atomic<int> g_look_axes[4] = {0, 1, 2, 3};  // the seat's stick remapping at the game's last read, for LookStickNow
+
 // The right stick. Modern: one dead zone for the push's length (the game's 0.15 plus Stick deadzone), the rest
 // rescaled, then each axis set so that after the game's own per axis dead zone the game reads exactly that vector;
 // the game's aim curve already follows the push's length (sub_822B0B18), so every direction turns the same way.
 // Original: the game's per axis dead zone as on the Xbox 360, with Stick deadzone added per axis.
-void CameraStick(uint8_t* x, uint8_t* y, bool invert_x, bool invert_y) {
+void CameraStick(uint8_t* x, uint8_t* y, bool invert_x, bool invert_y, bool reborn) {
   double fx = Load16(x) / 32767.0, fy = Load16(y) / 32767.0;
   const double extra = std::clamp(REXCVAR_GET(bf_deadzone), 0.0, 40.0) / 100.0;
-  if (REXCVAR_GET(bf_camera_modern)) {
+  if (reborn) {  // ours: the game reads the very push that turns the view
+    const bf::reborn::Push push = RebornPush(fx, fy);
+    fx = ThroughGameDeadzone(push.x), fy = ThroughGameDeadzone(push.y);
+  } else if (REXCVAR_GET(bf_camera_modern)) {
     const double m = std::min(std::hypot(fx, fy), 1.0), dz = kGameDeadzone + extra;
     if (m <= dz) {
       fx = fy = 0;
@@ -279,6 +303,7 @@ bool g_aim_from_key = false;  // the aim's last press came from the keyboard or 
 // back where it was, so the keys keep their own binds.
 void AxisRemap(uint8_t* gamepad) {
   const std::array<int, 4>& axes = Tables().axes[size_t(ActiveBindSet())];
+  for (int a = 0; a < 4; ++a) g_look_axes[a].store(axes[size_t(a)], std::memory_order_relaxed);
   if (axes[0] == 0 && axes[1] == 1 && axes[2] == 2 && axes[3] == 3) return;
   const int mnk[4] = {rex::input::mnk::LastKeyLeftStick(false), rex::input::mnk::LastKeyLeftStick(true),
                       rex::input::mnk::LastKeyRightStick(false), rex::input::mnk::LastKeyRightStick(true)};
@@ -413,6 +438,23 @@ void LogInputSettings() {
               REXCVAR_GET(mnk_mode) ? "on" : "off", REXCVAR_GET(mnk_mouse) ? "on" : "off");
 }
 
+// Ours, for look.cpp: the push that looks around on foot, of the controller as it is now, through all the settings that
+// the game's own read of it goes through (the remapping, the inverted axes, the game's own layout and Vertical look).
+bool GameLookInverted();  // game_menu.cpp
+bool GameLookOnLeft();
+bool LookStickNow(const bf::reborn::PadNow& pad, bf::reborn::Push& out) {
+  const bool left = GameLookOnLeft();
+  double axis[2];
+  for (int i = 0; i < 2; ++i) {
+    const int from = g_look_axes[(left ? 0 : 2) + i].load(std::memory_order_relaxed);
+    axis[i] = from < 0 ? 0.0 : (from >= 4 ? -pad.sticks[from - 4] : pad.sticks[from]) / 32767.0;
+  }
+  out = RebornPush(axis[0], axis[1]);
+  if (left ? REXCVAR_GET(bf_invert_ls_x) : REXCVAR_GET(bf_invert_rs_x)) out.x = -out.x;
+  if ((left ? REXCVAR_GET(bf_invert_ls_y) : REXCVAR_GET(bf_invert_rs_y)) != GameLookInverted()) out.y = -out.y;
+  return out.x != 0.0 || out.y != 0.0;
+}
+
 void ApplyControllerSettings(uint8_t* gamepad, bool menu_open, bool seated) {
   if (menu_open) {
     g_aim_raised = g_aim_was_down = false;
@@ -458,7 +500,12 @@ void ApplyControllerSettings(uint8_t* gamepad, bool menu_open, bool seated) {
   // Sticks: left (move), then right (camera). The camera sensitivity scales the turn itself (look.cpp); the mouse
   // has its own vertical setting there.
   Stick(gamepad + 4, gamepad + 6, 1.0, REXCVAR_GET(bf_invert_ls_x), REXCVAR_GET(bf_invert_ls_y));
-  CameraStick(gamepad + 8, gamepad + 10, REXCVAR_GET(bf_invert_rs_x), REXCVAR_GET(bf_invert_rs_y));
+  // In a plane the two axes are two controls, the throttle and the rudder: no round dead zone there.
+  SeatInfo stick_seat;
+  const bool plane = seated && LocalSeat(stick_seat) &&
+                     (stick_seat.kind == SeatKind::kPlane || stick_seat.kind == SeatKind::kBomber);
+  CameraStick(gamepad + 8, gamepad + 10, REXCVAR_GET(bf_invert_rs_x), REXCVAR_GET(bf_invert_rs_y),
+              REXCVAR_GET(bf_controller_reborn) && !plane);
   // In a vehicle's seat, under 100%: the right stick itself scaled.
   if (const double gain = seated ? VehicleCameraGain() : 0.0; gain > 0.0 && gain < 1.0) {
     for (uint8_t* axis : {gamepad + 8, gamepad + 10}) {
@@ -488,7 +535,17 @@ extern "C" REX_FUNC(__imp__XamInputSetState) {
     bf1943::input_device::FilterRumble(ctx.r3.u32, s[0], s[1]);
     // None during a benchmark (TekRantGaming, 18 Dec 2026: "during a benchmark there should be no controler
     // vibrations sent"): its explosions and shells would shake a controller left on the desk all run.
-    if (bf1943::benchmark::Running()) s[0] = s[1] = 0;
+    // Ours: nor for the game behind our menus, a loading screen or the end of a match.
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_RUMBLE=1 (tests): the first of each second, and whether it reaches the controller.
+    static const bool told = std::getenv("BF_DEV_RUMBLE") != nullptr;
+    static auto next = std::chrono::steady_clock::time_point{};
+    if (const auto now = std::chrono::steady_clock::now(); told && (s[0] || s[1]) && now >= next) {
+      next = now + std::chrono::seconds(1);
+      REXLOG_INFO("BF rumble: {} {}: {}", s[0], s[1], bf1943::RumbleBelongs() ? "to the controller" : "held back");
+    }
+#endif
+    if (bf1943::benchmark::Running() || !bf1943::RumbleBelongs()) s[0] = s[1] = 0;
     for (int i = 0; i < 2; ++i) v[i * 2] = uint8_t(s[i] >> 8), v[i * 2 + 1] = uint8_t(s[i]);
   }
   if (original) original(ctx, base);

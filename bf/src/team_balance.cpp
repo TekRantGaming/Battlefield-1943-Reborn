@@ -37,6 +37,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,7 @@
 #include "diagnostics.h"
 #include "guest_readable.h"
 #include "player_limits.h"
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DEFINE_BOOL(bf_team_balance, false, "BF1943/Server",
@@ -177,11 +179,11 @@ std::string JsonText(const std::string& s) {
 void Event(const std::string& kind, const std::string& name, int team, int to, int n1, int n2) {
   const std::string path = REXCVAR_GET(bf_balance_events);
   if (path.empty()) return;
-  std::ofstream f(path, g.file_started ? std::ios::app : std::ios::trunc);
-  g.file_started = true;
-  if (!f) return;
+  std::ostringstream f;
   f << "{\"seq\": " << ++g.seq << ", \"kind\": " << JsonText(kind) << ", \"name\": " << JsonText(name)
     << ", \"team\": " << team << ", \"to\": " << to << ", \"us\": " << n1 << ", \"japan\": " << n2 << "}\n";
+  bf::reborn::tick_files::append_text(path, f.str(), !g.file_started);
+  g.file_started = true;
 }
 
 // The game's own move of a player to `to` (sub_8239A418's order: no team, no squad, then the pick with a squad and the

@@ -47,6 +47,7 @@
 #include "xmas_boss.h"
 #include "xmas_coral.h"
 #include "xmas_presents.h"
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
@@ -288,15 +289,7 @@ void WriteMatchProgress(uint8_t* base) {
   std::snprintf(line, sizeof(line), "%s %d %.0f\n", progress, int(std::lround(LimitSeconds() / 60.0)),
                 std::ceil(double(g_seconds_left.load())));
   if (written == line) return;
-  const std::filesystem::path file = dir / "match.txt", tmp = dir / "match.txt.new";
-  {
-    std::ofstream f(tmp, std::ios::trunc);
-    if (!f) return;
-    f << line;
-  }
-  std::error_code ec;
-  std::filesystem::rename(tmp, file, ec);
-  if (ec) return;
+  if (!bf::reborn::tick_files::write_text(dir / "match.txt", line)) return;
   written = line;
   if (logged == progress) return;
   logged = progress;
@@ -304,8 +297,92 @@ void WriteMatchProgress(uint8_t* base) {
               g_round.load(), left * 100, found);
 }
 
+bool RotationChanging();             // ours: server_rotation.cpp
+void RotationNextNow();              // ours: server_rotation.cpp
+bool RequestMapSkip(const std::string& who);
+
+// Ours: a match's admin ends the match (F9, "Skip to the next map"): it ends as at the time limit, the team with fewer
+// tickets loses, equal ones are a draw. The rotation then loads its next map with everybody in it, as after any round.
+// Asked by the host in this program (gm_host.cpp), or by gmhost.py in <user data>/skip_map.txt ("<number> <who>").
+namespace {
+std::atomic<bool> g_skip_wanted{false}, g_skip_coming{false};
+Clock::time_point g_skip_at{};  // (the server's thread only, as all below)
+bool g_skip_forced = false;
+
+void SkipFile() {
+  static Clock::time_point looked{};
+  static bool first = true;
+  static std::string seen;
+  if (Clock::now() - looked < std::chrono::milliseconds(500)) return;
+  looked = Clock::now();
+  const std::filesystem::path dir = REXCVAR_GET(user_data_root);
+  if (dir.empty()) return;
+  const std::string now = bf::reborn::tick_files::read(dir / "skip_map.txt");
+  if (now == seen && !first) return;
+  const bool old = first;  // (what lies there as the server starts was for its earlier run)
+  first = false, seen = now;
+  if (!old && !now.empty()) RequestMapSkip("the host");
+}
+
+void SkipTick(PPCContext& ctx, uint8_t* base) {
+  SkipFile();
+  if (g_skip_coming && !g_skip_wanted && !g_skip_forced && !RotationChanging() &&
+      Clock::now() - g_skip_at > std::chrono::seconds(8)) {
+    g_skip_forced = true;
+    REXLOG_WARN("BF match rules: the skipped match did not end by its tickets: the next map at once");
+    RotationNextNow();
+  }
+  if (!g_skip_wanted.exchange(false)) return;
+  g_skip_at = Clock::now(), g_skip_forced = false;
+  std::vector<uint32_t> counters;
+  {
+    std::lock_guard lock(g.mutex);
+    if (g.running) counters = g.counters;
+    g.ended = true;
+  }
+  // The Christmas event's rounds end by their own rules.
+  if (xmas_boss::SkipRound(ctx, base) || xmas_coral::TimeUp(ctx, base) || xmas_presents::TimeUp(ctx, base)) return;
+  struct Left {
+    uint32_t counter;
+    float tickets;
+  };
+  std::vector<Left> live;
+  for (uint32_t c : counters)
+    if (Load32(base, c) == kCounterVtable && Load32(base, c + 140) == 0) live.push_back({c, LoadF(base, c + 132)});
+  if (live.empty()) {
+    g_skip_forced = true;
+    REXLOG_INFO("BF match rules: the match is skipped before it ran: the next map at once");
+    return RotationNextNow();
+  }
+  float fewest = live[0].tickets, most = live[0].tickets;
+  for (const Left& l : live) fewest = std::min(fewest, l.tickets), most = std::max(most, l.tickets);
+  REXLOG_INFO("BF match rules: the match is skipped at {:.0f} to {:.0f} tickets{}", most, fewest,
+              fewest == most ? ": a draw" : "");
+  bf1943::ctf::AllowTicketChange(true);
+  for (const Left& l : live) {
+    if (l.tickets != fewest) continue;
+    PPCContext call = ctx;
+    call.r3.u64 = l.counter;
+    call.f1.f64 = 0.0;
+    sub_82335388(call, base);
+  }
+  bf1943::ctf::AllowTicketChange(false);
+}
+}  // namespace
+
+bool MapSkipComing() { return g_skip_coming.load() || RotationChanging(); }
+bool RequestMapSkip(const std::string& who) {
+  if (RotationChanging() || g_skip_coming.exchange(true)) return false;
+  g_skip_wanted = true;
+  REXLOG_INFO("BF match rules: {} skips this match", who.empty() ? "an admin" : who);
+  return true;
+}
+bool MapSkipped() { return g_skip_coming.load(); }
+void MapSkipDone() { g_skip_coming = false; }
+
 // The server's tick (server_rotation.cpp): the time limit, and the round's progress for the host.
 void MatchRulesTick(PPCContext& ctx, uint8_t* base) {
+  SkipTick(ctx, base);
   WriteMatchProgress(base);
   const double limit = LimitSeconds();
   std::vector<uint32_t> counters;

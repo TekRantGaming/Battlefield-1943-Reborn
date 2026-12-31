@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <list>
@@ -87,7 +88,11 @@ bool DecodeMp3(const fs::path& path, Clip& out) {
       const int used = av_parser_parse2(parser, ctx, &pkt, &pkt_size, data, left, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
       if (used < 0) break;
       data += used, left -= used;
-      if (pkt_size > 0) {
+      if (pkt_size > 2 && std::memcmp(pkt, "ID3", 3) == 0) {
+        // The parser gives the file's tag and the frame behind it, the encoder's notes, as one piece. The decoder
+        // refuses it with an error, and it holds no sound: 24 ms of silence.
+        REXLOG_INFO("BF voice: {}: its tag is passed over", path.filename().string());
+      } else if (pkt_size > 0) {
         packet->data = pkt, packet->size = pkt_size;
         if (avcodec_send_packet(ctx, packet) == 0) take();
       }

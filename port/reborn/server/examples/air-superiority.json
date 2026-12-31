@@ -1,0 +1,15 @@
+// Air Superiority: everybody flies. Coral Sea is the original map for it, and the three islands have it too.
+// Copy this file beside the manager, or into its data folder, and name it server.json.
+{
+  "region": "",
+  "servers": [
+    {
+      "name": "My Air Superiority server",
+      "description": "Planes only",
+      "port": 18300,
+      "maps": ["coral", "wake-air", "guadalcanal-air", "iwo-air"],
+      "max_players": 24,
+      "bots": 16                      // bots fly here
+    }
+  ]
+}

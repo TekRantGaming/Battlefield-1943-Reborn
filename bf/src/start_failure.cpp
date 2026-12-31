@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -38,8 +39,13 @@ extern char** environ;
 
 #include <fmt/format.h>
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/rex_app.h>
+
+#include <bf/reborn/message_box.h>
+#include <bf/reborn/player_file.h>
+#include <bf/reborn/shortcut_keys.h>
 
 #include "lang.h"
 
@@ -115,6 +121,8 @@ uint16_t PadButtons() {
 }
 
 [[noreturn]] void Leave(int exit_code) {
+  bf::reborn::shortcut_keys().back();  // Windows' own setting: this end closes no window
+  bf::reborn::finish_player_files(std::chrono::seconds(10));
   rex::FlushLogging();
   std::_Exit(exit_code);
 }
@@ -143,15 +151,26 @@ void TellStartFailure(rex::SelfQuitCause cause, const char* reason, double since
       break;
     case SelfQuitCause::kInitFailed:
       what = N_("Battlefield 1943 Reborn could not start.\n\nIts window or graphics could not be set up.");
+      if (rex::NoGraphicsCard())
+        what = N_("Battlefield 1943 Reborn could not start.\n\nIt found no graphics card that it can use. Install the "
+                  "newest driver for your graphics card from NVIDIA, AMD or Intel: the game needs Vulkan 1.1 or newer.");
       break;
     case SelfQuitCause::kGuestExited:
       // A game that ran and then ended is no failure to start: only one that ended while it was starting.
       if (!(since_launch >= 0 && since_launch < 45.0)) return;
       what = N_("The game closed by itself while it was starting.");
       break;
+    case SelfQuitCause::kDataUnreadable:  // at any time: the Xbox showed its disc error
+      what = N_("Battlefield 1943 had to close.\n\nIt could not read one of the game's files. Your game files may be "
+                "incomplete or damaged.");
+      break;
   }
   // The box in the player's language (TR); `what` stays English for the log.
   std::string text = TR(what);
+  if (cause == SelfQuitCause::kDataUnreadable) {  // the setup asks for the package when the folder is not there
+    const std::string game = Utf8(rex::cvar::GetFlagByName("game_data_root"));
+    text += "\n\n" + TRF("To set the game up again, rename this folder and start once more:\n{}", game);
+  }
   if (!log.empty()) text += "\n\n" + TRF("The log has the details:\n{}", Utf8(log));
   text += "\n\n";
   text += TR("If this keeps happening, send us that file: Report an issue on the main menu has our Discord.");
@@ -171,6 +190,12 @@ void TellStartFailure(rex::SelfQuitCause cause, const char* reason, double since
     }
   }
 #endif
+  // On Linux without a screen (a server by hand, SSH) SDL's box is a crash: the words go to the terminal then.
+  if (!bf::reborn::can_show_a_box()) {
+    std::fprintf(stderr, "%s\n", text.c_str());
+    REXLOG_WARN("BF start failure: there is no screen for a message box");
+    return;
+  }
   text += "\n\n";
   text += TR("On a controller: A closes this, X shows the log.");
 

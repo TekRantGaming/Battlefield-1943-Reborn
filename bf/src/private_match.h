@@ -19,6 +19,7 @@ struct PrivateMatchOptions {
   // for this network's players, with no internet: nothing is registered with the main backend, no router is asked.
   bool lan = false;
   bool local = false;  // with lan: its backend answers this PC only (the map editor app's match, nobody else joins)
+  bool offline = false;  // ours, with local: a match of the player's own against bots, so its career counts
   std::string careers_backend;  // with lan: the main backend's registry, where its players' careers are (careers.h)
   int lan_port = 0;    // with lan: its backend's FESL port (lan_backend.cpp bf_lan_backend_port); 0: 18241
   bool listed = false;  // Online: shown in everybody's server browser (Community), not only joined by its address
@@ -56,6 +57,9 @@ struct PrivateMatchOptions {
   // Capture the Flag (ctf.cpp, D322): the match's mode ("ctf"; empty: each level's own) and the captures that win.
   std::string mode;
   int captures = 3;
+  // Ours: the Christmas event (christmas_host.h). `maps`, `size` and `bots` are taken, the event brings the rest: its
+  // mode on each of its four maps, its world and its weather. No maps: all four in turn.
+  bool christmas = false;
   // The map editor's match (map_editor.cpp): the server reads this game's maps folder and takes the editor's reload
   // requests from its control folder. Empty: an ordinary match.
   std::string maps_dir, editor_control;
@@ -71,6 +75,7 @@ struct PrivateMatchStatus {
   bool running = false;  // our server process is alive
   std::string state;     // the host's: starting, registered, no backend, port in use, refused, reconnecting; "" none yet
   std::string gid, address, map, why;
+  std::string round_time;  // ours: Reborn Operations' round now: "night", "dawn", "plain"; else empty
   std::string reachable;  // "true", "false" or "null" (not known yet)
   int players = 0;
   uint16_t port = 0;  // the UDP port players reach it on

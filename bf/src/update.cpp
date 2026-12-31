@@ -33,6 +33,9 @@ extern char** environ;
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
+#include <bf/reborn/split_screen.h>  // ours (RestartSelf)
+#include <bf/reborn/player_file.h>
+#include <bf/reborn/second_start.h>
 
 #include "http.h"
 #include "lang.h"
@@ -57,6 +60,7 @@ namespace {
 constexpr const char* kCouldNotCheck = N_("Could not check for updates.");
 constexpr const char* kUpToDate = "Up to date";
 constexpr const char* kFromRecompLauncher = N_("Updates come from RecompLauncher.");
+constexpr const char* kNoFeed = N_("This build does not look for updates.");
 constexpr const char* kDownloadFailed =
     N_("The download failed. Check your internet connection; it tries again later.");
 constexpr const char* kDamaged = N_("The download did not pass its check, so nothing was changed.");
@@ -253,12 +257,12 @@ bool Unzip(const fs::path& zip, const fs::path& into) {
 #endif
 
 #if defined(_WIN32)
-bool RunAndWait(std::wstring command) {
+bool RunAndWait(std::wstring command, const std::wstring& folder) {
   STARTUPINFOW si{sizeof(si)};
   si.dwFlags = STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
   PROCESS_INFORMATION pi{};
-  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, folder.c_str(), &si, &pi))
     return false;
   WaitForSingleObject(pi.hProcess, INFINITE);
   DWORD code = 1;
@@ -268,11 +272,12 @@ bool RunAndWait(std::wstring command) {
   return code == 0;
 }
 
-bool Untar(const fs::path& zip, const fs::path& into) {
+// Windows' tar.exe reads its command line in the system's code page and opens no path with a letter outside it: the whole
+// path has the player's user name. So it runs in the folder (ours) and gets the two short names there.
+bool Untar(const fs::path& work) {
   wchar_t system_dir[MAX_PATH];
   GetSystemDirectoryW(system_dir, MAX_PATH);  // Windows 10 and 11 include tar.exe
-  return RunAndWait(L"\"" + std::wstring(system_dir) + L"\\tar.exe\" -xf \"" + zip.wstring() + L"\" -C \"" +
-                    into.wstring() + L"\"");
+  return RunAndWait(L"\"" + std::wstring(system_dir) + L"\\tar.exe\" -xf update.zip -C files", work.wstring());
 }
 
 // The release zip unpacked into work/files: `root` is the folder holding bf1943.exe nearest the top.
@@ -280,7 +285,10 @@ bool Unpack(const fs::path& work, fs::path& root, std::string& why) {
   std::error_code ec;
   fs::remove_all(work / "files", ec);
   fs::create_directories(work / "files", ec);
-  if (!Untar(work / "update.zip", work / "files")) return why = kUnpackFailed, false;
+  if (!Untar(work)) {
+    REXLOG_WARN("BF update: tar.exe did not unpack {}", Utf8(work / "update.zip"));
+    return why = kUnpackFailed, false;
+  }
   root.clear();
   size_t depth = SIZE_MAX;
   for (auto& e : fs::recursive_directory_iterator(work / "files", ec)) {
@@ -378,7 +386,11 @@ void Check() {
   if (!dev) {
     const std::string feed = REXCVAR_GET(bf_update_feed);
     std::vector<uint8_t> data;
-    if (feed.empty() || !HttpGet(feed, data, nullptr, nullptr, 20000)) {
+    if (feed.empty()) {
+      REXLOG_INFO("BF update: no update address: nothing is looked for");
+      return SetState(State::kNone, TR(kNoFeed));
+    }
+    if (!HttpGet(feed, data, nullptr, nullptr, 20000)) {
       REXLOG_INFO("BF update: no answer from {}", feed);
       return SetState(State::kNone, TR(kCouldNotCheck));
     }
@@ -541,6 +553,7 @@ void Install() {
   }
   fs::permissions(tmp, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
                            fs::perms::others_exec, ec);
+  bf::reborn::to_the_disk(tmp);  // ours: a power cut a moment later leaves the old one or the new one, whole
   fs::rename(tmp, target, ec);
   if (ec) {
     REXLOG_WARN("BF update: could not rename {} over {}: {}", Utf8(tmp), Utf8(target), ec.message());
@@ -549,6 +562,7 @@ void Install() {
     return SetState(State::kFailed,
                     TR("Could not replace the AppImage with the new version, so nothing was changed."));
   }
+  bf::reborn::name_to_the_disk(target);
   fs::remove(ready, ec);
   setenv("BF_UPDATED_TO", version.c_str(), 1);  // a Flatpak's launcher notes the version it now starts (SpawnSelf)
 #endif
@@ -570,6 +584,12 @@ void Finish(const fs::path& state_file) {
   const std::string passed = Sha256Of(text.data(), text.size()) + "\n" + Utf8(exe_dir) + "\n";
   if (ReadText(state_file) == passed) return;
   auto remember = [&] {
+    // Ours: what was read here came from memory, and the disk may not have it yet. Without this a PC whose power goes now has
+    // files full of zeros, and no later start looks at them again.
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    if (const auto listed = ParseManifest(text))
+      for (const auto& f : listed->files) bf::reborn::to_the_disk(PathOf(exe_dir, f.path));
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
     fs::create_directories(state_file.parent_path(), ec);
     std::ofstream(state_file, std::ios::binary | std::ios::trunc) << passed;
   };
@@ -589,7 +609,12 @@ void Finish(const fs::path& state_file) {
     const auto removed = RetireFiles(exe_dir, *retired, *list, keep, log);
     if (!removed.empty()) REXLOG_INFO("BF files check: {} retired files removed", removed.size());
   }
-  const auto needed = MissingOrWrong(exe_dir, *list, keep, kCheapHashLimit);
+  // Every file is read whole, not only those up to 4 MB: a font, the bots' maps or the program itself with a wrong byte is
+  // found too. That is 263 MB, 2 s from memory, once for each version. The thread's work and its reads give way to the
+  // game's meanwhile, so nobody waits for them; the look for a newer version comes after it.
+  SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+  const auto needed = MissingOrWrong(exe_dir, *list, keep, UINT64_MAX);
+  SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
   if (needed.empty()) {
     REXLOG_INFO("BF files check: all {} files of v{} are in place", list->files.size(), BfVersion());
     remember();
@@ -597,6 +622,16 @@ void Finish(const fs::path& state_file) {
   }
   std::string names;
   for (size_t i = 0; i < needed.size() && i < 8; ++i) names += (i ? ", " : "") + needed[i];
+  bool fetched = !REXCVAR_GET(bf_update_feed).empty();
+#if defined(BF_DEV_TOOLS)
+  fetched = fetched || DevUpdateZip();
+#endif
+  if (!fetched) {  // nothing to download from: the menu says so (game_menu_launcher.inc, DamagedFiles)
+    REXLOG_WARN("BF files check: {} files missing or wrong ({}{}), and no update address to fetch them from", needed.size(),
+                names, needed.size() > 8 ? ", ..." : "");
+    g_status.damaged = int(needed.size());
+    return;
+  }
   REXLOG_INFO("BF files check: {} files missing or wrong ({}{}): downloading v{} again", needed.size(), names,
               needed.size() > 8 ? ", ..." : "", BfVersion());
   {  // A folder it cannot write to would mean downloading the release at every start for nothing.
@@ -715,6 +750,7 @@ void SetProtectedFolders(std::vector<fs::path> folders) {
 }
 
 void StartInBackground(const fs::path& state_file) {
+  if (bf::reborn::split_screen::second()) return;  // ours: the first game updates
   if (g_working.exchange(true)) return;
   std::thread([state_file] {
     Finish(state_file);
@@ -724,6 +760,7 @@ void StartInBackground(const fs::path& state_file) {
 }
 
 void CheckInBackground() {
+  if (bf::reborn::split_screen::second()) return;  // ours: the first game updates
   if (g_working.exchange(true)) return;
   const int s = g_status.state;
   if (s == int(State::kChecked) || s == int(State::kInstalling) || s == int(State::kInstalled)) {
@@ -737,6 +774,7 @@ void CheckInBackground() {
 }
 
 void InstallInBackground() {
+  if (bf::reborn::split_screen::second()) return;  // ours: the first game updates
   if (g_status.state != int(State::kChecked) || g_working.exchange(true)) return;
   std::thread([] {
     Install();
@@ -766,6 +804,9 @@ bool RelaunchSelf() {
 }
 
 bool RestartSelf() {
+  if (bf::reborn::split_screen::starts_again()) return true;  // ours: the second player's game is started by the first
+  bf::reborn::finish_player_files(std::chrono::seconds(10));  // ours: the program that starts reads the settings
+  bf::reborn::give_way_to_the_next_start();                   // ours: it waits until this one has ended
 #if defined(_WIN32)
   // The program file by its path (the command line's first word can be relative), the same command line and folder.
   wchar_t exe[MAX_PATH];
@@ -824,11 +865,7 @@ void CleanUpAfterUpdate() {
     lists.push_back(self);
     for (int attempt = 0; attempt < 20; ++attempt) {
       int left = 0;
-      for (const auto& m : lists) {
-        RemoveOldCopies(exe_dir, m);
-        std::error_code ec;
-        for (const auto& f : m.files) left += fs::exists(fs::path(PathOf(exe_dir, f.path)) += ".old", ec);
-      }
+      for (const auto& m : lists) left += RemoveOldCopies(exe_dir, m);
       if (!left) return;
       std::this_thread::sleep_for(std::chrono::seconds(1));
     }
@@ -876,8 +913,8 @@ bool PrepareShadersAfterUpdate(const fs::path& cache_root, const std::string& pr
   // forward has to automatically wipe everyone's shaders and rebuild them"). Until v0.4.7 King Kong's rule kept the
   // cache and made every pipeline again over it. Deleted here, at the start, before PrepareShaders writes this
   // version's list and before the renderer opens its storage:
-  // - native_x_renderer: the renderer's storage (5841097E.pipelines: the shaders and pipelines of this version's list
-  //   and those learned in play) and DiligentCore's pipeline cache beside it (5841097E.vkcache, the driver's binaries);
+  // - renderer: the renderer's storage (5841097E.pipelines: the shaders and pipelines of this version's list and those
+  //   learned in play) and its pipeline caches beside it (5841097E.vkcache and .weather.vkcache, the driver's binaries);
   // - shaders: the prepared shaders (shareable/5841097E.xsh and the preparation's marker, so they are prepared again).
   // Two markers say which version the cache was made by, and either one differing deletes it:
   // - the settings' shaders_prepared_for (written once the shader page has compiled them all);
@@ -886,7 +923,7 @@ bool PrepareShadersAfterUpdate(const fs::path& cache_root, const std::string& pr
   // The shader page then compiles every pipeline of this version's list from nothing. A page left before its end keeps
   // the old settings marker, so the next start is an update again; the cache is not deleted twice for one version
   // (cleared-for.txt), so that start goes on over what this version made.
-  const fs::path nxr = cache_root / "native_x_renderer";
+  const fs::path nxr = cache_root / "renderer";
   const fs::path shaders = cache_root / "shaders";
   const fs::path cleared = nxr / "cleared-for.txt";
   const fs::path stamp = cache_root / "shaders-version.txt";
@@ -907,7 +944,7 @@ bool PrepareShadersAfterUpdate(const fs::path& cache_root, const std::string& pr
   const bool have_nxr = fs::exists(nxr / "5841097E.pipelines", ec), have_shaders = fs::exists(shaders, ec);
   const bool cache_there = fs::exists(nxr, ec) || have_shaders;
   // Half a cache counts as none (TekRantGaming, 18 Nov 2026: he deleted cache\shaders by hand and the game went on
-  // without the shader page, its pipelines made again in a second from native_x_renderer's storage and the driver's
+  // without the shader page, its pipelines made again in a second from the renderer's storage and the driver's
   // cache beside it): either folder gone deletes the other too, and the shader page builds the whole set.
   const bool half = cache_there && have_nxr != have_shaders;
   const bool cache_stale = (cache_there && made_by != BfVersion()) || half;
@@ -940,7 +977,7 @@ bool PrepareShadersAfterUpdate(const fs::path& cache_root, const std::string& pr
   REXLOG_INFO("BF update: shaders were prepared for v{} and the cache made by v{}, this is v{}{}: the old shader cache "
               "deleted ({} files, {} MB{}); the shader page builds a fresh set",
               prepared_for.empty() ? "(none)" : prepared_for, made_by.empty() ? "(unmarked)" : made_by, BfVersion(),
-              half ? fmt::format(" and only its {} folder was there", have_nxr ? "native_x_renderer" : "shaders") : "",
+              half ? fmt::format(" and only its {} folder was there", have_nxr ? "renderer" : "shaders") : "",
               files, bytes >> 20, failed ? ", not all of it" : "");
   // Only a version change says "UPDATED TO VERSION": a lost settings file or half a cache shows the first start's
   // shader page (CheckShadersAfterUpdate: the renderer's storage is gone).

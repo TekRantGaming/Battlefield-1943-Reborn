@@ -15,7 +15,8 @@
   // Create Private Match is back (TekRantGaming, 13 Nov 2026, on pull request 11: "merge all of it"; it had left
   // the menu on 11 Nov): our own server on this PC, joined at once, friends by Direct connect (PrivateMatchPage).
   static constexpr MenuRow kMenuRows[] = {{N_("QUICK PLAY"), false},     {N_("SERVER BROWSER"), false},
-                                          {N_("CUSTOM MATCH"), false},   {N_("UNLOCKABLES"), false},
+                                          {N_("CUSTOM MATCH"), false},   {N_("SPLIT SCREEN"), false},  // ours
+                                          {N_("UNLOCKABLES"), false},
                                           {N_("STATS & AWARDS"), false}, {N_("LEADERBOARDS"), false},
                                           {N_("ACHIEVEMENTS"), false},   {N_("BENCHMARK"), false},
                                           {N_("SETTINGS"), false},
@@ -23,7 +24,7 @@
                                           {N_("UPDATE"), true},          {N_("REPORT AN ISSUE"), true},
                                           {N_("MORE FROM TRG STUDIOS"), true}, {N_("QUIT"), true}};
   enum MenuRowId {
-    kRowQuick, kRowBrowser, kRowPrivateMatch, kRowUnlockables, kRowStats, kRowLeaderboards, kRowAchievements,
+    kRowQuick, kRowBrowser, kRowPrivateMatch, kRowSplit, kRowUnlockables, kRowStats, kRowLeaderboards, kRowAchievements,
     kRowBenchmark,  // docs/BENCHMARK.md (game_menu_benchmark.inc)
     kRowSettings, kRowHelp, kRowNews, kRowUpdate, kRowReport, kRowProjects, kRowQuit, kMenuRowCount
   };
@@ -33,6 +34,12 @@
   // The backdrop of the new look: the game's own menu picture (the islands from the air, its clouds) with the olive
   // wash and the map grid of the mockups; the maps from the air (MainBackdrop) until the art is there.
   void MenuBackdrop(ImDrawList* d, ImVec2 sz, const Stage& st) {
+    if (bf::reborn::split_screen::second()) SecondBackdrop(d, sz, st);  // ours
+    else if (first_on_) FirstBackdrop(d, sz);  // ours: a page that was opened while the first start goes on
+    else if (SceneryHere()) SceneBackdrop(d, sz, st);  // ours: the scene stands behind every page of the menu
+    else OldBackdrop(d, sz, st);
+  }
+  void OldBackdrop(ImDrawList* d, ImVec2 sz, const Stage& st) {
     if (kit::kNewUi) return kit::SoftBackdrop(d, sz, st.u);  // the new UI: the softened backdrop, no grid
     if (kit::ChristmasLook()) {  // the season's night over the snow (launcher_season.cpp), in place of the islands
       kit::ChristmasBackdrop(d, sz, st.u);
@@ -146,7 +153,7 @@
     if (kit::kNewUi) {  // the version on a small dark plate, the stamp at the corner
       const std::string v = Sentence(UpdateNote());
       const float vw = kit::SpacedWidth(f.typed, st(9.5f), v, 0);
-      const float right = kit::WatermarkOn() ? st.P(1237 - 124, 0).x : st.P(1237, 0).x;
+      const float right = kit::WatermarkOn() ? st.P(1237 - 148, 0).x : st.P(1237, 0).x;
       const ImVec2 p0(right - vw - st(20), st.P(0, 672).y), p1(right, st.P(0, 694).y);
       kit::Plate(d, p0, p1, st.u);
       kit::Spaced(d, f.typed, st(9.5f), ImVec2(p0.x + st(10), p0.y + st(5)), kit::glass::kOnPlate, v, 0);
@@ -193,6 +200,7 @@
   void BackToMenu(int home_row, int main_row) {
     page_ = pre_game_ ? Page::kHome : Page::kMain;
     home_row_ = home_row, row_ = main_row;
+    SplitBack();  // ours: opened from the split screen's page, so back to it
   }
 
   void QuickPlay() {
@@ -232,7 +240,6 @@
   // 2026).
   void OpenBrowser() {
     page_ = Page::kServers, row_ = 0, scroll_ = 0, servers_from_home_ = pre_game_;
-    browser_from_modes_ = false;  // (the server type page sets it after: ChooseMode)
     list_.RefreshNow();
     REXLOG_INFO("BF menu: server browser");
   }
@@ -320,6 +327,9 @@
         L(-0.85f, -0.45f, 0.85f, -0.45f), L(-0.85f, 0.45f, 0.85f, 0.45f);
         d->AddCircleFilled(ImVec2(c.x + 0.3f * s, c.y - 0.45f * s), 0.22f * s, col);
         d->AddCircleFilled(ImVec2(c.x - 0.35f * s, c.y + 0.45f * s), 0.22f * s, col);
+        break;
+      case kRowSplit:  // ours: a picture in two halves
+        R(-0.9f, -0.7f, 0.9f, 0.7f, 0.1f), L(0.0f, -0.7f, 0.0f, 0.7f);
         break;
       case kRowUnlockables:
       case kRowProjects:  // a grid of four
@@ -445,37 +455,54 @@
     kit::PixelText(d, f.ui_bold, st(15), ImVec2(a.x + st(16), a.y + st(83)), k.ink, heading.c_str());
     kit::Wrapped(d, kit::BodyFont(), st(11), ImVec2(a.x + st(16), a.y + st(108)), k.ink2, text, b.x - a.x - st(32));
     d->AddRectFilled(ImVec2(a.x + st(16), b.y - st(34)), ImVec2(b.x - st(16), b.y - st(34) + 1), k.rule);
+    // Both ends of the foot only where both have room: the left one says more ("Noch nicht hinzugefügt").
+    const float foot_w = b.x - a.x - st(32), left_w = kit::SpacedWidth(f.typed, st(10), foot_l, 0);
     if (!foot_l.empty())
-      kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(16), b.y - st(25)), icon == 0 ? k.link : k.ink2, foot_l, 0);
-    if (!foot_r.empty()) {
-      const float w = kit::SpacedWidth(f.typed, st(10), foot_r, 0);
+      kit::Spaced(d, f.typed, left_w > foot_w ? NpFit(f.typed, st(10), foot_l, foot_w) : st(10), ImVec2(a.x + st(16), b.y - st(25)),
+                  icon == 0 ? k.link : k.ink2, foot_l, 0);
+    if (const float w = foot_r.empty() ? 0 : kit::SpacedWidth(f.typed, st(10), foot_r, 0); w > 0 && left_w + w + st(8) <= foot_w) {
       kit::Spaced(d, f.typed, st(10), ImVec2(b.x - st(16) - w, b.y - st(25)), k.ink2, foot_r, 0);
     }
     return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   }
 
+#include <bf/reborn/menu/main_menu_page.inc>  // ours: the main menu as one panel
   void MenuPage(ImDrawList* d, ImGuiIO& io, Input in) {
     // Home while the game is not at its own menu yet: before it runs, and while it starts behind this page (started
     // for the shader page, PrepareShadersAtStart): a launcher page covers the game's films, title and sign in and
     // reads the controller itself; a server picked meanwhile is joined once the game's menu is up (Join's pending_).
     const bool home = pre_game_ || MenuDriverStage() < 2;
     page_ = home ? Page::kHome : Page::kMain;
-    NotePage(home ? "home" : "main menu");
+    if (!bf::reborn::split_screen::second()) NotePage(home ? "home" : "main menu");  // ours: that player has a page of their own
     UpdateOnMenu();
     UpdateTick();
-    WhatsNewTick();
+    OverlaysTick();
+    if (!bf::reborn::split_screen::second()) WhatsNewTick();  // ours: nobody would see it there
+    // ours: results that nobody saw, before the news and never over a pop-up (game_menu_benchmark.inc)
+    if (!(whats_new_open_ || whats_new_pending_ || update_popup_ || new_version_popup_ || notice_popup_ || quit_popup_ ||
+          steam_ask_ || steam_job_ || own_popup_ || exp_popup_ || tick_popup_ || pw_popup_ || news_open_))
+      ShowUnseenResults();
     NewsTick();  // the news window once a run (game_menu_news.inc)
     OwnBackendTick();
+    if (bf::reborn::split_screen::second()) return SecondPage(d, io, in);  // ours: that player has no main menu
     StartProjectArt();
     const Stage st = StageOf(io);
     const kit::Fonts& f = kit::GetFonts();
     const ImVec2 sz = io.DisplaySize;
-    MenuBackdrop(d, sz, st);
+    // Ours: the live picture behind the page, and the page as it was where the player turned it off (menu_scene_page.inc).
+    const bool with_scene = SceneryHere();
+    float words = 1;
+    if (with_scene) words = SceneWords(io, SceneBackdrop(d, sz, st), in);
+    else MenuBackdrop(d, sz, st);
+    const int first_word = d->VtxBuffer.Size;
     bool online_ok = false;
     const std::string status = OnlineStatus(online_ok);
     const bool edit = MenuChrome(d, io, st, status, online_ok);
     (void)f;
-    int clicked = -1;
+    int clicked = -1, link = -1;
+    if (with_scene) {  // ours: one panel with a sheet for the options (main_menu_page.inc)
+      clicked = MenuPanel(d, io, st, in, quit_popup_ || steam_ask_ || steam_job_, online_ok, link);
+    } else {
     // ---- the list (the new UI, docs/UI-REVAMP.md; the mockup ui-themes/menus_v10.py): one glass panel, Quick Play
     // first as the yellow primary, then the rows with their icons and notes in fixed columns, the lesser rows under a
     // rule, Quit last in red.
@@ -497,7 +524,7 @@
         }
         const MenuRow& row = kMenuRows[i];
         const bool primary = i == kRowQuick;
-        const float h = primary ? st(59) : row.compact ? st(29) : st(35);
+        const float h = primary ? st(59) : row.compact ? st(28) : st(33);  // ours: 28 and 33, one row more
         const ImVec2 a(ra.x + st(6), y), b(rb.x - st(6), y + h);
         const bool sel = home_row_ == i;
         const bool hover = ImGui::IsMouseHoveringRect(a, b);
@@ -521,6 +548,7 @@
         if (i == kRowBrowser && list_.reachable() && !list_.servers().empty())
           note = list_.servers().size() == 1 ? TRF("{} server", list_.servers().size()) : TRF("{} servers", list_.servers().size());
         else if (i == kRowPrivateMatch) note = TR("Bots, your rules");
+        else if (i == kRowSplit) note = bf::reborn::split_screen::first() ? TR("On") : TR("Two players, one PC");
         else if (i == kRowUnlockables) {
           const bool have = Truthy(Cvar("bf_skin_electric"));
           note = !have ? TR("0 of 1 unlocked") : Cvar("bf_skin_equipped") == "electric" ? TR("Electric equipped") : TR("1 of 1 unlocked");
@@ -565,6 +593,12 @@
         y += h;
       }
     }
+    }
+    int card = -1;
+    bool quick = false;  // ours: the band's server was clicked
+    if (with_scene) {  // ours: the picture has the room of the cards
+      quick = SceneBand(d, st, online_ok, quit_popup_ || steam_ask_ || steam_job_), card = link;
+    } else {
     // ---- the Quick Play card: the busiest server with room, its map as a recon print
     {
       std::vector<ServerInfo> keep;
@@ -698,7 +732,6 @@
           Rank() < career::kTopRank ? TRF("{} points to {}", Thousands(left), career::RankName(Rank() + 1)) : std::string(TR("The top rank"));
       kit::Spaced(d, kit::GetFonts().typed, NpFit(kit::GetFonts().typed, st(9.5f), next, tr - tx), ImVec2(tx, a.y + st(140)), k.ink2, next, 0);
     }
-    int card = -1;
     if (CommunityCard(d, st, st.P(827, 420), st.P(1027, 659), 0, kit::Button::kX, TR("Community"), TR("Join our Discord"),
                       TR("Playtest news, servers and bug reports."), "discord.gg/8eakYSvBZS", ""))
       card = 0;
@@ -708,9 +741,11 @@
                                    : TR("The game's artwork and controller support in Big Picture."),
                       steam_added_ ? TR("In your library") : TR("Not added yet"), TR("One press")))
       card = 1;
+    }
     // ---- the foot
-    Prompts(d, st, st.P(48, 720 - 24 - 34), {{kit::Button::kA, TR("SELECT")}, {kit::Button::kB, TR("QUIT")}}, in, 15);
+    Prompts(d, st, st.P(48, 720 - 24 - 34), {{kit::Button::kA, TR("SELECT")}, {kit::Button::kB, with_scene && panel_in_ ? TR("BACK") : TR("QUIT")}}, in, 15);
     MenuFoot(d, st);
+    FadeFrom(d, first_word, words);  // ours
     CheckSteamOnce();
     if (SteamDialog(d, io, st, in)) return;
     if (quit_popup_) {
@@ -724,6 +759,10 @@
       return;
     }
     if (edit || in.view) return BeginAccount(false);
+    if (with_scene) {  // ours
+      clicked = PanelPress(in, clicked), in.accept = false;
+      if (quick) clicked = kRowQuick;
+    }
     if (in.x || card == 0) OpenUrl(kDiscordUrl);
     if (in.y || card == 1) AddToSteam();
     if (in.back) {
@@ -732,23 +771,24 @@
     }
     if (in.accept) clicked = home_row_;
     if (clicked < 0) return;
-    home_row_ = clicked;
+    if (!with_scene) home_row_ = clicked;
+    if (clicked == kRowOffline) return OpenOffline();  // ours: not one of Reborn's rows
+    if (clicked >= kRowWatch && clicked <= kRowRead) return OpenExtras(clicked);  // ours
     REXLOG_INFO("BF menu: {}", kMenuRows[clicked].name);
     switch (clicked) {
-      // Both through the server type page first (TekRantGaming, 27 Nov 2026: game_menu_modes.inc).
       case kRowQuick: return OpenModes(true);
       case kRowBrowser: return OpenModes(false);
       case kRowPrivateMatch:
-        page_ = Page::kPrivateMatch, pm_row_ = 0, pm_error_.clear();
-        LoadPrivateMatchChoices();
+        OpenCustomMatch();  // ours: its page as one list
         return;
+      case kRowSplit: return OpenSplitScreen();
       case kRowStats: page_ = Page::kStats; return;
       case kRowLeaderboards: page_ = Page::kLeaderboards, lb_from_pause_ = false, lb_asked_at_ = -100; return;
       case kRowAchievements: page_ = Page::kAchievements, ach_scroll_ = 0, ach_from_pause_ = false; return;
       case kRowBenchmark: return OpenBenchmark();
       case kRowSettings:
         // (from Home also while the game starts behind it: a launcher page reads the controller itself)
-        page_ = Page::kSettings, from_home_ = home, from_pause_ = false, tab_ = 0, row_ = 0, scroll_ = 0, sub_ = kSubNone;
+        page_ = Page::kSettings, from_home_ = home, from_pause_ = false, tab_ = with_scene ? PanelTab() : 0, row_ = 0, scroll_ = 0, sub_ = kSubNone;
         return;
       case kRowHelp: page_ = Page::kHelp, help_row_ = 0; return;
       case kRowUnlockables: page_ = Page::kUnlockables; return;

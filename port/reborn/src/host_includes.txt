@@ -1,0 +1,5 @@
+# The include roots of Reborn's layer (task T-0100). A file that needs fmt, ImGui, SDL3, Vulkan, stb or toml++
+# is guarded by BF_REBORN_LAYER: port/reborn/build/reborn_build.py compiles it with those libraries.
+port
+port/reborn/include
+port/runtime/include

@@ -94,6 +94,16 @@
 #include "xmas_presents.h"
 #include "level_variants.h"     // LastLevelFolder (Wake Island Frozen)
 #include "xmas_frozen_shared.h"  // its ice
+#include "camera_path.h"
+#include "ctf.h"  // ours: the bots play Capture the Flag
+#include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/game/large_places.h>  // ours
+#include <bf/reborn/host.h>  // ours
+#include <bf/reborn/menu_scene.h>  // ours
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
+#include <bf/reborn/vehicle_guns.h>  // ours: where a gun's barrel points
+#include <array>
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DECLARE(std::string, bf_benchmark_dir);  // server_rotation.cpp: the built-in benchmark's own match
@@ -122,6 +132,10 @@ std::filesystem::path ExecutableDir();                     // shader_prep.cpp: t
 }
 REXCVAR_DECLARE(std::string, user_data_root);
 REXCVAR_DECLARE(int32_t, bf_gm_max_players);  // gm_host.cpp: the most players a match holds
+REXCVAR_DEFINE_BOOL(bf_menu_scene, false, "BF1943/Server",
+                    "Ours: this server is the main menu's scene: its bots stand and fly for the picture (docs/r2d/main-menu.md)");
+REXCVAR_DEFINE_STRING(bf_menu_scene_stands, "", "BF1943/Server", "The main menu's scene: the file that says that its soldier stands");
+REXCVAR_DEFINE_INT32(bf_menu_scene_kit, 1, "BF1943/Server", "Ours: the class of the soldier in the main menu's scene: 0 infantry, 1 rifleman, 2 scout");
 REXCVAR_DEFINE_INT32(bf_bots, 0, "BF1943/Server", "Bots: how many bots play on this server (0: none)");
 // The benchmark (docs/BENCHMARK.md "Repeatability"): the bots' random choices (names, Rand01) from this seed, so they
 // make the same choices from the same start in every run. 0: a new seed each start (every other server).
@@ -241,6 +255,7 @@ REX_EXTERN(sub_8238EFC8);
 // stored and its AddRef (vtable +0). How the game sets a player's kit (+500, sub_8237B1E8) and takes it off
 // (sub_8238BE18). D1801.
 REX_EXTERN(sub_82373A28);
+REX_EXTERN(__imp__sub_822E6310);  // ours: a player gets into a seat (r3 the seat, r4 the player), and its view is chosen
 REX_EXTERN(sub_82303A68);  // a soldier's death by its own hand (the game's suicide, sub_8239DDA0, calls it)
 REX_EXTERN(sub_821D51C8);  // the game's string assign (string, C text)
 REX_EXTERN(sub_8238EFD8);  // the player manager's add (manager, player, eastl string* name)
@@ -476,6 +491,11 @@ struct Bot {
   // Driving a tank (TankTick): its waypoint, when it last checked it was moving, the gun's next shot.
   float tank_way[3] = {}, tank_check_pos[3] = {};
   Clock::time_point tank_think{}, tank_check_at{}, tank_fire_at{}, tank_turn_until{}, tank_reverse_until{};
+  Clock::time_point tank_held_at{}, tank_rest_until{};  // ours
+  float vault_from[3] = {}, vault_dir[2] = {}, vault_len = 0;  // ours: its last jump over something low, and when to look whether it got over
+  Clock::time_point vault_look{};
+  float tank_spot[2] = {};  // ours: where it was held last, and how often there
+  int tank_spot_held = 0;
   float tank_turn = 0;
   int tank_goal = -1;
   // Flying a plane (PlaneTick): where it was a moment ago (its speed), whether it has left the ground.
@@ -527,11 +547,15 @@ struct Bot {
   int presses = 0;  // enter presses at the boat it walks to (the game refusing it: given up after 4)
   Clock::time_point life_at{};  // when its soldier spawned: boats are for the first 45 s of a life, once
   bool boated = false;
+  Clock::time_point no_boat_since{}, no_boat_until{};  // ours, Large Conquest: a flag over the sea and no boat: it stays on its island
   bool paused = false;            // waiting: no human on the server (BotsTick)
   uint64_t test_bits = 0;         // digital concepts a test sets this tick (BF_BOT_WEAPONTEST), bit c for concept c
   // Its weapons (Weapons): the slot in its hands (0 the first, as it spawns), a slot asked for (SelectWeapon1 to 4,
   // concepts 30 to 33) until select_until, no shot before switch_done (the swap takes a moment), its heavy weapon's next
   // shot (its shots left by kind: heavy_left below).
+  int swap_rounds = 0;  // ours: how often in a row it did not get its gun back
+  int slot_refused = -1;  // ours: a weapon it did not get, left alone until then
+  Clock::time_point slot_refused_until{};
   int weapon_slot = 0, select_slot = -1;
   Clock::time_point select_until{}, switch_done{}, heavy_next{}, heavy_fire_until{};
   // The weapon in its hands as the server has it (HeldWeapon; 30 Nov 2026: SelectWeapon1 to 4 never switched a bot's
@@ -673,6 +697,21 @@ struct Bot {
   bool peek_set = false, peek_logged = false;
   Clock::time_point cover_since{};
   float peek_wait = 2.5f;
+  // Ours (docs/r2d/bots.md). The walk between two thoughts (bots_walk.inc): on or not, how fast, whether the body faces
+  // something else meanwhile, and the turn round what stands in the way.
+  bool walk = false, walk_faces = false, walk_tight = false, path_whole = true;
+  Clock::time_point corner_at{};
+  Clock::time_point pin_seen{};  // when it was last asked whether it is pinned: not while it stood in a fight or waited
+  bool wedged = false;  // a minute in one spot in spite of all it tried
+  float walk_speed = 0, walk_dodge = 0;
+  // An errand: a place it goes to before its flag (a tank, a plane, a boat it means to take), set each tick.
+  bool errand = false;
+  float errand_at[3] = {};
+  uint32_t errand_vehicle = 0;
+  uint32_t mount = 0;  // the tank or plane it walks to
+  Clock::time_point mount_until{};
+  bool held_spot = false;  // at its flag: it has reached its spot and holds it
+  const char* doing = "";  // what it does without thinking (the watch's log)
 };
 
 // A capture point: its data (CapturePointEntityData, vtable 0x8205CF60: the position at +0x60, the name at +0x11C,
@@ -758,14 +797,17 @@ float Aggression(int side) { return side == 1 || side == 2 ? pressure.level[side
 // and died there, at 3 ms a tick for 10 of them (run coral_red, 22 Nov 2026). They sit such a level out and come back
 // on the next. Told by the rotation's title; without a rotation by the mode's own flag (only then: the scan of guest
 // memory can still find the last level's).
+#include <bf/reborn/game/bots_new.inc>  // ours: the new parts and their ways back
 bool SitsOut(const std::string& title, const std::vector<Flag>& flags) {
+  if (bf::reborn::air_levels::of_folder(bf1943::LastLevelFolder())) return true;  // ours: the mode on an island
   if (!title.empty()) return title == "Coral Sea";
   for (const Flag& f : flags)
     if (f.name == "CQ_MP_AIRSUPERIORITY") return true;
   return false;
 }
 // Santa's Air Raid (xmas_coral.cpp, the event server's switch): bots play Coral Sea in planes, at its targets.
-bool SitOutNow() { return g.sit_out && !bf1943::xmas_coral::BotsFly(); }
+bool Airborne() { return g.sit_out && (bf1943::xmas_coral::BotsFly() || fresh::On(fresh::kFly)); }  // (ours: on any day)
+bool SitOutNow() { return g.sit_out && !Airborne(); }
 
 int WantedBots() {
   static const int env = [] {
@@ -1485,6 +1527,7 @@ float KnownWater(const std::string& map) {
   if (map == "Guadalcanal") return 173.0f;
   if (map == "Iwo_Jima") return 5.3f;
   if (map == "Coral_Sea") return 61.5f;
+  if (map == "Large_Conquest") return bf::reborn::large_conquest::kWater;  // ours
   return -1e9f;
 }
 bool SwimCell(const NavCell& c) { return c.state == 3 || (c.state == 1 && c.y < nav.water - 0.9f); }
@@ -1518,7 +1561,7 @@ bool ShoreNear(const float at[3], float r, int cells_needed = 120) {
 // 26 Nov 2026: bots "try to swim over to the other side of the island instead of correctly traveling the island or
 // taking a boat"). At 3 the 160 m swim across Wake's lagoon beat its 612 m walk round; at 10 a swim wins only where the
 // walk round is ten times longer (a short channel).
-constexpr float kSwimCost = 10.0f;
+float kSwimCost = 10.0f;  // (ours: 30 on Large Conquest, where a bridge or a boat is the way)
 
 // The step from cell a (ground ya) to its neighbour in direction d. 0: out of budget, 1 open, 2 closed.
 // The ray test hits soldiers too (its filter keeps out no character: run bots_s1g, every step out of a bot's own cell
@@ -2161,6 +2204,7 @@ MergedLearned MergeLearned(const std::string& map, Learned own, bool have_own, L
   return m;
 }
 
+#include <bf/reborn/game/bots_sea.inc>  // ours: Large Conquest
 // The next level's bot files, read and made ready ahead on the level scan's thread (the server optimisation run of 14 Dec
 // 2026: read, parsed and merged on the tick, the learned stores and grids held the server's tick at each level change,
 // on the EU test server 2251 ms at Wake Island's). The tick then only takes them (LoadLearned, LoadGrid).
@@ -2183,6 +2227,7 @@ struct LevelFiles {
   std::shared_ptr<botnav::ReadMesh> mesh;
   std::string mesh_file;
   std::vector<std::pair<std::string, std::string>> mesh_refused;
+  std::shared_ptr<sea::Chart> chart;  // ours: Large Conquest
   double ms = 0;
 };
 std::vector<std::filesystem::path> NavMeshPlaces(const std::string& map, const std::filesystem::path& bots_dir);
@@ -2211,7 +2256,26 @@ std::shared_ptr<LevelFiles> ReadLevelFiles(const std::string& map, const std::fi
     have_sent = ReadLearned(bots_dir / "sent" / (name + ".txt"), sent);
     f->grid_own = ReadAll(bots_dir / (name + ".grid"));
   }
-  if (!f->pick.dir.empty()) {
+  // Ours: Large Conquest has the walking map first, and the three islands' shared files after it.
+  const bool large = sea::Is(map);
+  const auto read_mesh = [&] {
+    if (!REXCVAR_GET(bf_bots_navmesh)) return;
+    for (const auto& file : NavMeshPlaces(map, bots_dir)) {
+      if (file.empty() || !std::filesystem::exists(file)) continue;
+      std::string why;
+      if ((f->mesh = botnav::Read(file.string(), &why))) {
+        f->mesh_file = file.string();
+        break;
+      }
+      f->mesh_refused.push_back({file.string(), why});
+    }
+  };
+  if (large) {
+    read_mesh();
+    if (f->mesh) f->chart = sea::MakeChart(*f->mesh);
+    f->grid_own.clear();
+    if (!f->pick.dir.empty()) have_shared = sea::JoinLearned(f->pick.dir, f->chart.get(), shared);
+  } else if (!f->pick.dir.empty()) {
     have_shared = ReadLearned(f->pick.dir / (name + ".txt"), shared);
     f->grid_shared = ReadAll(f->pick.dir / (name + ".grid"));
   }
@@ -2240,7 +2304,7 @@ std::shared_ptr<LevelFiles> ReadLevelFiles(const std::string& map, const std::fi
     }
     if (!pg.scan_done && !f->pick.dir.empty()) {
       pg.used_shared = true;
-      pg.shared = ParseGrid(f->grid_shared);
+      pg.shared = large ? sea::JoinGrids(f->pick.dir, f->chart.get()) : ParseGrid(f->grid_shared);
       if (pg.shared.ok) {
         for (const GridRec& r : pg.shared.recs) ApplyGridRec(pg.cells[r.k], pg.scanned, r, pg.shared.cells_only, pg.water);
         if (!pg.shared.cells_only) pg.scan_done = pg.scan_done || pg.shared.done != 0;
@@ -2249,17 +2313,7 @@ std::shared_ptr<LevelFiles> ReadLevelFiles(const std::string& map, const std::fi
     std::string().swap(f->grid_own), std::string().swap(f->grid_shared);  // (parsed: the bytes not needed)
     pg.ok = true;
   }
-  if (REXCVAR_GET(bf_bots_navmesh)) {
-    for (const auto& file : NavMeshPlaces(map, bots_dir)) {
-      if (file.empty() || !std::filesystem::exists(file)) continue;
-      std::string why;
-      if ((f->mesh = botnav::Read(file.string(), &why))) {
-        f->mesh_file = file.string();
-        break;
-      }
-      f->mesh_refused.push_back({file.string(), why});
-    }
-  }
+  if (!large) read_mesh();
   f->mesh_looked = true;
   f->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   return f;
@@ -2485,15 +2539,11 @@ const std::pair<const char*, double Style::*> kStyleFields[] = {
 void SaveStyle() {
   const std::filesystem::path file = StyleFile();
   if (file.empty() || style_match.time < 5 || g_learn_frozen) return;
-  std::error_code ec;
-  std::filesystem::create_directories(file.parent_path(), ec);
-  std::ofstream f(file.string() + ".new", std::ios::trunc);
-  if (!f) return;
+  std::ostringstream f;
   f << "BF1943 Reborn bots, the human players' style (1)\n";
   for (const auto& [name, field] : kStyleFields) f << name << ' ' << style_long.*field + style_match.*field << '\n';
   for (int k = 0; k < 3; ++k) f << "kit" << k << ' ' << style_long.kit[k] + style_match.kit[k] << '\n';
-  f.close();
-  std::filesystem::rename(file.string() + ".new", file, ec);
+  bf::reborn::tick_files::write_text(file, f.str());
 }
 
 // A style file's fields into s, each times `scale`; false without the file. Values checked: finite, not negative.
@@ -2522,6 +2572,7 @@ void LoadStyle() {
   // The shared set's (SharedPick, chosen as the level's learning loaded): as merged, its own fading done there.
   if (!shared_pick.dir.empty() && ReadStyle(shared_pick.dir / "style.txt", style_net, 1.0))
     REXLOG_INFO("BF bots: the shared bot data's style: {:.0f} min of the official servers' players", style_net.time / 60);
+  bf::reborn::tick_files::finish(StyleFile());  // what the level before left, SaveStyle
   const bool mine = ReadStyle(StyleFile(), style_long, 0.7);  // an older match counts less
   if (!mine && style_net.time <= 0) return;
   REXLOG_INFO("BF bots: the players' style so far ({:.0f} min measured): sprint {:.0f}%, still {:.0f}%, sights {:.0f}% of "
@@ -2877,6 +2928,7 @@ std::vector<std::filesystem::path> NavMeshPlaces(const std::string& map, const s
 }
 // `files`: read ahead for this map (its mesh read on the level scan's thread, put in use here), else read here.
 void LoadNavMesh(const std::string& map, LevelFiles* files) {
+  botnav::FenceCost(fresh::On(fresh::kWalk) ? 40.0f : 4.0f);
   if (files && (files->map != map || !files->mesh_looked)) files = nullptr;
   if (files) {
     if (map.empty() || !REXCVAR_GET(bf_bots_navmesh)) {
@@ -2933,12 +2985,17 @@ struct NavBuild {
   bool active = false, done = false, failed = false;
   botnav::Builder builder;
   botnav::Config cfg;
+  int stride = 1;  // ours
   int tile = 0, phase = 0, col = 0;  // phase 0: down rays, 1: across rays, 2: the tile to Recast
   float x0 = 0, z0 = 0;
   int w = 0, h = 0;
   float ytop = 0, ybot = 0, water = -1e9f;
   std::vector<std::vector<float>> surf;  // each column's surfaces, the highest first
-  std::vector<float> obst;               // each column's thin obstacle: the highest blocked height over its floor (0 none)
+  // Each column's thin obstacles: a floor's height, the highest blocked height over it, and which of the three rays met it (1 knee,
+  // 2 waist, 4 head: the head alone is a door's lintel). (Ours: by floor. Before, one for the
+  // column, put on its lowest surface: a wall whose foot reaches below the ground stood under the ground, and of a house's two
+  // floors one had walls.)
+  std::vector<std::vector<std::array<float, 3>>> obst;
   std::vector<std::array<float, 4>> vehicles;  // x, y, z, reach
   Clock::time_point began{};
   uint64_t rays = 0;
@@ -2973,7 +3030,8 @@ bool NearVehicle(const float p[3]) {
 void NavSampleDown(PPCContext& ctx, uint8_t* base, uint32_t soldier, float x, float z, std::vector<float>& out) {
   out.clear();
   float from[3] = {x, navbuild.ytop, z}, to[3] = {x, navbuild.ybot, z}, hit[3];
-  for (int n = 0; n < 12 && out.size() < 6; ++n) {
+  // (Ours: 14, it was 6. The roof and the upper floor of a house on Guadalcanal are six, and its doorway below had no ground.)
+  for (int n = 0; n < 28 && out.size() < 14; ++n) {
     if (!NavRay(ctx, base, soldier, from, to, hit)) break;
     if (NearVehicle(hit)) {  // (looked through)
       from[1] = hit[1] - 0.05f;
@@ -2981,7 +3039,8 @@ void NavSampleDown(PPCContext& ctx, uint8_t* base, uint32_t soldier, float x, fl
     }
     out.push_back(hit[1]);
     from[1] = hit[1] - 0.05f;
-    to[1] = std::max(navbuild.ybot, hit[1] - 6.0f);  // the next surface within 6 m under it, if any
+    // (Ours: 16 m, it was 6. The airfield's hangar on Iwo Jima is higher: its hall had no floor on the map but for a strip by the wall.)
+    to[1] = std::max(navbuild.ybot, hit[1] - 16.0f);  // the next surface within 16 m under it, if any
     if (from[1] <= to[1]) break;
   }
 }
@@ -3014,7 +3073,13 @@ void NavAcross(PPCContext& ctx, uint8_t* base, uint32_t soldier, int a, int b, f
   const int c = cz * navbuild.w + cx;
   const float fc = NavFloorNear(c, hit[1] - rise);
   const float floor_c = std::isfinite(fc) ? fc : std::min(fa, yb);
-  if (hit[1] - floor_c > 0.1f) navbuild.obst[size_t(c)] = std::max(navbuild.obst[size_t(c)], hit[1] - floor_c);
+  if (hit[1] - floor_c > 0.1f) {
+    auto& all = navbuild.obst[size_t(c)];
+    const auto it = std::find_if(all.begin(), all.end(), [&](const auto& o) { return std::fabs(o[0] - floor_c) < 0.3f; });
+    const int met = rise > 1.5f ? 4 : rise > 0.8f ? 2 : 1;
+    if (it == all.end()) all.push_back({floor_c, hit[1] - floor_c, float(met)});
+    else (*it)[1] = std::max((*it)[1], hit[1] - floor_c), (*it)[2] = float(int((*it)[2]) | met);
+  }
 }
 
 // The across rays from column c (to +x and +z), the coarse four-column ray first.
@@ -3032,7 +3097,7 @@ void NavSampleAcross(PPCContext& ctx, uint8_t* base, uint32_t soldier, int c) {
       const int steps = std::min(4, (dir == 0 ? navbuild.w - 1 - cx : navbuild.h - 1 - cz));
       if (steps <= 0) continue;
       const int far_c = dir == 0 ? c + steps : c + steps * navbuild.w;
-      for (float rise : {0.45f, 1.05f}) {
+      for (float rise : {0.45f, 1.05f, 1.75f}) {  // (ours: 1.75 m, which the note above speaks of, was never tried: no thin wall was a wall)
         const float fb = NavFloorNear(far_c, fa);
         const float yb = std::isfinite(fb) ? fb : fa;
         const float from[3] = {navbuild.x0 + float(cx) * navbuild.cfg.cs, fa + rise, navbuild.z0 + float(cz) * navbuild.cfg.cs};
@@ -3058,6 +3123,14 @@ void NavSampleAcross(PPCContext& ctx, uint8_t* base, uint32_t soldier, int c) {
 // The tile's columns as spans for Recast.
 std::vector<botnav::Column> NavTileColumns() {
   std::vector<botnav::Column> cols(navbuild.surf.size());
+  // Ours: BF_BOT_NAVBUILD_HOLES=x,y,z,r;...: places soldiers fall through although a ray meets something there (a ladder's hatch).
+  static const std::vector<std::array<float, 4>> holes = [] {
+    std::vector<std::array<float, 4>> all;
+    const char* v = std::getenv("BF_BOT_NAVBUILD_HOLES");
+    std::array<float, 4> h;
+    for (int n = 0; v && std::sscanf(v, "%f,%f,%f,%f%n", &h[0], &h[1], &h[2], &h[3], &n) == 4; v += *v == ';') all.push_back(h), v += n, n = 0;
+    return all;
+  }();
   for (size_t c = 0; c < cols.size(); ++c) {
     const auto& s = navbuild.surf[c];
     auto& col = cols[c];
@@ -3071,24 +3144,48 @@ std::vector<botnav::Column> NavTileColumns() {
     for (size_t k = s.size(); k-- > 0;) {
       const float y = s[k];
       if (y < navbuild.water - 0.9f) continue;  // (a bed under the water under something: left out)
-      col.push_back({y - 0.3f, y, botnav::kAreaGround});
+      if (std::any_of(holes.begin(), holes.end(), [&](const std::array<float, 4>& h) {
+            return std::fabs(h[1] - y) < 1.0f && std::hypot(navbuild.x0 + float(int(c) % navbuild.w) * navbuild.cfg.cs - h[0],
+                                                            navbuild.z0 + float(int(c) / navbuild.w) * navbuild.cfg.cs - h[2]) < h[3];
+          }))
+        continue;
+      // (Ours: what lies 1.9 to 2.6 m over the next surface is a door's lintel or a low ceiling. As 0.3 m of it 2 cm were missing
+      // under a door of Iwo Jima's hut by the wrecks, and who was inside stayed there. The ray at 1.75 m tells what is too low.)
+      const float under = k + 1 < s.size() ? y - s[k + 1] : 0.0f;
+      col.push_back({y - (under > 1.9f && under < 2.6f ? 0.1f : 0.3f), y, botnav::kAreaGround});
     }
     if (col.empty()) {
       col.push_back({navbuild.water - 0.5f, navbuild.water, botnav::kAreaWater});
       continue;
     }
     // A thin obstacle over its lowest floor: a wall to 2.5 m (blocked at 1.75 m), else a fence's area.
-    const float ob = navbuild.obst[c];
-    if (ob > 0.0f) {
-      botnav::Span& floor = col.front();
+    for (const auto& [at, ob, met] : navbuild.obst[c]) {
+      // Ours: a wall that leans is met at the head in one column and at the knee in another beside it.
+      const auto leans = [&](bool head) {
+        const int cx = int(c) % navbuild.w, cz = int(c) / navbuild.w;
+        for (int z = std::max(0, cz - 3); z <= std::min(navbuild.h - 1, cz + 3); ++z)
+          for (int x = std::max(0, cx - 3); x <= std::min(navbuild.w - 1, cx + 3); ++x)
+            for (const auto& o : navbuild.obst[size_t(z * navbuild.w + x)])
+              if (std::fabs(o[0] - at) < 0.4f && (head ? o[2] == 4.0f : !(int(o[2]) & 4))) return true;
+        return false;
+      };
+      const bool leaning = met == 4.0f ? leans(false) : !(int(met) & 4) && leans(true);
+      if (met == 4.0f && !leaning) continue;  // (a lintel)
+      size_t floor = col.size();
+      for (size_t k = 0; k < col.size(); ++k)
+        if (col[k].area && std::fabs(col[k].hi - at) < 0.4f && (floor == col.size() || std::fabs(col[k].hi - at) < std::fabs(col[floor].hi - at)))
+          floor = k;
+      if (floor == col.size()) continue;
+      const float foot = col[floor].hi;
+      if ((int(met) & 4) || leaning) {
+        col.push_back({foot, foot + 2.5f, 0});
+        continue;
+      }
       // (a surface above the floor within 2.2 m: the obstacle has a top a ray from above found: it is in the spans)
       bool topped = false;
-      for (size_t k = 1; k < col.size(); ++k)
-        if (col[k].hi > floor.hi + 0.25f && col[k].hi <= floor.hi + 2.2f) topped = true;
-      if (!topped) {
-        if (ob >= 1.7f) col.push_back({floor.hi, floor.hi + 2.5f, 0});
-        else if (ob > brain::kClimb) floor.area = botnav::kAreaFence;
-      }
+      for (const botnav::Span& o : col)
+        if (o.hi > foot + 0.25f && o.hi <= foot + 2.2f) topped = true;
+      if (!topped && ob > brain::kClimb) col[floor].area = botnav::kAreaFence;
     }
     std::sort(col.begin(), col.end(), [](const botnav::Span& a, const botnav::Span& b) { return a.lo < b.lo; });
   }
@@ -3098,10 +3195,33 @@ std::vector<botnav::Column> NavTileColumns() {
 void NavBuildTick(PPCContext& ctx, uint8_t* base, uint32_t soldier, Clock::time_point now) {
   if (!NavBuildActive() || !soldier || learn.map.empty() || navbuild.failed) return;
   if (!navbuild.active) {
-    if (nav.scan_max[0] <= nav.scan_min[0] || g.flags.empty()) return;  // (the area: once the scan's bounds are set)
+    if (g.flags.empty()) return;
+    // The area: 120 m round the spawns and flags, as the grid's scan has it. (Ours: worked out here too. With a finished grid beside
+    // the program nothing is scanned, and the builder waited for the scan's bounds for good.)
+    std::vector<uint32_t> spawns;
+    {
+      std::lock_guard lock(g.mutex);
+      spawns.assign(g.spawns.begin(), g.spawns.end());
+    }
+    const auto within = [](const float at[3]) {
+      for (int k = 0; k < 2; ++k) {
+        nav.scan_min[k] = std::min(nav.scan_min[k], at[k * 2] - 120.0f);
+        nav.scan_max[k] = std::max(nav.scan_max[k], at[k * 2] + 120.0f);
+      }
+    };
+    for (uint32_t e : spawns) {
+      float at[3];
+      if (Readable(e, 0x100) && Load32(base, e) == kSoldierSpawnVtable && Position(ctx, base, e, at)) within(at);
+    }
+    for (const Flag& f : g.flags) within(f.pos);
     navbuild.cfg = botnav::Config{};
     navbuild.cfg.border = 5;
-    const float lo[2] = {nav.scan_min[0], nav.scan_min[1]}, hi[2] = {nav.scan_max[0], nav.scan_max[1]};
+    float lo[2] = {nav.scan_min[0], nav.scan_min[1]}, hi[2] = {nav.scan_max[0], nav.scan_max[1]};
+    // Ours: BF_BOT_NAVBUILD_AREA=x0,z0,x1,z1, a part of the level alone (a look at one place).
+    if (const char* v = std::getenv("BF_BOT_NAVBUILD_AREA")) {
+      float a[4];
+      if (std::sscanf(v, "%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3]) == 4) lo[0] = a[0], lo[1] = a[1], hi[0] = a[2], hi[1] = a[3];
+    }
     if (!navbuild.builder.Begin(lo, hi, navbuild.cfg)) {
       navbuild.failed = true;
       REXLOG_WARN("BF bots navbuild: the area {:.0f}..{:.0f} x {:.0f}..{:.0f} is too large", lo[0], hi[0], lo[1], hi[1]);
@@ -3114,7 +3234,7 @@ void NavBuildTick(PPCContext& ctx, uint8_t* base, uint32_t soldier, Clock::time_
     for (const Flag& f : g.flags) ymin = std::min(ymin, f.pos[1]), ymax = std::max(ymax, f.pos[1]);
     navbuild.water = KnownWater(MapFileName(learn.map));
     navbuild.ytop = ymax + 60.0f;
-    navbuild.ybot = std::min(ymin, navbuild.water > -1e8f ? navbuild.water : ymin) - 40.0f;
+    navbuild.ybot = std::min(ymin, navbuild.water > -1e8f ? navbuild.water : ymin) - 160.0f;  // ours: 40 did not reach the bed of a deep sea, and the water over it was left out
     navbuild.vehicles.clear();
     {
       std::vector<uint32_t> vs;
@@ -3134,6 +3254,11 @@ void NavBuildTick(PPCContext& ctx, uint8_t* base, uint32_t soldier, Clock::time_
       }
     }
     navbuild.active = true, navbuild.began = now, navbuild.tile = 0, navbuild.phase = 0, navbuild.col = 0;
+    // Ours: BF_BOT_NAVBUILD_PART=i/n: every n-th tile from the i-th, several servers side by side (bot_maps.py --parts joins them).
+    if (const char* v = std::getenv("BF_BOT_NAVBUILD_PART")) {
+      int i = 0, n = 1;
+      if (std::sscanf(v, "%d/%d", &i, &n) == 2 && n > 0 && i >= 0 && i < n) navbuild.tile = i, navbuild.stride = n;
+    }
     REXLOG_INFO("BF bots navbuild: {} over {:.0f}..{:.0f} x {:.0f}..{:.0f} (heights {:.0f}..{:.0f}, water {:.1f}): {} tiles "
                 "of {} columns, {} vehicles looked through",
                 MapFileName(learn.map), lo[0], hi[0], lo[1], hi[1], navbuild.ybot, navbuild.ytop, navbuild.water,
@@ -3149,7 +3274,7 @@ void NavBuildTick(PPCContext& ctx, uint8_t* base, uint32_t soldier, Clock::time_
     if (navbuild.phase == 0 && navbuild.col == 0) {
       navbuild.builder.TileColumns(navbuild.tile, &navbuild.x0, &navbuild.z0, &navbuild.w, &navbuild.h);
       navbuild.surf.assign(size_t(navbuild.w) * size_t(navbuild.h), {});
-      navbuild.obst.assign(navbuild.surf.size(), 0.0f);
+      navbuild.obst.assign(navbuild.surf.size(), {});
     }
     const int n = navbuild.w * navbuild.h;
     if (navbuild.phase == 0) {
@@ -3164,12 +3289,26 @@ void NavBuildTick(PPCContext& ctx, uint8_t* base, uint32_t soldier, Clock::time_
       if (navbuild.col >= n) navbuild.phase = 2;
     } else {
       std::string why;
+      // Ours: BF_BOT_NAVBUILD_SAY=x,z: what each column within 0.7 m of a place has.
+      if (const char* v = std::getenv("BF_BOT_NAVBUILD_SAY")) {
+        float at[2], r = 0.7f;
+        if (std::sscanf(v, "%f,%f,%f", &at[0], &at[1], &r) >= 2)
+          for (int c = 0; c < n; ++c) {
+            const float x = navbuild.x0 + float(c % navbuild.w) * navbuild.cfg.cs, z = navbuild.z0 + float(c / navbuild.w) * navbuild.cfg.cs;
+            if (std::fabs(x - at[0]) > r || std::fabs(z - at[1]) > r) continue;
+            std::string all;
+            for (float y : navbuild.surf[size_t(c)]) all += fmt::format(" {:.2f}", y);
+            all += ", thin";
+            for (const auto& o : navbuild.obst[size_t(c)]) all += fmt::format(" {:.2f} on {:.2f} ({})", o[1], o[0], int(o[2]));
+            REXLOG_INFO("BF bots navbuild: column {:.2f} {:.2f}: surfaces{}", x, z, all);
+          }
+      }
       const int before = navbuild.builder.TilesAdded();
       if (!navbuild.builder.AddTile(navbuild.tile, NavTileColumns(), &why))
         REXLOG_WARN("BF bots navbuild: tile {} not made: {}", navbuild.tile, why);
       if (navbuild.builder.TilesAdded() > before) ++navbuild.tiles_with_ground;
-      ++navbuild.tile, navbuild.phase = 0, navbuild.col = 0;
-      if (navbuild.tile % 20 == 0 || navbuild.tile == navbuild.builder.Tiles())
+      navbuild.tile = std::min(navbuild.tile + navbuild.stride, navbuild.builder.Tiles()), navbuild.phase = 0, navbuild.col = 0;
+      if (navbuild.tile / navbuild.stride % 20 == 0 || navbuild.tile == navbuild.builder.Tiles())
         REXLOG_INFO("BF bots navbuild: {} of {} tiles ({} with ground, {} polygons), {} rays, {:.0f} s", navbuild.tile,
                     navbuild.builder.Tiles(), navbuild.tiles_with_ground, navbuild.builder.Polys(), navbuild.rays,
                     std::chrono::duration<double>(Clock::now() - navbuild.began).count());
@@ -3512,8 +3651,15 @@ bool MakeBot(PPCContext& outer, uint8_t* base, uint32_t manager, int index, int 
   return true;
 }
 
+float Rand01() {
+  static std::mt19937 rng{BotsSeed(2)};
+  return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng);
+}
+#include <bf/reborn/game/bots_spread.inc>  // ours: Large Conquest
+
 // A spawn point of the bot's team: the game's ServerSoldierSpawnEntity, team at +52.
-uint32_t SpawnFor(const uint8_t* base, int team, int nth) {
+// (Ours: with the bot itself the one that suits it best on Large Conquest, bots_spread.inc.)
+uint32_t SpawnFor(const uint8_t* base, int team, int nth, PPCContext* ctx = nullptr, const Bot* bot = nullptr) {
   std::vector<uint32_t> ours;
   {
     std::lock_guard lock(g.mutex);
@@ -3524,6 +3670,8 @@ uint32_t SpawnFor(const uint8_t* base, int team, int nth) {
         ours.push_back(e);
   }
   if (ours.empty()) return 0;
+  if (nth == 0 && bot && sea::Spread())
+    if (const uint32_t e = sea::Spawn(*ctx, base, *bot, team, ours)) return e;
   return ours[size_t(nth) % ours.size()];
 }
 
@@ -3542,10 +3690,6 @@ float Dist2D(const float a[3], const float b[3]) {
   const float dx = b[0] - a[0], dz = b[2] - a[2];
   return std::sqrt(dx * dx + dz * dz);
 }
-float Rand01() {
-  static std::mt19937 rng{BotsSeed(2)};
-  return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng);
-}
 
 // A bot is at its flag within this of its pole. (Its sight, aim and turn rate: bot_brain.h Tuning, since 29 Nov 2026;
 // until then 90 m, 135 degrees and all round within 12 m, 0.035 rad, 3.5 rad/s, fixed here.)
@@ -3563,6 +3707,9 @@ int BattleFlag();  // the benchmark's battle (below): the flag every bot fights 
 // first. Points 15 m apart and more. Empty when nothing was learned near enough: the driver heads straight for the
 // flag instead.
 std::vector<std::array<float, 3>> BoatRoute(const float from[3], const float to[3]) {
+  if (sea::On())  // ours
+    for (size_t i = 0; i < g.flags.size(); ++i)
+      if (std::equal(to, to + 3, g.flags[i].pos)) return sea::Route(from, int(i), to);
   struct Node {
     float p[3];
   };
@@ -3670,13 +3817,24 @@ namespace field {
 constexpr int kStepsAhead = 40;            // the waypoint: 40 cells (80 m) along the way
 constexpr float kFrom = 70.0f;             // used from this far from the flag
 constexpr double kRebuildSeconds = 180.0;  // the grid learns as the match goes on
+struct CopiedCell {
+  int32_t x, z;
+  float y;
+  uint8_t kind, open;  // kind 0 unknown, 1 ground, 2 blocked, 3 swum
+};
 struct Snapshot {
+  std::vector<CopiedCell> cells;  // as the server's thread copied them; LayOut makes the rest of them
   int x0 = 0, z0 = 0, w = 0, h = 0;
-  std::vector<uint8_t> kind, open;  // kind 0 unknown, 1 ground, 2 blocked, 3 swum
+  std::vector<uint8_t> kind, open;
   std::vector<float> y;
   std::vector<std::array<float, 3>> flags;
+  float water = -1e9f;                      // (ours, bots_tank.inc)
+  std::vector<std::pair<int, int>> driven;  // the cells players drove tanks over
+  std::vector<std::array<float, 2>> held;   // where tanks were held
 };
 struct Fields {
+  std::vector<uint8_t> tank_cost;           // a tank's ground, in quarters (0: none)
+  std::vector<std::vector<uint16_t>> tank;  // by flag index: a tank's cost to reach it, in quarters (65535: no way)
   std::string map;
   int x0 = 0, z0 = 0, w = 0, h = 0;
   std::vector<uint8_t> open, kind;
@@ -3691,9 +3849,34 @@ Clock::time_point built_at{};
 std::string built_map;
 
 float StepLen(int d) { return d < 4 ? kCell : kCell * 1.41421f; }
+#include <bf/reborn/game/bots_tank.inc>
+
+// The copied cells in their places; false when there are none, or for a level far too big.
+bool LayOut(Snapshot& s) {
+  int x0 = INT32_MAX, z0 = INT32_MAX, x1 = INT32_MIN, z1 = INT32_MIN;
+  for (const CopiedCell& c : s.cells)
+    if (c.kind == 1 || c.kind == 3)
+      x0 = std::min(x0, c.x), z0 = std::min(z0, c.z), x1 = std::max(x1, c.x), z1 = std::max(z1, c.z);
+  if (x0 > x1 || int64_t(x1 - x0 + 1) * int64_t(z1 - z0 + 1) > 8000000) return false;
+  s.x0 = x0, s.z0 = z0, s.w = x1 - x0 + 1, s.h = z1 - z0 + 1;
+  const size_t n = size_t(s.w) * size_t(s.h);
+  s.kind.assign(n, 0), s.open.assign(n, 0), s.y.assign(n, 0.0f);
+  for (const CopiedCell& c : s.cells) {
+    const int x = c.x - x0, z = c.z - z0;
+    if (x < 0 || z < 0 || x >= s.w || z >= s.h) continue;
+    const size_t i = size_t(z) * size_t(s.w) + size_t(x);
+    s.kind[i] = c.kind, s.open[i] = c.open, s.y[i] = c.y;
+  }
+  s.cells = {};
+  return true;
+}
 
 void Build(std::shared_ptr<Snapshot> snap, std::string map, int gen) {
   const auto t0 = Clock::now();
+  if (!LayOut(*snap)) {
+    if (generation.load() == gen) busy = false;
+    return;
+  }
   auto out = std::make_shared<Fields>();
   out->map = map, out->x0 = snap->x0, out->z0 = snap->z0, out->w = snap->w, out->h = snap->h;
   const int w = snap->w, h = snap->h;
@@ -3738,6 +3921,7 @@ void Build(std::shared_ptr<Snapshot> snap, std::string map, int gen) {
     reached_total += reached;
     out->to_flag.push_back(std::move(dist));
   }
+  if (fresh::On(fresh::kDrive)) TankFields(*snap, *out, gen);
   out->open = std::move(snap->open), out->kind = std::move(snap->kind), out->y = std::move(snap->y);
   if (generation.load() != gen) return;
   {
@@ -3750,32 +3934,75 @@ void Build(std::shared_ptr<Snapshot> snap, std::string map, int gen) {
               std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
 }
 
+// The grid's copy for a build, spread over ticks as the periodic save is (SaveStep). In one tick the 386,508 cells of
+// Wake Island took 35 to 240 ms every three minutes, and for so long every player stood still. A cell that changes
+// meanwhile where the walk has been waits for the next build; a grid that grew past its buckets is walked again.
+struct GridCopy {
+  std::shared_ptr<Snapshot> snap;
+  size_t bucket = 0, buckets = 0;
+  int ticks = 0;
+  double work_ms = 0, longest_ms = 0;
+} grid_copy;
+
+// A share of the copy; true once all of it is there. BF_BOTS_GRID_AT_ONCE=1: all in one tick, as it was.
+bool CopyStep() {
+  static const bool at_once = [] {
+    const char* v = std::getenv("BF_BOTS_GRID_AT_ONCE");
+    return v && *v == '1';
+  }();
+  GridCopy& j = grid_copy;
+  const auto t0 = Clock::now();
+  auto& cells = j.snap->cells;
+  if (j.bucket == 0 || nav.cells.bucket_count() != j.buckets) {
+    cells.clear(), cells.reserve(nav.cells.size());
+    j.bucket = 0, j.buckets = nav.cells.bucket_count();
+  }
+  bool whole = true;
+  while (j.bucket < j.buckets) {
+    for (auto it = nav.cells.cbegin(j.bucket); it != nav.cells.cend(j.bucket); ++it) {
+      const NavCell& c = it->second;
+      if (c.state != 0)
+        cells.push_back({CellX(it->first), CellZ(it->first), c.y, uint8_t(c.state == 2 ? 2 : SwimCell(c) ? 3 : 1), c.open});
+    }
+    if ((++j.bucket & 255) == 0 && !at_once && MsSince(t0) >= kSaveStepMs) {
+      whole = false;
+      break;
+    }
+  }
+  const double ms = MsSince(t0);
+  j.work_ms += ms, j.longest_ms = std::max(j.longest_ms, ms), ++j.ticks;
+  return whole;
+}
+
 // The server's thread, each tick: a new build when there is none for this level or the last is kRebuildSeconds old.
 void Tick(const std::string& map) {
   if (map.empty() || g.flags.empty() || nav.cells.size() < 1000 || nav.water < -1e8f || busy.load()) return;
-  const auto now = Clock::now();
-  if (map == built_map && now - built_at < std::chrono::duration<double>(kRebuildSeconds)) return;
-  built_map = map, built_at = now;
-  auto snap = std::make_shared<Snapshot>();
-  int x0 = INT32_MAX, z0 = INT32_MAX, x1 = INT32_MIN, z1 = INT32_MIN;
-  for (const auto& [k, c] : nav.cells) {
-    if (c.state != 1 && c.state != 3) continue;
-    const int x = CellX(k), z = CellZ(k);
-    x0 = std::min(x0, x), z0 = std::min(z0, z), x1 = std::max(x1, x), z1 = std::max(z1, z);
+  double seconds = kRebuildSeconds;
+#if defined(BF_DEV_TOOLS)
+  // BF_DEV_GRID_SECONDS=<seconds> (developer builds): a build so often, and each copy's work in the log.
+  static const char* const dev_seconds = std::getenv("BF_DEV_GRID_SECONDS");
+  if (dev_seconds && *dev_seconds) seconds = std::max(1.0, std::atof(dev_seconds));
+#endif
+  if (!grid_copy.snap) {
+    const auto now = Clock::now();
+    if (map == built_map && now - built_at < std::chrono::duration<double>(tank_held_new ? std::min(seconds, 25.0) : seconds)) return;
+    tank_held_new = false;
+    built_map = map, built_at = now;
+    grid_copy = GridCopy{};
+    grid_copy.snap = std::make_shared<Snapshot>();
   }
-  if (x0 > x1 || int64_t(x1 - x0 + 1) * int64_t(z1 - z0 + 1) > 8000000) return;  // none, or a level far too big
-  snap->x0 = x0, snap->z0 = z0, snap->w = x1 - x0 + 1, snap->h = z1 - z0 + 1;
-  const size_t n = size_t(snap->w) * size_t(snap->h);
-  snap->kind.assign(n, 0), snap->open.assign(n, 0), snap->y.assign(n, 0.0f);
-  for (const auto& [k, c] : nav.cells) {
-    if (c.state == 0) continue;
-    const int x = CellX(k) - x0, z = CellZ(k) - z0;
-    if (x < 0 || z < 0 || x >= snap->w || z >= snap->h) continue;
-    const size_t i = size_t(z) * size_t(snap->w) + size_t(x);
-    snap->kind[i] = c.state == 2 ? 2 : SwimCell(c) ? 3 : 1;
-    snap->open[i] = c.open, snap->y[i] = c.y;
-  }
+  if (!CopyStep()) return;
+#if defined(BF_DEV_TOOLS)
+  if (dev_seconds && *dev_seconds)
+    REXLOG_INFO("BF bots: the grid's copy ({} cells) over {} ticks: {:.2f} ms of work, {:.2f} ms the most in one tick",
+                grid_copy.snap->cells.size(), grid_copy.ticks, grid_copy.work_ms, grid_copy.longest_ms);
+#endif
+  const std::shared_ptr<Snapshot> snap = std::move(grid_copy.snap);
   for (const Flag& f : g.flags) snap->flags.push_back({f.pos[0], f.pos[1], f.pos[2]});
+  snap->water = nav.water, snap->held = tank_held;
+  for (const auto& [key, v] : learn.vehicles)
+    if (key.rfind("Sherman|driver", 0) == 0 || key.rfind("chi_ha|driver", 0) == 0)
+      for (const auto& [cell, c] : v.cells) snap->driven.push_back({CellX(cell), CellZ(cell)});
   busy = true;
   std::thread(Build, snap, map, generation.load()).detach();
 }
@@ -3784,7 +4011,9 @@ void Tick(const std::string& map) {
 void Reset() {
   ++generation;
   busy = false;
+  grid_copy = GridCopy{};
   built_map.clear();
+  tank_held.clear(), tank_held_new = false;
   std::lock_guard lock(mutex);
   ready.reset();
 }
@@ -3927,6 +4156,7 @@ brain::Kind KindOfVehicle(const uint8_t* base, uint32_t vehicle) {
   const std::string n = VehicleName(base, vehicle);
   if (IsTank(n)) return brain::Kind::kArmor;
   if (IsPlane(n)) return brain::Kind::kPlane;
+  if (n.find("omber") != std::string::npos) return brain::Kind::kPlane;  // ours: Large Conquest's two and the air raid's, which bots do not fly
   return brain::Kind::kLight;
 }
 void BuildActors(PPCContext& ctx, uint8_t* base, const std::vector<uint32_t>& listed, Clock::time_point now) {
@@ -4013,6 +4243,8 @@ const Actor* ActorOf(uint32_t player) {
   return nullptr;
 }
 
+#include <bf/reborn/game/bots_eyes.inc>  // ours
+
 // The sight rays' time left this tick (ms; the perception's own budget, BotsTickImpl sets it).
 double g_sight_ms_left = 0;
 constexpr double kSightMsPerTick = 0.5;
@@ -4092,7 +4324,7 @@ int LookAt(PPCContext& ctx, uint8_t* base, uint32_t soldier, uint32_t me, const 
   // a target that had just stepped behind cover, 8.8% of targets in run sight_wake2.)
   if (pair && !must) {
     const auto it = sight_memo.find(key);
-    if (it != sight_memo.end() && now - it->second.at < std::chrono::milliseconds(300)) {
+    if (it != sight_memo.end() && now - it->second.at < fresh::MemoTime(it->second.sight, Dist2D(my_pos, a.pos))) {
       const SightMemo& m = it->second;
       const float* mine = me < a.player ? m.a : m.b;
       const float* theirs = me < a.player ? m.b : m.a;
@@ -4161,6 +4393,7 @@ void Jitter(const float at[3], float err, float out[3]) {
 void Perceive(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const float eye[3], float view_yaw,
               float view_pitch, Clock::time_point now, float wide = 1.0f, float range = 1.0f, float skip = 0.0f) {
   brain::Tuning t = Tune();
+  fresh::Sharpen(t);
   t.fov_h = std::min(t.fov_h * wide, 2 * kPi), t.fov_peripheral = std::min(t.fov_peripheral * wide, 2 * kPi);
   t.view_range *= range, t.vehicle_range *= range;
   const float dt = bot.perceived_at == Clock::time_point{}
@@ -4246,7 +4479,7 @@ void Perceive(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const 
       if (b.off_h > t.fov_peripheral * 0.5f && b.dist < 30.0f) ++sight_stats.behind_checked;
       continue;
     }
-    float rate = brain::VisualRate(t, b, cues);
+    float rate = fresh::SideRate(brain::VisualRate(t, b, cues), t, b, cues);
     if (rate <= 0) {
       if (Bot::Contact* c = FindContact(bot, a.player)) c->visible = false;
       continue;
@@ -4264,11 +4497,11 @@ void Perceive(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const 
   for (const Cand& cd : cands) {
     const Actor& a = *cd.a;
     Bot::Contact* existing = FindContact(bot, a.player);
-    if (looks >= 3) {
+    if (looks >= fresh::LooksAThought()) {
       if (existing) existing->visible = false;
       continue;
     }
-    const bool must = musts < 2 && (a.player == bot.target || (existing && existing->spotted));
+    const bool must = musts < 2 && (a.player == bot.target || (existing && existing->spotted)) || fresh::CloseBy(cd.b.dist, musts);
     if (must) ++musts;
     const int sight = LookAt(ctx, base, soldier, bot.player, my_pos, eye, a, skip, must, now);
     if (sight < 0) {  // out of the tick's budget: what it saw a moment ago holds a moment
@@ -4288,7 +4521,7 @@ void Perceive(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const 
     if (!was_visible) c.first_in_sight = now;
     std::copy(a.pos, a.pos + 3, c.seen_pos), c.seen_at = now, c.seen_yaw = a.vehicle_yaw;
     if (!c.cause || !*c.cause) c.cause = "sight";
-    const float rate = brain::VisualRate(t, cd.b, cd.cues) * (sight == 1 ? 0.4f : 1.0f);
+    const float rate = fresh::SideRate(brain::VisualRate(t, cd.b, cd.cues), t, cd.b, cd.cues) * (sight == 1 ? 0.4f : 1.0f);
     c.awareness = std::min(1.2f, c.awareness + rate * dt);
     if (c.awareness >= 1.0f && !c.spotted) {
       c.spotted = true, c.spotted_at = now;
@@ -4456,7 +4689,7 @@ bool LineWalkable(const float a[3], const float b[3]) {
 // A turn (radians, 0 none) that takes a walker round what is in its way: a vehicle within 9 m ahead (60 degrees either
 // side of its way) or one driving at it within 18 m, then a team mate within 1.5 m ahead. Away from the obstacle's
 // side, more the nearer it is.
-float Dodge(const float pos[3], float want, uint32_t self, int team) {
+float Dodge(const float pos[3], float want, uint32_t self, int team, uint32_t except = 0) {
   float turn = 0.0f, worst = 0.0f;
   std::vector<uint32_t> vs;
   {
@@ -4464,7 +4697,7 @@ float Dodge(const float pos[3], float want, uint32_t self, int team) {
     vs.assign(g.vehicles.begin(), g.vehicles.end());
   }
   for (const Actor& a : actors) {  // (the moving ones: driven)
-    if (!a.vehicle || a.player == self || a.speed < 2.0f) continue;
+    if (!a.vehicle || a.player == self || a.speed < 2.0f || a.vehicle == except) continue;
     const float d = Dist2D(pos, a.pos);
     if (d > 18.0f || d < 0.5f) continue;
     // Coming at it: its way points within 0.5 rad of the bot.
@@ -4476,6 +4709,7 @@ float Dodge(const float pos[3], float want, uint32_t self, int team) {
   }
   if (turn != 0.0f) return turn;
   for (uint32_t v : vs) {
+    if (v == except) continue;  // (ours: the one it goes to)
     const auto it = tick_positions.find(v);
     if (it == tick_positions.end()) continue;  // (only those placed this tick: no new reads of every vehicle)
     const float vp[3] = {it->second[0], it->second[1], it->second[2]};
@@ -4592,6 +4826,14 @@ int RoleOfHeld(const std::string& held, const std::string& gun) {
   std::string n;
   for (char c : held) n += char(std::tolower(static_cast<unsigned char>(c)));
   if (held == "-" || (!gun.empty() && held == gun)) return kRoleGun;
+  // Ours: a kit picked up from the ground, or the last life's gun still in hand for the first tick, made `gun` another
+  // one than the kit's. The kit's gun then counted as the secondary, and the bot swapped the two for as long as it lived,
+  // up to 210 s, without a shot. So the guns go by their names. "Nambu" is the pistol, "Nambu100" the submachine gun.
+  if (fresh::On(fresh::kStand)) {
+    for (const char* its : {"garand", "thompson", "m1903", "type5", "nambu100", "k98"})
+      if (n == its) return kRoleGun;
+    if (n == "nambu") return kRoleSecondary;
+  }
   if (n.find("riflegren") != std::string::npos || n.find("rgl") != std::string::npos || n.find("m18") != std::string::npos ||
       n.find("m1911") != std::string::npos || n.find("pistol") != std::string::npos)
     return kRoleSecondary;
@@ -4627,6 +4869,10 @@ void UpdateWeapon(const uint8_t* base, Bot& bot, uint32_t soldier, const KitWeap
   }
   if (have == want) {
     if (!bot.held_ok) bot.held_ok = true, bot.switch_done = now + std::chrono::milliseconds(250);
+    if (bot.swap_rounds && want == kRoleGun) {
+      REXLOG_INFO("BF bots weapon: {} has its gun again after {} rounds", bot.name, bot.swap_rounds);
+      bot.swap_rounds = 0;
+    }
     bot.swap_tries = 0;
     return;
   }
@@ -4634,10 +4880,12 @@ void UpdateWeapon(const uint8_t* base, Bot& bot, uint32_t soldier, const KitWeap
   bot.switch_done = now + std::chrono::seconds(10);  // (no shot until it holds it: set again when it does)
   if (now < bot.swap_next) return;
   if (++bot.swap_tries > 6) {
-    REXLOG_INFO("BF bots weapon: {} could not take slot {} (holds '{}'): back to its gun", bot.name, bot.weapon_slot + 1,
-                held);
+    REXLOG_INFO("BF bots weapon: {} could not take slot {} (holds '{}'){}{}{}: back to its gun", bot.name, bot.weapon_slot + 1,
+                held, bot.ads ? ", aims" : "", bot.sprint ? ", sprints" : "", bot.enemy ? ", in a fight" : "");
     bot.swap_tries = 0;
+    if (bot.weapon_slot == 0) ++bot.swap_rounds;
     if (bot.weapon_slot != 0) {
+      if (fresh::On(fresh::kStand)) bot.slot_refused = bot.weapon_slot, bot.slot_refused_until = now + std::chrono::seconds(30);
       bot.weapon_slot = 0;
       if (have == kRoleGun) {
         bot.held_ok = true, bot.switch_done = now;
@@ -4649,7 +4897,16 @@ void UpdateWeapon(const uint8_t* base, Bot& bot, uint32_t soldier, const KitWeap
   bot.swap_bits = to == kRoleThrown ? 1ull << 18 : to == kRoleTool ? (1ull << 9 | 1ull << 19) : 1ull << 17;
   bot.swap_until = now + std::chrono::milliseconds(250);
   bot.swap_next = now + std::chrono::milliseconds(700);
+  // Ours: a rocket or a rifle grenade in its hands and the swap does nothing, up to 236 s long: over its tool or blade, which has a
+  // button of its own, and with time for each swap to end.
+  if (bot.swap_rounds && to == kRoleGun && fresh::On(fresh::kStand)) {
+    if (have == kRoleSecondary && bot.swap_tries % 3 == 0) bot.swap_bits = 1ull << 9 | 1ull << 19;
+    bot.swap_next = now + std::chrono::milliseconds(1400);
+  }
 }
+
+#include <bf/reborn/game/bots_walk.inc>  // ours
+#include <bf/reborn/game/bots_flag.inc>  // ours: Capture the Flag
 
 void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const float pos[3],
            const std::vector<uint32_t>& listed, Clock::time_point now) {
@@ -4657,9 +4914,13 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     bot.forward = bot.strafe = 0, bot.fire = false, bot.sprint = false, bot.path.clear();
     return;
   }
+  bot.walk = false;
   const int team = int(Load32(base, bot.player + 48));
   const float aggro = Aggression(team);
-  const brain::Tuning& tune = Tune();
+  // (Ours: who carries the flag runs. No grenade, no rocket for a tank: g3-wake's first carrier spent 30 s on those beside the
+  // enemy's flag.)
+  brain::Tuning tune = Tune();
+  if (fresh::Carries(bot)) tune.use_equipment = false;
   const float eye[3] = {pos[0], pos[1] + 1.6f, pos[2]};
   // Off the mesh 1.5 m or more below where it last stood on it, within 4 s: a drop (a ledge, a slope it slid down).
   // Counted, and logged with what steered it.
@@ -4686,6 +4947,9 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   brain::Kit kit;
   kit.sniper = kit_w.sniper, kit.automatic = kit_w.automatic, kit.pistol = kit_w.pistol, kit.at = kit_w.at;
   kit.gl = kit_w.gl, kit.grenade = kit_w.thrown, kit.expack = kit_w.expack, kit.repair = kit_w.repair;
+  if (now < bot.slot_refused_until)  // ours: it reached for it again at once, 78 s long
+    for (int* slot : {&kit.at, &kit.gl, &kit.grenade, &kit.expack, &kit.repair})
+      if (*slot == bot.slot_refused) *slot = -1;
   auto select = [&](int slot, const char* why, float dist) {
     if (slot == bot.weapon_slot) return;
     bot.weapon_slot = slot;
@@ -5011,11 +5275,18 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
         }
       }
       face_yaw = bot.want_yaw;
+      const int on = fresh::RunsOn(bot, pos, ta->pos, dist, now);  // (ours, below)
+      if (on == 3 && can_hurt) bot.plan_move = bot.peek_set = false;  // it stands and aims for a moment
       if (!can_hurt && !bot.plan_move) {
         // A tank it has nothing for, far enough off and not pointing its gun its way: it goes on with its flag,
         // keeping an eye on it (no walking up to it, no shot at it).
         bot.target = 0, bot.enemy = 0;
         tc = nullptr;
+      } else if (on == 1 || on == 2) {
+        // Ours: who has something to do in Capture the Flag goes on with it, shooting as it walks; the flag's carrier runs
+        // past whoever is not in its way.
+        bot.plan_move = false, bot.peek_set = false, bot.ads = false;
+        if (on == 2) bot.target = 0, bot.enemy = 0, bot.fire = false, bot.fire_tol = 0, face = false, tc = nullptr;
       } else if (!bot.plan_move) {
         // Fighting where it is: closer when further than its range, back when much nearer; side steps as often as
         // the players move rather than stand. A tank it can hurt: not nearer than 25 m unless behind it.
@@ -5064,7 +5335,7 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
       const brain::Kind k = brain::Kind(c.kind);
       if (k == brain::Kind::kPlane || (k == brain::Kind::kArmor && !armor_ok)) continue;  // (not to be gone after)
       if (c.spotted && c.seen_at != Clock::time_point{} && (!lost || c.seen_at > lost->seen_at)) lost = &c;
-      if (!c.spotted && (!sensed || c.awareness > sensed->awareness)) sensed = &c;
+      if (!c.spotted && (!sensed || fresh::Urges(c, pos) > fresh::Urges(*sensed, pos))) sensed = &c;  // (ours: steps close by before a callout far off)
     }
     if (lost) {
       const float lost_for = std::chrono::duration<float>(now - lost->seen_at).count();
@@ -5131,7 +5402,8 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
       bot.plan_move = true;
       std::copy(pos, pos + 3, bot.plan_pos);  // holds where it is
     }
-    if ((!face || (now < bot.look_until && (new_cue || (sensed && sensed->visible)))) && sensed && sensed->awareness > 0.3f) {
+    if ((!face || (now < bot.look_until && (new_cue || (sensed && sensed->visible))) || (sensed && fresh::AtItsBack(*sensed, pos, now))) &&
+        sensed && (sensed->awareness > 0.3f || fresh::AtItsBack(*sensed, pos, now))) {
       // Something it noticed but has not made out: it looks that way (where it was in sight, else where it was heard),
       // the same thing for 1.5 s at least.
       if (bot.face_player && now < bot.face_until)
@@ -5189,10 +5461,13 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   float best_d = 1e9f;
   // A flag it was pinned short of (Bot::pin_at) is left alone until shun_until.
   auto shunned = [&](int i) { return i == bot.shun_flag && now < bot.shun_until; };
+  const bool no_boat = sea::On() && now < bot.no_boat_until;  // ours
+  const std::vector<int> mates = sea::Mates(base, team, bot.player);  // ours: who of its side goes where
   // (A defender keeps its own side's flag too: until 29 Nov 2026 a bot that chose to defend went back to attacking at
   // its next think, a quarter of a second later, since only a flag its side did not hold was kept.)
   const bool keep = bot.goal >= 0 && bot.goal < int(g.flags.size()) && now < bot.goal_until &&
-                    (FlagOwner(base, g.flags[bot.goal]) != team || bot.defending) && !shunned(bot.goal);
+                    (FlagOwner(base, g.flags[bot.goal]) != team || bot.defending) && !shunned(bot.goal) &&
+                    !(no_boat && sea::Between(pos, g.flags[bot.goal].pos));
   if (keep) {
     best = bot.goal, best_d = Dist2D(pos, g.flags[best].pos);
   } else if (bot.goal_until < now && Rand01() > (AttackShare() + (1.0 - AttackShare()) * 0.6 * aggro) * bot.jitter[4]) {
@@ -5200,7 +5475,7 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     for (size_t i = 0; i < g.flags.size(); ++i) {
       const Flag& f = g.flags[i];
       if (!f.takeable || FlagOwner(base, f) != team || shunned(int(i))) continue;
-      const float d = Dist2D(pos, f.pos);
+      const float d = Dist2D(pos, f.pos) + sea::Far(pos, f.pos, no_boat) + sea::kMate * float(mates[i]);
       if (d < best_d) best_d = d, best = int(i);
     }
   }
@@ -5209,11 +5484,12 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
       for (size_t i = 0; i < g.flags.size(); ++i) {
         const Flag& f = g.flags[i];
         if (!f.takeable || shunned(int(i))) continue;
-        if (pass == 0 && FlagOwner(base, f) == team) continue;
-        const float d = Dist2D(pos, f.pos);
+        if (pass == 0 && (FlagOwner(base, f) == team || (no_boat && sea::Between(pos, f.pos)))) continue;
+        const float d = Dist2D(pos, f.pos) + sea::Far(pos, f.pos, no_boat) + sea::kMate * float(mates[i]);
         if (d < best_d) best_d = d, best = int(i);
       }
   }
+  if (sea::On() && best >= 0) best_d = Dist2D(pos, g.flags[size_t(best)].pos);
   // A flag of its side being taken (its capture going down: enemies in its area), within 150 m: two bots in three that
   // are not fighting go back to hold it, as players answer "we're losing B" (TekRantGaming, 29 Nov 2026: "Recognising
   // when an objective is under threat").
@@ -5259,12 +5535,16 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
           for (size_t i = 0; i < g.flags.size(); ++i)
             if (g.flags[i].takeable && Dist2D(lp, g.flags[i].pos) < by_d) by_d = Dist2D(lp, g.flags[i].pos), by_flag = int(i);
           if (by_flag >= 0) best = by_flag, best_d = Dist2D(pos, g.flags[size_t(by_flag)].pos);
-          else following = true, std::copy(lp, lp + 3, follow);
+          else if (!sea::Between(pos, lp)) following = true, std::copy(lp, lp + 3, follow);  // (ours: not over the sea)
         }
       } else if (const auto order = g.orders.find({team, sq}); order != g.orders.end() && order->second.flag >= 0 &&
-                                    size_t(order->second.flag) < g.flags.size() && !shunned(order->second.flag)) {
+                                    size_t(order->second.flag) < g.flags.size() && !shunned(order->second.flag) &&
+                                    !(no_boat && sea::Between(pos, g.flags[size_t(order->second.flag)].pos)) &&
+                                    // (ours: first the flag on the island where it stands)
+                                    !(sea::Spread() && best >= 0 && FlagOwner(base, g.flags[size_t(best)]) != team && !sea::Between(pos, g.flags[size_t(best)].pos) &&
+                                      sea::Between(pos, g.flags[size_t(order->second.flag)].pos))) {
         best = order->second.flag, best_d = Dist2D(pos, g.flags[size_t(best)].pos);
-        if (leader != bot.player && alive && Dist2D(pos, lp) > 30.0f && Dist2D(lp, g.flags[size_t(best)].pos) + 10.0f < best_d)
+        if (leader != bot.player && alive && Dist2D(pos, lp) > 30.0f && !sea::Between(pos, lp) && Dist2D(lp, g.flags[size_t(best)].pos) + 10.0f < best_d)
           following = true, std::copy(lp, lp + 3, follow);
       }
     }
@@ -5284,6 +5564,9 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
       REXLOG_INFO("BF bots: {} goes for flag '{}' ({:.0f} m, held by {})", bot.name, g.flags[best].name, best_d,
                 FlagOwner(base, g.flags[best]));
   }
+  if (best < 0 && bot.errand)  // (ours: it has somewhere to go, whatever flags there are)
+    for (size_t i = 0; i < g.flags.size(); ++i)
+      if (const float d = Dist2D(pos, g.flags[i].pos); d < best_d) best_d = d, best = int(i);
   if (best < 0) {
     bot.forward = 0;
     return;
@@ -5295,7 +5578,7 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     REXLOG_INFO("BF bots: {} is in flag '{}''s area", bot.name, g.flags[best].name);
   bot.was_in_area = in_area;
   // (A fight's move, to cover, back or after a lost enemy, takes the bot off its flag's ways for now: bot.plan_move.)
-  const bool at_flag = (in_area || best_d < kAtFlag) && !bot.plan_move;
+  const bool at_flag = (in_area || best_d < kAtFlag) && !bot.plan_move && !bot.errand;
   if (!at_flag && bot.no_reach >= 2) {
     // The pole itself out of reach (two plans in a row ended short): a spot 6 to 14 m round it instead.
     const float a = Rand01() * 2 * kPi, r = 6.0f + Rand01() * 8.0f;
@@ -5303,7 +5586,16 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     bot.goal_pos[2] = g.flags[best].pos[2] + std::cos(a) * r;
     bot.no_reach = 0;
   }
-  if (at_flag && (Dist2D(pos, bot.goal_pos) < 2.0f || now >= bot.wander_at)) {
+  // (Ours: it holds a spot for a while and looks about. Until then a new spot was picked the moment one was reached, so the
+  // bots at a flag walked about without an end.)
+  const bool stands = fresh::On(fresh::kStand);
+  if (!at_flag) bot.held_spot = false;
+  if (stands && at_flag && !bot.held_spot && Dist2D(pos, bot.goal_pos) < 1.5f) {
+    bot.held_spot = true;
+    bot.wander_at = now + std::chrono::milliseconds(5000 + int(Rand01() * 9000));
+  }
+  if (at_flag && ((!stands && Dist2D(pos, bot.goal_pos) < 2.0f) || now >= bot.wander_at)) {
+    bot.held_spot = false;
     // A spot its side fought or waited from (what was learned), two times in three when there is one; else anywhere
     // about the flag.
     // Not on a team mate's spot (TekRantGaming, 29 Nov 2026: "Avoiding unnecessary clustering"): three tries for one
@@ -5324,6 +5616,7 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     float threat[3];
     bot.watching = LearnedThreat(g.flags[best].pos, team, 90.0f, threat);
     if (bot.watching) bot.watch_yaw = YawTo(pos, threat);
+    else if (stands) bot.watching = true, bot.watch_yaw = YawTo(g.flags[best].pos, bot.goal_pos);  // outward
   }
   if (!at_flag) bot.watching = false;
   if (REXCVAR_GET(bf_bots_log_detail) && now >= bot.next_log)
@@ -5398,6 +5691,9 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
                     present_goal[2], carrying ? "carrying" : "fetching or hunting");
     }
   }
+  if (fresh::Presses(bot, pos) || (!bot.target && fresh::GoesOn(bot))) bot.plan_move = bot.peek_set = false;
+  if (float wait[3]; !at_flag && !bot.errand && sea::Waits(bot, pos, moved_off ? bot.goal_pos : g.flags[size_t(best)].pos, wait)) std::copy(wait, wait + 3, bot.goal_pos), moved_off = true;  // ours
+  if (bot.errand && !bot.plan_move) std::copy(bot.errand_at, bot.errand_at + 3, bot.goal_pos), moved_off = true;  // (ours)
   if (bot.plan_move) std::copy(bot.plan_pos, bot.plan_pos + 3, bot.goal_pos), moved_off = true;
   // Walking back along its own trail (getting unstuck, below): that point is its goal until it is there (10 s at most).
   if (now < bot.backtrack_until && !bot.plan_move) {
@@ -5630,7 +5926,7 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   // (nor is holding a place near its flag, or at the spot it was sent to: run f10_guadalcanal_mesh gave flags up 21 to
   // 32 m from them)
   if (best != bot.progress_flag || at_flag || tc || bot.plan_move || now - bot.enemy_seen_at < std::chrono::seconds(10) ||
-      best_d < 40.0f || Dist2D(pos, bot.goal_pos) < 6.0f)
+      best_d < 40.0f || Dist2D(pos, bot.goal_pos) < 6.0f || bot.errand)  // (ours: an errand is not that flag)
     bot.progress_flag = best, bot.progress_d = best_d, bot.progress_at = now;
   else if (best_d < bot.progress_d - 3.0f) bot.progress_d = best_d, bot.progress_at = now;
   else if (now - bot.progress_at > std::chrono::seconds(45) && !following) {
@@ -5644,7 +5940,9 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   {
     const bool asked = !at_flag && Dist2D(pos, bot.goal_pos) > 4.0f;
     const bool came = Dist2D(pos, bot.pin_at) >= 3.0f;
-    if (!asked || came || bot.pin_since == Clock::time_point{}) {
+    const bool idle = fresh::On(fresh::kWalk) && now - bot.pin_seen > std::chrono::milliseconds(1500);  // (ours: it stood because it wanted to)
+    bot.pin_seen = now;
+    if (!asked || came || idle || bot.pin_since == Clock::time_point{}) {
       if (!asked || came) bot.pin_level = 0;
       std::copy(pos, pos + 3, bot.pin_at), bot.pin_since = now;
     } else {
@@ -5662,16 +5960,36 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
                     bot.name, pos[0], pos[1], pos[2], Dist2D(pos, bot.goal_pos), best_d, g.flags[best].name,
                     bot.pin_level > 1 ? fmt::format(", {} times", bot.pin_level) : std::string(), pin_probe(),
                     brain::UnstickName(brain::Unstick::kNewGoal));
+        if (fresh::On(fresh::kWalk) && bot.path_mesh && !bot.mount)  // ours: the next routes, everybody's, keep off what held it
+          botnav::Block(pos[0] - std::sin(bot.want_yaw) * 0.9f, pos[1], pos[2] + std::cos(bot.want_yaw) * 0.9f, 1.0f, 180.0f);
+        if (fresh::On(fresh::kWalk)) {
+          if (fresh::Trap(pos)) botnav::Block(pos[0], pos[1], pos[2], 2.5f, 3600.0f);
+          if (bot.pin_level >= 3 && !tc) bot.wedged = true;  // (BotsTick ends its life: a new one, elsewhere)
+        }
+        if (bot.mount) bot.off_vehicle = bot.mount, bot.off_until = now + std::chrono::minutes(2), bot.mount = 0;
         start_backtrack("pinned 20 s");
       }
     }
   }
-  const bool goal_moved = Dist2D(bot.goal_pos, bot.path_goal) > 4.0f;
+  // (Ours: who follows somebody far off does not need a new way for each four metres.)
+  const bool goal_moved = Dist2D(bot.goal_pos, bot.path_goal) > (fresh::On(fresh::kWalk) ? std::max(4.0f, 0.1f * Dist2D(pos, bot.goal_pos)) : 4.0f);
+  // Ours: the last metres to a vehicle, and any way to one from off the mesh (a carrier's deck): straight at it.
+  const bool straight = bot.errand && bot.errand_vehicle && !bot.plan_move && now >= bot.detour_until &&
+                        (Dist2D(pos, bot.goal_pos) < 8.0f || fresh::OpenTo(ctx, base, soldier, pos, bot.goal_pos) || (botnav::Loaded() ? !botnav::OnMesh(pos, 0.25f) : LineWalkable(pos, bot.goal_pos)));
+  if (straight) {
+    bot.path.assign(1, {bot.goal_pos[0], bot.goal_pos[1], bot.goal_pos[2]}), bot.path_fence.assign(1, 0), bot.path_mesh = true;
+    std::copy(pos, pos + 3, bot.path_from), std::memcpy(bot.path_goal, bot.goal_pos, sizeof(bot.path_goal));
+  }
   // At most kSearchesPerTick searches a server tick (the optimization pass: 23 bots replanning in one tick cost tens
   // of milliseconds); a bot left over keeps its path and plans at its next think. A stuck bot plans at once.
   // (A search that found no way is not run again at every think while its path stays empty: 2 s on. Run p1_guad30: a
   // bot boxed in at Guadalcanal's 121.8 363.0 searched 4 times a second for minutes.)
-  const bool want_plan = (bot.path.empty() && now >= bot.no_way_until) || goal_moved || now >= bot.replan_at || stuck;
+  // Ours: pushed off its way behind a corner: a new way from here, not into the wall along the old one.
+  if (fresh::On(fresh::kWalk) && bot.path_mesh && !bot.path.empty() && !straight && now >= bot.detour_until && now >= bot.corner_at &&
+      Dist2D(pos, bot.path.front().data()) > 0.5f && !botnav::Straight(pos, bot.path.front().data()))
+    bot.replan_at = now, bot.corner_at = now + std::chrono::milliseconds(800);
+  float held_yaw = bot.yaw;  // (ours) the way a stuck bot was walking, which need not be the way it faces
+  const bool want_plan = !(straight && !stuck) && (stuck || (bot.path.empty() && now >= bot.no_way_until) || goal_moved || now >= bot.replan_at);
   if (want_plan && (g.searches_left > 0 || stuck)) {
     --g.searches_left;
     bool complete = false, starved = false;
@@ -5679,7 +5997,17 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     // corner too tight), and the next plan goes round it.
     if (stuck && bot.path_mesh && !bot.path.empty()) {
       const float yaw = YawTo(pos, bot.path.front().data());
-      botnav::Block(pos[0] - std::sin(yaw) * 1.0f, pos[1], pos[2] + std::cos(yaw) * 1.0f, 0.8f, 20.0f);
+      if (fresh::On(fresh::kWalk)) held_yaw = yaw;
+      // (Ours: only where the mesh takes the ground ahead for free and no soldier stands there. Before, a bot at the wall
+      // beside a doorway closed the doorway for everybody.)
+      const bool open = !fresh::On(fresh::kWalk) || (botnav::Straight(pos, bot.path.front().data()) &&
+                                                     !SoldierAhead(pos, -std::sin(yaw), std::cos(yaw), 1.5f, soldier));
+      if (AuditOn())
+        REXLOG_INFO("BF bots walk: {} is held at {:.1f} {:.1f} {:.1f} on its way to {:.1f} {:.1f} ({} points, {}, {}{})", bot.name, pos[0], pos[1],
+                    pos[2], bot.path.front()[0], bot.path.front()[2], bot.path.size(), bot.path_whole ? "a whole way" : "a way that ends short",
+                    open ? "open on the mesh" : "not open on the mesh, or a soldier", botnav::OnMesh(pos, 0.25f) ? "" : ", off the mesh");
+      if (open) botnav::Block(pos[0] - std::sin(yaw) * 1.0f, pos[1], pos[2] + std::cos(yaw) * 1.0f, 0.8f, 20.0f);
+      if (open && fresh::On(fresh::kWalk) && bot.stucks >= 2) botnav::Tight(pos[0] - std::sin(yaw) * 0.5f, pos[1], pos[2] + std::cos(yaw) * 0.5f);
     }
     // Stuck with a path: the step it was taking is closed for a minute (something the rays did not see: a railing, a
     // fence's gap too small, a slope too steep), and the next plan goes round it.
@@ -5701,8 +6029,12 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     // Far from a goal at its flag: the search to a point along the level's best way there (field::Waypoint).
     float plan_to[3] = {bot.goal_pos[0], bot.goal_pos[1], bot.goal_pos[2]};
     bool by_field = false;
-    if (Dist2D(pos, bot.goal_pos) > field::kFrom && Dist2D(bot.goal_pos, g.flags[best].pos) < field::kFrom &&
-        field::Waypoint(best, pos, plan_to))
+    int by_flag = best;  // ours: an errand's place has another flag near it than the bot's own, and searched the whole level
+    if (bot.errand && fresh::On(fresh::kWalk))
+      for (size_t i = 0; i < g.flags.size(); ++i)
+        if (Dist2D(g.flags[i].pos, bot.goal_pos) < Dist2D(g.flags[size_t(by_flag)].pos, bot.goal_pos)) by_flag = int(i);
+    if (Dist2D(pos, bot.goal_pos) > field::kFrom && Dist2D(bot.goal_pos, g.flags[size_t(by_flag)].pos) < field::kFrom &&
+        field::Waypoint(by_flag, pos, plan_to))
       by_field = Dist2D(plan_to, bot.goal_pos) > 4.0f;
     if (!by_field) std::copy(bot.goal_pos, bot.goal_pos + 3, plan_to);
     // Round the tanks it knows of and has nothing for (seen or heard in the last 15 s): 35 m round each, four times the
@@ -5721,7 +6053,9 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     // (a deck, a vehicle's side) or without one: the grid.
     std::vector<std::array<float, 3>> fresh;
     bool by_mesh = false;
-    if (botnav::Loaded()) {
+    if (sea::Between(pos, plan_to)) {  // ours: no search over the open sea, which has no end: straight on, or to its boat
+      fresh.push_back({plan_to[0], plan_to[1], plan_to[2]}), bot.path_fence.assign(1, 0), by_mesh = true;
+    } else if (botnav::Loaded()) {
       const std::unordered_map<uint64_t, float>* way_map = ways != learn.ways_in.end() ? &ways->second : nullptr;
       const botnav::CostFn mesh_cost = [&](const float* a, const float* b) {
         const int ax = CellOf(a[0]), az = CellOf(a[2]), bx = CellOf(b[0]), bz = CellOf(b[2]);
@@ -5745,7 +6079,15 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
       // (To the field's waypoint when far from its flag, as the grid's search: a route across Wake cost 2.5 ms, one
       // 80 m along the level's best way a fraction of it.)
       if (!trail_back && botnav::FindPath(pos, plan_to, mesh_cost, &mp, &mesh_complete, &miss) && !mp.empty()) {
-        by_mesh = true, complete = mesh_complete;
+        // Ours: a way that ends short of the point on the level's grid (it may lie on a roof or behind a wall): the whole way then.
+        if (!mesh_complete && by_field && fresh::On(fresh::kWalk)) {
+          std::vector<botnav::PathPoint> whole;
+          bool all = false;
+          --g.searches_left, ++cost.searches;
+          if (botnav::FindPath(pos, bot.goal_pos, mesh_cost, &whole, &all, &miss) && !whole.empty() && all) mp.swap(whole), mesh_complete = true;
+        }
+        by_mesh = true, complete = mesh_complete, bot.path_whole = mesh_complete;
+        if (fresh::On(fresh::kWalk)) fresh::RoundCorners(pos, mp);
         bot.path_fence.clear();
         for (const botnav::PathPoint& q : mp) fresh.push_back({q.p[0], q.p[1], q.p[2]}), bot.path_fence.push_back(q.fence);
         ++unstick_stats.mesh_paths;
@@ -5868,11 +6210,21 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
     // Issue 86 (bots "getting stuck on fences ... should break fences with melee"): until 28 Nov 2026 this never ran.
     // Ray returns false when nothing is hit, so the clear ray over the head failed the test (run bot86_2: 96 stuck bots
     // blocked at the waist and clear over the head, none knifed), and its press added concept 16, which no button sets.
+    bool vault = false;
+    if (bot.vault_look != Clock::time_point{} && now >= bot.vault_look) {
+      bot.vault_look = {};
+      const float along = (pos[0] - bot.vault_from[0]) * bot.vault_dir[0] + (pos[2] - bot.vault_from[2]) * bot.vault_dir[1];
+      const bool over = along > bot.vault_len + 0.2f;
+      fresh::vault_totals.over += over;
+      if (!over) fresh::no_vault.insert(CellKey(CellOf(bot.vault_from[0] + bot.vault_dir[0]), CellOf(bot.vault_from[2] + bot.vault_dir[1])));
+      if (over) bot.replan_at = now;
+      if (AuditOn()) REXLOG_INFO("BF bots walk: {} {} at {:.1f} {:.1f} {:.1f} ({} of {} tries)", bot.name, over ? "jumped over it" : "did not get over it", bot.vault_from[0], bot.vault_from[1], bot.vault_from[2], fresh::vault_totals.over, fresh::vault_totals.tried);
+    }
     bool fence = false;
     float f_low = -1.0f, f_high = -1.0f;  // (the detail log's: -1 not tried)
     // (bots2-0486: the melee's tries count per square, for every bot (nav.knife_tries); before, any check without a
     // stuck reset them, and the side step after two swings always made one, so one bot swung 44 times at one wall.)
-    const float fx = -std::sin(bot.yaw), fz = std::cos(bot.yaw);
+    const float fx = -std::sin(held_yaw), fz = std::cos(held_yaw);
     const int cx = CellOf(pos[0]), cz = CellOf(pos[2]);
     const int ax = CellOf(pos[0] + fx * 1.2f), az = CellOf(pos[2] + fz * 1.2f);
     const uint64_t ahead_cell = CellKey(ax, az);
@@ -5903,11 +6255,15 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
         f_low = f_high = 1.0f;
         const bool low_hit = Ray(ctx, base, soldier, low, low_to, &f_low) && f_low < 0.99f;
         if (low_hit) Ray(ctx, base, soldier, high, high_to, &f_high);  // (nothing hit: false, the fraction left at 1)
-        if (low_hit && f_high > 0.99f && !VehicleNear(ctx, base, pos, 6.0f) && !SoldierAhead(pos, fx, fz, f_low * 1.5f, soldier)) {
+        // (Ours: the first time only where the map has a fence. A stone or a sandbag does not break.)
+        const bool knife = !fresh::On(fresh::kWalk) || !bot.path_mesh || bot.stucks >= 2 || (!bot.path_fence.empty() && bot.path_fence.front());
+        vault = low_hit && f_high > 0.99f && !(bot.path_mesh && !bot.path_fence.empty() && bot.path_fence.front()) && !VehicleNear(ctx, base, pos, 4.0f) &&
+                !SoldierAhead(pos, fx, fz, 2.5f, soldier) && fresh::CanVault(ctx, base, soldier, pos, fx, fz, f_low * 1.5f);
+        if (low_hit && !vault && knife && f_high > 0.99f && !VehicleNear(ctx, base, pos, 6.0f) && !SoldierAhead(pos, fx, fz, f_low * 1.5f, soldier)) {
           fence = true;
           ++tries;
           ++unstick_stats.melee;
-          std::copy(pos, pos + 3, bot.melee_at), bot.melee_yaw = bot.yaw, bot.melee_check = true;
+          std::copy(pos, pos + 3, bot.melee_at), bot.melee_yaw = held_yaw, bot.melee_check = true;
           bot.melee_until = now + std::chrono::seconds(3);  // (the melee weapon taken, then swung)
           REXLOG_INFO("BF bots: {} knifes something low in its way at {:.1f} {:.1f} {:.1f} ({:.1f} m)", bot.name, pos[0],
                       pos[1], pos[2], f_low * 1.5f);
@@ -5943,7 +6299,13 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
         float ff = 1.0f, fw = 1.0f;
         kerb = Ray(ctx, base, soldier, foot, foot_to, &ff) && ff < 0.99f && !(Ray(ctx, base, soldier, waist, waist_to, &fw) && fw < 0.99f);
       }
-      if (step_on) {
+      if (vault) {
+        ++fresh::vault_totals.tried;
+        bot.detour_yaw = held_yaw, bot.detour_until = now + std::chrono::milliseconds(1100);
+        bot.chute_press_until = now + std::chrono::milliseconds(250);
+        std::copy(pos, pos + 3, bot.vault_from), bot.vault_dir[0] = fx, bot.vault_dir[1] = fz, bot.vault_len = f_low * 1.5f;
+        bot.vault_look = now + std::chrono::milliseconds(1300);
+      } else if (step_on) {
         ++unstick_stats.onto_mesh;
         // (past the point by 0.5 m, so it ends on the polygon, not at its edge)
         bot.detour_yaw = YawTo(pos, to_mesh);
@@ -5955,6 +6317,13 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
                       "off ({:.2f} up){}",
                       bot.name, pos[0], pos[1], pos[2], bot.stucks, Dist2D(pos, to_mesh), to_mesh[1] - pos[1],
                       up || bot.stucks % 4 == 0 ? ", with a jump" : "");
+      } else if (fresh::On(fresh::kWalk) && bot.stucks == 1 && !off_mesh && f_low > 0.99f && f_high > 0.99f &&
+                 !SoldierAhead(pos, fx, fz, 1.5f, soldier) && !VehicleNear(ctx, base, pos, 4.0f)) {
+        // Ours: nothing at the waist and nothing over the head, so what holds it is low (a stone, a beam, a sill): over it, as
+        // a player hops. A side step only came back to the same stone.
+        bot.detour_yaw = held_yaw, bot.detour_until = now + std::chrono::milliseconds(800);
+        bot.chute_press_until = now + std::chrono::milliseconds(250);
+        if (AuditOn()) REXLOG_INFO("BF bots walk: {} hops at {:.1f} {:.1f} {:.1f}", bot.name, pos[0], pos[1], pos[2]);
       } else switch (stage) {
         case brain::Unstick::kSideStep:
           ++unstick_stats.side_steps;
@@ -5989,7 +6358,8 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   // Points already reached drop off; the bot heads for the next one, or the furthest of the next eight it can walk
   // to in a straight line over the grid (LineWalkable: no zigzag from cell to cell, no corner cut).
   // (A mesh route's corners are already the straight way: only the reached ones drop off, with their fence marks.)
-  while (!bot.path.empty() && Dist2D(pos, bot.path.front().data()) < (bot.path_mesh ? 0.8f : 1.4f) &&
+  if (fresh::On(fresh::kWalk)) fresh::DropPassed(bot, pos);
+  while (!(fresh::On(fresh::kWalk) && bot.path_mesh) && !bot.path.empty() && Dist2D(pos, bot.path.front().data()) < (bot.path_mesh ? 0.8f : 1.4f) &&
          std::fabs(pos[1] - bot.path.front()[1]) < 2.5f) {
     std::copy(bot.path.front().begin(), bot.path.front().end(), bot.path_from);
     bot.path.erase(bot.path.begin());
@@ -6013,7 +6383,8 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   }
   // Round what moves or stands in its way (TekRantGaming, 29 Nov 2026: "navigating around vehicles and other dynamic
   // obstacles"): a vehicle within 9 m ahead, or one coming at it within 18 m, and a team mate within 1.5 m ahead.
-  if (const float dodge = Dodge(pos, want, bot.player, team); dodge != 0.0f) want = WrapAngle(want + dodge);
+  bot.walk_dodge = Dodge(pos, want, bot.player, team, bot.errand ? bot.errand_vehicle : 0);
+  if (bot.walk_dodge != 0.0f) want = WrapAngle(want + bot.walk_dodge);
   if (now < bot.detour_until) want = bot.detour_yaw;
   bot.steer_why = now < bot.detour_until ? "a detour (a side step, backing off, a walk in a random way)"
                   : bot.path.empty()     ? "no path: straight at its goal"
@@ -6022,22 +6393,33 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   bot.want_yaw = want;
   bot.forward = at_flag ? 0.6f : 1.0f;
   if (bot.path.empty() && now >= bot.detour_until &&
-      (Dist2D(pos, bot.goal_pos) < 1.5f || (bot.plan_starved && Dist2D(pos, bot.goal_pos) > 4.0f)))
+      (fresh::There(pos, bot.goal_pos) || (bot.plan_starved && Dist2D(pos, bot.goal_pos) > 4.0f)))
     bot.forward = 0;  // there, or its plan still to come
-  const bool alert = contact != nullptr || face;  // an enemy another bot saw close by, or one it knows of: faced
-  if ((at_flag && bot.watching || alert) && now >= bot.detour_until) {
+  const bool alert = (contact != nullptr && !(fresh::Hurries(bot) && Dist2D(pos, contact->pos) > 25.0f)) || face;  // an enemy another bot saw close by, or one it knows of: faced
+  float faces = bot.watch_yaw;
+  const bool posted = !bot.plan_move && fresh::Posted(bot, &faces);  // (ours: where its job in Capture the Flag has it stand)
+  if ((at_flag && bot.watching || posted || alert) && now >= bot.detour_until) {
     // Facing the watched way, moving the wanted way: forward and sideways from the angle between them (strafe -1
     // went to +x facing +z, run bots_s0k).
-    const float watch = face ? (tc ? face_yaw : YawTo(pos, face_at)) : alert ? YawTo(pos, contact->pos) : bot.watch_yaw;
+    // (Ours: at its spot it looks about, 50 degrees to each side of the way it watches.)
+    const float sweep = (stands && bot.held_spot) || posted
+                            ? 0.9f * std::sin(0.55f * std::chrono::duration<float>(now.time_since_epoch() % std::chrono::hours(1)).count() + float(bot.index))
+                            : 0.0f;
+    const float watch = face ? (tc ? face_yaw : YawTo(pos, face_at)) : alert ? YawTo(pos, contact->pos) : WrapAngle(faces + sweep);
     if (face) bot.want_pitch = tc ? bot.want_pitch : PitchTo(eye, face_at);
     const float rel = WrapAngle(want - watch);
     const float speed = at_flag ? 0.6f : 0.85f;
     bot.want_yaw = watch;
-    bot.forward = Dist2D(pos, bot.goal_pos) < 1.5f ? 0.0f : speed * std::cos(rel);
-    bot.strafe = Dist2D(pos, bot.goal_pos) < 1.5f ? 0.0f : speed * std::sin(rel);
+    const bool there = fresh::There(pos, bot.goal_pos);  // (ours)
+    bot.forward = there ? 0.0f : speed * std::cos(rel);
+    bot.strafe = there ? 0.0f : speed * std::sin(rel);
+    bot.walk_faces = true, bot.walk_speed = there ? 0.0f : speed;
+  } else {
+    bot.walk_faces = false, bot.walk_speed = bot.forward;
   }
+  bot.walk = fresh::On(fresh::kWalk) && bot.walk_speed > 0.0f;  // (bots_walk.inc goes on with it, every tick)
   // Sprint on the way, not at the flag, when turning hard, or watching for an enemy.
-  bot.sprint = bot.sprinter && !at_flag && !alert && best_d > 20.0f && std::fabs(WrapAngle(want - bot.yaw)) < 0.5f;
+  bot.sprint = (bot.sprinter || fresh::Hurries(bot)) && !at_flag && !alert && (bot.errand ? Dist2D(pos, bot.goal_pos) + 8.0f : best_d) > 20.0f && std::fabs(WrapAngle(want - bot.yaw)) < 0.5f;
   // Retreating or out of a tank's way with nothing in sight: it runs.
   if (bot.plan_move && !tc && (brain::Plan(bot.plan) == brain::Plan::kRetreat || brain::Plan(bot.plan) == brain::Plan::kAvoid))
     bot.sprint = std::fabs(WrapAngle(want - bot.yaw)) < 0.5f;
@@ -6046,6 +6428,7 @@ void Think(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const flo
   // swing, so a swing that missed or a fence it went round could look like a fence broken).
   if (now < bot.melee_until && bot.melee_check && tc) bot.melee_until = now, bot.melee_check = false;  // (a fight first)
   if (now < bot.melee_until && bot.melee_check) {
+    bot.walk = false;
     bot.want_yaw = bot.melee_yaw, bot.want_pitch = -0.15f;
     bot.forward = 0.2f, bot.strafe = 0, bot.sprint = false;
     // Its melee weapon (the wrench, bayonet or knife) taken and swung with the trigger: a player's melee at a fence
@@ -6068,6 +6451,7 @@ bool IsTank(const std::string& name) {
          name.rfind("HaGo", 0) == 0 || name.rfind("Ha_Go", 0) == 0;
 }
 void VehicleDrive(PPCContext& outer, uint8_t* base, Bot& bot, double dt, const float (&analog)[8]);
+namespace fresh { void Steer(uint8_t* base, const Bot& bot, double dt, float (&in)[8]); bool OnIt(uint8_t* base, const Bot& bot, const float to[3], float within); }  // ours: turns the gun (bots_gunner.inc)
 bool IsPlane(const std::string& name) { return name == "Corsair" || name == "Zero"; }
 
 // A bot flying a plane, every tick (runs plane1 and plane2, a Corsair: input 0 the throttle, 5 the pitch with +1 the
@@ -6078,6 +6462,9 @@ bool IsPlane(const std::string& name) { return name == "Corsair" || name == "Zer
 // the heading's error, the roll closes the gap; the stick pulled with the bank), dives on its target from 350 m and
 // fires once lined up, and pulls up 75 m over the ground or 90 m from the target. Under 60 m over the ground and
 // heading down, it levels its wings and climbs, whatever else it wanted.
+#include <bf/reborn/game/bots_fly.inc>  // ours
+#include <bf/reborn/game/bots_deck.inc>  // ours
+
 void PlaneTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t soldier,
                const std::vector<uint32_t>& listed, Clock::time_point now, double dt) {
   float at[3] = {}, hdg = 0;
@@ -6226,12 +6613,19 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
   float at[3] = {}, hdg = 0;
   if (!Position(ctx, base, vehicle, at) || !Heading(ctx, base, vehicle, &hdg)) return;
   const int team = int(Load32(base, bot.player + 48));
+  float place[3];
+  const bool flagged = fresh::TankPlace(team, place);  // ours: Capture the Flag
+  if (flagged && now >= bot.next_press && fresh::TankerGoes(bot, team, at, now)) {
+    bot.press_until = now + std::chrono::milliseconds(250), bot.next_press = now + std::chrono::milliseconds(1500);
+    bot.off_vehicle = vehicle, bot.off_until = now + std::chrono::seconds(45);
+    REXLOG_INFO("BF bots flag: {} gets out of its tank for the flag, at {:.0f} {:.0f}", bot.name, at[0], at[2]);
+  }
   if (now >= bot.tank_think) {
     bot.tank_think = now + std::chrono::milliseconds(300);
     int best = -1, held = -1;
     float best_d = 1e9f, held_d = 1e9f;
     for (size_t i = 0; i < g.flags.size(); ++i) {
-      if (!g.flags[i].takeable) continue;
+      if (!g.flags[i].takeable || sea::Between(at, g.flags[i].pos)) continue;
       const float d = Dist2D(at, g.flags[i].pos);
       if (FlagOwner(base, g.flags[i]) != team) {
         if (d < best_d) best_d = d, best = int(i);
@@ -6240,11 +6634,20 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
       }
     }
     bot.tank_goal = best >= 0 ? best : held;
-    if (bot.tank_goal >= 0) {
-      const float* goal = g.flags[size_t(bot.tank_goal)].pos;
+    if (bot.tank_goal >= 0 || flagged) {
+      const float* goal = flagged ? place : g.flags[size_t(bot.tank_goal)].pos;
       std::copy(goal, goal + 3, bot.tank_way);
       const auto it = learn.vehicles.find(VehicleKey(base, bot.player));
-      if (it != learn.vehicles.end()) {
+      // Ours: the way over land that a thread worked out (bots_tank.inc).
+      int to = bot.tank_goal;
+      if (flagged)
+        for (size_t i = 0; i < g.flags.size(); ++i)
+          if (to < 0 || Dist2D(g.flags[i].pos, place) < Dist2D(g.flags[size_t(to)].pos, place)) to = int(i);
+      // (Capture the Flag: the way leads to the point nearest to the flag. From there on it drives straight at the flag. Before, it went
+      // round and round at that point.)
+      const bool on_the_way = !flagged || (to >= 0 && Dist2D(at, goal) > Dist2D(g.flags[size_t(to)].pos, goal) + 25.0f);
+      if (fresh::On(fresh::kDrive) && Dist2D(at, goal) > 25.0f && on_the_way && field::TankWay(to, at, bot.tank_way, nullptr)) {
+      } else if (it != learn.vehicles.end()) {
         float best_score = Dist2D(at, goal);
         for (const auto& [key, c] : it->second.cells) {
           const float cp[3] = {CellX(key) * kCell + kCell * 0.5f, 0.0f, CellZ(key) * kCell + kCell * 0.5f};
@@ -6257,7 +6660,7 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
     }
   }
   float analog[8] = {};
-  const float to_goal = bot.tank_goal >= 0 ? Dist2D(at, g.flags[size_t(bot.tank_goal)].pos) : 0.0f;
+  const float to_goal = flagged ? Dist2D(at, place) : bot.tank_goal >= 0 ? Dist2D(at, g.flags[size_t(bot.tank_goal)].pos) : 0.0f;
   float want = YawTo(at, bot.tank_way);
   // What is ahead: rays at the hull's height, straight and to either side.
   auto clear = [&](float yaw) {
@@ -6288,11 +6691,27 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
                   bot.tank_check_at == Clock::time_point{} ? 0.0f : Dist2D(at, bot.tank_check_pos), ahead * 100,
                   now < bot.tank_turn_until ? ", turning hard" : "");
     if (bot.tank_check_at != Clock::time_point{} && Dist2D(at, bot.tank_check_pos) < 1.0f && to_goal > 18.0f &&
-        now >= bot.tank_turn_until) {
+        now >= bot.tank_turn_until && now >= bot.tank_rest_until) {
       // Stuck: back off 1.5 s first (pushing on only dug in), its hull swinging, then the hard turn the other way 2 s.
       bot.tank_turn = Rand01() < 0.5f ? 1.0f : -1.0f;
       bot.tank_reverse_until = now + std::chrono::milliseconds(1500);
       bot.tank_turn_until = now + std::chrono::milliseconds(3500);
+      if (fresh::On(fresh::kDrive)) {
+        field::TankHeld(at, want);
+        // Ours: near its goal and held twice in half a minute: it stands and fights from here for a while.
+        if (to_goal < 45.0f && now - bot.tank_held_at < std::chrono::seconds(30)) bot.tank_rest_until = now + std::chrono::seconds(25);
+        bot.tank_held_at = now;
+        // Ours: held in one spot again and again: further back at the third time, and at the sixth, after half a minute, it gets out
+        // and walks. (On Iwo Jima a tank hung at a rock for two minutes, on the official servers for longer.)
+        if (std::hypot(at[0] - bot.tank_spot[0], at[2] - bot.tank_spot[1]) > 4.0f) bot.tank_spot[0] = at[0], bot.tank_spot[1] = at[2], bot.tank_spot_held = 0;
+        if (++bot.tank_spot_held >= 3) bot.tank_reverse_until = now + std::chrono::milliseconds(3000), bot.tank_turn_until = now + std::chrono::milliseconds(5000);
+        if (bot.tank_spot_held >= 6 && now >= bot.next_press) {
+          bot.press_until = now + std::chrono::milliseconds(250), bot.next_press = now + std::chrono::milliseconds(1500);
+          bot.off_vehicle = vehicle, bot.off_until = now + std::chrono::minutes(3), bot.tank_spot_held = 0;
+          g.stranded[vehicle] = now + std::chrono::minutes(3);
+          REXLOG_INFO("BF bots: {} gets out of its tank, it hangs at {:.0f} {:.0f}", bot.name, at[0], at[2]);
+        }
+      }
       REXLOG_INFO("BF bots: {} is stuck in {} at {:.0f} {:.0f} ({:.0f} m to its flag): backs off and turns", bot.name,
                   VehicleName(base, vehicle), at[0], at[2], to_goal);
     }
@@ -6301,9 +6720,10 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
   }
   const float err = WrapAngle(want - hdg);
   const bool reversing = now < bot.tank_reverse_until;
-  analog[4] = reversing ? -bot.tank_turn : now < bot.tank_turn_until ? bot.tank_turn : std::clamp(err * 1.5f, -1.0f, 1.0f);
+  const bool rests = now < bot.tank_rest_until && !reversing;  // (ours)
+  analog[4] = rests ? 0.0f : reversing ? -bot.tank_turn : now < bot.tank_turn_until ? bot.tank_turn : std::clamp(err * 1.5f, -1.0f, 1.0f);
   analog[0] = reversing                                          ? -1.0f
-              : to_goal < 18.0f && now >= bot.tank_turn_until ? 0.0f
+              : rests || (to_goal < 18.0f && now >= bot.tank_turn_until) ? 0.0f
               : std::fabs(err) > 1.2f || ahead < 0.4f         ? 0.4f
                                                               : 1.0f;
   // The gun: what its crew can see from the turret (Perceive from the gun sight, a wider cone as a player's third person
@@ -6344,7 +6764,7 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
   const float step = float(Tune().turn_rate * 0.6 * dt);
   bot.yaw = WrapAngle(bot.yaw + std::clamp(WrapAngle(bot.want_yaw - bot.yaw), -step, step));
   bot.pitch += std::clamp(bot.want_pitch - bot.pitch, -step, step);
-  if (have && ready && std::fabs(WrapAngle(bot.want_yaw - bot.yaw)) < 0.05f && now >= bot.tank_fire_at) {
+  if (have && ready && std::fabs(WrapAngle(bot.want_yaw - bot.yaw)) < 0.05f && now >= bot.tank_fire_at && fresh::OnIt(base, bot, target, 0.1f)) {  // (ours: the turret is there)
     bot.tank_fire_at = now + std::chrono::milliseconds(2500);
     analog[7] = 1.0f;
   }
@@ -6354,7 +6774,10 @@ void TankTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, uint32
 // One server tick of a seated bot's input (its vehicle reads its player's input itself): the analog concepts a driver
 // uses (run veh1, the player in a Sherman: LT 0 throttle, RT 7 fire, the left stick's vertical 4, its horizontal 6, the
 // right stick's horizontal 5), the aim valid and from the client bits, and the absolute aim (the turret's).
-void VehicleDrive(PPCContext& outer, uint8_t* base, Bot& bot, double dt, const float (&analog)[8]) {
+void VehicleDrive(PPCContext& outer, uint8_t* base, Bot& bot, double dt, const float (&asked)[8]) {
+  float analog[8];
+  std::copy(asked, asked + 8, analog);
+  if (!IsPlane(VehicleName(base, Load32(base, bot.player + 312)))) fresh::Steer(base, bot, dt, analog);
   if (analog[7] > 0.5f) bot.fired_at = Clock::now();  // (heard by the others: Perceive)
   for (int c : {0, 1, 4, 5, 6, 7}) {
     PPCContext call = outer;
@@ -6408,7 +6831,7 @@ void Drive(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t soldier, double 
   if (Readable(cur, 176)) {
     base[cur + 122] |= 0x09;  // digital bits 40 (aim valid) and 43 (from the client)
     if (bot.sprint) base[cur + 125] |= 0x40;  // digital concept 22: sprint
-    if (bot.ads && bot.enemy) base[cur + 126] |= 0x08;  // digital concept 11: aim down the sights (LT, run bots_calib)
+    if (bot.ads && bot.enemy && (bot.held_ok || !fresh::On(fresh::kStand))) base[cur + 126] |= 0x08;  // digital concept 11: aim down the sights (LT, run bots_calib)
     if (Clock::now() < bot.press_until) base[cur + 126] |= 0x20;  // digital concept 13: enter/exit (B, run boatbtn2)
     // A test's concepts (the input state's digital word at +120, concept c its bit c: sub_822BA4A0, the game's read of
     // a concept, analog 0 to 7 at +8 + 4c, every other a bit of that word).
@@ -6467,6 +6890,8 @@ void RideWindow(Bot& bot, const float at[3], Clock::time_point now) {
   std::copy(bot.ride_was5, bot.ride_was5 + 3, bot.ride_was10);
   std::copy(at, at + 3, bot.ride_was5);
 }
+#include <bf/reborn/game/bots_gunner.inc>  // ours
+
 void Ride(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t vehicle, Clock::time_point now, double dt) {
   float at[3] = {};
   if (!CachedPosition(outer, base, vehicle, at)) return;
@@ -6515,6 +6940,7 @@ void Ride(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t vehicle, Clock::t
     // something: backs off 2.5 s, three times at most. Stopped near its flag, or at its way's end: on the beach, off.
     if (bot.ride_at == now) {
       bot.boat_path.clear();
+      sea::Bound(outer, base, bot, vehicle, at);  // ours: not where its side's other boats go
       if (bot.goal >= 0 && bot.goal < int(g.flags.size())) {
         bot.boat_path = BoatRoute(at, g.flags[bot.goal].pos);
         const bool learned = !bot.boat_path.empty();
@@ -6529,6 +6955,7 @@ void Ride(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t vehicle, Clock::t
     uint32_t taken = 0;
     for (uint32_t i = 0; i < n; ++i) taken += SeatPlayer(base, vehicle, i) ? 1 : 0;
     const float* goal = bot.goal >= 0 && bot.goal < int(g.flags.size()) ? g.flags[bot.goal].pos : nullptr;
+    if (sea::On()) sea::Ahead(bot.boat_path, at);
     while (bot.boat_path.size() > 1 && Dist2D(at, bot.boat_path.front().data()) < 12.0f)
       bot.boat_path.erase(bot.boat_path.begin());
     if (bot.boat_path.empty() || !goal) {
@@ -6546,14 +6973,23 @@ void Ride(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t vehicle, Clock::t
       } else {
         steer = std::clamp(diff * 2.0f, -1.0f, 1.0f);
         throttle = std::fabs(diff) > 1.2f ? 0.4f : 1.0f;
+        // Ours: a landing place at its side or behind it and close by: a boat turns in a wide circle and went round and round it. It
+        // backs with the stern the other way until it points there.
+        if (sea::Spread() && bot.boat_path.size() == 1 && std::fabs(diff) > 1.0f && Dist2D(at, bot.boat_path.front().data()) < 75.0f)
+          bot.reverse_until = now + std::chrono::milliseconds(2500);
+        if (sea::On() && bot.boat_path.size() == 1 && Dist2D(at, bot.boat_path.front().data()) < 30.0f) throttle = 0.6f;  // not far up the beach
       }
-      const bool at_end = bot.boat_path.size() == 1 && Dist2D(at, bot.boat_path.front().data()) < 20.0f;
-      if ((still > std::chrono::seconds(3) || bot.ride_slow) && now >= bot.reverse_until) {
+      const bool at_end = bot.boat_path.size() == 1 && Dist2D(at, bot.boat_path.front().data()) < (sea::On() ? 45.0f : 20.0f);
+      // Ours: half a minute close to its landing place, and still not there: off, where the shore is near enough to swim.
+      if (sea::Spread() && sea::Lingers(bot.player, bot.boat_path.size() == 1 && Dist2D(at, bot.boat_path.front().data()) < 100.0f, now) && ShoreNear(at, 60.0f)) {
+        why = "close enough to swim";
+        g.stranded[vehicle] = now + std::chrono::seconds(60);
+      } else if ((still > std::chrono::seconds(3) || bot.ride_slow) && now >= bot.reverse_until) {
         // Issue 82: off only where land is near; stuck at sea (beside a carrier, against another boat), up to 12 tries
         // at backing off (every other one the other way, longer from the fourth) before giving the boat up.
         const bool shore = ShoreNear(at, 40.0f);
         if (shore && (Dist2D(at, goal) < 200.0f || at_end || bot.boat_path.size() == 1 && Dist2D(at, goal) < 260.0f))
-          why = "on the beach";
+          { why = "on the beach"; if (sea::On()) g.stranded[vehicle] = now + std::chrono::seconds(sea::Spread() ? 60 : 240); }
         else if (bot.reverses < (shore ? 3 : 12)) {
           ++bot.reverses;
           bot.reverse_until = now + std::chrono::milliseconds(bot.reverses > 3 ? 4000 : 2500);
@@ -6593,6 +7029,25 @@ void Ride(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t vehicle, Clock::t
     if (now >= bot.shore_at) bot.shore_at = now + std::chrono::seconds(1), bot.shore_near = ShoreNear(at, 40.0f);
     if (!bot.shore_near) why = nullptr;
   }
+  // Ours: at sea a boat that nobody drives is driven on by one of those aboard.
+  if (why && seat != 0 && !driver && sea::Spread() && IsBoat(base, vehicle) && !sea::Land(at) && now >= bot.next_press) {
+    PPCContext call = outer;
+    call.r3.u64 = bot.player, call.r4.u64 = vehicle, call.r5.u64 = 0;
+    sub_82398B98(call, base);
+    if (SeatPlayer(base, vehicle, 0) == bot.player) {
+      REXLOG_INFO("BF bots: {} takes the wheel of {} at sea", bot.name, VehicleName(base, vehicle));
+      bot.ride = 0;  // (Ride begins again, as its driver)
+      return;
+    }
+  }
+  // Ours: it mans what its seat has, and gets off where it stands when an enemy is close.
+  bool gun = false;
+  if (seat != 0 && fresh::On(fresh::kGunner)) {
+    float hull = 0;
+    Heading(outer, base, vehicle, &hull);
+    gun = fresh::Gun(outer, base, bot, at, hull, now, dt);
+    if (!why && still > std::chrono::seconds(4) && fresh::CloseCall(bot, at, now)) why = "an enemy is close";
+  }
   if (why && now >= bot.next_press) {
     bot.press_until = now + std::chrono::milliseconds(250);
     bot.next_press = now + std::chrono::milliseconds(1500);  // still seated then: pressed again
@@ -6601,8 +7056,25 @@ void Ride(PPCContext& outer, uint8_t* base, Bot& bot, uint32_t vehicle, Clock::t
   // The analog concepts in a boat (run boatin1, a player driving): 0 the throttle (LT), 4 the steering (the left
   // stick, -1 left), 2 the brake and reverse (LB), 7 the gun (RT).
   if (why) throttle = steer = brake = 0;
+#if defined(BF_DEV_TOOLS)
+  // Ours: BF_BOT_WEAVE=1 (tests): a bot at a boat's wheel waits for a player aboard, then goes full ahead, left and right in turn.
+  static const bool weave = std::getenv("BF_BOT_WEAVE") != nullptr;
+  if (weave && seat == 0 && IsBoat(base, vehicle)) {
+    static std::map<uint32_t, Clock::time_point> since;
+    bool person = false;
+    for (uint32_t i = 1; i < count; ++i)
+      if (const uint32_t in = SeatPlayer(base, vehicle, i); in && !IsBot(in)) person = true;
+    if (!person) since.erase(vehicle);
+    else since.try_emplace(vehicle, now);
+    const double t = person ? std::chrono::duration<double>(now - since[vehicle]).count() : 0;
+    bot.press_until = {}, brake = 0, throttle = person ? 1.0f : 0.0f;
+    steer = t < 3 ? 0.0f : int((t - 3) / 2.5) % 2 ? 1.0f : -1.0f;
+  }
+#endif
   PPCContext call = outer;
-  const std::pair<uint32_t, float> analog[] = {{0u, throttle}, {1u, 0.0f}, {2u, brake}, {4u, steer}, {7u, 0.0f}};
+  float turns[8] = {};  // ours: the gun of its seat follows its view
+  if (seat != 0 && fresh::On(fresh::kGunner)) fresh::Steer(base, bot, dt, turns);
+  const std::pair<uint32_t, float> analog[] = {{0u, throttle}, {1u, 0.0f}, {2u, brake}, {4u, steer}, {5u, turns[5]}, {6u, turns[6]}, {7u, gun && !why ? 1.0f : 0.0f}};
   for (const auto& [c, v] : analog) {
     call = outer;
     call.r3.u64 = bot.state, call.r4.u64 = c, call.f1.f64 = v;
@@ -6725,6 +7197,7 @@ void StandingRide(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, ui
     // No button gets a soldier out of such a place (run fx_boat3: its own input, the vehicle's input step for the
     // place, and a jump, 17 tries). The server's seating moves it to a seat of the vehicle that is free (the others
     // have got off), and from a seat it gets off as any passenger (Ride).
+    if (VehicleHealth(base, vehicle) == 0.0f) return;  // (just destroyed: no seat in a wreck)
     const uint32_t n = SeatCount(ctx, base, vehicle);
     for (uint32_t seat : {1u, 2u}) {  // (not the driver's: it would drive the boat off the beach)
       if (seat >= n || int(seat) == bot.standing_seat || SeatPlayer(base, vehicle, seat)) continue;
@@ -6751,6 +7224,11 @@ void StandingRide(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, ui
   }
   bot.forward = bot.strafe = 0, bot.sprint = bot.ads = bot.fire = false;
   bot.want_yaw = bot.yaw, bot.want_pitch = 0;
+  if (fresh::On(fresh::kGunner) && !why) {  // (ours: it has its own weapon in its hands and uses it)
+    float hull = 0;
+    Heading(ctx, base, vehicle, &hull);
+    bot.fire = fresh::Gun(ctx, base, bot, at, hull, now, dt), bot.fire_tol = 0;
+  }
   // Getting off: the enter/exit button on its soldier's input (Drive), and every other press A (a jump) as well.
   if (why && now < bot.press_until && (bot.standing_tries % 2) == 1) bot.chute_press_until = bot.press_until;
   Drive(ctx, base, bot, soldier, dt);
@@ -6986,6 +7464,28 @@ bool AuditSees(PPCContext& ctx, uint8_t* base, uint32_t soldier, const float eye
   }
   return false;
 }
+// Ours: the first sixty shots without a view, one a second at most: who, from what, at what, how long after it was seen
+// last, and where the ray ends.
+void AuditBlindShot(PPCContext& ctx, uint8_t* base, const Bot& bot, uint32_t soldier, const float pos[3], const float eye[3],
+                    const float target[3], bool vehicle, Clock::time_point now) {
+  static int told = 0;
+  static Clock::time_point last{};
+  if (told >= 60 || now - last < std::chrono::seconds(1)) return;
+  ++told, last = now;
+  const float aim[3] = {target[0], target[1] + 1.1f, target[2]};
+  float f = 1.0f, hit[3] = {};
+  bool failed = false;
+  Ray(ctx, base, soldier, eye, aim, &f, hit, &failed);
+  double unseen = -1;
+  for (const Bot::Contact& c : bot.contacts)
+    if (c.player == bot.target) unseen = std::chrono::duration<double>(now - c.seen_at).count();
+  REXLOG_INFO("BF bots audit: a blind shot of {} ({}) at {:.1f} {:.1f} {:.1f}, target {} {:.1f} {:.1f} {:.1f}, {:.0f} m, seen {:.1f} s ago, "
+              "the ray {} {:.1f} m from the eye at {:.1f} {:.1f} {:.1f}",
+              bot.name, bot.target_vehicle ? "a gun on a vehicle" : "foot", pos[0], pos[1], pos[2],
+              vehicle ? "aboard" : "on foot", target[0], target[1], target[2], Dist2D(pos, target), unseen, failed ? "failed" : "ends",
+              std::sqrt((hit[0] - eye[0]) * (hit[0] - eye[0]) + (hit[1] - eye[1]) * (hit[1] - eye[1]) + (hit[2] - eye[2]) * (hit[2] - eye[2])),
+              hit[0], hit[1], hit[2]);
+}
 void AuditBot(PPCContext& ctx, uint8_t* base, const Bot& bot, uint32_t soldier, const float pos[3],
               const std::vector<uint32_t>& listed, Clock::time_point now) {
   if (audit.since == Clock::time_point{}) audit.since = now;
@@ -7035,7 +7535,10 @@ void AuditBot(PPCContext& ctx, uint8_t* base, const Bot& bot, uint32_t soldier, 
       ++audit.fire;
       const float fd = Dist2D(pos, tp);
       ++audit.fire_at[fd < 25 ? 0 : fd < 50 ? 1 : fd < 100 ? 2 : 3];
-      if (!AuditSees(ctx, base, soldier, eye, tp, vehicle)) ++audit.fire_blind;
+      if (!AuditSees(ctx, base, soldier, eye, tp, vehicle)) {
+        ++audit.fire_blind;
+        AuditBlindShot(ctx, base, bot, soldier, pos, eye, tp, vehicle, now);  // ours
+      }
     }
   }
 }
@@ -7058,6 +7561,8 @@ void BailCensus() {
               "the other side, {} by their own, {} by nobody known",
               BailHoldOn() ? "holding on" : "the old rule", part(0), part(1), s.hits_enemy, s.hits_own, s.hits_unknown);
 }
+#include <bf/reborn/game/bots_watch.inc>  // ours: what they miss, and whether they go in circles
+
 void AuditLog(Clock::time_point now) {
   if (!AuditOn() || audit.since == Clock::time_point{} || now - audit.logged < std::chrono::seconds(25)) return;
   audit.logged = now;
@@ -7084,6 +7589,7 @@ void AuditLog(Clock::time_point now) {
               sight_stats.spot_timed ? sight_stats.time_to_spot / sight_stats.spot_timed : 0.0, sight_stats.heard,
               sight_stats.shot_at, sight_stats.told, sight_stats.behind_checked, sight_stats.forgotten,
               sight_stats.starved);
+  fresh::WatchLog();
 }
 
 // The benchmark's battle (docs/BENCHMARK.md "In the battle"; every build, only on the benchmark's own match's server,
@@ -8813,6 +9319,60 @@ uint32_t ShooterPlayer(const uint8_t* base, uint32_t giver) {
 // (vehicle_hits), for a doomed bot's holding on (BailCheck). BF_BOT_DAMAGE_LOG=1 (developer builds): each call logged
 // with the amount and the health the bots read before and after (whether a bot's rocket or pack reaches a tank at all).
 REX_EXTERN(__imp__sub_82316018);
+#if defined(BF_DEV_TOOLS)
+// Developer check of the boats' coming back (BF_DEV_LOSE_BOATS=seconds, on a server with bots): that long after the first
+// boat was seen, the next hit on any vehicle also strikes every boat of the level, hard enough to end it. BoatsWatch
+// says where each boat first lies and which way it looks, so a run shows whether a lost one is there again.
+static bool lose_boats_now = false;
+static void LoseBoats(const PPCContext& outer, uint8_t* base) {
+  const uint32_t hit = outer.r4.u32;
+  if (!lose_boats_now || !Readable(hit, 68)) return;
+  lose_boats_now = false;
+  std::vector<uint32_t> boats;
+  {
+    std::lock_guard lock(g.mutex);
+    boats.assign(g.vehicles.begin(), g.vehicles.end());
+  }
+  const float amount = LoadF(base, hit + 56);
+  int struck = 0;
+  for (const uint32_t v : boats) {
+    if (!IsBoat(base, v)) continue;
+    PPCContext c = outer;
+    c.r3.u64 = v;
+    StoreF(base, hit + 56, 100000.0f);
+    __imp__sub_82316018(c, base);
+    ++struck;
+  }
+  StoreF(base, hit + 56, amount);
+  REXLOG_INFO("BF boats: {} struck", struck);
+}
+static void BoatsWatch(PPCContext& ctx, uint8_t* base) {
+  static const char* const after = std::getenv("BF_DEV_LOSE_BOATS");
+  if (!after) return;
+  static Clock::time_point next{}, first{};
+  static bool struck = false;
+  static std::map<uint32_t, Clock::time_point> said;  // a boat, and when it was made
+  const auto now = Clock::now();
+  if (now < next) return;
+  next = now + std::chrono::milliseconds(250);
+  std::map<uint32_t, Clock::time_point> all;
+  {
+    std::lock_guard lock(g.mutex);
+    all = g.vehicle_born;
+  }
+  for (const auto& [v, born] : all) {
+    if (!IsBoat(base, v)) continue;
+    if (const auto it = said.find(v); it != said.end() && it->second == born) continue;
+    float at[3], yaw;
+    if (now - born < std::chrono::seconds(1) || !Position(ctx, base, v, at) || !Heading(ctx, base, v, &yaw)) continue;
+    said[v] = born;
+    if (first == Clock::time_point{}) first = now;
+    REXLOG_INFO("BF boats: one lies at {:.1f} {:.1f} {:.1f} looking {:.2f} {:.2f}, made {:.1f} s after the first", at[0], at[1],
+                at[2], -std::sin(yaw), std::cos(yaw), std::chrono::duration<double>(born - first).count());
+  }
+  if (!struck && first != Clock::time_point{} && now - first > std::chrono::seconds(std::atoi(after))) struck = lose_boats_now = true;
+}
+#endif
 REX_HOOK_RAW(sub_82316018) {
   if (AssaultProtects(ctx.r3.u32)) return;  // the benchmark's assault: its tank takes no damage
   if (!REXCVAR_GET(server) || (g.bots.empty() && !bf1943::xmas_coral::BotsFly())) {
@@ -8829,6 +9389,9 @@ REX_HOOK_RAW(sub_82316018) {
   const std::string shooter_name = on ? DmgShooter(base, giver) : std::string();
   const bool hit_ok = Readable(hit, 68);
   const float amount = hit_ok ? LoadF(base, hit + 56) : -1.0f, other = hit_ok ? LoadF(base, hit + 64) : -1.0f;
+#endif
+#if defined(BF_DEV_TOOLS)
+  LoseBoats(ctx, base);
 #endif
   __imp__sub_82316018(ctx, base);
   const float after = VehicleHealth(base, vehicle);
@@ -9270,6 +9833,29 @@ REX_HOOK_RAW(sub_823EEBC8) {
   __imp__sub_823EEBC8(ctx, base);
 }
 
+// An entity's listeners (+68, a sorted list at its +8): sub_822B4DE0(listeners, listener) takes one out. The game takes the
+// last one out when it does not find it, and writes into the null page when the list is gone. A player killed in a vehicle
+// that ended in the same tick still had such a listener there (player+256), and its next spawn wrote through it (run lost2:
+// the server's crash, from sub_82388440, a second way beside the entry tracker's above). One that is not in the list is left.
+REX_EXTERN(__imp__sub_822B4DE0);
+REX_HOOK_RAW(sub_822B4DE0) {
+  if (REXCVAR_GET(server)) {
+    const uint32_t listener = ctx.r4.u32, list = Readable(ctx.r3.u32, 12) ? Load32(base, ctx.r3.u32 + 8) : 0;
+    bool there = false;
+    if (list && Readable(list, 8)) {
+      const uint32_t from = Load32(base, list), to = Load32(base, list + 4);
+      if (from && to > from && (to - from) % 4 == 0 && to - from < 0x10000 && Readable(from, to - from))
+        for (uint32_t at = from; at < to && !there; at += 4) there = Load32(base, at) == listener;
+    }
+    if (!there) {
+      static std::atomic<int> said{0};
+      if (said.fetch_add(1) < 20) REXLOG_INFO("BF bots: a listener {:08X} of an entity that has ended, left alone", listener);
+      return;
+    }
+  }
+  __imp__sub_822B4DE0(ctx, base);
+}
+
 REX_HOOK_RAW(sub_82362A40) {
   const uint32_t self = ctx.r3.u32;
   __imp__sub_82362A40(ctx, base);
@@ -9487,6 +10073,7 @@ int BotsHumansNow() {
 
 // A new level: the old one's spawn points and players are gone. On the server's thread, as the change is asked for.
 void BotsLevelChange(PPCContext& ctx, uint8_t* base) {
+  bf::reborn::after_level_change();  // ours: what the load takes goes back to the system after it (Linux)
   // Each bot's kit (soldier data at +500) was the old level's: taken off through the game's own assignment (D1801:
   // the reference the bot took given back), so the new level's setup reads none of the old level's memory, and chosen
   // again from the new level's kits before its next spawn. Before the lock: a release can run the game's destructors.
@@ -9504,6 +10091,7 @@ void BotsLevelChange(PPCContext& ctx, uint8_t* base) {
   }
   vehicle_kinds.clear();
   kit_weapons.clear();
+  fresh::no_vault.clear(), fresh::held_places.clear(), fresh::pilots.clear(), fresh::gunners.clear(), fresh::tasks.clear();  // ours
   pressure = Pressure{};
   if (learn.dirty) SaveLearned();
   if (!learn.map.empty() && !nav.cells.empty()) SaveGrid();
@@ -9569,15 +10157,7 @@ static void NoteBotsPlaying() {
   if (n == written && now < rewrite) return;
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
   if (dir.empty()) return;
-  const std::filesystem::path file = dir / "bots.txt", tmp = dir / "bots.txt.new";
-  {
-    std::ofstream f(tmp, std::ios::trunc);
-    if (!f) return;
-    f << n << "\n";
-  }
-  std::error_code ec;
-  std::filesystem::rename(tmp, file, ec);
-  if (ec) return;
+  if (!bf::reborn::tick_files::write_text(dir / "bots.txt", std::to_string(n) + "\n")) return;
   if (n != written) REXLOG_INFO("BF bots: {} bot(s) on the server (bots.txt, for the server browser)", n);
   written = n, rewrite = now + std::chrono::seconds(10);
 }
@@ -9643,7 +10223,7 @@ static void StepCensus(PPCContext& ctx, uint8_t* base, double ticks) {
 // Wake Island Frozen (docs/CHRISTMAS-FROZEN.md): every 30 s on a frozen round, how many bots stand on the ice and
 // how high (a bot in the water would be below it), and how many different bots have been on it since the level began.
 static void IceCensus(PPCContext& ctx, uint8_t* base) {
-  if (!g_learn_frozen) return;
+  if (!g_learn_frozen || LastLevelFolder() != bf1943::frozen::kFolder) return;  // (ours: nor on Air Superiority's islands)
   static std::set<std::string> seen;
   static std::string seen_map;
   if (seen_map != learn.map) seen.clear(), seen_map = learn.map;
@@ -9696,6 +10276,8 @@ bool PlanesFirstOff() {
   }();
   return off;
 }
+
+#include <bf/reborn/game/menu_scene_bots.inc>  // ours: the picture behind the main menu
 
 void UpdatePlanesFirst(PPCContext& ctx, uint8_t* base, Clock::time_point now) {
   PlanesFirst& pf = planes_first;
@@ -9800,8 +10382,12 @@ void BotsTick(PPCContext& ctx, uint8_t* base) {
   }();
   (void)detail;
 #endif
+#if defined(BF_DEV_TOOLS)
+  BoatsWatch(ctx, base);
+#endif
   const auto t0 = Clock::now();
   BotsTickImpl(ctx, base);
+  if (AuditOn()) fresh::Watch(ctx, base, Clock::now());
   const auto t1 = Clock::now();
   const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
   cost.total += ms, cost.worst = std::max(cost.worst, ms), ++cost.ticks;
@@ -10045,6 +10631,8 @@ REXCVAR_DEFINE_DOUBLE(bf_bots_start_grace, 75.0, "BF1943/Server",
                       "Dedicated server: seconds after the server starts before any bot joins (players coming back after "
                       "a restart first)");
 
+#include <bf/reborn/game/bots_board.inc>  // ours
+
 static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
   g.base = base;
   const int wanted = WantedBots();
@@ -10070,7 +10658,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     g.level_seen = true, g.level_at = now;
     REXLOG_INFO("BF bots: a level with {} soldier spawn points; {} bots in 10 s", n, wanted);
   }
-  if (now - g.level_at < std::chrono::seconds(10)) return;
+  if (now - g.level_at < std::chrono::seconds(menu_scene::On() ? 4 : 10)) return;  // ours: the menu waits for its soldier
   if (g.scanned_manager != manager) {
     // The level's kits and flags: scanned on a thread of their own (the optimization pass: the scans of guest memory
     // held the server's tick for about 2.3 s at each level's start); the bots wait for them.
@@ -10107,7 +10695,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     if (!scan->done) return;
     g.team_kits = scan->kits;
     g.flags = scan->flags;
-    const std::shared_ptr<LevelFiles> files = scan->files;
+    std::shared_ptr<LevelFiles> files = scan->files;
     scan.reset();
     // The kits of the live TeamData (LiveTeamKits above) in place of the scan's, which can find one left in freed
     // memory; the scan's only when no constructor was seen. Both logged, to tell them apart.
@@ -10151,13 +10739,17 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // What earlier matches learned here: by the map's title (the rotation's), else its first flag's name.
     std::string map = CurrentMapTitle();
     g.sit_out = SitsOut(map, g.flags);
-    if (g.sit_out && bf1943::xmas_coral::BotsFly())
+    if (Airborne() && !bf1943::xmas_coral::BotsFly())
+      REXLOG_INFO("BF bots: Air Superiority ({}): the bots fly", map.empty() ? "by its flag" : map);
+    else if (g.sit_out && bf1943::xmas_coral::BotsFly())
       REXLOG_INFO("BF bots: Air Superiority ({}): Santa's Air Raid is on, the bots fly", map.empty() ? "by its flag" : map);
     else if (g.sit_out)
       REXLOG_INFO("BF bots: Air Superiority ({}): the bots sit this level out, they cannot fly",
                   map.empty() ? "no rotation, by its flag" : map);
     if (map.empty() && !g.flags.empty()) map = g.flags.front().name;
-    if (!map.empty() && map != learn.map) {
+    // Ours: Air Superiority on an island has its title, and the walking data of the Conquest there stays as it is.
+    const bool frozen = LastLevelFolder() == bf1943::frozen::kFolder, keeps = frozen || bf::reborn::air_levels::of_folder(LastLevelFolder());
+    if (!map.empty() && (map != learn.map || keeps != g_learn_frozen)) {
       // Each part's time in the log (the server optimisation run of 14 Dec 2026: this block held the server's tick for
       // 115-133 ms at each level change).
       const auto t_save = Clock::now();
@@ -10168,7 +10760,13 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       // level <name>: its water at ..."), and until a bot stood near the water the mapping took the seabed within a
       // step's reach for ground (run botrot2: Guadalcanal's scan box all ground, its sea included).
       if (const float known = KnownWater(MapFileName(map)); known > nav.water) nav.water = known;
-      g_learn_frozen = LastLevelFolder() == bf1943::frozen::kFolder;  // (before the loads: they save nothing then)
+      g_learn_frozen = keeps;  // (before the loads: they save nothing then)
+      if (sea::Is(map) && !(files && files->map == map)) files = ReadLevelFiles(map, BotsDir());  // ours
+      sea::chart = files && files->map == map ? files->chart : nullptr;
+      kSwimCost = sea::Spread() ? 30.0f : 10.0f;
+      if (sea::On())
+        REXLOG_INFO("BF bots sea: {} bodies of land, {} boats' places of 8 m open, worked out in {:.0f} ms", sea::chart->lands,
+                    std::count_if(sea::chart->room.begin(), sea::chart->room.end(), [](uint8_t r) { return r != 0; }), sea::chart->ms);
       LoadLearned(map, files.get());
       const auto t_grid = Clock::now();
       LoadGrid(files.get());
@@ -10176,7 +10774,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       LoadStyle();
       const auto t_mesh = Clock::now();
       LoadNavMesh(map, files.get());
-      if (g_learn_frozen) FreezeLagoon();
+      if (frozen) FreezeLagoon();
       recent_deaths[0].clear(), recent_deaths[1].clear(), recent_fire[0].clear(), recent_fire[1].clear();
       auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
       REXLOG_INFO("BF bots: level change to {} took {:.1f} ms on the tick{}: the old map's save {:.1f}, learned {:.1f}, "
@@ -10224,6 +10822,18 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     if (std::find(listed.begin(), listed.end(), it->player) == listed.end()) {
       REXLOG_INFO("BF bots: {} is no longer in the player list", it->name);
       it = g.bots.erase(it);
+    } else if (it->wedged && Load32(base, it->player + 288)) {
+      // Ours: held fast for a minute, in spite of the knife, the side steps and three walks back. Its life is ended by the
+      // game's own suicide (no score or stats), as a player's would be who presses "respawn", and it comes back elsewhere.
+      const uint32_t soldier = Load32(base, it->player + 288);
+      it->wedged = false, it->pin_level = 0, it->pin_since = {};
+      REXLOG_INFO("BF bots: {} is held fast at {:.1f} {:.1f} {:.1f} for a minute: it ends its life to come back elsewhere", it->name,
+                  it->pin_at[0], it->pin_at[1], it->pin_at[2]);
+      bf1943::server_stats::ModeKill mode_kill;
+      PPCContext call = ctx;
+      call.r3.u64 = soldier;
+      sub_82303A68(call, base);
+      ++it;
     } else if (it->leaving && Load32(base, it->player + 288)) {
       // Leaving, still alive (opt-server, 14 Dec 2026, F3): a bot that does not die (a pilot circling, one stuck or out of
       // the fight) held its place, and the evening behind it, for as long as it lived. After kLeaveAliveSeconds its life
@@ -10320,7 +10930,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // death), and the fill below puts a new bot on the other side once it has left. One at a time.
     // Only with real players on (the bots wait otherwise), at most one every 10 s, and never a bot that has not
     // spawned yet (test bal1: one taken out in the tick it was made crashed the server in the game's removal).
-    if (!SitOutNow() && humans > 0 && now - g.evened_at >= std::chrono::seconds(10)) {
+    if (!SitOutNow() && !menu_scene::On() && humans > 0 && now - g.evened_at >= std::chrono::seconds(10)) {
       bool pending = false;
       for (const Bot& b : g.bots) pending = pending || (b.leaving && b.evening);
       if (!pending && std::abs(side[1] - side[2]) >= 2) {
@@ -10352,7 +10962,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     const auto [in_list, list_cap] = ListAndCapacity(base, manager);
     const bool list_full = list_cap && in_list >= list_cap;
     while (!in_grace && !list_full && int(g.bots.size()) < target) {  // (the leaving ones are counted: they are still in the list)
-      int team = side[1] <= side[2] ? 1 : 2;
+      int team = side[1] <= side[2] || menu_scene::On() ? 1 : 2;
 #if defined(BF_DEV_TOOLS)
       if (const char* st = std::getenv("BF_BOT_SCENARIO_TEAM"); st && (*st == '1' || *st == '2')) team = *st - '0';
       // BF_BOT_SCENARIO_ENEMY=1: the stand-in (the second bot) on the other side, a real enemy (it spawns at the
@@ -10389,16 +10999,17 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     }
   }
 #endif
+  if (menu_scene::On()) nav.scan_started = nav.scan_done = true;  // nobody walks there
   nav.rays_left = kRaysPerTick;
   nav.ray_deadline = {};  // no grid rays until the thinking's budget below (the scan has its own)
   // What every soldier shows the others this tick (Perceive), and the sight rays' time for this tick. Not while the bots
   // wait on an empty server (below): nothing looks then.
   {
     static const bool alone = std::getenv("BF_BOTS_PLAY_ALONE") && *std::getenv("BF_BOTS_PLAY_ALONE") == '1';
-    if (g.humans > 0 || alone || REXCVAR_GET(bf_bots_play_alone)) BuildActors(ctx, base, listed, now);
+    if (g.humans > 0 || alone || REXCVAR_GET(bf_bots_play_alone)) BuildActors(ctx, base, listed, now), fresh::DealJobs(base, now);
     else actors.clear();
   }
-  g_sight_ms_left = kSightMsPerTick;
+  g_sight_ms_left = fresh::SightBudget(kSightMsPerTick);
 #if defined(BF_DEV_TOOLS)
   // BF_BOT_DAMAGE_LOG: the soldiers' class (vtable) and its methods round slot 50 (+0xC8, the vehicle's damage handler
   // sub_82316018 in ServerVehicleEntity's vtable 0x82013068), once per vtable: where a soldier takes its hits.
@@ -10818,7 +11429,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
           if (ours && !threatened(key.first, f)) continue;
           // Pressing (the side's aggression, Pressure): squads join each other's attacks, and hold less.
           const float a = Aggression(key.first);
-          const float score = Dist2D(lp, f.pos) + 400.0f * (ours ? 1.0f : std::max(0.0f, 1.0f - 1.4f * a)) * float(taken[key.first][int(i)]) +
+          const float score = Dist2D(lp, f.pos) + sea::Far(lp, f.pos) + (sea::Spread() ? sea::kSquad : 400.0f * (ours ? 1.0f : std::max(0.0f, 1.0f - 1.4f * a))) * float(taken[key.first][int(i)]) +
                               (ours ? -50.0f + 150.0f * a : 0.0f);
           if (score < best_score) best_score = score, best = int(i), best_defend = ours;
         }
@@ -10857,6 +11468,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
                   key.first == 1 ? "the US" : "Japan");
     }
   }
+  sea::Report(ctx, base, now);  // ours
   // Each flag's holder, logged when it changes.
   static std::map<uint32_t, int> holders;
   for (const Flag& f : g.flags) {
@@ -10918,6 +11530,10 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
 #endif
   for (Bot& bot : g.bots) {
     const uint32_t soldier = Load32(base, bot.player + 288);
+    if (menu_scene::On()) {  // ours: whether a player is there or not
+      menu_scene::Tick(ctx, base, bot, soldier, now, dt);
+      continue;
+    }
     if (pause && &bot != mapper) {
       // Its last orders let go once (no walking, firing or sprinting left held), then nothing until a player joins.
       if (!bot.paused && soldier && soldier == bot.last_soldier && Load32(base, bot.player + 312) == soldier) {
@@ -10939,11 +11555,12 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       if (!soldier) {
         bot.died = now;
         bot.kit_choice = -1;  // a kit chosen again for the next life
+        bot.mount = 0, bot.wedged = false;  // ours: its vehicle is free again
         if (REXCVAR_GET(bf_bots_log_detail)) REXLOG_INFO("BF bots: {} died", bot.name);
       } else {
-        bot.life_at = now, bot.boated = false;
+        bot.life_at = now, bot.boated = false, bot.mount = 0;
         bot.weapon_slot = 0, bot.select_slot = -1, bot.select_until = bot.switch_done = bot.heavy_next = {};
-        bot.primary_name.clear(), bot.swap_bits = 0, bot.swap_until = bot.swap_next = {}, bot.held_ok = true;
+        bot.primary_name.clear(), bot.swap_rounds = 0, bot.slot_refused_until = {}, bot.swap_bits = 0, bot.swap_until = bot.swap_next = {}, bot.held_ok = true;
         // A new life knows nothing of the last one's enemies (it saw nothing yet), and has its kit's full equipment.
         bot.contacts.clear(), bot.target = 0, bot.enemy = 0, bot.under_fire = 0, bot.plan = 0, bot.plan_move = false;
         bot.plan_until = bot.pursue_until = bot.look_until = {}, bot.pack_vehicle = 0, bot.perceived_at = {};
@@ -10959,6 +11576,12 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       if (bot.leaving) continue;  // backfill: it leaves (above) instead of spawning again
       if (StagingOn() && AssaultSpawn(ctx, base, bot, now)) continue;  // the benchmark's assault: on its mark
       if (now - bot.died < std::chrono::seconds(5) || bot.spawn_tries > 20) continue;
+      // Ours: a side's bots deploy one after the other, a quarter of a second apart, as players do. All at once they stood in
+      // one throng at a match's start and shoved each other.
+      static Clock::time_point deploy[3] = {};
+      const uint32_t deploys = Load32(base, bot.player + 48);
+      const bool in_turn = fresh::On(fresh::kWalk) && !StagingOn() && (deploys == 1 || deploys == 2);
+      if (in_turn && now < deploy[deploys]) continue;
       if (!ChooseKit(ctx, base, bot)) {
         // No live kit for its team (freed with a level the scan saw): the level's kits found again, no spawn now.
         if (!bot.kit_warned) {
@@ -10978,9 +11601,10 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         if (const char* st = std::getenv("BF_BOT_SCENARIO_TEAM"); st && (*st == '1' || *st == '2')) spawn_team = *st - '0';
 #endif
       uint32_t at = StagedSpawn(ctx, base, bot, spawn_team);  // the benchmark's battle (StagedBot)
-      if (!at) at = SpawnFor(base, spawn_team, bot.spawn_tries);
+      if (!at) at = SpawnFor(base, spawn_team, bot.spawn_tries, &ctx, &bot);
       ++bot.spawn_tries;
       bot.died = now;  // the next try 5 s on
+      if (in_turn) deploy[deploys] = now + std::chrono::milliseconds(200 + int(Rand01() * 100));
       if (!at) {
         REXLOG_INFO("BF bots: no spawn point of team {} for {}", Load32(base, bot.player + 48), bot.name);
         continue;
@@ -11094,6 +11718,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // In a vehicle: a tank's or a plane's driver drives it (TankTick, PlaneTick); a boat's driver and any passenger
     // ride (Ride: the landing craft driven to the beach, and off where a passenger would get off).
     if (const uint32_t controls = Load32(base, bot.player + 312); controls && controls != soldier) {
+      bot.mount = 0, bot.walk = false;
 #if defined(BF_DEV_TOOLS)
       if (ScenarioOn() && bot.player == scn.puppet && scn_tank.tank && controls == scn_tank.tank) {
         ScnTankDrive(ctx, base, bot, controls, now, dt);
@@ -11114,7 +11739,12 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
           continue;
         }
         if (IsPlane(kind)) {
-          PlaneTick(ctx, base, bot, controls, soldier, listed, now, dt);
+          if (fresh::On(fresh::kFly) && !bf1943::xmas_coral::RaidOn()) fresh::FlyTick(ctx, base, bot, controls, soldier, now, dt);  // ours
+          else PlaneTick(ctx, base, bot, controls, soldier, listed, now, dt);
+          continue;
+        }
+        if (fresh::On(fresh::kGunner) && fresh::IsFixedGun(kind)) {  // ours
+          fresh::GunTick(ctx, base, bot, controls, kind, now, dt);
           continue;
         }
       }
@@ -11142,7 +11772,8 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       REXLOG_INFO("BF bots: {} is off {}", bot.name, VehicleName(base, bot.ride));
       bot.off_vehicle = bot.ride, bot.off_until = now + std::chrono::seconds(30);
       bot.ride = 0, bot.press_until = {};
-      bot.boat_check = now + std::chrono::seconds(60);  // on its feet a while: no boat back out
+      bot.boat_check = now + std::chrono::seconds(sea::On() ? 10 : 60);  // on its feet a while: no boat back out
+      if (sea::On()) bot.goal = -1, bot.goal_until = now;  // (ours: where it is now decides)
     }
     // A free tank close by (it spawned at its base, by its side's tanks): the bot takes its driver's seat, two bots of
     // a side at most driving tanks. Looked for every 2 s.
@@ -11156,7 +11787,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
 #endif
     if (NavBuildActive()) bot.next_ride = now + std::chrono::hours(1);  // (making a mesh: no vehicles)
     // Santa's Air Raid (xmas_coral.cpp): every bot flies, a plane on its own carrier's deck taken at once.
-    const bool air_raid = g.sit_out && bf1943::xmas_coral::BotsFly();
+    const bool air_raid = Airborne();
     // The Christmas boss's fight (xmas_boss.cpp) refuses every plane's and boat's seat: no tries (a refused line each).
     const bool boss_fight = xmas_boss::FightOn();
     if (air_raid && !PlanesFirstOff()) {
@@ -11171,7 +11802,11 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         pf.skipped_kept = pf.skipped_new = 0;
       }
     }
-    if (now >= bot.next_ride && !boss_fight && (air_raid || Rand01() < 0.25f)) {
+    // Ours (bots_board.inc): it walks to the tank or plane it wants and gets in there, as a player does.
+    const bool walks = fresh::On(fresh::kBoard);
+    bot.errand = false, bot.doing = "";
+    if (walks && !fresh::Carries(bot) && boarding::Board(ctx, base, bot, soldier, listed, now, boss_fight, air_raid)) continue;
+    if (!walks && now >= bot.next_ride && !boss_fight && (air_raid || Rand01() < 0.25f)) {
       int driving = 0, flying = 0;
       for (const Bot& o : g.bots) {
         const uint32_t oc = Load32(base, o.player + 312), os = Load32(base, o.player + 288);
@@ -11180,7 +11815,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       }
       float me[3] = {};
       const int tank_cap = Aggression(int(Load32(base, bot.player + 48))) >= 0.5f ? 3 : 2;
-      const int plane_cap = air_raid ? 64 : 1;
+      const int plane_cap = air_raid ? 64 : sea::On() ? 5 : 1;
       if ((driving < tank_cap || flying < plane_cap) && Position(ctx, base, soldier, me)) {
         std::vector<uint32_t> vs;
         {
@@ -11219,6 +11854,7 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     }
     float pos[3] = {};
     if (!CachedPosition(ctx, base, soldier, pos)) continue;
+    if (!bot.mount || fresh::Carries(bot)) bot.mount = 0, fresh::PlayFlag(base, bot, pos, now);  // ours
     // Riding along (the user, 19 Nov 2026: "get into friendly boats passing by close enough if a seat is available"):
     // a vehicle of its own side that a human drives, within 6 m (a swimmer's reach, or a step to it), gets the bot into
     // its first free seat other than the driver's, by the server's own seating (sub_82398B98, as a client's request).
@@ -11277,27 +11913,34 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
     // sent them back (499 suicides in the kill feed in 12 minutes); those waiting on the deck never fired at the tree.
     if (boss_fight) bot.boat = 0;
     bool on_deck = false;
-    if (!boss_fight && !bot.boat && !bot.boated && bot.goal >= 0 && !bot.enemy && nav.water > -1e8f && pos[1] > nav.water + 8.0f &&
-        now - bot.life_at < std::chrono::seconds(90) && Dist2D(pos, bot.goal_pos) > 250.0f &&
+    // (Ours: not on Coral Sea with the new pilots. Who waited here did not think, so it neither saw nor shot, and OnDeck holds it anyway.)
+    if (!boss_fight && !(air_raid && fresh::On(fresh::kFly)) && !bot.boat && !bot.boated && bot.goal >= 0 && !bot.enemy && nav.water > -1e8f && pos[1] > nav.water + 8.0f &&
+        (air_raid || now - bot.life_at < std::chrono::seconds(90)) && Dist2D(pos, bot.goal_pos) > 250.0f &&
         StraightWater(pos, bot.goal_pos) > 150.0f) {
       if (now >= bot.shore_at) bot.shore_at = now + std::chrono::seconds(1), bot.shore_near = ShoreNear(pos, 40.0f);
       on_deck = !bot.shore_near;
     }
-    if (!boss_fight && !bot.boat && !bot.boated && (now - bot.life_at < std::chrono::seconds(45) || on_deck) &&
+    // Ours: on Large Conquest whenever its flag lies over the sea.
+    const bool over = sea::On() && bot.goal >= 0 && bot.goal < int(g.flags.size()) && !bot.enemy && now >= bot.no_boat_until && sea::Between(pos, g.flags[size_t(bot.goal)].pos);
+    if (!over && !bot.boat) bot.no_boat_since = {};
+    if (!boss_fight && !bot.boat && (!bot.boated || over) && !(air_raid && fresh::On(fresh::kFly)) &&  // (ours: no boats where all is in the air)
+        (now - bot.life_at < std::chrono::seconds(45) || on_deck || over) &&
         now >= bot.boat_check && bot.goal >= 0) {
       bot.boat_check = now + std::chrono::seconds(3);
       // Only for a long way (the beach's shallows count as water: a bot just landed 100 m from its flag took the
       // next beached boat back out, run boatdrive5).
-      const bool far_off = Dist2D(pos, bot.goal_pos) > 250.0f;
+      const bool far_off = over || Dist2D(pos, bot.goal_pos) > 250.0f;
       const bool no_way = bot.path.empty() || Dist2D(bot.path.back().data(), bot.goal_pos) > 50.0f;
-      if (far_off && (no_way || SwimAhead(bot, pos) > 60.0f || StraightWater(pos, bot.goal_pos) > 150.0f)) {
+      const bool by_land = bot.errand && !no_way && SwimAhead(bot, pos) < 30.0f;  // (ours: the flag's bearers have a way on foot)
+      if (far_off && !by_land && (over || no_way || SwimAhead(bot, pos) > 60.0f || StraightWater(pos, bot.goal_pos) > 150.0f)) {
         std::vector<uint32_t> vs;
         {
           std::lock_guard lock(g.mutex);
           vs.assign(g.vehicles.begin(), g.vehicles.end());
         }
         const uint32_t side = Load32(base, bot.player + 48);
-        float best = 60.0f;
+        float best = over ? (sea::Spread() ? sea::kBoatWalk : 350.0f) : 60.0f;
+        const int land = over ? sea::Land(pos) : 0;
         for (uint32_t v : vs) {
           if ((v == bot.off_vehicle && now < bot.off_until) || !IsBoat(base, v)) continue;
           if (const auto st = g.stranded.find(v); st != g.stranded.end() && now < st->second) continue;
@@ -11306,11 +11949,14 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
           const float d = Dist2D(at, pos);
           if (d >= best) continue;
           const uint32_t driver = SeatPlayer(base, v, 0);
+          if (d > 60.0f && (driver || !land || sea::Land(at) != land)) continue;  // (ours)
           if (driver && (!IsBot(driver) || !Readable(driver, 0x40) || Load32(base, driver + 48) != side)) continue;
           if (EnemyAboard(base, v, side)) continue;  // an enemy in a gun seat or a passenger's
           const uint32_t n = SeatCount(ctx, base, v);
           uint32_t taken = 0;
           for (uint32_t i = 0; i < n; ++i) taken += SeatPlayer(base, v, i) ? 1 : 0;
+          if (sea::Spread())  // ours: no more go to a boat than it has places
+            for (const Bot& b : g.bots) taken += b.boat == v && b.player != bot.player ? 1 : 0;
           if (taken >= n) continue;
           bool human_near = false;
           for (uint32_t q : listed) {
@@ -11323,9 +11969,15 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
           best = d, bot.boat = v;
         }
         if (bot.boat) {
-          bot.boat_until = now + std::chrono::seconds(25), bot.presses = 0;
+          bot.boat_until = now + std::chrono::seconds(25 + (over ? int(best * 0.35f) : 0)), bot.presses = 0;
+          bot.no_boat_since = {};
           REXLOG_INFO("BF bots: {} heads for {} ({:.0f} m): its flag {:.0f} m off, {:.0f} m of it sea", bot.name,
                       VehicleName(base, bot.boat), best, Dist2D(pos, bot.goal_pos), StraightWater(pos, bot.goal_pos));
+        } else if (over && !on_deck) {
+          // Ours: no boat for 20 s: it holds its island for a while.
+          if (bot.no_boat_since == Clock::time_point{}) bot.no_boat_since = now;
+          else if (now - bot.no_boat_since > std::chrono::seconds(20))
+            bot.no_boat_until = now + std::chrono::seconds(45), bot.no_boat_since = {}, bot.goal = -1, bot.goal_until = now;
         }
       }
     }
@@ -11343,7 +11995,8 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
       if (keep && Dist2D(at, pos) < 5.0f && std::fabs(at[1] - pos[1]) < 6.0f) {
         // Seats 0 to 2 only (the driver's and the two guns'): the server's seating sometimes takes a landing craft's
         // places 3 to 5 too, where the soldier keeps its own weapon and no button gets it out (run fx_boat5).
-        const uint32_t n = std::min<uint32_t>(SeatCount(ctx, base, bot.boat), 3);
+        // (Ours: the passengers' places too. Standing, above, has a way out of them since: over seat 1 or 2 once those got off.)
+        const uint32_t n = std::min<uint32_t>(SeatCount(ctx, base, bot.boat), fresh::On(fresh::kGunner) ? 8 : 3);
         for (uint32_t seat = 0; seat < n; ++seat) {
           if (SeatPlayer(base, bot.boat, seat)) continue;
           PPCContext call = ctx;
@@ -11380,7 +12033,12 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         REXLOG_INFO("BF bots: {} gives up on {}", bot.name, VehicleName(base, bot.boat));
         bot.off_vehicle = bot.boat, bot.off_until = now + std::chrono::minutes(3);
         bot.boat = 0;
+      } else if (walks && !on_deck) {
+        // Ours: on its way there it thinks as on any way (it sees, it shoots, it goes round things). On its carrier's
+        // deck it goes straight, over the edge, as before.
+        bot.errand = true, bot.errand_vehicle = bot.boat, std::copy(at, at + 3, bot.errand_at);
       } else {
+        bot.doing = "walks off its carrier to a boat";
         bot.want_yaw = YawTo(pos, at), bot.want_pitch = 0;
         bot.forward = Dist2D(at, pos) < 2.0f ? 0.0f : 1.0f, bot.strafe = 0, bot.fire = false, bot.ads = false;
         bot.sprint = Dist2D(at, pos) > 8.0f;
@@ -11389,13 +12047,15 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
         continue;
       }
     }
-    if (on_deck && !bot.boat) {  // (above) waiting on the deck for a boat
+    if (on_deck && !bot.boat && !bot.errand) {  // (above) waiting on the deck for a boat
+      bot.doing = "waits on its carrier";
       if (!bot.deck_waiting) {
         bot.deck_waiting = true;
         REXLOG_INFO("BF bots: {} waits on the deck for a boat ({:.0f} m to its flag, {:.0f} m of it sea)", bot.name,
                     Dist2D(pos, bot.goal_pos), StraightWater(pos, bot.goal_pos));
       }
       bot.forward = bot.strafe = 0, bot.sprint = false, bot.fire = false, bot.ads = false;
+      bot.pin_since = {};  // (ours: it stands because it waits)
       CostTimer t(&cost.drive);
       Drive(ctx, base, bot, soldier, dt);
       continue;
@@ -11562,10 +12222,13 @@ static void BotsTickImpl(PPCContext& ctx, uint8_t* base) {
 #endif
     // (Not in the Christmas boss fight: its brain would walk it to the boats and planes, and off the deck, run xb2.)
     if (now >= bot.next_think && !xmas_boss::FightOn()) {
-      bot.next_think = now + std::chrono::milliseconds(250);
+      bot.next_think = fresh::NextThought(bot.next_think, now, bot.index);
       CostTimer t(&cost.think);
       Think(ctx, base, bot, soldier, pos, listed, now);
     }
+    fresh::Falls(bot, pos, now);
+    if (!xmas_boss::FightOn()) fresh::Steer(bot, pos, now);  // ours: the way between two thoughts
+    if (air_raid) fresh::OnDeck(ctx, base, bot, soldier, pos, now);  // ours: nobody walks off a carrier
     // The Christmas boss fight (xmas_boss.cpp): the bot stands on its carrier and shoots the presents thrown at it, else
     // the tree.
     if (xmas_boss::FightOn()) {
@@ -11786,3 +12449,46 @@ bool WorldFlags(uint8_t* base, std::vector<WorldFlag>& out) {
 }
 
 }  // namespace bf1943::xmas_boss
+
+// Ours: whoever gets into Large Conquest's bomber sees it from behind first (TekRantGaming, 30 December 2026). The game takes up the
+// number of the view that the player had in the last vehicle (the player's +92), whichever that was, and the bomber's second view is
+// the bomb sight. The number is put back after it, so a jeep or a tank still keeps the player's choice.
+namespace bf1943 {
+namespace {
+bool SeatOfBomber(const uint8_t* base, uint32_t seat, uint32_t player) {
+  const auto of = [&](uint32_t vehicle) {
+    if (vehicle == seat || !Readable(vehicle & ~3u, 0x98) || (vehicle & 3)) return false;
+    const uint32_t seats = Load32(base, vehicle + 144);
+    if ((seats & 3) || !Readable(seats, 4) || Load32(base, seats) != seat) return false;
+    const uint32_t data = Load32(base, vehicle + 0x14);
+    return !(data & 3) && Readable(data, 0x10) && DataText(base, Load32(base, data + 0xC)).find("omber") != std::string::npos;
+  };
+  if (!Readable(seat, 0x130) || !Readable(player, 0x140)) return false;
+  if (of(Load32(base, player + 304)) || of(Load32(base, player + 312))) return true;
+  for (uint32_t at = 4; at < 0x130; at += 4)
+    if (of(Load32(base, seat + at))) return true;
+  return false;
+}
+}  // namespace
+}  // namespace bf1943
+REX_HOOK_RAW(sub_822E6310) {
+  // (The number of the view goes on being read while the player sits there, so it stays 0. The one that the player had in the vehicle before
+  // comes back with the next vehicle.)
+  static std::mutex mutex;
+  static std::map<uint32_t, uint32_t> kept;
+  const uint32_t player = ctx.r4.u32;
+  const bool bomber = bf1943::SeatOfBomber(base, ctx.r3.u32, player);
+  if (player >= 0x00100000u && !(player & 3)) {
+    std::lock_guard lock(mutex);
+    if (bomber) {
+      const uint32_t was = Load32(base, player + 92);
+      kept.try_emplace(player, was);
+      REXLOG_INFO("BF bomber: a player gets in: seen from behind (the view before was {})", was);
+      Store32(base, player + 92, 0);
+    } else if (const auto it = kept.find(player); it != kept.end()) {
+      Store32(base, player + 92, it->second);
+      kept.erase(it);
+    }
+  }
+  __imp__sub_822E6310(ctx, base);
+}

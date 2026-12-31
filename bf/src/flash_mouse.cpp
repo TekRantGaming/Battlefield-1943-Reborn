@@ -52,6 +52,10 @@
 #include "ctf.h"
 #include "flash_spawn.h"
 #include "colour_vision.h"
+#include "comms.h"
+#include "seat_info.h"
+#include "xmas_hud.h"
+#include <bf/reborn/vehicle_guns.h>  // ours
 
 REXCVAR_DECLARE(bool, bf_spawn_mouse_direct);
 
@@ -156,6 +160,10 @@ void Queue(const Action& a) {
   if (g.actions.size() < 8) g.actions.push_back(a);
 }
 
+}  // namespace
+#include <bf/reborn/game/bomb_hud.inc>  // ours: the bomber's bombs
+namespace {
+
 class SpawnMouseOverlay final : public rex::ui::ImGuiDialog {
  public:
   explicit SpawnMouseOverlay(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
@@ -167,6 +175,7 @@ class SpawnMouseOverlay final : public rex::ui::ImGuiDialog {
     // screen.
     squads::DrawOverlay(io, g_active.load(std::memory_order_relaxed) && !io.AppFocusLost, GameMenuOpen());
     ctf::DrawOverlay(io, g_active.load(std::memory_order_relaxed), GameMenuOpen());  // Capture the Flag (ctf_ui.cpp, D322): the flags' row and markers
+    bombs::Draw(io, g_active.load(std::memory_order_relaxed), GameMenuOpen());
     if (!g_active.load(std::memory_order_relaxed)) return;
     if (io.AppFocusLost) return;
     if (io.DisplaySize.x < 16 || io.DisplaySize.y < 16) return;
@@ -323,6 +332,68 @@ void SpawnMousePad(uint8_t* gamepad, bool allowed, bool out_of_world) {
     }
   }
   if (!active) return;
+  // Ours: on Large Conquest the right stick and the pad's up and down choose the flag here (flash_spawn.cpp).
+  if (SpawnByOwnMap()) {
+    static Clock::time_point stick_at{};
+    static bool stick_out = false;
+    static uint16_t was = 0;
+    const auto axis = [&](int at) { return float(int16_t(gamepad[at] << 8 | gamepad[at + 1])) / 32767.0f; };
+#if defined(BF_DEV_TOOLS)
+    // BF_DEPLOY_SCRIPT=<seconds after the pointer is free>:<what>,... (tests): "up", "down", "stick=<degrees>" (0 right, 90 up), as the
+    // pad would give them, and "at=<x>;<y>", a click on the map.
+    {
+      static std::deque<std::pair<double, std::string>> script = [] {
+        std::deque<std::pair<double, std::string>> out;
+        const char* v = std::getenv("BF_DEPLOY_SCRIPT");
+        for (std::string rest = v ? v : ""; !rest.empty();) {
+          const std::string one = rest.substr(0, rest.find(','));
+          rest.erase(0, std::min(rest.size(), one.size() + 1));
+          if (const size_t colon = one.find(':'); colon != std::string::npos) out.push_back({std::atof(one.c_str()), one.substr(colon + 1)});
+        }
+        return out;
+      }();
+      static const auto began = now;
+      static std::string held;
+      static Clock::time_point until{};
+      if (!script.empty() && std::chrono::duration<double>(now - began).count() >= script.front().first) {
+        held = script.front().second, until = now + std::chrono::milliseconds(200);
+        script.pop_front();
+        REXLOG_INFO("BF deploy script: {}", held);
+        float x = 0, y = 0;
+        if (std::sscanf(held.c_str(), "at=%f;%f", &x, &y) == 2) {
+          const SpawnMouseMarker* near_marker = nullptr;
+          const auto markers = SpawnMouseMarkers();
+          for (const auto& m : markers)
+            if (!near_marker || std::hypot(m.x - x, m.y - y) < std::hypot(near_marker->x - x, near_marker->y - y)) near_marker = &m;
+          if (near_marker) QueueSpawnSelection(near_marker->name, near_marker->entity);
+        }
+      }
+      if (now < until) {
+        if (held == "up" || held == "down") gamepad[1] |= held == "up" ? 1 : 2;
+        if (held.rfind("stick=", 0) == 0) {
+          const double a = std::atof(held.c_str() + 6) * 3.14159265 / 180;
+          const int16_t sx = int16_t(std::cos(a) * 32000), sy = int16_t(std::sin(a) * 32000);
+          gamepad[8] = uint8_t(uint16_t(sx) >> 8), gamepad[9] = uint8_t(sx), gamepad[10] = uint8_t(uint16_t(sy) >> 8), gamepad[11] = uint8_t(sy);
+        }
+      }
+    }
+#endif
+    const float rx = axis(8), ry = axis(10);
+    if (const bool out = std::hypot(rx, ry) > (stick_out ? 0.35f : 0.55f); out) {
+      if (!stick_out || now >= stick_at) {
+        StepSpawnSelection(rx, -ry, 0);
+        stick_at = now + std::chrono::milliseconds(stick_out ? 300 : 500);
+      }
+      stick_out = true;
+    } else {
+      stick_out = false;
+    }
+    const uint16_t buttons = uint16_t(gamepad[0] << 8 | gamepad[1]), pressed = uint16_t(buttons & ~was);
+    was = buttons;
+    if (pressed & 0x0003) StepSpawnSelection(0, 0, pressed & 0x0002 ? 1 : -1);
+    gamepad[1] = uint8_t(gamepad[1] & ~0x03);
+    for (int at = 8; at < 12; ++at) gamepad[at] = 0;
+  }
   // A spawn point asked for by a click (see the top): one call of the screen's script at a time, each after the
   // screen has told the game where it is now.
   if (!REXCVAR_GET(bf_spawn_mouse_direct) && g.want >= 0) {
