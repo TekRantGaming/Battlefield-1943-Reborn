@@ -1,5 +1,12 @@
 # Third party code kept in the tree: left out of GitHub's language statistics.
-sdk/** linguist-vendored
+port/** text=auto eol=lf
+scripts/** text=auto eol=lf
+functions.csv text eol=lf
+*.png binary
+port/third_party/** linguist-vendored
+port/third_party/** -text
+*.profdata binary
+bf/third_party/weathersphere/** linguist-vendored
 bf/third_party/miniz/** linguist-vendored
 bf/third_party/recastnavigation/** linguist-vendored
 

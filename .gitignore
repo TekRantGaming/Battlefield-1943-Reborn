@@ -3,6 +3,7 @@
 /bf/assets
 /bf/generated/
 /input/
+/local/
 /Game Files/
 *.xex
 *.fbrb
@@ -47,5 +48,3 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
-# A developer's own build switches (bf/CMakeLists.txt includes it when it is there): BF_INTERNAL_TOOLS and the like.
-/bf/local.cmake

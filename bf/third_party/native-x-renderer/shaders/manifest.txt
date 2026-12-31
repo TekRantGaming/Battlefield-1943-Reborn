@@ -1,3 +1,0 @@
-# The game's own GLSL beside WeatherSphere's (not WeatherSphere's), embedded the same way:
-# <namespace> <constant> <files...> (WeatherSphere's cmake/embed_glsl.cmake).
-sky kShowGlsl community_show.glsl
