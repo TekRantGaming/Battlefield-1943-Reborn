@@ -1,4 +1,4 @@
-// Frame statistics: how many frames the game presented (VdSwap, once per frame) and the frame times (average, 99th
+// Frame statistics: how many frames the game presented (GameFrame, once per frame) and the frame times (average, 99th
 // percentile, longest, and how many took over 50 ms), logged every 5 seconds with BF_FRAME_STATS=1 (the frame rate
 // and optimisation work) and otherwise every 30 seconds, so a player's log shows when and how the frame rate fell
 // (TekRantGaming's 7 Nov 2026 play test: 14 FPS on a map, nothing in the log to say why).
@@ -16,7 +16,7 @@
 #include <optional>
 #include <vector>
 
-#include <rex/system/interfaces/graphics.h>
+#include <bf/reborn/frame_beat.h>
 #include <rex/logging.h>
 
 #include "benchmark.h"  // the benchmark: each frame measured
@@ -39,20 +39,11 @@
 
 namespace bf1943 {
 uint64_t TakeLimitWaitedUs();  // frame_rate.cpp: our limit's waits since the last call
-uint64_t TakeThrottleWaitedUs();  // frame_rate.cpp: the game's D3D throttle's waits since the last call
+uint64_t TakeThrottleWaitedUs();  // frame_rate.cpp: the game's waits for the renderer since the last call
 uint32_t TakeTickCount();  // tick_blend.cpp: the client ticks since the last call
 }
 
 namespace {
-
-PPCFunc* RuntimeExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
-}
 
 bool StatsOn() {
   // Every 5 s with Settings > Diagnostics > Rendering (diagnostics.h) too: as it is now (a row can change in the game).
@@ -233,8 +224,10 @@ void DevStallOrCrash() {
 }  // namespace
 #endif
 
-extern "C" REX_FUNC(__imp__VdSwap) {
-  static PPCFunc* original = RuntimeExport("__imp__VdSwap");
+namespace bf1943 {
+// Once a frame, inside the game's Present. `hand_over` gives the frame to the renderer; the wait for the frame before it
+// comes after this (ours: port/app/src/bind_frame.cpp calls it).
+void GameFrame(const uint8_t* base, void (*hand_over)(void*), void* what) {
 #if defined(BF_DEV_TOOLS)
   {
     bf1943::diagnostics::OursTimer t(bf1943::diagnostics::Ours::kDevTools);  // a test stall is ours, not the game's
@@ -245,8 +238,8 @@ extern "C" REX_FUNC(__imp__VdSwap) {
   using bf1943::diagnostics::OursTimer;
   // Each part timed by name (diagnostics.h Ours): the black box's account of a game frame.
   // BF_FRAME_PARTS=<file> (opt-linux, 14 Dec 2026, tests only): each frame's time and its parts, in microseconds, one
-  // frame a line: "frame limit swap throttle ticks", the throttle being the game's D3D wait for the GPU (frame_rate.cpp),
-  // ticks the client ticks the main thread ran since the last line (tick_blend.cpp).
+  // frame a line: "frame limit swap throttle ticks", the throttle being the game's waits for the renderer
+  // (frame_rate.cpp), ticks the client ticks the main thread ran since the last line (tick_blend.cpp).
   static FILE* const parts_file = [] {
     const char* path = std::getenv("BF_FRAME_PARTS");
     return path && *path ? std::fopen(path, "a") : nullptr;
@@ -254,7 +247,7 @@ extern "C" REX_FUNC(__imp__VdSwap) {
   const auto parts_t0 = std::chrono::steady_clock::now();
   { OursTimer t(Ours::kFrameLimit); LimitFrame(); }
   const auto parts_t1 = std::chrono::steady_clock::now();
-  { OursTimer t(Ours::kSdkSwap); if (original) original(ctx, base); }
+  { OursTimer t(Ours::kSdkSwap); hand_over(what); }
   if (parts_file) {
     static std::chrono::steady_clock::time_point parts_last{};
     static uint32_t parts_lines = 0;
@@ -268,12 +261,12 @@ extern "C" REX_FUNC(__imp__VdSwap) {
     if (++parts_lines % 600 == 0) std::fflush(parts_file);
     parts_last = parts_t0;
   }
-  // The swap is in the ring buffer: counted for NativeXRenderer's presenting with the guest's swaps (SDK v0.11+ port:
-  // v0.10's kernel did this in VdSwap; the bfnative driver's hooks keep the count now).
-  if (auto* graphics = rex::system::bfnative_graphics()) graphics->NoteSwapIssued();
   { OursTimer t(Ours::kFrameStats); NoteRecent(); NoteHitch(); bf1943::benchmark::Frame(); }
-  { OursTimer t(Ours::kLook); bf1943::LookFrame(); }  // look.cpp
-  { OursTimer t(Ours::kTickBlend); bf1943::TickBlendFrame(); }
+  // The next frame begins, now or when the game is back from its Present (ours: bf/reborn/frame_beat.h).
+  bf::reborn::frame_beat::swapped([] {
+    { OursTimer t(Ours::kLook); bf1943::LookFrame(); }  // look.cpp
+    { OursTimer t(Ours::kTickBlend); bf1943::TickBlendFrame(); }
+  });
   { OursTimer t(Ours::kWatchdog); bf1943::NoteGuestFrame(); }
   { OursTimer t(Ours::kGameOptions); bf1943::GameOptionsFrame(); }
 #if defined(BF_DEV_TOOLS)
@@ -292,7 +285,6 @@ extern "C" REX_FUNC(__imp__VdSwap) {
   { OursTimer t(Ours::kFrameStats); NoteFrame(); }
 }
 
-namespace bf1943 {
 // For perf_overlay.cpp: the last frames' times, oldest first.
 size_t RecentFrameTimes(float* out, size_t max) {
   std::lock_guard<std::mutex> lock(g_recent.mutex);

@@ -1,6 +1,7 @@
 // The launcher's Version 1 look and its button glyphs (launcher_kit.h).
 
 #include "launcher_kit.h"
+#include <bf/reborn/menu_scene.h>
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,8 @@
 #include <vector>
 
 #include <imgui_internal.h>
+#include <bf/reborn/smaller_picture.h>
+#include <bf/reborn/split_screen.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ui/image_decode.h>
@@ -263,7 +266,15 @@ float TypedScale(ImFont* f, float size) {
   if (!kNewUi || !f || size <= 0) return 1.0f;
   const ImVec2 ds = ImGui::GetIO().DisplaySize;
   const float u = std::max(0.1f, std::min(ds.y / 720.0f, ds.x / 1280.0f));
-  const float units = size / u, floor = 14.0f;
+  // Ours: in a split screen the stage has three quarters of its size, and a caption of 1080p came out 9 pixels high. A
+  // half that has fewer than 900 lines for the stage's 720 lifts its small text further, up to 18 units. Not the typed
+  // captions: they are wide, and ran into the headings in German.
+  float floor = 14.0f;
+  if (f != g_fonts.typed && (bf::reborn::split_screen::first() || bf::reborn::split_screen::second())) {
+    const float pixels = u * std::max(0.25f, ImGui::GetIO().DisplayFramebufferScale.x);
+    floor += 4.0f * std::clamp((1.25f - pixels) * 2.0f, 0.0f, 1.0f);
+  }
+  const float units = size / u;
   if (units >= floor) return 1.0f;
   return (floor - (floor - units) * 0.5f) / units;
 }
@@ -567,15 +578,21 @@ void Stamp(ImDrawList* d, ImVec2 centre, float u, float degrees, float scale, bo
   // A translation never makes the stamp wider than the English one's (it sits in a corner): each line shrinks to it.
   const float limit = std::max(SpacedWidth(g_fonts.stencil, ts, "EARLY PLAYTEST", tt),
                                SpacedWidth(g_fonts.typed, bs, "ALPHA \xC2\xB7 SUBJECT TO CHANGE", bt)) * 1.05f;
-  if (tw > limit) ts *= limit / tw, tt *= limit / tw, tw = limit;
-  if (bw > limit) bs *= limit / bw, bt *= limit / bw, bw = limit;
-  const float w = std::max(tw, bw) + 28 * k, h = ts * 1.05f + bs * 1.4f + 10 * k;
+  // In steps, and with the width measured again: small text is drawn larger than its size says (TypedScale).
+  const auto shrink = [limit](ImFont* f, float& size, float& track, float& width, const std::string& t) {
+    for (int i = 0; width > limit && i < 40; ++i) size *= 0.95f, track *= 0.95f, width = SpacedWidth(f, size, t, track);
+  };
+  shrink(g_fonts.stencil, ts, tt, tw, top);
+  shrink(g_fonts.typed, bs, bt, bw, bottom);
+  // What the small line is drawn larger by has its place under the first one, where Spaced would let it grow upwards.
+  const float more = bs * (TypedScale(g_fonts.typed, bs) - 1.0f);
+  const float w = std::max(tw, bw) + 28 * k, h = ts * 1.05f + bs * 1.4f + more + 10 * k;
   Turn t(d, centre, degrees);
   const ImVec2 a(centre.x - w * 0.5f, centre.y - h * 0.5f), b(centre.x + w * 0.5f, centre.y + h * 0.5f);
   if (backed) d->AddRectFilled(a, b, IM_COL32(236, 229, 209, 140));
   d->AddRect(a, b, kStampEdge, 0, 0, 4 * k);
   Spaced(d, g_fonts.stencil, ts, ImVec2(centre.x - tw * 0.5f, a.y + 5 * k), kStamp, top, tt);
-  Spaced(d, g_fonts.typed, bs, ImVec2(centre.x - bw * 0.5f, a.y + 5 * k + ts * 1.02f), kStamp, bottom, bt);
+  Spaced(d, g_fonts.typed, bs, ImVec2(centre.x - bw * 0.5f, a.y + 5 * k + ts * 1.02f + more * 0.6f), kStamp, bottom, bt);
 }
 
 // ---- glyphs
@@ -618,7 +635,9 @@ struct GlyphImage {
 std::map<std::string, GlyphImage> g_glyphs;
 
 // The picture `set`/`name`.png from <exe>\glyphs, in the atlas; null if there is none.
-const GlyphImage* Picture(const std::string& set, const std::string& name, ImFontAtlasRect& r) {
+// `drawn` pixels high: a larger picture is made that size first, once for each size asked for. The card takes only
+// four of its pixels for one of the screen, and thin letters would break up.
+const GlyphImage* Picture(const std::string& set, const std::string& name, ImFontAtlasRect& r, float drawn = 0) {
   GlyphImage& g = g_glyphs[set + "/" + name];
   if (g.missing) return nullptr;
   if (g.rgba.empty()) {
@@ -632,10 +651,18 @@ const GlyphImage* Picture(const std::string& set, const std::string& name, ImFon
     }
     g.w = w, g.h = h;
   }
-  const std::vector<uint8_t>& src = g.rgba;
-  const int w = g.w;
-  if (!AtlasRect(g.id, g.w, g.h,
-                 [&src, w, h = g.h](uint8_t* p, int stride) {
+  GlyphImage* small = &g;
+  if (const int high = int(std::ceil(drawn)); high >= 8 && high < g.h) {
+    small = &g_glyphs[set + "/" + name + "@" + std::to_string(high)];
+    if (small->rgba.empty()) {
+      small->h = high, small->w = std::max(1, int(std::lround(float(g.w) * float(high) / float(g.h))));
+      small->rgba = bf::reborn::smaller_picture(g.rgba, g.w, g.h, small->w, small->h);
+    }
+  }
+  const std::vector<uint8_t>& src = small->rgba;
+  const int w = small->w;
+  if (!AtlasRect(small->id, small->w, small->h,
+                 [&src, w, h = small->h](uint8_t* p, int stride) {
                    for (int y = 0; y < h; ++y) std::memcpy(p + y * stride, &src[size_t(y) * w * 4], size_t(w) * 4);
                  },
                  r)) {
@@ -815,6 +842,7 @@ const char* PadName(Button b) {
 
 const char* SetName(Style s) {
   switch (s) {
+    case Style::kXbox360: return "xbox360";
     case Style::kXboxSeries: return "xbox_series";
     case Style::kPlayStation3: return "ps2";  // the DualShock look, as King Kong's PlayStation 2 set
     case Style::kPlayStation5: return "ps5";
@@ -839,17 +867,12 @@ float Cap(ImDrawList* d, const std::string& t, ImVec2 at, float h, bool draw) {
 
 float Glyph(ImDrawList* d, Style style, Button b, const std::string& key, ImVec2 at, float h, bool draw) {
   KeepColours keep(draw ? d : nullptr);  // the buttons' own colours (the A's green) in the season's look
-  // The game's own buttons (its menus' glyph sprites, cut from its atlases: A, B, X, Y, LB, RB, LT, RT) for the Xbox
-  // 360 style, once the menu art is there. Xbox Series draws Kenney's pictures, as every other style (TekRantGaming,
-  // 16 Nov 2026: our prompts all from Kenney's Input Prompts; the pack has no Xbox 360 buttons).
-  if (style == Style::kXbox360 && int(b) <= int(Button::kRT) && !MenuArtDir().empty()) {
-    const float w = ArtAt(d, (std::string("glyph_") + PadName(b)).c_str(), ImVec2(at.x, at.y), h, IM_COL32(255, 255, 255, 255), draw);
-    if (w > 0) return w;
-  }
+  // Every style from Xelu's pack, the Xbox 360's too (TekRantGaming, 28 Dec 2026: "replace all our controller and
+  // keyboard button gliphs"; port/reborn/data/make_glyphs.py).
   if (style == Style::kKeyboard || b == Button::kKey) {
     const std::string name = key.empty() ? "?" : key;
     ImFontAtlasRect r;
-    if (const GlyphImage* g = Picture("keyboard", name, r)) {
+    if (const GlyphImage* g = Picture("keyboard", name, r, h)) {
       const float w = h * float(g->w) / float(g->h);
       if (draw) d->AddImage(ImGui::GetIO().Fonts->TexRef, ImVec2(at.x, at.y - h * 0.5f), ImVec2(at.x + w, at.y + h * 0.5f),
                             r.uv0, r.uv1);
@@ -860,8 +883,8 @@ float Glyph(ImDrawList* d, Style style, Button b, const std::string& key, ImVec2
   if (const char* set = SetName(style)) {
     if (const char* pad = PadName(b)) {
       ImFontAtlasRect r;
-      const GlyphImage* g = b == Button::kRS ? Picture(set, "stick_r_click", r) : nullptr;  // the right stick's own
-      if (!g) g = Picture(set, pad, r);
+      const GlyphImage* g = b == Button::kRS ? Picture(set, "stick_r_click", r, h) : nullptr;  // the right stick's own
+      if (!g) g = Picture(set, pad, r, h);
       if (g) {
         const float w = h * float(g->w) / float(g->h);
         if (draw)
@@ -871,7 +894,7 @@ float Glyph(ImDrawList* d, Style style, Button b, const std::string& key, ImVec2
       }
     }
   }
-  // The Xbox 360's, as the game draws its own: coloured discs with the letter; the rest as caps.
+  // No picture in the folder: coloured discs with the letter; the rest as caps.
   if (b == Button::kA || b == Button::kB || b == Button::kX || b == Button::kY) {
     static const ImU32 kColors[] = {IM_COL32(87, 168, 59, 255), IM_COL32(217, 55, 47, 255), IM_COL32(47, 127, 209, 255),
                                     IM_COL32(232, 185, 35, 255)};
@@ -899,7 +922,7 @@ float GlyphPicture(ImDrawList* d, Style style, const std::string& name, ImVec2 a
   KeepColours keep(draw ? d : nullptr);
   const char* set = style == Style::kKeyboard ? nullptr : SetName(style);
   ImFontAtlasRect r;
-  const GlyphImage* g = Picture(set ? set : "xbox_series", name, r);
+  const GlyphImage* g = Picture(set ? set : "xbox_series", name, r, h);
   if (!g) return 0;
   const float w = h * float(g->w) / float(g->h);
   if (draw)
@@ -1305,7 +1328,7 @@ std::string Sentence(const std::string& t) {
   for (char& c : cmp) c = char(std::tolower(static_cast<unsigned char>(c)));
   for (const char* keep : {"TRG", "LAN", "IP", "EU", "US", "UK", "Hz", "CTF", "FOV", "HUD", "HDR", "DLSS", "FSR", "FXAA", "TAA", "FPS", "VSync", "UI", "ID", "OK", "PC",
                            "UPnP", "GitHub", "Discord", "Steam", "Reborn Operations", "Reborn", "Quick Play", "Big Picture",
-                           "Night Ops", "Daybreak", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
+                           "Night Ops", "Daybreak", "Capture the Flag", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
                            "Christmas", "Xbox", "PlayStation", "Windows", "Classic", "K/D"}) {
     std::string low = keep;
     for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -1392,7 +1415,9 @@ void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float radius)
   if (radius <= 0) radius = StdRadius(u);
   Shadow(d, a, b, u, radius, 12);
   const ImVec2 size = ImGui::GetIO().DisplaySize;
-  if (Made* m = SoftPicture(g_frost, 160, 4, kSkyBright, kSkySat)) {
+  // Ours: over the menu's scene nothing of the old sky is under the panel; it is darker instead.
+  if (bf::reborn::menu_scene::behind_frame == ImGui::GetFrameCount()) d->AddRectFilled(a, b, IM_COL32(17, 19, 13, 150), radius);
+  else if (Made* m = SoftPicture(g_frost, 160, 4, kSkyBright, kSkySat)) {
     ImFontAtlasRect r;
     if (ImGui::GetIO().Fonts->GetCustomRect(m->id, &r)) {
       ImVec2 s0, s1;
@@ -1413,7 +1438,7 @@ void FilmGlass(ImDrawList* d, ImVec2 a, ImVec2 b, float u, ImU32 tint, float rad
   if (radius <= 0) radius = StdRadius(u);
   // Field glass: on the menu backdrop it is the same olive glass, the sky frosted under it; over a match (the pause,
   // nothing to frost) the olive tint a little thicker.
-  if (kFieldGlass && g_frost_frame == ImGui::GetFrameCount()) return Glass(d, a, b, u, tint == film::kTint ? glass::kTint : tint, radius);
+  if (kFieldGlass && (g_frost_frame == ImGui::GetFrameCount() || bf::reborn::menu_scene::behind_frame == ImGui::GetFrameCount())) return Glass(d, a, b, u, tint == film::kTint ? glass::kTint : tint, radius);
   if (kFieldGlass) {
     Shadow(d, a, b, u, radius, 18);
     d->AddRectFilled(a, b, tint == film::kTint ? IM_COL32(27, 29, 21, 205) : tint, radius);

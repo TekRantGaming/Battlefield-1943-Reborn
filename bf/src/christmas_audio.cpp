@@ -27,6 +27,7 @@
 #include <random>
 #include <vector>
 
+#include <SDL3/SDL_thread.h>
 #include <native_x_renderer/native_x_renderer.h>
 #include <rex/logging.h>
 
@@ -160,6 +161,7 @@ void ReadRecordings() {
   static std::atomic<bool> started{false};
   if (started.exchange(true)) return;
   std::thread([] {
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);  // ours: a match is played meanwhile
     std::vector<float> bells, laugh;
     if (xmas_sfx::Load("bells_shake", 0.8f, bells)) g_rec.bells = std::make_shared<const std::vector<float>>(std::move(bells));
     if (xmas_sfx::Load("ho_ho_ho_merry", 0.9f, laugh)) g_rec.laugh = std::make_shared<const std::vector<float>>(std::move(laugh));

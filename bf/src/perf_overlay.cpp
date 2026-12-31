@@ -363,8 +363,7 @@ class SystemSampler {
 // Graphics chose it), else the SDK's Direct3D 12 one.
 bool UsingVulkan() {
 #if defined(_WIN32)
-  static const bool vulkan = bf1943::SdkModule("rexgpu-xenos-bfnative") != nullptr;  // (v0.11: the driver module)
-  return vulkan;
+  return true;  // our render layer draws with Vulkan
 #else
   return true;
 #endif

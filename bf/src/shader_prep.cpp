@@ -1,19 +1,15 @@
 // Shader preparation from the player's own game files (TekRantGaming, 4 Nov 2026: no shipped shader code).
 //
-// The runtime keeps the shaders and pipelines it has made in storage files (<cache>\shaders\shareable\5841097E.xsh
-// and 5841097E.*.xpso) and makes all of them when the game starts, so a stored shader or pipeline never makes a
-// frame skip draws later (runs sh1 and sh2: 207 pipelines made during play and 2,191 draws skipped without them,
-// none with them). We ship data\shaders\bf1943-shaders.list (tools\shader_list.py): for each shader the game
-// uses, its hash and where its microcode is in the player's files, plus the merged pipeline descriptions (shader
-// hashes and render state). Before the runtime opens its storage, this writes the shaders from the player's
-// archives into the storage and merges the pipeline descriptions, once per list version.
-//
-// The players' renderer is NativeXRenderer (Vulkan), which keeps its own storage,
-// <cache>\native_x_renderer\5841097E.pipelines: shaders (their microcode), translations and pipelines, all made at its first draw. We ship
-// data\shaders\5841097E.nxr, that file's translations and pipelines (shader hashes, modifications and render state)
-// without its shader records; here the shader records are written from the player's archives, so a first start makes
-// every recorded pipeline before play instead of during it (6 Nov 2026: 1,688 pipelines, about 31,000 draws skipped
-// in a first session without them).
+// The renderer keeps the shaders and pipelines it has met in one storage file,
+// <cache>\renderer\5841097E.pipelines: shaders (their microcode), translations and pipelines, and makes all of
+// them at its start, so a stored pipeline never makes a frame wait or skip draws later. We ship
+// data\shaders\bf1943-shaders.list (tools\shader_list.py): for each shader the game uses, its hash and where its
+// microcode is in the player's files, and data\shaders\5841097E.nxr, the storage's translations and pipelines (shader
+// hashes, modifications and render state) without its shader records. Before the renderer opens its storage, this writes
+// the shader records from the player's archives and merges the shipped translations and pipelines, once per list version
+// (6 Nov 2026: 1,688 pipelines, about 31,000 draws skipped in a first session without them).
+// (The storage of the SDK's Direct3D 12 renderer, 5841097E.xsh and 5841097E.*.xpso, is not written: no renderer of this
+// program reads it.)
 //
 // List lines: <hash> <p|v> <dwords> fbrb <archive> <entry> <offset> [<dword>:<xor> ...]
 //             <hash> <p|v> <dwords> xex <guest address>
@@ -32,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -41,11 +38,14 @@
 #include <unordered_set>
 #include <vector>
 
+#include <bf/reborn/exports.h>
+#include <bf/reborn/unpack.h>  // ours: archives, as far as they are needed
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 #include <rex/ui/image_decode.h>  // DecodeImageRGBA: our TRG Studios logo (MakeTrgCard)
+#include <SDL3/SDL_thread.h>
 
 #include <native_x_renderer/native_x_renderer.h>
 #define XXH_INLINE_ALL  // header only, no link to the SDK's xxhash.lib
@@ -59,7 +59,10 @@
 #include "ctf.h"
 #include "dbx_tree.h"
 #include "theme_chime.h"
+#include <bf/reborn/cache_keeper.h>  // ours: renew_cache, cache_renewed
 #include "level_variants.h"  // a built-in variant's base level files (NoteGameFile)
+#include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/large_conquest.h>  // ours
 
 #include <map>
 
@@ -86,7 +89,6 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr char kTitle[] = "5841097E";
-constexpr size_t kPipelineRecord = 72;
 
 std::vector<uint8_t> ReadFile(const fs::path& path) {
   std::ifstream f(path, std::ios::binary | std::ios::ate);  // one read (a byte at a time was most of the 3.4 s)
@@ -116,24 +118,6 @@ uint32_t Be16(const uint8_t* p) { return uint32_t(p[0]) << 8 | p[1]; }
 uint32_t Le32(const uint8_t* p) { return uint32_t(p[3]) << 24 | uint32_t(p[2]) << 16 | uint32_t(p[1]) << 8 | p[0]; }
 uint64_t Le64(const uint8_t* p) { return uint64_t(Le32(p + 4)) << 32 | Le32(p); }
 
-// A gzip member's deflate data, inflated.
-bool Gunzip(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
-  if (size < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8) return false;
-  const uint8_t flags = data[3];
-  size_t at = 10;
-  if (flags & 4) at += 2 + (data[at] | data[at + 1] << 8);  // FEXTRA
-  if (flags & 8) while (at < size && data[at++]) {}           // FNAME
-  if (flags & 16) while (at < size && data[at++]) {}          // FCOMMENT
-  if (flags & 2) at += 2;                                     // FHCRC
-  if (at >= size) return false;
-  size_t length = 0;
-  void* p = tinfl_decompress_mem_to_heap(data + at, size - at, &length, 0);
-  if (!p) return false;
-  out.assign(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + length);
-  mz_free(p);
-  return true;
-}
-
 // A Frostbite 1 archive (.fbrb): "FbRB", u32 header size, the header (gzip), the data (gzip or stored). Header:
 // version, string table size, strings, entry count, then per entry six words: name offset, flags, data offset,
 // size, size, type offset. Same layout as tools\fbrb_extract.py.
@@ -142,33 +126,46 @@ struct Archive {
   std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> entries;  // name -> offset, size
 };
 
-bool LoadArchive(const fs::path& path, Archive& out) {
-  const std::vector<uint8_t> d = ReadFile(path);
-  if (d.size() < 8 || std::memcmp(d.data(), "FbRB", 4) != 0) return false;
-  const uint32_t header_size = Be32(&d[4]);
-  if (8 + size_t(header_size) > d.size()) return false;
+// Ours: `wanted` says which entries the caller looks for, by their names. The file is read and unpacked as far as the last
+// of them. An entry behind that ends after `data`, which every caller has asked about before.
+bool LoadArchive(const fs::path& path, Archive& out, const std::function<bool(const std::string&)>& wanted = {}) {
+  bf::reborn::FileFront file(path);
+  if (!file.have(8) || std::memcmp(file.data(), "FbRB", 4) != 0) return false;
+  const uint32_t header_size = Be32(file.data() + 4);
+  const size_t from = 8 + size_t(header_size);
   std::vector<uint8_t> h;
-  if (!Gunzip(&d[8], header_size, h) || h.size() < 12) return false;
+  if (!file.have(from) || !bf::reborn::unpack_gzip(file.data() + 8, header_size, h) || h.size() < 12) return false;
   const uint32_t strings = Be32(&h[4]);
   if (8 + size_t(strings) + 4 > h.size()) return false;
   const uint8_t* table = &h[8];
   const uint8_t* rest = table + strings;
   const uint32_t count = Be32(rest);
   if (size_t(rest - h.data()) + 4 + size_t(count) * 24 > h.size()) return false;
-  const uint8_t* raw = &d[8 + header_size];
-  const size_t raw_size = d.size() - 8 - header_size;
-  if (raw_size >= 2 && raw[0] == 0x1F && raw[1] == 0x8B) {
-    if (!Gunzip(raw, raw_size, out.data)) return false;
-  } else {
-    out.data.assign(raw, raw + raw_size);
-  }
+  size_t needed = 0;
   for (uint32_t i = 0; i < count; ++i) {
     const uint8_t* e = rest + 4 + i * 24;
     const uint32_t name = Be32(e);
     if (name >= strings) continue;
-    out.entries[reinterpret_cast<const char*>(table + name)] = {Be32(e + 8), Be32(e + 12)};
+    const auto [at, fresh] = out.entries.insert_or_assign(reinterpret_cast<const char*>(table + name),
+                                                          std::pair(Be32(e + 8), Be32(e + 12)));
+    if (!wanted || wanted(at->first)) needed = std::max(needed, size_t(at->second.first) + at->second.second);
   }
+  if (!needed) return true;
+  const size_t raw_size = file.size() - from;
+  if (raw_size >= 2 && file.have(from + 2) && file.data()[from] == 0x1F && file.data()[from + 1] == 0x8B)
+    return bf::reborn::unpack_gzip(file, from, raw_size, out.data, needed);
+  needed = std::min(needed, raw_size);
+  if (!file.have(from + needed)) return false;
+  out.data.assign(file.data() + from, file.data() + from + needed);
   return true;
+}
+
+// Ours, for LoadArchive: the entries that have this in their name, in small letters.
+std::function<bool(const std::string&)> Like(std::string part) {
+  return [part = std::move(part)](std::string name) {
+    for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return name.find(part) != std::string::npos;
+  };
 }
 
 struct Line {
@@ -180,20 +177,12 @@ struct Line {
   std::vector<std::pair<uint32_t, uint32_t>> patches;
 };
 
-std::vector<Line> ParseList(const std::string& text, std::vector<uint8_t>& xsh_header) {
+std::vector<Line> ParseList(const std::string& text) {
   std::vector<Line> lines;
   std::istringstream in(text);
   std::string row;
   while (std::getline(in, row)) {
-    if (row.empty()) continue;
-    if (row[0] == '#') {
-      const size_t at = row.find("header ");
-      if (at != std::string::npos) {
-        const std::string hex = row.substr(at + 7, 16);
-        for (size_t i = 0; i + 1 < hex.size(); i += 2) xsh_header.push_back(uint8_t(std::stoul(hex.substr(i, 2), nullptr, 16)));
-      }
-      continue;
-    }
+    if (row.empty() || row[0] == '#') continue;
     std::istringstream f(row);
     Line l;
     std::string hash, type;
@@ -217,31 +206,6 @@ std::vector<Line> ParseList(const std::string& text, std::vector<uint8_t>& xsh_h
     if (l.dwords) lines.push_back(std::move(l));
   }
   return lines;
-}
-
-// The whole records of a storage file (a half written record ends the runtime's reading of it, so only records
-// whose hash matches are kept; King Kong's RepairShaderStorage does the same).
-void ReadShaderRecords(const std::vector<uint8_t>& d, std::vector<uint8_t>& out, std::unordered_set<uint64_t>& have) {
-  for (size_t at = 8; at + 12 <= d.size();) {
-    const size_t size = 12 + size_t(Le32(&d[at + 8]) & 0x7FFFFFFF) * 4;
-    if (at + size > d.size()) break;
-    const uint64_t hash = Le64(&d[at]);
-    if (XXH3_64bits(&d[at + 12], size - 12) != hash) break;
-    if (have.insert(hash).second) out.insert(out.end(), d.begin() + at, d.begin() + at + size);
-    at += size;
-  }
-}
-
-void MergePipelines(const std::vector<uint8_t>& from, std::vector<uint8_t>& into_records,
-                    std::unordered_set<uint64_t>& have, size_t& added) {
-  for (size_t at = 12; at + kPipelineRecord <= from.size(); at += kPipelineRecord) {
-    const uint64_t hash = Le64(&from[at]);
-    if (XXH3_64bits(&from[at + 8], kPipelineRecord - 8) != hash) continue;
-    if (have.insert(hash).second) {
-      into_records.insert(into_records.end(), from.begin() + at, from.begin() + at + kPipelineRecord);
-      ++added;
-    }
-  }
 }
 
 }  // namespace
@@ -280,9 +244,9 @@ std::filesystem::path PlayerRoot() {
   return ExecutableDir();
 }
 
-// Writes the listed shaders and pipelines into the runtime's storage. data_dir holds the list (data\shaders next
+// Writes the listed shaders and pipelines into the renderer's storage. data_dir holds the list (data\shaders next
 // to the exe), game is the game folder. Called once the xex image is mapped (shaders built into the xex are read
-// from guest memory) and before the runtime opens its shader storage.
+// from guest memory) and before the renderer opens its storage.
 void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::path& cache) {
   const auto start = std::chrono::steady_clock::now();
   const fs::path list_path = data_dir / "bf1943-shaders.list";
@@ -294,7 +258,7 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
   std::vector<fs::path> pipeline_files;
   std::error_code ec;
   for (const auto& e : fs::directory_iterator(data_dir, ec))
-    if (e.path().extension() == ".xpso" || e.path().extension() == ".nxr") pipeline_files.push_back(e.path());
+    if (e.path().extension() == ".nxr") pipeline_files.push_back(e.path());
 
   // One preparation per list version: the marker holds the list's and pipeline files' hash.
   uint64_t version = XXH3_64bits(list_bytes.data(), list_bytes.size());
@@ -305,8 +269,7 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
   const fs::path shareable = cache / "shaders" / "shareable";
   fs::create_directories(shareable, ec);
   const fs::path marker = shareable / "bf1943-prepared.txt";
-  const fs::path xsh_path = shareable / (std::string(kTitle) + ".xsh");
-  const fs::path nxr_path = cache / "native_x_renderer" / (std::string(kTitle) + ".pipelines");
+  const fs::path nxr_path = cache / "renderer" / (std::string(kTitle) + ".pipelines");
   char version_text[32];
   std::snprintf(version_text, sizeof(version_text), "%016llx", static_cast<unsigned long long>(version));
   {
@@ -317,33 +280,22 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
     fs::path damaged = nxr_path;
     damaged += ".damaged";
     if (fs::exists(damaged, ec)) {
-      REXLOG_INFO("BF shaders: NativeXRenderer's storage was damaged at an earlier start: prepared again from the "
+      REXLOG_INFO("BF shaders: the renderer's storage was damaged at an earlier start: prepared again from the "
                   "shipped set (D407)");
       fs::remove(damaged, ec);
-    } else if (std::getline(f, have) && have == version_text && fs::exists(xsh_path) && fs::exists(nxr_path)) {
+    } else if (std::getline(f, have) && have == version_text && fs::exists(nxr_path)) {
       REXLOG_INFO("BF shaders: prepared already (list {})", version_text);
       return;
     }
   }
 
-  std::vector<uint8_t> header;
   const std::string text(list_bytes.begin(), list_bytes.end());
-  std::vector<Line> lines = ParseList(text, header);
-  if (header.size() != 8) header = {'X', 'E', 'S', 'H', 0x19, 0x12, 0x20, 0x20};
-
-  // Shaders already in the storage stay; ours are added.
-  std::vector<uint8_t> records;
-  std::unordered_set<uint64_t> have;
-  const std::vector<uint8_t> old = ReadFile(xsh_path);
-  if (old.size() >= 8) {
-    header.assign(old.begin(), old.begin() + 8);
-    ReadShaderRecords(old, records, have);
-  }
+  std::vector<Line> lines = ParseList(text);
 
   std::map<std::string, std::vector<const Line*>> by_archive;
-  size_t added = 0, failed = 0;
+  size_t failed = 0;
   std::vector<uint8_t> ucode;
-  std::vector<std::pair<const Line*, std::vector<uint8_t>>> made;  // every listed shader, checked (NativeXRenderer's)
+  std::vector<std::pair<const Line*, std::vector<uint8_t>>> made;  // every listed shader, checked
   auto add = [&](const Line& l, const uint8_t* source) {
     ucode.assign(source, source + size_t(l.dwords) * 4);
     for (const auto& [index, mask] : l.patches) {
@@ -356,17 +308,7 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
       return;
     }
     made.push_back({&l, ucode});
-    if (have.count(l.hash)) return;  // in the Xenos path's storage already
-    uint8_t head[12];
-    std::memcpy(head, &l.hash, 8);
-    const uint32_t word = l.dwords | (l.pixel ? 0x80000000u : 0);
-    std::memcpy(head + 8, &word, 4);
-    records.insert(records.end(), head, head + 12);
-    records.insert(records.end(), ucode.begin(), ucode.end());
-    have.insert(l.hash);
-    ++added;
   };
-  const size_t had = have.size();
   for (const Line& l : lines) {
     if (l.kind == "xex") {
       if (l.offset >= 0x82000000u) add(l, REX_KERNEL_MEMORY()->TranslateVirtual<const uint8_t*>(l.offset));
@@ -391,7 +333,10 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
       for (size_t j; (j = next.fetch_add(1)) < jobs.size();) {
         Archive archive;
         Read& r = reads[j];
-        r.loaded = LoadArchive(game / fs::path(*jobs[j].first), archive);
+        std::unordered_set<std::string> names;
+        for (const Line* l : *jobs[j].second) names.insert(l->entry);
+        r.loaded = LoadArchive(game / fs::path(*jobs[j].first), archive,
+                               [&](const std::string& name) { return names.contains(name); });
         if (!r.loaded) continue;
         for (const Line* l : *jobs[j].second) {
           auto e = archive.entries.find(l->entry);
@@ -419,38 +364,6 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
     }
     failed += r.missing;
     for (const auto& [l, bytes] : r.found) add(*l, bytes.data());
-  }
-  std::vector<uint8_t> xsh = header;
-  xsh.insert(xsh.end(), records.begin(), records.end());
-  if (!WriteFileAtomic(xsh_path, xsh)) {
-    REXLOG_WARN("BF shaders: could not write {}", xsh_path.string());
-    return;
-  }
-
-  // Pipeline descriptions: merged by record hash into the file of the same name.
-  size_t pipelines = 0;
-  for (const auto& p : pipeline_files) {
-    if (p.extension() != ".xpso") continue;
-    std::vector<uint8_t> ours = ReadFile(p);
-    if (ours.size() < 12) continue;
-    // The list of 4 Nov shipped its records without the file's 12 byte header ('XEPS', 'DXRT' or 'DXRO', the
-    // version), so every record was read 12 bytes off and none was merged (0 pipelines, all built during play).
-    // Such a file gets the header the runtime writes itself (runs vs30, sh1).
-    if (std::memcmp(ours.data(), "XEPS", 4) != 0 && ours.size() % kPipelineRecord == 0) {
-      const bool rov = p.filename().string().find(".rov.") != std::string::npos;
-      const uint8_t head[12] = {'X', 'E', 'P', 'S', 'D', 'X', 'R', uint8_t(rov ? 'O' : 'T'), 0x20, 0x26, 0x02, 0x26};
-      ours.insert(ours.begin(), head, head + 12);
-    }
-    const fs::path target = shareable / p.filename();
-    std::vector<uint8_t> current = ReadFile(target);
-    std::vector<uint8_t> out_records;
-    std::unordered_set<uint64_t> seen;
-    size_t ignored = 0;
-    if (current.size() >= 12 && std::memcmp(current.data(), ours.data(), 12) == 0) MergePipelines(current, out_records, seen, ignored);
-    MergePipelines(ours, out_records, seen, pipelines);
-    std::vector<uint8_t> out(ours.begin(), ours.begin() + 12);
-    out.insert(out.end(), out_records.begin(), out_records.end());
-    WriteFileAtomic(target, out);
   }
   // NativeXRenderer's storage: what it holds stays, our shaders (from the game files), translations and pipelines are
   // added.
@@ -510,15 +423,15 @@ void PrepareShaders(const fs::path& data_dir, const fs::path& game, const fs::pa
     f << version_text << "\n";
   }
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-  REXLOG_INFO("BF shaders: prepared {} shaders from the game files ({} already there, {} failed) and {} pipeline "
-              "descriptions in {} ms; NativeXRenderer: {} shaders, {} translations and {} pipelines added",
-              added, had, failed, pipelines, ms.count(), nxr_shaders, nxr_translations, nxr_pipelines);
+  REXLOG_INFO("BF shaders: {} shaders read from the game files ({} failed) in {} ms; {} shaders, {} translations and {} "
+              "pipelines added to the renderer's storage",
+              made.size(), failed, ms.count(), nxr_shaders, nxr_translations, nxr_pipelines);
 }
 
 // One entry of a Frostbite archive, for bf_font.cpp (BF's menu lettering from the player's game).
 bool ReadFbrbEntry(const fs::path& archive, const std::string& name, std::vector<uint8_t>& out) {
   Archive a;
-  if (!LoadArchive(archive, a)) return false;
+  if (!LoadArchive(archive, a, [&](const std::string& one) { return one == name; })) return false;
   auto it = a.entries.find(name);
   if (it == a.entries.end() || size_t(it->second.first) + it->second.second > a.data.size()) return false;
   out.assign(a.data.begin() + it->second.first, a.data.begin() + it->second.first + it->second.second);
@@ -530,7 +443,8 @@ bool ReadFbrbEntry(const fs::path& archive, const std::string& name, std::vector
 bool ReadFbrbEntries(const fs::path& archive, const std::vector<std::string>& names, std::vector<std::vector<uint8_t>>& out) {
   out.clear();
   Archive a;
-  if (!LoadArchive(archive, a)) return false;
+  if (!LoadArchive(archive, a, [&](const std::string& one) { return std::ranges::find(names, one) != names.end(); }))
+    return false;
   for (const std::string& name : names) {
     auto it = a.entries.find(name);
     if (it == a.entries.end() || size_t(it->second.first) + it->second.second > a.data.size()) {
@@ -548,11 +462,12 @@ bool ReadFbrbMatching(const fs::path& archive, const std::string& prefix, const 
                       std::map<std::string, std::vector<uint8_t>>& out) {
   out.clear();
   Archive a;
-  if (!LoadArchive(archive, a)) return false;
+  const auto matches = [&](const std::string& name) {
+    return name.size() >= prefix.size() + suffix.size() && name.starts_with(prefix) && name.ends_with(suffix);
+  };
+  if (!LoadArchive(archive, a, matches)) return false;
   for (const auto& [name, at] : a.entries)
-    if (name.size() >= prefix.size() + suffix.size() && name.compare(0, prefix.size(), prefix) == 0 &&
-        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0 &&
-        size_t(at.first) + at.second <= a.data.size())
+    if (matches(name) && size_t(at.first) + at.second <= a.data.size())
       out[name].assign(a.data.begin() + at.first, a.data.begin() + at.first + at.second);
   return true;
 }
@@ -866,7 +781,7 @@ namespace {
 constexpr int kMenuArtVersion = 5;  // 2: the Xbox bumpers and triggers (12 Nov 2026); 3: the crosshairs, the minimap's ring;
                                     // 4: the HUD's pieces for the Christmas event (13 Dec 2026, xmas_hud.cpp)
                                     // 5: all 50 ranks, the postcards, stamps and dog tags, their names (career_book.h)
-constexpr const char* kMapIconsFile = "icons-2.png";  // the pause menu map's icons; its number follows the letters' look
+constexpr const char* kMapIconsFile = "icons-3.png";  // the pause menu map's icons; its number follows the letters' look
                                                      // (2: Capture the Flag's national flags, ctf_ui.cpp)
 
 struct Picture {
@@ -1222,9 +1137,18 @@ void ExtractMenuArt(const fs::path& game, const fs::path& out_dir) {
 
 }  // namespace
 
+// Ours: a texture of the game as a picture file (bf/reborn/game/air_levels.inc).
+namespace maps {
+bool WriteTexturePicture(const std::vector<uint8_t>& res, const fs::path& out) {
+  Picture p;
+  return DecodeXenonTexture(res, p.rgba, p.w, p.h) && WritePicture(p, out, true);
+}
+}  // namespace maps
+
 const char* MapIconsFileName() { return kMapIconsFile; }
 
 void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
+  bf::reborn::renew_cache(game);  // ours: once, for what a version without its keeper left there
   static const std::pair<const char*, const char*> kMaps[] = {
       {"wake", "wake_island_s"}, {"iwo", "iwo_jima_s"}, {"guadalcanal", "guadal_canal"}, {"coral", "coral_sea"}};
   std::vector<std::pair<std::string, std::string>> todo;
@@ -1292,7 +1216,7 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
     for (const auto& [key, folder] : todo) {
       const auto t0 = std::chrono::steady_clock::now();
       Archive a;
-      if (!LoadArchive(game / "dist" / "xenon" / "levels" / folder / "ui" / "multiplayer-00.fbrb", a)) {
+      if (!LoadArchive(game / "dist" / "xenon" / "levels" / folder / "ui" / "multiplayer-00.fbrb", a, Like("/ui/load_image_"))) {
         REXLOG_WARN("BF game art: the {} archive could not be read", folder);
         continue;
       }
@@ -1320,11 +1244,13 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
       }
       if (!done) REXLOG_WARN("BF game art: no map picture made for {}", key);
     }
+    // Ours: what only a match shows comes last, when nobody else has work.
+    const auto for_a_match = [&] {
     if (!minimaps.empty() || map_icons) fs::create_directories(out_dir / "minimap", ec);
     for (const std::string& folder : minimaps) {
       const auto t0 = std::chrono::steady_clock::now();
       Archive a;
-      if (!LoadArchive(game / "dist" / "xenon" / "levels" / folder / "reduced-level-00.fbrb", a)) {
+      if (!LoadArchive(game / "dist" / "xenon" / "levels" / folder / "reduced-level-00.fbrb", a, Like("/ui/minimap/"))) {
         REXLOG_WARN("BF game art: the {} level archive could not be read: no map in the pause menu there", folder);
         continue;
       }
@@ -1356,6 +1282,7 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
       else
         REXLOG_WARN("BF game art: the map's icons were not made: the pause menu's map draws its own marks only");
     }
+    };
     if (startup) {
       const auto t0 = std::chrono::steady_clock::now();
       Archive a;
@@ -1412,15 +1339,16 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
     if (music) {
       const auto t0 = std::chrono::steady_clock::now();
       Archive menu, streams;
+      const auto track = [](const std::string& name) { return name.starts_with("Sound/Beach_Music/BMUS_Menu_001_Wave"); };
       const fs::path xenon = game / "dist" / "xenon";
       std::vector<uint8_t> header, stream;
-      if (LoadArchive(xenon / "menu" / "main" / "mainmenu-00.fbrb", menu)) {
+      if (LoadArchive(xenon / "menu" / "main" / "mainmenu-00.fbrb", menu, track)) {
         auto it = menu.entries.find("Sound/Beach_Music/BMUS_Menu_001_Wave.res");
         if (it != menu.entries.end() && size_t(it->second.first) + it->second.second <= menu.data.size())
           header.assign(menu.data.begin() + it->second.first, menu.data.begin() + it->second.first + it->second.second);
       }
       menu = {};
-      if (!header.empty() && LoadArchive(xenon / "streaming_sounds-00.fbrb", streams)) {
+      if (!header.empty() && LoadArchive(xenon / "streaming_sounds-00.fbrb", streams, track)) {
         auto it = streams.entries.find("Sound/Beach_Music/BMUS_Menu_001_WaveDataSns_1.res");
         if (it != streams.entries.end() && size_t(it->second.first) + it->second.second <= streams.data.size())
           stream.assign(streams.data.begin() + it->second.first, streams.data.begin() + it->second.first + it->second.second);
@@ -1432,9 +1360,12 @@ void ExtractGameArt(const fs::path& game, const fs::path& out_dir) {
         REXLOG_INFO("BF game art: the menu music in {} ms",
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     }
-    if (chime) MakeAchievementChime(out_dir);  // after the music: it is cut from it (it says how it went)
     if (menu) ExtractMenuArt(game, out_dir);
     if (fonts) BfFontPrepare(game, out_dir.parent_path().parent_path());  // user\cache\extracted -> user
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    if (chime) MakeAchievementChime(out_dir);  // after the music: it is cut from it (it says how it went)
+    for_a_match();
+    bf::reborn::cache_renewed();  // ours: what could not be made comes back
   }).detach();
 }
 
@@ -1496,11 +1427,13 @@ void NoteGameFile(const char* path) {
     // D163: the level's lamps for the night, from its main partition (levels/<map>.dbx in reduced-level-00.fbrb). In
     // every build since 16 Nov 2026: they light the day and night cycle's nights (NativeXRenderer D175).
     if (client) {
-      const fs::path level_archive = root / "dist" / "xenon" / "levels" / files / "reduced-level-00.fbrb";
+      // Ours: Air Superiority's islands have their ships elsewhere, so their lamps are in the level as it was made here.
+      const bool own = bf::reborn::air_levels::of_folder(folder) != nullptr || bf::reborn::large_conquest::is_folder(folder);
+      const fs::path level_archive = own ? VariantArchive(folder) : root / "dist" / "xenon" / "levels" / files / "reduced-level-00.fbrb";
       Archive l;
       bool found = false;
-      if (LoadArchive(level_archive, l)) {
-        const std::string want = "levels/" + files + ".dbx";
+      const std::string want = "levels/" + (own ? folder : files) + ".dbx";
+      if (LoadArchive(level_archive, l, Like(want))) {
         for (const auto& [name, where] : l.entries) {
           std::string lower = name;
           for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -1516,7 +1449,7 @@ void NoteGameFile(const char* path) {
     float level = 0;
     const fs::path archive = root / "dist" / "xenon" / "levels" / files / "terrain-00.fbrb";
     Archive a;
-    const bool loaded = LoadArchive(archive, a);
+    const bool loaded = LoadArchive(archive, a, Like(".water.mesh.res"));
     if (loaded && ReadWaterLevel(a, level)) {
       g_sea_level.store(level);
       rex::cvar::SetFlagByName("native_x_renderer_water_level", std::to_string(level));
@@ -1720,12 +1653,7 @@ void DevNoteOpenedHandle(const uint8_t* base, uint32_t handle_out, uint32_t attr
 // name (an ANSI string: length, size, buffer), attributes; big endian), then the runtime's own.
 namespace {
 PPCFunc* RuntimeKernelExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));  // the runtime's own, after ours (input_settings.cpp)
-#endif
+  return ::bf::reborn::original_export(name);
 }
 
 std::string NoteOpenedFile(const uint8_t* base, uint32_t attributes) {

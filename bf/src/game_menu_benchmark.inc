@@ -104,8 +104,13 @@
       // No temporal upscaler: the spatial one's (AMD FSR 1, NVIDIA NIS) ratio, from the start.
       spatial = true;
       ratio = std::atof(Cvar("native_x_renderer_upscale_ratio").c_str());
+      // Ours: another mode, or none, chosen since the renderer began waits for the next start. Until then it draws the
+      // size it began with, and no upscaler works (D952). The report named the new mode and its size.
+      const bool later = StartChanged("cvar.native_x_renderer_upscale_ratio");
       if (const std::string s = Cvar("native_x_renderer_scaling"); ratio > 1.0 && !s.empty() && s != "bilinear")
-        p.upscaler += " + " + s + " (" + Cvar("bf_upscaler_mode") + ")";
+        p.upscaler += " + " + s + " (" + Cvar("bf_upscaler_mode") + (later ? ", after a restart)" : ")");
+      else if (later) p.upscaler += " (no upscaler after a restart)";
+      if (later) ratio = std::atof(started_with_["cvar.native_x_renderer_upscale_ratio"].c_str());
     }
     p.render_w = ratio > 1.0 ? int(p.output_w / ratio) : p.output_w;
     p.render_h = ratio > 1.0 ? int(p.output_h / ratio) : p.output_h;
@@ -113,7 +118,11 @@
     // the output over the ratio but never below 720p (D157, DrawnSizeFor): a 1280x720 window at FSR 1 Quality is drawn
     // at 1280x720, and the report said "853x480 rendered".
     if (spatial) std::tie(p.render_w, p.render_h) = DrawnSizeFor(p.output_w, p.output_h, ratio);
+    // Ours: a row changed after the preset was chosen makes it another picture, which the bare name hid.
+    const int preset = CurrentGraphicsPreset();
     p.preset = settings_.Get("graphics_preset", "custom");
+    if (preset >= 0) p.preset = GraphicsPresets()[size_t(preset)].name;
+    else if (p.preset != "custom") p.preset += " (changed)";
     p.refresh_hz = ScreenRefresh();
     p.vsync = o.keep_limit && settings_.Get("vsync", "off") == "on";
     if (o.keep_limit) {
@@ -126,6 +135,10 @@
       if (k.rfind("cvar.native_x_renderer_", 0) == 0 || k.rfind("cvar.bf_temporal", 0) == 0 ||
           k.rfind("cvar.bf_render", 0) == 0 || k == "graphics_preset" || k == "vsync" || k == "frame_rate")
         p.settings[k] = v;
+    // Ours: and each one that a preset sets. SMAA, the upscaler's mode, AO, GI and the detail distance were left out.
+    for (const auto& [name, unused] : GraphicsPresets().front().settings)
+      if (const auto s = settings_.values.find(std::string("cvar.") + name); s != settings_.values.end())
+        p.settings[s->first] = s->second;
     return p;
   }
 
@@ -146,7 +159,7 @@
     o.maps = {m.map};
     o.upnp = false, o.lan = true, o.local = true, o.listed = false;
     o.lan_port = port == 18241 ? 0 : port;
-    lan_switch_ = !pre_game_ && own_backend_ != "127.0.0.1";
+    lan_switch_ = !pre_game_;  // ours, as HostPrivateMatch
     UseOwnBackend("127.0.0.1", o.lan_port);
     o.name = "Benchmark";
     o.tick = TickRate();
@@ -305,7 +318,9 @@
     std::shared_ptr<const benchmark::Report> report;
     if (!benchmark::TakeFinished(&folder, &report)) return;
     bench_leaving_ = false;
+    if (FitOn()) return;  // ours: the preset test's are nobody's results (preset_test.inc)
     OpenBenchmarkResults(folder, report);
+    bench_by_itself_ = true;  // ours
     if (benchmark::LastOptions().quit && quit_) {
       REXLOG_INFO("BF benchmark: the report is written: the game quits (--bf_benchmark_quit)");
       settings_.Save();
@@ -313,8 +328,25 @@
     }
   }
 
+  // ours: results whose page never came up, because the game crashed or was closed on the way there (benchmark.h): shown
+  // at the next start, as soon as the main menu stands with nothing over it (MenuPage).
+  bool bench_unseen_asked_ = false, bench_late_ = false, bench_seen_ = true, bench_by_itself_ = false;
+  double bench_opened_at_ = 0;
+  void ShowUnseenResults() {
+    if (bench_unseen_asked_ || !bench_cli_done_ || native_x_renderer::CardStands()) return;
+    bench_unseen_asked_ = true;
+    fs::path folder;
+    std::shared_ptr<const benchmark::Report> report;
+    if (!benchmark::TakeUnseen(UserDir(), &folder, &report)) return;
+    REXLOG_INFO("BF benchmark: the results of {} have not been on the screen yet: shown now ({})", folder.filename().string(),
+                report->complete ? "the whole run" : "the parts that were measured");
+    OpenBenchmarkResults(folder, report);
+    bench_late_ = bench_by_itself_ = true;
+  }
+
   void OpenBenchmarkResults(const fs::path& folder, std::shared_ptr<const benchmark::Report> report) {
     open_ = true;
+    bench_late_ = false, bench_seen_ = false, bench_by_itself_ = false, bench_opened_at_ = ImGui::GetTime();  // ours
     page_ = Page::kBenchmarkResults;
     bench_report_ = std::move(report), bench_folder_ = folder;
     bench_graph_ = benchmark::LoadGraph(folder, 560);
@@ -366,7 +398,7 @@
                 TR("MEASURE THIS PC \xC2\xB7 THE SAME SCRIPTED RUN EVERY TIME \xC2\xB7 YOUR OWN SETTINGS"), st(2));
     kit::GameText(d, kit::GameFont::kHeadline, st(40), st.P(48, 105), kit::kCream, TR("BENCHMARK"));
     Prompts(d, st, st.P(48, 662),
-            {{kit::Button::kA, bench_row_ == kBenchRowStart ? TR("START") : TR("SELECT")},
+            {{kit::Button::kA, bench_row_ == kBenchRowStart ? TR("START THE RUN") : TR("SELECT")},
              {kit::Button::kDpad, TR("CHANGE"), "Left"},
              {kit::Button::kB, TR("BACK")}},
             in, 15);
@@ -405,7 +437,7 @@
         {N_("FRAME LIMIT AND VSYNC"), bench_keep_limit_ ? std::string(TR("Keep mine")) : std::string(TR("Off for the run")),
          N_("Off measures what this PC can do. Keep yours to measure the game as you play it. Your settings are not "
             "changed either way.")},
-        {N_("START"), "", N_("Starts a match of its own on this PC with 31 bots. B, Esc or Back cancels at any time.")},
+        {N_("START THE RUN"), "", N_("Starts a match of its own on this PC with 31 bots. B, Esc or Back cancels at any time.")},
         {N_("LAST RESULTS"), bench_saved_.empty() ? std::string() : bench_saved_.front().filename().string(),
          N_("The results of your last run.")},
     };
@@ -418,7 +450,7 @@
       if (hover && io.MouseDelta.x + io.MouseDelta.y != 0) bench_row_ = i;
       if (i == kBenchRowStart) {
         const ImVec2 q0(a.x + st(8), a.y + st(8)), q1(a.x + st(250), b.y - st(8));
-        if (kit::PrimaryButton(d, q0, q1, st.u, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), TR("START"), 20))
+        if (kit::PrimaryButton(d, q0, q1, st.u, PromptStyle(), kit::Button::kA, KeyFor(kit::Button::kA), TR("START THE RUN"), 20))
           bench_row_ = i, press = true;
         const std::string est = BenchMinutes(benchmark::EstimateSeconds(BenchOptions()));
         kit::Spaced(d, f.typed, st(11), ImVec2(q1.x + st(16), (a.y + b.y) * 0.5f - st(7)), kit::glass::kInk2, est, 0);
@@ -558,6 +590,13 @@
     const std::string status = OnlineStatus(online_ok);
     MenuChrome(d, io, st, status, online_ok);
     if (!bench_report_) return BackToMenu(kRowBenchmark, 0);
+    // ours: the page opened by itself. Escape, B or A of a player who could not wait are for the page before it: they closed
+    // the results after a tenth of a second, or began the next run. For the first second none counts.
+    if (native_x_renderer::CardStands()) bench_opened_at_ = ImGui::GetTime();  // the picture stands: nobody sees this page yet
+    const bool settling = bench_by_itself_ && ImGui::GetTime() - bench_opened_at_ < 1;
+    if (settling) in = Input{};
+    if (!bench_seen_ && (ImGui::GetTime() - bench_opened_at_ > 2 || in.accept || in.back || in.x || in.y || in.view))
+      bench_seen_ = true, benchmark::NoteSeen(bench_folder_);  // ours
     const benchmark::Report& r = *bench_report_;
     const benchmark::Summary* total = r.Find("total");
     if (total && total->median.average_fps <= 0) total = nullptr;  // a Feature cost run alone: no figures of its own
@@ -565,14 +604,19 @@
     kit::Spaced(d, f.typed, st(10.5f), st.P(48, 91), kit::kKhakiDim,
                 TRF("BENCHMARK \xC2\xB7 {} \xC2\xB7 VERSION {}", r.started, r.version), st(2));
     kit::GameText(d, kit::GameFont::kHeadline, st(40), st.P(48, 105), kit::kCream,
-                  r.complete ? TR("RESULTS") : TR("RESULTS \xC2\xB7 CANCELLED"));
+                  r.complete || bench_late_ ? TR("RESULTS") : TR("RESULTS \xC2\xB7 CANCELLED"));
+    if (bench_late_)  // ours
+      DrawWrapped(d, f.ui_bold, st(13), st.P(648, 112), st(580), kit::kCream,
+                  r.complete ? TR("This benchmark was over, but the game ended before its results were shown. Here they are.")
+                             : TR("The game ended in the middle of this benchmark. These are the parts it had measured."));
     Prompts(d, st, st.P(48, 662),
             {{kit::Button::kA, TR("RUN AGAIN")},
              {kit::Button::kX, TR("COMPARE WITH")},
              {kit::Button::kY, TR("OPEN FOLDER")},
-             {kit::Button::kBack, TR("COPY SUMMARY")},
+             {kit::Button::kStart, TR("COPY SUMMARY")},
              {kit::Button::kB, TR("BACK")}},
             in, 15);
+    if (settling) in = Input{};  // ours: nor a click
     MenuFoot(d, st);
     // ---- the four figures, along the top
     {
@@ -733,7 +777,7 @@
     if (!bench_note_.empty() && ImGui::GetTime() - bench_note_at_ < 4)
       kit::PixelText(d, f.ui_bold, st(13), st.P(600, 640), kit::kCream, bench_note_.c_str());
     // ---- the buttons
-    if (in.accept) {
+    if (in.accept && !in.start) {  // (ours: Menu is A as well on this page)
       benchmark::Options o = benchmark::LastOptions();
       o.out.clear(), o.quit = false;
       page_ = Page::kBenchmark, bench_row_ = kBenchRowStart;
@@ -756,7 +800,8 @@
       }
       return;
     }
-    if (in.view) {
+    if (in.view) return BeginAccount(false);  // ours: the soldier card's "Edit", as on the other pages
+    if (in.start) {
       std::string text = benchmark::ToText(r);
       if (bench_compare_) text += "\n" + benchmark::CompareText(cmp, *bench_compare_, r);
       ImGui::SetClipboardText(text.c_str());

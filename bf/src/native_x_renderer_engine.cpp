@@ -27,7 +27,7 @@ uint32_t Load32(const uint8_t* base, uint32_t a) {
 }
 }  // namespace
 
-REX_EXTERN(__imp__sub_825B8ED0);
+REX_EXTERN(bf_draw_list);  // ours: the same loop over the draws, on the host
 REX_HOOK_RAW(sub_825B8ED0) {
   if (REXCVAR_GET(bf_engine_d3d_path)) {
     const uint32_t renderer = ctx.r3.u32;
@@ -38,5 +38,5 @@ REX_HOOK_RAW(sub_825B8ED0) {
       base[config + 200] = 0;
     }
   }
-  __imp__sub_825B8ED0(ctx, base);
+  bf_draw_list(ctx, base);
 }

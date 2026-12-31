@@ -2,6 +2,8 @@
 
 #include "level_build.h"
 
+#include <bf/reborn/large_reads.h>  // ours
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -11,6 +13,8 @@
 #include <fstream>
 #include <functional>
 #include <map>
+
+#include <bf/reborn/unpack.h>  // ours
 
 #include "../third_party/miniz/miniz.h"
 
@@ -32,22 +36,6 @@ void PutBe32(std::vector<uint8_t>& v, uint32_t x) {
   v.push_back(uint8_t(x >> 24)), v.push_back(uint8_t(x >> 16)), v.push_back(uint8_t(x >> 8)), v.push_back(uint8_t(x));
 }
 
-bool Gunzip(const uint8_t* d, size_t n, std::vector<uint8_t>& out) {
-  if (n < 18 || d[0] != 0x1F || d[1] != 0x8B || d[2] != 8) return false;
-  const uint8_t flags = d[3];
-  size_t at = 10;
-  if (flags & 4) at += 2 + (d[at] | d[at + 1] << 8);
-  if (flags & 8) while (at < n && d[at++]) {}
-  if (flags & 16) while (at < n && d[at++]) {}
-  if (flags & 2) at += 2;
-  if (at >= n) return false;
-  size_t len = 0;
-  void* p = tinfl_decompress_mem_to_heap(d + at, n - at, &len, 0);
-  if (!p) return false;
-  out.assign(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + len);
-  mz_free(p);
-  return true;
-}
 bool Gzip(const std::vector<uint8_t>& in, int level, std::vector<uint8_t>& out) {
   size_t len = 0;
   void* p = tdefl_compress_mem_to_heap(in.data(), in.size(), &len, tdefl_create_comp_flags_from_zip_params(level, -15, 0));
@@ -118,13 +106,9 @@ std::string Upper(std::string s) {
   return s;
 }
 bool ReadAll(const fs::path& p, std::vector<uint8_t>& out) {
-  std::ifstream f(p, std::ios::binary | std::ios::ate);
-  if (!f) return false;
-  const std::streamoff n = f.tellg();
-  if (n <= 0) return false;
-  out.resize(size_t(n));
-  f.seekg(0);
-  return bool(f.read(reinterpret_cast<char*>(out.data()), n));
+  bf::reborn::LargeReads f(p);  // ours: in large calls, and on a hard disk by turns with the others of a first start
+  out.resize(f.size());
+  return f.size() && f.read(out.data(), out.size());
 }
 
 bool Archive::Load(const fs::path& path, bool want_data) {
@@ -134,7 +118,7 @@ bool Archive::Load(const fs::path& path, bool want_data) {
   const uint32_t hs = Be32(&d[4]);
   if (8 + size_t(hs) > d.size()) return false;
   std::vector<uint8_t> h;
-  if (!Gunzip(&d[8], hs, h) || h.size() < 12) return false;
+  if (!bf::reborn::unpack_gzip(&d[8], hs, h) || h.size() < 12) return false;
   const uint32_t ss = Be32(&h[4]);
   if (8 + size_t(ss) + 4 > h.size()) return false;
   const uint8_t* strs = &h[8];
@@ -151,7 +135,7 @@ bool Archive::Load(const fs::path& path, bool want_data) {
   const uint8_t* raw = &d[8 + hs];
   const size_t rn = d.size() - 8 - hs;
   if (rn >= 2 && raw[0] == 0x1F && raw[1] == 0x8B) {
-    if (!Gunzip(raw, rn, data)) return false;
+    if (!bf::reborn::unpack_gzip(raw, rn, data)) return false;
   } else {
     data.assign(raw, raw + rn);
   }
@@ -183,6 +167,9 @@ bool WriteArchive(const fs::path& path, const std::vector<OutEntry>& entries) {
     at[x] = o;
     return o;
   };
+  size_t all = 0;
+  for (const OutEntry& e : entries) all += e.bytes.size();
+  data.reserve(all);
   for (const OutEntry& e : entries) {
     PutBe32(rows, s(e.name)), PutBe32(rows, 0x10000), PutBe32(rows, uint32_t(data.size()));
     PutBe32(rows, uint32_t(e.bytes.size())), PutBe32(rows, uint32_t(e.bytes.size())), PutBe32(rows, s(e.type));

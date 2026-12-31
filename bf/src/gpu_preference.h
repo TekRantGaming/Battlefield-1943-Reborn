@@ -9,13 +9,16 @@
 
 namespace bf1943 {
 
-enum class GpuApi { kD3D12, kVulkan };
+enum class GpuApi { kVulkan };  // no Direct3D 12: the renderer has none
 
 // Once per process and API, before an SDK provider is made (Bf1943App::OnPreSetup): unless the player set
-// d3d12_adapter / vulkan_device (config, command line or environment), point it at the high-performance GPU. The
+// vulkan_device (config, command line or environment), point it at the high-performance GPU. The
 // value is applied as a command-line value so it is never written to a settings file (adapter numbers change when a
 // GPU is added or removed). Logs the choice and the adapter list.
 void PreferHighPerformanceGpu(GpuApi api);
+// Ours: begins to list the cards on a thread of its own, since the first Vulkan instance of a process takes 0.2 to 0.6 s.
+// Whoever needs the list waits for the rest of it.
+void ListGpusAhead();
 
 // The GPU the game's Vulkan device is made on (recommended settings, hardware_info.cpp): the device `player_choice`
 // names (vulkan_device >= 0), else the high-performance choice above. The devices are listed once per process (this

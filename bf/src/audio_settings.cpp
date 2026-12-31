@@ -14,6 +14,7 @@
 #include <chrono>
 #include <string>
 
+#include <bf/reborn/exports.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
@@ -37,12 +38,7 @@ REXCVAR_DEFINE_DOUBLE(bf_master_volume, 100.0, "BF1943/Audio", "How loud all gam
 namespace {
 
 PPCFunc* RuntimeExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  return ::bf::reborn::original_export(name);
 }
 
 constexpr uint32_t kFrameSamples = 256 * 6;

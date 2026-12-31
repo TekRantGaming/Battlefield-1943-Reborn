@@ -202,8 +202,12 @@ void TickProbeEnd() {
 }  // namespace bf1943
 
 #else
+// On Windows our own watch looks at the server's tick (port/app/src/bind_render_watch.cpp, BF_SERVER_WATCH).
+namespace bf::app::render {
+void watch_server_tick(bool begins);
+}
 namespace bf1943 {
-void TickProbeBegin() {}
-void TickProbeEnd() {}
+void TickProbeBegin() { bf::app::render::watch_server_tick(true); }
+void TickProbeEnd() { bf::app::render::watch_server_tick(false); }
 }  // namespace bf1943
 #endif

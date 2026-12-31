@@ -28,6 +28,8 @@
       case kit::Button::kBack: return "Tab";
       case kit::Button::kLB: return "Q";
       case kit::Button::kRB: return "E";
+      case kit::Button::kLT: return "PageUp";    // ours
+      case kit::Button::kRT: return "PageDown";
       default: return "";
     }
   }
@@ -41,6 +43,8 @@
       case kit::Button::kBack: in.view = true; break;
       case kit::Button::kLB: in.prev_tab = true; break;
       case kit::Button::kRB: in.next_tab = true; break;
+      case kit::Button::kLT: in.page_up = true; break;  // ours
+      case kit::Button::kRT: in.page_down = true; break;
       default: break;
     }
   }
@@ -162,10 +166,7 @@
       return;
     }
     if (RenameRequired()) return;
-    setup_active_ = true;
-    settings_.values["launcher_setup"] = "started";
-    settings_.Save();
-    BeginAccount(true);
+    FirstBegin(false), FirstPrepared();  // ours: the graphics are there already
   }
   // Test runs that join by themselves (BF_AUTO_JOIN=1) go straight to BF's menu with our list, unless they test the
   // launcher (BF_LAUNCHER_TEST=1).
@@ -174,6 +175,7 @@
     const char* t = std::getenv("BF_LAUNCHER_TEST");
     return a && *a == '1' && !(t && *t == '1');
   }
+#if 0  // ours: of the old first start, which setup_page.inc has replaced
   void SetupNext() {
     switch (page_) {
       case Page::kName: page_ = Page::kSetupSettings, setup_tab_ = 0; break;
@@ -250,6 +252,9 @@
     }
     row_ = 0, scroll_ = 0, sub_ = kSubNone;
   }
+#endif
+  void SetupNext() { page_ = pre_game_ ? Page::kHome : Page::kMain; }  // ours
+  void SetupBack() { SetupNext(); }  // ours
   int SetupStep() const {
     switch (page_) {
       case Page::kSetup: return 1;
@@ -257,7 +262,6 @@
       case Page::kSetupSettings: return 3 + setup_tab_;
       case Page::kPrompts: return 6;
       case Page::kVoice: return 7;
-      case Page::kBriefing: return 8;
       case Page::kAllSet: return 9;
       default: return 0;
     }
@@ -475,33 +479,26 @@
                     "next start", gpu, settings_.Get("temporal_support_gpu", "?"));
         settings_.values.erase("temporal_support");
         settings_.values.erase("temporal_support_gpu");
+        if (settings_.Get("upscaler_itself", "") == "no") settings_.values.erase("upscaler_itself");  // ours: a new card
         settings_.Save();
       }
       return;
     }
     temporal_noted_ = true;
-    (void)fsr4;  // FSR 4 is not offered (0.4.3; 17 Nov 2026: FSR 3 only)
-    const std::string value =
-        std::string(",") + (fsr3 ? "fsr," : "") + (xess ? "xess," : "") + (dlss ? "dlss," : "") + "taa,";
-    if (settings_.Get("temporal_support", "") != value || settings_.Get("temporal_support_gpu", "") != gpu) {
+    // Ours: FSR 4 too where AMD's library says so, and no TAA. "none" keeps an answer without any from looking like none.
+    std::string value = std::string(",") + (fsr4 ? "fsr4," : "") + (fsr3 ? "fsr," : "") + (xess ? "xess," : "") +
+                        (dlss ? "dlss," : "");
+    if (value == ",") value = ",none,";
+    const std::string libraries = bf::reborn::upscaler_files();
+    if (settings_.Get("temporal_support", "") != value || settings_.Get("temporal_support_gpu", "") != gpu ||
+        settings_.Get("temporal_support_files", "") != libraries) {
       settings_.values["temporal_support"] = value;
       settings_.values["temporal_support_gpu"] = gpu;
+      settings_.values["temporal_support_files"] = libraries;
       settings_.Save();
       REXLOG_INFO("BF upscaler: on {} the Upscaler row offers {}", gpu, value);
     }
-    // A preset chosen before this answer took AMD FSR 3.1 for its best upscaler (PresetValue, temporal_auto): the best
-    // this GPU runs in its place now, once, unless the row was changed since (the settings cleanup, 16 Dec 2026).
-    if (settings_.Get("temporal_auto", "") == "1") {
-      settings_.values.erase("temporal_auto");
-      const std::string was = settings_.Get("cvar.bf_temporal", "");
-      if (const std::string best = BestTemporal(value, gpu); was == "fsr" && best != was) {
-        settings_.values["cvar.bf_temporal"] = best;
-        rex::cvar::SetFlagByName("bf_temporal", best);
-        ApplyUpscaler(true, settings_.Get("nis_support", ""));  // between two frames (NativeXRenderer D804)
-        REXLOG_INFO("BF upscaler: the preset's best upscaler on {} is {} (AMD FSR 3.1 until the GPU answered)", gpu, best);
-      }
-      settings_.Save();
-    }
+    settings_.values.erase("temporal_auto");  // ours: nothing is guessed before the answer any more (UpscalerItself)
     const std::string t = Cvar("bf_temporal");
     if (const std::string to = TemporalFallback(t, value); to != t) {
       REXLOG_INFO("BF upscaler: {} does not run on this GPU: {} from the next start", t, to);
@@ -518,8 +515,8 @@
                      const std::string& no, const std::string& yes, Input& in, bool& answered_yes) {
     d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(14, 16, 18, 150));
     const kit::Fonts& f = kit::GetFonts();
-    const float w = st(500), pad = st(28);
-    const float th = kit::WrappedHeight(kit::BodyFont(), st(14), text, w - 2 * pad);
+    const float w = st(580), pad = st(28);
+    const float th = kit::WrappedHeight(kit::BodyFont(), st(19), text, w - 2 * pad);
     const float h = pad + st(34) + st(12) + th + st(26) + st(44) + pad;
     const ImVec2 a(st.P(640, 0).x - w * 0.5f, st.P(0, 360).y - h * 0.5f), b(a.x + w, a.y + h);
     kit::Glass(d, a, b, st.u);
@@ -529,7 +526,7 @@
       if (const float tw = kit::TextWidth(f.ui_bold, s, t); tw > w - 2 * pad) s *= (w - 2 * pad) / tw;
       kit::PixelText(d, f.ui_bold, s, ImVec2(a.x + pad, a.y + pad - st(4)), kit::glass::kInk, t.c_str());
     }
-    kit::Wrapped(d, kit::BodyFont(), st(14), ImVec2(a.x + pad, a.y + pad + st(46)), kit::glass::kInk2, text, w - 2 * pad);
+    kit::Wrapped(d, kit::BodyFont(), st(19), ImVec2(a.x + pad, a.y + pad + st(46)), kit::glass::kInk2, text, w - 2 * pad);
     const int buttons = yes.empty() ? 1 : 2;  // one: an OK
     if (buttons == 1) popup_row_ = 0;
     else if (in.left || in.right || in.up || in.down) popup_row_ = 1 - popup_row_;
@@ -616,6 +613,7 @@
     std::string name;
     bool dir = false;
     uint64_t size = 0;
+    std::string label;  // ours: what the row says instead of the name
   };
   bool browsing_ = false;
   fs::path browse_dir_;
@@ -628,9 +626,18 @@
     return h && *h ? fs::path(h) : fs::path("/");
   }
   // Home, Downloads, Desktop, the removable drives (USB drives and SD cards mount there), the whole computer.
+  // ours, on Windows: the drives first (an empty path is the list of them), since a PC has more than one.
   static std::vector<std::pair<std::string, fs::path>> BrowsePlaces() {
     std::vector<std::pair<std::string, fs::path>> out;
     std::error_code ec;
+#if defined(_WIN32)
+    out.push_back({N_("Drives"), fs::path()});
+    static const std::array<fs::path, 3> known = {BrowseKnownFolder(1), BrowseKnownFolder(2), BrowseKnownFolder(0)};
+    static constexpr const char* kNames[] = {N_("Downloads"), N_("Desktop"), N_("Home")};
+    for (int i = 0; i < 3; ++i)
+      if (!known[size_t(i)].empty()) out.push_back({kNames[i], known[size_t(i)]});
+    return out;
+#endif
     const fs::path home = BrowseHome();
     out.push_back({N_("Home"), home});
     for (const char* sub : {N_("Downloads"), N_("Desktop")})
@@ -650,7 +657,34 @@
     for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
     return t;
   }
+  // ours: one folder up, and from the top of a drive to the list of the drives. The row is the one that was left.
+  bool BrowseAtTop() const {
+#if defined(_WIN32)
+    return browse_dir_.empty();
+#else
+    return browse_dir_ == browse_dir_.root_path();
+#endif
+  }
+  void BrowseUp() {
+    if (BrowseAtTop()) return;
+    const fs::path left = browse_dir_;
+    const bool root = left == left.root_path();
+    BrowseLoad(root ? fs::path() : left.parent_path());
+    const std::string name = root ? left.string() : left.filename().string();
+    for (int i = 0; i < int(browse_entries_.size()); ++i)
+      if (browse_entries_[size_t(i)].name == name) browse_row_ = i;
+  }
   void BrowseLoad(const fs::path& dir) {
+#if defined(_WIN32)
+    if (dir.empty()) {
+      browse_entries_.clear();
+      for (auto& [path, label] : BrowseDrives()) browse_entries_.push_back({path.string(), true, 0, std::move(label)});
+      browse_dir_.clear();
+      browse_row_ = browse_top_ = 0;
+      browse_note_.clear();
+      return;
+    }
+#endif
     std::error_code ec;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
     if (ec) {
@@ -662,6 +696,9 @@
       if (ec) break;
       const std::string name = it->path().filename().string();
       if (name.empty() || name[0] == '.') continue;  // hidden
+#if defined(_WIN32)
+      if (BrowseLeavesOut(it->path())) continue;
+#endif
       std::error_code e2;
       BrowseEntry en{name, it->is_directory(e2), 0};
       if (!en.dir) {
@@ -675,6 +712,9 @@
     std::sort(files.begin(), files.end(), by_name);
     browse_entries_.clear();
     if (dir != dir.root_path()) browse_entries_.push_back({"..", true, 0});
+#if defined(_WIN32)
+    else browse_entries_.push_back({"..", true, 0, TR(".. (all drives)")});
+#endif
     browse_entries_.insert(browse_entries_.end(), dirs.begin(), dirs.end());
     browse_entries_.insert(browse_entries_.end(), files.begin(), files.end());
     browse_dir_ = dir;
@@ -684,12 +724,17 @@
   }
   void BrowseOpen() {
     browsing_ = true;
+    browse_place_ = 0;
+#if defined(_WIN32)
+    const fs::path start;  // ours: always the drives (TekRantGaming, 28 Dec 2026: "by default, it should open to the page where you can see all of your drives")
+#else
     fs::path start = fs::path(settings_.Get("setup_browse_dir", ""));
     std::error_code ec;
     if (start.empty() || !fs::is_directory(start, ec)) start = BrowseHome();
+#endif
     BrowseLoad(start);
     settle_until_ = ImGui::GetTime() + 0.25;  // the press that opened it does not act in it
-    REXLOG_INFO("BF setup: our file browser opened at {}", browse_dir_.string());
+    REXLOG_INFO("BF setup: our file browser opened at {}", browse_dir_.empty() ? "the drives" : browse_dir_.string());
   }
   static std::string SizeText(uint64_t b) {
     char t[32];
@@ -737,7 +782,7 @@
     y += st(40);
     // The folder shown, its start cut when it is too long.
     {
-      std::string p = browse_dir_.string();
+      std::string p = browse_dir_.empty() ? std::string(TR("Drives")) : browse_dir_.string();
       const float pw = w;
       while (p.size() > 4 && kit::TextWidth(f.typed, st(16), p) > pw) p = "..." + p.substr(4);
       kit::AddText(d, f.typed, st(16), ImVec2(x, y), kit::kInk, p.c_str());
@@ -774,7 +819,7 @@
       } else {  // a file
         d->AddRect(ImVec2(ic.x + st(3), ic.y), ImVec2(ic.x + st(15), ic.y + st(17)), ink, 0, 0, st(1.8f));
       }
-      const std::string label = e.name == ".." ? TR(".. (up one folder)") : e.name;
+      const std::string label = !e.label.empty() ? e.label : e.name == ".." ? TR(".. (up one folder)") : e.name;
       kit::AddText(d, f.ui, st(18), ImVec2(r0.x + st(42), r0.y + st(4)), ink, label.c_str());
       if (!e.dir) {
         const std::string sz = SizeText(e.size);
@@ -788,7 +833,7 @@
     auto open_row = [&](int i) -> bool {  // true: a file picked
       if (i < 0 || i >= n) return false;
       const BrowseEntry e = browse_entries_[size_t(i)];
-      if (e.name == "..") BrowseLoad(browse_dir_.parent_path());
+      if (e.name == "..") BrowseUp();
       else if (e.dir) BrowseLoad(browse_dir_ / e.name);
       else return picked = browse_dir_ / e.name, true;
       return false;
@@ -797,8 +842,8 @@
     if (clicked >= 0) done = open_row(clicked);
     else if (in.accept) done = open_row(browse_row_);
     else if (in.right && n && browse_entries_[size_t(browse_row_)].dir) open_row(browse_row_);
-    else if (in.left && browse_dir_ != browse_dir_.root_path()) BrowseLoad(browse_dir_.parent_path());
-    else if (in.x) picked = browse_dir_, done = true;
+    else if (in.left && !BrowseAtTop()) BrowseUp();
+    else if (in.x && !browse_dir_.empty()) picked = browse_dir_, done = true;
     else if (place_clicked >= 0 || in.prev_tab || in.next_tab) {
       const int count = int(places.size());
       browse_place_ = place_clicked >= 0 ? place_clicked : (browse_place_ + (in.next_tab ? 1 : count - 1)) % count;
@@ -1077,102 +1122,8 @@
                   : driver_changed                        ? "a new graphics card or driver (stage 4)"
                                                           : "the first start, right after the game files");
     shaders_shown_ = true;
-    const Stage st = StageOf(io);
-    const kit::Fonts& f = kit::GetFonts();
-    // The full screen page on its own, on the first start (right after the game files, before the onboarding) and
-    // after an update (TekRantGaming, 16 Nov 2026: the setup's frame and its step 8 are gone). OnDraw draws no pop-up,
-    // toast or video over it.
-    static const char* const kAbout = N_("Your graphics card is building every shader the game uses, once, so nothing stutters or pops "
-                                         "in while you play. This happens after you install and after each update.");
-    static const char* const kAboutDriver = N_("Your graphics card or its driver changed since the last start, so it builds every shader "
-                                               "the game uses again, once. Nothing else is deleted.");
-    const bool after_update = shaders_update_ || ShadersAfterUpdate();
-    const bool full = std::atoi(Cvar("native_x_renderer_compile_threads").c_str()) != 0;  // -1, or a count saved before
-    Chrome(d, io, st, 0);
-    Prompts(d, st, st.P(40, 720 - 26 - 40), {{kit::Button::kA, full ? TR("FULL CPU: ON") : TR("FULL CPU: OFF")}}, in, 16);
-    const float fraction = p.loading && p.queued ? std::clamp(float(p.done) / float(p.queued), 0.0f, 1.0f) : -1.0f;
-    shader_bar_ = fraction < 0 ? 0 : std::max(shader_bar_, shader_bar_ + (fraction - shader_bar_) * 0.15f);
-    if (fraction >= 0 && shader_started_ < 0) shader_started_ = ImGui::GetTime(), shader_started_done_ = p.done;
-    const ImVec2 a = st.P(240, 130), b = st.P(1040, 500);
-    int clicked = -1;
-    {
-      std::optional<kit::Turn> turn;
-      const float x = a.x + st(44), w = st(712);
-      float y = a.y + st(34);
-      turn.emplace(d, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), 0.4f);
-      kit::Paper(d, a, b, st.u, false);
-      // An update known from the menu's marker (PrepareShadersAtStart) before the game's own check has run.
-      kit::Spaced(d, f.typed, st(15), ImVec2(x, y), kit::kInkFaint,
-                  after_update     ? TRF("UPDATED TO VERSION {}", BfVersion())
-                  : driver_changed ? TR("NEW GRAPHICS DRIVER")
-                                   : TR("BEFORE YOU PLAY"),
-                  st(2));
-      y += st(24);
-      kit::Heading(d, st(56), ImVec2(x, y), kit::kInk, TR("PREPARING THE SHADERS"), st(2), w);
-      y += st(68);
-      y += kit::Wrapped(d, f.ui, st(19), ImVec2(x, y), kit::kInkSoft,
-                        TR(driver_changed && !after_update ? kAboutDriver : kAbout), w) + st(20);
-      std::string count = TR("Checking"), left;
-      if (fraction >= 0) {
-        count = TRF("{} of {} pipelines", p.done, p.queued);
-        const double took = ImGui::GetTime() - shader_started_;
-        const double made = double(p.done) - double(shader_started_done_);
-        if (took > 2 && made > 0) {
-          const int secs = int((double(p.queued) - double(p.done)) / (made / took));
-          left = secs < 60 ? TRF("about {} seconds left", std::max(secs, 1))
-                           : TRF("about {} minutes left", (secs + 30) / 60);
-        }
-      }
-      kit::AddText(d, f.ui, st(17), ImVec2(x, y), kit::kInk, count.c_str());
-      kit::AddText(d, f.typed, st(17), ImVec2(x + w - kit::TextWidth(f.typed, st(17), left), y + st(3)), kit::kInk, left.c_str());
-      y += st(32);
-      const ImVec2 b0(x, y), b1(x + w, y + st(22));
-      d->AddRectFilled(b0, b1, IM_COL32(34, 36, 27, 38));
-      const float fx = fraction >= 0 ? b0.x + (b1.x - b0.x) * shader_bar_ : 0;
-      if (fraction >= 0 && fx > b0.x) {  // striped green, as the mockup
-        d->AddRectFilled(b0, ImVec2(fx, b1.y), kit::kGreen);
-        d->PushClipRect(b0, ImVec2(fx, b1.y), true);
-        for (float sx = b0.x - st(28); sx < fx; sx += st(28))
-          d->AddQuadFilled(ImVec2(sx, b1.y), ImVec2(sx + st(14), b1.y), ImVec2(sx + st(14) + st(22), b0.y),
-                           ImVec2(sx + st(22), b0.y), IM_COL32(79, 122, 41, 255));
-        d->PopClipRect();
-      } else if (fraction < 0) {  // before the count is known: a moving segment
-        const float t = float(std::fmod(ImGui::GetTime() * 0.6, 1.0));
-        d->AddRectFilled(ImVec2(b0.x + w * std::max(0.0f, t * 1.3f - 0.3f), b0.y),
-                         ImVec2(b0.x + w * std::min(1.0f, t * 1.3f), b1.y), kit::kGreen);
-      }
-      d->AddRect(b0, b1, kit::kInk, 0, 0, st(2));
-      y += st(36);
-      // D402: the pipelines this driver failed to compile, said in place of the slower PC line.
-      if (const uint32_t failed = native_x_renderer::FailedPipelines())
-        kit::AddText(d, f.typed, st(15), ImVec2(x, y), kit::kInk,
-                   TRF("{} pipelines could not be built by this driver and are left out.", failed).c_str());
-      else
-        kit::AddText(d, f.typed, st(15), ImVec2(x, y), kit::kInkFaint, TR("Your PC may be slower until this finishes."));
-      y += st(34);
-      // "Damn it, I paid for the full CPU" (King Kong's box): every core compiles, from the next start (the
-      // compile threads are made with the device).
-      const ImVec2 c0(x, y), c1(x + w, y + st(62));
-      d->AddRectFilled(c0, c1, kit::kPaperDim);
-      const ImVec2 k0(x + st(14), y + st(14)), k1(k0.x + st(26), k0.y + st(26));
-      d->AddRectFilled(k0, k1, kit::kPaper);
-      d->AddRect(k0, k1, kit::kInk, 0, 0, st(3));
-      if (full) {
-        const ImVec2 t0(k0.x + st(5), k0.y + st(13)), t1(k0.x + st(11), k0.y + st(20)), t2(k0.x + st(22), k0.y + st(6));
-        d->AddLine(t0, t1, kit::kGreen, st(4)), d->AddLine(t1, t2, kit::kGreen, st(4));
-      }
-      kit::AddText(d, f.ui, st(20), ImVec2(k1.x + st(14), y + st(8)), kit::kInk, TR("Damn it, I paid for the full CPU"));
-      kit::AddText(d, f.typed, st(14), ImVec2(k1.x + st(14), y + st(38)), kit::kInkFaint,
-                 TR("Uses every CPU core. Faster, but some PCs crash. From the next start."));
-      if (ImGui::IsMouseHoveringRect(c0, c1) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) clicked = 0;
-    }
-    StampCorner(d, st);
-    if (in.accept) clicked = 0;
-    if (clicked == 0) {
-      // -1: all the threads of the machine it runs on, as many as its memory takes (D262), not a count from this one.
-      SetCvar("native_x_renderer_compile_threads", full ? "0" : "-1");
-      REXLOG_INFO("BF launcher: full CPU for the shaders {}", full ? "off" : "on");
-    }
+    // Ours: the pictures of the loading screen and one line (setup_page.inc). A first start never comes here.
+    PreparingPage(d, io, p.done, p.queued, p.loading != 0, shaders_update_ || ShadersAfterUpdate(), driver_changed);
   }
 
   // ---- 3: the account (the soldier name; the on screen keys for a controller)
@@ -1454,7 +1405,7 @@
         REXLOG_INFO("BF name page: the recovery code's card (shown once)");
         return AccountMessage("", false);
       }
-      if (np_pending_save_ && page_ == Page::kName) {
+      if (np_pending_save_ && (page_ == Page::kName || FirstTypes())) {  // ours: or the first start's sheet
         NpFinish();
         return AccountMessage("", false);
       }
@@ -1761,6 +1712,7 @@
   }
 
   // The setup's Display, Graphics and Controls (King Kong's SettingsPageItems: the same rows as Settings).
+#if 0  // ours: of the old first start, which setup_page.inc has replaced
   void SetupSettingsPage(ImDrawList* d, ImGuiIO& io, Input in) {
     static const char* kNames[] = {N_("DISPLAY"), N_("GRAPHICS"), N_("CONTROLS")};
     static const char* kNext[] = {N_("Next: Graphics, Controls, Button prompts"), N_("Next: Controls, Button prompts"),
@@ -1970,6 +1922,7 @@
     if (in.accept) SetupNext();
     else if (in.back) SetupBack();
   }
+#endif
   // The Discord bubble and the Steam picture of the Home cards (drawn; no logos).
   // The real Discord (0) and Steam (1) marks, white on their own colours as King Kong's launcher draws them (TekRantGaming, 11
   // Nov 2026): Discord's blurple, Steam's dark blue (King Kong's BrandIcon colours).
@@ -2417,9 +2370,17 @@
   // the server browser. This game joins it once its host has registered it, as the browser joins a server; friends
   // join it with Direct connect and the address the pause copies. It ends when the player leaves the match (back on
   // our main menu) or quits the game.
-  static constexpr const char* kPmMapKeys[] = {"wake", "guadalcanal", "iwo", "coral"};
-  static constexpr const char* kPmMapNames[] = {"WAKE ISLAND", "GUADALCANAL", "IWO JIMA", "CORAL SEA", N_("ALL FOUR IN TURN")};
-  static constexpr const char* kPmMapTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea"};
+  static constexpr const char* kPmMapKeys[] = {"wake", "guadalcanal", "iwo", "coral", bf::reborn::large_conquest::kKey};
+  static constexpr int kPmMaps = 5, kPmLargeMap = 4;  // ours: the fifth is Large Conquest's sea with three islands, in its own mode alone
+  // Ours: a map in the rotation's words. Air Superiority on an island is a level of its own (bf/reborn/air_levels.h).
+  std::string PmKeyOf(int map) const {
+    if (pm_mode_ == 1)
+      for (const auto& island : bf::reborn::air_levels::kIslands)
+        if (std::string_view(island.title) == kPmMapTitles[map]) return island.key;
+    return kPmMapKeys[map];
+  }
+  static constexpr const char* kPmMapNames[] = {"WAKE ISLAND", "GUADALCANAL", "IWO JIMA", "CORAL SEA", N_("LARGE CONQUEST")};
+  static constexpr const char* kPmMapTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
   // 13 Nov 2026: Network type (Online, or LAN: the match's own backend, this network's players, no internet).
   // Later that day: the match's name, whether the server browser shows it, and the router port as a box to tick
   // (UPnP) with the port typed when it is not ticked.
@@ -2481,15 +2442,17 @@
   bool PmOwnWorld() const { return pm_weather_on_ && pm_event_ == 0; }
   // The game modes. Each map has one in the game's data (its level holds that mode's objects and no other's: Wake
   // Island, Guadalcanal and Iwo Jima Conquest, Coral Sea Air Superiority), so the mode chooses the maps that play it.
-  // 3: Capture the Flag (ctf.cpp, D322), on Guadalcanal only for now (the two airfields' flags).
-  static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES"), N_("CAPTURE THE FLAG")};
-  static constexpr int kPmModes = 4;
+  // 3: Capture the Flag (ctf.cpp, D322): Guadalcanal, and ours: Wake Island and Iwo Jima (bf/reborn/ctf_places.h).
+  // Ours: Air Superiority (1) on all four. In All modes (2) each map has the original's.
+  static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES"), N_("CAPTURE THE FLAG"), N_("LARGE CONQUEST")};
+  static constexpr int kPmModes = 5, kPmLarge = 4;  // ours: Large Conquest (bf/reborn/large_conquest.h)
   static bool PmMapInMode(int mode, int map) {
-    return mode == 2 || (mode == 3 ? map == 1 : mode == 0 ? map < 3 : map == 3);
+    if (mode == kPmLarge || map == kPmLargeMap) return mode == kPmLarge && map == kPmLargeMap;
+    return mode == 2 || mode == 1 || map < 3;
   }
   // The mode under a map's name: Capture the Flag where it plays it, else the level's own.
   const char* PmModeOf(int map) const {
-    return pm_mode_ == 3 && map == 1 ? TR("CAPTURE THE FLAG") : map == 3 ? TR("AIR SUPERIORITY") : TR("CONQUEST");
+    return map == kPmLargeMap ? TR("LARGE CONQUEST") : pm_mode_ == 3 && map < 3 ? TR("CAPTURE THE FLAG") : map == 3 || pm_mode_ == 1 ? TR("AIR SUPERIORITY") : TR("CONQUEST");
   }
   static constexpr int kPmCaptureSteps[] = {1, 2, 3, 5, 7, 10};  // Capture the Flag's captures that win
   // 27 Nov 2026, as the server manager's "Tickets, each team": Auto first (0: the map's own scaled to the match's size,
@@ -2610,7 +2573,7 @@
   std::vector<int> PmMatchMaps() const {
     std::vector<int> maps;
     for (int m : pm_order_)
-      if (m >= 0 && m < 4 && PmMapInMode(pm_mode_, m)) maps.push_back(m);
+      if (m >= 0 && m < kPmMaps && PmMapInMode(pm_mode_, m)) maps.push_back(m);
     if (maps.empty()) maps = {PmMapOfMode(0, 1)};
     return maps;
   }
@@ -2634,12 +2597,21 @@
     pm_order_time_.resize(pm_order_.size(), 0);
     for (size_t k = 0; k < pm_order_.size(); ++k) {
       const int m = pm_order_[k];
-      if (m < 0 || m >= 4 || !PmMapInMode(pm_mode_, m)) continue;
+      if (m < 0 || m >= kPmMaps || !PmMapInMode(pm_mode_, m)) continue;
       if (list ? int(out.size()) >= kPmMostRounds : std::find(out.begin(), out.end(), m) != out.end()) continue;
       out.push_back(m), times.push_back(std::clamp(pm_order_time_[k], 0, 3));
     }
     if (out.empty()) out.push_back(PmMapOfMode(0, 1)), times.push_back(0);
     pm_order_ = out, pm_order_time_ = times;
+    PmFitSize();
+  }
+  // Ours: Large Conquest is for 64 players. The size that the host had comes back with the next other mode.
+  int pm_size_was_ = 0;  // 0: the size is the host's own
+  void PmFitSize() {
+    const bool full = pm_bots_ >= pm_size_;
+    if (pm_mode_ == kPmLarge && pm_size_ != bf::reborn::large_conquest::kPlayers) pm_size_was_ = pm_size_, pm_size_ = bf::reborn::large_conquest::kPlayers;
+    else if (pm_mode_ != kPmLarge && pm_size_was_) pm_size_ = pm_size_was_, pm_size_was_ = 0;
+    pm_bots_ = full ? pm_size_ : std::min(pm_bots_, pm_size_);
   }
   // The world the match has with Weather and time off: today's starting values (the map's usual afternoon).
   bool PmWorldDefault() const {
@@ -2653,8 +2625,8 @@
   }
   // The first map of the chosen mode at or after `from`, going `step` (1 or -1).
   int PmMapOfMode(int from, int step) const {
-    for (int k = 0; k < 4; ++k) {
-      const int m = ((from + step * k) % 4 + 4) % 4;
+    for (int k = 0; k < kPmMaps; ++k) {
+      const int m = ((from + step * k) % kPmMaps + kPmMaps) % kPmMaps;
       if (PmMapInMode(pm_mode_, m)) return m;
     }
     return 0;
@@ -2800,11 +2772,16 @@
   bf1943::PrivateMatchStatus pm_status_;
 
   // The page's choices, kept in the settings file from one match to the next.
+  bool pm_offline_ = false, pm_christmas_ = false;  // ours: a match of Offline with Bots, for this PC alone (offline_page.inc)
   void LoadPrivateMatchChoices() {
+    pm_offline_ = pm_christmas_ = false;
+    cm_skill_ = std::clamp(std::atoi(settings_.Get("private_match_bots_skill", "1").c_str()), 0, 3);  // ours
     pm_map_ = std::clamp(std::atoi(settings_.Get("private_match_map", "0").c_str()), 0, 4);
     pm_upnp_ = settings_.Get("private_match_upnp", "1") != "0";
     pm_lan_ = settings_.Get("private_match_lan", "0") == "1";
-    pm_listed_ = settings_.Get("private_match_listed", "0") == "1";
+    // Ours: a match hosted online is in the server browser unless its host says otherwise. (A setting of its own: Reborn's
+    // was saved as off by every match that was ever hosted.)
+    pm_listed_ = CustomPageOn() ? settings_.Get("custom_match_listed", "1") == "1" : settings_.Get("private_match_listed", "0") == "1";
     pm_name_ = settings_.Get("private_match_name", "");
     pm_port_text_ = settings_.Get("private_match_port", "18300");
     pm_pass_on_ = settings_.Get("private_match_password_on", "0") == "1";
@@ -2816,12 +2793,14 @@
     pm_event_ = kNightOps ? std::clamp(std::atoi(settings_.Get("private_match_event", "0").c_str()), 0, 3) : 0;
     pm_times_ = std::clamp(std::atoi(settings_.Get("private_match_reborn_times", "3").c_str()), 1, 7);
     pm_round_order_ = std::clamp(std::atoi(settings_.Get("private_match_reborn_order", "0").c_str()), 0, 2);
-    pm_bots_ = std::clamp(std::atoi(settings_.Get("private_match_bots", "0").c_str()), 0, pm_size_);
+    pm_bots_ = std::clamp(std::atoi(settings_.Get("private_match_bots", CustomPageOn() ? std::to_string(pm_size_) : "0").c_str()), 0, pm_size_);
     pm_mode_ = std::clamp(std::atoi(settings_.Get("private_match_mode", "0").c_str()), 0, kPmModes - 1);
     pm_captures_ = std::clamp(std::atoi(settings_.Get("private_match_captures", "3").c_str()), 1, 99);
     pm_rotation_ = settings_.Get("private_match_rotation", "0") == "1";
     pm_rot_maps_ = std::clamp(std::atoi(settings_.Get("private_match_rotation_maps", "15").c_str()), 0, 15);
-    if (pm_map_ == 4) pm_map_ = 0, pm_rotation_ = true, pm_rot_maps_ = 0xF, pm_mode_ = 2;  // before 19 Nov: all four in turn
+    pm_size_was_ = 0;
+    if (pm_mode_ == kPmLarge) pm_map_ = kPmLargeMap;  // ours
+    else if (pm_map_ == 4) pm_map_ = 0, pm_rotation_ = true, pm_rot_maps_ = 0xF, pm_mode_ = 2;  // before 19 Nov: all four in turn
     if (!PmMapInMode(pm_mode_, pm_map_)) pm_mode_ = pm_map_ == 3 ? 1 : 0;  // the map chosen keeps its mode
     pm_tickets_ = std::clamp(std::atoi(settings_.Get("private_match_tickets", "0").c_str()), -1, 9999);
     pm_time_limit_ = std::clamp(std::atoi(settings_.Get("private_match_time_limit", "0").c_str()), 0, 600);
@@ -2866,8 +2845,8 @@
     pm_order_.clear();
     const std::string order = settings_.Get("private_match_rotation_order", "");
     for (const char c : order)
-      if (c >= '0' && c <= '3') pm_order_.push_back(c - '0');
-    if (order.empty()) pm_order_ = PmRotationOn() ? PmRotationMaps() : std::vector<int>{std::clamp(pm_map_, 0, 3)};
+      if (c >= '0' && c < '0' + kPmMaps) pm_order_.push_back(c - '0');
+    if (order.empty()) pm_order_ = PmRotationOn() ? PmRotationMaps() : std::vector<int>{std::clamp(pm_map_, 0, kPmMaps - 1)};
     pm_order_time_.clear();
     for (const char c : settings_.Get("private_match_rotation_times", ""))
       if (c >= '0' && c <= '3') pm_order_time_.push_back(c - '0');
@@ -2880,16 +2859,18 @@
     pm_tab_ = 0, pm_col_ = 0, pm_lv_row_ = 0, pm_rot_row_ = 0, pm_grab_ = false, pm_dial_drag_ = false;
   }
   void SavePrivateMatchChoices() {
+    if (pm_offline_) return;  // ours: nothing of it is the player's Custom Match
+    settings_.values["private_match_bots_skill"] = std::to_string(cm_skill_);
     pm_pass_on_ = !pm_pass_.empty();
     settings_.values["private_match_map"] = std::to_string(pm_map_);
     settings_.values["private_match_upnp"] = pm_upnp_ ? "1" : "0";
     settings_.values["private_match_lan"] = pm_lan_ ? "1" : "0";
-    settings_.values["private_match_listed"] = pm_listed_ ? "1" : "0";
+    settings_.values[CustomPageOn() ? "custom_match_listed" : "private_match_listed"] = pm_listed_ ? "1" : "0";
     settings_.values["private_match_name"] = pm_name_;
     settings_.values["private_match_port"] = pm_port_text_;
     settings_.values["private_match_tick"] = std::to_string(pm_tick_);
     settings_.values["private_match_bots"] = std::to_string(pm_bots_);
-    settings_.values["private_match_size"] = std::to_string(pm_size_);
+    settings_.values["private_match_size"] = std::to_string(pm_size_was_ ? pm_size_was_ : pm_size_);
     settings_.values["private_match_event"] = std::to_string(pm_event_);
     settings_.values["private_match_reborn_times"] = std::to_string(pm_times_);
     settings_.values["private_match_reborn_order"] = std::to_string(pm_round_order_);
@@ -2937,10 +2918,10 @@
     if (PmRoundList()) {  // Reborn Operations In order: its own rounds, each with its time (or the times in turn)
       for (size_t k = 0; k < pm_order_.size(); ++k) {
         const int t = k < pm_order_time_.size() ? pm_order_time_[k] : 0;
-        o.maps.push_back(std::string(kPmMapKeys[pm_order_[k]]) + (t ? std::string(":") + kPmTimeKeys[t] : std::string()));
+        o.maps.push_back(PmKeyOf(pm_order_[k]) + (t ? std::string(":") + kPmTimeKeys[t] : std::string()));
       }
     } else {
-      for (int m : PmMatchMaps()) o.maps.push_back(kPmMapKeys[m]);
+      for (int m : PmMatchMaps()) o.maps.push_back(PmKeyOf(m));
     }
     o.tickets = pm_tickets_, o.time_limit = pm_time_limit_, o.dynamic_storm = PmOwnWorld() && pm_storm_;
     if (pm_mode_ == 3) o.mode = "ctf", o.captures = pm_captures_;  // D322
@@ -2954,12 +2935,17 @@
         if (pm_times_ >> (t - 1) & 1) o.rotation_times += (o.rotation_times.empty() ? "" : ",") + std::string(kPmTimeKeys[t]);
       o.rotation_style = kPmRoundOrders[pm_round_order_];
     }
-    o.upnp = pm_upnp_;
+    o.upnp = pm_upnp_ && !pm_offline_;
     o.lan = pm_lan_;
+    if (CustomPageOn() || pm_offline_) o.extra.emplace_back("--bf_bots_difficulty", std::to_string(cm_skill_));  // ours
+    if (pm_offline_) o.local = o.offline = true;  // ours: nobody else sees it, and the career counts
+    if (pm_offline_) o.extra.emplace_back("--bf_bot_chat", off_chat_ ? "true" : "false");
+    OwnEvent(o);                                  // ours: the Christmas event
     if (o.lan) {
       // The game signs in to the match's own backend. Already running, signed in to the main one, it signs in again
       // there once the match's server (and its backend) is up (PrivateMatchTick; 0.4.2 started the game again).
-      lan_switch_ = !pre_game_ && own_backend_ != "127.0.0.1";
+      lan_switch_ = !pre_game_;  // ours: for each match, as each has its own backend at the same address
+      if (pm_offline_) o.lan_port = std::max(0, bf1943::FreeLocalBackendPort());  // ours: beside a server on this PC too
 #if defined(BF_DEV_TOOLS)
       if (std::getenv("BF_DEV_LAN_FREE_PORTS")) o.lan_port = std::max(0, bf1943::FreeLocalBackendPort());  // (tests: beside others)
 #endif
@@ -3004,7 +2990,7 @@
     // unless its host says otherwise; the review of pull request 16 found it always listed, the row never shown). A
     // LAN match is on its network's LAN tab.
     o.listed = !pm_lan_ && pm_listed_;
-    if (PmPortTyped()) {
+    if (PmPortTyped() && !pm_offline_) {
       const int port = std::atoi(pm_port_text_.c_str());
       if (port < 1024 || port > 65535) {
         pm_error_ = TR("The port is a number from 1024 to 65535 (18300 is the usual one).");
@@ -3172,10 +3158,15 @@
     if (lan_switch_) {
       lan_switch_ = false;
       bf1943::SwitchOnlineBackend("127.0.0.1");
+      bf1943::SignInOnlineAgain("the match's own backend");  // ours
       return;
     }
     // Signing in to the match's backend, then its lost connection notice taken away (auto_join.cpp).
-    if (!bf1943::OnlineBackendReady() || bf1943::GameDialogsOpen()) return;
+    if (!bf1943::OnlineBackendReady()) return;
+    if (bf1943::GameDialogsOpen()) {
+      bf1943::CloseGameDialog();
+      return;
+    }
     // This PC's own public address, as the backend gives it to joiners, reached through 127.0.0.1 (private_match.h).
     // A loopback one (a LAN match's, or a test run's on its backend's address: private_match.cpp) is reached as it is.
     const size_t colon = pm_status_.address.rfind(':');
@@ -3188,7 +3179,7 @@
     const std::string me = settings_.Get("player_name", "");
     sv.name = me.empty() ? "Custom match" : me + "'s match";
     sv.address = pm_status_.address;
-    sv.map = !pm_editor_title_.empty() ? pm_editor_title_ : kPmMapTitles[PmMatchMaps().front()];
+    sv.map = !pm_editor_title_.empty() ? pm_editor_title_ : JoinScreenOn() ? OwnMap() : kPmMapTitles[PmMatchMaps().front()];  // (ours: the one that the server has dealt)
     sv.max_players = 24;
     // Its tick rate is the one it was started at. (Left unsaid, Join took it for a 30 Hz server and set this game to
     // 30 against a 60 Hz match: 13 Nov 2026, "I cannot walk at 60Hz anymore, and player partially falls through
@@ -3269,11 +3260,11 @@
                   "up to it and Auto tickets grow with it. Each player's game needs this version or later for 32 or 64.");
       case kPmTickets:
         if (pm_mode_ == 3)
-          return TR("Capture the Flag: the captures a team needs to win a round. Take the other team's flag from its airfield "
-                    "and bring it to your own, while your flag is at home. With a match time, the team with more captures "
-                    "wins when it is up.");
+          return TR("Capture the Flag: the captures a team needs to win a round. Take the other team's flag from its "
+                    "base and bring it to your own, while your flag is at home. With a match time, the team with "
+                    "more captures wins when it is up.");
         return TR("Each team's tickets at a round's start: a team loses one for each of its soldiers who dies, and more while the "
-                  "other team holds most flags. Auto, as on our servers: the map's own (130, Coral Sea 100) grown with the "
+                  "other team holds most flags. Auto, as on our servers: the map's own (130, Air Superiority 100) grown with the "
                   "match's size, 175 at 32 and 345 at 64. The map's own keeps 130 whatever the size.");
       case kPmTimeLimit:
         return TR("How long a round lasts: when it is up, the team with fewer tickets loses. Every player sees the time left over the "
@@ -3281,7 +3272,7 @@
       case kPmBots:
         return TR("Computer players who fill the match, half on each side, up to its size: they take flags, drive, fly and fight "
                   "like players. Kills of bots count for rank and medals, and are shown apart from kills of players. A player who joins takes a bot's place (two places are always "
-                  "kept free). They sit out Coral Sea.");
+                  "kept free). In Air Superiority they all fly.");
       case kPmTick:
         return TR("How many times a second the match is simulated. 60 is the default; 30 is the original game's and asks less of your "
                   "PC and of every player's connection. A player's game takes the match's rate when it joins.");
@@ -3412,6 +3403,7 @@
 
     // ---- while our server starts: its steps in the settings' place, the wait on paper over the levels
     if (pm_hosting_) {
+      if (JoinScreenOn()) return PrivateMatchStarting(d, st, in, la, lb, va, vb);  // ours: over the whole window
       d->AddRectFilled(la, lb, rail);
       d->AddRect(la, lb, edge, 0, 0, 1.0f);
       kit::Spaced(d, f.typed, st(8), ImVec2(la.x + st(18), la.y + st(14)), kit::kKhakiDim, TR("HOSTED ON THIS PC"), st(2));
@@ -3515,7 +3507,7 @@
       if (c == 1) {
         if (pm_col_ == 2 && pm_rot_row_ < n) pm_lv_row_ = pm_order_[size_t(pm_rot_row_)];
         pm_lv_row_ = std::max(pm_lv_row_, 0);
-        for (int m = 0; m < 4 && !PmMapInMode(pm_mode_, pm_lv_row_); ++m) pm_lv_row_ = m;  // a listed map
+        for (int m = 0; m < kPmMaps && !PmMapInMode(pm_mode_, pm_lv_row_); ++m) pm_lv_row_ = m;  // a listed map
       }
       if (c == 2 && pm_col_ == 1 && pm_lv_row_ >= 0) {
         const auto it = std::find(pm_order_.begin(), pm_order_.end(), pm_lv_row_);
@@ -3722,7 +3714,7 @@
       // Up and down go through the game mode (-1) and the maps listed for it (the others are hidden).
       if (in.up || in.down) {
         std::vector<int> rows{-1};
-        for (int m = 0; m < 4; ++m)
+        for (int m = 0; m < kPmMaps; ++m)
           if (PmMapInMode(pm_mode_, m)) rows.push_back(m);
         const auto at = std::find(rows.begin(), rows.end(), pm_lv_row_);
         const int k = at == rows.end() ? 0 : int(at - rows.begin()), count = int(rows.size());
@@ -4174,7 +4166,7 @@
     // Only the maps that play the chosen mode are listed (the user, 13 Dec 2026, of the game mode tabs: "Hide other
     // maps"; before, the others were greyed with the mode they play).
     int slot = 0;
-    for (int m = 0; m < 4; ++m) {
+    for (int m = 0; m < kPmMaps; ++m) {
       if (!PmMapInMode(pm_mode_, m)) continue;
       const float h = st(50);
       const ImVec2 r0(va.x, va.y + st(47) + h * slot++), r1(vb.x, r0.y + h);
@@ -4313,19 +4305,19 @@
         if (pm_lv_row_ < 0) {
           title = TR("GAME MODE");
           text = TR("The kind of match. Each map has its own in the game: Conquest on Wake Island, Guadalcanal and Iwo Jima (take and hold the "
-                    "flags), Air Superiority on Coral Sea (fighters only). All modes: any of the four in one rotation.");
+                    "flags), Air Superiority on Coral Sea (fighters only). Here it can be flown on all four. All modes: any of the four in one rotation.");
         } else {
           const int m = pm_lv_row_;
           title = kPmMapNames[m];
           text = !PmMapInMode(pm_mode_, m) && pm_mode_ == 3
-                     ? TRF("Capture the Flag plays on Guadalcanal only for now (its two airfields). {} plays in another game mode.",
+                     ? TRF("Capture the Flag needs a base on land for each team. {} plays in another game mode.",
                            kPmMapTitles[m])
                  : !PmMapInMode(pm_mode_, m) ? TRF("{}'s level holds {} only: choose that game mode, or All modes, to play it.",
                                                  kPmMapTitles[m], m == 3 ? TR("Air Superiority") : TR("Conquest"))
                  : PmInOrder(m) ? TRF("{} plays {} in the rotation. A takes it out (the rotation keeps one map at least).",
                                       kPmMapTitles[m], int(std::find(pm_order_.begin(), pm_order_.end(), m) - pm_order_.begin()) + 1)
                                 : TRF("{}: {}. A puts it at the end of the rotation; the match plays its maps in turn, the next "
-                                      "one after each round.", kPmMapTitles[m], m == 3 ? TR("Air Superiority") : TR("Conquest"));
+                                      "one after each round.", kPmMapTitles[m], m == 3 || pm_mode_ == 1 ? TR("Air Superiority") : TR("Conquest"));
         }
       } else if (pm_rot_row_ < n) {
         title = kPmMapNames[pm_order_[size_t(pm_rot_row_)]];
@@ -4456,6 +4448,15 @@
       error = TRF("UDP {} is in use on this PC: another server runs here.", status.port);
     else if (status.state == "refused") error = TRF("The main backend refused the match: {}", status.why);
     else if (t > 150) error = TR("Your server did not come up in time. Its log: user\\private_match\\server.log.");
+    if (JoinScreenOn()) {  // ours: join_page.inc
+      OwnStarting(d, ImGui::GetIO(), in, error);
+      if (in.back) {
+        REXLOG_INFO("BF private match: {} on the starting page", error.empty() ? "cancelled" : "back after: " + error);
+        EndPrivateMatch();
+        pm_error_ = error;
+      }
+      return;
+    }
     std::vector<Cue> cues = {{kit::Button::kB, error.empty() ? TR("CANCEL") : TR("BACK")}};
     Prompts(d, st, st.P(48, 662), cues, in, 15);
     const bool registered = status.state == "registered";
@@ -4696,6 +4697,7 @@
       REXLOG_INFO("BF help: the tutorial picked before the game ran: the game starts, the tutorial follows its sign in");
       tutorial_pending_ = true, tutorial_ = true;
       joining_ = TR("The game's tutorial"), joining_map_ = "Wake Island";
+      native_x_renderer::SetNextMap("wake_island_tutorial");  // its level: drawn with more than a match on Wake Island
       joined_gid_.clear();
       comms::NoteJoined("");
       world::NoteJoined("");
@@ -4713,13 +4715,15 @@
     tutorial_ = true;
     joining_ = TR("The game's tutorial");
     joining_map_ = "Wake Island";
+    native_x_renderer::SetNextMap("wake_island_tutorial");
     joined_gid_.clear();
     comms::NoteJoined("");  // no server: no voice or text chat in the tutorial
     world::NoteJoined("");
     failed_ = false;
     joined_from_start_ = false;
     page_ = Page::kJoining;
-    bf1943::StartTutorial();
+    if (MenuDriverStage() == 2 && StoredSetHoldsJoin()) tutorial_pending_ = true;  // OnDraw starts it
+    else bf1943::StartTutorial();
   }
 
   // The game's controller layouts (its Help & Options > Controls: setup for soldier, vehicles and airplanes; runs
@@ -4802,61 +4806,7 @@
     }
   }
 
-  // The credits: this project, the original game's makers (its own credits roll lives in its text tables, which our
-  // menus do not read yet), and the parts it is built with (their licences in the folder 'licences').
-  void CreditsPage(ImDrawList* d, ImGuiIO& io, const Input& in) {
-    NotePage("credits");
-    const ImVec2 sz = io.DisplaySize;
-    const kit::Fonts& f = kit::GetFonts();
-    const float u = sz.y / 1080.0f;
-    MenuBackdrop(d, sz, StageOf(io));  // the new look's backdrop
-    d->AddRectFilled(ImVec2(0, 0), sz, IM_COL32(12, 14, 11, 196));
-    struct Line {
-      int kind;  // 0 heading, 1 name, 2 text, 3 gap
-      const char* text;
-    };
-    static constexpr Line kLines[] = {
-        {0, "BATTLEFIELD 1943 REBORN"},
-        {1, "TRG Studios (TekRantGaming)"},
-        {2, N_("A fan project: your own copy of the Xbox 360 game on PC, with its servers, menus and renderer made new.")},
-        {3, ""},
-        {0, N_("THE ORIGINAL GAME")},
-        {1, N_("Battlefield 1943, by DICE, published by Electronic Arts (2009)")},
-        {2, N_("This project is not made, endorsed or supported by Electronic Arts or DICE. No game files are included:")},
-        {2, N_("the game's pictures, sounds and text come from your own copy, on your PC only.")},
-        {3, ""},
-        {0, N_("BUILT WITH")},
-        {2, N_("ReXGlue SDK (the recompiler and its runtime) and the parts it is built on")},
-        {2, N_("NativeXRenderer and King Kong Recompiled's renderer work")},
-        {2, "DiligentCore, SPIRV-Cross, volk"},
-        {2, "AMD FidelityFX Super Resolution 1 and CAS, AMD FidelityFX SDK, NVIDIA DLSS, NVIDIA Image Scaling, SMAA, XeGTAO"},
-        {2, N_("Oswald font (SIL Open Font License), button prompts (CC0), vgmstream's EA block layout")},
-        {3, ""},
-        {2, N_("Every licence is in the folder 'licences' next to bf1943.exe.")}};
-    const float x0 = sz.x * 0.08f;
-    kit::Brand(d, ImVec2(sz.x * 0.05f, 58 * u), u * 0.9f);
-    Text(d, f.stencil, 78 * u, ImVec2(sz.x * 0.05f - 4 * u, 150 * u), kit::kCream, TR("CREDITS"));
-    d->AddRectFilled(ImVec2(sz.x * 0.05f, 246 * u), ImVec2(sz.x * 0.05f + 64 * u, 252 * u), kit::kStamp);
-    float y = 300 * u;
-    for (const Line& l : kLines) {
-      if (l.kind == 0) {
-        kit::Spaced(d, f.typed, 20 * u, ImVec2(x0, y), kit::kKhakiDim, TR(l.text), 4 * u);
-        y += 40 * u;
-      } else if (l.kind == 1) {
-        kit::Spaced(d, f.ui_bold, 30 * u, ImVec2(x0, y), kit::kCream, Upper(TR(l.text)), 3 * u);
-        y += 48 * u;
-      } else if (l.kind == 2) {
-        kit::AddText(d, f.typed, 19 * u, ImVec2(x0, y), kit::kKhakiText, TR(l.text));
-        y += 30 * u;
-      } else {
-        y += 22 * u;
-      }
-    }
-    const float py = sz.y - 64 * u;
-    const float gw = kit::Glyph(d, PromptStyle(), kit::Button::kB, "Esc", ImVec2(sz.x * 0.05f, py), 34 * u);
-    kit::Spaced(d, f.ui_bold, 24 * u, ImVec2(sz.x * 0.05f + gw + 10 * u, py - 14 * u), kit::kKhakiText, TR("BACK"), 3 * u);
-    if (in.back) page_ = Page::kHelp, help_row_ = 2;
-  }
+#include <bf/reborn/menu/credits_page.inc>  // ours: the credits
 
   // A small chevron badge for the rank (drawn: a shield with one to three stripes, stars from rank 14).
   void RankBadge(ImDrawList* d, const Stage& st, ImVec2 c, int rank) {
@@ -5222,6 +5172,13 @@
         return fail(N_("The Flatpak cannot change Steam's files. In Steam's desktop mode choose Games, Add a Non-Steam "
                        "Game to My Library, and tick Battlefield 1943 Reborn in the list."));
 #endif
+#if defined(BF_DEV_TOOLS)
+      const char* tests_steam = std::getenv("BF_DEV_STEAM_ROOT");
+#else
+      const char* tests_steam = nullptr;
+#endif
+      // Ours: it would close the Steam of whoever uses this PC and write in its list.
+      if (bf::reborn::scripted_run() && !(tests_steam && *tests_steam)) return fail("A scripted run: Steam stays as it is.");
       const auto where = steam::Locate();
       if (!where) return fail(N_("Steam wasn't found on this computer, or nobody has signed in to it yet."));
       // The artwork first (TekRantGaming, 11 Nov 2026: Battlefield 1943's from SteamGridDB, as King Kong's), so Steam is
@@ -5309,6 +5266,7 @@
       return total ? TRF("FINISHING THE UPDATE {}%", int(100.0 * double(u.bytes.load()) / double(total)))
                    : std::string(TR("FINISHING THE UPDATE"));
     }
+    if (u.damaged) return TRF("FILES DAMAGED \xC2\xB7 {}", v);
     switch (state) {
       case update::State::kIdle:
       case update::State::kChecking: return TRF("CHECKING \xC2\xB7 {}", v);
@@ -5332,6 +5290,7 @@
     return v;
   }
   void UpdateNow() {
+    if (update::Get().damaged) return DamagedFiles();
     const auto state = update::State(update::Get().state.load());
     // A release found: the update page, which shows its download and installs it (0.4.6.3: also while downloading).
     if (state == update::State::kChecked || state == update::State::kDownloading) update_asked_ = true, page_ = Page::kUpdate;
@@ -5353,6 +5312,11 @@
     if (now - update_checked_at_ > 6 * 3600) CheckForUpdate("six hours since the last one");
     auto& u = update::Get();
     const auto state = update::State(u.state.load());
+    const bool busy =
+        (page_ != Page::kHome && page_ != Page::kMain) || quit_popup_ || update_popup_ || steam_ask_ || steam_job_ ||
+        whats_new_open_ || exp_popup_ || tick_popup_ || pw_popup_ || own_popup_ || new_version_popup_ || notice_popup_ ||
+        news_open_;  // (after the news window is closed)
+    if (u.damaged && !damaged_shown_ && !busy) return DamagedFiles();
     if ((state != update::State::kDownloading && state != update::State::kChecked) || u.finishing.load()) return;
     std::string version;
     {
@@ -5360,12 +5324,17 @@
       version = u.version;
     }
     if (version.empty() || !update::IsNewerVersion(version, BfVersion()) || version == new_version_shown_) return;
-    if ((page_ != Page::kHome && page_ != Page::kMain) || quit_popup_ || update_popup_ || steam_ask_ || steam_job_ ||
-        whats_new_open_ || exp_popup_ || tick_popup_ || pw_popup_ || own_popup_ || new_version_popup_ || notice_popup_ ||
-        news_open_)  // (after the news window is closed)
-      return;
+    if (busy) return;
     new_version_popup_ = true, new_version_shown_ = version, popup_row_ = 1;  // Update
     REXLOG_INFO("BF update: version {} found (this is {}): the new version pop-up", version, BfVersion());
+  }
+  // Files of this program are missing or damaged, and this build has no address to fetch them from (update.cpp, Finish):
+  // said once a start at the main menu, and again from the Update row. UpdatePopup draws it.
+  bool damaged_shown_ = false;
+  int update_damaged_ = 0;
+  void DamagedFiles() {
+    update_popup_ = damaged_shown_ = true, update_damaged_ = update::Get().damaged, popup_row_ = 0;
+    REXLOG_INFO("BF files check: the pop-up about {} missing or damaged files", update_damaged_);
   }
   // The new version pop-up (TekRantGaming, 14 Nov 2026: "a pop-up that comes up saying new game version released,
   // cancel an update, and then a disclaimer as well that says you may be rejected from the servers without updating
@@ -5641,7 +5610,7 @@
   // ---- The version gate's pop-up (server_list.h; TekRantGaming, 13 Nov 2026: "reject and prompt outdated clicnt
   // connections give them a popup advising and a button to update now or close"). Over the page that asked to join.
   void AskToUpdate(const std::string& needs, const std::string& server, const std::string& gid) {
-    update_popup_ = true, update_needs_ = needs, update_server_ = server;
+    update_popup_ = true, update_damaged_ = 0, update_needs_ = needs, update_server_ = server;
     update_own_match_ = pm_hosting_ && gid == pm_status_.gid;
     popup_row_ = 1;  // Update now
     REXLOG_INFO("BF join: refused by the version gate: {} needs v{}, this is v{}: the update pop-up", server.empty() ? "the server" : server,
@@ -5649,13 +5618,34 @@
   }
   void UpdatePopup(ImDrawList* d, ImGuiIO& io, Input in) {
     const Stage st = StageOf(io);
+    if (update_damaged_) {
+      const std::string text =
+          update_damaged_ == 1
+              ? std::string(TR("1 file of this program is missing or damaged, so parts of the game may not work. Close the "
+                               "game, then unpack the download again over this folder. Your settings and your progress stay."))
+              : TRF("{} files of this program are missing or damaged, so parts of the game may not work. Close the game, "
+                    "then unpack the download again over this folder. Your settings and your progress stay.",
+                    update_damaged_);
+      bool yes = false;
+      if (!Question(d, io, st, TR("FILES MISSING OR DAMAGED"), text, TR("OK"), "", in, yes)) return;
+      update_popup_ = false, update_damaged_ = 0;
+      return;
+    }
     // Our own Host online refused (the user, 27 Nov 2026: "That message should only show up with "Host Offline" when
     // it's a self hosted custom game, otherwise it should be "Cancel" and "Update"").
     const bool own = update_own_match_;
     const std::string offline =
         own ? std::string(" ") + TR("Or host offline: a match on this computer and your network, without the servers.") : "";
+    // With no update address (our program's default) the update page can do nothing: the box names the two versions, says
+    // so and closes. Our own match can still be hosted offline.
+    const bool updates = !rex::cvar::GetFlagByName("bf_update_feed").empty();
     const std::string text =
-        update_needs_.empty()
+        !updates ? (update_needs_.empty()
+                        ? TRF("The servers play a newer version than this game's, {}. This build does not update itself.",
+                              BfVersion())
+                        : TRF("The servers play version {}, and this game is version {}. This build does not update itself.",
+                              update_needs_, BfVersion())) + offline
+        : update_needs_.empty()
             ? TRF("The servers play a newer version than this game's, {}. Update now: it takes a moment, and the game "
                   "starts again by itself.",
                   BfVersion()) + offline
@@ -5666,12 +5656,20 @@
     if (own && in.back) {
       update_popup_ = false;
       REXLOG_INFO("BF join: the update pop-up closed");
+      if (!updates) EndPrivateMatch();
       return;
     }
     bool yes = false;
-    if (!Question(d, io, st, TR("UPDATE NEEDED"), text, own ? TR("Host offline") : TR("Cancel"), TR("Update now"), in, yes))
+    const char* other = updates ? TR("Cancel") : TR("Close");
+    if (!Question(d, io, st, TR("UPDATE NEEDED"), text, own ? TR("Host offline") : other,
+                  updates ? TR("Update now") : own ? other : "", in, yes))
       return;
     update_popup_ = false;
+    if (!updates && (yes || !own)) {
+      REXLOG_INFO("BF join: the update pop-up closed: this build has no update address");
+      if (own) EndPrivateMatch();  // this game cannot join it: back to the match's choices, as the page's Cancel does
+      return;
+    }
     REXLOG_INFO("BF join: the update pop-up answered: {}", yes ? "Update now" : own ? "Host offline" : "Cancel");
     if (!yes) {
       if (!own) return;
@@ -5704,7 +5702,42 @@
                 n.kind == "map" ? "left" : "refused by the backend", n.kind.empty() ? "maintenance" : n.kind,
                 notice_shown_.title, n.text);
   }
+  // Ours: the game did not come as far as its pictures with the overlays and recorders of other programs, so this start
+  // goes without them (bf/reborn/start_guard.h). The player hears which programs, and what is missing meanwhile.
+  bf::reborn::StartGuard::News overlays_news_;
+  void OverlaysTick() {
+    if (notice_popup_ || whats_new_open_ || update_popup_ || quit_popup_ || steam_ask_ || steam_job_ || queue_popup_) return;
+    bf::reborn::StartGuard* const guard = bf::reborn::start_guard();
+    if (!guard) return;
+    overlays_news_ = guard->news();
+    if (overlays_news_.programs.empty()) return;
+    notice_popup_ = true, notice_shown_ = {}, notice_shown_.kind = "overlays", popup_row_ = 0;
+    REXLOG_INFO("BF launcher: the player hears that these are left out{}: {}", overlays_news_.stay_off ? " for longer" : "",
+                overlays_news_.programs);
+  }
+  void OverlaysPopup(ImDrawList* d, ImGuiIO& io, Input in) {
+    const std::string& programs = overlays_news_.programs;
+    std::string text =
+        overlays_news_.stay_off
+            ? TRF("Twice the game ended before its first pictures while these programs could draw into it or record it, and "
+                  "without them it did not: {}. So they stay off in the game until you update them, the game or your "
+                  "graphics driver.", programs)
+            : TRF("The last start ended before its first pictures. Overlays and recorders of other programs are often the "
+                  "reason, so this start goes without them: {}. The next one has them again.", programs);
+    if (programs.find("Steam") != programs.npos)
+      text += std::string(" ") + TR("Meanwhile Steam's overlay (Shift+Tab), its screenshots and its FPS counter do not work here.");
+    if (programs.find("OBS") != programs.npos)
+      text += std::string(" ") + TR("Meanwhile OBS Studio can record the game with Window Capture, not with Game Capture.");
+    bool again = false;
+    if (!Question(d, io, StageOf(io), overlays_news_.stay_off ? TR("OVERLAYS STAY OFF") : TR("OVERLAYS ARE OFF THIS TIME"), text,
+                  TR("OK"), overlays_news_.stay_off ? TR("Use them again") : "", in, again))
+      return;
+    notice_popup_ = false;
+    if (again) bf::reborn::start_guard()->use_again();
+    REXLOG_INFO("BF launcher: the notice about the overlays closed{}", again ? ": they are used again from the next start on" : "");
+  }
   void NoticePopup(ImDrawList* d, ImGuiIO& io, Input in) {
+    if (notice_shown_.kind == "overlays") return OverlaysPopup(d, io, in);  // ours
     const Stage st = StageOf(io);
     const kit::Fonts& f = kit::GetFonts();
     d->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(10, 12, 8, 190));
@@ -5877,7 +5910,9 @@
                          update_needs_);
       else if (nothing)
         line = message.empty() ? std::string(TR("Could not check for updates."))
-                               : TR(message) + " " + TR("Check your connection, then try again.");
+               : message == TR("This build does not look for updates.")
+                   ? message  // no connection to check: there is no address
+                   : TR(message) + " " + TR("Check your connection, then try again.");
       else if (failed) line = TR(message);
       else if (looking) line = TR("Asking for the newest version.");
       else if (downloading)

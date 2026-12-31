@@ -176,6 +176,7 @@
   }
 
   // ---- 3 to 5: Display, Graphics and Controls (the settings rows in the frame)
+#if 0  // ours: of the old first start, which setup_page.inc has replaced
   void SetupSettingsA1Page(ImDrawList* d, ImGuiIO& io, Input in) {
     static const char* kNames[] = {N_("DISPLAY"), N_("GRAPHICS"), N_("CONTROLS")};
     static const char* kAbout[] = {
@@ -456,3 +457,4 @@
     if (in.accept) SetupNext();
     else if (in.back) SetupBack();
   }
+#endif

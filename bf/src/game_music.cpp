@@ -20,9 +20,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -213,23 +215,45 @@ void StopWav() {
   if (g_player.data) SDL_free(g_player.data);
   g_player = WavPlayer{};
 }
-bool PlayWav(const fs::path& wav, bool loop) {
+// Ours: a WAV read whole.
+struct WavFile {
+  fs::path path;
+  SDL_AudioSpec spec{};
+  Uint8* data = nullptr;
+  Uint32 length = 0;
+  std::string error;
+  std::atomic<bool> read{false};
+  explicit WavFile(const fs::path& wav) : path(wav) {}
+  WavFile(const WavFile&) = delete;
+  WavFile& operator=(const WavFile&) = delete;
+  ~WavFile() {
+    if (data) SDL_free(data);
+  }
+  void Read() {
+    const std::u8string name = path.u8string();  // SDL's paths are UTF-8 (a user folder with accents, on Windows)
+    if (!SDL_LoadWAV(reinterpret_cast<const char*>(name.c_str()), &spec, &data, &length)) error = SDL_GetError();
+    read = true;
+  }
+};
+bool PlayWav(WavFile& file, bool loop) {
   StopWav();
-  if (!fs::exists(wav)) return false;
+  const fs::path& wav = file.path;
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
     REXLOG_WARN("BF music: SDL's audio did not start ({})", SDL_GetError());
     return false;
   }
-  SDL_AudioSpec spec{};
-  const std::u8string path = wav.u8string();  // SDL's paths are UTF-8 (a user folder with accents, on Windows)
-  if (!SDL_LoadWAV(reinterpret_cast<const char*>(path.c_str()), &spec, &g_player.data, &g_player.length)) {
-    REXLOG_WARN("BF music: {} could not be read ({})", wav.string(), SDL_GetError());
+  if (!file.data) {
+    REXLOG_WARN("BF music: {} could not be read ({})", wav.string(), file.error);
     return false;
   }
+  const SDL_AudioSpec spec = file.spec;
+  g_player.data = std::exchange(file.data, nullptr);
+  g_player.length = file.length;
   g_player.loop = loop;
   g_player.stream = audio_devices::OpenStream(audio_devices::Role::kGame, spec, FeedWav, &g_player, "the menu music");
   if (!g_player.stream) {
     REXLOG_WARN("BF music: no sound device ({})", SDL_GetError());
+    file.data = std::exchange(g_player.data, nullptr);  // the next try has it
     StopWav();
     return false;
   }
@@ -251,17 +275,38 @@ void SetMusicGain(float gain) {
 // A sound played once (the startup cards' logo music: game_menu.cpp IntroPage), and every sound stopped.
 void PlaySoundOnce(const fs::path& wav) {
   g_track_gain = 1.0f;
-  PlayWav(wav, false);
+  StopWav();
+  if (!fs::exists(wav)) return;
+  WavFile file(wav);
+  file.Read();
+  PlayWav(file, false);
 }
 void StopSounds() { StopWav(); }
 
 // The menu music on loop (SDL's audio thread feeds it) at `track_gain` of the music's volume, or stopped.
 void PlayMenuMusic(const fs::path& wav, bool on, float track_gain) {
   static bool playing = false;
-  if (on == playing) return;
+  // Ours: the file is read on a thread of its own. The song's 38 MB take half a second from a hard disk, and the menus
+  // stood still for it, at every picture of a PC without a sound device.
+  static std::shared_ptr<WavFile> file;
+  static std::chrono::steady_clock::time_point next_try;
+  if (on == playing) {
+    if (!on) file.reset();
+    return;
+  }
   if (on) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_try) return;
+    if (!file || file->path != wav) {
+      if (!fs::exists(wav)) return;
+      file = std::make_shared<WavFile>(wav);
+      std::thread([file = file] { file->Read(); }).detach();
+    }
+    if (!file->read) return;
     g_track_gain = std::clamp(track_gain, 0.0f, 1.0f);
-    playing = PlayWav(wav, true);
+    playing = PlayWav(*file, true);
+    if (playing || !file->data) file.reset();
+    if (!playing) next_try = now + std::chrono::seconds(5);
     if (playing) REXLOG_INFO("BF music: the menu music plays on loop (SDL)");
   } else {
     StopWav();
@@ -326,7 +371,11 @@ bool DecodeMp3Stereo(const fs::path& path, std::vector<int16_t>& lr, int& rate) 
       const int used = av_parser_parse2(parser, ctx, &pkt, &pkt_size, data, left, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
       if (used < 0) break;
       data += used, left -= used;
-      if (pkt_size > 0) {
+      if (pkt_size > 2 && std::memcmp(pkt, "ID3", 3) == 0) {
+        // The parser gives the file's tag and the frame behind it, the encoder's notes, as one piece. The decoder
+        // refuses it with an error, and it holds no sound: 24 ms of silence.
+        REXLOG_INFO("BF music: {}: its tag is passed over", path.filename().string());
+      } else if (pkt_size > 0) {
         packet->data = pkt, packet->size = pkt_size;
         if (avcodec_send_packet(ctx, packet) == 0) take();
       }

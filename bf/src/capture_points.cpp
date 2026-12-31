@@ -48,6 +48,8 @@
 #include "capture_points.h"
 #include "comms.h"
 #include "ctf.h"
+#include <bf/reborn/flag_letters.h>  // ours: where the lettered flags lie, and the row for more than eight
+#include <bf/reborn/ctf_places.h>  // ours: the points of Wake Island and Iwo Jima that can be taken
 
 #if defined(BF_DEV_TOOLS)
 #include "dev_guest_memory.h"
@@ -86,14 +88,21 @@ constexpr uint32_t kRowCaller = 0x824580EC;      // sub_82457EE8: the row's flag
 constexpr uint32_t kWorldCaller = 0x8246FCE8;    // sub_8246F960: a marker in the world, its item in r31 (place +0x40)
 constexpr uint32_t kMinimapCaller = 0x824356FC;  // sub_824354B0: an icon on a map, its place at r28 - 0x30
 
-// The atlas: the game's flag pictures, and where their lettered copies go (its right hand side is empty from 394).
+// The atlas: the game's flag pictures, and where their lettered copies go (its right hand side is empty from 394; ours: the
+// places are in flag_letters.h, for eleven letters).
 constexpr int kAtlasW = 512, kAtlasH = 256, kFlag = 32;
 struct Texel {
   int x, y;
 };
 constexpr Texel kBig[3] = {{288, 130}, {328, 32}, {241, 212}};    // white (no owner), blue (friendly), red (enemy)
 constexpr Texel kSmall[3] = {{373, 58}, {352, 136}, {373, 72}};   // the maps' 20 x 14 ones, the same order
-constexpr Texel Lettered(int kind, int letter) { return {400 + kind * 36, letter * kFlag}; }
+namespace letters_at = bf::reborn::flag_letters;
+static_assert(kLetterCount >= letters_at::kLetters);  // the masks go on to Q
+constexpr int kMostFlags = 26;  // that a level can have; one without a letter of its own shows the game's plain flag
+constexpr Texel Lettered(int kind, int letter) {
+  if (letter < 0 || letter >= letters_at::kLetters) return kBig[kind];
+  return {letters_at::kPlaces[letter * 3 + kind].x, letters_at::kPlaces[letter * 3 + kind].y};
+}
 
 std::mutex g_mutex;
 std::vector<CapturePoint> g_points;  // the level's points as last read, lettered ones first in letter order
@@ -108,7 +117,7 @@ struct FlagState {
   bool blink = false;
   std::chrono::steady_clock::time_point seen{};
 };
-FlagState g_flag_state[kLetterCount];
+FlagState g_flag_state[kMostFlags];
 constexpr uint32_t kSmallFlagIcon = 0x89, kBlankX = 352, kBlankY = 116;  // the icons 0x89 white, 0x8A blue, 0x8B red
 
 // The minimap's icons as the game last drew them, by the game's own item (the pause menu's map).
@@ -216,7 +225,7 @@ void StoreRect(uint8_t* base, uint32_t out, float x0, float y0, float x1, float 
 
 // The flag state of a letter, if the game drew it in the last half second.
 bool FreshState(int letter, FlagState& out) {
-  if (letter < 0 || letter >= kLetterCount) return false;
+  if (letter < 0 || letter >= kMostFlags) return false;
   std::lock_guard lock(g_mutex);
   out = g_flag_state[letter];
   return out.kind >= 0 && std::chrono::steady_clock::now() - out.seen < std::chrono::milliseconds(500);
@@ -230,9 +239,25 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
   // Capture the Flag (ctf.cpp, D322): the Conquest points' flags are not the match's; each picture of one (the row,
   // the markers in the world, the maps) is the atlas's blank, as between two blinks. ctf_ui.cpp draws the two flags.
   if (ctf::HideConquestFlags()) {
+    // Ours: the crossed out flag that the game puts beside the name of a point which cannot be taken. At the other team's
+    // base it would say that there is nothing to fetch; the two flags' own marks are there (ctf_ui.cpp).
+    if (lr == kWorldCaller && bf::reborn::ctf_places::marks_base(base, r31)) {
+      StoreRect(base, out, float(kBlankX), float(kBlankY), float(kBlankX + 20), float(kBlankY + 20));
+      return;
+    }
     const bool flag = lr == kMinimapCaller ? (icon >= kSmallFlagIcon && icon <= kSmallFlagIcon + 2) || KindOf(kSmall, u, v) >= 0
                                            : KindOf(kBig, u, v) >= 0;
-    if (flag) {
+    // Ours: a level with a table of places (bf/reborn/ctf_places.h) has points that can be taken; those keep their flags.
+    bool free = false;
+    if (flag && bf::reborn::ctf_places::made()) {
+      const std::vector<CapturePoint> points = Points(base);
+      if (lr == kRowCaller) {
+        for (const CapturePoint& p : points) free = free || p.letter == int(r31);
+      } else if (const uint32_t at = lr == kWorldCaller ? r31 + 0x40 : r28 - 0x30; Plausible(at)) {
+        free = LetterAt(points, LoadF(base, at), LoadF(base, at + 8)) >= 0;
+      }
+    }
+    if (flag && !free) {
       StoreRect(base, out, float(kBlankX), float(kBlankY), float(kBlankX + 20), float(kBlankY + 20));
       return;
     }
@@ -244,7 +269,7 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
     int lettered = 0;
     for (const CapturePoint& p : points) lettered += p.letter >= 0;
     // The row as the points in letter order: only when it has one flag a point (else the game's own tally stays).
-    if (r28 != uint32_t(lettered) || r31 >= uint32_t(lettered) || lettered > kLetterCount) return;
+    if (r28 != uint32_t(lettered) || r31 >= uint32_t(lettered) || lettered > kMostFlags) return;
     for (const CapturePoint& p : points) {
       if (p.letter != int(r31)) continue;
       // The colour the game's own maps give the point now, and its blinking while it is being taken; without a map
@@ -266,7 +291,8 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
       }
       if (kind < 0) return;
       const Texel t = Lettered(kind, p.letter);
-      StoreRect(base, out, float(t.x), float(t.y), float(t.x + kFlag), float(t.y + kFlag));
+      // Ours: half a point in, so that nothing of the flag below comes in at the edge.
+      StoreRect(base, out, float(t.x) + 0.5f, float(t.y) + 0.5f, float(t.x + kFlag) - 0.5f, float(t.y + kFlag) - 0.5f);
     }
     return;
   }
@@ -274,9 +300,9 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
     const int kind = KindOf(kBig, u, v);
     if (!letters || kind < 0 || !Plausible(r31)) return;
     const int letter = LetterAt(Points(base), LoadF(base, r31 + 0x40), LoadF(base, r31 + 0x48));
-    if (letter < 0 || letter >= kLetterCount) return;
+    if (letter < 0 || letter >= kMostFlags) return;
     const Texel t = Lettered(kind, letter);
-    StoreRect(base, out, float(t.x), float(t.y), float(t.x + kFlag), float(t.y + kFlag));
+    StoreRect(base, out, float(t.x) + 0.5f, float(t.y) + 0.5f, float(t.x + kFlag) - 0.5f, float(t.y + kFlag) - 0.5f);  // (ours: half a point in, as above)
     return;
   }
   if (lr == kMinimapCaller) {
@@ -285,12 +311,12 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
     const int kind = KindOf(kSmall, u, v);
     if (!flag_icon && kind < 0) return;
     const int letter = LetterAt(Points(base), LoadF(base, r28 - 0x30), LoadF(base, r28 - 0x28));
-    if (letter < 0 || letter >= kLetterCount) return;
+    if (letter < 0 || letter >= kMostFlags) return;
     if (flag_icon) {  // what the game shows for this point now (also between two blinks, when the frame is blank)
       std::lock_guard lock(g_mutex);
       g_flag_state[letter] = {int(icon - kSmallFlagIcon), (blink & 0xFF) != 0, std::chrono::steady_clock::now()};
     }
-    if (!letters || kind < 0) return;
+    if (!letters || kind < 0 || letter >= letters_at::kLetters) return;
     // The maps draw a 20 x 14 flag: the part of the lettered copy around its flag with those proportions (30 x 21
     // texels, so the letter is sharper than a 20 x 14 picture of it could be).
     const Texel t = Lettered(kind, letter);
@@ -309,7 +335,7 @@ void NoteMapIcon(const uint8_t* base, uint32_t out, uint32_t item) {
   icon.x = LoadF(base, item - 0x30), icon.z = LoadF(base, item - 0x28);
   if (!std::isfinite(icon.x) || !std::isfinite(icon.z)) return;
   icon.color = Load32(base, item + 8);  // passed to the minimap's sprite draw (sub_8241FA58's r7) with the picture
-  icon.flag = x >= 396 || KindOf(kSmall, icon.u0, icon.v0) >= 0;
+  icon.flag = letters_at::place_of(x - 1, y - 5) >= 0 || KindOf(kSmall, icon.u0, icon.v0) >= 0;  // (the maps' part of a lettered one)
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(g_mutex);
   if (g_map_icons.size() > 512)
@@ -379,7 +405,7 @@ std::vector<CapturePoint> CapturePoints() {
   std::vector<CapturePoint> out = g_points;
   const auto now = std::chrono::steady_clock::now();
   for (CapturePoint& p : out) {
-    if (p.letter < 0 || p.letter >= kLetterCount) continue;
+    if (p.letter < 0 || p.letter >= kMostFlags) continue;
     const FlagState& s = g_flag_state[p.letter];
     if (s.kind >= 0 && now - s.seen < std::chrono::milliseconds(500)) p.shown = s.kind, p.contested = s.blink;
   }
@@ -413,7 +439,7 @@ std::vector<MapIcon> MapIcons() {
 }
 
 FlagRect LetteredFlag(int kind, int letter) {
-  const Texel t = Lettered(std::clamp(kind, 0, 2), std::clamp(letter, 0, kLetterCount - 1));
+  const Texel t = Lettered(std::clamp(kind, 0, 2), letter);
   return {t.x, t.y, kFlag, kFlag};
 }
 
@@ -480,11 +506,12 @@ int DrawFlagLetters(std::vector<uint8_t>& rgba, uint32_t width, uint32_t height,
   };
   int drawn = 0;
   for (int kind = 0; kind < 3; ++kind)
-    for (int letter = 0; letter < kLetterCount; ++letter) {
+    for (int letter = 0; letter < letters_at::kLetters; ++letter) {
       const Texel from = kBig[kind], to = Lettered(kind, letter);
-      for (int y = 0; y < kFlag * s; ++y)
-        std::memcpy(&rgba[(size_t(to.y * s + y) * aw + to.x * s) * 4],
-                    &rgba[(size_t(from.y * s + y) * aw + from.x * s) * 4], size_t(kFlag) * s * 4);
+      // The picture alone: the places overlap by their empty borders.
+      for (int y = letters_at::kFlagY0 * s; y < letters_at::kFlagY1 * s; ++y)
+        std::memcpy(&rgba[(size_t(to.y * s + y) * aw + (to.x + letters_at::kFlagX0) * s) * 4],
+                    &rgba[(size_t(from.y * s + y) * aw + (from.x + letters_at::kFlagX0) * s) * 4], size_t(letters_at::kFlagX1 - letters_at::kFlagX0) * s * 4);
       for (int y = 0; y < kLetterH * s; ++y)
         for (int x = 0; x < kLetterW * s; ++x) {
           uint8_t* px = &rgba[(size_t((to.y + kLetterY) * s + y) * aw + (to.x + kLetterX) * s + x) * 4];
@@ -518,6 +545,28 @@ REX_HOOK_RAW(sub_826A4E48) {
 #if defined(BF_DEV_TOOLS)
   if (bf1943::DevLog()) bf1943::DevNote(base, lr, icon, out, r31, r28, r25, r24, r7, ctx.r3.u32 != 0);
 #endif
+  // Ours: the game lays the row out for five points: the first at its place, the next each a fifth of the width on, with
+  // fewer points the steps are wider, but the first keeps its place, so one or two flags hang to the left. In Capture the
+  // Flag on Wake Island and Iwo Jima the row goes to the middle of its five.
+  if (lr == bf1943::kRowCaller && r31 == 0 && r28 >= 1 && r28 < 5 && bf1943::ctf::HideConquestFlags() &&
+      bf::reborn::ctf_places::made()) {
+    const double width = ctx.f29.f64 * r28;
+    ctx.f31.f64 = double(float(ctx.f31.f64 + width * 0.4 - ctx.f29.f64 * (r28 - 1) / 2));
+  }
+  // The one flag of Air Superiority on every map, the Coral Sea included: the middle between the two ticket bars (TekRantGaming, 31
+  // December 2026). The middle of the game's five is 5 points left of it.
+  if (lr == bf1943::kRowCaller && r31 == 0 && r28 == 1)
+    ctx.f31.f64 = (bf::reborn::flag_letters::kRowLeft + bf::reborn::flag_letters::kRowRight) / 2 + 0.5;  // (the picture is half a point left in its place)
+  // More than the eight flags that a map of the original's size has (Large Conquest): the whole row as wide as the ticket bars,
+  // smaller and in groups of five. r27 holds the size of the next flag (two floats), 92(r1) its height on the screen.
+  if (lr == bf1943::kRowCaller && r28 > 8 && r28 <= uint32_t(bf1943::kMostFlags) && r31 < r28) {
+    const auto at = bf::reborn::flag_letters::row(int(r31), int(r28));
+    ctx.f31.f64 = double(at.x + at.size / 2);  // (the game takes the middle of the picture)
+    uint32_t size;
+    std::memcpy(&size, &at.size, 4);
+    ctx.r27.u64 = uint64_t(size) << 32 | size;
+    bf1943::StoreF(base, ctx.r1.u32 + 92, 94.0f + (32.0f - at.size) / 2);
+  }
   if (lr == bf1943::kWorldCaller) bf1943::SquadColorsWorldMarker(base, r31);  // a squad mate's, on every frame
   if (ctx.r3.u32 != 0 && (lr == bf1943::kRowCaller || lr == bf1943::kWorldCaller || lr == bf1943::kMinimapCaller)) {
     bf1943::Letter(base, lr, icon, r7, out, r31, r28);

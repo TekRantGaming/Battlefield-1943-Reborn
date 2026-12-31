@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -30,8 +31,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <d3d12.h>
-#include <dxgi1_6.h>
 #endif
 
 // The graphics device choice, the game's own cvars again (as v0.10's SDK had them: -1 automatic). Under SDK v0.11 the
@@ -40,7 +39,6 @@
 // a fresh install), the high-performance GPU was never chosen on hybrid laptops, the choice's write was refused, and
 // NativeXRenderer forced device 0 (device.cpp, D161) in place of DiligentCore's discrete-first choice.
 REXCVAR_DEFINE_INT32(vulkan_device, -1, "GPU", "Vulkan device index (-1 for auto selection)");
-REXCVAR_DEFINE_INT32(d3d12_adapter, -1, "GPU", "Direct3D 12 adapter index (-1 for auto selection)");
 
 namespace bf1943 {
 namespace {
@@ -59,7 +57,7 @@ std::string List(const std::vector<Candidate>& list) {
   return out;
 }
 
-// d3d12_adapter / vulkan_device: -1 is automatic; anything else the player (or a test) asked for.
+// vulkan_device: -1 is automatic; anything else the player (or a test) asked for.
 bool PlayerChose(const char* cvar, int* value) {
   *value = rex::cvar::Query<int32_t>(cvar);
   return *value != -1;
@@ -75,83 +73,15 @@ void Apply(const char* cvar, const char* api_name, const std::vector<Candidate>&
   }
   const Candidate* c = gpu_choice::Find(list, chosen);
   if (!c) {
-    REXLOG_WARN("BF GPU: {}: no suitable adapter found; the SDK chooses. Adapters: {}", api_name, List(list));
+    REXLOG_WARN("BF GPU: {}: no suitable adapter found; the renderer chooses. Adapters: {}", api_name, List(list));
     return;
   }
-  // The SDK tries index 0 first anyway: only a different choice needs the cvar (single-GPU PCs keep
+  // The first card is taken anyway: only a different choice needs the cvar (single-GPU PCs keep
   // exactly the old path).
   if (chosen > 0) rex::cvar::SetFlagFromCommandLine(cvar, std::to_string(chosen));
   REXLOG_INFO("BF GPU: {}: {} (index {}, high performance){}; adapters: {}", api_name, c->name, chosen,
-              chosen > 0 ? "" : " (the SDK's default)", List(list));
+              chosen > 0 ? "" : " (the first card)", List(list));
 }
-
-#if defined(_WIN32)
-std::string Narrow(const wchar_t* w) {
-  std::string out;
-  for (; *w; ++w) out += *w < 128 ? char(*w) : '?';
-  return out;
-}
-
-void ChooseD3D12() {
-  std::vector<Candidate> list;
-  std::vector<LUID> luids;
-  IDXGIFactory1* factory = nullptr;
-  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
-    REXLOG_WARN("BF GPU: Direct3D 12: no DXGI factory; the SDK chooses");
-    return;
-  }
-  for (UINT i = 0;; ++i) {
-    IDXGIAdapter1* a = nullptr;
-    if (factory->EnumAdapters1(i, &a) != S_OK) break;
-    DXGI_ADAPTER_DESC1 d{};
-    if (SUCCEEDED(a->GetDesc1(&d))) {
-      Candidate c;
-      c.index = int(i);
-      c.name = Narrow(d.Description);
-      c.local_memory = d.DedicatedVideoMemory;
-      c.software = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || gpu_choice::IsBasicRender(d.VendorId, d.DeviceId, c.name);
-      list.push_back(c);
-      luids.push_back(d.AdapterLuid);
-    }
-    a->Release();
-  }
-  IDXGIFactory6* factory6 = nullptr;
-  if (SUCCEEDED(factory->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&factory6)))) {
-    for (UINT r = 0;; ++r) {
-      IDXGIAdapter1* a = nullptr;
-      if (factory6->EnumAdapterByGpuPreference(r, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1),
-                                               reinterpret_cast<void**>(&a)) != S_OK)
-        break;
-      DXGI_ADAPTER_DESC1 d{};
-      if (SUCCEEDED(a->GetDesc1(&d)))
-        for (size_t k = 0; k < luids.size(); ++k)
-          if (luids[k].LowPart == d.AdapterLuid.LowPart && luids[k].HighPart == d.AdapterLuid.HighPart &&
-              list[k].preference < 0)
-            list[k].preference = int(r);
-      a->Release();
-    }
-    factory6->Release();
-  }
-  // Test only the candidates in choice order (the SDK's provider needs feature level 11_0), so a
-  // driver we will not use is not loaded.
-  int chosen = -1;
-  for (;;) {
-    chosen = gpu_choice::Choose(list);
-    if (chosen < 0) break;
-    IDXGIAdapter1* a = nullptr;
-    bool ok = false;
-    if (factory->EnumAdapters1(UINT(chosen), &a) == S_OK) {
-      ok = SUCCEEDED(D3D12CreateDevice(a, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr));
-      a->Release();
-    }
-    if (ok) break;
-    for (auto& c : list)
-      if (c.index == chosen) c.usable = false;
-  }
-  factory->Release();
-  Apply("d3d12_adapter", "Direct3D 12", list, chosen);
-}
-#endif
 
 // The Vulkan devices as the system's loader lists them, once per process (the GPU choice and the recommended settings
 // share the list: one Vulkan instance at a start, as before).
@@ -264,7 +194,7 @@ const VulkanList& ListVulkan() {
 void ChooseVulkan() {
   const VulkanList& list = ListVulkan();
   if (!list.listed) {
-    REXLOG_WARN("BF GPU: Vulkan: {}; the SDK chooses", list.why);
+    REXLOG_WARN("BF GPU: Vulkan: {}; the renderer chooses", list.why);
     return;
   }
   Apply("vulkan_device", "Vulkan", list.candidates, gpu_choice::Choose(list.candidates));
@@ -284,11 +214,11 @@ bool GameVulkanGpu(int player_choice, VulkanGpu* out) {
   return false;
 }
 
+void ListGpusAhead() {
+  std::thread([] { ListVulkan(); }).detach();
+}
+
 void PreferHighPerformanceGpu(GpuApi api) {
-#if defined(_WIN32)
-  static std::once_flag d3d12_once;
-  if (api == GpuApi::kD3D12) std::call_once(d3d12_once, ChooseD3D12);
-#endif
   static std::once_flag vulkan_once;
   if (api == GpuApi::kVulkan) std::call_once(vulkan_once, ChooseVulkan);
 }

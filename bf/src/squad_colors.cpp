@@ -28,6 +28,8 @@
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL_thread.h>
+
 #include "capture_points.h"
 #include "colour_vision.h"
 #include "dev_guest_memory.h"
@@ -222,12 +224,26 @@ void Scan(uint8_t* base, int target, uint32_t used) {
   Words(target, false, squad_to), Words(target, true, player_to);
   const uint32_t flash_to = kColours[target].flash;
   int squad = 0, player = 0, flash = 0, team = 0, team_flash = 0;
+  uint64_t read = 0;  // bytes
   // Colour vision (colour_vision.h): the friendly and enemy colours too, the palette's or back to the game's.
   const bf1943::cv::TeamSwap team_swap = bf1943::cv::TeamSwapNow();
+  // Ours: the first byte of every word that can begin one of these colours (the floats' 0x3E and 0x3F, the Flash words'
+  // 0xFF and 0x00), and whether a zero word can. All other words cost one look, and that is nearly all of the memory.
+  bool begins[256] = {}, zero_begins = false;
+  begins[0x00] = begins[0xFF] = true;
+  for (int i = 0; i < known.n; ++i) begins[known.words[i][0] >> 24] = true, zero_begins |= known.words[i][0] == 0;
+  for (int i = 0; i < known.flashes; ++i) zero_begins |= known.flash[i] == 0;
+  for (int i = 0; i < team_swap.n; ++i) {  // SwapTeamAt takes a colour that is up to 0.0006 off
+    const float least = std::max(0.0f, team_swap.from[i][0] - 0.001f), most = team_swap.from[i][0] + 0.001f;
+    for (uint32_t b = Bits(least) >> 24; b <= Bits(most) >> 24; ++b) begins[b] = true;
+    zero_begins |= least == 0.0f;
+  }
   // One writable range of guest memory [start, end): every copy of a known colour in it made the chosen one's.
   auto scan_range = [&](uint64_t start, uint64_t end) {
+    read += end - start;
     for (uint64_t p = start; p + 12 <= end; p += 4) {
       const uint32_t at = uint32_t(p);
+      if (const uint32_t first = Load32(base, at); !begins[first >> 24] || (first == 0 && !zero_begins)) continue;
       if (const int t = bf1943::cv::SwapTeamAt(base, at, team_swap)) {
         ++(t == 1 ? team : team_flash);
         continue;
@@ -254,18 +270,30 @@ void Scan(uint8_t* base, int target, uint32_t used) {
     }
   };
 #if defined(_WIN32)
-  for (uint64_t a = 0x00010000; a < 0x100000000ull;) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (!VirtualQuery(base + a, &mbi, sizeof(mbi))) break;
-    const uint64_t start = std::max<uint64_t>(uint64_t(static_cast<const uint8_t*>(mbi.BaseAddress) - base), a);
-    const uint64_t end = std::min<uint64_t>(start + mbi.RegionSize, 0x100000000ull);
-    const bool image = start >= 0x80000000ull && start < 0xA0000000ull;
-    const bool writable = mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY);
-    if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && writable && !image)
-      scan_range(start, end);
-    if (end <= a) break;
-    a = end;
-  }
+  // Ours: only what the game holds, and its physical memory once, as Linux reads it below. Every committed page of the
+  // guest's 4 GB is far more: all 512 MB of physical memory, three times. Reading that took 4 s of a processor at each
+  // level's start, gave memory to 160 MB that the game never touched, and put 1.2 GB on top of what Windows shows.
+  uint64_t asked_to = 0;  // the end of the region that Windows was last asked about
+  bool writable = false;
+  auto scan_writable = [&](uint64_t a, uint64_t to) {
+    while (a < to) {
+      if (a >= asked_to) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(base + a, &mbi, sizeof(mbi))) break;
+        asked_to = uint64_t(static_cast<const uint8_t*>(mbi.BaseAddress) - base) + mbi.RegionSize;
+        const bool image = a >= 0x80000000ull && a < 0xA0000000ull;
+        writable = mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && !image &&
+                   (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY));
+      }
+      const uint64_t end = std::min(asked_to, to);
+      if (writable) scan_range(a, end);
+      a = end;
+    }
+  };
+  std::vector<bf::reborn::GuestRange> held;
+  if (auto* state = rex::system::kernel_state(); state && state->memory()) held = bf::reborn::held_memory(*state->memory());
+  for (const auto& [from, to] : held) scan_writable(from, to);
+  if (held.empty()) scan_writable(0x00010000, 0x100000000ull);
 #else
   // Linux (ally-0486): the process's mappings (/proc/self/maps) inside the guest's 4 GB, read and write, outside the
   // image; the same ranges VirtualQuery gives on Windows (pages held read-only for the renderer's write watch are
@@ -318,9 +346,9 @@ void Scan(uint8_t* base, int target, uint32_t used) {
   }
 #endif
   REXLOG_INFO("BF HUD: the squad's colour made {} in {} places and {} of the Flash HUD's, the player's in {}, the "
-              "team colours (friendly #{:06X}, enemy #{:06X}) in {} and {} of the Flash HUD's, in {:.0f} ms",
+              "team colours (friendly #{:06X}, enemy #{:06X}) in {} and {} of the Flash HUD's, in {:.0f} ms ({} MB read)",
               kColours[target].value, squad, flash, player, team_swap.to_rgb[0], team_swap.to_rgb[1], team, team_flash,
-              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read >> 20);
 }
 
 // A client player's soldier's feet as they are now (its soldier at +0x138, its vtable 0x82007518, its feet at +0x3D0;
@@ -439,6 +467,9 @@ void SquadColorsTick(uint8_t* base) {
   if (changed) REXLOG_INFO("BF HUD: Squad colour changed to {} in the match", kColours[target].value);
   g_scanning = true;
   std::thread([base, target, used] {
+    // Ours: below the game's threads. It reads 380 MB in 0.3 s, a second or two after the player stands in the world, and on
+    // a PC with few processors the game stood still for up to four pictures of 50 to 140 ms.
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
     Scan(base, target, used);
     g_scanning = false;
   }).detach();

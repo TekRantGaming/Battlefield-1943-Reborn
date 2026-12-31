@@ -10,6 +10,8 @@
 #include <map>
 #include <set>
 
+#include <bf/reborn/player_file.h>  // ours: to_the_disk
+
 #include "update_sha256.h"
 
 namespace bf1943::update {
@@ -26,9 +28,25 @@ void Note(const Log& log, const std::string& line) {
   if (log) log(line);
 }
 
+// Ours: the names that an old copy can have, more than one: a game that ended and cannot leave, since a graphics driver keeps
+// one of its threads, holds the copy of the update before until the PC starts again, and nothing can take that one's place.
+constexpr const char* kOldNames[] = {".old", ".old2", ".old3"};
+
+bool InFolderItself(const std::string& rel) { return rel.find('/') == std::string::npos; }
+
 fs::path WithSuffix(fs::path p, const char* suffix) {
   p += suffix;
   return p;
+}
+
+// The first of them that is free, or that is freed here.
+fs::path OldCopy(const fs::path& p) {
+  std::error_code ec;
+  for (const char* name : kOldNames) {
+    const fs::path old = WithSuffix(p, name);
+    if (!fs::exists(old, ec) || fs::remove(old, ec)) return old;
+  }
+  return WithSuffix(p, kOldNames[0]);
 }
 
 // Removes `dir` and its parents up to (not including) `root` while they are empty.
@@ -225,33 +243,36 @@ InstallResult InstallFiles(const fs::path& src_root, const fs::path& dst_root, c
       return {Outcome::kWrite, rel, why};
     }
     staged.push_back(tmp);
+    // Ours: Windows writes a file seconds after a program did, so a PC whose power goes in between has one of the right size
+    // that is full of zeros. The program and its libraries, which lie in the folder itself, are on the disk before they take
+    // their names, and their names before the old ones go: there is always one that starts. It looks after the others itself
+    // (update.cpp, Finish). 80 MB: 0.1 to 1.5 s on an SSD, a few seconds on a hard disk, behind the page that says so.
+    if (InFolderItself(rel)) bf::reborn::to_the_disk(tmp);
   }
   // 2. Swap, with undo.
   struct Swapped {
-    fs::path dst;
-    bool had_old;
+    fs::path dst, old;  // old: empty when there was none
   };
   std::vector<Swapped> done;
   auto undo = [&] {
     for (auto it = done.rbegin(); it != done.rend(); ++it) {
-      const fs::path old = WithSuffix(it->dst, ".old");
       std::error_code e;
       fs::remove(it->dst, e);
       if (e) {  // cannot happen for a file just put there, but never lose the old one: move the new aside
         fs::rename(it->dst, WithSuffix(it->dst, ".undo"), e);
       }
-      if (it->had_old) {
-        fs::rename(old, it->dst, e);
+      if (!it->old.empty()) {
+        fs::rename(it->old, it->dst, e);
         if (e) Note(log, "install: UNDO could not put back " + Utf8(it->dst) + ": " + e.message());
       }
     }
     unstage();
   };
   for (size_t i = 0; i < paths.size(); ++i) {
-    const fs::path dst = PathOf(dst_root, paths[i]), tmp = staged[i], old = WithSuffix(dst, ".old");
+    const fs::path dst = PathOf(dst_root, paths[i]), tmp = staged[i];
     const bool had = fs::exists(dst, ec);
+    const fs::path old = had ? OldCopy(dst) : fs::path();
     if (had) {
-      if (fs::exists(old, ec)) fs::remove(old, ec);  // a copy an earlier update left (a later start removes them)
       fs::rename(dst, old, ec);
       if (ec) {
         Note(log, "install: " + paths[i] + " is in use (" + ec.message() + "): undoing the update");
@@ -269,11 +290,13 @@ InstallResult InstallFiles(const fs::path& src_root, const fs::path& dst_root, c
       undo();
       return {Outcome::kInUse, paths[i], {}};
     }
-    done.push_back({dst, had});
+    done.push_back({dst, old});
   }
+  for (const auto& rel : paths)
+    if (InFolderItself(rel)) bf::reborn::name_to_the_disk(PathOf(dst_root, rel));
   // 3. The old copies (in use ones stay for the next start).
   for (const auto& d : done)
-    if (d.had_old) fs::remove(WithSuffix(d.dst, ".old"), ec);
+    if (!d.old.empty()) fs::remove(d.old, ec);
   Note(log, "install: " + std::to_string(paths.size()) + " files installed");
   return {};
 }
@@ -307,7 +330,7 @@ std::vector<std::string> RetireFiles(const fs::path& root, const Manifest& retir
     }
     if (!fs::remove(p, ec)) {  // in use: renamed, so a later start removes it (RemoveOldCopies)
       std::error_code e;
-      fs::rename(p, WithSuffix(p, ".old"), e);
+      fs::rename(p, OldCopy(p), e);
       if (e) {
         Note(log, "retire: could not remove " + rel + ": " + ec.message());
         continue;
@@ -322,12 +345,15 @@ std::vector<std::string> RetireFiles(const fs::path& root, const Manifest& retir
   return removed;
 }
 
-void RemoveOldCopies(const fs::path& root, const Manifest& m) {
+int RemoveOldCopies(const fs::path& root, const Manifest& m) {
   std::error_code ec;
-  for (const auto& f : m.files) {
-    const fs::path old = WithSuffix(PathOf(root, f.path), ".old");
-    if (fs::is_regular_file(old, ec)) fs::remove(old, ec);
-  }
+  int left = 0;
+  for (const auto& f : m.files)
+    for (const char* name : kOldNames) {
+      const fs::path old = WithSuffix(PathOf(root, f.path), name);
+      if (fs::is_regular_file(old, ec) && !fs::remove(old, ec)) ++left;
+    }
+  return left;
 }
 
 SourceResult InstallFromSource(const fs::path& src_root, const fs::path& dst_root, const Manifest& m,
@@ -361,7 +387,8 @@ std::vector<std::string> Unlisted(const fs::path& root, const Manifest& m, const
     const std::string rel = Utf8(fs::relative(it->path(), root, ec));
     const std::string key = Lower(rel);
     if (keep(rel) || key == kFilesList || listed.count(key)) continue;
-    if (key.size() > 4 && key.compare(key.size() - 4, 4, ".old") == 0) continue;
+    if (std::any_of(std::begin(kOldNames), std::end(kOldNames), [&](std::string_view name) { return key.ends_with(name); }))
+      continue;
     out.push_back(rel);
   }
   std::sort(out.begin(), out.end());

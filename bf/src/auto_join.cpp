@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cmath>
 
+#include <bf/reborn/exports.h>
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/input/mnk/mnk_input_driver.h>
@@ -35,6 +36,8 @@
 #include <rex/system/kernel_state.h>
 
 #include "world_sync.h"
+#include <bf/reborn/menu_scene.h>
+#include <bf/reborn/split_screen.h>
 #include "input_device.h"  // the rumble stop at a switch to the keyboard and mouse
 #include "diagnostics.h"  // the log's scene: the end of round screen
 #include "capture_points.h"
@@ -68,6 +71,8 @@
 
 REXCVAR_DEFINE_BOOL(bf_skip_loading_complete, true, "BF1943",
                     "After a join, the game's Loading complete goes straight on to the deploy screen (its own Start)");
+REXCVAR_DEFINE_BOOL(bf_fast_hidden_menu, true, "BF1943",
+                    "Behind our launcher and the joining page the game's own menu passes quickly");
 REXCVAR_DEFINE_BOOL(bf_join_open_squad, false, "BF1943",
                     "Entering a match joins an open squad (the game's Start in open squad at Loading complete)");
 
@@ -81,6 +86,13 @@ std::atomic<int64_t> g_local_in_world_since{0};
 // Levels the game has finished loading in this run (its gameIsReady, a join's and each change of the server's level):
 // the benchmark knows its next scene's level is in (benchmark.cpp).
 std::atomic<uint64_t> g_level_loads{0};
+// Ours: a level is in and is played. Only then may the game shake the controller (input_settings.cpp).
+std::atomic<bool> g_level_in{false};
+void NoteLevelIn(bool in) {
+  if (g_level_in.exchange(in) && !in) bf1943::input_device::StopRumble();
+}
+// Ours: since when the server's next level loads, in ticks of the steady clock; 0 while none does.
+std::atomic<int64_t> g_next_level_since{0};
 }  // namespace bf1943
 namespace bf1943 {
 
@@ -123,6 +135,7 @@ void ShowPauseMenu();
 void PressBf(const std::vector<uint16_t>& presses);
 bool OnlineBackendSwitchedLately();  // online_services.cpp: a backend switch (or its sign in) in the last 20 s
 bool OnlineBackendReady();           // online_services.cpp: signed in again since the last switch
+bool OnlineConnected();              // ours: the connection to the match's backend stands
 double OnlineBackendSignInWait(int64_t* mark);  // online_services.cpp: seconds a switch has waited for its sign in
 bool GameDialogsOpen();              // below: one of the game's dialogs is up (its numDialogs)
 bool GameMenuPassing();
@@ -137,15 +150,15 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 PPCFunc* RuntimeExport(const char* name) {
-#if defined(_WIN32)
-  static HMODULE runtime = bf1943::SdkModule("rexkernel");  // v0.11: the kernel and XAM exports (__imp__*) are rexkernel's
-  return reinterpret_cast<PPCFunc*>(GetProcAddress(runtime, name));
-#else
-  return reinterpret_cast<PPCFunc*>(dlsym(RTLD_NEXT, name));
-#endif
+  return ::bf::reborn::original_export(name);
 }
 
-constexpr uint16_t kStart = 0x0010, kA = 0x1000;
+constexpr uint16_t kStart = 0x0010, kA = 0x1000, kB = 0x2000;
+
+// The film of the game's menu (30 pictures a second) passes faster than the clock behind our pages, by at most this
+// many pictures in a stage: the films and the title at the start, then each step of the sign in and the join. A wait of
+// the film's own for a server so stays almost as long as it was.
+constexpr int kFilmAheadAtStart = 600, kFilmAhead = 120, kFilmInAFrame = 8;
 
 enum class Stage { kBoot, kTitleDone, kAtMenu, kOnline, kQuickMatch, kInGame, kFailed, kReturning };
 
@@ -153,6 +166,9 @@ struct Driver {
   std::mutex mutex;
   Stage stage = Stage::kBoot;
   Clock::time_point stage_at = Clock::now(), press_until, next_press;
+  uint64_t film = 0;                  // the pictures of the game's menu film that have passed (NoteFilmPicture)
+  uint64_t stage_film = 0;            // and when this stage began
+  int film_ahead = kFilmAheadAtStart;  // how many it may still be ahead of the clock in this stage
   uint16_t press = 0;
   int step = 0, tries = 0;
   std::string server;
@@ -177,6 +193,8 @@ struct Driver {
   bool player_ok = false;            // the player's own A on BF's autosave notice (the sign in's A)
   int dialogs = 0;                    // the game's dialogs open now (its menu's numDialogs command)
   Clock::time_point dialog_at{};      // when the first of them opened
+  Clock::time_point online_at{};      // ours: when the game's menu said last that it is online (presenceConnected)
+  uint64_t dialog_film = 0;           // the film's picture then
   int notice_presses = 0;             // our A presses on the autosave notice in this start
   Clock::time_point notice_at{};      // the last of them
   int64_t login_switch = 0;           // the backend switch whose sign in we asked the game for (its mark)
@@ -186,6 +204,10 @@ struct Driver {
   Clock::time_point ended_at;
   std::deque<std::string> flash_calls;  // ActionScript calls to make, from the next pad read
   uint32_t ui = 0;                      // the UI object, from the game's own calls
+  // Ours: a match that nobody asked for begins behind our menu (a press of ours reached the game's Quick Match). It is left
+  // as soon as its level is in, and a join waits for that: the game takes no other server meanwhile.
+  bool stray = false, stray_loads = false, stray_leaves = false;
+  Clock::time_point stray_at{}, stray_next{};
 } g;
 
 std::atomic<bool> g_walking{false};  // pressing buttons for the player (signing in, joining)
@@ -210,11 +232,31 @@ bool AutoTest() {
 
 void Enter(Stage s) {
   g.stage = s;
+  if (s != Stage::kInGame) NoteLevelIn(false), g_next_level_since.store(0);
   g.stage_at = Clock::now();
+  g.stage_film = g.film, g.film_ahead = kFilmAhead;
   g.step = 0;
   g.tries = 0;
   g.notice_presses = 0;
   REXLOG_INFO("BF menu driver: stage {}", static_cast<int>(s));
+}
+
+// Ours: the match that nobody asked for (g.stray). Under the lock.
+bool AtOurMenu() { return !EditorApp() && (g.stage == Stage::kAtMenu || g.stage == Stage::kReturning || g.stage == Stage::kFailed); }
+void StrayBegins(bool loads) {
+  if (g.stray ? !loads || g.stray_loads : !AtOurMenu()) return;
+  if (!g.stray) g.stray_leaves = false;
+  g.stray = true, g.stray_loads = loads, g.stray_at = Clock::now();
+  REXLOG_WARN("BF menu driver: the game {} behind our menu, and nobody asked for it: it is left", loads ? "loads a match" : "looks for a match");
+}
+void StrayEnds(const char* why) {
+  g.stray = g.stray_loads = g.stray_leaves = false;
+  g.seen_query = g.seen_loading = g.seen_ready = false;
+  REXLOG_INFO("BF menu driver: the match that nobody asked for is over: {}", why);
+  if (g.stage != Stage::kOnline) return;
+  g.stage_at = Clock::now(), g.stage_film = g.film, g.tries = 0;  // the join that waited for it
+  g.flash_calls.push_back("_root.exitMainMenu");
+  g.flash_calls.push_back("_root.enterMainMenu");
 }
 
 void Press(uint16_t buttons, int ms = 300) {
@@ -224,10 +266,19 @@ void Press(uint16_t buttons, int ms = 300) {
 
 double Since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
+// The same for a step that waits for the menu's film: the seconds of the film where it passes quickly.
+double SinceInFilm(Clock::time_point t, uint64_t picture) { return std::max(Since(t), double(g.film - picture) / 30); }
+
 uint16_t Step() {
   std::lock_guard<std::mutex> lock(g.mutex);
   const auto now = Clock::now();
-  if (g.seen_loading && (g.stage == Stage::kOnline || g.stage == Stage::kQuickMatch)) {
+  // Its level is in: the game takes no Exit Game before its Loading complete is answered, so that first. Then until it goes.
+  if (g.stray && g.stray_leaves && now >= g.stray_next) {
+    g.flash_calls.push_back(g.stray_next == Clock::time_point{} ? "cmd:enterInGame|" : "cmd:doExitLevel|");
+    g.stray_next = now + std::chrono::milliseconds(1500);
+  }
+  if (g.stray && Since(g.stray_at) > (g.stray_loads ? 60 : 15)) StrayEnds(g.stray_loads ? "nothing came of its load" : "it found none");
+  if (!g.stray && g.seen_loading && (g.stage == Stage::kOnline || g.stage == Stage::kQuickMatch)) {
     Enter(Stage::kInGame);
     g_walking = false;
   }
@@ -260,7 +311,7 @@ uint16_t Step() {
   // The map editor app spawns its soldier itself as each of its levels loads (after every build too): the editor comes
   // on at once, with nothing for the person to press on the spawn screen.
   if (g.stage == Stage::kInGame && g.seen_ready && !g.spawning && !pause_test && (AutoTest() || EditorApp() || benchmark::WantsSpawn()) && !player_spawn &&
-      (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > 4.0)) {
+      (Since(g.last_load_update) > 1.0 || Since(g.ready_at) > (bf::reborn::menu_scene::mine() ? 0.3 : 4.0))) {  // ours: 0.3
     g.spawning = true;
     g.spawn_at = now;
     // BF_SPAWN_PRESSES (dev builds, tests): the spawn screen's presses instead, buttons separated by commas (a, b, up,
@@ -278,7 +329,7 @@ uint16_t Step() {
       const uint16_t button = b == "b" ? 0x2000 : b == "y" ? 0x8000 : b == "x" ? 0x4000 : b == "up" ? 0x0001
                               : b == "down" ? 0x0002 : b == "left" ? 0x0004 : b == "right" ? 0x0008
                               : b == "lsr" ? 0x0400 : b == "lsl" ? 0x0800 : kA;
-      g.script.push_back({i ? 2.0 : 0.5, button});
+      g.script.push_back({bf::reborn::menu_scene::mine() ? (i ? 0.8 : 0.1) : i ? 2.0 : 0.5, button});
       pos = comma + 1;
     }
     g.script_at = now;
@@ -393,6 +444,16 @@ uint16_t Step() {
     Press(kA), g.next_press = now + std::chrono::seconds(1);
     REXLOG_INFO("BF menu driver: the backend switch's lost connection notice taken away ({} dialog(s) open)", g.dialogs);
   }
+  // Ours: with no server the game's sign in fails every 16 s, and its notice (Retry or Cancel) opens over its menu. Before
+  // the training is picked the A below answers it. Once it is picked (kInGame at once, the game says that it loads) nobody
+  // did: the game loads nothing before the answer, behind our page the player saw no notice for some 10 s, and then had to
+  // answer one that they never asked for (26 December 2026: 5 of 5 picks in that second, no load in 32 and in 72 s). So
+  // its Cancel goes for them, again after 2 s while a notice is up, and only until the level's loading screen.
+  if (g.stage == Stage::kInGame && g.server == "Tutorial" && !g.load_screen && g.dialogs > 0 && Since(g.dialog_at) > 0.5 &&
+      now >= g.next_press) {
+    Press(kB), g.next_press = now + std::chrono::seconds(2);
+    REXLOG_INFO("BF menu driver: the game's notice in front of the training: its Cancel ({} dialog(s) open)", g.dialogs);
+  }
   // A backend switch that found no connection to end (online_services.cpp OnlineBackendSignInWait: the game was not
   // signed in, offline or after a LAN match): 8 s on with no Theater (a switch that ended live connections has it in
   // about 3 s), the game is asked to sign in as its own sign in notice's A asks it (presenceRequestOnline 1, then
@@ -410,7 +471,9 @@ uint16_t Step() {
     // asks again by itself, and a second ask while one sign in ran signed in twice and froze the join's load (run fix1:
     // "CmTest" in, out, "CmTest2" in, then no frame for 21 s). Never within 16 s of any sign in asked (ours or the
     // game's menu's own).
-    if (waited > 8 && g.login_asks < 6 && (g.stage == Stage::kAtMenu || g.stage == Stage::kFailed) &&
+    // Ours: of a split screen's further games one that has no connection left to end asks at once: the first player loads already.
+    const double least = bf::reborn::split_screen::second() && !OnlineConnected() ? 1 : 8;
+    if (waited > least && g.login_asks < 6 && (g.stage == Stage::kAtMenu || g.stage == Stage::kFailed) &&
         Since(g.login_cmd_at) > 16 && Since(g.notice_at) > 16 && (g.login_asks == 0 || Since(g.login_at) > 16)) {
       ++g.login_asks, g.login_at = now;
       g.flash_calls.push_back("cmd:presenceRequestOnline|1");
@@ -420,6 +483,15 @@ uint16_t Step() {
     }
   }
   switch (g.stage) {
+#if defined(BF_DEV_TOOLS)
+    case Stage::kAtMenu: {
+      // BF_DEV_STRAY=<s> (tests): so long after a match the game's Quick Match is asked for, as nobody did.
+      static const double after = [] { const char* v = std::getenv("BF_DEV_STRAY"); return v ? std::atof(v) : 0; }();
+      static bool sent = false;
+      if (after > 0 && !sent && g.exit_chosen && Since(g.stage_at) > after) sent = true, g.flash_calls.push_back("cmd:startQuickMatch|1");
+      break;
+    }
+#endif
     case Stage::kReturning:
       // A kick or a lost connection leaves a notice over BF's online menu: A dismisses it (one A only, the next one
       // would start a Quick Match, run pz12). Then BF's list is emptied again.
@@ -427,7 +499,11 @@ uint16_t Step() {
       // which our menu covered (run rot1mapb; its UI sends no event for it, run kicktrace1).
       if (g.step == 0 && (g.lost || g.disconnect_reason != 0 || !g.exit_chosen) && Since(g.stage_at) > 5)
         Press(kA), g.step = 1;
-      else if (Since(g.stage_at) > 10) {
+      // Ours: Exit Game leaves no notice, and the game's menu is up and online again a second or two later. It says so
+      // itself. The ten seconds are for the other ways out.
+      else if (Since(g.stage_at) > 10 ||
+               (REXCVAR_GET(bf_fast_hidden_menu) && g.exit_chosen && !g.lost && g.disconnect_reason == 0 &&
+                g.dialogs == 0 && g.online_at > g.stage_at && Since(g.online_at) > 0.3 && OnlineBackendReady())) {
         g.lost = false;
         // BF's own list stays (our list is drawn over it, and its rows are pressed for the player).
         Enter(Stage::kAtMenu);
@@ -443,7 +519,8 @@ uint16_t Step() {
       // name is chosen, and the sign in goes on by itself: Play then finds BF's online menu up.
       if (g.seen_settings) Enter(Stage::kTitleDone), g_walking = AutoTest() || LauncherLetsGameSignIn();
       else if ((AutoTest() || LauncherLetsGameSignIn()) && now >= g.next_press)
-        Press(kStart), g.next_press = now + std::chrono::milliseconds(500);
+        Press(kStart, REXCVAR_GET(bf_fast_hidden_menu) ? 100 : 300),
+            g.next_press = now + std::chrono::milliseconds(REXCVAR_GET(bf_fast_hidden_menu) ? 200 : 500);
 #if defined(BF_DEV_TOOLS)
       else if (const char* v = std::getenv("BF_PLAYER_START"); v && *v) {
         // BF_PLAYER_START=<s>,<s>... (tests of the start): Start at those seconds after the driver began, as the
@@ -473,7 +550,9 @@ uint16_t Step() {
         REXLOG_INFO("BF menu driver: test press of A on the autosave notice, as the player's");
       }
 #endif
-      if (g.step < 3 && g.player_ok) g.step = 3, g_walking = true;  // signed in by the player's A: ours now
+      // Ours: looked at again as our own press is (below). The notice did not always take that one A, or came back when the match of
+      // the first start's test had its sign in cut off, and nothing pressed it any more: the test waited for good.
+      if (g.step < 3 && std::exchange(g.player_ok, false)) g.step = 3, g_walking = true, g.notice_presses = 1, g.notice_at = now;  // signed in by the player's A: ours now
       // A hidden sign in (our launcher, tests): the autosave notice opens with the profile's settings (numDialogs 1,
       // 0.4 s after the title's Start, run boottrace1), so its A goes one second after it is seen instead of at 15 s
       // (the two Starts before it did nothing there): about 14 s off every start. The timed presses below stay for a
@@ -482,7 +561,8 @@ uint16_t Step() {
       // title is done, and an A at the stage's first moment was not taken; the sign in then waited 45 s for the
       // retry below and TekRantGaming gave up on "can't connect" (11 Nov, run pcopy2: 56 s from Play to the sign in). While
       // the notice stays up after our A, it is pressed again every 4 s (up to four times).
-      else if (g.step < 3 && g_walking && g.dialogs > 0 && Since(g.dialog_at) > 1.0 && Since(g.stage_at) > 1.0) {
+      else if (g.step < 3 && g_walking && g.dialogs > 0 && SinceInFilm(g.dialog_at, g.dialog_film) > 1.0 &&
+               SinceInFilm(g.stage_at, g.stage_film) > 1.0) {
         Press(kA), g.step = 3, g.notice_presses = 1, g.notice_at = now;
         REXLOG_INFO("BF menu driver: the autosave notice is up: its A");
       }
@@ -517,8 +597,16 @@ uint16_t Step() {
                           // query starts (the backend's reservation makes it the server picked; docs/MENUS-PLAN.md)
       // The command goes 1 s after the reload (it was 4 s while our driver pressed BF's own Quick Match row; the
       // command itself needs no row), then again 5 s apart until the query starts.
-      if (g.seen_query) Enter(Stage::kQuickMatch);
-      else if (Since(g.stage_at) > 1 + 5.0 * g.tries && g.tries < 4)
+      if (g.stray) g.stage_at = now, g.stage_film = g.film;  // ours: first the match that nobody asked for has to go
+      else if (g.seen_query) Enter(Stage::kQuickMatch);
+      else if ((g.tries ? Since(g.stage_at) > 1 + 5.0 * g.tries : SinceInFilm(g.stage_at, g.stage_film) > 1) && g.tries < 4)
+#if defined(BF_DEV_TOOLS)
+        // BF_DEV_JOIN_FAILS=1 (tests): the game is not asked, so that the join does not go through. =once: it is asked again only
+        // after a sign in anew, as when its connection had ended unseen.
+        if (static const std::string v = [] { const char* e = std::getenv("BF_DEV_JOIN_FAILS"); return std::string(e ? e : ""); }();
+            v == "1" || (v == "once" && !bf1943::OnlineBackendSwitchedLately())) ++g.tries;
+        else
+#endif
         g.flash_calls.push_back("cmd:startQuickMatch|1"), ++g.tries;
       else if (g.tries >= 4 && Since(g.stage_at) > 30) Enter(Stage::kFailed), g_walking = false;
       break;
@@ -541,6 +629,31 @@ bool TraceOn() {
 
 }  // namespace
 
+// Ours: whether the player sees one of our pages at the start or in a join, and not the game behind it. Under the lock.
+static bool BehindOurPages() {
+  return g.stage == Stage::kBoot || g.stage == Stage::kTitleDone ? AutoTest() || LauncherLetsGameSignIn()
+         : g.stage == Stage::kInGame ? g.seen_loading && !g.load_screen  // our joining page is still up
+                                     : g.stage == Stage::kOnline || g.stage == Stage::kQuickMatch;
+}
+// For frame_rate.cpp (the menu film's clock): how many pictures more than the clock's may pass in this frame of the
+// game. None where the player sees the game.
+int HiddenFilmPictures() {
+  if (!REXCVAR_GET(bf_fast_hidden_menu)) return 0;
+  std::lock_guard<std::mutex> lock(g.mutex);
+  return BehindOurPages() ? std::min(g.film_ahead, kFilmInAFrame) : 0;
+}
+// For frame_rate.cpp (the frame limit): a join is on its way, and our page is over the game.
+bool JoinBehindOurPage() {
+  if (!REXCVAR_GET(bf_fast_hidden_menu)) return false;
+  std::lock_guard<std::mutex> lock(g.mutex);
+  // The menu's scene is never seen on its way: its title goes as fast.
+  return (bf::reborn::menu_scene::mine() || (g.stage != Stage::kBoot && g.stage != Stage::kTitleDone)) && BehindOurPages();
+}
+void NoteFilmPicture(bool extra) {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  ++g.film, g.film_ahead -= extra;
+}
+
 // For game_menu.cpp: a click on the title screen, as the pad's Start (the game reads only the
 // pad there).
 void PressStartForPlayer() {
@@ -553,8 +666,10 @@ void PressStartForPlayer() {
 // from then on, which blanked the player's own A in 0.1.9: the notice never closed, TekRantGaming), so ours is not pressed
 // again.
 void NotePlayerButtons(uint16_t pressed) {
+  const bool ours = GameMenuOpen();
   std::lock_guard<std::mutex> lock(g.mutex);
-  if (g.stage == Stage::kTitleDone && g.step < 3 && (pressed & kA) && !g_walking) g.player_ok = true, Press(kA, 200);
+  // Ours: not under our own page. An A in the first start's boxes is that box's, and signed the game in before its soldier had a name.
+  if (g.stage == Stage::kTitleDone && g.step < 3 && (pressed & kA) && !g_walking && !ours) g.player_ok = true, Press(kA, 200);
 }
 
 // For game_menu.cpp: join (the server is reserved already), and the overlay's status.
@@ -569,6 +684,24 @@ void StartAutoJoin(const std::string& server) {
   g.flash_calls.push_back("_root.enterMainMenu");
   Enter(Stage::kOnline);
   g_walking = true;
+}
+
+// Ours: the player goes back from a join that did not go through. The driver is at the menu again: it stayed at the failed
+// join until the next one, and the loading screen took that for a match (loading_page.inc), so it never ended.
+void DropFailedJoin() {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  if (g.stage != Stage::kFailed && g.stage != Stage::kOnline && g.stage != Stage::kQuickMatch) return;
+  std::erase_if(g.flash_calls, [](const std::string& call) { return call.rfind("cmd:start", 0) == 0; });
+  Enter(Stage::kAtMenu);
+  g_walking = false;
+}
+
+// Ours: the join stands still. The game answers a join within a tenth of a second, so one that says nothing for this long is
+// signed in to nothing (its connection to the servers ended unseen), and asking again does not help it.
+bool JoinStandsStill() {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  return (g.stage == Stage::kOnline && !g.stray && !g.seen_query && g.tries >= 1 && Since(g.stage_at) > 5) ||
+         (g.stage == Stage::kQuickMatch && g.server != "Tutorial" && Since(g.stage_at) > 15);
 }
 
 // For game_menu.cpp: the game's own tutorial (its Help & Options > Tutorial: the startTutorial command loads the
@@ -618,6 +751,19 @@ void TeamNamesTick() {
 void FlashCall(const std::string& path) {
   std::lock_guard<std::mutex> lock(g.mutex);
   g.flash_calls.push_back(path);
+}
+
+// Ours, for a split screen: the player's team changed while the deploy screen was up. That screen reads the team when it
+// opens and never again, so its kits stayed the other side's. Left and opened anew, as a player would: B to the Frontline
+// Report, up to its last row, Respawn, and A. False: the screen is not up.
+bool DeployScreenAgain() {
+  if (!SpawnMouseActive()) return false;
+  std::lock_guard<std::mutex> lock(g.mutex);
+  if (!g.script.empty()) return false;
+  g.script = {{0.05, uint16_t(0x2000)}, {0.7, uint16_t(0x0001)}, {0.4, kA}};
+  g.script_at = Clock::now();
+  g_walking = true;
+  return true;
 }
 
 // For the pause menu (game_menu.cpp): BF's own pause menu ("Frontline Report": My Squad, Scoreboard, Help & Options,
@@ -728,19 +874,70 @@ int MenuDriverStage() {
   std::lock_guard<std::mutex> lock(g.mutex);
   return static_cast<int>(g.stage);
 }
+// Ours: the connection to the match has ended and the stage does not say so yet (it waits 2 s for the game to leave by
+// itself; the loading screen is up at once, so that the game's old menu is not seen behind it: loading_page.inc).
+bool MenuDriverCutOff() {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  return g.ended && g.stage == Stage::kInGame;
+}
+// Ours: the level is in and nothing ended it: the game's rumble is the player's (input_settings.cpp).
+bool RumbleBelongs() { return g_level_in.load(std::memory_order_relaxed); }
+// Ours: how long the server's next level loads already, in seconds; -1 while none does (join_page.inc).
+double NextLevelLoads() {
+  const int64_t since = g_next_level_since.load();
+  return since ? std::chrono::duration<double>(Clock::now().time_since_epoch() - Clock::duration(since)).count() : -1;
+}
 bool GameDialogsOpen() {
   std::lock_guard<std::mutex> lock(g.mutex);
   return g.dialogs > 0;
 }
 
+// A Custom match waits to be joined and one of the game's notices stands behind our page (game_menu_launcher.inc):
+// after a match the game says its connection to the backend of that match was lost. Our menu has the pad, so only
+// this A reaches the notice.
+void CloseGameDialog() {
+  std::lock_guard<std::mutex> lock(g.mutex);
+  const auto now = Clock::now();
+  if (g.dialogs <= 0 || g.stage == Stage::kBoot || g.stage == Stage::kInGame || now < g.next_press) return;
+  // When the backend of the last match goes away, the game shows a first notice and tries for 16 s to sign in again by
+  // itself. Then a second notice opens, and only its A asks for a sign in (24 December 2026: numDialogs 1 a second after
+  // our server ended, 2 at 17.1 s). An A before that took the first one away, the join began without a sign in, and the
+  // second one opened in front of it: "The join did not go through", in 3 of 3 matches hosted 16 s after the last. So
+  // wait for the second, and 20 s at most.
+  if (g.stage == Stage::kAtMenu && g.dialogs == 1 && Since(g.dialog_at) < 20) return;
+  Press(kA), g.next_press = now + std::chrono::seconds(1);
+  REXLOG_INFO("BF menu driver: the game's notice in front of the Custom match taken away ({} dialog(s) open)", g.dialogs);
+}
+
 }  // namespace bf1943
+
+// Ours: before the game lets a level load, and before its menu comes back from one, the menu fades to black. It moves by 1.5
+// a second (sub_8244FBE0), so that is 0.67 s in which nothing else is done: sub_82472C30, once a frame, goes on only when
+// the fade is where it should go. Behind our pages (a join, the way out of a match, the start) nobody sees it, and it is
+// there at once.
+REX_EXTERN(sub_8241EA00);  // whether the menu can fade now: without it the game takes the fade back
+REX_EXTERN(__imp__sub_82472C30);
+REX_HOOK_RAW(sub_82472C30) {
+  uint8_t* const fade = base + ctx.r3.u32 + 0x42370;  // how black it is, and how black it shall be
+  if (std::memcmp(fade, fade + 4, 4) != 0 && REXCVAR_GET(bf_fast_hidden_menu)) {
+    bool hidden;
+    {
+      std::lock_guard<std::mutex> lock(bf1943::g.mutex);
+      hidden = bf1943::BehindOurPages() || (bf1943::g.stage == bf1943::Stage::kReturning && bf1943::g.exit_chosen);
+    }
+    PPCContext c = ctx;
+    if (hidden && (sub_8241EA00(c, base), c.r3.u32 & 0xFF)) std::memcpy(fade, fade + 4, 4);
+  }
+  __imp__sub_82472C30(ctx, base);
+}
 
 // EA's layer leaves the game (sub_824BDC50(game)): after Exit Game, a kick or a lost connection.
 REX_EXTERN(__imp__sub_824BDC50);
 REX_HOOK_RAW(sub_824BDC50) {
   {
     std::lock_guard<std::mutex> lock(bf1943::g.mutex);
-    bf1943::g.left = true;
+    if (bf1943::g.stray) bf1943::StrayEnds("the game left it");  // ours
+    else bf1943::g.left = true;
   }
   REXLOG_INFO("BF menu driver: left the game");
   __imp__sub_824BDC50(ctx, base);
@@ -751,9 +948,11 @@ REX_EXTERN(__imp__sub_8237CE40);
 REX_HOOK_RAW(sub_8237CE40) {
   {
     std::lock_guard<std::mutex> lock(bf1943::g.mutex);
-    bf1943::g.disconnect_reason = ctx.r4.u32;
-    bf1943::g.ended = true;
-    bf1943::g.ended_at = bf1943::Clock::now();
+    if (!bf1943::g.stray) {  // ours: the end of a match that nobody asked for is none of the player's
+      bf1943::g.disconnect_reason = ctx.r4.u32;
+      bf1943::g.ended = true;
+      bf1943::g.ended_at = bf1943::Clock::now();
+    }
   }
   // Who ended it (17 Nov 2026: when the backend restarts, every player's match ends here with reason 0, while the
   // server and its host go on): the caller and the guest's return addresses above it.
@@ -827,8 +1026,19 @@ REX_HOOK_RAW(sub_826B6628) {
   if (const uint32_t n = ctx.r3.u32; n && std::memcmp(base + n, "numDialogs", 11) == 0) {
     const int open = ctx.r4.u32 ? std::atoi(reinterpret_cast<const char*>(base + ctx.r4.u32)) : 0;
     std::lock_guard<std::mutex> lock(bf1943::g.mutex);
-    if (open > 0 && bf1943::g.dialogs == 0) bf1943::g.dialog_at = std::chrono::steady_clock::now();
+    if (open > 0 && bf1943::g.dialogs == 0)
+      bf1943::g.dialog_at = std::chrono::steady_clock::now(), bf1943::g.dialog_film = bf1943::g.film;
     bf1943::g.dialogs = open;
+  }
+  // Ours: Exit Game on one of the game's own screens (the deploy screen's) is the player's choice as much as our pause's.
+  // Without this the driver took it for a kick and sent an A for a notice that was not there. That A was the Quick Match of
+  // the game's menu behind ours: it went back into the same server, and the next join never began (27 December 2026).
+  if (const uint32_t n = ctx.r3.u32; n && std::memcmp(base + n, "doExitLevel", 12) == 0) {
+    std::lock_guard<std::mutex> lock(bf1943::g.mutex);
+    if (bf1943::g.stage == bf1943::Stage::kInGame && !bf1943::g.ended && !bf1943::g.exit_chosen) {
+      bf1943::g.exit_chosen = true;
+      REXLOG_INFO("BF menu driver: Exit Game on the game's own screen");
+    }
   }
   // A sign in asked (the notice's A, or the driver's own ask after a backend switch): the next ask waits for it.
   if (const uint32_t n = ctx.r3.u32; n && std::memcmp(base + n, "presenceRestartLogin", 21) == 0) {
@@ -1017,8 +1227,12 @@ REX_HOOK_RAW(sub_8243BB70) {
   {
     std::lock_guard<std::mutex> lock(bf1943::g.mutex);
     if (name == "settingsLoaded") bf1943::g.seen_settings = true;
-    if (name == "presenceConnected") bf1943::g.seen_presence = true;
-    if (name == "queryBegin") bf1943::g.seen_query = true;
+    if (name == "presenceConnected") bf1943::g.seen_presence = true, bf1943::g.online_at = bf1943::Clock::now();
+    if (name == "queryBegin") bf1943::StrayBegins(false), bf1943::g.seen_query = true;
+    if (name == "onStartLoading") bf1943::StrayBegins(true);  // ours
+    if (name == "gameIsReady" && bf1943::g.stray && !bf1943::g.stray_leaves) {
+      bf1943::g.stray_leaves = true, bf1943::g.stray_next = {};
+    }
     if (name == "onStartLoading") {
       bf1943::g.seen_loading = true, bf1943::diagnostics::NoteRoundOver(false);
       // D640: a join's load (BF sends none on a server's own change of map): what the last server's weather left on
@@ -1032,11 +1246,15 @@ REX_HOOK_RAW(sub_8243BB70) {
       if (name == "WinningTeamIsSet")
         bf1943::WeatherRoundOver(), bf1943::SkinMatchRoundOver(), bf1943::SpawnMouseRoundOver(),
             bf1943::diagnostics::NoteRoundOver(true);
-      if (name == "playerRoleReady" && std::chrono::steady_clock::now() - bf1943::g.ready_at > std::chrono::seconds(10))
-        bf1943::WeatherLevelLoading(), bf1943::SkinMatchNewLevel(), bf1943::diagnostics::NoteRoundOver(false);
+      // Ours: 2 s, it was 10. In 550 logs a second call of the same level came within 0.3 s, a new level's never before 3 s. A server that
+      // changed its map right after a join showed the game's own screen, and at 5 s the change was not noticed at all.
+      if (name == "playerRoleReady" && std::chrono::steady_clock::now() - bf1943::g.ready_at > std::chrono::seconds(2))
+        bf1943::WeatherLevelLoading(), bf1943::SkinMatchNewLevel(), bf1943::diagnostics::NoteRoundOver(false),
+            bf1943::NoteLevelIn(false), bf1943::g_next_level_since.store(bf1943::Clock::now().time_since_epoch().count());
     }
-    if (name == "gameIsReady" && bf1943::g.seen_loading) {
+    if (name == "gameIsReady" && bf1943::g.seen_loading && !bf1943::g.stray) {
       const auto now = std::chrono::steady_clock::now();
+      bf1943::NoteLevelIn(true), bf1943::g_next_level_since.store(0);
       bf1943::g_names_team = 0;  // the level's HUD made its team names again (TeamNamesTick)
       if (!bf1943::g.seen_ready) {
         bf1943::g.seen_ready = true, bf1943::g.ready_at = now;
@@ -1044,7 +1262,7 @@ REX_HOOK_RAW(sub_8243BB70) {
         // The game's own Loading complete (its time from the loading screen is a level load's length; the driver's
         // spawn follows later, after the loading screen's last update).
         REXLOG_INFO("BF menu driver: Loading complete (the game's gameIsReady)");
-      } else if (bf1943::g.stage == bf1943::Stage::kInGame && now - bf1943::g.ready_at > std::chrono::seconds(10)) {
+      } else if (bf1943::g.stage == bf1943::Stage::kInGame && now - bf1943::g.ready_at > std::chrono::seconds(2)) {
         // A second Loading complete in the same match: the server changed the level (its map rotation). BF sends no
         // onStartLoading then, only playerRoleReady and, once the new level is in, gameIsReady (run rottrace1).
         // Modern mode scans the new level's values (its last scan's addresses were the old level's), and test runs

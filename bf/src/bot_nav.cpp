@@ -4,6 +4,7 @@
 // Built with DT_POLYREF64 (more than 4,096 tiles on a large level) and DT_VIRTUAL_QUERYFILTER (the bots' own costs).
 #include "bot_nav.h"
 
+#include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -33,9 +34,10 @@ constexpr uint32_t kVersion = 2;  // 2: Config gained max_slope_deg and steep_de
 constexpr int kMaxPolysPerTile = 1 << 15;
 constexpr uint16_t kFlagWalk = 1;
 
+std::atomic<float> g_fence_cost{4.0f};  // (ours: FenceCost)
 float AreaCost(uint8_t area) {
   switch (area) {
-    case kAreaFence: return 4.0f;   // through a fence (a swing first) only when the way round is much longer
+    case kAreaFence: return g_fence_cost.load(std::memory_order_relaxed);   // through a fence (a swing first) only when the way round is much longer
     case kAreaWater: return 10.0f;  // swimming: slow, no shooting (as the grid's kSwimCost)
     case kAreaSteep: return 3.0f;   // a steep hillside: a soldier slides on it
     default: return 1.0f;
@@ -57,6 +59,32 @@ dtNavMeshQuery* g_query = nullptr;
 std::string g_desc;
 std::vector<BlockSpot> g_blocks;
 std::unordered_map<dtPolyRef, Clock::time_point> g_blocked;  // every blocked spot's polygons -> until (the latest)
+// Ours (Tight): gaps soldiers were held in, by squares of 8 m.
+struct TightSpot {
+  float x, y, z;
+  int times;
+};
+std::unordered_map<int64_t, std::vector<TightSpot>> g_tight;
+int64_t TightKey(int x, int z) { return (int64_t(x) << 32) ^ uint32_t(z); }
+int TightCell(float v) { return int(std::floor(v / 8.0f)); }
+float TightCost(const float* a, const float* b) {
+  const int x0 = TightCell(std::min(a[0], b[0]) - 0.6f), x1 = TightCell(std::max(a[0], b[0]) + 0.6f);
+  const int z0 = TightCell(std::min(a[2], b[2]) - 0.6f), z1 = TightCell(std::max(a[2], b[2]) + 0.6f);
+  if ((x1 - x0 + 1) * (z1 - z0 + 1) > 36) return 0.0f;
+  float c = 0.0f;
+  for (int z = z0; z <= z1; ++z)
+    for (int x = x0; x <= x1; ++x) {
+      const auto it = g_tight.find(TightKey(x, z));
+      if (it == g_tight.end()) continue;
+      for (const TightSpot& t : it->second) {
+        const float dx = b[0] - a[0], dz = b[2] - a[2], len2 = dx * dx + dz * dz;
+        const float k = len2 > 1e-6f ? std::clamp(((t.x - a[0]) * dx + (t.z - a[2]) * dz) / len2, 0.0f, 1.0f) : 0.0f;
+        const float ox = a[0] + dx * k - t.x, oz = a[2] + dz * k - t.z;
+        if (ox * ox + oz * oz < 0.36f && std::fabs(a[1] + (b[1] - a[1]) * k - t.y) < 2.0f) c += t.times > 1 ? 60.0f : 12.0f;
+      }
+    }
+  return c;
+}
 void RebuildBlocked() {
   g_blocked.clear();
   for (const BlockSpot& b : g_blocks)
@@ -79,6 +107,7 @@ class Filter : public dtQueryFilter {
       if (it != g_blocked.end() && now < it->second) c *= 50.0f;  // (dear, not shut: the only way still goes through)
     }
     if (cost && *cost) c *= std::max(0.05f, (*cost)(pa, pb));
+    if (!g_tight.empty()) c += TightCost(pa, pb);
     return c;
   }
 };
@@ -191,10 +220,13 @@ bool Builder::AddTile(int i, const std::vector<Column>& columns, std::string* lo
       if (o.area != 0 && std::fabs(o.hi - y) < bd) bd = std::fabs(o.hi - y), best = &o;
     return best;
   };
-  auto along = [&](int x, int z, int dx, int dz, float y, int* steps) {  // (the ground's height k columns along)
+  // Ours: steeper than 45.5 degrees for only 0.8 m, and nobody gets up it (2 of 53,000 stretches that bots walked). Not in Config: the
+  // map files hold that struct as it is.
+  const float climb_rise = std::tan(45.5f * 3.14159265f / 180.0f);
+  auto along = [&](int x, int z, int dx, int dz, float y, int* steps, int most = 5) {  // (the ground's height k columns along)
     float at = y;
     *steps = 0;
-    for (int k = 1; k <= 5; ++k) {
+    for (int k = 1; k <= most; ++k) {
       const Span* n = span_near(x + dx * k, z + dz * k, at);
       if (!n) break;
       at = n->hi, *steps = k;
@@ -207,7 +239,7 @@ bool Builder::AddTile(int i, const std::vector<Column>& columns, std::string* lo
       for (const Span& s : columns[size_t(z) * size_t(w) + size_t(x)]) {
         uint8_t area = s.area;
         if (area != 0 && area != kAreaWater) {
-          float g2 = 0;
+          float g2 = 0, near2 = 0;
           for (int axis = 0; axis < 2; ++axis) {
             int kp = 0, km = 0;
             const float yp = along(x, z, axis == 0, axis == 1, s.hi, &kp), ym = along(x, z, -(axis == 0), -(axis == 1), s.hi, &km);
@@ -215,8 +247,11 @@ bool Builder::AddTile(int i, const std::vector<Column>& columns, std::string* lo
               const float g = (yp - ym) / (float(kp + km) * c.cs);
               g2 += g * g;
             }
+            // Ours: the slope close by, 0.4 m to either side.
+            const float yq = along(x, z, axis == 0, axis == 1, s.hi, &kp, 2), yn = along(x, z, -(axis == 0), -(axis == 1), s.hi, &km, 2);
+            if (kp + km == 4) near2 += (yq - yn) * (yq - yn) / (16.0f * c.cs * c.cs);
           }
-          if (g2 > max_rise * max_rise) area = 0, ++steep;
+          if (g2 > max_rise * max_rise || near2 > climb_rise * climb_rise) area = 0, ++steep;
           else if (g2 > steep_rise * steep_rise && area == kAreaGround) area = kAreaSteep;
         }
         int lo = int(std::floor((s.lo - bmin[1]) / c.ch)), hi = int(std::ceil((s.hi - bmin[1]) / c.ch));
@@ -318,7 +353,7 @@ void Unload() {
   if (g_query) dtFreeNavMeshQuery(g_query), g_query = nullptr;
   if (g_nav) dtFreeNavMesh(g_nav), g_nav = nullptr;
   g_desc.clear();
-  g_blocks.clear(), g_blocked.clear();
+  g_blocks.clear(), g_blocked.clear(), g_tight.clear();
 }
 
 // A tile's size as its header's counts lay it out (dtCreateNavMeshData's layout, which addTile trusts): a damaged or
@@ -393,7 +428,7 @@ bool ReadInto(const std::string& path, std::string* why, ReadMesh& out) {
     polys += header->polyCount;
   }
   dtNavMeshQuery* query = dtAllocNavMeshQuery();
-  if (!query || dtStatusFailed(query->init(nav, 8192))) {  // (bounds a search: about 1 ms at worst)
+  if (!query || dtStatusFailed(query->init(nav, 16384))) {  // (bounds a search: about 2 ms at worst. Ours: 8192 did not reach over Wake Island)
     if (query) dtFreeNavMeshQuery(query);
     dtFreeNavMesh(nav);
     return no("the query could not be made");
@@ -419,6 +454,46 @@ void Use(const std::shared_ptr<ReadMesh>& mesh) {
   std::lock_guard lock(g_mutex);
   g_nav = mesh->nav, g_query = mesh->query, g_desc = mesh->desc;
   mesh->nav = nullptr, mesh->query = nullptr;  // (the mesh is ours now: not freed with it)
+}
+
+// Ours.
+void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, uint8_t* kind, float* y) {
+  const dtNavMesh* nav = mesh.nav;
+  for (int t = 0; nav && t < nav->getMaxTiles(); ++t) {
+    const dtMeshTile* tile = nav->getTile(t);
+    if (!tile || !tile->header) continue;
+    for (int i = 0; i < tile->header->polyCount; ++i) {
+      const dtPoly& p = tile->polys[i];
+      if (p.getType() != DT_POLYTYPE_GROUND || p.vertCount < 3) continue;
+      const bool water = p.getArea() == kAreaWater;
+      const auto at = [&](int v) { return &tile->verts[p.verts[v] * 3]; };
+      float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+      for (int v = 0; v < p.vertCount; ++v)
+        for (int k = 0; k < 2; ++k) lo[k] = std::min(lo[k], at(v)[k * 2]), hi[k] = std::max(hi[k], at(v)[k * 2]);
+      const int ax = std::max(0, int(std::ceil((lo[0] - x0) / step - 0.5f))), bx = std::min(w - 1, int(std::floor((hi[0] - x0) / step - 0.5f)));
+      const int az = std::max(0, int(std::ceil((lo[1] - z0) / step - 0.5f))), bz = std::min(h - 1, int(std::floor((hi[1] - z0) / step - 0.5f)));
+      for (int z = az; z <= bz; ++z)
+        for (int x = ax; x <= bx; ++x) {
+          const float px = x0 + (float(x) + 0.5f) * step, pz = z0 + (float(z) + 0.5f) * step;
+          // In one of its triangles from the first corner: the height there.
+          for (int v = 2; v < p.vertCount; ++v) {
+            const float *a = at(0), *b = at(v - 1), *c = at(v);
+            const float d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+            if (std::fabs(d) < 1e-6f) continue;
+            const float u = ((b[2] - c[2]) * (px - c[0]) + (c[0] - b[0]) * (pz - c[2])) / d, s = ((c[2] - a[2]) * (px - c[0]) + (a[0] - c[0]) * (pz - c[2])) / d;
+            if (u < -1e-4f || s < -1e-4f || u + s > 1.0001f) continue;
+            const size_t k = size_t(z) * size_t(w) + size_t(x);
+            const float height = u * a[1] + s * b[1] + (1.0f - u - s) * c[1];
+            if (water) {
+              if (!kind[k]) kind[k] = 3, y[k] = height;
+            } else if (kind[k] != 1 || height < y[k]) {
+              kind[k] = 1, y[k] = height;
+            }
+            break;
+          }
+        }
+    }
+  }
 }
 
 bool Load(const std::string& path, std::string* why) {
@@ -527,6 +602,25 @@ bool OnMesh(const float p[3], float r) {
   return dx * dx + dz * dz <= r * r;
 }
 
+void FenceCost(float a_metre) { g_fence_cost = a_metre; }
+
+bool Straight(const float a[3], const float b[3]) {
+  std::lock_guard lock(g_mutex);
+  if (!g_nav || !g_query) return false;
+  dtQueryFilter filter;
+  filter.setIncludeFlags(kFlagWalk);
+  const float ext[3] = {0.6f, 2.0f, 0.6f};
+  dtPolyRef ref = 0, through[64];
+  float from[3], normal[3], t = 0;
+  int n = 0;
+  if (dtStatusFailed(g_query->findNearestPoly(a, ext, &filter, &ref, from)) || !ref) return false;
+  if (dtStatusFailed(g_query->raycast(ref, from, b, &filter, &t, normal, through, &n, 64))) return false;
+  if (t > 1.0f) return true;
+  // (A wall touched in the last 0.2 m: b is a corner of the mesh itself.)
+  const float dx = b[0] - from[0], dz = b[2] - from[2];
+  return (1.0f - t) * std::sqrt(dx * dx + dz * dz) < 0.2f;
+}
+
 bool Nearest(const float p[3], float r, float out[3]) {
   std::lock_guard lock(g_mutex);
   if (!g_nav || !g_query) return false;
@@ -536,6 +630,17 @@ bool Nearest(const float p[3], float r, float out[3]) {
   dtPolyRef ref = 0;
   if (dtStatusFailed(g_query->findNearestPoly(p, ext, &filter, &ref, out)) || !ref) return false;
   return std::fabs(out[1] - p[1]) <= 2.0f;
+}
+
+int Tight(float x, float y, float z) {
+  std::lock_guard lock(g_mutex);
+  for (int cz = TightCell(z - 0.8f); cz <= TightCell(z + 0.8f); ++cz)
+    for (int cx = TightCell(x - 0.8f); cx <= TightCell(x + 0.8f); ++cx)
+      if (const auto it = g_tight.find(TightKey(cx, cz)); it != g_tight.end())
+        for (TightSpot& t : it->second)
+          if ((t.x - x) * (t.x - x) + (t.z - z) * (t.z - z) < 0.64f && std::fabs(t.y - y) < 2.0f) return ++t.times;
+  g_tight[TightKey(TightCell(x), TightCell(z))].push_back({x, y, z, 1});
+  return 1;
 }
 
 void Block(float x, float y, float z, float r, float seconds) {

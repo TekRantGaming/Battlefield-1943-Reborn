@@ -65,6 +65,7 @@
 
 #include <SDL3/SDL.h>
 #include <fmt/format.h>
+#include <bf/reborn/player_file.h>  // ours: save_player_file
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
@@ -434,11 +435,11 @@ bool MutedKey(const std::string& key) {
 }
 void SaveMuted() {  // under g_mute_mutex
   if (g_mute_file.empty()) return;
-  std::ofstream f(g_mute_file, std::ios::trunc);
-  f << "# Players whose voices this game does not play (Battlefield 1943 Reborn, the scoreboard's mute). One name a "
-       "line.\n";
-  for (const auto& [key, name] : g_muted) f << name << "\n";
-  if (!f) REXLOG_WARN("BF comms: muted-players.txt could not be written");
+  std::string text =
+      "# Players whose voices this game does not play (Battlefield 1943 Reborn, the scoreboard's mute). One name a "
+      "line.\n";
+  for (const auto& [key, name] : g_muted) text += name + "\n";
+  bf::reborn::save_player_file(g_mute_file, text);  // ours: whole, whatever happens to the PC meanwhile
 }
 
 // ---- how loud a voice is (TekRantGaming, 13 Nov 2026: "voice chat volume needs to be higher so lets update the volume
@@ -1387,11 +1388,11 @@ void SendChat(Channel channel, const std::string& text) {
   std::lock_guard lock(g_mutex);
   if (g_outbox.size() < 8) g_outbox.emplace_back(channel, text);
 }
-bool ShowNotice(const std::string& text, double seconds) {
+bool ShowNotice(const std::string& text, double seconds, int kind) {
   std::lock_guard lock(g_mutex);
   const double now = NowS(), a = now - g_broadcast.at;
   if (!g_broadcast.text.empty() && a >= 0 && a <= g_broadcast.seconds) return false;
-  g_broadcast.text = text, g_broadcast.kind = 4, g_broadcast.at = now, g_broadcast.seconds = seconds;
+  g_broadcast.text = text, g_broadcast.kind = kind, g_broadcast.at = now, g_broadcast.seconds = seconds;
   return true;
 }
 bool CurrentBroadcast(std::string* text, int* kind, double* age, double* seconds) {

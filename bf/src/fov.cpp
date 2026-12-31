@@ -43,6 +43,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 
+#include <bf/reborn/split_screen.h>  // ours: a player's half is taller than it is wide
 #include <native_x_renderer/native_x_renderer.h>
 
 #include "comms.h"
@@ -184,6 +185,16 @@ double MappedAs(double radians, double chosen, double weight) {
   return 2.0 * std::atan(k * std::tan(radians * 0.5));
 }
 double Mapped(double radians, double weight = 1.0) { return MappedAs(radians, Chosen(), weight); }
+// Ours: beside another player the picture is narrow, and the game's own height left 50 degrees from side to side. The
+// world and the gun get the same factor on the half angles' tangents, after every mapping here, so zooms and sights keep
+// their ratio. 1 without a split screen, and with one player above the other.
+double Beside(double radians) {
+  if (!(radians > 0.0 && radians < kPi)) return radians;
+  const double chosen = Chosen();
+  const double own = chosen > 0.0 ? std::tan(std::clamp(chosen, 86.0, 120.0) * kPi / 360.0) * 9.0 / 16.0 : std::tan(27.5 * kPi / 180.0);
+  const double factor = bf::reborn::split_screen::taller_view(16.0 / 9.0 * native_x_renderer::AspectFactor(), own);
+  return factor == 1.0 ? radians : 2.0 * std::atan(factor * std::tan(radians * 0.5));
+}
 // The main and second camera's field of view: the map editor's flat top view's when it is on, else Mapped.
 double CameraFov(double radians) {
   const float e = bf1943::g_editor_fov_deg.load(std::memory_order_relaxed);
@@ -228,6 +239,9 @@ double WeaponMapWeight() {
 }  // namespace
 
 REX_EXTERN(__imp__sub_82583248);
+namespace {
+void FollowShape(PPCContext& ctx, uint8_t* base, uint32_t view);  // ours, with Widened
+}
 #if defined(BF_DEV_TOOLS)
 namespace bf1943 {
 extern std::atomic<uint32_t> g_dev_view;  // dev_matscan.cpp: the rendered view, for BF_DEV_VIEWLOG
@@ -408,9 +422,12 @@ REX_HOOK_RAW(sub_82583248) {
                     ctx.f1.f64 * 180.0 / kPi, Chosen(), bf1943::LocalSeatedNow());
     }
 #endif
+    ctx.f1.f64 = Beside(ctx.f1.f64);  // ours
     bf1943::g_view_fov.store(float(ctx.f1.f64), std::memory_order_relaxed);  // as rendered: the map editor's picking
   }
+  const uint32_t view = ctx.r3.u32;
   __imp__sub_82583248(ctx, base);
+  FollowShape(ctx, base, view);  // ours
 }
 
 // Ultrawide (0.4.0, NativeXRenderer D43: Profile::widens_cameras): a 16:9 view's aspect ratio widened by
@@ -421,6 +438,14 @@ REX_HOOK_RAW(sub_82583248) {
 namespace {
 double Widened(double aspect) {
   const double factor = native_x_renderer::AspectFactor();
+  // Ours: the player may give the picture another shape while it runs (another monitor, or several). A view that was made
+  // before has the shape of then: it is told by it and gets the new one. Wider ones only, so a square view is never taken.
+  static std::atomic<double> last{1.0}, before[4] = {1.0, 1.0, 1.0, 1.0};
+  static std::atomic<unsigned> changes{0};
+  if (const double was = last.exchange(factor); was != factor && was > 1.0) before[changes.fetch_add(1) % 4] = was;
+  for (const std::atomic<double>& b : before)
+    if (const double old = b.load(std::memory_order_relaxed); old > 1.0 && old != factor && std::fabs(aspect - 16.0 / 9.0 * old) < 0.001)
+      aspect = 16.0 / 9.0;
   if (factor == 1.0 || !(std::fabs(aspect - 16.0 / 9.0) < 0.02)) return aspect;
   return aspect * factor;
 }
@@ -433,12 +458,22 @@ REX_HOOK_RAW(sub_825832B8) {
   ctx.f1.f64 = Widened(ctx.f1.f64);
   __imp__sub_825832B8(ctx, base);
 }
+// Ours: the game sets a view's shape once, when it makes it, and its angle in each picture. So a shape that changed since is
+// set with the angle.
+namespace {
+void FollowShape(PPCContext& ctx, uint8_t* base, uint32_t view) {
+  const double has = LoadF(base, view + 0x20), wanted = Widened(has);
+  if (std::fabs(wanted - has) < 0.001) return;
+  ctx.r3.u64 = view, ctx.f1.f64 = wanted;
+  __imp__sub_825832B8(ctx, base);
+}
+}  // namespace
 
 // The perspective projection, sub_82623DB8(out, f1 = vertical field of view, f2 = aspect, f3 near, f4 far): a view whose
 // aspect was set before the renderer knew the screen (still 16:9) is widened here as well.
 REX_EXTERN(__imp__sub_82623DB8);
 REX_HOOK_RAW(sub_82623DB8) {
-  if (uint32_t(ctx.lr) == kSecondViewCaller) ctx.f1.f64 = CameraFov(ctx.f1.f64);
+  if (uint32_t(ctx.lr) == kSecondViewCaller) ctx.f1.f64 = Beside(CameraFov(ctx.f1.f64));
   ctx.f2.f64 = Widened(ctx.f2.f64);
   __imp__sub_82623DB8(ctx, base);
 }
@@ -1116,7 +1151,7 @@ REX_HOOK_RAW(sub_821FAAF0) {
     // A gun seat or the cockpit (GunSeatView): the gun's picture by the world's own factor this frame, so it keeps
     // its place on it, wide or zoomed in.
     const double factor = g_seat_factor.load(std::memory_order_relaxed);
-    ctx.f1.f64 = 2.0 * std::atan(factor * std::tan(ctx.f1.f64 * kPi / 360.0)) * 180.0 / kPi;
+    ctx.f1.f64 = Beside(2.0 * std::atan(factor * std::tan(ctx.f1.f64 * kPi / 360.0))) * 180.0 / kPi;
     TurretSights(ctx.f1.f64);
   } else if (ctx.f1.f64 > 0.0 && ctx.f1.f64 < 180.0) {
     if (bf1943::LocalSeatedNow() || !REXCVAR_GET(bf_weapon_fov_custom)) {
@@ -1130,6 +1165,7 @@ REX_HOOK_RAW(sub_821FAAF0) {
       const double chosen = hip + (ads - hip) * (held ? blend : 0.0);
       ctx.f1.f64 = MappedAs(ctx.f1.f64 * kPi / 180.0, chosen, WeaponMapWeight()) * 180.0 / kPi;
     }
+    ctx.f1.f64 = Beside(ctx.f1.f64 * kPi / 180.0) * 180.0 / kPi;  // ours
   }
   if (first_person_weapon) {  // with the field of view the weapon's view gets this frame
     const double answer = ctx.f1.f64;

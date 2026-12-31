@@ -27,6 +27,7 @@
       page_ = Page::kPause;
       return;
     }
+    if (FirstBack()) return;  // ours: opened while the first start goes on
     page_ = pre_game_ ? Page::kHome : Page::kMain;
     from_home_ = false;
     home_row_ = kRowSettings;
@@ -532,7 +533,7 @@
     const bool restart = RestartPending();
     // The Apply or Discard question has the input while it shows (drawn last, over the page).
     Input ask_in;
-    if (leave_ask_) std::swap(ask_in, in);
+    if (leave_ask_ || restart_ask_) std::swap(ask_in, in);
     // Leaving Graphics (another tab, or out of the settings) with changes not applied: the question first.
     auto leave_graphics = [this](std::function<void()> then) {
       if (tab_ == kTabGraphics && !gfx_pending_.empty()) {
@@ -651,9 +652,19 @@
     if (osk_.open) cues = OskCues();
     Prompts(d, st, st.P(48, 662), cues, osk_.open ? keys_in : in, 15);
     MenuFoot(d, st);
-    if (restart && in.start && !waiting) {
-      RestartForSettings("Settings");
-      return;
+    // Ours: the button says "Restart to apply", so the changes that wait are made first. In a match it asks before the match is left.
+    if (restart && in.start) {
+      if (!InMatch()) {
+        ApplyWaiting();
+        RestartForSettings("Settings");
+        return;
+      }
+      restart_ask_ = true, popup_row_ = 1;
+    } else if (in.start && InPause()) {
+      leave_graphics([this] {
+        if (RestartPending()) restart_ask_ = true, popup_row_ = 1;  // what was applied just now begins at the next start
+        else ClosePause("Start");
+      });
     }
     // ---- the rail: the categories, the PC's card under them
     const ImVec2 ra = st.P(48, 167), rb = st.P(267, 640);
@@ -677,6 +688,7 @@
         return lines;
       };
       for (int t = 0; t < kTabCount; ++t) {
+        if (GfxListOn() && t == kTabDisplay) continue;  // ours: it is on the page of the graphics
         // In sentence case before it is wrapped: a later line is not a sentence's start (kit::KeepCase).
         kit::KeepCase keep_case;
         const std::string caption_text = t == kTabControls && device_page >= 0
@@ -842,6 +854,39 @@
       leave_graphics([this] { BackFromSettings(); });
     }
     if (leave_ask_) LeaveGraphicsQuestion(d, io, st, ask_in);
+    else if (restart_ask_) RestartQuestion(d, io, st, ask_in);
+  }
+
+  // Ours. Start on this page out of the pause: the page's own while a change waits or a restart is due. It closed the pause, so
+  // "Restart to apply" went back into the match, and what waited for Apply was lost without a word.
+  bool restart_ask_ = false;
+  bool SettingsTakeStart() {
+    return page_ == Page::kSettings && from_pause_ && capture_.empty() && !osk_.open &&
+           (leave_ask_ || restart_ask_ || gfx_defaults_ask_ || GfxKeepAsks() || !gfx_pending_.empty() || RestartPending());
+  }
+  // Start is no A on this page then: it changed the chosen row too, or answered the question that it had opened.
+  bool SettingsStartAlone() {
+    return page_ == Page::kSettings && (from_pause_ || !gfx_pending_.empty() || RestartPending());
+  }
+  void ApplyWaiting() {
+    const bool was = defer_graphics_;
+    ApplyGraphicsPending();
+    defer_graphics_ = was;
+  }
+  void RestartQuestion(ImDrawList* d, ImGuiIO& io, const Stage& st, Input& in) {
+    if (in.back) {
+      restart_ask_ = false;
+      return;
+    }
+    bool yes = false;
+    if (!Question(d, io, st, TR("RESTART THE GAME?"),
+                  TR("Your changes are saved. Some of them begin when the game starts again, and starting again leaves this match."),
+                  TR("Keep playing"), TR("Restart now"), in, yes))
+      return;
+    restart_ask_ = false;
+    ApplyWaiting();
+    if (yes) RestartForSettings("Settings, out of a match");
+    else ClosePause("Keep playing");
   }
 
   // Apply or Discard, on leaving Graphics with changes not applied; B (Esc) stays on the page.

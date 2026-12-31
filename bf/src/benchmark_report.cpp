@@ -775,7 +775,18 @@ Comparison Compare(const Report& a, const Report& b) {
   if (a.driver != b.driver && a.gpu == b.gpu) c.warnings.push_back("The graphics driver changed between the runs.");
   if (a.output_w != b.output_w || a.output_h != b.output_h || a.render_w != b.render_w || a.render_h != b.render_h)
     c.warnings.push_back("The resolution differs between the runs.");
-  if (a.settings != b.settings || a.upscaler != b.upscaler) c.warnings.push_back("The graphics settings differ between the runs.");
+  // Ours: a report of an earlier version names fewer settings (BenchPicture). What it leaves out is no difference.
+  const bool earlier = !a.settings.count("cvar.bf_post_aa") || !b.settings.count("cvar.bf_post_aa");
+  const auto named = [earlier](std::map<std::string, std::string> settings) {
+    if (earlier)
+      std::erase_if(settings, [](const auto& s) {
+        return s.first.starts_with("cvar.") && !s.first.starts_with("cvar.native_x_renderer_") &&
+               !s.first.starts_with("cvar.bf_temporal") && !s.first.starts_with("cvar.bf_render");
+      });
+    return settings;
+  };
+  if (named(a.settings) != named(b.settings) || a.upscaler != b.upscaler)
+    c.warnings.push_back("The graphics settings differ between the runs.");
   if (a.cap_fps != b.cap_fps || a.vsync != b.vsync) c.warnings.push_back("The frame limit or vsync differs between the runs.");
   if (!a.complete || !b.complete) c.warnings.push_back("A run was cancelled before the end.");
   for (const Summary& sb : b.summaries) {

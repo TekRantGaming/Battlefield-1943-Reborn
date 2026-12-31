@@ -15,6 +15,7 @@ struct LevelVariant {
   const char* title;        // as players read it
   // Writes the variant's reduced-level-00.fbrb to `out` from the game's files in `game` (false: it could not).
   bool (*build)(const std::filesystem::path& game, const std::filesystem::path& out);
+  bool when_loaded = false;  // ours: made when a match first loads it, not at the program's start
 };
 const std::vector<LevelVariant>& LevelVariants();
 
@@ -22,6 +23,8 @@ const std::vector<LevelVariant>& LevelVariants();
 void SetLevelVariantRoots(const std::filesystem::path& game, const std::filesystem::path& user);
 // The level now loaded is a variant (its own archive was the last level archive the game opened).
 bool LevelVariantLoaded();
+// Ours: the variant's own archive in the cache; empty: the folder is no built in variant's.
+std::filesystem::path VariantArchive(const std::string& folder);
 
 // The folder whose files in dist\xenon\levels stand for a level folder's: a built-in variant's base level
 // ("wake_island_frozen" -> "wake_island_s"), else the folder itself.

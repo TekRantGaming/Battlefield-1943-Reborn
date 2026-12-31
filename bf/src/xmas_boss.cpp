@@ -51,6 +51,8 @@
 #include "xmas_boss_shared.h"
 #include "xmas_coral.h"
 #include "xmas_presents.h"
+#include <bf/reborn/christmas_host.h>  // ours: the Christmas event in a match of this PC
+#include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);
 REXCVAR_DECLARE(std::string, user_data_root);
@@ -230,14 +232,7 @@ void ReadConfig() {
   if (const char* v = std::getenv("BF_DEV_BOSS"); v && *v == '1') text = "boss 1\n";
 #endif
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
-  if (text.empty() && !dir.empty()) {
-    std::ifstream f(dir / "event_mode.txt");
-    if (f) {
-      std::stringstream ss;
-      ss << f.rdbuf();
-      text = ss.str();
-    }
-  }
+  if (text.empty() && !dir.empty()) text = bf::reborn::tick_files::read(dir / "event_mode.txt");
   std::istringstream in(text);
   std::string key;
   double value;
@@ -276,14 +271,9 @@ void WriteState(bool force) {
   if (dir.empty()) return;
   ++m.st.seq;
   const std::string body = Encode(m.st);
-  const std::filesystem::path file = dir / "boss_state.bin", tmp = dir / "boss_state.bin.new";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return;
-    f.write(body.data(), std::streamsize(body.size()));
-  }
-  std::error_code ec;
-  std::filesystem::rename(tmp, file, ec);
+  // Ours: the host is in this program when the match is of this PC, and needs no file.
+  if (!bf::reborn::christmas_host::state(bf::reborn::christmas_host::kBoss, body))
+    bf::reborn::tick_files::write_bytes(dir / "boss_state.bin", body);
 }
 
 // (No suicide's -10 for the player, nor a death in the stats: server_stats::ModeKill.)
@@ -783,6 +773,22 @@ void LogSummary(const char* how) {
   }
 }
 
+// Ours: a match's admin skips the round (match_rules.cpp): a draw, whatever the tree did.
+void EndSkipped(uint8_t* base, PPCContext& ctx) {
+  m.allow_end = true;
+  for (const Counter& c : RoundCounters(base)) {
+    if ((c.team != 1 && c.team != 2) || c.out) continue;
+    PPCContext call = ctx;
+    call.r3.u64 = c.counter;
+    call.f1.f64 = 0.0;
+    __imp__sub_82335388(call, base);
+  }
+  m.allow_end = false;
+  m.ended = true;
+  SetPhase(kOver);
+  REXLOG_INFO("BF xmas boss: the round ends: an admin skipped it, a draw");
+}
+
 void EndRound(uint8_t* base, PPCContext& ctx) {
   const std::vector<Counter> counters = RoundCounters(base);
   m.allow_end = true;
@@ -1138,6 +1144,13 @@ void RoundOver() {
     SetPhase(kOver);
   }
   if (m.round_on) WriteState(true);
+}
+
+bool SkipRound(PPCContext& ctx, uint8_t* base) {
+  std::lock_guard lock(m.mutex);
+  if (!m.round_on || m.phase == kOff || m.phase == kOver) return false;
+  EndSkipped(base, ctx);
+  return true;
 }
 
 bool FightOn() {

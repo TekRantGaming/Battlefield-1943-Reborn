@@ -35,7 +35,10 @@ bool JoinedReborn();
 void SetJoinedEvent(bool event);
 bool JoinedEvent();
 // The event's packets are taken from the joined server's host: a Reborn (official) server, or an event server above.
-inline bool EventsTaken() { return JoinedReborn() || JoinedEvent(); }
+// Ours: or a match of this PC, or of a PC in the same network (game_menu.cpp JoinReserved; NoteJoined clears it).
+void SetJoinedNear(bool near_by);
+bool JoinedNear();
+inline bool EventsTaken() { return JoinedReborn() || JoinedEvent() || JoinedNear(); }
 // The key of the private match this game started (private_match.cpp makes it): shown to the host, it makes this
 // game an admin there. "": none.
 void SetAdminKey(const std::string& key);
@@ -84,6 +87,15 @@ void Request(const Settings& settings, unsigned touched = kTouchAll);
 void Request(const Settings& settings, const ::weathersphere::Climate& climate, unsigned touched = kTouchAll);
 // Night Ops: an admin's "Back to Night Ops": everything set this round back on the server's schedule.
 void BackToNightOps();
+
+// Ours: an admin ends the match, and the server goes on to its next map with everybody in it.
+struct MapSkip {
+  bool can = false;     // the joined server's host offers it to this game (an older one does not)
+  bool coming = false;  // the match has ended, the next map is on its way
+  std::string next;     // what comes next
+};
+MapSkip CurrentMapSkip();
+void SkipMap();
 
 // Seconds on world_sync's clock (Status::answered_at's).
 double Now();
