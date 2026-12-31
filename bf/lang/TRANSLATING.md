@@ -38,3 +38,8 @@ It reports missing keys, empty values and `{}` field mismatches. Fix until it pr
   would ship.
 
 Do not edit any other file. Report: the count translated, and any keys you were unsure about (with your choice).
+
+## Since 0.4.9
+
+`bf/src/lang_strings.inc` was written on in place, and `bf/lang/<code>.json` hold the same texts. The menus in
+`port/reborn/include/bf/reborn/menu` are read for texts too. `python tools/lang_tool.py gen` writes the same entries in another order.
