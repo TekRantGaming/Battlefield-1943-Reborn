@@ -75,6 +75,7 @@ struct PrivateMatchStatus {
   bool running = false;  // our server process is alive
   std::string state;     // the host's: starting, registered, no backend, port in use, refused, reconnecting; "" none yet
   std::string gid, address, map, why;
+  std::string trouble;  // ours: the state "no map": why the server's PC cannot make any of them (level_making.h packed)
   std::string round_time;  // ours: Reborn Operations' round now: "night", "dawn", "plain"; else empty
   std::string reachable;  // "true", "false" or "null" (not known yet)
   int players = 0;

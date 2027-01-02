@@ -78,6 +78,7 @@ namespace bf1943 {
 int TickRate();  // tick_rate.cpp
 bool ShaderScreenShowing();  // game_menu.cpp: the shader page is up
 bool LoadingPageCovers();    // ours, game_menu.cpp: the loading page before the main menu is up
+bool LevelIsMade();          // ours, game_menu.cpp: a page waits for a map that this PC makes
 bool JoinBehindOurPage();    // auto_join.cpp
 int HiddenFilmPictures();    // auto_join.cpp: how many more pictures the menu's film may pass now, behind our pages
 void NoteFilmPicture(bool extra);
@@ -549,7 +550,7 @@ void LimitFrame() {
   }
   // The page that waits for the shaders is a bar and some words. With no limit it was drawn 400 to 850 times a second,
   // for one of the three processors of a weak PC, which the shaders needed.
-  if ((fps <= 0 || fps > 60) && bf1943::ShaderScreenShowing()) fps = 60;
+  if ((fps <= 0 || fps > 60) && (bf1943::ShaderScreenShowing() || bf1943::LevelIsMade())) fps = 60;  // (ours: and for a map that is made)
   // Ours: so was the loading page before the main menu, 300 to 1000 times, while the menu's beach wanted the card and the processor to load.
   if ((fps <= 0 || fps > 120) && bf1943::LoadingPageCovers()) fps = 120;
   using Clock = std::chrono::steady_clock;

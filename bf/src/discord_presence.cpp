@@ -372,7 +372,9 @@ const MapArt* ArtFor(const std::string& map) {
                                      {"map_guadalcanal", "Guadalcanal", "Conquest"},
                                      {"map_iwo", "Iwo Jima", "Conquest"},
                                      {"map_coral", "Coral Sea", "Air Superiority"},
-                                     {"map_wake", "Large Conquest", "Large Conquest"}};  // ours
+                                     {"map_wake", "Large Conquest", "Large Conquest"},   // ours: these have a picture that is there already
+                                     {"map_coral", "Gilbert Islands", "Rush"},
+                                     {"map_guadalcanal", "Isle of Arran", "Conquest"}};
   for (const MapArt& m : kMaps)
     if (map == m.title) return &m;
   return nullptr;
@@ -414,8 +416,8 @@ Built Build(const Presence& p, int64_t start, const std::string& party_id) {
       state = server;
       break;
     case W::kMatch:
-      details = Join(p.map.empty() ? std::string("In a match") : p.map, art ? art->mode : "");
-      state = Join(TeamName(p.team), server);
+      details = p.rush && !p.map.empty() ? p.map + ", Rush" : p.large && p.map == "Isle of Arran" ? p.map + ", Large Conquest" : Join(p.map.empty() ? std::string("In a match") : p.map, art ? art->mode : "");  // ours
+      state = Join(p.map == "Isle of Arran" && p.team ? std::string(p.team == 2 ? "German Army" : "British Army") : TeamName(p.team), server);  // ours: its two sides
       if (state.empty()) state = "In a match";
       party = p.players > 0 && p.max_players >= p.players;
       break;

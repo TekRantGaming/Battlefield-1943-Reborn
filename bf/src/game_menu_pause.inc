@@ -325,7 +325,7 @@
     kit::PaperArt(d, a, b);
     d->AddRectFilled(a, ImVec2(a.x + st(5), b.y), kit::kStamp);
     kit::Spaced(d, f.typed, st(10), ImVec2(a.x + st(28), a.y + st(20)), kit::kInkSection,
-                v.team == 2 ? TR("JAPANESE SQUADS") : TR("US SQUADS"), st(2));
+                squads::ArranSides() ? (v.team == 2 ? TR("GERMAN SQUADS") : TR("BRITISH SQUADS")) : v.team == 2 ? TR("JAPANESE SQUADS") : TR("US SQUADS"), st(2));
     kit::GameText(d, kit::GameFont::kHeadline, st(26), ImVec2(a.x + st(28), a.y + st(36)), kit::kInk,
                   v.squad >= 0 ? TRF("YOUR SQUAD: {}", squads::Shown(v.team, v.squad)) : TR("NOT IN A SQUAD"));
     const int n = int(rows.size());
@@ -412,7 +412,9 @@
       const bool reborn = pm_hosting_ ? OwnHour() != JoinHour::kOriginal : sv && sv->reborn_ops;  // ours: a match of one's own has no such line
       d->AddRectFilled(ImVec2(x, y + st(3.5f)), ImVec2(x + st(6), y + st(9.5f)), reborn ? fm::kCyan : kit::glass::kYellow, st(1));
       x += st(10);
-      const std::string kind = reborn ? TR("Reborn Operations") : TR("Classic");
+      std::string kind = reborn ? TR("Reborn Operations") : TR("Classic");
+      if (bf::reborn::rush::map_of(bf1943::LastLevelFolder())) kind += " \xC2\xB7 " + std::string(TR("Rush"));  // ours
+      else if (bf::reborn::arran::is_large(bf1943::LastLevelFolder())) kind += " \xC2\xB7 " + std::string(TR("Large Conquest"));  // the map's name does not say it
       kit::PixelText(d, f.ui_bold, st(11), ImVec2(x, y), fm::kText, kind.c_str());
       x += kit::TextWidth(f.ui_bold, st(11), kind) + st(10);
       if (sv) {
@@ -496,7 +498,7 @@
                          : i == kPauseReport ? kRowReport : i == kPauseExit ? kIconExit : kRowUpdate;
         RowIcon(d, st, icon, ImVec2(a.x + st(24), (a.y + b.y) * 0.5f), big ? st(10.5f) : st(9), warn ? fm::kRedText : fm::kText2);
         std::string note;
-        if (i == kPauseSuicide) note = TR("Respawn at a flag");
+        if (i == kPauseSuicide) note = bf::reborn::rush::on() ? bf::reborn::rush::redeploy_words() : TR("Respawn at a flag");
         else if (i == kPauseExit) note = pm_hosting_ ? TR("Ends your custom match") : bf::reborn::split_screen::second() ? TR("Player 1 plays on") : TR("To the main menu");
         else if (i == kPauseSquad)
           note = comms::Squad() > 0 ? Sentence(TRF("{} SQUAD", squads::Shown(comms::Team(), comms::Squad() - 1))) : TR("No squad");
@@ -589,7 +591,7 @@
                     "REBORN");
     std::vector<ServerInfo> keep;
     const ServerInfo* sv = JoinedServer(keep);
-    const std::string map = MapPlayed(sv);
+    const std::string map = MapShown(MapPlayed(sv));  // ours: in the player's language
     const int minutes = match_began_ > 0 ? int((ImGui::GetTime() - match_began_) / 60) : 0;
     if (kit::kNewUi) return PauseNewUi(d, io, in, st, lst, rst, sv, map, minutes);
     const bool edit = MenuChrome(d, io, rst, TRF("MATCH RUNNING \xC2\xB7 {} MIN IN THE FIELD", minutes), true, false);
@@ -633,7 +635,7 @@
       kit::GameText(d, kit::GameFont::kHeadlineMedium, cap, ImVec2(a.x + st(52), a.y + (h - cap) * 0.5f),
                     sel ? (danger ? kit::kRed : kit::kInk) : danger ? kit::kStamp : kit::kKhaki, TR(kPauseRows[i]));
       std::string note;
-      if (i == kPauseSuicide) note = TR("RESPAWN AT A FLAG");
+      if (i == kPauseSuicide) note = bf::reborn::rush::on() ? Upper(bf::reborn::rush::redeploy_words()) : TR("RESPAWN AT A FLAG");
       else if (i == kPauseSquad)
         note = comms::Squad() > 0 ? TRF("{} SQUAD", squads::Shown(comms::Team(), comms::Squad() - 1)) : TR("NO SQUAD");
       else if (i == kPauseTeam) note = TR("TO THE OTHER SIDE");

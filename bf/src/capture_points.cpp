@@ -50,6 +50,7 @@
 #include "ctf.h"
 #include <bf/reborn/flag_letters.h>  // ours: where the lettered flags lie, and the row for more than eight
 #include <bf/reborn/ctf_places.h>  // ours: the points of Wake Island and Iwo Jima that can be taken
+#include <bf/reborn/rush.h>  // ours: the marks of its stations
 
 #if defined(BF_DEV_TOOLS)
 #include "dev_guest_memory.h"
@@ -259,6 +260,14 @@ void Letter(uint8_t* base, uint32_t lr, uint32_t icon, uint32_t blink, uint32_t 
     }
     if (flag && !free) {
       StoreRect(base, out, float(kBlankX), float(kBlankY), float(kBlankX + 20), float(kBlankY + 20));
+      return;
+    }
+  }
+  // Ours: Rush. The level has a mark for each place to start from; the maps show the one of this side and this base.
+  if (lr == kMinimapCaller && bf::reborn::rush::on() && Plausible(r28) &&
+      ((icon >= kSmallFlagIcon && icon <= kSmallFlagIcon + 2) || KindOf(kSmall, u, v) >= 0)) {
+    if (const auto m = bf::reborn::rush::map_mark(LoadF(base, r28 - 0x30), LoadF(base, r28 - 0x28)); m.ours) {
+      if (m.hidden) StoreRect(base, out, float(kBlankX), float(kBlankY), float(kBlankX + 20), float(kBlankY + 20));
       return;
     }
   }
@@ -526,6 +535,7 @@ int DrawFlagLetters(std::vector<uint8_t>& rgba, uint32_t width, uint32_t height,
         }
       ++drawn;
     }
+  bf::reborn::rush::draw_marks(rgba.data(), aw, s, mask);  // ours: the stations of Rush
   return drawn;
 }
 

@@ -15,6 +15,9 @@
 //                    sun low over the sea crosses the view once a turn.
 //   spot             (bots2-0486, the bots' tests): still, at BF_BENCH_SPOT="<x>,<y>,<z>,<look x>,<look y>,<look z>",
 //                    filming a place (a fence the bots break, a corner they got stuck at, a grenade's landing).
+//   places[,<s each>] (Isle of Arran; default 5 s): still at one place after the other, from the file BF_BENCH_PLACES: a line
+//                    for each, "<x> <y> <z> <look x> <look y> <look z>", and from the start again behind the last. The file is
+//                    read again when it changes, so whoever writes it moves the camera of a game that runs.
 // The HUD is hidden while it flies (native_x_renderer_hide_hud).
 //
 // BF_BENCH_EXPLODE_VIEW=<metres>[,<half angle>] (with the server's BF_BENCH_EXPLODE=view, bench_explode.cpp): the
@@ -42,6 +45,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -167,6 +171,28 @@ void Pose(double t, V3* place, V3* look) {
     }();
     *place = V3{spot[0], spot[1], spot[2]};
     *look = V3{spot[3], spot[4], spot[5]};
+    return;
+  }
+  if (g_cfg.path == "places") {
+    static std::vector<std::array<float, 6>> all;
+    static std::filesystem::file_time_type read{};
+    static double since = 0, looked = -1;
+    if (const char* e = std::getenv("BF_BENCH_PLACES"); e && *e && t - looked > 0.2) {
+      looked = t;
+      std::error_code wrong;
+      if (const auto now = std::filesystem::last_write_time(e, wrong); !wrong && now != read)
+        if (FILE* f = std::fopen(e, "r")) {
+          std::vector<std::array<float, 6>> fresh;
+          std::array<float, 6> v{};
+          while (std::fscanf(f, "%f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) fresh.push_back(v);
+          std::fclose(f);
+          if (!fresh.empty()) all.swap(fresh), read = now, since = t;
+        }
+    }
+    const double each = g_cfg.value > 0 ? g_cfg.value : 5.0;
+    const std::array<float, 6> v = all.empty() ? std::array<float, 6>{0, 300, 0, 0, 290, 10} : all[size_t((t - since) / each) % all.size()];
+    *place = V3{v[0], v[1], v[2]};
+    *look = V3{v[3], v[4], v[5]};
     return;
   }
   if (g_cfg.path == "at") {
@@ -363,6 +389,14 @@ void BenchFreeCam(PPCContext& ctx, uint8_t* base, bool hidden) {
     if (std::chrono::duration<double>(now - joined).count() < cfg.at) return;
     const std::vector<CapturePoint> cps = CapturePoints();
     if (cps.empty()) return;  // not read yet
+    if (cfg.path == "places") {  // the game takes the view back when the soldier appears: he has to be there first
+      const uint32_t manager = Load32(base, 0x82AF3AE4), local = manager ? Load32(base, manager + 0xB8) : 0;
+      const uint32_t soldier = local ? Load32(base, local + 0x138) : 0;
+      if (!soldier || Load32(base, soldier) != 0x82007518) {
+        joined = now - std::chrono::milliseconds(int(cfg.at * 1000) - 2500);  // 2.5 s after him
+        return;
+      }
+    }
     for (const CapturePoint& c : cps) points.push_back({c.x, c.y, c.z}), middle = middle + V3{c.x, c.y, c.z};
     middle = middle * (1.f / points.size());
     top = middle.y;

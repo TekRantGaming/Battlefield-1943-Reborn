@@ -10,7 +10,9 @@
 
 #include "private_match.h"
 #include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/rush_layout.h>  // ours
 #include "careers.h"
 #include "lang.h"
 #include "player_limits.h"
@@ -104,6 +106,9 @@ const char* LevelOf(const std::string& key) {
   if (key == "coral") return "Levels/Coral_sea";
   if (const auto* air = bf::reborn::air_levels::of_key(key)) return air->level;  // ours
   if (key == bf::reborn::large_conquest::kKey) return bf::reborn::large_conquest::kLevel;  // ours
+  if (const auto* arran = bf::reborn::arran::way_of_key(key)) return arran->level;  // ours
+  for (const auto& m : bf::reborn::rush::kMaps)  // ours
+    if (key == m.key) return m.level;
   if (key.rfind("custom:", 0) == 0) {  // a custom map (custom_maps.cpp): Levels/Custom_<id>
     static thread_local std::string level;
     level = "Levels/Custom_" + key.substr(7);
@@ -131,9 +136,44 @@ std::string LoopbackListenAddress(const std::string& registry) {
   return "127.0.0.1";
 }
 
+#if defined(_WIN32)
+// Ours: whether any program of this PC has this UDP port, at whatever address. To try the port is not enough: where one program has it
+// at every address, another may still take it at 127.0.0.1, and gets all that is sent there. On 1 January 2027 a test's match took a
+// player's own match that way: it stood still for 30 s and was lost.
+bool PortHeld(uint16_t port) {
+  using Table = DWORD(WINAPI*)(void*, DWORD*, BOOL, ULONG, int, ULONG);
+  static const Table table = [] {
+    const HMODULE dll = LoadLibraryW(L"iphlpapi.dll");
+    return dll ? reinterpret_cast<Table>(reinterpret_cast<void*>(GetProcAddress(dll, "GetExtendedUdpTable"))) : nullptr;
+  }();
+  if (!table) return false;
+  std::vector<uint8_t> rows(16384);
+  for (int tries = 0; tries < 4; ++tries) {
+    DWORD size = DWORD(rows.size());
+    const DWORD r = table(rows.data(), &size, FALSE, AF_INET, 0 /* UDP_TABLE_BASIC: a count, then address and port of each */, 0);
+    if (r == ERROR_INSUFFICIENT_BUFFER) {
+      rows.resize(size + 4096);
+      continue;
+    }
+    if (r != NO_ERROR) return false;
+    DWORD count = 0, row[2];
+    std::memcpy(&count, rows.data(), 4);
+    for (DWORD i = 0; i < count && 4 + (i + 1) * 8 <= rows.size(); ++i) {
+      std::memcpy(row, rows.data() + 4 + i * 8, 8);
+      if (ntohs(uint16_t(row[1])) == port) return true;
+    }
+    return false;
+  }
+  return false;
+}
+#endif
+
 // A UDP port nothing on this PC holds (18300, else the next nine): a server package's servers may run here too.
 uint16_t FreePort() {
   for (uint16_t port = 18300; port < 18310; ++port) {
+#if defined(_WIN32)
+    if (PortHeld(port)) continue;  // ours
+#endif
 #if defined(_WIN32)
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return 18300;
@@ -227,6 +267,7 @@ std::wstring ServerEnvironment(const bf::reborn::MatchAddress& loopback, int bac
                               _wcsnicmp(entry.c_str(), L"BF_DEV_HUMANS_TEAM=", 19) == 0 ||  // the player's side (team_balance.cpp)
                               _wcsnicmp(entry.c_str(), L"BF_DEV_LEVEL_ARCHIVE=", 21) == 0 ||  // ours: a level made by a test
                               _wcsnicmp(entry.c_str(), L"BF_DEV_BOSS_", 12) == 0 ||  // ours: the event's rounds, short
+                              _wcsnicmp(entry.c_str(), L"BF_DEV_RUSH_", 12) == 0 ||  // ours: Rush, a base or an armed station
                               _wcsnicmp(entry.c_str(), L"BF_DEV_CORAL_MINUTES=", 21) == 0 ||
                               _wcsnicmp(entry.c_str(), L"BF_DEV_PRESENTS_MINUTES=", 24) == 0 ||
                               _wcsnicmp(entry.c_str(), L"BF_DEV_CHRISTMAS_MUSIC=", 23) == 0 ||
@@ -516,6 +557,7 @@ bool StartLocked(const PrivateMatchOptions& asked, std::string* why) {
   std::vector<Arg> args = {
       {"--game_data_root", g.game.string(), true},
       {"--user_data_root", (dir / "user").string(), true},
+      {"--levels_from", (g.user / "cache" / "levels").string(), true},  // ours: a level is made once for the server and this game (level_making.h)
       {"--log_file", (dir / "server.log").string(), true},
       {"--fullscreen", "false"},
       {"--window_start", "hidden"},
@@ -734,6 +776,7 @@ PrivateMatchStatus ReadPrivateMatchStatus() {
   st.address = JsonField(json, "address");
   st.map = JsonField(json, "map");
   st.why = JsonField(json, "why");
+  st.trouble = JsonField(json, "trouble");  // ours
   st.round_time = JsonField(json, "round_time");
   st.reachable = JsonField(json, "reachable");
   if (st.reachable.empty()) st.reachable = "null";

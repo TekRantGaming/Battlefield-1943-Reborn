@@ -45,6 +45,8 @@ REXLOG_TABLE(kBfTitleLog, title)
 #include <SDL3/SDL_hints.h>
 #endif
 
+namespace bf1943 { void RotationFirstMap(); }  // ours: server_rotation.cpp
+
 namespace {
 
 std::atomic<bool> g_title_log{false};  // our title category was added to the logger (OnConfigure)
@@ -480,6 +482,7 @@ bool Bf1943App::BeginPreGame() {
   game_dir_ = GameDir();
   bf1943::NotePrivateMatchPaths(game_dir_, UserRoot());  // our private match's server
   bf1943::SetLevelVariantRoots(game_dir_, UserRoot());   // level_variants.cpp
+  if (server) bf1943::RotationFirstMap();                // ours: a map that is made here is there before the game asks for it
   const bool installed = bf1943::install::Installed(game_dir_) || server;
   const bool name = !server && bf1943::NameNeeded(UserRoot());
   // A player's start: the launcher before the game (TekRantGaming, 8 Nov evening), which starts it at Play.

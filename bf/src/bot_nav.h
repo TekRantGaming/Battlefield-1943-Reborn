@@ -92,8 +92,8 @@ struct ReadMesh;
 std::shared_ptr<ReadMesh> Read(const std::string& path, std::string* why);  // null: refused (why says why)
 void Use(const std::shared_ptr<ReadMesh>& mesh);
 // Ours: the mesh as a picture of w x h places, `step` metres apart, the first one's middle half a step from x0, z0: 1 ground, with
-// its height, 3 water (0 stays where there is neither).
-void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, uint8_t* kind, float* y);
+// its height, 3 water (0 stays where there is neither). Of two floors above each other it has the lower one, with `high` the upper.
+void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, uint8_t* kind, float* y, bool high = false);
 void Unload();
 bool Loaded();
 std::string Describe();  // tiles, polygons, the file's map (for the log)

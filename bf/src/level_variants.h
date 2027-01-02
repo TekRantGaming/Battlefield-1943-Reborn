@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <bf/reborn/level_making.h>  // ours
+
 namespace bf1943 {
 
 struct LevelVariant {
@@ -25,6 +27,23 @@ void SetLevelVariantRoots(const std::filesystem::path& game, const std::filesyst
 bool LevelVariantLoaded();
 // Ours: the variant's own archive in the cache; empty: the folder is no built in variant's.
 std::filesystem::path VariantArchive(const std::string& folder);
+
+// Ours: the levels that this PC makes have to be there before the game opens them, for it ends on one that is not. The game's own
+// four and the custom maps are none of these: they count as ready.
+// Has it now, on this thread: made if it is not there. False: it cannot be played here, and LevelTrouble says why. `later`: nobody
+// waits for it, so it stays behind the others, and what the disk does not take is left for the time when somebody does (false then,
+// and no trouble).
+bool HaveLevel(const std::string& folder, bool later = false);
+bf::reborn::level_making::Trouble LevelTrouble(const std::string& folder);
+// The same on a thread of its own, for a page that waits for it or for the next map. `ahead`: nobody waits yet; asked for once more
+// without it, the same thread goes on faster. PreparedLevel says how it went: what was asked for last counts.
+enum class LevelNow { kReady, kMaking, kFailed };
+void PrepareLevel(const std::string& folder, bool ahead);
+LevelNow PreparedLevel(const std::string& folder);
+// Another level stands in for it in the load that is on or over: what the game shows is not what the server plays.
+bool LevelStandsIn(const std::string& folder);
+// What decides the level, as a short sum that a server and its players compare (level_making.h). 0: not known, or none of ours.
+uint32_t LevelSum(const std::string& folder);
 
 // The folder whose files in dist\xenon\levels stand for a level folder's: a built-in variant's base level
 // ("wake_island_frozen" -> "wake_island_s"), else the folder itself.

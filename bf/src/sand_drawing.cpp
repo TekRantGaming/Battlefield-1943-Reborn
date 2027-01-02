@@ -271,7 +271,7 @@ void SandDrawingTick() {
   last = now;
   std::string level = LastLevelFolder();
   std::transform(level.begin(), level.end(), level.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-  const bool on = REXCVAR_GET(bf_sand_drawing) && (level == "wake_island_s" || level == "wake_island_frozen" || level == "wake_island_air");
+  const bool on = REXCVAR_GET(bf_sand_drawing) && (level == "wake_island_s" || level == "wake_island_frozen" || level == "wake_island_air" || level == "wake_island_rush");
   // Ours: they are made once, beside the game's own work, so that loading the island does not wait for five of them.
   if (on && g_made.empty()) {
     static std::future<std::vector<Made>> making;

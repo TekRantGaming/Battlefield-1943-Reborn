@@ -14,7 +14,7 @@
 #include "map_file.h"
 #include "terrain_shape.h"
 
-namespace bf1943::lvl { struct Partition; }  // level_build.h
+namespace bf1943::lvl { struct Partition; struct OutEntry; struct Archive; }  // level_build.h
 
 namespace bf1943::maps {
 
@@ -147,12 +147,24 @@ struct LevelChange {
   std::function<bool(lvl::Partition& level, lvl::Partition& other, const std::string& space, const std::function<void(const std::string&)>& bring)> run;
   // One of the archive's entries on its way (its lower case name, its bytes), with the other level's entries to look into.
   std::function<void(const std::string& name, std::vector<uint8_t>& bytes, const std::function<std::vector<uint8_t>(const std::string&)>& other)> entry;
+  // The level once Reborn's builder has put the map's flags, vehicles and objects into it (bf/reborn/game/rush_level.inc).
+  std::function<bool(lvl::Partition& level, const std::string& space)> after = {};
+  // All of the archive's entries as they are about to be written, the level's folder in lower case, and what gives the game's
+  // common files with their data (bf/reborn/rush_station.h).
+  std::function<bool(std::vector<lvl::OutEntry>& entries, const std::string& folder, const std::function<const lvl::Archive&()>& common)> finish = {};
+  // The base's level before anything else is done to it: another one can be put in its place (bf/reborn/game/rush_level.inc).
+  std::function<bool(lvl::Archive& archive, lvl::Partition& level)> first = {};
+  bool pieces = false;  // its archive is packed side by side (lvl::WriteArchive)
 };
 bool BuildRenamedLevel(const std::string& base_folder, const std::filesystem::path& out, const EntryEdit& edit = {}, const LevelChange* change = nullptr);
 // Ours: Air Superiority on the islands, for LevelVariants().
 std::vector<LevelVariant> AirLevels();
 // Ours: Large Conquest, the three islands in one sea (bf/reborn/game/large_conquest.inc).
 std::vector<LevelVariant> LargeLevels();
+// Ours: Rush on each of its maps (bf/reborn/game/rush_level.inc).
+std::vector<LevelVariant> RushLevels();
+// Ours: the Isle of Arran in Conquest and Large Conquest (bf/reborn/game/arran_level.inc).
+std::vector<LevelVariant> ArranLevels();
 // Builds the level archive for map `id` now (the editor's Build); false with the reason.
 bool BuildNow(const std::string& id, std::string* why, const std::string& folder = "");
 // The level loaded last was built from map `id`'s file with this hash ("" when no custom map is loaded).
@@ -162,7 +174,15 @@ std::string LoadedMapId();
 // words (a sentence or two for the player's notice), taken once; id empty: none.
 struct MissingMapNote {
   std::string id, reason;
+  std::string folder;  // ours: a level of our own that this PC could not make: the id is its folder too, and there is no reason
 };
 MissingMapNote TakeMissingMap();
+// Ours: a level of our own could not be made. Another of the game's levels stands in for it under its name, in memory alone, so that
+// the load completes: the game's loader ends the program on a level that is not there. TakeMissingMap says it then, and a player's
+// game leaves the match. The folder of the level that stands in, whose other files have to go with it. Empty: none of the
+// game's levels is whole.
+std::string StandInFor(const LevelVariant& level, const std::string& reason);
+// Ours: the pause menu's picture out of a level of our own that is finished.
+bool DrawFromLevel(const std::filesystem::path& archive, const std::filesystem::path& picture);
 
 }  // namespace bf1943::maps

@@ -37,6 +37,7 @@
 #include <rex/system/xmemory.h>
 
 #include "ctf.h"
+#include <bf/reborn/rush.h>  // ours
 #include "diagnostics.h"
 #include "mnk_actions.h"
 #include "seat_info.h"
@@ -450,5 +451,6 @@ REX_HOOK_RAW(sub_822BDB90) {
   bf1943::mnk::Apply(base, state, mapper);
   // Capture the Flag's carrier (ctf.cpp, D322): no weapon, no sprint; the weapon switch drops the flag.
   bf1943::ctf::CarrierInput(base, state, !(Guest(player) && Load32(base, player + 304)));
+  bf::reborn::rush::player_input(base, state, !(Guest(player) && Load32(base, player + 304)));  // ours: the use key at a station
   if (REXCVAR_GET(bf_debug_native_input)) LogState(base, state, note);
 }

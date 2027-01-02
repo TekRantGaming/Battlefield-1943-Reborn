@@ -50,6 +50,7 @@
 #include <bf/reborn/pointer.h>      // ours: the mouse's arrow while a controller is used
 #include <bf/reborn/player_file.h>  // ours: the settings file is whole or as it was
 #include <bf/reborn/scripted_run.h>  // ours: a test opens no dialog of the system
+#include <bf/reborn/rush_menu.h>     // ours: Rush in the menus and on the pause map
 #include <bf/reborn/event_countdown.h>
 #include <bf/reborn/next_level.h>
 #include <bf/reborn/menu_scene.h>    // ours: the main menu's live picture (MenuSceneTick)
@@ -73,6 +74,7 @@
 #include "colour_vision.h"  // the colour vision palette in our own maps (game_menu_map.inc)
 #include "ctf.h"
 #include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/large_conquest.h>  // ours
 #include <bf/reborn/ctf_places.h>  // ours
 #include <bf/reborn/media/decoders.h>  // ours: what EXTRAS plays
@@ -88,6 +90,8 @@
 #include "lang.h"
 #include "launcher_kit.h"
 #include "level_build.h"  // ours: the four maps' folders and names (MapOfLevel)
+#include "level_variants.h"  // ours: the maps that this PC makes for itself (menu/made_maps.inc)
+#include <bf/reborn/rush.h>  // ours: what the server said of its level
 #include "private_match.h"
 #include "benchmark.h"
 #include "benchmark_report.h"
@@ -162,9 +166,6 @@ REXCVAR_DEFINE_BOOL(bf_wheel_bindable, false, "BF1943/Controls",
                     "false, as before the bindings had mouse columns: Toggle Weapon on foot");
 REXCVAR_DEFINE_INT32(bf_menu_max_fps, 60, "BF1943",
                      "The launcher's pages before the game runs, at this many frames a second at most (0: no limit)");
-REXCVAR_DEFINE_STRING(bf_menu_scene_mode, "", "BF1943",
-                      "Ours: behind the main menu: live (the beach of Wake Island at sunrise, drawn by a second game), still (its "
-                      "last picture), off (the menu as it was); empty: live where the PC has room for it");
 REXCVAR_DEFINE_INT32(bf_menu_idle_fps, 30, "BF1943",
                      "The launcher's pages before the game runs, after 10 s without input (0: as bf_menu_max_fps)");
 REXCVAR_DEFINE_STRING(bf_temporal, "off", "BF1943",
@@ -671,6 +672,7 @@ bool LevelVariantLoaded();              // level_variants.cpp: that level is a v
 std::string MapPictureFolder(const std::string& folder);  // level_variants.cpp: a variant's or custom map's base level
 std::string MapPictureFolder(const std::string& folder);
 std::string LastLevelFolder();          // level_variants.cpp: the folder of the level loaded last
+std::atomic<bool> g_level_is_made{false};  // ours: somebody waits for a level that this PC makes (menu/made_maps.inc)
 const char* MapIconsFileName();         // shader_prep.cpp: the pause menu map's icons in cache\extracted\minimap
 void PlayMenuMusic(const std::filesystem::path& wav, bool on, float track_gain = 1.0f);  // game_music.cpp
 // game_music.cpp: the menu music's file, the game's own or (Christmas) ZALIAS's Holiday Mayhem; empty while being made
@@ -1489,11 +1491,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (stage == 2 && last_stage_ > 2) ach_join_ = AchJoin::kNone;
       last_stage_ = stage;
     }
+    MakingTick(), LevelsTick();  // ours: the maps that this PC makes for itself (made_maps.inc)
     QueueTick();  // a place in a full server's queue: its answers, its turn
     if (page_ == Page::kJoining && !queue_popup_) {
       const int stage = MenuDriverStage();
-      if (!pending_.empty() && stage == 2 && !StoredSetHoldsJoin() && SignedInForJoin()) {  // the game is at its menu now, signed in
-        if (ReserveSignedIn()) StartAutoJoin(pending_);
+      const bool level = pending_.empty() || JoinLevelReady();  // ours: the map is made first, and without it there is no join
+      if (!pending_.empty() && level && stage == 2 && !StoredSetHoldsJoin() && SignedInForJoin()) {  // the game is at its menu now, signed in
+        if ((join_signed_in_ && MenuTime() - reserved_at_ < 60) || ReserveSignedIn()) StartAutoJoin(pending_);
         pending_.clear();
       }
       // Help's tutorial picked before the game ran. It is played offline and needs no sign in. Waiting for the game's
@@ -1515,7 +1519,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       // is still on screen with its "Joining game" box (TekRantGaming, 10 Nov: the old menu showed; run launchaudio1), so our
       // page stays over it until the load's first progress, 10 s at most.
       if (stage == 5) {
-        if (joining_load_at_ < 0) joining_load_at_ = MenuTime();
+        if (joining_load_at_ < 0) joining_load_at_ = MenuTime(), makes_at_load_ = makes_total_;  // (ours: the second)
         if (JoinGivesWay())  // ours
           open_ = false, page_ = Page::kMain, joining_load_at_ = -1;
       } else {
@@ -1648,6 +1652,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
 #if defined(BF_DEV_TOOLS)
     DevWeatherTabTick();    // BF_DEV_PM_WEATHER: Custom Match's Weather tab for a test
+    PlaceAtStartTick();     // ours: Rush's placing tool opens its island (offline_page.inc)
 #endif
     // The server list is wanted (server_list.h Want) by a match being played and the friends page here; the browser
     // and Quick Play ask for it themselves.
@@ -1948,7 +1953,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                    direct_keys_, direct_letters_, name_keys_, panel_in_, !gfx_open_.empty(), gfx_hidden_, gfx_defaults_ask_})  // panel_in_: ours, its sheet
       HashIn(h, b);
     for (int v : {pause_confirm_, handing_over_, passing_, browser_size_, browser_event_}) HashIn(h, uint64_t(int64_t(v)));
-    HashIn(h, capture_), HashIn(h, browser_region_);
+    HashIn(h, capture_), HashIn(h, browser_region_), HashIn(h, browser_mode_);
     // What the on screen keys typed (a key pressed is a press that did something).
     for (const std::string* t : {&direct_text_, &name_text_, &pm_edit_text_, &pw_text_, &browser_search_}) HashIn(h, *t);
     l.popups = h;
@@ -2088,6 +2093,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   double career_world_since_ = -1;
   void CareerNotice() {
     if (REXCVAR_GET(server)) return;
+#if defined(BF_DEV_TOOLS)
+    if (place_match_) return;  // ours: Rush's placing tool, where nobody asks for a record
+#endif
     if (!(InMatch() && LevelLoaded() && comms::InWorld())) {
       career_world_since_ = -1;
       return;
@@ -2146,6 +2154,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // one that it was made from). The names of its capture points said it before, and the airfield of Iwo Jima is named
   // CQ_MP_BASE_WAKE_AIRFIELD: Iwo Jima was called Wake Island.
   static std::string MapOfLevel() {
+    // Ours: a mode's own level with a picture of its own says its title itself.
+    const std::string folder = bf1943::LastLevelFolder();
+    if (const auto* r = bf::reborn::rush::map_of(folder)) return std::string(r->title);
+    if (bf::reborn::arran::way_of(folder)) return bf::reborn::arran::kTitle;  // (else the map that was joined was named on it)
     const bf1943::lvl::BaseLevel* level =
         bf1943::lvl::FindBaseLevel(bf1943::MapPictureFolder(bf1943::LoadedLevelFolder()));
     return level ? level->title : "";
@@ -2164,6 +2176,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       if (!tutorial_) {
         const std::string level = loading ? std::string() : MapOfLevel();
         p.map = !level.empty() ? level : joining_map_;
+        p.rush = loading ? join_rush_ || (pm_hosting_ && pm_mode_ == kPmRush) : bf::reborn::rush::map_of(bf1943::LastLevelFolder()) != nullptr;  // ours
+        p.large = loading ? join_large_ || (pm_hosting_ && pm_mode_ == kPmLarge) : bf::reborn::arran::is_large(bf1943::LastLevelFolder());
         p.server = presence_server_, p.private_match = presence_private_;
         if (p.where == W::kMatch) p.team = comms::Team(), p.players = MatchPlayerCount(), p.max_players = presence_max_;
       }
@@ -3532,6 +3546,8 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       else if (key == "reborn_ops") sv.reborn_ops = yes;
       else if (key == "custom_world") sv.custom_world = yes;
       else if (key == "ctf") sv.ctf = yes;
+      else if (key == "rush") sv.rush = yes;  // ours
+      else if (key == "air") sv.air = yes;  // ours
       else if (key == "christmas") sv.christmas = yes;
       else if (key == "player_hosted") sv.player_hosted = yes;
       else if (key == "counts_classic") sv.counts_classic = yes;
@@ -3575,7 +3591,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     add("max", std::to_string(sv.max_players)), add("tick", std::to_string(sv.tick_hz));
     for (const auto& [key, value] : std::initializer_list<std::pair<const char*, bool>>{
              {"official", sv.official}, {"promoted", sv.promoted}, {"night", sv.night}, {"daybreak", sv.daybreak},
-             {"reborn_ops", sv.reborn_ops}, {"custom_world", sv.custom_world}, {"ctf", sv.ctf}, {"christmas", sv.christmas},
+             {"reborn_ops", sv.reborn_ops}, {"custom_world", sv.custom_world}, {"ctf", sv.ctf}, {"rush", sv.rush}, {"air", sv.air}, {"christmas", sv.christmas},
              {"player_hosted", sv.player_hosted}, {"counts_classic", sv.counts_classic},
              {"counts_nowhere", sv.counts_nowhere}, {"locked", sv.locked}})
       add(key, value ? "1" : "0");
@@ -3586,11 +3602,12 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     TellSplitPlace(sv);  // ours
     reserved_at_ = MenuTime();
     joining_ = sv.name;
-    joining_map_ = sv.map, join_hour_ = HourOf(sv), join_ctf_ = sv.ctf;
+    joining_map_ = sv.map, join_hour_ = HourOf(sv), join_ctf_ = sv.ctf, join_rush_ = sv.rush, join_large_ = sv.large;
     native_x_renderer::SetNextMap(sv.map);  // what it is drawn with is made first
-    report::NoteLastMatch(UserDir(), sv.name, sv.Reborn(), sv.map, sv.players, sv.max_players, sv.ping_ms);  // a report's Last match
+    report::NoteLastMatch(UserDir(), sv.name, sv.Reborn(), sv.rush ? sv.map + ", Rush" : sv.large && sv.map != sv.ModeName() ? sv.map + ", Large Conquest" : sv.map,  // ours: the mode
+                           sv.players, sv.max_players, sv.ping_ms);  // a report's Last match
     // The log's banner (run_logs.h): the server by its name and kind, never its address.
-    run_logs::NoteJoin(sv.name, sv.map,
+    run_logs::NoteJoin(sv.name, sv.rush ? sv.map + ", Rush" : sv.map,  // ours: the mode
                        fmt::format("{}, {}, {} Hz, {} of {} players", sv.RebornOperations() ? "Reborn Operations" : "Classic",
                                    pm_hosting_ ? "this PC's custom match" : !own_backend_.empty() ? "a LAN match"
                                    : sv.Reborn() ? "an official server" : sv.promoted ? "a trusted community server"
@@ -3654,7 +3671,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // The shader page of a first start waits for what the menu is drawn with alone, so what this map is drawn with may
     // still be in the making here too.
     join_again_ = 0, join_wait_at_ = -1;  // ours
-    if (MenuDriverStage() == 2 && !StoredSetHoldsJoin() && SignedInForJoin()) StartAutoJoin(sv.name);
+    PrepareJoin(sv);  // ours: a map that this PC makes is made now
+    join_signed_in_ = MenuDriverStage() == 2 && !StoredSetHoldsJoin() && SignedInForJoin();  // ours: and asked for its place so
+    if (join_signed_in_ && JoinLevelReady()) StartAutoJoin(sv.name);
     else pending_ = sv.name;  // still starting: OnDraw joins once BF's online menu is up
     // Picked on Home before the game runs (TekRantGaming, 10 Nov 2026, as King Kong's chapter select): the game starts now,
     // its films, title and sign in hidden behind this Joining page, and the join follows the sign in.
@@ -3671,6 +3690,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   // a server only to a game that has one). False: the join is off. No answer leaves the first reservation standing.
   // Ours: a join waits until the game is signed in. After a match of one's own it signs in to the main servers again, which takes
   // some seconds, and a join in that time was asked of nobody. A notice of the game's that stays open means a lost connection.
+  bool join_signed_in_ = false;  // its place on the server was asked for by a game that was signed in
   int join_again_ = 0;         // how often this join has signed in anew
   double join_wait_at_ = -1;   // since when it waits for a sign in, or for a notice to go
   bool SignedInForJoin() {
@@ -3747,8 +3767,9 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     queue_from_page_ = page_ == Page::kJoining ? (pre_game_ ? Page::kHome : Page::kMain) : page_;
     queue_server_ = sv, queue_place_ = place;
     queue_popup_ = true, queue_since_ = MenuTime(), popup_row_ = 0;
-    joining_ = sv.name, joining_map_ = sv.map, join_hour_ = HourOf(sv), join_ctf_ = sv.ctf;
+    joining_ = sv.name, joining_map_ = sv.map, join_hour_ = HourOf(sv), join_ctf_ = sv.ctf, join_rush_ = sv.rush, join_large_ = sv.large;
     native_x_renderer::SetNextMap(sv.map);
+    PrepareLevel(LevelOf(sv), true);  // ours: while the player waits
     joined_from_start_ = MenuDriverStage() < 2;
     failed_ = false, tutorial_ = false;
     page_ = Page::kJoining;
@@ -3951,6 +3972,10 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     // ExtractGameArt) into the user's cache.
     std::string key = map.empty() ? "Wake Island" : map;
     for (char& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (key.find("gilbert") != std::string::npos && kit::DrawImageFile(d, ExecutableDir() / "data" / "loading" / "maps" / "sea-rush-day.jpg", a, b))  // ours
+      return d->AddRect(a, b, IM_COL32(30, 32, 27, 255), 0, 0, 2 * s);
+    if (key == "isle of arran" && kit::DrawImageFile(d, ExecutableDir() / "data" / "loading" / "maps" / "arran-day.jpg", a, b))  // ours
+      return d->AddRect(a, b, IM_COL32(30, 32, 27, 255), 0, 0, 2 * s);
     if (key == "large conquest" && kit::DrawImageFile(d, ExecutableDir() / "data" / "loading" / "maps" / "large-day.jpg", a, b))  // ours: no picture of the game's
       return d->AddRect(a, b, IM_COL32(30, 32, 27, 255), 0, 0, 2 * s);
     const char* file = key.find("iwo") != std::string::npos ? "iwo" : key.find("guadal") != std::string::npos ? "guadalcanal"
@@ -5033,7 +5058,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
         return sub_ == kSubRemap ? RemapRows() : sub_ == kSubKeys ? KeyRows() : ControlsRows();
       case kTabAccessibility: return AccessibilityRows();
       case kTabDiagnostics: return DiagnosticsRows();
-      default: return GfxListOn() ? GfxGameplayRows() : GameplayRows();  // ours
+      default: return GameplayRows();
     }
   }
 
@@ -5169,15 +5194,6 @@ class GameMenu final : public rex::ui::ImGuiDialog {
       rex::cvar::SetFlagByName("native_x_renderer_fill_screen", v);
     };
     rows.push_back(aspect);
-
-    // Ours: the picture behind the main menu (menu_scene_page.inc).
-    if (!bf::reborn::split_screen::second())
-      rows.push_back(Choice(N_("Screen"), N_("Main menu background"),
-                            TR("What is behind the main menu. Live: a beach of Wake Island at sunrise, drawn by the game while you are in "
-                               "the menus. It ends as soon as you play. Still picture: one picture of it, which costs nothing. "
-                               "Off: the menu as it was before. Automatic takes what suits this PC."),
-                            "bf_menu_scene_mode",
-                            {{TR("Automatic"), ""}, {TR("Live"), "live"}, {TR("Still picture"), "still"}, {TR("Off"), "off"}}));
 
     // Picture: brightness and gamma of the game's picture, in the GPU plugin's gamma ramp (King Kong's curve), at
     // once; our menus and the overlays stay as they are.
@@ -6709,6 +6725,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     sound_kind(N_("Explosions"), TR("Marks for grenades, shells, bombs and other explosions."), "bf_sound_vis_explosions");
     sound_kind(N_("Footsteps"), TR("Marks for soldiers' footsteps nearby."), "bf_sound_vis_footsteps");
     sound_kind(N_("Vehicles and aircraft"), TR("Marks for moving vehicles, boats and planes."), "bf_sound_vis_vehicles");
+    sound_kind(N_("Alarms"), TR("Red marks for the alarm of an armed M-COM Station. They beat with its horn."), "bf_sound_vis_alarms");
     sound_kind(N_("Team mates' sounds"),
                TR("Marks for your own team's sounds too. Off, only the enemy's and unknown sounds are shown."),
                "bf_sound_vis_team");
@@ -7695,7 +7712,16 @@ class GameMenu final : public rex::ui::ImGuiDialog {
   ServerNotice map_notice_;
   bool map_leaving_ = false;
   void MissingMapTick() {
-    if (const maps::MissingMapNote m = maps::TakeMissingMap(); !m.id.empty()) {
+    const maps::MissingMapNote m = maps::TakeMissingMap();
+    if (!m.folder.empty()) {  // ours: a level that this PC makes, and could not (made_maps.inc)
+      const std::string title = LevelTitle(m.folder), why = LevelWords(LevelTrouble(m.folder));
+      map_notice_.kind = "level", map_notice_.title = TR("Map not available");
+      map_notice_.text = bf::reborn::rush::map_of(m.folder) ? TRF("This match plays Rush on {}. {} Your game left the match.", title, why)
+                                                            : TRF("This match plays {}. {} Your game left the match.", title, why);
+      map_leaving_ = true;
+      REXLOG_INFO("BF join: {} cannot be played here: leaving once its stand in is loaded", m.folder);
+      LeaveWhenLoaded();
+    } else if (!m.id.empty()) {
       // The map's name as the server list has it (the joined server's map now, else the one joined for); one of the
       // game's own maps there is the list's last answer from before a map change: then the map's id.
       std::string title;
@@ -7763,11 +7789,13 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 
   // The map a join or a match is on, by its title, as MainBackdrop's index (-1: not one of the four).
   static int MapIndexOf(const std::string& title) {
-    static constexpr const char* kTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
-    for (int i = 0; i < int(std::size(kTitles)); ++i)
-      if (title == kTitles[i]) return i;
+    for (int i = 0; i < kPmMaps; ++i)  // ours: Custom Match's list, Rush's sea map with it
+      if (title == kPmMapTitles[size_t(i)]) return i;
     return -1;
   }
+
+  // Ours: a map's name in the player's language. A custom map keeps the one that its maker gave it.
+  static std::string MapShown(const std::string& title) { return MapIndexOf(title) >= 0 ? std::string(lang::T(title)) : title; }
 
   // Joining and leaving a match as the main menu is drawn (13 Nov 2026: "this screen also needs to follow the same
   // theming"): the menu's backdrop and chrome, the dark rail at the left with the caption, the heading in the game's
@@ -7820,11 +7848,11 @@ class GameMenu final : public rex::ui::ImGuiDialog {
                     now ? kit::kInk : done ? kit::kKhaki : kit::kKhakiDim, label);
     }
     // ---- the picture card at the right: the map from the air, the paper band under it
-    static constexpr const char* kMapTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
+    static constexpr auto& kMapTitles = kPmMapTitles;
     const ImVec2 ha = st.P(427, 93), hb = st.P(1232, 380);
     const ImVec2 band(ha.x, hb.y - st(110));
     d->PushClipRect(ha, hb, true);
-    MapPicture(d, st.u * 1.5f, ha, ImVec2(hb.x, band.y), map >= 0 && map < 5 ? kMapTitles[map] : "Wake Island");
+    MapPicture(d, st.u * 1.5f, ha, ImVec2(hb.x, band.y), map >= 0 && map < kPmMaps ? kMapTitles[size_t(map)] : "Wake Island");
     d->PopClipRect();
     kit::PaperArt(d, band, hb);
     kit::Spaced(d, f.typed, st(9), ImVec2(band.x + st(20), band.y + st(14)), kit::kInkSection, Upper(caption), st(2));
@@ -7849,7 +7877,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     if (FitOn()) return;  // ours: its own pictures are over this
     const int map = MapIndexOf(joining_map_);
     // Ours: one loading screen from the end of the match to the main menu (loading_page.inc).
-    if (SceneKind() != bf::reborn::menu_scene::Kind::kOff && !bf::reborn::split_screen::second()) {
+    if (!bf::reborn::split_screen::second()) {
       Input in;
       load_told_ = lost_ ? TR("The connection to the server was lost") : !map_notice_.text.empty() ? TR("The map could not be loaded") : "";
       LoadingPage(d, io, 1, in, !load_told_.empty() ? load_told_ : tutorial_ ? TR("Leaving the tutorial") : MenuDriverStage() == 5 ? TR("Leaving the match") : TR("Preparing the main menu"));
@@ -7903,7 +7931,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
     }
     TransitPage(d, io, MapIndexOf(joining_map_), failed_ ? TR("The join did not go through") : TR("Joining"),
                 joining_map_.empty() ? "Battlefield 1943" : joining_map_, joining_, steps, at,
-                failed_ ? TR("Could not join the server. It may be full, or it stopped.") : "");
+                !failed_ ? std::string() : !join_error_.empty() ? join_error_ : std::string(TR("Could not join the server. It may be full, or it stopped.")));
     if (failed_ && in.back) page_ = Page::kMain, row_ = 1, bf1943::DropFailedJoin();
   }
 
@@ -7917,6 +7945,7 @@ class GameMenu final : public rex::ui::ImGuiDialog {
 #include <bf/reborn/menu/menu_scene_page.inc>    // ours: the main menu's live picture
 #include <bf/reborn/menu/loading_page.inc>       // ours: the pictures before it
 #include <bf/reborn/menu/join_page.inc>          // ours: the screen of a join
+#include <bf/reborn/menu/made_maps.inc>          // ours: the maps that this PC makes for itself
 #include <bf/reborn/menu/preset_test.inc>        // ours: the settings tried out in the battle
 #include <bf/reborn/menu/setup_page.inc>         // ours: the first start
 #include "game_menu_news.inc"
@@ -9360,6 +9389,7 @@ bool GameMenuOpen() {
 bool LauncherShowing() { return g_menu && g_menu->ShowingLauncher(); }
 bool ShaderScreenShowing() { return g_menu && g_menu->ShowingShaders(); }
 bool LoadingPageCovers() { return g_menu && g_menu->LoadingCovers(); }  // ours, for frame_rate.cpp
+bool LevelIsMade() { return g_level_is_made.load(std::memory_order_relaxed); }  // ours, for it too
 bool DrawPresetTest(ImGuiIO& io) { return g_menu && g_menu->DrawFit(io); }  // ours, for benchmark_overlay.cpp
 void QuitEditorApp() {  // map_editor.cpp: the editor app's Quit
   if (g_menu) g_menu->QuitNow();

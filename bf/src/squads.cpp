@@ -38,6 +38,9 @@
 #include "guest_readable.h"
 #include "lang.h"
 #include "player_limits.h"
+#include "level_variants.h"  // ours: LastLevelFolder
+#include <bf/reborn/arran.h>  // ours
+#include <bf/reborn/game/sides_words.h>  // ours: the German squads
 #include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
@@ -540,8 +543,12 @@ struct Client {
 
 }  // namespace
 
+// Ours: the match is on the Isle of Arran, where the British stand for the US and the Germans for Japan.
+bool ArranSides() { return bf::reborn::arran::is_folder(bf1943::LastLevelFolder()); }
+
 std::string Name(int team, int squad, bool kana) {
   if (squad < 0 || squad >= kCount) return {};
+  if (team == 2 && ArranSides()) return bf::reborn::sides::kGermanSquads[squad];  // ours
   if (team == 2) return kana ? kKana[squad] : kIroha[squad];
   return kUs[squad];
 }
@@ -561,6 +568,28 @@ void Request(const std::string& name, uint8_t op, int squad, const std::string& 
     for (auto it = s.request_times.begin(); it != s.request_times.end();)
       it = (it->second.empty() || now - it->second.back() > kRequestsOver) ? s.request_times.erase(it) : std::next(it);
   if (s.requests.size() < 128) s.requests.push_back({who, target.substr(0, 64), op, squad});
+}
+
+// Ours: Rush put everybody on the other side while no level is up (rush_sides.inc). Each squad comes along whole and private ones stay
+// private: a bot that sits in a number which people bring makes room.
+void SidesSwapped(PPCContext& ctx, uint8_t* base) {
+  std::vector<Player> players = Players(base);
+  for (Player& bot : players)
+    if (bot.bot && bot.squad != kNone &&
+        std::any_of(players.begin(), players.end(), [&](const Player& p) { return !p.bot && p.squad == bot.squad && (p.team == bot.team || p.team == 3 - bot.team); }))
+      Put(ctx, base, bot, kNone);
+  const auto swap_keys = [](auto& map) {
+    std::remove_reference_t<decltype(map)> other;
+    for (auto& [key, value] : map) other[{3 - key.first, key.second}] = std::move(value);
+    map = std::move(other);
+  };
+  swap_keys(s.order), swap_keys(s.chosen);
+  for (Pending& p : s.pending) p.team = 3 - p.team;
+  for (auto& [name, removed] : s.removed) removed.team = 3 - removed.team;
+  std::lock_guard lock(s.mutex);
+  std::swap(s.masks[0], s.masks[1]);
+  ++s.version;
+  REXLOG_INFO("BF squads: the sides changed, the squads with them");
 }
 
 void ServerTick(PPCContext& ctx, uint8_t* base) {

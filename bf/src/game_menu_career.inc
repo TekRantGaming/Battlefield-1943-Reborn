@@ -507,7 +507,7 @@
         long long most = 0;
         for (const auto& [key, name] : kCareerMaps)
           if (const long long n = c.Get(std::string("r_map_") + key); n > most) most = n, best = name;
-        sub = TRF("{} rounds", Thousands(c.Get("rounds"))) + (best ? " \xC2\xB7 " + TRF("favourite map {}", best) : "");
+        sub = TRF("{} rounds", Thousands(c.Get("rounds"))) + (best ? " \xC2\xB7 " + TRF("favourite map {}", MapShown(best)) : "");
       } else {
         sub = TR("Your next match starts your record.");
       }
@@ -604,7 +604,7 @@
         const std::string k = std::string("r_") + kCareerMaps[i].first + "_";
         const long long won = c.Get(k + "wins"), played = won + c.Get(k + "losses");
         MapPicture(d, st.u * 0.6f, ImVec2(x, my + st(24)), ImVec2(x + mw, my + st(64)), kCareerMaps[i].second);
-        kit::AddText(d, f.ui_bold, st(12), ImVec2(x, my + st(68)), kit::kInk, kCareerMaps[i].second);
+        kit::AddText(d, f.ui_bold, st(12), ImVec2(x, my + st(68)), kit::kInk, MapShown(kCareerMaps[i].second).c_str());
         const std::string line = !played ? std::string(TR("No rounds yet"))
                                          : TRF("{} of {} won \xC2\xB7 K/D {}", won, played, KdText(c.Get(k + "kills"), c.Get(k + "deaths")));
         FitText(d, f.ui, st(9.5f), ImVec2(x, my + st(84)), kit::kInkFaint, line, mw);

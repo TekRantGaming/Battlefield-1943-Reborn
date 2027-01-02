@@ -41,7 +41,9 @@ struct OutEntry {
   std::vector<uint8_t> bytes;
 };
 // Written gzip (the game reads a stored level archive wrong), through a temporary file.
-bool WriteArchive(const std::filesystem::path& path, const std::vector<OutEntry>& entries);
+// Ours: `pieces`: packed side by side, in other bytes that unpack to the same. A program that can give an archive to the game out
+// of its memory keeps there what the disk does not take (bf/reborn/level_making.h), and every reader of ours finds it there.
+bool WriteArchive(const std::filesystem::path& path, const std::vector<OutEntry>& entries, bool pieces = false);
 
 // ---- the binary dbx
 bool ParseDbx(const std::vector<uint8_t>& d, std::vector<Node>& roots);

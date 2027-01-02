@@ -44,6 +44,7 @@ struct Who {
   bool leader = false;
   std::string goal;  // the flag it is heading for, as players call it ("B (Village)"), or ""
 };
+enum class StationWord { kCover, kOursArmed, kTheirsArmed, kSaved, kUndone, kOursGone, kTheirsGone, kMany };  // (ours: Rush)
 
 namespace {
 
@@ -314,6 +315,47 @@ void Flags(const std::vector<std::pair<std::string, int>>& flags, const std::vec
   }
 }
 
+// Rush (ours, 31 December 2026): a word on a station, and only when it is true: by who goes to arm it to his squad, by a squad leader to
+// the side when one was armed, disarmed or blown up, and when many of the others come to one. No side says more than one in 20 seconds.
+std::array<Clock::time_point, 3> g_station_said{};
+constexpr auto kStationGap = std::chrono::seconds(20);
+void Station(int side, StationWord what, const std::string& station, const std::string& other, const std::string& speaker, const std::string& by,
+             const std::vector<Who>& bots) {
+  static constexpr const char* kCover[] = {"I'm at {station}, cover me.", "Going in on {station}. Keep them off me!", "Setting it on {station}, watch my back.",
+                                           "Hands full at {station}. Cover me!"};
+  static constexpr const char* kOursArmed[] = {"{station} is armed! Hold them off.", "{station} is ticking. Nobody touches it!", "Charge is set on {station}. Stay close to it.",
+                                               "{station} is armed. Dig in!"};
+  static constexpr const char* kTheirsArmed[] = {"{station} is armed, everybody back!", "They armed {station}! Somebody get on it!", "{station} is ticking, move!",
+                                                 "They set the charge on {station}. Get it off, now!"};
+  static constexpr const char* kSaved[] = {"{station} is safe. Nice one, {first}.", "Got it, {station} is disarmed.", "{first} saved {station}. Stay on it, they'll be back."};
+  static constexpr const char* kUndone[] = {"They disarmed {station}. Go again.", "{station} is cold again. Back in, together!", "So close at {station}. One more time."};
+  static constexpr const char* kOursGone[] = {"{station} is gone. Everyone on {other}!", "Scratch {station}. {other} is next.", "That's {station}. Now {other}!"};
+  static constexpr const char* kTheirsGone[] = {"We lost {station}. Everyone to {other}!", "{station} is gone. {other} is all we have left here.", "Fall in at {other}, {station} is gone."};
+  static constexpr const char* kMany[] = {"They're all at {station}!", "Whole bunch of them at {station}, need help here!", "{station}! They're coming in at {station}."};
+  std::lock_guard lock(g_mutex);
+  const auto now = Clock::now();
+  if (side != 1 && side != 2) return;
+  if (now - g_station_said[size_t(side)] < kStationGap) return;
+  const Who* who = nullptr;
+  for (const Who& b : bots) {
+    if (b.team != side || (what == StationWord::kSaved && b.name == by)) continue;
+    if (!speaker.empty() ? b.name == speaker : !who || (b.leader && !who->leader)) who = &b;
+  }
+  if (!who) return;
+  const char* line = what == StationWord::kCover         ? Pick(kCover)
+                     : what == StationWord::kOursArmed   ? Pick(kOursArmed)
+                     : what == StationWord::kTheirsArmed ? Pick(kTheirsArmed)
+                     : what == StationWord::kSaved       ? by.empty() ? kSaved[1] : Pick(kSaved)
+                     : what == StationWord::kUndone      ? Pick(kUndone)
+                     : what == StationWord::kOursGone    ? Pick(kOursGone)
+                     : what == StationWord::kTheirsGone  ? Pick(kTheirsGone)
+                                                         : Pick(kMany);
+  if (Say(*who, what == StationWord::kCover ? kSquad : kTeam, Fill(line, {{"station", station}, {"other", other}, {"first", First(by)}}), 0.5f, 1.4f)) {
+    g_station_said[size_t(side)] = now;
+    REXLOG_INFO("BF bots chat: {} of the {} on station {}: {}", who->name, side == 1 ? "US" : "Japanese", station, line);
+  }
+}
+
 // A bot getting out of its vehicle before it goes up (bots.cpp's BailCheck): a word to its squad, else its team.
 void Bail(const Who& who, bool plane) {
   static constexpr const char* kBailLines[] = {"Bailing out!", "She's going up, I'm out!", "I'm out, she's burning!",
@@ -341,7 +383,7 @@ void Rally(const Who& leader) {
 
 // Every server tick (bots.cpp): the replies to players' lines, a squad leader's word on its goal now and then, and
 // the lines whose moment has come, sent through the host.
-void Tick(const std::vector<Who>& bots) {
+void Tick(const std::vector<Who>& bots, bool rush) {
   std::lock_guard lock(g_mutex);
   const auto now = Clock::now();
   while (!g_heard.empty()) {
@@ -388,7 +430,9 @@ void Tick(const std::vector<Who>& bots) {
   static std::map<std::string, std::string> told_goal;
   for (const Who& b : bots) {
     if (!b.leader || !b.squad || b.goal.empty() || told_goal[b.name] == b.goal) continue;
+    if (rush && (b.team < 1 || b.team > 2 || now - g_station_said[size_t(b.team)] < kStationGap)) continue;  // (ours: the stations' words, one in 20 s a side)
     told_goal[b.name] = b.goal;
+    if (rush) g_station_said[size_t(b.team)] = now;
     if (Rand() < 0.4f) Say(b, kSquad, Fill(Pick(kLeaderGoal), {{"goal", b.goal}}), 0.5f, 1.5f);
     else if (Rand() < 0.4f) Say(b, kTeam, Fill(Pick(kLeaderTeam), {{"goal", b.goal}}), 0.5f, 1.5f);
   }

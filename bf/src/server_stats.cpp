@@ -18,6 +18,8 @@
 #include "careers.h"
 #include "xmas_coral.h"
 #include "xmas_presents.h"
+#include <bf/reborn/rush.h>
+#include <bf/reborn/rush_station.h>
 
 #include <algorithm>
 #include <atomic>
@@ -154,6 +156,14 @@ std::string Squash(const std::string& s) {
     if (std::isalnum(static_cast<unsigned char>(c))) t += char(std::tolower(static_cast<unsigned char>(c)));
   for (const char* p : {"cqstringfor", "stringfor"})
     if (t.rfind(p, 0) == 0) t = t.substr(std::strlen(p));
+  return t;
+}
+// Ours: the words of an award. "PE_CAPTUREFLAG" -> "captureflag", "PE_STRINGFORMELEEKILL" -> "meleekill". The game never writes
+// them without the first letters: until 0.4.9.1 no flag, assist, defence or knife of a player counted.
+std::string AwardWords(const std::string& s) {
+  const std::string t = Squash(s);
+  for (const char* p : {"pestringfor", "pe"})
+    if (t.rfind(p, 0) == 0) return t.substr(std::strlen(p));
   return t;
 }
 bool Has(const std::string& t, std::initializer_list<const char*> keys) {
@@ -300,6 +310,7 @@ thread_local int g_mode_kill = 0;
 // (one from inside the own base earns nothing, the original's rule against camping).
 thread_local std::string g_tag_for;
 thread_local bool g_tag_earned = false;
+thread_local bool g_place_bonus = false;  // ours: the game gave its own points for a kill beside a point (Rush gives them at a station)
 namespace bf1943::server_stats {
 ModeKill::ModeKill() { ++g_mode_kill; }
 ModeKill::~ModeKill() { --g_mode_kill; }
@@ -318,16 +329,22 @@ REX_HOOK_RAW(sub_823F8960) {
     }
     ctx.f1.f64 = 0.0;
   }
+  // Ours: Rush. Who dies in the blast of a station loses no points by it. The game takes ten from whoever armed it and stayed.
+  if (REXCVAR_GET(server) && ctx.f1.f64 < 0.0 && bf::reborn::rush::on() && bf::reborn::rush::in_a_blast(ctx.r4.u32)) {
+    REXLOG_INFO("BF rush: a death in the blast of a station: its award {:+.0f} made 0", ctx.f1.f64);
+    ctx.f1.f64 = 0.0;
+  }
   if (REXCVAR_GET(server)) {
     const std::string name = PlayerName(base, ctx.r4.u32);
     if (!name.empty()) {
       const double points = ctx.f1.f64;
-      const std::string label = Squash(Eastl(base, ctx.r6.u32));
+      const std::string label = AwardWords(Eastl(base, ctx.r6.u32));
       const char* what = nullptr;
-      if (label == "pestringformeleekill") g_tag_earned = true;
+      if (label == "meleekill") g_tag_earned = true;
+      if (label == "defensivekillbonus") g_place_bonus = true;  // ours: Rush
       if (label == "meleekill") what = "melee";
-      else if (label == "killassist" || label == "squadkillassist") what = "assists";
-      else if (label == "flagcapture" || label == "capturedcapturepoint") what = "captures";
+      else if (label == "killassist" || label == "squadkillassist" || label == "captureflagassist" || label == "flagcaptureassist" || label == "capturedcapturepointassist") what = "assists";
+      else if (label == "flagcapture" || label == "captureflag" || label == "capturedcapturepoint") what = "captures";
       else if (label == "defensivekillbonus") what = "defends";
       else if (label.find("repair") != std::string::npos) what = "repairs";
       else if (label.find("healing") != std::string::npos) what = "heals";
@@ -501,7 +518,10 @@ REX_HOOK_RAW(sub_82409708) {
   const MeleeTags tags(base, scoring, ctx.r7.u32);
   if (tags.slot && enemies && !bf1943::BotIsPlayer(killer)) g_tag_for = PlayerName(base, killer);
   g_tag_earned = false;
+  const PPCContext before = ctx;
+  g_place_bonus = false;
   __imp__sub_82409708(ctx, base);
+  if (PPCContext call = before; g_mode_kill == 0 && !g_place_bonus) bf::reborn::rush::killed(call, base, before.r4.u32, before.r5.u32);  // ours: Rush
   const bool taken = !std::exchange(g_tag_for, {}).empty() && g_tag_earned;
   if (taken && bf1943::BotIsPlayer(victim)) GiveBotTag(ctx, base, scoring, killer, victim);
 }

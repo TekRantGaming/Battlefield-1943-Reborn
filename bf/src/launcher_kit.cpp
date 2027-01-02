@@ -1316,6 +1316,8 @@ std::string Sentence(const std::string& t) {
       first = false;
     } else if (std::isdigit(c)) {
       first = false;  // "1 / 32 PLAYERS" -> "1 / 32 players": the number starts the sentence
+    } else if (c == 0xC2 && i + 1 < out.size() && static_cast<unsigned char>(out[i + 1]) == 0xB7) {  // ours: what follows a dot in the middle begins anew
+      first = true, ++i;
     } else if (c == 0xC3 && i + 1 < out.size()) {  // a Latin-1 accented letter (UTF-8 C3 xx): \u00c0-\u00de capitals
       const unsigned char n = static_cast<unsigned char>(out[i + 1]);
       if (!first && n >= 0x80 && n <= 0x9E && n != 0x97) out[i + 1] = char(n + 0x20);
@@ -1328,7 +1330,8 @@ std::string Sentence(const std::string& t) {
   for (char& c : cmp) c = char(std::tolower(static_cast<unsigned char>(c)));
   for (const char* keep : {"TRG", "LAN", "IP", "EU", "US", "UK", "Hz", "CTF", "FOV", "HUD", "HDR", "DLSS", "FSR", "FXAA", "TAA", "FPS", "VSync", "UI", "ID", "OK", "PC",
                            "UPnP", "GitHub", "Discord", "Steam", "Reborn Operations", "Reborn", "Quick Play", "Big Picture",
-                           "Night Ops", "Daybreak", "Capture the Flag", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
+                           "Night Ops", "Daybreak", "Capture the Flag", "Rush", "M-COM Station", "Wake Island", "Iwo Jima", "Coral Sea", "Guadalcanal", "Battlefield",
+                           "Arran", "Brodick", "Brodick Castle", "Goat Fell", "Glen Rosa", "Machrie Moor", "Lamlash", "Corrie", "Lochranza",  // ours
                            "Christmas", "Xbox", "PlayStation", "Windows", "Classic", "K/D"}) {
     std::string low = keep;
     for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));

@@ -400,7 +400,7 @@
         long long most = 0;
         for (const auto& [m, name] : kCareerMaps)
           if (const long long n = card.Get(std::string("r_") + m + "_wins"); n > most) most = n, best = name;
-        kv(TR("Best map"), best ? best : dash);
+        kv(TR("Best map"), best ? MapShown(best) : std::string(dash));
       }
       {
         long long cards = 0, stamps = 0;

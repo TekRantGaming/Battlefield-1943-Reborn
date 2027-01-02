@@ -50,6 +50,8 @@ void RestoreGameText(uint8_t* base);
 
 // comms_ui.cpp, each frame over the match (our menus closed): the icons over the game's scoreboards, and a click on one.
 void DrawOverGame(ImGuiIO& io);
+// The game draws one of its scoreboards now (as of the last picture): Rush's marks in the world step aside for it.
+bool OverScoreboard();
 // auto_join.cpp's command hook: the game's "showGamerCard <arg>" (its scoreboards' Y). True when taken (a mute toggled).
 bool TakeGamerCard(const char* arg);
 

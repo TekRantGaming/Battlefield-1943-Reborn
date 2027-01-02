@@ -120,8 +120,14 @@ struct ServerInfo {
   // A customised world (1 Dec 2026, plasma.py world_is_custom): the host's own time of day and weather, so it is
   // listed as Reborn Operations (reborn_ops too), never as Classic; not Night Ops or Daybreak rounds.
   bool custom_world = false;
+  bool rush = false;  // ours: it plays Rush ("match_mode")
   bool ctf = false;  // ours: it plays Capture the Flag ("match_mode"; a backend that does not say it: false)
   bool air = false, large = false;  // ours: Air Superiority on an island, Large Conquest (the same)
+  // Ours: what is played there, for the list, its search and the card: a key of the words of every language. Empty: the mode that
+  // the map has in the original game. PlaysName says that one too, for the filter.
+  const char* ModeName() const { return rush ? "Rush" : ctf ? "Capture the Flag" : air ? "Air Superiority" : large ? "Large Conquest" : ""; }
+  const char* PlaysName() const { return *ModeName() ? ModeName() : map == "Coral Sea" ? "Air Superiority" : "Conquest"; }
+  void TakeMode(const std::string& mode) { rush = mode == "rush", ctf = mode == "ctf", air = mode == "air", large = mode == "large"; }
   bool counts_classic = false;  // its matches count for the Classic stats ("counts", 0.4.8.13), else for the Reborn ones
   bool counts_nowhere = false;  // nothing is recorded there ("counts": "none", or a backend that knows no careers): said in the match
   // The browser's two kinds: Classic, or Reborn Operations (one of these servers, or a Night Ops or Daybreak server of
@@ -690,7 +696,7 @@ class ServerList {
     const std::string counts = JsonField(obj, "counts");
     s.counts_classic = counts == "classic", s.counts_nowhere = counts != "classic" && counts != "reborn";
     s.custom_world = s.reborn_ops && JsonField(obj, "custom_world") == "true";
-    s.ctf = JsonField(obj, "match_mode") == "ctf", s.air = JsonField(obj, "match_mode") == "air", s.large = JsonField(obj, "match_mode") == "large";
+    s.TakeMode(JsonField(obj, "match_mode"));  // ours
     s.christmas = JsonField(obj, "christmas") == "true";
     if (const std::string t = JsonField(obj, "event_tag"); t == "event" || t == "community") s.event_tag = t;
     s.pinned = JsonField(obj, "pinned") == "true";

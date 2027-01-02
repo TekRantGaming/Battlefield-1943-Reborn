@@ -11,6 +11,8 @@ namespace bf1943::discord {
 struct Presence {
   enum class Where { kNone, kStarting, kLauncher, kMenu, kBrowser, kJoining, kMatch, kTutorial, kBenchmark };
   Where where = Where::kNone;
+  bool rush = false;   // ours: it plays Rush there
+  bool large = false;  // ours: or Large Conquest on a map whose name does not say so
   std::string map;     // the map's title ("Wake Island"); empty: not known
   std::string server;  // the server's name as shown to others; empty: not shown (a player's own match, an address)
   bool private_match = false;  // a player hosted match: "Private match" in place of a name

@@ -46,6 +46,7 @@ bool TickBlendViewWithoutManager(PPCContext& ctx, uint8_t* base);
 void TickBlendViewForManager(PPCContext& ctx, uint8_t* base);
 void TickBlendCameraForManager(uint8_t* base, uint32_t manager);
 }  // namespace bf1943
+namespace bf::reborn::rush { void sounds_tick(PPCContext& ctx, uint8_t* base); }  // ours: what Rush's stations sound like
 
 namespace {
 std::atomic<uint64_t> g_ticks{0};  // client ticks run
@@ -66,6 +67,7 @@ REX_HOOK_RAW(sub_82380600) {
   bf1943::g_in_client_tick.store(true, std::memory_order_relaxed);
   __imp__sub_82380600(ctx, base);
   bf1943::g_in_client_tick.store(false, std::memory_order_relaxed);
+  bf::reborn::rush::sounds_tick(ctx, base);  // ours
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   {  // The client's ticks a second, every 30 s (tick_rate.cpp: 30 or 60), to compare with the server's own line.
     static auto since = std::chrono::steady_clock::now();

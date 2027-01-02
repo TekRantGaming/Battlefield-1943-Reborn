@@ -2207,7 +2207,7 @@
       clan::DrawTagged(d, f.ui_bold, st(21), ImVec2(a.x + st(24), a.y + st(10)), sel ? kit::kCream : kit::kKhakiText, r.name,
                        clan::TagOf(r.name), kit::kGold);
       const std::string where = r.gid.empty() ? (r.server.empty() ? std::string(TR("IN THE MENUS")) : Upper(r.server))  // a private match
-                                              : Upper(r.server) + (r.map.empty() ? "" : "  /  " + Upper(r.map));
+                                              : Upper(r.server) + (r.map.empty() ? "" : "  /  " + Upper(MapShown(r.map)));  // ours: in the player's language
       kit::AddText(d, f.typed, st(15), ImVec2(b.x - st(24) - kit::TextWidth(f.typed, st(15), where), a.y + st(15)),
                  r.gid.empty() ? kit::kKhakiDim : kit::kKhakiText, where.c_str());
       y += st(54);
@@ -2370,17 +2370,37 @@
   // the server browser. This game joins it once its host has registered it, as the browser joins a server; friends
   // join it with Direct connect and the address the pause copies. It ends when the player leaves the match (back on
   // our main menu) or quits the game.
-  static constexpr const char* kPmMapKeys[] = {"wake", "guadalcanal", "iwo", "coral", bf::reborn::large_conquest::kKey};
-  static constexpr int kPmMaps = 5, kPmLargeMap = 4;  // ours: the fifth is Large Conquest's sea with three islands, in its own mode alone
+  // Ours: Rush plays the maps of its own table (bf/reborn/rush_layout.h). A map there that is none of the islands (the Gilbert
+  // Islands, the Isle of Arran) is a map of this page too, behind the five.
+  static constexpr int kPmOldMaps = 5;
+  static constexpr int kPmMaps = kPmOldMaps + bf::reborn::rush::kSeaMaps;
+  static constexpr const char* kPmOldKeys[] = {"wake", "guadalcanal", "iwo", "coral", bf::reborn::large_conquest::kKey};
+  static constexpr const char* kPmOldNames[] = {"WAKE ISLAND", "GUADALCANAL", "IWO JIMA", "CORAL SEA", N_("LARGE CONQUEST")};
+  static constexpr const char* kPmOldTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
+  static constexpr auto kPmMapKeys = bf::reborn::rush::with_sea_maps(kPmOldKeys, &bf::reborn::rush::Map::menu);
+  static const bf::reborn::rush::Map* PmRushMap(int map) {
+    for (const auto& m : bf::reborn::rush::kMaps)
+      if (std::string_view(m.title) == kPmMapTitles[size_t(map)]) return &m;
+    return nullptr;
+  }
+  static constexpr int kPmLargeMap = 4;  // ours: the fifth is Large Conquest's sea with three islands, in its own mode alone
   // Ours: a map in the rotation's words. Air Superiority on an island is a level of its own (bf/reborn/air_levels.h).
   std::string PmKeyOf(int map) const {
+    if (pm_mode_ == kPmRush)
+      if (const auto* rush = PmRushMap(map)) return std::string(rush->key);
     if (pm_mode_ == 1)
       for (const auto& island : bf::reborn::air_levels::kIslands)
         if (std::string_view(island.title) == kPmMapTitles[map]) return island.key;
+    if (map == kPmArran) return pm_mode_ == kPmLarge ? bf::reborn::arran::kLarge.key : bf::reborn::arran::kConquest.key;  // ours
     return kPmMapKeys[map];
   }
-  static constexpr const char* kPmMapNames[] = {"WAKE ISLAND", "GUADALCANAL", "IWO JIMA", "CORAL SEA", N_("LARGE CONQUEST")};
-  static constexpr const char* kPmMapTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
+  static constexpr auto kPmMapNames = bf::reborn::rush::with_sea_maps(kPmOldNames, &bf::reborn::rush::Map::title);
+  static constexpr auto kPmMapTitles = bf::reborn::rush::with_sea_maps(kPmOldTitles, &bf::reborn::rush::Map::title);
+  static constexpr int kPmArran = [] {  // ours: the Isle of Arran has Conquest and Large Conquest beside Rush (bf/reborn/arran.h)
+    int at = 0;
+    while (std::string_view(kPmMapTitles[size_t(at)]) != bf::reborn::arran::kTitle) ++at;
+    return at;
+  }();
   // 13 Nov 2026: Network type (Online, or LAN: the match's own backend, this network's players, no internet).
   // Later that day: the match's name, whether the server browser shows it, and the router port as a box to tick
   // (UPnP) with the port typed when it is not ticked.
@@ -2444,17 +2464,22 @@
   // Island, Guadalcanal and Iwo Jima Conquest, Coral Sea Air Superiority), so the mode chooses the maps that play it.
   // 3: Capture the Flag (ctf.cpp, D322): Guadalcanal, and ours: Wake Island and Iwo Jima (bf/reborn/ctf_places.h).
   // Ours: Air Superiority (1) on all four. In All modes (2) each map has the original's.
-  static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES"), N_("CAPTURE THE FLAG"), N_("LARGE CONQUEST")};
-  static constexpr int kPmModes = 5, kPmLarge = 4;  // ours: Large Conquest (bf/reborn/large_conquest.h)
+  static constexpr const char* kPmModeNames[] = {N_("CONQUEST"), N_("AIR SUPERIORITY"), N_("ALL MODES"), N_("CAPTURE THE FLAG"), N_("LARGE CONQUEST"), N_("RUSH")};
+  static constexpr int kPmModes = 6, kPmLarge = 4, kPmRush = 5;  // ours: Large Conquest (bf/reborn/large_conquest.h)
   static bool PmMapInMode(int mode, int map) {
+    if (mode == kPmRush) return PmRushMap(map) != nullptr;
+    if (map == kPmArran) return mode == 0 || mode == kPmLarge;  // ours
+    if (map >= kPmOldMaps) return false;
     if (mode == kPmLarge || map == kPmLargeMap) return mode == kPmLarge && map == kPmLargeMap;
     return mode == 2 || mode == 1 || map < 3;
   }
   // The mode under a map's name: Capture the Flag where it plays it, else the level's own.
   const char* PmModeOf(int map) const {
-    return map == kPmLargeMap ? TR("LARGE CONQUEST") : pm_mode_ == 3 && map < 3 ? TR("CAPTURE THE FLAG") : map == 3 || pm_mode_ == 1 ? TR("AIR SUPERIORITY") : TR("CONQUEST");
+    if (pm_mode_ == kPmRush) return TR("RUSH");
+    return pm_mode_ == kPmLarge || map == kPmLargeMap ? TR("LARGE CONQUEST") : pm_mode_ == 3 && map < 3 ? TR("CAPTURE THE FLAG") : map == 3 || pm_mode_ == 1 ? TR("AIR SUPERIORITY") : TR("CONQUEST");
   }
   static constexpr int kPmCaptureSteps[] = {1, 2, 3, 5, 7, 10};  // Capture the Flag's captures that win
+  static constexpr int kPmRushSteps[] = {50, 75, 100, 150};  // ours: Rush, the attackers' tickets
   // 27 Nov 2026, as the server manager's "Tickets, each team": Auto first (0: the map's own scaled to the match's size,
   // match_rules.cpp AutoTickets: 130 at 24, 175 at 32, 345 at 64), then the map's own (-1: 130, Coral Sea 100, whatever
   // the size), then the counts. (Before, 0 was the map's own: the same as Auto at 24 players, the only size then.)
@@ -2479,6 +2504,7 @@
   bool pm_rotation_ = false;   // the maps in turn (pm_rot_maps_) rather than the one map
   int pm_rot_maps_ = 0xF;      // the rotation's maps, a bit each (kPmMapKeys' order)
   int pm_tickets_ = 0;         // each team's tickets; 0: the map's own
+  int pm_rush_tickets_ = bf::reborn::rush::kTickets;  // ours: Rush's attackers', a value of their own
   int pm_captures_ = 3;        // Capture the Flag: the captures that win a round (the TICKETS row in that mode)
   int pm_time_limit_ = 0;      // minutes; 0: none, the round ends on tickets only
   bool pm_storm_ = false;      // the dynamic storm
@@ -2609,8 +2635,13 @@
   int pm_size_was_ = 0;  // 0: the size is the host's own
   void PmFitSize() {
     const bool full = pm_bots_ >= pm_size_;
-    if (pm_mode_ == kPmLarge && pm_size_ != bf::reborn::large_conquest::kPlayers) pm_size_was_ = pm_size_, pm_size_ = bf::reborn::large_conquest::kPlayers;
-    else if (pm_mode_ != kPmLarge && pm_size_was_) pm_size_ = pm_size_was_, pm_size_was_ = 0;
+    const int fixed = pm_mode_ == kPmLarge ? bf::reborn::large_conquest::kPlayers : pm_mode_ == kPmRush ? 32 : 0;  // Rush: 32 places
+    if (fixed && pm_size_ != fixed) {
+      if (!pm_size_was_) pm_size_was_ = pm_size_;
+      pm_size_ = fixed;
+    } else if (!fixed && pm_size_was_) {
+      pm_size_ = pm_size_was_, pm_size_was_ = 0;
+    }
     pm_bots_ = full ? pm_size_ : std::min(pm_bots_, pm_size_);
   }
   // The world the match has with Weather and time off: today's starting values (the map's usual afternoon).
@@ -2776,7 +2807,7 @@
   void LoadPrivateMatchChoices() {
     pm_offline_ = pm_christmas_ = false;
     cm_skill_ = std::clamp(std::atoi(settings_.Get("private_match_bots_skill", "1").c_str()), 0, 3);  // ours
-    pm_map_ = std::clamp(std::atoi(settings_.Get("private_match_map", "0").c_str()), 0, 4);
+    pm_map_ = std::clamp(std::atoi(settings_.Get("private_match_map", "0").c_str()), 0, kPmMaps - 1);
     pm_upnp_ = settings_.Get("private_match_upnp", "1") != "0";
     pm_lan_ = settings_.Get("private_match_lan", "0") == "1";
     // Ours: a match hosted online is in the server browser unless its host says otherwise. (A setting of its own: Reborn's
@@ -2799,10 +2830,11 @@
     pm_rotation_ = settings_.Get("private_match_rotation", "0") == "1";
     pm_rot_maps_ = std::clamp(std::atoi(settings_.Get("private_match_rotation_maps", "15").c_str()), 0, 15);
     pm_size_was_ = 0;
-    if (pm_mode_ == kPmLarge) pm_map_ = kPmLargeMap;  // ours
+    if (pm_mode_ == kPmLarge) pm_map_ = pm_map_ == kPmArran ? pm_map_ : kPmLargeMap;  // ours
     else if (pm_map_ == 4) pm_map_ = 0, pm_rotation_ = true, pm_rot_maps_ = 0xF, pm_mode_ = 2;  // before 19 Nov: all four in turn
     if (!PmMapInMode(pm_mode_, pm_map_)) pm_mode_ = pm_map_ == 3 ? 1 : 0;  // the map chosen keeps its mode
     pm_tickets_ = std::clamp(std::atoi(settings_.Get("private_match_tickets", "0").c_str()), -1, 9999);
+    pm_rush_tickets_ = std::clamp(std::atoi(settings_.Get("private_match_rush_tickets", "75").c_str()), 10, 999);
     pm_time_limit_ = std::clamp(std::atoi(settings_.Get("private_match_time_limit", "0").c_str()), 0, 600);
     pm_storm_ = settings_.Get("private_match_dynamic_storm", "0") == "1";
     pm_storm_type_ = std::clamp(std::atoi(settings_.Get("private_match_storm_type", "0").c_str()), 0, 1);
@@ -2879,6 +2911,7 @@
     settings_.values["private_match_rotation_maps"] = std::to_string(pm_rot_maps_);
     settings_.values["private_match_tickets"] = std::to_string(pm_tickets_);
     settings_.values["private_match_captures"] = std::to_string(pm_captures_);
+    settings_.values["private_match_rush_tickets"] = std::to_string(pm_rush_tickets_);
     settings_.values["private_match_time_limit"] = std::to_string(pm_time_limit_);
     settings_.values["private_match_dynamic_storm"] = pm_storm_ ? "1" : "0";
     settings_.values["private_match_storm_type"] = std::to_string(pm_storm_type_);
@@ -2925,6 +2958,10 @@
     }
     o.tickets = pm_tickets_, o.time_limit = pm_time_limit_, o.dynamic_storm = PmOwnWorld() && pm_storm_;
     if (pm_mode_ == 3) o.mode = "ctf", o.captures = pm_captures_;  // D322
+    if (pm_mode_ == kPmRush) {  // ours: the level says the mode; Rush's tickets are the attackers' alone
+      o.tickets = 0;
+      o.extra.emplace_back("--bf_rush_tickets", std::to_string(pm_rush_tickets_));
+    }
     o.storm_type = PmOwnWorld() ? pm_storm_type_ : 0;
     o.size = pm_size_, o.event = pm_event_;
     // D254: Weather and time on, or Night Ops or Daybreak. Reborn Operations: its Daytime (Classic) rounds have the
@@ -2941,6 +2978,9 @@
     if (pm_offline_) o.local = o.offline = true;  // ours: nobody else sees it, and the career counts
     if (pm_offline_) o.extra.emplace_back("--bf_bot_chat", off_chat_ ? "true" : "false");
     OwnEvent(o);                                  // ours: the Christmas event
+#if defined(BF_DEV_TOOLS)
+    if (place_match_) o.offline = false, o.bots = pm_bots_ = 0, o.tickets = 9999;  // ours: Rush's placing tool, no match of anybody's career
+#endif
     if (o.lan) {
       // The game signs in to the match's own backend. Already running, signed in to the main one, it signs in again
       // there once the match's server (and its backend) is up (PrivateMatchTick; 0.4.2 started the game again).
@@ -2951,6 +2991,9 @@
 #endif
       UseOwnBackend("127.0.0.1", o.lan_port);
       o.careers_backend = !main_registry_.empty() ? main_registry_ : main_host_.empty() ? std::string() : main_host_ + ":18250";
+#if defined(BF_DEV_TOOLS)
+      if (place_match_) o.careers_backend.clear();
+#endif
     }
     const std::string me = settings_.Get("player_name", "");
     // Through our profanity filter (text_filter.h): a listed match's name is everybody's to read.
@@ -4439,7 +4482,8 @@
     const bf1943::PrivateMatchStatus& status = pm_status_;
     const double t = ImGui::GetTime() - pm_started_at_;
     std::string error;
-    if (!status.running && t > 3) error = TR("Your server stopped. Its log: user\\private_match\\server.log.");
+    if (status.state == "no map") error = LevelWords(bf::reborn::level_making::unpacked(status.trouble));  // ours: made_maps.inc
+    else if (!status.running && t > 3) error = TR("Your server stopped. Its log: user\\private_match\\server.log.");
     else if (status.state == "no backend" && pm_lan_)
       error = TR("The LAN match could not start its own services: another program on this PC already uses TCP 18241, 18246 "
                  "or 18250 (another match, or a test backend: the test launcher runs one). Close it and host again.");
@@ -4447,7 +4491,7 @@
     else if (status.state == "port in use")
       error = TRF("UDP {} is in use on this PC: another server runs here.", status.port);
     else if (status.state == "refused") error = TRF("The main backend refused the match: {}", status.why);
-    else if (t > 150) error = TR("Your server did not come up in time. Its log: user\\private_match\\server.log.");
+    else if (t > 150 + makes_total_) error = TR("Your server did not come up in time. Its log: user\\private_match\\server.log.");
     if (JoinScreenOn()) {  // ours: join_page.inc
       OwnStarting(d, ImGui::GetIO(), in, error);
       if (in.back) {
@@ -5699,7 +5743,7 @@
     if (notice_shown_.title.empty()) notice_shown_.title = n.kind == "full" ? TR("SERVER FULL") : TR("COULD NOT JOIN");
     // Kind "map": ours, not the backend's (game_menu.cpp MissingMapTick: a custom map this game could not have).
     REXLOG_INFO("BF join: {} {} ({}): {}: {}", asked.empty() ? "the join" : asked,
-                n.kind == "map" ? "left" : "refused by the backend", n.kind.empty() ? "maintenance" : n.kind,
+                n.kind == "map" || n.kind == "level" ? "left" : "refused by the backend", n.kind.empty() ? "maintenance" : n.kind,
                 notice_shown_.title, n.text);
   }
   // Ours: the game did not come as far as its pictures with the overlays and recorders of other programs, so this start
@@ -5744,9 +5788,11 @@
     // A refusal of this one join (a full server, one gone while its queue waited), moderation's (a ban or kick:
     // "banned", docs/MODERATION.md), a custom map this game could not have ("map", ours: MissingMapTick) or
     // maintenance mode's (any other kind).
-    const bool banned = notice_shown_.kind == "banned", map = notice_shown_.kind == "map";
+    const bool banned = notice_shown_.kind == "banned", level = notice_shown_.kind == "level";  // ours: a map that this PC makes
+    const bool map = level || notice_shown_.kind == "map";
     const bool full = notice_shown_.kind == "full" || notice_shown_.kind == "gone" || banned;
-    const std::string eyebrow = map      ? TR("CUSTOM MAP \xC2\xB7 COULD NOT LOAD")
+    const std::string eyebrow = level    ? TR("THE MAP \xC2\xB7 NOT PLAYABLE HERE")
+                                : map    ? TR("CUSTOM MAP \xC2\xB7 COULD NOT LOAD")
                                 : banned ? TR("MODERATION \xC2\xB7 COULD NOT JOIN")
                                 : full   ? TR("THE SERVER LIST \xC2\xB7 COULD NOT JOIN")
                                          : TR("THE SERVER LIST \xC2\xB7 SERVERS CLOSED");
@@ -5781,7 +5827,7 @@
     kit::AddText(d, f.ui_bold, st(20), ImVec2((c0.x + c1.x - tw) * 0.5f, c0.y + st(8)), IM_COL32(255, 255, 255, 255), ok_label);
     if (in.accept || in.back || (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
       notice_popup_ = false;
-      REXLOG_INFO("BF join: the {} notice closed", notice_shown_.kind == "map" ? "custom map's" : "backend's");
+      REXLOG_INFO("BF join: the {} notice closed", notice_shown_.kind == "map" ? "custom map's" : notice_shown_.kind == "level" ? "map's" : "backend's");
     }
   }
   // ---- A community server that has not updated to this game's version yet (server_list.h needs_update; TekRantGaming,

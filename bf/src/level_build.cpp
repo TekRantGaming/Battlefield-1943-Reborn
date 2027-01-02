@@ -3,6 +3,8 @@
 #include "level_build.h"
 
 #include <bf/reborn/large_reads.h>  // ours
+#include <bf/reborn/level_making.h>  // ours
+#include <bf/reborn/player_file.h>  // ours: put_in_place
 
 #include <algorithm>
 #include <atomic>
@@ -13,6 +15,9 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>  // ours
+#include <system_error>
+#include <thread>
 
 #include <bf/reborn/unpack.h>  // ours
 
@@ -44,6 +49,56 @@ bool Gzip(const std::vector<uint8_t>& in, int level, std::vector<uint8_t>& out) 
   out.assign(head, head + 10);
   out.insert(out.end(), static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + len);
   mz_free(p);
+  const uint32_t crc = uint32_t(mz_crc32(MZ_CRC32_INIT, in.data(), in.size())), size = uint32_t(in.size());
+  for (int i = 0; i < 4; ++i) out.push_back(uint8_t(crc >> (8 * i)));
+  for (int i = 0; i < 4; ++i) out.push_back(uint8_t(size >> (8 * i)));
+  return true;
+}
+
+// Ours: the same in pieces of 1 MB that are packed side by side and set one behind the other: 0.2 s for a level where one stream takes 0.6.
+// It unpacks to the same. The bytes do not depend on how many threads there are, for no piece knows of another.
+bool GzipPieces(const std::vector<uint8_t>& in, int level, std::vector<uint8_t>& out) {
+  constexpr size_t kPiece = size_t(1) << 20;
+  const size_t count = std::max<size_t>(1, (in.size() + kPiece - 1) / kPiece);
+  std::vector<std::vector<uint8_t>> pieces(count);
+  std::atomic<size_t> next{0};
+  std::atomic<bool> good{true};
+  const auto put = [](const void* p, int n, void* to) -> mz_bool {
+    auto& v = *static_cast<std::vector<uint8_t>*>(to);
+    v.insert(v.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n);
+    return MZ_TRUE;
+  };
+  const auto work = [&] {
+    try {
+      const std::unique_ptr<tdefl_compressor> c(new tdefl_compressor);
+      for (size_t i; good && (i = next.fetch_add(1)) < count;) {
+        const size_t from = i * kPiece, size = std::min(kPiece, in.size() - from);
+        pieces[i].reserve(size / 2);
+        const bool last = i + 1 == count;
+        if (tdefl_init(c.get(), put, &pieces[i], int(tdefl_create_comp_flags_from_zip_params(level, -15, 0))) != TDEFL_STATUS_OKAY ||
+            tdefl_compress_buffer(c.get(), in.data() + from, size, last ? TDEFL_FINISH : TDEFL_SYNC_FLUSH) != (last ? TDEFL_STATUS_DONE : TDEFL_STATUS_OKAY))
+          good = false;
+      }
+    } catch (const std::exception&) {  // no memory
+      good = false;
+    }
+  };
+  std::vector<std::thread> others;
+  const auto pace = bf::reborn::level_making::pace();
+  const size_t threads = std::min<size_t>({count, 4, std::max(1u, std::thread::hardware_concurrency())});
+  try {
+    for (size_t t = 1; t < threads; ++t)
+      others.emplace_back([&] { bf::reborn::level_making::keep_pace(pace), work(); });
+  } catch (const std::system_error&) {  // no thread to be had: this one does it
+  }
+  work();
+  for (std::thread& t : others) t.join();
+  if (!good) return false;
+  size_t all = 18;
+  for (const auto& p : pieces) all += p.size();
+  out = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0x0B};
+  out.reserve(all);
+  for (const auto& p : pieces) out.insert(out.end(), p.begin(), p.end());
   const uint32_t crc = uint32_t(mz_crc32(MZ_CRC32_INIT, in.data(), in.size())), size = uint32_t(in.size());
   for (int i = 0; i < 4; ++i) out.push_back(uint8_t(crc >> (8 * i)));
   for (int i = 0; i < 4; ++i) out.push_back(uint8_t(size >> (8 * i)));
@@ -141,6 +196,9 @@ bool Archive::Load(const fs::path& path, bool want_data) {
   }
   for (const Entry& e : entries)
     if (size_t(e.offset) + e.size > data.size()) return false;
+  // Ours: what a level is made of is counted while it is read.
+  if (bf::reborn::level_making::Reads read(path); read)
+    for (const Entry& e : entries) read.entry(e.name, data.data() + e.offset, e.size);
   return true;
 }
 const Entry* Archive::Find(const std::string& lower) const {
@@ -155,35 +213,9 @@ std::vector<uint8_t> Archive::Bytes(const std::string& lower) const {
   return e ? Bytes(*e) : std::vector<uint8_t>();
 }
 
-bool WriteArchive(const fs::path& path, const std::vector<OutEntry>& entries) {
-  std::vector<uint8_t> strs, rows, data;
-  std::unordered_map<std::string, uint32_t> at;
-  auto s = [&](const std::string& x) {
-    auto it = at.find(x);
-    if (it != at.end()) return it->second;
-    const uint32_t o = uint32_t(strs.size());
-    strs.insert(strs.end(), x.begin(), x.end());
-    strs.push_back(0);
-    at[x] = o;
-    return o;
-  };
-  size_t all = 0;
-  for (const OutEntry& e : entries) all += e.bytes.size();
-  data.reserve(all);
-  for (const OutEntry& e : entries) {
-    PutBe32(rows, s(e.name)), PutBe32(rows, 0x10000), PutBe32(rows, uint32_t(data.size()));
-    PutBe32(rows, uint32_t(e.bytes.size())), PutBe32(rows, uint32_t(e.bytes.size())), PutBe32(rows, s(e.type));
-    data.insert(data.end(), e.bytes.begin(), e.bytes.end());
-  }
-  std::vector<uint8_t> h;
-  PutBe32(h, 2), PutBe32(h, uint32_t(strs.size()));
-  h.insert(h.end(), strs.begin(), strs.end());
-  PutBe32(h, uint32_t(entries.size()));
-  h.insert(h.end(), rows.begin(), rows.end());
-  h.push_back(1);
-  PutBe32(h, uint32_t(data.size()));
-  std::vector<uint8_t> gh, gd;
-  if (!Gzip(h, 6, gh) || !Gzip(data, 1, gd)) return false;
+namespace {
+// Ours: WriteArchive's writing. False: it is not on the disk, and what lay there is as it was.
+bool PutArchive(const fs::path& path, const std::vector<uint8_t>& gh, const std::vector<uint8_t>& gd) {
   std::error_code ec;
   fs::create_directories(path.parent_path(), ec);
   // A temporary file of this build's own (two builds of one folder at once, a level load and the editor's, wrote one
@@ -211,9 +243,57 @@ bool WriteArchive(const fs::path& path, const std::vector<OutEntry>& entries) {
     fs::remove(tmp, ec);
     return false;
   }
-  fs::rename(tmp, path, ec);
-  if (ec) fs::remove(tmp, ec);
-  return !ec;
+  // Ours: a scanner may look at one of the two just then. And the error of the renaming stays: that of the removing stood in its
+  // place, and a level that was never there counted as made.
+  if (bf::reborn::put_in_place(tmp, path, ec)) return true;
+  std::error_code gone;
+  fs::remove(tmp, gone);
+  return false;
+}
+}  // namespace
+
+bool WriteArchive(const fs::path& path, const std::vector<OutEntry>& entries, bool pieces) {
+  std::vector<uint8_t> strs, rows, data;
+  std::unordered_map<std::string, uint32_t> at;
+  auto s = [&](const std::string& x) {
+    auto it = at.find(x);
+    if (it != at.end()) return it->second;
+    const uint32_t o = uint32_t(strs.size());
+    strs.insert(strs.end(), x.begin(), x.end());
+    strs.push_back(0);
+    at[x] = o;
+    return o;
+  };
+  size_t all = 0;
+  for (const OutEntry& e : entries) all += e.bytes.size();
+  data.reserve(all);
+  for (const OutEntry& e : entries) {
+    PutBe32(rows, s(e.name)), PutBe32(rows, 0x10000), PutBe32(rows, uint32_t(data.size()));
+    PutBe32(rows, uint32_t(e.bytes.size())), PutBe32(rows, uint32_t(e.bytes.size())), PutBe32(rows, s(e.type));
+    data.insert(data.end(), e.bytes.begin(), e.bytes.end());
+  }
+  std::vector<uint8_t> h;
+  PutBe32(h, 2), PutBe32(h, uint32_t(strs.size()));
+  h.insert(h.end(), strs.begin(), strs.end());
+  PutBe32(h, uint32_t(entries.size()));
+  h.insert(h.end(), rows.begin(), rows.end());
+  h.push_back(1);
+  PutBe32(h, uint32_t(data.size()));
+  std::vector<uint8_t> gh, gd;
+  if (!Gzip(h, 6, gh) || !(pieces ? GzipPieces(data, 1, gd) : Gzip(data, 1, gd))) return false;
+  // Ours: a disk that is full or a folder that nobody may write into keeps nobody from playing: the archive stays in memory then.
+  if (!bf::reborn::level_making::memory_only() && PutArchive(path, gh, gd)) {
+    bf::reborn::level_making::forget(path);
+    return true;
+  }
+  if (!bf::reborn::level_making::serves()) return false;
+  std::vector<uint8_t> whole = {'F', 'b', 'R', 'B'};
+  whole.reserve(8 + gh.size() + gd.size());
+  PutBe32(whole, uint32_t(gh.size()));
+  whole.insert(whole.end(), gh.begin(), gh.end());
+  whole.insert(whole.end(), gd.begin(), gd.end());
+  bf::reborn::level_making::keep(path, std::move(whole));
+  return true;
 }
 
 bool ParseDbx(const std::vector<uint8_t>& d, std::vector<Node>& roots) { return dbx::Parse(d, roots); }

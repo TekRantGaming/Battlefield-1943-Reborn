@@ -63,6 +63,7 @@
           sv.bots = std::max(0, std::atoi(JsonField(line, "bots").c_str()));
           sv.tick_hz = std::atoi(JsonField(line, "tick").c_str());
           sv.next_map = JsonField(line, "next_map");
+          sv.TakeMode(JsonField(line, "match_mode"));  // ours
           sv.description = JsonField(line, "description"), sv.player_hosted = true;
           TakeDescriptionTags(sv);  // locked, with a password
           const std::string address = JsonField(line, "address");  // ":port" (the address is the answer's own)
@@ -765,8 +766,8 @@
     if (!n) {
       std::string why;
       if (lan)
-        why = TR("No match found on your network yet: it is asked every 3 seconds. A friend hosts one with Create Private "
-                 "Match, Network type LAN; their PC's firewall has to let the game answer.");
+        why = TR("No match on your network yet. The list asks every 3 seconds. A friend can host one with Custom Match, Host "
+                 "on LAN. Their PC's firewall must let the game answer.");  // ours
       else if (!online_ok) why = TR("The server list is not reachable right now. It is tried again every few seconds.");
       else if (!browser_search_.empty()) why = TRF("Nothing matches \"{}\".", browser_search_);
       else if (browser_tab_ == kTabFavourites)
@@ -837,6 +838,7 @@
       else if (sv->custom_world)
         x += Chip(d, st, ImVec2(x, cy), st(18), TR("CUSTOM WORLD"), IM_COL32(70, 92, 110, 255), kit::kStripText, false) + st(6);
       if (sv->ctf) x += Chip(d, st, ImVec2(x, cy), st(18), TR("CAPTURE THE FLAG"), kit::kGold, kit::kInk, false) + st(6);
+      if (sv->rush) x += Chip(d, st, ImVec2(x, cy), st(18), Upper(TR("Rush")), kit::kGold, kit::kInk, false) + st(6);  // ours
       if (sv->air) x += Chip(d, st, ImVec2(x, cy), st(18), TR("AIR SUPERIORITY"), kit::kGold, kit::kInk, false) + st(6);
       if (sv->needs_update) x += Chip(d, st, ImVec2(x, cy), st(18), TR("NEEDS UPDATE"), kit::kStamp, kit::kCream, false) + st(6);
       if (fav) Chip(d, st, ImVec2(x, cy), st(18), TR("FAVOURITE"), kit::kGold, kit::kInk, false);

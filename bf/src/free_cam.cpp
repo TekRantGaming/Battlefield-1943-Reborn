@@ -35,6 +35,7 @@
 #include <mutex>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -148,6 +149,16 @@ bool Active() { return g_on.load(); }
 bool Wanted() { return g_want.load(); }
 void Set(bool on) {
   if (g_want.exchange(on) != on) REXLOG_INFO("BF free camera: {} asked", on ? "on" : "off");
+}
+// Ours: asked from any thread, done at the next pad read.
+namespace {
+std::mutex g_put_mutex;
+bool g_put = false;
+float g_put_to[5];
+}  // namespace
+void Put(const float place[3], float yaw, float pitch) {
+  std::lock_guard lock(g_put_mutex);
+  g_put = true, g_put_to[0] = place[0], g_put_to[1] = place[1], g_put_to[2] = place[2], g_put_to[3] = yaw, g_put_to[4] = pitch;
 }
 bool HideUi() { return g_hide_ui.load(); }
 void SetHideUi(bool hide) {
@@ -267,6 +278,11 @@ void Pad(PPCContext& ctx, uint8_t* base, uint8_t* pad, bool input) {
                 g_f.place.y, g_f.place.z, look.x, look.y, look.z, g_f.base_speed);
   }
   if (!g_on.load()) return;
+  {
+    std::lock_guard lock(g_put_mutex);
+    if (std::exchange(g_put, false))
+      g_f.place = {g_put_to[0], g_put_to[1], g_put_to[2]}, g_f.yaw = g_put_to[3], g_f.pitch = std::clamp(g_put_to[4], -1.5f, 1.5f), g_f.velocity = {};
+  }
   const uint32_t camera = Load32(base, client + 0xA4);
   const auto now = std::chrono::steady_clock::now();
   const float dt = std::clamp(std::chrono::duration<float>(now - g_f.at).count(), 0.0f, 0.1f);

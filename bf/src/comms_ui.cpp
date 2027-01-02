@@ -22,6 +22,7 @@
 #include <rex/logging.h>
 #include <rex/ui/imgui_dialog.h>
 #include <bf/reborn/resting_menu.h>  // ours: a notice moves
+#include <bf/reborn/rush_menu.h>     // ours
 #include <bf/reborn/split_screen.h>  // ours
 
 #include "clan_tags.h"
@@ -56,6 +57,11 @@ ImFont* MenuFont(int which);  // game_menu.cpp: 0 bold, 1 semibold
 float PerfOverlayBottom();    // perf_overlay.cpp
 std::filesystem::path MenuUserDir();  // game_menu.cpp: the user folder (screenshots)
 bool SquadColourChosen(uint8_t (&rgb)[3]);  // squad_colors.cpp: the Squad colour chosen (false: Radar green)
+
+// Ours: where the box of a message ends, in lines of 720, for what stands under it (Rush). 0: there is none.
+static float g_broadcast_bottom = 0;
+static double g_broadcast_at = -10;
+float BroadcastBottom() { return ImGui::GetTime() - g_broadcast_at < 0.1 ? g_broadcast_bottom : 0.0f; }
 
 namespace {
 
@@ -202,7 +208,7 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
       if (bf1943::diagnostics::Marks() != before) MarkExtras();
     }
     DrawMarkNotice(io);
-    if (!DrawSkipped(io))  // ours
+    if (!DrawSkipped(io) && !bf::reborn::rush::draw_end(io))  // ours
       DrawBroadcast(io);  // over everything, our menus too: a restart's warning is for a player in the pause as well
     if (!InMatch() || GameMenuOpen()) {
       if (comms::Typing()) Close();
@@ -295,7 +301,7 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
     const int first = d->VtxBuffer.Size;
     hud::Centred(d, hud::Face::kHeadline, 34 * k, mid.x, mid.y - 32 * k, hud::kGold, TR("MATCH SKIPPED!"), 1.5f * k, 560 * k);
     if (!skipped_next_.empty())
-      hud::Centred(d, hud::Face::kText, 13 * k, mid.x, mid.y + 14 * k, hud::kWhite, TRF("Next map: {}", skipped_next_), 0.4f * k, 520 * k);
+      hud::Centred(d, hud::Face::kText, 13 * k, mid.x, mid.y + 14 * k, hud::kWhite, TRF("Next map: {}", bf::reborn::rush::map_said(skipped_next_)), 0.4f * k, 520 * k);
     const float turn = std::atan2(96.0f - 168.0f, 1092.0f - 436.0f), cs = std::cos(turn), sn = std::sin(turn);
     for (int i = first; i < d->VtxBuffer.Size; ++i) {
       ImVec2& p = d->VtxBuffer[i].pos;
@@ -331,7 +337,9 @@ class CommsOverlay final : public rex::ui::ImGuiDialog {
     const float alpha = std::min(in, out);
     // Its top is just under the game's own ticket bars and its row of capture point flags (they end near 152 of
     // 1080 lines), so neither is hidden while the message is up.
-    const float x0 = (io.DisplaySize.x - w) * 0.5f, y0 = 172.0f * s - (1.0f - in) * 30.0f * s;
+    const float top = bf::reborn::rush::on() ? bf::reborn::rush::kStripEnd * 1.5f + 9 : 172.0f;  // ours: Rush's stations and bases hang there
+    const float x0 = (io.DisplaySize.x - w) * 0.5f, y0 = top * s - (1.0f - in) * 30.0f * s;
+    g_broadcast_bottom = (top * s + h) * 720.0f / io.DisplaySize.y, g_broadcast_at = ImGui::GetTime();  // ours
     const ImU32 accent = kind == 2 ? IM_COL32(206, 62, 48, int(255 * alpha)) : kind == 1 ? IM_COL32(143, 179, 79, int(255 * alpha))
                          : kind >= 3 ? IM_COL32(217, 160, 58, int(255 * alpha))  // maintenance, stats: amber
                                      : IM_COL32(201, 183, 122, int(255 * alpha));

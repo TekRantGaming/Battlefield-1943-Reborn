@@ -7,7 +7,9 @@
 #include "level_variants.h"  // ours: LastLevelFolder
 #include "spawn_selection.h"
 
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/rush.h>  // ours
 
 #include <algorithm>
 #include <atomic>
@@ -53,7 +55,7 @@ struct SpawnStep {
 };
 std::optional<SpawnStep> g_step;
 // Large Conquest's picture on the deploy screen: a place in the world (metres) in stage units, measured on a picture of it
-// (30 December 2026) from eleven flags and a carrier, to within a unit.
+// (30 December 2026) from eleven flags and a carrier, to within a unit. The Isle of Arran's is as large and is seen from as far.
 SpawnMouseMarker OnLargeMap(const CapturePoint &p) {
   return {p.name, p.entity, 901.2f + 0.2019f * p.x, 307.2f + 0.2010f * p.z};
 }
@@ -120,6 +122,12 @@ public:
         markers.push_back(OnLargeMap(point));
       return markers;
     }
+    if (bf::reborn::rush::on()) {  // ours: the film knows the original's flags only; where Rush's places are, the map itself says
+      for (const auto &point : points)
+        if (float at[2]; !bf::reborn::rush::list_name(point.name).empty() && bf::reborn::rush::on_deploy_map(point.x, point.z, at))
+          markers.push_back({point.name, point.entity, at[0], at[1]});
+      return markers;
+    }
     const uint32_t map = Lookup(screen_, "m_activeSpawnMap");
     if (!Value(map) || (Load(map + 4) & 0x7F) == 3)
       return markers;
@@ -166,6 +174,11 @@ public:
       entries.push_back(std::move(entry));
     }
     return true;
+  }
+  // Ours: whether the player has chosen to start at their squad.
+  bool BySquad(const std::vector<std::string> &modes) {
+    int mode = 0;
+    return Integer("m_spawnMode", mode) && mode >= 0 && mode < int(modes.size()) && modes[size_t(mode)] == "squad";
   }
   // Ours: the number of the point that the screen is on, or -1.
   int Current() {
@@ -505,7 +518,8 @@ std::vector<SpawnMouseMarker> SpawnMouseMarkers() {
   return g_markers;
 }
 bool SpawnByOwnMap() {
-  return bf::reborn::large_conquest::is_folder(LastLevelFolder());
+  const std::string level = LastLevelFolder();
+  return bf::reborn::large_conquest::is_folder(level) || bf::reborn::arran::way_of(level);
 }
 void StepSpawnSelection(float right, float down, int next) {
   std::lock_guard lock(g_mutex);
@@ -588,13 +602,14 @@ bool QueueSpawnSelection(const std::string &name, uint32_t entity) {
 
 void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
                            bool allowed, bool navigation) {
-  if (!allowed || !g_focused.load(std::memory_order_relaxed) ||
-      !REXCVAR_GET(bf_spawn_mouse_direct)) {
-    std::lock_guard lock(g_mutex);
+  // Ours: Rush's own choice of the place needs no mouse. In split screen one of the two windows never has the focus.
+  const bool mouse = g_focused.load(std::memory_order_relaxed) && REXCVAR_GET(bf_spawn_mouse_direct);
+  if (!allowed || !mouse) {
+    std::unique_lock lock(g_mutex);
     g_requests.Observe(0, false);
     g_markers.clear();
     g_step.reset();
-    return;
+    if (!allowed || !bf::reborn::rush::on()) return;
   }
   static thread_local bool processing = false;
   if (processing)
@@ -643,8 +658,8 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
   std::optional<SpawnStep> step;
   {
     std::lock_guard lock(g_mutex);
-    g_requests.Observe(screen, screen != 0);
-    if (refresh_markers)
+    g_requests.Observe(screen, mouse && screen != 0);
+    if (refresh_markers && mouse)
       g_markers = std::move(markers);
     if (navigation)
       g_requests.Cancel(); // a deliberate native navigation takes precedence;
@@ -663,6 +678,47 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
         request = spawn_selection::Request{to, point.entity, screen, 0};
   } else {
     step.reset();
+  }
+  // Ours, Rush: the screen opens on the base that is fought for, and goes on with it when the base changes. Else it stood on the
+  // carrier each time. Whoever then picks something else keeps it; whoever starts at their squad stays with that.
+  static thread_local uint32_t rush_screen = 0;
+  static thread_local std::string rush_start;
+  const std::string start = screen && bf::reborn::rush::on() ? bf::reborn::rush::start_now() : std::string();
+  bool by_itself = false;
+  if (!request && !start.empty() && refresh_markers && (screen != rush_screen || start != rush_start)) {
+    std::vector<spawn_selection::Entry> entries;
+    std::vector<std::string> modes;
+    if (apt.Snapshot(entries, modes)) {
+      const std::string listed = bf::reborn::rush::list_name(start);
+      const auto entry = std::find_if(entries.begin(), entries.end(), [&](const spawn_selection::Entry &e) {
+        return e.name == listed && e.eligible && !e.excluded;
+      });
+      if (apt.BySquad(modes) || (entry != entries.end() && apt.Current() == entry->id)) {
+        rush_screen = screen, rush_start = start;
+      } else if (entry != entries.end()) {
+        for (const auto &point : points)
+          if (point.name == start)
+            request = spawn_selection::Request{start, point.entity, screen, 0}, by_itself = true;
+      }
+    }
+  }
+  // And the number that the game knows this place by, for a press on Deploy that was kept until its ground is open: the film tells its
+  // choice each second and a half only.
+  static thread_local std::string numbered;
+  static thread_local auto numbered_at = std::chrono::steady_clock::time_point{};
+  if (refresh_markers && !start.empty() &&
+      (start != numbered || bf::reborn::rush::kept_deploy() || now - numbered_at > std::chrono::milliseconds(500))) {
+    std::vector<spawn_selection::Entry> entries;
+    std::vector<std::string> modes;
+    if (apt.Snapshot(entries, modes)) {
+      const std::string listed = bf::reborn::rush::list_name(start);
+      for (const auto &e : entries)
+        if (e.name == listed && e.eligible && !e.excluded) {
+          bf::reborn::rush::place_number(start, e.id);
+          numbered = start, numbered_at = now;
+          break;
+        }
+    }
   }
   if (!request)
     return;
@@ -684,8 +740,9 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
     for (const auto &entry : entries)
       REXLOG_INFO("BF spawn direct: UI entry {} id {} eligible {} excluded {}",
                   entry.name, entry.id, entry.eligible, entry.excluded);
+  const std::string listed = bf::reborn::rush::list_name(request->name);  // ours
   const auto plan =
-      spawn_selection::PlanSelection(entries, request->name, modes);
+      spawn_selection::PlanSelection(entries, listed.empty() ? request->name : listed, modes);
   if (!plan) {
     REXLOG_INFO(
         "BF spawn direct: {} ignored; not uniquely eligible in the UI list",
@@ -694,11 +751,13 @@ void ProcessSpawnSelection(PPCContext &ctx, uint8_t *base, uint32_t ui,
   }
   {
     std::lock_guard lock(g_mutex);
-    if (!step && !g_requests.Current(*request))
+    if (!step && !by_itself && !g_requests.Current(*request))
       return;
   }
   const bool committed =
       apt.Commit(*plan); // no request/state lock across reentrant UI calls
+  if (committed && !start.empty())
+    rush_screen = screen, rush_start = start;  // (ours) also after a click: that is the player's word
   REXLOG_INFO("BF spawn direct: request {} {} -> UI index {}, point {}: {}",
               request->generation, request->name, plan->filtered_index,
               plan->point_id, committed ? "selected once" : "not committed");

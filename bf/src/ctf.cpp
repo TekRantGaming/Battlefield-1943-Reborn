@@ -63,7 +63,11 @@
 #include "comms.h"
 #include "guest_readable.h"
 #include "player_limits.h"
+#include "server_stats.h"  // ours: Rush
+#include "lang.h"  // ours: Rush
 #include <bf/reborn/ctf_places.h>  // ours: Wake Island's and Iwo Jima's bases
+#include <bf/reborn/game_letters.h>  // ours
+#include <bf/reborn/rush.h>  // ours
 #include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
@@ -1068,3 +1072,5 @@ bool PlacesOn() {
 }
 
 }  // namespace bf1943::ctf
+
+#include <bf/reborn/game/rush_server.inc>  // ours: Rush
