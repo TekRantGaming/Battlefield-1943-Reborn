@@ -474,6 +474,7 @@ class Dashboard:
                 roster.append({'name': name if names else '', 'ping': r.get('ping'),
                                'since': int(self.online[key]['since']) if key in self.online else None})
             entry = {'n': n, 'name': sv.get('name', ''), 'state': sv.get('state'), 'map': sv.get('map', ''),
+                     'mode': sv.get('mode', ''),
                      'next_map': sv.get('next_map', ''), 'players': sv.get('players', 0), 'max': sv.get('max', 0),
                      'tick': sv.get('tick'), 'round': sv.get('round'), 'since': sv.get('since', 0),
                      'region': sv.get('region', ''), 'roster': roster if names else [],

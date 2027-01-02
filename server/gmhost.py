@@ -1834,12 +1834,20 @@ class World:
             self.next_said() or 'not dealt yet'))
 
     def next_said(self):
-        name = ('Night Ops' if self.next_time == 'night' else 'Daybreak' if self.next_time == 'dawn' else
-                'Daytime (Classic)' if self.next_time == 'plain' else '')
-        return '%s on %s' % (name, map_words(self.next_map, self.next_mode)) if name and self.next_map else ''
+        name = TIME_SAID.get(self.next_time, '')
+        return '%s on %s' % (name, self.next_words(self.next_map, self.next_mode)) if name and self.next_map else ''
+
+    def sides_change(self):
+        """Rush plays each map twice: the first of its two rounds is on, the next one is the same map."""
+        said = self.now_read[1]
+        return said.get('half') == '1' and said.get('mode') == 'rush'
+
+    def next_words(self, title, mode):
+        return '%s (Rush, the sides change)' % title if title and self.sides_change() else map_words(title, mode)
 
     # The round now and the next, with their modes (0.4.9): the server's rotation_now.txt, written before the level loads:
     # "<number> <map> <mode> <time> <next map> <next mode> <next time>", tab separated. {} with a server from before it.
+    # From 0.4.9.2 four more: the round on this map (1 or 2 in Rush, else empty) and the map, mode and time a skip brings.
     now_file = ''
     now_read = (None, {})
     now_mode = next_mode = ''
@@ -1853,7 +1861,8 @@ class World:
                 if len(parts) < 7:
                     return self.now_read[1]
                 self.now_read = (st.st_mtime_ns, st.st_size), dict(zip(
-                    ('number', 'map', 'mode', 'time', 'next_map', 'next_mode', 'next_time'), parts))
+                    ('number', 'map', 'mode', 'time', 'next_map', 'next_mode', 'next_time',
+                     'half', 'skip_map', 'skip_mode', 'skip_time'), parts))
         except (OSError, ValueError):  # (none, or written this moment: what it last said)
             pass
         said = self.now_read[1]
@@ -2345,6 +2354,11 @@ class World:
         return os.path.join(os.path.dirname(match), 'skip_map.txt') if match else ''
 
     def next_map_said(self):
+        """The map that a skip brings. A skip leaves both rounds of a map of Rush."""
+        said = self.read_round()
+        if self.sides_change() and said.get('skip_map'):
+            words, name = map_words(said['skip_map'], said.get('skip_mode', '')), TIME_SAID.get(said.get('skip_time', ''))
+            return '%s on %s' % (name, words) if name else words
         return self.next_said() or getattr(self.host, 'next_map', '')
 
     def skip_coming(self):
@@ -2583,6 +2597,7 @@ class GameHost(asyncio.DatagramProtocol):
         self.presents = None  # Present Run (server/xmas_presents.py): serve() sets it
         self.frozen = None  # Wake Island Frozen (server/xmas_frozen.py): serve() sets it
         self.ctf = None  # Capture the Flag on Guadalcanal (server/xmas_ctf.py): serve() sets it
+        self.rush = None  # Rush's state to the players (server/rush.py): serve() sets it
         self.transport = None
         self.tick_task = None
         self.error_noted = 0  # monotonic time of the last socket error written to the log
@@ -2898,6 +2913,8 @@ class GameHost(asyncio.DatagramProtocol):
                 self.frozen.tick(now)
             if self.ctf:
                 self.ctf.tick(now)
+            if self.rush:
+                self.rush.tick(now)
             # The players' traffic each minute (server sizes, docs/SERVER-SIZES.md: what a bigger server costs).
             if now - self.traffic_at >= 60:
                 players = self.player_count()
@@ -3322,6 +3339,10 @@ async def serve(args):
                 host.ctf.round_mode = lambda: host.world.read_round().get('mode', '')
             except ImportError:
                 pass
+            # Rush (0.4.9.2, server/rush.py): the server's state of the round in the same folder.
+            import rush
+            host.rush = rush.Rush(host)
+            host.rush.state_file = os.path.join(os.path.dirname(os.path.abspath(args.match_file)), 'rush_state.bin') if args.match_file else ''
             if network is None:  # once: the ids it has seen stay through a new registration
                 network = NetworkCheck(trusted_broadcast_keys(official_key))
                 if not network.keys:
@@ -3454,7 +3475,7 @@ async def serve(args):
                 world = host.world
                 round_ = world.read_round()  # its next map is the rotation's own: a map may stand in it with two modes
                 upcoming = round_.get('next_map') or upcoming
-                host.map_now, host.next_map = current, map_words(upcoming, world.next_mode)  # "Skip to the next map" tells what comes
+                host.map_now, host.next_map = current, world.next_words(upcoming, world.next_mode)  # "Skip to the next map" tells what comes
                 status = {'op': 'status', 'players': host.player_count(), 'bots': bots, 'map': current,
                           'next_map': upcoming, 'names': host.player_names()}
                 if round_ or args.match_mode:
@@ -3474,6 +3495,7 @@ async def serve(args):
                 write_status(args, dict(state, players=host.player_count(), bots=bots, map=current, next_map=upcoming,
                                         round_time=world.round_time, next_time=world.next_time,
                                         mode=status.get('match_mode', ''), next_mode=world.next_mode,
+                                        next_sides=world.sides_change(),
                                         names=host.player_names(), roster=host.roster(),
                                         pings={n: v[0] for n, v in host.world.pings.items()}))  # the dashboard
                 host.world.read_match(every=0)  # the round's progress (match_rules.cpp): Night Ops' storm builds with it
@@ -3667,19 +3689,20 @@ def map_file(path):
     return blob, sha
 
 
-STOCK_MAP_TITLES = {'Wake Island', 'Guadalcanal', 'Iwo Jima', 'Coral Sea', 'Large Conquest'}
+STOCK_MAP_TITLES = {'Wake Island', 'Guadalcanal', 'Iwo Jima', 'Coral Sea', 'Large Conquest', 'Gilbert Islands', 'Isle of Arran'}
+TIME_SAID = {'night': 'Night Ops', 'dawn': 'Daybreak', 'plain': 'Daytime (Classic)'}
 
 
 def match_mode(title, mode):
     """The round's mode for the backend and the players' lists. Coral Sea's Air Superiority is the original game's own
     mode for it, as Conquest is the others': a Classic server that plays it stays an untouched one."""
-    return 'conquest' if title == 'Coral Sea' or mode not in ('ctf', 'air', 'large') else mode
+    return 'conquest' if title == 'Coral Sea' or mode not in ('ctf', 'air', 'large', 'rush') else mode
 
 
 def map_words(title, mode):
     """A map with its mode for the players, where the map's name does not say it."""
-    word = {'ctf': 'Capture the Flag', 'air': 'Air Superiority'}.get(match_mode(title, mode), '')
-    return '%s (%s)' % (title, word) if word else title
+    word = {'ctf': 'Capture the Flag', 'air': 'Air Superiority', 'large': 'Large Conquest', 'rush': 'Rush'}.get(match_mode(title, mode), '')
+    return '%s (%s)' % (title, word) if word and word != title else title
 
 
 def custom_map_file(current, maps_dir):
@@ -3864,7 +3887,7 @@ def main():
     ap.add_argument('--match-file', default='',
                     help="the server's match.txt (match_rules.cpp): the round and its tickets left, for Night Ops' storm")
     ap.add_argument('--maps', default='', help='the rotation, map titles separated by commas (for the next map)')
-    ap.add_argument('--match-mode', default='', choices=['', 'conquest', 'ctf', 'air', 'large'],
+    ap.add_argument('--match-mode', default='', choices=['', 'conquest', 'ctf', 'air', 'large', 'rush'],
                     help="the first map's mode; the server's rotation_now.txt (beside --map-file) says every round's")
     ap.add_argument('--needs-version', default='', help='the oldest game that knows every map and mode of the rotation')
     ap.add_argument('--description', default='', help='shown in the server browser (200 characters)')

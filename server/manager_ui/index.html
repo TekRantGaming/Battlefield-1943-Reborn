@@ -384,10 +384,10 @@ header { background: url(logo) right center / contain no-repeat, #111; }
   <label class="field"><span>Name, as the server browser shows it</span><input type="text" id="e-name" maxlength="48"></label>
   <label class="field"><span>Description (optional)</span><input type="text" id="e-description" maxlength="200" placeholder="Shown when a player selects the server"></label>
   <div class="grid2">
-    <label class="field"><span>Players</span><select id="e-max"></select></label>
+    <label class="field"><span>Players</span><select id="e-max"></select><small class="hint" id="e-max-note" style="display:none"></small></label>
     <label class="field"><span>Bots</span><select id="e-bots"></select></label>
     <label class="field"><span>Bot skill</span><select id="e-bots-skill"><option value="0">Recruit</option><option value="1">Regular</option><option value="2">Veteran</option><option value="3">Elite</option></select></label>
-    <label class="field"><span>Tickets, each team</span><select id="e-tickets"></select></label>
+    <label class="field" id="e-tickets-box"><span>Tickets, each team</span><select id="e-tickets"></select></label>
     <label class="field"><span>Port (UDP)</span><input type="number" id="e-port" min="1024" max="65535"></label>
     <label class="field"><span>Pause between rounds</span><select id="e-delay"></select></label>
     <label class="field"><span>Tick rate</span><select id="e-tick"></select></label>
@@ -398,9 +398,11 @@ header { background: url(logo) right center / contain no-repeat, #111; }
     <p class="hint" style="margin-top:0">Tick any mix. A map stands here once for each mode it has. A button ticks a whole set: <span id="e-map-sets"></span></p>
     <div class="maps" id="e-maps"></div></div>
   <p class="hint" id="e-large-note" style="display:none">Large Conquest is made for 64 players, half on each side, so this server has 64 places. It needs more of a processor and more upload than the other maps.</p>
+  <p class="hint" id="e-rush-note" style="display:none">Rush is two rounds on each map, and the players change sides between them. The pause between the two is 15 seconds. A server with Rush has 32 places, or 64 beside Large Conquest. <span id="e-rush-tickets-note">The tickets of each team above do not count for Rush.</span> With a time limit the defenders win when it is up, but not while an M-COM Station is armed, and a base that falls after it gives the attackers two more minutes.</p>
   <div class="grid2">
-    <label class="field"><span>Time limit of a round, in minutes</span><input type="number" id="e-timelimit" min="0" max="600"><small class="hint">0: none. When the time is up, the team with more tickets left or more captures wins.</small></label>
+    <label class="field"><span>Time limit of a round, in minutes</span><input type="number" id="e-timelimit" min="0" max="600"><small class="hint">0: none. When the time is up, the team with more tickets left or more captures wins. In Rush the defenders win.</small></label>
     <label class="field" id="e-captures-box"><span>Capture the Flag: captures that win</span><input type="number" id="e-captures" min="1" max="99"></label>
+    <label class="field" id="e-rush-box"><span>Rush: tickets of the attackers</span><input type="number" id="e-rush-tickets" min="0" max="999"><small class="hint">0: 75, and 150 on a server with 64 places. They are full again after each base that falls.</small></label>
   </div>
   <label class="check"><input type="checkbox" id="e-listed"><span>Listed in the server browser<br><small>Off: players join only with Direct connect, by the address you give them.</small></span></label>
   <div class="hint trust-note" id="e-trust-note" style="display:none"></div>
@@ -624,12 +626,16 @@ function renderServers() {
     : x.event === 'reborn_ops' ? 'Reborn Operations' + (x.ctf ? ', Capture the Flag (early access)' : '')
     : x.custom_world ? 'Reborn Operations: your own world' : 'Classic')
     + (x.event_tag === 'community' ? ', tagged Community event' : x.event_tag === 'event' ? ', tagged Event' : ''));
-  sync(list, [shown, limits, ticks, kinds, state.night_ops, state.tick], () => state.servers.map(sv => {
-    const facts = h('div', { class: 'facts' });
+  // What a server that does not run would begin with, its mode in the map's name.
+  const plays = state.config.servers.map(x => (x.maps || []).map(k => (state.maps.find(m => m.key === k) || {}).label).filter(Boolean));
+  sync(list, [shown, limits, ticks, kinds, plays, state.night_ops, state.tick], () => state.servers.map(sv => {
+    const facts = h('div', { class: 'facts' }), first = plays[sv.n - 1] || [];
     if (sv.state === 'running' || sv.state === 'starting') {
       if (sv.map) facts.append(h('span', {}, 'Map ', h('b', { text: sv.map }), sv.next_map && sv.next_map !== sv.map ? ', then ' + sv.next_map : ''));
       facts.append(h('span', {}, h('b', { text: String(sv.players || 0) }), ' / ' + limits[sv.n - 1] + ' players'));
       facts.append(h('span', { id: 'up-' + sv.n }));
+    } else if (first.length) {
+      facts.append(h('span', {}, 'Plays ', h('b', { text: first[0] }), first.length > 1 ? ' and ' + (first.length - 1) + ' more' : ''));
     }
     facts.append(h('span', {}, 'UDP ', h('b', { text: String(sv.port) })));
     facts.append(h('span', {}, sv.listed ? 'Listed' : 'Not listed'));
@@ -824,7 +830,7 @@ function openEdit(n) {
   const own = !reborn && sv.custom_world === true;
   const times = Array.isArray(sv.times) && sv.times.length ? sv.times : sv.night ? ['night'] : sv.daybreak ? ['dawn'] : ['night', 'dawn'];
   $('e-event').value = sv.christmas === true && state.night_ops ? 'christmas' : reborn || (own && state.night_ops) ? 'reborn_ops' : ''; $('e-reborn-world').value = own ? 'own' : 'rounds';
-  $('e-timelimit').value = sv.time_limit ?? 0; $('e-captures').value = sv.ctf_captures ?? 3;
+  $('e-timelimit').value = sv.time_limit ?? 0; $('e-captures').value = sv.ctf_captures ?? 3; $('e-rush-tickets').value = sv.rush_tickets ?? 0;
   $('e-event-tag').value = ['event', 'community'].includes(sv.event_tag) ? sv.event_tag : '';
   for (const t of TIMES) $('e-time-' + t).checked = times.includes(t);
   $('e-rotation').value = ['deck', 'alternate', 'list'].includes(sv.rotation) ? sv.rotation : 'deck'; $('e-event-coral').checked = sv.event_coral !== false;
@@ -882,8 +888,15 @@ function botsNote() {
   $('e-captures-box').style.display = on.includes('ctf') ? '' : 'none';
   const large = on.includes('large');
   $('e-large-note').style.display = large ? '' : 'none';
-  if (large && $('e-max').value !== '64') { $('e-max').value = '64'; $('e-max').onchange(); }
-  $('e-max').disabled = large;
+  const rush = on.includes('rush');
+  $('e-rush-note').style.display = $('e-rush-box').style.display = rush ? '' : 'none';
+  // The tickets of both teams are not Rush's: with nothing else ticked their box and its words say nothing.
+  for (const id of ['e-tickets-box', 'e-tickets-note', 'e-rush-tickets-note']) $(id).style.display = rush && on.every(m => m === 'rush') ? 'none' : '';
+  const fixed = large ? '64' : rush ? '32' : '';
+  $('e-max-note').textContent = large ? 'Large Conquest: always 64' : rush ? 'Rush: always 32' : '';
+  $('e-max-note').style.display = fixed ? '' : 'none';
+  if (fixed && $('e-max').value !== fixed) { $('e-max').value = fixed; $('e-max').onchange(); }
+  $('e-max').disabled = !!fixed;
 }
 $('e-bots').addEventListener('change', botsNote);
 $('e-maps').addEventListener('change', botsNote);
@@ -898,7 +911,7 @@ function drawMaps(rows) {
 }
 // A whole set of maps at once, first in the order.
 const MAP_SETS = [['Original maps', m => m.original], ['Conquest', m => m.mode === 'conquest'], ['Capture the Flag', m => m.mode === 'ctf'],
-  ['Air Superiority', m => m.mode === 'air'], ['Large Conquest', m => m.mode === 'large'], ['Everything', () => true]];
+  ['Air Superiority', m => m.mode === 'air'], ['Large Conquest', m => m.mode === 'large'], ['Rush', m => m.mode === 'rush'], ['Everything', () => true]];
 function drawMapSets() {
   $('e-map-sets').replaceChildren(...MAP_SETS.filter(([, has]) => state.maps.some(has)).flatMap(([words, has]) => [
     h('button', { class: 'btn small', type: 'button', onclick: () => {
@@ -923,7 +936,7 @@ function eventFields() {
   // only on a Reborn Operations server with the list rotation).
   const rounds = readRounds().map(r => r.key + (r.time ? ':' + r.time : ''));
   const xmas = christmasKind();
-  return { event_tag: $('e-event-tag').value, event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, time_limit: Number($('e-timelimit').value) || 0, ctf_captures: Number($('e-captures').value) || 3, times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
+  return { event_tag: $('e-event-tag').value, event: reborn || xmas ? 'reborn_ops' : '', christmas: xmas, time_limit: Number($('e-timelimit').value) || 0, ctf_captures: Number($('e-captures').value) || 3, rush_tickets: Number($('e-rush-tickets').value) || 0, times: t, rotation: $('e-rotation').value, event_coral: $('e-event-coral').checked, rounds: rounds,
            night: reborn && t.length === 1 && t[0] === 'night', daybreak: reborn && t.length === 1 && t[0] === 'dawn' };
 }
 // A list rotation's own rounds (manager.py clean_config "rounds"; Community Night 1's "wake:night", "custom:tanksonly:plain"):

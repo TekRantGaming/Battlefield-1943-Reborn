@@ -143,7 +143,8 @@
     const body = h('div', { class: 'dsv' }, head, facts);
     if (up && sv.round) {
       const left = Math.max(0, Math.min(1, sv.round.left));
-      body.append(h('div', { class: 'dround' }, h('span', { text: 'Round ' + sv.round.round + ' · the losing side has ' + Math.round(left * 100) + '% of its tickets' }),
+      body.append(h('div', { class: 'dround' }, h('span', { text: 'Round ' + sv.round.round + ' · ' + (sv.mode === 'rush' ? Math.round(left * 100) + '% of the bases still stand'
+        : 'the losing side has ' + Math.round(left * 100) + '% of its tickets') }),
         h('span', { class: 'dbar-track' }, h('span', { class: 'dbar-fill', style: 'width:' + (100 * left).toFixed(1) + '%;background:' + (left < 0.25 ? '#ce3e30' : '#8fb34f') }))));
     }
     if (!isPublic && sv.procs) {
