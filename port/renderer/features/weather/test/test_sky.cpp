@@ -50,6 +50,7 @@
 #include "../../sky/strikes.h"
 #include "../../sky/sun_rays.h"
 #include "../common.h"
+#include "../game/arran_hours.h"
 #include "../game/effect_light.h"
 #include "../game/sea_gleam.h"
 #include "../game/wet_copy_set.h"
@@ -651,6 +652,40 @@ void the_effects_light() {
   expect(!more, "they never have more of the sun than the original's");
   expect(worst < 1.5f * worst_land, "their light changes as smoothly as the land's");
   expect(off < 1e-4f && storm < 0.5f * storm_was, "a closed sky leaves them the land's light, less than half of the original's sun");
+}
+
+// The hours on the Isle of Arran (../game/arran_hours.h): a plain day's light in the place of the level's late afternoon.
+void the_hours_on_arran() {
+  using namespace bf::render::weather;
+  float worst = 0.0f, worst_was = 0.0f, land = 0.0f, mist = 0.0f, sea = 0.0f, last[9] = {}, last_was[9] = {};
+  s::SetOvercastLight(-1.0f);
+  for (int minute = 0; minute < 24 * 60; ++minute) {
+    const s::SkyLight was = s::SkyLightUnderClouds(minute / 60.0, 0.0f);
+    s::SkyLight at = was;
+    arran_hours(at);
+    const EffectLight e = arran_effects(at);
+    const float factor = effect_factor(at.key[0], at.sky[0]), night = arran_night(at.sun_elevation);
+    for (int i = 0; i < 9; ++i) {
+      const float* const now = i < 3 ? at.key : i < 6 ? at.sky : at.ground;
+      const float* const before = i < 3 ? was.key : i < 6 ? was.sky : was.ground;
+      if (minute) {
+        worst = std::max(worst, std::fabs(now[i % 3] - last[i]));
+        worst_was = std::max(worst_was, std::fabs(before[i % 3] - last_was[i]));
+      }
+      last[i] = now[i % 3], last_was[i] = before[i % 3];
+    }
+    for (int i = 0; i < 3; ++i) {
+      if (night == 0.0f) land = std::max(land, std::fabs(factor * e.sky[i] - at.sky[i]));
+      if (night == 1.0f) mist = std::max(mist, factor * e.sky[i] / at.sky[i]);
+    }
+    const float own = 0.2126f * was.key[0] + 0.7152f * was.key[1] + 0.0722f * was.key[2];
+    sea = std::max(sea, std::fabs(at.sea - (was.sea < 0.0f ? std::min(own, 1.0f) : was.sea)));
+  }
+  std::printf("the hours on Arran: the largest step in a minute %.4f (the hour's own %.4f); smoke by day %.6f off the land's light at the "
+              "most, by night %.3f of it; the sea %.6f off its own\n", worst, worst_was, land, mist, sea);
+  expect(worst < 2.5f * worst_was, "the hours on the Isle of Arran pass as smoothly as everywhere");
+  expect(land < 1e-4f && mist > 0.3f && mist < 0.5f, "smoke and mist there have the land's light by day and less than half of it by night");
+  expect(sea < 1e-5f, "the sea round it keeps the hour's brightness");
 }
 
 // What the clouds' savings save (--by-turns). Each way draws a dozen frames and then the next one does, so that the card's
@@ -3355,6 +3390,7 @@ int main(int argc, char** argv) {
       s::SetSkyDate(0, 19.3f, 12.0);  // (the last case may have had a day of its own)
       the_seas_gleam();
       the_effects_light();
+      the_hours_on_arran();
       light_after_stops(host, pictures, options.width, options.height);
       // (Snow of the cases before is remembered by the program. The game forgets it as a map loads, ClearGroundWeather.)
       s::only.inputs = [](s::Sky::Inputs& in) { in.ground_clears = 1; };

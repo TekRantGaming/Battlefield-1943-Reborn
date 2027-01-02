@@ -8,9 +8,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 namespace bf::reborn
 {
@@ -33,6 +35,8 @@ class LargeReads
         void operator()(std::FILE *file) const { std::fclose(file); }
     };
     std::unique_ptr<std::FILE, Close> file_;
+    std::shared_ptr<const std::vector<std::uint8_t>> kept_; // a level that the disk did not take (level_making.h)
+    std::size_t at_ = 0;                                    // in it
     std::filesystem::path name_;
     std::size_t size_ = 0;
     bool by_turns_ = false, small_calls_ = false;

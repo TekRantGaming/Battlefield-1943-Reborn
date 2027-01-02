@@ -9,9 +9,7 @@
 
 #include <atomic>
 #include <cstdint>
-#include <functional>
 #include <string>
-#include <vector>
 
 namespace bf::split::scene
 {
@@ -35,7 +33,7 @@ inline void set_alive(bool on) { detail::g_alive.store(on, std::memory_order_rel
 // The menu wants it on the window: else no picture is asked for, and the scene rests.
 inline bool wanted() { return detail::g_wanted.load(std::memory_order_relaxed); }
 inline void set_wanted(bool on) { detail::g_wanted.store(on, std::memory_order_relaxed); }
-// The menu's card does not take the scene's pictures: nobody waits for them, and the menu has the picture that is kept.
+// The menu's card does not take the scene's pictures: nobody waits for them.
 inline bool refused() { return detail::g_refused.load(std::memory_order_relaxed); }
 inline void refuse() { detail::g_refused.store(true, std::memory_order_relaxed); }
 // The camera stands, so the pictures are of the scene.
@@ -43,18 +41,7 @@ bool ready();
 void tell_ready(); // the scene's own program
 // How many of the window's pictures had the scene behind them.
 inline std::uint64_t drawn() { return detail::g_drawn.load(std::memory_order_relaxed); }
-// A picture of the scene out of the card, for the one that is kept. The scene's own program: `ask_still` from any thread, and
-// `take` hears it once from the thread that shows.
-struct Still
-{
-    std::vector<std::uint8_t> pixels; // 32 bits each, no gap between the lines
-    std::uint32_t width = 0, height = 0;
-    bool bgra = true, ten_bits = false; // ten bits of each colour, red lowest
-};
-void ask_still(std::function<void(Still)> take);
-bool still_asked();
-void give_still(Still still);
-// The card that shows the menu, for the choice of who gets a live picture.
+// The card that shows the menu.
 struct Card
 {
     std::uint64_t memory = 0; // its own, in bytes; 0: not known yet

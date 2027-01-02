@@ -64,6 +64,7 @@ struct SkySettings {
   bool snow_rates_measured = true;  // native_x_renderer_snow_rates_measured
   bool snow_lean_measured = true;   // native_x_renderer_snow_lean_measured
   double water_level = -100000.0;   // native_x_renderer_water_level: the level's own water (m), under -10000 not known
+  bool sea_of_arran = false;        // native_x_renderer_sea_of_arran: the level is the Isle of Arran (sea_water.h)
 };
 SkySettings& sky_settings();
 

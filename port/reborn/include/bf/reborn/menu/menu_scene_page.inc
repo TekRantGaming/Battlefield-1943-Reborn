@@ -41,20 +41,6 @@
   }
 
   // ---- in the program with the menu ----
-  bf::reborn::menu_scene::Kind SceneKind() {
-    using Kind = bf::reborn::menu_scene::Kind;
-    const Kind kind = SceneAsked();
-    return kind == Kind::kLive && bf::reborn::menu_scene::refused() ? Kind::kStill : kind;
-  }
-  bf::reborn::menu_scene::Kind SceneAsked() {
-    using Kind = bf::reborn::menu_scene::Kind;
-    const std::string v = Cvar("bf_menu_scene_mode");
-    if (!v.empty()) return v == "off" ? Kind::kOff : v == "still" ? Kind::kStill : v == "live" ? Kind::kLive : Kind::kOff;
-    // A PC that needed more than a minute for it, twice in a row, has the picture (loading_page.inc).
-    static const bool slow = std::atoi(settings_.Get("menu_scene_slow", "0").c_str()) >= 2;
-    const Kind kind = bf::reborn::menu_scene::for_this_pc();
-    return kind == Kind::kLive && slow ? Kind::kStill : kind;
-  }
   // The class played the most (game_menu_career.inc); a rifleman before the first career.
   int SceneKit() { return std::clamp(std::atoi(settings_.Get("career_kit", "1").c_str()), 0, 2); }
   void MenuSceneTick() {
@@ -69,7 +55,6 @@
     const int stage = MenuDriverStage();
     LoadingWatch(stage);
     scene::Now now;
-    now.kind = SceneKind();
     // Behind the page of a join that failed it comes back already, so that the way to the menu is short.
     // Nothing of it stands beside a match, a join, a tutorial, a benchmark, or the making of the shaders. It begins behind the
     // startup cards and as soon as the game has left a match (stages 6 and 7): so much less is left to wait for. It stays while a
@@ -79,7 +64,7 @@
     now.in_menus = open_ && (stage <= 2 || stage >= 6) && (page_ != Page::kJoining || (failed_ && stage == 6)) && page_ != Page::kShaders && (!pm_hosting_ || own_over) && ShadersPreparedForPlay() &&
                    benchmark::PhaseNow() == benchmark::Phase::kIdle && settings_.Get("launcher_setup", "") == "done" &&
                    !FitOn() && !FitWanted();  // nothing of it runs or loads while the settings are tried out
-    // Behind every page: one that rested meanwhile came back over its kept picture, which looked like a second load.
+    // Behind every page: one that rested meanwhile came back late, which looked like a second load.
     now.main_menu = now.in_menus && page_ != Page::kIntro && page_ != Page::kLeaving;
     now.kit = SceneKit();
     // Under the menu's music, and gone with the menu's own sounds.
@@ -103,15 +88,12 @@
   float scene_dim_ = 0;
   float SceneBackdrop(ImDrawList* d, ImVec2 sz, const Stage& st) {
     const float shown = bf::reborn::menu_scene::shown();
-    bool still = false;
     if (shown < 1) {
       const int first = d->VtxBuffer.Size;
-      still = kit::DrawImageFile(d, bf::reborn::menu_scene::still(), ImVec2(0, 0), sz, false, false, 1920) ||
-              kit::DrawImageFile(d, ExecutableDir() / "data" / "loading" / "menu.jpg", ImVec2(0, 0), sz, false, false, 1920);  // before its first
-      if (!still) OldBackdrop(d, sz, st);
+      OldBackdrop(d, sz, st);
       FadeFrom(d, first, 1 - shown);
     }
-    const auto shade = [&](int a) { return IM_COL32(12, 13, 9, int(float(a) * (still ? 1.0f : shown))); };
+    const auto shade = [&](int a) { return IM_COL32(12, 13, 9, int(float(a) * shown)); };
     d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(sz.x, st.P(0, 120).y), shade(120), shade(70), shade(0), shade(0));
     d->AddRectFilledMultiColor(ImVec2(0, st.P(0, 560).y), sz, shade(0), shade(0), shade(130), shade(130));
     d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(st.P(560, 0).x, sz.y), shade(110), shade(0), shade(0), shade(110));
@@ -123,7 +105,7 @@
       const float t = scene_dim_ * scene_dim_ * (3 - 2 * scene_dim_);
       d->AddRectFilled(ImVec2(0, 0), sz, IM_COL32(13, 15, 10, int((own ? 50.0f : 118.0f) * t)));
     }
-    if (still || shown > 0) bf::reborn::menu_scene::behind_frame = ImGui::GetFrameCount();
+    if (shown > 0) bf::reborn::menu_scene::behind_frame = ImGui::GetFrameCount();
     return shown;
   }
 
@@ -246,7 +228,7 @@
         const std::string why = online_ok ? TR("No server has room right now") : TR("The server list is not reachable right now");
         kit::Wrapped(d, f.ui_bold, st(12), ImVec2(x0, a.y + st(29)), kit::glass::kInk, why, x1 - x0);
       } else {
-        const std::string map = Upper(best->map.empty() ? std::string("Wake Island") : best->map);
+        const std::string map = Upper(MapShown(best->map.empty() ? "Wake Island" : best->map) + (best->rush ? std::string(" \xC2\xB7 ") + TR("Rush") : std::string()));
         float cap = st(13);
         if (const float w = kit::GameTextWidth(kit::GameFont::kHeadlineMedium, cap, map); w > x1 - x0) cap *= (x1 - x0) / w;
         kit::GameText(d, kit::GameFont::kHeadlineMedium, cap, ImVec2(x0, a.y + st(31)), kit::glass::kInk, map);

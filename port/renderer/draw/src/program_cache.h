@@ -22,6 +22,9 @@ class ShaderMaker;
 
 namespace bf::render::draw {
 
+// The hash of a program by its microcode, as the cache reads it at a draw (../../shaders/keys.h), for who is not at one.
+uint64_t microcode_hash(const void* microcode, uint32_t bytes);
+
 class ProgramCache {
  public:
   struct Programs {

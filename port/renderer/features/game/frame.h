@@ -429,6 +429,10 @@ class Frame {
   // A temporal upscaler runs (NativeXRenderer's g_temporal): in the main view the lens then comes after kUpscale.
   void set_temporal(bool on) { temporal_ = on; }
   bool temporal() const { return temporal_; }
+  // The fog comes before the first thing one can see through (smoke, fire, glass, flags), and not over it. Who asks for that
+  // lets each of them fade by its own distance (../weather/game/outdoor_light.h, `fog_a_metre`). Off: after them all, as in
+  // NativeXRenderer.
+  void set_fog_first(bool on) { fog_first_ = on; }
   // At kReactive: the fog or the late sky is still to be drawn over the view, before kParticles.
   bool fog_waits() const { return fog_armed_ || late_sky_armed_; }
 
@@ -494,6 +498,7 @@ class Frame {
   bool dome_camera_ = false;      // the dome's vertex shader drew this frame
   bool dome_in_view_ = false;     // the dome's pixel shader drew in the view this frame
   bool effects_seen_ = false;     // kBeforeEffects was told this frame
+  bool fog_first_ = false;
   bool sea_due_ = false;
   uint64_t frames_ = 0;
   Counts counts_;

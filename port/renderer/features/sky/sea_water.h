@@ -14,15 +14,18 @@ struct SeaWater {
   float height, color[3], sun[3];
 };
 
-// The map is told by its water's height (native_x_renderer_water_level, metres). Another map's sea has no glitter out there.
-inline const SeaWater& sea_water(float height) {
+// The map is told by its water's height (native_x_renderer_water_level, metres). Another map's sea has no glitter out there. The Isle of
+// Arran is told beside it: it lies as high as Wake Island, with Iwo Jima's water and its own weather's sun (reborn's arran_light.h).
+inline const SeaWater& sea_water(float height, bool arran) {
   static constexpr SeaWater kWaters[] = {
       {173.0f, {0.004f, 0.285f, 0.58f}, {-0.807f, 0.574f, 0.142f}},  // Guadalcanal
       {215.0f, {0.004f, 0.292f, 0.80f}, {-0.816f, 0.574f, 0.072f}},  // Wake Island
       {61.5f, {0.003f, 0.097f, 0.17f}, {0.706f, 0.342f, 0.620f}},    // Coral Sea
       {5.3f, {0.010f, 0.060f, 0.081f}, {-0.857f, 0.148f, 0.495f}},   // Iwo Jima
   };
+  static constexpr SeaWater kArran = {215.0f, {0.010f, 0.060f, 0.081f}, {-0.828f, 0.292f, 0.478f}};
   static constexpr SeaWater kOther = {0.0f, {0.005f, 0.18f, 0.35f}, {0.0f, 0.0f, 0.0f}};
+  if (arran) return kArran;
   for (const SeaWater& of : kWaters)
     if (std::fabs(of.height - height) < 0.5f) return of;
   return kOther;

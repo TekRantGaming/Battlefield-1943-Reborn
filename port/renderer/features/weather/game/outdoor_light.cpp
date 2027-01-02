@@ -30,6 +30,9 @@ constexpr double kPi = 3.14159265358979;
 // 26 constants from here on: the eleventh to the thirteenth are the sun's colour, the sky's and the ground's, the sixteenth
 // 0.4 of the last two together and the seventeenth 0.4 of the first.
 constexpr uint32_t kEffectBlock = 188;
+// The range in which everything one can see through fades with its distance (the game's transparentStartAndEndAndClamp): from, to, at most.
+// In an effect it is the eighteenth of the block. In glass, flags and propellers it stands somewhere in front of their bones.
+constexpr uint32_t kEffectRange = kEffectBlock + 17, kFirstRange = 12, kLastRange = 24;
 constexpr uint64_t kEffectVertex[] = {0xF3BAC8EC053EE2F2ull, 0x350BB0DF8269D5B8ull, 0x49A32D2C43224C5Bull, 0x5275B8B9C418E55Full,
                                       0x3C832F451FBC0A46ull, 0x5E6FB2355E6FB28Bull, 0xFF4576BEA585F029ull, 0x74C2EE64938F7712ull};
 
@@ -458,9 +461,17 @@ OutdoorLightHook::Change OutdoorLightHook::look(const draw::DrawHookInfo& info, 
       }
       return out;
     }
+    if (light_.fog_a_metre > 0.0f && (state.blend.target0.value & 0x1FFF) != 1) {
+      // The numbers are the map's, the same in every program: the effects, which no map is without, tell them.
+      if (k.lights_effects) std::memcpy(range_, given(kEffectRange), sizeof(range_)), out.range = kEffectRange;
+      for (uint32_t reg = kFirstRange; !out.range && reg <= kLastRange; ++reg) {
+        if (range_[1] > 0.0f && used(reg) && !std::memcmp(given(reg), range_, sizeof(range_))) out.range = uint8_t(reg);
+      }
+      if (out.range) out.kinds |= Change::kInFog;
+    }
     if (k.lights_effects && info.call->pixel_loaded && smoke_takes(info, WaterEffects::shader(info.call->pixel_hash))) {
       const uint32_t at = kEffectBlock + 10;
-      out.kinds = Change::kEffectLight;
+      out.kinds |= Change::kEffectLight;
       out.effect = {uint8_t(at), uint8_t(at + 1), uint8_t(at + 2), uint8_t(at + 5), uint8_t(at + 6)};
     }
   } else if (k.what && used(0)) {
@@ -563,6 +574,7 @@ void OutdoorLightHook::constants(const draw::DrawHookInfo& info, draw::DrawConst
     }
     if (change.kinds & Change::kLight) change_light(c, *change.shader);
     if (change.kinds & Change::kEffectLight) change_effect(c, change.effect);
+    if (change.kinds & Change::kInFog) change_range(c, change.range);
     if (change.kinds & Change::kWaterLight) change_water(info, c);
   };
   if (counts_.changed++ & 255) return run();
@@ -650,6 +662,17 @@ void OutdoorLightHook::change_effect(draw::DrawConstants& c, const EffectRegiste
     both[i] = sum > 1e-6f ? (top[i] * by.sky[i] + bottom[i] * by.ground[i]) / sum : 1.0f;
   }
   scale(at.part_of_both, both);
+}
+
+// The game's range is for the haze of its map. Over the fog it is all the fog that the thing gets, so there it is the weather's when that is
+// thicker. A column of smoke is many puffs, one behind the other: each has to fade sooner than the fog hides one thing, or the column would
+// stay black behind grey houses. (1.7: eight puffs that each hide a half then leave about what the fog would.)
+void OutdoorLightHook::change_range(draw::DrawConstants& c, uint32_t at) const {
+  float* const out = c.at(at);
+  const float* const own = c.registers + size_t(at) * 4;
+  const float to = 1.7f / light_.fog_a_metre;
+  if (!out || (own[1] > own[0] && own[1] < to)) return;
+  out[0] = -0.4f / light_.fog_a_metre, out[1] = to, out[2] = 1.0f;
 }
 
 void OutdoorLightHook::change_light(draw::DrawConstants& c, const Known& k) const {

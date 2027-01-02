@@ -1182,6 +1182,117 @@ void test_two_maps(int32_t index, std::vector<uint8_t>& memory, const std::files
   }
 }
 
+// A level of ours brings a program of the game's that it has changed (HostSession::add_program), to a run that knows its
+// pipelines by the game's own hash: told of it while the level loads, the session has the pipelines and the versions that
+// know their textures before the first draw, also after the player changed the MSAA, and that draw waits for nothing. Not
+// told, it waits or is left out. A program that no run was drawn with changes nothing, and neither does one told twice.
+void test_changed_program(int32_t index, std::vector<uint8_t>& memory, const std::filesystem::path& folder) {
+  std::error_code ignored;
+  std::filesystem::remove_all(folder, ignored);
+  std::filesystem::create_directories(folder);
+  const char* const card = std::getenv("BF_RENDER_CARD");
+  const std::string card_before = card ? card : "";
+  // The first two of NumberDraws with c5 in place of c2.
+  const std::vector<uint8_t> changed[2] = {
+      NumberDraws::guest({0x00003001, 0x00002000, 0, 0xC80F0000, 0, 0x01000100, 0xC80F0001, 0, 0x81000300,  //
+                          0xC80F8000, 0, 0x8B010405}),
+      NumberDraws::guest({0x00014001, 0x00002000, 0, 0x90000001, 0x1FFFF688, 0x00004000, 0xC80F0000, 0, 0x81000000,  //
+                          0xC80F0001, 0, 0x81000300, 0xC80F8000, 0, 0x8B010405})};
+  uint64_t hashes[2];
+  for (uint32_t i = 0; i < 2; ++i) hashes[i] = bf_shaders::MicrocodeHash(changed[i].data(), uint32_t(changed[i].size()));
+  for (uint32_t run = 0; run < 3; ++run) {  // the game's own, then the changed ones untold and told
+    const std::filesystem::path here = folder / std::to_string(run);
+    std::filesystem::create_directories(here);
+    if (run) {  // both begin with what the first run left
+      for (const auto& one : std::filesystem::directory_iterator(folder / "0")) {
+        std::filesystem::copy_file(one.path(), here / one.path().filename(), ignored);
+      }
+    }
+    set_environment("BF_RENDER_CARD", "driver=4");  // as in test_two_maps
+    SessionConfig config;
+    config.device_index = index;
+    config.output_width = config.output_height = NumberDraws::kSize;
+    config.match = 1;
+    config.compile_workers = true;
+    config.compile_threads = 2;
+    HostSession session;
+    std::string error;
+    const bool made = session.create(config, {memory.data(), memory.size()}, &error);
+    set_environment("BF_RENDER_CARD", card_before.c_str());
+    if (!check(made, run, "a session for a changed program")) return;
+    NumberDraws draws;
+    if (!check(draws.begin(session, memory), run, "a triangle")) return;
+    check(session.open_pipelines(here / "5841097E.pipelines", &error), run, "a list");
+    const auto settle = [&] {
+      const auto there = [&] { return session.stored_pipelines().finished() && session.draws().matched()->idle(); };
+      for (uint32_t i = 0; i < 5000 && !there(); ++i) {
+        session.end_frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      return there();
+    };
+    for (const uint32_t constant : {0u, 1u, 2u, 3u, 4u, 5u}) {
+      for (uint32_t c = 0; c < 4; ++c) draws.put(1, constant, c, 0.5f);
+    }
+    draws.picture(0);
+    uint32_t frame = 0;
+    const auto draw = [&](uint64_t hash) {  // how many pictures it was left out in
+      for (uint32_t out = 0;; ++out) {
+        GuestSurface surfaces[5];
+        const float black[4] = {};
+        clear_target(session, 0x7000, NumberDraws::kSize, NumberDraws::kSize, 0, black, frame, surfaces);
+        draws.call.surfaces[0] = surfaces[0];
+        draws.call.frame = frame++;
+        draws.call.pixel_hash = hash;
+        const DrawResult result = session.draw(draws.call);
+        session.end_frame();
+        if (result == DrawResult::kDrawn || out == 300) return out;
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+      }
+    };
+    check(settle(), run, "what earlier runs knew is made");
+    if (!run) {
+      check(draw(draws.hashes[0]) < 300 && draw(draws.hashes[1]) < 300, run, "the draws of the first run");
+      check(settle(), run, "their shaders are made");
+      session.destroy();
+      continue;
+    }
+    const HostDraws::Stats& d = session.draws().stats();
+    const MatchedPipelines& matched = *session.draws().matched();
+    const uint32_t before = matched.stats().asked;
+    session.set_scene(Pipelines::Scene::kLoading);
+    session.set_next_map(1);
+    if (run == 2) {
+      for (uint32_t i = 0; i < 2; ++i) session.add_program(hashes[i], draws.hashes[i], changed[i].data(), changed[i].size());
+      check(matched.stats().asked == before + 2, run, "each has a version that knows its textures, before any draw");
+      session.add_program(hashes[0], draws.hashes[0], changed[0].data(), changed[0].size());
+      session.add_program(hashes[0] + 1, draws.hashes[2], changed[0].data(), changed[0].size());  // that one never drew
+      check(matched.stats().asked == before + 2, run, "and no more when it is told again, or of one that no run knew");
+      check(settle(), run, "what a changed program needs is made");
+    } else {
+      for (uint32_t i = 0; i < 2; ++i) session.maker().Add({1, hashes[i]}, changed[i].data(), changed[i].size());
+      check(settle(), run, "the map is there");
+    }
+    session.set_scene(Pipelines::Scene::kPlay);
+    const uint32_t out = draw(hashes[0]) + draw(hashes[1]);
+    if (run == 2) check(!out && !d.waits && d.matched == 2, run, "the first draw of a changed program waits for nothing");
+    else check(out || d.waits, run, "one that nobody told of is waited for");
+    check(settle(), run, "all are made");
+    uint32_t after = 0;
+    if (run == 2) {
+      session.set_msaa(2);
+      check(settle(), run, "what it needs with another MSAA is made");
+      const uint64_t waits = d.waits;
+      after = draw(hashes[0]) + draw(hashes[1]);
+      check(!after && d.waits == waits, run, "and its first draw waits for nothing with that either");
+    }
+    std::printf("changed programs: %s, left out in %u pictures, %u after the MSAA changed\n", run == 2 ? "told" : "not told",
+                out, after);
+    session.end_frame();
+    session.destroy();
+  }
+}
+
 // A pass that reads what it draws into draws into another image on the cards of AMD, and nowhere else.
 void test_beside(int32_t index, std::vector<uint8_t>& memory) {
   struct Case {
@@ -1774,6 +1885,7 @@ int main(int argc, char** argv) {
   if (seed == 1) test_first_huge(index, memory);
   if (seed == 1) test_first_look(index, memory, std::filesystem::path(set_path).parent_path() / "first");
   if (seed == 1) test_two_maps(index, memory, std::filesystem::path(set_path).parent_path() / "maps");
+  if (seed == 1) test_changed_program(index, memory, std::filesystem::path(set_path).parent_path() / "changed");
   if (seed % 2 == 0) set_path = "";  // no set file, as the program runs
   SessionConfig config;
   config.set_path = set_path;

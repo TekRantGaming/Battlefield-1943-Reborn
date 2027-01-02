@@ -18,6 +18,7 @@
 #include "second_game.h"
 
 #include <bf/reborn/cache_keeper.h>
+#include <bf/reborn/settings.h>
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <string_view>
+
+REXCVAR_DECLARE(std::string, user_data_root);
 
 namespace bf::reborn::second_game
 {
@@ -73,7 +76,7 @@ std::vector<std::string> words()
     {
         const std::string_view name = std::string_view(word).substr(0, word.find('='));
         static constexpr std::array kOwn{"--user_data_root", "--cache_root",    "--log_file",         "--fullscreen", "--window_start",
-                                         "--window_width",   "--window_height", "--bf_dev_auto_direct", "--monitor"};
+                                         "--window_width",   "--window_height", "--bf_dev_auto_direct", "--monitor",    "--levels_from"};
         if (std::find(kOwn.begin(), kOwn.end(), name) == kOwn.end())
             out.push_back(word);
     }
@@ -82,7 +85,9 @@ std::vector<std::string> words()
 
 std::vector<std::string> hidden_words(const fs::path &folder)
 {
+    // The levels that a PC makes for itself are made once, and the first game's folder has them for all (level_making.h).
     return {"--user_data_root=" + utf8(folder), "--cache_root=" + utf8(folder / "cache"), "--log_file=" + utf8(folder / "bf1943.log"),
+            "--levels_from=" + utf8(fs::path(REXCVAR_GET(user_data_root)) / "cache" / "levels"),
             "--fullscreen=false", "--window_start=hidden", "--window_width=640", "--window_height=360"};
 }
 
@@ -170,6 +175,8 @@ void lend_cache(const fs::path &from, const fs::path &to)
             continue;
         if (keepers_own(*name.begin()))
             continue;
+        if (name.extension() == ".tmp" || name.filename() == "making")
+            continue; // a file that is written now, and the one that only the maker of a level has (level_making.h)
         const std::string part = utf8(*name.begin());
         lend(at->path(), to / name, std::find(kUnpacked.begin(), kUnpacked.end(), part) == kUnpacked.end());
     }

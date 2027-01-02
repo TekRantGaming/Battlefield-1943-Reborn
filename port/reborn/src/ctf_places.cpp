@@ -21,6 +21,7 @@
 
 #include <bf/reborn/held_flag.h>
 #include <bf/reborn/log.h>
+#include <bf/reborn/rush.h>
 #include <bf/runtime/context.h>
 #include <bf/runtime/function.h>
 #include <bf/runtime/hook.h>
@@ -117,6 +118,14 @@ Role fixed_under(const u8 *base, u32 marker)
             role != Role::kNone && std::hypot(x - point.x.load(std::memory_order_relaxed), z - point.z.load(std::memory_order_relaxed)) < 1.0F)
             return role;
     return Role::kNone;
+}
+
+// Rush: the marks of its level are for the maps. In the world its stations have marks of their own (game/rush_ui.inc), and the
+// places to start from have none.
+bool of_rush(const u8 *base, u32 marker)
+{
+    return address(marker) && rush::on() &&
+           rush::is_mark(std::bit_cast<float>(load(base, marker + 0x40)), std::bit_cast<float>(load(base, marker + 0x48)));
 }
 
 // The place's line of the table, and whether nothing may come there.
@@ -266,7 +275,7 @@ bool marks_base(const unsigned char *base, unsigned marker)
 REX_HOOK_RAW(sub_8241DF90)
 {
     using namespace bf::reborn::ctf_places;
-    if (fixed_under(base, ctx.r4.u32) == Role::kClosed)
+    if (fixed_under(base, ctx.r4.u32) == Role::kClosed || of_rush(base, ctx.r4.u32))
         ctx.r3.u64 = 0; // as a marker that is not in the picture
     else
         __imp__sub_8241DF90(ctx, base);
@@ -279,6 +288,7 @@ REX_HOOK_RAW(sub_823507D8)
     const u32 flag = ctx.r3.u32, data = ctx.r5.u32;
     __imp__sub_823507D8(ctx, base);
     bf::reborn::held_flag::made(base, flag, data);
+    bf::reborn::rush::point_made(base, flag, data);
 }
 
 REX_HOOK_RAW(sub_823409D8)

@@ -8,8 +8,11 @@
   }
 
   // ---- the kinds of match (Offline with Bots has them too)
-  enum MatchKind { kKindClassic, kKindReborn, kKindFlag, kKindAir, kKindLarge, kKindChristmas };
-  static constexpr int kPresets = 5;  // of Custom Match: those that a dedicated server can be, but for the event
+  enum MatchKind { kKindClassic, kKindReborn, kKindFlag, kKindAir, kKindLarge, kKindChristmas, kKindRush };  // saved as numbers: new ones at the end
+  static constexpr int kPresets = 6;  // of Custom Match: those that a dedicated server can be, but for the event
+  // Custom Match's cards in their order, the event's left out. Rush, the newest, is the last of them.
+  static int CardKind(int card) { return card == kPresets - 1 ? int(kKindRush) : card; }
+  static int KindCard(int kind) { return kind == kKindRush ? kPresets - 1 : kind; }
   struct KindOf {
     const char *name, *line, *about, *picture;
     float middle;  // of the picture, where to look
@@ -24,11 +27,14 @@
          N_("Take the other team's flag and bring it home while your own is still there. Three captures win the round."), "kinds/flag", 0.24f},
         {N_("AIR SUPERIORITY"), N_("Planes over all four islands"),
          N_("Everybody flies. Shoot down the other team over the islands and hold the sky between them."), "kinds/air", 0.42f},
-        {N_("LARGE CONQUEST"), N_("A huge new map"),
-         N_("Wake Island, Guadalcanal, Iwo Jima and the small islands between them on one huge map. Take a boat or a plane across. For 64 players, with twice the tickets of a normal match."),
+        {N_("LARGE CONQUEST"), N_("Two huge maps"),
+         N_("Wake Island, Guadalcanal, Iwo Jima and the small islands between them on one huge map, or the whole Isle of Arran. For 64 players, with twice the tickets of a normal match."),
          "kinds/large", 0.5f},
         {N_("CHRISTMAS EVENT"), N_("Four modes in the snow"),
-         N_("A boss fight on frozen Wake Island, Santa's Air Raid, the Present Run and Capture the Flag. Open all year."), "kinds/christmas", 0.5f}};
+         N_("A boss fight on frozen Wake Island, Santa's Air Raid, the Present Run and Capture the Flag. Open all year."), "kinds/christmas", 0.5f},
+        {N_("RUSH"), N_("Attack and defend"),
+         N_("Attackers blow up both M-COM Stations of a base, and the next base opens. Defenders hold them until the attackers run out of tickets. You play each map twice, once on each side."),
+         "kinds/rush", 0.37f}};
     return kKinds[std::clamp(kind, 0, int(std::size(kKinds)) - 1)];
   }
   // One of our pictures over a..b, cut and not stretched. `middle`: the part of its width that is wanted in the middle.
@@ -49,19 +55,30 @@
 
   // The match of a kind as the server manager starts it. Its size, bots, name, password and router stay the host's own.
   static std::vector<int> AirMaps() { return {3, 0, 1, 2}; }  // the Coral Sea first, and the islands (bf/reborn/air_levels.h)
+  static std::vector<int> LargeMaps() { return {kPmLargeMap, kPmArran}; }
+  static std::vector<int> RushMaps() {  // the table's maps, in its order
+    std::vector<int> out;
+    for (const auto& r : bf::reborn::rush::kMaps)
+      for (int m = 0; m < kPmMaps; ++m)
+        if (std::string_view(r.title) == kPmMapTitles[size_t(m)]) out.push_back(m);
+    return out;
+  }
   void TakeKind(int kind) {
-    pm_mode_ = kind == kKindFlag ? 3 : kind == kKindAir ? 1 : kind == kKindLarge ? kPmLarge : 0;
+    pm_rush_tickets_ = bf::reborn::rush::kTickets;
+    pm_mode_ = kind == kKindRush ? kPmRush : kind == kKindFlag ? 3 : kind == kKindAir ? 1 : kind == kKindLarge ? kPmLarge : 0;
     pm_event_ = kind == kKindReborn || kind == kKindFlag ? 3 : 0;
     if (!kNightOps) pm_event_ = 0;
     pm_times_ = 3, pm_round_order_ = 0;  // Night Ops and Daybreak, shuffled
     pm_tickets_ = 0, pm_captures_ = 3, pm_time_limit_ = 0, pm_weather_on_ = false;
-    pm_order_ = kind == kKindAir ? AirMaps() : kind == kKindLarge ? std::vector<int>{kPmLargeMap} : std::vector<int>{0, 1, 2};
+    pm_order_ = kind == kKindRush ? RushMaps() : kind == kKindAir ? AirMaps() : kind == kKindLarge ? LargeMaps() : std::vector<int>{0, 1, 2};
     pm_order_time_.assign(pm_order_.size(), 0);
   }
   int KindNow() const {  // -1: none of them
     if (pm_tickets_ || pm_time_limit_ || pm_weather_on_) return -1;
     if (pm_mode_ == 1 && !pm_event_ && pm_order_ == AirMaps()) return kKindAir;
-    if (pm_mode_ == kPmLarge) return pm_event_ ? -1 : int(kKindLarge);
+    // (A match that was kept before the Isle of Arran came has the sea alone.)
+    if (pm_mode_ == kPmLarge) return pm_event_ || (pm_order_ != LargeMaps() && pm_order_ != std::vector<int>{kPmLargeMap}) ? -1 : int(kKindLarge);
+    if (pm_mode_ == kPmRush) return pm_event_ || pm_rush_tickets_ != bf::reborn::rush::kTickets || pm_order_ != RushMaps() ? -1 : int(kKindRush);
     if (pm_order_ != std::vector<int>{0, 1, 2}) return -1;
     if (pm_mode_ == 0 && !pm_event_) return kKindClassic;
     if (pm_event_ != (kNightOps ? 3 : 0) || (pm_event_ && (pm_times_ != 3 || pm_round_order_))) return -1;
@@ -86,7 +103,7 @@
   void CmReset() {
     cm_zone_ = kCmCards, cm_row_ = 0, cm_host_ = 0, cm_scroll_ = cm_shown_ = 0;
     const int now = KindNow();
-    cm_card_ = now < 0 ? kPresets : now;
+    cm_card_ = now < 0 ? kPresets : KindCard(now);
     cm_own_ = settings_.Get("custom_match_own_mode", "") != "";
     if (now < 0) CmKeepOwn();
   }
@@ -98,7 +115,7 @@
   // The player's own match: kept beside the kinds, so that trying one of them loses nothing.
   static const std::vector<const char*>& CmOwnKeys() {
     static const std::vector<const char*> kKeys = {
-        "mode", "event", "reborn_times", "reborn_order", "tickets", "captures", "time_limit", "rotation_order", "rotation_times", "weather_custom",
+        "mode", "event", "reborn_times", "reborn_order", "tickets", "rush_tickets", "captures", "time_limit", "rotation_order", "rotation_times", "weather_custom",
         "dynamic_storm", "storm_type", "weather_preset", "day_night", "time", "day_minutes", "cloud_cover", "cloud_rate", "weather", "fog",
         "ground_fog", "wind", "wind_manual", "cloud_height"};
     return kKeys;
@@ -111,19 +128,22 @@
   }
   void CmTakeCard(int card) {
     if (card < kPresets) {
-      TakeKind(card);
+      TakeKind(CardKind(card));
     } else if (cm_own_) {
-      for (const char* k : CmOwnKeys()) settings_.values[std::string("private_match_") + k] = settings_.Get(std::string("custom_match_own_") + k, "");
+      // What it does not have is as new, and not empty: a match kept by an older version knows nothing of what came later.
+      for (const char* k : CmOwnKeys())
+        if (const auto it = settings_.values.find(std::string("custom_match_own_") + k); it != settings_.values.end()) settings_.values[std::string("private_match_") + k] = std::string(it->second);
+        else settings_.values.erase(std::string("private_match_") + k);
       LoadPrivateMatchChoices();
     } else {
       return;
     }
     PmFitOrder(), SavePrivateMatchChoices();
     cm_card_ = card, pm_error_.clear();
-    REXLOG_INFO("BF custom match: {} taken", card < kPresets ? Kind(card).name : "the player's own");
+    REXLOG_INFO("BF custom match: {} taken", card < kPresets ? Kind(CardKind(card)).name : "the player's own");
   }
   void CmChanged() {
-    if (const int now = KindNow(); now >= 0) cm_card_ = now, SavePrivateMatchChoices();
+    if (const int now = KindNow(); now >= 0) cm_card_ = KindCard(now), SavePrivateMatchChoices();
     else cm_card_ = kPresets, CmKeepOwn();
     pm_error_.clear();
   }
@@ -157,6 +177,9 @@
   }
 
   // ---- the rows
+  // The modes as they are written in a sentence, in the order of kPmModeNames: no change of letters puts the capitals of a name right.
+  static constexpr const char* kCmModeNames[] = {N_("Conquest"), N_("Air Superiority"), N_("All modes"), N_("Capture the Flag"), N_("Large Conquest"), N_("Rush")};
+  static_assert(std::size(kCmModeNames) == std::size(kPmModeNames));
   enum CmSection { kCmGame, kCmMaps, kCmBots, kCmServer, kCmWeather, kCmSections };
   static constexpr const char* kCmSectionNames[] = {N_("The match"), N_("Maps, in the order they play"), N_("Bots"), N_("Your server"), N_("Weather and time")};
   static constexpr int kCmSkill = 60, kCmMap = 61, kCmMapTime = 62, kCmAddMap = 63;  // beside Reborn's kPm rows
@@ -175,13 +198,15 @@
     };
     const auto on_off = [](bool on) { return CmCase(on ? TR("ON") : TR("OFF")); };
     // The match
-    put(kPmMode, kCmGame, CmCase(TR(kPmModeNames[pm_mode_])), CmRow::kSteps, CmCase(TR("GAME MODE")));
+    put(kPmMode, kCmGame, TR(kCmModeNames[pm_mode_]), CmRow::kSteps, CmCase(TR("GAME MODE")));
     if (kNightOps) {
       put(kPmType, kCmGame, pm_event_ == 0 && pm_weather_on_ ? CmCase(TR("YOUR OWN WORLD")) : CmCase(TR(kPmTypeNames[pm_event_])), CmRow::kSteps, TR("World"));
       if (pm_event_ == 3) put(kPmRoundTimes, kCmGame, CmCase(PmTimesSaid())), put(kPmRoundOrder, kCmGame, CmCase(PmRoundOrderSaid()));
     }
-    put(kPmSize, kCmGame, TRF("{} players", pm_size_), CmRow::kSteps, TR("Size")).can = pm_mode_ != kPmLarge;
-    if (pm_mode_ == 3) {
+    put(kPmSize, kCmGame, TRF("{} players", pm_size_), CmRow::kSteps, TR("Size")).can = pm_mode_ != kPmLarge && pm_mode_ != kPmRush;
+    if (pm_mode_ == kPmRush) {
+      put(kPmTickets, kCmGame, std::to_string(pm_rush_tickets_), CmRow::kSteps, TR("Attackers' tickets"));
+    } else if (pm_mode_ == 3) {
       put(kPmTickets, kCmGame, std::to_string(pm_captures_));
     } else {
       const int own = pm_mode_ == 1 ? 100 : pm_mode_ == kPmLarge ? bf::reborn::large_conquest::kOwnTickets : 130;
@@ -195,7 +220,7 @@
     int allowed = 0;
     for (int m = 0; m < kPmMaps; ++m) allowed += PmMapInMode(pm_mode_, m);
     for (int k = 0; k < n; ++k) {
-      put(kCmMap, kCmMaps, kPmMapTitles[pm_order_[size_t(k)]], CmRow::kSteps, TRF("Map {}", k + 1), k).can = allowed > 1;
+      put(kCmMap, kCmMaps, MapShown(kPmMapTitles[pm_order_[size_t(k)]]), CmRow::kSteps, TRF("Map {}", k + 1), k).can = allowed > 1;
       if (CmDuplicates()) put(kCmMapTime, kCmMaps, CmCase(PmTimeName(pm_order_time_[size_t(k)])), CmRow::kSteps, TRF("Time of map {}", k + 1), k);
     }
     if (CmDuplicates() ? n < kPmMostRounds : n < allowed) put(kCmAddMap, kCmMaps, "", CmRow::kPress, TR("Add a map"));
@@ -242,10 +267,21 @@
   }
   std::string CmAbout(const CmRow& r) const {
     switch (r.id) {
-      case kPmMode: return pm_mode_ == kPmLarge ? TR(Kind(kKindLarge).about) : TR("Conquest is a fight for the flags. In Air Superiority everyone flies a plane. All modes lets you mix all four maps, each played as in the original game.");
-      case kPmType: return TR("Classic is the original game by day. Night Ops is at night and Daybreak at sunrise, both with a storm that builds up. Reborn Operations switches between them each round.");
-      case kPmRoundOrder: return TR("Shuffled picks maps and times at random. Times in turn changes the time every round. In order plays your own list below.");
-      case kCmMap: return TR("The map for this round. After the last map, the list starts again.");
+      case kPmMode:
+        switch (pm_mode_) {
+          case kPmRush: return TR(Kind(kKindRush).about);
+          case kPmLarge: return TR(Kind(kKindLarge).about);
+          case 1: return TR(Kind(kKindAir).about);
+          case 2: return TR("The four maps of 2009 in one list: Conquest on the islands, planes over the Coral Sea. Capture the Flag, Large Conquest and Rush are modes of their own.");
+          case 3: return pm_captures_ == 3 ? TR(Kind(kKindFlag).about) : TR("Take the enemy's flag out of their base and bring it home to yours. On Guadalcanal, Wake Island and Iwo Jima.");
+          default: return TR("Take the flags and hold them until the other team has no tickets left.");
+        }
+      // In Rush both rounds of a map have the same hour.
+      case kPmType: return pm_mode_ == kPmRush ? TR("Classic is the original game by day. Night Ops is at night and Daybreak at sunrise, both with a storm that builds up. Reborn Operations switches between them with each map.")
+                                               : TR("Classic is the original game by day. Night Ops is at night and Daybreak at sunrise, both with a storm that builds up. Reborn Operations switches between them each round.");
+      case kPmRoundOrder: return pm_mode_ == kPmRush ? TR("Shuffled picks maps and times at random. Times in turn changes the time with each map. In order plays your own list below.")
+                                                     : TR("Shuffled picks maps and times at random. Times in turn changes the time every round. In order plays your own list below.");
+      case kCmMap: return pm_mode_ == kPmRush ? TR("Each map is two rounds. After the first one the sides change.") : TR("The map for this round. After the last map, the list starts again.");
       case kCmMapTime: return TR("The time of day for this map. In turn goes through the times one by one.");
       case kCmAddMap: return TR("Adds another map to the end of the list.");
       case kCmSkill: return TR("How quickly the bots spot you, react and aim. Bots never see through walls.");
@@ -254,12 +290,13 @@
       case kPmWeatherOn: return pm_event_ ? TR("Set the wind and clouds yourself for every round. The time of day and the storms still come from the match type.")
                                           : TR("Choose the time of day, clouds, storms, wind and fog yourself. Your match is then listed under Reborn Operations.");
       case kPmUpnp: return TR("Lets players join over the internet. On asks your router to open the port for you. Off means you open the port below yourself.");
-      case kPmSize: return pm_mode_ == kPmLarge ? TR("Large Conquest is always for 64 players.") : TR("How many players fit in the match, bots included. The original game has 24.");
+      case kPmSize: return pm_mode_ == kPmRush ? TR("Rush is always for 32 players.") : pm_mode_ == kPmLarge ? TR("Large Conquest is always for 64 players.") : TR("How many players fit in the match, bots included. The original game has 24.");
       case kPmRoundTimes: return TR("Which times of day the rounds use: night, sunrise or the normal daytime.");
       case kPmPassText: return TR("Players need this password to join. Leave it empty to let anyone in. Up to 24 characters, no spaces.");
-      case kPmTickets: return pm_mode_ == 3 ? TR("How many flags a team has to capture to win. If the time runs out, the team with more captures wins.")
+      case kPmTickets: return pm_mode_ == kPmRush ? TR("How many tickets the attackers have. Every death of an attacker costs one. A base that falls fills them again.")
+                             : pm_mode_ == 3 ? TR("How many flags a team has to capture to win. If the time runs out, the team with more captures wins.")
                                             : TR("How many tickets each team starts with. You lose one for every death, and more while the enemy holds most of the flags. Automatic gives larger matches more tickets.");
-      case kPmTimeLimit: return TR("How long a round lasts. When the time runs out, the team with more tickets wins. With no limit, you play until one team has no tickets left.");
+      case kPmTimeLimit: return pm_mode_ == kPmRush ? TR("How long a round lasts. When the time runs out, the defenders win.") : TR("How long a round lasts. When the time runs out, the team with more tickets wins. With no limit, you play until one team has no tickets left.");
       case kPmBots: return TR("Computer players for both teams. They make room when real players join. Kills against bots count for your rank.");
       case kPmTick: return TR("How often the match updates each second. 60 feels more responsive. 30 is like the Xbox 360 version and easier on your PC and your connection.");
       case kPmPort: return TR("The port your match uses. If friends cannot join, open this UDP port on your router.");
@@ -303,7 +340,7 @@
     };
     switch (r.id) {
       case kPmMode: {
-        static constexpr int kOrder[] = {0, 3, 1, kPmLarge, 2};
+        static constexpr int kOrder[] = {0, 3, 1, kPmLarge, 2, kPmRush};
         const std::vector<int> before = pm_order_;
         pm_mode_ = in(kOrder, pm_mode_);
         PmFitOrder();
@@ -313,8 +350,8 @@
           for (int m = 0; m < kPmMaps; ++m)
             if (PmMapInMode(pm_mode_, m)) pm_order_.push_back(m);
           PmFitOrder();
-        } else if (pm_mode_ == 1 && before.size() > 1) {
-          pm_order_ = AirMaps(), PmFitOrder();  // the islands were in the list already, the Coral Sea was not
+        } else if ((pm_mode_ == 1 || pm_mode_ == kPmRush) && before.size() > 1) {
+          pm_order_ = pm_mode_ == 1 ? AirMaps() : RushMaps(), PmFitOrder();  // the islands were in the list already, the sea's own map was not
         }
         break;
       }
@@ -328,7 +365,8 @@
         break;
       }
       case kPmTickets:
-        if (pm_mode_ == 3) pm_captures_ = near_in(kPmCaptureSteps, pm_captures_);
+        if (pm_mode_ == kPmRush) pm_rush_tickets_ = near_in(kPmRushSteps, pm_rush_tickets_);
+        else if (pm_mode_ == 3) pm_captures_ = near_in(kPmCaptureSteps, pm_captures_);
         else pm_tickets_ = kPmTicketSteps[CmTurn(PmTicketAt(pm_tickets_), int(std::size(kPmTicketSteps)), by, round)];
         break;
       case kPmTimeLimit: pm_time_limit_ = near_in(kPmTimeSteps, pm_time_limit_); break;
@@ -391,14 +429,14 @@
   }
   void CmHost(bool lan) {
     pm_lan_ = lan, pm_offline_ = false;
-    REXLOG_INFO("BF custom match: hosted {} ({}, {})", lan ? "on LAN" : "online", cm_card_ < kPresets ? Kind(cm_card_).name : "the player's own", PmHeadline());
+    REXLOG_INFO("BF custom match: hosted {} ({}, {})", lan ? "on LAN" : "online", cm_card_ < kPresets ? Kind(CardKind(cm_card_)).name : "the player's own", PmHeadline());
     HostPrivateMatch();
   }
 
   // ---- drawing
   void CmCards(ImDrawList* d, ImGuiIO& io, const Stage& st, Input& in, bool live) {
     const kit::Fonts& f = kit::GetFonts();
-    const int n = kPresets + 1, now = KindNow() < 0 ? kPresets : KindNow();
+    const int n = kPresets + 1, now = KindNow() < 0 ? kPresets : KindCard(KindNow());
     const bool here = cm_zone_ == kCmCards;
     if (here && (in.left || in.right)) cm_card_ = CmTurn(cm_card_, n, in.left ? -1 : 1, true);
     const float gap = st(10), x0 = st.P(43, 0).x, w = (st.P(1237, 0).x - x0 - gap * float(n - 1)) / float(n);
@@ -416,11 +454,11 @@
         for (int k = 0; k < 4; ++k)
           KindPicture(d, ImVec2(k % 2 ? half + st(1) : a.x, k / 2 ? my + st(1) : a.y), ImVec2(k % 2 ? b.x : half - st(1), k / 2 ? b.y : my - st(1)), kMaps[k], 0.5f);
       } else {
-        KindPicture(d, a, b, Kind(i).picture, Kind(i).middle);
+        KindPicture(d, a, b, Kind(CardKind(i)).picture, Kind(CardKind(i)).middle);
       }
       KindShade(d, a, b, 0.25f, 215);
       if (!cur && !on) d->AddRectFilled(a, b, IM_COL32(10, 11, 7, empty ? 130 : 60));
-      const std::string name = own ? TR("YOUR OWN") : TR(Kind(i).name), line = own ? empty ? TR("Change anything below") : TR("The last one you made") : TR(Kind(i).line);
+      const std::string name = own ? TR("YOUR OWN") : TR(Kind(CardKind(i)).name), line = own ? empty ? TR("Change anything below") : TR("The last one you made") : TR(Kind(CardKind(i)).line);
       const float x = a.x + st(12), room = b.x - st(12) - x;
       const float cap = PanelCap(kit::GameFont::kHeadline, st(19), name, room);
       kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(x, b.y - st(45)), kit::kCream, name);
@@ -577,8 +615,8 @@
     float middle = 0.5f;
     if (cm_zone_ == kCmCards) {
       const bool own = cm_card_ == kPresets;
-      title = own ? TR("YOUR OWN") : TR(Kind(cm_card_).name);
-      text = !own ? TR(Kind(cm_card_).about) : cm_own_ ? TR("Your changes are saved here, even if you try another kind of match.")
+      title = own ? TR("YOUR OWN") : TR(Kind(CardKind(cm_card_)).name);
+      text = !own ? TR(Kind(CardKind(cm_card_)).about) : cm_own_ ? TR("Your changes are saved here, even if you try another kind of match.")
                                                        : TR("Change anything in the list below, and it is saved here as your own match.");
     } else if (cm_zone_ == kCmHost) {
       title = cm_host_ == 2 ? Upper(TR("Run your own server")) : cm_host_ ? TR("HOST ON LAN") : TR("HOST ONLINE");
@@ -589,7 +627,7 @@
     } else {
       const CmRow& r = rows[size_t(cm_row_)];
       title = Upper(r.name), text = CmAbout(r);
-      if (r.id == kCmMap) picture = std::string("maps/") + kPmMapKeys[pm_order_[size_t(r.at)]] + "-day", title = Upper(kPmMapTitles[pm_order_[size_t(r.at)]]);
+      if (r.id == kCmMap) picture = std::string("maps/") + kPmMapKeys[pm_order_[size_t(r.at)]] + "-day", title = Upper(MapShown(kPmMapTitles[pm_order_[size_t(r.at)]]));
     }
     const bool error = !pm_error_.empty();
     if (error) title = TR("The match did not start"), title = Upper(title), text = pm_error_;
@@ -608,9 +646,9 @@
     // The match
     PanelRule(d, st, a.x + st(12), b.x - st(12), foot);
     d->AddLine(ImVec2(x, foot), ImVec2(x1, foot), kit::kRule, 1.0f);
-    const std::string kind = CmCase(TR(kPmModeNames[pm_mode_])) + ", " + (pm_event_ == 0 && pm_weather_on_ ? CmCase(TR("YOUR OWN WORLD")) : CmCase(TR(kPmTypeNames[pm_event_])));
+    const std::string kind = TR(kCmModeNames[pm_mode_]) + std::string(", ") + (pm_event_ == 0 && pm_weather_on_ ? CmCase(TR("YOUR OWN WORLD")) : CmCase(TR(kPmTypeNames[pm_event_])));
     std::string maps;
-    for (const int m : pm_order_) maps += (maps.empty() ? "" : ", ") + std::string(kPmMapTitles[m]);
+    for (const int m : pm_order_) maps += (maps.empty() ? "" : ", ") + MapShown(kPmMapTitles[m]);
     GfxText(d, f.ui_bold, st(21), x, foot + st(17), kit::kInk, kind, wrap);
     GfxText(d, f.ui, st(20), x, foot + st(38), kit::paper::kInk2, maps, wrap);
     GfxText(d, f.ui, st(20), x, foot + st(58), kit::paper::kInk2, pm_bots_ ? TRF("{} players, {} of them bots until others join", pm_size_, pm_bots_) : TRF("{} players, no bots", pm_size_), wrap);

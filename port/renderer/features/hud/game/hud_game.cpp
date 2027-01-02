@@ -139,6 +139,7 @@ class HudGame final : public features::Listener, public bf::render::draw::DrawHo
       settings_.edges = rex::cvar::GetFlagByName("native_x_renderer_hud_layout") == "edges" && !bf::screens::spread();
       // (Over several monitors the edges would be on the outer ones: the box is on the monitor in the middle.)
     }
+    api::set_hud_fit(settings_.box && settings_.tall && settings_.edges, settings_.hud_scale);
     const std::string flashes = rex::cvar::GetFlagByName("native_x_renderer_reduce_flashes");
     api::set_flash_level(flashes == "minimal" ? 2 : flashes == "reduced" ? 1 : 0);
   }

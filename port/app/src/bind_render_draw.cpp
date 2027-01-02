@@ -6,8 +6,10 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <process.h>
@@ -37,6 +39,7 @@
 #include "renderer/draw/src/calls.h"
 #include "renderer/draw/src/clear.h"
 #include "renderer/draw/src/host_resolve.h"
+#include "renderer/draw/src/lifted_ground.h"
 #include "renderer/draw/src/resolve.h"
 #include "renderer/draw/src/session.h"
 #include "renderer/draw/src/targets.h"
@@ -65,6 +68,30 @@ HostSession *g_session = nullptr;
 std::atomic<bool> g_attached{false};
 Counts g_count;
 std::string g_report;
+
+// The programs of the game's that a level of ours has changed (renderer/draw/src/lifted_ground.h), each once, as the game
+// made them from the level's lists while it loaded. The session gets them one at a present: each costs it some
+// milliseconds. Another session gets all of them again.
+struct ChangedProgram
+{
+    uint64_t hash = 0, own = 0;
+    std::vector<uint8_t> microcode;
+};
+std::mutex g_programs_mutex; // over the two below, never held with a call to anybody
+std::deque<ChangedProgram> g_programs; // its elements stay where they are
+size_t g_programs_told = 0;            // so many of them the session has
+
+void tell_program_locked()
+{
+    const ChangedProgram *next = nullptr;
+    {
+        std::lock_guard<std::mutex> hold(g_programs_mutex);
+        if (g_programs_told == g_programs.size())
+            return;
+        next = &g_programs[g_programs_told++];
+    }
+    g_session->add_program(next->hash, next->own, next->microcode.data(), next->microcode.size());
+}
 
 Guest guest_of(uint8_t *base) { return Guest(base); }
 
@@ -170,6 +197,10 @@ void attach_session(HostSession *made, u8 *base)
         g_report = report;
     g_session = made;
     g_attached = true;
+    {
+        std::lock_guard<std::mutex> programs(g_programs_mutex);
+        g_programs_told = 0;
+    }
     features_attach(*g_session, base);
     log_attach_locked(*g_session);
 }
@@ -198,6 +229,7 @@ u64 frame_swapped_locked()
 void frame_features_locked(u64 number)
 {
     log_frame_locked(*g_session, g_count.frames);
+    tell_program_locked();
     const auto hidden = reborn_render().hud_hidden;
     InPhase in(Phase::kEffects);
     features_present(number, hidden && hidden());
@@ -359,6 +391,32 @@ void announce_texture(u32 texture, u8 *base, u32 source)
 }
 
 } // namespace bf::app::render
+
+// ---- the programs of a level ----
+
+// D3D's CreatePixelShader 8217B0A8 (the compiled program: a head of +4 bytes, then the microcode; at +24 in the head where it
+// says which part of that is loaded). The game calls it for each pixel program of a level's lists when it loads them. Most
+// are its own, and the renderer knows from earlier runs what it has to have ready for those. One that our levels changed
+// it would meet at the first draw.
+REX_EXTERN(__imp__sub_8217B0A8);
+REX_HOOK_RAW(sub_8217B0A8)
+{
+    if (g_attached.load(std::memory_order_relaxed))
+    {
+        const Guest guest = guest_of(base);
+        const uint32_t blob = ctx.r3.u32, head = guest.load32(blob + 4), part = blob + guest.load32(blob + 24);
+        const uint8_t *const microcode = guest.host(blob + head + guest.load32(part));
+        const uint32_t bytes = guest.load32(part + 4);
+        const uint64_t hash = microcode_hash(microcode, bytes), own = own_program(hash);
+        if (own != hash)
+        {
+            std::lock_guard<std::mutex> hold(g_programs_mutex);
+            if (std::ranges::none_of(g_programs, [&](const ChangedProgram &one) { return one.hash == hash; }))
+                g_programs.push_back({hash, own, {microcode, microcode + bytes}});
+        }
+    }
+    __imp__sub_8217B0A8(ctx, base);
+}
 
 // ---- the writers of guest memory that name what they changed ----
 

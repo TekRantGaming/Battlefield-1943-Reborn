@@ -62,6 +62,7 @@ class AaListener final : public features::Listener {
     if (!asked_for_ || !texture) return;
     input_ = aa_.input(texture->width, texture->height, texture->format);
     if (!input_) return;
+    used_ = true;
     into_.image = input_->image;
     into_.view = input_->view;
     into_.format = input_->format;
@@ -105,6 +106,7 @@ class AaListener final : public features::Listener {
     image.access = texture->use.access;
     {
       const bf::render::features::TimedPart part(parts_, cmd, bf::render::features::GpuPart::kAntialiasing);
+      used_ = true;
       if (!(into_.taken ? aa_.apply_input(cmd, image) : aa_.apply(cmd, image))) return;
     }
     into_.taken = nullptr;
@@ -116,6 +118,7 @@ class AaListener final : public features::Listener {
   }
 
   void present() override {
+    used_ = false;
     if (made_) aa_.frame_end();
   }
 
@@ -171,9 +174,12 @@ class AaListener final : public features::Listener {
     else if (temporal_name(name)) name = "smaa";
     if (name == name_ && format_ == made_for_) return on_ && made_;
     if (!ahead(name, aa::parse_setting(name))) return on_ && made_ && format_ == made_for_;
+    // A frame may take more than one copy of its scene. Once the last method has worked in this one, its sets are in commands that
+    // the calls' thread has still to play, and nothing may be freed under them: the change waits for the next frame.
+    if (used_ && name != name_) return on_ && made_ && format_ == made_for_;
     made_for_ = format_;
     if (name == name_) return on_ && made_;
-    // The passes of the last method are in frames that are submitted: a change is rare, so the GPU is waited for.
+    // So the passes of the last method are in frames that are submitted: a change is rare, and the GPU is waited for.
     if (made_) {
       bf::render::backend::Queue& queue = session_->device().graphics;
       queue.wait(queue.mark());
@@ -202,6 +208,7 @@ class AaListener final : public features::Listener {
   HostSession* session_;
   bf::render::features::PartTimer* parts_;
   bool on_ = false, made_ = false, temporal_ = false;
+  bool used_ = false;  // the method's passes are in the commands of this frame
   std::string name_ = "off", error_;
   aa::Setting setting_;
   aa::Antialiasing aa_;

@@ -1,4 +1,4 @@
-// The weapons of vehicles: where their barrels really point, and a bomber's bombs that come back in 50 seconds.
+// The weapons of vehicles: where their barrels really point, and a bomber's bombs that come back in 30 seconds.
 //
 // THE BOMBS
 //
@@ -48,7 +48,7 @@ namespace
 {
 
 constexpr u32 kReloadDelay = 10, kReloadFirst = 11, kReloadLast = 12, kDone = 1;
-constexpr float kBombsWait = 50; // as game/large_vehicles.h writes it: no other weapon has this time
+constexpr float kBombsWait = 30; // as game/large_vehicles.h writes it: no other weapon has this time
 
 std::mutex guard;
 std::unordered_map<u32, double> ready;    // a rack that was left while empty, and when it is loaded again

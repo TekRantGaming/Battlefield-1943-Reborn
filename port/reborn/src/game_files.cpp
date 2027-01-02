@@ -6,6 +6,7 @@
 #include <bf/reborn/unpack.h>
 
 #include "platform/core/thread_name.h"
+#include "platform/split/link.h"
 
 #include <algorithm>
 #include <cstring>
@@ -105,6 +106,17 @@ bool look(const fs::path &game, const char *why, const std::function<bool()> &st
 
 } // namespace
 
+bool whole_game_file(const fs::path &archive)
+{
+    if (whole_archive(archive))
+        return true;
+    std::error_code error;
+    if (!fs::exists(archive, error))
+        return false;
+    std::this_thread::sleep_for(1s); // whoever looks for viruses may hold a file for a moment
+    return whole_archive(archive);
+}
+
 std::string broken_game_file(const fs::path &game, const std::function<bool()> &stop)
 {
     std::error_code error;
@@ -117,8 +129,7 @@ std::string broken_game_file(const fs::path &game, const std::function<bool()> &
     {
         if (stop && stop())
             return {};
-        // Whoever looks for viruses may hold a file for a moment.
-        if (whole_archive(one) || (std::this_thread::sleep_for(1s), whole_archive(one)))
+        if (whole_game_file(one))
             continue;
         const std::u8string name = one.lexically_relative(game).generic_u8string();
         return {name.begin(), name.end()};
@@ -132,12 +143,14 @@ void on_broken_game(std::function<void()> how)
     tell().how = std::move(how);
 }
 
-bool testing::GameStands::ask(std::chrono::milliseconds now, std::uint32_t pictures, std::uint32_t files, bool loads)
+bool testing::GameStands::ask(std::chrono::milliseconds now, std::uint32_t pictures, std::uint32_t files, bool loads, std::uint32_t makings)
 {
     if (std::exchange(pictures_, pictures) != pictures)
         picture_ = now;
-    if (std::exchange(files_, files) != files)
+    const bool made = std::exchange(makings_, makings) != makings;
+    if (std::exchange(files_, files) != files || made)
         file_ = now;
+    // Without a file of its own the game was not started: our menu stands before it, and may have a map made for as long.
     return files && now - file_ >= kStands && (loads || now - picture_ >= kStands);
 }
 
@@ -147,14 +160,16 @@ namespace
 void watch(const fs::path &game)
 {
     std::this_thread::sleep_for(kAfterStart);
-    if (program_fell() && look(game, kFell))
+    // A second game (split screen, the main menu's beach) is ended by the first one and never writes its own end. The first one
+    // looks at the same files.
+    if (!bf::split::Link::is_second() && program_fell() && look(game, kFell))
         return;
     testing::GameStands stands;
     const auto began = std::chrono::steady_clock::now();
     while (!nobody_listens())
     {
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
-        if (stands.ask(now, g_game_signs.pictures, g_game_signs.files, level_loads()))
+        if (stands.ask(now, g_game_signs.pictures, g_game_signs.files, level_loads(), g_game_signs.makings))
         {
             look(game, "the game stands since 20 s");
             return; // the archives do not change while the program runs

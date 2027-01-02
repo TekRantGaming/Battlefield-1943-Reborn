@@ -31,7 +31,7 @@
     static constexpr PanelOption kOptions[kPanelGroups][kPanelOptions] = {
         {{kRowQuick, kRowQuick, N_("QUICK PLAY"), N_("The busiest server with room"), N_("Joins the busiest server that still has room for you.")},
          {kRowBrowser, kRowBrowser, N_("SERVER BROWSER"), N_("Pick your own server"), N_("Every server with its map, its players and its ping. Pick one and join.")},
-         {kRowOffline, kRowOffline, N_("OFFLINE WITH BOTS"), N_("Choose a match and play"), N_("Five kinds of match against bots, each one press away. No internet needed.")},
+         {kRowOffline, kRowOffline, N_("OFFLINE WITH BOTS"), N_("Choose a match and play"), N_("Each kind of match against bots is one press away. No internet needed.")},
          {kRowPrivateMatch, kRowPrivateMatch, N_("CUSTOM MATCH"), N_("Your rules, for everybody"), N_("Host a match online or on your network, by the rules you set.")},
          {kRowSplit, kRowSplit, N_("SPLIT SCREEN"), N_("Two to four players, one PC"), N_("Two to four players on this PC, each with a part of the screen.")}},
         {{kRowStats, kRowStats, N_("STATS & AWARDS"), N_("Your career in numbers"), N_("Your kills, medals, hours and everything else you have done.")},
@@ -349,7 +349,7 @@
   static std::string PanelMapPicture(const ServerInfo* s) {
     const std::string map = s ? s->map : std::string();
     const auto has = [&](const char* w) { return map.find(w) != std::string::npos; };
-    const char* const name = has("Wake") ? "wake" : has("Iwo") ? "iwo" : has("Guadalcanal") ? "guadalcanal" : has("Coral") ? "coral" : has("Large") ? "large" : nullptr;
+    const char* const name = has("Wake") ? "wake" : has("Iwo") ? "iwo" : has("Guadalcanal") ? "guadalcanal" : has("Coral") ? "coral" : has("Large") ? "large" : has("Gilbert") ? "sea-rush" : has("Arran") ? "arran" : nullptr;
     return name ? std::string("maps/") + name + (s->night ? "-night" : s->daybreak ? "-dawn" : "-day") : std::string("squad");
   }
   void PanelPreview(ImDrawList* d, const Stage& st, ImVec2 a, ImVec2 b, bool online_ok) {

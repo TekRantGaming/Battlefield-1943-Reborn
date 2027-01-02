@@ -182,7 +182,7 @@
   enum class Loading { kDue, kUp, kGoes, kOver };
   Loading loading_ = Loading::kDue;
   bool load_stood_ = false;     // the beach was behind this menu: once it is gone, the next menu waits for it again
-  bool load_by_scene_ = false;  // it goes over into the beach; else into the picture that is kept
+  bool load_by_scene_ = false;  // it goes over into the beach; else into the menu's own backdrop
   bool load_home_ = false;      // the main menu was up in the last frame
   double load_since_ = -1, load_goes_at_ = -1, load_over_at_ = 0;
   float load_over_ = 0, load_bar_ = 0;
@@ -191,7 +191,7 @@
   float load_want_ = -1, load_base_ = 0, load_beach_ = 0;
   bool load_panel_ = false;
   bool load_hold_ = false;  // no other picture now: the frames are measured (preset_test.inc)
-  static constexpr double kLoadingLongest = 60, kArtLongest = 12;  // seconds: too long to be Automatic's choice; and nobody waits longer for the letters
+  static constexpr double kArtLongest = 12;  // seconds: nobody waits longer for the letters
 
   static constexpr double kUnseenLongest = 6;
   double load_unseen_ = 0;  // seconds since the beach stands without being on the window
@@ -199,7 +199,7 @@
   bool SceneComes() {
     if (load_unseen_ > kUnseenLongest) return false;  // (nor is it waited for again)
     if (load_blocked_at_ >= 0 && ImGui::GetTime() - load_blocked_at_ > 1.5) return false;
-    return SceneKind() == bf::reborn::menu_scene::Kind::kLive && bf::reborn::menu_scene::expected() && ShadersPreparedForPlay() &&
+    return !bf::reborn::menu_scene::refused() && bf::reborn::menu_scene::expected() && ShadersPreparedForPlay() &&
            settings_.Get("launcher_setup", "") == "done";
   }
   // At a first start the game's own letters, names of ranks and paper are still being taken out of the player's files, for some
@@ -244,16 +244,14 @@
     // (Stage 6 is a join that failed. It lasts, so only its page counts: over the menu it would begin the screen anew each frame.)
     if ((stage >= 4 && stage != 6) || page_ == Page::kJoining || page_ == Page::kLeaving || benchmark::PhaseNow() != benchmark::Phase::kIdle) loading_ = Loading::kDue;
     if (scene::stands()) load_stood_ = true;
-    // Only on the way into the menu: a beach that goes while somebody is in it leaves its kept picture, and comes back over that.
+    // Only on the way into the menu: a beach that goes while somebody is in it comes back behind their page.
     const bool enters = home && !load_home_;
     load_home_ = home;
     if (enters && loading_ == Loading::kOver && load_stood_ && !scene::stands() && SceneComes()) loading_ = Loading::kDue;
-    // How long it takes on this PC, for the bar, and whether that is too long to be the choice of Automatic.
+    // How long it takes on this PC, for the bar.
     if (const double took = scene::took(); took > 0) {
-      const int slow = took > kLoadingLongest ? std::atoi(settings_.Get("menu_scene_slow", "0").c_str()) + 1 : 0;
-      settings_.values["menu_scene_seconds"] = fmt::format("{:.1f}", took), settings_.values["menu_scene_slow"] = std::to_string(slow);
+      settings_.values["menu_scene_seconds"] = fmt::format("{:.1f}", took), settings_.values.erase("menu_scene_slow");
       settings_.Save();
-      if (slow == 2) REXLOG_INFO("BF loading: the beach took more than {} s twice: Automatic shows its picture from the next start on", kLoadingLongest);
     }
     static const bool told = [this] { return scene::expect(std::atof(settings_.Get("menu_scene_seconds", "20").c_str())), true; }();
     (void)told;
@@ -305,11 +303,10 @@
       default: return false;
     }
   }
-  // Whether the scene, or its kept picture, is behind the page that is drawn now: never over a match.
+  // Whether the scene is behind the page that is drawn now: never over a match.
   bool SceneryHere() {
     return (WaitPage(page_) || page_ == Page::kBenchmark || page_ == Page::kBenchmarkResults) && MenuDriverStage() != 5 &&
-           !bf::reborn::menu_scene::mine() && !bf::reborn::split_screen::second() && settings_.Get("launcher_setup", "") == "done" &&
-           SceneKind() != bf::reborn::menu_scene::Kind::kOff;
+           !bf::reborn::menu_scene::mine() && !bf::reborn::split_screen::second() && settings_.Get("launcher_setup", "") == "done";
   }
   template <class Pages>
   void AfterLoading(ImDrawList* d, ImGuiIO& io, Input& in, Pages&& draw) {

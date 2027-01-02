@@ -449,6 +449,31 @@ void main() {
 ''')]
 
 
+# The sides of the sun's rays go apart with the way from what throws them, as in the air: the bright sky round the sun is
+# wide. The pass smeared the sky away from one point, so behind a hill's edge a straight line stood in the sky as far as it
+# goes (docs/r2d/sky.md, "The sides of the sun's rays"). The first of its three passes takes each tap three times now, side
+# by side about the sun, and farther apart the farther the tap lies along the ray: where a ray begins its side stays sharp.
+# flare.z: how far at the ray's end, as a share of the way to the sun there. 0: none, as WeatherSphere has it.
+# Where the three lie differs from pixel to pixel, which the two passes after it make even.
+SOFT_RAYS = [('  vec2 to_sun = sun.xy - v;\n',
+              '  vec2 to_sun = sun.xy - v;\n'
+              '  const vec2 side = vec2(-to_sun.y / sun.w, to_sun.x * sun.w) * (flare.z / smear.w);\n'),
+             ('  to_sun *= smear.x * min(1.0, smear.z / max(len, 1e-5));\n',
+              '  const float way = smear.x * min(1.0, smear.z / max(len, 1e-5));\n  to_sun *= way;\n'
+              '  const float here = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 1.5;\n'),
+             ('    // Past the view\'s edge there is nothing known: no light from there.\n'
+              '    if (all(greaterThanEqual(at, vec2(0.0))) && all(lessThanEqual(at, vec2(1.0))))\n',
+              '    // Past the view\'s edge there is nothing known: no light from there.\n'
+              '    if (flare.z > 0.0 && i > 0) {\n'
+              '      const float gone = way * float(i) / 8.0;\n'
+              '      for (int k = 0; k < 3; ++k) {\n'
+              '        const vec2 by = at + side * (gone * (1.0 - gone) * (float(k) + here));\n'
+              '        if (all(greaterThanEqual(by, vec2(0.0))) && all(lessThanEqual(by, vec2(1.0))))\n'
+              '          sum += textureLod(raysTex, by, 0.0).rgb * (weight * (k == 1 ? 0.5 : 0.25));\n'
+              '      }\n'
+              '    } else if (all(greaterThanEqual(at, vec2(0.0))) && all(lessThanEqual(at, vec2(1.0))))\n')]
+
+
 def disc(n):
     """The places of a golden spiral's disc of n (as its loops work them out one by one), of radius 1."""
     way = [(math.sqrt((k + 0.5) / n), 2.3999632 * k) for k in range(n)]
@@ -1398,6 +1423,8 @@ def programs(sources):
             text = after_version(text, switches(CLOUD_PARTS) + '#define CV_LONG (!CV_SHORT)\n')
         if name == 'sky_clouds_resolve_ps':
             text = changed(name, text, CLOUD_BLEND)
+        if name == 'sun_rays_smear_ps':
+            text = changed(name, text, SOFT_RAYS)
         if name == 'sky_lens_ps':
             text = after_version(changed(name, text, LEAN_LENS), switches(['LENS_LEAN']))
         if name == 'sky_wet_ps':

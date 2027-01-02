@@ -4,8 +4,6 @@
 #include "screen.h"
 
 #include <cstdlib>
-#include <mutex>
-#include <utility>
 
 namespace bf::split::scene
 {
@@ -19,9 +17,7 @@ std::atomic<std::uint64_t> g_drawn{0};
 namespace
 {
 std::atomic<Link *> g_link{nullptr};
-std::mutex g_still_lock;
-std::function<void(Still)> g_take; // under g_still_lock
-std::atomic<bool> g_asked{false}, g_own{false};
+std::atomic<bool> g_own{false};
 std::atomic<std::uint64_t> g_memory{0};
 }
 
@@ -63,27 +59,6 @@ void tell_ready()
 {
     if (Block *const b = mine() ? block() : nullptr)
         b->state.store(std::uint32_t(Second::kPlays));
-}
-
-void ask_still(std::function<void(Still)> take)
-{
-    std::lock_guard hold(g_still_lock);
-    g_take = std::move(take);
-    g_asked.store(true, std::memory_order_release);
-}
-
-bool still_asked() { return g_asked.load(std::memory_order_acquire); }
-
-void give_still(Still still)
-{
-    std::function<void(Still)> take;
-    {
-        std::lock_guard hold(g_still_lock);
-        take = std::exchange(g_take, nullptr);
-        g_asked.store(false, std::memory_order_release);
-    }
-    if (take)
-        take(std::move(still));
 }
 
 void tell_card(Card card)

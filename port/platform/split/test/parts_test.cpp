@@ -94,6 +94,12 @@ int main()
     check(!spread_over({{0, 0, 1920, 1080}}, 0, 2), "one monitor is enough", Layout::kScreens, 2, 1920, 1080);
     set_spread({});
     check(part(Layout::kScreens, 4, 1920, 1080, 3) == part(Layout::kQuarters, 4, 1920, 1080, 3), "no way back", Layout::kScreens, 4, 1920, 1080);
+    // The first player alone in the middle of a match: the whole window, and the half again when somebody comes back.
+    const Part whole{0, 0, 1920, 1080}, half = match_part(1920, 1080, 0), theirs = match_part(1920, 1080, 1);
+    set_alone(true);
+    check(match_part(1920, 1080, 0) == whole && match_part(1920, 1080, 1) == theirs, "alone, and not the whole window", Layout::kTopBottom, 2, 1920, 1080);
+    set_alone(false);
+    check(match_part(1920, 1080, 0) == half && !(half == whole), "not alone, and not the half", Layout::kTopBottom, 2, 1920, 1080);
     std::printf("parts of the window: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

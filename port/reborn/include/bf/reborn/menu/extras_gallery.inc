@@ -31,11 +31,11 @@
     const auto add = [&](Shelf s, const fs::path& file, const std::string& title, const std::string& line, bool trim = false) { ex_gallery_[s].push_back({file, title, line, trim}); };
     const std::string kIsles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea"};
     const char* const kShort[] = {"wake", "guadalcanal", "iwo", "coral"};
-    for (int i = 0; i < 4; ++i) add(kShelfPaintings, art / (std::string("load_") + kShort[i] + ".png"), kIsles[i], TR("Seen while the map loads"));
+    for (int i = 0; i < 4; ++i) add(kShelfPaintings, art / (std::string("load_") + kShort[i] + ".png"), MapShown(kIsles[i]), TR("Seen while the map loads"));
     add(kShelfPaintings, kept / "startup" / "card5.png", "Battlefield 1943", TR("The card of the first seconds"));
     for (int i = 1; i <= 3; ++i) add(kShelfPaintings, art / fmt::format("trial_{}.png", i), TRF("Above the clouds, {}", i), TR("From the end of the trial version"));
     const char* const kMini[] = {"wake_island_s", "guadal_canal", "iwo_jima_s", "coral_sea"};
-    for (int i = 0; i < 4; ++i) add(kShelfMaps, kept / "minimap" / (std::string(kMini[i]) + ".png"), kIsles[i], TR("The map one opens in the battle"));
+    for (int i = 0; i < 4; ++i) add(kShelfMaps, kept / "minimap" / (std::string(kMini[i]) + ".png"), MapShown(kIsles[i]), TR("The map one opens in the battle"));
     for (int i = 0; i < 4; ++i) add(kShelfMaps, art / (std::string("sky_") + kShort[i] + ".png"), TRF("The sky over {}", kIsles[i]), TR("All around, as the game draws it"));
     for (const career::Award& a : career::Awards()) add(a.Stamp() ? kShelfStamps : kShelfPosters, menu / (career::AwardArt(a) + ".png"), career::AwardName(a), career::AwardText(a));
     for (int i = 1; i <= career::kTopRank; ++i) add(kShelfRanks, menu / fmt::format("rank_{:02}.png", i), career::RankName(i), TRF("Rank {}", i), true);
@@ -47,12 +47,18 @@
     for (int i = 1; i <= 3; ++i) add(kShelfFigures, menu / fmt::format("dogtag_{}.png", i), TR("Dog tags"), i == 1 ? TR("Rust") : i == 2 ? TR("Steel") : TR("Gold"), true);
     const std::pair<const char*, const char*> kHours[] = {{"day", N_("By day")}, {"dawn", N_("At dawn")}, {"night", N_("By night")}};
     for (int i = 0; i < 4; ++i)
-      for (const auto& [file, name] : kHours) add(kShelfReborn, ours / "maps" / (std::string(kShort[i]) + "-" + file + ".jpg"), kIsles[i], TR(name));
+      for (const auto& [file, name] : kHours) add(kShelfReborn, ours / "maps" / (std::string(kShort[i]) + "-" + file + ".jpg"), MapShown(kIsles[i]), TR(name));
     for (const auto& [file, name] : kHours) add(kShelfReborn, ours / "maps" / (std::string("large-") + file + ".jpg"), TR("Large Conquest"), TR(name));
     for (const auto& [file, name] : {std::pair{"squad", N_("The squad")}, {"tank", N_("Armour")}, {"fight", N_("The fight")}, {"destruction", N_("What is left")},
                                      {"dawn", N_("First light")}, {"island", N_("The island")}, {"base", N_("The base")}, {"carrier", N_("The carrier")}, {"coral", N_("Over the Coral Sea")},
                                      {"boats", N_("The boats")}, {"bomber", N_("The bomber")}, {"storm", N_("The storm")}, {"menu", N_("The beach")}})
       add(kShelfReborn, ours / (std::string(file) + ".jpg"), TR(name), TR("From Reborn"));
+    std::error_code rush_ec;  // Rush's picture and those of the maps of our own, once they are there
+    if (fs::exists(ours / "kinds" / "rush.jpg", rush_ec)) add(kShelfReborn, ours / "kinds" / "rush.jpg", TR("Rush"), TR("From Reborn"));
+    for (const auto& m : bf::reborn::rush::kMaps)
+      for (const auto& [file, name] : kHours)
+        if (const fs::path p = ours / "maps" / (std::string(m.menu) + "-" + file + ".jpg"); !bf::reborn::rush::island_title(m.title) && fs::exists(p, rush_ec))
+          add(kShelfReborn, p, MapShown(std::string(m.title)), TR(name));
     ex_shelf_ = std::clamp(ex_shelf_, 0, kShelves - 1), ex_item_ = std::clamp(ex_item_, 0, int(ex_gallery_[size_t(ex_shelf_)].size()) - 1);
     ex_rows_to_ = 0, ex_rows_ = 0;
   }

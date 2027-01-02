@@ -7,6 +7,8 @@
 
 namespace bf::render::draw {
 
+uint64_t microcode_hash(const void* microcode, uint32_t bytes) { return bf_shaders::MicrocodeHash(microcode, bytes); }
+
 void ProgramCache::create(const uint8_t* physical, uint64_t bytes, bf_shaders::ShaderMaker* maker) {
   *this = ProgramCache();
   physical_ = physical;

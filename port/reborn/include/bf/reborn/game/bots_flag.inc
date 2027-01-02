@@ -50,6 +50,7 @@ const Actor* MateNear(int team, const float at[3], float r) {
 }
 
 void DealJobs(uint8_t* base, Clock::time_point now) {
+  rushing::Deal(base, now);  // (another mode's jobs, bots_rush.inc: each function below asks there first)
   FlagGame& f = flag_game;
   if (now - f.read_at < std::chrono::milliseconds(100)) return;
   f.read_at = now;
@@ -125,6 +126,7 @@ bool Hurries(const Bot& bot);
 bool GoesOn(const Bot& bot);
 
 bool Carries(const Bot& bot) {
+  if (rushing::On()) return rushing::Busy(bot);
   if (!flag_game.on) return false;
   const auto it = tasks.find(bot.player);
   return it != tasks.end() && it->second.job == Job::kCarry;
@@ -132,6 +134,7 @@ bool Carries(const Bot& bot) {
 
 // Who has the flag, or is nearly at it, does not turn back into cover: it goes on, shooting as it runs.
 bool Presses(const Bot& bot, const float pos[3]) {
+  if (rushing::On()) return rushing::Presses(bot, pos);
   if (!flag_game.on || !bot.errand || bot.errand_vehicle) return false;
   const auto it = tasks.find(bot.player);
   return it != tasks.end() && (it->second.job == Job::kCarry || ((it->second.job == Job::kFetch || it->second.job == Job::kMend) && Dist2D(pos, it->second.at) < 14.0f));
@@ -142,6 +145,7 @@ bool Presses(const Bot& bot, const float pos[3]) {
 // 13 minutes). So a team goes on in bounds: 4 s forward and 3 s of standing and aiming, each man at another time, so that
 // some always shoot while others run.
 int RunsOn(const Bot& bot, const float pos[3], const float enemy[3], float dist, Clock::time_point now) {
+  if (rushing::On()) return rushing::RunsOn(bot, pos, enemy, dist, now);
   if (!Hurries(bot)) return 0;
   const Task& t = tasks.find(bot.player)->second;
   if (t.stands) return 0;
@@ -159,11 +163,13 @@ int RunsOn(const Bot& bot, const float pos[3], const float enemy[3], float dist,
 
 // With nobody in sight it goes on at once: no watching the place where an enemy was, no creeping after them, no way back.
 bool GoesOn(const Bot& bot) {
+  if (rushing::On()) return rushing::GoesOn(bot);
   if (!Hurries(bot)) return false;
   return !tasks.find(bot.player)->second.stands;
 }
 
 bool Hurries(const Bot& bot) {
+  if (rushing::On()) return rushing::Hurries(bot);
   if (!flag_game.on || !bot.errand || bot.errand_vehicle) return false;
   const auto it = tasks.find(bot.player);
   return it != tasks.end() && it->second.job != Job::kNone && it->second.job != Job::kGuard;
@@ -171,6 +177,7 @@ bool Hurries(const Bot& bot) {
 
 // This tick's errand for the bot's job. Before the boats and after the vehicles of its own choice.
 void PlayFlag(uint8_t* base, Bot& bot, const float pos[3], Clock::time_point now) {
+  if (rushing::On()) return rushing::Play(base, bot, pos, now);
   if (!flag_game.on) return;
   const auto it = tasks.find(bot.player);
   if (it == tasks.end() || it->second.job == Job::kNone) return;
@@ -300,6 +307,7 @@ void PlayFlag(uint8_t* base, Bot& bot, const float pos[3], Clock::time_point now
 
 // Where its job has it stand and look about.
 bool Posted(const Bot& bot, float* faces) {
+  if (rushing::On()) return rushing::Posted(bot, faces);
   if (!flag_game.on || !bot.errand || bot.errand_vehicle) return false;
   const auto it = tasks.find(bot.player);
   if (it == tasks.end() || !it->second.stands) return false;
@@ -309,6 +317,7 @@ bool Posted(const Bot& bot, float* faces) {
 
 // A tank's driver at the enemy's flag with none of its side on foot about it: it gets out and takes it (who drives cannot).
 bool TankerGoes(const Bot& bot, int team, const float at[3], Clock::time_point now) {
+  if (rushing::On()) return rushing::TankerGoes(bot, team, at, now);
   if (!flag_game.on || (team != 1 && team != 2)) return false;
   Task& t = tasks[bot.player];
   const auto& other = flag_game.round.flags[2 - team];
@@ -327,6 +336,7 @@ bool TankerGoes(const Bot& bot, int team, const float at[3], Clock::time_point n
 
 // A tank's place in this game: the enemy's base, or whoever carries off its own flag.
 bool TankPlace(int team, float at[3]) {
+  if (rushing::On()) return rushing::TankPlace(team, at);
   if (!flag_game.on || (team != 1 && team != 2)) return false;
   const auto& own = flag_game.round.flags[team - 1];
   const auto& other = flag_game.round.flags[2 - team];

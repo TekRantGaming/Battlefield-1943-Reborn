@@ -35,7 +35,8 @@ def compile_ours(source, name, extra=()):
 def layer_objects():
     """The layer without the program's entry and without what needs the game's code: the job poll, its spin lock,
     the search for what a view sees and what hides it (port/app/tests/host_test.cpp tests them), the care for the resources
-    that the loader lets go, the view distance, and what of the EXTRAS plays sound or reads the game's files."""
+    that the loader lets go, the view distance, what of the EXTRAS plays sound or reads the game's files, and the M-COM
+    Stations of Rush (rush_station.py tests them)."""
     folder = os.path.join(build.OUT, 'release')
     out = []
     for source in build.layer_sources() + build.platform_sources():
@@ -43,7 +44,8 @@ def layer_objects():
                                         'occluders.cpp', 'resource_release.cpp', 'interface_items.cpp', 'view_distance.cpp',
                                         'sound_filter.cpp', 'ctf_places.cpp', 'soldier_part.cpp', 'carried_models.cpp', 'held_flag.cpp',
                                         'wreck_lists.cpp', 'media_film.cpp', 'media_pictures.cpp', 'media_sound_out.cpp', 'media_tune.cpp',
-                                        'seat_look.cpp', 'vehicle_guns.cpp', 'script_levels.cpp'):
+                                        'seat_look.cpp', 'vehicle_guns.cpp', 'script_levels.cpp', 'rush_station.cpp', 'rush_station_level.cpp',
+                                        'rush_station_pack.cpp', 'ring_letters.cpp', 'far_mountains.cpp'):
             continue
         out.append(build.object_path('release', source))
     runtime = [build.runtime_build.compile_file]  # the runtime's objects, as runtime_build compiles them
@@ -82,6 +84,7 @@ def run_checks():
     objects.append(compile_ours(late_threads.SOURCE, 'threads_late', late_threads.SWITCHES))
     objects.append(build.object_path('release', os.path.join(build.REBORN, 'third_party', 'miniz', 'miniz.c')))
     objects.append(build.object_path('release', os.path.join(build.OUT, 'stage', 'src', 'update_files.cpp')))
+    objects.append(build.object_path('release', os.path.join(build.OUT, 'stage', 'src', 'level_build.cpp')))  # for sides.cpp
     program = link(objects, 'layer_tests', [build.sdl_library()])
     result = subprocess.run([program], cwd=OUT, timeout=120, capture_output=True, text=True, errors='replace')
     print(result.stdout.strip())

@@ -5,12 +5,15 @@
 // flag of its side that is nearest to where it is needed and has the fewest of its side round it, a flag that others go for
 // counts as further away, and nobody swims further than a strait. Who has no way over the water guards the flag of its island
 // until a boat is there. BF_BOT_SPREAD=0 brings the old ways back, for a comparison.
+bool IsPlane(const std::string& name);  // (below, in bots.cpp)
 namespace sea {
 
 constexpr float kSwim = 80;          // metres of open water that a bot swims
 constexpr float kMate = 45;          // what each bot of its side that goes for a flag adds to the way there
 constexpr float kSquad = 600;        // the same for a squad
 constexpr float kBoatWalk = 900;     // how far it walks to a boat on its own island
+
+bool Apart();  // (below, in bots.cpp) Rush, and the Isle of Arran
 
 bool Spread() {
   static const bool on = [] { const char* v = std::getenv("BF_BOT_SPREAD"); return !(v && *v == '0'); }();
@@ -69,7 +72,7 @@ bool Beach(const float p[3], float out[3]) {
 // the flag of its island, where it stands guard, and on a deck or an island without a flag it stays.
 bool Waits(const Bot& bot, const float pos[3], const float goal[3], float out[3]) {
   if (!Spread() || !Between(pos, goal) || Gap(pos, goal) <= kSwim) return false;
-  if (Afloat(pos)) return Beach(pos, out);
+  if (Afloat(pos)) return !Apart() && Beach(pos, out);  // (there it goes to the shore from which its flag is nearest: rushing::Ashore)
   std::copy(pos, pos + 3, out);
   const int land = Land(pos);
   float closest = 1e9f;
@@ -109,21 +112,24 @@ std::vector<int> Mates(const uint8_t* base, int side, uint32_t but) {
 
 // Where a boat goes that has just got its driver. Until now that was the driver's own flag, and eight of the first twelve boats of a
 // match went to Wake Island. Now a flag counts as further away for each bot of the side that is on its island or on the way there.
+// The Isle of Arran is one island: there every boat went to the castle, the flag nearest to the carrier. So a flag counts as further away for
+// each boat that is bound for it.
 void Bound(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, const float at[3]) {
   if (!Spread()) return;
-  struct Trip { int side, land; Clock::time_point until; };
+  struct Trip { int side, land, flag; Clock::time_point until; };
   static std::map<uint32_t, Trip> trips;
   static std::weak_ptr<Chart> of;
   if (of.lock() != chart) of = chart, trips.clear();
   const int side = int(Load32(base, bot.player + 48));
   std::map<int, float> there, flags;  // by the island: its side's bots, and flags that it does not hold
+  std::map<int, int> boats;           // by the flag
   for (const Bot& b : g.bots) {
     float p[3];
     const uint32_t soldier = Load32(base, b.player + 288);
     if (b.player != bot.player && soldier && int(Load32(base, b.player + 48)) == side && !b.boated && CachedPosition(ctx, base, soldier, p)) ++there[Land(p)];
   }
   for (const auto& [v, trip] : trips)
-    if (v != vehicle && trip.side == side && bot.ride_at < trip.until) there[trip.land] += 5;
+    if (v != vehicle && trip.side == side && bot.ride_at < trip.until) there[trip.land] += 5, ++boats[trip.flag];
   for (const Flag& f : g.flags) flags[Land(f.pos)] += f.takeable && FlagOwner(base, f) != side ? 1 : 0;
   int best = -1;
   float least = 1e9f;
@@ -131,13 +137,13 @@ void Bound(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t vehicle, const flo
     const Flag& f = g.flags[i];
     if (!f.takeable || FlagOwner(base, f) == side || !Between(at, f.pos)) continue;
     const int land = Land(f.pos);
-    const float way = Dist2D(at, f.pos) + 220.0f * there[land] / flags[land] + Rand01() * 80.0f;
+    const float way = Dist2D(at, f.pos) + 220.0f * there[land] / flags[land] + Rand01() * 80.0f + (Apart() ? 250.0f * float(boats[int(i)]) : 0.0f);
     if (way < least) least = way, best = int(i);
   }
   if (best < 0) return;
   bot.goal = best, bot.goal_until = bot.ride_at + std::chrono::seconds(120), bot.defending = false, bot.goal_moved_off = false;
   std::copy(g.flags[size_t(best)].pos, g.flags[size_t(best)].pos + 3, bot.goal_pos);
-  trips[vehicle] = {side, Land(g.flags[size_t(best)].pos), bot.ride_at + std::chrono::seconds(100)};
+  trips[vehicle] = {side, Land(g.flags[size_t(best)].pos), best, bot.ride_at + std::chrono::seconds(100)};
 }
 
 // Where a bot comes back: of its side's places the one from which it is needed soonest, not in a crowd.
@@ -151,7 +157,19 @@ uint32_t Spawn(PPCContext& ctx, const uint8_t* base, const Bot& bot, int side, c
   }
   const auto order = g.orders.find({side, Load32(base, bot.player + 52)});
   const int wanted = order != g.orders.end() && size_t(order->second.flag) < g.flags.size() ? order->second.flag : -1;
-  const bool carrier = Rand01() < 0.15f;  // some take a plane or a boat from their ship
+  // On the Isle of Arran the chart knows a carrier's deck as a land of its own. So there a place is the ship when no flag that can be taken lies
+  // on its land. And nobody goes to the ship while one of its side flies already: more than one do not, and he would only lose time.
+  const auto ship = [&](const float* p) {
+    const int land = Land(p);
+    return !land || (Apart() && std::none_of(g.flags.begin(), g.flags.end(), [&](const Flag& f) { return f.takeable && Land(f.pos) == land; }));
+  };
+  const auto flies = [&](const Bot& b) {
+    const uint32_t in = Load32(base, b.player + 312);
+    return int(Load32(base, b.player + 48)) == side && in && in != Load32(base, b.player + 288) && IsPlane(VehicleName(base, in));
+  };
+  // Some take a plane or a boat from their ship. Fewer on the Isle of Arran, where one side alone has a ship in Conquest and its men were missing
+  // ashore: eight matches ended 82 to 105.
+  const bool carrier = Rand01() < (Apart() ? 0.08f : 0.15f) && !(Apart() && std::any_of(g.bots.begin(), g.bots.end(), flies));
   uint32_t best = 0;
   float least = 1e9f;
   for (uint32_t e : places) {
@@ -165,7 +183,7 @@ uint32_t Spawn(PPCContext& ctx, const uint8_t* base, const Bot& bot, int side, c
     }
     if (way > 1e8f) way = 0;  // (all is its side's)
     for (const auto& q : there) way += Dist2D(p, q.data()) < 130.0f ? 60.0f : 0.0f;
-    if (!Land(p)) way += carrier ? -5000.0f : 400.0f;
+    if (ship(p)) way += carrier ? -5000.0f : 400.0f;
     way += Rand01() * 150.0f;
     if (way < least) least = way, best = e;
   }

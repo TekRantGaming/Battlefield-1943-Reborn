@@ -265,6 +265,11 @@ class HostSession {
   uint8_t next_map() const { return next_map_; }
   uint32_t next_map_first() const { return pipelines_.first_left(); }
   double next_map_ms() const { return pipelines_.map_left_ms(); }
+  // A level of ours has the game's pixel program `own` changed to one with the hash `hash` (lifted_ground.h), and the game
+  // has just made it, in the loading screen. `microcode` as guest memory has it. Whatever the runs before were drawn with
+  // the game's own one in is made for this one too, ahead of the rest of the map. Nobody else knows of it before a draw
+  // asks: the Isle of Arran's whole ground was gone for a second at the first shot, which lights it with another program.
+  void add_program(uint64_t hash, uint64_t own, const void* microcode, size_t bytes);
   // What the player is at: the workers leave the processors to the game.
   void set_scene(Pipelines::Scene scene) { pipelines_.set_scene(scene); }
   // The programs of the draws' shader objects, for whoever makes the DrawCalls (program_cache.h).
@@ -534,6 +539,7 @@ class HostSession {
   // Asks the workers for pipelines of the storage: each in its turn by the list of the runs before.
   void ask_stored(const std::vector<bf_shaders::DrawPipeline>& wanted);
   void prepare_stored(const std::vector<bf_shaders::DrawPipeline>& wanted);  // gives them no turn yet
+  uint32_t draws_know();  // what the draws will know beside their textures (MatchedPipelines::open)
   void check_store();
   void ask_rest();  // those that the list does not name
   // Notes those that the driver refused, for the next start.
@@ -593,6 +599,14 @@ class HostSession {
   std::chrono::steady_clock::time_point stored_at_{};
   bf_shaders::RunFacts run_;
   std::vector<MatchedPipelines::Stored> prepared_;    // this run's
+  // Of add_program: how many programs and versions that know their textures, the pipelines that are not made yet, all of
+  // them, and when the first came. For the log, once they are there.
+  struct OfLevel {
+    uint32_t programs = 0, pipelines = 0, versions = 0;
+    std::vector<const Pipelines::Pipeline*> left;
+    std::chrono::steady_clock::time_point at{};
+  } of_level_;
+  void tell_level();
   std::vector<bf_shaders::DrawPipeline> other_msaa_;  // the storage's of the other MSAA settings (D406)
   uint32_t results_kept_ = 0;  // how often the driver's results were written: behind the maps' part, behind the rest
   uint32_t rest_told_ = 0;     // so many of the rest are in the driver's store, the log says

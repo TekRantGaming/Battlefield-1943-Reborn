@@ -15,12 +15,18 @@
 // that did not fade"). The saves are back since then, so this is a second safety.
 //
 // Here both bytes are 0 in a new item. BF_INTERFACE_ITEMS=game leaves them as the game does, to compare.
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
 #include <bf/runtime/context.h>
 #include <bf/runtime/function.h>
 #include <bf/runtime/hook.h>
+
+namespace bf::reborn
+{
+uint32_t ring_item = 0; // where the item of the small map's ring lies, for ring_letters.cpp
+}
 
 REX_EXTERN(__imp__sub_826AA248); // (list, kind): the game's, gives the item back
 
@@ -30,7 +36,10 @@ REX_HOOK_RAW(sub_826AA248)
         const char *value = std::getenv("BF_INTERFACE_ITEMS");
         return value && std::strcmp(value, "game") == 0;
     }();
+    const bool ring = uint32_t(ctx.lr) == 0x8245C438; // the last that 0x8245B848 makes
     __imp__sub_826AA248(ctx, base);
+    if (ring)
+        bf::reborn::ring_item = ctx.r3.u32;
     if (!games_own)
         std::memset(base + ctx.r3.u32 + 192, 0, 2);
 }

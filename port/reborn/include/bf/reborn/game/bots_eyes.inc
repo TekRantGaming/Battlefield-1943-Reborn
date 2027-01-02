@@ -6,8 +6,23 @@
 // the bots' thoughts do not fall together on one tick.
 namespace fresh {
 
+// How much faster than the calendar this program's clocks run: a developer's rounds at five times the speed (BF_DEV_TIME_FACTOR). A ray
+// takes five times as long by such a clock, so a budget by it has to be five times as large, or the bots see less than in a real match.
+double Faster() {
+#if defined(BF_DEV_TOOLS)
+  static const double k = [] {
+    const char* v = std::getenv("BF_DEV_TIME_FACTOR");
+    return v ? std::clamp(std::atof(v), 1.0, 20.0) : 1.0;
+  }();
+  return k;
+#else
+  return 1.0;
+#endif
+}
+
 double SightBudget(double old_ms) {
   if (!On(kNotice)) return old_ms;
+  if (Faster() > 1.0) return old_ms * 3.0 * Faster();
   // Three times as much on a tick with time to spare; what it was on a server that is hard pressed.
   static Clock::time_point last{};
   static double gap = 16.7;

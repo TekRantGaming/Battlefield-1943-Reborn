@@ -98,16 +98,8 @@ public:
 
 private:
     void tell();
-    void copy_still(VkCommandBuffer commands); // of the menu's scene, when it asked for one
-    void give_still();
     split_backend::Device *device_ = nullptr;
     bf::render::split::Maker maker_;
-    split_backend::Allocator still_memory_;
-    split_backend::Buffer still_;
-    bool still_made_ = false;
-    u64 still_point_ = 0; // the submit that copies it; ~0 while that is still recorded
-    u32 still_width_ = 0, still_height_ = 0;
-    VkFormat still_format_ = VK_FORMAT_UNDEFINED;
     int drawn_ = -1;
     u64 before_ = 0, last_ = 0, beat_ = 0;
     bool told_ = false;

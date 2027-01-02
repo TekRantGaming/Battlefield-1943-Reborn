@@ -5,6 +5,7 @@
 #include "tree.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "file_status.h"
 #include "guest_path.h"
@@ -17,6 +18,7 @@ struct Node {
     Node *folder = nullptr;  // null for a device's root and for a node that left the tree while it was open
     EntryInfo info;
     std::filesystem::path host;                // empty on the null device
+    Tree::Bytes bytes;                         // of a file in memory
     std::vector<std::unique_ptr<Node>> below;  // in the order the system lists them, later ones at the end
     uint32_t open = 0;                         // open files on it and on everything below it
     bool delete_on_close = false;
@@ -27,7 +29,7 @@ struct Node {
 struct Device : std::enable_shared_from_this<Device> {
     std::string mount_path;
     bool read_only = true;
-    bool null = false;
+    bool null = false;  // no host folder is behind it
     std::unique_ptr<Node> root;
     std::vector<std::unique_ptr<Node>> left;  // nodes that left the tree while they were open
 };
@@ -67,6 +69,26 @@ bool is_host_name(std::string_view name)
         return static_cast<unsigned char>(c) < 0x20 || std::string_view(":<>\"|?*\\/").find(c) != std::string_view::npos;
     });
 }
+
+// Nothing changes it.
+class MemoryFile : public HostFile {
+public:
+    explicit MemoryFile(Tree::Bytes bytes) : bytes_(std::move(bytes)) {}
+    uint32_t read(uint64_t offset, void *buffer, size_t length, size_t *done) override
+    {
+        const size_t size = bytes_->size();
+        *done = offset < size ? std::min<size_t>(length, size - size_t(offset)) : 0;
+        if (*done)
+            std::memcpy(buffer, bytes_->data() + size_t(offset), *done);
+        return status::success;
+    }
+    uint32_t write(uint64_t, const void *, size_t, size_t *) override { return status::unsuccessful; }
+    uint32_t set_length(uint64_t) override { return status::unsuccessful; }
+    uint32_t flush() override { return status::success; }
+
+private:
+    const Tree::Bytes bytes_;
+};
 
 }  // namespace
 
@@ -127,6 +149,41 @@ bool Tree::add_null(const std::string &mount_path, const std::vector<std::string
         if (equal_case(one->mount_path, mount_path))
             return false;
     devices_.push_back(std::move(device));
+    return true;
+}
+
+bool Tree::add_memory(const std::string &mount_path, const std::vector<std::pair<std::string, Bytes>> &files)
+{
+    if (!add_null(mount_path, {}))
+        return false;
+    Lock hold(lock_);
+    const auto device = std::find_if(devices_.begin(), devices_.end(),
+                                     [&](const auto &one) { return equal_case(one->mount_path, mount_path); });
+    if (device == devices_.end())
+        return false;
+    (*device)->read_only = true;
+    Node &root = *(*device)->root;
+    // An entry of such a device answers for its whole path, so the folders are entries beside their files.
+    const auto add = [&](const std::string &path) -> Node & {
+        for (const auto &one : root.below)
+            if (equal_case(one->info.path, path))
+                return *one;
+        auto node = std::make_unique<Node>();
+        node->device = device->get();
+        node->folder = &root;
+        node->info.path = path;
+        node->info.name = find_name(path);
+        root.below.push_back(std::move(node));
+        return *root.below.back();
+    };
+    for (const auto &[path, bytes] : files) {
+        for (std::string folder = find_base_path(path); !folder.empty(); folder = find_base_path(folder))
+            add(folder).info.attributes = attribute::directory;
+        Node &file = add(path);
+        file.bytes = bytes;
+        file.info.attributes = attribute::normal | attribute::read_only;
+        take_size(file.info, bytes->size());
+    }
     return true;
 }
 
@@ -386,7 +443,9 @@ uint32_t Tree::open_locked(const OpenEntry *root, const std::string &asked, cons
     std::unique_ptr<HostFile> file;
     if (node->device->read_only && (wanted & (access::write_data | access::append_data)))
         return status::access_denied;
-    if (!node->device->null)
+    if (node->bytes)
+        file = std::make_unique<MemoryFile>(node->bytes);
+    else if (!node->device->null)
         if (const uint32_t result = HostFile::open_existing(node->host, wanted, &file))
             return result;
     out->reset(new OpenEntry(*this, node->device->shared_from_this(), *node, wanted, std::move(file)));
@@ -651,7 +710,7 @@ std::string OpenEntry::full_path() const
 
 bool OpenEntry::on_null_device() const
 {
-    return device_->null;
+    return device_->null && !node_.bytes;
 }
 
 void OpenEntry::refresh()

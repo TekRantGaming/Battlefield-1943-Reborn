@@ -4,10 +4,15 @@
 // The game knows a level's things by numbers in one row: first the members of its four groups (trees, bushes, boulders, walls
 // and fences: positions in a physics file of each group), then what is placed one by one. Two trees of spheres over the same
 // numbers tell it what the camera can see. So the three rows are put behind each other and the two trees are made again.
+//
+// A layout can also be a sea without the three islands (Layout::alone): they are brought in all the same, since most of what stands
+// on the small islands is a copy of one of their things, and at the end everything of theirs goes again.
 #pragma once
 
 #include <optional>
 
+#include "arran_models.h"
+#include "arran_war.h"
 #include "large_physics.h"
 #include "large_picture.h"
 #include "large_shaders.h"
@@ -156,6 +161,113 @@ inline int stamp_picture(Bytes &res, const Sea &sea, int island)
     return lost;
 }
 
+// The light of a sea without the islands. Wake Island's and Guadalcanal's pictures are the same land seen from high up, with the shade
+// of each island's own houses and trees painted on it, at half a metre a point; a place of the world is at its metres + 512. So where
+// one of them is shaded the other is not, and the brighter of the two is that land without any. (Iwo Jima's is another land.) On it
+// goes the shade of what stands on the small islands, as the game has it: dark under a roof and under a tree, and a little of it to
+// one side.
+inline void alone_picture(Bytes &res, const Sea &sea, const std::array<const Bytes *, 2> &of)
+{
+    using Colours = std::array<std::array<int, 3>, 4>;
+    auto word = [](const uint8_t *b, int k) { return int(b[k * 2]) << 8 | b[k * 2 + 1]; };
+    auto colours = [&](const uint8_t *b) {
+        Colours c{};
+        const int w[2] = {word(b, 0), word(b, 1)};
+        for (size_t k = 0; k < 2; ++k) c[k] = {(w[k] >> 11 & 31) * 255 / 31, (w[k] >> 5 & 63) * 255 / 63, (w[k] & 31) * 255 / 31};
+        for (size_t k = 0; k < 3; ++k) c[2][k] = w[0] > w[1] ? (2 * c[0][k] + c[1][k]) / 3 : (c[0][k] + c[1][k]) / 2, c[3][k] = w[0] > w[1] ? (c[0][k] + 2 * c[1][k]) / 3 : 0;
+        return c;
+    };
+    auto which = [](const uint8_t *b, int u, int v) { return size_t(b[(4 + v) ^ 1] >> (u * 2) & 3); };
+    auto bright = [&](const uint8_t *b) {
+        const Colours c = colours(b);
+        int all = 0;
+        for (int v = 0; v < 4; ++v) for (int u = 0; u < 4; ++u) all += c[which(b, u, v)][1];
+        return all;
+    };
+    struct Shade { double x, z, half_x, half_z, c, s, r, far_, reach = 0; };
+    std::vector<Shade> shades;
+    for (const Put &q : sea.places.puts)
+    {
+        const double t = q.heading * 3.14159265358979 / 180, cs = std::cos(t), sn = std::sin(t);
+        bool house = false;
+        for (const Floor &f : kFloors)
+            if (q.what == f.kind) house = true, shades.push_back({q.x + cs * f.mid_x + sn * f.mid_z, q.z - sn * f.mid_x + cs * f.mid_z, f.half_x + .3, f.half_z + .3, cs, sn, 0, std::min(f.half_x, f.half_z) > 2 ? 2.5 : 1.0});
+        auto is = [&](const char *w) { return q.what.rfind(w, 0) == 0; };
+        const double r = house ? 0 : is("acacia") ? 3.4 : is("palmtreesmall") ? 1.4 : is("palmtree") ? 2.2 : is("mebush") ? 1.1 : is("boulder_1") ? 1.5 : is("container") || is("tank") ? 1.8 : 0;
+        if (r > 0) shades.push_back({q.x, q.z, 0, 0, 1, 0, r, .8});
+    }
+    for (Shade &q : shades) q.x -= std::floor((q.x + 512) / 1024) * 1024, q.z -= std::floor((q.z + 512) / 1024) * 1024; // (the picture repeats)
+    for (Shade &q : shades) q.reach = std::max({q.r * 1.4, q.half_x, q.half_z}) * 1.42 + q.far_ * 2;
+    // How dark a place is, 0 to 1: `soft` is how far a point reaches.
+    auto dark = [&](const std::vector<const Shade *> &near_, double x, double z, double soft) {
+        double most = 0;
+        for (const Shade *q : near_)
+        {
+            auto out = [&](double px, double pz) { // how far outside
+                if (q->r > 0)
+                {
+                    const double a = std::atan2(px, pz);
+                    return std::hypot(px, pz) - q->r * (1 + .18 * std::sin(a * 3 + q->x) + .12 * std::sin(a * 7 + q->z));
+                }
+                return std::max(std::abs(px * q->c - pz * q->s) - q->half_x, std::abs(px * q->s + pz * q->c) - q->half_z);
+            };
+            const double here = std::clamp(.5 - out(x - q->x, z - q->z) / soft, 0.0, 1.0);
+            const double side = std::clamp(.5 - out(x - q->x - q->far_, z - q->z - q->far_ * .3) / (q->far_ * 1.6), 0.0, 1.0) * .8;
+            most = std::max({most, here, side});
+        }
+        return most;
+    };
+    for (const Bytes *b : of) need(b && b->size() == 2818140 && be32(&(*b)[16]) == 2048 && be32(&(*b)[20]) == 2048, "an island's light picture is not as known");
+    size_t at = 92;
+    for (int w = 512, metres = 2; w >= 16; at += std::max<size_t>(8192, size_t(w) * w * 8), w /= 2, metres *= 2)
+        for (int z = 0; z < w; ++z)
+        {
+            std::vector<const Shade *> row; // who is near this row at all
+            for (const Shade &q : shades) if (std::abs(q.z - (z * metres - 512.0) - metres / 2.0) < q.reach + metres) row.push_back(&q);
+            for (int x = 0; x < w; ++x)
+            {
+                const size_t to = at + tiled(x, z, w, 8) * 8;
+                const uint8_t *best = &(*of[0])[to];
+                for (size_t i = 1; i < of.size(); ++i) if (bright(&(*of[i])[to]) > bright(best)) best = &(*of[i])[to];
+                std::memcpy(&res[to], best, 8);
+                const double mx = x * metres - 512.0, mz = z * metres - 512.0, point = metres / 4.0;
+                std::vector<const Shade *> near_;
+                for (const Shade *q : row)
+                    if (std::abs(q->x - mx - metres / 2.0) < q->reach + metres) near_.push_back(q);
+                if (near_.empty()) continue;
+                const Colours c = colours(best);
+                std::array<std::array<int, 3>, 16> px{};
+                bool any = false;
+                int low = 0, high = 0;
+                for (int k = 0; k < 16; ++k)
+                {
+                    const double d = dark(near_, mx + (k % 4 + .5) * point, mz + (k / 4 + .5) * point, std::max(.7, point));
+                    any |= d > .02;
+                    for (size_t q = 0; q < 3; ++q) px[size_t(k)][q] = int(std::lround(c[which(best, k % 4, k / 4)][q] * (1 - .54 * d)));
+                    if (px[size_t(k)][1] < px[size_t(low)][1]) low = k;
+                    if (px[size_t(k)][1] > px[size_t(high)][1]) high = k;
+                }
+                if (!any) continue;
+                auto packed = [&](const std::array<int, 3> &q) { return (q[0] * 31 + 127) / 255 << 11 | (q[1] * 63 + 127) / 255 << 5 | (q[2] * 31 + 127) / 255; };
+                const int hi = packed(px[size_t(high)]), lo = packed(px[size_t(low)]), first = std::max(hi, lo), second = std::min(hi, lo);
+                uint8_t *b = &res[to];
+                b[0] = uint8_t(first >> 8), b[1] = uint8_t(first), b[2] = uint8_t(second >> 8), b[3] = uint8_t(second);
+                const Colours is = colours(b);
+                for (int v = 0; v < 4; ++v)
+                {
+                    uint8_t row = 0;
+                    for (int u = 0; u < 4 && first != second; ++u)
+                    {
+                        size_t near_one = 0;
+                        for (size_t q = 1; q < 4; ++q) if (std::abs(is[q][1] - px[size_t(v * 4 + u)][1]) < std::abs(is[near_one][1] - px[size_t(v * 4 + u)][1])) near_one = q;
+                        row |= uint8_t(near_one << (u * 2));
+                    }
+                    b[(4 + v) ^ 1] = row;
+                }
+            }
+        }
+}
+
 inline const std::array<const char *, 4> kGroups{"forestentity", "middlegrowthmodelgroupentity", "rigidmodelgroupentity", "staticmodelgroupentity"};
 
 // A thing's way to its new place: turned round a point, then moved. An island's is one of whole quarter turns.
@@ -206,13 +318,14 @@ inline constexpr std::array<Belongs, 12> kBelongs{{
 }};
 inline const char *folder_of(int i) { return i < kIslands ? kLayout[size_t(i)].folder : kStore; }
 
-// `made` is the first island's level of Conquest, under whatever name; the others' archives
-// are the game's own.
-inline void build_level(const Sea &sea, const std::filesystem::path &made, const std::filesystem::path &levels, const std::filesystem::path &out, Report &said, Bytes *chart = nullptr)
+// `base` is the first island's level of Conquest, under whatever name; the others' archives are the game's own. The new level's
+// files, in their order.
+// Metres from the middle, on each side: how far planes may fly out. At 2,040 m a plane hangs in the air, since the physics' world ends
+// and positions go over the network only up to 2,048 m. A fighter that flies straight out and turns at the warning goes 244 m further.
+inline constexpr double kPlanesEdge = 1750;
+inline std::vector<lvl::OutEntry> make_level(const Sea &sea, const lvl::Archive &base, const std::filesystem::path &levels, Report &said, Bytes *chart = nullptr)
 {
     const std::string home = kLayout[0].folder;
-    lvl::Archive base;
-    need(base.Load(made), "the first island's level could not be read");
     std::string main;
     for (const lvl::Entry &e : base.entries)
         if (const std::string n = lvl::Lower(e.name); n.rfind("levels/", 0) == 0 && n.find('/', 7) == std::string::npos && n.size() > 4 &&
@@ -221,21 +334,25 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     need(!main.empty() && P.Load(base.Bytes(main)) && P.level, "the first island's level is not as known");
     std::array<lvl::Archive, kSets> own;
     std::array<lvl::Partition, kSets> part;
-    for (int i = 0; i < kSets; ++i)
+    for (int i = 1; i < kSets; ++i) // the first island's is `base`
     {
         need(own[i].Load(levels / folder_of(i) / "reduced-level-00.fbrb"), "an island's level could not be read");
-        if (i) need(part[i].Load(own[i].Bytes("levels/" + std::string(folder_of(i)) + ".dbx")) && part[i].level, "an island's level is not as known");
+        need(part[i].Load(own[i].Bytes("levels/" + std::string(folder_of(i)) + ".dbx")) && part[i].level, "an island's level is not as known");
     }
 
     const Layout &places = sea.places;
+    const bool alone = places.alone;
+    const bool whole_store = places.land != nullptr; // a land of our own sets down what stands in groups in all four levels: trees, rocks, sandbags, wire
     auto berth = [&](bool us, int slot) -> const Berth & {
         for (const Berth &b : places.berths) if (b.us == us && b.slot == slot) return b;
         throw std::runtime_error("the layout has no place for a carrier");
     };
     // Where something of an island's goes: with its carrier, or with the island when it is on it or by its beach; false: it is neither.
+    bool aboard = false; // whether what was asked for last is a carrier's
     auto way_of = [&](int i, double x, double z, bool corner, Way &w) {
+        aboard = false;
         for (const Ship &from : kShips)
-            if (from.island == i)
+            if (from.island == i && (!alone || from.slot == 0)) // (a sea of the small islands alone has the first two)
             {
                 const Berth &to = berth(from.us, from.slot);
                 const double a = from.bow * 3.14159265358979 / 180, dx = x - from.x, dz = z - from.z;
@@ -243,12 +360,12 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
                 if (std::abs(along) > (corner ? 240 : 135) || std::abs(across) > (corner ? 115 : 60)) continue;
                 const double by = (to.bow - from.bow) * 3.14159265358979 / 180;
                 w = {std::cos(by), std::sin(by), from.x, from.z, to.x, up_of(kLayout[i]), to.z};
-                return true;
+                return aboard = true;
             }
         w = Way::of(kLayout[i]);
         double y = 0;
         w.go(x, y, z);
-        return sea.part[size_t(i)].shore.at(x + 1024, z + 1024) < 160;
+        return (alone ? sea.lenders[size_t(i)] : sea.part[size_t(i)].shore).at(x + 1024, z + 1024) < 160;
     };
     // A box that lies along the axes has other sides after a turn, and a sound's area a height of its own.
     auto turned_too = [](Node &n, const Way &w) {
@@ -279,6 +396,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
                 };
                 look(*d);
             }
+        if (places.land && places.land->names) places.land->names(i ? part[i] : P, folder_of(i), kind_of);
         for (size_t g = 0; g < kGroups.size(); ++g)
         {
             const lvl::Archive &a = i ? own[i] : base;
@@ -308,8 +426,8 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     for (Node *t : P.OfType("CombatAreaTriggerEntityData"))
         if (Node *c = lvl::Field(*t, "Camera"); c && (c = lvl::Field(*c, "Data")))
         {
-            lvl::SetFloat(*c, "CameraDistance", 10400), lvl::SetFloat(*c, "CameraLookDistance", 10400), lvl::SetFloat(*c, "CameraRotation", 180);
-            if (Node *f = lvl::Field(*c, "CameraPosition")) std::fill(f->bytes.begin(), f->bytes.end(), uint8_t(0));
+            lvl::SetFloat(*c, "CameraDistance", float(places.view[2])), lvl::SetFloat(*c, "CameraLookDistance", float(places.view[2])), lvl::SetFloat(*c, "CameraRotation", 180);
+            if (Node *f = lvl::Field(*c, "CameraPosition")) std::fill(f->bytes.begin(), f->bytes.end(), uint8_t(0)), setf(&f->bytes.at(0), float(places.view[0])), setf(&f->bytes.at(8), float(places.view[1]));
         }
     for (Node *t : P.OfType("CombatAreaTriggerEntityData"))
         if (Node *f = lvl::Field(*t, "Geometry"))
@@ -328,8 +446,42 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
                 at = lvl::RefOf(*p, "Next");
             }
         }
+    // The second ring is for planes alone. It stayed as Wake Island has it, 1,336 to 1,621 m from the middle, and a plane that turned
+    // behind the carriers left it (TekRantGaming, 1 January 2027). The game's own four maps have it as far out as 2,003 m.
+    for (Node *t : P.OfType("CombatAreaTriggerEntityData"))
+        if (Node *f = lvl::Field(*t, "SurroundingGeometry"))
+        {
+            const double corner[4][2] = {{kPlanesEdge, kPlanesEdge}, {-kPlanesEdge, kPlanesEdge}, {-kPlanesEdge, -kPlanesEdge}, {kPlanesEdge, -kPlanesEdge}};
+            need(f->children.size() == 1, "the planes' border is not one ring");
+            std::string at = lvl::AttrOr(f->children[0], "ref");
+            for (const auto &c : corner)
+            {
+                Node *p = P.Get(at);
+                need(p && !border.count(lvl::IdOf(*p)), "the planes' border has another form");
+                lvl::Tf m = lvl::GetTf(*p);
+                m[12] = c[0], m[14] = c[1];
+                lvl::SetTf(*p, m), border.insert(lvl::IdOf(*p));
+                at = lvl::RefOf(*p, "Next");
+            }
+        }
+    // Of a sea without the three islands: what goes again at the end. The level's own workings stay, its flags too: a mode takes from
+    // them what it needs (rush_level.inc). So does an area that one of them names.
+    std::unordered_set<std::string> lent, areas;
+    auto lends = [](const std::string &t) {
+        for (const char *k : {"ReferenceObjectData", "VehicleSpawnEntityData", "RepairStationEntityData", "GameEffectEntityData", "GameSoundEntityData", "AnimationEntityData", "StaticModelTriggerEntityData", "ForestEntityData", "ModelGroupEntityData"})
+            if (t.size() >= std::strlen(k) && t.compare(t.size() - std::strlen(k), std::string::npos, k) == 0) return true;
+        return false;
+    };
     for (Node &n : P.part->children)
     {
+        if (alone && !whole_store && n.tag == "instance") if (const std::string t = type_of(n); t == "ForestEntityData" || t.find("ModelGroupEntityData") != std::string::npos) lent.insert(lvl::IdOf(n));
+        if (alone && n.tag == "instance" && type_of(n) == "SpectateEntityData")
+        {   // what the level itself looks at: the islands from the air
+            const std::array<double, 6> &e = places.eye;
+            const double dx = e[3] - e[0], dy = e[4] - e[1], dz = e[5] - e[2], l = std::sqrt(dx * dx + dy * dy + dz * dz), f = std::hypot(dx, dz);
+            lvl::SetTf(n, {dz / f, 0, -dx / f, 0, -dx * dy / (l * f), f / l, -dz * dy / (l * f), 0, dx / l, dy / l, dz / l, 0, e[0], e[1], e[2], 0});
+            continue;
+        }
         if (n.tag != "instance" || !n.Field("Transform") || border.count(lvl::IdOf(n))) continue;
         lvl::Tf m = lvl::GetTf(n);
         if (m[12] == 0 && m[14] == 0) continue;
@@ -341,6 +493,8 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             w.x = (s == 0 ? t : s == 1 ? side : s == 2 ? -t : -side) - m[12], w.z = (s == 0 ? -side : s == 1 ? t : s == 2 ? side : -t) - m[14];
         }
         else if (!way_of(0, m[12], m[14], type_of(n).rfind("AreaGeometry", 0) == 0, w)) continue;
+        else if (alone && !aboard && lends(type_of(n))) lent.insert(lvl::IdOf(n));
+        else if (alone && !aboard && type_of(n).find("GeometryEntityData") != std::string::npos) areas.insert(lvl::IdOf(n));
         w.go(m);
         lvl::SetTf(n, m), turned_too(n, w);
         if (int32_t e = 0; lvl::IntOf(n, "Enumeration", e) && e > 0) gone[0][e] = w;
@@ -364,7 +518,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
         }
     for (const Node &n : P.part->children) if (int32_t e = 0; n.tag == "instance" && n.Field("ReferencedObject") && lvl::IntOf(n, "Enumeration", e)) things[0] = std::max(things[0], e - groups[0] + 1);
     int all_groups = 0;
-    for (int i = 0; i < kSets; ++i) group_first[i] = all_groups, all_groups += groups[i];
+    for (int i = 0; i < kSets; ++i) group_first[i] = all_groups, all_groups += alone && !whole_store && i < kIslands ? 0 : groups[i];
     for (int i = 0, k = 0; i < kSets; ++i) thing_first[i] = k, k += (things[i] + 2) & ~1;
     auto renumbered = [&](int i, int e) { return e <= 0 ? e : e <= groups[i] ? e + group_first[i] : all_groups + (e - groups[i]) + thing_first[i]; };
     std::function<void(Node &, int)> renumber = [&](Node &n, int i) {
@@ -376,6 +530,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     // The other islands' things. First what stands there, then what makes it a battle: the flags, spawns and vehicles, and what hangs on them.
     std::array<std::unordered_set<std::string>, kSets> needs;
     std::array<std::unordered_map<std::string, std::string>, kSets> ours; // an island's ids -> the new ones
+    std::array<std::unordered_set<std::string>, kSets> groups_need; // what the groups alone ask for, when they are in the store
     for (int i = 1; i < kSets; ++i)
     {
         lvl::Partition &Q = part[i];
@@ -428,9 +583,22 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             return ours[i][id];
         };
         auto kind = [&](const std::string &id) { const Node *n = Q.Get(id); return n ? type_of(*n) : std::string(); };
+        std::unordered_set<std::string> of_groups;
+        if (whole_store && i < kIslands)
+        {
+            for (const std::string &id : tops) if (const std::string t = kind(id); t == "ForestEntityData" || t.find("ModelGroupEntityData") != std::string::npos) bring(id);
+            for (const auto &[was, now] : ours[i]) of_groups.insert(now);
+            groups_need[i] = needs[i];
+        }
         for (const std::string &id : tops)
-            if (const std::string t = kind(id); t == "ForestEntityData" || t.find("ModelGroupEntityData") != std::string::npos || (t == "ReferenceObjectData" && i < kIslands)) bring(id);
+            if (const std::string t = kind(id); (t == "ForestEntityData" || t.find("ModelGroupEntityData") != std::string::npos) ? !alone || whole_store || i >= kIslands : t == "ReferenceObjectData" && i < kIslands) bring(id);
         if (i >= kIslands) continue;
+        if (alone) // the pattern of a gun or a vehicle that only this one has
+        {
+            for (const std::string &id : tops) if (kind(id) == "VehicleSpawnEntityData") bring(id);
+            for (const auto &[was, now] : ours[i]) if (!of_groups.count(now)) lent.insert(now);
+            continue;
+        }
         // Guadalcanal's two camps on land are nobody's home here: their planes and tanks are for whoever comes.
         auto wanted = [&](const Node &n, const std::string &t) {
             if (t == "CapturePointEntityData") { const Node *f = n.Field("UnableToChangeTeam"); return i != 1 || !(f && !f->bytes.empty() && f->bytes.back()); }
@@ -493,7 +661,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     };
     struct Left { std::vector<std::string> vehicles; int heir; };
     std::vector<Left> left;
-    for (Node *n : P.OfType("CapturePointEntityData"))
+    if (!alone) for (Node *n : P.OfType("CapturePointEntityData"))
     {
         const std::string name = lvl::TextOf(*n, "LocationName"), id = lvl::IdOf(*n);
         if (const Node *f = n->Field("UnableToChangeTeam"); f && !f->bytes.empty() && f->bytes.back())
@@ -533,10 +701,10 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             }
         if (name == "CQ_MP_BASE_WAKE_NORTH_VILLAGE") village = id;
     }
-    need(found == int(kFlags.size()) && !base_flag[0].empty() && !base_flag[1].empty() && left.size() == kDropped.size() && !village.empty(), "the flags of the islands are not as known");
+    if (!alone) need(found == int(kFlags.size()) && !base_flag[0].empty() && !base_flag[1].empty() && left.size() == kDropped.size() && !village.empty(), "the flags of the islands are not as known");
     for (const Left &l : left)
         for (const std::string &v : l.vehicles) lvl::Field(*P.Get(flag_ids[size_t(l.heir)]), "Spawners")->children.push_back(lvl::Item(v));
-    for (size_t side = 0; side < 2; ++side)
+    for (size_t side = 0; side < 2 && !alone; ++side)
         for (const std::string &v : decks_vehicles[side]) lvl::Field(*P.Get(base_flag[side]), "Spawners")->children.push_back(lvl::Item(v));
     auto ground = [&](double x, double z) { return sea.height(x, z); };
     auto link = [&](Node c, const std::string &from, const std::string &to) { lvl::SetRef(c, "Source", from), lvl::SetRef(c, "Target", to); P.Connections().push_back(std::move(c)); };
@@ -554,7 +722,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
         throw std::runtime_error("no island has a " + what + " for each side");
     };
     std::vector<std::array<double, 2>> rides;
-    for (size_t f = 0; f < places.flags.size(); ++f)
+    for (size_t f = 0; f < places.flags.size() && !alone; ++f)
     {   // the layout's own: as Wake Island's village has it, without its vehicles
         const NewFlag &own_flag = places.flags[f];
         const std::string tag = "flag" + std::to_string(f) + "/";
@@ -638,6 +806,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
         for (int i = 0; i < kIslands; ++i) // (the store's come at the end)
             for (Leaf l : (t ? placed : grouped)[i])
             {
+                if (alone && !t) break; // (their trees do not come)
                 Way by = Way::of(kLayout[i]);
                 if (t)
                 {   // a thing that went elsewhere takes its leaves along (a thing may have two numbers)
@@ -677,7 +846,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
                 l.x = to[12] + q[0], l.y = to[13] + q[1], l.z = to[14] + q[2], l.number = next + k - all_groups;
                 leaves[1].push_back(l);
             }
-        lvl::SetInt(n, "Enumeration", next), next += 2;
+        if (!arran::war::lasts(from)) lvl::SetInt(n, "Enumeration", next), next += 2; // (a smoke of ours has no number, as the game's own have none)
         if (Node *f = lvl::Field(n, "ObjectSets")) f->children.clear();
         lvl::SetByte(n, "IsInObjectSet", false);
         lvl::SetTf(n, to);
@@ -686,17 +855,26 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     // One of each kind to take copies of: the first in the order of the islands and their things.
     std::vector<Node> stock;
     for (const Node &n : P.part->children) if (type_of(n) == "ReferenceObjectData" && n.Field("ReferencedObject")) stock.push_back(n);
+    std::optional<arran::models::Things> own_models; // the houses, walls and small things of our own land
+    if (places.land) own_models.emplace(base), own_models->known(stock, leaf_of), arran::war::known(stock, leaf_of);
+    std::vector<std::string> stock_of;
+    for (const Node &n : stock) stock_of.push_back(lvl::RefOf(n, "ReferencedObject") + "/");
+    std::unordered_map<std::string, const Node *> asked; // a layout asks for the same few kinds thousands of times
     auto one_of = [&](const std::string &what) -> const Node & {
+        const Node *&one = asked[what];
         for (const std::string &path : {"/" + what + "/" + what + "/", "/" + what + "/"}) // its own file first: a folder can hold more
-            for (const Node &n : stock) if ((lvl::RefOf(n, "ReferencedObject") + "/").find(path) != std::string::npos) return n;
-        throw std::runtime_error("no island has a " + what);
+            for (size_t k = 0; !one && k < stock.size(); ++k) if (stock_of[k].find(path) != std::string::npos) one = &stock[k];
+        if (!one) throw std::runtime_error("no island has a " + what);
+        return *one;
     };
     auto place = [&](const lvl::Tf &m) { return std::abs(m[12]) < 1010 && std::abs(m[14]) < 1010; };
     auto slope_at = [&](double x, double z) { return std::array<double, 3>{(ground(x - 1, z) - ground(x + 1, z)) / 2, 1, (ground(x, z - 1) - ground(x, z + 1)) / 2}; };
     // Something of the layout: out of the store when it has that kind, else a copy of one that stands on an island.
     std::unordered_map<std::string, std::vector<Member *>> store;
-    for (Member &m : members[kIslands]) store[m.kind].push_back(&m);
+    for (int i = whole_store ? 0 : kIslands; i < kSets; ++i) for (Member &m : members[size_t(i)]) store[m.kind].push_back(&m);
     for (auto &[k, v] : store) std::reverse(v.begin(), v.end());
+    if (places.land) // well mixed: two looks of one name stand side by side
+        for (auto &[k, v] : store) std::stable_sort(v.begin(), v.end(), [](const Member *a, const Member *b) { return uint32_t(a->number) * 2654435761u > uint32_t(b->number) * 2654435761u; });
     auto set_down = [&](const std::string &what, const lvl::Tf &m) {
         if (!place(m)) { said.lacking.push_back(what + " outside the sea"); return; }
         if (auto it = store.find(what); it != store.end())
@@ -723,6 +901,14 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
                     to[r * 4 + c] = own_[r * 4] * m[c] + own_[r * 4 + 1] * m[4 + c] + own_[r * 4 + 2] * m[8 + c] + (r == 3 ? m[12 + c] : 0);
                 again(one_of(b.what), to);
             }
+        if (places.land)
+            for (const arran::war::Inside &b : arran::war::kInside)
+                if (what == b.house)
+                {
+                    lvl::Tf to = m;
+                    for (size_t c = 0; c < 3; ++c) to[12 + c] += b.x * m[c] + b.y * m[4 + c] + b.z * m[8 + c];
+                    again(one_of(b.what), to);
+                }
     };
     for (const NewFlag &f : places.flags) built.push_back({f.x, f.z, 14});
     for (const auto &r : rides) built.push_back({r[0], r[1], 12});
@@ -731,7 +917,8 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
         const double y = (q.sea ? kWater : ground(q.x, q.z)) + q.up;
         try { set_down(q.what, q.lean ? leaning(q.x, y, q.z, q.heading, slope_at(q.x, q.z)) : standing(q.x, y, q.z, q.heading)); }
         catch (const std::exception &) { said.lacking.push_back(q.what + " unknown"); continue; }
-        built.push_back({q.x, q.z, q.what[0] == 'w' && q.what[1] == 'r' ? 22.0 : 9.0});
+        const double room = places.land ? arran::war::room(q.what) : -1;
+        built.push_back({q.x, q.z, room >= 0 ? room : q.what[0] == 'w' && q.what[1] == 'r' ? 22.0 : 9.0});
     }
     // Lines of poles with wires between them. A wire is 20.19 or 10.31 m long and hangs 6.43 m over the poles' feet; the pole's arm
     // lies along the line, as on the islands. So the corners behind the first one move by up to 5 m, until every wire ends at a pole.
@@ -769,7 +956,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     auto copy_round = [&](double ox, double oz, double reach, double x, double z, double heading, const std::function<bool(double, double)> &fits) {
         const double t = heading * 3.14159265358979 / 180;
         const Way w{std::cos(t), std::sin(t), ox, oz, x, 0, z};
-        auto moved = [&](lvl::Tf m) { const double over = m[13] - ground(m[12], m[14]); w.go(m), m[13] = ground(m[12], m[14]) + over; return m; };
+        auto moved = [&](lvl::Tf m) { const double over = m[13] - sea.lent(m[12], m[14]); w.go(m), m[13] = ground(m[12], m[14]) + over; return m; };
         for (const Node &n : stock)
         {
             const lvl::Tf m = lvl::GetTf(n);
@@ -793,7 +980,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             copy_round(p.x, p.z, p.cut ? p.reach : p.reach + 30, p.x + p.by_x, p.z + p.by_z, 0, [&](double x, double z) { return sea.part[kIslands + k].shore.at(x + 1024, z + 1024) < (p.cut ? 0 : 8); });
 
     // Each side's third carrier: the first once more, with all that is on it and what makes its boats go down to the water.
-    for (int side = 0; side < 2; ++side)
+    for (int side = 0; side < 2 && !alone; ++side)
     {
         const Berth &a = berth(side == 0, 0), &b = berth(side == 0, 2);
         const double by = (b.bow - a.bow) * 3.14159265358979 / 180, bow = a.bow * 3.14159265358979 / 180;
@@ -864,7 +1051,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
         said.starts[side] = int(list.size());
     }
     // Of a carrier's four boats two stay, those at the stern, one on each side: more lie about than anybody takes.
-    for (const Berth &b : places.berths)
+    if (!alone) for (const Berth &b : places.berths)
     {
         int left = 0;
         for (Node *n : P.OfType("VehicleSpawnEntityData"))
@@ -910,7 +1097,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             const double along = from - 1 - 6.52 + k * 6.97;
             again(one_of("jettysmall_1"), standing(d.x + s * along, level - 2.9 - (k & 1 ? .02 : 0), d.z + c * along, d.heading));
         }
-        for (int k = 0; k < d.boats; ++k) // moored at its end, one on each side, the bow to the open sea
+        for (int k = 0; k < (alone ? 0 : d.boats); ++k) // moored at its end, one on each side, the bow to the open sea
         {
             const double along = end_of() - 4, across = k ? -4.3 : 4.3;
             vehicle("lcvp-landingcraft", standing(d.x + s * along + c * across, level + .2, d.z + c * along - s * across, d.heading), "Boat" + std::to_string(boats++));
@@ -936,13 +1123,17 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
 
     // The new vehicles, each by a spawn like those of its kind.
     NewVehicles fresh;
+    if (!alone)
     {
         lvl::Archive common;
         need(common.Load(levels / "levels-common-00.fbrb"), "the levels' common files could not be read");
         fresh = make_vehicles(base, own[2], common);
+        for (Node *t : P.OfType("CombatAreaTriggerEntityData")) // a bomber is a plane too
+            if (Node *f = lvl::Field(*t, "AllowedVehicles"))
+                for (const std::string &b : fresh.bomber) f->children.push_back(lvl::Item(b));
     }
     int news = 0;
-    for (const New &w : kNew)
+    if (!alone) for (const New &w : kNew)
     {
         const bool flies = w.what == 'b';
         if (!flies && !kNewBoats) continue;
@@ -1006,44 +1197,65 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             // Outcrops of a shore, two or three together. Whole stretches have none.
             if (sea.shore(x, z) > 26 || dice(int(std::floor(x / 84)), int(std::floor(z / 84)), 3) < .6 || dice(i, j, 4) > .16) continue;
             const double turn = dice(i, j, 5) * 360, pick = dice(i, j, 6), sink = dice(i, j, 7);
-            const int many = pick < .25 ? 1 : pick < .7 ? 2 : 3;
+            const bool granite = places.land != nullptr; // Scotland's shores have stones of every size, not the round rock of the islands alone
+            const int many = pick < .25 ? 1 : pick < .7 ? 2 : granite && pick > .85 ? 4 : 3;
             for (int k = 0; k < many; ++k)
             {
-                const double a = (turn + k * 137) * 3.14159265358979 / 180, off = k ? 5.5 + 2 * sink : 0, u = x + std::sin(a) * off, v = z + std::cos(a) * off;
+                const double a = (turn + k * 137 + (granite ? 70 * dice(i, j, 20u + k) : 0)) * 3.14159265358979 / 180, off = !k ? 0 : granite ? 4.2 + 4.5 * dice(i, j, 30u + k) : 5.5 + 2 * sink, u = x + std::sin(a) * off, v = z + std::cos(a) * off;
                 // It stands in the ground with its whole foot, also where that slopes, and its top is out of the water, where a boat sees it.
                 double low = 1e9, high = -1e9;
                 for (int q = 0; q < 12; ++q) for (const double far_ : {0.0, 1.8, 3.4}) { const double y = ground(u + std::sin(q * .5236) * far_, v + std::cos(q * .5236) * far_) - level; low = std::min(low, y), high = std::max(high, y); }
-                const double y = low + .1 - (k ? .8 + .6 * k : 0) - .5 * sink;
-                if (low < -3.2 || high > .3 || y + 5.48 < 1.1 || (!k && !free_at(u, v, 10))) { if (k) continue; break; }
-                again(one_of("boulder_10"), standing(u, level + y, v, turn + k * 95));
+                double y = low + .1 - (k ? .8 + .6 * k : 0) - .5 * sink, tall = 5.48, out = 1.1;
+                const char *rock = "boulder_10";
+                if (granite)
+                {
+                    const double which = dice(i, j, 40u + k);
+                    if (low > -.9 && which < .55) rock = "boulder_granite_b", tall = 2.4, out = .5, y = low - .1 - .4 * sink;
+                    else if (low > -2.2 && which < .9) rock = "boulder_granite_c", tall = 3.6, out = .5, y = low - .1 - .6 * sink;
+                    else y -= 1.8 * which;
+                }
+                if (low < -3.2 || high > .3 || y + tall < out || (!k && !free_at(u, v, 10))) { if (k) continue; break; }
+                again(one_of(rock), standing(u, level + y, v, turn + k * 95));
                 built.push_back({u, v, k + 1 == many ? 9.0 : 1.0}), ++said.rocks, said.rocks_at.push_back({u, y, v, turn + k * 95});
             }
         }
     // The store's members at their places, with their leaves; the others deep down, where nobody's view goes.
     {
-        std::unordered_map<int, Leaf> of_number;
-        for (const Leaf &l : grouped[kIslands]) of_number[l.number] = l;
         int idle = 0;
-        for (Member &m : members[kIslands])
+        const int wide = whole_store ? 128 : 64;
+        for (int i = whole_store ? 0 : kIslands; i < kSets; ++i)
         {
-            if (!m.set) m.now = lvl::TfAt((idle % 64 - 32) * 8.0, 120, (idle / 64 - 32) * 8.0), ++idle;
-            auto it = of_number.find(m.number);
-            if (it == of_number.end()) continue;
-            Leaf l = it->second;
-            const double d[3] = {l.x - m.was[12], l.y - m.was[13], l.z - m.was[14]};
-            double q[3] = {0, 0, 0};
-            for (size_t w = 0; w < 3; ++w)
+            std::unordered_map<int, Leaf> of_number;
+            for (const Leaf &l : grouped[size_t(i)]) of_number[l.number] = l;
+            for (Member &m : members[size_t(i)])
             {
-                const double part_of = d[0] * m.was[w * 4] + d[1] * m.was[w * 4 + 1] + d[2] * m.was[w * 4 + 2];
-                for (size_t c = 0; c < 3; ++c) q[c] += part_of * m.now[w * 4 + c];
+                if (!m.set) m.now = lvl::TfAt((idle % wide - wide / 2) * 8.0, 120, (idle / wide - wide / 2) * 8.0), ++idle;
+                auto it = of_number.find(m.number);
+                if (it == of_number.end()) continue;
+                Leaf l = it->second;
+                const double d[3] = {l.x - m.was[12], l.y - m.was[13], l.z - m.was[14]};
+                double q[3] = {0, 0, 0};
+                for (size_t w = 0; w < 3; ++w)
+                {
+                    const double part_of = d[0] * m.was[w * 4] + d[1] * m.was[w * 4 + 1] + d[2] * m.was[w * 4 + 2];
+                    for (size_t c = 0; c < 3; ++c) q[c] += part_of * m.now[w * 4 + c];
+                }
+                l.x = m.now[12] + q[0], l.y = m.now[13] + q[1] - (m.set ? 0 : 3000), l.z = m.now[14] + q[2], l.number += group_first[size_t(i)];
+                leaves[0].push_back(l);
             }
-            l.x = m.now[12] + q[0], l.y = m.now[13] + q[1] - (m.set ? 0 : 3000), l.z = m.now[14] + q[2], l.number += group_first[kIslands];
-            leaves[0].push_back(l);
         }
         for (const auto &[k, v] : store) said.left_in_store[k] = int(v.size());
     }
     // Out of the level's list: the flags that are none here, and what hangs on them alone.
     {
+        if (alone)
+        {
+            std::function<void(const Node &)> named = [&](const Node &x) { if (const std::string *r = x.Attr("ref")) areas.erase(lvl::Lower(*r)); for (const Node &c : x.children) named(c); };
+            for (const Node &n : P.part->children) if (n.tag == "instance" && !lent.count(lvl::IdOf(n)) && !areas.count(lvl::IdOf(n))) named(n);
+            for (const Node &c : P.Connections()) named(c);
+            lent.insert(areas.begin(), areas.end());
+        }
+        gone_ids.insert(lent.begin(), lent.end());
         gone_ids.erase("null"), gone_ids.erase("");
         std::unordered_map<std::string, std::pair<int, int>> asked; // by those that go, by all
         for (int again_ = 0; again_ < 3; ++again_)
@@ -1061,6 +1273,55 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             else std::erase_if(lvl::Field(*n, "Spawners")->children, [&](const Node &q) { return gone_ids.count(lvl::Lower(lvl::AttrOr(q, "ref"))) > 0; });
     }
     said.docks = docks, said.boats = boats, said.copies = copies;
+    if (alone)
+    {   // Nothing that stays may name what went, and the things that stay get one row of numbers without the holes.
+        std::unordered_set<std::string> listed;
+        for (const Node &n : lvl::Field(*P.level, "Objects")->children) listed.insert(lvl::Lower(lvl::AttrOr(n, "ref")));
+        std::unordered_map<int, int> number;
+        int row = all_groups + 1 + (all_groups & 1); // (odd numbers for the things)
+        std::function<void(Node &)> count = [&](Node &n) {
+            if (int32_t e = 0; lvl::AttrOr(n, "name") == "Enumeration" && n.Int(e) && e > all_groups)
+            {
+                const auto [it, fresh_] = number.try_emplace(e, row);
+                if (fresh_) row += 2;
+                set32(n.bytes.data(), uint32_t(it->second));
+            }
+            for (Node &c : n.children) count(c);
+        };
+        std::function<void(Node &)> clear = [&](Node &x) {
+            for (Node &c : x.children) if (const std::string *r = c.Attr("ref"); r && lent.count(lvl::Lower(*r)) && c.tag != "item") lvl::SetAttr(c, "ref", "null");
+            std::erase_if(x.children, [&](const Node &c) { const std::string *r = c.Attr("ref"); return c.tag == "item" && r && lent.count(lvl::Lower(*r)); });
+            for (Node &c : x.children) clear(c);
+        };
+        for (Node &n : P.part->children) if (n.tag == "instance" && listed.count(lvl::IdOf(n))) count(n), clear(n);
+        std::vector<Leaf> kept;
+        for (Leaf l : leaves[1])
+        {
+            const int e = l.number + all_groups;
+            auto it = number.find(e);
+            const int second = it == number.end();
+            if (second) it = number.find(e - 1);
+            if (it != number.end()) l.number = it->second + second - all_groups, kept.push_back(l);
+        }
+        leaves[1].swap(kept), next = row;
+        for (int i = 1; i < kIslands; ++i) needs[size_t(i)] = groups_need[size_t(i)]; // what they lent is asked for by what stays
+        std::function<void(const Node &)> asks = [&](const Node &x) {
+            if (const std::string *r = x.Attr("ref"); r && r->find('/') != std::string::npos)
+            {
+                const std::string of = lvl::Lower(r->substr(0, r->rfind('/')));
+                if (!base.Find(of + ".dbx"))
+                    for (int i = 1; i < kSets; ++i) if (own[size_t(i)].Find(of + ".dbx")) { needs[size_t(i)].insert(of); break; }
+            }
+            for (const Node &c : x.children) asks(c);
+        };
+        if (places.land && places.land->light) places.land->light(P, needs[2]);
+        for (const Node &n : P.part->children) if (n.tag == "instance" && listed.count(lvl::IdOf(n))) asks(n);
+        // Off the list the game makes none of it. But whoever reads the whole file finds it all the same: the street lamps and the lit
+        // rooms of a night (night_lamps.cpp) hung over the open sea. So what stood there goes out of the file as well. The patterns of
+        // vehicles and flags stay, a mode copies them.
+        for (Node &n : P.part->children) if (n.tag == "instance" && !listed.count(lvl::IdOf(n))) clear(n);
+        std::erase_if(P.part->children, [&](const Node &n) { return n.tag == "instance" && lent.count(lvl::IdOf(n)) && !listed.count(lvl::IdOf(n)) && type_of(n) == "ReferenceObjectData"; });
+    }
 
     // The trees of spheres, everybody's leaves together.
     for (int t = 0; t < 2; ++t)
@@ -1101,10 +1362,11 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             put(list->name, list->type, lvl::WriteDbx(q.roots)), put(file->name, file->type, std::move(b));
         }
     };
-    physics(0, base);
+    if (!alone || whole_store) physics(0, base);
     for (lvl::OutEntry &e : fresh.files) put(e.name, e.type, std::move(e.bytes));
     std::unordered_set<std::string> done;
     for (const lvl::OutEntry &e : entries) done.insert(lvl::Lower(e.name));
+    if (alone && !whole_store) for (const char *g : kGroups) for (const char *end : {"_havokasset.dbx", "_havokasset.res"}) done.insert("levels/" + home + "/" + g + end);
     std::array<std::vector<std::string>, kSets> material_refs;
     for (const lvl::Entry &e : base.entries)
     {
@@ -1124,7 +1386,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
                 b = std::move(joined);
             }
         }
-        else if (n.rfind("levels/", 0) == 0 && n.size() > 12 && n.compare(n.size() - 12, 12, "/shaders.dbx") == 0 && n != "levels/" + home + "/shaders.dbx")
+        else if (n.rfind("levels/", 0) == 0 && n.size() > 12 && n.compare(n.size() - 12, 12, "/shaders.dbx") == 0 && (n != "levels/" + home + "/shaders.dbx" || main == "levels/" + home + ".dbx"))
         {   // the level's shaders: a group of each island's
             lvl::Partition s;
             need(s.Load(base.Bytes(e)), "the level's shaders could not be read");
@@ -1147,8 +1409,19 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             said.picture = draw_picture(sea, said.docks_at, std::move(each), b);
             if (chart) *chart = b;
         }
-        else if (n == "terrains/" + home + "/textures/wake_intensitymap.res") b = base.Bytes(e), move_picture(b, kLayout[0]), said.dark += stamp_picture(b, sea, 0);
-        else if (n == "levels/" + home + "/shaders/single.res") b = base.Bytes(e), name_models(b, fresh.models);
+        else if (n == "terrains/" + home + "/textures/wake_intensitymap.res") 
+        {
+            b = base.Bytes(e);
+            if (places.land) places.land->picture(b, sea);
+            else if (alone)
+            {
+                const Bytes canal = own[1].Bytes("terrains/guadal_canal/textures/guadal_canal_intensitymap.res"), wake = b;
+                alone_picture(b, sea, {&wake, &canal});
+            }
+            else move_picture(b, kLayout[0]), said.dark += stamp_picture(b, sea, 0);
+        }
+        else if (!alone && n == "levels/" + home + "/shaders/single.res") b = base.Bytes(e), name_models(b, fresh.models);
+        else if (places.land && n == "levels/" + home + "/shaders/single.res") b = base.Bytes(e), places.land->programs(b);
         else b = base.Bytes(e);
         entries.push_back({e.name, e.type, std::move(b)});
     }
@@ -1157,7 +1430,8 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
     {
         const lvl::Archive &a = own[i];
         const std::string f = folder_of(i);
-        physics(i, a);
+        const bool lends = alone && i < kIslands; // things of its are there, but nothing of its ground
+        if (!lends || whole_store) physics(i, a);
         std::vector<std::string> roots(needs[i].begin(), needs[i].end());
         roots.insert(roots.end(), material_refs[i].begin(), material_refs[i].end());
         std::sort(roots.begin(), roots.end());
@@ -1167,7 +1441,7 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
         {
             const std::string n = lvl::Lower(e.name);
             if (have.count(n) || got.count(n)) continue;
-            const bool grounds_own = n.rfind("terrains/", 0) == 0 && e.type == "XenonTexture", ground_picture = n.rfind("textures/terrain/", 0) == 0;
+            const bool grounds_own = !lends && n.rfind("terrains/", 0) == 0 && e.type == "XenonTexture", ground_picture = n.rfind("textures/terrain/", 0) == 0;
             const bool picture = e.type == "XenonTexture" && n.rfind("textures/", 0) == 0 && n.rfind("textures/sky/", 0) != 0 && n.rfind("textures/ui/", 0) != 0;
             if (n == "levels/" + f + "/shaders/single.res" || grounds_own || ground_picture || picture) list.push_back(n), got.insert(n);
         }
@@ -1177,13 +1451,29 @@ inline void build_level(const Sea &sea, const std::filesystem::path &made, const
             const lvl::Entry *e = a.Find(n);
             Bytes b = a.Bytes(*e);
             if (i < kIslands && n.find("_intensitymap.res") != std::string::npos) move_picture(b, kLayout[i]), said.dark += stamp_picture(b, sea, i);
-            if (i < kIslands && n == "levels/" + f + "/shaders/single.res") shades.lift(b, kLayout[i]);
+            if (i < kIslands && !lends && n == "levels/" + f + "/shaders/single.res") shades.lift(b, kLayout[i]);
             put(e->name, e->type, std::move(b));
         }
     }
     said.heights = shades.moved, said.places = shades.places, said.borrowed = shades.borrowed, said.unlike = shades.unlike;
+    if (places.land && places.land->plants && places.land->light_files)
+    {
+        for (int i = 1; i < kSets; ++i) if (i != 2) own[size_t(i)] = {}; // read to the end: their room is better used for the next file
+        lvl::Archive common;
+        need(common.Load(levels / "levels-common-00.fbrb"), "the levels' common files could not be read");
+        places.land->plants(entries, common), places.land->light_files(entries, own[2], common);
+        arran::war::put(entries, places.puts, base, common);
+    }
+    if (own_models) own_models->put(entries, places.puts);
     said.entries = int(entries.size());
-    need(lvl::WriteArchive(out, entries), "the level could not be written");
+    return entries;
+}
+
+inline void build_level(const Sea &sea, const std::filesystem::path &made, const std::filesystem::path &levels, const std::filesystem::path &out, Report &said, Bytes *chart = nullptr)
+{
+    lvl::Archive base;
+    need(base.Load(made), "the first island's level could not be read");
+    need(lvl::WriteArchive(out, make_level(sea, base, levels, said, chart)), "the level could not be written");
 }
 
 } // namespace bf::reborn::large

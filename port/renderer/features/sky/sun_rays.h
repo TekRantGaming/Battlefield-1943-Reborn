@@ -12,7 +12,7 @@
 //     they come from). Clouds are in the picture already: a thick one before the sun is dark and gives little, a gap
 //     in them gives its shaft;
 //   - that is smeared away from the sun in three passes of eight taps, each an eighth as long as the one before (512
-//     places along the ray), fading with the distance;
+//     places along the ray), fading with the distance; the first takes its taps in threes, for softer sides (`soft`);
 //   - the result is added to the view as light in the air, less over what is near the eye.
 // Nothing is drawn while the sun is behind the camera, far off the screen, down, or behind an overcast.
 
@@ -45,6 +45,9 @@ class SunRays {
     // D284: the sun's disc's own brightness in the view (the colour's units; 0 not known): the sky's light counts by
     // how near to it it comes, so the shafts stand out from the glow.
     float bright = 0.0f;
+    // How far the sides of a ray go apart up to its end, as a share of the way to the sun there (ours: shaders.py,
+    // SOFT_RAYS). 0: as sharp far off as at the edge that throws it, as WeatherSphere has it.
+    float soft = 0.0f;
   };
   bool Load(gfx::IRenderDevice* device);
   bool Apply(gfx::IDeviceContext* context, const Inputs& in);

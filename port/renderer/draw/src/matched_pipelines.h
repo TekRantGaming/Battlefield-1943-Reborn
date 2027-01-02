@@ -101,9 +101,12 @@ class MatchedPipelines {
   }
   // `draws_know`: of PixelState::kSmallNumbers and kNoSoftShadows what the draws will say. The first not for the records
   // that are `large`. `larger`: this run draws larger than on the console, which its new records say (of_larger).
+  // `of_level`: these are of a program that the level brings which loads now (HostSession::add_program). Nothing of them is
+  // the menu's, and all get the maps' turn.
   bool open(bf_shaders::MatchedList& list, const std::vector<bf_shaders::MatchedPipeline>& known,
             std::span<const Stored> stored, const bf_shaders::RunFacts& run,
-            bf_shaders::DriverPipelines* in_store = nullptr, uint32_t draws_know = 0, bool larger = false);
+            bf_shaders::DriverPipelines* in_store = nullptr, uint32_t draws_know = 0, bool larger = false,
+            bool of_level = false);
   // The twins that Pipelines::set_map let go of since the last call. The caller destroys them once the GPU is done with
   // every draw of before.
   std::vector<VkPipeline> take_gone();

@@ -14,6 +14,7 @@ std::atomic<Role> g_role{Role::kAlone};
 std::atomic<Layout> g_layout{Layout::kTopBottom};
 std::atomic<View> g_view{View::kHalves};
 std::atomic<int> g_players{2}, g_viewed{1};
+std::atomic<bool> g_first_alone{false};
 }
 
 namespace
@@ -155,6 +156,8 @@ Part match_part(std::uint32_t width, std::uint32_t height, int player)
     if (layout() == Layout::kScreens && player >= 0 && player < players())
         if (const Spread over = spread(); over.players == players())
             return over.parts[player];
+    if (player == 0 && detail::g_first_alone.load(std::memory_order_relaxed))
+        return {0, 0, width, height};
     return part(layout(), players(), width, height, player);
 }
 
@@ -209,6 +212,8 @@ void set_view(View view, int player)
         if (Block *const b = block(i))
             b->view.store(std::uint32_t(view == View::kSecond && i != player ? View::kFirst : view));
 }
+
+void set_alone(bool on) { detail::g_first_alone.store(on, std::memory_order_relaxed); }
 
 void tell_card_free(std::uint64_t bytes) { g_card_free.store(bytes, std::memory_order_relaxed); }
 std::uint64_t card_free() { return g_card_free.load(std::memory_order_relaxed); }

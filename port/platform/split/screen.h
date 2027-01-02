@@ -71,7 +71,8 @@ Spread spread_over(const std::vector<Part> &monitors, int main, int players);
 // before or after it is whole too.
 void set_spread(const Spread &spread);
 Spread spread();
-// The part that player 0 to 3 has in a match, also while the window shows a menu and lies on one monitor.
+// The part that player 0 to 3 has in a match, also while the window shows a menu and lies on one monitor. The first player's is the
+// whole window while they are alone.
 Part match_part(std::uint32_t width, std::uint32_t height, int player);
 
 namespace detail
@@ -80,6 +81,7 @@ extern std::atomic<Role> g_role;
 extern std::atomic<Layout> g_layout;
 extern std::atomic<View> g_view;
 extern std::atomic<int> g_players, g_viewed;
+extern std::atomic<bool> g_first_alone;
 }
 inline Role role() { return detail::g_role.load(std::memory_order_relaxed); }
 inline Layout layout() { return detail::g_layout.load(std::memory_order_relaxed); }
@@ -91,6 +93,7 @@ bool begin_first(Layout layout, std::string *error);
 void set_layout(Layout layout);
 bool set_players(int players, std::string *error); // the games of those who are no longer meant are ended
 void set_view(View view, int player = 1);          // `player`: whose it is with View::kSecond
+void set_alone(bool on);                           // all the others' games are gone in the middle of a match
 void end_first(); // the whole window is the first's again, and the other games are ended
 
 // The second game, at the very start of the program. False when it is no second one, or the first does not fit it.

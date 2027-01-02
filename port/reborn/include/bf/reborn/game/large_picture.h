@@ -201,7 +201,8 @@ template <class Docks> bool draw_picture(const Sea &sea, const Docks &docks, std
             }
             p.set(u, v, c);
         }
-    draw_ours(sea, docks, p);
+    if (sea.places.land && sea.places.land->chart) sea.places.land->chart(p, sea, docks);
+    else draw_ours(sea, docks, p);
     auto place = [](const auto &s) { const double a = s.bow * 3.14159265358979 / 180; return mp::Place{s.x, s.z, std::cos(a), -std::sin(a), std::sin(a), std::cos(a)}; };
     for (const Berth &b : sea.places.berths) // each as its own island's picture has it; the third is the first once more
         for (const Ship &s : kShips) if (s.us == b.us && s.slot == b.slot % 2) mp::ship(p, from[size_t(s.island)], place(s), place(b));

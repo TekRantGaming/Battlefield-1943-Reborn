@@ -17,11 +17,13 @@
 5104c91dfa326750 v 291 fbrb dist/xenon/levels/iwo_jima_s/reduced-level-00.fbrb Levels/Iwo_Jima_s/Shaders/Single.res 1033273 30:00000038 31:49322000 32:0b000000 34:00200640 35:0b020000 37:00200640 38:0b030000 40:00200640 41:0b040000 43:00200640 44:0b050000 46:00101040 47:0b060000 49:00000640 50:0b070000 51:00000010 52:00000600 53:0b080000 55:00000640 56:0b090000 58:00101040 59:0b0a0000
 531daaabb8b62cc1 p 300 fbrb dist/xenon/levels/iwo_jima_s/reduced-level-00.fbrb Levels/Iwo_Jima_s/Shaders/Single.res 2505881
 53eb9a2d1d2a1627 p 321 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1447429
+5783768b2649d3ca p 435 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1022565
 5a3475d7641024b1 v 171 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 709081 18:00100038 19:40353900 20:0a000000 21:00400000 22:f82d0640 23:0a030000 24:00600000 25:00141040 26:0a050000 27:00100000 28:4f111040 29:0a070000 30:00700008 31:f73e1f00 32:0a080000 33:00500000 34:49311f40 35:0a090000 37:00101000 38:0a060000
 5b110ac0369cb10e p 165 fbrb dist/xenon/levels/iwo_jima_s/reduced-level-00.fbrb Levels/Iwo_Jima_s/Shaders/Single.res 3449549
 5d73b4a4ccdb538a p 180 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1633537
 6a6ef77b2242f54b p 315 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1207121
 6c802321ce6981e9 p 156 fbrb dist/xenon/levels/guadal_canal/reduced-level-00.fbrb Levels/Guadal_Canal/Shaders/Single.res 1966117
+71803f9f374ad293 p 471 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1678697
 7547206b6524d329 p 453 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1107521
 7566b412d88131fb p 195 fbrb dist/xenon/levels/iwo_jima_s/reduced-level-00.fbrb Levels/Iwo_Jima_s/Shaders/Single.res 2455093
 766a7f4310ed4f28 p 309 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1275469
@@ -50,3 +52,4 @@ e4adceb3bb49cf75 p 312 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Le
 ec895912e98179f4 p 261 fbrb dist/xenon/levels/guadal_canal/reduced-level-00.fbrb Levels/Guadal_Canal/Shaders/Single.res 2385401
 f4b556b08db1732d p 444 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1098729
 f90753230b70dd6f p 300 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 1606637
+ff37d465567ef014 v 78 fbrb dist/xenon/levels/coral_sea/reduced-level-00.fbrb Levels/Coral_sea/Shaders/Single.res 324717 13:49302000 14:07000000

@@ -116,8 +116,23 @@
     if (split_home_ && open_ && !ends && (page_ == Page::kHome || page_ == Page::kMain)) split_home_ = false, OpenSplitScreen();
     if (split_theirs_ && (split::done(split_who_) != split_done_ || split::state(split_who_) != split::Second::kMenu))
       split_theirs_ = false, split_heard_at_ = MenuTime();
-    split::show(split_halves_ ? split::View::kHalves : split_theirs_ ? split::View::kSecond : split::View::kFirst, split_who_);
-    if (split_halves_) SplitFreePlace();
+    const bool alone = split_halves_ && SplitAlone(), halves = split_halves_ && !alone;
+    split::alone(alone);
+    split::show(halves ? split::View::kHalves : split_theirs_ ? split::View::kSecond : split::View::kFirst, split_who_);
+    if (halves) SplitFreePlace();
+  }
+  // With all the others' games gone, closed or ended by a fault, the first player has the whole window until one of them comes back.
+  // Not without a keyboard player: the whole window would take the key from them that brings them back. And not with a monitor for
+  // each: the first player's picture stays on theirs.
+  double split_there_at_[bf::reborn::split_screen::kMost + 1] = {};
+  bool SplitAlone() {
+    namespace split = bf::reborn::split_screen;
+    bool alone = split::layout() != split::Layout::kScreens;
+    for (int i = 2; i <= split::players(); ++i) {
+      if (split::state(i) != split::Second::kNone || split::given(i) == split::kKeyboardAndMouse) split_there_at_[i] = MenuTime();
+      alone = alone && MenuTime() - split_there_at_[i] > 2;
+    }
+    return alone;
   }
   // The second game's menu went out of sight: it waits at its front page, from where it can follow the first player.
   bool split_hidden_ = false;
@@ -542,7 +557,7 @@
         case kSplitStart:
           about = N_("Play with two to four players on this PC. Each extra player needs about 3 GB of memory and 1 to 2 GB of video memory. When player 1 joins a match, everyone else joins too.");
           break;
-        case kSplitOffline: about = N_("Five kinds of matches against bots. Player 1 chooses, and everyone else joins automatically."); break;
+        case kSplitOffline: about = N_("Matches against bots. Player 1 chooses, and everyone else joins automatically."); break;
         case kSplitCustom:
           about = players == 2 ? N_("Your own match, with bots if you like. Player 1 sets it up, and player 2 joins automatically.")
                                : N_("Your own match, with bots if you like. Player 1 sets it up, and everyone else joins automatically.");

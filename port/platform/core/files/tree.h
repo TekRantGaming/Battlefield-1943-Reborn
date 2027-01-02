@@ -1,7 +1,7 @@
 // The devices, links, folders and files the guest sees (task T-0038, on SDK 0.12's rules: src/filesystem/).
 //
-// A device is a host folder (the game's, the update's, one of a content package) or the null device of the raw
-// partitions. A folder is listed whole when it is mounted and kept as a tree. From then on the tree is what the guest
+// A device is a host folder (the game's, the update's, one of a content package), the null device of the raw
+// partitions, or a few files that lie in the program's memory. A folder is listed whole when it is mounted and kept as a tree. From then on the tree is what the guest
 // sees: a name is looked up in it without regard to case, and the disk is asked only for a name the tree does not
 // have, whether a file is still there when it is opened, and for its size when a call asks for that. Times and
 // attributes stay what they were when the entry came into the tree, or what the guest set.
@@ -100,7 +100,7 @@ private:
     const std::shared_ptr<Device> device_;
     Node &node_;
     const uint32_t access_;
-    std::unique_ptr<HostFile> file_;  // null on the null device
+    std::unique_ptr<HostFile> file_;  // null on the null device, but for a file in memory
 };
 
 class Tree {
@@ -113,6 +113,10 @@ public:
     bool add_folder(const std::string &mount_path, const std::filesystem::path &folder, bool read_only);
     // The null device: one empty file for each name, kept in the spelling given ("\Partition0").
     bool add_null(const std::string &mount_path, const std::vector<std::string> &names);
+    // A read only device whose files are these bytes, by their paths ("\wake_island_rush\terrain-00.fbrb"), the folders with
+    // them. Whoever has one open keeps it.
+    using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
+    bool add_memory(const std::string &mount_path, const std::vector<std::pair<std::string, Bytes>> &files);
     // What is open on it stays open.
     bool remove_device(const std::string &mount_path);
     bool has_devices() const;

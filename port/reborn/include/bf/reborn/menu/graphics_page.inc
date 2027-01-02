@@ -352,7 +352,7 @@
     };
     const std::string upscaler = GfxUpscaler();
     const bool remembers = GfxRemembers(upscaler);
-    std::set<std::string> used = {"Main menu background", "Refresh rate", "Spatial upscaler", "Spatial upscaler mode", "ADS depth of field strength"};
+    std::set<std::string> used = {"Refresh rate", "Spatial upscaler", "Spatial upscaler mode", "ADS depth of field strength"};
     std::vector<GfxRow> out;
     for (const GfxWords& w : GfxTable()) {
       GfxRow g;
@@ -445,6 +445,9 @@
       auto at = std::find_if(out.begin(), out.end(), [](const GfxRow& o) { return o.section > kGfxWorld; });
       out.insert(at, std::move(g));
     }
+    GfxRow maps;  // the last one of all: what the maps take that this PC makes (made_maps.inc)
+    maps.section = kGfxRepair, maps.row = MadeMapsRow();
+    out.push_back(std::move(maps));
     return out;
   }
   // The same rows for the settings' search, with Reborn's words and theirs.
@@ -472,15 +475,6 @@
     }
     return out;
   }
-  // The main menu's picture is no setting of the match's: its row stands under Gameplay.
-  std::vector<SettingRow> GfxGameplayRows() {
-    std::vector<SettingRow> rows = GameplayRows();
-    if (page_ == Page::kSettings)
-      for (SettingRow& r : DisplayRows())
-        if (r.name == "Main menu background") r.section = N_("Menu"), rows.push_back(std::move(r));
-    return rows;
-  }
-
   // ---- the preset: the one chosen for this PC, the one that the player's mix began as, and what differs
   std::string GfxChosen(std::string* mode = nullptr) {
     const auto [w, h] = GfxPicture();
@@ -1261,7 +1255,7 @@
       cues = {{kit::Button::kA, TR("CHOOSE")}, {kit::Button::kB, TR("CLOSE")}};
     } else {
       if (now.Can())
-        cues.push_back({kit::Button::kA, now.Strip() ? TR("USE THIS PRESET") : now.Opens() ? TR("SHOW OPTIONS") : now.row.activate ? Upper(TR("Start")) : TR("CHANGE")});
+        cues.push_back({kit::Button::kA, now.Strip() ? TR("USE THIS PRESET") : now.Opens() ? TR("SHOW OPTIONS") : now.row.activate ? Upper(now.row.value.empty() ? std::string(TR("Start")) : now.Shown()) : TR("CHANGE")});
       if (match) cues.push_back({kit::Button::kY, TR("HIDE THE MENU")});
       if (!back_to.empty()) cues.push_back({kit::Button::kX, GfxBackTo(back_to)});
       if (!gfx_pending_.empty()) cues.push_back({kit::Button::kStart, TRF("APPLY ({})", gfx_pending_.size()), "P", true});

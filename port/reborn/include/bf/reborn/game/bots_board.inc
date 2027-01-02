@@ -34,7 +34,7 @@ bool Board(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const std
     bot.mount = 0;
     return false;
   }
-  if (!bot.mount && now >= bot.next_ride && (air_raid || Rand01() < 0.25f)) {
+  if (!bot.mount && now >= bot.next_ride && (air_raid || Rand01() < 0.25f || fresh::rushing::Quiet())) {
     int driving = 0, flying = 0, gunning = 0;
     for (const Bot& o : g.bots) {
       if (Load32(base, o.player + 48) != Load32(base, bot.player + 48)) continue;
@@ -62,14 +62,16 @@ bool Board(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t soldier, const std
         float at[3];
         if (!CachedPosition(ctx, base, v, at) || std::fabs(at[1] - me[1]) > 12.0f) continue;
         const float d = Dist2D(at, me);
-        if (d > (tank ? kSeekTank : gun ? kSeekGun : air_raid ? kSeekPlaneRaid : kSeekPlane) || d >= best) continue;
-        if (gun && !fresh::GunWanted(ctx, base, soldier, kind, side, at, bot.was_at_flag)) continue;
+        if (d > (tank ? kSeekTank : gun ? fresh::rushing::On() ? fresh::rushing::GunReach() : kSeekGun : air_raid ? kSeekPlaneRaid : kSeekPlane) || d >= best) continue;
+        if (gun && !(fresh::rushing::On() && kind == "HMG" ? fresh::rushing::GunWanted(ctx, base, bot, soldier, v, at) : fresh::GunWanted(ctx, base, soldier, kind, side, at, bot.was_at_flag))) continue;
         if (!FreeSeat(ctx, base, bot, v, me, at, listed)) continue;
         if (air_raid && !fresh::SameDeck(ctx, base, soldier, me, at)) continue;  // on the carrier next to its own
         if (plane && air_raid && !PlanesFirstOff() && PlaneForPlayers(v, int(Load32(base, bot.player + 48)), now)) continue;
         best = d, bot.mount = v;
       }
       if (bot.mount) {
+        // On the Isle of Arran a landing craft lay nearer than the Corsair, and 34 of 39 men got into that on their way to the plane.
+        if (sea::Apart() && !fresh::rushing::On() && IsPlane(VehicleName(base, bot.mount))) bot.boat = 0;
         bot.mount_until = now + std::chrono::milliseconds(8000 + int(best * 350.0f));
         REXLOG_INFO("BF bots: {} heads for the {} ({:.0f} m)", bot.name, VehicleName(base, bot.mount), best);
       }

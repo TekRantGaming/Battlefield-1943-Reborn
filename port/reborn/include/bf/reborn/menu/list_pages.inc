@@ -141,12 +141,12 @@
   }
 
   static const ListPage& ListGameplay() {
-    enum { kPlayer, kView, kHud, kAim, kMenu, kReset };
+    enum { kPlayer, kView, kHud, kAim, kReset };
     static const ListPage page = {
         {"GAMEPLAY",
-         {N_("Player"), N_("Field of view"), N_("HUD"), N_("Aim"), N_("Menu"), N_("Reset")},
-         {kMarkPerson, kMarkWide, kMarkHud, kMarkAim, kMarkMenu, kMarkReset},
-         {"squad", "maps/wake-day", "maps/guadalcanal-day", "maps/iwo-dawn", "dawn", "storm"}},
+         {N_("Player"), N_("Field of view"), N_("HUD"), N_("Aim"), N_("Reset")},
+         {kMarkPerson, kMarkWide, kMarkHud, kMarkAim, kMarkReset},
+         {"squad", "maps/wake-day", "maps/guadalcanal-day", "maps/iwo-dawn", "storm"}},
         {Say("Name", kPlayer, N_("The name other players see. A new name counts from the next start of the game.")),
          Say("Language", kPlayer, N_("The menus change right away. The game itself changes after a restart.")),
          Say("Discord status", kPlayer, N_("Shows your Discord friends which map and team you are playing. It never shows server addresses or the names of other players.")),
@@ -163,8 +163,7 @@
          Say("Lettered flags", kHud, N_("Shows a letter on every flag, so you can tell your team which one you mean."), {}, N_("Flag letters")),
          Say("Performance metrics", kHud, N_("Shows your FPS in the top left corner. You can also press F2 while you play."), {N_("Shows nothing"), N_("Shows only your FPS"), N_("Also shows processor and graphics card times")}),
          Say("SMG aiming", kAim, N_("Zoom In is the original way to aim. Iron Sight looks down the sights of the gun. Your shots go to the same place.")),
-         Say("Iron Sight crosshair", kAim, N_("Shows or hides the crosshair while you aim an SMG with Iron Sight.")),
-         Say("Main menu background", kMenu, N_("What you see behind the main menu. Live is a moving beach on Wake Island. It does not lower your FPS in matches."))},
+         Say("Iron Sight crosshair", kAim, N_("Shows or hides the crosshair while you aim an SMG with Iron Sight."))},
         {{"Experimental", kAim}, {"HUD", kHud}, {"Player", kPlayer}, {"Field of view", kView}}};
     return page;
   }
@@ -340,7 +339,7 @@
       case kTabControls: return DeviceControlsRows(device);
       case kTabAccessibility: return AccessibilityRows();
       case kTabDiagnostics: return DiagnosticsRows();
-      default: return GfxGameplayRows();
+      default: return GameplayRows();
     }
   }
   std::vector<GfxRow> ListRows(int tab, int device) {

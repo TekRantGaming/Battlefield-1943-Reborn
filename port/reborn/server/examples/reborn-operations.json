@@ -11,8 +11,8 @@
       "event": "reborn_ops",
       "times": ["night", "dawn", "plain"],     // plain is the original daytime
       "rotation": "list",                      // "deck" deals the hours like cards, "alternate" takes turns
-      "maps": ["wake", "guadalcanal", "iwo", "wake-ctf", "iwo-ctf"],
-      "rounds": ["wake:night", "iwo-ctf:dawn", "guadalcanal:night", "wake-ctf:plain", "iwo:dawn"],
+      "maps": ["wake", "guadalcanal", "iwo", "arran", "wake-ctf", "iwo-ctf"],
+      "rounds": ["wake:night", "iwo-ctf:dawn", "guadalcanal:night", "arran:dawn", "wake-ctf:plain", "iwo:dawn"],
       "max_players": 32,
       "bots": 24
     }

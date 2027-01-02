@@ -87,6 +87,9 @@ public:
     // A device with no host folder: an open of an entry succeeds, a read ends at once, a write takes nothing, a length
     // change succeeds. Devices resolve in the order they came, so one before a device whose path it covers hides it.
     void add_null_device(const std::string &mount_path, const std::vector<std::string> &names);
+    // A read only device whose files are bytes of this program's memory, by their paths ("\wake_island_rush\terrain-00.fbrb").
+    // False when a device with this path is there.
+    bool add_memory_device(const std::string &mount_path, const std::vector<std::pair<std::string, Tree::Bytes>> &files);
     // The null device of the standard mounts: \Device\Harddisk0 with \Partition0, \Cache0 and \Cache1. It comes after
     // the game's partitions, so call it after mount_reborn.
     void add_reborn_null_device();
