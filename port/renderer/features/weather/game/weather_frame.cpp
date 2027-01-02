@@ -28,6 +28,7 @@ namespace {
 // The game draws its view into targets of this size (NativeXRenderer's Battlefield 1943 profile).
 constexpr uint32_t kOutputWidth = 1280, kOutputHeight = 720;
 constexpr std::chrono::seconds kTellEvery{100};  // between two lines about the memory
+constexpr float kSoftRays = 0.07f;  // SunRays::Inputs::soft
 constexpr uint64_t kLookEvery = 64;  // frames between two looks for the map's sun while everything is off, and so on
 
 // The parts by sky.cpp's and SkyPasses' numbers (common.h, SectionSink).
@@ -476,7 +477,7 @@ void WeatherFrame::present() {
   // The Christmas event's own weather (features/event): its snow here, its sky by the world's hook.
   const bool christmas = api::ChristmasOn();
   if (christmas) event::christmas_snow(&settings_.temperature, &settings_.snow_cover, &settings_.rain_here);
-  sky_settings() = {settings_.snow_rates_measured, settings_.snow_lean_measured, settings_.water_level};
+  sky_settings() = {settings_.snow_rates_measured, settings_.snow_lean_measured, settings_.water_level, settings_.sea_of_arran};
   world_.set(settings_.world, scene_.light(), christmas ? &event::christmas_world : nullptr);
   if (ready()) {
     if (frame_ % kLookEvery == 0) tell_memory();
@@ -506,6 +507,7 @@ void WeatherFrame::present() {
   const api::HeldFlag held = api::held_flag();
   weapon_special_ = api::weapon_skin() != 0 || held.pole || held.flag;
   set_hooks(ready_);
+  if (told_by_) told_by_->set_fog_first(sky_wanted_ && sky_.fog_first());
   const uint32_t wanted = calls();
   told_draws_ += (wanted & features::kTellDrawn) != 0;
   if (told_by_) told_by_->want(this, wanted);
@@ -722,6 +724,8 @@ void WeatherFrame::draw_sun_rays() {
       in.world = before->GetDefaultView(gfx::TEXTURE_VIEW_SHADER_RESOURCE);
       in.world_uv[0] = world_depth_uv_[0], in.world_uv[1] = world_depth_uv_[1];
     }
+    static const bool soft = features::ops_lean("BF_FEATURES_SOFT_RAYS");  // (0: one sharp side, however far it goes)
+    in.soft = soft ? kSoftRays : 0.0f;
     if (sun_rays_.Apply(&context_, in)) ++counts_.sun_rays;
   }
   end();

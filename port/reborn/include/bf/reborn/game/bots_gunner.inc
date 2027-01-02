@@ -113,11 +113,11 @@ bool Gun(PPCContext& ctx, uint8_t* base, Bot& bot, const float at[3], float hull
     const float d = std::hypot(Dist2D(at, a->pos), a->pos[1] - at[1]);
     if (c->player != bot.target) {
       bot.target = c->player;
-      const float e = brain::AcquireError(Tune(), WrapAngle(YawTo(at, a->pos) - bot.yaw)), dir = Rand01() * 2 * kPi;
+      const float e = brain::AcquireError(rushing::For(bot, c->player), WrapAngle(YawTo(at, a->pos) - bot.yaw)), dir = Rand01() * 2 * kPi;
       bot.aim_err_yaw = e * std::cos(dir), bot.aim_err_pitch = e * 0.5f * std::sin(dir);
     } else {
       const float e = std::hypot(bot.aim_err_yaw, bot.aim_err_pitch);
-      const float k = e > 1e-6f ? brain::SettleError(Tune(), e, float(dt), a->speed > 1.0f, true) / e : 1.0f;
+      const float k = e > 1e-6f ? brain::SettleError(rushing::For(bot, c->player), e, float(dt), a->speed > 1.0f, true) / e : 1.0f;
       bot.aim_err_yaw *= k, bot.aim_err_pitch *= k;
     }
     const float lead = std::min(d / 500.0f, planes ? 1.5f : 0.5f);
@@ -129,7 +129,7 @@ bool Gun(PPCContext& ctx, uint8_t* base, Bot& bot, const float at[3], float hull
     if (mounted && !Sharp()) {
       const Actor* self = ActorOf(bot.player);
       const float moves = std::max(a->speed, self ? self->speed : 0.0f);
-      Drift(s, Tune().aim_floor * kGunDrift * (1.0f + std::min(moves / 8.0f, 1.0f)), now, dt);
+      Drift(s, rushing::For(bot, c->player).aim_floor * kGunDrift * (1.0f + std::min(moves / 8.0f, 1.0f)), now, dt);
     } else {
       s.drift[0] = s.drift[1] = 0;
     }
@@ -167,7 +167,7 @@ bool Gun(PPCContext& ctx, uint8_t* base, Bot& bot, const float at[3], float hull
       bot.want_yaw = WrapAngle(hull_yaw + 1.3f * std::sin(0.35f * t + 2.0f * float(bot.index))), bot.want_pitch = 0;
     }
   }
-  const float step = float(Tune().turn_rate * 0.8 * dt);
+  const float step = float(rushing::For(bot, bot.target).turn_rate * 0.8 * dt);
   bot.yaw = WrapAngle(bot.yaw + std::clamp(WrapAngle(bot.want_yaw - bot.yaw), -step, step));
   bot.pitch = std::clamp(bot.pitch + std::clamp(bot.want_pitch - bot.pitch, -step, step), -1.0f, 1.4f);
   if (trigger) bot.fired_at = now;
@@ -241,7 +241,7 @@ bool Shell(PPCContext& ctx, uint8_t* base, Bot& bot, Gunner& s, const float at[3
       if (found && found->player != s.plane) {  // a new one: the first guess is off, and gets better
         float meet[3];
         ShellMeets(gun, *found, meet);
-        const float e = brain::AcquireError(Tune(), WrapAngle(YawTo(gun, meet) - bot.yaw)), dir = Rand01() * 2 * kPi;
+        const float e = brain::AcquireError(rushing::For(bot, bot.target), WrapAngle(YawTo(gun, meet) - bot.yaw)), dir = Rand01() * 2 * kPi;
         bot.aim_err_yaw = e * std::cos(dir), bot.aim_err_pitch = e * 0.5f * std::sin(dir);
       }
       p = found, s.plane = found ? found->player : 0;
@@ -249,16 +249,16 @@ bool Shell(PPCContext& ctx, uint8_t* base, Bot& bot, Gunner& s, const float at[3
   }
   bot.target = p ? p->player : 0;
   bool trigger = false;
-  const float turn = float(Tune().turn_rate * 0.8 * dt);
+  const float turn = float(rushing::For(bot, bot.target).turn_rate * 0.8 * dt);
   if (p) {
     s.useful = now;
     float meet[3];
     ShellMeets(gun, *p, meet);
     const float d = std::hypot(Dist2D(gun, meet), meet[1] - gun[1]), e = std::hypot(bot.aim_err_yaw, bot.aim_err_pitch);
-    const float k = e > 1e-6f ? brain::SettleError(Tune(), e, float(dt), true, true) / e : 1.0f;
+    const float k = e > 1e-6f ? brain::SettleError(rushing::For(bot, bot.target), e, float(dt), true, true) / e : 1.0f;
     bot.aim_err_yaw *= k, bot.aim_err_pitch *= k;
     if (Sharp()) s.drift[0] = s.drift[1] = 0;
-    else Drift(s, Tune().aim_floor * kShellDrift, now, dt);
+    else Drift(s, rushing::For(bot, bot.target).aim_floor * kShellDrift, now, dt);
     bot.want_yaw = YawTo(gun, meet) + bot.aim_err_yaw + s.drift[0], bot.want_pitch = PitchTo(gun, meet) + bot.aim_err_pitch + s.drift[1];
     // It fires while the barrel is on the place where it takes the shell to meet the plane, by less than the burst's own size, and
     // what it saw last was the open sky between them. (Its own aim, with the error in it: asked for the true place, it would
@@ -320,7 +320,8 @@ void GunTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t gun, const std::
   analog[7] = fires ? 1.0f : 0.0f;
   if (bot.target) s.useful = now;
   const char* why = nullptr;
-  if (now - s.useful > std::chrono::seconds(aa ? Before() ? 25 : 8 : 15)) why = "nothing to shoot at";
+  if (!aa && rushing::On()) why = rushing::GunLeft(base, bot, at, std::chrono::duration<double>(now - s.useful).count());
+  else if (now - s.useful > std::chrono::seconds(aa ? Before() ? 25 : 8 : 15)) why = "nothing to shoot at";
   for (const Bot::Contact& c : bot.contacts)
     if (c.spotted && brain::Kind(c.kind) == brain::Kind::kInfantry && c.visible && Dist2D(at, c.seen_pos) < (aa ? 35.0f : 9.0f)) why = "an enemy is close";
   if (const float hp = VehicleHealth(base, gun); hp >= 0.0f && hp < 0.35f) why = "it is nearly gone";

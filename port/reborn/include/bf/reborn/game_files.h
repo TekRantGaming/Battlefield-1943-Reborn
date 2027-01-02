@@ -22,6 +22,9 @@ namespace bf::reborn
 // good. They unpack to 771 MB, in about 3 s when they are in memory. `stop` ends it early, with no name.
 std::string broken_game_file(const std::filesystem::path &game, const std::function<bool()> &stop = {});
 
+// One of the archives, for whoever could not make something out of it: whether it is there and as it was made. Some 0.1 s.
+bool whole_game_file(const std::filesystem::path &archive);
+
 // The app: how the player is told, from any thread. Null at the app's end; then nobody is told any more.
 void on_broken_game(std::function<void()> tell);
 // Once the game is there, after keep_cache, which knows whether the run before fell.
@@ -30,14 +33,16 @@ void watch_game_files(const std::filesystem::path &game);
 // that was ended from outside, as a match's own server is each time, does not look: it costs 2 s, and 10 on a hard disk.
 void look_after_a_crash(const std::filesystem::path &game, const std::filesystem::path &reports);
 
-// The game drew a picture, or opened a file. Any thread.
+// The game drew a picture, or opened a file, or a map is made for it just now (level_making.h) and it opens none meanwhile.
+// Any thread.
 struct GameSigns
 {
-    std::atomic<std::uint32_t> pictures{0}, files{0};
+    std::atomic<std::uint32_t> pictures{0}, files{0}, makings{0};
 };
 inline GameSigns g_game_signs;
 inline void note_game_picture() { g_game_signs.pictures.fetch_add(1, std::memory_order_relaxed); }
 inline void note_game_file() { g_game_signs.files.fetch_add(1, std::memory_order_relaxed); }
+inline void note_making() { g_game_signs.makings.fetch_add(1, std::memory_order_relaxed); }
 
 namespace testing
 {
@@ -45,10 +50,10 @@ namespace testing
 class GameStands
 {
   public:
-    bool ask(std::chrono::milliseconds now, std::uint32_t pictures, std::uint32_t files, bool loads);
+    bool ask(std::chrono::milliseconds now, std::uint32_t pictures, std::uint32_t files, bool loads, std::uint32_t makings = 0);
 
   private:
-    std::uint32_t pictures_ = 0, files_ = 0;
+    std::uint32_t pictures_ = 0, files_ = 0, makings_ = 0;
     std::chrono::milliseconds picture_{0}, file_{0};
 };
 } // namespace testing

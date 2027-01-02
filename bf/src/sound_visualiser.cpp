@@ -16,6 +16,7 @@
 // from where the camera looks (the top of the ring is ahead), larger and stronger the nearer it is. A sound by a team
 // mate is left out unless Team mates' sounds is on; an enemy's is drawn in the enemy's colour, one by nobody near in
 // white (colour_vision.h's palette with a colour vision mode on).
+//   - The alarm of an armed M-COM Station (Rush): the port's own code tells each call of its horn, in red for both sides.
 // Off (the default), each spawn costs one cvar read.
 
 #include <algorithm>
@@ -51,6 +52,7 @@ REXCVAR_DEFINE_BOOL(bf_sound_vis_gunfire, true, "BF1943", "Sound visualiser: gun
 REXCVAR_DEFINE_BOOL(bf_sound_vis_explosions, true, "BF1943", "Sound visualiser: explosions");
 REXCVAR_DEFINE_BOOL(bf_sound_vis_footsteps, true, "BF1943", "Sound visualiser: footsteps");
 REXCVAR_DEFINE_BOOL(bf_sound_vis_vehicles, true, "BF1943", "Sound visualiser: vehicles and aircraft");
+REXCVAR_DEFINE_BOOL(bf_sound_vis_alarms, true, "BF1943", "Sound visualiser: the alarm of an armed M-COM Station");
 REXCVAR_DEFINE_BOOL(bf_sound_vis_team, false, "BF1943", "Sound visualiser: team mates' sounds too");
 
 namespace bf1943 {
@@ -93,9 +95,10 @@ constexpr KindInfo kKinds[kKindCount] = {
     {200.0f, 2.2f, 8.0f},   // explosions
     {30.0f, 1.0f, 4.0f},    // footsteps
     {110.0f, 0.8f, 10.0f},  // vehicles and aircraft (renewed every tick while they move)
+    {150.0f, 1.3f, 4.0f},   // the alarm of an armed station (renewed with every call of its horn)
 };
 const char* KindName(Kind k, bool air) {
-  return k == kGunfire ? "gunfire" : k == kExplosion ? "an explosion" : k == kFootsteps ? "footsteps" : air ? "an aircraft" : "a vehicle";
+  return k == kGunfire ? "gunfire" : k == kExplosion ? "an explosion" : k == kFootsteps ? "footsteps" : k == kAlarm ? "an alarm" : air ? "an aircraft" : "a vehicle";
 }
 
 bool KindOn(Kind k) {
@@ -104,6 +107,7 @@ bool KindOn(Kind k) {
     case kExplosion: return REXCVAR_GET(bf_sound_vis_explosions);
     case kFootsteps: return REXCVAR_GET(bf_sound_vis_footsteps);
     case kVehicle: return REXCVAR_GET(bf_sound_vis_vehicles);
+    case kAlarm: return REXCVAR_GET(bf_sound_vis_alarms);
     default: return false;
   }
 }
@@ -147,7 +151,7 @@ void Note(Kind kind, const float at[3], bool air) {
     if (e.kind != kind) continue;
     const float ex = e.at[0] - at[0], ey = e.at[1] - at[1], ez = e.at[2] - at[2];
     if (ex * ex + ey * ey + ez * ez > merge2) continue;
-    std::copy(at, at + 3, e.at), e.when = now, e.air = air, e.team = -2;
+    std::copy(at, at + 3, e.at), e.when = now, e.air = air, e.team = kind == kAlarm ? -1 : -2;
     return;
   }
   if (g_events.size() >= kMax) {  // full: the oldest goes
@@ -155,8 +159,9 @@ void Note(Kind kind, const float at[3], bool air) {
                                    [](const Event& l, const Event& r) { return l.when < r.when; });
     g_events.erase(oldest);
   }
-  g_events.push_back(Event{kind, {at[0], at[1], at[2]}, now, air, -2});
+  g_events.push_back(Event{kind, {at[0], at[1], at[2]}, now, air, kind == kAlarm ? -1 : -2});
 }
+void NoteAlarm(const float at[3]) { Note(kAlarm, at); }
 
 void NoteMover(const float at[3], const float velocity[3], bool vehicle) {
   if (!On()) return;
@@ -236,6 +241,19 @@ void Symbol(ImDrawList* d, const Event& e, ImVec2 c, float s, ImU32 col, float a
       }
       break;
     }
+    case kAlarm: {  // a horn's call: a dot, and rings that go out from it to both sides
+      for (int pass = 0; pass < 2; ++pass) {
+        const ImU32 ink = pass ? col : out;
+        const float grow = pass ? 0.0f : 2.0f;
+        d->AddCircleFilled(c, s * 0.34f + grow * 0.5f, ink, 14);
+        for (const float r : {0.72f, 1.16f})
+          for (const float side : {0.0f, 3.1416f}) {
+            d->PathArcTo(c, s * r, side - 0.85f, side + 0.85f, 10);
+            d->PathStroke(ink, ImDrawFlags_None, line + grow);
+          }
+      }
+      break;
+    }
     default: break;
   }
 }
@@ -286,6 +304,7 @@ class Overlay final : public rex::ui::ImGuiDialog {
     const ImU32 white = IM_COL32(240, 240, 232, 235);
     const ImU32 enemy = cv::Im(cv::kEnemy, IM_COL32(240, 84, 64, 235));
     const ImU32 mate = cv::Im(cv::kFriendly, IM_COL32(110, 165, 245, 235));
+    const ImU32 alarm = IM_COL32(255, 74, 44, 245);  // as the lamp of an armed station burns, for either side
     // Far ones first, so a near one is drawn over them.
     std::sort(events.begin(), events.end(), [&](const Event& l, const Event& r) {
       return std::hypot(l.at[0] - cam[0], l.at[2] - cam[2]) > std::hypot(r.at[0] - cam[0], r.at[2] - cam[2]);
@@ -298,8 +317,10 @@ class Overlay final : public rex::ui::ImGuiDialog {
       const float angle = std::atan2(across, ahead);  // 0 ahead, positive to the right
       const float closeness = std::clamp(1.0f - flat / kKinds[e.kind].range, 0.0f, 1.0f);
       const float age = std::chrono::duration<float>(now - e.when).count() / kKinds[e.kind].life;
-      const float alpha = std::clamp((1.0f - age) * 1.6f, 0.0f, 1.0f) * (0.55f + 0.45f * closeness);
-      const ImU32 col = WithAlpha(e.team == 1 ? enemy : e.team == 0 ? mate : white, alpha);
+      // An alarm is what the round turns on: strong however far away, and it beats with the horn.
+      const float alpha = e.kind == kAlarm ? std::clamp(1.15f - age * 0.75f, 0.0f, 1.0f)
+                                           : std::clamp((1.0f - age) * 1.6f, 0.0f, 1.0f) * (0.55f + 0.45f * closeness);
+      const ImU32 col = WithAlpha(e.kind == kAlarm ? alarm : e.team == 1 ? enemy : e.team == 0 ? mate : white, alpha);
       const ImVec2 dir(std::sin(angle), -std::cos(angle));
       // The arc on the ring: wider and thicker the nearer.
       const float half = 0.10f + 0.12f * closeness, thick = unit * (2.5f + 4.0f * closeness);
@@ -308,7 +329,7 @@ class Overlay final : public rex::ui::ImGuiDialog {
       d->PathArcTo(centre, ring, angle - 1.5708f - half, angle - 1.5708f + half, 16);
       d->PathStroke(col, ImDrawFlags_None, thick);
       // The symbol just outside the ring.
-      const float s = unit * (9.0f + 6.0f * closeness);
+      const float s = unit * (9.0f + 6.0f * closeness) * (e.kind == kAlarm ? 1.35f - 0.25f * std::min(age * 3.0f, 1.0f) : 1.0f);
       const ImVec2 at(centre.x + dir.x * (ring + s + unit * 8.0f), centre.y + dir.y * (ring + s + unit * 8.0f));
       Symbol(d, e, at, s, col, alpha);
       // Well above or below (a plane, a floor up): a small chevron beside it, pointing up or down.

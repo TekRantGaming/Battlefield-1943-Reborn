@@ -561,11 +561,14 @@ def wait_for_memory(least=10 << 30, longest=1200):
 def wait_for_player(longest=3 * 3600):
     """Before a compiler starts: not while TekRantGaming plays on this PC (the tests' guard sees it and keeps the file
     player new, scripts/r2d/memory_guard.py), and not while a test measures what needs a quiet PC (scripts/r2d/weak.py
-    keeps the file measuring new, some minutes each time). BF_BUILD_WAITS=0 is for a build that others wait for, with few
+    keeps the file measuring new, some minutes each time). BF_TEST_BESIDE_PLAYER=1: beside a player too, on their word
+    of 31 December 2026, with few jobs. BF_BUILD_WAITS=0 is for a build that others wait for, with few
     jobs: it starts compilers beside a measurement as well."""
     global _notes
     _notes = _notes or os.path.join(str(bflib.main_root()), 'local', 'r2d')
     for name, most in (('player', longest), ('measuring', int(os.environ.get('BF_BUILD_WAITS', 900)))):
+        if name == 'player' and os.environ.get('BF_TEST_BESIDE_PLAYER') == '1':
+            continue
         end = time.time() + most
         while time.time() < end:
             try:

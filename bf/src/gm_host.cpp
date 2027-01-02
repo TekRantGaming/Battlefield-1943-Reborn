@@ -43,6 +43,8 @@
 #include "careers.h"
 #include "squads.h"         // the players' squad requests (docs/SQUADS.md)
 #include "ctf.h"  // Capture the Flag's state to every player (D322)
+#include "update.h"  // ours: IsNewerVersion
+#include <bf/reborn/rush.h>  // ours
 #include "port/weather_state_codec.h"  // the weather's fields in the world sync (WeatherSphere: LICENSE-WeatherSphere.md)
 #include "port/weather_presets.h"      // the weather's presets by category, and the climate part (WeatherSphere)
 #include "port/storm_wander.h"         // D522: a dynamic storm's intensity on a timer (WeatherSphere)
@@ -180,6 +182,10 @@ std::filesystem::path ExecutableDir();  // shader_prep.cpp
 const char* BfVersion();  // pipeline_upload.cpp
 int TickRate();           // tick_rate.cpp: the simulation rate this server runs at (bf_tick_rate)
 std::vector<std::string> RotationTitles();  // server_rotation.cpp: the maps in turn, by title
+std::string RotationNextTitle();            // ours, server_rotation.cpp: the map after this round
+std::string RotationMode();                 // ours, server_rotation.cpp: this round's mode for the server lists
+std::string RotationNeeds(bool flags);      // ours, server_rotation.cpp: the oldest game that knows all of the rotation
+bool RotationHasRush();                     // ours, server_rotation.cpp: some of the rotation's rounds are
 std::string CurrentMapTitle();              // server_rotation.cpp: the one running now
 int BotsPlaying();                          // bots.cpp: the bots on this server now (the browser's "(4) 0 / 24")
 struct MatchClock {  // match_rules.cpp: the match's rules and the round's clock
@@ -394,6 +400,7 @@ class HostFiles {
     std::lock_guard lock(mutex_);
     return notice_;
   }
+  static void WriteNow(const std::string& path, const std::string& text) { WriteWhole(path, text); }  // ours
 
  private:
   void Start() {
@@ -463,6 +470,14 @@ struct Player {
 
 class Host;
 
+// Ours: the round's mode for the server lists, and the oldest game that knows every map and mode of the rotation (empty: every
+// game). Never a newer one than this program: a test build whose number is not raised yet would send its own player away.
+std::string RoundMode() { return bf1943::ctf::On() ? "ctf" : bf1943::RotationMode(); }
+std::string GameNeeds() {
+  const std::string needs = bf1943::RotationNeeds(rex::cvar::GetFlagByName("bf_match_mode") == "ctf"), own = bf1943::BfVersion();
+  return bf1943::update::IsNewerVersion(needs, own) ? own : needs;
+}
+
 // One player's link to us.
 
 // The voice and text chat relay (the user, 19 Nov 2026: "the LAN host doesn't have text chat available to it"):
@@ -481,7 +496,8 @@ enum CommsKind { kCHello = 1, kCWelcome, kCState, kCChatRelay, kCChat, kCRoster,
                  // A carrier's drop key (ctf.cpp CarrierInput): his flag drops where he stands.
                  kCCtfDrop = 22,
                  // The use key at a flag (ctf.cpp CarrierInput): he takes a flag within reach.
-                 kCCtfTake = 23 };
+                 kCCtfTake = 23,
+                 kCRush = 24 };  // ours: Rush's round (bf/reborn/rush_state.h), to everyone
 constexpr size_t kChatMax = 200, kVoiceMax = 400;
 constexpr float kVoiceRange = 80.0f;
 
@@ -718,7 +734,7 @@ class Host {
   // original's own afternoon with its own tickets and time. Every match hosted from the game has its clock on ("CustomWorld"
   // above), also one whose host changed nothing: still there at 16:00 in clear weather, it counts as Classic.
   bool OriginalMatch() const {
-    if (REXCVAR_GET(bf_world_event) != 0 || REXCVAR_GET(bf_world_weather_system) || bf1943::ctf::On() ||
+    if (REXCVAR_GET(bf_world_event) != 0 || REXCVAR_GET(bf_world_weather_system) || bf1943::ctf::On() || bf::reborn::rush::on() ||
         REXCVAR_GET(bf_match_tickets) > 0 || REXCVAR_GET(bf_match_time_limit) > 0)
       return false;
     if (!CustomWorld()) return true;
@@ -1780,6 +1796,16 @@ class Host {
     ctf_sent = version, ctf_at = now;
     for (const CommsClient& c : comms) CommsSend(kCCtf, body, c.addr);
   }
+  // Ours: Rush the same way.
+  uint32_t rush_sent = 0;
+  Clock::time_point rush_at{};
+  void RushTick(Clock::time_point now) {
+    uint32_t version = 0;
+    const std::string body = bf::reborn::rush::host_body(&version);
+    if (body.empty() || comms.empty() || (version == rush_sent && now - rush_at < std::chrono::milliseconds(500))) return;
+    rush_sent = version, rush_at = now;
+    for (const CommsClient& c : comms) CommsSend(kCRush, body, c.addr);
+  }
 #include <bf/reborn/christmas_host.inc>  // ours: ChristmasWeather, ChristmasTick, ChristmasMusic
   void CommsTick(Clock::time_point now) {
     ReadRestartNotice(now);
@@ -1814,6 +1840,7 @@ class Host {
     }
     SquadsTick(now);
     CtfTick(now);
+    RushTick(now);       // ours
     ChristmasTick(now);  // ours
     if (!comms.empty() && now - roster_at > std::chrono::seconds(5)) {
       roster_at = now;
@@ -2111,18 +2138,21 @@ struct Status {
   bool listed = false;
   int players = 0;
   std::string round_time;  // ours: Reborn Operations' round that is played now, for the screen of the host's own join
+  std::string trouble;     // ours: why no map can be made (GmHostNoMap)
 };
 
+std::string StatusText(const Status& st) {
+  return fmt::format(
+      "{{\"state\": {}, \"gid\": {}, \"listed\": {}, \"address\": {}, \"reachable\": {}, \"players\": {}, \"map\": {}, "
+      "\"why\": {}, \"trouble\": {}, \"round_time\": {}, \"at\": {}}}",
+      JsonQuote(st.state), JsonQuote(st.gid), st.listed ? "true" : "false", JsonQuote(st.address), st.reachable,
+      st.players, JsonQuote(st.map), JsonQuote(st.why), JsonQuote(st.trouble), JsonQuote(st.round_time),
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
 void WriteStatus(const Status& st) {
   const std::string path = REXCVAR_GET(bf_gm_status_file);
   if (path.empty()) return;
-  const std::string json = fmt::format(
-      "{{\"state\": {}, \"gid\": {}, \"listed\": {}, \"address\": {}, \"reachable\": {}, \"players\": {}, \"map\": {}, "
-      "\"why\": {}, \"round_time\": {}, \"at\": {}}}",
-      JsonQuote(st.state), JsonQuote(st.gid), st.listed ? "true" : "false", JsonQuote(st.address), st.reachable,
-      st.players, JsonQuote(st.map), JsonQuote(st.why), JsonQuote(st.round_time),
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-  HostFiles::Get().Write(path, json);
+  HostFiles::Get().Write(path, StatusText(st));
 }
 
 #if defined(_WIN32)
@@ -2305,7 +2335,11 @@ void Serve() {
     // A customised world (1 Dec 2026, plasma.py world_is_custom): day and night or the weather system on, listed as
     // Reborn Operations, never as Classic. A status says so too once an admin's change has made it one.
     else if (host.CustomWorld()) reg += ", \"custom_world\": true";
-    if (bf1943::ctf::On()) reg += ", \"match_mode\": \"ctf\"";
+    if (const std::string mode = RoundMode(); !mode.empty()) reg += ", \"match_mode\": " + JsonQuote(mode);  // ours
+    if (const std::string needs = GameNeeds(); !needs.empty()) {  // ours: an older game does not know the map or its mode
+      reg += ", \"needs_version\": " + JsonQuote(needs);
+      REXLOG_INFO("BF GM host: this match is for games from version {} on", needs);
+    }
     bf1943::careers::WorldIs(host.OriginalMatch());
     reg += host.OriginalMatch() ? ", \"original_match\": true" : ", \"original_match\": false";
     // A host on one address of its own (tests) says where; one on every address is found by the backend.
@@ -2447,6 +2481,7 @@ void Serve() {
         titles = bf1943::RotationTitles();
         const auto it = std::find(titles.begin(), titles.end(), current);
         std::string upcoming = it == titles.end() ? "" : titles[size_t((it - titles.begin() + 1)) % titles.size()];
+        if (bf1943::RotationHasRush()) upcoming = bf1943::RotationNextTitle();  // ours: a map can come twice in a row there
         std::string names;
         for (const auto& n : host.PlayerNames()) names += (names.empty() ? "" : ", ") + JsonQuote(n);
         st.players = host.PlayerCount();
@@ -2460,11 +2495,12 @@ void Serve() {
                                host.world.event == 1 ? "true" : "false", host.world.event == 2 ? "true" : "false",
                                JsonQuote(host.RoundTime()), JsonQuote(host.world.next_time));
         }
+        const std::string mode = RoundMode();  // ours
         if (!link.Send(fmt::format("{{\"op\": \"status\", \"players\": {}, \"bots\": {}, \"map\": {}, \"next_map\": {}, "
                                    "\"names\": [{}]{}{}}}",
                                    st.players, bf1943::BotsPlaying(), JsonQuote(current), JsonQuote(upcoming), names,
                                    std::string(host.CustomWorld() ? ", \"custom_world\": true" : "") +
-                                       (bf1943::ctf::On() ? ", \"match_mode\": \"ctf\"" : bf1943::ctf::RotationHasRounds() ? ", \"match_mode\": \"conquest\"" : "") +
+                                       (mode.empty() ? std::string() : ", \"match_mode\": " + JsonQuote(mode)) +  // ours
                                        (host.OriginalMatch() ? "" : ", \"original_match\": false"),
                                    reborn))) {
           host.Note("backend link lost (status)");
@@ -2523,6 +2559,13 @@ void GmHostStart() {
     }
     std::thread(Serve).detach();
   });
+}
+
+// Ours: a server that ends, for this PC can make none of its maps (server_rotation.cpp). Here and now, not by the thread of the small files.
+void GmHostNoMap(const std::string& why, const std::string& trouble) {
+  Status st;
+  st.state = "no map", st.why = why, st.trouble = trouble;
+  if (const std::string path = REXCVAR_GET(bf_gm_status_file); !path.empty()) HostFiles::WriteNow(path, StatusText(st));
 }
 
 // A bot's chat line (bots.cpp), sent to those it is for by the host's thread at its next tick: channel 0 all, 1 the

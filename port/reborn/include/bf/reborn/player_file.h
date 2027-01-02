@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace bf::reborn
@@ -44,6 +45,12 @@ bool finish_player_files(std::chrono::milliseconds patience);
 // Here and now. The text takes this system's line ends, as a text file of the C library does. False: the file is as it
 // was, and the log says why (the first time).
 bool write_player_file(const std::filesystem::path &file, std::string_view text);
+
+// A finished file takes the place of another one, or of none, in one step. A scanner looks at what was just written, and nobody
+// can put it anywhere meanwhile: so it is tried for up to two seconds. False: `fresh` is still there, and `error` says why.
+bool put_in_place(const std::filesystem::path &fresh, const std::filesystem::path &file, std::error_code &error);
+// This program's number, for the name of such a file: two programs that use one folder write beside each other then.
+unsigned own_process();
 
 // The system writes what a file holds seconds later. A PC that loses its power in between keeps a file of the right size
 // that is full of zeros. Waits until the bytes are on the disk. False: the file could not be opened for that, as one that a

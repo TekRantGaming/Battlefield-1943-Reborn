@@ -44,18 +44,6 @@
 #include <utility>
 #include <vector>
 
-// The writer is Reborn's own copy of it (report.cpp has another, as private as this one).
-#define STB_IMAGE_WRITE_STATIC
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Weverything"
-#endif
-#include "third_party/stb/stb_image_write.h"
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-
 #include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_power.h>
 
@@ -72,12 +60,14 @@ namespace scene = bf::split::scene;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-constexpr auto kMustStand = 120s;  // a scene that has not come by then is given up
+constexpr auto kWaitedFor = 120s;  // for so long the loading screen waits for it; then the menu comes, and the scene as soon as it stands
+constexpr auto kMustStand = 600s;  // one that has not come by then never will
 constexpr auto kFade = 1400ms;     // from the menu's old backdrop to the scene
 constexpr auto kSettled = 200ms;   // the menu is up for as long before anything starts
 constexpr int kTries = 2;
-constexpr auto kPass = 43s;        // from the camera's stand to the first planes on their way to the sun
-constexpr double kRoomMb = 5000;   // free memory of the PC that it is started with; it takes about 3,000
+// Free memory of the PC that it is started with. It and its match took 2,800 at the most on Windows (1 January 2027), and a part of
+// that can wait on the disk. Everybody is to have the beach, so this only keeps a PC that is full already from standing still.
+constexpr double kRoomMb = 2500;
 
 std::mutex g_mutex; // of what follows
 std::condition_variable g_wake;
@@ -86,7 +76,7 @@ std::string g_trouble;
 bool g_ends = false;
 std::atomic<bool> g_want{false};    // the scene's program is to run
 std::atomic<bool> g_gave_up{false}; // it did not come, and is not tried again in this run
-std::atomic<bool> g_once{false};    // it is wanted for one picture alone
+std::atomic<bool> g_late{false};    // the menu does not wait for it any longer
 std::atomic<std::uint32_t> g_height{0};
 std::atomic<std::int64_t> g_started{0};                  // the running scene's start, in ticks of Clock
 std::atomic<double> g_expect{20}, g_took{0};             // seconds, from its start to its picture
@@ -95,6 +85,13 @@ constexpr const char *kKitWord = "BF_MENU_SCENE_KIT";
 
 double free_mb()
 {
+#if defined(BF_DEV_TOOLS)
+    // BF_DEV_MENU_SCENE_FREE=<MB>,<s> (tests): a full PC, which has room again after that many seconds.
+    static const std::string full = second_game::variable("BF_DEV_MENU_SCENE_FREE");
+    static const auto asked = Clock::now();
+    if (const auto comma = full.find(','); comma != std::string::npos && Clock::now() - asked < std::chrono::duration<double>(std::atof(full.c_str() + comma + 1)))
+        return std::atof(full.c_str());
+#endif
 #if defined(_WIN32)
     MEMORYSTATUSEX state{};
     state.dwLength = sizeof(state);
@@ -108,63 +105,11 @@ double free_mb()
 #endif
 }
 
-// ---- the picture that is kept ----
-
-// 1920 wide at most, in the scene's own program.
-void keep_still(const scene::Still &from, const fs::path &file)
-{
-    if (from.pixels.empty())
-    {
-        REXLOG_WARN("menu scene: this window's pictures cannot be kept");
-        return;
-    }
-    const std::uint32_t step = std::max(1u, (from.width + 1919) / 1920), width = from.width / step, height = from.height / step;
-    std::vector<std::uint8_t> rgb(std::size_t(width) * height * 3);
-    for (std::uint32_t y = 0; y < height; ++y)
-        for (std::uint32_t x = 0; x < width; ++x)
-        {
-            std::uint32_t sum[3] = {};
-            for (std::uint32_t k = 0; k < step * step; ++k)
-            {
-                const std::uint8_t *p = &from.pixels[(std::size_t(y * step + k / step) * from.width + x * step + k % step) * 4];
-                const std::uint32_t v = p[0] | p[1] << 8 | p[2] << 16 | std::uint32_t(p[3]) << 24;
-                for (int c = 0; c < 3; ++c)
-                    sum[c] += from.ten_bits ? (v >> (10 * c) & 0x3FF) >> 2 : v >> (8 * (from.bgra ? 2 - c : c)) & 0xFF;
-            }
-            for (int c = 0; c < 3; ++c)
-                rgb[(std::size_t(y) * width + x) * 3 + std::size_t(c)] = std::uint8_t(sum[c] / (step * step));
-        }
-    std::string jpg;
-    stbi_write_jpg_to_func([](void *to, void *data, int size) { static_cast<std::string *>(to)->append(static_cast<char *>(data), std::size_t(size)); },
-                           &jpg, int(width), int(height), 3, rgb.data(), 90);
-    fs::path part = file;
-    part += ".part";
-    {
-        std::ofstream out(part, std::ios::binary | std::ios::trunc);
-        out.write(jpg.data(), std::streamsize(jpg.size()));
-        if (jpg.empty() || !out)
-        {
-            REXLOG_WARN("menu scene: its picture could not be kept");
-            return;
-        }
-    }
-    std::error_code error;
-    fs::rename(part, file, error);
-    const bool kept = !error;
-    for (fs::directory_iterator it(file.parent_path(), error), end; !error && it != end; it.increment(error))
-        if (const std::string name = it->path().filename().string(); name.starts_with("still") && name.ends_with(".jpg") && it->path() != file)
-            fs::remove(it->path(), error);
-    REXLOG_INFO("menu scene: a picture kept, {} x {}, {} KB{}", width, height, jpg.size() / 1024, kept ? "" : ", but not in its place");
-}
-
 // ---- its map ----
 
 #include <bf/reborn/game/menu_scene_map.inc>
 
 // ---- its folder ----
-
-// One name for each set of words on the board; the ones before it are of no more use.
-fs::path still_in(const fs::path &in) { return in / ("still" + event_countdown::mark() + ".jpg"); }
 
 fs::path folder() { return fs::path(REXCVAR_GET(user_data_root)) / "menu_scene"; }
 
@@ -182,7 +127,7 @@ void write_settings(const fs::path &from, const fs::path &to, std::uint32_t heig
     static constexpr std::pair<const char *, const char *> kIts[] = {
         {"bf_music_volume", "0"}, {"bf_voices_volume", "0"}, {"bf_voiceover_volume", "0"}, {"bf_voice_volume", "0"},
         {"bf_menu_sounds", "false"}, {"bf_menu_music", "false"}, {"bf_voice_mode", "off"}, {"bf_discord_status", "false"},
-        {"bf_temporal", "off"}, {"native_x_renderer_frame_generation", "false"}, {"bf_menu_scene_mode", "off"},
+        {"bf_temporal", "off"}, {"native_x_renderer_frame_generation", "false"},
         {"bf_performance_metrics", "off"}, {"bf_master_volume", "0"}};
     for (const auto &[key, value] : kIts)
         now[std::string("cvar.") + key] = value;
@@ -206,6 +151,14 @@ bool start_it(std::uint32_t height, std::string *why)
     const fs::path from = REXCVAR_GET(user_data_root), to = folder();
     std::error_code error;
     fs::create_directories(to, error);
+    // Up to 0.4.9.1 a picture of it was kept here.
+    std::error_code none;
+    for (fs::directory_iterator it(to, none), end; !none && it != end; it.increment(none))
+        if (const std::string name = it->path().filename().string(); name.starts_with("still") && name.ends_with(".jpg"))
+        {
+            std::error_code gone;
+            fs::remove(it->path(), gone);
+        }
     if (error)
         return *why = "no folder for it: " + error.message(), false;
     second_game::lend_cache(REXCVAR_GET(cache_root), to / "cache");
@@ -341,20 +294,19 @@ void keep()
             else if (!stood && ready())
             {
                 stood = true, stood_at = now;
+                g_late.store(false);
                 g_took.store(std::chrono::duration<double>(now - started).count());
                 note_lent();
                 REXLOG_INFO("menu scene: it stands, {:.1f} s after its start", std::chrono::duration<double>(now - started).count());
             }
-            else if (stood && g_once.load() && now - stood_at > kPass + 6s)
+            else if (!stood && now - started > kWaitedFor && !g_late.exchange(true))
             {
-                end_it();
-                REXLOG_INFO("menu scene: its picture is made, ended");
-                g_gave_up.store(true);
+                REXLOG_WARN("menu scene: not there after two minutes; the menu comes without it, and it goes on loading");
             }
             else if (!stood && now - started > kMustStand)
             {
                 end_it();
-                trouble = "it did not come within two minutes";
+                trouble = "it did not come within ten minutes";
                 tries = kTries;             // nobody waits for that twice
                 g_took.store(std::chrono::duration<double>(now - started).count());
             }
@@ -366,7 +318,9 @@ void keep()
             lent = lent || lent_before() || second_game::unpacked(REXCVAR_GET(cache_root));
             if (lent && now - wanted_since > kSettled && free_mb() < kRoomMb)
             {
-                trouble = "too little free memory for it, " + std::to_string(int(free_mb())) + " MB";
+                if (!g_late.exchange(true))
+                    REXLOG_WARN("menu scene: only {} MB of the PC's memory are free; it comes as soon as there are {}", int(free_mb()), int(kRoomMb));
+                again = now + 5s;
             }
             else if (lent && now - wanted_since > kSettled)
             {
@@ -374,8 +328,11 @@ void keep()
                 started = now;
                 g_started.store(now.time_since_epoch().count());
                 ++tries;
+                const scene::Card card = scene::card();
                 if (start_it(g_height.load(), &trouble))
-                    REXLOG_INFO("menu scene: started, program {}", scene::link()->second_pid());
+                    REXLOG_INFO("menu scene: started, program {}; {} MB of the PC's {} are free, {} threads, a card {} with {} MB{}", scene::link()->second_pid(),
+                                int(free_mb()), SDL_GetSystemRAM(), SDL_GetNumLogicalCPUCores(), card.own ? "of its own" : "of the processor", card.memory >> 20,
+                                on_battery() ? ", on battery" : "");
             }
         }
         if (!trouble.empty())
@@ -423,26 +380,6 @@ void tell_ready()
 {
     REXLOG_INFO("menu scene: ready");
     scene::tell_ready();
-    static const fs::path file = still_in(REXCVAR_GET(user_data_root));
-    // The numbers on the board are gone for it: they would stand still.
-    static constexpr auto ask = [] {
-        event_countdown::numbers(false);
-        std::this_thread::sleep_for(150ms);
-        scene::ask_still([](scene::Still still) {
-            event_countdown::numbers(true);
-            std::thread([still = std::move(still)] { keep_still(still, file); }).detach();
-        });
-        std::this_thread::sleep_for(1s);
-        event_countdown::numbers(true); // no picture came
-    };
-    std::thread([] {
-        std::error_code error;
-        std::this_thread::sleep_for(2s);
-        if (!fs::exists(file, error))
-            ask();
-        std::this_thread::sleep_for(kPass - 2s);
-        ask();
-    }).detach();
 }
 
 fs::path stands_file(bool anew)
@@ -484,17 +421,7 @@ bool never()
 }
 } // namespace
 
-// With split screen on two games run already. A third beside them, as long as no match is on, only where there is much room.
-static bool split_leaves_none()
-{
-    static const bool roomy = [] {
-        const scene::Card card = scene::card();
-        return card.own && card.memory > 10'000'000'000ull && SDL_GetSystemRAM() > 24'000 && SDL_GetNumLogicalCPUCores() >= 12;
-    }();
-    return split_screen::first() && !roomy;
-}
-
-bool expected() { return !never() && !g_gave_up.load() && !split_leaves_none(); }
+bool expected() { return !never() && !g_gave_up.load() && !g_late.load(); }
 bool refused() { return scene::refused(); }
 bool stands() { return scene::alive() && ready(); }
 double took() { return g_took.exchange(0); }
@@ -520,13 +447,7 @@ void look(const Now &now)
 {
     if (never())
         return;
-    // For the picture alone it comes once, and shows itself meanwhile.
-    std::error_code error;
-    static bool once = false, asked = false;
-    if (now.kind == Kind::kStill && !asked)
-        asked = true, once = !fs::exists(still(), error);
-    g_once.store(now.kind != Kind::kLive);
-    const bool may = (now.kind == Kind::kLive || (now.kind == Kind::kStill && once)) && now.in_menus && !split_leaves_none();
+    const bool may = now.in_menus && !refused();
     g_kit.store(now.kit, std::memory_order_relaxed);
     if (bf::split::Link *const link = scene::link())
         link->block()->sound.store(std::uint32_t(std::clamp(now.sound, 0.0f, 100.0f))), link->block()->resting.store(now.resting);
@@ -584,8 +505,6 @@ std::string trouble()
 
 bool runs() { return scene::alive(); }
 
-fs::path still() { return still_in(folder()); }
-
 bool on_battery()
 {
 #if defined(BF_DEV_TOOLS)
@@ -608,31 +527,6 @@ bool window_in_front()
 #else
     return g_front.load(std::memory_order_relaxed);
 #endif
-}
-
-Kind for_this_pc()
-{
-    const scene::Card card = scene::card();
-    if (!card.memory)
-        return Kind::kStill; // no window has a picture yet
-    static const Kind kind = [&card] {
-#if defined(BF_DEV_TOOLS)
-        // BF_DEV_MENU_SCENE_PC=still or off (tests): as on a weaker PC.
-        if (const std::string as = second_game::variable("BF_DEV_MENU_SCENE_PC"); !as.empty())
-            return as == "still" ? Kind::kStill : as == "off" ? Kind::kOff : Kind::kLive;
-#endif
-        const int memory = SDL_GetSystemRAM(), threads = SDL_GetNumLogicalCPUCores();
-        const SDL_PowerState power = SDL_GetPowerInfo(nullptr, nullptr);
-        // A second game beside the menu: a card with 8 GB of its own, 16 GB in the PC, eight threads, and no battery to drain.
-        // The memory's sizes are a little under their names.
-        const bool live = card.own && card.memory > 7'000'000'000ull && memory > 15'000 && threads >= 8 && power != SDL_POWERSTATE_ON_BATTERY;
-        const Kind out = live ? Kind::kLive : memory > 11'000 && threads >= 6 ? Kind::kStill : Kind::kOff;
-        REXLOG_INFO("menu scene: {} for this PC: a card {} with {} MB, {} MB in the PC, {} threads{}",
-                    out == Kind::kLive ? "live" : out == Kind::kStill ? "a still picture" : "nothing", card.own ? "of its own" : "of the processor",
-                    card.memory >> 20, memory, threads, power == SDL_POWERSTATE_ON_BATTERY ? ", on battery" : "");
-        return out;
-    }();
-    return kind;
 }
 
 } // namespace bf::reborn::menu_scene

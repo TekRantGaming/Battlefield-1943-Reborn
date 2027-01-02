@@ -82,13 +82,14 @@ SERVER = [
     ('description', 'words, 200 characters at most', 'A line about the server, under its name.'),
     ('port', '1024 to 65535', 'UDP. Each server has its own. Open it in the firewall and forward it in the router.'),
     ('maps', 'a list of the maps below', 'What the server plays, in this order. Any mix of maps and modes.'),
-    ('max_players', '2 to 24, 32 or 64', 'Places on the server, bots counted. Large Conquest always has 64.'),
+    ('max_players', '2 to 24, 32 or 64', 'Places on the server, bots counted. Large Conquest always has 64. Rush has 32, or 64 beside Large Conquest.'),
     ('bots', '0 to max_players', 'Bots that play. They leave their places as players join.'),
     ('bots_total', '0 to max_players', 'Players and bots together at most this many while bots play. 0: the bots fill the server.'),
     ('bots_skill', '0 recruit, 1 regular, 2 veteran, 3 elite', 'How good the bots are.'),
     ('tickets', '"auto", "map" or 1 to 9999', 'Tickets of a team at the start of a round. auto: more on a server for more players. map: the map\'s own.'),
-    ('time_limit', '0 to 600', 'Minutes until a round ends by its time. 0: no limit.'),
+    ('time_limit', '0 to 600', 'Minutes until a round ends by its time. 0: no limit. In Rush the defenders win then.'),
     ('ctf_captures', '1 to 99', 'Capture the Flag: the captures that win a round.'),
+    ('rush_tickets', '0, or 10 to 999', 'Rush: the tickets of the attackers at the start and after each base. 0: 75, and 150 on a server with 64 places. The defenders need none.'),
     ('round_end_delay', '15 to 300', 'Seconds between the end of a round and the next map.'),
     ('event', '"" Classic, or "reborn_ops" Reborn Operations', 'Classic is the original game\'s daytime. Reborn Operations has night, dawn and weather.'),
     ('times', 'a list of "night", "dawn" and "plain"', 'Reborn Operations: the hours it plays. plain is the original daytime.'),
@@ -205,9 +206,12 @@ def notes(raw, used, maps, regions):
                 if not same(value, u['port']):
                     twice = 'server %d has it already' % seen[value] if value in seen else 'it can be 1024 to 65535 and none of the manager\'s own'
                     out.append('%s: "port" is %s, and %s. %d is used.' % (who, say(value), twice, u['port']))
-            elif key == 'max_players' and u['max_players'] == 64 and any(m == 'large' for m in u['maps']):
+            elif key == 'max_players' and u['max_players'] == 64 and any(m == 'large' or m.endswith('-large') for m in u['maps']):
                 if not same(value, 64):
                     out.append('%s: "max_players" is %s, and Large Conquest always has 64. 64 is used.' % (who, say(value)))
+            elif key == 'max_players' and u['max_players'] == 32 and any(m.endswith('-rush') for m in u['maps']):
+                if not same(value, 32):
+                    out.append('%s: "max_players" is %s, and a server with Rush has 32. 32 is used.' % (who, say(value)))
             elif key in ('bots', 'bots_total') and isinstance(value, int) and value > u['max_players']:
                 out.append('%s: "%s" is %d, more than the server\'s %d places. %d is used.' % (who, key, value, u['max_players'], u[key]))
             elif key == 'times':

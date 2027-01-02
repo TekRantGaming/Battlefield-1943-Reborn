@@ -78,7 +78,7 @@ bool note_whole(const fs::path &note, const std::vector<fs::path> &files)
     return false;
 }
 
-bool note_level(const fs::path &archive)
+bool note_level(const fs::path &archive, const std::vector<fs::path> &others)
 {
     std::vector<fs::path> files;
     std::error_code error;
@@ -86,38 +86,58 @@ bool note_level(const fs::path &archive)
         if (at->path().extension() == ".fbrb")
             files.push_back(at->path());
     std::sort(files.begin(), files.end());
+    files.insert(files.end(), others.begin(), others.end());
     return note_whole(note_of(archive), files);
 }
 
-bool still_whole(const fs::path &note)
+namespace
+{
+
+// `all`: the rest is looked at too once one of them is broken.
+std::optional<Looked> look_at(const fs::path &note, bool all)
 {
     std::ifstream in(note, std::ios::binary);
     std::string text(std::istreambuf_iterator<char>(in), {});
     std::erase(text, '\r');
     if (!text.ends_with(kEnd) || text.size() == kEnd.size())
-        return false;
+        return std::nullopt;
+    Looked out;
     std::string_view rest(text);
     rest.remove_suffix(kEnd.size());
-    while (!rest.empty())
+    while (!rest.empty() && (all || out.broken.empty()))
     {
         const std::string_view line = rest.substr(0, rest.find('\n'));
         rest.remove_prefix(std::min(line.size() + 1, rest.size()));
         const std::size_t name = line.find(' ', line.find(' ') + 1);
         if (name == std::string_view::npos)
-            return false;
-        const fs::path file = note.parent_path() / fs::path(std::u8string(line.begin() + name + 1, line.end()));
+            return std::nullopt;
+        const fs::path file = (note.parent_path() / fs::path(std::u8string(line.begin() + name + 1, line.end()))).lexically_normal();
+        out.named.push_back(file);
         // The size first: it costs nothing.
         std::error_code error;
         if (std::to_string(fs::file_size(file, error)) != line.substr(0, line.find(' ')) || error ||
             words_of(file) != line.substr(0, name))
-            return false;
+            out.broken.push_back(file);
     }
-    return true;
+    return out;
+}
+
+} // namespace
+
+bool still_whole(const fs::path &note)
+{
+    const std::optional<Looked> looked = look_at(note, false);
+    return looked && looked->broken.empty();
 }
 
 bool level_whole(const fs::path &archive)
 {
     return still_whole(note_of(archive));
+}
+
+std::optional<Looked> look_at_level(const fs::path &archive)
+{
+    return look_at(note_of(archive), true);
 }
 
 } // namespace bf::reborn

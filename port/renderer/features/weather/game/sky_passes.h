@@ -85,6 +85,8 @@ class SkyPasses {
   bool ready() const { return load_state_ > 0; }
   bool sky_on() const { return sky_on_; }
   bool fog_on() const { return fog_on_; }
+  // The fog and the air's haze lie under the things one can see through, and not over them.
+  bool fog_first() const { return fog_on_ && fog_first_; }
   // The game's own sky is left out of its draws.
   bool hides_game_sky() const { return sky_on_ && (settings_.sky_debug == 0 || settings_.sky_debug >= 7); }
   // The world's depth before the weapon's is wanted: by the fog and the lens, and by what falls (as the frame before had
@@ -160,7 +162,7 @@ class SkyPasses {
   WeatherSettings settings_;
   World* world_ = nullptr;
   api::WorldState now_;
-  bool sky_on_ = false, fog_on_ = false;
+  bool sky_on_ = false, fog_on_ = false, fog_first_ = false;
   float cycle_dark_ = 0.0f, grass_white_ = 0.0f;
   OutdoorLight light_;
 

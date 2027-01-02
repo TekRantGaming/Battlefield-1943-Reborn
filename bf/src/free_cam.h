@@ -13,6 +13,8 @@ uint32_t Client();
 bool Active();
 bool Wanted();
 void Set(bool on);
+// Ours: the flying camera at a place, looking a way (radians: yaw from +z towards +x, pitch up). Any thread.
+void Put(const float place[3], float yaw, float pitch);
 // The game's HUD and every overlay of ours hidden while our menus and the F9 panel are closed. Any thread.
 bool HideUi();
 void SetHideUi(bool hide);

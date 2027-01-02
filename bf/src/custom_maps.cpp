@@ -41,10 +41,19 @@
 #include <cctype>
 
 #include <fmt/format.h>
+#include <xxhash.h>  // ours
 #include <bf/reborn/air_levels.h>   // ours
+#include <bf/reborn/arran_layout.h>  // ours: the Isle of Arran
+#include <bf/reborn/game/arran_land.h>  // ours: its land, and the program's one copy of it
 #include <bf/reborn/game/large_objects.h>  // ours: Large Conquest's level
+#include <bf/reborn/game_files.h>  // ours: whole_game_file
 #include <bf/reborn/large_conquest.h>
+#include <bf/reborn/sides.h>  // ours: the British and the Germans
+#include <bf/reborn/level_making.h>  // ours
 #include <bf/reborn/game/map_picture.h>  // ours
+#include <bf/reborn/rush_sound.h>  // ours: what Rush's stations sound like
+#include <bf/reborn/rush_layout.h>  // ours
+#include <bf/reborn/rush_station.h>  // ours: the M-COM Stations
 #include <bf/reborn/whole_files.h>  // ours: note_level
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -535,6 +544,10 @@ std::string RoadDecalFrom(const Map& m);  // below: the level a road decal is ta
 // BuildRenamedLevel's change to the base level's entries, on the thread building it (null: none).
 thread_local const EntryEdit* g_entry_edit = nullptr;
 thread_local const LevelChange* g_level_change = nullptr;  // ours: and to the level itself
+struct Changes {  // ours: both for one build, however it ends: the next map on this thread is another one
+  Changes(const EntryEdit* edit, const LevelChange* change) { g_entry_edit = edit, g_level_change = change; }
+  ~Changes() { g_entry_edit = nullptr, g_level_change = nullptr; }
+};
 bool Build(const Map& m, const fs::path& out) {
   const auto start = std::chrono::steady_clock::now();
   const BaseLevel* base = FindBaseLevel(m.base);
@@ -542,14 +555,17 @@ bool Build(const Map& m, const fs::path& out) {
     REXLOG_ERROR("BF custom maps: {} starts from \"{}\", which is not one of the four levels", m.id, m.base);
     return false;
   }
+  bf::reborn::level_making::part(bf::reborn::level_making::Part::reading);  // ours: for the page that waits
   // Only what a map places comes from another level: Wake Island Frozen has nothing from the other three.
-  const bool alone = m.objects.empty() && m.vehicles.empty() && m.flags.empty() && RoadDecalFrom(m).empty();
+  const bool alone = g_level_change || m.objects.empty() && m.vehicles.empty() && m.flags.empty() && RoadDecalFrom(m).empty();
   auto lv = LoadLevels(true, !alone ? std::string() : g_level_change ? std::string(base->folder) + " " + g_level_change->from : std::string(base->folder));
   LevelData* bl = LevelNamed(*lv, base->folder);
   if (!bl || !lv->ok) {
     REXLOG_ERROR("BF custom maps: the game's level archives could not be read");
     return false;
   }
+  if (g_level_change && g_level_change->first && !g_level_change->first(bl->archive, bl->level)) return false;  // ours
+  bf::reborn::level_making::part(bf::reborn::level_making::Part::bases);  // ours
   // Its folder: custom_<id>, or the map's second name (IdOfFolder); the level's names and ids follow it.
   const std::string folder = Lower(out.parent_path().filename().string()), space = folder, base_folder = base->folder;
   std::string level_name = LevelOfFolder(folder), level_id = "Custom_" + folder.substr(7);
@@ -1030,6 +1046,7 @@ bool Build(const Map& m, const fs::path& out) {
       return false;
     }
   }
+  if (g_level_change && g_level_change->after && !g_level_change->after(P, space)) return false;  // ours
 
   // ---- the archive: the base level's entries, our level, what the objects need from the other levels.
   std::vector<OutEntry> entries;
@@ -1203,7 +1220,11 @@ bool Build(const Map& m, const fs::path& out) {
     }
     brought += need.size();
   }
-  if (!WriteArchive(out, entries)) {
+  if (g_level_change && g_level_change->finish &&  // ours
+      !g_level_change->finish(entries, folder, [&]() -> const Archive& { LoadCommonData(*lv); return lv->common; }))
+    return false;
+  bf::reborn::level_making::part(bf::reborn::level_making::Part::packing);  // ours
+  if (!WriteArchive(out, entries, g_level_change && g_level_change->pieces)) {
     REXLOG_ERROR("BF custom maps: {} could not be written", out.string());
     return false;
   }
@@ -1603,8 +1624,10 @@ bool BuildMapLevel(const fs::path& out, bool stand_in) {
   }
   if (!Build(m, out) || !BuildTerrain(m, out.parent_path() / "terrain-00.fbrb"))
     return stand_in && BuildStandIn(id, base, out, TR("Your game could not build the map from its game files."));
-  bf::reborn::note_level(out);  // ours: what the archives are, for whoever opens them (level_variants.cpp)
-  std::ofstream(stamp_file, std::ios::trunc) << stamp;
+  // Ours: what the archives are, for whoever opens them (level_variants.cpp). What the disk did not take is in memory now: no stamp
+  // then, for what lies there is an older one.
+  if (!bf::reborn::level_making::kept(out) && !bf::reborn::level_making::kept(out.parent_path() / "terrain-00.fbrb") && bf::reborn::note_level(out))
+    std::ofstream(stamp_file, std::ios::trunc) << stamp;
   std::lock_guard lock(g_mutex);
   g_loaded = id;
   return true;
@@ -2477,15 +2500,52 @@ bool BuildRenamedLevel(const std::string& base_folder, const fs::path& out, cons
   m.id = m.name = Lower(out.parent_path().filename().string()), m.base = base_folder;
   std::error_code ec;
   fs::create_directories(out.parent_path(), ec);
-  g_entry_edit = edit ? &edit : nullptr, g_level_change = change;
-  const bool ok = Build(m, out);
-  g_entry_edit = nullptr, g_level_change = nullptr;
-  return ok;
+  const Changes these(edit ? &edit : nullptr, change);
+  return Build(m, out);
+}
+
+// Ours.
+std::string StandInFor(const LevelVariant& level, const std::string& reason) {
+  const fs::path archive = VariantArchive(level.folder);
+  std::vector<std::string> bases{level.base_folder};
+  for (const BaseLevel& b : BaseLevels())
+    if (level.base_folder != std::string_view(b.folder)) bases.push_back(b.folder);
+  const bf::reborn::level_making::InMemory in_memory;
+  for (const std::string& base : bases) {
+    // Its ground and its level are read by the game in the same load. The one that is broken may be the reason for all this.
+    if (!bf::reborn::whole_game_file(LevelsDir() / base / "reduced-level-00.fbrb") || !bf::reborn::whole_game_file(LevelsDir() / base / "terrain-00.fbrb")) continue;
+    bool good = false;
+    try {
+      good = BuildRenamedLevel(base, archive);
+    } catch (const std::exception& e) {
+      REXLOG_ERROR("BF level variants: {}: {} cannot stand in for it: {}", level.folder, base, e.what());
+    }
+    if (!good) continue;
+    REXLOG_ERROR("BF level variants: {} cannot be played here ({}): {} stands in for it, so that the load completes{}", level.folder, reason, base,
+                 REXCVAR_GET(server) ? "" : ", and the game leaves the match");
+    std::lock_guard lock(g_mutex);
+    g_missing = {level.folder, {}, level.folder};
+    g_loaded.clear();
+    return base;
+  }
+  REXLOG_ERROR("BF level variants: {} cannot be played here ({}), and none of the game's levels is whole", level.folder, reason);
+  return {};
 }
 
 bool WriteTexturePicture(const std::vector<uint8_t>& res, const fs::path& out);  // ours: shader_prep.cpp
+bool DrawFromLevel(const fs::path& archive, const fs::path& picture) {
+  Archive level;
+  if (!level.Load(archive)) return false;
+  for (const Entry& e : level.entries)
+    if (const std::string name = Lower(e.name); name.starts_with("textures/ui/minimap/beach/") && name.ends_with(".res"))
+      return WriteTexturePicture(level.Bytes(e), picture);
+  return false;
+}
+
 #include <bf/reborn/game/air_levels.inc>  // ours: Air Superiority on the islands
 #include <bf/reborn/game/large_conquest.inc>  // ours: Large Conquest
+#include <bf/reborn/game/rush_level.inc>  // ours: Rush
+#include <bf/reborn/game/arran_level.inc>  // ours: the Isle of Arran's two Conquests
 
 MissingMapNote TakeMissingMap() {
   std::lock_guard lock(g_mutex);

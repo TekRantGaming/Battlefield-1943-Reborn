@@ -38,7 +38,11 @@ template <class T> void turn_square(std::vector<T> &v, int n, int turns, bool ce
     for (; turns > 0; --turns)
     {
         std::vector<T> to(v.size());
-        for (int r = 0; r < n; ++r) for (int c = 0; c < n; ++c) to[size_t(r) * n + c] = v[size_t(c) * n + (cells ? n - 1 - r : std::min(n - r, n - 1))];
+        constexpr int B = 64; // in blocks: a whole column of a large square at a time leaves the processor's memory at every step
+        for (int r0 = 0; r0 < n; r0 += B)
+            for (int c0 = 0; c0 < n; c0 += B)
+                for (int r = r0; r < std::min(n, r0 + B); ++r)
+                    for (int c = c0; c < std::min(n, c0 + B); ++c) to[size_t(r) * n + c] = v[size_t(c) * n + (cells ? n - 1 - r : std::min(n - r, n - 1))];
         v.swap(to);
     }
 }
@@ -369,12 +373,25 @@ struct Shore
             }
             a.swap(only);
         }
+        measure(a);
+    }
+    // Of a land of our own, by its heights.
+    void make(const std::vector<uint16_t> &h)
+    {
+        std::vector<double> a(size_t(N) * N, 1e12);
+        const int sea = int(kWater / kUnit);
+        for (size_t k = 0; k < h.size(); ++k) if (h[k] > sea) a[k / 2048 / S * N + k % 2048 / S] = 0;
+        measure(a);
+    }
+    void measure(std::vector<double> &a) // 0 where land is: how far the others are from it
+    {
         std::vector<double> l(N);
         for (int r = 0; r < N; ++r) { std::copy_n(&a[size_t(r) * N], N, l.begin()), line(l), std::copy(l.begin(), l.end(), &a[size_t(r) * N]); }
         for (int c = 0; c < N; ++c) { for (int r = 0; r < N; ++r) l[r] = a[size_t(r) * N + c]; line(l); for (int r = 0; r < N; ++r) a[size_t(r) * N + c] = l[r]; }
         d.resize(a.size());
         for (size_t k = 0; k < a.size(); ++k) d[k] = float(std::sqrt(a[k]) * S);
     }
+    void none() { d.assign(size_t(N) * N, 1e6f); } // no land of it anywhere
     // At a place of the new ground, 0 to 2,048 m.
     double at(double x, double z) const
     {
@@ -415,14 +432,15 @@ struct Sea
     struct Part { int of, x, z; bool small_one; Shore shore; double mid_x = 0, mid_z = 0, round = 0; }; // `round`: of a piece that is cut out
     static constexpr int N = Ground::N;
     std::vector<Ground> g;       // turned as their islands are
-    const Layout &places = Layout::the();
+    const Layout &places;
     std::vector<Part> part;      // the islands, then the layout's pieces
+    std::vector<Shore> lenders;  // where the three islands would have their land, on a sea without them (Layout::alone)
     std::vector<uint16_t> h;
     std::vector<uint8_t> owner;  // which part, 255: the open sea
     lvl::Archive base;
 
     static bool inside(int v, int n) { return v >= 0 && v < n; }
-    explicit Sea(const std::filesystem::path &levels) : g(kIslands), h(size_t(N) * N), owner(size_t(N) * N)
+    explicit Sea(const std::filesystem::path &levels, const Layout &layout = Layout::the()) : g(kIslands), places(layout), h(size_t(N) * N), owner(size_t(N) * N)
     {
         for (int i = 0; i < kIslands; ++i)
         {
@@ -431,7 +449,17 @@ struct Sea
             g[i].field = pick(a, "heightfield-000.res"), g[i].visual = pick(a, ".visual.res"), g[i].material = pick(a, "-materialmap.res"), g[i].atlas = pick(a, ".masktileatlas.res");
             g[i].read_field(), g[i].read_visual(), g[i].read_material(), g[i].turn(kLayout[i].turn);
             part.push_back({i, kLayout[i].x, kLayout[i].z, false, {}}), part.back().shore.make(g[i], kLayout[i]);
+            if (places.alone) lenders.push_back(part.back().shore), part.back().shore.none();
             if (i == 0) base = std::move(a);
+        }
+        if (places.land)
+        {
+            h = places.land->heights();
+            need(places.alone && h.size() == size_t(N) * N, "a land of our own is not as it has to be");
+            shape();
+            part.push_back({0, 0, 0, true, {}}), part.back().shore.make(h);
+            for (int r = 0; r < N; ++r) for (int c = 0; c < N; ++c) owner[size_t(r) * N + c] = part.back().shore.at(c + .5, r + .5) < reach(kIslands) + 10 ? uint8_t(kIslands) : 255;
+            return;
         }
         for (const Piece &p : places.pieces)
         {
@@ -448,7 +476,7 @@ struct Sea
             {
                 double y = floor, small_y = 0, nearest = 1e9;
                 int who = 0;
-                for (int i = 0; i < int(part.size()); ++i)
+                for (int i = places.alone ? kIslands : 0; i < int(part.size()); ++i)
                 {
                     const Part &p = part[size_t(i)];
                     const double d = p.shore.at(c + .5, r + .5);
@@ -653,6 +681,17 @@ struct Sea
         const uint16_t *p = &h[size_t(r) * N + c];
         return ((p[0] * (1 - s) + p[1] * s) * (1 - t) + (p[N] * (1 - s) + p[N + 1] * s) * t) * kUnit;
     }
+    // The ground of one of the three islands where it lies in Large Conquest, whether it is part of this sea or not.
+    double lent(double x, double z) const
+    {
+        if (!places.alone) return height(x, z);
+        size_t of = 0;
+        for (size_t i = 1; i < lenders.size(); ++i) if (lenders[i].at(x + 1024, z + 1024) < lenders[of].at(x + 1024, z + 1024)) of = i;
+        const double u = std::clamp(x + 1024 - kLayout[of].x, 0.0, N - 1.001), v = std::clamp(z + 1024 - kLayout[of].z, 0.0, N - 1.001);
+        const int c = int(u), r = int(v);
+        const double s = u - c, t = v - r;
+        return ((g[of].height(c, r) * (1 - s) + g[of].height(c + 1, r) * s) * (1 - t) + (g[of].height(c, r + 1) * (1 - s) + g[of].height(c + 1, r + 1) * s) * t + kLayout[of].up) * kUnit;
+    }
     double shore(double x, double z, bool small_ones = true) const // how far the nearest land is
     {
         double d = 1e9;
@@ -664,7 +703,71 @@ struct Sea
 // Our own roads, marks and floors, in the way of the game's: strips on the ground with a picture, which keep the undergrowth
 // away. `p`: 0 for the near view, 1 for the far one.
 inline constexpr double kDeep = 13; // metres of water, below which no sand of ours is seen
-inline void lay_strips(const Sea &sea, const std::vector<Sea::Part> &part, int p, Ground::Decals &all)
+
+// The sea map has the ground of Wake Island alone and none of the pictures of the others' ground. A road that came with a piece of
+// another island takes Wake Island's picture of the same kind: without one it would be white.
+inline void wear_wake(const Ground &wake, Ground::Decals &all)
+{
+    static const std::string kOthers[] = {"/guadal_canal_", "/iwo_jima_"};
+    for (Ground::Decal &d : all.list)
+        for (const std::string &other : kOthers)
+        {
+            const std::string name = lvl::Lower(d.names[0]);
+            const size_t at = name.find(other);
+            if (at == std::string::npos) continue;
+            const std::string end = "/wake_" + name.substr(at + other.size());
+            const auto same = std::find_if(wake.part[0].list.begin(), wake.part[0].list.end(), [&](const Ground::Decal &w) {
+                const std::string n = lvl::Lower(w.names[0]);
+                return n.size() >= end.size() && n.compare(n.size() - end.size(), end.size(), end) == 0;
+            });
+            need(same != wake.part[0].list.end(), "a road that Wake Island has no picture for");
+            for (int k = 0; k < 3; ++k) d.names[k] = same->names[k];
+            break;
+        }
+}
+struct Corner { double x, z, u, v, thick; };
+// A sheet of corners over the ground, `across` of them in each row, as the game's flat roads are.
+inline void lay_sheet(const Sea &sea, const Ground::Decal *kind, const std::vector<Corner> &q, size_t across, Ground::Decals &all)
+{
+    need(kind != nullptr, "a strip of an unknown kind");
+    const uint32_t from = uint32_t(all.vertices.size() / 28);
+    for (const Corner &c : q)
+    {
+        uint8_t w[28];
+        setf(w, float(c.x)), setf(w + 4, float(sea.height(c.x, c.z) + .03)), setf(w + 8, float(c.z)), setf(w + 12, float(c.u)), setf(w + 16, float(c.v));
+        // (1 is 0x3C00 as a half; between, rounded to the table's tenth bit)
+        const double t = std::clamp(c.thick, 0.0, 1.0);
+        uint32_t half = 0;
+        if (t > 6.2e-5) { int e; const double m = std::frexp(t, &e); half = uint32_t((e - 1 + 15) << 10) + uint32_t(std::lround((m * 2 - 1) * 1024)); }
+        for (int k = 0; k < 4; ++k) set16(w + 20 + k * 2, half);
+        all.vertices.insert(all.vertices.end(), w, w + 28);
+    }
+    const size_t rows = q.size() / across;
+    constexpr size_t kRows = 48; // a piece of its own each 48 rows, for the camera's sake
+    for (size_t a = 0; a + 1 < rows; a += kRows)
+    {
+        Ground::Decal d = *kind;
+        d.first = uint32_t(all.indices.size());
+        const size_t b = std::min(rows - 1, a + kRows);
+        double low[2] = {1e9, 1e9}, high[2] = {-1e9, -1e9};
+        for (size_t r = a; r <= b; ++r) for (size_t c = 0; c < across; ++c) { const Corner &v = q[r * across + c]; low[0] = std::min(low[0], v.x), low[1] = std::min(low[1], v.z), high[0] = std::max(high[0], v.x), high[1] = std::max(high[1], v.z); }
+        for (size_t r = a; r < b; ++r)
+            for (size_t c = 0; c + 1 < across; ++c)
+            {
+                const uint32_t k = from + uint32_t(r * across + c), n = k + uint32_t(across);
+                const Corner &A = q[r * across + c], &B = q[r * across + c + 1], &C = q[(r + 1) * across + c];
+                // the side that is seen from above, as the game's: x to z turns the other way there
+                if ((B.x - A.x) * (C.z - A.z) - (B.z - A.z) * (C.x - A.x) > 0) for (uint32_t i : {k, n, k + 1, k + 1, n, n + 1}) all.indices.push_back(i);
+                else for (uint32_t i : {k, k + 1, n, k + 1, n + 1, n}) all.indices.push_back(i);
+            }
+        d.count = uint32_t(all.indices.size()) - d.first;
+        d.box[0] = float(low[0]), d.box[1] = 0, d.box[2] = float(low[1]), d.box[3] = float(high[0]), d.box[4] = 1000, d.box[5] = float(high[1]);
+        all.list.push_back(std::move(d));
+    }
+}
+// How a land of our own does it: where in the roads' pictures bare earth lies, and who lays its roads.
+struct OwnWays { std::array<double, 2> (*earth)(size_t column, double x, double z); void (*lay)(const Sea &, int far, const Ground::Decal *, Ground::Decals &); };
+inline void lay_strips(const Sea &sea, const std::vector<Sea::Part> &part, int p, Ground::Decals &all, const OwnWays *own = nullptr)
 {
     const Layout &l = sea.places;
     auto named = [&](const std::string &end) -> const Ground::Decal * {
@@ -674,48 +777,10 @@ inline void lay_strips(const Sea &sea, const std::vector<Sea::Part> &part, int p
     static const char *const kEarth[kIslands] = {"/wake_dirtroad", "/guadal_canal_dirtroad", "/iwo_jima_dirtroad"}, *const kTrack[kIslands] = {"/wake_roaddarktrack", "/guadal_canal_roaddarktrack", "/iwo_jima_roaddarktrack"};
     auto whose = [&](double x, double z) {
         int o = 0;
+        if (l.alone) return o; // all of its ground is Wake Island's
         double best = 1e9;
         for (const Sea::Part &q : part) if (const double d = q.shore.at(x + 1024, z + 1024); d < best) best = d, o = q.of;
         return o;
-    };
-    struct Corner { double x, z, u, v, thick; };
-    // A sheet of corners, `across` of them in each row.
-    auto sheet = [&](const Ground::Decal *kind, const std::vector<Corner> &q, size_t across) {
-        need(kind != nullptr, "a strip of an unknown kind");
-        const uint32_t from = uint32_t(all.vertices.size() / 28);
-        for (const Corner &c : q)
-        {
-            uint8_t w[28];
-            setf(w, float(c.x)), setf(w + 4, float(sea.height(c.x, c.z) + .03)), setf(w + 8, float(c.z)), setf(w + 12, float(c.u)), setf(w + 16, float(c.v));
-            // (1 is 0x3C00 as a half; between, rounded to the table's tenth bit)
-            const double t = std::clamp(c.thick, 0.0, 1.0);
-            uint32_t half = 0;
-            if (t > 6.2e-5) { int e; const double m = std::frexp(t, &e); half = uint32_t((e - 1 + 15) << 10) + uint32_t(std::lround((m * 2 - 1) * 1024)); }
-            for (int k = 0; k < 4; ++k) set16(w + 20 + k * 2, half);
-            all.vertices.insert(all.vertices.end(), w, w + 28);
-        }
-        const size_t rows = q.size() / across;
-        constexpr size_t kRows = 48; // a piece of its own each 48 rows, for the camera's sake
-        for (size_t a = 0; a + 1 < rows; a += kRows)
-        {
-            Ground::Decal d = *kind;
-            d.first = uint32_t(all.indices.size());
-            const size_t b = std::min(rows - 1, a + kRows);
-            double low[2] = {1e9, 1e9}, high[2] = {-1e9, -1e9};
-            for (size_t r = a; r <= b; ++r) for (size_t c = 0; c < across; ++c) { const Corner &v = q[r * across + c]; low[0] = std::min(low[0], v.x), low[1] = std::min(low[1], v.z), high[0] = std::max(high[0], v.x), high[1] = std::max(high[1], v.z); }
-            for (size_t r = a; r < b; ++r)
-                for (size_t c = 0; c + 1 < across; ++c)
-                {
-                    const uint32_t k = from + uint32_t(r * across + c), n = k + uint32_t(across);
-                    const Corner &A = q[r * across + c], &B = q[r * across + c + 1], &C = q[(r + 1) * across + c];
-                    // the side that is seen from above, as the game's: x to z turns the other way there
-                    if ((B.x - A.x) * (C.z - A.z) - (B.z - A.z) * (C.x - A.x) > 0) for (uint32_t i : {k, n, k + 1, k + 1, n, n + 1}) all.indices.push_back(i);
-                    else for (uint32_t i : {k, k + 1, n, k + 1, n + 1, n}) all.indices.push_back(i);
-                }
-            d.count = uint32_t(all.indices.size()) - d.first;
-            d.box[0] = float(low[0]), d.box[1] = 0, d.box[2] = float(low[1]), d.box[3] = float(high[0]), d.box[4] = 1000, d.box[5] = float(high[1]);
-            all.list.push_back(std::move(d));
-        }
     };
     const double fine = p ? 4 : 1;
     // A box. `earth`: bare ground, from the middle of a road's picture, which ends softly at its edge.
@@ -734,13 +799,14 @@ inline void lay_strips(const Sea &sea, const std::vector<Sea::Part> &part, int p
         half_x = std::max(half_x, soft + .2), half_z = std::max(half_z, soft + .2);
         const auto us = cuts(half_x), vs = cuts(half_z);
         std::vector<Corner> q;
-        for (double v : vs) for (double u : us)
+        for (const double &v : vs) for (const double &u : us)
         {
             const double edge = std::min(half_x - std::abs(u), half_z - std::abs(v));
             q.push_back({x + cs * u + sn * v, z - sn * u + cs * v, earth ? .5 + .22 * u / half_x : (u + half_x) / (2 * half_x), earth ? v : (v + half_z) / (2 * half_z), earth && edge < soft * .5 ? 0.0 : 1.0});
+            if (earth && own) { const auto at = own->earth(size_t(&u - &us[0]), u, v); q.back().u = at[0], q.back().v = at[1]; }
         }
         const std::string end = kind == "oil" ? "/quad_oil" : kind == "tires" ? "/quad_tiretracks" : kind == "leaves" ? "/decal_leaves" : kind == "trash" ? "/decal_trash" : kind == "wet" ? "/decal_wet" : kEarth[whose(x, z)];
-        sheet(named(end), q, us.size());
+        lay_sheet(sea, named(end), q, us.size(), all);
     };
     for (const Put &q : l.puts)
         for (const Floor &f : kFloors)
@@ -750,7 +816,8 @@ inline void lay_strips(const Sea &sea, const std::vector<Sea::Part> &part, int p
                 box("bare", q.x + std::cos(a) * f.mid_x + std::sin(a) * f.mid_z, q.z - std::sin(a) * f.mid_x + std::cos(a) * f.mid_z, f.half_x + .45, f.half_z + .45, q.heading);
             }
     for (const Mark &q : l.marks) if (q.kind == "bare") box(q.kind, q.x, q.z, q.half_x, q.half_z, q.heading);
-    for (const Road &q : l.roads)
+    if (own) own->lay(sea, p, named(kEarth[0]), all);
+    else for (const Road &q : l.roads)
     {
         const auto line = Sea::rounded(q.way);
         const int n = std::max(2, int(std::ceil(q.wide / fine)));
@@ -768,26 +835,17 @@ inline void lay_strips(const Sea &sea, const std::vector<Sea::Part> &part, int p
             }
         }
         const int of = whose(q.way[q.way.size() / 2][0], q.way[q.way.size() / 2][1]);
-        sheet(named(q.kind == "track" ? kTrack[of] : kEarth[of]), o, size_t(n) + 1);
+        lay_sheet(sea, named(q.kind == "track" ? kTrack[of] : kEarth[of]), o, size_t(n) + 1, all);
     }
     for (const Mark &q : l.marks) if (q.kind != "bare") box(q.kind, q.x, q.z, q.half_x, q.half_z, q.heading);
 }
 
-// The ground of all three: written as the first island's terrain-00.fbrb, whose sea mesh reaches far beyond them all.
-inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &said)
+// ---- what every maker of a ground writes the same way
+// The heights' file up to the coarse ones: its head, the heights, how deep a blast may cut, and the lowest and highest of each patch.
+inline Bytes write_field(const Ground &frame, const std::vector<uint16_t> &h, const std::vector<uint8_t> &crater)
 {
-    constexpr int N = Ground::N, P = Ground::P, M = Ground::M;
-    std::vector<Ground> &g = sea.g;
-    const std::vector<Sea::Part> &part = sea.part;
-    const std::vector<uint16_t> &h = sea.h;
-    const std::vector<uint8_t> &owner = sea.owner;
-    auto inside = [](int v, int n) { return v >= 0 && v < n; };
-    Bytes field(g[0].field.begin(), g[0].field.begin() + Ground::kHeights);
-    std::vector<uint8_t> crater(size_t(N) * N, 255);
-    for (int r = 0; r < N; ++r)
-        for (int c = 0; c < N; ++c)
-            if (const int o = owner[size_t(r) * N + c]; o != 255 && inside(c - part[o].x, N) && inside(r - part[o].z, N))
-                crater[size_t(r) * N + c] = g[part[o].of].crater[size_t(r - part[o].z) * N + c - part[o].x];
+    constexpr int N = Ground::N, P = Ground::P;
+    Bytes field(frame.field.begin(), frame.field.begin() + Ground::kHeights);
     field.resize(field.size() + h.size() * 2);
     for (size_t k = 0; k < h.size(); ++k) set16(&field[Ground::kHeights + k * 2], h[k]);
     {
@@ -830,6 +888,69 @@ inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &sai
         }
         for (const auto &l : level) for (const auto &m : l) put16(field, uint32_t(m[0])), put16(field, uint32_t(m[1]));
     }
+    return field;
+}
+// The materials' file: `matter` is a number in the frame's list of names for each half metre.
+inline Bytes write_matter(const Ground &frame, const std::vector<uint8_t> &matter)
+{
+    constexpr int M = Ground::M;
+    Bytes material(frame.material.begin(), frame.material.begin() + 6);
+    for (int k = 0; k < 128; ++k)
+    {
+        Bytes data, lengths;
+        for (int r = 0; r < 256; ++r)
+        {
+            const uint8_t *row = &matter[size_t(k / 8 * 256 + r) * M + size_t(k % 8) * 512];
+            auto two = [&](int c) { return uint8_t(row[c * 2] << 4 | row[c * 2 + 1]); };
+            const size_t start = data.size();
+            for (int c = 0; c < 256;)
+            {
+                int n = 1;
+                while (c + n < 256 && two(c + n) == two(c)) ++n;
+                data.push_back(two(c));
+                if (n > 1) data.push_back(two(c)), data.push_back(uint8_t(n - 1));
+                c += n;
+            }
+            put16(lengths, uint32_t(data.size() - start));
+        }
+        put32(material, uint32_t(data.size()));
+        material.insert(material.end(), data.begin(), data.end()), material.insert(material.end(), lengths.begin(), lengths.end());
+    }
+    Bytes list;
+    for (const std::string &n : frame.names) list.insert(list.end(), n.begin(), n.end()), list.push_back(0);
+    put32(material, uint32_t(list.size())), material.insert(material.end(), list.begin(), list.end());
+    return material;
+}
+// The archive: the first island's with our four files in the place of its own.
+inline void write_ground(const lvl::Archive &base, const std::filesystem::path &out, const Bytes &field, const Bytes &visual, const Bytes &material, const Bytes &atlas, const Bytes &water = {})
+{
+    std::vector<lvl::OutEntry> entries;
+    for (const lvl::Entry &e : base.entries)
+    {
+        const std::string n = lvl::Lower(e.name);
+        auto ends = [&](const char *x) { const std::string s(x); return n.size() >= s.size() && n.compare(n.size() - s.size(), s.size(), s) == 0; };
+        entries.push_back({e.name, e.type, ends("heightfield-000.res") ? field : ends(".visual.res") ? visual : ends("-materialmap.res") ? material : ends(".masktileatlas.res") ? atlas : !water.empty() && ends(".water.res") ? water : base.Bytes(e)});
+    }
+    need(lvl::WriteArchive(out, entries), "the ground could not be written");
+}
+
+// The ground of all three: written as the first island's terrain-00.fbrb, whose sea mesh reaches far beyond them all.
+inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &said)
+{
+    if (sea.places.land) return sea.places.land->build(sea, out, said);
+    constexpr int N = Ground::N, P = Ground::P, M = Ground::M;
+    std::vector<Ground> &g = sea.g;
+    const std::vector<Sea::Part> &part = sea.part;
+    const std::vector<uint16_t> &h = sea.h;
+    const std::vector<uint8_t> &owner = sea.owner;
+    auto inside = [](int v, int n) { return v >= 0 && v < n; };
+    std::vector<uint8_t> crater(size_t(N) * N, 255);
+    for (int r = 0; r < N; ++r)
+        for (int c = 0; c < N; ++c)
+            if (const int o = owner[size_t(r) * N + c]; o != 255 && inside(c - part[o].x, N) && inside(r - part[o].z, N))
+                crater[size_t(r) * N + c] = g[part[o].of].crater[size_t(r - part[o].z) * N + c - part[o].x];
+    Bytes field = write_field(g[0], h, crater);
+    auto H = [&](int c, int r) { return int(h[size_t(std::clamp(r, 0, N - 1)) * N + std::clamp(c, 0, N - 1)]); };
     {   // the coarse heights: an island's own, moved by what the blending changed there
         // The coarsest, from 256 m on, are the lowest within reach: the game draws them for a moment while ground is on its way, and a
         // plane between a hill and the sea would stand out of the water. In the game's own levels they too lie under the ground.
@@ -873,6 +994,7 @@ inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &sai
         Ground::Decals all;
         for (const Sea::Part &here : part)
         {
+            if (sea.places.alone && !here.small_one) continue;
             Ground::Decals d = g[here.of].part[p];
             if (here.small_one) // what lies on it alone, with the corners that this needs
             {
@@ -937,13 +1059,15 @@ inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &sai
             all.vertices.insert(all.vertices.end(), d.vertices.begin(), d.vertices.end());
         }
         lay_strips(sea, part, p, all);
+        if (sea.places.alone) wear_wake(sea.g[0], all);
         Ground::write_decals(all, visual);
     }
 
     // The mixes of ground, and which island each patch of 16 m is taken from.
     std::array<int, kIslands> first_mix{};
     std::vector<Bytes> mixes;
-    for (int i = 0; i < kIslands; ++i) { first_mix[i] = int(mixes.size()); for (const auto &m : g[i].mixes) mixes.push_back(m.raw); }
+    // (small islands wear Wake Island's ground, whatever they are made of: a sea of them alone needs no other)
+    for (int i = 0; i < (sea.places.alone ? 1 : kIslands); ++i) { first_mix[i] = int(mixes.size()); for (const auto &m : g[i].mixes) mixes.push_back(m.raw); }
     need(mixes.size() <= 255, "too many mixes of ground");
     said.mixes = int(mixes.size());
     std::vector<int> from(size_t(P) * P, -1); // island * P * P + its patch
@@ -1007,7 +1131,17 @@ inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &sai
             best[size_t(joined[i])] = size, kind[size_t(joined[i])] = at < 0 ? 0 : at / (P * P);
         }
     }
-    auto raised = [&](double x, double z) { double d = 1e9; for (const Shape &q : sea.places.shapes) if (q.kind == 'r') d = std::min(d, std::hypot(q.x - x, q.z - z) - q.half_x - q.blend); return d; };
+    // How far a place is from the foot of the nearest raised ground. Only as far as 12 m it matters (below), so each patch asks those alone
+    // that come so near to it: millions of places asked all of them before.
+    std::vector<std::vector<const Shape *>> raised_near(size_t(P) * P);
+    for (const Shape &q : sea.places.shapes)
+        if (q.kind == 'r')
+        {
+            const double wide = double(q.half_x) + q.blend + 13;
+            auto patch = [](double v) { return std::clamp(int(std::floor((v + 1024) / 16)), 0, P - 1); };
+            for (int r = patch(q.z - wide); r <= patch(q.z + wide); ++r) for (int c = patch(q.x - wide); c <= patch(q.x + wide); ++c) raised_near[size_t(r) * P + size_t(c)].push_back(&q);
+        }
+    auto raised = [&](double x, double z, size_t patch) { double d = 1e9; for (const Shape *q : raised_near[patch]) d = std::min(d, std::hypot(q->x - x, q->z - z) - q->half_x - q->blend); return d; };
     for (int r = 0; r < P; ++r)
         for (int c = 0; c < P; ++c)
         {
@@ -1190,7 +1324,7 @@ inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &sai
         o.sand *= 1 - step(-y, 5, kDeep);
         if (painted[size_t(qr) * P + size_t(qc)] != 1)
         {
-            double off = raised(x, z);
+            double off = raised(x, z, size_t(qr) * P + size_t(qc));
             for (const Sea::Part &v : part) if (v.small_one) off = std::min(off, double(v.shore.at(x + 1024, z + 1024)) - 40);
             o.sand *= 1 - step(off, 0, 12);
         }
@@ -1280,40 +1414,7 @@ inline void build_ground(Sea &sea, const std::filesystem::path &out, Report &sai
         for (int r = 0; r < M; ++r)
             for (int c = 0; c < M; ++c)
                 if (uint8_t &v = matter[size_t(r) * M + c]; v == index_of("Water") && h[size_t(r / 2) * N + c / 2] > uint16_t((kWater + .1) / kUnit)) v = uint8_t(sand);
-    Bytes material(g[0].material.begin(), g[0].material.begin() + 6);
-    for (int k = 0; k < 128; ++k)
-    {
-        Bytes data, lengths;
-        for (int r = 0; r < 256; ++r)
-        {
-            const uint8_t *row = &matter[size_t(k / 8 * 256 + r) * M + size_t(k % 8) * 512];
-            auto two = [&](int c) { return uint8_t(row[c * 2] << 4 | row[c * 2 + 1]); };
-            const size_t start = data.size();
-            for (int c = 0; c < 256;)
-            {
-                int n = 1;
-                while (c + n < 256 && two(c + n) == two(c)) ++n;
-                data.push_back(two(c));
-                if (n > 1) data.push_back(two(c)), data.push_back(uint8_t(n - 1));
-                c += n;
-            }
-            put16(lengths, uint32_t(data.size() - start));
-        }
-        put32(material, uint32_t(data.size()));
-        material.insert(material.end(), data.begin(), data.end()), material.insert(material.end(), lengths.begin(), lengths.end());
-    }
-    Bytes list;
-    for (const std::string &n : g[0].names) list.insert(list.end(), n.begin(), n.end()), list.push_back(0);
-    put32(material, uint32_t(list.size())), material.insert(material.end(), list.begin(), list.end());
-
-    std::vector<lvl::OutEntry> entries;
-    for (const lvl::Entry &e : sea.base.entries)
-    {
-        const std::string n = lvl::Lower(e.name);
-        auto ends = [&](const char *x) { const std::string s(x); return n.size() >= s.size() && n.compare(n.size() - s.size(), s.size(), s) == 0; };
-        entries.push_back({e.name, e.type, ends("heightfield-000.res") ? field : ends(".visual.res") ? visual : ends("-materialmap.res") ? material : ends(".masktileatlas.res") ? atlas : sea.base.Bytes(e)});
-    }
-    need(lvl::WriteArchive(out, entries), "the ground could not be written");
+    write_ground(sea.base, out, field, visual, write_matter(g[0], matter), atlas);
 }
 
 } // namespace bf::reborn::large

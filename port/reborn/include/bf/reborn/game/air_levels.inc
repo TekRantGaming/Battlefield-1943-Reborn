@@ -49,13 +49,7 @@ struct Chart {
 };
 bool Draw(const levels::Island& to, const Chart& chart, std::vector<uint8_t>& island, const std::vector<uint8_t>& sea) {
   namespace picture = bf::reborn::map_picture;
-  const auto as_expected = [](const std::vector<uint8_t>& b) {  // DXT1, 1,024 points each way, nothing after them
-    if (b.size() < picture::kBytes + 0x5C) return false;
-    const uint8_t* head = b.data() + b.size() - picture::kBytes - 0x5C;
-    const auto word = [&](int at) { return uint32_t(head[at]) << 24 | uint32_t(head[at + 1]) << 16 | uint32_t(head[at + 2]) << 8 | head[at + 3]; };
-    return word(8) == 0 && word(16) == uint32_t(picture::kSide) && word(20) == uint32_t(picture::kSide);
-  };
-  if (!as_expected(island) || !as_expected(sea)) return false;
+  if (!picture::as_expected(island) || !picture::as_expected(sea)) return false;
   const auto place = [](const Tf& t) { return picture::Place{t[12], t[14], t[0], t[2], t[8], t[10]}; };
   uint8_t* data = island.data() + island.size() - picture::kBytes;
   picture::Picture p = picture::read(data);
@@ -236,44 +230,31 @@ bool Lay(const levels::Island& to, Partition& P, Partition& S, const std::string
 
 template <size_t I>
 bool BuildAir(const fs::path& game, const fs::path& out) {
+  namespace making = bf::reborn::level_making;
   constexpr const levels::Island& to = levels::kIslands[I];
-  const fs::path from = game / "dist" / "xenon" / "levels";
-  std::string stamp = fmt::format("recipe {} {} {} {:.1f} {:.1f} {:.1f} {:.0f} {:.0f} {:.2f} {:.1f}", kAirRecipe, kRecipe, BfVersion(), to.middle_x, to.middle_z, to.ground,
-                                  to.radius, to.turn, to.nearer, to.water);
-  std::error_code ec;
-  for (const std::string& f : {std::string(to.base) + "/reduced-level-00.fbrb", std::string(kSea) + "/reduced-level-00.fbrb", std::string("levels-common-00.fbrb")})
-    stamp += fmt::format(" {} {}", f, fs::file_size(from / f, ec));
-  const fs::path map_picture = out.parent_path().parent_path().parent_path() / "extracted" / "minimap" / (std::string(to.folder) + ".png");  // the pause menu's
-  fs::path stamp_file = out;
-  stamp_file += ".stamp";
-  {
-    std::ifstream in(stamp_file);
-    const std::string had((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (had == stamp && fs::exists(out, ec) && fs::exists(map_picture, ec)) return true;
-  }
-  fs::remove(stamp_file, ec), fs::remove(out, ec);
-  const auto start = std::chrono::steady_clock::now();
-  Chart chart;
-  const LevelChange change{kSea, [&](Partition& level, Partition& sea, const std::string& space, const std::function<void(const std::string&)>& bring) {
-                             return Lay(to, level, sea, space, bring, chart);
-                           },
-                           [&](const std::string& name, std::vector<uint8_t>& bytes, const std::function<std::vector<uint8_t>(const std::string&)>& other) {
-                             if (!name.starts_with("textures/ui/minimap/beach/") || !name.ends_with(".res")) return;
-                             if (!Draw(to, chart, bytes, other("textures/ui/minimap/beach/coral.res")))
-                               REXLOG_WARN("BF air levels: {}: the map picture is not as expected and stays the island's own", to.folder);
-                             std::error_code made;
-                             fs::create_directories(map_picture.parent_path(), made);
-                             if (!WriteTexturePicture(bytes, map_picture)) REXLOG_WARN("BF air levels: {}: no picture for the pause menu's map", to.folder);
-                           }};
-  if (!BuildRenamedLevel(to.base, out, {}, &change)) {
-    fs::remove(out, ec);
-    return false;
-  }
-  bf::reborn::note_level(out);
-  std::ofstream(stamp_file, std::ios::trunc) << stamp;
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-  REXLOG_INFO("BF air levels: built {} in {} ms, {:.1f} MB", to.folder, ms.count(), double(fs::file_size(out, ec)) / 1048576);
-  return true;
+  making::Level level;
+  level.archive = out;
+  level.game = game / "dist" / "xenon" / "levels";
+  level.picture = out.parent_path().parent_path().parent_path() / "extracted" / "minimap" / (std::string(to.folder) + ".png");  // the pause menu's
+  level.recipe = fmt::format("recipe {} {} {} {:.1f} {:.1f} {:.1f} {:.0f} {:.0f} {:.2f} {:.1f}", kAirRecipe, kRecipe, BfVersion(), to.middle_x, to.middle_z, to.ground,
+                             to.radius, to.turn, to.nearer, to.water);
+  level.from = {std::string(to.base) + "/reduced-level-00.fbrb", std::string(kSea) + "/reduced-level-00.fbrb", "levels-common-00.fbrb"};
+  level.make = [&] {
+    Chart chart;
+    const LevelChange change{kSea, [&](Partition& P, Partition& sea, const std::string& space, const std::function<void(const std::string&)>& bring) {
+                               return Lay(to, P, sea, space, bring, chart);
+                             },
+                             [&](const std::string& name, std::vector<uint8_t>& bytes, const std::function<std::vector<uint8_t>(const std::string&)>& other) {
+                               if (!name.starts_with("textures/ui/minimap/beach/") || !name.ends_with(".res")) return;
+                               making::part(making::Part::drawing);
+                               if (!Draw(to, chart, bytes, other("textures/ui/minimap/beach/coral.res")))
+                                 REXLOG_WARN("BF air levels: {}: the map picture is not as expected and stays the island's own", to.folder);
+                               if (!WriteTexturePicture(bytes, level.picture)) REXLOG_WARN("BF air levels: {}: no picture for the pause menu's map", to.folder);
+                             }};
+    return BuildRenamedLevel(to.base, out, {}, &change);
+  };
+  level.draw = [&] { return DrawFromLevel(out, level.picture); };
+  return making::have(level);
 }
 }  // namespace air
 

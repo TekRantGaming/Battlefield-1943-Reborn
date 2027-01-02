@@ -1067,6 +1067,39 @@ void test_null_device(const std::filesystem::path &game)
     CHECK_EQ(open(other, rt, "\\Device\\Mu0\\Partition0"), status::object_name_not_found);
 }
 
+// A device whose files lie in the program's memory: read only, at any case, and whoever has one open keeps it.
+void test_memory_device()
+{
+    FileSystem fs;
+    TestRuntime rt;
+    auto bytes = std::make_shared<std::vector<uint8_t>>(3000);
+    for (size_t i = 0; i < bytes->size(); ++i)
+        (*bytes)[i] = uint8_t(i * 7);
+    CHECK(fs.add_memory_device("\\Device\\Kept", {{"\\wake\\level-00.fbrb", bytes}, {"\\wake\\terrain-00.fbrb", bytes}}));
+    CHECK(!fs.add_memory_device("\\device\\kept", {{"\\other", bytes}}));
+    fs.add_link("KEPT:", "\\Device\\Kept");
+    CHECK_EQ(open(fs, rt, "KEPT:\\nothing"), status::object_name_not_found);
+    CHECK_EQ(open(fs, rt, "KEPT:\\wake\\nothing"), status::object_name_not_found);
+    CHECK_EQ(open(fs, rt, "KEPT:\\level-00.fbrb"), status::object_name_not_found);
+    CHECK_EQ(open(fs, rt, "KEPT:\\iwo\\level-00.fbrb"), status::object_path_not_found);
+    CHECK_EQ(open(fs, rt, "kept:\\Wake\\terrain-00.fbrb"), status::success);
+    CHECK_EQ(fs.close(rt.get32(kHandleOut)), status::success);
+    CHECK_EQ(open(fs, rt, "kept:\\Wake\\Level-00.fbrb"), status::success);
+    const u32 file = rt.get32(kHandleOut);
+    CHECK_EQ(fs.read_file(rt, file, 0, 0, 0, kStatusBlock, kBuffer, 512, 0).status, status::success);
+    CHECK_EQ(rt.get32(kStatusBlock + 4), 512);
+    CHECK(std::memcmp(rt.translate(kBuffer), bytes->data(), 512) == 0);
+    // The device goes, and the file stays for whoever has it.
+    fs.remove_mount("\\Device\\Kept");
+    bytes.reset();
+    size_t all = 512;
+    while (fs.read_file(rt, file, 0, 0, 0, kStatusBlock, kBuffer, 1024, 0).status == status::success)
+        all += rt.get32(kStatusBlock + 4);
+    CHECK_EQ(all, 3000);
+    CHECK_EQ(fs.close(file), status::success);
+    CHECK_EQ(open(fs, rt, "KEPT:\\wake\\level-00.fbrb"), status::object_path_not_found);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -1094,6 +1127,7 @@ int main(int argc, char **argv)
     test_package_rules(game, scratch);
     test_package_threads(game, scratch);
     test_null_device(game);
+    test_memory_device();
 
 #if defined(_WIN32)
     const char *platform = "windows";

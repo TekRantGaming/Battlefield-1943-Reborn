@@ -22,8 +22,14 @@
 //   - a line in the middle of the screen for each event (taken, dropped, returned, home by itself, captured), 4 s.
 
 #include <bf/reborn/flag_letters.h>  // ours
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/large_conquest.h>  // ours
 #include "ctf.h"
+#include <bf/reborn/rush.h>  // ours
+#include <bf/reborn/rush_menu.h>
+#include <bf/reborn/game_letters.h>  // ours
+#include "diagnostics.h"
+#include "xmas_hud.h"
 
 #include <algorithm>
 #include <array>
@@ -41,10 +47,12 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>  // ours: a colour that runs from the top of a mark to its foot
 #include <native_x_renderer/native_x_renderer.h>
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/system/kernel_state.h>  // ours: a piece of the game's memory
 #include <rex/ui/display_mode.h>  // ours: the monitors
 
 #include "bf1943_pch.h"
@@ -55,8 +63,14 @@
 #include "launcher_kit.h"
 #include "level_variants.h"  // ours
 #include "picture_decode.h"
+#include "voice_mute.h"  // ours: whether the scoreboard is up
+
+namespace bf1943 {
+bool SpawnMouseActive();  // ours: flash_mouse.cpp, the deploy screen's pointer is free
+}
 
 REXCVAR_DECLARE(std::string, user_data_root);
+REXCVAR_DECLARE(bool, server);  // ours
 REXCVAR_DECLARE(double, bf_fov);  // fov.cpp: the angle across at 16:9 (0: the game's own)
 
 namespace bf1943 {
@@ -80,6 +94,15 @@ Stage StageOf(const ImGuiIO& io) {
   Stage st;
   st.s = std::min(io.DisplaySize.x / 1280.0f, io.DisplaySize.y / 720.0f);
   st.ox = (io.DisplaySize.x - 1280.0f * st.s) * 0.5f, st.oy = (io.DisplaySize.y - 720.0f * st.s) * 0.5f;
+  return st;
+}
+// Ours: the same for what hangs on the game's ticket bars. They go to the very top of the picture in half of a screen that is split
+// left and right, and the setting "HUD scale" makes them smaller, about the middle of the picture's upper edge.
+Stage BarsOf(const ImGuiIO& io) {
+  Stage st = StageOf(io);
+  const native_x_renderer::HudFit fit = native_x_renderer::HudFitNow();
+  if (fit.ends) st.oy = 0;
+  st.ox += 640.0f * st.s * (1.0f - fit.scale), st.s *= fit.scale;
   return st;
 }
 
@@ -275,7 +298,7 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
   if (menu_open || deploy || !comms::InWorld() || !g_bars_up.load(std::memory_order_relaxed))
     return native_x_renderer::SetGroundRings(nullptr, 0);  // (no rings on the ground either)
   ImDrawList* d = ImGui::GetForegroundDrawList();
-  const Stage st = StageOf(io);
+  Stage st = BarsOf(io);  // (ours: first what hangs on the bars)
   struct Prompt {  // the take prompt HudTick shows (0 none, 1 take, 2 pick up), set once as this returns
     int value = 0;
     ~Prompt() { g_game_prompt.store(value, std::memory_order_relaxed); }
@@ -321,6 +344,7 @@ void DrawOverlay(ImGuiIO& io, bool deploy, bool menu_open) {
     if (fl.state == kDropped && v.return_progress[team - 1] > 0)
       Progress(d, st.P(cx - 50, kBarY1 + 27), st.P(cx + 50, kBarY1 + 33), v.return_progress[team - 1], SideColour(team));
   }
+  st = StageOf(io);  // ours
   // The markers in the world.
   Cam cam;
   if (MakeCam(cam, io)) {
@@ -617,6 +641,7 @@ std::vector<MapFlag> MapFlags() {
 // left out); a national flag is then drawn as a copy of one of them, its offset moved to the flag's place.
 namespace {
 thread_local bool t_collect = false;
+thread_local bool t_bases = false;  // ours: Rush has no flags, but marks of a base (pictures 0x19 to 0x1B)
 thread_local std::vector<uint32_t> t_items;
 
 float GuestF(const uint8_t* base, uint32_t a) {
@@ -683,11 +708,26 @@ bool FitMap(const std::vector<MapPoint>& pts, MapFit& out, std::vector<bool>& in
 }  // namespace
 
 void NoteMapItem(uint32_t item, uint32_t icon) {
-  if (t_collect && t_items.size() < 160) t_items.push_back(item | (icon >= 0x89 && icon <= 0x8B ? 1u : 0u));  // (bit 0: a flag)
+  if (t_collect && t_items.size() < 160) t_items.push_back(item | ((t_bases ? icon >= 0x19 && icon <= 0x1B : icon >= 0x89 && icon <= 0x8B) ? 1u : 0u));  // (bit 0: a flag)
 }
 
 namespace {
-void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp);
+struct MapSprite {  // (ours: also the stations of Rush)
+  double x, z;
+  AtlasRect r;
+  float wide, high = 1;  // against the picture that it copies: the small flag's 20 texels, or the square mark of a base
+  float strength = 1;    // of its colours: a station whose ground is not open yet, and the dark beat of one that is armed
+};
+void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp, const std::vector<MapSprite>& flags);
+std::vector<MapSprite> SpritesOnMap(bool rush) {
+  std::vector<MapSprite> out;
+  if (rush)
+    for (const bf::reborn::rush::MapStation& s : bf::reborn::rush::map_stations())
+      out.push_back({s.x, s.z, {s.picture.x, s.picture.y, bf::reborn::rush::kMarkW, bf::reborn::rush::kMarkH}, 1.14f, 0.8f, s.strength});
+  else
+    for (const MapFlag& f : MapFlags()) out.push_back({f.x, f.z, NationalFlagRect(f.team), 22.0f / 20.0f});  // the national flag's 22 texels, not 20
+  return out;
+}
 }  // namespace
 }  // namespace bf1943::ctf
 
@@ -698,7 +738,17 @@ REX_EXTERN(__imp__sub_8241FE38);
 REX_HOOK_RAW(sub_8241FE38) {
   const double off = ctx.f1.f64;
   __imp__sub_8241FE38(ctx, base);
-  if (off > 7500.0 && bf::reborn::large_conquest::is_folder(bf1943::LastLevelFolder()))
+#if defined(BF_DEV_TOOLS)
+  if (static const bool wanted = std::getenv("BF_DEV_RUSH_MAP") != nullptr; wanted) {
+    static double said = -1;
+    if (std::fabs(off - said) > 1) {
+      said = off;
+      REXLOG_INFO("BF rush map view: far {:.0f} shows {:.4f} of the picture", off, ctx.f1.f64);
+    }
+  }
+#endif
+  if (const float near_share = bf::reborn::rush::on() ? bf::reborn::rush::near_map() : 0; near_share > 0) ctx.f1.f64 = near_share;  // Rush: the running base
+  if (off > 7500.0 && bf1943::SpawnByOwnMap())
     ctx.f1.f64 = float(ctx.f1.f64 * (1.0 + 0.42 * std::min((off - 7500.0) / 2900.0, 1.0)));
 }
 
@@ -708,16 +758,18 @@ REX_HOOK_RAW(sub_824354B0) {
   using namespace bf1943::ctf;
   const uint32_t map = ctx.r3.u32, sp = ctx.r1.u32;
   const bool on = g_atlas_flags.load(std::memory_order_relaxed) && HideConquestFlags();
+  const bool rush = !on && bf::reborn::rush::on();  // ours: its marks say where the world is on the deploy screen's map
   t_items.clear();
-  t_collect = on;
+  t_collect = on || rush, t_bases = rush;
   __imp__sub_824354B0(ctx, base);
   t_collect = false;
-  if (on) DrawFlagsOnMap(ctx, base, map, sp);
+  if (rush) bf::reborn::rush::note_map_items(base, t_items);
+  if (on || (rush && g_atlas_flags.load(std::memory_order_relaxed))) DrawFlagsOnMap(ctx, base, map, sp, SpritesOnMap(rush));
 }
 
 namespace bf1943::ctf {
 namespace {
-void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp) {
+void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp, const std::vector<MapSprite>& flags) {
 #if defined(BF_DEV_TOOLS)
   // BF_DEV_CTF_MAPLOG=1: the items the fit reads, every 5 s (tests).
   if (std::getenv("BF_DEV_CTF_MAPLOG")) {
@@ -733,7 +785,6 @@ void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp) {
     }
   }
 #endif
-  const std::vector<MapFlag> flags = MapFlags();
   if (flags.empty() || t_items.size() < 3) return;
   // Every icon the map drew this time: its world place and its sprite's offset (matrix elements 12, 13).
   std::vector<MapPoint> pts;
@@ -776,15 +827,37 @@ void DrawFlagsOnMap(PPCContext& ctx, uint8_t* base, uint32_t map, uint32_t sp) {
   PPCContext call = ctx;
   const uint32_t frame = (sp - 0x600) & ~0xFu;  // below the caller's frame: the matrix, colour and rectangle
   const uint32_t matrix = frame + 0x100, colour = frame + 0x140, rect = frame + 0x160;
-  for (const MapFlag& f : flags) {
-    for (int i = 0; i < 16; ++i) GuestStoreF(base, matrix + 4 * i, GuestF(base, model - 0xA0 + 4 * i));
-    GuestStoreF(base, matrix, GuestF(base, model - 0xA0) * 22.0f / 20.0f);  // the national flag's 22 texels, not 20
+  std::vector<std::complex<double>> places;
+  for (const MapSprite& f : flags) {
     std::complex<double> w = fit.At(f.x, f.z);
     if (held && std::abs(w - centre) > rim) w = centre + (w - centre) * (rim / std::abs(w - centre));
+    places.push_back(w);
+  }
+  // Ours: the two stations of a base stand near to each other: their marks lie beside each other, never one on the other.
+  if (t_bases && places.size() == 2) {
+    constexpr double kApart = 22;
+    const std::complex<double> way = places[1] - places[0], middle = (places[0] + places[1]) * 0.5;
+    const double away = std::abs(way);
+    if (away < kApart) {
+      const std::complex<double> half = away > 0.5 ? way / away * (kApart * 0.5) : std::complex<double>(kApart * 0.5, 0);
+      places[0] = middle - half, places[1] = middle + half;
+    }
+  }
+  const bool small_map = t_bases && centred && !bf1943::SpawnMouseActive();
+  size_t nth = 0;
+  for (const MapSprite& f : flags) {
+    for (int i = 0; i < 16; ++i) GuestStoreF(base, matrix + 4 * i, GuestF(base, model - 0xA0 + 4 * i));
+    GuestStoreF(base, matrix, GuestF(base, model - 0xA0) * f.wide);
+    GuestStoreF(base, matrix + 20, GuestF(base, model - 0xA0 + 20) * f.high);
+    const std::complex<double> w = places[nth++];
     GuestStoreF(base, matrix + 48, float(w.real() / 640.0));
     GuestStoreF(base, matrix + 52, float(w.imag() / 360.0));
-    for (int i = 0; i < 4; ++i) GuestStoreF(base, colour + 4 * i, GuestF(base, model - 0x20 + 4 * i));
-    const AtlasRect r = NationalFlagRect(f.team);
+    // (Ours: a base's mark in Rush has a tint of its own, the stations' marks are painted ready.)
+    for (int i = 0; i < 4; ++i) GuestStoreF(base, colour + 4 * i, t_bases && i < 3 ? 1.0f : GuestF(base, model - 0x20 + 4 * i));
+    // And on the small map a mark does not hide the player's own arrow when they stand at the station.
+    const double near_by = small_map ? std::clamp((std::hypot(f.x - cam[0], f.z - cam[2]) - 6.0) / 8.0, 0.25, 1.0) : 1.0;
+    if (t_bases) GuestStoreF(base, colour + 12, float(GuestF(base, model - 0x20 + 12) * f.strength * near_by));
+    const AtlasRect r = f.r;
     GuestStoreF(base, rect, r.x / 512.0f), GuestStoreF(base, rect + 4, r.y / 256.0f);
     GuestStoreF(base, rect + 8, (r.x + r.w) / 512.0f), GuestStoreF(base, rect + 12, (r.y + r.h) / 256.0f);
     call.r1.u64 = frame;
@@ -807,9 +880,10 @@ REX_HOOK_RAW(sub_824083E8) {
   const uint32_t table = ctx.r3.u32, sp = ctx.r1.u32;
   __imp__sub_824083E8(ctx, base);
   using namespace bf1943::ctf;
-  if (!HideConquestFlags()) return;
+  const bf::reborn::rush::View rush = bf::reborn::rush::view();  // ours: the attackers' tickets, and defenders without end
+  if (!HideConquestFlags() && !rush.fresh()) return;
   const View v = Current();
-  if (!v.on || v.captures_to_win < 1) return;
+  if (!rush.fresh() && (!v.on || v.captures_to_win < 1)) return;
   for (int team = 1; team <= 2; ++team) {
     PPCContext call = ctx;
     call.r1.u64 = (sp - 0x100) & ~0xFu;  // a frame of our own below the caller's
@@ -820,14 +894,24 @@ REX_HOOK_RAW(sub_824083E8) {
     sub_824009C0(call, base);
     const uint32_t entry = call.r3.u32;
     if (!entry) continue;
-    const int left = v.captures_to_win - v.captured[2 - team];  // full at the start; each capture against it, one less
-    const float fraction = std::clamp(float(left) / float(v.captures_to_win), 0.0f, 1.0f);
+    int left = v.captures_to_win - v.captured[2 - team], full = v.captures_to_win;  // full at the start; each capture against it, one less
+    bool few = false;
+    if (rush.fresh()) {  // ours
+      const bool attacks = team == rush.state.attackers;
+      full = std::max(1, rush.state.full), left = attacks ? rush.state.tickets : full;
+      few = attacks && rush.state.tickets <= bf::reborn::rush::Numbers{}.few_of(rush.state.full);
+    }
+    const float fraction = std::clamp(float(left) / float(full), 0.0f, 1.0f);
     uint32_t bits;
     std::memcpy(&bits, &fraction, 4);
     REX_STORE_U32(entry, bits);
-    REX_STORE_U8(entry + 4, 0);
+    REX_STORE_U8(entry + 4, few ? 1 : 0);
   }
 }
 
 namespace bf1943::ctf {
 }  // namespace bf1943::ctf
+
+#include <bf/reborn/game/rush_ui.inc>  // ours: Rush
+#include <bf/reborn/game/sides_voices.inc>  // ours: the British and the Germans speak
+#include <bf/reborn/game/rush_placer.inc>  // ours: Rush's placing tool, developers' builds

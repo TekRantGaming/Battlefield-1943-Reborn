@@ -494,6 +494,7 @@ size_t after_head(const u8 *d, size_t size)
 
 constexpr size_t kSpare = 512;       // room behind what is needed, so that the fast loop goes on until it is there
 constexpr size_t kMostTimes = 1032;  // deflate packs no byte better than that
+constexpr size_t kLargest = size_t(256) << 20;
 
 } // namespace
 
@@ -509,10 +510,11 @@ bool unpack_gzip(const u8 *data, size_t size, std::vector<u8> &out)
     if (!from)
         return false;
     // Its last word is the size of what it holds. In the game's archives a head may have zeros behind it: then there is
-    // more and more room, as long as that is what it lacks.
+    // more and more room, as long as that is what it lacks. The end of a file that was cut is any word: with that as its
+    // size the half of a level took 4 GB. The largest archive of the game unpacks to 120 MB.
     const u8 *const last = data + size - 4;
     size_t room = last[0] | last[1] << 8 | last[2] << 16 | size_t(last[3]) << 24;
-    if (!room || room > size * kMostTimes)
+    if (!room || room > size * kMostTimes || room > kLargest)
         room = size * 8;
     std::int64_t got = kNoRoom;
     for (; got == kNoRoom && room <= size * kMostTimes; room += room / 4 + 1024)

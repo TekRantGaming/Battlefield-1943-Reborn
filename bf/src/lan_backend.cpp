@@ -36,6 +36,7 @@
 #include <bf/reborn/menu_scene.h>  // ours
 #include "server_list.h"  // JsonField; winsock2.h
 #include "careers.h"
+#include "update.h"  // ours: IsNewerVersion
 
 REXCVAR_DEFINE_BOOL(bf_lan_backend_local, false, "BF1943",
                     "With bf_lan_backend: answer only this PC (127.0.0.1), for the map editor app's own match");
@@ -172,7 +173,8 @@ struct Game {
   int port = 0, players = 0, max_players = 24;
   int bots = 0;  // the bots playing (its status, gm_host.cpp): the browser shows them as "(4) 0 / 24"
   bool listed = false;
-  bool ctf = false;  // ours: Capture the Flag
+  std::string round_mode;  // ours: what is played, as the host says it ("ctf", "rush", "air", "large", "conquest")
+  std::string needs;       // ours: the oldest game that knows all of its maps and modes (empty: every game)
   Socket host = kNoSocket;  // its registry connection: joiners are announced there
 };
 struct Session {
@@ -470,7 +472,7 @@ std::string Listing(const Game& g, const std::string& ip) {
          std::to_string(g.port) + "], \"map\": " + JsonQ(g.map) + ", \"players\": " + std::to_string(g.players) +
          ", \"bots\": " + std::to_string(g.bots) + ", \"max_players\": " + std::to_string(g.max_players) +
          ", \"counts\": \"" + (bf1943::careers::Reborn() ? "reborn" : "classic") + "\"" +
-         ", \"mode\": " + JsonQ(g.mode) + (g.ctf ? ", \"match_mode\": \"ctf\"" : "") +
+         ", \"mode\": " + JsonQ(g.mode) + (g.round_mode.empty() ? std::string() : ", \"match_mode\": " + JsonQ(g.round_mode)) +  // ours
          ", \"description\": " + JsonQ(g.description.empty() ? std::string("[player host] A LAN match") : g.description + " A LAN match") +
          ", \"official\": false, \"next_map\": " + JsonQ(g.next_map) +
          ", \"maps\": [], \"night\": false, \"region\": \"\", \"tick\": " + std::to_string(g.tick) + "}";
@@ -506,7 +508,7 @@ void ServeRegistry(Socket s) {
         g.description = Printable(JsonField(m, "description"), 200);
         if (const int most = std::atoi(JsonField(m, "max_players").c_str()); most > 0) g.max_players = most;
         g.mode = JsonField(m, "mode") == "modern" ? "modern" : "classic";
-        g.ctf = JsonField(m, "match_mode") == "ctf";
+        g.round_mode = Printable(JsonField(m, "match_mode"), 16), g.needs = Printable(JsonField(m, "needs_version"), 16);  // ours
         g.tick = uint32_t(std::atoi(JsonField(m, "tick").c_str()));
         g.listed = true;  // on its own network every match is listed: there is no other way to find it
         g.xnkid = Base64(RandomBytes(8)), g.xnkey = Base64(RandomBytes(16));
@@ -530,7 +532,7 @@ void ServeRegistry(Socket s) {
           it->second.bots = std::max(0, std::atoi(JsonField(m, "bots").c_str()));
           if (const std::string map = JsonField(m, "map"); !map.empty()) it->second.map = map;
           it->second.next_map = JsonField(m, "next_map");
-          it->second.ctf = JsonField(m, "match_mode") == "ctf";
+          if (const std::string mode = JsonField(m, "match_mode"); !mode.empty()) it->second.round_mode = Printable(mode, 16);  // ours
         }
       } else if (op == "list" || op == "find") {
         std::lock_guard lock(g_mutex);
@@ -544,9 +546,20 @@ void ServeRegistry(Socket s) {
       } else if (op == "reserve") {
         std::lock_guard lock(g_mutex);
         const std::string want = JsonField(m, "gid");
-        if (g_games.count(want)) {
-          g_reservations[peer] = want;
-          reply = "{\"op\": \"reserved\", \"gid\": " + JsonQ(want) + "}\n";
+        if (const auto it = g_games.find(want); it != g_games.end()) {
+          // Ours: an older game has not all of this match's maps and modes. It would wait for its level at a black picture for ever;
+          // this answer opens its own box about the update, as the main backend's does (plasma.py). Without the word that says yes:
+          // games look for it anywhere in the line.
+          const std::string &needs = it->second.needs, theirs = Printable(JsonField(m, "version"), 16);
+          if (!needs.empty() && (theirs.empty() || update::IsNewerVersion(needs, theirs))) {
+            g_reservations.erase(peer);
+            reply = "{\"op\": \"outdated\", \"required\": " + JsonQ(needs) + ", \"yours\": " + JsonQ(theirs) + "}\n";
+            REXLOG_INFO("BF LAN backend: a game of version {} is not let in: this match is for games from version {} on",
+                        theirs.empty() ? "unknown" : theirs, needs);
+          } else {
+            g_reservations[peer] = want;
+            reply = "{\"op\": \"reserved\", \"gid\": " + JsonQ(want) + "}\n";
+          }
         }
       } else if (op == "name") {
         reply = "{\"op\": \"name\", \"name\": " + JsonQ(Printable(JsonField(m, "name"), 15)) + "}\n";
@@ -588,7 +601,15 @@ int LanBackendPort() {
   return p > 1023 && p < 65526 ? p : 18241;
 }
 
-uint32_t BindAddress() { return REXCVAR_GET(bf_lan_backend_local) ? htonl(INADDR_LOOPBACK) : htonl(INADDR_ANY); }
+uint32_t BindAddress() {
+#if defined(BF_DEV_TOOLS)
+  // Ours: a test answers this PC alone. On all addresses Windows asks the PC's owner once for each new build's folder. A test that
+  // another machine joins says BF_DEV_LAN_OPEN=1.
+  static const bool test = std::getenv("BF_DEV_SCRIPTED") && !std::getenv("BF_DEV_LAN_OPEN");
+  if (test) return htonl(INADDR_LOOPBACK);
+#endif
+  return REXCVAR_GET(bf_lan_backend_local) ? htonl(INADDR_LOOPBACK) : htonl(INADDR_ANY);
+}
 
 Socket Listen(uint16_t port) {
   Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);

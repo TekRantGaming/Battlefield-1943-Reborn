@@ -1144,6 +1144,10 @@ float SunThroughClouds(double hour) {
   return w.on ? std::clamp((w.key - kWorldTune.least) / (1.0f - kWorldTune.least), 0.0f, 1.0f) : 1.0f;
 }
 
+float FogThickness(float fog, float weather) {
+  return ws_distance_fog(std::clamp(fog, 0.0f, 1.0f), Smooth(0.45f, 1.0f, weather), false).density;
+}
+
 // D277: kCommon's phys_sky and ps_to_sun again, on the CPU, for the palette: the Rust core's (sky.rs), with the same
 // constants and steps as the GLSL (change one and change the other).
 float ToSrgb(float c) { return ws_to_srgb(c); }
@@ -5038,7 +5042,7 @@ bool Sky::Fog(IDeviceContext* context, const Inputs& in, const std::function<ITe
   // mass_b.yzw where the sun of its glitter stands, as long as that is bright)
   if (k.ssr[0] > 1.0f && in.sea_far) {
     k.ssr[0] = over_known ? 2.0f : 4.0f;
-    const SeaWater& water = sea_water(sea_);
+    const SeaWater& water = sea_water(sea_, sky_settings().sea_of_arran);
     const float light = std::clamp(in.sea_light, 0.0f, 1.0f), glitter = std::clamp(in.sea_glitter, 0.0f, 1.0f) * (in.hour_sun[1] > 0.0f ? painted_sun_stands(water.sun, in.hour_sun) : 1.0f);
     for (int i = 0; i < 3; ++i) k.surf_b[1 + i] = water.color[i] * light, k.mass_b[1 + i] = water.sun[i] * glitter;
   }

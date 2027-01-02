@@ -332,6 +332,9 @@ ResolveOutcome Frame::resolve(const ResolveCall& call, uint8_t* physical, uint64
   return out;
 }
 
+// A draw that leaves some of what is behind it: its blend is not "this colour, and nothing of the other".
+static bool shows_through(const DrawStart& d) { return (d.blend_control & 0x1FFF) != 1; }
+
 bool Frame::draw_start(const DrawStart& d) {
   if (hud_left_out()) {
     ++counts_.draws_left_out;
@@ -350,7 +353,7 @@ bool Frame::draw_start(const DrawStart& d) {
     } else if (fog_dome_) {
       const bool screen_quad = (d.initiator >> 16) == 6 && ((d.initiator >> 6) & 3) == 2;
       const bool world = d.color_info == dome_color_ && d.depth_info == dome_depth_ && (d.depth_control & 2) != 0 &&
-                         !screen_quad;
+                         !screen_quad && !(fog_first_ && shows_through(d));
       if (late_sky_armed_) {
         run_late_sky(info);
       } else if (!world) {

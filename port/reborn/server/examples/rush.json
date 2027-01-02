@@ -1,0 +1,17 @@
+// Rush on every map that has it. Each map is two rounds: the players change sides between them.
+// Copy this file beside the manager, or into its data folder, and name it server.json.
+{
+  "region": "",
+  "servers": [
+    {
+      "name": "My Rush server",
+      "description": "Attack and defend, both sides on each map",
+      "port": 18300,
+      "maps": ["wake-rush", "guadalcanal-rush", "iwo-rush", "sea-rush", "arran-rush"],
+      "rush_tickets": 0,              // the attackers' tickets at the start and after each base. 0: 75, or a number from 10 to 999
+      "time_limit": 0,                // minutes. Then the defenders win, unless a station is armed. 0: no limit
+      "max_players": 32,
+      "bots": 32                      // they fill the server and leave their places as players join
+    }
+  ]
+}

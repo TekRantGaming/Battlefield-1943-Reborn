@@ -35,7 +35,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -79,6 +81,8 @@ struct Other
     bool starting = false, started = false;
     bool other_player = false; // the game ends to start again as somebody else
     Clock::time_point started_at{};
+    int faults = 0; // ends by a fault, one after the other
+    Clock::time_point fault_at{};
     std::string was; // the player's device before a restart: "keyboard", or a controller's own words
     std::atomic<std::uint32_t> given{kNothing};
 };
@@ -595,7 +599,22 @@ void look_after(int player, bool ready)
         if ((std::exchange(other.other_player, false) || again) && !g_ends.load())
             other.starting = true;
         else if (code)
-            other.trouble = "it ended by itself, code " + std::to_string(code);
+        {
+            // It comes back by itself: nobody has to know the key that brings it back. A game that ends again and again does not, there
+            // the line at the window's edge says how.
+            constexpr int kMostFaults = 2;
+            const auto now = Clock::now();
+            if (now - other.fault_at > std::chrono::minutes(5))
+                other.faults = 0;
+            other.fault_at = now;
+            if (++other.faults <= kMostFaults && !g_ends.load())
+            {
+                other.starting = true;
+                REXLOG_INFO("split screen: player {}'s game is started again by itself ({} of {})", player, other.faults, kMostFaults);
+            }
+            else
+                other.trouble = "it ended by itself, code " + std::to_string(code);
+        }
     }
 }
 
@@ -919,6 +938,17 @@ void show(View view, int player)
     else
         REXLOG_INFO("split screen: the window shows {}", view == View::kHalves ? "all players" : "the first player's menu");
     bf::split::set_view(bf::split::View(std::uint32_t(view)), player - 1);
+    refresh_size();
+}
+
+void alone(bool on)
+{
+    static bool was = false;
+    if (!first() || was == on)
+        return;
+    was = on;
+    REXLOG_INFO("split screen: player 1 {}", on ? "is alone, and has the whole window" : "is not alone any more");
+    bf::split::set_alone(on);
     refresh_size();
 }
 
@@ -1248,6 +1278,50 @@ int wanted_team()
 {
     const Block *const b = bf::split::block();
     return second() && b ? int(b->team.load(std::memory_order_relaxed)) : 0;
+}
+
+std::uint32_t sounds_here(const float *camera, const float (&places)[2][2])
+{
+    using Clock = std::chrono::steady_clock;
+    if (second())
+    {
+        Block &b = *bf::split::block();
+        const std::uint32_t at[2] = {camera ? std::bit_cast<std::uint32_t>(camera[0]) : 0, camera ? std::bit_cast<std::uint32_t>(camera[2]) | 1 : 0};
+        b.ears.store(std::uint64_t(at[0]) << 32 | at[1], std::memory_order_relaxed);
+        static std::uint32_t last = 0;
+        static Clock::time_point heard;
+        const std::uint32_t told = b.sounds.load(std::memory_order_relaxed);
+        if (told != last)
+            last = told, heard = Clock::now();
+        return told && Clock::now() - heard < std::chrono::seconds(1) ? told & 0xFF : ~0U; // the first plays no match: this game goes by itself
+    }
+    if (!first())
+        return ~0U;
+    static int whose[2] = {};
+    static std::uint32_t turn = 0;
+    std::uint32_t bits[kMost] = {};
+    for (int p = 0; p < 2; ++p)
+    {
+        double away[kMost];
+        for (int i = 0; i < kMost; ++i)
+        {
+            const Block *const b = i ? bf::split::block(i) : nullptr;
+            const std::uint64_t ears = b ? b->ears.load(std::memory_order_relaxed) : 0;
+            away[i] = i ? 1e9 : camera ? std::hypot(camera[0] - places[p][0], camera[2] - places[p][1]) : 1e9;
+            if (ears)
+                away[i] = std::hypot(std::bit_cast<float>(std::uint32_t(ears >> 32)) - places[p][0], std::bit_cast<float>(std::uint32_t(ears)) - places[p][1]);
+        }
+        // It stays where it is until somebody else is clearly nearer: two who run side by side do not throw it to and fro.
+        const int nearest = int(std::min_element(away, away + kMost) - away);
+        if (away[whose[p]] > 1e8 || away[whose[p]] > away[nearest] * 1.2 + 3)
+            whose[p] = nearest;
+        bits[whose[p]] |= 1U << p;
+    }
+    ++turn;
+    for (int i = 1; i < kMost; ++i)
+        if (Block *const b = bf::split::block(i))
+            b->sounds.store(turn << 8 | bits[i], std::memory_order_relaxed);
+    return bits[0];
 }
 
 std::string place(std::uint32_t *number)

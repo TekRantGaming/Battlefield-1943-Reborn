@@ -26,9 +26,11 @@
     const kit::Fonts& f = kit::GetFonts();
     // Ours: Air Superiority shows the whole of its picture and upright: its carriers lie in the picture's corners. An island
     // with that mode (bf/reborn/air_levels.h) also opens files of the island it is made from, so the level loaded last names it.
-    // Large Conquest fills its whole picture too.
-    const bool on_island = bf::reborn::air_levels::of_folder(LastLevelFolder()) != nullptr || bf::reborn::large_conquest::is_folder(LastLevelFolder());
-    const std::string folder = on_island ? LastLevelFolder() : LoadedLevelFolder();
+    // Large Conquest and the Isle of Arran fill their whole picture too.
+    const bool on_island = bf::reborn::air_levels::of_folder(LastLevelFolder()) != nullptr || bf::reborn::large_conquest::is_folder(LastLevelFolder()) || bf::reborn::arran::way_of(LastLevelFolder());
+    // Rush's sea map has a picture of its own as well, upright as on its deploy screen; the map shows what of it is fought over.
+    const bool own_sea = bf::reborn::rush::own_sea(LastLevelFolder());
+    const std::string folder = on_island || own_sea ? LastLevelFolder() : LoadedLevelFolder();
     const bool air = on_island || folder == "coral_sea";
     const ImVec2 a = box ? box[0] : st.P(436, 120), b = box ? box[1] : st.P(788, 534);  // box: the pause page's own
     if (paper) kit::PaperArt(d, a, b);  // not on the pause's map page, whose card is drawn under it
@@ -36,7 +38,8 @@
     const float x0 = a.x + st(8), x1 = b.x - st(8), ar = box ? 4.0f / 3.0f : 1.0f, side = (x1 - x0) / ar;
     float y = a.y + st(9);
     // The map's own axes (metres to the right and down), from the world's x and z, and back.
-    const float kCos = air ? 1.0f : std::cos(27.0f * 3.14159265f / 180.0f), kSin = air ? 0.0f : std::sin(27.0f * 3.14159265f / 180.0f);
+    const bool upright = air || own_sea;
+    const float kCos = upright ? 1.0f : std::cos(27.0f * 3.14159265f / 180.0f), kSin = upright ? 0.0f : std::sin(27.0f * 3.14159265f / 180.0f);
     auto turned = [kCos, kSin](float wx, float wz) { return ImVec2(wx * kCos + wz * kSin, -wx * kSin + wz * kCos); };
     auto world = [kCos, kSin](ImVec2 m) { return ImVec2(m.x * kCos - m.y * kSin, m.x * kSin + m.y * kCos); };
     // What the map shows now: the points a team can take, or every point (the carriers and bases too).
@@ -49,11 +52,23 @@
       lx0 = std::min(lx0, m.x), lx1 = std::max(lx1, m.x), ly0 = std::min(ly0, m.y), ly1 = std::max(ly1, m.y);
       ++lettered;
     }
+    // Ours: Rush. The closer view is the base that is fought for: its two stations and the ground around them.
+    namespace rush = bf::reborn::rush;
+    const rush::View rushed = rush::on() ? rush::view() : rush::View{};
+    if (rushed.fresh()) {
+      const rush::Base& now = rushed.plan->bases[size_t(std::min(rushed.state.base, int(rushed.plan->bases.size()) - 1))];
+      lettered = 0, lx0 = ly0 = 1e9f, lx1 = ly1 = -1e9f;
+      for (const rush::Spot& s : {now.station[0], now.station[1], now.attack[0], now.defend[0]}) {
+        const ImVec2 m = turned(s.x, s.z);
+        lx0 = std::min(lx0, m.x), lx1 = std::max(lx1, m.x), ly0 = std::min(ly0, m.y), ly1 = std::max(ly1, m.y);
+        ++lettered;
+      }
+    }
     const bool can_zoom = lettered >= 2 && lettered < int(points.size());
     const bool wide = pause_map_wide_ || lettered < 2;
     const float cx = air ? 0.0f : wide ? (ax0 + ax1) * 0.5f : (lx0 + lx1) * 0.5f, cy = air ? 0.0f : wide ? (ay0 + ay1) * 0.5f : (ly0 + ly1) * 0.5f;
     // half: half the view's height in metres (its width is ar times that)
-    float half = wide ? std::max((ax1 - ax0) / ar, ay1 - ay0) * 0.5f + 130.0f : std::max((lx1 - lx0) / ar, ly1 - ly0) * 0.5f + 280.0f;  // the island whole, past its outer flags
+    float half = wide ? std::max((ax1 - ax0) / ar, ay1 - ay0) * 0.5f + 130.0f : std::max((lx1 - lx0) / ar, ly1 - ly0) * 0.5f + (rushed.fresh() ? 90.0f : 280.0f);  // the island whole, past its outer flags
     half = air ? 1024.0f : std::clamp(half, 220.0f, 1024.0f);
     // Never past the picture (it covers 1024 m each way from the level's middle): the view is drawn in from its
     // edge until its four corners are on the picture. What is then outside stays at the map's edge (below).
@@ -67,9 +82,10 @@
       half *= 0.97f;
     }
     // ---- the head: what the map shows, and the button that changes it
-    kit::Spaced(d, f.typed, st(10), ImVec2(x0 + st(2), y), kit::kInkSection, wide ? TR("MAP \xC2\xB7 THE WHOLE BATTLE") : TR("MAP \xC2\xB7 THE ISLAND"), st(2));
+    kit::Spaced(d, f.typed, st(10), ImVec2(x0 + st(2), y), kit::kInkSection,
+                wide != rushed.fresh() ? (wide ? TR("MAP \xC2\xB7 THE WHOLE BATTLE") : TR("MAP \xC2\xB7 THE BASE")) : TR("MAP \xC2\xB7 THE ISLAND"), st(2));
     if (can_zoom) {
-      const std::string hint = wide ? TR("THE ISLAND") : TR("THE WHOLE BATTLE");
+      const std::string hint = wide != rushed.fresh() ? TR("THE ISLAND") : wide ? TR("THE BASE") : TR("THE WHOLE BATTLE");
       const float tw = kit::SpacedWidth(f.typed, st(9.5f), hint, st(1.5f));
       const float gw = kit::Glyph(d, PromptStyle(), kit::Button::kX, KeyFor(kit::Button::kX), ImVec2(0, 0), st(14), false);
       const float gx = x1 - st(2) - tw - st(6) - gw;
@@ -112,6 +128,12 @@
                       at(across, half), at(-across, half));
     }
     d->PushClipRect(m0, m1, true);
+    // Ours: Rush. What this side may not enter now lies in the dark, as on the game's own maps.
+    if (const rush::Ring* ring = rush::own_ground(rushed, comms::Team())) {
+      std::vector<ImVec2> edge;
+      for (const rush::Point2& p : *ring) edge.push_back(to_screen(p.x, p.z));
+      rush::ShadeOutside(d, m0, m1, edge, std::max(1.0f, st(1.4f)));
+    }
     // ---- the game's own map icons, then the capture points' flags over them
     ImVec2 iuv0, iuv1;
     int iw = 0, ih = 0;
@@ -170,7 +192,7 @@
     };
     const bool ctf_flags = ctf::HideConquestFlags();  // Capture the Flag: no capture points, the two flags below
     for (const CapturePoint& p : points) {
-      if (p.letter < 0 || (ctf_flags && !bf::reborn::ctf_places::made())) continue;  // ours: free points on Wake Island, Iwo Jima
+      if (p.letter < 0 || rush::on() || (ctf_flags && !bf::reborn::ctf_places::made())) continue;  // ours: free points on Wake Island, Iwo Jima; Rush has none
       const int kind = kind_of(p);
       if (p.contested && int(ImGui::GetTime() * 4.0) % 2 == 1) continue;  // being taken: it blinks, as in the game
       const ImVec2 c = kept(to_screen(p.x, p.z), st(10));
@@ -197,6 +219,12 @@
         const ctf::AtlasRect r = ctf::NationalFlagRect(m.team);
         sprite(float(r.x), float(r.y), float(r.x + r.w), float(r.y + r.h), kept(to_screen(m.x, m.z), st(12)), st(30), st(19));
       }
+    // Ours: Rush. Its stations, one that has blown up in grey.
+    if (rushed.fresh()) {
+      kit::KeepColours keep_palette(cv::Recolouring() ? d : nullptr);
+      for (const rush::MapStation& s : rush::map_stations(true))
+        rush::DrawStationMark(d, kept(to_screen(s.x, s.z), st(12)), st(8), s);
+    }
     // An arrow at `c` pointing along the world's (dx, dz), `r` long, or a disc when it points nowhere.
     auto arrow = [&](ImVec2 c, float dx, float dz, float r, ImU32 fill) {
       const ImVec2 heading = turned(dx, dz);  // on the map
@@ -257,11 +285,23 @@
       const ImU32 name_ink = !paper && kit::kNewUi ? kit::film::kText : kit::kInk;
       float lx = x0 + st(2), ly = m1.y + st(8);
       const float size = st(11), line = st(16);
+      if (rushed.fresh()) {  // ours: Rush, the base that is fought for and what the dark ground is
+        const rush::State& s = rushed.state;
+        const std::string name = TRF("{}, base {} of {}", TR(rushed.plan->bases[size_t(std::min(s.base, s.bases - 1))].name.c_str()), std::min(s.base + 1, s.bases), s.bases);
+        kit::AddText(d, f.ui, size, ImVec2(lx, ly + (st(12) - size * 1.45f) * 0.5f), name_ink, name.c_str());
+        lx += kit::TextWidth(f.ui, size, name) + st(16);
+        const ImVec2 c0(lx, ly), c1(lx + st(18), ly + st(12));
+        d->AddRectFilled(c0, c1, IM_COL32(38, 58, 70, 255));
+        d->AddRectFilled(c0, c1, rush::kClosedGround);
+        d->AddRect(c0, c1, IM_COL32(236, 232, 220, 235), 0, 0, std::max(1.0f, st(1)));
+        const std::string closed = TR("Closed to your side now");
+        kit::AddText(d, f.ui, size, ImVec2(c1.x + st(5), ly + (st(12) - size * 1.45f) * 0.5f), name_ink, closed.c_str());
+      }
       for (const CapturePoint& p : points) {
-        if (p.letter < 0) continue;
+        if (p.letter < 0 || rushed.fresh()) continue;
         const int kind = kind_of(p);
         const char letter[2] = {char('A' + p.letter), 0};
-        const std::string name = CapturePointTitle(p.name);
+        const std::string name = bf::reborn::arran::way_of(folder) ? lang::T(p.name) : CapturePointTitle(p.name);  // ours: its flags have names of our own
         const float w = st(15) + st(5) + kit::TextWidth(f.ui, size, name) + st(12);
         if (lx + w > x1 + st(2) && lx > x0 + st(2)) lx = x0 + st(2), ly += line;
         const ImVec2 c0(lx, ly), c1(lx + st(15), ly + st(12));

@@ -1,10 +1,12 @@
 #include <bf/reborn/disk_turn.h>
 #include <bf/reborn/large_reads.h>
+#include <bf/reborn/level_making.h>
 #include <bf/reborn/start_parts.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 #include <sys/stat.h>
 
@@ -13,6 +15,11 @@ namespace bf::reborn
 
 LargeReads::LargeReads(const std::filesystem::path &file, bool turns) : name_(file)
 {
+    if ((kept_ = level_making::kept(file)))
+    {
+        size_ = kept_->size();
+        return;
+    }
 #if defined(_WIN32)
     // As with a stream, others may read and write the file meanwhile. It is not marked as read from front to back only
     // (S): Windows gives the pages of such a file away first, and the game asks for the same archives again in a match.
@@ -41,6 +48,14 @@ bool LargeReads::read(void *to, std::size_t bytes)
 {
     if (!size_)
         return !bytes;
+    if (kept_)
+    {
+        if (bytes > size_ - at_)
+            return false;
+        std::memcpy(to, kept_->data() + at_, bytes);
+        at_ += bytes;
+        return true;
+    }
     for (auto *at = static_cast<std::uint8_t *>(to); bytes;)
     {
         const std::size_t most = by_turns_ ? kDiskTurn : small_calls_ ? 4096 : bytes, now = std::min(bytes, most);

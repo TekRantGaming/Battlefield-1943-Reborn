@@ -557,7 +557,7 @@ struct NewVehicles
     std::vector<std::array<std::string, 2>> models; // whose shaders (large_models.h), and the new name
 };
 
-inline constexpr double kBombsWait = 50; // seconds until the bomber has its bombs again: five times two, side by side
+inline constexpr double kBombsWait = 30; // seconds until the bomber has its bombs again: five times two, side by side
 inline constexpr double kBombsApart = 4;  // metres from the middle to each, as the air raid has them
 
 inline NewVehicles make_vehicles(const lvl::Archive &wake, const lvl::Archive &iwo, const lvl::Archive &common)
@@ -870,10 +870,11 @@ inline NewVehicles make_vehicles(const lvl::Archive &wake, const lvl::Archive &i
             c.place(c.at("d56fe470"), 0, kTailEye[0], kTailEye[1]);
             lvl::SetByte(c.at("7d360f57"), "ShowSoldierInEntry", false);
         }
-        // Off the ground before Iwo Jima's runway ends, and round in a circle of about 400 m instead of 530.
+        // Off the ground before Iwo Jima's runway ends, and round in a circle of about 340 m instead of 530 (FlapLift 23 and Lift 9
+        // gave 400 m; TekRantGaming asked for a little less, 1 January 2027).
         c.number("51ea5716", "ForceMagnitudeMultiplier", 14);
-        c.number("d8c382ae", "FlapLift", 23);
-        for (const char *w : {"0125ed51", "905315bd"}) c.number(w, "Lift", 9);
+        c.number("d8c382ae", "FlapLift", 27);
+        for (const char *w : {"0125ed51", "905315bd"}) c.number(w, "Lift", 10.5f);
         for (Node *n : c.p.OfType("MotionDampingData")) lvl::SetFloat(*n, "Pitch", .2f);
         Node &seat = c.at("6eaeeee2");
         c.place(seat, 0, 0, 2);

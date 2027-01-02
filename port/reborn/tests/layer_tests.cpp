@@ -35,6 +35,7 @@
 #include <bf/reborn/trigger_rumble.h>
 #include <bf/reborn/cache_keeper.h>
 #include <bf/reborn/cache_list.h>
+#include <bf/reborn/level_making.h>
 #include <bf/reborn/whole_files.h>
 #include <bf/reborn/player_file.h>
 #include <bf/reborn/player_folder.h>
@@ -268,6 +269,11 @@ public:
     {
         mounted.push_back(device + (writable ? "=rw " : "=ro ") + folder.filename().string());
         return device != "\\Device\\Taken";
+    }
+    bool mount_memory(const std::string &device, const std::vector<MemoryFile> &files) override
+    {
+        mounted.push_back(device + "=memory " + std::to_string(files.size()));
+        return true;
     }
     bool link_device(const std::string &link, const std::string &device) override
     {
@@ -2599,6 +2605,240 @@ void test_whole_files()
 
 void test_variable(const char *name, const char *value);
 
+// A level of ours: made once, by one program at a time, and what happens when it cannot be made.
+void test_level_making()
+{
+    namespace fs = std::filesystem;
+    namespace making = bf::reborn::level_making;
+    using namespace std::chrono_literals;
+    std::error_code error;
+    const fs::path root = fs::path("level-making-test") / u8"J\u00FCrgen", game = root / "game";
+    fs::remove_all(root, error);
+    const auto put = [](const fs::path &file, const std::string &bytes) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(bytes.data(), std::streamsize(bytes.size()));
+    };
+    const auto text = [](const fs::path &file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), {});
+    };
+    const std::string whole_game("FbRB\0\0\0\0", 8); // with no head to unpack: neither whole nor good for anything
+    int made = 0, drawn = 0;
+    std::string stands = "a level";
+    const auto level_in = [&](const char *user) {
+        making::Level level;
+        level.archive = root / user / "cache/levels/wake_island_rush/reduced-level-00.fbrb";
+        level.game = game;
+        level.recipe = "rush 1";
+        level.from = {"wake_island_s/reduced-level-00.fbrb"};
+        level.ground = true;
+        level.picture = root / user / "cache/extracted/minimap/wake_island_rush.png";
+        // As lvl::WriteArchive does it: the disk, or the memory when the disk does not take it.
+        const auto write = [](const fs::path &file, const std::string &bytes) {
+            if (!making::memory_only())
+                if (std::ofstream out(file, std::ios::binary | std::ios::trunc); out && out.write(bytes.data(), std::streamsize(bytes.size())) && out.flush())
+                    return true;
+            if (!making::serves())
+                return false;
+            making::keep(file, std::vector<std::uint8_t>(bytes.begin(), bytes.end()));
+            return true;
+        };
+        level.make = [&made, &stands, level, write, put] {
+            ++made;
+            {
+                const std::string there = "what stands there", more = "a picture " + std::to_string(made);
+                making::Reads read(level.game / level.from[0]);
+                read.entry("levels/wake_island_s.dbx", reinterpret_cast<const std::uint8_t *>(there.data()), there.size());
+                read.entry("textures/a.res", reinterpret_cast<const std::uint8_t *>(more.data()), more.size());
+            }
+            making::part(making::Part::packing);
+            put(level.picture, "a picture");
+            return write(level.archive.parent_path() / "terrain-00.fbrb", "its ground") && write(level.archive, stands);
+        };
+        level.draw = [&drawn, level, put] { return ++drawn, put(level.picture, "a picture"), true; };
+        return level;
+    };
+    put(game / "wake_island_s/reduced-level-00.fbrb", whole_game);
+    const making::Level one = level_in("one"), two = level_in("two");
+    const fs::path stamp = fs::path(one.archive).concat(".stamp");
+
+    // Once, and not again in the next run.
+    CHECK(!making::ready(one.archive) && making::sum_of(one.archive) == 0);
+    CHECK(making::have(one) && making::have(one) && made == 1 && making::ready(one.archive) && fs::exists(stamp));
+    const std::uint32_t sum = making::sum_of(one.archive);
+    CHECK(sum != 0);
+    making::testing::forget_all();
+    CHECK(making::have(one) && made == 1 && making::sum_of(one.archive) == sum);
+    // Cut, or with another byte in it, or another recipe, or another file of the game: made anew.
+    const auto again = [&](const making::Level &level) {
+        const int before = made;
+        making::testing::forget_all();
+        return making::have(level) && made == before + 1 && making::ready(level.archive);
+    };
+    fs::resize_file(one.archive, 3);
+    CHECK(!making::ready(one.archive) && making::have(one) && made == 2 && text(one.archive) == stands); // in the same run too
+    put(one.archive, "a lewel");
+    CHECK(again(one) && making::sum_of(one.archive) == sum);
+    fs::remove(one.archive.parent_path() / "terrain-00.fbrb");
+    CHECK(again(one));
+    making::Level other = level_in("one");
+    other.recipe = "rush 2";
+    CHECK(again(other) && making::sum_of(one.archive) != sum && again(one));
+    fs::last_write_time(game / "wake_island_s/reduced-level-00.fbrb", fs::file_time_type::clock::now() - 24h);
+    CHECK(again(one) && !again(one));
+    // The picture alone.
+    put(one.picture, "a scribble");
+    making::testing::forget_all();
+    int before = made;
+    CHECK(making::have(one) && made == before && drawn == 1 && text(one.picture) == "a picture");
+
+    // A file of the game that is broken is named, and the level is not tried again with it.
+    making::testing::forget_all();
+    making::Level bad = level_in("one");
+    bad.recipe = "rush 3";
+    int tried = 0;
+    bad.make = [&tried]() -> bool { ++tried; throw std::runtime_error("an island's level could not be read"); };
+    CHECK(!making::have(bad) && !making::have(bad) && tried == 1 && !making::ready(bad.archive) && !fs::exists(bad.archive) && !fs::exists(stamp));
+    const making::Trouble trouble = making::trouble_of(bad.archive);
+    CHECK(trouble.reason == making::Reason::game_file && trouble.file == bad.from[0] && trouble.said == "an island's level could not be read");
+    CHECK(making::words(trouble) == "A file of your game is missing or damaged: wake_island_s/reduced-level-00.fbrb.");
+    const making::Trouble there = making::unpacked(making::packed(trouble));
+    CHECK(there.reason == trouble.reason && there.file == trouble.file && !making::unpacked("") && !making::unpacked("77 x"));
+    put(game / "wake_island_s/reduced-level-00.fbrb", whole_game + "x"); // the player has put another one there
+    CHECK(!making::have(bad) && tried == 2);
+    CHECK(making::have(one) && !making::trouble_of(one.archive));
+    bad.make = [&tried]() -> bool { ++tried; throw std::bad_alloc(); };
+    bad.from.clear();
+    making::testing::forget_all();
+    CHECK(!making::have(bad) && making::trouble_of(bad.archive).reason == making::Reason::memory);
+
+    // Another folder has it: a second name for the same file, or it is given to that folder.
+    const auto lend_from = [&](const char *user) {
+        const std::u8string folder = user ? (root / user / "cache/levels").u8string() : std::u8string();
+        CHECK(rex::cvar::SetFlagByName("levels_from", std::string(folder.begin(), folder.end())));
+    };
+    making::testing::forget_all();
+    CHECK(making::have(one));
+    lend_from("one");
+    before = made;
+    CHECK(making::have(two) && made == before && making::sum_of(two.archive) == making::sum_of(one.archive));
+    CHECK(fs::equivalent(one.archive, two.archive) && fs::hard_link_count(two.archive) == 2 && text(two.picture) == "a picture");
+    CHECK(making::taken({root / "one/cache", root / "two/cache"}) < 400);
+    fs::remove_all(root / "one/cache");
+    fs::remove_all(root / "two/cache");
+    CHECK(again(two) && fs::equivalent(one.archive, two.archive)); // made here, and there too
+    before = made;
+    lend_from(nullptr);
+    making::testing::forget_all();
+    CHECK(making::have(one) && made == before);
+
+    // Two threads that want it at once, and then another program that makes it: nobody makes it twice.
+    fs::remove_all(root / "one/cache");
+    making::testing::forget_all();
+    before = made;
+    std::vector<std::thread> threads;
+    std::atomic<int> had{0};
+    for (int i = 0; i < 4; ++i)
+        threads.emplace_back([&] { had += making::have(one); });
+    for (std::thread &thread : threads)
+        thread.join();
+    CHECK(had == 4 && made == before + 1);
+    const std::string files[] = {text(one.archive), text(one.archive.parent_path() / "terrain-00.fbrb"), text(fs::path(one.archive).concat(".whole")), text(stamp)};
+    fs::remove_all(root / "one/cache");
+    fs::create_directories(one.archive.parent_path());
+    making::testing::forget_all();
+    CHECK(!making::made_elsewhere(root / "one/cache/levels", "wake_island_rush"));
+    const fs::path lock = one.archive.parent_path() / "making";
+#if defined(_WIN32)
+    const HANDLE held = CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(held != INVALID_HANDLE_VALUE);
+    DWORD done = 0;
+    WriteFile(held, "2\n", 2, &done, nullptr);
+#else
+    const int held = open(lock.c_str(), O_RDWR | O_CREAT, 0644);
+    CHECK(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0 && write(held, "2\n", 2) == 2);
+#endif
+    CHECK(making::made_elsewhere(root / "one/cache/levels", "wake_island_rush") == making::Part::drawing);
+    before = made;
+    std::thread waits([&] { had = making::have(one); });
+    for (int i = 0; i < 100 && !making::now().elsewhere; ++i)
+        std::this_thread::sleep_for(20ms);
+    std::this_thread::sleep_for(100ms);
+    const making::Making now = making::now();
+    CHECK(now.elsewhere && now.awaited && now.folder == "wake_island_rush" && now.part == making::Part::drawing);
+    put(one.picture, "a picture"), put(one.archive, files[0]), put(one.archive.parent_path() / "terrain-00.fbrb", files[1]);
+    put(fs::path(one.archive).concat(".whole"), files[2]), put(stamp, files[3]);
+#if defined(_WIN32)
+    CloseHandle(held);
+#else
+    close(held);
+#endif
+    waits.join();
+    CHECK(had == 1 && made == before && making::now().folder.empty());
+
+    // A disk that is full: a program that cannot give the level to the game out of its memory says so, and the others play.
+    fs::remove_all(root / "one/cache");
+    making::testing::forget_all();
+    making::testing::room = 100 << 20;
+    {
+        std::thread later([&] {
+            const making::Quiet quiet(true);
+            CHECK(!making::have(one) && !making::trouble_of(one.archive)); // nobody waits: it is left for later
+        });
+        later.join();
+    }
+    making::can_serve();
+    before = made;
+    CHECK(making::have(one) && making::have(one) && made == before + 1 && making::ready(one.archive) && making::disk() == making::Disk::full);
+    CHECK(!fs::exists(one.archive) && !fs::exists(stamp) && making::kept(one.archive) && making::kept(one.archive)->size() == stands.size());
+    CHECK(bf::reborn::LargeReads(one.archive).size() == stands.size());
+    making::testing::room.reset();
+    // A file where the folder should be: nothing can be made there, and the level is played all the same.
+    fs::remove_all(root / "one/cache");
+    put(root / "one/cache/levels/wake_island_rush", "a file");
+    making::testing::forget_all();
+    CHECK(making::have(one) && making::disk() == making::Disk::refuses && making::kept(one.archive));
+    // And a folder in the level's place.
+    fs::remove_all(root / "one/cache");
+    fs::create_directories(one.archive / "a folder");
+    making::testing::forget_all();
+    CHECK(making::have(one) && making::disk() == making::Disk::refuses && making::kept(one.archive) && !making::kept(one.archive.parent_path() / "terrain-00.fbrb"));
+    fs::remove_all(root / "one/cache");
+    CHECK(!making::ready(one.archive) || making::kept(one.archive));
+
+    // What a program left that ended in the middle, and a level that nobody knows any more. What is not ours stays.
+    making::testing::forget_all();
+    CHECK(making::have(one) && making::disk() == making::Disk::good);
+    const fs::path levels = root / "one/cache/levels", left = levels / "wake_island_rush/reduced-level-00.fbrb.77.0.tmp", fresh = levels / "wake_island_rush/terrain-00.fbrb.78.0.tmp";
+    put(left, "half"), put(fresh, "half"), put(levels / "old_rush/reduced-level-00.fbrb", "old"), put(levels / "old_rush/reduced-level-00.fbrb.stamp", "recipe 3");
+    put(levels / "older_rush/reduced-level-00.fbrb", "old"), put(levels / "older_rush/my notes.txt", "mine"), put(levels / "custom_mine/reduced-level-00.fbrb", "a map");
+    put(root / "one/cache/extracted/minimap/a.png.5.0.tmp", "half");
+    for (const fs::path &file : {left, root / "one/cache/extracted/minimap/a.png.5.0.tmp"})
+        fs::last_write_time(file, fs::file_time_type::clock::now() - 11min);
+    making::clean(root / "one/cache", [](const std::string &folder) { return folder == "wake_island_rush" || folder.starts_with("custom_"); });
+    CHECK(!fs::exists(left) && fs::exists(fresh) && !fs::exists(root / "one/cache/extracted/minimap/a.png.5.0.tmp"));
+    CHECK(!fs::exists(levels / "old_rush") && !fs::exists(levels / "older_rush/reduced-level-00.fbrb") && fs::exists(levels / "older_rush/my notes.txt"));
+    CHECK(fs::exists(levels / "custom_mine/reduced-level-00.fbrb") && fs::exists(one.archive));
+    making::clear({root / "one/cache"}, "wake_island_rush");
+    CHECK(fs::exists(one.archive) && !fs::exists(levels / "custom_mine/reduced-level-00.fbrb"));
+    making::clear({root / "one/cache"}, "");
+    CHECK(!fs::exists(one.archive) && !fs::exists(stamp) && making::taken({root / "one/cache"}) == 0);
+    making::testing::forget_all();
+
+    // Into its place, though somebody looks at the old one just then.
+    const fs::path place = root / "place.txt";
+    put(place, "old"), put(root / "place.new", "new");
+#if defined(_WIN32)
+    const HANDLE reader = CreateFileW(place.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    std::thread closes([&] { std::this_thread::sleep_for(150ms), CloseHandle(reader); });
+#endif
+    CHECK(bf::reborn::put_in_place(root / "place.new", place, error) && !error && text(place) == "new");
+#if defined(_WIN32)
+    closes.join();
+#endif
+    CHECK(!bf::reborn::put_in_place(root / "nothing.new", place, error) && error && text(place) == "new");
+}
+
 // A match that this PC hosts beside a VPN which lets nothing pass inside the PC but 127.0.0.1.
 void test_match_address()
 {
@@ -2834,17 +3074,19 @@ void test_game_files()
     using namespace std::chrono_literals;
     bf::reborn::testing::GameStands stands;
     std::chrono::milliseconds now = 0ms;
-    std::uint32_t pictures = 0, files = 0;
-    const auto for_20_s = [&](bool draws, bool opens, bool loads) {
+    std::uint32_t pictures = 0, files = 0, makings = 0;
+    const auto for_20_s = [&](bool draws, bool opens, bool loads, bool makes = false) {
         bool stood = false;
         for (int i = 0; i < 10; ++i)
-            stood |= stands.ask(now += 2s, pictures += draws, files += opens, loads);
+            stood |= stands.ask(now += 2s, pictures += draws, files += opens, loads, makings += makes);
         return stood;
     };
     CHECK(!for_20_s(false, false, false) && !for_20_s(false, false, false)); // Home: the game was not started
+    CHECK(!for_20_s(false, false, false, true) && !for_20_s(false, false, false) && !for_20_s(false, false, false)); // nor by a map that is made there
     CHECK(!for_20_s(false, true, false));                                    // it reads and has no picture yet
     CHECK(!for_20_s(true, true, true) && !for_20_s(true, false, false) && !for_20_s(true, false, false)); // it plays
     CHECK(!for_20_s(true, true, true) && !for_20_s(false, true, true) && !for_20_s(false, true, true));   // a slow disk
+    CHECK(!for_20_s(true, false, true, true) && !for_20_s(true, false, true, true)); // a load that waits for a map that is made
     CHECK(for_20_s(true, false, true)); // the loading picture moves on, and nothing comes from the disk
     CHECK(!for_20_s(true, true, false) && for_20_s(false, false, false)); // no picture and no file
 }
@@ -5655,6 +5897,7 @@ int main(int argc, char **argv)
     test_cache_strangers();
     test_old_cache();
     test_game_files();
+    test_level_making();
     test_player_folder();
     test_tick_files();
     test_christmas_host();

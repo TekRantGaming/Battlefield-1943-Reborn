@@ -22,7 +22,7 @@
 namespace bf::split
 {
 
-constexpr std::uint32_t kMagic = 0x53504C54, kVersion = 7;
+constexpr std::uint32_t kMagic = 0x53504C54, kVersion = 8;
 constexpr std::uint32_t kPictures = 4;
 
 // What the second may do with a picture's memory, and the first.
@@ -114,6 +114,7 @@ struct Block
     std::atomic<std::uint32_t> team; // the one it wants the second in, its own there; 0: none, or not known yet
     std::atomic<std::uint32_t> scaled; // its upscaler's settings: odd while `scaling` is written, and higher with each change
     char scaling[768];
+    std::atomic<std::uint32_t> sounds; // what of the world sounds in this game: a bit for each thing, and over them a number that goes up while the first's match runs
     // The second's.
     std::atomic<std::uint32_t> second_pid;
     std::atomic<std::uint32_t> state; // Second
@@ -127,6 +128,7 @@ struct Block
     std::atomic<std::uint64_t> number[kPictures];
     Pads pads;
     Moves moves;
+    std::atomic<std::uint64_t> ears; // where its player hears from, x and z as two floats; 0: they are in no match
 };
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 

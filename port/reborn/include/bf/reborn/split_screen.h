@@ -73,6 +73,7 @@ enum class View : std::uint32_t
     kSecond,
 };
 void show(View view, int player = 2); // `player`: whose with View::kSecond
+void alone(bool on);                  // in a match, and all the others' games are gone: the first player's picture is the whole window
 View shown();
 void match_size(SDL_Window *window, std::uint32_t *width, std::uint32_t *height); // the first's in a match; else left alone
 std::uint32_t done(int player); // higher each time that player leaves the menu that was shown
@@ -155,6 +156,11 @@ struct Controller
     std::int16_t sticks[4] = {}; // left to the right, left up, right to the right, right up
 };
 bool read_controllers(Controller &out); // for the window's thread, where the game itself reads none. False: there is none
+
+// All games come out of the same speakers, so what sounds on at one place of the world, for everybody alike, sounds in one of them:
+// that of the player who is nearest to it. `camera`: this player's place, or null while they are in no match. `places`: x and z of
+// two such things, for all games the same two. A bit for each that this game sounds; all of them without a split screen.
+std::uint32_t sounds_here(const float *camera, const float (&places)[2][2]);
 
 // The window's loop. `pass` once in each round; `take` true: the event is the other player's and was handed over.
 void pass(SDL_Window *window);

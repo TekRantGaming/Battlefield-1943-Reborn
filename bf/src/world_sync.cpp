@@ -35,6 +35,8 @@
 // row not on it is a bot (IsBot; bots wear no tag since 20 Nov 2026). Only an ask with flag 4 gets it, so an older game
 // (its 128 byte buffer) never sees one.
 
+#include <bf/reborn/rush_menu.h>  // ours: the next map in the player's language
+
 #include "lang.h"
 #include "world_sync.h"
 #include "xmas_boss_client.h"
@@ -1171,7 +1173,7 @@ class AdminPanel final : public rex::ui::ImGuiDialog {
       d->AddText(f.ui_bold, size, ImVec2((b0.x + b1.x - kit::TextWidth(f.ui_bold, size, label)) * 0.5f, b0.y + 14 * u - size * 0.62f),
                  skip.coming ? IM_COL32(207, 198, 168, 160) : kit::kCream, label);
       const float tx = b1.x + 10 * u, tw = x1 - 12 * u - tx;
-      const std::string next = skip.next.empty() ? std::string() : TRF("Next map: {}", skip.next);
+      const std::string next = skip.next.empty() ? std::string() : TRF("Next map: {}", bf::reborn::rush::map_said(skip.next));  // ours
       const char* help = TR("Everybody comes along, bots too.");
       const auto fit = [&](const char* text) { return std::min(12 * u, 12 * u * tw / std::max(1.0f, kit::TextWidth(f.ui, 12 * u, text))); };
       d->AddText(f.ui, fit(next.c_str()), ImVec2(tx, b0.y), kit::kCream, next.c_str());

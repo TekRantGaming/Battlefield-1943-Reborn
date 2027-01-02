@@ -9,6 +9,7 @@
   bool browser_events_only_ = false;   // Show: events only (the Christmas Event's servers)
   bool browser_on_filters_ = false;    // a controller's focus in the filter column (left and right move it)
   int browser_filter_row_ = 0;
+  std::string browser_mode_;           // ours: Mode: only what is played like this (ServerInfo::PlaysName), empty: all
   // 17 Dec 2026 (TekRantGaming: the controller "maintained extremely well" here): the list's top bar is a row of its
   // own for the controller and the arrow keys, Up from the first server: 0 the search, 1 the event on now, 2 the
   // sort; -1 on the servers. A on the search opens the on screen keyboard (game_menu_keys.inc) for a controller, the
@@ -32,7 +33,9 @@
       if (browser_not_full_ && sv.max_players > 0 && sv.players >= sv.max_players) continue;
       if (!browser_region_.empty() && sv.region != browser_region_) continue;
       if (browser_size_ && SizeOf(sv) != browser_size_) continue;
-      if (!search.empty() && Lower(sv.name + " " + sv.map).find(search) == std::string::npos) continue;
+      if (!browser_mode_.empty() && browser_mode_ != sv.PlaysName()) continue;
+      // Ours: by the mode and the map too, in English as well as in the player's language.
+      if (!search.empty() && Lower(sv.name + " " + sv.map + " " + MapShown(sv.map) + " " + sv.PlaysName() + " " + TR(sv.PlaysName())).find(search) == std::string::npos) continue;
       out.push_back(sv);
     }
     std::stable_sort(out.begin(), out.end(), [this](const ServerInfo& p, const ServerInfo& q) {
@@ -191,6 +194,10 @@
       if (std::find(sizes.begin(), sizes.end(), SizeOf(sv)) == sizes.end()) sizes.push_back(SizeOf(sv));
     std::sort(sizes.begin(), sizes.end());
     if (browser_size_ && std::find(sizes.begin(), sizes.end(), browser_size_) == sizes.end()) browser_size_ = 0;
+    std::vector<std::string> modes;  // ours: what is played in the list now, in Custom Match's order
+    for (const char* mode : {"Conquest", "Air Superiority", "Capture the Flag", "Large Conquest", "Rush"})
+      if (std::any_of(all.begin(), all.end(), [&](const ServerInfo& sv) { return std::string_view(sv.PlaysName()) == mode; })) modes.push_back(mode);
+    if (!browser_mode_.empty() && std::find(modes.begin(), modes.end(), browser_mode_) == modes.end()) browser_mode_.clear();
     const bool listing = !lan && !direct;
     items.push_back({0, kEventAll, TR("All"), "", browser_event_ == kEventAll && listing});
     items.push_back({0, kEventClassic, TR("Classic"), "", browser_event_ == kEventClassic && listing});
@@ -204,6 +211,8 @@
                        browser_size_ ? TRF("Size: {}", browser_size_ == 24 ? std::string(TR("24 or less")) : std::to_string(browser_size_))
                                      : std::string(TR("Size: all")),
                        "", browser_size_ != 0});
+    if (modes.size() > 1)  // ours
+      items.push_back({1, 5, browser_mode_.empty() ? std::string(TR("Mode: all")) : TRF("Mode: {}", TR(browser_mode_)), "", !browser_mode_.empty()});
     items.push_back({4, 0, sort_by_ping_ ? TR("Sort: ping") : TR("Sort: players"), "", false});
     if (!regions.empty()) {
       items.push_back({2, -1, TR("All regions"), "", browser_region_.empty()});
@@ -217,6 +226,8 @@
     const int nf = int(items.size());
     browser_filter_row_ = std::clamp(browser_filter_row_, 0, nf - 1);
     int filter_pick = -1;
+    // Ours: the rows stand a little closer when all of them would not fit into the column.
+    const float pitch = std::min(st(28), (fb.y - fa.y - st(121) - (regions.empty() ? 0 : st(25))) / float(nf - 3));
     {
       float y = fa.y + st(12);
       const float x0 = fa.x + st(12), x1 = fb.x - st(12);
@@ -246,11 +257,12 @@
       }
       auto row = [&](bool radio) {
         const BrowserFilter& it = items[size_t(i)];
-        const ImVec2 a(x0, y), b(x1, y + st(27));
+        const ImVec2 a(x0, y), b(x1, y + pitch - st(1));
         const bool hover = ImGui::IsMouseHoveringRect(a, b), focus = browser_on_filters_ && browser_filter_row_ == i;
         if (focus) kit::SelectedRow(d, a, b, st.u, true);
         else if (hover || it.on) d->AddRectFilled(a, b, it.on ? fm::kRow : fm::kRowHover, st(3));
-        kit::PixelText(d, f.ui_bold, st(13), ImVec2(a.x + st(10), (a.y + b.y) * 0.5f - st(8.5f)), fm::kText, it.label.c_str());
+        const float fit = NpFit(f.ui_bold, st(13), it.label, x1 - x0 - st(it.right.empty() ? 40 : 56));  // ours: a mode's name can be long
+        kit::PixelText(d, f.ui_bold, fit, ImVec2(a.x + st(10), (a.y + b.y) * 0.5f - fit * 0.654f), fm::kText, it.label.c_str());
         const ImVec2 c(b.x - st(16), (a.y + b.y) * 0.5f);
         if (it.kind == 4) {  // the sort: an arrow up and down, no box
           const ImU32 col = focus ? fm::kText : fm::kText3;
@@ -280,7 +292,7 @@
           }
         }
         if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) filter_pick = i;
-        y += st(28);
+        y += pitch;
         ++i;
       };
       section(N_("Show"));
@@ -290,7 +302,7 @@
         section(N_("Region"));
         while (i < nf && items[size_t(i)].kind == 2) row(true);
       }
-      y = std::max(y + st(8), fb.y - st(12) - st(17) - st(28) * 2);
+      y = std::max(y + st(8), fb.y - st(12) - st(17) - pitch * 2);
       section(N_("Elsewhere"));
       while (i < nf) row(false);
     }
@@ -307,7 +319,7 @@
       if (in.back || in.start) browser_on_filters_ = false, in.back = false;
       if (in.x) {  // Clear: every filter and the search off, the whole list again
         browser_event_ = kEventAll, browser_not_full_ = browser_has_players_ = browser_events_only_ = browser_fav_only_ = false;
-        browser_size_ = 0, browser_region_.clear(), browser_search_.clear(), row_ = 0, scroll_ = 0;
+        browser_size_ = 0, browser_region_.clear(), browser_mode_.clear(), browser_search_.clear(), row_ = 0, scroll_ = 0;
         if (lan) browser_tab_ = kTabOfficial;
         REXLOG_INFO("BF browser: filters cleared");
       }
@@ -329,6 +341,9 @@
         else if (it.value == 4) {
           const auto at = std::find(sizes.begin(), sizes.end(), browser_size_);
           browser_size_ = !browser_size_ ? sizes.front() : at == sizes.end() || at + 1 == sizes.end() ? 0 : *(at + 1);
+        } else if (it.value == 5) {  // ours
+          const auto at = std::find(modes.begin(), modes.end(), browser_mode_);
+          browser_mode_ = browser_mode_.empty() ? modes.front() : at == modes.end() || at + 1 == modes.end() ? std::string() : *(at + 1);
         }
         if (!listing) browser_tab_ = kTabOfficial;
       } else if (it.kind == 4) {
@@ -572,12 +587,16 @@
         const bool reborn = sv.RebornOperations();
         d->AddRectFilled(ImVec2(x, ly + st(4)), ImVec2(x + st(5), ly + st(9)), reborn ? fm::kCyan : kit::glass::kAccent, st(1));
         x += st(9);
-        const std::string kind = reborn ? TR("Reborn Ops") : TR("Classic");
+        std::string kind = reborn ? TR("Reborn Ops") : TR("Classic");
+        if (*sv.ModeName() && sv.map != sv.ModeName()) kind += std::string(" \xC2\xB7 ") + TR(sv.ModeName());  // ours (Large Conquest's map says it)
         kit::PixelText(d, f.ui_bold, st(10.5f), ImVec2(x, ly), fm::kText2, kind.c_str());
         x += kit::TextWidth(f.ui_bold, st(10.5f), kind) + st(12);
-        std::string line = sv.map.empty() ? "Wake Island" : sv.map;
-        if (!sv.next_map.empty()) line += " \xE2\x86\x92 " + sv.next_map;
-        if (sv.Tick() >= 60) line += " \xC2\xB7 " + fmt::format("{} Hz", sv.Tick());
+        std::string line = MapShown(sv.map.empty() ? "Wake Island" : sv.map);
+        // Ours: behind the map only what has room, whole. The next one is said when it is another; the card has all of it.
+        const float line_end = ma.x + c_players - st(76);
+        for (const std::string& more : {sv.next_map.empty() || sv.next_map == sv.map ? std::string() : " \xE2\x86\x92 " + MapShown(sv.next_map),
+                                        sv.Tick() >= 60 ? " \xC2\xB7 " + fmt::format("{} Hz", sv.Tick()) : std::string()})
+          if (x + kit::TextWidth(f.ui, st(10.5f), line + more) <= line_end) line += more;
         const bool note = sv.pinned && !sv.pin_note.empty();  // a pinned server's line from TekRantGaming, its map on its picture
         if (note) line = sv.pin_note;
         d->PushClipRect(ImVec2(x, std::max(y, top)), ImVec2(ma.x + c_players - st(76), std::min(y + rh, bottom)), true);
@@ -631,13 +650,13 @@
     if (!n) {
       std::string why;
       if (lan)
-        why = TR("No match found on your network yet: it is asked every 3 seconds. A friend hosts one with Create Private "
-                 "Match, Network type LAN; their PC's firewall has to let the game answer.");
+        why = TR("No match on your network yet. The list asks every 3 seconds. A friend can host one with Custom Match, Host "
+                 "on LAN. Their PC's firewall must let the game answer.");  // ours
       else if (!online_ok) why = TR("The server list is not reachable right now. It is tried again every few seconds.");
       else if (!browser_search_.empty()) why = TRF("Nothing matches \"{}\".", browser_search_);
       else if (browser_fav_only_)
         why = TRF("No favourites yet. {} on a server keeps it here.", device_ == Device::kKeyboard ? KeyFor(kit::Button::kY) : "Y");
-      else if (browser_has_players_ || browser_not_full_ || browser_size_ || !browser_region_.empty() || browser_events_only_ ||
+      else if (browser_has_players_ || browser_not_full_ || browser_size_ || !browser_mode_.empty() || !browser_region_.empty() || browser_events_only_ ||
                browser_event_ != kEventAll)
         why = TR("No server passes the filters. Switch one off.");
       else
@@ -676,10 +695,11 @@
                                IM_COL32(32, 27, 22, 245), IM_COL32(32, 27, 22, 245));
     if (kit::kFieldGlass && kit::GameFontReady(kit::GameFont::kHeadline)) {  // the brush, cream on the picture's foot
       float cap = st(26);
-      if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, Upper(map)); w > pb.x - pa.x - st(34)) cap *= (pb.x - pa.x - st(34)) / w;
-      kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(pa.x + st(17), p1.y - st(14) - cap), fm::kText, Upper(map));
+      const std::string shown = Upper(MapShown(map));  // ours
+      if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, shown); w > pb.x - pa.x - st(34)) cap *= (pb.x - pa.x - st(34)) / w;
+      kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(pa.x + st(17), p1.y - st(14) - cap), fm::kText, shown);
     } else {
-      kit::PixelText(d, f.ui_bold, st(30), ImVec2(pa.x + st(17), p1.y - st(44)), fm::kText, map.c_str());
+      kit::PixelText(d, f.ui_bold, st(30), ImVec2(pa.x + st(17), p1.y - st(44)), fm::kText, MapShown(map).c_str());
     }
     // The card's inks: paper's under kFieldGlass, the film glass's otherwise.
     const ImU32 cT = kit::kFieldGlass ? kit::paper::kInk : fm::kText, cT2 = kit::kFieldGlass ? kit::paper::kInk2 : fm::kText2,
@@ -711,10 +731,12 @@
         if (sv->night && kNightOps) kind += " \xC2\xB7 " + std::string(TR("Night Ops"));
         else if (sv->daybreak && kNightOps) kind += " \xC2\xB7 " + std::string(TR("Daybreak"));
         else if (sv->custom_world) kind += " \xC2\xB7 " + std::string(TR("Custom world"));
-        if (sv->ctf) kind += " \xC2\xB7 " + std::string(TR("Capture the Flag"));
-        if (sv->air) kind += " \xC2\xB7 " + std::string(TR("Air Superiority"));
-        kit::PixelText(d, f.ui_bold, st(10.5f), ImVec2(x, y), cT2, kind.c_str());
-        x += kit::TextWidth(f.ui_bold, st(10.5f), kind) + st(8);
+        if (*sv->ModeName()) kind += " \xC2\xB7 " + std::string(TR(sv->ModeName()));  // ours
+        // Ours: with what stands behind it, all on the card.
+        const auto tag_w = [&](const char* t) { return t ? kit::TextWidth(f.ui_bold, st(9), TR(t)) + st(16) : 0.0f; };
+        const float ks = NpFit(f.ui_bold, st(10.5f), kind, pw - st(17) - tag_w(sv->EventChip()) - tag_w(fav ? N_("Saved") : nullptr));
+        kit::PixelText(d, f.ui_bold, ks, ImVec2(x, y + (st(10.5f) - ks) * 0.6f), cT2, kind.c_str());
+        x += kit::TextWidth(f.ui_bold, ks, kind) + st(8);
         if (const char* chip = sv->EventChip()) {  // an event: the owner's tag or the Christmas event, as on its row
           const std::string t = TR(chip);
           const ImVec2 g0(x, y - st(1)), g1(x + kit::TextWidth(f.ui_bold, st(9), t) + st(10), y + st(13));
@@ -748,6 +770,8 @@
         d->PopClipRect();
         y = b1.y + st(10);
       }
+      if (const int side = sv->rush ? bf::reborn::rush::attackers_on(sv->map) : 0)  // ours: Rush: who attacks on this map
+        y += kit::Wrapped(d, f.ui_bold, st(11.5f), ImVec2(px, y), cT, sv->map == bf::reborn::arran::kTitle ? (side == 2 ? TR("The Germans attack, the British defend.") : TR("The British attack, the Germans defend.")) : side == 2 ? TR("Japan attacks, the US defends.") : TR("The US attacks, Japan defends."), pw) + st(6);
       const std::string desc = !sv->description.empty()                ? sv->description
                                : sv->christmas && sv->Reborn()          ? TR("The Christmas Event, run by TRG Studios.")
                                : sv->RebornOperations() && sv->Reborn() ? TR("Reborn Operations, run by TRG Studios.")
@@ -759,8 +783,9 @@
       {  // the wells: players, bots, ping; ticks, the next map (or round), the region
         const float ww = (pw - st(12)) / 3, wh = st(44);
         const Region* r = FindRegion(sv->region);
-        std::string next = sv->next_map.empty() ? std::string(TR("Not said")) : sv->next_map;
+        std::string next = sv->next_map.empty() ? std::string(TR("Not said")) : MapShown(sv->next_map);
         if (sv->reborn_ops && *RoundName(sv->next_time) && !sv->next_map.empty()) next = TR(RoundName(sv->next_time));
+        if (sv->rush && sv->next_map == sv->map) next = TR("Sides change");  // ours: the second round of this map
         const std::pair<std::string, std::string> wells[6] = {
             {fmt::format("{}/{}", sv->players, sv->max_players), TR("players")},
             {std::to_string(sv->bots), TR("bots")},

@@ -106,6 +106,10 @@ public:
     // start has taken the name.
     virtual bool mount_folder(const std::string &device, const std::filesystem::path &folder, bool writable) = 0;
     virtual bool link_device(const std::string &link, const std::string &device) = 0;
+    // A device whose files are these bytes, by their paths ("\wake_island_rush\terrain-00.fbrb"): a level that the disk did
+    // not take (level_making.h). Whoever has one open keeps it. No files: the device goes.
+    using MemoryFile = std::pair<std::string, std::shared_ptr<const std::vector<std::uint8_t>>>;
+    virtual bool mount_memory(const std::string &device, const std::vector<MemoryFile> &files) = 0;
 
     // The start (T-0099). Each returns an NT status where it returns a number.
     // The file that load_image is asked for later, as the PC names it: a host may read it meanwhile, beside the rest of the

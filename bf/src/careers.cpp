@@ -42,6 +42,7 @@
 
 #include <fmt/format.h>
 #include <bf/reborn/player_file.h>  // ours: to_the_disk
+#include <bf/reborn/rush.h>  // ours
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
@@ -319,7 +320,7 @@ void Taken(Career& c, const std::string& key, double value) {
   }
 }
 
-bool RebornNow() { return g_reborn || REXCVAR_GET(bf_world_event) != 0 || bf1943::ctf::On(); }  // under g_mutex
+bool RebornNow() { return g_reborn || REXCVAR_GET(bf_world_event) != 0 || bf1943::ctf::On() || bf::reborn::rush::on(); }  // under g_mutex
 const char* KindNow() { return RebornNow() ? "reborn" : "classic"; }
 
 size_t SizeOf(const Row& r) { return Object(r.add).size() + Object(r.top).size() + Object(r.set).size() + r.who.size() + 100; }

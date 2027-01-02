@@ -520,6 +520,14 @@ void EndViewGeometry();
 // A colour matrix over the finished picture (rows of three, colour blind help). Null or the identity: off. An entry that
 // is not finite is the identity's, the others are held within 4.
 void SetColourFilter(const float matrix[9]);
+// How the HUD's parts lie that hang on the top or the bottom of the picture (features/hud, once a frame), for what Reborn draws
+// beside them. `ends`: at the picture's very top and bottom, in half of a screen that is split left and right, where the game's
+// picture is only a part of the height; else in the middle of it. `scale`: their size, about the point that they hang on.
+struct HudFit {
+  bool ends = false;
+  float scale = 1.0f;
+};
+HudFit HudFitNow();
 // native_x_renderer_reduce_flashes: 0 off, 1 reduced, 2 minimal (set_flash_level, once a frame).
 int FlashLevel();
 
@@ -866,6 +874,7 @@ void set_flash_level(int level);
 // How much larger the HUD is than its settings say, for a small part of a split screen: 1 and up.
 void set_hud_lift(float lift);
 float HudLift();
+void set_hud_fit(bool ends, float scale);
 bool main_camera_eye(double eye[3]);  // false: none in the last quarter second
 
 // The HUD and the frame's end.

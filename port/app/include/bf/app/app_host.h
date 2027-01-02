@@ -56,6 +56,7 @@ public:
     u32 current_thread_id() override;
     std::vector<bf::reborn::GuestThreadInfo> guest_threads() override;
     bool mount_folder(const std::string &device, const std::filesystem::path &folder, bool writable) override;
+    bool mount_memory(const std::string &device, const std::vector<MemoryFile> &files) override;
     bool link_device(const std::string &link, const std::string &device) override;
     void image_to_come(const std::filesystem::path &file) override;
     u32 setup(const bf::reborn::StartConfig &config) override;

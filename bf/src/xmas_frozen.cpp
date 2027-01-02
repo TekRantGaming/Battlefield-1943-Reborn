@@ -37,7 +37,7 @@
 
 #include "bf1943_pch.h"
 
-#include <bf/reborn/whole_files.h>  // ours: note_level
+#include <bf/reborn/level_making.h>  // ours
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -465,47 +465,30 @@ void GiveRendererIce(bool on) {
 }  // namespace
 
 bool BuildLevel(const fs::path& game, const fs::path& out) {
-  const fs::path levels = game / "dist" / "xenon" / "levels";
-  std::string stamp = fmt::format("recipe {} {} ice {} {:.2f} {:.2f}", kRecipe, BfVersion(), kIceRunCount, kIceTop,
-                                  kIceFriction);
-  for (const char* f : {"wake_island_s/reduced-level-00.fbrb", "wake_island_s/terrain-00.fbrb",
-                        "guadal_canal/reduced-level-00.fbrb", "iwo_jima_s/reduced-level-00.fbrb",
-                        "coral_sea/reduced-level-00.fbrb", "levels-common-00.fbrb"}) {
-    std::error_code ec;
-    stamp += fmt::format(" {} {}", f, fs::file_size(levels / f, ec));
-  }
-  const fs::path terrain = out.parent_path() / "terrain-00.fbrb";
-  fs::path stamp_file = out;
-  stamp_file += ".stamp";
-  {
-    std::ifstream in(stamp_file);
-    std::string had((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    std::error_code ec;
-    if (had == stamp && fs::exists(out, ec) && fs::exists(terrain, ec)) return true;
-  }
-  std::error_code ec;
-  fs::remove(stamp_file, ec);
-  fs::create_directories(out.parent_path(), ec);
-  const auto start = std::chrono::steady_clock::now();
-  // The terrain first: the level's archive is what says the variant is there (a level without its ice must never
-  // load: a server and a player would not agree on the ground).
-  fs::remove(out, ec);
-  if (!BuildTerrain(levels / kBaseFolder / "terrain-00.fbrb", terrain)) return false;
-  std::string friction = "the ice's friction left as it was";
-  if (!maps::BuildRenamedLevel(kBaseFolder, out, [&](const std::string& name, std::vector<uint8_t>& bytes) {
-        if (name != std::string("levels/") + kBaseFolder + "/materials_xenon.dbx") return;
-        std::string said;
-        if (IceFriction(bytes, said)) friction = said;
-        else REXLOG_WARN("BF Wake Island Frozen: the level's materials not as expected: the vehicles do not slide");
-      })) {
-    fs::remove(out, ec);
-    return false;
-  }
-  bf::reborn::note_level(out);  // ours: what the archives are, for whoever opens them (level_variants.cpp)
-  std::ofstream(stamp_file, std::ios::trunc) << stamp;
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-  REXLOG_INFO("BF Wake Island Frozen: built {} ({}) in {} ms", out.parent_path().string(), friction, ms.count());
-  return true;
+  // Ours: whether it is there, whole, of these files, and what happens when it cannot be made: level_making.h.
+  bf::reborn::level_making::Level level;
+  level.archive = out;
+  level.game = game / "dist" / "xenon" / "levels";
+  level.ground = true;
+  level.recipe = fmt::format("recipe {} {} ice {} {:.2f} {:.2f}", kRecipe, BfVersion(), kIceRunCount, kIceTop, kIceFriction);
+  level.from = {"wake_island_s/reduced-level-00.fbrb", "wake_island_s/terrain-00.fbrb",
+                "guadal_canal/reduced-level-00.fbrb", "iwo_jima_s/reduced-level-00.fbrb",
+                "coral_sea/reduced-level-00.fbrb", "levels-common-00.fbrb"};
+  level.make = [&] {
+    // The terrain first: the level's archive is what says the variant is there (a level without its ice must never
+    // load: a server and a player would not agree on the ground).
+    if (!BuildTerrain(level.game / kBaseFolder / "terrain-00.fbrb", out.parent_path() / "terrain-00.fbrb")) return false;
+    std::string friction = "the ice's friction left as it was";
+    if (!maps::BuildRenamedLevel(kBaseFolder, out, [&](const std::string& name, std::vector<uint8_t>& bytes) {
+          if (name != std::string("levels/") + kBaseFolder + "/materials_xenon.dbx") return;
+          std::string said;
+          if (IceFriction(bytes, said)) friction = said;
+          else REXLOG_WARN("BF Wake Island Frozen: the level's materials not as expected: the vehicles do not slide");
+        })) return false;
+    REXLOG_INFO("BF Wake Island Frozen: {}", friction);
+    return true;
+  };
+  return bf::reborn::level_making::have(level);
 }
 
 bool LevelLoaded() {

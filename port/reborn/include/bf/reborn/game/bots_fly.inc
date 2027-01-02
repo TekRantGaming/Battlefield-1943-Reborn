@@ -86,6 +86,10 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
       if ((pass < 2 && !g.flags[i].takeable) || (!pass && !g.sit_out && FlagOwner(base, g.flags[i]) == team)) continue;
       if (const float d = Dist2D(at, g.flags[i].pos); d < flag_d) flag_d = d, flag = int(i);
     }
+  // In Rush: over the station that is fought for. It flies over it, some way on, turns hard and comes back, for as long as it flies.
+  float fight[3] = {};
+  const bool rush = !g.sit_out && rushing::PlanePlace(team, fight);
+  if (rush) flag = -1, flag_d = Dist2D(at, fight), top = fight[1];
   float aim[3] = {at[0] + fwd[0] * 300.0f, at[1], at[2] + fwd[2] * 300.0f};
   const float cruise = g.sit_out && flag >= 0 ? std::max(g.flags[size_t(flag)].pos[1] + 30.0f, p.ground + 120.0f) : (top > -1e8f ? top : at[1]) + 110.0f;
   if (flag >= 0) {
@@ -94,8 +98,9 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
     const float a = YawTo(f, at) + p.side * (flag_d < ring * 2.5f ? 0.9f : 0.0f);
     aim[0] = f[0] - std::sin(a) * ring, aim[2] = f[2] + std::cos(a) * ring;
   }
+  if (rush) aim[0] = fight[0], aim[2] = fight[2];
   aim[1] = cruise + 15.0f * std::sin(0.3f * float(bot.index));
-  const float* middle = flag >= 0 ? g.flags[size_t(flag)].pos : nullptr;
+  const float* middle = rush ? fight : flag >= 0 ? g.flags[size_t(flag)].pos : nullptr;
   // (A turn back takes ten seconds and 400 m. The carriers of Coral Sea lie 1100 m out, the edge some 1500 m.)
   if (middle && p.reach <= 0) p.reach = std::clamp(0.9f * Dist2D(at, middle), 600.0f, 980.0f);
   const float soon_at[3] = {at[0] + fwd[0] * speed * 2.0f, at[1], at[2] + fwd[2] * speed * 2.0f};
@@ -116,10 +121,11 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
       const float d[3] = {a->pos[0] - at[0], a->pos[1] - at[1], a->pos[2] - at[2]};
       const float dist = std::max(std::sqrt(Dot3(d, d)), 1.0f);
       if (plane_there ? dist > 800.0f : dist > 420.0f) continue;
-      if (!plane_there && (a->kind == brain::Kind::kPlane || (!c.visible) || (flag >= 0 && Dist2D(a->pos, g.flags[size_t(flag)].pos) > 140.0f && !a->firing)))
+      if (!plane_there && (a->kind == brain::Kind::kPlane || (!c.visible) || (middle && Dist2D(a->pos, middle) > 140.0f && !a->firing)))
         continue;
       const float off = std::acos(std::clamp(Dot3(d, fwd) / dist, -1.0f, 1.0f));
       float score = dist * (1.0f + 0.8f * off) * (plane_there ? 1.0f : 2.0f);
+      if (rush) score *= rushing::Attacks(team) ? plane_there ? 1.3f : Dist2D(a->pos, fight) < 60.0f ? 0.5f : 0.8f : plane_there ? 0.8f : 0.9f;
       if (c.player == p.prey && now < p.prey_until) score *= 0.5f;
       if (score < best) best = score, prey = a, air = plane_there;
     }
@@ -138,12 +144,17 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
     what = air ? "enemy plane" : "enemy";
   }
 
+  // In Rush: round first, at the height it has, and down on him once he lies before the nose. (It rolled and dived from its turn, had to
+  // pull up, and was 700 m off before it pointed back.)
+  if (rush && !air)
+    if (const float x = aim[0] - at[0], z = aim[2] - at[2]; x * fwd[0] + z * fwd[2] < 0.55f * std::hypot(x, z) * std::hypot(fwd[0], fwd[2])) aim[1] = std::max(aim[1], std::min(at[1] + 12.0f, cruise + 25.0f));
   float to[3] = {aim[0] - at[0], aim[1] - at[1], aim[2] - at[2]};
   float len = std::max(std::sqrt(Dot3(to, to)), 1.0f);
   const float off = std::acos(std::clamp(Dot3(to, fwd) / len, -1.0f, 1.0f));
   // Too near to turn onto it: out first, then round. And from a dive on the ground: up in time.
   if (prey && now >= p.away_until && ((range < 160.0f && off > 1.1f) || (air && range < 35.0f) || (!air && (range < 110.0f || height < 45.0f))))
-    p.away_until = now + std::chrono::milliseconds(air ? 2200 : 3500);
+    p.away_until = now + std::chrono::milliseconds(air ? 2200 : rush ? 1600 : 3500);
+  if (rush && !prey && now >= p.away_until && flag_d < 70.0f) p.away_until = now + std::chrono::milliseconds(1000);  // (over it: on, and round)
   // Someone behind it who points at it: noticed after a moment, at once when they fire. Then a hard turn, up or down.
   if (bot.plane_flying && now >= p.trail_look) {
     p.trail_look = now + std::chrono::milliseconds(200);
@@ -157,7 +168,7 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
     }
     if (!tail) p.tailed = {};
     else if (p.tailed == Clock::time_point{}) p.tailed = now;
-    const auto wait = std::chrono::milliseconds(int(1000.0f * (fired ? Tune().reaction_max : 3.2f - 0.7f * float(Tune().level))));
+    const auto wait = std::chrono::milliseconds(int(1000.0f * (fired ? rushing::For(bot).reaction_max : 3.2f - 0.7f * float(rushing::For(bot).level))));
     if (tail && now - p.tailed > wait && now >= p.break_until + std::chrono::milliseconds(1500) && !(prey && off < 0.25f && range < 250.0f))
       p.break_until = now + std::chrono::milliseconds(2200 + int(Rand01() * 1400)), p.side = Rand01() < 0.5f ? -1.0f : 1.0f, p.tailed = {}, ++fly_totals.breaks;
   }
@@ -169,7 +180,7 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
     to[1] = height > 140.0f && p.side > 0 ? -0.35f : 0.35f;
   } else if (now < p.away_until) {
     what = "goes out";
-    to[0] = fwd[0], to[2] = fwd[2], to[1] = air ? 0.12f : 0.35f;
+    to[0] = fwd[0], to[2] = fwd[2], to[1] = air ? 0.12f : rush ? height > 70.0f ? 0.1f : 0.3f : 0.35f;
   }
   len = std::max(std::sqrt(Dot3(to, to)), 0.01f);
   for (float& v : to) v /= len;
@@ -200,7 +211,7 @@ void FlyTick(PPCContext& ctx, uint8_t* base, Bot& bot, uint32_t plane, uint32_t 
       if (angle > 0.16f) {
         // Rolls until the target lies over the canopy, and pulls. (Nothing calls for more than a level turn while it cruises.)
         float turn = std::atan2(x, y);  // + the target to the right of straight up
-        if (!prey && (strayed ? angle < 0.6f : now >= p.break_until)) {
+        if (!prey && (strayed || (rush && now >= p.away_until) ? angle < 0.6f : now >= p.break_until)) {
           const float want_bank = std::clamp(std::atan2(-(to[0] * right[0] + to[2] * right[2]), std::max(0.05f, z)) * 1.6f, -0.9f, 0.9f);
           turn = bank - want_bank;
           analog[6] = std::clamp(-turn * 2.0f, -1.0f, 1.0f);

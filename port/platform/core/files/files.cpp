@@ -260,6 +260,11 @@ void FileSystem::add_null_device(const std::string &mount_path, const std::vecto
     tree_.add_null(mount_path, names);
 }
 
+bool FileSystem::add_memory_device(const std::string &mount_path, const std::vector<std::pair<std::string, Tree::Bytes>> &files)
+{
+    return tree_.add_memory(mount_path, files);
+}
+
 void FileSystem::add_reborn_null_device()
 {
     add_null_device("\\Device\\Harddisk0", {"\\Partition0", "\\Cache0", "\\Cache1"});

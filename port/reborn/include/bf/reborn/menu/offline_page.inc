@@ -1,7 +1,13 @@
-  // Offline with Bots (docs/r2d/match-pages.md): six matches against bots, each one press away. A part of Reborn's menu class,
+  // Offline with Bots (docs/r2d/match-pages.md): seven matches against bots, each one press away. A part of Reborn's menu class,
   // after custom_match_page.inc, which has the kinds of match. The match is one of Custom Match's own on LAN that only this PC
   // sees (pm_offline_, PrivateMatchOptions::offline); what the player chose on that page is not touched.
-  static constexpr int kKinds = 6;
+  static constexpr int kKinds = 7;
+  // The cards from left to right. The kinds' own numbers are kept in the player's settings, so the newest has the last of them.
+  static constexpr int kOffOrder[kKinds] = {kKindClassic, kKindReborn, kKindRush, kKindFlag, kKindAir, kKindLarge, kKindChristmas};
+  static int OffBeside(int kind, int by) {
+    const int at = int(std::find(std::begin(kOffOrder), std::end(kOffOrder), kind) - std::begin(kOffOrder));
+    return kOffOrder[(at + by + kKinds) % kKinds];
+  }
   static constexpr int kRowOffline = 121;  // of the main menu's panel, beside Reborn's rows
   int off_kind_ = 0, off_bots_ = 32, off_skill_ = 1, off_map_ = 0;  // off_map_: 0 all in turn, else the map and one
   bool off_chat_ = false;  // whether the bots write in the text chat: not unless the player wants it (TekRantGaming, 29 December 2026)
@@ -18,11 +24,17 @@
     off_map_ = 0, off_chat_ = settings_.Get("offline_chat", "0") == "1";
     for (int i = 0; i < kKinds; ++i) off_open_[i] = i == off_kind_ ? 1.0f : 0.0f;
   }
-  static std::vector<int> OffMaps(int kind) { return kind == kKindAir ? AirMaps() : kind == kKindLarge ? std::vector<int>{kPmLargeMap} : kind == kKindChristmas ? std::vector<int>{0, 3, 1, 2} : std::vector<int>{0, 1, 2}; }
+  static std::vector<int> OffMaps(int kind) {
+    if (kind == kKindClassic || kind == kKindReborn) return {0, 1, 2, kPmArran};
+    return kind == kKindRush ? RushMaps() : kind == kKindAir ? AirMaps() : kind == kKindLarge ? LargeMaps() : kind == kKindChristmas ? std::vector<int>{0, 3, 1, 2} : std::vector<int>{0, 1, 2};
+  }
   // The kinds that are played in either world, each with a button of its own (TekRantGaming, 28 December 2026: "A=classic
   // X=Reborn").
-  static bool OffTwoWorlds(int kind) { return kNightOps && (kind == kKindFlag || kind == kKindAir || kind == kKindLarge); }
-  int OffBots() const { return off_kind_ == kKindLarge ? bf::reborn::large_conquest::kPlayers : off_bots_; }  // that one is for 64 alone
+  static bool OffTwoWorlds(int kind) { return kNightOps && (kind == kKindFlag || kind == kKindAir || kind == kKindLarge || kind == kKindRush); }
+  int OffBots() const {
+    // Large Conquest is for 64 alone; Rush has 32 places.
+    return off_kind_ == kKindLarge ? bf::reborn::large_conquest::kPlayers : off_kind_ == kKindRush ? std::min(off_bots_, 32) : off_bots_;
+  }
   void OffStart() {
     settings_.values["offline_kind"] = std::to_string(off_kind_);
     settings_.values["offline_bots"] = std::to_string(off_bots_);
@@ -45,6 +57,7 @@
     pm_christmas_ = off_kind_ == kKindChristmas;
     pm_order_time_.assign(pm_order_.size(), 0);
     pm_size_ = pm_bots_ = OffBots(), cm_skill_ = off_skill_;
+    if (off_kind_ == kKindRush) pm_size_ = 32;
     pm_name_.clear(), pm_pass_.clear(), pm_lan_ = true, pm_upnp_ = false;
     pm_tick_ = SetTickRate(60) ? 60 : TickRate();  // a run that has played at another rate stays at that one
     REXLOG_INFO("BF offline: {}{} with {} bots, skill {}, {}", Kind(off_kind_).name,
@@ -52,6 +65,43 @@
     HostPrivateMatch();
     off_error_ = pm_error_;
   }
+#if defined(BF_DEV_TOOLS)
+  // BF_PLAY=arran (arran-large, arran-rush): straight into a match against bots on the Isle of Arran, as this page's own card starts it,
+  // with a full house. For a START file that somebody opens to try the map (docs/r2d/arran.md).
+  bool play_match_ = false;
+  void PlayAtStartTick() {
+    const char* v = std::getenv("BF_PLAY");
+    if (!v || !*v || play_match_ || pm_hosting_ || !(page_ == Page::kHome || (page_ == Page::kMain && MenuDriverStage() == 2))) return;
+    const std::string key = v;
+    play_match_ = true;
+    OpenOffline();
+    off_kind_ = key == "arran-large" ? kKindLarge : key == "arran-rush" ? kKindRush : kKindClassic;
+    off_map_ = kPmArran + 1, off_bots_ = 32, off_reborn_ = false;
+    OffStart();
+  }
+  // BF_RUSH_PLACE=wake (guadalcanal, iwo, sea, arran): the placing tool of Rush (game/rush_placer.inc). The program goes straight into a match
+  // on that island for this PC alone: the original's Conquest (on the sea map Rush, its only mode), no bots, nobody's career.
+  bool place_match_ = false;
+  void PlaceAtStartTick() {
+    PlayAtStartTick();
+    const char* v = std::getenv("BF_RUSH_PLACE");
+    if (!v || !*v || place_match_ || !(page_ == Page::kHome || (page_ == Page::kMain && MenuDriverStage() == 2))) return;
+    const std::string key = v;
+    place_match_ = true;
+    page_ = Page::kPrivateMatch, pm_error_.clear();
+    LoadPrivateMatchChoices();
+    pm_offline_ = true;
+    const bool sea = key == "sea";
+    TakeKind(sea ? kKindRush : kKindClassic);
+    pm_order_ = {sea ? MapIndexOf("Gilbert Islands") : key == "arran" ? kPmArran : key == "guadalcanal" ? 1 : key == "iwo" ? 2 : 0}, pm_order_time_ = {0};
+    pm_map_ = pm_order_[0], pm_rotation_ = false;
+    pm_size_ = 24, pm_bots_ = 0;
+    pm_name_.clear(), pm_pass_.clear(), pm_lan_ = true, pm_upnp_ = false;
+    pm_tick_ = SetTickRate(60) ? 60 : TickRate();
+    REXLOG_INFO("BF rush places: the tool opens {}", PmHeadline());
+    HostPrivateMatch();
+  }
+#endif
 
   // Words over several lines, each as wide as the room, in the game's lettering; the height they take.
   static float OffTitle(ImDrawList* d, const std::string& text, float cap, ImVec2 at, float room, ImU32 col) {
@@ -63,6 +113,8 @@
       else lines.push_back(w);
     }
     for (const std::string& l : lines) cap = std::min(cap, PanelCap(kit::GameFont::kHeadline, cap, l, room));
+    for (const std::string& l : lines)  // a long word on a thin card (German) still stands whole
+      if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, l); w > room) cap *= room / w;
     for (size_t i = 0; i < lines.size() && d; ++i) kit::GameText(d, kit::GameFont::kHeadline, cap, ImVec2(at.x, at.y + float(i) * cap * 1.28f), col, lines[i]);
     return cap * (1.28f * float(lines.size()) - 0.28f);
   }
@@ -99,8 +151,8 @@
 
     // ---- the cards: the chosen one is wide open, the others show a slice of their picture
     const int before = off_kind_;
-    if (in.left || in.right) off_kind_ = (off_kind_ + (in.left ? kKinds - 1 : 1)) % kKinds;
-    const float gap = st(8), thin = st(134), x0 = st.P(43, 0).x, x1 = st.P(1237, 0).x, y0 = st.P(0, 141).y, y1 = st.P(0, 566).y;
+    if (in.left || in.right) off_kind_ = OffBeside(off_kind_, in.left ? -1 : 1);
+    const float gap = st(8), thin = st(124), x0 = st.P(43, 0).x, x1 = st.P(1237, 0).x, y0 = st.P(0, 141).y, y1 = st.P(0, 566).y;
     const float more = x1 - x0 - gap * float(kKinds - 1) - thin * float(kKinds);
     float sum = 0;
     for (int i = 0; i < kKinds; ++i) {
@@ -111,9 +163,9 @@
     bool play = in.accept || (in.x && OffTwoWorlds(off_kind_));
     off_reborn_ = !in.accept && in.x;
     float x = x0;
-    for (int i = 0; i < kKinds; ++i) {
+    for (const int i : kOffOrder) {
       const float open = off_open_[i] / std::max(sum, 0.01f), w = thin + more * open;
-      const ImVec2 a(x, y0), b(i + 1 == kKinds ? x1 : x + w, y1);
+      const ImVec2 a(x, y0), b(i == kOffOrder[kKinds - 1] ? x1 : x + w, y1);
       x += w + gap;
       const bool sel = i == off_kind_, over = ImGui::IsMouseHoveringRect(a, b);
       if (over && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) off_kind_ = i;
@@ -160,7 +212,7 @@
         };
         if (two) {
           const float mid = (a.x + b.x) * 0.5f;
-          if (half(a.x, mid - st(1), kit::Button::kA, TR("CLASSIC"), i == kKindLarge ? TR("By day") : TR("By day, as in 2009"), true)) play = true, off_reborn_ = false;
+          if (half(a.x, mid - st(1), kit::Button::kA, TR("CLASSIC"), i == kKindLarge || i == kKindRush ? TR("By day") : TR("By day, as in 2009"), true)) play = true, off_reborn_ = false;
           if (half(mid + st(1), b.x, kit::Button::kX, TR("REBORN"), TR("By night and at dawn"), false)) play = true, off_reborn_ = true;
         } else {
           half(a.x, b.x, kit::Button::kA, TR("PLAY"), "", true);
@@ -199,12 +251,16 @@
     };
     static constexpr int kCounts[] = {24, 32, 64};
     const int count_now = off_bots_ == 24 ? 0 : off_bots_ == 64 ? 2 : 1;
-    const float a0 = x0, a1 = st.P(277, 0).x, b0 = st.P(285, 0).x, b1 = st.P(663, 0).x, c0 = st.P(671, 0).x, c1 = st.P(1061, 0).x, e0 = st.P(1069, 0).x;
-    part(a0, a1, TR("Bots"), kit::Button::kLB, kit::Button::kRB);
     const bool all = off_kind_ == kKindLarge;
-    int next = pick(a0 + st(12), a1 - st(12), all ? 1 : 3, all ? 0 : count_now, [&](int i) { return std::to_string(all ? OffBots() : kCounts[i]); });
-    if (in.prev_tab) next = std::max(0, count_now - 1);
-    if (in.next_tab) next = std::min(2, count_now + 1);
+    const int counts = off_kind_ == kKindRush ? 2 : 3;
+    const std::vector<int> maps = OffMaps(off_kind_);
+    // Rush has a map more than the others and a number of bots less: that button's room goes to the map's, so all are as wide as on the other cards.
+    const float less = counts < 3 && maps.size() > 4 ? st(72) : 0;
+    const float a0 = x0, a1 = st.P(277, 0).x - less, b0 = st.P(285, 0).x - less, b1 = st.P(663, 0).x - less, c0 = st.P(671, 0).x - less, c1 = st.P(1061, 0).x, e0 = st.P(1069, 0).x;
+    part(a0, a1, TR("Bots"), kit::Button::kLB, kit::Button::kRB);
+    int next = pick(a0 + st(12), a1 - st(12), all ? 1 : counts, all ? 0 : std::min(count_now, counts - 1), [&](int i) { return std::to_string(all ? OffBots() : kCounts[i]); });
+    if (in.prev_tab) next = std::max(0, std::min(count_now, counts - 1) - 1);
+    if (in.next_tab) next = std::min(counts - 1, count_now + 1);
     if (all) next = -1;
     if (next >= 0) off_bots_ = kCounts[next];
     part(b0, b1, TR("Skill"), kit::Button::kLT, kit::Button::kRT);
@@ -212,14 +268,13 @@
     if (in.page_up) next = std::max(0, off_skill_ - 1);
     if (in.page_down) next = std::min(3, off_skill_ + 1);
     if (next >= 0) off_skill_ = next;
-    const std::vector<int> maps = OffMaps(off_kind_);
     part(c0, c1, TR("Map"), kit::Button::kY, kit::Button::kY);
     const int places = maps.size() > 1 ? int(maps.size()) + 1 : 1;
     int map_now = 0;
     for (int i = 0; i < int(maps.size()); ++i)
       if (maps[size_t(i)] == off_map_ - 1) map_now = i + 1;
     next = pick(c0 + st(12), c1 - st(12), places, map_now, [&](int i) {
-      return places == 1 ? std::string(kPmMapTitles[maps[0]]) : i == 0 ? std::string(TR("All in turn")) : std::string(kPmMapTitles[maps[size_t(i - 1)]]);
+      return places == 1 ? MapShown(kPmMapTitles[maps[0]]) : i == 0 ? std::string(TR("All in turn")) : MapShown(kPmMapTitles[maps[size_t(i - 1)]]);
     });
     if (in.y) next = (map_now + 1) % places;
     if (next >= 0) off_map_ = next && places > 1 ? maps[size_t(next - 1)] + 1 : 0;

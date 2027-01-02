@@ -222,7 +222,7 @@ bool Builder::AddTile(int i, const std::vector<Column>& columns, std::string* lo
   };
   // Ours: steeper than 45.5 degrees for only 0.8 m, and nobody gets up it (2 of 53,000 stretches that bots walked). Not in Config: the
   // map files hold that struct as it is.
-  const float climb_rise = std::tan(45.5f * 3.14159265f / 180.0f);
+  const float climb_rise = std::tan(std::min(45.5f, c.max_slope_deg) * 3.14159265f / 180.0f);
   auto along = [&](int x, int z, int dx, int dz, float y, int* steps, int most = 5) {  // (the ground's height k columns along)
     float at = y;
     *steps = 0;
@@ -457,7 +457,7 @@ void Use(const std::shared_ptr<ReadMesh>& mesh) {
 }
 
 // Ours.
-void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, uint8_t* kind, float* y) {
+void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, uint8_t* kind, float* y, bool high) {
   const dtNavMesh* nav = mesh.nav;
   for (int t = 0; nav && t < nav->getMaxTiles(); ++t) {
     const dtMeshTile* tile = nav->getTile(t);
@@ -486,7 +486,7 @@ void Draw(const ReadMesh& mesh, float x0, float z0, float step, int w, int h, ui
             const float height = u * a[1] + s * b[1] + (1.0f - u - s) * c[1];
             if (water) {
               if (!kind[k]) kind[k] = 3, y[k] = height;
-            } else if (kind[k] != 1 || height < y[k]) {
+            } else if (kind[k] != 1 || (high ? height > y[k] : height < y[k])) {
               kind[k] = 1, y[k] = height;
             }
             break;
@@ -604,6 +604,16 @@ bool OnMesh(const float p[3], float r) {
 
 void FenceCost(float a_metre) { g_fence_cost = a_metre; }
 
+// Ours: a ray's steps, counted. From a place right on the border between two pieces of the mesh Detour's raycast can go to and fro
+// between them without an end. The server then stood still for good, and with it a match against bots on a player's own PC
+// (1 January 2027: three of six servers on the Isle of Arran within a quarter of an hour; other maps have such places, fewer).
+struct Counted : dtQueryFilter {
+  mutable int left = 1024;  // (a ray of 100 m takes some 30)
+  bool passFilter(const dtPolyRef ref, const dtMeshTile* tile, const dtPoly* poly) const override {
+    return left-- > 0 && dtQueryFilter::passFilter(ref, tile, poly);
+  }
+};
+
 bool Straight(const float a[3], const float b[3]) {
   std::lock_guard lock(g_mutex);
   if (!g_nav || !g_query) return false;
@@ -614,7 +624,17 @@ bool Straight(const float a[3], const float b[3]) {
   float from[3], normal[3], t = 0;
   int n = 0;
   if (dtStatusFailed(g_query->findNearestPoly(a, ext, &filter, &ref, from)) || !ref) return false;
-  if (dtStatusFailed(g_query->raycast(ref, from, b, &filter, &t, normal, through, &n, 64))) return false;
+  for (int go = 0;; ++go) {
+    Counted counted;
+    counted.setIncludeFlags(kFlagWalk);
+    if (dtStatusFailed(g_query->raycast(ref, from, b, &counted, &t, normal, through, &n, 64))) return false;
+    if (counted.left > 0) break;
+    // (Ours: once more from 5 cm further on, off the border.)
+    const float x = b[0] - from[0], z = b[2] - from[2], far = std::sqrt(x * x + z * z);
+    if (go || far < 0.05f) return far < 0.05f;
+    const float on[3] = {from[0] + x / far * 0.05f, from[1], from[2] + z / far * 0.05f};
+    if (dtStatusFailed(g_query->findNearestPoly(on, ext, &filter, &ref, from)) || !ref) return false;
+  }
   if (t > 1.0f) return true;
   // (A wall touched in the last 0.2 m: b is a corner of the mesh itself.)
   const float dx = b[0] - from[0], dz = b[2] - from[2];

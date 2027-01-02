@@ -210,6 +210,14 @@ const std::vector<LampModel>& Models() {
         {0.48f, 6.33f, 0.43f, 0.15f, -0.93f, 0.35f, 22.0f, 40.0f, 75.0f, 8.0f, 0.09f, BF_SODIUM}},
        1.0f, 12, 330, 498, 351},
       {"objects/beach_objects/bomb_lamp/bomb_lamp/", {{0.0f, 0.27f, 0.0f, 0.0f, 0.0f, 0.0f, 9.0f, 0.0f, 0.0f, 2.0f, 0.05f}}},
+      // Ours: the M-COM Station of Rush (bf/reborn/rush_station.h). A small lamp at the upper edge of its panels shines down on what lies
+      // on the crate, and one behind each dial and scale fills its glass. They go out with the crate: the index counts of it and of its
+      // wreck, near and middle.
+      {"objects/rush/station/station/",
+       {Lamp(-0.15f, 1.12f, 0.17f, 3.8f, 0.6f, 0.0f, kLantern), Lamp(-0.445f, 0.976f, 0.125f, 0.5f, 0.3f, 0.085f, kLantern),
+        Lamp(-0.295f, 1.012f, 0.121f, 0.25f, 0.25f, 0.028f, kLantern), Lamp(-0.207f, 1.012f, 0.118f, 0.25f, 0.25f, 0.028f, kLantern),
+        Lamp(0.157f, 0.953f, 0.116f, 0.3f, 0.25f, 0.030f, kLantern), Lamp(0.354f, 0.843f, 0.085f, 0.25f, 0.25f, 0.024f, kLantern)},
+       1.0f, 20856, 1968, 13050, 1572},
       // D170 (TekRantGaming, 14 Nov 2026, the night maps' lighting): each from the model's own parts
       // (tools/level_objects.py for where they stand, the meshes' part bounds for where on them).
       // The houses' fire emitters (Houseeffects_Fire): inside the houses, no flames drawn while the house stands (runs

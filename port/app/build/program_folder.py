@@ -43,6 +43,7 @@ DRAWN = '5841097E.matched'
 SHADERS = 'bf1943-shaders.list'
 MORE_SHADERS = os.path.join(PORT, 'renderer', 'shaders', 'data', '5841097E.list')
 BOT_MAPS = os.path.join(reborn_build.LOCAL, 'bot-maps')
+OWN_WALKS = ('Large_Conquest', 'Gilbert_Islands', 'Isle_of_Arran')  # the maps of ours: Reborn has no walking map for them
 # The song of the Christmas light show, the one song of the event that players get (TekRantGaming, 28 December 2026).
 EVENT_SONG = os.path.join(os.path.dirname(REBORN), 'server', 'event', 'kinetic_krampus.bfmusic')
 DRAWN_LIST = os.path.join(PORT, 'renderer', 'shaders', 'data', DRAWN)
@@ -52,6 +53,8 @@ NOTICES = 'Third party notices.md'  # the list
 LICENCES = [
     (NOTICES, os.path.join(PORT, 'app', 'notices', 'third_party.md')),
     ('Small parts.txt', os.path.join(PORT, 'app', 'notices', 'small_parts.txt')),
+    ('Isle of Arran heights.txt', os.path.join(PORT, 'app', 'notices', 'arran_heights.txt')),
+    ('Isle of Arran sounds.txt', os.path.join(PORT, 'app', 'notices', 'arran_sounds.txt')),
     ('WeatherSphere NOTICE.txt', os.path.join(WEATHERSPHERE, 'NOTICE')),
     ('WeatherSphere.txt', os.path.join(WEATHERSPHERE, 'LICENSE')),
     ('WeatherSphere (MIT).txt', os.path.join(WEATHERSPHERE, 'LICENSE-MIT')),
@@ -266,7 +269,12 @@ def fill(folder):
     # The bots' walking maps made by our own builder (scripts/r2d/bot_maps.py), which knows a thin wall from a fence. They come from
     # the game's levels, so they are not in git: without them a build carries Reborn's.
     walks = files_of(BOT_MAPS)
-    wanted['data'].update(('bots/navmesh/' + name, path) for name, path in walks.items() if name.endswith('.nav'))
+    gone = [name + '.nav' for name in OWN_WALKS if name + '.nav' not in walks]
+    if walks and gone:
+        raise SystemExit('%s has no %s: bots would know no way on that map and take no boat (scripts/r2d/bot_maps.py makes it)' % (BOT_MAPS, ' and no '.join(gone)))
+    if gone:
+        print('no walking maps of our own in this build: %s has none' % BOT_MAPS)
+    wanted['data'].update(('bots/navmesh/' + name, path) for name, path in walks.items() if name.endswith(('.nav', '.nav.sum')))
     # The light show's song, by its one name: the songs of the boss fight beside it stay out. It is not in git.
     wanted['data']['christmas/event/NOTICE.md'] = os.path.join(PORT, 'reborn', 'data', 'christmas', 'event', 'NOTICE.md')
     if os.path.isfile(EVENT_SONG):

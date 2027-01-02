@@ -72,7 +72,33 @@ std::string HeldBack(const uint8_t* base, const Bot& bot, const Actor& a, const 
   return "holds its fire";
 }
 
+#if defined(BF_DEV_TOOLS)
+// BF_DEV_BOT_TRACE=1 (with BF_BOT_AUDIT=1): every two seconds who holds which flag, and of each bot its side, its place, what it sits in and
+// the flag it goes for, in one line. scripts/r2d/conquest_rounds.py draws them on the map.
+void Trace(const uint8_t* base, Clock::time_point now) {
+  static const bool on = std::getenv("BF_DEV_BOT_TRACE") != nullptr;
+  static Clock::time_point next{};
+  if (!on || now < next || g.flags.empty()) return;
+  next = now + std::chrono::seconds(2);
+  std::string all;
+  for (size_t i = 0; i < g.flags.size(); ++i)
+    if (const Flag& f = g.flags[i]; f.takeable) all += fmt::format(" {}@{:.0f},{:.0f}={}", i, f.pos[0], f.pos[2], FlagOwner(base, f));
+  all += " |";
+  for (const Bot& b : g.bots) {
+    const Actor* a = ActorOf(b.player);
+    if (!a) continue;
+    std::string rides = a->vehicle ? VehicleName(base, a->vehicle) : "-";
+    std::replace(rides.begin(), rides.end(), ' ', '_');
+    all += fmt::format(" {}:{}:{:.0f},{:.0f},{:.0f}:{}:{}{}{}", b.index, a->team, a->pos[0], a->pos[2], a->pos[1], rides, b.goal, b.enemy ? "*" : "", b.stucks >= 2 ? "!" : "");
+  }
+  REXLOG_INFO("BF bots trace:{}", all);
+}
+#endif
+
 void Watch(PPCContext& ctx, uint8_t* base, Clock::time_point now) {
+#if defined(BF_DEV_TOOLS)
+  Trace(base, now);
+#endif
   WatchShells(base, now);
   if (g.bots.empty() || actors.empty()) return;
   static size_t turn = 0;

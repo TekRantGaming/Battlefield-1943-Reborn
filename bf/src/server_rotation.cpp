@@ -43,7 +43,9 @@
 #include "xmas_boss.h"
 #include "xmas_coral.h"
 #include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/rush.h>  // ours
 #include "xmas_presents.h"
 #include "ctf.h"
 #include "xmas_frozen.h"
@@ -73,13 +75,18 @@
 #include <bf/reborn/host.h>  // ours
 #include <bf/reborn/tick_files.h>  // ours: the small files, off the server's tick
 
+namespace bf1943 {
+bool MapSkipped();   // ours: match_rules.cpp, an admin ended this match
+void MapSkipDone();  // ours: match_rules.cpp, the map that an admin skipped is left
+}  // namespace bf1943
 REXCVAR_DECLARE(bool, server);  // server_mode.cpp
 REXCVAR_DECLARE(std::string, bf_editor_control);  // map_editor.cpp
 REXCVAR_DECLARE(std::string, user_data_root);
 REXCVAR_DEFINE_STRING(bf_map_rotation, "", "BF1943",
                       "A dedicated server's maps in turn, separated by commas: wake, guadalcanal, iwo, coral, and Air Superiority on the "
                       "islands: wake-air, guadalcanal-air, iwo-air; Capture the Flag: wake-ctf, guadalcanal-ctf, iwo-ctf; Large "
-                      "Conquest: large (or level paths). Modes may be mixed. "
+                      "Conquest: large; Rush: wake-rush, guadalcanal-rush, iwo-rush, sea-rush; the Isle of Arran: arran, arran-large, arran-rush "
+                      "(or level paths). Modes may be mixed. "
                       "Empty: the -level of the command line only");
 REXCVAR_DEFINE_STRING(bf_rotation_times, "", "BF1943",
                       "Reborn Operations: the times its rounds are played at, separated by commas: night, dawn (Night Ops "
@@ -120,6 +127,9 @@ constexpr Map kMaps[] = {{"wake", "Levels/Wake_island_s", "Wake Island"},
                          {bf::reborn::air_levels::kIslands[1].key, bf::reborn::air_levels::kIslands[1].level, "Guadalcanal"},
                          {bf::reborn::air_levels::kIslands[2].key, bf::reborn::air_levels::kIslands[2].level, "Iwo Jima"},
                          {bf::reborn::large_conquest::kKey, bf::reborn::large_conquest::kLevel, bf::reborn::large_conquest::kTitle},  // ours
+                         // Ours: the Isle of Arran, a level of its own for each mode (Rush's is among those of Rush).
+                         {bf::reborn::arran::kConquest.key, bf::reborn::arran::kConquest.level, bf::reborn::arran::kTitle},
+                         {bf::reborn::arran::kLarge.key, bf::reborn::arran::kLarge.level, bf::reborn::arran::kTitle},
                          // Ours: a round of Capture the Flag plays the Conquest's level, so its mode stands behind the level.
                          {"wake-ctf", "Levels/Wake_island_s#ctf", "Wake Island"},
                          {"guadalcanal-ctf", "Levels/Guadal_Canal#ctf", "Guadalcanal"},
@@ -132,7 +142,9 @@ std::string Plain(const std::string& level) { return PlaysCtf(level) ? level.sub
 // Ours: the round's mode as gmhost.py and the server lists name it. Coral Sea's own mode is Air Superiority.
 const char* ModeOf(const std::string& level) {
   if (PlaysCtf(level)) return "ctf";
+  if (bf::reborn::rush::map_of_level(level)) return "rush";
   if (level == bf::reborn::large_conquest::kLevel) return "large";
+  if (const auto* arran = bf::reborn::arran::way_of_level(level)) return arran->mode;
   for (const auto& island : bf::reborn::air_levels::kIslands)
     if (level == island.level) return "air";
   return level == "Levels/Coral_sea" ? "air" : "conquest";
@@ -154,6 +166,7 @@ struct State {
   std::vector<bf1943::rotation::Card> list;  // the list style's pairs, in the owner's order
   size_t list_index = 0;
   bf1943::rotation::Card now_card, next_card;
+  bool second = false;  // ours: the second of Rush's two rounds on a map: the players have changed sides
   uint32_t seq = 0;                             // counts the pairs written to rotation_event.txt
   double round_seconds = 0, human_seconds = 0;  // this round: its seconds, and those with a player on the server
   bool round_over = false;
@@ -179,6 +192,8 @@ std::string LevelOf(std::string key) {
   for (const Map& m : kMaps) {
     if (key == m.key) return m.level;
   }
+  for (const auto& m : bf::reborn::rush::kMaps)  // ours
+    if (key == m.key) return m.level;
   // A custom map (the map editor's, custom_maps.cpp): "custom:<id>".
   if (key.rfind("custom:", 0) == 0) return bf1943::maps::LevelOf(key.substr(7));
   return key;
@@ -191,6 +206,7 @@ std::string TitleOf(const std::string& of) {
   for (const Map& m : kMaps) {
     if (level == m.level) return m.title;
   }
+  if (const auto* m = bf::reborn::rush::map_of_level(level)) return m->title;  // ours
   // Wake Island Frozen is Wake Island to the bots' data, the map art and the browser (xmas_frozen.cpp).
   if (std::string lower = level; true) {
     for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -306,33 +322,54 @@ bool RotationRound() {
 bool RotationHasRounds() { return g_has_ctf.load(std::memory_order_relaxed); }
 }  // namespace bf1943::ctf
 namespace {
-// The next level, as the rotation has it (under g.mutex).
-std::string NextLevelLocked() {
+// Ours: the level that is played (under g.mutex).
+const std::string& NowLevelLocked() { return g.events && !g.now_card.level.empty() ? g.now_card.level : g.levels[g.index % g.levels.size()]; }
+// Ours: Rush plays each of its maps twice in a row, the second time with the players on the other side (docs/r2d/rush.md). One entry
+// of the rotation is both rounds, at the same hour. True: the first of the two is on.
+// An admin who skips the map leaves it, both rounds of it.
+bool SidesChangeLocked() { return !g.second && !bf1943::MapSkipped() && ModeOf(NowLevelLocked()) == std::string_view("rush"); }
+// The next level, as the rotation has it (under g.mutex). Ours: leaves: the one that comes when this map is skipped.
+std::string NextLevelLocked(bool leaves = false) {
+  if (!leaves && SidesChangeLocked()) return NowLevelLocked();
   if (g.events) return g.next_card.level.empty() ? g.levels[0] : g.next_card.level;
   return g.levels[(g.index + 1) % g.levels.size()];
 }
-std::string NextSaid() {
-  const std::string next = NextLevelLocked();
+std::string NextSaid(bool leaves = false) {
+  const std::string next = NextLevelLocked(leaves);
+  if (!leaves && SidesChangeLocked()) return TitleOf(next) + " (Rush, the sides change)";  // ours
   // Ours: with its mode where the map's name does not say it.
   const std::string title = TitleOf(next) + (PlaysCtf(next) ? " (Capture the Flag)"
+                                             : ModeOf(next) == std::string_view("rush") ? " (Rush)"
+                                             : ModeOf(next) == std::string_view("large") && next != bf::reborn::large_conquest::kLevel ? " (Large Conquest)"
                                              : ModeOf(next) == std::string_view("air") && next != "Levels/Coral_sea" ? " (Air Superiority)" : "");
   return g.events ? fmt::format("{} on {}", TimeTitle(g.next_card.time), title) : title;
 }
 // Ours: the round's mode is known before its level loads: to the server's own rules (ctf.cpp) and, as rotation_now.txt, to
 // the players' host when that is a program of its own (gmhost.py): "<number> <title> <mode> <time> <next title> <next mode>
-// <next time>", tab separated. Under g.mutex, on the server's thread.
+// <next time> <round on this map> <the title, mode and time of the map that a skip brings>", tab separated: the round is 1 or 2 in
+// Rush and empty elsewhere. Under g.mutex, on the server's thread.
+void SayRoundLocked(bool new_round);
 void RoundModeLocked() {
   if (g.levels.empty()) return;
-  static uint32_t number = 0;
-  const std::string now = g.events ? g.now_card.level : g.levels[g.index % g.levels.size()], next = NextLevelLocked();
+  const std::string now = NowLevelLocked(), next = NextLevelLocked();
+  const bf::reborn::rush::Map* rush = bf::reborn::rush::map_of_level(now);
   g_ctf_round = PlaysCtf(now) ? 1 : 0;
   bf1943::ctf::RoundChange();
+  bf::reborn::rush::round_change(rush, g.second);
   REXLOG_INFO("BF rotation: this round's mode is {} ({}); the next is {} ({})", ModeOf(now), TitleOf(now), ModeOf(next), TitleOf(next));
+  SayRoundLocked(true);
+}
+void SayRoundLocked(bool new_round) {
+  static uint32_t number = 0;
+  number += new_round;
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
-  if (dir.empty()) return;
+  if (dir.empty() || g.levels.empty()) return;
+  const std::string now = NowLevelLocked(), next = NextLevelLocked(), skip = NextLevelLocked(true);
+  const bf::reborn::rush::Map* rush = bf::reborn::rush::map_of_level(now);
   bf::reborn::tick_files::write_bytes(dir / "rotation_now.txt",
-      fmt::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", ++number, TitleOf(now), ModeOf(now), g.events ? g.now_card.time : "",
-                  TitleOf(next), ModeOf(next), g.events ? g.next_card.time : ""));
+      fmt::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", number, TitleOf(now), ModeOf(now), g.events ? g.now_card.time : "",
+                  TitleOf(next), ModeOf(next), !g.events ? "" : rush && !g.second ? g.now_card.time : g.next_card.time,
+                  !rush ? "" : g.second ? "2" : "1", TitleOf(skip), ModeOf(skip), g.events ? g.next_card.time : ""));
 }
 
 // rotation_event.txt (gmhost.py reads it twice a second): "<seq> <time> <title> <next time> <next title>", tab
@@ -340,8 +377,8 @@ void RoundModeLocked() {
 void WriteEventLocked() {
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
   if (dir.empty() || !g.events) return;
-  const std::string line = fmt::format("{}\t{}\t{}\t{}\t{}\n", g.seq, g.now_card.time, TitleOf(g.now_card.level),
-                                       g.next_card.time, TitleOf(g.next_card.level));
+  const bf1943::rotation::Card& next = SidesChangeLocked() ? g.now_card : g.next_card;  // ours: Rush's second round
+  const std::string line = fmt::format("{}\t{}\t{}\t{}\t{}\n", g.seq, g.now_card.time, TitleOf(g.now_card.level), next.time, TitleOf(next.level));
   const std::filesystem::path tmp = dir / "rotation_event.tmp", file = dir / "rotation_event.txt";
   std::ofstream(tmp, std::ios::trunc | std::ios::binary) << line;
   std::error_code ec;
@@ -376,6 +413,14 @@ void StartEventsLocked(const std::string& level) {
 
 // The level changes to the next pair (under g.mutex): the round just played back into the deck if nobody played it.
 void AdvanceLocked() {
+  if (SidesChangeLocked()) {  // ours: the same map and hour once more
+    g.second = true, g.round_over = false;
+    ++g.seq, WriteEventLocked();  // the host begins the hour again
+    REXLOG_INFO("BF rotation: {} once more, the players on the other side", TitleOf(NowLevelLocked()));
+    return;
+  }
+  g.second = false;  // ours
+  bf1943::MapSkipDone();  // (here, for what is written about the round after the new one)
   if (!g.events) {
     g.index = (g.index + 1) % g.levels.size();
     return;
@@ -458,12 +503,50 @@ std::vector<std::string> RotationTitles() {
   for (const std::string& level : g.levels) out.push_back(TitleOf(level));
   return out;
 }
+// Ours: for the host (gm_host.cpp): the map after this round by its title, and whether some of the rotation's rounds are Rush.
+std::string RotationNextTitle() {
+  std::lock_guard lock(g.mutex);
+  Parse();
+  return g.levels.empty() ? std::string() : TitleOf(NextLevelLocked());
+}
+bool RotationHasRush() {
+  std::lock_guard lock(g.mutex);
+  Parse();
+  return std::any_of(g.levels.begin(), g.levels.end(), [](const std::string& l) { return bf::reborn::rush::map_of_level(l) != nullptr; });
+}
+// Ours: the round's mode as the server lists name it: "conquest", "ctf", "rush", "air" or "large", empty without a rotation. Coral
+// Sea is "conquest" there, as gmhost.py says it: planes alone are the original game's own mode for it.
+std::string RotationMode() {
+  std::lock_guard lock(g.mutex);
+  Parse();
+  if (g.levels.empty()) return {};
+  const std::string& now = NowLevelLocked();
+  return now == "Levels/Coral_sea" ? "conquest" : ModeOf(now);
+}
+// Ours: the oldest game that knows every map and mode of the rotation, empty for every game. manager.py says the same. `flags`:
+// all of the match is Capture the Flag, by its setting and not by its maps.
+std::string RotationNeeds(bool flags) {
+  std::lock_guard lock(g.mutex);
+  Parse();
+  std::string needs = flags ? "0.4.9" : "";
+  for (const std::string& level : g.levels) {
+    const std::string_view mode = ModeOf(level);
+    if (mode == "rush") return bf::reborn::rush::kNeedsVersion;
+    if (bf::reborn::arran::way_of_level(level)) return bf::reborn::arran::kNeedsVersion;
+    if (mode != "conquest" && level != "Levels/Coral_sea") needs = "0.4.9";
+  }
+  return needs;
+}
 // Ours: for a match's admin who skips the map (match_rules.cpp): what comes next, whether a round is over or the next
 // map has only just been asked for, and the next map without waiting for a round's end.
 std::string NextMapSaid() {
   std::lock_guard lock(g.mutex);
   Parse();
-  return g.levels.empty() ? std::string() : NextSaid();
+  return g.levels.empty() ? std::string() : NextSaid(true);
+}
+bool OnlySidesChange() {  // ours: Rush's first round on this map is over, and the second one comes
+  std::lock_guard lock(g.mutex);
+  return g.pending && SidesChangeLocked();
 }
 bool RotationChanging() {
   std::lock_guard lock(g.mutex);
@@ -503,6 +586,7 @@ REX_HOOK_RAW(sub_82413900) {
   g.pending = true;
   g.round_over = true;  // (the seconds after it are not the round's: unplayed rounds)
   double pause = std::max(0.0, REXCVAR_GET(bf_round_end_delay));
+  if (SidesChangeLocked()) pause = std::min(pause, 15.0);  // ours: half time, the same map again
   if (bf1943::MapSkipped()) pause = std::min(pause, 15.0);  // ours: an admin who skips a map waits no 45 s for the next
   g.due = Clock::now() + std::chrono::milliseconds(int64_t(pause * 1000));
   REXLOG_INFO("BF rotation: the round is over; {} in {:.0f} s", NextSaid(), pause);
@@ -553,6 +637,7 @@ REX_HOOK_RAW(sub_823F7168) {
                 uint32_t(ctx.lr));
     bf1943::xmas_presents::LevelChange();  // before the unload (run p3's "*** STOP")
     bf1943::ctf::LevelChange();
+    bf::reborn::rush::level_change();  // ours
     bf1943::TeamBalanceLevelChange();
     bf1943::BotsLevelChange(ctx, base);
     bf1943::BenchExplodeLevelChange();
@@ -565,11 +650,11 @@ REX_HOOK_RAW(sub_823F7168) {
     AdvanceLocked();  // Reborn Operations: the new pair to rotation_event.txt as the load starts
     RoundModeLocked();  // ours
   }
-  bf1943::MapSkipDone();
   REXLOG_INFO("BF rotation: the game restarts {} after the round's end (lr {:08X}): {} ({}) instead",
               asked.empty() ? "its level" : TitleOf(asked), uint32_t(ctx.lr), TitleOf(next), next);
   bf1943::xmas_presents::LevelChange();
   bf1943::ctf::LevelChange();
+  bf::reborn::rush::level_change();  // ours
   PPCContext call = ctx;
   call.r3.u64 = name;
   __imp__sub_823F7168(call, base);
@@ -636,6 +721,100 @@ static void EndDamagedServerIfEmpty() {
   // 10 s after it was first seen (a player's join that counted none yet), and only with the bots' count known as none.
   if (now - damaged_at > std::chrono::seconds(10) && bf1943::BotsHumansNow() == 0) EndDamagedServer("now, with no player on");
 }
+
+// ---- Ours: the maps that this PC makes itself (level_variants.h) ----
+// The game's loader ends the program on a level that is not there. So the first map is had before the game starts, the others are made
+// behind it by a thread that stays out of the way, and each is looked at once more before the change to it. One that this PC cannot make
+// leaves the rotation with a line in the log that says why, and the server goes on with the others. With none left it ends (exit code 4),
+// and the page of the game that started it says the reason, or the server manager.
+REXCVAR_DECLARE(std::string, cl);
+namespace bf1943 {
+void GmHostNoMap(const std::string& why, const std::string& trouble);  // gm_host.cpp
+}
+namespace {
+std::string FolderOf(const std::string& of) {  // "Levels/Wake_island_rush": wake_island_rush
+  std::string level = Plain(of);
+  for (char& c : level) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return level.rfind("levels/", 0) == 0 ? level.substr(7) : level;
+}
+std::mutex g_cannot_mutex;
+std::vector<std::string> g_cannot;  // the folders of those that the thread behind the first map could not make
+
+[[noreturn]] void EndWithoutMaps(const bf::reborn::level_making::Trouble& trouble) {
+  const std::string why = bf::reborn::level_making::words(trouble);
+  REXLOG_ERROR("BF server: ending the process: this PC cannot make any of its maps. {}", why);
+  bf1943::GmHostNoMap(why, bf::reborn::level_making::packed(trouble));
+  bf::reborn::tick_files::finish_all();  // what the tick handed over
+  rex::log::Flush();
+#if defined(_WIN32)
+  TerminateProcess(GetCurrentProcess(), 4u);
+#endif
+  std::_Exit(4);
+}
+
+// Under g.mutex: this level comes no more. With the one that is played now it is the one before it, so that the next is the right one.
+void LeaveOutLocked(const std::string& folder) {
+  const auto trouble = bf1943::LevelTrouble(folder);
+  const auto level_is = [&](const std::string& level) { return FolderOf(level) == folder; };
+  const auto card_is = [&](const bf1943::rotation::Card& c) { return level_is(c.level); };
+  const auto leave = [](auto& list, size_t& index, const auto& is) {
+    const size_t before = size_t(std::count_if(list.begin(), list.begin() + std::ptrdiff_t(std::min(index + 1, list.size())), is));
+    std::erase_if(list, is);
+    index = index >= before ? index - before : list.empty() ? 0 : list.size() - 1;
+  };
+  const size_t had = g.levels.size();
+  leave(g.levels, g.index, level_is);
+  if (g.levels.size() == had) return;
+  REXLOG_ERROR("BF rotation: {} left out: this PC cannot make it. {}", folder, bf::reborn::level_making::words(trouble));
+  if (g.levels.empty()) EndWithoutMaps(trouble);
+  if (g.events) {
+    leave(g.list, g.list_index, card_is);
+    std::erase_if(g.deck.levels, level_is), std::erase_if(g.deck.cards, card_is);
+    if (card_is(g.next_card) && !g.now_card.level.empty() && (!g.list_style || !g.list.empty())) g.next_card = DealNextLocked();
+  }
+  if (g.started_logged) SayRoundLocked(false), WriteEventLocked();
+}
+}  // namespace
+namespace bf1943 {
+std::string RotationNextLevel() {  // the folder of the level after this round's (rush_server.inc tells the players)
+  std::lock_guard lock(g.mutex);
+  Parse();
+  return g.levels.empty() ? std::string() : FolderOf(NextLevelLocked());
+}
+void RotationFirstMap() {
+  std::string line = REXCVAR_GET(cl);
+  const size_t word = line.find("-level ");
+  if (word == std::string::npos) return;
+  const size_t from = word + 7, size = std::min(line.find(' ', from), line.size()) - from;
+  std::string first = line.substr(from, size);
+  std::vector<std::string> later;
+  std::unique_lock lock(g.mutex);
+  Parse();
+  // The one that it is to begin with, and then as the rotation goes on.
+  while (!HaveLevel(FolderOf(first))) {
+    if (g.levels.empty()) EndWithoutMaps(LevelTrouble(FolderOf(first)));
+    const std::string gone = FolderOf(first);
+    LeaveOutLocked(gone);
+    g.index = g.list_index = 0;
+    if (g.levels.empty() || FolderOf(g.levels[0]) == gone) EndWithoutMaps(LevelTrouble(gone));  // (named by the command line alone)
+    first = Plain(g.levels[0]);
+    REXCVAR_SET(cl, line.replace(from, line.size() > from ? std::min(line.find(' ', from), line.size()) - from : 0, first));
+    if (g_ctf_round >= 0) g_ctf_round = PlaysCtf(g.levels[0]) ? 1 : 0;
+    REXLOG_WARN("BF rotation: the server begins with {}", TitleOf(first));
+  }
+  for (const std::string& level : g.levels)
+    if (const std::string folder = FolderOf(level); folder != FolderOf(first) && std::find(later.begin(), later.end(), folder) == later.end()) later.push_back(folder);
+  lock.unlock();
+  if (later.empty()) return;
+  std::thread([later] {
+    for (const std::string& folder : later)
+      if (!HaveLevel(folder, true) && LevelTrouble(folder)) {
+        std::lock_guard hold(g_cannot_mutex);
+        g_cannot.push_back(folder);
+      }
+  }).detach();
+}
+}  // namespace bf1943
 
 // The server's tick: the next level when the round end's delay is over and the game did not restart the level.
 REX_EXTERN(__imp__sub_824123F0);
@@ -1324,6 +1503,7 @@ REX_HOOK_RAW(sub_824123F0) {
 #endif
   const ThreadCost cost_before = is_server ? ThreadCostNow() : ThreadCost{};
   if (is_server) bf1943::TickProbeBegin();
+  const uint32_t server_object = ctx.r3.u32;  // ours
   __imp__sub_824123F0(ctx, base);
   if (!is_server) return;
 #if defined(BF_DEV_TOOLS)
@@ -1372,6 +1552,7 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::BotsTick(ctx, base);  // bots.cpp: the bots made, spawned and driven
   bf1943::squads::ServerTick(ctx, base);  // squads.cpp: the players' squad requests (docs/SQUADS.md)
   bf1943::ctf::ServerTick(ctx, base);  // ctf.cpp: Capture the Flag (D322), on a server that plays it
+  bf::reborn::rush::server_tick(ctx, base, server_object);  // ours: Rush, on its own levels
   bf1943::BenchExplodeTick(ctx, base);  // bench_explode.cpp: the benchmark's props (BF_BENCH_EXPLODE in dev builds too)
   bf1943::MatchRulesTick(ctx, base);  // match_rules.cpp: a round's time limit
   bf1943::xmas_boss::ServerTick(ctx, base);  // xmas_boss.cpp: the Christmas boss mode (the event server's)
@@ -1392,6 +1573,18 @@ REX_HOOK_RAW(sub_824123F0) {
       WriteCurrent(g.levels[0]);
       StartEventsLocked(g.levels[0]);  // Reborn Operations: the first round's time
       RoundModeLocked();  // ours
+    }
+    // Ours: the maps that the thread behind the first one could not make.
+    {
+      std::vector<std::string> cannot;
+      if (std::unique_lock hold(g_cannot_mutex, std::try_to_lock); hold) cannot.swap(g_cannot);
+      for (const std::string& folder : cannot) LeaveOutLocked(folder);
+    }
+    // And one that went between the look at it and its load: another level stands in for it, so that the load completes, and the next map
+    // comes at once.
+    if (const std::string folder = bf1943::LastLevelFolder(); !g.pending && bf1943::LevelStandsIn(folder) && FolderOf(NowLevelLocked()) == folder) {
+      LeaveOutLocked(folder);
+      g.second = true, g.pending = true, g.round_over = true, g.due = now;  // (not its second round)
     }
     // Wake Island Frozen for the server's first round too (TekRantGaming, 15 Dec 2026: "the frozen ice lagoon is missing
     // from wake island"): the first level is the server's -level, never asked through frozen::LevelFor, so a server
@@ -1460,6 +1653,28 @@ REX_HOOK_RAW(sub_824123F0) {
       next = bf1943::frozen::LevelFor(Plain(NextLevelLocked()));  // Wake Island Frozen in Wake Island's place when it is on
     }
   }
+  // Ours: a level that this PC makes is there before the game is asked for it. Not under g.mutex: the players' host asks for the map's name.
+  // It is made on a thread of its own, and the world goes on meanwhile. It is made ahead, so this waits for it only after a skip.
+  if (!refreeze) {
+    static std::string asked;
+    static Clock::time_point since;
+    const std::string folder = FolderOf(next);
+    if (asked != folder) asked = folder, since = Clock::now(), bf1943::PrepareLevel(folder, false);
+    if (bf1943::PreparedLevel(folder) == bf1943::LevelNow::kMaking && Clock::now() - since < std::chrono::seconds(100)) return;
+    asked.clear();
+  }
+  while (!bf1943::HaveLevel(FolderOf(next))) {
+    std::lock_guard lock(g.mutex);
+    if (refreeze) return;
+    const std::string plain = Plain(NextLevelLocked());
+    if (!SameLevel(plain, next)) {  // the ice cannot be had: the island as it is
+      next = plain;
+      continue;
+    }
+    if (SidesChangeLocked()) g.second = true;  // the round that is over was its first: the second does not come
+    LeaveOutLocked(FolderOf(plain));
+    next = bf1943::frozen::LevelFor(Plain(NextLevelLocked()));
+  }
   if (refreeze) {
     const uint32_t name = LevelNameString(base, next);
     if (!name) return;
@@ -1487,6 +1702,7 @@ REX_HOOK_RAW(sub_824123F0) {
     AdvanceLocked();  // Reborn Operations: the new pair to rotation_event.txt as the load starts
     RoundModeLocked();  // ours
   }
+  bf::reborn::rush::level_change();  // ours
   if (REXCVAR_GET(bf_server_restart_when_damaged) && bf1943::ServerDamageSeen(nullptr))
     EndDamagedServer(fmt::format("at the round's end (instead of {})", TitleOf(next)).c_str());
   PPCContext call = ctx;
@@ -1497,7 +1713,6 @@ REX_HOOK_RAW(sub_824123F0) {
   bf1943::TeamBalanceLevelChange();
   bf1943::BotsLevelChange(ctx, base);
   bf1943::BenchExplodeLevelChange();
-  bf1943::MapSkipDone();
   REXLOG_INFO("BF rotation: changing level to {} ({}), the pause between rounds over", TitleOf(next), next);
   WriteCurrent(next);
 }

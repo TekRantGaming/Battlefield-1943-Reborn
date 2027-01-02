@@ -162,8 +162,8 @@ bool SunRays::Apply(IDeviceContext* context, const Inputs& in) {
   k.smear[2] = kLongest, k.smear[3] = kWay;
   for (int i = 0; i < 3; ++i) k.tint[i] = in.tint[i];
   k.tint[3] = 0.25f;
-  auto write = [&](float way, float fade) {
-    k.smear[0] = way, k.smear[1] = fade;
+  auto write = [&](float way, float fade, float soft) {
+    k.smear[0] = way, k.smear[1] = fade, k.flare[2] = soft;
     void* data = nullptr;
     context->MapBuffer(constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
     std::memcpy(data, &k, sizeof(k));
@@ -197,14 +197,14 @@ bool SunRays::Apply(IDeviceContext* context, const Inputs& in) {
   // Without the world's depth the view's own stands in for it (not read then: color_uv.z).
   ITextureView* world = in.world ? in.world : in.depth;
   // The mask into a; smeared a to b, b to a, a to b, each an eighth as far as the one before; b over the colour.
-  write(kWay, kFade);
+  write(kWay, kFade, in.soft);
   if (!run(mask_, a_, half_width, half_height, {{"colorTex", color_srv}, {"depthTex", in.depth}, {"worldTex", world}})) return false;
   // D282: the flare alone: from the mask as it is.
   if (!rays) return run(composite_, in.color, in.width, in.height, {{"raysTex", a_srv}, {"depthTex", in.depth}, {"worldTex", world}});
   if (!run(smear_, b_, half_width, half_height, {{"raysTex", a_srv}})) return false;
-  write(kWay / 8.0f, 0.964678f);  // 0.75^(1/8)
+  write(kWay / 8.0f, 0.964678f, 0.0f);  // 0.75^(1/8)
   if (!run(smear_, a_, half_width, half_height, {{"raysTex", b_srv}})) return false;
-  write(kWay / 64.0f, 0.995515f);  // 0.75^(1/64)
+  write(kWay / 64.0f, 0.995515f, 0.0f);  // 0.75^(1/64)
   return run(smear_, b_, half_width, half_height, {{"raysTex", a_srv}}) &&
          run(composite_, in.color, in.width, in.height, {{"raysTex", b_srv}, {"depthTex", in.depth}, {"worldTex", world}});
 }

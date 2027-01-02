@@ -27,6 +27,16 @@ struct Place // of a ship: where, and the ways to its right and to its bow, in t
 };
 inline constexpr double kShipHalf = 124, kShipWide = 30; // metres
 
+// Whether a file holds such a picture: 1,024 points each way in DXT1, with nothing after them.
+inline bool as_expected(const std::vector<uint8_t> &file)
+{
+    if (file.size() < kBytes + 0x5C)
+        return false;
+    const uint8_t *head = file.data() + file.size() - kBytes - 0x5C;
+    const auto word = [&](int at) { return uint32_t(head[at]) << 24 | uint32_t(head[at + 1]) << 16 | uint32_t(head[at + 2]) << 8 | head[at + 3]; };
+    return word(8) == 0 && word(16) == uint32_t(kSide) && word(20) == uint32_t(kSide);
+}
+
 struct Picture
 {
     std::vector<Colour> at = std::vector<Colour>(size_t(kSide) * kSide);

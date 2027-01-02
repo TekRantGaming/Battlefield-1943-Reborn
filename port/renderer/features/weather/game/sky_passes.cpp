@@ -12,6 +12,7 @@
 #include "../../api/api.h"
 #include "../../api/feature_switch.h"
 #include "../common.h"
+#include "arran_hours.h"
 #include "fog_settings.h"
 #include "pass_times.h"
 #include "sea_gleam.h"
@@ -122,12 +123,20 @@ void SkyPasses::light_switches(OutdoorLightHook::Switches& out) const {
 void SkyPasses::take_light(const api::WorldState& world) {
   light_ = OutdoorLight();
   cycle_dark_ = 0.0f;
+  static const bool fog_first = features::feature_on("BF_FEATURES_FOG_FIRST");
+  const float fog_a_metre = FogThickness(world.fog, world.weather);
+  const bool thick = fog_a_metre > 0.0005f;
+  fog_first_ = fog_first && fog_on_ && settings_.sea_of_arran && (!thick || (world.day_night && settings_.sky_light));
   if (world.day_night) {
     const float t = std::clamp((SkyLightAt(world.hour, world.weather).sun_elevation - 4.0f) / -10.0f, 0.0f, 1.0f);
     cycle_dark_ = t * t * (3.0f - 2.0f * t);
   }
   if (!world.day_night || !settings_.sky_light) return;
-  const SkyLight at = SkyLightUnderClouds(world.hour, world.weather);
+  SkyLight at = SkyLightUnderClouds(world.hour, world.weather);
+  // (Its way back: docs/r2d/sky.md, "The hours on the Isle of Arran".)
+  static const bool hours = features::feature_on("BF_FEATURES_ARRAN_HOURS");
+  const bool arran = hours && settings_.sea_of_arran;
+  if (arran) arran_hours(at);
   light_.on = true;
   light_.sea = at.sea;
   // (Its way back: docs/r2d/sky.md, "The golden sea in a storm".)
@@ -135,10 +144,18 @@ void SkyPasses::take_light(const api::WorldState& world) {
   if (gleam) light_.sea_gleam = sea_gleam(at, world.hour);
   // The same for smoke, dust and spray in the air: TekRantGaming's word of 26 December, "Yes, turn it on".
   static const bool smoke = features::feature_on("BF_FEATURES_STORM_SMOKE");
-  if ((gleam || smoke) && at.sea >= 0.0f && SunThroughClouds(world.hour) < 1.0f) {
+  if (arran) {
+    light_.effect = arran_effects(at);
+    light_.effect_water = gleam, light_.effect_smoke = smoke;
+  } else if ((gleam || smoke) && at.sea >= 0.0f && SunThroughClouds(world.hour) < 1.0f) {
     light_.effect = effect_light(at, world.hour);
     light_.effect_water = gleam, light_.effect_smoke = smoke;
   }
+  // In thick fog on the Isle of Arran each thing one can see through fades by its own distance, and the fog lies under them. The fog's
+  // pass goes by the depth, and of a column of smoke the game writes only the thickest parts into that. So in a storm a grey scrap hung
+  // in the air, and the rest of the column and its fire had the fog of the sky behind them and were gone (sky.md, "Smoke in the fog").
+  // By a clear day it was the air's haze: the hills behind a column stood on its smoke as a grey shape.
+  if (fog_first_ && thick) light_.fog_a_metre = fog_a_metre;
   light_.game_sky = !sky_on_;
   const float snow = 1.0f + 0.5f * std::max(sky_.SnowHere(), 0.0f);
   for (int i = 0; i < 3; ++i) {

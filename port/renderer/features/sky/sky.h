@@ -983,6 +983,8 @@ SkyLight SkyLightUnderClouds(double hour, float weather);
 // 1 with a clear sky or broken cloud, 0 under a whole overcast, without the 0.15 that D295 leaves the world there.
 // 1 where none is known and at night.
 float SunThroughClouds(double hour);
+// Ours: how much of the light a metre of the fog takes, near the sea, by the fog's setting and the weather (as the fog's pass has it).
+float FogThickness(float fog, float weather);
 // D295: how overcast the world's light is taken to be, 0 clear to 1 a whole overcast; below 0 (the default) from the
 // sky as drawn (native_x_renderer_overcast_light).
 void SetOvercastLight(float amount);

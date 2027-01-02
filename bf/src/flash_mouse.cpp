@@ -65,6 +65,8 @@ REXCVAR_DEFINE_BOOL(bf_spawn_mouse, true, "BF1943/Controls",
 REXCVAR_DEFINE_BOOL(bf_debug_spawn_mouse, false, "BF1943/Controls",
                     "Log the deploy screen's commands, the capture points and the map's icons (bf1943.log)");
 
+struct ImGuiIO;
+namespace bf::reborn::rush { void draw_overlay(ImGuiIO& io, bool deploy, bool menu_open); float deploy_wait(); bool out_of_reach(float x, float z); void place_overlay(ImGuiIO& io, bool deploy); }  // ours: rush_ui.inc, rush_client.inc
 namespace bf1943 {
 void FlashCall(const std::string& path);  // auto_join.cpp ("probe:<path>" logs whether a script path resolves)
 bool GameMenuOpen();  // game_menu.cpp: our menu or a panel of ours is up
@@ -91,6 +93,7 @@ struct State {
   Clock::time_point now_until{}, gap_until{};
   int kit = -1;    // the screen's kit index as it last told the game (0 Infantry, 1 Rifleman, 2 Scout); -1 not known
   int spawn = -1;  // its spawn point index, as last told
+  int squad = -1;  // ours: the squad mate to start at, as last told
   int icons_logged = 0;
   Clock::time_point said_at{};  // the screen last told the game its kit or spawn point (it does while it is up)
   Clock::time_point round_over_at{};  // the round's end (SpawnMouseRoundOver): its scoreboard is not the deploy screen
@@ -175,6 +178,8 @@ class SpawnMouseOverlay final : public rex::ui::ImGuiDialog {
     // screen.
     squads::DrawOverlay(io, g_active.load(std::memory_order_relaxed) && !io.AppFocusLost, GameMenuOpen());
     ctf::DrawOverlay(io, g_active.load(std::memory_order_relaxed), GameMenuOpen());  // Capture the Flag (ctf_ui.cpp, D322): the flags' row and markers
+    bf::reborn::rush::draw_overlay(io, g_active.load(std::memory_order_relaxed), GameMenuOpen());  // ours: Rush
+    bf::reborn::rush::place_overlay(io, g_active.load(std::memory_order_relaxed));  // ours: its placing tool (developers)
     bombs::Draw(io, g_active.load(std::memory_order_relaxed), GameMenuOpen());
     if (!g_active.load(std::memory_order_relaxed)) return;
     if (io.AppFocusLost) return;
@@ -289,6 +294,12 @@ class SpawnMouseOverlay final : public rex::ui::ImGuiDialog {
 }  // namespace
 
 bool SpawnMouseActive() { return g_active.load(std::memory_order_relaxed); }
+// Ours (Rush): what the screen last told the game.
+int SpawnSaid(int* squad) {
+  std::lock_guard lock(g.mutex);
+  *squad = g.squad;
+  return g.spawn;
+}
 // auto_join.cpp: the round is over (WinningTeamIsSet).
 void SpawnMouseRoundOver() {
   std::lock_guard lock(g.mutex);
@@ -301,7 +312,8 @@ void SpawnMouseRoundOver() {
 void SpawnMousePad(uint8_t* gamepad, bool allowed, bool out_of_world) {
   const auto now = Clock::now();
   std::lock_guard lock(g.mutex);
-  const bool on = allowed && out_of_world && REXCVAR_GET(bf_spawn_mouse);
+  // Ours: Rush waits longer than a fallen soldier lies there, and the scoreboard stands until the wait is over.
+  const bool on = allowed && out_of_world && REXCVAR_GET(bf_spawn_mouse) && bf::reborn::rush::deploy_wait() <= 0;
   if (on) {
     if (now - g.seen > std::chrono::milliseconds(300)) g.since = now;
     g.seen = now;
@@ -474,6 +486,7 @@ bool SpawnMouseCommand(const char* name, const char* args) {
     if (end != args) {
       if (kit) g.kit = int(v);
       if (spawn) g.spawn = int(v);
+      if (std::strcmp(name, "selectSquadSpawn") == 0) g.squad = int(v);  // ours
     }
   }
   if (REXCVAR_GET(bf_debug_spawn_mouse)) REXLOG_INFO("BF spawn mouse: the screen sent {} ({})", name, args ? args : "");
@@ -510,5 +523,8 @@ REX_HOOK_RAW(sub_8241FA58) {
                   LoadF(base, rect + 8), LoadF(base, rect + 12), ctx.r7.u32, ctx.r8.u32);
     }
   }
+  // Ours: Rush, the deploy screen's map. Only what the game draws itself (its two calls), not the marks of the stations.
+  if (const uint32_t from = uint32_t(ctx.lr); (from == 0x824356D0 || from == 0x82435724) && Guest(ctx.r5.u32) &&
+      bf::reborn::rush::out_of_reach(LoadF(base, ctx.r5.u32 + 112), LoadF(base, ctx.r5.u32 + 120))) return;
   __imp__sub_8241FA58(ctx, base);
 }

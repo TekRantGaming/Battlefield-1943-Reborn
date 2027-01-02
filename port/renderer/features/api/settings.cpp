@@ -948,6 +948,9 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_snow_lean_measured, true, "NativeXRenderer
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_water_level, -100000.0, "NativeXRenderer",
                       "The level's water height (its water mesh's, set by the game when a level loads): the sea's "
                       "height the sky takes (D242). Below -10000: not known");
+REXCVAR_DEFINE_BOOL(native_x_renderer_sea_of_arran, false, "NativeXRenderer",
+                    "The level is the Isle of Arran (set by the game when a level loads): the sea that goes on past the "
+                    "game's own has another colour there than Wake Island's, which lies as high");
 // ssgi.cpp
 REXCVAR_DEFINE_INT32(native_gi_mode, 1, "NativeXRenderer",
                      "Global illumination (screen space, one bounce of light from the lit scene; read every "

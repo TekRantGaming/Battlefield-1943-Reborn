@@ -295,6 +295,7 @@
     auto has = [&](const char* w) { return map.find(w) != std::string::npos; };
     if (has("Wake")) return "Wake Island \xC2\xB7 19\xC2\xB0" "17\xE2\x80\xB2N 166\xC2\xB0" "37\xE2\x80\xB2" "E";
     if (has("Iwo")) return "Iwo Jima \xC2\xB7 24\xC2\xB0" "47\xE2\x80\xB2N 141\xC2\xB0" "19\xE2\x80\xB2" "E";
+    if (has("Arran")) return "Isle of Arran \xC2\xB7 55\xC2\xB0" "35\xE2\x80\xB2N 5\xC2\xB0" "12\xE2\x80\xB2" "W";  // ours
     if (has("Guadalcanal")) return "Guadalcanal \xC2\xB7 9\xC2\xB0" "26\xE2\x80\xB2S 160\xC2\xB0" "02\xE2\x80\xB2" "E";
     if (has("Coral")) return "Coral Sea \xC2\xB7 15\xC2\xB0" "00\xE2\x80\xB2S 155\xC2\xB0" "00\xE2\x80\xB2" "E";
     return {};
@@ -606,7 +607,7 @@
       const ImVec2 ha = st.P(416, 91), hb = st.P(1237, 360);
       const kit::Inks& k = kit::kSheetInks;
       kit::Sheet(d, ha, hb, st.u);
-      const std::string map = best ? (best->map.empty() ? "Wake Island" : best->map) : "Wake Island";
+      const std::string map = best ? (best->map.empty() ? std::string("Wake Island") : best->map) + (best->rush ? std::string(" \xC2\xB7 ") + TR("Rush") : std::string()) : std::string("Wake Island");  // ours: the mode
       const bool garland = kit::ChristmasLight();  // the light Christmas dress: its one string of lights, over the map
       const ImVec2 pa(ha.x + 1, ha.y + 1), pb(hb.x - 1, ha.y + st(157));
       d->PushClipRect(pa, pb, true);

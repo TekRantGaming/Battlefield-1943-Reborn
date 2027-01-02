@@ -101,7 +101,10 @@ float Text(ImDrawList* d, Face f, float cap, ImVec2 at, ImU32 col, const std::st
   const int a = AlphaOf(col);
   // The game's edge: about a pixel at 720 lines round its 12 pixel capitals (run b21, its "... CAPTURED").
   const bool light = Light(col);
-  const ImU32 edge = WithAlpha(light ? kShade : kHalo, light ? a * 200 / 255 : a * 235 / 255);
+  // Ours: the edge is drawn eight times over, so that of a word that is seen through grew nearly solid and made the word grey. Each
+  // copy has as much as leaves the whole as clear as the word; a solid word is as before.
+  const float seen = (1 - std::pow(1 - 0.98f * float(a) / 255, 0.4f)) / 0.791f;
+  const ImU32 edge = WithAlpha(light ? kShade : kHalo, int((light ? 200 : 235) * std::min(1.0f, seen)));
   const float e = std::max(1.0f, cap * 0.085f), g = e * 0.7071f;
   const ImVec2 offs[8] = {ImVec2(-e, 0), ImVec2(e, 0), ImVec2(0, -e), ImVec2(0, e),
                           ImVec2(-g, -g), ImVec2(g, -g), ImVec2(-g, g), ImVec2(g, g)};
@@ -239,6 +242,11 @@ void TagBar(ImDrawList* d, ImVec2 c, float w, float fill, ImU32 tint) {
 }
 
 // ---- plates
+// Ours: the rows of the brush stroke that a plate shows. The picture had 88 rows once and has 76 now: with the old numbers a
+// plate read ten rows of its neighbour in the atlas, and pieces of letters stood along its foot.
+float FirstRow(const Piece& p) { return p.h >= 86 ? 10.0f : 2.0f; }
+float LastRow(const Piece& p) { return p.h >= 86 ? 86.0f : float(p.h - 2); }
+
 void Plate(ImDrawList* d, ImVec2 a, ImVec2 b, bool opaque, int alpha) {
   const ImU32 core = IM_COL32(10, 10, 8, 255);
   Piece p;
@@ -249,7 +257,7 @@ void Plate(ImDrawList* d, ImVec2 a, ImVec2 b, bool opaque, int alpha) {
   const float h = b.y - a.y;
   if (opaque) d->AddRectFilled(ImVec2(a.x + h * 0.1f, a.y + h * 0.08f), ImVec2(b.x - h * 0.1f, b.y - h * 0.08f), core);
   // (the stroke's solid rows are 18 to 80 of its 88; its ragged top and foot reach a little past a..b)
-  Part(d, p, 0, 10, float(p.w), 86, ImVec2(a.x, a.y - h * 0.08f), ImVec2(b.x, b.y + h * 0.06f), WithAlpha(IM_COL32(255, 255, 255, 255), alpha));
+  Part(d, p, 0, FirstRow(p), float(p.w), LastRow(p), ImVec2(a.x, a.y - h * 0.08f), ImVec2(b.x, b.y + h * 0.06f), WithAlpha(IM_COL32(255, 255, 255, 255), alpha));
 }
 
 void PlateQuad(ImDrawList* d, const ImVec2 q[4], bool opaque) {
@@ -258,7 +266,7 @@ void PlateQuad(ImDrawList* d, const ImVec2 q[4], bool opaque) {
   if (opaque || !Get("brush_bar", p)) d->AddQuadFilled(q[0], q[1], q[2], q[3], core);
   if (!Get("brush_bar", p)) return;
   const float du = (p.uv1.x - p.uv0.x), dv = (p.uv1.y - p.uv0.y) / float(p.h);
-  const ImVec2 t0(p.uv0.x, p.uv0.y + 10 * dv), t1(p.uv0.x + du, p.uv0.y + 86 * dv);
+  const ImVec2 t0(p.uv0.x, p.uv0.y + FirstRow(p) * dv), t1(p.uv0.x + du, p.uv0.y + LastRow(p) * dv);
   // (a little past the quad top and foot, as Plate)
   auto out = [&](ImVec2 a, ImVec2 b, float t) { return ImVec2(a.x + (a.x - b.x) * t, a.y + (a.y - b.y) * t); };
   const ImVec2 a = out(q[0], q[3], 0.08f), b = out(q[1], q[2], 0.08f), c = out(q[2], q[1], 0.06f), e = out(q[3], q[0], 0.06f);

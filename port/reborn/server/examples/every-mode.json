@@ -5,12 +5,12 @@
   "servers": [
     {
       "name": "My server with every mode",
-      "description": "Conquest, Capture the Flag, Air Superiority",
+      "description": "Conquest, Capture the Flag, Air Superiority, Rush",
       "port": 18300,
-      "maps": ["wake", "guadalcanal-ctf", "coral", "iwo", "wake-ctf", "iwo-air"],
+      "maps": ["wake", "guadalcanal-ctf", "coral", "iwo", "wake-ctf", "iwo-air", "wake-rush"],
       "ctf_captures": 3,
       "time_limit": 30,               // minutes, for the rounds of every mode. 0: no limit
-      "max_players": 32,              // a server with "large" in its maps always has 64
+      "max_players": 32,              // with Rush 32. With "large" or "arran-large" in its maps always 64
       "bots": 24,
       "admins": ""                    // player IDs with commas between them: they may skip the map with F9
     }

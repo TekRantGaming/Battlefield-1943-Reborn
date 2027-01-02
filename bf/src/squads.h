@@ -36,6 +36,7 @@ enum NoteKind : uint8_t {
 
 // S1: the squad's name for the side (1 the US, 2 Japan): Able ... X-ray, I ... U (in kana when `kana`). Empty for
 // none.
+bool ArranSides();  // ours: the sides are the British and the Germans here
 std::string Name(int team, int squad, bool kana = false);
 
 // ---- the server (a dedicated server's own thread; server_rotation.cpp)

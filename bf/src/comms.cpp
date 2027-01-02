@@ -26,6 +26,7 @@
 
 #include <native_x_renderer/native_x_renderer.h>  // SetChristmas
 #include "ctf.h"  // Capture the Flag's state from the host (kind 21, D322)
+#include <bf/reborn/rush.h>  // ours
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -119,7 +120,8 @@ enum : uint8_t { kHello = 1, kWelcome, kState, kChatRelay, kChat, kRoster, kVoic
                  kPresents,
                  kCtfState,  // kCtfState (21; 20 is Present Run's): Capture the Flag's flags and last event (ctf.cpp, D322)
                  kCtfDrop,  // kCtfDrop (22): the carrier's drop key, to the host (ctf.cpp CarrierInput)
-                 kCtfTake };  // kCtfTake (23): the use key at a flag, to the host (ctf.cpp CarrierInput)
+                 kCtfTake,
+                 kRushState };  // kRushState (24, ours): Rush's round (bf/reborn/rush_state.h). kCtfTake (23): the use key at a flag, to the host (ctf.cpp CarrierInput)
 constexpr uint8_t kProtocol = 1;
 constexpr int kRate = 16000, kFrame = 320;  // 20 ms
 constexpr uint8_t kCodecAdpcm = 1;
@@ -866,6 +868,9 @@ class Engine {
         }
         case kCtfState:
           ctf::NoteFromHost(buf + 9, size_t(n - 9));
+          break;
+        case kRushState:  // ours
+          bf::reborn::rush::note_from_host(buf + 9, size_t(n - 9));
           break;
         case kSquadNote: {
           const uint16_t id = r.u16();

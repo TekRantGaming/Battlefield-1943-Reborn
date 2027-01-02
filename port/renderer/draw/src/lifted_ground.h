@@ -2,7 +2,11 @@
 // (port/reborn/include/bf/reborn/game/large_shaders.h). In 30 of them an instruction changes, so their hash is another one
 // and the lists that know a shader by its hash (the ground's, the outdoor light's, the shadows') would not know them: at
 // night the island's ground stayed lit as by day. This leads from the changed program's hash to the game's own.
-// {the changed program, the game's own}, sorted. It is made again when large_shaders.h or the island's lift changes.
+// The Isle of Arran changes more: those that draw its land, its roads and its grass (game/arran_programs.inc beside
+// large_shaders.h), and those of its plants (game/arran_plants.h).
+// The pipelines go by it as well: what the runs before were drawn with the game's own program is made ready with the
+// changed one while the level loads (HostSession::add_program). So every changed program belongs in here.
+// {the changed program, the game's own}, sorted. It is made again when one of these files or the island's lift changes.
 #pragma once
 #include <algorithm>
 #include <cstdint>

@@ -59,6 +59,9 @@
 #endif
         {kText, N_("Button pictures by Xelu and Kenney, textures by ambientCG, sounds from Freesound, the Moon by NASA")},
         {kText, N_("The fonts Oswald, Big Shoulders, Special Elite and Noto Sans JP")},
+        {kText, N_("The shape of the Isle of Arran, after measured heights of the real island:")},
+        {kText, "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved"},
+        {kText, "Contains public sector information licensed under the Open Government Licence v3.0. © Crown copyright, Scottish Government"},
         {kGap, ""},
         {kText, N_("Every licence is in the folder 'licences' next to bf1943.exe.")}};
     kit::Brand(d, ImVec2(sz.x * 0.05f, 58 * u), u * 0.9f);

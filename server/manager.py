@@ -101,21 +101,36 @@ MAPS = [('wake', 'Wake Island', 'Levels/Wake_island_s'), ('guadalcanal', 'Guadal
         ('iwo', 'Iwo Jima', 'Levels/Iwo_Jima_s'), ('coral', 'Coral Sea', 'Levels/Coral_sea')]
 ORIGINAL_MAPS = [k for k, _, _ in MAPS]
 MODE_MAPS = ('wake-ctf', 'guadalcanal-ctf', 'iwo-ctf', 'wake-air', 'guadalcanal-air', 'iwo-air', 'large')  # since 0.4.9
+RUSH_MAPS = ('wake-rush', 'guadalcanal-rush', 'iwo-rush', 'sea-rush', 'arran-rush')
+ARRAN_MAPS = ('arran', 'arran-large')  # the Isle of Arran in Conquest and in Large Conquest, both since RUSH_SINCE
+RUSH_SINCE = '0.4.9.2'  # the game says the same (bf/reborn/rush_layout.h and arran.h kNeedsVersion; scripts/r2d/test_version_gate.py)
+SEA_RUSH = True  # the sea map of Rush is in the server program (bf/reborn/rush_layout.h kMaps)
 # The modes (0.4.9). A server's maps may mix them: "wake-ctf" is Capture the Flag on Wake Island, "wake-air" Air
-# Superiority over it, and "large" the three islands in one sea with Large Conquest for 64 players. The game makes the
-# levels of the last two from the owner's own game files, the first time that it needs them (server_rotation.cpp kMaps).
-MODES = {'conquest': 'Conquest', 'ctf': 'Capture the Flag', 'air': 'Air Superiority', 'large': 'Large Conquest'}
+# Superiority over it, and "large" the three islands in one sea with Large Conquest for 64 players; "arran" is the Isle
+# of Arran in Conquest, "arran-large" the same in Large Conquest. The game makes the levels of its own maps and of Air
+# Superiority from the owner's own game files, the first time that it needs them (server_rotation.cpp kMaps).
+MODES = {'conquest': 'Conquest', 'ctf': 'Capture the Flag', 'air': 'Air Superiority', 'large': 'Large Conquest', 'rush': 'Rush'}
 MAPS += [('wake-ctf', 'Wake Island', 'Levels/Wake_island_s'), ('guadalcanal-ctf', 'Guadalcanal', 'Levels/Guadal_Canal'),
          ('iwo-ctf', 'Iwo Jima', 'Levels/Iwo_Jima_s'), ('wake-air', 'Wake Island', 'Levels/Wake_island_air'),
          ('guadalcanal-air', 'Guadalcanal', 'Levels/Guadal_Canal_air'), ('iwo-air', 'Iwo Jima', 'Levels/Iwo_Jima_air'),
          ('large', 'Large Conquest', 'Levels/Large_Conquest')]
+# Rush (0.4.9.2): a map is two rounds, the players change sides between them.
+MAPS += [('wake-rush', 'Wake Island', 'Levels/Wake_island_rush'),
+         ('guadalcanal-rush', 'Guadalcanal', 'Levels/Guadal_Canal_rush'), ('iwo-rush', 'Iwo Jima', 'Levels/Iwo_Jima_rush')]
+MAPS += [('sea-rush', 'Gilbert Islands', 'Levels/Sea_rush')] if SEA_RUSH else []
+MAPS += [('arran', 'Isle of Arran', 'Levels/Isle_of_Arran'), ('arran-large', 'Isle of Arran', 'Levels/Isle_of_Arran_large'),
+         ('arran-rush', 'Isle of Arran', 'Levels/Isle_of_Arran_rush')]
 MAP_TITLE = {k: t for k, t, _ in MAPS}
 MAP_LEVEL = {k: l for k, _, l in MAPS}
 
 
 def map_mode(key):
     """A map's mode by its key: one of MODES."""
-    return 'air' if key == 'coral' or key.endswith('-air') else 'ctf' if key.endswith('-ctf') else 'large' if key == 'large' else 'conquest'
+    if key == 'coral' or key.endswith('-air'):
+        return 'air'
+    if key == 'large' or key.endswith('-large'):
+        return 'large'
+    return 'ctf' if key.endswith('-ctf') else 'rush' if key.endswith('-rush') else 'conquest'
 
 
 def map_label(key):
@@ -739,6 +754,14 @@ def version_key(text):
     return (tuple(numbers), 0 if m.group(2) else 1)
 
 
+def needs_version(maps):
+    """The oldest game that knows every map and mode of a server's rotation, '' for every game. Never a newer one than this
+    package: a test build whose number is not raised yet would send its own players away."""
+    needs = RUSH_SINCE if any(m in RUSH_MAPS + ARRAN_MAPS for m in maps) else '0.4.9' if any(m in MODE_MAPS for m in maps) else ''
+    own = package_version()
+    return own if needs and version_key('0') < version_key(own) < version_key(needs) else needs
+
+
 def game_exe():
     return os.path.join(ROOT, 'bin', 'bf1943.exe' if WINDOWS else 'bf1943')
 
@@ -763,7 +786,7 @@ def new_server(name, port):
             'event': '', 'times': ['night', 'dawn'], 'rotation': 'deck', 'rounds': [], 'event_coral': True,
             # The match's rules (0.4.9; as Custom Match's): minutes until a round ends by its time (0: no limit), and the
             # captures that win a round of Capture the Flag.
-            'time_limit': 0, 'ctf_captures': 3,
+            'time_limit': 0, 'ctf_captures': 3, 'rush_tickets': 0,
             # The browser's event tag (18 Dec 2026): 'event' or 'community' ('' none), a chip on the server's row and
             # card in the game's browser (gmhost.py --event-tag, plasma.py "event_tag"); apart from the Christmas event.
             'event_tag': '',
@@ -979,12 +1002,18 @@ def clean_config(raw):
             entry['maps'] = list(dict.fromkeys('guadalcanal-ctf' if m == 'guadalcanal' else m for m in entry['maps']))
             entry['rounds'] = [re.sub('^guadalcanal(?=:|$)', 'guadalcanal-ctf', r) for r in rounds]
         # Large Conquest is made for 64 players, half on each side.
-        if 'large' in entry['maps'] or any(round_key(r) == 'large' for r in entry['rounds']):
+        # Rush is made for 32. With Large Conquest beside it the server has 64: Rush plays with that many too.
+        keys = entry['maps'] + [round_key(r) for r in entry['rounds']]
+        if any(map_mode(k) == 'large' for k in keys):
             entry['max_players'] = 64
+        elif any(map_mode(k) == 'rush' for k in keys):
+            entry['max_players'] = 32
         with contextlib.suppress(TypeError, ValueError):
             entry['time_limit'] = max(0, min(600, int(s.get('time_limit') or 0)))
         with contextlib.suppress(TypeError, ValueError):
             entry['ctf_captures'] = max(1, min(99, int(s.get('ctf_captures') or 3)))
+        with contextlib.suppress(TypeError, ValueError):
+            entry['rush_tickets'] = min(999, max(10, int(s['rush_tickets']))) if int(s.get('rush_tickets') or 0) > 0 else 0
         entry['event_tag'] = s.get('event_tag') if s.get('event_tag') in EVENT_TAGS else ''
         if entry['christmas']:
             entry['event'] = 'reborn_ops'
@@ -1299,10 +1328,13 @@ def spawn(args, env=None, cwd=None, output=None):
             out.close()
 
 
+NO_MAP = 4  # the game's own code: none of its maps can be made here (bf1943's server_rotation.cpp)
+
+
 def how_it_ended(code):
     """What an ended program's code says, for the log."""
     code &= 0xFFFFFFFF if WINDOWS else -1
-    known = {0: 'by itself', 1: 'an error, or ended from outside', 3: 'it gave up', 70: 'an error, in backend.out',
+    known = {0: 'by itself', 1: 'an error, or ended from outside', 3: 'it gave up', NO_MAP: 'no map', 70: 'an error, in backend.out',
              0xC0000005: 'a fault in memory', 0xC00000FD: 'no stack left', 0xC0000409: 'it stopped itself after a fault',
              0xC0000374: 'its memory was damaged', 0xC000013A: 'closed with its window', 0x40010004: 'Windows closed it'}
     return 'code %s%s' % ('0x%08X' % code if code > 255 else code, ', ' + known[code] if code in known else '')
@@ -1796,10 +1828,16 @@ class Manager:
                 '--bf_round_end_delay=%d' % s['round_end_delay'],
                 # Its size: the game's own cap (Game.MaxPlayerCount) is raised to it past 64, and its bots fill to it.
                 '--bf_gm_max_players=%d' % s['max_players'],
+                # The maps that the program makes itself (Rush, Air Superiority, Large Conquest) are made once for all
+                # servers of this machine: each takes them from this folder. Why it cannot make one, for the page.
+                '--levels_from=' + os.path.join(DATA, 'cache', 'levels'),
+                '--bf_gm_status_file=' + os.path.join(directory, 'no_map.json'),
                 # Each team's tickets: automatic (scaled to the size above), the map's own, or the owner's count.
                 '--bf_match_tickets=%d' % tickets_flag(s.get('tickets', 'auto')),
                 # A round's time (0: none), and the captures that win one of Capture the Flag.
                 '--bf_match_time_limit=%d' % s.get('time_limit', 0), '--bf_ctf_captures=%d' % s.get('ctf_captures', 3)]
+        if any(map_mode(m) == 'rush' for m in maps):
+            game.append('--bf_rush_tickets=%d' % s.get('rush_tickets', 0))
         if reborn:
             game += ['--bf_rotation_times=' + ','.join(s.get('times') or ['night', 'dawn']),
                      '--bf_rotation_style=' + s.get('rotation', 'deck')]
@@ -1849,7 +1887,7 @@ class Manager:
                 '--listen', '0.0.0.0:%d' % s['port'], '--game-server', '%s:%d' % (address, GAME_PORT),
                 '--name', s['name'].replace('"', "'"), '--map', MAP_TITLE[maps[0]],
                 '--maps', ','.join(dict.fromkeys(MAP_TITLE[m] for m in maps)), '--match-mode', map_mode(maps[0]),
-                *(['--needs-version', '0.4.9'] if any(m in MODE_MAPS for m in maps) else []),
+                *(['--needs-version', needs_version(maps)] if needs_version(maps) else []),
                 '--map-file', os.path.join(directory, 'user', 'current_map.txt'),
                 '--match-file', os.path.join(directory, 'user', 'match.txt'),
                 '--maps-dir', os.path.join(ROOT, 'bin', 'maps'),
@@ -1938,7 +1976,8 @@ class Manager:
             # (Reborn Operations' rotation_event.txt too: the new run writes its own first round; its deck stays.)
             for old in (os.path.join(directory, 'user', 'current_map.txt'), os.path.join(directory, 'status.json'),
                         os.path.join(directory, 'broadcast.json'), os.path.join(directory, 'user', 'rotation_event.txt'),
-                        os.path.join(directory, 'user', 'rotation_now.txt'), os.path.join(directory, 'user', 'ctf_state.bin')):
+                        os.path.join(directory, 'user', 'rotation_now.txt'), os.path.join(directory, 'user', 'ctf_state.bin'),
+                        os.path.join(directory, 'user', 'rush_state.bin'), os.path.join(directory, 'no_map.json')):
                 with contextlib.suppress(OSError):
                     os.remove(old)
             # The last run's log and error output kept for one more start (14 Nov 2026: a crash of the US server left
@@ -2154,7 +2193,9 @@ class Manager:
         words = host_module().map_words  # the maps with their modes (0.4.9)
         status['map'], status['next_map'] = (words(status.get('map') or '', status.get('mode', '')),
                                              words(status.get('next_map') or '', status.get('next_mode', '')))
-        for key in ('players', 'map', 'next_map', 'reachable', 'reachable_local', 'address', 'official', 'hidden'):
+        if status.get('next_sides') and status['next_map']:  # Rush: the same map again
+            status['next_map'] = status['next_map'].replace('(Rush)', '(Rush, the sides change)')
+        for key in ('players', 'map', 'mode', 'next_map', 'reachable', 'reachable_local', 'address', 'official', 'hidden'):
             if key in status:
                 out[key] = status[key]
         # A Trusted Community Server (1 Dec 2026): what the main backend told the host (gmhost.py "trust"). The
@@ -2178,6 +2219,18 @@ class Manager:
                              for r in status['roster'][:128] if isinstance(r, dict)]
         return out
 
+    def no_map(self, n, state):
+        """The game ended because it can make none of its maps (its code is 4): a file of the game is damaged, or the memory
+        is full. Another start at once would end the same way, so the page says why and the server waits five minutes."""
+        try:
+            why = str(json.loads(read_text(os.path.join(self.server_dir(n), 'no_map.json'), '') or '{}').get('why') or '')
+        except (AttributeError, ValueError):
+            why = ''
+        self.stop_server(n, keep_wanted=True)  # the host too: nobody can join
+        state['wait_until'], state['restarts'] = time.time() + 300, []
+        state['why'] = (clean_text(why, 300) or 'It has no map that it can play.') + ' The next try is in 5 minutes.'
+        self.note('server %d: %s' % (n, state['why']))
+
     def watch(self):
         """Every two seconds: a server whose game or host has gone (a crash) is started again; three times in ten
         minutes and it waits five. Our own backend too. Then the countdowns."""
@@ -2192,6 +2245,9 @@ class Manager:
                             continue
                         gone = [k for k in ('game', 'host') if not state.get(k) or state[k].poll() is not None]
                         if not gone or time.time() < state.get('wait_until', 0):
+                            continue
+                        if 'game' in gone and state.get('game') and state['game'].returncode == NO_MAP:
+                            self.no_map(n, state)
                             continue
                         recent = [t for t in state['restarts'] if t > time.time() - 600]
                         if len(recent) >= 3:

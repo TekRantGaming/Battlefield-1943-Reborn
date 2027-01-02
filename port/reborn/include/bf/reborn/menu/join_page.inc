@@ -7,6 +7,8 @@
   enum class JoinHour { kOriginal, kDay, kDawn, kNight, kUndealt };  // kUndealt: Reborn Operations before the server has said it
   JoinHour join_hour_ = JoinHour::kOriginal;
   bool join_ctf_ = false;  // the server joined plays Capture the Flag
+  bool join_rush_ = false;  // ... or Rush
+  bool join_large_ = false;  // ... or Large Conquest
   LoadingArt join_now_, join_last_;
   double join_shown_at_ = -1;
   float join_bar_ = 0;
@@ -35,7 +37,7 @@
     if (!JoinScreenOn() || tutorial_) return LoadingScreenShown() || MenuTime() - joining_load_at_ > 10;
     // Whatever goes wrong behind it, the player sees the game itself: a notice of the game's, no loading screen of the game's,
     // or a load that takes too long for a picture.
-    const double t = MenuTime() - joining_load_at_;
+    const double t = MenuTime() - joining_load_at_ - (makes_total_ - makes_at_load_);  // a level that is made meanwhile takes its time
     const char* const why = LevelLoaded() ? "" : GameDialogsOpen() && t > 1 ? "a notice of the game's" : !LoadingScreenShown() && t > 10
                             ? "the game's loading screen has not come" : t > 25 ? "the level takes its time" : nullptr;
     if (why && *why) REXLOG_WARN("BF join: our loading screen gives way after {:.1f} s: {}", t, why);
@@ -43,9 +45,8 @@
   }
 
   void JoinArt(int map, JoinHour hour) {
-    static constexpr const char* kMaps[] = {"wake", "guadalcanal", "iwo", "coral", "large"};
     static constexpr const char* kHours[] = {"", "day", "dawn", "night", ""};
-    const std::string name = kMaps[std::clamp(map, 0, 4)];
+    const std::string name = kPmMapKeys[size_t(std::clamp(map, 0, kPmMaps - 1))];  // ours: the sea map of Rush and the Isle of Arran behind the five
     const fs::path pictures = ExecutableDir() / "data" / "loading";
     const fs::path photo = hour == JoinHour::kUndealt ? pictures / "storm.jpg"
                                                       : pictures / "maps" / (name + "-" + (hour == JoinHour::kOriginal ? "day" : kHours[int(hour)]) + ".jpg");
@@ -67,7 +68,10 @@
 
   // ---- a tip or two for the very match that is loaded ----
   int tip_ = 0;  // the first one of this join
-  static std::vector<const char*> TipsFor(int map, JoinHour hour, bool ctf, bool air) {
+  static std::vector<const char*> TipsFor(int map, JoinHour hour, bool ctf, bool air, bool rush, bool large) {
+    if (rush) return {N_("Arm both M-COM Stations. The base falls when both have blown up."), N_("Hold the use key at a station to arm it. If you let go, you begin again."),
+                      N_("An armed station sounds the alarm. A defender can still disarm it."), N_("Every attacker who dies costs a ticket. The defenders never run out."),
+                      N_("When a base falls, the attackers get their tickets back and the next base opens."), N_("After the round the sides change.")};
     if (air) return {N_("Fly inside the ring to take it. Nobody holds it from the ground."), N_("Your plane comes back quickly here. Better a new one than a burning one."),
                      N_("Come out of the sun: whoever looks up at you sees nothing but light.")};
     if (ctf) return {N_("Press the use key to take the flag off a bot on your team."), N_("You can only score while your own flag is at home."),
@@ -78,6 +82,14 @@
                           N_("This map is made for 64 players and war on a large scale: on foot, in tanks, in boats and in the air."),
                           N_("Both sides have twice the tickets of a normal match. A lost island can still be won back.")};
     std::vector<const char*> tips;
+    if (map == kPmArran) {
+      tips = {N_("From the battery on Goat Fell you see the whole bay. Somebody has to climb up there first."),
+              N_("Two bridges cross the river, and beside each of them is a ford. Tanks get through both ways."),
+              N_("A landing boat goes up the river as far as Glen Rosa."),
+              N_("Three ways lead up to Brodick Castle: the road from the west, the one from the north, and the steep path from the beach.")};
+      if (large) tips.push_back(N_("This map is made for 64 players and war on a large scale: on foot, in tanks, in boats and in the air."));
+      return tips;
+    }
     if (hour == JoinHour::kNight) tips = {N_("Lamps and headlights give a soldier away. Keep to the dark between them."), N_("At night every shot you fire shows where you are.")};
     if (hour == JoinHour::kDawn) tips = {N_("What hides you in the dark does not hide you when the sun is up."), N_("The light changes through the round, and so do the good places.")};
     for (const char* t : {N_("Hold more flags than the enemy, and their tickets run down."), N_("Your ammunition never runs out. Grenades and rockets come back after a moment."),
@@ -134,15 +146,25 @@
         N_("Long hills, jungle paths and the villages between them. Every ridge has seen a fight."),
         N_("Black sand, open ground, and the mountain that watches over all of it."),
         N_("No ground to hold. Climb, turn, and stay on the enemy's tail."),
-        N_("A huge map with many islands. No flag is far for a pilot, and every pier has a boat.")};
+        N_("A huge map with many islands. No flag is far for a pilot, and every pier has a boat."),
+        N_("A chain of five small islands. Boats carry the attack from one to the next."),  // ours: the sea map of Rush
+        N_("A red castle over the bay, a river with two bridges, and Goat Fell high above all of it.")};  // ours: the Isle of Arran
     const bool own_world = pm_hosting_ && !pm_event_ && hour != JoinHour::kOriginal;  // a custom match with its host's own weather
     // Air Superiority: the Coral Sea has nothing else, and an island has it as a level of its own.
-    const std::string going = LastOpenedLevel();
+    const std::string going = next_since_ >= 0 && !next_folder_.empty() ? next_folder_ : LastOpenedLevel();
+    // Ours: Rush is a level of its own. Before the level is opened, the page of a match of one's own or the list says it.
+    const bool own_page = pm_hosting_ && !pm_christmas_ && benchmark::SceneSection().empty();
+    const bool rush = caption.empty() && (!going.empty() ? bf::reborn::rush::map_of(going) != nullptr : own_page ? pm_mode_ == kPmRush && pm_editor_title_.empty() : !pm_hosting_ && join_rush_);
     const bool air = map == 3 || (pm_hosting_ && !pm_christmas_ && benchmark::SceneSection().empty() ? pm_mode_ == 1 && pm_editor_title_.empty() : bf::reborn::air_levels::of_folder(going) != nullptr);
+    // Large Conquest on a map whose name does not say so.
+    const bool large = caption.empty() && map == kPmArran && !rush && (!going.empty() ? bf::reborn::arran::is_large(going) : own_page ? pm_mode_ == kPmLarge : !pm_hosting_ && join_large_);
+    // Rush plays a map twice in a row: before the second round this says what the player does in it.
+    const std::string second_round = rush && !failed ? bf::reborn::rush::second_round_words(going) : std::string();
     const std::string words = failed ? error
+                              : !second_round.empty() ? second_round
                               : hour == JoinHour::kUndealt ? TR("Your server deals the round: the island, the hour and the weather.")
                               : air ? TR(kMapWords[3])
-                              : own_world || hour == JoinHour::kOriginal || (pm_hosting_ && pm_christmas_) ? TR(kMapWords[std::clamp(map, 0, 4)])
+                              : own_world || rush || hour == JoinHour::kOriginal || (pm_hosting_ && pm_christmas_) ? TR(kMapWords[std::clamp(map, 0, int(std::size(kMapWords)) - 1)])
                               : hour == JoinHour::kNight ? TR("Lamps, headlights and gunfire are all the light there is. Look twice before you move.")
                               : hour == JoinHour::kDawn ? TR("The round begins at first light, and the weather turns as the day goes on.")
                                                         : TR("The island as you know it, under a new sky and over a new sea.");
@@ -154,17 +176,21 @@
                                                                        : hour == JoinHour::kDawn ? std::string(" \xC2\xB7 ") + TR("Daybreak") : std::string());
     // The benchmark's match is of our own too, and it plays none of the page's modes.
     // Somebody else's server: by its row in the list, or by its host's own word, which comes while the map loads.
-    const bool plays_ctf = caption.empty() && map < 3 && (pm_hosting_ ? pm_mode_ == 3 && !pm_christmas_ && benchmark::SceneSection().empty() : ctf::HostSays() >= 0 ? ctf::HostSays() == 1 : join_ctf_);  // the host's word first: a server may mix the modes
-    if (plays_ctf)
+    const bool plays_ctf = caption.empty() && map < 3 && !rush && (pm_hosting_ ? pm_mode_ == 3 && !pm_christmas_ && benchmark::SceneSection().empty() : ctf::HostSays() >= 0 ? ctf::HostSays() == 1 : join_ctf_);  // the host's word first: a server may mix the modes
+    if (rush)
+      mode += " \xC2\xB7 " + std::string(TR("Rush"));
+    else if (plays_ctf)
       mode += " \xC2\xB7 " + std::string(TR("Capture the Flag"));
     else if (caption.empty() && air && map < 3)
       mode += " \xC2\xB7 " + std::string(TR("Air Superiority"));
+    else if (large)
+      mode += " \xC2\xB7 " + std::string(TR("Large Conquest"));
     const float in_words = ease((now - join_shown_at_) / 0.5), rise = st(10) * (1 - in_words);
     const auto ink = [&](ImU32 c) { return Faded(c, in_words); };
     const float x = st.P(48, 0).x, right = st.P(1232, 0).x, room = std::min(st(760), right - x);
     const float high = kit::WrappedHeight(f.ui, st(18), words, room);
     const float y2 = st.P(0, 628).y - high + rise;
-    const std::string title = Upper(heading);
+    const std::string title = Upper(MapShown(heading));
     float cap = st(46);
     if (const float w = kit::GameTextWidth(kit::GameFont::kHeadline, cap, title); w > room) cap *= room / w;
     const float y1 = y2 - st(17) - cap, y0 = y1 - st(27);
@@ -186,15 +212,17 @@
     // What is played is known: whoever played it needs no card about it soon. The benchmark, the tutorial and the event get no tips.
     const bool plain = caption.empty() && !failed && !tutorial_ && hour != JoinHour::kUndealt && benchmark::SceneSection().empty() && !(pm_hosting_ && pm_christmas_);
     if (plain) {
-      JoinTip(d, st, TipsFor(map, hour, plays_ctf, air), now, in_words);
+      JoinTip(d, st, TipsFor(map, hour, plays_ctf, air, rush, large), now, in_words);
       if (at + 1 >= int(steps.size()) && !std::exchange(join_known_, true))
-        CardUsed(plays_ctf ? "ctf" : air ? "air" : map == 4 ? "large" : hour == JoinHour::kOriginal ? "classic" : "ops"), CardsKeep();
+        CardUsed(rush ? "rush" : plays_ctf ? "ctf" : air ? "air" : map == 4 ? "large" : map == kPmArran ? "arran" : hour == JoinHour::kOriginal ? "classic" : "ops"), CardsKeep();
     }
     // ---- the steps: a piece of the line each, with its name under it
     const int n = std::max(1, int(steps.size()));
     const float gap = st(8), each = (right - x - gap * float(n - 1)) / float(n), ly0 = st.P(0, 658).y, ly1 = st.P(0, 661).y;
-    join_bar_ += (float(std::max(at, 0)) - join_bar_) * std::min(1.0f, io.DeltaTime * 7);
-    if (float(at) < join_bar_ - 0.5f) join_bar_ = float(at);
+    // A level that is made meanwhile fills the piece of its step part by part (made_maps.inc).
+    const float full_to = float(std::max(at, 0)) + (makes_.folder.empty() ? 0.0f : 0.2f * float(int(makes_.part) + 1));
+    join_bar_ += std::max(0.0f, full_to - join_bar_) * std::min(1.0f, io.DeltaTime * 7);
+    if (float(at) + 0.9f < join_bar_) join_bar_ = float(at);
     for (int i = 0; i < n; ++i) {
       const float a = x + (each + gap) * float(i), b = a + each;
       const bool done = i < at && !failed, under = i == at && !failed;
@@ -215,6 +243,10 @@
       const std::string& label = steps[size_t(i)];
       while (size > st(8) && kit::SpacedWidth(f.typed, size, label, st(0.4f)) > each) size -= st(0.5f);
       kit::Spaced(d, f.typed, size, ImVec2(a, st.P(0, 673).y), done ? IM_COL32(241, 234, 211, 150) : under ? IM_COL32(255, 246, 222, 255) : IM_COL32(241, 234, 211, 95), label, st(0.4f));
+    }
+    if (const std::string note = failed ? std::string() : MakingNote(); !note.empty()) {
+      const float size = st(14), left = x + (each + gap) * float(std::clamp(at, 0, n - 1));
+      kit::AddText(d, f.ui, size, ImVec2(std::max(x, std::min(left, right - kit::TextWidth(f.ui, size, note))), st.P(0, 692).y), IM_COL32(241, 234, 211, 205), note.c_str());
     }
     if (!leave) return false;
     Input pressed = in;
@@ -255,13 +287,13 @@
       return;
     }
     if (loads >= 0 && next_since_ < 0) {
-      next_since_ = now - loads, next_in_at_ = -1, next_folder_.clear(), next_told_ = false;
+      next_since_ = now - loads, next_in_at_ = -1, next_folder_.clear(), next_told_ = false, makes_at_next_ = makes_total_;
       join_shown_at_ = -1;
     }
     if (loads < 0 && next_in_at_ < 0) next_in_at_ = now;
     // The level is in, the match has ended meanwhile, or it takes too long for a picture: the game's own screen.
     const double t = now - next_since_;
-    const bool gone = MenuDriverStage() != 5, stuck = loads >= 0 && (t > 40 || (t > 1 && GameDialogsOpen()));
+    const bool gone = MenuDriverStage() != 5, stuck = loads >= 0 && (t - (makes_total_ - makes_at_next_) > 40 || (t > 1 && GameDialogsOpen()));
     // The game's own Loading complete, with its picture by day, goes by behind this screen too (auto_join.cpp presses it).
     const double in = next_in_at_ >= 0 ? now - next_in_at_ : -1;
     const bool ready = in > 0.6 && (LevelLoaded() || in > 8 || (in > 1 && GameDialogsOpen()));
@@ -283,11 +315,12 @@
       }
     }
     static constexpr std::pair<const char*, int> kFolders[] = {{"wake", 0}, {"guadal", 1}, {"iwo", 2}, {"coral", 3}, {"large", 4}};
-    static constexpr const char* kTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
     int map = -1;
     const std::string base = next_folder_.empty() ? std::string() : MapPictureFolder(next_folder_);
     for (const auto& [word, index] : kFolders)
       if (base.find(word) != std::string::npos) map = index;
+    if (const auto* r = bf::reborn::rush::map_of(next_folder_)) map = MapIndexOf(std::string(r->title));
+    if (bf::reborn::arran::is_folder(next_folder_)) map = kPmArran;  // ("large" is in the name of one of its levels)
     ImDrawList* d = ImGui::GetForegroundDrawList();
     const Stage st = StageOf(io);
     // The host's word on the new hour comes within a second: not the last round's hour first.
@@ -300,17 +333,16 @@
       kit::Brand(d, st.P(35, 29), st.u);
       return;
     }
-    JoinScreen(d, io, Input{}, map, hour, kTitles[map], joining_, {TR("The round is over"), TRF("Loading {}", kTitles[map])}, loads < 0 ? 2 : 1, "", "", nullptr);
+    JoinScreen(d, io, Input{}, map, hour, kPmMapTitles[size_t(map)], joining_, {TR("The round is over"), TRF("Loading {}", MapShown(kPmMapTitles[size_t(map)]))}, loads < 0 ? 2 : 1, "", "", nullptr);
   }
 
   // While the server of a match of one's own starts, and the join to it: one row of steps for both.
   static std::vector<std::string> OwnSteps(const std::string& map) {
-    return {TR("Starting your server"), TR("Preparing the map"), TR("Joining your match"), map.empty() ? std::string(TR("Loading the map")) : TRF("Loading {}", map)};
+    return {TR("Starting your server"), TR("Preparing the map"), TR("Joining your match"), map.empty() ? std::string(TR("Loading the map")) : TRF("Loading {}", MapShown(map))};
   }
   std::string OwnMap() const {
-    static constexpr const char* kTitles[] = {"Wake Island", "Guadalcanal", "Iwo Jima", "Coral Sea", bf::reborn::large_conquest::kTitle};
     if (!pm_editor_title_.empty()) return pm_editor_title_;
-    for (const char* t : kTitles)
+    for (const char* t : kPmMapTitles)
       if (pm_status_.running && pm_status_.map == t) return t;  // which one the server has dealt
     return kPmMapTitles[PmMatchMaps().front()];
   }
@@ -319,7 +351,7 @@
     const JoinHour hour = OwnHour();
     const bool open = hour == JoinHour::kUndealt && PmMatchMaps().size() > 1;
     const std::string map = OwnMap();
-    const int at = !pm_status_.running ? 0 : pm_status_.state == "registered" ? 2 : 1;
+    const int at = !makes_.folder.empty() ? 1 : !pm_status_.running ? 0 : pm_status_.state == "registered" ? 2 : 1;
     if (JoinScreen(d, io, in, MapIndexOf(map), hour, open ? std::string(TR("Reborn Operations")) : map, "", OwnSteps(open ? "" : map), at, error.empty() ? "" : TR("The match did not start"), error,
                    error.empty() ? TR("CANCEL") : TR("BACK")))
       in.back = true;
@@ -327,7 +359,7 @@
   // Reborn's joining page: the same steps and words.
   void JoiningScreen(ImDrawList* d, ImGuiIO& io, const Input& in) {
     const int stage = MenuDriverStage();
-    const std::string load = joining_map_.empty() ? std::string(TR("Loading the map")) : TRF("Loading {}", joining_map_);
+    const std::string load = joining_map_.empty() ? std::string(TR("Loading the map")) : TRF("Loading {}", MapShown(joining_map_));
     if (tutorial_) {
       if (JoinScreen(d, io, in, 0, JoinHour::kOriginal, "Wake Island", "", {TR("Loading the training ground")}, 0, failed_ ? TR("The tutorial did not start") : TR("Training"),
                      failed_ ? TR("The training level did not load.") : "", failed_ ? TR("BACK") : nullptr))
@@ -340,15 +372,17 @@
     if (pm_hosting_ && join_hour_ == JoinHour::kUndealt && OwnHour() != JoinHour::kUndealt) join_hour_ = OwnHour(), joining_map_ = OwnMap();
     const bool open = pm_hosting_ && join_hour_ == JoinHour::kUndealt && PmMatchMaps().size() > 1;
     if (pm_hosting_ && !queue_popup_) {
-      steps = OwnSteps(open ? "" : joining_map_), at = stage == 5 ? 3 : 2;
+      steps = OwnSteps(open ? "" : joining_map_), at = stage == 5 ? 3 : makes_.folder.empty() ? 2 : 1;
     } else {
       if (queue_popup_) steps.push_back(TR("Waiting for a place"));
       else if (joined_from_start_) steps.push_back(TR("Starting the game"));
+      if (join_makes_) steps.push_back(TR("Preparing the map"));  // a level of ours that is not there yet (made_maps.inc)
       const int base = int(steps.size());
       steps.push_back(TR("Connecting")), steps.push_back(TR("Joining the server")), steps.push_back(load);
-      at = queue_popup_ || stage < 2 ? 0 : stage == 5 ? base + 2 : stage == 4 ? base + 1 : base;
+      at = queue_popup_ || stage < 2 ? 0 : stage == 5 ? base + 2 : stage == 4 ? base + 1 : join_makes_ && !pending_.empty() && makes_.folder == join_level_ ? base - 1 : base;
     }
     if (JoinScreen(d, io, in, MapIndexOf(joining_map_), join_hour_, open ? std::string(TR("Reborn Operations")) : joining_map_.empty() ? "Battlefield 1943" : joining_map_, joining_, steps, at,
-                   failed_ ? TR("The join did not go through") : "", failed_ ? TR("Could not join the server. It may be full, or it stopped.") : "", failed_ ? TR("BACK") : nullptr))
+                   failed_ ? TR("The join did not go through") : "", !failed_ ? std::string() : !join_error_.empty() ? join_error_ : std::string(TR("Could not join the server. It may be full, or it stopped.")),
+                   failed_ ? TR("BACK") : nullptr))
       page_ = Page::kMain, row_ = 1, bf1943::DropFailedJoin();
   }

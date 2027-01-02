@@ -174,3 +174,7 @@ private:
 };
 
 } // namespace bf::reborn::large
+
+#if defined(BF_DEV_TOOLS)
+#include "arran_land.h" // BF_DEV_LAND=arran: a developer's look at that land in the place of the Gilbert Islands (Layout::gilbert)
+#endif

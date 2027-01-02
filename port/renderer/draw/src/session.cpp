@@ -542,13 +542,84 @@ void HostSession::ask_stored(const std::vector<bf_shaders::DrawPipeline>& wanted
   stored_.page.finished = stored_.level.finished = false;  // step_pipelines sees the end, however soon it comes
   prepare_stored(wanted);
   // Nobody knows what the menu needs: all of them, as NativeXRenderer has it.
-  // What the draws will know beside their textures: small numbers, and no soft shadows while the player has none.
-  uint32_t draws_know = draws_.options().draw_facts;
-  if (draws_.soft_shadows().mode() != SoftShadowMode::kOff) draws_know &= ~bf_shaders::PixelState::kNoSoftShadows;
-  if (!matched_.open(matched_list_, known_, prepared_, run_, &in_store_, draws_know,
+  if (!matched_.open(matched_list_, known_, prepared_, run_, &in_store_, draws_know(),
                      draws_.options().system.resolution_scaled)) {
     for (const auto& [pipeline, record] : prepared_) pipelines_.give_turn(*pipeline, Turn::kPage);
   }
+}
+
+// Small numbers, and no soft shadows while the player has none.
+uint32_t HostSession::draws_know() {
+  uint32_t know = draws_.options().draw_facts;
+  if (draws_.soft_shadows().mode() != SoftShadowMode::kOff) know &= ~bf_shaders::PixelState::kNoSoftShadows;
+  return know;
+}
+
+void HostSession::add_program(uint64_t hash, uint64_t own, const void* microcode, size_t bytes) {
+  constexpr uint8_t kPixel = uint8_t(bf_shaders::ShaderType::kPixel);
+  if (!created_ || cache_path_.empty() || !matched_.on() || !maker_.Add({kPixel, hash}, microcode, bytes)) return;
+  // The records of the game's own one, as if runs had met the changed one in its place. They name no map: it is the one
+  // that loads.
+  std::vector<bf_shaders::MatchedPipeline> known;
+  std::vector<bf_shaders::DrawPipeline> wanted;
+  for (const bf_shaders::MatchedPipeline& one : known_) {
+    if (one.pipeline.pixel_hash != own) continue;
+    bf_shaders::DrawPipeline draw;
+    if (bf_shaders::FromStored(one.pipeline, draw) != bf_shaders::Stored::kDraw) continue;
+    bf_shaders::ForRun(draw, run_);
+    // With the MSAA setting of this run where its pipelines have the game's own one so, else without (MatchedPipelines::open).
+    for (const uint32_t samples : {run_.samples, draw.samples}) {
+      draw.samples = samples;
+      bf_shaders::StoredPipeline record;
+      if (!bf_shaders::ToStored(draw, record)) break;
+      if (std::ranges::none_of(prepared_, [&](const MatchedPipelines::Stored& p) {
+            return std::memcmp(&p.second, &record, sizeof(record)) == 0;
+          })) {
+        continue;
+      }
+      wanted.push_back(draw);
+      wanted.back().pixel.hash = hash;
+      break;
+    }
+    bf_shaders::MatchedPipeline& ours = known.emplace_back(one);
+    ours.pipeline.pixel_hash = hash;
+    ours.menu = false;
+    ours.maps = ours.first = 0;
+  }
+  if (known.empty()) return;
+  for (size_t i = 0, count = other_msaa_.size(); i < count; ++i) {  // and for another setting, should the player change it
+    if (other_msaa_[i].pixel.hash != own) continue;
+    bf_shaders::DrawPipeline other = other_msaa_[i];
+    other.pixel.hash = hash;
+    other_msaa_.push_back(other);
+  }
+  if (of_level_.left.empty()) of_level_ = {.at = std::chrono::steady_clock::now()};
+  const uint32_t versions = matched_.stats().asked;
+  prepare_stored(wanted);
+  // First the pipelines themselves, with which every draw can be drawn: the textures of our level need not be those that the
+  // game's own program had. Then the versions that know these.
+  std::vector<MatchedPipelines::Stored> theirs;
+  for (const MatchedPipelines::Stored& one : prepared_) {
+    if (one.second.pixel_hash != hash) continue;
+    theirs.push_back(one);
+    pipelines_.give_turn(*one.first, Turn::kLevel, {.maps = 0xFF, .first = 0xFF, .stored = false, .last = false});
+    of_level_.left.push_back(one.first);
+  }
+  matched_.open(matched_list_, known, theirs, run_, &in_store_, draws_know(), draws_.options().system.resolution_scaled, true);
+  known_.insert(known_.end(), std::make_move_iterator(known.begin()), std::make_move_iterator(known.end()));
+  ++of_level_.programs;
+  of_level_.pipelines += uint32_t(theirs.size());
+  of_level_.versions += matched_.stats().asked - versions;
+}
+
+void HostSession::tell_level() {
+  if (of_level_.left.empty()) return;
+  std::erase_if(of_level_.left, [](const Pipelines::Pipeline* one) { return one->status.load(std::memory_order_acquire) != 0; });
+  if (!of_level_.left.empty()) return;
+  backend::log(0, "the level's own programs: %u with %u pipelines are there %.0f ms after the first came, %u versions that know "
+                  "their textures are made behind them", of_level_.programs, of_level_.pipelines,
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - of_level_.at).count(),
+               of_level_.versions);
 }
 
 void HostSession::prepare_stored(const std::vector<bf_shaders::DrawPipeline>& wanted) {
@@ -716,6 +787,7 @@ void HostSession::step_pipelines() {
                        theirs || again || !with_results_ ? 0 : both.made - both.cached, keeps || again);
   }
   tell_map();
+  tell_level();
   constexpr uint64_t kKeepEvery = 60;  // frames
   if (stats_.frames % kKeepEvery == 0) {
     keep_new_pipelines();
@@ -819,6 +891,7 @@ void HostSession::close_pipelines() {
   maker_.SetStore(nullptr);
   store_.Close();
   prepared_.clear();
+  of_level_ = {};
   results_kept_ = 0;
   stored_ = StoredPipelines();
   next_map_ = 0, map_untold_ = 0;

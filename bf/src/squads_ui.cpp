@@ -142,7 +142,7 @@ void DeployPanel(ImDrawList* d, const Stage& st) {
   d->AddRectFilled(ImVec2(x0, top), ImVec2(x0 + st(4), bottom), kit::kStamp);
   const std::string mine = v.squad >= 0 ? TRF("YOUR SQUAD: {}", Shown(v.team, v.squad)) : TR("NOT IN A SQUAD");
   const float sw = kit::Spaced(d, f.typed, st(9.5f), ImVec2(x0 + st(14), bottom - st(22)), kit::kInkSection,
-                               v.team == 1 ? TR("US SQUADS") : TR("JAPANESE SQUADS"), st(2));
+                               ArranSides() ? (v.team == 1 ? TR("BRITISH SQUADS") : TR("GERMAN SQUADS")) : v.team == 1 ? TR("US SQUADS") : TR("JAPANESE SQUADS"), st(2));
   d->AddText(f.ui_bold, st(13), ImVec2(x0 + st(28) + sw, bottom - st(26)), kit::kInk, mine.c_str());
   {
     Prompt p;

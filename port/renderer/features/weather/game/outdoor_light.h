@@ -36,6 +36,9 @@ struct OutdoorLight {
   // The clouds take some of the sun: the light of the effects that are water takes `effect`, and that of smoke and dust.
   bool effect_water = false, effect_smoke = false;
   EffectLight effect;
+  // The fog lies under the things one can see through and not over them (Frame::set_fog_first): how much of each a metre of
+  // the fog hides. 0: the fog lies over them, and they fade by the map's own range alone.
+  float fog_a_metre = 0.0f;
 };
 
 class OutdoorLightHook final : public draw::DrawHook {
@@ -135,9 +138,11 @@ class OutdoorLightHook final : public draw::DrawHook {
       kOwn = 8,       // register 0, by `own`, one of What
       kEffectLight = 16,  // an effect's sun and sky, by `effect`
       kWaterLight = 32,   // the foam's light in a draw with the shader for it
+      kInFog = 64,        // from where to where a thing one can see through fades
     };
     uint8_t kinds = kNothingToDo;
     uint8_t cascade = 0, receiver = 255, own = kNothing;
+    uint8_t range = 0;        // kInFog: where it stands, 0 nowhere
     bool before_sky = false;  // kEffect: seen against our sky (D672)
     EffectRegisters effect;   // kEffectLight
     const Known* shader = nullptr;
@@ -149,6 +154,7 @@ class OutdoorLightHook final : public draw::DrawHook {
   void change_own(draw::DrawConstants& c, uint8_t own, bool before_sky) const;
   void change_light(draw::DrawConstants& c, const Known& k) const;
   void change_effect(draw::DrawConstants& c, const EffectRegisters& at) const;
+  void change_range(draw::DrawConstants& c, uint32_t at) const;
   bool smoke_takes(const draw::DrawHookInfo& info, const WaterEffects::Shader* effect);
   void change_water(const draw::DrawHookInfo& info, draw::DrawConstants& c);
 
@@ -189,6 +195,7 @@ class OutdoorLightHook final : public draw::DrawHook {
     float asked[7] = {}, v[3] = {}, more = 1.0f;
   };
   mutable Relief relief_[2];
+  float range_[3] = {};  // the map's own range of what one can see through, as the last effect had it
   WaterEffects water_;
   const WaterEffects::Picture* foam_in_ = nullptr;  // the draw has the shader for foam: its map's picture
   Change change_;  // the answer that `constants` has not come for yet

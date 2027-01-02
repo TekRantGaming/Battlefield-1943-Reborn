@@ -21,15 +21,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include <SDL3/SDL_thread.h>
+#include <bf/reborn/arran.h>         // ours
 #include <bf/reborn/exports.h>
-#include <bf/reborn/whole_files.h>  // ours: level_whole
+#include <bf/reborn/host.h>          // ours: mount_memory
+#include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/sides.h>         // ours
+#include <bf/reborn/rush_layout.h>   // ours
+#include <bf/reborn/whole_files.h>   // ours: level_whole
+#include <rex/cvar.h>  // ours
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/filesystem/file_system.h>
@@ -58,6 +67,8 @@
 
 namespace fs = std::filesystem;
 
+REXCVAR_DECLARE(bool, server);  // ours: server_mode.cpp
+
 namespace bf1943 {
 namespace {
 
@@ -72,6 +83,21 @@ std::string g_last_folder;  // the folder of the level archive opened last (unde
 // for the level. g_game and g_user change under both locks, so either is enough to read them.
 std::mutex g_last_mutex;
 std::atomic<bool> g_missed{false};  // ours: an archive could not be made when the program began
+
+// Ours.
+namespace making = bf::reborn::level_making;
+struct Prepared {
+  bool under_way = false, good = false;
+};
+std::mutex g_ours_mutex;  // for these three, never held while a level is made
+std::map<std::string, Prepared> g_prepared;
+std::map<std::string, std::string> g_stands_in;  // a level that could not be made: the folder of the game's level in its place
+std::atomic<bool> g_any_stands_in{false};        // there was one in this run
+struct Served {
+  making::Kept level, ground;
+  std::string device, link;
+};
+std::map<std::string, Served> g_served;  // the levels that the disk did not take, each as a device of its own
 
 uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 void Store32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v); }
@@ -96,7 +122,7 @@ std::string DeviceSignature() {
   std::error_code ec;
   for (auto it = fs::recursive_directory_iterator(ArchiveDir(), ec); !ec && it != fs::recursive_directory_iterator();
        it.increment(ec)) {
-    if (!it->is_regular_file(ec)) continue;
+    if (!it->is_regular_file(ec) || it->path().extension() != ".fbrb") continue;  // ours: only what the game opens
     s += it->path().lexically_relative(ArchiveDir()).generic_string() + "|" + std::to_string(it->file_size(ec)) + "|" +
          std::to_string(it->last_write_time(ec).time_since_epoch().count()) + "\n";
   }
@@ -140,11 +166,20 @@ std::string RegisterDevice() {
 
 // The variant's archive, built if it is not there yet (or was built from other files or by an older recipe).
 bool EnsureArchive(const LevelVariant& v) {
-  if (g_game.empty() || g_user.empty()) return false;
-  const fs::path out = ArchiveDir() / v.folder / "reduced-level-00.fbrb";
+  fs::path game, out;
+  {
+    std::lock_guard lock(g_last_mutex);  // ours: g_mutex is not held here for a built in one any more
+    if (g_game.empty() || g_user.empty()) return false;
+    game = g_game, out = ArchiveDir() / v.folder / "reduced-level-00.fbrb";
+  }
 #if defined(BF_DEV_TOOLS)
   // Developer: an archive made elsewhere (the Python prototype) in place of ours.
   if (const char* p = std::getenv("BF_DEV_LEVEL_ARCHIVE"); p && *p) {
+    static std::mutex mutex;
+    static std::string copied;  // ours: once, and not over the file that the game has open
+    std::lock_guard lock(mutex);
+    if (copied == v.folder) return true;
+    copied = v.folder;
     std::error_code ec;
     fs::create_directories(out.parent_path(), ec);
     fs::copy_file(p, out, fs::copy_options::overwrite_existing, ec);
@@ -155,7 +190,39 @@ bool EnsureArchive(const LevelVariant& v) {
     return !ec;
   }
 #endif
-  return v.build(g_game, out);
+  return v.build(game, out);
+}
+
+// Ours: one of the levels that this PC makes, and no custom map.
+const LevelVariant* BuiltIn(const std::string& folder) {
+  for (const LevelVariant& v : LevelVariants())
+    if (folder == v.folder) return &v;
+  return nullptr;
+}
+
+// Ours: a level that the disk did not take, as a device of its own out of this program's memory ("BFKEPT1:"). Empty: it is none.
+std::string ServeFromMemory(const std::string& folder) {
+  const fs::path archive = ArchiveDir() / folder / "reduced-level-00.fbrb";
+  const making::Kept level = making::kept(archive), ground = making::kept(archive.parent_path() / "terrain-00.fbrb");
+  if (!level && !ground) return {};
+  std::lock_guard lock(g_ours_mutex);
+  if (const auto it = g_served.find(folder); it != g_served.end() && it->second.level == level && it->second.ground == ground) return it->second.link;
+  // One that is not kept any more goes, and the one of this level before, and with them their bytes, once the game has closed them.
+  std::erase_if(g_served, [&](const auto& one) {
+    if (one.first != folder && one.second.level == making::kept(ArchiveDir() / one.first / "reduced-level-00.fbrb")) return false;
+    return bf::reborn::host()->mount_memory(one.second.device, {}), true;
+  });
+  static int made = 0;
+  const std::string number = std::to_string(++made), device = "\\Device\\BFKept" + number + "Level", link = "BFKEPT" + number + ":";
+  std::vector<bf::reborn::Host::MemoryFile> files;
+  if (level) files.emplace_back("\\" + folder + "\\reduced-level-00.fbrb", level);
+  if (ground) files.emplace_back("\\" + folder + "\\terrain-00.fbrb", ground);
+  if (!bf::reborn::host()->mount_memory(device, files) || !bf::reborn::host()->link_device(link, device)) {
+    REXLOG_ERROR("BF level variants: the device for {} in memory could not be made", folder);
+    return {};
+  }
+  g_served[folder] = {level, ground, device, link};
+  return link;
 }
 
 PPCFunc* RuntimeKernelExport(const char* name) {
@@ -178,10 +245,12 @@ void SetLevelVariantRoots(const fs::path& game, const fs::path& user) {
     std::scoped_lock lock(g_mutex, g_last_mutex);
     g_game = game, g_user = user;
   }
+  making::can_serve();  // ours
   // Built now, on a worker, so a server's first load or a player's join does not wait for it (a few seconds).
-  std::thread([] {
-    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);  // ours: a first start has the shaders to make meanwhile
-    std::lock_guard lock(g_mutex);
+  std::thread([cache = user / "cache"] {
+    const making::Quiet quiet(true);  // ours: a first start has the shaders to make meanwhile
+    // Ours: what a program left that ended in the middle, and levels that this version does not know.
+    making::clean(cache, [](const std::string& folder) { return BuiltIn(folder) || folder.rfind("custom_", 0) == 0 || bf::reborn::sides::is_folder(folder); });
     for (const LevelVariant& v : LevelVariants()) {
       if (v.when_loaded) continue;  // ours: 60 MB each, for a mode that many never play
       if (!EnsureArchive(v)) {
@@ -202,6 +271,8 @@ std::string MapPictureFolder(const std::string& folder) {
   const LevelVariant* v = Find(folder);
   std::error_code ec;  // ours: Air Superiority's islands have one of their own, once they are built
   if (v && v->when_loaded && !g_user.empty() && fs::exists(g_user / "cache" / "extracted" / "minimap" / (folder + ".png"), ec)) return folder;
+  // Ours: these have several islands in one sea. Without a picture of their own they show the sea and no other map.
+  if (const bf::reborn::rush::Map* rush = bf::reborn::rush::map_of(folder); (rush && rush->own_sea) || bf::reborn::large_conquest::is_folder(folder) || bf::reborn::arran::way_of(folder)) return folder;
   return v && v->base_folder ? std::string(v->base_folder) : folder;
 }
 
@@ -220,6 +291,67 @@ fs::path VariantArchive(const std::string& folder) {  // ours
   return {};
 }
 
+// Ours.
+bool HaveLevel(const std::string& folder, bool later) {
+  const LevelVariant* v = BuiltIn(folder);
+  if (!v) return true;
+  std::optional<making::Quiet> quiet;
+  if (later) quiet.emplace(true);
+  return EnsureArchive(*v);
+}
+
+making::Trouble LevelTrouble(const std::string& folder) {
+  return BuiltIn(folder) ? making::trouble_of(VariantArchive(folder)) : making::Trouble();
+}
+
+void PrepareLevel(const std::string& folder, bool ahead) {
+  if (!BuiltIn(folder)) return;
+  {
+    std::lock_guard lock(g_ours_mutex);
+    Prepared& it = g_prepared[folder];
+    if (it.under_way) {
+      if (!ahead) making::hurry(VariantArchive(folder));
+      return;
+    }
+    it = {true, false};
+  }
+  const auto work = [folder, ahead] {
+    bool good = false;
+    try {
+      std::optional<making::Quiet> quiet;
+      if (ahead) quiet.emplace();
+      good = HaveLevel(folder);
+    } catch (const std::exception& e) {
+      REXLOG_ERROR("BF level variants: {}: {}", folder, e.what());
+    }
+    std::lock_guard lock(g_ours_mutex);
+    g_prepared[folder] = {false, good};
+  };
+  try {
+    std::thread(work).detach();
+  } catch (const std::system_error&) {
+    work();
+  }
+}
+
+LevelNow PreparedLevel(const std::string& folder) {
+  if (!BuiltIn(folder)) return LevelNow::kReady;
+  std::lock_guard lock(g_ours_mutex);
+  const auto it = g_prepared.find(folder);
+  if (it == g_prepared.end() || it->second.under_way) return LevelNow::kMaking;
+  return it->second.good ? LevelNow::kReady : LevelNow::kFailed;
+}
+
+bool LevelStandsIn(const std::string& folder) {
+  if (!g_any_stands_in.load(std::memory_order_relaxed)) return false;  // asked for in every tick and picture
+  std::lock_guard lock(g_ours_mutex);
+  return g_stands_in.count(folder) != 0;
+}
+
+uint32_t LevelSum(const std::string& folder) {
+  return BuiltIn(folder) && !LevelStandsIn(folder) ? making::sum_of(VariantArchive(folder)) : 0;
+}
+
 // The map editor (map_editor.cpp): the folder of the level loaded last ("wake_island_s", "custom_<id>").
 std::string LastLevelFolder() {
   std::lock_guard lock(g_last_mutex);
@@ -227,6 +359,30 @@ std::string LastLevelFolder() {
 }
 
 namespace {
+// Ours: the map that the game goes to is the Isle of Arran, in any mode. Its first file says so, before those that all maps share.
+bool ToArran() {
+  const std::string folder = bf::reborn::next_level::last().folder;
+  return bf::reborn::arran::way_of(folder) || folder == bf::reborn::arran::kRushFolder;
+}
+// Ours: one of the files that the island has in its own version, for the British and the Germans. Empty: the game's own serves. A
+// server shows nobody anything and keeps the game's.
+std::string ArranFile(const std::string& lower) {
+  const bf::reborn::sides::Own* own = bf::reborn::sides::own_of(lower);
+  if (!own || REXCVAR_GET(server) || !ToArran()) return {};
+  fs::path game;
+  {
+    std::lock_guard lock(g_last_mutex);
+    if (g_game.empty() || g_user.empty()) return {};
+    game = g_game / "dist" / "xenon" / "levels";
+  }
+  if (!bf::reborn::sides::have(*own, game, ArchiveDir())) {
+    REXLOG_ERROR("BF level variants: {} could not be made: {}. The island has the sides of every other map", own->folder, making::words(making::trouble_of(ArchiveDir() / own->folder / "reduced-level-00.fbrb")));
+    return {};
+  }
+  const std::string kept = making::kept(ArchiveDir() / own->folder / "reduced-level-00.fbrb") ? ServeFromMemory(own->folder) : std::string();
+  const std::string link = kept.empty() ? RegisterDevice() : kept;
+  return link.empty() ? link : link + "\\" + own->folder + "\\reduced-level-00.fbrb";
+}
 // An open's name (a guest ANSI string), for the log.
 std::string LowerName(const uint8_t* base, uint32_t name) {
   const uint32_t length = uint32_t(base[name]) << 8 | base[name + 1];
@@ -263,6 +419,7 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   for (char& c : lower) c = c == '/' ? '\\' : c;
   const size_t at = lower.find("\\levels\\");
   if (at == std::string::npos) {
+    if (const std::string arran = ArranFile(lower); !arran.empty()) return Swap(base, attributes, name, arran, r);
     fs::path game, user;
     if (lower.find("\\output\\xenon\\") != std::string::npos) {
       std::lock_guard lock(g_last_mutex);
@@ -275,6 +432,7 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
   size_t end = lower.find('\\', start);
   const std::string folder = lower.substr(start, end == std::string::npos ? std::string::npos : end - start);
   if (end != std::string::npos) bf::reborn::next_level::opened(folder);  // ours: the next map's name
+  if (const std::string arran = ArranFile(lower); !arran.empty()) return Swap(base, attributes, name, arran, r);
   if (end != std::string::npos && lower.compare(end, std::string::npos, "\\reduced-level-00.fbrb") == 0) {
     std::lock_guard lock(g_last_mutex);
     g_last_folder = folder;
@@ -287,13 +445,40 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
     return false;
   }
   const std::string rest = end == std::string::npos ? std::string() : path.substr(end);  // "\reduced-level-00.fbrb"
-  std::string target;
-  if (Lower(rest) == "\\reduced-level-00.fbrb") {
+  const std::string file = Lower(rest);
+  // Ours: a level of our own that could not be made: the game's level that stands in for it gives all the other files too.
+  std::string from = v->base_folder, target;
+  bool stands_in = false;
+  const auto out_of = [&](const std::string& archive) {  // one of our two archives, from where it is
+    const std::string kept = making::kept(ArchiveDir() / folder / archive) ? ServeFromMemory(folder) : std::string();
+    const std::string link = kept.empty() ? RegisterDevice() : kept;
+    return link.empty() ? link : link + "\\" + folder + "\\" + archive;
+  };
+  if (folder.rfind("custom_", 0) != 0) {
+    if (file == "\\reduced-level-00.fbrb" && !EnsureArchive(*v)) {
+      std::string other;
+      {
+        std::lock_guard lock(g_ours_mutex);
+        if (const auto it = g_stands_in.find(folder); it != g_stands_in.end()) other = it->second;
+      }
+      if (other.empty() || !making::kept(ArchiveDir() / folder / "reduced-level-00.fbrb")) other = maps::StandInFor(*v, making::words(LevelTrouble(folder)));
+      std::lock_guard lock(g_ours_mutex);
+      if (other.empty()) {
+        g_stands_in.erase(folder);
+        return false;
+      }
+      g_stands_in[folder] = other, g_any_stands_in = true;
+    } else if (file == "\\reduced-level-00.fbrb") {
+      std::lock_guard lock(g_ours_mutex);
+      g_stands_in.erase(folder);
+    }
+    std::lock_guard lock(g_ours_mutex);
+    if (const auto it = g_stands_in.find(folder); it != g_stands_in.end()) from = it->second, stands_in = true;
+  }
+  if (file == "\\reduced-level-00.fbrb") {
     std::lock_guard lock(g_mutex);
-    static std::string built;  // the variants built in this run
     // A custom map is checked at each load: the map editor builds it again after each change (its stamp says when).
-    const bool custom = folder.rfind("custom_", 0) == 0;
-    if (custom || built.find("|" + folder + "|") == std::string::npos) {
+    if (folder.rfind("custom_", 0) == 0) {
       // Ours: an archive that is not as it was built ended the game in the loading of it, at each start again, for its stamp
       // was right. So it is read once here, and the game finds it in memory. Broken by whatever: it is built anew.
       const fs::path archive = ArchiveDir() / folder / "reduced-level-00.fbrb";
@@ -308,20 +493,18 @@ bool RedirectLevelOpen(uint8_t* base, uint32_t attributes, LevelOpenRedirect& r)
         REXLOG_ERROR("BF level variants: {} could not be made: the level will not load", folder);
         return false;
       }
-      built += "|" + folder + "|";
     }
-    const std::string link = RegisterDevice();
-    if (link.empty()) return false;
-    target = link + "\\" + folder + "\\reduced-level-00.fbrb";
+    target = out_of("reduced-level-00.fbrb");
+    if (target.empty()) return false;
     g_variant_loaded.store(true);
-  } else if (Lower(rest) == "\\terrain-00.fbrb" && fs::is_regular_file(ArchiveDir() / folder / "terrain-00.fbrb")) {
+  } else if (std::error_code none; !stands_in && file == "\\terrain-00.fbrb" &&
+                                  (making::kept(ArchiveDir() / folder / "terrain-00.fbrb") || fs::is_regular_file(ArchiveDir() / folder / "terrain-00.fbrb", none))) {
     // A custom map with terrain shaping: its own terrain archive (custom_maps.cpp BuildTerrain, built with its level);
     // a built-in variant with ground of its own (Wake Island Frozen's ice, xmas_frozen.cpp): built with its level too.
-    const std::string link = RegisterDevice();
-    if (link.empty()) return false;
-    target = link + "\\" + folder + "\\terrain-00.fbrb";
+    target = out_of("terrain-00.fbrb");
+    if (target.empty()) return false;
   } else {
-    target = path.substr(0, start) + v->base_folder + rest;
+    target = path.substr(0, start) + from + rest;
   }
   return Swap(base, attributes, name, target, r);
 }
@@ -342,6 +525,8 @@ const std::vector<LevelVariant>& LevelVariants() {
     };
     for (const LevelVariant& v : maps::AirLevels()) all.push_back(v);  // ours: Air Superiority on the islands
     for (const LevelVariant& v : maps::LargeLevels()) all.push_back(v);  // ours: Large Conquest
+    for (const LevelVariant& v : maps::RushLevels()) all.push_back(v);  // ours: Rush
+    for (const LevelVariant& v : maps::ArranLevels()) all.push_back(v);  // ours: the Isle of Arran
     return all;
   }();
   return variants;

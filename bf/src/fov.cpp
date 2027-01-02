@@ -43,10 +43,12 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/split_screen.h>  // ours: a player's half is taller than it is wide
 #include <native_x_renderer/native_x_renderer.h>
 
 #include "comms.h"
+#include "level_variants.h"  // ours: LastLevelFolder
 #include "scope_pip.h"
 #include "seat_info.h"
 
@@ -557,6 +559,7 @@ REXCVAR_DEFINE_BOOL(bf_smg_sights, false, "BF1943", "SMG zoom: the gun's own sig
 // (game_menu.cpp draws SmgSightTuneText) and are saved for that gun.
 REXCVAR_DEFINE_STRING(bf_smg_sight_us, "-0.0707,0.0193,0.0813,-0.09,0.05,-3.37", "BF1943", "Iron Sight: the Thompson's move, x,y,z,yaw,pitch,roll");
 REXCVAR_DEFINE_STRING(bf_smg_sight_jp, "-0.0774,0.0155,-0.1342,0.57,-0.05,-3.99", "BF1943", "Iron Sight: the Type 100's move, x,y,z,yaw,pitch,roll");
+REXCVAR_DEFINE_STRING(bf_smg_sight_de, "-0.071,0.035,-0.1295,-0.09,-0.25,-2.84", "BF1943", "Iron Sight: the MP40's move on the Isle of Arran, x,y,z,yaw,pitch,roll");  // ours
 REXCVAR_DEFINE_BOOL(bf_smg_sights_no_crosshair, true, "BF1943",
                     "Iron Sight: no crosshair while aiming down an SMG's sights, as with the rifles and pistols");
 REXCVAR_DEFINE_BOOL(bf_skin_electric, false, "BF1943",
@@ -587,16 +590,16 @@ std::string SmgSightTuneGun(double v[6]) {
   const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
   if (!gun || now - g_tune_gun_at.load(std::memory_order_relaxed) > std::chrono::steady_clock::duration(std::chrono::milliseconds(500)).count())
     return "";
-  const std::string text = gun == 2 ? REXCVAR_GET(bf_smg_sight_jp) : REXCVAR_GET(bf_smg_sight_us);
+  const std::string text = gun == 3 ? REXCVAR_GET(bf_smg_sight_de) : gun == 2 ? REXCVAR_GET(bf_smg_sight_jp) : REXCVAR_GET(bf_smg_sight_us);
   for (int i = 0; i < 6; ++i) v[i] = 0;
   std::sscanf(text.c_str(), "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
-  return gun == 2 ? "Type 100" : "Thompson";
+  return gun == 3 ? "MP40" : gun == 2 ? "Type 100" : "Thompson";
 }
 // Its values set (the sliders); `reset`: the built in ones.
 void SmgSightTuneSet(const double v[6], bool reset) {
   const int gun = g_tune_gun.load(std::memory_order_relaxed);
   if (!gun) return;
-  const char* name = gun == 2 ? "bf_smg_sight_jp" : "bf_smg_sight_us";
+  const char* name = gun == 3 ? "bf_smg_sight_de" : gun == 2 ? "bf_smg_sight_jp" : "bf_smg_sight_us";
   std::string value = fmt::format("{:.4f},{:.4f},{:.4f},{:.2f},{:.2f},{:.2f}", v[0], v[1], v[2], v[3], v[4], v[5]);
   if (reset)
     if (const auto* info = rex::cvar::GetFlagInfo(name)) value = info->default_value;
@@ -800,7 +803,7 @@ void WeaponSkin(uint8_t* base, uint32_t data) {
     native_x_renderer::NoteHeldWeapon(lower.c_str());  // (a developer's weapon export names its folders by it)
     skinnable = lower == "thompson" || lower == "nambu100";
     // (The Type 100's magazine goes out to its left, the Thompson's down: the skin's lightning strike runs down it.)
-    if (skinnable) native_x_renderer::SetWeaponSkinMagazine(lower == "nambu100" ? 1 : 0);
+    if (skinnable) native_x_renderer::SetWeaponSkinMagazine(lower == "nambu100" && !bf::reborn::arran::is_folder(bf1943::LastLevelFolder()) ? 1 : 0);
     if (REXCVAR_GET(bf_skin_electric))
       REXLOG_INFO("BF weapon skins: holding {} ({})", lower.empty() ? "a weapon without a name" : lower,
                   !skinnable ? "no skin"
@@ -836,12 +839,13 @@ void SmgSights(uint8_t* base, uint32_t data, double blend, double fov_degrees) {
     for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
     japanese = lower.find("thompson") == std::string::npos;
   }
-  const char* cvar_name = japanese ? "bf_smg_sight_jp" : "bf_smg_sight_us";
-  g_tune_gun.store(japanese ? 2 : 1, std::memory_order_relaxed);
+  const bool german = japanese && bf::reborn::arran::is_folder(bf1943::LastLevelFolder());  // ours: the MP40 stands in its place there
+  const char* cvar_name = german ? "bf_smg_sight_de" : japanese ? "bf_smg_sight_jp" : "bf_smg_sight_us";
+  g_tune_gun.store(german ? 3 : japanese ? 2 : 1, std::memory_order_relaxed);
   g_tune_gun_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
   double v[6] = {0, 0, 0, 0, 0, 0};
   {
-    const std::string text = japanese ? REXCVAR_GET(bf_smg_sight_jp) : REXCVAR_GET(bf_smg_sight_us);
+    const std::string text = german ? REXCVAR_GET(bf_smg_sight_de) : japanese ? REXCVAR_GET(bf_smg_sight_jp) : REXCVAR_GET(bf_smg_sight_us);
     std::sscanf(text.c_str(), "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
   }
 #if defined(_WIN32)
@@ -893,7 +897,7 @@ void SmgSights(uint8_t* base, uint32_t data, double blend, double fov_degrees) {
     std::lock_guard lock(g_tune_mutex);
     g_tune_text = fmt::format("SIGHT TUNING  {}   right {:+.4f}  up {:+.4f}  forward {:+.4f} m   turn {:+.2f}  tilt {:+.2f}  roll {:+.2f} deg\n"
                               "Arrows: left/right/up/down   PgUp/PgDn: forward/back   Numpad 4 6: turn   8 2: tilt   7 9: roll   0: reset   Shift x5, Ctrl /5",
-                              japanese ? "Type 100" : "Thompson", v[0], v[1], v[2], v[3], v[4], v[5]);
+                              german ? "MP40" : japanese ? "Type 100" : "Thompson", v[0], v[1], v[2], v[3], v[4], v[5]);
     g_tune_text_at = now;
     if (changed) g_tune_save_name = cvar_name, g_tune_save_value = value;
   }

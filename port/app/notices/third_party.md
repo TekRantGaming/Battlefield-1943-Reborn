@@ -38,6 +38,8 @@ was published before 25 November 2026 `Battlefield 1943 Reborn (MIT, before 25 N
 | The headers of Vulkan | The Khronos Group | Apache 2.0 or MIT | `Vulkan Headers.md` |
 | vgmstream: how the files of the game's menu music are laid out | vgmstream's authors | ISC | `vgmstream.txt` |
 | Rust's standard library, in WeatherSphere's core | The Rust Project's contributors | MIT or Apache 2.0 | `Apache License 2.0.txt` |
+| The shape of the Isle of Arran: the land of our map was formed after measured heights of the real island, bent and worked over for play. No file of them is in the program | Copernicus WorldDEM-30: DLR e.V., Airbus Defence and Space GmbH, the European Union and ESA. Scotland's laser scan: Scottish Government | Free use with a credit (Copernicus). Open Government Licence 3.0 | `Isle of Arran heights.txt` |
+| The sounds of the British and German weapons, planes and cars on the Isle of Arran, made out of free recordings | Lubini, beerbelly38, klankbeeld, Fight2FlyPhoto, the makers of the Free Firearm Sound Library and others, named there one by one | CC BY 4.0, CC BY 3.0, CC0 1.0 | `Isle of Arran sounds.txt` |
 | RenderDoc's header, in the developers' build only | Baldur Karlsson | MIT | `Small parts.txt` |
 
 ## Beside the program

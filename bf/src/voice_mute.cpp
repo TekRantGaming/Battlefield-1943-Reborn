@@ -292,6 +292,14 @@ void RestoreGameText(uint8_t* base) {
   Store32(base, g_rewrite.line + 12, g_rewrite.end);
 }
 
+bool OverScoreboard() {
+  static double seen = -1;  // our UI thread only
+  std::lock_guard lock(g_mutex);
+  for (const GameRun& r : g_runs)
+    if (r.text == "V") seen = std::max(seen, r.at);
+  return seen >= 0 && Seconds() - seen < 0.1;
+}
+
 void DrawOverGame(ImGuiIO& io) {
   const bool show_mute = REXCVAR_GET(bf_scoreboard_mute), show_ping = REXCVAR_GET(bf_scoreboard_ping);
   if (!(show_mute || show_ping) || !InMatch()) return;

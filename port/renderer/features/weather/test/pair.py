@@ -113,7 +113,9 @@ views = load('views', os.path.join(ROOT, 'scripts', 'r2d', 'views.py'))
 game_test, cost = views.game_test, views.cost
 times_pipe = load('times_pipe', os.path.join(ROOT, 'scripts', 'r2d', 'times_pipe.py'))
 LEVELS = {'large': 'Levels/Large_Conquest', 'wake': 'Levels/Wake_island_s', 'guadalcanal': 'Levels/Guadal_Canal', 'iwo': 'Levels/Iwo_Jima_s',
-          'coral': 'Levels/Coral_sea', 'wake-air': 'Levels/Wake_island_air', 'guadalcanal-air': 'Levels/Guadal_Canal_air', 'iwo-air': 'Levels/Iwo_Jima_air'}
+          'coral': 'Levels/Coral_sea', 'wake-air': 'Levels/Wake_island_air', 'guadalcanal-air': 'Levels/Guadal_Canal_air', 'iwo-air': 'Levels/Iwo_Jima_air',
+          'wake-rush': 'Levels/Wake_island_rush', 'guadalcanal-rush': 'Levels/Guadal_Canal_rush', 'iwo-rush': 'Levels/Iwo_Jima_rush', 'sea-rush': 'Levels/Sea_rush',
+          'arran': 'Levels/Isle_of_Arran', 'arran-large': 'Levels/Isle_of_Arran_large', 'arran-rush': 'Levels/Isle_of_Arran_rush'}
 # The places of the pictures: x, y, z and the point looked at, in metres of the level.
 SPOTS = {
     'wake': {'deck': (-175, 253, -661, -150, 250, -632), 'village': (275, 243, 190, 274, 235, 225),

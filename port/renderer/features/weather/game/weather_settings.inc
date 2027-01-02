@@ -118,6 +118,7 @@ WEATHER_SETTING(bool, snow_look_measured, true)
 WEATHER_SETTING(bool, snow_rates_measured, true)
 WEATHER_SETTING(bool, snow_lean_measured, true)
 WEATHER_SETTING(double, water_level, -100000.0)
+WEATHER_SETTING(bool, sea_of_arran, false)
 WEATHER_SETTING(bool, surface_mask_near, true)
 WEATHER_SETTING(bool, christmas_storm, true)
 

@@ -62,7 +62,11 @@
 #include <bf/reborn/cache_keeper.h>  // ours: renew_cache, cache_renewed
 #include "level_variants.h"  // a built-in variant's base level files (NoteGameFile)
 #include <bf/reborn/air_levels.h>  // ours
+#include <bf/reborn/arran.h>  // ours
 #include <bf/reborn/large_conquest.h>  // ours
+#include <bf/reborn/next_level.h>  // ours
+#include <bf/reborn/player_file.h>  // ours: put_in_place, own_process
+#include <bf/reborn/rush_layout.h>  // ours
 
 #include <map>
 
@@ -102,15 +106,25 @@ std::vector<uint8_t> ReadFile(const fs::path& path) {
 }
 
 bool WriteFileAtomic(const fs::path& path, const std::vector<uint8_t>& data) {
+  // Ours: a name of its own. Two programs of one folder wrote into the same one, and what could not be written stayed there.
+  static std::atomic<uint32_t> number{0};
   fs::path temp = path;
-  temp += ".tmp";
+  temp += fmt::format(".{}.{}.tmp", bf::reborn::own_process(), number.fetch_add(1));
   {
     std::ofstream f(temp, std::ios::binary | std::ios::trunc);
-    if (!f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()))) return false;
+    f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    f.flush();
+    if (!f) {
+      f.close();
+      std::error_code gone;
+      fs::remove(temp, gone);
+      return false;
+    }
   }
   std::error_code ec;
-  fs::rename(temp, path, ec);
-  return !ec;
+  if (bf::reborn::put_in_place(temp, path, ec)) return true;  // ours: a scanner may have it open just then
+  fs::remove(temp, ec);
+  return false;
 }
 
 uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
@@ -1382,6 +1396,7 @@ namespace {
 std::mutex g_level_mutex;
 fs::path g_level_game_root;
 std::string g_level_folder;
+std::string g_level_lamps;  // ours: the level whose lamps are lit
 
 bool ReadWaterLevel(const Archive& a, float& out) {
   for (const auto& [name, at] : a.entries) {
@@ -1406,46 +1421,51 @@ void NoteGameFile(const char* path) {
   // redirected before this sees it): without this Wake Island Frozen had no water height, grass map, lamps or tinsel.
   size_t start = std::string::npos;
   if (const size_t at = s.find("\\levels\\"); at != std::string::npos) start = at + 8;
-  else if (const size_t colon = s.find(":\\"); s.rfind("bflevels", 0) == 0 && colon != std::string::npos) start = colon + 2;
+  else if (const size_t colon = s.find(":\\"); (s.rfind("bflevels", 0) == 0 || s.rfind("bfkept", 0) == 0) && colon != std::string::npos) start = colon + 2;
   if (start == std::string::npos) return;
   const size_t end = s.find('\\', start);
   if (end == std::string::npos) return;
   const std::string folder = s.substr(start, end - start);
+  // Ours: Air Superiority's islands and those of Rush open the island's own ground, so `folder` is the island's. But their ships lie
+  // elsewhere, and Rush has its stations: their lamps are in the level as it was made here, by the name that the game asked for.
+  const std::string asked = bf::reborn::next_level::last().folder;
+  const bool own = bf::reborn::air_levels::of_folder(asked) != nullptr || bf::reborn::large_conquest::is_folder(asked) || bf::reborn::rush::map_of(asked) != nullptr || bf::reborn::arran::way_of(asked);
+  const std::string lamps_of = own ? asked : folder;
   fs::path root;
   {
     std::lock_guard lock(g_level_mutex);
-    if (folder == g_level_folder || g_level_game_root.empty()) return;
-    g_level_folder = folder;
+    if ((folder == g_level_folder && lamps_of == g_level_lamps) || g_level_game_root.empty()) return;
+    g_level_folder = folder, g_level_lamps = lamps_of;
     root = g_level_game_root;
   }
   // D163: no lamps until the level's own are read (not on a server: it draws nothing).
   const bool client = !REXCVAR_GET(server);
   if (client) native_x_renderer::NightLamps(nullptr, 0);
-  std::thread([root, folder, client] {
+  const bool arran = bf::reborn::arran::is_folder(asked);
+  std::thread([root, folder, client, own, lamps_of, arran] {
     // A built-in variant's lamps and water are its base level's (Wake Island Frozen: Wake Island's).
     const std::string files = LevelFilesFolder(folder);
     // D163: the level's lamps for the night, from its main partition (levels/<map>.dbx in reduced-level-00.fbrb). In
     // every build since 16 Nov 2026: they light the day and night cycle's nights (NativeXRenderer D175).
     if (client) {
-      // Ours: Air Superiority's islands have their ships elsewhere, so their lamps are in the level as it was made here.
-      const bool own = bf::reborn::air_levels::of_folder(folder) != nullptr || bf::reborn::large_conquest::is_folder(folder);
-      const fs::path level_archive = own ? VariantArchive(folder) : root / "dist" / "xenon" / "levels" / files / "reduced-level-00.fbrb";
+      const fs::path level_archive = own ? VariantArchive(lamps_of) : root / "dist" / "xenon" / "levels" / files / "reduced-level-00.fbrb";
       Archive l;
       bool found = false;
-      const std::string want = "levels/" + (own ? folder : files) + ".dbx";
+      const std::string want = "levels/" + (own ? lamps_of : files) + ".dbx";
       if (LoadArchive(level_archive, l, Like(want))) {
         for (const auto& [name, where] : l.entries) {
           std::string lower = name;
           for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
           if (lower != want || size_t(where.first) + where.second > l.data.size()) continue;
-          NightLampsFromLevel(l.data.data() + where.first, where.second, folder);
+          NightLampsFromLevel(l.data.data() + where.first, where.second, lamps_of);
           found = true;
           break;
         }
       }
-      if (!found) REXLOG_WARN("BF level {}: no {} in {}: no lamps at night", folder, "levels/" + folder + ".dbx",
+      if (!found) REXLOG_WARN("BF level {}: no {} in {}: no lamps at night", lamps_of, want,
                               level_archive.string());
     }
+    rex::cvar::SetFlagByName("native_x_renderer_sea_of_arran", arran ? "true" : "false");
     float level = 0;
     const fs::path archive = root / "dist" / "xenon" / "levels" / files / "terrain-00.fbrb";
     Archive a;

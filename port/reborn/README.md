@@ -208,6 +208,15 @@ compile check has none of them. `reborn_build.py` compiles those files with all 
 | `0286-a-single-flag-in-the-middle` | 1 | The one flag of Air Superiority stands in the middle under the tickets on all four maps. The game lays the row out for five flags and keeps the first at its place, so a single one hung to the left, on the Coral Sea too |
 | `0287-the-words-of-the-settings` | 4 | The settings say in plain words what a player sees and what it costs (TekRantGaming, 31 December 2026). Reads our `settings_words.inc`, their five languages. The others are the F9 panel, the reasons why a row is grey, the page that asks for the device and three notes of the graphics page. All other texts are in our own menu pages |
 | `0270-no-trusted-servers` | 1 | A community server that the server list marks as trusted is an ordinary community server in the game: no gold mark, no line above it, no box before the join, nothing in the menu's small server list. TekRantGaming's word, since all servers stand on one page |
+| `0296-arran-levels` | 4 | The levels of the Isle of Arran, our own map for Conquest, Large Conquest and Rush, are made on the PC when a match first loads them. See the page |
+| `0297-arran-in-the-rotation` | 2 | A server's map list knows the island in all three modes |
+| `0298-arran-on-the-screen` | 3 | Its name, its map picture and its flags on the deploy screen and in the match |
+| `0299-arran-in-the-menus` | 10 | Offline with Bots, Custom Match, Quick Play and the server browser know it, in all the menu's languages |
+| `0300-arran-bots` | 2 | Bots there: tanks that got stuck start again, each side's fighters are flown in the whole round, who is on his way to a plane, a tank or a gun looks for no boat |
+| `0301-the-free-camera-goes-where-a-file-says` | 1 | For tests: the free camera goes from place to place as a file says (`scripts/r2d/look_round.py`) |
+| `0302-a-ray-over-the-walking-map-ends` | 2 | A bot's look along its walking map always ends. On very steep land it could go on for ever |
+| `0303-a-script-drives-slower` | 1 | For tests: a script that drives a vehicle can brake before a turn |
+| `0305-the-two-sides` | 4 | On the Isle of Arran the squads are British and German, and the iron sight of the MP40 has a place of its own. See the page |
 
 The patches apply to the source that `build/source_pin.txt` names, and the build refuses another one. It also refuses a patch on a file
 that it leaves out (`src/compat_files.tsv`, answered): nobody would compile that change, so it belongs in our own file.

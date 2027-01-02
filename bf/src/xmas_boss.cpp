@@ -46,6 +46,7 @@
 
 #include "server_stats.h"
 #include "ctf.h"  // Capture the Flag holds the other ticket changes (D322)
+#include <bf/reborn/rush.h>  // ours
 #include "xmas_boss.h"
 #include "xmas_frozen.h"  // Wake Island Frozen's rounds: the boss on them too (D610)
 #include "xmas_boss_shared.h"
@@ -1256,6 +1257,7 @@ float HoldTickets(uint8_t* base, uint32_t counter, float tickets) {
 // tickets are its captures still to concede, so every change but its own and the time limit's is dropped.
 REX_HOOK_RAW(sub_82335388) {
   if (REXCVAR_GET(server) && bf1943::ctf::HoldsTicketChange()) return;
+  if (REXCVAR_GET(server) && bf::reborn::rush::holds_ticket_change(base, ctx.r3.u32, uint32_t(ctx.lr))) return;  // ours
   if (REXCVAR_GET(server)) ctx.f1.f64 = bf1943::xmas_boss::HoldTickets(base, ctx.r3.u32, float(ctx.f1.f64));
   __imp__sub_82335388(ctx, base);
 }

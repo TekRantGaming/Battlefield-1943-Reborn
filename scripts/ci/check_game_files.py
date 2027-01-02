@@ -35,7 +35,17 @@ IDENTIFIER_CHAR = re.compile(rb'[A-Za-z0-9_]')
 MAX_SIZE = 1_000_000
 SIZE_ALLOWED = {'functions.csv', 'progress/history.csv', 'data/names.tsv', 'data/verify.tsv', 'data/coverage.tsv',
                 'port/third_party/Vulkan-Headers/include/vulkan/vulkan_core.h',
-                'port/third_party/sdl3/src/video/khronos/vulkan/vulkan_core.h'}
+                'port/third_party/sdl3/src/video/khronos/vulkan/vulkan_core.h',
+                # The M-COM Station of the mode Rush: our own model and pictures, made from nothing (port/reborn/data/rush/make_station.py).
+                'port/reborn/data/rush/station.pack',
+                # The land of the Isle of Arran: our own heights and colours, from free measurements (port/reborn/data/arran/make_land.py).
+                'port/reborn/data/arran/land.pack',
+                # Its plants and its houses: our own models and pictures, made from nothing (make_plants.py, make_models.py beside them).
+                'port/reborn/data/arran/plants.pack', 'port/reborn/data/arran/models.pack',
+                # The British and the Germans there: our own guns, planes, tank and car (make_guns.py, make_air.py, make_land.py beside them).
+                'port/reborn/data/sides/guns.pack', 'port/reborn/data/sides/air.pack', 'port/reborn/data/sides/land.pack',
+                # Their sounds, all out of free recordings (port/reborn/data/sides/make_sounds.py, port/app/notices/arran_sounds.txt).
+                'port/reborn/data/sides/sounds.pack'}
 # How often each branch of the game's code was taken in our test matches, for the compiler (docs/r2d/speed.md): names of
 # functions and numbers, no code. It is large, and it may only be what LLVM writes.
 PROFILE_PATH = 'port/runtime/build/measured.profdata'

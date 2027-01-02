@@ -300,7 +300,7 @@ static bool of_roofs(const bf_shaders::DrawPipeline& draw) { return draw.formats
 
 bool MatchedPipelines::open(bf_shaders::MatchedList& list, const std::vector<bf_shaders::MatchedPipeline>& known,
                             std::span<const Stored> stored, const bf_shaders::RunFacts& run,
-                            bf_shaders::DriverPipelines* in_store, uint32_t draws_know, bool larger) {
+                            bf_shaders::DriverPipelines* in_store, uint32_t draws_know, bool larger, bool of_level) {
   if (!on()) return false;
   if (!pipelines_->driver_keeps()) in_store = nullptr;
   std::unordered_map<std::string_view, const Pipelines::Pipeline*> by_record;
@@ -328,7 +328,7 @@ bool MatchedPipelines::open(bf_shaders::MatchedList& list, const std::vector<bf_
     bool last;        // Need::last
   };
   std::vector<Ours> ours;
-  bool menu = false;
+  bool menu = of_level;
   for (const bf_shaders::MatchedPipeline& one : known) {
     bf_shaders::DrawPipeline draw;
     if (bf_shaders::FromStored(one.pipeline, draw) != bf_shaders::Stored::kDraw) continue;

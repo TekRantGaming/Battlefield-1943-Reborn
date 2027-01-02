@@ -7,6 +7,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 namespace bf::reborn
@@ -16,12 +17,21 @@ namespace bf::reborn
 // False: one of them, or the note, could not be had. Then there is no note.
 bool note_whole(const std::filesystem::path &note, const std::vector<std::filesystem::path> &files);
 
-// The same for a map: every archive in the folder of this one. The note is `archive`.whole.
-bool note_level(const std::filesystem::path &archive);
+// The same for a map: every archive in the folder of this one, and what else was made with it, its picture for the pause
+// menu. The note is `archive`.whole.
+bool note_level(const std::filesystem::path &archive, const std::vector<std::filesystem::path> &others = {});
 
 // Whether there is a note and every file that it names is as it was. Reads them all: some 15 ms for a map, and the game
 // finds them in memory after it.
 bool still_whole(const std::filesystem::path &note);
 bool level_whole(const std::filesystem::path &archive);
+
+// The same, for whoever mends only what is broken: the files that are not as they were. Nothing: there is no note.
+struct Looked
+{
+    std::vector<std::filesystem::path> named;  // all that the note has
+    std::vector<std::filesystem::path> broken; // of them
+};
+std::optional<Looked> look_at_level(const std::filesystem::path &archive);
 
 } // namespace bf::reborn

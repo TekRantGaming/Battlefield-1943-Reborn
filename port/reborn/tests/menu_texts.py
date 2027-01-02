@@ -61,7 +61,9 @@ def added():
         for literals in MARK.findall('\n'.join(lines)):
             found.setdefault(words(literals), os.path.basename(path))
         translated.update(entries_in('\n'.join(line for line in lines if re.match(r'\s*\{"', line))))
-    for path in sorted(glob.glob(os.path.join(LAYER, 'include', 'bf', 'reborn', 'menu', '*.inc'))):
+    pages = glob.glob(os.path.join(LAYER, 'include', 'bf', 'reborn', 'menu', '*.inc'))
+    pages += glob.glob(os.path.join(LAYER, 'include', 'bf', 'reborn', 'game', 'rush_*.inc'))  # the mode Rush, on the picture
+    for path in sorted(pages):
         if path.endswith('_words.inc'):  # translations of ours in a file of their own, which lang_strings.inc reads
             translated.update(entries(path))
             continue

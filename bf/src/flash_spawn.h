@@ -17,7 +17,7 @@ void SpawnSelectionFocus(bool focused);
 bool QueueSpawnSelection(const std::string &point_name,
                          uint32_t capture_entity);
 void CancelSpawnSelection();
-// Ours: Large Conquest, which the deploy screen has no marks of its own for: where its flags stand on the picture is worked out from
+// Ours: Large Conquest and the Isle of Arran, which the deploy screen has no marks of its own for: where its flags stand on the picture is worked out from
 // their places, and the controller and the keys choose here (docs/r2d/large-map.md). A direction on the map (right and down
 // positive), or the next (1) or the one before (-1).
 bool SpawnByOwnMap();

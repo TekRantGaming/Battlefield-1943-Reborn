@@ -37,6 +37,9 @@
 
 #include "world_sync.h"
 #include <bf/reborn/menu_scene.h>
+#include <bf/reborn/game_letters.h>  // ours
+#include <bf/reborn/rush.h>  // ours
+namespace bf::reborn::rush { void place_tick(PPCContext& ctx, uint8_t* base, uint8_t* pad); }  // ours: rush_placer.inc
 #include <bf/reborn/split_screen.h>
 #include "input_device.h"  // the rumble stop at a switch to the keyboard and mouse
 #include "diagnostics.h"  // the log's scene: the end of round screen
@@ -1061,6 +1064,8 @@ REX_HOOK_RAW(sub_826B6628) {
   if (ctx.r3.u32 && std::strcmp(reinterpret_cast<const char*>(base + ctx.r3.u32), "showGamerCard") == 0 &&
       bf1943::mute::TakeGamerCard(ctx.r4.u32 ? reinterpret_cast<const char*>(base + ctx.r4.u32) : nullptr))
     return;
+  // Ours, Rush: whoever was killed waits a while. Deploy pressed before that is kept, and sent when the wait is over.
+  if (ctx.r3.u32 && std::strcmp(reinterpret_cast<const char*>(base + ctx.r3.u32), "doSpawn") == 0 && bf::reborn::rush::keeps_deploy()) return;
   if (bf1943::SpawnMouseCommand(ctx.r3.u32 ? reinterpret_cast<const char*>(base + ctx.r3.u32) : nullptr,
                                 ctx.r4.u32 ? reinterpret_cast<const char*>(base + ctx.r4.u32) : nullptr))
     return;
@@ -1138,18 +1143,20 @@ REX_HOOK_RAW(sub_8244DE18) {
   // Issue 140, D664: a flag capture's label (and its assist's) is the key of its words, "FLAG CAPTURE +30", but the
   // lookup tells capitals apart and the game's text table has its keys in capitals: the key itself was shown. The HUD is
   // given the words here instead, without their "+30": it writes the points behind every label itself.
-  if (label.rfind("CQ_", 0) == 0) {
+  std::string words = bf::reborn::game_letters(base, bf::reborn::rush::award_words(label));  // ours: what was done at a station of Rush
+  if (!words.empty() || label.rfind("CQ_", 0) == 0) {
     std::transform(label.begin(), label.end(), label.begin(), [](char c) { return c >= 'a' && c <= 'z' ? char(c - 32) : c; });
     // On the game's stack, under its caller's frame: the string object at +112, its letters at +128.
     const uint32_t caller = ctx.r1.u32, frame = (caller - 512) & ~15u, text = frame + 128;
-    std::memcpy(base + text, label.c_str(), label.size() + 1);
-    PPCContext look = ctx;
-    look.r1.u64 = frame;
-    look.r3.u64 = text;
-    look.r4.u64 = 0;
-    sub_829B3750(look, base);  // the words for a key, or 0
-    std::string words;
-    for (uint32_t at = look.r3.u32; at >= 0x1000 && words.size() < 300 && base[at]; ++at) words += char(base[at]);
+    if (words.empty()) {
+      std::memcpy(base + text, label.c_str(), label.size() + 1);
+      PPCContext look = ctx;
+      look.r1.u64 = frame;
+      look.r3.u64 = text;
+      look.r4.u64 = 0;
+      sub_829B3750(look, base);  // the words for a key, or 0
+      for (uint32_t at = look.r3.u32; at >= 0x1000 && words.size() < 300 && base[at]; ++at) words += char(base[at]);
+    }
     size_t cut = words.size();
     while (cut && words[cut - 1] >= '0' && words[cut - 1] <= '9') --cut;
     if (cut && cut < words.size() && words[cut - 1] == '+') words.resize(words.find_last_not_of(" +", cut - 1) + 1);
@@ -1306,6 +1313,7 @@ void FlashCalls(PPCContext& ctx, uint8_t* base) {
     g.flash_calls.pop_front();
     ui = g.ui;
   }
+  path = bf::reborn::game_letters(base, path);  // ours: É was an empty box in a prompt of ours, and Japanese was nonsense
   static uint32_t scratch = 0;  // 64 bytes of text, then the message pointer for the queue call
   if (!scratch) scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(128);
   std::memset(base + scratch, 0, 128);
@@ -2146,6 +2154,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   if (seated && !menu && !bf1943::g_walking) bf1943::SeatZoomPad(p[6]);  // fov.cpp: a gun seat's zoom (the left trigger)
   if (seated && !menu && !bf1943::g_walking) bf1943::SeatKeysPad(p + 4);  // vehicle_binds.cpp: the seat keys (issue 80)
   // The admin's free camera (free_cam.cpp, F9): while it flies it takes the pad and the game gets an empty one.
+  bf::reborn::rush::place_tick(ctx, base, p + 4);  // ours: Rush's placing tool (developers' builds)
   bf1943::freecam::Pad(ctx, base, p + 4, !hidden);
   // The benchmark (benchmark.cpp): its camera, and the pad taken from the game while it runs (B, Back, Start cancel).
   bf1943::benchmark::Pad(ctx, base, p + 4, menu || hidden);
@@ -2162,6 +2171,12 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   bf1943::ProcessSpawnSelection(ctx, base, spawn_ui,
                                 bf1943::LevelLoaded() && !menu && !hidden && !bf1943::g_walking && bf1943::SpawnMouseActive(),
                                 spawn_navigation);
+  bf::reborn::rush::note_player(base, seated);  // ours: Rush's wait after a death, and its part of the HUD
+  if (int place = -1; bf::reborn::rush::deploy_now(&place)) {  // ours: a press on Deploy that was kept
+    if (place >= 0) bf1943::GameCommand("selectSpawnPoint", std::to_string(place));
+    bf1943::GameCommand("doSpawn", "");
+  }
+  bf::reborn::rush::hud_tick(ctx, base, spawn_ui, bf1943::LevelLoaded());
   bf1943::ctf::HudTick(ctx, base, spawn_ui, bf1943::LevelLoaded());  // ctf_ui.cpp: Capture the Flag blinks a taken flag in the ticket bars
   if (press & 0x0C00) {  // the driver's left stick (BF_SPAWN_PRESSES lsr, lsl)
     const int v = press & 0x0400 ? 32767 : -32768;
@@ -2653,12 +2668,16 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       // within 8 m; the last held straight on), steered with the left stick from the heading of the last 0.4 s. Which
       // way the stick turns is learnt from the first clear turn. The script's own inputs come after (they can add to it).
       // BF_VEHICLE_DRIVE_GAP=<from s>,<to s>: no drive meanwhile, still steered (a coast on the way: land's to compare).
+      // BF_VEHICLE_DRIVE_GAS=<percent>, BF_VEHICLE_DRIVE_NEAR=<metres>: how far the trigger is pressed and how near a point
+      // is passed (a landing craft in a narrow river: at full speed it turns in a circle of 100 m).
       static const auto drive = [] {
         struct Drive {
-          double from = 0, to = 0, gap_from = 0, gap_to = 0;
+          double from = 0, to = 0, gap_from = 0, gap_to = 0, gas = 100, near_by = 8;
           std::vector<std::array<float, 2>> points;
         } d;
         if (const char* g = std::getenv("BF_VEHICLE_DRIVE_GAP")) std::sscanf(g, "%lf,%lf", &d.gap_from, &d.gap_to);
+        if (const char* g = std::getenv("BF_VEHICLE_DRIVE_GAS")) d.gas = std::clamp(std::atof(g), 1.0, 100.0);
+        if (const char* g = std::getenv("BF_VEHICLE_DRIVE_NEAR")) d.near_by = std::clamp(std::atof(g), 1.0, 100.0);
         const char* v = std::getenv("BF_VEHICLE_DRIVE_TO");
         if (!v || std::sscanf(v, "%lf,%lf", &d.from, &d.to) != 2) return d;
         for (const char* c = std::strchr(v, ':'); c && *++c;) {
@@ -2676,13 +2695,13 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         static double hx = 0, hz = 0, sign = 1, steer = 0, commanded = 0;
         static SClock::time_point last_at{}, told_at{};
         auto dist = [&](const std::array<float, 2>& pt) { return std::hypot(pt[0] - view[0], pt[1] - view[2]); };
-        while (leg + 1 < drive.points.size() && dist(drive.points[leg]) < 8.0f) {
+        while (leg + 1 < drive.points.size() && dist(drive.points[leg]) < float(drive.near_by)) {
           ++leg;
           REXLOG_INFO("BF drive: at point {} of {} ({:.1f} {:.1f} {:.1f})", leg, drive.points.size(), view[0], view[1],
                       view[2]);
         }
         static bool arrived = false;  // the last point reached: straight on from then (no turning back to it)
-        if (!arrived && leg + 1 == drive.points.size() && dist(drive.points[leg]) < 8.0f) {
+        if (!arrived && leg + 1 == drive.points.size() && dist(drive.points[leg]) < float(drive.near_by)) {
           arrived = true;
           REXLOG_INFO("BF drive: at the last point ({:.1f} {:.1f} {:.1f}): straight on", view[0], view[1], view[2]);
         }
@@ -2714,7 +2733,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
           REXLOG_INFO("BF drive: at {:.1f} {:.1f} {:.1f}, to point {} at {:.1f} m, steer {:.2f}", view[0], view[1], view[2],
                       leg + 1, dist(drive.points[leg]), steer);
         }
-        if (t < drive.gap_from || t >= drive.gap_to) p[6] = 0xFF;  // the left trigger: drive
+        if (t < drive.gap_from || t >= drive.gap_to) p[6] = uint8_t(std::lround(drive.gas * 2.55));  // the left trigger: drive
         const int sv = int(std::clamp(steer, -1.0, 1.0) * 32767);
         p[8] = uint8_t(uint16_t(sv) >> 8), p[9] = uint8_t(sv);
       }

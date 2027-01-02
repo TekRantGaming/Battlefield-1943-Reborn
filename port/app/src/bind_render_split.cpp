@@ -373,13 +373,6 @@ void SplitSecond::stop()
         teller_.join();
     }
     maker_.destroy();
-    if (still_made_)
-    {
-        if (still_.handle)
-            still_memory_.destroy(still_);
-        still_memory_.destroy();
-        still_made_ = false, still_point_ = 0;
-    }
     device_ = nullptr;
 }
 
@@ -430,64 +423,12 @@ bool SplitSecond::begin(VkCommandBuffer commands, present::PassTarget &target)
 
 void SplitSecond::end(VkCommandBuffer commands)
 {
-    if (split::scene::mine() && split::scene::still_asked() && !still_point_)
-        copy_still(commands);
     maker_.record_end(commands, drawn_);
-}
-
-void SplitSecond::copy_still(VkCommandBuffer commands)
-{
-    const VkFormat format = maker_.format();
-    if (format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
-        return split::scene::give_still({}); // of a window that shows its colours another way
-    if (!still_made_)
-        still_made_ = still_memory_.create(*device_, VkDeviceSize(1) << 20);
-    const u32 width = maker_.width(), height = maker_.height();
-    if (!still_made_ ||
-        !still_memory_.make_buffer(VkDeviceSize(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, split_backend::MemoryUse::kReadback, still_))
-        return split::scene::give_still({});
-    const VkImage image = maker_.image(drawn_);
-    move(*device_, commands, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-         VK_ACCESS_TRANSFER_READ_BIT);
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {width, height, 1};
-    device_->fn.vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, still_.handle, 1, &copy);
-    VkBufferMemoryBarrier read{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    read.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    read.srcQueueFamilyIndex = read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    read.buffer = still_.handle;
-    read.size = VK_WHOLE_SIZE;
-    device_->fn.vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &read, 0, nullptr);
-    move(*device_, commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, kDraws);
-    still_point_ = ~u64(0);
-    still_width_ = width, still_height_ = height, still_format_ = format;
-}
-
-void SplitSecond::give_still()
-{
-    if (!still_point_ || still_point_ == ~u64(0) || !device_->graphics.passed(still_point_))
-        return;
-    still_memory_.invalidate(still_.memory);
-    split::scene::Still still;
-    still.width = still_width_, still.height = still_height_;
-    still.bgra = still_format_ == VK_FORMAT_B8G8R8A8_UNORM;
-    still.ten_bits = still_format_ == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-    still.pixels.assign(still_.data(), still_.data() + std::size_t(still_width_) * still_height_ * 4);
-    still_memory_.destroy(still_);
-    still_ = {};
-    still_point_ = 0;
-    split::scene::give_still(std::move(still));
 }
 
 void SplitSecond::submitted(u64 point)
 {
     maker_.submitted(drawn_, point);
-    if (still_point_ == ~u64(0))
-        still_point_ = point;
     {
         std::lock_guard<std::mutex> hold(lock_);
         ++given_;
@@ -500,8 +441,6 @@ void SplitSecond::submitted(u64 point)
 void SplitSecond::wait()
 {
     const auto until = std::chrono::steady_clock::now() + 50ms;
-    if (still_point_ && device_)
-        give_still();
     if (before_ && device_)
         device_->graphics.wait(before_, 50'000'000);
     const split::Block *const b = split::block();

@@ -229,6 +229,11 @@ bool AppHost::mount_folder(const std::string &device, const std::filesystem::pat
     return true;
 }
 
+bool AppHost::mount_memory(const std::string &device, const std::vector<MemoryFile> &files)
+{
+    return files.empty() ? files::file_system().remove_mount(device) : files::file_system().add_memory_device(device, files);
+}
+
 bool AppHost::link_device(const std::string &link, const std::string &device)
 {
     const std::string name = lower(link);

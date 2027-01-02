@@ -206,7 +206,7 @@ std::atomic<ThunderProvider> g_thunder_provider{nullptr};
 std::atomic<float> g_cloud_buffet{0.0f};
 std::atomic<uint32_t> g_ground_clears{0};
 std::atomic<int> g_flash_level{0};
-std::atomic<float> g_hud_lift{1.0f};
+std::atomic<float> g_hud_lift{1.0f}, g_hud_fit{1.0f};  // the second: below 0 when the HUD's parts lie at the picture's ends
 float g_colour[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 bool g_colour_on = false;
 std::array<GroundRing, kMaxGroundRings> g_rings;
@@ -1271,6 +1271,11 @@ uint32_t ground_clears() { return g_ground_clears.load(std::memory_order_relaxed
 void set_flash_level(int level) { g_flash_level.store(level, std::memory_order_relaxed); }
 void set_hud_lift(float lift) { g_hud_lift.store(lift, std::memory_order_relaxed); }
 float HudLift() { return g_hud_lift.load(std::memory_order_relaxed); }
+void set_hud_fit(bool ends, float scale) { g_hud_fit.store(ends ? -scale : scale, std::memory_order_relaxed); }
+HudFit HudFitNow() {
+  const float fit = g_hud_fit.load(std::memory_order_relaxed);
+  return {fit < 0, std::fabs(fit)};
+}
 bool main_camera_eye(double eye[3]) {
   std::lock_guard hold(g_mutex);
   if (!g_main_eye_told.within(kQuarter)) return false;
@@ -1440,7 +1445,7 @@ void reset_for_test() {
   g_cloud_buffet = 0.0f;
   g_ground_clears = 0;
   g_flash_level = 0;
-  g_hud_lift = 1.0f;
+  g_hud_lift = g_hud_fit = 1.0f;
   for (int i = 0; i < 9; ++i) g_colour[i] = i % 4 == 0 ? 1.0f : 0.0f;
   g_colour_on = false;
   g_ring_count = 0;

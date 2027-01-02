@@ -43,6 +43,7 @@
 #include <rex/logging.h>
 
 #include "ctf.h"
+#include <bf/reborn/rush.h>  // ours
 #include "world_sync.h"
 #include "xmas_boss.h"
 #include "xmas_coral.h"
@@ -107,6 +108,7 @@ std::atomic<int> g_tickets_now{0};        // each team's tickets at this round's
 // The setting: > 0 a count the server's owner chose, 0 automatic, -1 the level's own.
 // Capture the Flag (ctf.cpp, D322): each team's tickets are the captures that win (a capture takes one off the other).
 int TicketsSetting() {
+  if (bf::reborn::rush::on()) return bf::reborn::rush::tickets_setting();  // ours
   return bf1943::ctf::On() ? bf1943::ctf::Captures() : std::clamp(REXCVAR_GET(bf_match_tickets), -1, 9999);
 }
 double LimitSeconds() {
@@ -270,6 +272,19 @@ void WriteMatchProgress(uint8_t* base) {
   }
   double left = 1.0;
   int found = 0, most = 0;
+#if defined(BF_DEV_TOOLS)
+  // Ours: BF_DEV_BOT_TRACE=1: each side's tickets every ten seconds (scripts/r2d/conquest_rounds.py).
+  static const bool trace = std::getenv("BF_DEV_BOT_TRACE") != nullptr;
+  static Clock::time_point said{};
+  if (trace && now - said > std::chrono::seconds(10)) {
+    std::string both;
+    for (uint32_t c : counters)
+      if (const uint32_t data = Load32(base, c) == kCounterVtable ? Load32(base, c + 20) : 0; Plausible(data))
+        both += fmt::format(" {}={:.0f}", Load32(base, data + 156), Load32(base, c + 140) != 0 ? 0.0f : std::max(0.0f, LoadF(base, c + 132)));
+    REXLOG_INFO("BF match rules: tickets{}", both);
+    said = now;
+  }
+#endif
   for (uint32_t c : counters) {
     if (Load32(base, c) != kCounterVtable) continue;
     const uint32_t data = Load32(base, c + 20);
@@ -281,6 +296,7 @@ void WriteMatchProgress(uint8_t* base) {
     ++found;
   }
   if (!found) return;
+  if (bf::reborn::rush::on()) left = bf::reborn::rush::round_left();  // ours: by its bases, its tickets are full again after each
   g_left = float(left);  // the game's own host (gm_host.cpp) reads it here; gmhost.py from match.txt
   const std::filesystem::path dir = REXCVAR_GET(user_data_root);
   if (dir.empty()) return;
@@ -298,6 +314,7 @@ void WriteMatchProgress(uint8_t* base) {
 }
 
 bool RotationChanging();             // ours: server_rotation.cpp
+bool OnlySidesChange();              // ours: the same
 void RotationNextNow();              // ours: server_rotation.cpp
 bool RequestMapSkip(const std::string& who);
 
@@ -340,6 +357,7 @@ void SkipTick(PPCContext& ctx, uint8_t* base) {
     if (g.running) counters = g.counters;
     g.ended = true;
   }
+  if (bf::reborn::rush::on() && bf::reborn::rush::skip_round()) return;  // ours
   // The Christmas event's rounds end by their own rules.
   if (xmas_boss::SkipRound(ctx, base) || xmas_coral::TimeUp(ctx, base) || xmas_presents::TimeUp(ctx, base)) return;
   struct Left {
@@ -372,8 +390,10 @@ void SkipTick(PPCContext& ctx, uint8_t* base) {
 
 bool MapSkipComing() { return g_skip_coming.load() || RotationChanging(); }
 bool RequestMapSkip(const std::string& who) {
-  if (RotationChanging() || g_skip_coming.exchange(true)) return false;
-  g_skip_wanted = true;
+  // Rush, the pause between its two rounds: the map is left without the second one, and nothing has to be ended for it.
+  const bool half_time = OnlySidesChange();
+  if ((RotationChanging() && !half_time) || g_skip_coming.exchange(true)) return false;
+  if (!half_time) g_skip_wanted = true;
   REXLOG_INFO("BF match rules: {} skips this match", who.empty() ? "an admin" : who);
   return true;
 }
@@ -396,6 +416,12 @@ void MatchRulesTick(PPCContext& ctx, uint8_t* base) {
     g_seconds_left = float(std::max(0.0, limit - elapsed));
     if (elapsed < limit || g.ended) return;
     counters = g.counters;
+  }
+  // Ours: Rush at its time limit: the defenders have held, but not while a station is armed.
+  if (bf::reborn::rush::on() && bf::reborn::rush::time_up()) {
+    std::lock_guard lock(g.mutex);
+    g.ended = true;
+    return;
   }
   // Santa's Air Raid decides by its points, not the tickets (it ends the round itself).
   if (xmas_coral::TimeUp(ctx, base) || xmas_presents::TimeUp(ctx, base)) {
@@ -498,6 +524,24 @@ REX_HOOK_RAW(sub_8222B120) {
     REXLOG_INFO("BF match rules: the HUD's ticket bars over the match's {} tickets (the level's {})", s.tickets, ctx.r3.u32);
   ctx.r3.u64 = uint32_t(s.tickets);
 }
+
+// Ours, for Rush (bf/reborn/rush.h): the round's counters.
+namespace bf1943::match_rules {
+std::vector<RoundCounter> round_counters(uint8_t* base) {
+  std::vector<uint32_t> counters;
+  {
+    std::lock_guard lock(g.mutex);
+    if (g.running) counters = g.counters;
+  }
+  std::vector<RoundCounter> out;
+  for (uint32_t c : counters) {
+    if (Load32(base, c) != kCounterVtable) continue;
+    const uint32_t data = Load32(base, c + 20);
+    out.push_back({c, Plausible(data) ? int(Load32(base, data + 156)) : 0, LoadF(base, c + 132), Load32(base, c + 140) != 0});
+  }
+  return out;
+}
+}  // namespace bf1943::match_rules
 
 // The Christmas boss mode (xmas_boss.cpp): the round's counters and its number.
 namespace bf1943::xmas_boss {

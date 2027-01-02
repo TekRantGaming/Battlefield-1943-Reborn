@@ -358,6 +358,8 @@ void test_moments(Rng& g, uint64_t round) {
   Heard heard;
   frame.add(&heard);
   const bool temporal = g.chance(50);
+  const bool fog_first = g.chance(30);  // ours alone: the fog before the first draw one can see through
+  frame.set_fog_first(fog_first);
   frame.set_temporal(temporal);
   ref::Moments theirs;
   static uint64_t presents = 0;  // never the same frame twice: the blocks keep theirs in statics
@@ -543,6 +545,7 @@ void test_moments(Rng& g, uint64_t round) {
     start.color_info = color_word;
     start.depth_info = depth_word;
     start.depth_control = (d.depth_enable ? 2 : 0) | (d.depth_write ? 4 : 0);
+    start.blend_control = 0x00010000u | (g.chance(50) ? 1u : g.u(0x2000));
     start.first_width = d.sized_width;
     start.first_height = d.sized_height;
     start.color0_width = d.color0_width;
@@ -557,7 +560,8 @@ void test_moments(Rng& g, uint64_t round) {
     r.initiator = start.initiator;
     r.color_info = start.color_info;
     r.depth_info = start.depth_info;
-    r.depth_control = start.depth_control;
+    // (What is not tested against the depth is none of the world's for theirs, so that stands for a draw one can see through.)
+    r.depth_control = fog_first && (start.blend_control & 0x1FFF) != 1 ? start.depth_control & ~2u : start.depth_control;
     r.first_width = start.first_width;
     r.first_height = start.first_height;
     theirs.draw(r);

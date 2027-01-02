@@ -9,6 +9,7 @@
 //   at/<x>/<y>       the mouse goes there, in thousandths of the window
 //   move/<x>/<y>     the mouse goes so many points from where it is
 //   click            its left button, for 0.08 s
+//   wheel/<steps>    its wheel, away from the hand where the number is positive
 //   pad/<name>       a button of the controller by SDL's name, for 0.08 s (pad/dpdown, pad/a, pad/b)
 //   stick/<value>    the left stick's way to the right, of 32767. It stays there
 //   look/<x>/<y>     the right stick, of 32767: right and up are positive. It stays there
@@ -219,6 +220,14 @@ void play(const Move &move, const Window &at)
         mouse_to(float(move.x) * float(at.w) / 1000.0f, float(move.y) * float(at.h) / 1000.0f);
     else if (move.what == "move")
         mouse_to(x + float(move.x), y + float(move.y));
+    else if (move.what == "wheel")
+    {
+        event.type = SDL_EVENT_MOUSE_WHEEL;
+        event.wheel.windowID = at.id;
+        event.wheel.y = float(move.x);
+        event.wheel.mouse_x = x, event.wheel.mouse_y = y;
+        SDL_PushEvent(&event);
+    }
     else if (move.what == "click")
     {
         event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;

@@ -144,7 +144,7 @@ bool write_over(const fs::path &file, std::string_view text)
 
 // In one step. Windows' own rename refuses a file that anybody has open, a scanner or a copy to the cloud, also when they
 // let it be replaced. The one with the rules of POSIX, since Windows 10 of 2016 and on NTFS, takes it.
-bool put_in_place(const fs::path &fresh, const fs::path &file, std::error_code &error)
+bool put_once(const fs::path &fresh, const fs::path &file, std::error_code &error)
 {
 #if defined(_WIN32)
     const HANDLE handle =
@@ -172,6 +172,34 @@ bool put_in_place(const fs::path &fresh, const fs::path &file, std::error_code &
     return !error;
 }
 
+} // namespace
+
+bool put_in_place(const fs::path &fresh, const fs::path &file, std::error_code &error)
+{
+    for (const auto until = Clock::now() + kPutPatience;;)
+    {
+        if (put_once(fresh, file, error))
+            return true;
+        // With nothing to put there, or with a folder in its place, no waiting helps.
+        std::error_code none;
+        if (Clock::now() > until || !fs::is_regular_file(fresh, none) || fs::is_directory(file, none))
+            return false;
+        std::this_thread::sleep_for(kAskAgain);
+    }
+}
+
+unsigned own_process()
+{
+#if defined(_WIN32)
+    return GetCurrentProcessId();
+#else
+    return static_cast<unsigned>(getpid());
+#endif
+}
+
+namespace
+{
+
 bool write_beside(const fs::path &file, std::string_view text, bool &full, std::error_code &error)
 {
     fs::path fresh = file;
@@ -193,15 +221,8 @@ bool write_beside(const fs::path &file, std::string_view text, bool &full, std::
         else
             to_the_disk(fresh);
     }
-    // A scanner looks at what was just written, and nobody can put it in place meanwhile.
-    for (const auto until = Clock::now() + kPutPatience; !full;)
-    {
-        if (put_in_place(fresh, file, error))
-            return true;
-        if (Clock::now() > until)
-            break;
-        std::this_thread::sleep_for(kAskAgain);
-    }
+    if (!full && put_in_place(fresh, file, error))
+        return true;
     std::error_code ignored;
     fs::remove(fresh, ignored);
     return false;
